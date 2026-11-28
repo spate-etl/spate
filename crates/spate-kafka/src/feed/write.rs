@@ -285,18 +285,18 @@ impl Write {
     }
 }
 
-/// A failed write: librdkafka's code, when it gave one, and the text.
+/// A failed write: librdkafka's code, when it gave one, and the error.
 #[derive(Debug)]
 pub(crate) struct Failure {
     pub(crate) code: Option<RDKafkaErrorCode>,
-    pub(crate) reason: String,
+    pub(crate) error: KafkaError,
 }
 
 impl Failure {
     pub(crate) fn of(error: &KafkaError) -> Failure {
         Failure {
             code: error.rdkafka_error_code(),
-            reason: error.to_string(),
+            error: error.clone(),
         }
     }
 }

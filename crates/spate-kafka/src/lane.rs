@@ -590,6 +590,9 @@ mod tests {
             RDKafkaErrorCode::UnknownTopicOrPartition,
         ));
         assert_eq!(err.class(), ErrorClass::Fatal, "{err}");
-        assert!(err.reason().starts_with("partition 3 poll: "), "{err}");
+        assert!(
+            spate_core::error::chain(&err).contains("partition 3 poll: "),
+            "{err}"
+        );
     }
 }

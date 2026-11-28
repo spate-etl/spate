@@ -861,7 +861,10 @@ fn a_corrupt_batch_stops_the_feed() {
             .is_some_and(|e| e.kind() == FeedErrorKind::Fatal)
     });
     let error = error.unwrap();
-    assert!(error.reason().contains("Bad message"), "{error}");
+    assert!(
+        spate_core::error::chain(&error).contains("Bad message"),
+        "{error}"
+    );
 }
 
 /// Pins that a batch whose codec id this build does not know stops the feed,
@@ -987,7 +990,7 @@ fn a_failed_startup_read_is_not_a_missing_topic() {
             ConnectErrorKind::Refused | ConnectErrorKind::Unavailable
         ) =>
         {
-            e.reason().to_owned()
+            spate_core::error::chain(&e)
         }
         other => panic!("expected a failed read, got {other:?}"),
     };
@@ -1792,7 +1795,10 @@ fn a_feed_fenced_on_join_still_drops() {
                 .is_some_and(|e| e.kind() == FeedErrorKind::Fatal)
         });
         let error = error.unwrap();
-        assert!(error.reason().contains("FencedInstanceId"), "{error}");
+        assert!(
+            spate_core::error::chain(&error).contains("FencedInstanceId"),
+            "{error}"
+        );
         let (dropped, on_drop) = mpsc::channel();
         let dropping = spawn_thread("drop-feed", move || {
             drop(worker);

@@ -493,12 +493,15 @@ impl Driver {
         let reason = crate::error::poll_reason("consumer poll", error, text.as_deref());
         match crate::error::classify_poll_error(error, self.assigned_once, text.as_deref()) {
             ErrorClass::Fatal => {
-                self.core.latch(&reason);
+                self.core.latch_error(
+                    FeedError::new(FeedErrorKind::Fatal, reason).with_source(error.clone()),
+                );
             }
             _ => {
                 let mut st = self.core.lock();
-                st.signal
-                    .fail_soon(FeedError::new(FeedErrorKind::Retryable, reason));
+                st.signal.fail_soon(
+                    FeedError::new(FeedErrorKind::Retryable, reason).with_source(error.clone()),
+                );
             }
         }
     }
@@ -579,7 +582,9 @@ impl Driver {
         // Accepted even when empty: under deferred completion the
         // rebalance stays in progress until `assign` is called.
         if let Err(e) = self.consumer.assign(&start) {
-            self.core.latch(&format!("accepting an assignment: {e}"));
+            self.core.latch_error(
+                FeedError::new(FeedErrorKind::Fatal, "accepting an assignment").with_source(e),
+            );
             return;
         }
         self.assigned_once = true;
@@ -842,7 +847,9 @@ impl Driver {
         self.resume(&paused.into_iter().collect::<Vec<_>>());
         match crate::error::classify_consumer_error(code, self.assigned_once) {
             ErrorClass::Fatal => {
-                self.core.latch(&format!("rebalance error: {code}"));
+                self.core.latch_error(
+                    FeedError::new(FeedErrorKind::Fatal, "rebalance error").with_source(code),
+                );
             }
             _ => tracing::warn!(
                 %code,

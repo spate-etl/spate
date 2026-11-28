@@ -33,6 +33,7 @@ use rdkafka::error::{KafkaError, KafkaResult, RDKafkaErrorCode};
 use rdkafka::{Offset, TopicPartitionList};
 use spate_core::clock::Stopwatch;
 use spate_core::error::ErrorClass;
+use spate_core::feed::{FeedError, FeedErrorKind};
 use spate_core::task::{ThreadHandle, spawn_thread};
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
@@ -498,14 +499,16 @@ impl Gate {
     /// feed on a Fatal error.
     fn watermark_error(&self, partition: i32, error: &KafkaError) -> Halt {
         let reason = format!(
-            "reading the watermarks of `{}` partition {partition}: {error}",
+            "reading the watermarks of `{}` partition {partition}",
             self.core.topics.attempt
         );
         if crate::error::classify_kafka_error(error, true) == ErrorClass::Fatal {
-            self.core.latch(&reason);
+            self.core.latch_error(
+                FeedError::new(FeedErrorKind::Fatal, reason).with_source(error.clone()),
+            );
             return Halt::Ended;
         }
-        Halt::Behind(reason)
+        Halt::Behind(format!("{reason}: {error}"))
     }
 
     /// Return `entries` to the front of the gate's queue, in their order,

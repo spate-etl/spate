@@ -20,7 +20,7 @@
 
 use crate::client::{Hooks, ProducerHooks, SpateContext, log_error};
 use crate::sink::metrics::KafkaProducerStatsMetrics;
-use rdkafka::error::RDKafkaErrorCode;
+use rdkafka::error::{KafkaError, RDKafkaErrorCode};
 use rdkafka::message::DeliveryResult;
 use rdkafka::statistics::Statistics;
 use spate_core::clock::SyncClock;
@@ -38,7 +38,7 @@ use tokio::sync::Notify;
 pub(crate) struct BatchInflight {
     remaining: AtomicUsize,
     failed: AtomicUsize,
-    first_error: OnceLock<(Option<RDKafkaErrorCode>, String)>,
+    first_error: OnceLock<KafkaError>,
     done: Notify,
 }
 
@@ -54,8 +54,8 @@ impl BatchInflight {
 
     /// Record a failed report. The first error is kept verbatim (it
     /// classifies the batch); later ones only count.
-    pub(crate) fn record_failure(&self, code: Option<RDKafkaErrorCode>, reason: String) {
-        let _ = self.first_error.set((code, reason));
+    pub(crate) fn record_failure(&self, error: KafkaError) {
+        let _ = self.first_error.set(error);
         self.failed.fetch_add(1, Ordering::Relaxed);
     }
 
@@ -87,7 +87,7 @@ impl BatchInflight {
     }
 
     /// The first failed report, when any report failed.
-    pub(crate) fn first_error(&self) -> Option<&(Option<RDKafkaErrorCode>, String)> {
+    pub(crate) fn first_error(&self) -> Option<&KafkaError> {
         self.first_error.get()
     }
 
@@ -189,7 +189,7 @@ impl ProducerHooks for SinkHooks {
     /// Runs on the producer's poll thread. Never block here.
     fn delivery(&self, delivery_result: &DeliveryResult<'_>, inflight: Arc<BatchInflight>) {
         if let Err((error, _message)) = delivery_result {
-            inflight.record_failure(error.rdkafka_error_code(), error.to_string());
+            inflight.record_failure(error.clone());
         }
         inflight.complete_one();
     }
@@ -313,13 +313,13 @@ pub(crate) mod tests {
         let reporter = {
             let inflight = Arc::clone(&inflight);
             std::thread::spawn(move || {
-                inflight
-                    .record_failure(Some(RDKafkaErrorCode::MessageTimedOut), "first".to_string());
+                inflight.record_failure(KafkaError::MessageProduction(
+                    RDKafkaErrorCode::MessageTimedOut,
+                ));
                 inflight.complete_one();
-                inflight.record_failure(
-                    Some(RDKafkaErrorCode::MessageSizeTooLarge),
-                    "second".to_string(),
-                );
+                inflight.record_failure(KafkaError::MessageProduction(
+                    RDKafkaErrorCode::MessageSizeTooLarge,
+                ));
                 inflight.complete_one();
             })
         };
@@ -330,9 +330,11 @@ pub(crate) mod tests {
                 .await
         );
         reporter.join().unwrap();
-        let (code, reason) = inflight.first_error().expect("an error was recorded");
-        assert_eq!(*code, Some(RDKafkaErrorCode::MessageTimedOut));
-        assert_eq!(reason, "first");
+        let first = inflight.first_error().expect("an error was recorded");
+        assert_eq!(
+            *first,
+            KafkaError::MessageProduction(RDKafkaErrorCode::MessageTimedOut)
+        );
         assert_eq!(inflight.failed(), 2, "later failures still count");
     }
 
@@ -349,7 +351,7 @@ pub(crate) mod tests {
             let _abandoned = inflight.wait(clock.now(), &clock);
         }
         for opaque in opaques {
-            opaque.record_failure(None, "purged at teardown".to_string());
+            opaque.record_failure(KafkaError::Canceled);
             opaque.complete_one();
             drop(opaque);
         }

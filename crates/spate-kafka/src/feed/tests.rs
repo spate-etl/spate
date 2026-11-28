@@ -307,10 +307,7 @@ fn moving(core: &Core, receipt: Receipt) -> Box<Write> {
 }
 
 fn failure(code: C) -> Failure {
-    Failure {
-        code: Some(code),
-        reason: format!("{code:?}"),
-    }
+    Failure::of(&KafkaError::MessageProduction(code))
 }
 
 /// Pins that a move finishes its offset only on a confirmed report: a
@@ -2597,7 +2594,7 @@ mod cluster {
             lines,
             [
                 "ERROR spate_kafka::feed: the Kafka feed stopped \
-                 error=the Kafka feed's consumer thread panicked",
+                 error=feed error (Fatal): the Kafka feed's consumer thread panicked",
                 "ERROR spate_core::task: background thread panicked \
                  thread=\"spate-kafka-feed\" panic=\"intent lock: PoisonError { .. }\"",
             ]

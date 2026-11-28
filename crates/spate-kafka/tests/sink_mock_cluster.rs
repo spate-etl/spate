@@ -299,7 +299,7 @@ async fn a_write_to_a_missing_topic_fails() {
     let second = write().await;
     assert_eq!(second.class(), ErrorClass::Retryable, "second: {second}");
     assert!(
-        second.reason().contains("Unknown topic"),
+        spate_core::error::chain(&second).contains("Unknown topic"),
         "second: {second}"
     );
 }
@@ -331,7 +331,7 @@ fn a_send_to_a_topic_known_to_be_missing_is_retryable() {
         .expect("write task");
     let reason = retryable_reason(result);
     assert!(
-        reason.starts_with(&format!("produce to \"{TOPIC}\" failed"))
+        reason.contains(&format!("produce to \"{TOPIC}\" failed"))
             && reason.contains("Unknown topic"),
         "{reason}"
     );
@@ -519,7 +519,7 @@ fn spawn_write(
 /// The retryable reason `result` carries.
 fn retryable_reason(result: Result<(), SinkError>) -> String {
     match result {
-        Err(e) if e.class() == ErrorClass::Retryable => e.reason().to_owned(),
+        Err(e) if e.class() == ErrorClass::Retryable => spate_core::error::chain(&e),
         other => panic!("expected a retryable error, got {other:?}"),
     }
 }
@@ -581,7 +581,7 @@ fn a_full_queue_fails_the_batch_at_the_send_deadline() {
         .expect("write task");
     let reason = retryable_reason(result);
     assert!(
-        reason.starts_with("producer queue stayed full past the delivery deadline"),
+        reason.contains("producer queue stayed full past the delivery deadline"),
         "{reason}"
     );
     cluster.broker_up(1).expect("broker up");
@@ -627,7 +627,7 @@ fn missing_reports_fail_the_batch_at_the_wait_deadline() {
     clock.advance(wait_window);
     let reason = retryable_reason(io.block_on(write).expect("write task"));
     assert!(
-        reason.starts_with("delivery reports missing past the deadline"),
+        reason.contains("delivery reports missing past the deadline"),
         "{reason}"
     );
     cluster.broker_up(1).expect("broker up");

@@ -20,7 +20,7 @@ use crate::client::list_offsets;
 use rdkafka::consumer::{BaseConsumer, Consumer};
 use rdkafka::error::{KafkaError, RDKafkaErrorCode};
 use rdkafka::{Offset, TopicPartitionList};
-use spate_core::error::{ErrorClass, SourceError};
+use spate_core::error::ErrorClass;
 use spate_core::feed::{Depth, DepthOf, DepthReporter, FeedError, FeedErrorKind};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -313,7 +313,7 @@ pub(crate) fn run(
             Ok(request) => request,
             Err(RecvTimeoutError::Timeout) => {
                 if let Some(rejected) = offsets.serve(SERVE_WAIT) {
-                    core.latch(rejected.reason());
+                    core.latch_error(rejected);
                 }
                 continue;
             }
@@ -334,7 +334,7 @@ pub(crate) fn run(
         // rejection reaches this client's poll as the read's requests fail on
         // a timeout or a transport error.
         if let Some(rejected) = offsets.serve(SERVE_WAIT) {
-            core.latch(rejected.reason());
+            core.latch_error(rejected);
         }
         // A credential or TLS rejection latches the feed, and the depth read
         // then reports it, whatever the read itself returned.
@@ -386,15 +386,16 @@ fn classify_read(e: &KafkaError, asked: Asked) -> FeedErrorKind {
 
 /// A failed read of partitions' offsets.
 fn partitions_error(doing: &str, e: &KafkaError) -> FeedError {
-    FeedError::new(classify_read(e, Asked::Partitions), format!("{doing}: {e}"))
+    FeedError::new(classify_read(e, Asked::Partitions), doing).with_source(e.clone())
 }
 
 /// A failed read of `topic`'s metadata.
 fn topic_error(topic: &str, e: &KafkaError) -> FeedError {
     FeedError::new(
         classify_read(e, Asked::Topic),
-        format!("reading the partitions of `{topic}`: {e}"),
+        format!("reading the partitions of `{topic}`"),
     )
+    .with_source(e.clone())
 }
 
 /// [`Offsets`] through a consumer with the feed's `group.id` that never
@@ -461,13 +462,13 @@ fn elements(
 /// behind that line stays queued.
 fn first_fatal(
     wait: Duration,
-    mut poll: impl FnMut(Duration) -> Option<SourceError>,
+    mut poll: impl FnMut(Duration) -> Option<(ErrorClass, FeedError)>,
 ) -> Option<FeedError> {
     let until = Instant::now() + wait;
     loop {
-        let error = poll(until.saturating_duration_since(Instant::now()))?;
-        if error.class() == ErrorClass::Fatal {
-            return Some(FeedError::new(FeedErrorKind::Fatal, error.reason()));
+        let (class, error) = poll(until.saturating_duration_since(Instant::now()))?;
+        if class == ErrorClass::Fatal {
+            return Some(error);
         }
     }
 }
@@ -482,12 +483,11 @@ impl Offsets for Brokers {
             let code = error.rdkafka_error_code();
             let text = code.and_then(|code| self.consumer.context().take_error(code));
             // The error callback has logged the event already.
-            let prefix = "the depth reader's poll";
-            Some(crate::error::poll_error(
-                prefix,
-                &error,
-                true,
-                text.as_deref(),
+            let reason =
+                crate::error::poll_reason("the depth reader's poll", &error, text.as_deref());
+            Some((
+                crate::error::classify_poll_error(&error, true, text.as_deref()),
+                FeedError::new(FeedErrorKind::Fatal, reason).with_source(error),
             ))
         })
     }
@@ -1531,8 +1531,14 @@ mod tests {
     #[test]
     fn a_serve_returns_a_rejection_behind_a_retryable_error() {
         let mut queued = vec![
-            SourceError::from_class(ErrorClass::Fatal, "login refused"),
-            SourceError::from_class(ErrorClass::Retryable, "all brokers down"),
+            (
+                ErrorClass::Fatal,
+                FeedError::new(FeedErrorKind::Fatal, "login refused"),
+            ),
+            (
+                ErrorClass::Retryable,
+                FeedError::new(FeedErrorKind::Fatal, "all brokers down"),
+            ),
         ];
         let e = first_fatal(Duration::ZERO, |_| queued.pop()).expect("the rejection");
         assert_eq!(e.kind(), FeedErrorKind::Fatal, "{e}");

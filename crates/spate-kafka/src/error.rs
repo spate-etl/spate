@@ -201,8 +201,8 @@ pub(crate) fn tls_rejection(code: RDKafkaErrorCode, text: &str) -> bool {
         }))
 }
 
-/// The reason a consumer/queue poll error reports: `prefix`, the error, and
-/// the error callback's `text` when known.
+/// The reason a consumer/queue poll error reports: `prefix` and the error
+/// callback's `text` when known. The error itself is the source.
 ///
 /// An error for a fetched batch this build cannot read or decompress also
 /// names its likely cause, since the code reads only as "Not implemented" or
@@ -221,13 +221,14 @@ pub(crate) fn poll_reason(prefix: &str, err: &KafkaError, text: Option<&str>) ->
         _ => "",
     };
     match text {
-        Some(text) => format!("{prefix}: {err}: {text}{note}"),
-        None => format!("{prefix}: {err}{note}"),
+        Some(text) => format!("{prefix}: {text}{note}"),
+        None => format!("{prefix}{note}"),
     }
 }
 
 /// The source error for a consumer/queue poll error: the class
-/// [`classify_poll_error`] gives it and the reason [`poll_reason`] writes.
+/// [`classify_poll_error`] gives it, the reason [`poll_reason`] writes, and
+/// the error as its source.
 pub(crate) fn poll_error(
     prefix: &str,
     err: &KafkaError,
@@ -238,6 +239,7 @@ pub(crate) fn poll_error(
         classify_poll_error(err, after_startup, text),
         poll_reason(prefix, err, text),
     )
+    .with_source(err.clone())
 }
 
 /// Classify a [`KafkaError`] returned by a consumer/queue poll, defaulting to
@@ -585,9 +587,8 @@ mod tests {
                 &unreadable,
                 Some("Decompression (codec 0x5) failed")
             ),
-            "poll: Message consumption error: NotImplemented (Local: Not implemented): \
-             Decompression (codec 0x5) failed (a fetched batch uses a compression codec or \
-             message format this build cannot read)"
+            "poll: Decompression (codec 0x5) failed (a fetched batch uses a compression codec \
+             or message format this build cannot read)"
         );
         assert_eq!(
             poll_reason(
@@ -595,15 +596,14 @@ mod tests {
                 &KafkaError::MessageConsumption(C::BadCompression),
                 None
             ),
-            "poll: Message consumption error: BadCompression (Local: Invalid compressed data) \
-             (a fetched batch does not decompress, or a zstd batch decompresses past \
+            "poll (a fetched batch does not decompress, or a zstd batch decompresses past \
              `receive.message.max.bytes`)"
         );
         for err in [
             KafkaError::MessageConsumption(C::BadMessage),
             KafkaError::MessageConsumptionFatal(C::FencedInstanceId),
         ] {
-            assert_eq!(poll_reason("poll", &err, None), format!("poll: {err}"));
+            assert_eq!(poll_reason("poll", &err, None), "poll");
         }
     }
 

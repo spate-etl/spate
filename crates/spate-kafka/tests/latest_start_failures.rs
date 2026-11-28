@@ -278,7 +278,7 @@ mod named_failure {
         clock.advance(Duration::from_secs(6));
         match source.poll_events(Duration::from_millis(50)) {
             Err(e) if e.class() == ErrorClass::Fatal => assert!(
-                e.to_string().contains("committing a start offset"),
+                spate_core::error::chain(&e).contains("committing a start offset"),
                 "the deadline error names no start failure: {e}"
             ),
             other => panic!("expected the deadline error, got {other:?}"),
@@ -1007,7 +1007,7 @@ mod logical_committed_offset {
 
         clock.advance(Duration::from_secs(9));
         let error = match source.poll_events(Duration::from_millis(50)) {
-            Err(e) if e.class() == ErrorClass::Fatal => e.to_string(),
+            Err(e) if e.class() == ErrorClass::Fatal => spate_core::error::chain(&e),
             other => panic!("expected the startup deadline, got {other:?}"),
         };
         assert!(error.contains("no partition assignment"), "{error}");

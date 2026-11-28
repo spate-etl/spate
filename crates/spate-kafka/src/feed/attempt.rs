@@ -45,6 +45,7 @@ use rdkafka::{Offset, TopicPartitionList};
 use serde::{Deserialize, Serialize};
 use spate_core::error::ConnectError;
 use spate_core::error::ErrorClass;
+use spate_core::feed::{FeedError, FeedErrorKind};
 use spate_core::hash::FastMap;
 use spate_core::task::{ThreadHandle, spawn_thread};
 use std::num::NonZeroU32;
@@ -416,12 +417,12 @@ impl Follower {
         for partition in (0..=i32::MAX).take(partitions.get() as usize) {
             tpl.add_partition_offset(topic, partition, Offset::Beginning)
                 .map_err(|e| {
-                    ConnectError::refused(COMPONENT, format!("assigning `{topic}`: {e}"))
+                    ConnectError::refused(COMPONENT, format!("assigning `{topic}`")).with_source(e)
                 })?;
         }
-        consumer
-            .assign(&tpl)
-            .map_err(|e| ConnectError::refused(COMPONENT, format!("assigning `{topic}`: {e}")))?;
+        consumer.assign(&tpl).map_err(|e| {
+            ConnectError::refused(COMPONENT, format!("assigning `{topic}`")).with_source(e)
+        })?;
         let mut positions = Vec::with_capacity(partitions.get() as usize);
         for partition in (0..=i32::MAX).take(partitions.get() as usize) {
             let mut one = TopicPartitionList::new();
@@ -505,9 +506,14 @@ impl Follower {
             crate::error::poll_reason("the attempt follower's poll", error, text.as_deref());
         match crate::error::classify_poll_error(error, true, text.as_deref()) {
             ErrorClass::Fatal => {
-                self.core.latch(&reason);
+                self.core.latch_error(
+                    FeedError::new(FeedErrorKind::Fatal, reason).with_source(error.clone()),
+                );
             }
-            _ => tracing::warn!(error = %reason, "the attempt follower's poll failed"),
+            _ => tracing::warn!(
+                error = %format_args!("{reason}: {}", spate_core::error::chain(error)),
+                "the attempt follower's poll failed"
+            ),
         }
     }
 }

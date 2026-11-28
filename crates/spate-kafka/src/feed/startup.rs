@@ -57,11 +57,13 @@ const LOG_APPEND_TIME: &str = "LogAppendTime";
 pub(crate) type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// A failed admin request, or a topic the request reported an error for.
-#[derive(Clone, Debug, thiserror::Error)]
-#[error("{message}")]
+#[derive(Clone, Debug)]
 pub(crate) struct AdminError {
     pub(crate) code: RDKafkaErrorCode,
+    /// What failed, beyond the read under way; empty when `cause` says it.
     pub(crate) message: String,
+    /// The client's error.
+    pub(crate) cause: Option<KafkaError>,
     /// The checks' bound, when a metadata read ended at its deadline past it.
     pub(crate) bound: Option<Duration>,
 }
@@ -71,6 +73,7 @@ impl AdminError {
         AdminError {
             code,
             message: message.into(),
+            cause: None,
             bound: None,
         }
     }
@@ -180,7 +183,10 @@ fn next_slice(code: RDKafkaErrorCode, left: Duration) -> Next {
 
 fn admin_error(e: &KafkaError) -> AdminError {
     let code = e.rdkafka_error_code().unwrap_or(RDKafkaErrorCode::Fail);
-    AdminError::new(code, e.to_string())
+    AdminError {
+        cause: Some(e.clone()),
+        ..AdminError::new(code, "")
+    }
 }
 
 impl TopicAdmin for Brokers {
@@ -226,7 +232,7 @@ impl TopicAdmin for Brokers {
                             Some((None, partitions)) => Ok(partitions),
                             Some((Some(err), _)) => {
                                 let code = RDKafkaErrorCode::from(err);
-                                Err(AdminError::new(code, code.to_string()))
+                                Err(admin_error(&KafkaError::MetadataFetch(code)))
                             }
                         };
                     }
@@ -346,7 +352,16 @@ fn connect_error(admin: &dyn TopicAdmin, doing: &str, e: &AdminError) -> Connect
         return elapsed(limit, doing);
     }
     let class = crate::error::classify_consumer_error(e.code, false);
-    ConnectError::from_class(COMPONENT, class, format!("{doing}: {}", e.message))
+    let reason = if e.message.is_empty() {
+        doing.to_owned()
+    } else {
+        format!("{doing}: {}", e.message)
+    };
+    let error = ConnectError::from_class(COMPONENT, class, reason);
+    match &e.cause {
+        Some(cause) => error.with_source(cause.clone()),
+        None => error,
+    }
 }
 
 /// Run the startup checks on `topics`. `step` names the read under way, for

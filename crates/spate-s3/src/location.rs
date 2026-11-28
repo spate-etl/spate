@@ -1142,10 +1142,9 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.class(), ErrorClass::Fatal, "{err}");
-        assert!(
-            err.reason().contains("s3://ops/jobs/a/") && err.reason().contains("403"),
-            "{err}"
-        );
+        assert!(err.reason().contains("s3://ops/jobs/a/"), "{err}");
+        let shown = spate_core::error::chain(&err);
+        assert!(shown.contains("403 Forbidden"), "{shown}");
     }
 
     /// Pins that a location error on a long store error names the TLS

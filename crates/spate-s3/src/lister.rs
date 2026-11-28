@@ -2980,6 +2980,11 @@ mod tests {
             .unwrap_err();
         let reason = err.to_string();
         assert!(reason.contains("of 2 objects from \"data/a\""), "{reason}");
+        assert!(
+            spate_core::error::find_source::<spate_core::feed::FeedError>(&err)
+                .is_some_and(|f| f.kind() == FeedErrorKind::Refused),
+            "{err}"
+        );
 
         let job = Job::new();
         rt.block_on(job.put_rows(&["data/a", "data/b"]));

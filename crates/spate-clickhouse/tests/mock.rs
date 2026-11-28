@@ -740,8 +740,9 @@ settings: {{ insert_qourum: "2" }}
         .expect_err("a refused setting must fail startup");
     assert_eq!(err.kind(), ConnectErrorKind::Refused, "{err}");
     match schema(&err) {
-        SchemaError::Settings { url, reason } => {
+        SchemaError::Settings { url, source } => {
             assert_eq!(url, refuses.url());
+            let reason = spate_core::error::chain(source.as_ref());
             assert!(reason.contains("115"), "{reason}");
         }
         other => panic!("expected Settings, got {other:?}"),
@@ -1259,5 +1260,48 @@ async fn each_startup_request_classes_its_failure() {
                 "{site}, {failure}"
             );
         }
+    }
+}
+
+/// A replica's refusal reaches `connect`'s error as the client's error,
+/// printed once in the chain, and the configured password reaches neither
+/// the chain nor `Debug`.
+#[tokio::test]
+async fn a_refused_startup_carries_the_client_error_without_the_password() {
+    let mock = Mock::new();
+    // 194 = REQUIRED_PASSWORD.
+    mock.add(handlers::exception(194));
+    let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
+        r#"
+table: orders
+compression: none
+username: spate
+password: hunter2
+shards:
+  - replicas: ["{}"]
+"#,
+        mock.url(),
+    ))
+    .expect("config yaml");
+    let err = ClickHouseSinkBuilder::new(cfg)
+        .expect("valid sink config")
+        .connect::<Owned<TestRow>>()
+        .await
+        .expect_err("a refused schema read must fail startup");
+    assert!(
+        find_source::<clickhouse::error::Error>(&err).is_some(),
+        "{err:?}"
+    );
+    let shown = spate_core::error::chain(&err);
+    assert_eq!(
+        shown,
+        format!(
+            "the ClickHouse sink is unavailable: sink.clickhouse: could not fetch schema for \
+             `orders` from {}: bad response: Code: 194",
+            mock.url()
+        )
+    );
+    for text in [shown, format!("{err:?}")] {
+        assert!(!text.contains("hunter2"), "{text}");
     }
 }

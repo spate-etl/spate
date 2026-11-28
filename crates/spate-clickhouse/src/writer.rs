@@ -278,7 +278,7 @@ impl ShardWriter for ClickHouseWriter {
             .fetch_one::<u8>()
             .await
             .map(drop)
-            .map_err(client_error)
+            .map_err(|err| client_error("probing the replica", err))
     }
 }
 
@@ -313,7 +313,7 @@ fn insert_error(err: clickhouse::error::Error, coded: bool) -> SinkError {
             clickhouse::error::Error::BadResponse(reason)
                 if exception_code(reason) == Some(CANNOT_DECOMPRESS)
         );
-    let classified = client_error(err);
+    let classified = client_error("inserting a batch", err);
     if stored_block {
         classified.with_class(ErrorClass::Retryable)
     } else {
@@ -323,14 +323,17 @@ fn insert_error(err: clickhouse::error::Error, coded: bool) -> SinkError {
 
 /// Map an insert's client error onto the framework's retryable/fatal
 /// taxonomy, by [`classify_client_error`] with `Retryable` for a variant it does not name.
+/// The reason is `doing` and any trust hint, and `err` is the source.
 ///
 /// An insert retries an unanticipated error: the retry is idempotent under
 /// dedup tokens and shows in the breaker metrics if it persists.
-fn client_error(err: clickhouse::error::Error) -> SinkError {
-    SinkError::from_class(
-        classify_client_error(&err, ErrorClass::Retryable),
-        crate::http::error_reason(&err),
-    )
+fn client_error(doing: &str, err: clickhouse::error::Error) -> SinkError {
+    let reason = match crate::http::tls_hint(&err) {
+        Some(hint) => format!("{doing}; {hint}"),
+        None => doing.to_owned(),
+    };
+    SinkError::from_class(classify_client_error(&err, ErrorClass::Retryable), reason)
+        .with_source(err)
 }
 
 #[cfg(test)]
@@ -374,28 +377,59 @@ mod tests {
 
     #[test]
     fn classification_matches_the_documented_taxonomy() {
-        let fatal = client_error(clickhouse::error::Error::BadResponse(
-            "Code: 60. DB::Exception: Table default.orders does not exist".into(),
-        ));
+        let fatal = client_error(
+            "doing",
+            clickhouse::error::Error::BadResponse(
+                "Code: 60. DB::Exception: Table default.orders does not exist".into(),
+            ),
+        );
         assert_eq!(fatal.class(), ErrorClass::Fatal, "{fatal}");
 
-        let retryable = client_error(clickhouse::error::Error::BadResponse(
-            "Code: 252. DB::Exception: Too many parts".into(),
-        ));
+        let retryable = client_error(
+            "doing",
+            clickhouse::error::Error::BadResponse(
+                "Code: 252. DB::Exception: Too many parts".into(),
+            ),
+        );
         assert_eq!(retryable.class(), ErrorClass::Retryable, "{retryable}");
 
-        let timeout = client_error(clickhouse::error::Error::TimedOut);
+        let timeout = client_error("doing", clickhouse::error::Error::TimedOut);
         assert_eq!(timeout.class(), ErrorClass::Retryable, "{timeout}");
 
-        let schema = client_error(clickhouse::error::Error::SchemaMismatch("boom".into()));
+        let schema = client_error(
+            "doing",
+            clickhouse::error::Error::SchemaMismatch("boom".into()),
+        );
         assert_eq!(schema.class(), ErrorClass::Fatal, "{schema}");
+    }
+
+    /// The client's error is the source, printed once after the reason, which
+    /// says what the sink was doing.
+    #[test]
+    fn a_client_error_is_the_source_and_prints_once() {
+        let err = insert_error(
+            clickhouse::error::Error::BadResponse("Code: 60. DB::Exception: no table".into()),
+            false,
+        );
+        assert_eq!(err.reason(), "inserting a batch");
+        assert!(
+            spate_core::error::find_source::<clickhouse::error::Error>(&err).is_some(),
+            "{err}"
+        );
+        assert_eq!(
+            spate_core::error::chain(&err),
+            "sink error (Fatal): inserting a batch: bad response: Code: 60. DB::Exception: no table"
+        );
     }
 
     /// An insert retries a client error `classify_client_error` does not name, such as the
     /// `Custom` error the client returns for a cancelled request task.
     #[test]
     fn an_insert_retries_an_unnamed_client_error() {
-        let err = client_error(clickhouse::error::Error::Custom("task cancelled".into()));
+        let err = client_error(
+            "doing",
+            clickhouse::error::Error::Custom("task cancelled".into()),
+        );
         assert_eq!(err.class(), ErrorClass::Retryable, "{err}");
     }
 
@@ -429,14 +463,16 @@ mod tests {
     /// Regression for #566.
     #[test]
     fn codec_errors_classify_fatal() {
-        let compression = client_error(clickhouse::error::Error::Compression(
-            "zstd: out of memory".into(),
-        ));
+        let compression = client_error(
+            "doing",
+            clickhouse::error::Error::Compression("zstd: out of memory".into()),
+        );
         assert_eq!(compression.class(), ErrorClass::Fatal, "{compression}");
 
-        let decompression = client_error(clickhouse::error::Error::Decompression(
-            "incorrect magic number".into(),
-        ));
+        let decompression = client_error(
+            "doing",
+            clickhouse::error::Error::Decompression("incorrect magic number".into()),
+        );
         assert_eq!(decompression.class(), ErrorClass::Fatal, "{decompression}");
     }
 
@@ -476,7 +512,10 @@ mod tests {
     #[test]
     fn a_server_side_checksum_failure_is_retryable() {
         let reason = "Code: 40. DB::Exception: Checksum doesn't match: corrupted data. Reference: 2338a6e26c614fec6feb62deae67c37e. Actual: 71bfc9638d4ed97f67949d6eba179620. Size of compressed block: 32780: While reading or decompressing /var/lib/clickhouse/store/c50/c5066d20-e7a6-4ee3-83d5-a200e66893db/all_1_1_0/data.bin (position: 32796, typename: DB::AsynchronousReadBufferFromFileWithDescriptorsCache, compressed data header: <uninitialized>): (while reading column k): (while reading from part /var/lib/clickhouse/store/c50/c5066d20-e7a6-4ee3-83d5-a200e66893db/all_1_1_0/ in table default.dim (c5066d20-e7a6-4ee3-83d5-a200e66893db) located on disk default of type local, from mark 0 with max_rows_to_read = 65536): While reading part all_1_1_0: While executing MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder): while pushing to view default.mv: While executing WaitForAsyncInsert. (CHECKSUM_DOESNT_MATCH) (version 26.8.17.4 (official build))";
-        let err = client_error(clickhouse::error::Error::BadResponse(reason.into()));
+        let err = client_error(
+            "doing",
+            clickhouse::error::Error::BadResponse(reason.into()),
+        );
         assert_eq!(err.class(), ErrorClass::Retryable, "{err:?}");
     }
 
@@ -518,11 +557,19 @@ mod tests {
         };
         let write = writer.write_batch(&endpoint, &batch).await.unwrap_err();
         let probe = writer.probe(&endpoint).await.unwrap_err();
-        for err in [write, probe] {
+        for (err, doing) in [(write, "inserting a batch"), (probe, "probing the replica")] {
             let reason = err.reason();
             assert_eq!(err.class(), ErrorClass::Fatal, "{reason}");
-            assert!(reason.contains("UnknownIssuer"), "{reason}");
-            assert!(reason.contains("`tls.root_ca`"), "{reason}");
+            assert_eq!(
+                reason,
+                format!("{doing}; add the issuing CA to the system trust store or `tls.root_ca`")
+            );
+            assert!(
+                spate_core::error::find_source::<clickhouse::error::Error>(&err).is_some(),
+                "{err}"
+            );
+            let shown = spate_core::error::chain(&err);
+            assert_eq!(shown.matches("UnknownIssuer").count(), 1, "{shown}");
         }
     }
 
@@ -544,7 +591,7 @@ mod tests {
         });
         let err = failed_query(&TestCa::new("any"), &url).await;
         assert!(format!("{err:?}").contains("InvalidMessage"), "{err:?}");
-        let err = client_error(err);
+        let err = client_error("doing", err);
         let reason = err.reason();
         assert_eq!(err.class(), ErrorClass::Retryable, "{reason}");
     }
@@ -565,11 +612,11 @@ mod tests {
             let addr = spate_test::tls_alert_server(b"", u8::from(alert));
             let err = failed_query(&ca, &format!("https://{addr}")).await;
             assert!(format!("{err:?}").contains(&name), "{err:?}");
-            let err = client_error(err);
-            let reason = err.reason();
-            assert_eq!(err.class(), expected, "{reason}");
+            let err = client_error("doing", err);
+            let shown = spate_core::error::chain(&err);
+            assert_eq!(err.class(), expected, "{shown}");
             if expected == ErrorClass::Fatal {
-                assert!(reason.contains(&name), "{reason}");
+                assert!(shown.contains(&name), "{shown}");
             }
         }
     }
@@ -581,9 +628,9 @@ mod tests {
         let server = TestCa::new("server");
         let url = serve(&server, Some(&TestCa::new("clients"))).await;
         let err = failed_query(&server, &url).await;
-        let err = client_error(err);
-        let reason = err.reason();
-        assert_eq!(err.class(), ErrorClass::Fatal, "{reason}");
-        assert!(reason.contains("CertificateRequired"), "{reason}");
+        let err = client_error("doing", err);
+        let shown = spate_core::error::chain(&err);
+        assert_eq!(err.class(), ErrorClass::Fatal, "{shown}");
+        assert!(shown.contains("CertificateRequired"), "{shown}");
     }
 }

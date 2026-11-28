@@ -96,10 +96,10 @@ impl StartupBound {
     pub(crate) async fn request<T>(
         &self,
         request: impl Future<Output = Result<T, clickhouse::error::Error>>,
-    ) -> Result<T, Classed<String>> {
+    ) -> Result<T, Classed<StartupFailure>> {
         let classed = |e: clickhouse::error::Error| Classed {
             class: classify_client_error(&e, ErrorClass::Fatal),
-            error: error_reason(&e),
+            error: Box::new(e) as StartupFailure,
         };
         let Some(limit) = self.limit else {
             return request.await.map_err(classed);
@@ -111,10 +111,8 @@ impl StartupBound {
             Err(stopped) => Err(Classed {
                 class: ErrorClass::Retryable,
                 error: match stopped {
-                    BoundError::Elapsed => {
-                        format!("no answer within {limit:?}, the `startup_timeout` bound")
-                    }
-                    other => other.to_string(),
+                    BoundError::Elapsed => Box::new(NoAnswer(limit)),
+                    other => Box::new(other),
                 },
             }),
         }
@@ -151,17 +149,30 @@ impl<E: std::error::Error> From<E> for Classed<E> {
     }
 }
 
-/// `err`'s message, with the TLS rejection behind it appended.
-pub(crate) fn error_reason(err: &clickhouse::error::Error) -> String {
+/// Why a startup request has no answer: the client's error, or the bound
+/// that passed without one.
+pub(crate) type StartupFailure = Box<dyn std::error::Error + Send + Sync>;
+
+/// A startup request that gave no answer within `startup_timeout`.
+#[derive(Debug, thiserror::Error)]
+#[error("no answer within {0:?}, the `startup_timeout` bound")]
+pub(crate) struct NoAnswer(Duration);
+
+/// The trust hint for a TLS rejection behind `err`, if it has one.
+pub(crate) fn tls_hint(err: &clickhouse::error::Error) -> Option<String> {
     // A rejection needs a TLS connection, so an `https://` URL is configured
     // and `tls.root_ca` is accepted.
-    match spate_core::tls_rejection!(rustls, err) {
-        Some(tls) => format!(
-            "{err}: {}",
-            spate_core::tls_reason!(rustls, tls, Some("tls.root_ca"))
-        ),
-        None => err.to_string(),
-    }
+    let tls = spate_core::tls_rejection!(rustls, err)?;
+    spate_core::tls_hint!(rustls, tls, Some("tls.root_ca"))
+}
+
+/// `"; "` and the trust hint when `failure` is a client error that has one,
+/// or nothing.
+pub(crate) fn hint_suffix(failure: &StartupFailure) -> String {
+    failure
+        .downcast_ref::<clickhouse::error::Error>()
+        .and_then(tls_hint)
+        .map_or_else(String::new, |hint| format!("; {hint}"))
 }
 
 #[cfg(test)]
@@ -196,18 +207,22 @@ mod tests {
                 })
                 .await
         });
+        let reason = reason.unwrap_err();
+        assert_eq!(reason.class, ErrorClass::Retryable);
+        assert!(
+            reason.error.downcast_ref::<NoAnswer>().is_some(),
+            "{}",
+            reason.error
+        );
         assert_eq!(
-            reason,
-            Err(Classed {
-                class: ErrorClass::Retryable,
-                error: "no answer within 30s, the `startup_timeout` bound".to_owned(),
-            })
+            reason.error.to_string(),
+            "no answer within 30s, the `startup_timeout` bound"
         );
         for limit in [Some(limit), Some(Duration::MAX), None] {
             let answered = std::future::ready::<Answer>(Ok(7));
             assert_eq!(
-                io.block_on(bound(limit).request(answered)),
-                Ok(7),
+                io.block_on(bound(limit).request(answered)).ok(),
+                Some(7),
                 "{limit:?}"
             );
         }
@@ -217,7 +232,19 @@ mod tests {
             )));
             let failed = io.block_on(bound(limit).request(refused)).unwrap_err();
             assert_eq!(failed.class, ErrorClass::Fatal, "{limit:?}");
-            assert!(failed.error.ends_with("refused"), "{}", failed.error);
+            assert!(
+                failed
+                    .error
+                    .downcast_ref::<clickhouse::error::Error>()
+                    .is_some(),
+                "{}",
+                failed.error
+            );
+            assert!(
+                failed.error.to_string().ends_with("refused"),
+                "{}",
+                failed.error
+            );
             let dropped = std::future::ready::<Answer>(Err(clickhouse::error::Error::TimedOut));
             let failed = io.block_on(bound(limit).request(dropped)).unwrap_err();
             assert_eq!(failed.class, ErrorClass::Retryable, "{limit:?}");

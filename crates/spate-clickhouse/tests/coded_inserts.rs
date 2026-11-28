@@ -339,7 +339,7 @@ fn a_server_side_decode_failure_fails_fatal_only_from_a_coding_writer() {
         let err = runtime
             .block_on(sink.writer.write_batch(&sink.endpoints[0][0], &batch))
             .expect_err(compression);
-        let reason = err.reason();
+        let reason = spate_core::error::chain(&err);
         assert_eq!(err.class(), expected, "{compression}: {reason}");
         assert!(reason.contains("Code: 271."), "{compression}: {reason}");
     }

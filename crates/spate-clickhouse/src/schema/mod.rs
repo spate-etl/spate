@@ -53,14 +53,19 @@ pub enum SchemaError {
     /// replica, so one that cannot answer at startup is a degraded
     /// deployment; the message keeps "could not fetch" and "mismatch"
     /// distinguishable at a glance.
-    #[error("sink.clickhouse: could not fetch schema for {table} from {url}: {reason}")]
+    #[error(
+        "sink.clickhouse: could not fetch schema for {table} from {url}{}",
+        crate::http::hint_suffix(source)
+    )]
     Fetch {
         /// The (possibly database-qualified) table.
         table: String,
         /// The replica URL.
         url: String,
-        /// Human-readable cause.
-        reason: String,
+        /// The client's error, or the `startup_timeout` bound that passed.
+        /// Its type can change when Spate updates its ClickHouse client.
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
     },
     /// The configuration does not match the live table (pre-formatted
     /// multi-line diff).
@@ -70,12 +75,18 @@ pub enum SchemaError {
     /// the `settings` passthrough with an error, or gave no answer within
     /// `startup_timeout`. The usual cause is a setting it refuses, by name
     /// or by value, or a constraint pinning `deduplicate_insert`.
-    #[error("sink.clickhouse: replica {url} failed the settings check: {reason}")]
+    #[error(
+        "sink.clickhouse: replica {url} failed the settings check{}",
+        crate::http::hint_suffix(source)
+    )]
     Settings {
         /// The replica URL, redacted.
         url: String,
-        /// The server's answer, or the bound that passed without one.
-        reason: String,
+        /// The client's error, such as the server's answer, or the
+        /// `startup_timeout` bound that passed. Its type can change when
+        /// Spate updates its ClickHouse client.
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
     },
     /// The declared column list cannot produce an `INSERT`. Reachable only
     /// from a hand-written [`ClickHouseRowFamily`](crate::ClickHouseRowFamily)
@@ -196,10 +207,10 @@ async fn fetch_columns(
         .request(query.fetch_all::<ColumnRow>())
         .await
         .map_err(|failed| {
-            failed.map(|reason| SchemaError::Fetch {
+            failed.map(|source| SchemaError::Fetch {
                 table: check.display_table(),
                 url: endpoint.display_url().to_string(),
-                reason,
+                source,
             })
         })
 }
@@ -632,6 +643,12 @@ mod tests {
         .unwrap_err();
         assert_eq!(class, spate_core::error::ErrorClass::Fatal, "{err:?}");
         assert!(matches!(err, SchemaError::Fetch { .. }), "{err:?}");
-        assert!(err.to_string().contains("UnknownIssuer"), "{err}");
+        assert!(
+            err.to_string()
+                .ends_with("; add the issuing CA to the system trust store or `tls.root_ca`"),
+            "{err}"
+        );
+        let shown = spate_core::error::chain(&err);
+        assert_eq!(shown.matches("UnknownIssuer").count(), 1, "{shown}");
     }
 }

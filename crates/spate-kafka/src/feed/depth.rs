@@ -1170,6 +1170,10 @@ mod tests {
         let reads = Brokers { consumer };
         let e = reads.committed(&[(Arc::from("work"), 9)]).unwrap_err();
         assert!(e.reason().contains("`work` partition 9"), "{e}");
+        assert!(
+            spate_core::error::find_source::<rdkafka::error::KafkaError>(&e).is_some(),
+            "{e:?}"
+        );
     }
 
     /// Pins that serving the depth client hands its queued events to the

@@ -277,10 +277,16 @@ mod named_failure {
 
         clock.advance(Duration::from_secs(6));
         match source.poll_events(Duration::from_millis(50)) {
-            Err(e) if e.class() == ErrorClass::Fatal => assert!(
-                spate_core::error::chain(&e).contains("committing a start offset"),
-                "the deadline error names no start failure: {e}"
-            ),
+            Err(e) if e.class() == ErrorClass::Fatal => {
+                assert!(
+                    spate_core::error::chain(&e).contains("committing a start offset"),
+                    "the deadline error names no start failure: {e}"
+                );
+                assert!(
+                    spate_core::error::find_source::<rdkafka::error::KafkaError>(&e).is_some(),
+                    "{e:?}"
+                );
+            }
             other => panic!("expected the deadline error, got {other:?}"),
         }
     }
@@ -325,15 +331,19 @@ mod permanent_codes {
             wait_until(HANG, "the run to stop", || {
                 match source.poll_events(Duration::from_millis(50)) {
                     Err(e) if e.class() == ErrorClass::Fatal => {
-                        stopped = Some(e.reason().to_owned());
+                        stopped = Some(e);
                         true
                     }
                     Ok(SourceEvent::LanesAssigned(_)) => panic!("lanes on {api:?}"),
                     _ => false,
                 }
             });
-            let reason = stopped.expect("a reason");
-            assert!(reason.contains(doing), "{api:?}: {reason}");
+            let stopped = stopped.expect("a stop");
+            assert!(stopped.reason().contains(doing), "{api:?}: {stopped}");
+            assert!(
+                spate_core::error::find_source::<rdkafka::error::KafkaError>(&stopped).is_some(),
+                "{api:?}: {stopped:?}"
+            );
         }
     }
 }

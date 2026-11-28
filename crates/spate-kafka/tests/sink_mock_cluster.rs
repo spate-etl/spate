@@ -385,6 +385,10 @@ async fn probe_verifies_topic_and_fails_fast_on_unknown_topic() {
         .expect_err("unknown topic must fail the probe");
     assert_eq!(err.class(), ErrorClass::Fatal, "unknown topic is fatal");
     assert!(err.reason().contains("topic"), "actionable: {err}");
+    assert_eq!(
+        spate_core::error::find_source::<rdkafka::error::RDKafkaErrorCode>(&err),
+        Some(&rdkafka::error::RDKafkaErrorCode::UnknownTopicOrPartition)
+    );
 }
 
 /// A topic that reports no partitions yet fails the probe as retryable.

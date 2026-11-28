@@ -576,6 +576,24 @@ mod tests {
         assert_eq!(classify_poll_error(&err, true, None), ErrorClass::Fatal);
     }
 
+    /// Pins that a poll error's reason holds the prefix and the callback's
+    /// text, and that the client's error is the source and prints once.
+    #[test]
+    fn a_poll_error_carries_the_client_error_once() {
+        let err = KafkaError::MessageConsumption(C::BrokerTransportFailure);
+        let error = poll_error("consumer poll", &err, true, Some("Connection refused"));
+        assert_eq!(error.reason(), "consumer poll: Connection refused");
+        assert_eq!(
+            spate_core::error::find_source::<KafkaError>(&error),
+            Some(&err)
+        );
+        assert_eq!(
+            spate_core::error::chain(&error),
+            "source error (Retryable): consumer poll: Connection refused: Message consumption \
+             error: BrokerTransportFailure (Local: Broker transport failure)"
+        );
+    }
+
     /// A poll reason carries the callback text when known, and only an
     /// unreadable or undecompressable batch adds a note.
     #[test]

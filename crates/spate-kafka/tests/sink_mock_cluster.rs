@@ -302,6 +302,10 @@ async fn a_write_to_a_missing_topic_fails() {
         spate_core::error::chain(&second).contains("Unknown topic"),
         "second: {second}"
     );
+    assert!(
+        spate_core::error::find_source::<rdkafka::error::KafkaError>(&second).is_some(),
+        "{second:?}"
+    );
 }
 
 /// A send librdkafka refuses because it knows the topic is missing fails the

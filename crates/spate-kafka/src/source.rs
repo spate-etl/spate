@@ -7270,6 +7270,42 @@ mod tests {
             }
         }
 
+        /// Pins that a consumer error carries the client's error and that
+        /// neither it nor the lines logged while polling show a configured
+        /// password.
+        #[test]
+        fn a_consumer_error_carries_no_configured_password() {
+            let mut cfg = test_config();
+            for (key, value) in [
+                ("security.protocol", "sasl_plaintext"),
+                ("sasl.mechanism", "PLAIN"),
+                ("sasl.username", "spate"),
+                ("sasl.password", "hunter2"),
+            ] {
+                cfg.rdkafka.insert(key.to_owned(), value.to_owned());
+            }
+            let mut failed = None;
+            let lines = spate_test::capture_logs(tracing::Level::DEBUG, || {
+                let (mut source, _clock) = opened_unassigned(cfg, 1);
+                spate_test::wait_until(HANG, "a consumer error", || {
+                    failed = source.poll_events(Duration::from_millis(50)).err();
+                    failed.is_some()
+                });
+            });
+            let failed = failed.expect("set by the wait");
+            assert!(
+                spate_core::error::find_source::<rdkafka::error::KafkaError>(&failed).is_some(),
+                "{failed:?}"
+            );
+            for shown in [spate_core::error::chain(&failed), format!("{failed:?}")] {
+                assert!(!shown.contains("hunter2"), "{shown}");
+            }
+            assert!(!lines.is_empty());
+            for line in &lines {
+                assert!(!line.contains("hunter2"), "{line}");
+            }
+        }
+
         /// The deadline error gives the last consumer error's age as time
         /// before the error is reported, which holds for an error recorded
         /// after the deadline passed.

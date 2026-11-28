@@ -63,7 +63,7 @@ pub(crate) struct AdminError {
     /// What failed, beyond the read under way; empty when `cause` says it.
     pub(crate) message: String,
     /// The client's error.
-    pub(crate) cause: Option<KafkaError>,
+    pub(crate) cause: Option<Box<KafkaError>>,
     /// The checks' bound, when a metadata read ended at its deadline past it.
     pub(crate) bound: Option<Duration>,
 }
@@ -184,7 +184,7 @@ fn next_slice(code: RDKafkaErrorCode, left: Duration) -> Next {
 fn admin_error(e: &KafkaError) -> AdminError {
     let code = e.rdkafka_error_code().unwrap_or(RDKafkaErrorCode::Fail);
     AdminError {
-        cause: Some(e.clone()),
+        cause: Some(Box::new(e.clone())),
         ..AdminError::new(code, "")
     }
 }
@@ -359,7 +359,7 @@ fn connect_error(admin: &dyn TopicAdmin, doing: &str, e: &AdminError) -> Connect
     };
     let error = ConnectError::from_class(COMPONENT, class, reason);
     match &e.cause {
-        Some(cause) => error.with_source(cause.clone()),
+        Some(cause) => error.with_source((**cause).clone()),
         None => error,
     }
 }

@@ -862,6 +862,10 @@ fn a_corrupt_batch_stops_the_feed() {
     });
     let error = error.unwrap();
     assert!(
+        spate_core::error::find_source::<rdkafka::error::KafkaError>(&error).is_some(),
+        "{error:?}"
+    );
+    assert!(
         spate_core::error::chain(&error).contains("Bad message"),
         "{error}"
     );

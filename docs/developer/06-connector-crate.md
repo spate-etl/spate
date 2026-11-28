@@ -140,8 +140,6 @@ A meaning that belongs to one role, such as `NotReady` on a deserializer, stays 
 
 **Departs:**
 
-- The Kafka connector does not attach its client's error to a run-time error yet ([#2431](https://github.com/spate-etl/spate/issues/2431)).
-  Until it does, it keeps the client error's text in the reason.
 - The ClickHouse sink attaches the client's error with the server's reply unbounded in its `Display` and `Debug` ([#2463](https://github.com/spate-etl/spate/issues/2463)).
 
 **Checked by:** review.

@@ -296,7 +296,7 @@ fn connect_on(brokers: &str, work: &str) -> Result<KafkaFeed, ConnectError> {
 
 fn refusal(connected: Result<KafkaFeed, ConnectError>) -> String {
     match connected {
-        Err(e) if e.kind() == ConnectErrorKind::Refused => e.reason().to_owned(),
+        Err(e) if e.kind() == ConnectErrorKind::Refused => spate_core::error::chain(&e),
         other => panic!("expected a refusal, got {other:?}"),
     }
 }

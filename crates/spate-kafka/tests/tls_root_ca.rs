@@ -137,7 +137,7 @@ fn verification_fails(
     let err = failed.expect("failed");
     assert_eq!(err.class(), ErrorClass::Fatal, "{err}");
     assert!(
-        err.to_string().contains("certificate verify failed"),
+        spate_core::error::chain(&err).contains("certificate verify failed"),
         "{err}"
     );
 }

@@ -112,9 +112,9 @@ async fn a_replica_that_pins_deduplication_off_fails_the_build() {
         ),
         "{err:?}"
     );
-    let msg = err.reason();
+    let msg = spate_core::error::chain(&err);
     let prefix = format!(
-        "sink.clickhouse: replica {} failed the settings check: ",
+        "the ClickHouse sink cannot start: sink.clickhouse: replica {} failed the settings check: ",
         srv.url
     );
     assert!(msg.starts_with(&prefix), "{msg}");
@@ -174,7 +174,8 @@ async fn a_refused_setting_fails_the_build() {
             ),
             "{err:?}"
         );
-        assert!(err.to_string().contains(code), "{setting}: {err}");
+        let shown = spate_core::error::chain(&err);
+        assert!(shown.contains(code), "{setting}: {shown}");
     }
 }
 

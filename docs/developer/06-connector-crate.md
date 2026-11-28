@@ -77,6 +77,10 @@ Its `tls` field is a `spate::tls::TlsSection`, and spate-s3 exports no `TlsSecti
 
 The connector also exports the items of a crate that exists only to serve it, as spate-clickhouse exports the `ClickHouseRow` derive from spate-clickhouse-derive.
 
+Keep the crate's modules private, so each type has one path.
+A module a user names in an attribute stays public, as `spate_clickhouse::serde` does for `#[serde(with = "spate_clickhouse::serde::ipv4")]`.
+A `#[doc(hidden)]` module that serves tests or benches, such as `testing`, is not part of this surface.
+
 **Why:** a user then reaches every type a connector declares through the connector's root, such as `spate::s3::`.
 The connector's name on each nested type keeps two roots from colliding.
 Two connectors that re-export one shared type make an application that imports it from both fail to compile.
@@ -84,9 +88,7 @@ The type's own crate already reaches it from every connector.
 
 **Follow:** [`crates/spate-s3/src/lib.rs`](repo:crates/spate-s3/src/lib.rs).
 
-**Departs:** `KafkaFeed`, `KafkaFeedPublisher`, `KafkaEndpoint`, `KafkaCompression`, and `ClickHouseShardSection`, each reachable only through a submodule ([#1603](https://github.com/spate-etl/spate/issues/1603)).
-
-**Checked by:** review.
+**Checked by:** the `unreachable_pub` and `unnameable_types` lints for a public type left in a private module, and review for a public module.
 
 ### Build each role through a fallible `new` and `from_component_config`
 
@@ -341,7 +343,7 @@ When the backend is faster for some data and slower for other data, each compone
 
 **Follow:** [`crates/spate-clickhouse/Cargo.toml`](repo:crates/spate-clickhouse/Cargo.toml).
 
-**Departs:** spate-datagen's `avro`, which turns on `apache-avro` ([#1603](https://github.com/spate-etl/spate/issues/1603)), and the `spate` crate's `json-simd` and `kafka-json-simd`, which expose each crate's `simd-json` feature under the names they shipped with ([#2321](https://github.com/spate-etl/spate/issues/2321#issuecomment-7063720478)).
+**Departs:** the `spate` crate's `json-simd` and `kafka-json-simd`, which expose each crate's `simd-json` feature under the names they shipped with ([#2321](https://github.com/spate-etl/spate/issues/2321#issuecomment-7063720478)).
 
 **Checked by:** review.
 

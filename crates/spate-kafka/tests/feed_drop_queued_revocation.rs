@@ -8,7 +8,7 @@ mod support;
 use rdkafka::types::RDKafkaApiKey;
 use spate_core::feed::Feed as _;
 use spate_core::task::spawn_thread;
-use spate_kafka::feed::KafkaFeed;
+use spate_kafka::KafkaFeed;
 use spate_test::{HANG, wait_until};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::Duration;

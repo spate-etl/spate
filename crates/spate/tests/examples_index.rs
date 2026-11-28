@@ -130,8 +130,8 @@ the generator sets as each record's key: a payment and a refund carry only the
 `order_id` of the order they settle, so that is the only field all three share
 and the only one that can colocate them on a shard.
 
-The types are `spate_datagen::storefront`, so an example and your own code can
-share them.
+The types are at the crate root, such as `spate_datagen::StorefrontEvent`, so an
+example and your own code can share them.
 
 "#;
 

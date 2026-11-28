@@ -93,7 +93,7 @@ required-features = ["kafka", "clickhouse", "avro"]
 
 [[test]]
 name = "e2e_examples"
-required-features = ["kafka", "clickhouse", "avro", "datagen-avro", "s3", "json", "sqs"]
+required-features = ["kafka", "clickhouse", "avro", "datagen-apache-avro", "s3", "json", "sqs"]
 
 [[example]]
 name = "memory_pipeline"
@@ -158,7 +158,7 @@ required-features = ["clickhouse"]
 
 [[example]]
 name = "clickhouse_load"
-required-features = ["datagen-avro", "avro", "clickhouse"]
+required-features = ["datagen-apache-avro", "avro", "clickhouse"]
 
 [[example]]
 name = "json_skip_bad_records"
@@ -195,7 +195,7 @@ clickhouse = ["dep:spate-clickhouse"]
 s3 = ["dep:spate-s3"]
 sqs = ["dep:spate-sqs"]
 datagen = ["dep:spate-datagen"]
-datagen-avro = ["datagen", "spate-datagen/avro"]
+datagen-apache-avro = ["datagen", "spate-datagen/apache-avro"]
 # `spate-test-support/kafka-tls` reaches test builds only: packaging drops a
 # dev-dependency's feature.
 kafka-tls = ["kafka", "spate-kafka/tls", "spate-test-support/kafka-tls"]

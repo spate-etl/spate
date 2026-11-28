@@ -48,7 +48,7 @@ source:
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `dataset` | string | `storefront` | The built-in model to generate. `storefront` is the only value. |
-| `encoding` | string | `json` | Payload wire format: `json`, or `avro` under the `datagen-avro` facade feature (`avro` on the crate). |
+| `encoding` | string | `json` | Payload wire format: `json`, or `avro` under the `datagen-apache-avro` facade feature (`apache-avro` on the crate). |
 | `partitions` | int | `4` | Lanes, and therefore the partitions the pipeline sees. Each owns a disjoint slice of the order-id space, so changing it reshuffles which lane mints which order. Between 1 and 1024. |
 | `seed` | int | `0` | Seed of the whole stream. Each lane derives its own from it. |
 | `tick_interval` | duration | `100ms` | How often a lane releases a batch. `0s` means unthrottled — generate as fast as the pipeline consumes. |
@@ -85,8 +85,8 @@ Under `encoding: avro` the same three records are a bare datum against a
 top-level union, selected by branch index. There is no `type` field, and
 neither encoding derives from the other. The schema a downstream reader is
 pinned to is `spate_datagen::EVENT_SCHEMA_JSON`, also reachable as
-`DatagenSource::avro_schema()`. The Rust types for both encodings are
-`spate_datagen::storefront`.
+`DatagenSource::avro_schema()`. The Rust types for both encodings are at the
+crate root, starting from `spate_datagen::StorefrontEvent`.
 
 `region` and `sku` are drawn from fixed tables (5 regions, a 32-entry catalog)
 and `customer_id` from a fixed space of 1024 ids, all uniformly. That bounds

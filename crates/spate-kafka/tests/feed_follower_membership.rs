@@ -12,7 +12,7 @@
 mod support;
 
 use spate_core::feed::{Feed, Unit, wake_channel};
-use spate_kafka::feed::KafkaFeed;
+use spate_kafka::KafkaFeed;
 use spate_test::{HANG, LogCapture, wait_for_value, wait_until};
 use spate_test_support::SingleBroker;
 use std::time::{Duration, Instant};

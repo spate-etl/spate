@@ -21,7 +21,7 @@ async fn make_table(admin: &clickhouse::Client, table: &str) {
         .expect("create table");
 }
 
-async fn sink_for_table(url: &str, table: &str) -> config::ClickHouseSink {
+async fn sink_for_table(url: &str, table: &str) -> ClickHouseSink {
     let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
         "table: {table}\nshards:\n  - replicas: [\"{url}\"]\n{SERVER_CREDENTIALS}"
     ))

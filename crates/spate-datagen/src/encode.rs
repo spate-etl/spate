@@ -20,7 +20,7 @@ pub(crate) enum Encoder {
     Json,
     /// One bare Avro datum per payload, against the parsed
     /// [`EVENT_SCHEMA_JSON`](crate::EVENT_SCHEMA_JSON).
-    #[cfg(feature = "avro")]
+    #[cfg(feature = "apache-avro")]
     Avro(Box<apache_avro::Schema>),
 }
 
@@ -30,7 +30,7 @@ impl Encoder {
     pub(crate) fn new(encoding: DatagenEncoding) -> Result<Encoder, SourceError> {
         match encoding {
             DatagenEncoding::Json => Ok(Encoder::Json),
-            #[cfg(feature = "avro")]
+            #[cfg(feature = "apache-avro")]
             DatagenEncoding::Avro => {
                 let schema =
                     apache_avro::Schema::parse_str(crate::EVENT_SCHEMA_JSON).map_err(|e| {
@@ -40,7 +40,7 @@ impl Encoder {
             }
             // Unreachable through `DatagenSource::new`, whose `validate`
             // refuses this combination first. This arm answers a direct call.
-            #[cfg(not(feature = "avro"))]
+            #[cfg(not(feature = "apache-avro"))]
             DatagenEncoding::Avro => Err(SourceError::fatal(
                 crate::config::avro_feature_off().to_string(),
             )),
@@ -63,7 +63,7 @@ impl Encoder {
             // writer API is fallible.
             Encoder::Json => serde_json::to_writer(&mut *out, event)
                 .map_err(|e| format!("encoding a datagen event as JSON: {e}")),
-            #[cfg(feature = "avro")]
+            #[cfg(feature = "apache-avro")]
             Encoder::Avro(schema) => {
                 // The built-in schema defines its four records inline and
                 // carries no `Schema::Ref`, so the resolution map is empty.
@@ -90,10 +90,10 @@ impl Encoder {
 /// they follow the union order in
 /// [`EVENT_SCHEMA_JSON`](crate::EVENT_SCHEMA_JSON) and cannot be reordered
 /// independently of it.
-#[cfg(feature = "avro")]
+#[cfg(feature = "apache-avro")]
 struct AvroDatum<'a>(&'a StorefrontEvent);
 
-#[cfg(feature = "avro")]
+#[cfg(feature = "apache-avro")]
 impl serde::Serialize for AvroDatum<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         const NAME: &str = "StorefrontEvent";
@@ -118,24 +118,24 @@ impl serde::Serialize for AvroDatum<'_> {
 /// the declared type, and refuses a value the declared type cannot carry
 /// rather than wrapping it. The field order and names are the record's own;
 /// only the numeric types differ.
-#[cfg(feature = "avro")]
+#[cfg(feature = "apache-avro")]
 struct AvroRecord<'a, T>(&'a T);
 
 /// `v` as the Avro `int` the schema declares.
-#[cfg(feature = "avro")]
+#[cfg(feature = "apache-avro")]
 fn avro_int<E: serde::ser::Error>(field: &str, v: u32) -> Result<i32, E> {
     i32::try_from(v)
         .map_err(|_| E::custom(format!("{field} exceeds the Avro int the schema declares")))
 }
 
 /// `v` as the Avro `long` the schema declares.
-#[cfg(feature = "avro")]
+#[cfg(feature = "apache-avro")]
 fn avro_long<E: serde::ser::Error>(field: &str, v: u64) -> Result<i64, E> {
     i64::try_from(v)
         .map_err(|_| E::custom(format!("{field} exceeds the Avro long the schema declares")))
 }
 
-#[cfg(feature = "avro")]
+#[cfg(feature = "apache-avro")]
 impl serde::Serialize for AvroRecord<'_, crate::events::OrderPlaced> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
@@ -151,10 +151,10 @@ impl serde::Serialize for AvroRecord<'_, crate::events::OrderPlaced> {
 }
 
 /// The `lines` array, each element in the declared numeric types.
-#[cfg(feature = "avro")]
+#[cfg(feature = "apache-avro")]
 struct AvroLines<'a>(&'a [crate::events::OrderLine]);
 
-#[cfg(feature = "avro")]
+#[cfg(feature = "apache-avro")]
 impl serde::Serialize for AvroLines<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeSeq;
@@ -166,7 +166,7 @@ impl serde::Serialize for AvroLines<'_> {
     }
 }
 
-#[cfg(feature = "avro")]
+#[cfg(feature = "apache-avro")]
 impl serde::Serialize for AvroRecord<'_, crate::events::OrderLine> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
@@ -179,7 +179,7 @@ impl serde::Serialize for AvroRecord<'_, crate::events::OrderLine> {
     }
 }
 
-#[cfg(feature = "avro")]
+#[cfg(feature = "apache-avro")]
 impl serde::Serialize for AvroRecord<'_, crate::events::PaymentCaptured> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
@@ -191,7 +191,7 @@ impl serde::Serialize for AvroRecord<'_, crate::events::PaymentCaptured> {
     }
 }
 
-#[cfg(feature = "avro")]
+#[cfg(feature = "apache-avro")]
 impl serde::Serialize for AvroRecord<'_, crate::events::RefundIssued> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
@@ -213,9 +213,9 @@ mod tests {
 
     /// Every encoding this build can resolve, so a property asserted of "the
     /// encoder" is asserted of each of them.
-    #[cfg(feature = "avro")]
+    #[cfg(feature = "apache-avro")]
     const ENCODINGS: [DatagenEncoding; 2] = [DatagenEncoding::Json, DatagenEncoding::Avro];
-    #[cfg(not(feature = "avro"))]
+    #[cfg(not(feature = "apache-avro"))]
     const ENCODINGS: [DatagenEncoding; 1] = [DatagenEncoding::Json];
 
     fn events(count: usize) -> Vec<StorefrontEvent> {
@@ -310,7 +310,7 @@ mod tests {
     /// carrying the wrong value, which is what the assertions here cover: two
     /// fields of the same Avro type transposed, or one zeroed, fails on this
     /// test rather than on a consumer.
-    #[cfg(feature = "avro")]
+    #[cfg(feature = "apache-avro")]
     #[test]
     #[expect(deprecated, reason = "fixtures call the datum free functions directly")]
     fn every_avro_datum_reads_back_field_for_field() {
@@ -387,7 +387,7 @@ mod tests {
     /// The datum bytes, pinned. Decoding proves the value survives a
     /// round trip through this build; this holds the wire format itself
     /// steady, including across a change in how `apache-avro` encodes.
-    #[cfg(feature = "avro")]
+    #[cfg(feature = "apache-avro")]
     #[test]
     fn the_avro_wire_format_is_pinned_across_builds() {
         let encoder = Encoder::new(DatagenEncoding::Avro).unwrap();
@@ -405,22 +405,22 @@ mod tests {
         );
     }
 
-    #[cfg(not(feature = "avro"))]
+    #[cfg(not(feature = "apache-avro"))]
     #[test]
     fn avro_without_the_feature_is_refused_rather_than_silently_emitting_json() {
         let err = Encoder::new(DatagenEncoding::Avro).unwrap_err();
         assert_eq!(err.class(), ErrorClass::Fatal, "{err}");
         assert_eq!(
             err.reason(),
-            "source.datagen.encoding: avro needs spate-datagen's `avro` feature (the \
-             `datagen-avro` feature on the spate facade); it is off in this build"
+            "source.datagen.encoding: avro needs spate-datagen's `apache-avro` feature (the \
+             `datagen-apache-avro` feature on the spate facade); it is off in this build"
         );
         assert_eq!(err.reason(), crate::config::avro_feature_off().to_string());
     }
 
     /// The generator stays far below this value, so only a hand-built event
     /// reaches the failure.
-    #[cfg(feature = "avro")]
+    #[cfg(feature = "apache-avro")]
     #[test]
     fn a_failed_encode_is_fatal_and_leaves_the_buffer_as_it_was_found() {
         let encoder = Encoder::new(DatagenEncoding::Avro).unwrap();

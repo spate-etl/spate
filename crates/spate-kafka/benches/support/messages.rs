@@ -35,7 +35,7 @@ use serde::Serialize;
 use spate_core::deser::Owned;
 use spate_core::error::SinkError;
 use spate_core::record::Record;
-use spate_kafka::sink::{KafkaMessage, MessageEncoder};
+use spate_kafka::{KafkaMessage, MessageEncoder};
 
 /// Records per case.
 ///

@@ -48,7 +48,7 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use spate::deser::BytesPassthrough;
-use spate::kafka::sink::KafkaBytesEncoder;
+use spate::kafka::KafkaBytesEncoder;
 use spate::kafka::{self, KafkaSource, KafkaSourceConfig};
 use spate::prelude::*;
 use std::path::Path;

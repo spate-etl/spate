@@ -8,8 +8,8 @@ keeps no durable progress.
 ## Enable
 
 Turn on feature `datagen` on the [`spate`](https://crates.io/crates/spate)
-facade, or `datagen-avro` for Avro payloads. The facade README has the Cargo
-snippet.
+facade, or `datagen-apache-avro` for Avro payloads. The facade README has the
+Cargo snippet.
 
 ## Configuration
 
@@ -21,7 +21,7 @@ rejected.
 source:
   datagen:
     dataset: storefront      # the built-in model, and the only one
-    encoding: json           # json | avro (avro needs feature `datagen-avro`)
+    encoding: json           # json | avro (avro needs feature `datagen-apache-avro`)
     partitions: 4            # lanes, and therefore framework partitions
     seed: 0                  # lane i derives its own stream from this
     tick_interval: 100ms     # per-lane release cadence; 0s = unthrottled
@@ -137,8 +137,8 @@ bounded case instead.
 ## Dependencies
 
 Beside `spate-core`: `serde`, `serde_json`, `humantime-serde` and `tracing`,
-with `apache-avro` behind the optional `avro` feature. The facade's
-`datagen-avro` turns that feature on. The random generator is a hand-rolled
+with `apache-avro` behind the optional `apache-avro` feature. The facade's
+`datagen-apache-avro` turns that feature on. The random generator is a hand-rolled
 SplitMix64, so the crate takes no direct dependency on a random-number crate.
 
 ## Related

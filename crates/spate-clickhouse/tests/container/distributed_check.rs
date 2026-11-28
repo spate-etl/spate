@@ -17,7 +17,7 @@
 
 use super::*;
 use spate_clickhouse::ClickHouseSinkBuilder;
-use spate_clickhouse::config::ClickHouseSinkConfig;
+use spate_clickhouse::ClickHouseSinkConfig;
 use spate_clickhouse::{ClickHouseDistributedRouter, ShardKey};
 use spate_core::deser::Owned;
 
@@ -39,7 +39,7 @@ async fn checked_sink(
     url: &str,
     cluster: &str,
     dist_table: &str,
-) -> Result<config::ClickHouseSink, ConnectError> {
+) -> Result<ClickHouseSink, ConnectError> {
     let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
         r#"
 table: orders

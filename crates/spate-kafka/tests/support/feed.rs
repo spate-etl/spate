@@ -18,7 +18,7 @@ use spate_core::feed::{
 };
 use spate_json::JsonLinesFramer;
 use spate_kafka::KafkaFeedConfig;
-use spate_kafka::feed::{KafkaFeed, KafkaFeedPublisher};
+use spate_kafka::{KafkaFeed, KafkaFeedPublisher};
 use spate_s3::S3Source;
 use spate_test::{HANG, SinkScript, WriteOutcome, wait_until};
 use std::path::{Path, PathBuf};

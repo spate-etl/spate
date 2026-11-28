@@ -832,7 +832,7 @@ mod silent_coordinator {
             .enable_all()
             .build()
             .expect("io");
-        let feed = spate_kafka::feed::KafkaFeed::connect(
+        let feed = spate_kafka::KafkaFeed::connect(
             spate_kafka::KafkaFeedConfig::from_section(&section).unwrap(),
             io.handle(),
         )

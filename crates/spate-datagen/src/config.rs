@@ -34,8 +34,8 @@ pub(crate) const COMPONENT_TYPE: &str = "datagen";
 pub(crate) fn avro_feature_off() -> ConfigError {
     SectionPath::source(COMPONENT_TYPE).invalid(
         "encoding",
-        "avro needs spate-datagen's `avro` feature (the `datagen-avro` feature on the spate \
-         facade); it is off in this build",
+        "avro needs spate-datagen's `apache-avro` feature (the `datagen-apache-avro` feature on \
+         the spate facade); it is off in this build",
     )
 }
 
@@ -63,8 +63,8 @@ fn default_epoch_ms() -> i64 {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum DatagenDataset {
-    /// Orders, payments and refunds over a small catalog, the model in
-    /// [`crate::storefront`].
+    /// Orders, payments and refunds over a small catalog, the model of
+    /// [`StorefrontEvent`](crate::StorefrontEvent).
     #[default]
     Storefront,
 }
@@ -79,7 +79,7 @@ pub enum DatagenEncoding {
     Json,
     /// One bare Avro datum per payload, matching
     /// [`EVENT_SCHEMA_JSON`](crate::EVENT_SCHEMA_JSON). Needs this crate's
-    /// `avro` feature; without it the value is rejected at load time.
+    /// `apache-avro` feature; without it the value is rejected at load time.
     Avro,
 }
 
@@ -227,7 +227,7 @@ impl DatagenSourceConfig {
                 ));
             }
         }
-        if self.encoding == DatagenEncoding::Avro && !cfg!(feature = "avro") {
+        if self.encoding == DatagenEncoding::Avro && !cfg!(feature = "apache-avro") {
             return Err(avro_feature_off());
         }
         Ok(())
@@ -372,14 +372,14 @@ mod tests {
                     .to_owned(),
             ),
         ];
-        if !cfg!(feature = "avro") {
+        if !cfg!(feature = "apache-avro") {
             cases.push((
                 DatagenSourceConfig {
                     encoding: DatagenEncoding::Avro,
                     ..DatagenSourceConfig::default()
                 },
-                "source.datagen.encoding: avro needs spate-datagen's `avro` feature (the \
-                 `datagen-avro` feature on the spate facade); it is off in this build"
+                "source.datagen.encoding: avro needs spate-datagen's `apache-avro` feature (the \
+                 `datagen-apache-avro` feature on the spate facade); it is off in this build"
                     .to_owned(),
             ));
         }
@@ -447,7 +447,7 @@ mod tests {
     #[test]
     fn avro_is_accepted_only_when_the_feature_is_on() {
         let parsed = DatagenSourceConfig::from_component_config(&section("  encoding: avro\n"));
-        if cfg!(feature = "avro") {
+        if cfg!(feature = "apache-avro") {
             assert_eq!(parsed.unwrap().encoding, DatagenEncoding::Avro);
         } else {
             let err = parsed.unwrap_err().to_string();

@@ -51,7 +51,7 @@
 //!
 //! ```sh
 //! SPATE_LOAD_COUNT=50000000 cargo run --release -p spate \
-//!   --features datagen-avro,avro,clickhouse --example clickhouse_load
+//!   --features datagen-apache-avro,avro,clickhouse --example clickhouse_load
 //! ```
 
 // The examples index renders these fields; see crates/spate/tests/examples_index.rs.

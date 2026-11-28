@@ -432,7 +432,7 @@ async fn parity_sink(
     shards: &[(&str, u32)],
     pw: &str,
     check: Option<&str>,
-) -> config::ClickHouseSink {
+) -> ClickHouseSink {
     try_parity_sink(table, shards, pw, check)
         .await
         .expect("schema fetch and distributed check")
@@ -444,7 +444,7 @@ async fn try_parity_sink(
     shards: &[(&str, u32)],
     pw: &str,
     check: Option<&str>,
-) -> Result<config::ClickHouseSink, ConnectError> {
+) -> Result<ClickHouseSink, ConnectError> {
     let shard_lines: String = shards
         .iter()
         .map(|(url, weight)| format!("  - replicas: [\"{url}\"]\n    weight: {weight}\n"))
@@ -468,7 +468,7 @@ async fn try_parity_sink(
 /// explode -> ClickHouse sink (record-routed by `sku`), wired to a real
 /// [`SinkPool`] so chunks flow chain -> per-shard queues -> workers ->
 /// `ClickHouseWriter` -> the servers. Returns the pool's drain report.
-async fn run_pipeline(sink: config::ClickHouseSink, payloads: &[String]) -> DrainReport {
+async fn run_pipeline(sink: ClickHouseSink, payloads: &[String]) -> DrainReport {
     const P0: PartitionId = PartitionId(0);
     const L0: LaneId = LaneId(0);
 

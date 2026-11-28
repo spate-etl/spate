@@ -278,6 +278,17 @@ impl KafkaBytesEncoder {
     }
 
     /// Passthrough with a payload-derived key.
+    ///
+    /// ```
+    /// use spate_kafka::{BytesKeyFn, KafkaBytesEncoder};
+    ///
+    /// fn first_field(payload: &[u8]) -> Option<&[u8]> {
+    ///     payload.split(|&b| b == b',').next()
+    /// }
+    ///
+    /// let key: BytesKeyFn = first_field;
+    /// let encoder = KafkaBytesEncoder::with_key_fn(key);
+    /// ```
     #[must_use]
     pub fn with_key_fn(key_fn: BytesKeyFn) -> Self {
         KafkaBytesEncoder {
@@ -340,6 +351,24 @@ impl<F: RecFamily> KafkaJsonEncoder<F> {
     }
 
     /// JSON encoding with a record-derived key.
+    ///
+    /// ```
+    /// use serde::Serialize;
+    /// use spate_core::deser::Owned;
+    /// use spate_kafka::{KafkaJsonEncoder, KeyFn};
+    ///
+    /// #[derive(Serialize)]
+    /// struct Order {
+    ///     id: String,
+    /// }
+    ///
+    /// fn order_id(order: &Order) -> Option<&[u8]> {
+    ///     Some(order.id.as_bytes())
+    /// }
+    ///
+    /// let key: KeyFn<Owned<Order>> = order_id;
+    /// let encoder = KafkaJsonEncoder::<Owned<Order>>::with_key_fn(key);
+    /// ```
     #[must_use]
     pub fn with_key_fn(key_fn: KeyFn<F>) -> Self {
         KafkaJsonEncoder {

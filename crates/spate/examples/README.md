@@ -58,8 +58,8 @@ the generator sets as each record's key: a payment and a refund carry only the
 `order_id` of the order they settle, so that is the only field all three share
 and the only one that can colocate them on a shard.
 
-The types are `spate_datagen::storefront`, so an example and your own code can
-share them.
+The types are at the crate root, such as `spate_datagen::StorefrontEvent`, so an
+example and your own code can share them.
 
 ## 1. Getting started
 
@@ -102,7 +102,7 @@ What the pipeline tells you, and what it does when something breaks.
 
 | Example | What it shows | Features | Needs |
 |---|---|---|---|
-| [`clickhouse_load`](clickhouse_load.rs) | How to measure how fast a sharded ClickHouse sink takes generated rows with **datagen, Avro and ClickHouse Native** | `datagen-avro,avro,clickhouse` | ClickHouse |
+| [`clickhouse_load`](clickhouse_load.rs) | How to measure how fast a sharded ClickHouse sink takes generated rows with **datagen, Avro and ClickHouse Native** | `datagen-apache-avro,avro,clickhouse` | ClickHouse |
 | [`custom_metrics`](custom_metrics.rs) | How to register your own metrics beside the framework's with **the Meter API** | — | nothing |
 | [`instrumented_operator`](instrumented_operator.rs) | How to count what an operator you wrote is doing with **the Meter API** | — | nothing |
 | [`sink_failures`](sink_failures.rs) | How to see what a failing sink does to the watermark with **no infrastructure** | — | nothing |

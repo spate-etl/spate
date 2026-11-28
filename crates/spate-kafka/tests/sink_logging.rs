@@ -10,7 +10,7 @@ mod sink;
 use mock::MockKafka;
 use sink::sealed;
 use spate_core::sink::ShardWriter;
-use spate_kafka::sink::{KafkaSink, KafkaSinkConfig};
+use spate_kafka::{KafkaSink, KafkaSinkConfig};
 use spate_test::LogCapture;
 use std::time::Duration;
 

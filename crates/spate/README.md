@@ -48,8 +48,8 @@ connector and never resolves `rdkafka` into its lockfile.
 A feed carries work units to a source. The S3 source reads its work from a feed,
 and a pipeline with an S3 source and no `feed:` section fails to start. The
 datagen source generates synthetic storefront events with no infrastructure
-behind it, and keeps no durable progress. `datagen-avro` lets the source emit
-Avro payloads, and implies `datagen`.
+behind it, and keeps no durable progress. `datagen-apache-avro` lets the source
+emit Avro payloads, and implies `datagen`.
 
 Other features refine one connector, such as `kafka-tls` for TLS and SASL to
 Kafka. The [API reference on docs.rs](https://docs.rs/spate) lists every feature

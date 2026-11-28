@@ -1,20 +1,5 @@
-//! Distributed-parity shard routing: place each record on the same shard a
-//! ClickHouse `Distributed` table with sharding expression
-//! `xxHash64(<key column>)` would.
-//!
-//! Inserting directly into shard-local tables is this sink's whole design;
-//! [`ClickHouseDistributedRouter`] is what lets SELECTs through a `Distributed`
-//! table still prune shards (`optimize_skip_unused_shards=1`). It reproduces
-//! the engine's placement of `xxHash64(key) % sum(weights)`, with the remainder
-//! mapped to consecutive half-open weight intervals in **config order** (weights
-//! `[9, 10]` → shard 0 owns `[0, 9)`, shard 1 owns `[9, 19)`).
-//!
-//! **Ordering contract (documented, not verifiable by the framework):**
-//! `shards[i]` in the sink config must be the cluster's `shard_num = i + 1`,
-//! the same order as the `remote_servers` entry the Distributed DDL
-//! names. Weights must match the cluster's `<weight>`s. The opt-in
-//! `distributed_check` config block verifies counts, weights, and the
-//! sharding expression at startup; the ordering itself is on the operator.
+//! Distributed-parity shard routing. [`ClickHouseDistributedRouter`]'s
+//! rustdoc states the algorithm and the ordering contract.
 
 use spate_core::config::ConfigError;
 use spate_core::deser::RecFamily;
@@ -90,8 +75,21 @@ pub enum ShardKey<'a> {
 pub type KeyExtractor<F> = for<'a, 'buf> fn(&'a <F as RecFamily>::Rec<'buf>) -> ShardKey<'a>;
 
 /// Routes records to shards exactly as a ClickHouse `Distributed` table
-/// with sharding expression `xxHash64(<key column>)` would (see the
-/// [module docs](self) for the algorithm and the ordering contract).
+/// with sharding expression `xxHash64(<key column>)` would.
+///
+/// Inserting directly into shard-local tables is this sink's whole design,
+/// and this router is what lets SELECTs through a `Distributed` table still
+/// prune shards (`optimize_skip_unused_shards=1`). It reproduces the engine's
+/// placement of `xxHash64(key) % sum(weights)`, with the remainder mapped to
+/// consecutive half-open weight intervals in **config order** (weights
+/// `[9, 10]` → shard 0 owns `[0, 9)`, shard 1 owns `[9, 19)`).
+///
+/// **Ordering contract (documented, not verifiable by the framework):**
+/// `shards[i]` in the sink config must be the cluster's `shard_num = i + 1`,
+/// the same order as the `remote_servers` entry the Distributed DDL
+/// names. Weights must match the cluster's `<weight>`s. The opt-in
+/// `distributed_check` config block verifies counts, weights, and the
+/// sharding expression at startup; the ordering itself is on the operator.
 ///
 /// Construct via [`ClickHouseSink::router`](crate::ClickHouseSink::router)
 /// so weights come from the validated config and cannot disagree with the

@@ -27,12 +27,7 @@ fn settings(format: &str, compression: &str) -> String {
 /// `chunks` of `rows`, each encoded in the sink's format as one frame, then
 /// coded by one instance of the codec for `compression`, as one chain seals
 /// and codes its chunks in turn.
-fn coded<T>(
-    sink: &config::ClickHouseSink,
-    compression: &str,
-    chunks: &[&[T]],
-    token: &str,
-) -> SealedBatch
+fn coded<T>(sink: &ClickHouseSink, compression: &str, chunks: &[&[T]], token: &str) -> SealedBatch
 where
     T: Serialize + Clone + Send + 'static,
 {

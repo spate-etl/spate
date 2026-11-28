@@ -64,7 +64,7 @@
 //! `weight`s. The opt-in `distributed_check` config block verifies shard
 //! count, weights, and the DDL's sharding expression in
 //! [`ClickHouseSinkBuilder::connect`]; the ordering itself it can only warn
-//! about. See [`router`] for the algorithm.
+//! about. [`ClickHouseDistributedRouter`] states the algorithm.
 //!
 //! # Column order is the wire contract
 //!
@@ -234,19 +234,20 @@
 extern crate self as spate_clickhouse;
 
 mod codec;
-pub mod config;
+mod config;
 mod distributed;
 // `native` and `rowbinary` items are `pub` for the `testing` re-export, and
-// unreachable from outside the crate without it.
+// unreachable from outside the crate without it. Without it, `RowBinaryError`
+// is also reachable through a private serializer's `Error` but has no name.
 #[cfg_attr(not(feature = "testing"), allow(unreachable_pub))]
 mod encoder;
 mod error;
 mod http;
 #[cfg_attr(not(feature = "testing"), allow(unreachable_pub))]
 mod native;
-pub mod router;
+mod router;
 mod row;
-#[cfg_attr(not(feature = "testing"), allow(unreachable_pub))]
+#[cfg_attr(not(feature = "testing"), allow(unreachable_pub, unnameable_types))]
 mod rowbinary;
 mod schema;
 pub mod serde;
@@ -261,8 +262,8 @@ mod types;
 mod writer;
 
 pub use config::{
-    ClickHouseCompression, ClickHouseDistributedCheckSection, ClickHouseFormat, ClickHouseSink,
-    ClickHouseSinkBuilder, ClickHouseSinkConfig,
+    ClickHouseCompression, ClickHouseDistributedCheckSection, ClickHouseFormat,
+    ClickHouseShardSection, ClickHouseSink, ClickHouseSinkBuilder, ClickHouseSinkConfig,
 };
 pub use distributed::DistributedCheckError;
 pub use encoder::ClickHouseFormatEncoder;

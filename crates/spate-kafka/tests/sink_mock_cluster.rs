@@ -28,7 +28,7 @@ use spate_core::pipeline::{Pipeline, RuntimeOptions};
 use spate_core::record::{PartitionId, Record};
 use spate_core::sink::{SealedBatch, ShardWriter, SinkMetricsCtx};
 use spate_core::source::LaneId;
-use spate_kafka::sink::{KafkaEncoder, KafkaMessage, KafkaSink, KafkaSinkConfig, MessageEncoder};
+use spate_kafka::{KafkaEncoder, KafkaMessage, KafkaSink, KafkaSinkConfig, MessageEncoder};
 use spate_test::{
     HANG, PipelineRun, memory_source, metric_series, passthrough_runtime, unique_name, wait_until,
 };

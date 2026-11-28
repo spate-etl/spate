@@ -104,7 +104,7 @@ async fn create_null_and_mv(admin: &clickhouse::Client) {
 
 /// A sink pointed at the Null landing table, with MV dedup enabled so the
 /// per-batch token reaches the AggregatingMergeTree target.
-async fn null_sink(url: &str) -> config::ClickHouseSink {
+async fn null_sink(url: &str) -> ClickHouseSink {
     sink_with::<Owned<OrderRollup>>(
         url,
         "orders_null",

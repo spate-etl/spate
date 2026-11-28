@@ -10,7 +10,7 @@ use spate_core::checkpoint::AckRef;
 use spate_core::deser::Owned;
 use spate_core::record::{PartitionId, Record, RecordMeta};
 use spate_core::sink::RowEncoder;
-use spate_kafka::sink::{KafkaBytesEncoder, KafkaEncoder, KafkaJsonEncoder, MessageEncoder};
+use spate_kafka::{KafkaBytesEncoder, KafkaEncoder, KafkaJsonEncoder, MessageEncoder};
 use std::hint::black_box;
 
 use crate::messages::{self, Article, Event, HeaderStamp, RECORDS};

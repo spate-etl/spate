@@ -778,18 +778,20 @@ impl Source for S3Source {
             self.lister_task = None;
             // Fatal whatever the class: the solo lister runs once, so a run
             // whose listing failed would never read the rest of the prefix.
-            let reason = match outcome {
+            let failure = match outcome {
                 Ok(Ok(())) => {
                     if let State::Feed(reader) = &mut self.state {
                         reader.lister_finished();
                     }
                     None
                 }
-                Ok(Err(e)) => Some(format!("the solo run's lister failed: {e}")),
-                Err(e) => Some(format!("the solo run's lister ended: {e}")),
+                Ok(Err(e)) => {
+                    Some(SourceError::fatal("the solo run's lister failed").with_source(e))
+                }
+                Err(e) => Some(SourceError::fatal("the solo run's lister ended").with_source(e)),
             };
-            if let Some(reason) = reason {
-                return Err(SourceError::fatal(reason));
+            if let Some(error) = failure {
+                return Err(error);
             }
         }
         match &mut self.state {
@@ -901,7 +903,7 @@ fn units_held(
 }
 
 fn parse(url: &str) -> Result<Url, SourceError> {
-    Url::parse(url).map_err(|e| SourceError::fatal(format!("invalid URL {url}: {e}")))
+    Url::parse(url).map_err(|e| SourceError::fatal(format!("invalid URL {url}")).with_source(e))
 }
 
 fn opts(map: &std::collections::BTreeMap<String, String>) -> Vec<(String, String)> {
@@ -2067,9 +2069,9 @@ mod tests {
     fn an_unparsable_url_is_fatal() {
         let err = parse("no scheme").unwrap_err();
         assert_eq!(err.class(), ErrorClass::Fatal, "{err}");
+        assert_eq!(err.reason(), "invalid URL no scheme", "{err}");
         assert!(
-            err.reason()
-                .starts_with("invalid URL no scheme: relative URL"),
+            spate_core::error::find_source::<url::ParseError>(&err).is_some(),
             "{err}"
         );
     }

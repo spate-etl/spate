@@ -783,9 +783,8 @@ async fn stream_object_streaming(
                             &e,
                             format!(
                                 "split {split}: reading \"{}\" failed mid-object at byte \
-                                     {delivered}: {}",
+                                     {delivered}",
                                 entry.key,
-                                crate::error::bounded_reason(&e)
                             ),
                             PoisonKind::Undecodable,
                             format!(
@@ -939,8 +938,9 @@ impl ReadBudget {
 }
 
 /// The failure of a read that cannot go on. A credentials or config failure
-/// holds for every object, so it fails the pipeline with `fatal`; any other
-/// poisons this object with `kind` and `poison`.
+/// holds for every object, so it fails the pipeline with an error whose
+/// reason is `fatal` and whose source is `e`; any other poisons this object
+/// with `kind` and `poison`.
 fn fatal_or_poison(
     e: &object_store::Error,
     fatal: String,
@@ -948,7 +948,7 @@ fn fatal_or_poison(
     poison: String,
 ) -> SplitFailure {
     if crate::error::is_pipeline_fatal(e) {
-        SplitFailure::Fatal(SourceError::fatal(fatal))
+        SplitFailure::Fatal(crate::error::store_failure(ErrorClass::Fatal, fatal, e))
     } else {
         SplitFailure::Poison(kind, poison)
     }
@@ -971,16 +971,16 @@ async fn retry_or_fail(
     counters: Option<&FetchCounters>,
 ) -> Result<(), SplitFailure> {
     if classify_store_error(e) != ErrorClass::Retryable {
-        let reason = format!(
-            "split {split}: reading \"{}\" failed at byte {delivered}: {}",
-            entry.key,
-            crate::error::bounded_reason(e)
+        let doing = format!(
+            "split {split}: reading \"{}\" failed at byte {delivered}",
+            entry.key
         );
+        let poison = format!("{doing}: {}", crate::error::bounded_reason(e));
         return Err(fatal_or_poison(
             e,
-            reason.clone(),
+            doing,
             crate::error::classify_poison(e),
-            reason,
+            poison,
         ));
     }
     budget.attempt += 1;
@@ -2854,9 +2854,12 @@ mod tests {
             panic!("PermissionDenied mid-stream must be pipeline-fatal, got: {failure}");
         };
         assert_eq!(e.class(), ErrorClass::Fatal, "{e}");
+        assert_eq!(
+            e.reason(),
+            "split s3-test: reading \"p/a\" failed mid-object at byte 4"
+        );
         assert!(
-            e.reason()
-                .starts_with("split s3-test: reading \"p/a\" failed mid-object at byte 4: "),
+            spate_core::error::find_source::<crate::error::StoreError>(&e).is_some(),
             "{e}"
         );
     }
@@ -2944,7 +2947,10 @@ mod tests {
         let Some(ChunkMsg::LaneFailed(SplitFailure::Fatal(e))) = msgs.into_iter().last() else {
             panic!("expected a pipeline-fatal lane failure");
         };
-        assert!(e.to_string().contains("HandshakeFailure"), "{e}");
+        assert!(
+            spate_core::error::chain(&e).contains("HandshakeFailure"),
+            "{e}"
+        );
     }
 
     /// A store error body of 64 KiB, as an `AccessDenied` or `NoSuchKey` XML
@@ -2987,7 +2993,7 @@ mod tests {
         let SplitFailure::Fatal(e) = failure else {
             panic!("a 403 read must be fatal, got: {failure}");
         };
-        let reason = e.to_string();
+        let reason = spate_core::error::chain(&e);
         assert!(reason.contains("p/a"), "{reason}");
         assert!(reason.contains("403 Forbidden"), "{reason}");
         assert!(reason.contains("AccessDenied"), "{reason}");
@@ -3021,7 +3027,7 @@ mod tests {
         let SplitFailure::Fatal(e) = failure else {
             panic!("a 403 read must be fatal, got: {failure}");
         };
-        let reason = e.to_string();
+        let reason = spate_core::error::chain(&e);
         let text = reason
             .split_once("403 Forbidden: ")
             .map(|(_, text)| text)
@@ -3039,7 +3045,7 @@ mod tests {
         let SplitFailure::Fatal(e) = failure else {
             panic!("a 403 read must be fatal, got: {failure}");
         };
-        let reason = e.to_string();
+        let reason = spate_core::error::chain(&e);
         assert!(reason.contains(&format!("\"{key}\"")), "{reason}");
         assert!(
             reason.contains("lacked the necessary privileges"),
@@ -3068,7 +3074,10 @@ mod tests {
         let Some(ChunkMsg::LaneFailed(SplitFailure::Fatal(e))) = msgs.into_iter().last() else {
             panic!("expected a pipeline-fatal lane failure");
         };
-        assert!(e.to_string().contains("HandshakeFailure"), "{e}");
+        assert!(
+            spate_core::error::chain(&e).contains("HandshakeFailure"),
+            "{e}"
+        );
     }
 
     /// A read failing past its attempt budget poisons the unit with the
@@ -3132,7 +3141,7 @@ mod tests {
         else {
             panic!("PermissionDenied mid-stream must be pipeline-fatal");
         };
-        let reason = e.to_string();
+        let reason = spate_core::error::chain(&e);
         assert!(
             reason.contains("p/a") && reason.contains("mid-object"),
             "{reason}"
@@ -4019,9 +4028,8 @@ mod tests {
         let SplitFailure::Fatal(e) = last_failure(msgs) else {
             panic!("a 403 on the HEAD must be fatal");
         };
-        let reason = e.to_string();
-        assert!(reason.ends_with(suffix), "{reason}");
-        assert_cut(&reason);
+        assert!(e.reason().ends_with(suffix), "{e}");
+        assert_cut(&spate_core::error::chain(&e));
     }
 
     /// Pins that a ranged GET a notification unit's read is refused with 416,

@@ -116,13 +116,65 @@ fn delete_rejected(e: &object_store::Error) -> bool {
 }
 
 /// An error for a failed store request made while `doing`, classed by
-/// [`classify_store_error`], with the store's text bound by [`bounded_reason`].
+/// [`classify_store_error`], as [`store_failure`] builds it.
 pub(crate) fn store_error(doing: impl fmt::Display, e: &object_store::Error) -> SourceError {
-    SourceError::from_class(
-        classify_store_error(e),
-        format!("{doing}: {}", bounded_reason(e)),
-    )
+    store_failure(classify_store_error(e), doing, e)
 }
+
+/// A `class` error for a failed store request made while `doing`. The reason
+/// says what the source was doing, with a hint to trust an unknown issuer, and
+/// the store's error is the source, as a [`StoreError`].
+pub(crate) fn store_failure(
+    class: ErrorClass,
+    doing: impl fmt::Display,
+    e: &object_store::Error,
+) -> SourceError {
+    let reason = match store_hint(e) {
+        Some(hint) => format!("{doing}; {hint}"),
+        None => doing.to_string(),
+    };
+    SourceError::from_class(class, reason).with_source(StoreError::new(e))
+}
+
+/// An `object_store` error's text, with the store's response body cut to
+/// [`ERROR_TEXT_MAX_CHARS`] characters and the TLS rejection behind it
+/// appended. It has no source and its `Debug` shows the same text, so neither
+/// prints more of the store's answer.
+#[derive(Debug)]
+pub(crate) struct StoreError(String);
+
+impl StoreError {
+    /// The bounded text of `e`.
+    ///
+    /// The request and the status ahead of the body are kept whole: the
+    /// request URI holds the key, which can encode past the bound and would
+    /// otherwise leave no status to read. A message that quotes no response
+    /// body is cut whole at the same bound.
+    pub(crate) fn new(e: &object_store::Error) -> Self {
+        let mut text = e.to_string();
+        let body = status_at(&text).map_or(0, |status| {
+            text[status..]
+                .find(": ")
+                .map_or(text.len(), |end| status + end + 2)
+        });
+        if let Some((cut, _)) = text[body..].char_indices().nth(ERROR_TEXT_MAX_CHARS) {
+            text.truncate(body + cut);
+            text.push('…');
+        }
+        if let Some(tls) = spate_core::tls_rejection!(rustls, e) {
+            text = format!("{text}: {tls}");
+        }
+        StoreError(text)
+    }
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for StoreError {}
 
 /// The most of a store's response body an S3 source error carries. A store
 /// can answer an error with a body of any size, and `object_store` quotes
@@ -134,36 +186,27 @@ const ERROR_TEXT_MAX_CHARS: usize = 512;
 /// and response body the store answered.
 const STATUS_MARKER: &str = "Server returned non-2xx status code: ";
 
-/// `e`'s message with the store's response body cut to
-/// [`ERROR_TEXT_MAX_CHARS`] characters, with `…` where it was cut, and the TLS
-/// rejection behind it appended whole.
-///
-/// The request and the status ahead of the body are kept whole: the request
-/// URI holds the key, which can encode past the bound and would otherwise
-/// leave no status to read. A message that quotes no response body is cut
-/// whole at the same bound.
+/// `e`'s [`StoreError`] text, with a hint to trust an unknown issuer after
+/// it, for a reason or log line that carries the store's text itself.
 pub(crate) fn bounded_reason(e: &object_store::Error) -> String {
-    let mut text = e.to_string();
-    let body = status_at(&text).map_or(0, |status| {
-        text[status..]
-            .find(": ")
-            .map_or(text.len(), |end| status + end + 2)
-    });
-    if let Some((cut, _)) = text[body..].char_indices().nth(ERROR_TEXT_MAX_CHARS) {
-        text.truncate(body + cut);
-        text.push('…');
+    let StoreError(text) = StoreError::new(e);
+    match store_hint(e) {
+        Some(hint) => format!("{text}; {hint}"),
+        None => text,
     }
-    if let Some(tls) = spate_core::tls_rejection!(rustls, e) {
-        let hint = find_source::<Hinted>(e).map(|hinted| hinted.hint);
-        text = format!("{text}: {}", tls_reason(tls, hint));
-    }
-    text
 }
 
-/// The reason for the TLS rejection `tls`, with a hint to add an unknown
-/// issuer where the client making the request trusts it: the system trust
-/// store unless `hint` says the client reads none, and its `root_ca` key.
-fn tls_reason(tls: &rustls::Error, hint: Option<TrustHint>) -> String {
+/// How to trust the issuer of the certificate behind `e`'s TLS rejection,
+/// where the client making the request trusts it, as [`tls_hint`] gives it.
+fn store_hint(e: &object_store::Error) -> Option<String> {
+    let tls = spate_core::tls_rejection!(rustls, e)?;
+    tls_hint(tls, find_source::<Hinted>(e).map(|hinted| hinted.hint))
+}
+
+/// A hint to add the unknown issuer behind `tls` where the client making the
+/// request trusts it: the system trust store unless `hint` says the client
+/// reads none, and its `root_ca` key. `None` for any other TLS error.
+fn tls_hint(tls: &rustls::Error, hint: Option<TrustHint>) -> Option<String> {
     match hint {
         Some(TrustHint {
             root_ca_key,
@@ -175,11 +218,11 @@ fn tls_reason(tls: &rustls::Error, hint: Option<TrustHint>) -> String {
                     rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer)
                 ) =>
             {
-                format!("{tls}; add the issuing CA to `{key}`")
+                Some(format!("add the issuing CA to `{key}`"))
             }
-            _ => tls.to_string(),
+            _ => None,
         },
-        hint => spate_core::tls_reason!(rustls, tls, hint.and_then(|hint| hint.root_ca_key)),
+        hint => spate_core::tls_hint!(rustls, tls, hint.and_then(|hint| hint.root_ca_key)),
     }
 }
 
@@ -287,7 +330,8 @@ mod tests {
             (&expired, hint(key, true), ""),
         ];
         for (tls, hint, suffix) in cases {
-            assert_eq!(tls_reason(tls, hint), format!("{tls}{suffix}"), "{hint:?}");
+            let shown = tls_hint(tls, hint).map_or_else(String::new, |h| format!("; {h}"));
+            assert_eq!(shown, suffix, "{hint:?}");
         }
     }
 
@@ -602,6 +646,14 @@ mod tests {
                 "{}",
                 bounded_reason(&e)
             );
+            let err = store_error("listing data", &e);
+            let shown = spate_core::error::chain(&err);
+            assert_eq!(shown.matches("UnknownIssuer").count(), 1, "{shown}");
+            assert!(
+                err.reason()
+                    .starts_with("listing data; add the issuing CA to "),
+                "{err}"
+            );
         }
     }
 
@@ -619,6 +671,64 @@ mod tests {
             "{}",
             bounded_reason(&e)
         );
+    }
+
+    /// A client error whose text holds no secret, and whose `Debug` does.
+    #[derive(Debug)]
+    struct Leaky {
+        #[allow(dead_code, reason = "read only through Debug")]
+        secret_access_key: &'static str,
+    }
+
+    impl fmt::Display for Leaky {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("connection reset")
+        }
+    }
+
+    impl std::error::Error for Leaky {}
+
+    /// The store's error is the source, printed once, and the reason says
+    /// what the source was doing.
+    #[test]
+    fn a_store_error_is_the_source_and_prints_once() {
+        let e = object_store::Error::Generic {
+            store: "S3",
+            source: "connection reset".into(),
+        };
+        let err = store_error("listing data", &e);
+        assert_eq!(err.reason(), "listing data");
+        assert!(find_source::<StoreError>(&err).is_some(), "{err}");
+        assert_eq!(
+            spate_core::error::chain(&err),
+            "source error (Retryable): listing data: Generic S3 error: connection reset"
+        );
+    }
+
+    /// A store error keeps its `Debug` to its bounded text: neither a secret
+    /// in the client error's `Debug` nor a body past the bound reaches it.
+    #[test]
+    fn a_store_error_debug_shows_only_its_bounded_text() {
+        let leaky = object_store::Error::Generic {
+            store: "S3",
+            source: Box::new(Leaky {
+                secret_access_key: "hunter2",
+            }),
+        };
+        assert!(format!("{leaky:?}").contains("hunter2"), "{leaky:?}");
+        let err = store_error("listing data", &leaky);
+        for shown in [format!("{err:?}"), spate_core::error::chain(&err)] {
+            assert!(!shown.contains("hunter2"), "{shown}");
+        }
+        let huge = object_store::Error::Generic {
+            store: "S3",
+            source: "x".repeat(64 * 1024).into(),
+        };
+        let wrapped = StoreError::new(&huge);
+        for shown in [wrapped.to_string(), format!("{wrapped:?}")] {
+            assert!(shown.len() < 1024, "{} bytes", shown.len());
+            assert!(shown.contains('…'), "{shown}");
+        }
     }
 
     /// Pins the bound's edge: an error of exactly 512 characters is kept

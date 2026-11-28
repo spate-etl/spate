@@ -306,7 +306,7 @@ impl Lister {
                         key = ?first_key,
                         objects,
                         attempt,
-                        error = %e,
+                        error = %spate_core::error::chain(&e),
                         "the feed rejected a unit as retryable; publishing it again"
                     );
                     // Tokio's own timer, so a frozen test clock cannot hold
@@ -317,14 +317,14 @@ impl Lister {
                 }
                 Err(e) => {
                     let reason = if objects == 1 {
-                        format!("publishing unit {} for {first_key:?}: {e}", unit.id)
+                        format!("publishing unit {} for {first_key:?}", unit.id)
                     } else {
                         format!(
-                            "publishing unit {} of {objects} objects from {first_key:?}: {e}",
+                            "publishing unit {} of {objects} objects from {first_key:?}",
                             unit.id
                         )
                     };
-                    return Err(SourceError::from_class(e.class(), reason));
+                    return Err(SourceError::from_class(e.class(), reason).with_source(e));
                 }
             }
         }
@@ -2463,7 +2463,7 @@ mod tests {
             .list_once(&scripted_section(), Arc::new(feed))
             .unwrap_err();
         assert_eq!(err.class(), ErrorClass::Fatal, "{err}");
-        assert!(err.reason().starts_with("listing data: "), "{err}");
+        assert_eq!(err.reason(), "listing data", "{err}");
         assert!(script.published().is_empty());
         assert_eq!(rt.block_on(job.end()), None);
     }
@@ -2485,7 +2485,7 @@ mod tests {
             .list_once(&scripted_section(), Arc::new(feed))
             .unwrap_err();
         assert_eq!(err.class(), ErrorClass::Fatal, "{err}");
-        let shown = err.to_string();
+        let shown = spate_core::error::chain(&err);
         assert!(shown.contains("listing"), "{shown}");
         assert!(shown.contains("403 Forbidden"), "{shown}");
         assert!(shown.contains('…'), "{shown}");
@@ -3035,8 +3035,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.class(), ErrorClass::Fatal, "{err}");
         assert!(
-            err.reason()
-                .contains("the continuation token it was asked with"),
+            spate_core::error::chain(&err).contains("the continuation token it was asked with"),
             "{err}"
         );
     }

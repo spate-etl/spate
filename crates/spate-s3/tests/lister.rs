@@ -519,7 +519,7 @@ fn a_location_failing_every_read_reports_the_last_error_at_the_window() {
             .err();
     });
     stepper.join().unwrap();
-    let err = err.expect("the wait fails at the window").to_string();
+    let err = spate_core::error::chain(&err.expect("the wait fails at the window"));
     assert!(
         err.contains("no read succeeded") && err.contains("connection reset"),
         "{err}"

@@ -434,7 +434,7 @@ impl UnitReader {
                 Err(e) if e.kind() == FeedErrorKind::Retryable => {
                     tracing::warn!(
                         %receipt,
-                        error = %e,
+                        error = %spate_core::error::chain(&e),
                         "handing back a held unit failed; the feed's close gives it up"
                     );
                 }
@@ -685,7 +685,7 @@ impl UnitReader {
                     self.release(delivery);
                 }
                 Err(e) if e.kind() == FeedErrorKind::Retryable => {
-                    tracing::warn!(%receipt, error = %e, "renewing a held unit failed; retrying");
+                    tracing::warn!(%receipt, error = %spate_core::error::chain(&e), "renewing a held unit failed; retrying");
                 }
                 Err(e) => return Err(feed_error("renewing a held unit", &e)),
             }
@@ -800,12 +800,14 @@ impl UnitReader {
                     Some(Err(e)) if held.failing.is_none() => {
                         tracing::warn!(
                             unit = %held.unit,
-                            error = %e,
+                            error = %spate_core::error::chain(&e),
                             "the feed did not store the re-enqueue of an overwritten object; \
                              failing the unit back to the feed"
                         );
-                        held.failing =
-                            Some(format!("re-enqueueing an overwritten object failed: {e}"));
+                        held.failing = Some(format!(
+                            "re-enqueueing an overwritten object failed: {}",
+                            spate_core::error::chain(&e)
+                        ));
                     }
                     Some(Err(_)) => {}
                 }
@@ -898,7 +900,7 @@ impl UnitReader {
         let deliveries = match self.feed.receive(room) {
             Ok(deliveries) => deliveries,
             Err(e) if e.kind() == FeedErrorKind::Retryable => {
-                tracing::warn!(error = %e, "receiving from the feed failed; retrying");
+                tracing::warn!(error = %spate_core::error::chain(&e), "receiving from the feed failed; retrying");
                 return Ok(None);
             }
             Err(e) => return Err(feed_error("receiving from the feed", &e)),
@@ -1043,7 +1045,7 @@ fn settled(outcome: Result<(), FeedError>) -> Result<Settled, SourceError> {
         Ok(()) => Ok(Settled::Yes),
         Err(e) if e.kind() == FeedErrorKind::Gone => Ok(Settled::Yes),
         Err(e) if e.kind() == FeedErrorKind::Retryable => {
-            tracing::warn!(error = %e, "the feed refused a request for now; retrying");
+            tracing::warn!(error = %spate_core::error::chain(&e), "the feed refused a request for now; retrying");
             Ok(Settled::Later)
         }
         Err(e) => Err(feed_error("settling a unit", &e)),
@@ -1051,7 +1053,7 @@ fn settled(outcome: Result<(), FeedError>) -> Result<Settled, SourceError> {
 }
 
 fn feed_error(doing: &str, e: &FeedError) -> SourceError {
-    SourceError::from_class(e.class(), format!("{doing}: {e}"))
+    SourceError::from_class(e.class(), doing).with_source(e.clone())
 }
 
 #[cfg(test)]
@@ -1735,7 +1737,10 @@ mod tests {
         assert_eq!(answer(FeedErrorKind::Retryable).unwrap(), Settled::Later);
         let e = answer(FeedErrorKind::Fatal).unwrap_err();
         assert_eq!(e.class(), spate_core::error::ErrorClass::Fatal);
-        assert_eq!(e.reason(), "settling a unit: feed error (Fatal): no");
+        assert_eq!(
+            spate_core::error::chain(&e),
+            "source error (Fatal): settling a unit: feed error (Fatal): no"
+        );
     }
 
     /// Pins that a fatal answer to a renewal from a revocation's wait fails
@@ -4118,7 +4123,11 @@ mod tests {
             let e = FeedError::new(kind, "no");
             let err = feed_error("doing", &e);
             assert_eq!(err.class(), class, "{err}");
-            assert_eq!(err.reason(), format!("doing: {e}"));
+            assert_eq!(err.reason(), "doing");
+            assert!(
+                spate_core::error::find_source::<FeedError>(&err).is_some_and(|f| f.kind() == kind),
+                "{err}"
+            );
         }
     }
 
@@ -4147,7 +4156,10 @@ mod tests {
                 panic!("a {kind:?} answer to a receive did not stop the reader");
             };
             assert_eq!(err.class(), ErrorClass::Fatal, "{err}");
-            assert_eq!(err.reason(), reason);
+            assert_eq!(
+                spate_core::error::chain(&err),
+                format!("source error (Fatal): {reason}")
+            );
         }
 
         *feed.receive.lock().unwrap() = None;
@@ -4157,8 +4169,8 @@ mod tests {
         let err = reader.commit(&[(lane[0], 5)]).unwrap_err();
         assert_eq!(err.class(), ErrorClass::Fatal, "{err}");
         assert_eq!(
-            err.reason(),
-            "settling a unit: feed error (Refused): refused by the test"
+            spate_core::error::chain(&err),
+            "source error (Fatal): settling a unit: feed error (Refused): refused by the test"
         );
     }
 }

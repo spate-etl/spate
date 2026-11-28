@@ -136,8 +136,8 @@ One that does I/O, such as a feed's `connect`, returns core's `ConnectError`.
 **Why:** a caller then asks "retry or stop?" the same way of every role, and the client's error survives for logging.
 A meaning that belongs to one role, such as `NotReady` on a deserializer, stays on that role.
 
-**Departs:** no connector attaches its client's error to a run-time error yet ([#2431](https://github.com/spate-etl/spate/issues/2431)).
-Until one does, a connector keeps the client error's text in the reason.
+**Departs:** the ClickHouse sink, the Avro schema registry, and the SQS and Kafka connectors do not attach their client's error to a run-time error yet ([#2431](https://github.com/spate-etl/spate/issues/2431)).
+Until they do, each keeps the client error's text in the reason.
 
 **Checked by:** review.
 

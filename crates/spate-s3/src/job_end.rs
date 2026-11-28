@@ -196,7 +196,7 @@ impl JobEnd {
                 Some(Ok(Some(run))) => MarkerRead::Present(run),
                 Some(Ok(None)) => MarkerRead::Absent,
                 Some(Err(e)) if e.class() == ErrorClass::Retryable => {
-                    tracing::warn!(error = %e, "reading the end marker failed; reading it again");
+                    tracing::warn!(error = %spate_core::error::chain(&e), "reading the end marker failed; reading it again");
                     MarkerRead::Failed
                 }
                 Some(Err(e)) => return Err(e),
@@ -291,11 +291,12 @@ impl JobEnd {
                 EndAction::Ended(EndOutcome::Failed(e)) => {
                     return Err(SourceError::fatal(
                         if self.depth_of == Some(DepthOf::DeadLetters) {
-                            format!("reading the depth of the feed's dead-letter destination: {e}")
+                            "reading the depth of the feed's dead-letter destination"
                         } else {
-                            format!("reading the feed's depth: {e}")
+                            "reading the feed's depth"
                         },
-                    ));
+                    )
+                    .with_source(e));
                 }
                 EndAction::Wait(due) => {
                     self.due = due;

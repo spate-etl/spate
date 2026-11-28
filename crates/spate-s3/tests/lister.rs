@@ -519,7 +519,7 @@ fn a_location_failing_every_read_reports_the_last_error_at_the_window() {
             .err();
     });
     stepper.join().unwrap();
-    let err = err.expect("the wait fails at the window").to_string();
+    let err = spate_core::error::chain(&err.expect("the wait fails at the window"));
     assert!(
         err.contains("no read succeeded") && err.contains("connection reset"),
         "{err}"
@@ -528,11 +528,15 @@ fn a_location_failing_every_read_reports_the_last_error_at_the_window() {
         err.contains("the last failed: source error (Retryable): "),
         "{err}"
     );
-    let warned = lines
+    let warned: Vec<_> = lines
         .iter()
         .filter(|l| l.contains("reading the job fingerprint failed"))
-        .count();
-    assert!(warned >= 2, "one WARN per failed read: {lines:#?}");
+        .collect();
+    assert!(warned.len() >= 2, "one WARN per failed read: {lines:#?}");
+    assert!(
+        warned.iter().all(|l| l.contains("connection reset")),
+        "each WARN carries the store's error: {warned:#?}"
+    );
 }
 
 /// Pins that a read in flight at the window, after an earlier read failed,

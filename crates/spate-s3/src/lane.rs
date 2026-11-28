@@ -37,7 +37,7 @@ use crate::offset::{MAX_RECORD_INDEX, Position};
 use spate_core::checkpoint::{AckIssuer, AckRef};
 use spate_core::clock::deadline_after;
 use spate_core::clock::tokio::{Clock, before};
-use spate_core::error::{ErrorClass, SourceError};
+use spate_core::error::SourceError;
 use spate_core::feed::FeedWaker;
 use spate_core::record::{PartitionId, RawPayload};
 use spate_core::source::{LaneId, PayloadBatch, SourceLane};
@@ -132,7 +132,7 @@ pub struct S3Lane {
     /// it began.
     watermark_candidate: i64,
     /// Sticky terminal failure: every later poll re-reports it.
-    failed: Option<(ErrorClass, String)>,
+    failed: Option<SourceError>,
     metrics: Option<S3SourceMetrics>,
     /// Decoded bytes already counted into the metrics.
     decoded_reported: u64,
@@ -199,10 +199,11 @@ impl S3Lane {
         }
     }
 
-    /// Record a terminal failure and return it. Later polls re-report it.
-    fn fail(&mut self, class: ErrorClass, reason: String) -> SourceError {
-        self.failed = Some((class, reason.clone()));
-        SourceError::from_class(class, reason)
+    /// Record a terminal failure and return it. Later polls re-report it,
+    /// with its source.
+    fn fail(&mut self, error: SourceError) -> SourceError {
+        self.failed = Some(error.clone());
+        error
     }
 
     /// Report object-level poison and go quiescent. Everything undelivered
@@ -280,7 +281,7 @@ impl S3Lane {
             };
             let offset = match pos.encode() {
                 Ok(o) => o,
-                Err(e) => return Err(self.fail(ErrorClass::Fatal, e.to_string())),
+                Err(e) => return Err(self.fail(SourceError::fatal(e.to_string()))),
             };
             cur.next_record += 1;
             debug_assert!(
@@ -354,14 +355,11 @@ impl S3Lane {
                 let discard = match self.resume.take() {
                     Some(pos) if pos.ordinal == ordinal => pos.record,
                     Some(pos) => {
-                        return Err(self.fail(
-                            ErrorClass::Fatal,
-                            format!(
-                                "fetcher started at ordinal {ordinal} but the committed \
+                        return Err(self.fail(SourceError::fatal(format!(
+                            "fetcher started at ordinal {ordinal} but the committed \
                                  resume position is ordinal {} — internal wiring bug",
-                                pos.ordinal
-                            ),
-                        ));
+                            pos.ordinal
+                        ))));
                     }
                     None => 0,
                 };
@@ -406,9 +404,7 @@ impl S3Lane {
                 self.overwritten(overwrite);
                 Ok(())
             }
-            ChunkMsg::LaneFailed(SplitFailure::Fatal(e)) => {
-                Err(self.fail(e.class(), e.reason().to_owned()))
-            }
+            ChunkMsg::LaneFailed(SplitFailure::Fatal(e)) => Err(self.fail(e)),
         }
     }
 
@@ -460,8 +456,8 @@ impl SourceLane for S3Lane {
         max_records: usize,
         timeout: Duration,
     ) -> Result<Option<S3Batch<'_>>, SourceError> {
-        if let Some((class, reason)) = &self.failed {
-            return Err(SourceError::from_class(*class, reason.clone()));
+        if let Some(failed) = &self.failed {
+            return Err(failed.clone());
         }
         if self.poisoned {
             // Quiescent until the control plane retires the lane; bounded
@@ -566,12 +562,10 @@ impl SourceLane for S3Lane {
                     // without reporting (it always sends LaneFailed on
                     // error), so only a clean end-of-input may pass.
                     if self.current.is_some() {
-                        return Err(self.fail(
-                            ErrorClass::Fatal,
+                        return Err(self.fail(SourceError::fatal(
                             "object stream ended mid-object: the fetcher terminated \
-                             unexpectedly"
-                                .into(),
-                        ));
+                             unexpectedly",
+                        )));
                     }
                     if self.framer.queued() > 0 {
                         continue; // drain the tail first
@@ -651,6 +645,7 @@ mod tests {
     use spate_core::checkpoint::Checkpointer;
     use spate_core::clock::LONGEST_DEADLINE;
     use spate_core::clock::tokio::{SystemClock, TestClock};
+    use spate_core::error::ErrorClass;
     use spate_core::feed::wake_channel;
 
     fn runtime() -> tokio::runtime::Runtime {
@@ -1036,14 +1031,23 @@ mod tests {
         let mut r = rig(None);
         send(
             &r,
-            ChunkMsg::LaneFailed(SplitFailure::Fatal(SourceError::fatal("access denied"))),
+            ChunkMsg::LaneFailed(SplitFailure::Fatal(
+                SourceError::fatal("access denied").with_source(std::io::Error::other("cause")),
+            )),
         );
         let err = r.lane.poll(512, Duration::from_millis(50)).unwrap_err();
         assert_eq!(err.class(), ErrorClass::Fatal, "{err}");
-        assert_eq!(err.reason(), "access denied");
+        assert_eq!(
+            spate_core::error::chain(&err),
+            "source error (Fatal): access denied: cause"
+        );
         let again = r.lane.poll(512, Duration::from_millis(50)).unwrap_err();
         assert_eq!(again.class(), ErrorClass::Fatal, "sticky: {again}");
-        assert_eq!(again.reason(), "access denied", "sticky");
+        assert_eq!(
+            spate_core::error::chain(&again),
+            "source error (Fatal): access denied: cause",
+            "sticky"
+        );
         assert!(r.poison_rx.try_recv().is_err(), "fatal is not poison");
         assert!(!r.lane.finished(), "a failed lane is not finished");
     }

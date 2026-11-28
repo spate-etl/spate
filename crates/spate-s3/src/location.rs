@@ -434,10 +434,12 @@ pub(crate) async fn await_fingerprint(
     // reported as the store's silence only when no read was answered.
     let mut answered = false;
     let timed_out = |last_error: &Option<SourceError>| match last_error {
-        Some(e) => location.fatal(
-            &object,
-            format_args!("no read succeeded within {window:?}; the last failed: {e}"),
-        ),
+        Some(e) => location
+            .fatal(
+                &object,
+                format_args!("no read succeeded within {window:?}; the last failed"),
+            )
+            .with_source(e.clone()),
         None => location.fatal(
             &object,
             format_args!(
@@ -477,7 +479,7 @@ pub(crate) async fn await_fingerprint(
             Ok(Some(stored)) => return compare(location, mine, &stored),
             Ok(None) => last_error = None,
             Err(e) if e.class() == ErrorClass::Retryable => {
-                tracing::warn!(error = %e, "reading the job fingerprint failed; retrying");
+                tracing::warn!(error = %spate_core::error::chain(&e), "reading the job fingerprint failed; retrying");
                 last_error = Some(e);
             }
             Err(e) => return Err(e),
@@ -893,7 +895,8 @@ mod tests {
             store: "S3",
             source: "x".repeat(1 << 20).into(),
         };
-        let shown = read_error(&location, &location.fingerprint(), &huge).to_string();
+        let shown =
+            spate_core::error::chain(&read_error(&location, &location.fingerprint(), &huge));
         assert!(shown.len() < 1024, "{} bytes", shown.len());
         assert!(shown.ends_with('…'), "{shown}");
     }
@@ -907,7 +910,8 @@ mod tests {
             store: "S3",
             source: "é".repeat(600).into(),
         };
-        let shown = read_error(&location, &location.fingerprint(), &long).to_string();
+        let shown =
+            spate_core::error::chain(&read_error(&location, &location.fingerprint(), &long));
         let text = shown
             .split_once("s3://ops/jobs/a/: ")
             .map(|(_, text)| text)
@@ -932,8 +936,8 @@ mod tests {
         let location = accepted("s3://opps/jobs/a/");
         let err = read_object(&store, &location, &location.fingerprint())
             .await
-            .unwrap_err()
-            .to_string();
+            .unwrap_err();
+        let err = spate_core::error::chain(&err);
         assert!(err.contains("NoSuchBucket"), "{err}");
         let empty = HookStore::default();
         let read = read_object(&empty, &location, &location.fingerprint()).await;
@@ -1138,10 +1142,9 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.class(), ErrorClass::Fatal, "{err}");
-        assert!(
-            err.reason().contains("s3://ops/jobs/a/") && err.reason().contains("403"),
-            "{err}"
-        );
+        assert!(err.reason().contains("s3://ops/jobs/a/"), "{err}");
+        let shown = spate_core::error::chain(&err);
+        assert!(shown.contains("403 Forbidden"), "{shown}");
     }
 
     /// Pins that a location error on a long store error names the TLS
@@ -1156,8 +1159,8 @@ mod tests {
             ))),
         };
         for shown in [
-            read_error(&location, &location.fingerprint(), &e).to_string(),
-            io_error(&location, &location.fingerprint(), &e).to_string(),
+            spate_core::error::chain(&read_error(&location, &location.fingerprint(), &e)),
+            spate_core::error::chain(&io_error(&location, &location.fingerprint(), &e)),
         ] {
             assert!(shown.contains("…: "), "{shown}");
             assert!(shown.contains("HandshakeFailure"), "{shown}");

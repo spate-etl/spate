@@ -155,7 +155,9 @@ pub(crate) async fn check(
     let source = queue
         .attributes(queue_url, SOURCE_ATTRIBUTES)
         .await
-        .map_err(|e| ConnectError::from_class(COMPONENT, e.class, e.message))?;
+        .map_err(|e| {
+            ConnectError::from_class(COMPONENT, e.class, e.message.clone()).with_source(e)
+        })?;
     let arn = source.get("QueueArn").cloned().unwrap_or_default();
     // SQS requires a FIFO queue's name to end in `.fifo`.
     if arn.ends_with(".fifo") {
@@ -205,21 +207,18 @@ pub(crate) async fn check(
     let dead = queue
         .attributes(dead_letter.as_str(), DEAD_LETTER_ATTRIBUTES)
         .await
-        .map_err(|e| match e.class {
-            ErrorClass::Retryable => ConnectError::unavailable(
-                COMPONENT,
-                format!(
-                    "reading the dead-letter queue {dead_letter_arn}: {}",
-                    e.message
+        .map_err(|e| {
+            match e.class {
+                ErrorClass::Retryable => ConnectError::unavailable(
+                    COMPONENT,
+                    format!("reading the dead-letter queue {dead_letter_arn}"),
                 ),
-            ),
-            _ => ConnectError::refused(
-                COMPONENT,
-                format!(
-                    "cannot read the dead-letter queue {dead_letter_arn}: {}",
-                    e.message
+                _ => ConnectError::refused(
+                    COMPONENT,
+                    format!("cannot read the dead-letter queue {dead_letter_arn}"),
                 ),
-            ),
+            }
+            .with_source(e)
         })?;
 
     let source_counts = counts(&source)
@@ -339,7 +338,7 @@ mod tests {
                     .build();
                 let raw = HttpResponse::new(400.try_into().unwrap(), "".into());
                 let e = SdkError::service_error(GetQueueAttributesError::generic(meta), raw);
-                Err(crate::error::call_error("GetQueueAttributes", &e, None))
+                Err(crate::error::call_error("GetQueueAttributes", e, None))
             } else {
                 let policy =
                     format!(r#"{{"deadLetterTargetArn":"{DEAD_ARN}","maxReceiveCount":5}}"#);
@@ -418,7 +417,7 @@ mod tests {
             .build();
         let raw = HttpResponse::new(400.try_into().unwrap(), "".into());
         let e = SdkError::service_error(GetQueueAttributesError::generic(meta), raw);
-        crate::error::call_error("GetQueueAttributes", &e, None)
+        crate::error::call_error("GetQueueAttributes", e, None)
     }
 
     /// Attributes per queue URL, or the error reading that queue fails with.
@@ -859,8 +858,8 @@ mod tests {
         let slow = Scripted::pair(None, None).failing(DEAD_URL, CallError::retryable("throttled"));
         match run(&slow) {
             Err(e) if e.kind() == ConnectErrorKind::Unavailable => {
-                let message = e.reason().to_owned();
-                assert!(message.contains("throttled"))
+                let message = spate_core::error::chain(&e);
+                assert!(message.contains("throttled"), "{message}")
             }
             other => panic!("expected unavailable, got {other:?}"),
         }

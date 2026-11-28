@@ -389,9 +389,12 @@ mod tests {
     fn a_client_error_is_the_source_and_prints_once() {
         let e = call_error("ReceiveMessage", denied_with("x"), None);
         assert_eq!(e.message, "SQS ReceiveMessage");
-        assert!(
-            spate_core::error::find_source::<ClientError>(&e).is_some(),
-            "{e:?}"
+        let client = spate_core::error::find_source::<ClientError>(&e).expect("attached");
+        assert_eq!(client.to_string(), "service error");
+        assert_eq!(
+            format!("{client:?}"),
+            "ClientError(\"service error: unhandled error (AccessDenied): Error { code: \\\"AccessDenied\\\", \
+             message: \\\"not authorized\\\" }\")"
         );
         assert_eq!(
             chain(&e),

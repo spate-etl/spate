@@ -842,7 +842,11 @@ mod tests {
         match run(&slow_source) {
             Err(e) if e.kind() == ConnectErrorKind::Unavailable => {
                 let message = e.reason().to_owned();
-                assert!(message.contains("throttled"))
+                assert!(message.contains("throttled"));
+                assert!(
+                    spate_core::error::find_source::<CallError>(&e).is_some(),
+                    "{e:?}"
+                );
             }
             other => panic!("expected unavailable, got {other:?}"),
         }

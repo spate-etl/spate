@@ -2962,7 +2962,7 @@ mod tests {
         )
     }
 
-    /// The store's text in `reason` is cut: under 2 KiB, marked `…`.
+    /// The store's text is cut: under 2 KiB, marked `…`.
     fn assert_cut(reason: &str) {
         assert!(reason.len() < 2048, "{} bytes", reason.len());
         assert!(reason.contains('…'), "{reason}");

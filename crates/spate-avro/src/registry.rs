@@ -1649,9 +1649,10 @@ mod tests {
             for system in [vec![other.der()], Vec::new()] {
                 let reason = rejected(fetch(&url, None, system).await);
                 assert!(
-                    reason.ends_with("add the issuing CA to the system trust store"),
+                    reason.contains("; add the issuing CA to the system trust store"),
                     "{reason}"
                 );
+                assert!(!reason.contains("root_ca"), "{reason}");
             }
         }
     }

@@ -8,7 +8,7 @@ mod raw;
 use mock::MockKafka;
 use spate_core::config::FeedSection;
 use spate_core::feed::{Feed as _, Unit};
-use spate_kafka::feed::KafkaFeedPublisher;
+use spate_kafka::KafkaFeedPublisher;
 use spate_test::{HANG, LogCapture, wait_until};
 
 /// The feed producer's debug lines reach the tracing subscriber, from the

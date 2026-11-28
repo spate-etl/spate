@@ -652,8 +652,7 @@ impl KafkaFeed {
     ///
     /// ```no_run
     /// use spate_core::config::FeedSection;
-    /// use spate_kafka::KafkaFeedConfig;
-    /// use spate_kafka::feed::KafkaFeed;
+    /// use spate_kafka::{KafkaFeed, KafkaFeedConfig};
     ///
     /// # fn run(section: &FeedSection, io: &tokio::runtime::Handle) -> Result<(), Box<dyn std::error::Error>> {
     /// let feed = KafkaFeed::connect(KafkaFeedConfig::from_section(section)?, io)?;
@@ -663,8 +662,7 @@ impl KafkaFeed {
     /// From a config built in code:
     ///
     /// ```no_run
-    /// use spate_kafka::KafkaFeedConfig;
-    /// use spate_kafka::feed::KafkaFeed;
+    /// use spate_kafka::{KafkaFeed, KafkaFeedConfig};
     ///
     /// # fn run(io: &tokio::runtime::Handle) -> Result<(), Box<dyn std::error::Error>> {
     /// let config = KafkaFeedConfig::new(

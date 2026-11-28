@@ -26,7 +26,7 @@ use spate_core::clock::tokio::TestClock;
 use spate_core::error::{ConnectError, ConnectErrorKind};
 use spate_core::feed::{DEFAULT_SETTLING_WINDOW, DepthOf, Feed, STOP_RESERVE, Unit};
 use spate_core::pipeline::ExitState;
-use spate_kafka::feed::{KafkaFeed, KafkaFeedPublisher};
+use spate_kafka::{KafkaFeed, KafkaFeedPublisher};
 use spate_test::{HANG, WriteOutcome, wait_for_value, wait_until};
 use spate_test_s3_feed::{
     DRAIN_TIMEOUT, TWO_RANGES, data_dir, recs, sorted, stage, two_range_unit, written,

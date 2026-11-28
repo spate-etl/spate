@@ -14,7 +14,7 @@
 
 use bytes::BytesMut;
 use spate_clickhouse::ClickHouseSinkBuilder;
-use spate_clickhouse::config::ClickHouseSinkConfig;
+use spate_clickhouse::ClickHouseSinkConfig;
 use spate_clickhouse::{ClickHouseDistributedRouter, ClickHouseRow, ShardKey};
 use spate_core::backpressure::InflightBudget;
 use spate_core::checkpoint::AckRef;

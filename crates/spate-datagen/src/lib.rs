@@ -31,8 +31,9 @@
 //! minted earlier and not yet drawn". A named dataset gets the property for
 //! free and stays forty lines of configuration.
 //!
-//! Datasets are enumerated by [`DatagenDataset`]; the storefront model lives in
-//! [`storefront`].
+//! Datasets are enumerated by [`DatagenDataset`]. The storefront model is
+//! [`StorefrontEvent`], with [`OrderPlaced`], [`PaymentCaptured`] and
+//! [`RefundIssued`].
 //!
 //! # Referential integrity without coordination
 //!
@@ -108,22 +109,6 @@ pub use events::{
 };
 pub use lane::{DatagenBatch, DatagenLane};
 pub use source::DatagenSource;
-
-/// The storefront dataset's event model, under the name a pipeline assembly
-/// reads best:
-///
-/// ```
-/// use spate_datagen::storefront::{OrderLine, OrderPlaced, PaymentCaptured, RefundIssued};
-/// ```
-///
-/// The same types are re-exported at the crate root; this module is the
-/// spelling to prefer when a file also imports the source and its
-/// configuration, because it says which dataset the events belong to.
-pub mod storefront {
-    pub use crate::events::{
-        OrderLine, OrderPlaced, PaymentCaptured, RefundIssued, StorefrontEvent,
-    };
-}
 
 #[cfg(test)]
 mod tests {

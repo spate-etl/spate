@@ -19,9 +19,9 @@ use serde::{Deserialize, Serialize};
 use spate_clickhouse::ClickHouseRow;
 use spate_clickhouse::ClickHouseSinkBuilder;
 use spate_clickhouse::SchemaError;
-use spate_clickhouse::config::{self, ClickHouseSinkConfig};
 use spate_clickhouse::testing::serialize_row;
 use spate_clickhouse::testing::{ColumnRow, system_columns};
+use spate_clickhouse::{ClickHouseFormat, ClickHouseSink, ClickHouseSinkConfig};
 use spate_core::deser::Owned;
 use spate_core::error::{ConnectError, ConnectErrorKind, ErrorClass, SinkError, find_source};
 use spate_core::sink::{SealedBatch, ShardWriter};
@@ -51,11 +51,11 @@ fn answer_build(mock: &Mock, columns: Vec<ColumnRow>) {
     mock.add(handlers::provide::<u8>([1u8]));
 }
 
-async fn sink_for(url: &str) -> config::ClickHouseSink {
+async fn sink_for(url: &str) -> ClickHouseSink {
     sink_for_table(url, "orders").await
 }
 
-async fn sink_for_table(url: &str, table: &str) -> config::ClickHouseSink {
+async fn sink_for_table(url: &str, table: &str) -> ClickHouseSink {
     let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
         // `none`: the crate's `record` handler decodes the request body with no
         // decompression, so a decodable round-trip requires an uncompressed body.
@@ -315,7 +315,7 @@ async fn the_native_encoder_checks_wrapper_scale_against_the_fetched_precision()
         ts: DateTime64Millis(1_700_000_000_000),
     };
 
-    async fn native_sink(url: &str) -> config::ClickHouseSink {
+    async fn native_sink(url: &str) -> ClickHouseSink {
         let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
             r#"
 table: events
@@ -380,7 +380,7 @@ async fn both_encoders_check_decimal_scale_against_the_fetched_column() {
         amount: Decimal64::<4>(15_000),
     };
 
-    async fn price_sink(url: &str, format: &str) -> config::ClickHouseSink {
+    async fn price_sink(url: &str, format: &str) -> ClickHouseSink {
         let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
             r#"
 table: events
@@ -550,7 +550,7 @@ async fn native_refuses_a_column_it_cannot_write_at_connect() {
     let mock = Mock::new();
     answer_build(&mock, columns());
     let sink = sink_with_format(mock.url(), "rowbinary").await;
-    assert_eq!(sink.format(), config::ClickHouseFormat::RowBinary);
+    assert_eq!(sink.format(), ClickHouseFormat::RowBinary);
 }
 
 /// Pins that the refusal shows a server-sent type cut to a bounded length.
@@ -576,7 +576,7 @@ async fn native_refusal_cuts_a_long_type() {
     assert!(msg.len() < 2048, "the error shows {} bytes", msg.len());
 }
 
-async fn sink_with_format(url: &str, format: &str) -> config::ClickHouseSink {
+async fn sink_with_format(url: &str, format: &str) -> ClickHouseSink {
     let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
         "table: orders\nformat: {format}\ncompression: none\nshards:\n  - replicas: [\"{url}\"]\n"
     ))
@@ -619,7 +619,7 @@ async fn the_encoder_follows_the_configured_format() {
     let mock = Mock::new();
     answer_build(&mock, matching_columns());
     let sink = sink_with_format(mock.url(), "rowbinary").await;
-    assert_eq!(sink.format(), config::ClickHouseFormat::RowBinary);
+    assert_eq!(sink.format(), ClickHouseFormat::RowBinary);
     let mut expected = BytesMut::new();
     for row in &rows {
         serialize_row(row, &mut expected).expect("encode");
@@ -632,7 +632,7 @@ async fn the_encoder_follows_the_configured_format() {
     let mock = Mock::new();
     answer_build(&mock, matching_columns());
     let sink = sink_with_format(mock.url(), "native").await;
-    assert_eq!(sink.format(), config::ClickHouseFormat::Native);
+    assert_eq!(sink.format(), ClickHouseFormat::Native);
     let schema = NativeSchema::from_columns(&[
         ("id", "UInt64"),
         ("name", "String"),
@@ -1027,7 +1027,7 @@ fn checked_builder(mock: &Mock, weights: &[u32], check: &str) -> ClickHouseSinkB
     ClickHouseSinkBuilder::new(cfg).expect("valid sink config")
 }
 
-async fn connect(builder: ClickHouseSinkBuilder) -> Result<config::ClickHouseSink, ConnectError> {
+async fn connect(builder: ClickHouseSinkBuilder) -> Result<ClickHouseSink, ConnectError> {
     builder.connect::<Owned<TestRow>>().await
 }
 

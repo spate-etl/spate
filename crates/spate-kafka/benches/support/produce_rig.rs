@@ -8,7 +8,7 @@
 //! preparation benches parse.
 
 use spate_core::sink::{SealedBatch, ShardWriter as _};
-use spate_kafka::sink::{KafkaSink, KafkaSinkConfig};
+use spate_kafka::{KafkaSink, KafkaSinkConfig};
 use std::time::Duration;
 use tokio::runtime::Runtime;
 

@@ -13,7 +13,7 @@ categories.workspace = true
 
 [features]
 default = []
-avro = ["dep:apache-avro"]
+apache-avro = ["dep:apache-avro"]
 
 [dependencies]
 spate-core = { workspace = true }

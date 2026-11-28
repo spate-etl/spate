@@ -55,7 +55,7 @@
 use spate::hash::{FastMap, FastSet};
 use spate::prelude::*;
 use spate::record::stable_key_hash;
-use spate_datagen::storefront::StorefrontEvent;
+use spate_datagen::StorefrontEvent;
 use spate_datagen::{DatagenSource, DatagenSourceConfig};
 use spate_json::JsonDeserializerBuilder;
 use spate_test::{TestEncoder, capture_sink, decode_rows};

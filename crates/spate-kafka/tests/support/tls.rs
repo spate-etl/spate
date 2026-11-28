@@ -10,7 +10,7 @@ use spate_core::checkpoint::Checkpointer;
 use spate_core::sink::ShardWriter;
 use spate_core::source::{Source, SourceCtx, SourceEvent};
 use spate_core::tls::TlsSection;
-use spate_kafka::sink::KafkaSinkConfig;
+use spate_kafka::KafkaSinkConfig;
 use spate_kafka::{KafkaSink, KafkaSource, KafkaSourceConfig};
 use spate_test::HANG;
 use spate_test_support::{SingleBroker, TestCa, pem};

@@ -47,7 +47,7 @@ builder) with no connectors. Enable what you need:
 | `s3` | `spate::s3` — object-storage source that reads from a work feed. See [S3 connector](../04-connectors/sources/s3/README.mdx). |
 | `sqs` | `spate::sqs` — Amazon SQS work feed. See [SQS feed](../04-connectors/feeds/sqs/README.mdx). |
 | `datagen` | `spate::datagen` — synthetic storefront source needing no infrastructure. Keeps no durable progress. See [Datagen connector](../04-connectors/sources/datagen/README.mdx). |
-| `datagen-avro` | Avro payloads from that generator instead of JSON (implies `datagen`). |
+| `datagen-apache-avro` | Avro payloads from that generator instead of JSON (implies `datagen`). |
 
 This is not the whole set. [docs.rs](https://docs.rs/spate) lists every
 feature the crate declares, each with what it pulls in.

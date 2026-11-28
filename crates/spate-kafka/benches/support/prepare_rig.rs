@@ -8,8 +8,8 @@
 
 use bytes::Bytes;
 use spate_core::deser::Owned;
+use spate_kafka::MessageEncoder;
 use spate_kafka::bench_seams::prepare_batch;
-use spate_kafka::sink::MessageEncoder;
 
 use crate::encode_rig::{self, Rig, encode_run};
 use crate::messages::RECORDS;

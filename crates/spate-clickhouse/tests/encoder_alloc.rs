@@ -7,7 +7,7 @@ use clickhouse::test::{Mock, handlers};
 use serde::Serialize;
 use spate_clickhouse::ClickHouseRow;
 use spate_clickhouse::ClickHouseSinkBuilder;
-use spate_clickhouse::config::ClickHouseSinkConfig;
+use spate_clickhouse::ClickHouseSinkConfig;
 use spate_clickhouse::testing::{
     ClickHouseRowBinaryEncoder, rowbinary_format_encoder, system_columns,
 };

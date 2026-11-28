@@ -41,24 +41,37 @@
 //!
 //! # Sink
 //!
-//! The [`sink`] module is the producer half: pipelines terminate in a
-//! Kafka topic through the framework's sink seam, with a batch
-//! acknowledged only once **every** message's delivery report confirmed.
-//! See the module docs for topology, delivery semantics, and the
+//! [`KafkaSink`] is the producer half: a pipeline terminates in a Kafka
+//! topic through the framework's sink seam. The framework owns batching,
+//! retry, backpressure and drain (ADR-0006), and the connector supplies two
+//! halves:
+//!
+//! - **CPU half** ([`KafkaEncoder`] over a [`MessageEncoder`]): on pipeline
+//!   threads, each record becomes one Kafka message (key, headers, payload).
+//! - **I/O half** ([`KafkaWriter`]): a shard worker hands the writer a sealed
+//!   batch, and the writer produces its messages and returns only after
+//!   **every** delivery report confirmed. A batch is acknowledged, and source
+//!   watermarks advance, only then.
+//!
+//! One topic per sink: fan-out to several topics is the chain's `split`
+//! terminal with one Kafka sink per topic. Delivery is **at-least-once**.
+//! `enable.idempotence` (forced on) dedupes only librdkafka's own retries
+//! within a session. A framework batch retry after partial delivery
+//! produces the delivered prefix again, and a crash replay produces
+//! re-batched data again. [`KafkaSinkConfig`] holds the
 //! `sink: { kafka: ... }` configuration schema.
 //!
 //! # Feed
 //!
-//! The [`feed`] module is a work feed backend: [`feed::KafkaFeed`] carries
-//! work units on a work topic that every worker reads as one consumer
-//! group, and moves a failed unit to a retry topic, or at the attempt cap to
-//! a dead-letter topic. `main()` decodes the pipeline's
-//! `feed: { kafka: ... }` section into a [`KafkaFeedConfig`], builds the feed
-//! from it with [`feed::KafkaFeed::connect`], and passes it to
-//! `Pipeline::feed`. Code that builds its pipeline without a file starts
-//! from [`KafkaFeedConfig::new`]. A process that only publishes, such as a
-//! lister run, builds a [`feed::KafkaFeedPublisher`] from the same config,
-//! which joins no group.
+//! [`KafkaFeed`] is a work feed backend: it carries work units on a work
+//! topic that every worker reads as one consumer group, and moves a failed
+//! unit to a retry topic, or at the attempt cap to a dead-letter topic.
+//! `main()` decodes the pipeline's `feed: { kafka: ... }` section into a
+//! [`KafkaFeedConfig`], builds the feed from it with [`KafkaFeed::connect`],
+//! and passes it to `Pipeline::feed`. Code that builds its pipeline without a
+//! file starts from [`KafkaFeedConfig::new`]. A process that only publishes,
+//! such as a lister run, builds a [`KafkaFeedPublisher`] from the same
+//! config, which joins no group.
 //!
 //! This crate re-exports nothing from `rdkafka`: its types
 //! stay out of public signatures so `rdkafka` major bumps are not breaking
@@ -74,21 +87,22 @@ mod config;
 mod context;
 mod epoch;
 mod error;
-pub mod feed;
+mod feed;
 mod lane;
 mod metrics;
 mod security;
-pub mod sink;
+mod sink;
 mod source;
 #[cfg(test)]
 mod testutil;
 
 pub use config::KafkaSourceConfig;
 pub use feed::config::KafkaFeedConfig;
+pub use feed::{KafkaFeed, KafkaFeedPublisher};
 pub use lane::{KafkaBatch, KafkaLane};
 pub use sink::{
-    KafkaBytesEncoder, KafkaEncoder, KafkaJsonEncoder, KafkaMessage, KafkaSink, KafkaSinkConfig,
-    KafkaWriter, MessageEncoder,
+    BytesKeyFn, KafkaBytesEncoder, KafkaCompression, KafkaEncoder, KafkaEndpoint, KafkaJsonEncoder,
+    KafkaMessage, KafkaSink, KafkaSinkConfig, KafkaWriter, KeyFn, MessageEncoder,
 };
 pub use source::KafkaSource;
 

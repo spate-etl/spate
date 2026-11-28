@@ -1,7 +1,7 @@
 //! Instruction counts for the record-to-message encode path (gungraun).
 //!
 //! One shape, driving a run of records through
-//! [`KafkaEncoder`](spate_kafka::sink::KafkaEncoder) as the sink's terminal
+//! [`KafkaEncoder`](spate_kafka::KafkaEncoder) as the sink's terminal
 //! stage does between seals, parameterized by the message encoder underneath
 //! it and by the shape of the message that comes out.
 //!
@@ -71,7 +71,7 @@
 
 use gungraun::{Dhat, LibraryBenchmarkConfig, library_benchmark, library_benchmark_group, main};
 use spate_core::deser::Owned;
-use spate_kafka::sink::{KafkaBytesEncoder, KafkaJsonEncoder};
+use spate_kafka::{KafkaBytesEncoder, KafkaJsonEncoder};
 
 #[path = "support/encode_rig.rs"]
 mod encode_rig;

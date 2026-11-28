@@ -618,7 +618,7 @@ impl ClickHouseSinkBuilder {
     /// # Examples
     ///
     /// ```no_run
-    /// use spate_clickhouse::{ClickHouseSinkBuilder, ClickHouseSinkConfig, config::ClickHouseShardSection};
+    /// use spate_clickhouse::{ClickHouseShardSection, ClickHouseSinkBuilder, ClickHouseSinkConfig};
     ///
     /// # fn run() -> Result<(), Box<dyn std::error::Error>> {
     /// let shards = vec![ClickHouseShardSection::new(vec!["http://ch-0-0:8123".into()])];

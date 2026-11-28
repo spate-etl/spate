@@ -16,7 +16,7 @@ use spate_core::error::ErrorPolicy;
 use spate_core::ops::chain_owned;
 use spate_core::pipeline::{Pipeline, RuntimeOptions};
 use spate_core::sink::KeyHashRouter;
-use spate_kafka::sink::KafkaSinkConfig;
+use spate_kafka::KafkaSinkConfig;
 use spate_kafka::{KafkaSink, KafkaSource, KafkaSourceConfig};
 use spate_test::{HANG, PipelineRun};
 use spate_test_support::SingleBroker;

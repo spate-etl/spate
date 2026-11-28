@@ -24,7 +24,7 @@ use spate_core::deser::Owned;
 use spate_core::error::{ErrorClass, SinkError};
 use spate_core::hash::FastSet;
 use spate_core::sink::RowEncoder;
-use spate_kafka::sink::{KafkaBytesEncoder, KafkaEncoder, KafkaJsonEncoder, MessageEncoder};
+use spate_kafka::{KafkaBytesEncoder, KafkaEncoder, KafkaJsonEncoder, MessageEncoder};
 use spate_test::record;
 use spate_test_support::fnv1a;
 

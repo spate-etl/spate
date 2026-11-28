@@ -7,8 +7,8 @@ mod support;
 
 use bytes::BytesMut;
 use spate_clickhouse::ClickHouseSinkBuilder;
-use spate_clickhouse::config::{self, ClickHouseSinkConfig};
 use spate_clickhouse::{ClickHouseCompression, ClickHouseRow, ClickHouseRowFamily};
+use spate_clickhouse::{ClickHouseSink, ClickHouseSinkConfig};
 use spate_core::deser::Owned;
 use spate_core::error::{ConnectError, ConnectErrorKind, find_source};
 use spate_core::sink::SealedBatch;
@@ -162,7 +162,7 @@ fn sealed<T: Serialize>(rows: &[T], token: &str, frames: usize) -> SealedBatch {
     support::sealed_for(ClickHouseCompression::default(), rows, token, frames)
 }
 
-async fn sink_for(url: &str) -> config::ClickHouseSink {
+async fn sink_for(url: &str) -> ClickHouseSink {
     let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
         r#"
 table: orders
@@ -203,7 +203,7 @@ async fn sink_with<F: ClickHouseRowFamily>(
     url: &str,
     table: &str,
     settings: &str,
-) -> config::ClickHouseSink {
+) -> ClickHouseSink {
     try_sink_with::<F>(url, table, settings)
         .await
         .expect("schema fetch and column check")
@@ -215,7 +215,7 @@ async fn try_sink_with<F: ClickHouseRowFamily>(
     url: &str,
     table: &str,
     settings: &str,
-) -> Result<config::ClickHouseSink, ConnectError> {
+) -> Result<ClickHouseSink, ConnectError> {
     let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
         r#"
 table: {table}

@@ -81,8 +81,7 @@ impl KafkaFeedPublisher {
     /// ```no_run
     /// use spate_core::config::FeedSection;
     /// use spate_core::feed::{Feed as _, Unit};
-    /// use spate_kafka::KafkaFeedConfig;
-    /// use spate_kafka::feed::KafkaFeedPublisher;
+    /// use spate_kafka::{KafkaFeedConfig, KafkaFeedPublisher};
     ///
     /// # fn run(section: &FeedSection, io: &tokio::runtime::Handle) -> Result<(), Box<dyn std::error::Error>> {
     /// let publisher = KafkaFeedPublisher::connect(KafkaFeedConfig::from_section(section)?, io)?;

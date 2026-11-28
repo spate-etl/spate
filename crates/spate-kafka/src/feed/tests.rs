@@ -2735,6 +2735,37 @@ mod cluster {
         drop((d, cluster));
     }
 
+    /// Pins that a fatal rebalance error stops the feed with the error's code
+    /// as the source.
+    #[test]
+    fn a_fatal_rebalance_error_stops_the_feed() {
+        let cluster = cluster_with(1);
+        let brokers = cluster.bootstrap_servers();
+        let group = spate_test::unique_name("lost-fatal");
+        let (_config, core, _producer, mut d) = parts_for(&brokers, &group);
+        d.consumer
+            .context()
+            .intents
+            .lock()
+            .unwrap()
+            .push_back(Intent::Error(
+                rdkafka::error::RDKafkaErrorCode::GroupAuthorizationFailed,
+            ));
+        d.serve_intents();
+        let latched = core
+            .lock()
+            .signal
+            .latched()
+            .cloned()
+            .expect("the feed stopped");
+        assert_eq!(latched.kind(), FeedErrorKind::Fatal, "{latched}");
+        assert_eq!(latched.reason(), "rebalance error");
+        assert_eq!(
+            spate_core::error::find_source::<rdkafka::error::RDKafkaErrorCode>(&latched),
+            Some(&rdkafka::error::RDKafkaErrorCode::GroupAuthorizationFailed)
+        );
+    }
+
     /// Pins that a rebalance error resumes the partitions the thread paused:
     /// once the partitions are assigned again, they are fetched.
     #[test]

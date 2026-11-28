@@ -1,0 +1,3 @@
+**Breaking:** **A schema registry's TLS rejection carries the client's error as its source** (`spate-avro`)
+
+When the registry's TLS handshake rejects the client, the fatal `DeserError` holds the `reqwest` error as its `source()`, with the request URL removed. Its `reason()` names the registry and, for a certificate from an unknown issuer, the hint to add the issuing CA. In previous versions the reason held the TLS error's text. Logs and the pipeline's failure reason print the TLS error after the reason, as `spate::error::chain` renders it. A `401` or `403` from the registry, and a refused record, carry no source.

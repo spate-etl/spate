@@ -1023,7 +1023,7 @@ async fn fatal_reason(deser: spate_avro::AvroValueDeserializer, payload: Vec<u8>
     .await
     .unwrap();
     match result {
-        Err(e) if e.kind() == DeserErrorKind::Fatal => e.reason().to_owned(),
+        Err(e) if e.kind() == DeserErrorKind::Fatal => spate_core::error::chain(&e),
         other => panic!("expected a fatal error, got {other:?}"),
     }
 }

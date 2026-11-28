@@ -7273,6 +7273,7 @@ mod tests {
         /// Pins that a consumer error carries the client's error and that
         /// neither it nor the lines logged while polling show a configured
         /// password.
+        #[cfg(feature = "tls")]
         #[test]
         fn a_consumer_error_carries_no_configured_password() {
             let mut cfg = test_config();

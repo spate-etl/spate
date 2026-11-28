@@ -1253,6 +1253,10 @@ mod tests {
         let e = reads.partitions(&Arc::from("dead")).unwrap_err();
         assert_eq!(e.kind(), FeedErrorKind::Fatal, "{e}");
         assert!(e.reason().contains("`dead`"), "{e}");
+        assert!(
+            spate_core::error::find_source::<rdkafka::error::KafkaError>(&e).is_some(),
+            "{e:?}"
+        );
     }
 
     /// A panic on the depth thread latches the feed, so the run fails where
@@ -1591,6 +1595,10 @@ mod tests {
         let e = rejected.expect("a rejection");
         assert_eq!(e.kind(), FeedErrorKind::Fatal, "{e}");
         assert!(e.reason().contains("Authentication failed"), "{e}");
+        assert!(
+            spate_core::error::find_source::<rdkafka::error::KafkaError>(&e).is_some(),
+            "{e:?}"
+        );
     }
 
     /// The depth client's serve returns a broker certificate the client

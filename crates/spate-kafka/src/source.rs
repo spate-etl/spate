@@ -7490,6 +7490,10 @@ mod tests {
             match source.poll_events(Duration::ZERO) {
                 Err(e) => {
                     assert!(e.reason().contains("rebalance error"), "{e}");
+                    assert_eq!(
+                        spate_core::error::find_source::<RDKafkaErrorCode>(&e),
+                        Some(&RDKafkaErrorCode::RebalanceInProgress)
+                    );
                 }
                 other => panic!("expected the classified error, got {other:?}"),
             }

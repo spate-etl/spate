@@ -832,16 +832,15 @@ mod tests {
         follower.on_error(&KafkaError::MessageConsumption(C::BrokerTransportFailure));
         assert!(!follower.core.latched());
         follower.on_error(&KafkaError::MessageConsumption(C::TopicAuthorizationFailed));
-        let reason = follower
-            .core
-            .lock()
-            .signal
-            .latched()
-            .cloned()
-            .unwrap()
-            .reason()
-            .to_owned();
-        assert!(reason.contains("the attempt follower's poll"), "{reason}");
+        let latched = follower.core.lock().signal.latched().cloned().unwrap();
+        assert!(
+            latched.reason().contains("the attempt follower's poll"),
+            "{latched}"
+        );
+        assert_eq!(
+            spate_core::error::find_source::<KafkaError>(&latched),
+            Some(&KafkaError::MessageConsumption(C::TopicAuthorizationFailed))
+        );
     }
 
     /// Pins that `UnknownTopicOrPartition` from a poll latches the feed.

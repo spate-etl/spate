@@ -304,8 +304,8 @@ impl DecoderCore {
                 match found {
                     Lookup::Ready(schema) => (schema, datum),
                     Lookup::Missing => {
-                        if let Some(reason) = registry.rejection.get() {
-                            return Err(DeserError::fatal(reason.clone()));
+                        if let Some(rejected) = registry.rejection.get() {
+                            return Err(rejected.0.clone());
                         }
                         registry.request(id);
                         return Err(DeserError::not_ready(format!(
@@ -843,6 +843,8 @@ mod tests {
             err.to_string(),
             "malformed payload: avro record does not match the target type"
         );
+        // A decode error's text can quote the record, so none is attached.
+        assert!(std::error::Error::source(&err).is_none(), "{err:?}");
     }
 
     /// `apache-avro` words this refusal with the number it could not narrow.

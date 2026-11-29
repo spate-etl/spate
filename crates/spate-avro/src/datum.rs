@@ -237,6 +237,8 @@ mod tests {
             .deserialize(&raw_payload(&payload), &test_ack(), &mut out)
             .unwrap_err();
         assert_eq!(err.kind(), DeserErrorKind::Malformed, "{err}");
+        // A decode error's text can quote the record, so none is attached.
+        assert!(std::error::Error::source(&err).is_none(), "{err:?}");
     }
 
     #[test]

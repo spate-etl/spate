@@ -39,10 +39,11 @@ use serde::Deserialize;
 use spate_core::backoff::{Backoff, DEFAULT_JITTER};
 use spate_core::clock::SyncClock;
 use spate_core::config::{ConfigError, UrlRule};
-use spate_core::error::chain;
+use spate_core::error::{DeserError, chain};
 use spate_core::hash::{QualityMap, QualitySet};
 use spate_core::telemetry::{Decision, RateLimit};
 use spate_core::tls::{CertificateDer, ClientRoots, SystemRoots, TrustError, client_roots};
+use std::panic::AssertUnwindSafe;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -70,7 +71,10 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_PENDING: usize = 1024;
 
 /// Why the registry rejected this client, set at most once.
-pub(crate) type Rejection = Arc<OnceLock<String>>;
+// The error is set once and only read after, so a panic cannot leave it
+// half-written; `AssertUnwindSafe` keeps the deserializers that share it
+// `UnwindSafe` although its source is a `dyn Error`.
+pub(crate) type Rejection = Arc<OnceLock<AssertUnwindSafe<DeserError>>>;
 
 /// Cloneable handle held by deserializers: request a fetch, read the cache.
 #[derive(Clone, Debug)]
@@ -205,9 +209,9 @@ enum Failure {
     /// The registry answered with a status other than success. `body` is the
     /// start of the response body, at most [`ERROR_BODY_LIMIT`] bytes.
     Status { status: StatusCode, body: String },
-    /// A [`tls_rejection!`](spate_core::tls_rejection); the reason names the
-    /// registry.
-    Rejected(String),
+    /// A [`tls_rejection!`](spate_core::tls_rejection): the fatal error,
+    /// whose reason names the registry and whose source is the client's error.
+    Rejected(DeserError),
     /// Anything else, rendered with its source chain.
     Transient(String),
 }
@@ -219,7 +223,8 @@ impl std::fmt::Display for Failure {
                 write!(f, "the registry answered {status}")
             }
             Failure::Status { status, body } => write!(f, "the registry answered {status}: {body}"),
-            Failure::Rejected(reason) | Failure::Transient(reason) => f.write_str(reason),
+            Failure::Rejected(error) => f.write_str(&chain(error)),
+            Failure::Transient(reason) => f.write_str(reason),
         }
     }
 }
@@ -299,30 +304,32 @@ impl Endpoint {
     /// refused, `Transient` otherwise.
     fn client_error(&self, e: reqwest::Error) -> Failure {
         match spate_core::tls_rejection!(rustls, &e) {
-            Some(tls) => Failure::Rejected(tls_reason(&self.registry, self.base.scheme(), tls)),
+            Some(tls) => Failure::Rejected(
+                DeserError::fatal(tls_reason(&self.registry, self.base.scheme(), tls))
+                    .with_source(e.without_url()),
+            ),
             None => Failure::Transient(chain(&e.without_url())),
         }
     }
 }
 
 /// The reason recorded for a TLS rejection by `registry`, whose URL has
-/// `scheme`.
+/// `scheme`. The TLS error itself is in the source.
 fn tls_reason(registry: &str, scheme: &str, tls: &rustls::Error) -> String {
     match tls {
         rustls::Error::InvalidCertificate(_) => {
             // The key is refused unless the registry URL is `https://`; an
             // `http://` registry reaches TLS through a redirect or a proxy.
             let key = (scheme == "https").then_some("registry.tls.root_ca");
-            format!(
-                "schema registry {registry} presented a certificate the client rejects: {}",
-                spate_core::tls_reason!(rustls, tls, key)
-            )
+            let rejects =
+                format!("schema registry {registry} presented a certificate the client rejects");
+            spate_core::error::tls_reason_text(&rejects, spate_core::tls_hint!(rustls, tls, key))
         }
         rustls::Error::AlertReceived(AlertDescription::CertificateRequired) => format!(
             "schema registry {registry} requires a client certificate, which the client does \
-             not present: {tls}"
+             not present"
         ),
-        _ => format!("the TLS handshake with schema registry {registry} failed: {tls}"),
+        _ => format!("the TLS handshake with schema registry {registry} failed"),
     }
 }
 
@@ -636,14 +643,16 @@ async fn fetch_one(
         ) => {
             record(
                 rejection,
-                format!("schema registry {registry} refused the fetch of schema {id}: {failure}"),
+                DeserError::fatal(format!(
+                    "schema registry {registry} refused the fetch of schema {id}: {failure}"
+                )),
             );
             // Leave the id absent: a negative entry would reach the
             // ErrorPolicy, and Skip would drop the payload.
             FetchOutcome::Transient
         }
-        Err(Failure::Rejected(reason)) => {
-            record(rejection, reason);
+        Err(Failure::Rejected(error)) => {
+            record(rejection, error);
             FetchOutcome::Transient
         }
         Err(failure) => {
@@ -656,10 +665,14 @@ async fn fetch_one(
     }
 }
 
-/// Records `reason` as the client's rejection unless one is already set.
-fn record(rejection: &Rejection, reason: String) {
+/// Records `error` as the client's rejection unless one is already set.
+fn record(rejection: &Rejection, error: DeserError) {
+    let reason = match std::error::Error::source(&error) {
+        Some(source) => format!("{}: {}", error.reason(), chain(source)),
+        None => error.reason().to_owned(),
+    };
     tracing::error!(%reason, "registry rejected the client");
-    let _ = rejection.set(reason);
+    let _ = rejection.set(AssertUnwindSafe(error));
 }
 
 /// Fetch the latest version of every configured subject into the cache
@@ -713,12 +726,12 @@ pub(crate) async fn prewarm(
                 },
             ) => record(
                 rejection,
-                format!(
+                DeserError::fatal(format!(
                     "schema registry {registry} refused the pre-warm of subject {subject}: \
                      {failure}"
-                ),
+                )),
             ),
-            Err(Failure::Rejected(reason)) => record(rejection, reason),
+            Err(Failure::Rejected(error)) => record(rejection, error),
             Err(failure) => tracing::warn!(subject, error = %failure, "pre-warm fetch failed"),
         }
     }
@@ -895,7 +908,7 @@ mod tests {
     /// Panics on a success or any other failure.
     fn rejected(fetched: Result<String, Failure>) -> String {
         match fetched {
-            Err(Failure::Rejected(reason)) => reason,
+            Err(Failure::Rejected(error)) => chain(&error),
             other => panic!("expected a rejection, got {other:?}"),
         }
     }
@@ -1024,6 +1037,26 @@ mod tests {
         fn now(&self) -> Instant {
             panic!("clock read")
         }
+    }
+
+    /// Pins that a recorded rejection logs its reason and the source's chain,
+    /// without the deserializer's prefix: the fetcher or the pre-warm logs it
+    /// before any record fails.
+    #[test]
+    fn a_recorded_rejection_logs_its_reason_and_cause() {
+        let rejection = Rejection::default();
+        let error = DeserError::fatal("schema registry r rejected the client")
+            .with_source(std::io::Error::other("the cause"));
+        let lines = spate_test::capture_logs(tracing::Level::ERROR, || record(&rejection, error));
+        assert_eq!(
+            lines,
+            vec![
+                "ERROR spate_avro::registry: registry rejected the client \
+                 reason=schema registry r rejected the client: the cause"
+                    .to_owned()
+            ]
+        );
+        assert!(rejection.get().is_some(), "the rejection is recorded");
     }
 
     /// Pins that a panic in the fetcher task is logged at `ERROR` with the
@@ -1445,6 +1478,45 @@ mod tests {
         assert!(reason.contains("registry.tls.root_ca"), "{reason}");
     }
 
+    /// A rejection's source is the client's error, the reason names the
+    /// registry and the fix, and the TLS error prints once. Neither the
+    /// password nor a token in the URL's query reaches the chain or `Debug`.
+    #[tokio::test]
+    async fn a_rejection_carries_the_client_error_without_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let (registry, other) = (TestCa::new("registry"), TestCa::new("other"));
+        let url = serve(&registry, None).await;
+        let http = http_client_with(Some(&other.write(dir.path())), "https", || {
+            SystemRoots::from_certs(vec![])
+        })
+        .unwrap();
+        let endpoint = Endpoint::new(
+            registry_url(&format!("{url}/?token=hunter2")).unwrap(),
+            Some(("spate".to_owned(), Some("hunter2".to_owned()))),
+        );
+        let Err(Failure::Rejected(error)) = endpoint.get(&http, endpoint.schema_url(1)).await
+        else {
+            panic!("an unknown CA must be a rejection");
+        };
+        assert_eq!(
+            error.reason(),
+            format!(
+                "schema registry {url}/ presented a certificate the client rejects; add the \
+                 issuing CA to the system trust store or `registry.tls.root_ca`"
+            )
+        );
+        assert!(
+            spate_core::error::find_source::<reqwest::Error>(&error).is_some(),
+            "{error:?}"
+        );
+        let shown = chain(&error);
+        assert_eq!(shown.matches("UnknownIssuer").count(), 1, "{shown}");
+        for text in [shown, format!("{error:?}")] {
+            assert!(!text.contains("hunter2"), "{text}");
+            assert!(!text.contains("schemas/ids"), "{text}");
+        }
+    }
+
     /// A handshake alert that rejects the client is a rejection that names
     /// it; `decode_error`, which reports a malformed message, is transient.
     #[tokio::test]
@@ -1458,7 +1530,8 @@ mod tests {
             let addr = spate_test::tls_alert_server(b"", u8::from(alert));
             let unrelated = vec![TestCa::new("unrelated").der()];
             match fetch(&format!("https://{addr}"), None, unrelated).await {
-                Err(Failure::Rejected(reason)) => {
+                Err(Failure::Rejected(error)) => {
+                    let reason = chain(&error);
                     assert!(is_rejection, "{alert:?} rejected: {reason}");
                     assert!(reason.contains(&format!("{alert:?}")), "{reason}");
                 }
@@ -1598,9 +1671,10 @@ mod tests {
             for system in [vec![other.der()], Vec::new()] {
                 let reason = rejected(fetch(&url, None, system).await);
                 assert!(
-                    reason.ends_with("add the issuing CA to the system trust store"),
+                    reason.contains("; add the issuing CA to the system trust store"),
                     "{reason}"
                 );
+                assert!(!reason.contains("root_ca"), "{reason}");
             }
         }
     }

@@ -4,7 +4,7 @@
 //! has no lease: a received unit stays held until it is acknowledged or
 //! failed, so it is delivered again only after a [`fail`](Feed::fail). It
 //! counts every delivery of a unit and moves a unit failed at its attempt cap,
-//! the tenth delivery unless [`with_attempt_cap`](MemoryFeed::with_attempt_cap)
+//! the tenth delivery unless [`new_with_attempt_cap`](MemoryFeed::new_with_attempt_cap)
 //! or a section's `attempt_cap` sets another, to an in-memory dead-letter list.
 //! Its [`counts`](MemoryFeed::counts) are exact, and so is the depth it
 //! reports through [`read_depth`](Feed::read_depth).
@@ -49,7 +49,7 @@ pub struct MemoryFeed {
 
 impl Default for MemoryFeed {
     fn default() -> MemoryFeed {
-        MemoryFeed::with_attempt_cap(super::DEFAULT_ATTEMPT_CAP)
+        MemoryFeed::new_with_attempt_cap(super::DEFAULT_ATTEMPT_CAP)
     }
 }
 
@@ -75,7 +75,7 @@ impl MemoryFeed {
 
     /// An empty feed that dead-letters a unit failed on delivery `cap`.
     #[must_use]
-    pub fn with_attempt_cap(cap: NonZeroU32) -> MemoryFeed {
+    pub fn new_with_attempt_cap(cap: NonZeroU32) -> MemoryFeed {
         MemoryFeed {
             state: Arc::new(Mutex::new(State {
                 visible: VecDeque::new(),
@@ -120,7 +120,7 @@ impl MemoryFeed {
 
         let _: Option<Body> = section.backend_body(COMPONENT_TYPE, "in-process")?;
         refuse_section_keys(section)?;
-        Ok(MemoryFeed::with_attempt_cap(
+        Ok(MemoryFeed::new_with_attempt_cap(
             section.attempt_cap_or_default(),
         ))
     }
@@ -338,7 +338,7 @@ mod tests {
     /// acknowledged nor a dead-lettered unit.
     #[test]
     fn unsettled_names_the_waiting_then_the_held_units() {
-        let feed = MemoryFeed::with_attempt_cap(NonZeroU32::new(2).unwrap());
+        let feed = MemoryFeed::new_with_attempt_cap(NonZeroU32::new(2).unwrap());
         let names: Vec<String> = (0..10).map(|i| format!("u{i}")).collect();
         for name in &names {
             drop(feed.publish(unit(name)));
@@ -480,7 +480,7 @@ mod tests {
     /// once.
     #[test]
     fn the_depth_a_memory_feed_reports_matches_its_counts() {
-        let feed = MemoryFeed::with_attempt_cap(NonZeroU32::new(1).expect("non-zero"));
+        let feed = MemoryFeed::new_with_attempt_cap(NonZeroU32::new(1).expect("non-zero"));
         let read = |of| {
             feed.read_depth(of)
                 .expect("the in-process feed reports depth")

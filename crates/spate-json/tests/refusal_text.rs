@@ -79,12 +79,12 @@ fn refusal(choose: impl FnOnce(JsonDeserializerBuilder) -> JsonDeserializerBuild
         .chains(move |ctx| {
             let chunk = ctx.chunk();
             chain_owned::<Login, _>(deser.clone())
-                .deser_error_policy(ErrorPolicy::Fail)
+                .with_deser_error_policy(ErrorPolicy::Fail)
                 .map(|_: Login| b"login".to_vec())
                 .sink(TestEncoder, KeyHashRouter, chunk, ctx.queues, ctx.budget)
                 .build()
         })
-        .runtime_options(RuntimeOptions {
+        .with_options(RuntimeOptions {
             handle_signals: false,
             ..RuntimeOptions::default()
         })

@@ -1606,7 +1606,7 @@ fn a_412_notification_unit_is_acknowledged_without_dead_lettering() {
     let current = recs("current", 5);
     stage(&data, "a.ndjson", &current);
 
-    let feed = MemoryFeed::with_attempt_cap(std::num::NonZeroU32::new(1).unwrap());
+    let feed = MemoryFeed::new_with_attempt_cap(std::num::NonZeroU32::new(1).unwrap());
     rt_block_on(feed.publish(pinned_notification("a.ndjson", old_size, &old_etag, 0))).unwrap();
     let store = ScriptedStore::new(dir.path());
     let l = launch_on_store(store, Arc::new(feed.clone()), |_| {});

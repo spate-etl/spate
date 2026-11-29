@@ -4,7 +4,7 @@
 //! queue. A pipeline names it in its `feed:` section. `main()` decodes that
 //! section into an [`SqsFeedConfig`], builds the feed from it with
 //! [`SqsFeed::connect`], and passes it to
-//! [`Pipeline::feed`](spate_core::pipeline::Pipeline::feed). Code that builds
+//! [`Pipeline::with_feed`](spate_core::pipeline::Pipeline::with_feed). Code that builds
 //! its pipeline without a file starts from [`SqsFeedConfig::new`]:
 //!
 //! ```yaml
@@ -24,7 +24,7 @@
 //! let pipeline = Pipeline::from_config(PipelineConfig::from_path("pipeline.yaml".as_ref())?)?;
 //! let section = pipeline.config().feed.clone().expect("the file names a feed");
 //! let feed = SqsFeed::connect(SqsFeedConfig::from_section(&section)?, &pipeline.io_handle())?;
-//! let pipeline = pipeline.feed(Arc::new(feed));
+//! let pipeline = pipeline.with_feed(Arc::new(feed));
 //! # Ok(()) }
 //! ```
 //!

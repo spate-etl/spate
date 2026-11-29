@@ -150,7 +150,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?),
         other => return Err(format!("this binary builds the `sqs` feed, not `{other}`").into()),
     };
-    let pipeline = pipeline.feed(Arc::clone(&feed) as Arc<dyn Feed>);
+    let pipeline = pipeline.with_feed(Arc::clone(&feed) as Arc<dyn Feed>);
 
     // The stand-in for the bucket's notification configuration.
     let bucket = std::env::var("S3_BUCKET")?;

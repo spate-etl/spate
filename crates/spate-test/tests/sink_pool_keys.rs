@@ -57,7 +57,7 @@ fn rows_are_written(config: PipelineConfig, options: SinkOptions) {
                 .route(move |row: Vec<u8>, out| out.emit(a, row))
                 .build()
         })
-        .runtime_options(RuntimeOptions {
+        .with_options(RuntimeOptions {
             handle_signals: false,
             ..RuntimeOptions::default()
         })

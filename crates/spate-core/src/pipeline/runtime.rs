@@ -296,7 +296,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
     }
 
     /// Hand the source a feed built in code, for the config's `feed:`
-    /// section to name; see [`Pipeline::feed`](super::Pipeline::feed) for
+    /// section to name; see [`Pipeline::with_feed`](super::Pipeline::with_feed) for
     /// the rules `run` checks.
     #[must_use]
     pub fn with_feed(mut self, feed: Arc<dyn Feed>) -> Self {
@@ -306,7 +306,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
 
     /// Hand the source a feed code filled before the run, for the config's
     /// `feed:` section to name; see
-    /// [`Pipeline::seeded_feed`](super::Pipeline::seeded_feed) for what the
+    /// [`Pipeline::with_seeded_feed`](super::Pipeline::with_seeded_feed) for what the
     /// source may then assume.
     #[must_use]
     pub fn with_seeded_feed(mut self, feed: Arc<dyn Feed>) -> Self {
@@ -455,7 +455,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                     None => {
                         return Err(ConfigError::Validation(format!(
                             "the `{}` feed backend is built in code: build it from the `feed:` \
-                             section and pass it to `Pipeline::feed`",
+                             section and pass it to `Pipeline::with_feed`",
                             section.backend().component_type()
                         ))
                         .into());
@@ -1039,8 +1039,8 @@ pub(super) fn sample_io_busy(
 /// The setter a feed of `origin` was passed to, for startup errors.
 fn passed_to(origin: FeedOrigin) -> &'static str {
     match origin {
-        FeedOrigin::Seeded => "Pipeline::seeded_feed",
-        FeedOrigin::Section | FeedOrigin::Given => "Pipeline::feed",
+        FeedOrigin::Seeded => "Pipeline::with_seeded_feed",
+        FeedOrigin::Section | FeedOrigin::Given => "Pipeline::with_feed",
     }
 }
 

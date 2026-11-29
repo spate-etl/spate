@@ -323,7 +323,7 @@ impl SourceMetricsCtx {
     /// use spate_core::metrics::{Meter, render_local};
     /// use spate_core::source::SourceMetricsCtx;
     ///
-    /// let meter = Meter::with_namespace("probe_source", "orders", "source", "probe");
+    /// let meter = Meter::new("orders", "source", "probe").with_namespace("probe_source");
     /// let cx = SourceMetricsCtx::new(Some(meter)).with_partition_detail(true);
     /// assert!(cx.per_partition_detail);
     /// assert!(cx.stage_metrics.is_none());

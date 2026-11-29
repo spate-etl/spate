@@ -196,7 +196,7 @@ impl FeedMetricsCtx {
     /// use spate_core::feed::FeedMetricsCtx;
     /// use spate_core::metrics::{Meter, render_local};
     ///
-    /// let meter = Meter::with_namespace("probe_feed", "orders", "feed", "probe");
+    /// let meter = Meter::new("orders", "feed", "probe").with_namespace("probe_feed");
     /// let cx = FeedMetricsCtx::new(Some(meter)).with_partition_detail(true);
     /// assert!(cx.per_partition_detail);
     ///
@@ -494,11 +494,11 @@ pub enum FeedOrigin {
     /// The runtime built it from the `feed:` section, so only the pipeline
     /// holds it.
     Section,
-    /// Code passed it to `Pipeline::feed`, and may keep a handle that
+    /// Code passed it to `Pipeline::with_feed`, and may keep a handle that
     /// publishes into it. A feed code fills before the run and never
     /// publishes into again is [`Seeded`](Self::Seeded).
     Given,
-    /// Code filled it before passing it to `Pipeline::seeded_feed`, and
+    /// Code filled it before passing it to `Pipeline::with_seeded_feed`, and
     /// publishes nothing into it once the run starts. Only the source's own
     /// re-enqueues are published after that, so the feed holds the run's
     /// whole input. A source may then list nothing into it, and may end the

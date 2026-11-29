@@ -603,7 +603,7 @@ mod tests {
         let nano = Duration::from_nanos(1);
         let clock = TestClock::frozen();
         let rendered = render_metrics(|| {
-            let meter = Meter::with_namespace("datagen", "orders", "overrun", "datagen");
+            let meter = Meter::new("orders", "overrun", "datagen").with_namespace("datagen");
             let (_source, _cp, mut lanes) = throttled(&clock, interval, 3, Some(meter));
             let lane = &mut lanes[0];
 
@@ -639,7 +639,7 @@ mod tests {
     fn an_interval_past_the_clock_range_never_releases() {
         let clock = TestClock::frozen();
         let rendered = render_metrics(|| {
-            let meter = Meter::with_namespace("datagen", "orders", "past-range", "datagen");
+            let meter = Meter::new("orders", "past-range", "datagen").with_namespace("datagen");
             let (_source, _cp, mut lanes) = throttled(&clock, Duration::MAX, 3, Some(meter));
             let lane = &mut lanes[0];
 

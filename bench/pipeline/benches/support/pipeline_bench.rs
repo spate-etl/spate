@@ -311,7 +311,7 @@ impl Rig {
                     )
                     .build()
             })
-            .runtime_options(RuntimeOptions {
+            .with_options(RuntimeOptions {
                 handle_signals: false,
                 ..RuntimeOptions::default()
             })

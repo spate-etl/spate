@@ -30,7 +30,7 @@ runtimes, leaked queue clones. Use it when you need it, not by default.
 |---|---|
 | `Pipeline::from_config(config)` | `telemetry::init` → `metrics::install(&metrics_settings(&config))` → `tokio::runtime::Builder` (`io_threads` workers) → `InflightBudget::new` → `SinkFailures::new` |
 | `.sink(bundle)` | `SinkBundle::into_parts` → `SinkOptions::resolve` → `shard_queues` → `ShardQueues::with_frame_codec` when the parts carry a `frame_codec` → `ComponentLabels` + `SinkShardMetrics::try_new` per shard → `SinkPool::spawn` → a boxed drain closure. `SinkOptions::resolve` gives this sink's chunking, queue slot count and validated pool from its YAML section, the `SinkOptions` and the connector's base pool. |
-| `.chains(f)` | the chain factory handed to `PipelineRuntime::new`, with queue/budget/name plumbing pre-threaded per call |
+| `.chains(f)` | the chain factory handed to `PipelineRuntime::new`, wrapped to build each thread's `ChainCtx` with `ChainCtx::new` and `ChainCtx::with_sink` |
 | `.into_runtime(source)` / `.run(source)` | `PipelineRuntime::new(config, source, factory, SinkRuntime, budget)` + `with_options` + `with_io_runtime` + `run` |
 
 Module paths (all under the `spate` facade, which re-exports `spate_core` at
@@ -109,9 +109,11 @@ repeating this step per sink and passing one entry each. See
 
 ### The runtime — what `.chains` + `.into_runtime` do
 
-The chain factory takes a bare thread index, and you thread the queues, the
-budget and the pipeline name into it yourself; that is the whole of what
-`ChainCtx` does for you. `PipelineRuntime::new` then takes the config, the
+The runtime calls its chain factory with a bare thread index. Build the
+`ChainCtx` there with `ChainCtx::new`, from the thread index, the pipeline name
+and a `SplitTarget` over the sink's queues, and the factory body is the one
+`.chains` takes. A split pipeline adds each further sink with
+`ChainCtx::with_sink`. `PipelineRuntime::new` then takes the config, the
 source, that factory, the `SinkRuntime` and the budget:
 
 ```rust file=crates/spate/examples/manual_assembly.rs region=runtime

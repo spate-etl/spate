@@ -121,7 +121,7 @@ fn build_pipeline(
         });
     let render = pipeline.metrics().render_fn();
     let runtime = pipeline
-        .runtime_options(options)
+        .with_options(options)
         .into_runtime(source)
         .expect("into_runtime");
     (render, runtime)

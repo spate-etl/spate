@@ -2017,12 +2017,9 @@ mod tests {
                 .build()
                 .unwrap();
             let (mut reader, script, _idle_rt) = reader();
-            reader.parts.metrics = Some(S3SourceMetrics::new(&Meter::with_namespace(
-                "s3",
-                pipeline.clone(),
-                "src",
-                "s3",
-            )));
+            reader.parts.metrics = Some(S3SourceMetrics::new(
+                &Meter::new(pipeline.clone(), "src", "s3").with_namespace("s3"),
+            ));
             reader.parts.store = Arc::new(crate::testutil::HookStore {
                 get: Some(failing_get),
                 ..crate::testutil::HookStore::default()
@@ -2309,12 +2306,9 @@ mod tests {
         let run = |poison: bool| {
             let pipeline = unique_name("reader");
             let rendered = render_local(|| {
-                let metrics = S3SourceMetrics::new(&Meter::with_namespace(
-                    "s3",
-                    pipeline.clone(),
-                    "src",
-                    "s3",
-                ));
+                let metrics = S3SourceMetrics::new(
+                    &Meter::new(pipeline.clone(), "src", "s3").with_namespace("s3"),
+                );
                 let (feed, script) = scripted_feed();
                 let (mut reader, _rt) = reader_over(Arc::new(feed), Some(2), Some(metrics));
                 let receipt = script.deliver(ranged_unit("a", 4));
@@ -2357,12 +2351,9 @@ mod tests {
         let run = |poison_sibling: bool| {
             let pipeline = unique_name("reader");
             let rendered = render_local(|| {
-                let metrics = S3SourceMetrics::new(&Meter::with_namespace(
-                    "s3",
-                    pipeline.clone(),
-                    "src",
-                    "s3",
-                ));
+                let metrics = S3SourceMetrics::new(
+                    &Meter::new(pipeline.clone(), "src", "s3").with_namespace("s3"),
+                );
                 // The lane's fetcher has to run while the test polls the lane.
                 let rt = tokio::runtime::Builder::new_multi_thread()
                     .worker_threads(1)
@@ -2988,12 +2979,9 @@ mod tests {
         let run = |hand_back: bool| {
             let pipeline = unique_name("reader");
             let rendered = render_local(|| {
-                let metrics = S3SourceMetrics::new(&Meter::with_namespace(
-                    "s3",
-                    pipeline.clone(),
-                    "src",
-                    "s3",
-                ));
+                let metrics = S3SourceMetrics::new(
+                    &Meter::new(pipeline.clone(), "src", "s3").with_namespace("s3"),
+                );
                 let (feed, script) = scripted_feed();
                 script.hand_back_on_stop();
                 let (mut reader, _rt) = reader_over(Arc::new(feed), Some(2), Some(metrics));
@@ -3049,8 +3037,9 @@ mod tests {
     fn a_poisoned_range_counts_once_per_report() {
         let pipeline = unique_name("reader");
         let rendered = render_local(|| {
-            let metrics =
-                S3SourceMetrics::new(&Meter::with_namespace("s3", pipeline.clone(), "src", "s3"));
+            let metrics = S3SourceMetrics::new(
+                &Meter::new(pipeline.clone(), "src", "s3").with_namespace("s3"),
+            );
             let (feed, script) = scripted_feed();
             let (mut reader, _rt) = reader_over(Arc::new(feed), Some(2), Some(metrics));
             script.deliver(ranged_unit("a", 2));
@@ -3087,8 +3076,9 @@ mod tests {
         ];
         let pipeline = unique_name("reader");
         let rendered = render_local(|| {
-            let metrics =
-                S3SourceMetrics::new(&Meter::with_namespace("s3", pipeline.clone(), "src", "s3"));
+            let metrics = S3SourceMetrics::new(
+                &Meter::new(pipeline.clone(), "src", "s3").with_namespace("s3"),
+            );
             let (feed, script) = scripted_feed();
             let (mut reader, _rt) = reader_over(Arc::new(feed), Some(1), Some(metrics));
             script.deliver(ranged_unit("a", 1));
@@ -3123,8 +3113,9 @@ mod tests {
     fn an_unaddressable_notification_key_fails_uncounted() {
         let pipeline = unique_name("reader");
         let rendered = render_local(|| {
-            let metrics =
-                S3SourceMetrics::new(&Meter::with_namespace("s3", pipeline.clone(), "src", "s3"));
+            let metrics = S3SourceMetrics::new(
+                &Meter::new(pipeline.clone(), "src", "s3").with_namespace("s3"),
+            );
             let (feed, script) = scripted_feed();
             let (mut reader, _rt) = reader_over(Arc::new(feed), None, Some(metrics));
             let receipt = script.deliver(Unit::new(
@@ -3161,12 +3152,9 @@ mod tests {
         let run = |commit: bool| {
             let pipeline = unique_name("reader");
             let rendered = render_local(|| {
-                let metrics = S3SourceMetrics::new(&Meter::with_namespace(
-                    "s3",
-                    pipeline.clone(),
-                    "src",
-                    "s3",
-                ));
+                let metrics = S3SourceMetrics::new(
+                    &Meter::new(pipeline.clone(), "src", "s3").with_namespace("s3"),
+                );
                 let (feed, script) = scripted_feed();
                 script.hand_back_on_stop();
                 let (mut reader, _rt) = reader_over(Arc::new(feed), Some(2), Some(metrics));
@@ -3227,12 +3215,9 @@ mod tests {
         let run = |done: usize, stop: bool| {
             let pipeline = unique_name("reader");
             let rendered = render_local(|| {
-                let metrics = S3SourceMetrics::new(&Meter::with_namespace(
-                    "s3",
-                    pipeline.clone(),
-                    "src",
-                    "s3",
-                ));
+                let metrics = S3SourceMetrics::new(
+                    &Meter::new(pipeline.clone(), "src", "s3").with_namespace("s3"),
+                );
                 let lane_metrics = metrics.clone();
                 let (feed, script) = scripted_feed();
                 script.hand_back_on_stop();
@@ -3418,8 +3403,9 @@ mod tests {
 
         let pipeline = unique_name("reader");
         let rendered = render_local(|| {
-            let metrics =
-                S3SourceMetrics::new(&Meter::with_namespace("s3", pipeline.clone(), "src", "s3"));
+            let metrics = S3SourceMetrics::new(
+                &Meter::new(pipeline.clone(), "src", "s3").with_namespace("s3"),
+            );
             let (feed, script) = scripted_feed();
             script.hand_back_on_stop();
             let (mut reader, _rt) = reader_over(Arc::new(feed), Some(1), Some(metrics));
@@ -3825,12 +3811,9 @@ mod tests {
             let pipeline = unique_name("reader");
             let mut lines = Vec::new();
             let rendered = render_local(|| {
-                let metrics = S3SourceMetrics::new(&Meter::with_namespace(
-                    "s3",
-                    pipeline.clone(),
-                    "src",
-                    "s3",
-                ));
+                let metrics = S3SourceMetrics::new(
+                    &Meter::new(pipeline.clone(), "src", "s3").with_namespace("s3"),
+                );
                 let (feed, script) = scripted_feed();
                 let (mut reader, _rt) = reader_over(Arc::new(feed), None, Some(metrics));
                 let (receipt, lanes) =
@@ -3867,8 +3850,9 @@ mod tests {
         let pipeline = unique_name("reader");
         let mut held = 0;
         let rendered = render_local(|| {
-            let metrics =
-                S3SourceMetrics::new(&Meter::with_namespace("s3", pipeline.clone(), "src", "s3"));
+            let metrics = S3SourceMetrics::new(
+                &Meter::new(pipeline.clone(), "src", "s3").with_namespace("s3"),
+            );
             let (feed, script) = scripted_feed();
             let (mut reader, _rt) = reader_over(Arc::new(feed), None, Some(metrics));
             let (receipt, lanes) =
@@ -3961,8 +3945,9 @@ mod tests {
     fn an_overwrite_on_a_failing_unit_is_counted_and_not_re_enqueued() {
         let pipeline = unique_name("reader");
         let rendered = render_local(|| {
-            let metrics =
-                S3SourceMetrics::new(&Meter::with_namespace("s3", pipeline.clone(), "src", "s3"));
+            let metrics = S3SourceMetrics::new(
+                &Meter::new(pipeline.clone(), "src", "s3").with_namespace("s3"),
+            );
             let (feed, script) = scripted_feed();
             let (mut reader, _rt) = reader_over(Arc::new(feed), None, Some(metrics));
             let (receipt, lanes) = open_notification(

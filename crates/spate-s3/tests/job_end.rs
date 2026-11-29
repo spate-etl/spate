@@ -1214,7 +1214,7 @@ fn a_seeded_run_with_a_dead_letter_ends_completed() {
     fs::write(data.join("a.ndjson"), lines_bytes(&a)).unwrap();
     // Not gzip, though the name says so: every read of it fails.
     fs::write(data.join("broken.ndjson.gz"), b"not gzip").unwrap();
-    let feed = MemoryFeed::with_attempt_cap(std::num::NonZeroU32::MIN);
+    let feed = MemoryFeed::new_with_attempt_cap(std::num::NonZeroU32::MIN);
     drop(feed.publish(unit_over(&data, "a.ndjson")));
     drop(feed.publish(unit_over(&data, "broken.ndjson.gz")));
     let l = launch_seeded(&data, &feed);
@@ -1238,7 +1238,7 @@ fn a_seeded_run_fails_back_a_unit_whose_batch_the_sink_abandoned() {
     let dir = tempfile::tempdir().unwrap();
     let data = data_dir(&dir);
     fs::write(data.join("a.ndjson"), lines_bytes(&recs("a", 5))).unwrap();
-    let feed = MemoryFeed::with_attempt_cap(std::num::NonZeroU32::MIN);
+    let feed = MemoryFeed::new_with_attempt_cap(std::num::NonZeroU32::MIN);
     drop(feed.publish(unit_over(&data, "a.ndjson")));
     let l = launch_seeded_scripted(&data, &feed, |sink| {
         sink.enqueue_global(WriteOutcome::fatal("refused"));
@@ -1296,7 +1296,7 @@ fn a_seeded_feed_on_a_durable_backend_is_refused() {
     assert_eq!(
         message,
         "the S3 source ends a seeded run on exact counts, which only the in-process `memory` \
-         feed gives; pass the `scripted` feed with `Pipeline::feed`"
+         feed gives; pass the `scripted` feed with `Pipeline::with_feed`"
     );
     source()
         .configure_feed(&section, Arc::new(scripted_feed().0), FeedOrigin::Given)
@@ -1345,7 +1345,7 @@ fn a_seeded_unit_failed_below_its_cap_is_read_again_before_the_end() {
     let dir = tempfile::tempdir().unwrap();
     let data = data_dir(&dir);
     fs::write(data.join("broken.ndjson.gz"), b"not gzip").unwrap();
-    let feed = MemoryFeed::with_attempt_cap(std::num::NonZeroU32::new(3).unwrap());
+    let feed = MemoryFeed::new_with_attempt_cap(std::num::NonZeroU32::new(3).unwrap());
     drop(feed.publish(unit_over(&data, "broken.ndjson.gz")));
     let l = launch_seeded(&data, &feed);
     let report = exit(&l);

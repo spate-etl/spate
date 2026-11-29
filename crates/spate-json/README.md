@@ -100,7 +100,7 @@ decoder does with it:
   no record from that payload under any framing.
 
 A decode error then meets the chain's deserializer error policy, set with
-`deser_error_policy` and `Skip` by default:
+`with_deser_error_policy` and `Skip` by default:
 
 - `Skip` drops the whole payload, good records included, and the pipeline
   continues.
@@ -129,7 +129,7 @@ cover both policies.
 
 - **`on_error: fail` drops good records by default.** Under the chain's default
   `Skip` policy, one bad record drops its whole payload. Set
-  `deser_error_policy(ErrorPolicy::Fail)` for a bad record to stop the pipeline.
+  `with_deser_error_policy(ErrorPolicy::Fail)` for a bad record to stop the pipeline.
   See
   [Error handling](https://spate.kainth.dev/docs/user-guide/connectors/formats/json#error-handling).
 - **`json-arbitrary-precision` is crate-wide.** Cargo unifies the `serde_json`

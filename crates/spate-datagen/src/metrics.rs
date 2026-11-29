@@ -165,7 +165,7 @@ mod tests {
     /// one process, so a shared label would let one test read another's
     /// series.
     fn meter(component: &'static str) -> Meter {
-        Meter::with_namespace("datagen", "orders", component, "datagen")
+        Meter::new("orders", component, "datagen").with_namespace("datagen")
     }
 
     fn one_of_each() -> [StorefrontEvent; 3] {

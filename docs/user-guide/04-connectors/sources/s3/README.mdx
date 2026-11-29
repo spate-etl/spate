@@ -458,13 +458,13 @@ On a durable feed the source lists nothing. It reads the units and storage
 notifications published to the feed, and publishes only the notification unit it
 re-enqueues after an overwrite; a startup WARN says so. On the in-process feed
 the run lists the prefix into that feed, and code may also publish to a
-`MemoryFeed` it keeps a handle to and passes to `Pipeline::feed` with
+`MemoryFeed` it keeps a handle to and passes to `Pipeline::with_feed` with
 `feed: { memory: {} }` in the file. Units from another process need a durable
 [feed backend](../../feeds/README.mdx). A bounded job ends on its own, as
 [How a bounded job ends](#how-a-bounded-job-ends) describes, and so does a solo
 run on the in-process feed the runtime built, once its listing is read. A run on
 a [seeded feed](#a-run-on-a-seeded-feed) ends once every unit in it is settled.
-A run given a `MemoryFeed` through `Pipeline::feed`, and any job on a durable
+A run given a `MemoryFeed` through `Pipeline::with_feed`, and any job on a durable
 feed with no `location`, ends at a shutdown. A lister run ends once it has
 published the listing.
 
@@ -507,7 +507,7 @@ startup WARN says so. A solo run on the in-process feed the runtime built ends
 by itself once its listing is published and every unit is read, with no
 settling window; when the in-process dead-letter list then holds a unit it
 fails as a [stalled job](#how-a-bounded-job-ends). A run given a `MemoryFeed`
-through `Pipeline::feed` ends at a shutdown, since code may publish to it after
+through `Pipeline::with_feed` ends at a shutdown, since code may publish to it after
 the listing.
 Two solo instances, on one host or several, each list
 and read the whole prefix. The listing publishes as fast as the store lists,
@@ -520,7 +520,7 @@ durable feed with a `location`, filled by a separate
 ### A run on a seeded feed
 
 Code can fill a `MemoryFeed` before the run and pass it with
-`Pipeline::seeded_feed`, with `feed: { memory: {} }` in the file. The source
+`Pipeline::with_seeded_feed`, with `feed: { memory: {} }` in the file. The source
 lists nothing on a seeded feed, and a startup INFO line says so. It reads the
 units and [storage notifications](#storage-notifications) the feed holds.
 
@@ -569,7 +569,7 @@ notification unit the source re-enqueues after an overwrite. A unit that code
 publishes later can be left unread.
 
 A feed passed in code keeps the delivery cap it was built with, such as
-`MemoryFeed::with_attempt_cap`. The `feed:` section's
+`MemoryFeed::new_with_attempt_cap`. The `feed:` section's
 [`attempt_cap`](../../../07-reference/configuration.mdx#feed) still caps the
 source's re-enqueues.
 
@@ -1176,7 +1176,7 @@ notifications, which [Security](#security-credentials-and-region) lists.
 
 The example's `run_seeded` publishes each message body unchanged into a
 `MemoryFeed` built with an attempt cap of 1, under the message id, and hands
-the feed to a closure that passes it with `Pipeline::seeded_feed`. The run is a
+the feed to a closure that passes it with `Pipeline::with_seeded_feed`. The run is a
 [run on a seeded feed](#a-run-on-a-seeded-feed), so the source lists nothing
 and reads each message as a [storage notification](#storage-notifications). A
 unit that fails once is dead-lettered, so SQS owns the retry.

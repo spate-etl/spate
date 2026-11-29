@@ -114,15 +114,18 @@ An invalid config fails at construction, as the `ConfigError` the rest of the co
 
 ### Name a method `with_*` only when it returns `Self`
 
-Name a method `with_<noun>` only when it returns or builds `Self`.
+Name a chainable setter `with_<noun>`.
+It takes `self` and returns `Self`.
+Name a constructor that takes more than `new` does `new_with_<noun>`, as `WatermarkController::new_with_clock` does.
 Give a step that does I/O or returns another type a verb, such as `connect`.
 Pass a value the role cannot run without to `new`, never to a `with_*` setter.
+A staged builder takes a required part that reads an earlier step's result in a step named for the part, as `Pipeline::chains` takes the chain factory after the sinks.
 
 **Why:** a reader then knows from the name what comes back, and a role cannot be built without a part it needs.
 
 **Follow:** `PipelineRuntime::with_feed` in [`crates/spate-core/src/pipeline/runtime.rs`](repo:crates/spate-core/src/pipeline/runtime.rs).
 
-**Departs:** `with_*` constructors that take no `self` ([#1607](https://github.com/spate-etl/spate/issues/1607)).
+**Departs:** `JsonDeserializerBuilder::framing`, `KafkaEncoder::with_max_message_bytes`, `KafkaBytesEncoder::with_key_fn`, `KafkaJsonEncoder::with_key_fn` and `SplitDescriptor::with_range` ([#1607](https://github.com/spate-etl/spate/issues/1607)).
 
 **Checked by:** review.
 

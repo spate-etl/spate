@@ -96,7 +96,7 @@ record-level error, handled by `on_error`:
 `fail` makes the deserializer *return* a decode error; whether that **stops**
 the pipeline or **drops the payload** is then the chain's deserializer error
 policy (`ErrorPolicy`, default `Skip`). Set the chain's policy to `Fail`
-(`.deser_error_policy(ErrorPolicy::Fail)`) for a bad record to stop the
+(`.with_deser_error_policy(ErrorPolicy::Fail)`) for a bad record to stop the
 pipeline. The common case, per-record **skip**, needs no chain-side change.
 :::
 

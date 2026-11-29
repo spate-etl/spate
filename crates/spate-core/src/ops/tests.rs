@@ -632,7 +632,7 @@ fn deser_skip_policy_drops_and_continues() {
 fn deser_fail_policy_is_fatal_and_fails_the_batch() {
     let (queues, _rxs) = shard_queues(1, 64);
     let mut c = chain(LogDeser)
-        .deser_error_policy(ErrorPolicy::Fail)
+        .with_deser_error_policy(ErrorPolicy::Fail)
         .flat_map::<SubF, _>(split_body)
         .sink(
             SubEncoder,
@@ -1255,7 +1255,7 @@ fn a_branch_fatal_stops_the_other_branches() {
 fn a_deserializer_failure_does_not_outrank_a_stage_that_latched() {
     let (queues, _rxs) = shard_queues(1, 64);
     let mut c = chain(EmitThenFailDeser)
-        .deser_error_policy(ErrorPolicy::Fail)
+        .with_deser_error_policy(ErrorPolicy::Fail)
         .sink(
             SubEncoder,
             ToZero,
@@ -3280,7 +3280,7 @@ fn a_schema_unavailable_payload_is_dropped_and_counted_under_skip() {
 fn a_schema_unavailable_payload_stops_the_chain_under_fail() {
     let (queues, _rxs) = shard_queues(1, 64);
     let mut c = chain(SchemaUnavailableDeser)
-        .deser_error_policy(ErrorPolicy::Fail)
+        .with_deser_error_policy(ErrorPolicy::Fail)
         .flat_map::<SubF, _>(split_body)
         .sink(
             SubEncoder,

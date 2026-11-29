@@ -136,7 +136,7 @@ fn run_three_records(sink: CaptureSink) {
                 )
                 .build()
         })
-        .runtime_options(RuntimeOptions {
+        .with_options(RuntimeOptions {
             handle_signals: false,
             ..RuntimeOptions::default()
         })

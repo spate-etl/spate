@@ -467,7 +467,8 @@ fn statistics_populate_kafka_sink_fixed_families() {
     let prom = recorder.handle();
     metrics::with_local_recorder(&recorder, || {
         sink.writer.attach_metrics(SinkMetricsCtx::new(Some(
-            spate_core::metrics::Meter::with_namespace("kafka", "orders", "orders_out", "kafka"),
+            spate_core::metrics::Meter::new("orders", "orders_out", "kafka")
+                .with_namespace("kafka"),
         )));
     });
 

@@ -53,7 +53,7 @@ fn the_stall_failure_names_the_sink_and_its_error() {
                 })
                 .build()
         })
-        .runtime_options(RuntimeOptions {
+        .with_options(RuntimeOptions {
             handle_signals: false,
             ..RuntimeOptions::default()
         })

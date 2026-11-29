@@ -298,7 +298,8 @@ fn real_broker_revocation_commits_every_consumers_offsets() {
     let mut source = KafkaSource::new(cfg).expect("the config validates");
     let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
     let statistics = recorder.handle();
-    let meter = spate_core::metrics::Meter::with_namespace("kafka", "rev-each", "source", "kafka");
+    let meter =
+        spate_core::metrics::Meter::new("rev-each", "source", "kafka").with_namespace("kafka");
     metrics::with_local_recorder(&recorder, || {
         source.attach_metrics(SourceMetricsCtx::new(Some(meter)));
         source.open(SourceCtx::new(cp.handle())).expect("open");
@@ -443,7 +444,7 @@ fn real_broker_a_partition_at_the_ceiling_stops_fetching() {
                 )
                 .build()
         })
-        .runtime_options(spate_core::pipeline::RuntimeOptions {
+        .with_options(spate_core::pipeline::RuntimeOptions {
             handle_signals: false,
             ..spate_core::pipeline::RuntimeOptions::default()
         })

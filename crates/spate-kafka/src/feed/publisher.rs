@@ -29,7 +29,7 @@ use std::time::Duration;
 ///
 /// It reads no unit: [`receive`](Feed::receive) fails as Fatal, and
 /// [`renew`](Feed::renew), [`acknowledge`](Feed::acknowledge) and
-/// [`fail`](Feed::fail) name no delivery. Passed to `Pipeline::feed` as a
+/// [`fail`](Feed::fail) name no delivery. Passed to `Pipeline::with_feed` as a
 /// worker's feed, it fails the worker at its first read.
 ///
 /// A credential a broker rejects, or a TLS handshake either side rejects,

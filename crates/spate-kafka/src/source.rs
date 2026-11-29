@@ -4038,7 +4038,8 @@ mod tests {
             // `attach_metrics` resolves one statistics set per consumer, and
             // leaves a count it cannot allocate for `open` to refuse.
             source.attach_metrics(SourceMetricsCtx::new(Some(
-                spate_core::metrics::Meter::with_namespace("kafka", "orders", "source", "kafka"),
+                spate_core::metrics::Meter::new("orders", "source", "kafka")
+                    .with_namespace("kafka"),
             )));
             let cp = Checkpointer::new();
             match source.open(SourceCtx::new(cp.handle())) {
@@ -5218,9 +5219,8 @@ mod tests {
             metrics::with_local_recorder(&recorder, || {
                 let mut source = opened_consumers(test_config(), &[&[(0, 0)], &[]]);
                 for (k, member) in source.members.iter_mut().enumerate() {
-                    let meter = spate_core::metrics::Meter::with_namespace(
-                        "kafka", "moved", "source", "kafka",
-                    );
+                    let meter = spate_core::metrics::Meter::new("moved", "source", "kafka")
+                        .with_namespace("kafka");
                     member.stats = Some(
                         crate::metrics::KafkaConsumerStatsMetrics::for_source_consumer(
                             meter,
@@ -7594,7 +7594,7 @@ mod tests {
         metrics::with_local_recorder(&recorder, || {
             let mut source = opened_source(&[(0, 0), (1, 1)]);
             let meter =
-                spate_core::metrics::Meter::with_namespace("kafka", "prune", "source", "kafka");
+                spate_core::metrics::Meter::new("prune", "source", "kafka").with_namespace("kafka");
             source.members[0].stats =
                 Some(crate::metrics::KafkaConsumerStatsMetrics::new(meter, true));
             let stats = parked(&[0, 1]);

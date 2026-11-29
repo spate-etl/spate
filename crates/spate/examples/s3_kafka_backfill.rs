@@ -160,7 +160,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?),
         other => return Err(format!("this binary builds the `kafka` feed, not `{other}`").into()),
     };
-    let pipeline = pipeline.feed(Arc::clone(&feed) as Arc<dyn Feed>);
+    let pipeline = pipeline.with_feed(Arc::clone(&feed) as Arc<dyn Feed>);
     // ANCHOR_END: connect
 
     // This job names no `location`, so no lister run publishes its units;
@@ -191,7 +191,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )
                 .build()
         })
-        .runtime_options(RuntimeOptions {
+        .with_options(RuntimeOptions {
             handle_signals: false,
             ..RuntimeOptions::default()
         })

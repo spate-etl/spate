@@ -276,7 +276,7 @@ where
     install_recorder();
     let mut deser = build(&builder);
     let component_type = deser.component_type().to_owned();
-    let meter = Meter::with_namespace("json_bench", labels.0, labels.1, component_type);
+    let meter = Meter::new(labels.0, labels.1, component_type).with_namespace("json_bench");
     deser.attach_metrics(DeserMetricsCtx::new(Some(meter)));
     // The receiver is dropped here, so when the last `AckRef` goes with the rig
     // the batch resolves into a disconnected channel and the send is discarded.

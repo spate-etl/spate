@@ -4800,7 +4800,7 @@ const CODES: [&str; 3] = ["ReceiptHandleIsInvalid", "MessageNotInflight", "other
 
 /// The `Meter` the runtime hands the feed of `pipeline`.
 fn meter(pipeline: &str) -> Meter {
-    Meter::with_namespace("sqs_feed", pipeline.to_owned(), "feed", "sqs")
+    Meter::new(pipeline.to_owned(), "feed", "sqs").with_namespace("sqs_feed")
 }
 
 fn on_paused_runtime(f: impl Future<Output = ()>) {

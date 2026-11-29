@@ -121,7 +121,7 @@ fn kafka_to_kafka_split_round_trip() {
                 })
                 .build()
         })
-        .runtime_options(RuntimeOptions {
+        .with_options(RuntimeOptions {
             handle_signals: false,
             ..RuntimeOptions::default()
         })

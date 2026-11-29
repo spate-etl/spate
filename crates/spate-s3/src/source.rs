@@ -361,7 +361,7 @@ impl S3Source {
     ///         source.list_once(&section, feed)?;
     ///         return Ok(());
     ///     }
-    ///     // Otherwise run as a worker: hand `feed` to `pipeline.feed(...)`,
+    ///     // Otherwise run as a worker: hand `feed` to `pipeline.with_feed(...)`,
     ///     // install the sink and run the pipeline.
     ///     Ok(())
     /// }
@@ -601,7 +601,7 @@ impl Source for S3Source {
                 context: "feed".into(),
                 message: format!(
                     "the S3 source ends a seeded run on exact counts, which only the \
-                     in-process `memory` feed gives; pass the `{}` feed with `Pipeline::feed`",
+                     in-process `memory` feed gives; pass the `{}` feed with `Pipeline::with_feed`",
                     feed.component_type()
                 ),
             });

@@ -77,7 +77,7 @@ where
                 )
                 .build()
         })
-        .runtime_options(without_signals(options))
+        .with_options(without_signals(options))
         .into_runtime(source)
         .expect("build the runtime")
 }

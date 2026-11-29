@@ -329,7 +329,7 @@ pub fn launch_framed<F: Feed + 'static>(
     let (sink, script) = capture_sink(1, 1);
     pre(&script);
     let runtime = passthrough_runtime(
-        pipeline.feed(Arc::new(recording.clone())),
+        pipeline.with_feed(Arc::new(recording.clone())),
         source,
         sink.with_pool_config(pool),
         TestEncoder,

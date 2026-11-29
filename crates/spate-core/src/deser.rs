@@ -130,7 +130,7 @@ impl DeserMetricsCtx {
     /// use spate_core::deser::DeserMetricsCtx;
     /// use spate_core::metrics::{Meter, render_local};
     ///
-    /// let meter = Meter::with_namespace("probe", "orders", "main.deserializer", "probe");
+    /// let meter = Meter::new("orders", "main.deserializer", "probe").with_namespace("probe");
     /// let cx = DeserMetricsCtx::new(Some(meter));
     /// let meter = cx.meter.expect("a scoped Meter");
     /// let text = render_local(|| meter.counter("drops_total", &[]).increment(1));

@@ -508,14 +508,9 @@ fn the_feed_counts_its_writes_and_publishes_its_clients_statistics() {
     let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
     let prom = recorder.handle();
     metrics::with_local_recorder(&recorder, || {
-        worker
-            .feed
-            .attach_metrics(FeedMetricsCtx::new(Some(Meter::with_namespace(
-                "kafka_feed",
-                group.clone(),
-                "feed",
-                "kafka",
-            ))));
+        worker.feed.attach_metrics(FeedMetricsCtx::new(Some(
+            Meter::new(group.clone(), "feed", "kafka").with_namespace("kafka_feed"),
+        )));
     });
 
     publish(&worker.feed, Unit::new("poison", b"body".to_vec()));

@@ -1,4 +1,4 @@
-**Breaking:** **Core setters are named `with_*`, and `ChainCtx` has a constructor** (`spate-core`)
+**Breaking:** **Core setters are named `with_*`, and `ChainCtx` has a constructor** (`spate-core`, `spate-s3`)
 
 Each rename keeps what the method does:
 

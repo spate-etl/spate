@@ -116,7 +116,7 @@ An invalid config fails at construction, as the `ConfigError` the rest of the co
 
 Name a chainable setter `with_<noun>`.
 It takes `self` and returns `Self`.
-Name a constructor that takes more than `new` does `new_with_<noun>`, as `WatermarkController::new_with_clock` does.
+A second constructor that takes an extra input is named `new_with_<noun>`, such as `WatermarkController::new_with_clock`.
 Give a step that does I/O or returns another type a verb, such as `connect`.
 Pass a value the role cannot run without to `new`, never to a `with_*` setter.
 When a required part reads what an earlier step installed, a staged builder takes it in a step named for the part, as `Pipeline::chains` takes the chain factory after the sinks.

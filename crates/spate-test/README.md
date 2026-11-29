@@ -10,7 +10,9 @@ dev-dependency beside the [`spate`](https://crates.io/crates/spate) facade.
 
 - `scripted_source` returns a `ScriptedSource` and its `SourceScript`. The handle
   assigns and revokes lanes, pushes payloads, and records every commit and flush
-  the source is asked for, along with the lanes paused now. `wait_committed`
+  the source is asked for, along with the lanes paused now. It can refuse the
+  next `open`, `poll_events`, `commit` or lane `poll` with a chosen error kind.
+  `wait_committed`
   blocks until a partition's committed offset reaches a target, and panics if
   a timeout passes first. The source panics on misuse, such as pausing a lane
   that was never assigned.

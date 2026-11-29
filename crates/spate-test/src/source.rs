@@ -1,15 +1,16 @@
 //! Scripted source double with a scripting handle.
 //!
 //! [`ScriptedSource`] implements [`Source`]; the paired [`SourceScript`]
-//! scripts the control plane (assignments, revocations, pushed payloads)
-//! and observes everything the source is asked to do (commits, pauses,
-//! flushes). The mock is strict about misuse. Pausing an unassigned lane,
-//! revoking an unknown lane, or a duplicate lane id panics with a clear
-//! message.
+//! scripts the control plane (assignments, revocations, pushed payloads),
+//! refuses the next `open`, `poll_events`, `commit` or lane `poll` with a
+//! chosen [`SourceErrorKind`], and observes everything the source is asked
+//! to do (commits, pauses, flushes). The mock is strict about misuse.
+//! Pausing an unassigned lane, revoking an unknown lane, or a duplicate lane
+//! id panics with a clear message.
 
 use crate::run::{deadline, hung, left};
 use spate_core::checkpoint::AckIssuer;
-use spate_core::error::SourceError;
+use spate_core::error::{SourceError, SourceErrorKind};
 use spate_core::hash::FastMap;
 use spate_core::metrics::Counter;
 use spate_core::record::{PartitionId, RawPayload};
@@ -45,6 +46,38 @@ enum ScriptEvent {
     },
 }
 
+/// Scripted refusals per call, each served first-in first-out.
+#[derive(Debug, Default)]
+struct Refusals {
+    open: VecDeque<SourceErrorKind>,
+    poll_events: VecDeque<SourceErrorKind>,
+    commit: VecDeque<SourceErrorKind>,
+    /// Lane polls, by the partition the lane serves.
+    poll: FastMap<PartitionId, VecDeque<SourceErrorKind>>,
+}
+
+impl Refusals {
+    fn serve_poll(&mut self, partition: PartitionId) -> Result<(), SourceError> {
+        self.poll.get_mut(&partition).map_or(Ok(()), serve)
+    }
+
+    fn left(&self) -> usize {
+        self.open.len()
+            + self.poll_events.len()
+            + self.commit.len()
+            + self.poll.values().map(VecDeque::len).sum::<usize>()
+    }
+}
+
+/// Serve the next scripted refusal in `queue`, if any. The caller returns it
+/// before touching any other state.
+fn serve(queue: &mut VecDeque<SourceErrorKind>) -> Result<(), SourceError> {
+    match queue.pop_front() {
+        Some(kind) => Err(SourceError::new(kind, "refused by the source script")),
+        None => Ok(()),
+    }
+}
+
 #[derive(Debug, Default)]
 struct Shared {
     partitions: FastMap<PartitionId, PartitionQueue>,
@@ -54,17 +87,23 @@ struct Shared {
     flush_commits_calls: usize,
     open: bool,
     events: VecDeque<ScriptEvent>,
+    refusals: Refusals,
     /// Lane polls parked on `data_cv`.
     #[cfg(test)]
     parked_polls: usize,
+    /// `poll_events` calls parked on `event_cv`.
+    #[cfg(test)]
+    parked_event_polls: usize,
 }
 
 #[derive(Debug, Default)]
 struct SharedSync {
     state: Mutex<Shared>,
-    /// Notified on push and resume; wakes waiting lane polls.
+    /// Notified on push, resume and a scripted poll refusal; wakes waiting
+    /// lane polls.
     data_cv: Condvar,
-    /// Notified on assign/revoke; wakes a waiting `poll_events`.
+    /// Notified on assign, revoke and a scripted `poll_events` refusal; wakes
+    /// a waiting `poll_events`.
     event_cv: Condvar,
 }
 
@@ -88,8 +127,8 @@ pub fn scripted_source() -> (ScriptedSource, SourceScript) {
     )
 }
 
-/// Scripts and observes a [`ScriptedSource`]. Cloneable; all clones address
-/// the same source.
+/// Scripts, refuses calls of, and observes a [`ScriptedSource`]. Cloneable;
+/// all clones address the same source.
 #[derive(Clone, Debug)]
 pub struct SourceScript {
     shared: Arc<SharedSync>,
@@ -193,6 +232,83 @@ impl SourceScript {
             .into_iter()
             .map(|p| self.push(partition, None, p.as_ref()))
             .collect()
+    }
+
+    /// Answer the next [`open`](Source::open) with an error of `kind`
+    /// (repeat to script a sequence).
+    ///
+    /// The refused call changes nothing: the source keeps no issuer and
+    /// [`is_open`](Self::is_open) stays as before it.
+    pub fn refuse_next_open(&self, kind: SourceErrorKind) {
+        self.shared.lock().refusals.open.push_back(kind);
+    }
+
+    /// Answer the next [`poll_events`](Source::poll_events) with an error of
+    /// `kind` (repeat to script a sequence).
+    ///
+    /// The refused call takes no event, so a queued assignment or revocation
+    /// goes to the call after it. The refusal is served ahead of the check
+    /// that the source is open, and wakes a call already waiting.
+    pub fn refuse_next_poll_events(&self, kind: SourceErrorKind) {
+        self.shared.lock().refusals.poll_events.push_back(kind);
+        self.shared.event_cv.notify_all();
+    }
+
+    /// Answer the next [`commit`](Source::commit) with an error of `kind`
+    /// (repeat to script a sequence).
+    ///
+    /// The refused call records nothing, so [`committed`](Self::committed)
+    /// is as before it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use spate_core::checkpoint::Checkpointer;
+    /// use spate_core::error::SourceErrorKind;
+    /// use spate_core::record::PartitionId;
+    /// use spate_core::source::{Source, SourceCtx};
+    ///
+    /// let cp = Checkpointer::new();
+    /// let (mut source, script) = spate_test::scripted_source();
+    /// source.open(SourceCtx::new(cp.handle())).unwrap();
+    /// script.refuse_next_commit(SourceErrorKind::Retryable);
+    ///
+    /// let refused = source.commit(&[(PartitionId(0), 5)]).unwrap_err();
+    /// assert_eq!(refused.kind(), SourceErrorKind::Retryable);
+    /// assert!(script.committed().is_empty());
+    /// assert_eq!(script.refusals_left(), 0);
+    ///
+    /// source.commit(&[(PartitionId(0), 5)]).unwrap();
+    /// assert_eq!(script.committed(), vec![(PartitionId(0), 5)]);
+    /// ```
+    pub fn refuse_next_commit(&self, kind: SourceErrorKind) {
+        self.shared.lock().refusals.commit.push_back(kind);
+    }
+
+    /// Answer the next [`poll`](SourceLane::poll) of the lane serving
+    /// `partition` with an error of `kind` (repeat to script a sequence).
+    ///
+    /// The refused call takes no payload, so pushed payloads go to the poll
+    /// after it. The refusal is served whether the lane is paused or not,
+    /// and wakes a poll already waiting. A refusal for a partition no lane
+    /// serves yet waits for one, as a pushed payload does, and a revoked
+    /// partition's refusal goes to the lane it is assigned to next.
+    pub fn refuse_next_poll(&self, partition: PartitionId, kind: SourceErrorKind) {
+        self.shared
+            .lock()
+            .refusals
+            .poll
+            .entry(partition)
+            .or_default()
+            .push_back(kind);
+        self.shared.data_cv.notify_all();
+    }
+
+    /// How many scripted refusals of `open`, `poll_events`, `commit` and
+    /// lane `poll` are not yet served.
+    #[must_use]
+    pub fn refusals_left(&self) -> usize {
+        self.shared.lock().refusals.left()
     }
 
     /// Every watermark ever passed to [`Source::commit`], in call order
@@ -320,6 +436,7 @@ impl Source for ScriptedSource {
     }
 
     fn open(&mut self, ctx: SourceCtx) -> Result<(), SourceError> {
+        serve(&mut self.shared.lock().refusals.open)?;
         if let Some(opens) = &self.opens {
             opens.increment(1);
         }
@@ -329,13 +446,14 @@ impl Source for ScriptedSource {
     }
 
     fn poll_events(&mut self, timeout: Duration) -> Result<SourceEvent<ScriptedLane>, SourceError> {
+        let deadline = deadline(timeout);
+        let mut st = self.shared.lock();
+        serve(&mut st.refusals.poll_events)?;
         let issuer = self
             .issuer
             .as_ref()
             .ok_or_else(|| SourceError::fatal("poll_events called before open()"))?;
 
-        let deadline = deadline(timeout);
-        let mut st = self.shared.lock();
         let event = loop {
             if let Some(event) = st.events.pop_front() {
                 break event;
@@ -343,12 +461,21 @@ impl Source for ScriptedSource {
             let Some(left) = left(deadline) else {
                 return Ok(SourceEvent::Idle);
             };
+            #[cfg(test)]
+            {
+                st.parked_event_polls += 1;
+            }
             let (guard, _) = self
                 .shared
                 .event_cv
                 .wait_timeout(st, left)
                 .expect("spate-test source state poisoned");
             st = guard;
+            #[cfg(test)]
+            {
+                st.parked_event_polls -= 1;
+            }
+            serve(&mut st.refusals.poll_events)?;
         };
         drop(st);
 
@@ -370,7 +497,9 @@ impl Source for ScriptedSource {
     }
 
     fn commit(&mut self, watermarks: &[(PartitionId, i64)]) -> Result<(), SourceError> {
-        self.shared.lock().committed.extend_from_slice(watermarks);
+        let mut st = self.shared.lock();
+        serve(&mut st.refusals.commit)?;
+        st.committed.extend_from_slice(watermarks);
         Ok(())
     }
 
@@ -408,7 +537,7 @@ impl Source for ScriptedSource {
 
 /// Data-plane lane of a [`ScriptedSource`]: drains pushed payloads for one
 /// partition. Polls block (up to the timeout) while the lane is paused or
-/// its queue is empty, waking on push and resume.
+/// its queue is empty, waking on push, resume and a scripted refusal.
 #[derive(Debug)]
 pub struct ScriptedLane {
     id: LaneId,
@@ -434,12 +563,13 @@ impl SourceLane for ScriptedLane {
         max_records: usize,
         timeout: Duration,
     ) -> Result<Option<ScriptedBatch<'_>>, SourceError> {
-        if max_records == 0 {
-            return Ok(None);
-        }
         let deadline = deadline(timeout);
         {
             let mut st = self.shared.lock();
+            st.refusals.serve_poll(self.partition)?;
+            if max_records == 0 {
+                return Ok(None);
+            }
             self.buf = loop {
                 let available = !st.paused.contains(&self.id)
                     && st
@@ -471,6 +601,7 @@ impl SourceLane for ScriptedLane {
                 {
                     st.parked_polls -= 1;
                 }
+                st.refusals.serve_poll(self.partition)?;
             };
         }
         let last_offset = self.buf.last().expect("non-empty batch").offset;
@@ -643,6 +774,306 @@ mod tests {
             "the push must wake the poll, but it waited {woken:?} of {timeout:?}"
         );
         drop(batch);
+        t.join().unwrap();
+    }
+
+    const KINDS: [SourceErrorKind; 3] = [
+        SourceErrorKind::Retryable,
+        SourceErrorKind::RecordLevel,
+        SourceErrorKind::Fatal,
+    ];
+
+    /// A source call [`SourceScript`] can refuse.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Call {
+        Open,
+        PollEvents,
+        Poll,
+        Commit,
+    }
+
+    const CALLS: [Call; 4] = [Call::Open, Call::PollEvents, Call::Poll, Call::Commit];
+
+    /// An opened source with one assigned lane per partition, lane `i` on
+    /// `partitions[i]`. The checkpointer is returned to keep it alive.
+    fn with_lanes(
+        partitions: &[u32],
+    ) -> (
+        Checkpointer,
+        ScriptedSource,
+        SourceScript,
+        Vec<ScriptedLane>,
+    ) {
+        let mut cp = Checkpointer::new();
+        let (mut source, script) = scripted_source();
+        source.open(SourceCtx::new(cp.handle())).unwrap();
+        let ids: Vec<PartitionId> = partitions.iter().map(|&p| PartitionId(p)).collect();
+        cp.begin_epoch(&ids, 1);
+        let pairs: Vec<(LaneId, PartitionId)> = (0u32..)
+            .zip(&ids)
+            .map(|(lane, &partition)| (LaneId(lane), partition))
+            .collect();
+        script.assign_lanes(&pairs);
+        let SourceEvent::LanesAssigned(lanes) = source.poll_events(Duration::ZERO).unwrap() else {
+            panic!("expected an assignment");
+        };
+        (cp, source, script, lanes)
+    }
+
+    fn refuse(script: &SourceScript, call: Call, kind: SourceErrorKind) {
+        match call {
+            Call::Open => script.refuse_next_open(kind),
+            Call::PollEvents => script.refuse_next_poll_events(kind),
+            Call::Poll => script.refuse_next_poll(PartitionId(0), kind),
+            Call::Commit => script.refuse_next_commit(kind),
+        }
+    }
+
+    /// Make `call` on `source`, or on `lane` for a lane poll, which serves
+    /// partition 0.
+    fn call(
+        cp: &Checkpointer,
+        source: &mut ScriptedSource,
+        lane: &mut ScriptedLane,
+        call: Call,
+    ) -> Result<(), SourceError> {
+        match call {
+            Call::Open => source.open(SourceCtx::new(cp.handle())),
+            Call::PollEvents => source.poll_events(Duration::ZERO).map(drop),
+            Call::Poll => lane.poll(16, Duration::ZERO).map(drop),
+            Call::Commit => source.commit(&[(PartitionId(0), 1)]),
+        }
+    }
+
+    fn refused<T: std::fmt::Debug>(result: Result<T, SourceError>) -> SourceErrorKind {
+        result.expect_err("a scripted refusal").kind()
+    }
+
+    #[test]
+    fn scripted_refusals_are_served_in_order_then_spent() {
+        let (cp, mut source, script, mut lanes) = with_lanes(&[0]);
+        for c in CALLS {
+            for kind in KINDS {
+                refuse(&script, c, kind);
+            }
+            for kind in KINDS {
+                let served = refused(call(&cp, &mut source, &mut lanes[0], c));
+                assert_eq!(served, kind, "{c:?}");
+            }
+            call(&cp, &mut source, &mut lanes[0], c).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_refusal_carries_its_kind_and_the_script_reason() {
+        let (mut source, script) = opened();
+        script.refuse_next_commit(SourceErrorKind::Fatal);
+        let error = source
+            .commit(&[(PartitionId(0), 1)])
+            .expect_err("a scripted refusal");
+        assert_eq!(error.kind(), SourceErrorKind::Fatal);
+        assert_eq!(error.reason(), "refused by the source script");
+    }
+
+    #[test]
+    fn a_refused_call_changes_nothing() {
+        let (cp, mut source, script, mut lanes) = with_lanes(&[0]);
+
+        script.refuse_next_commit(SourceErrorKind::Retryable);
+        source.commit(&[(PartitionId(0), 1)]).unwrap_err();
+        assert!(script.committed().is_empty());
+
+        script.push(PartitionId(0), None, b"kept");
+        script.refuse_next_poll(PartitionId(0), SourceErrorKind::Retryable);
+        lanes[0].poll(16, Duration::ZERO).unwrap_err();
+        let mut batch = lanes[0]
+            .poll(16, Duration::ZERO)
+            .unwrap()
+            .expect("the payload is still queued");
+        assert_eq!(batch.next_payload().unwrap().bytes, b"kept");
+        drop(batch);
+
+        script.assign_lanes(&[(LaneId(1), PartitionId(1))]);
+        script.refuse_next_poll_events(SourceErrorKind::Retryable);
+        source.poll_events(Duration::ZERO).unwrap_err();
+        assert!(matches!(
+            source.poll_events(Duration::ZERO).unwrap(),
+            SourceEvent::LanesAssigned(_)
+        ));
+
+        // A refused open keeps no issuer, so the source still reads as
+        // unopened.
+        let (mut unopened, unopened_script) = scripted_source();
+        unopened_script.refuse_next_open(SourceErrorKind::Retryable);
+        unopened.open(SourceCtx::new(cp.handle())).unwrap_err();
+        assert!(!unopened_script.is_open());
+        let error = unopened.poll_events(Duration::ZERO).unwrap_err();
+        assert_eq!(error.kind(), SourceErrorKind::Fatal);
+        assert_eq!(error.reason(), "poll_events called before open()");
+    }
+
+    #[test]
+    fn a_refusal_is_served_ahead_of_the_calls_own_checks() {
+        let (mut unopened, unopened_script) = scripted_source();
+        unopened_script.refuse_next_poll_events(SourceErrorKind::Retryable);
+        assert_eq!(
+            refused(unopened.poll_events(Duration::ZERO)),
+            SourceErrorKind::Retryable
+        );
+
+        let (_cp, mut source, script, mut lanes) = with_lanes(&[0]);
+        script.refuse_next_poll(PartitionId(0), SourceErrorKind::Retryable);
+        assert_eq!(
+            refused(lanes[0].poll(0, Duration::ZERO)),
+            SourceErrorKind::Retryable
+        );
+
+        source.pause(&[LaneId(0)]).unwrap();
+        script.push(PartitionId(0), None, b"held");
+        script.refuse_next_poll(PartitionId(0), SourceErrorKind::Fatal);
+        assert_eq!(
+            refused(lanes[0].poll(16, Duration::ZERO)),
+            SourceErrorKind::Fatal
+        );
+    }
+
+    #[test]
+    fn a_refusal_waits_for_its_own_call() {
+        for scripted in CALLS {
+            let (cp, mut source, script, mut lanes) = with_lanes(&[0]);
+            refuse(&script, scripted, SourceErrorKind::Fatal);
+            for other in CALLS.into_iter().filter(|&c| c != scripted) {
+                call(&cp, &mut source, &mut lanes[0], other)
+                    .unwrap_or_else(|e| panic!("{other:?} served {scripted:?}'s refusal: {e}"));
+            }
+            assert_eq!(
+                refused(call(&cp, &mut source, &mut lanes[0], scripted)),
+                SourceErrorKind::Fatal
+            );
+        }
+    }
+
+    #[test]
+    fn a_poll_refusal_waits_for_its_own_partition() {
+        let (_cp, _source, script, mut lanes) = with_lanes(&[0, 1]);
+        script.refuse_next_poll(PartitionId(1), SourceErrorKind::Fatal);
+        assert!(lanes[0].poll(16, Duration::ZERO).unwrap().is_none());
+        assert_eq!(
+            refused(lanes[1].poll(16, Duration::ZERO)),
+            SourceErrorKind::Fatal
+        );
+    }
+
+    #[test]
+    fn a_poll_refusal_waits_for_a_lane_on_its_partition() {
+        let cp = Checkpointer::new();
+        let (mut source, script) = scripted_source();
+        source.open(SourceCtx::new(cp.handle())).unwrap();
+        script.refuse_next_poll(PartitionId(0), SourceErrorKind::Retryable);
+        script.assign_lanes(&[(LaneId(0), PartitionId(0))]);
+        let SourceEvent::LanesAssigned(mut lanes) = source.poll_events(Duration::ZERO).unwrap()
+        else {
+            panic!("expected an assignment");
+        };
+        assert_eq!(
+            refused(lanes[0].poll(16, Duration::ZERO)),
+            SourceErrorKind::Retryable
+        );
+    }
+
+    #[test]
+    fn a_poll_refusal_outlives_a_revoke_of_its_partition() {
+        let (_cp, mut source, script, lanes) = with_lanes(&[0]);
+        script.refuse_next_poll(PartitionId(0), SourceErrorKind::Fatal);
+        script.revoke_lanes(&[LaneId(0)]);
+        assert!(matches!(
+            source.poll_events(Duration::ZERO).unwrap(),
+            SourceEvent::LanesRevoked { .. }
+        ));
+        drop(lanes);
+        script.assign_lanes(&[(LaneId(1), PartitionId(0))]);
+        let SourceEvent::LanesAssigned(mut lanes) = source.poll_events(Duration::ZERO).unwrap()
+        else {
+            panic!("expected an assignment");
+        };
+        assert_eq!(
+            refused(lanes[0].poll(16, Duration::ZERO)),
+            SourceErrorKind::Fatal
+        );
+    }
+
+    #[test]
+    fn refusals_left_counts_every_unserved_refusal() {
+        let (cp, mut source, script, mut lanes) = with_lanes(&[0]);
+        for c in CALLS {
+            refuse(&script, c, SourceErrorKind::Retryable);
+        }
+        script.refuse_next_poll(PartitionId(1), SourceErrorKind::Retryable);
+        assert_eq!(script.refusals_left(), 5);
+        for (served, c) in (1..).zip(CALLS) {
+            call(&cp, &mut source, &mut lanes[0], c).unwrap_err();
+            assert_eq!(script.refusals_left(), 5 - served, "after {c:?}");
+        }
+    }
+
+    /// A poll waiting with no bound returns only when something wakes it,
+    /// so the refusal must notify it.
+    #[test]
+    #[expect(clippy::disallowed_methods, reason = "the test joins the thread")]
+    fn refusing_the_next_poll_wakes_a_waiting_poll() {
+        let (_cp, _source, script, lanes) = with_lanes(&[0]);
+        let mut lane = lanes.into_iter().next().expect("one lane");
+        let result = Arc::new(Mutex::new(None));
+        let t = {
+            let result = Arc::clone(&result);
+            std::thread::spawn(move || {
+                let polled = lane.poll(16, Duration::MAX).map(|b| b.is_some());
+                *result.lock().unwrap() = Some(polled.map_err(|e| e.kind()));
+            })
+        };
+        crate::wait_until(crate::HANG, "the poll parks", || {
+            script.shared.lock().parked_polls == 1
+        });
+        script.refuse_next_poll(PartitionId(0), SourceErrorKind::Fatal);
+        crate::wait_until(crate::HANG, "the waiting poll returns the refusal", || {
+            result.lock().unwrap().is_some()
+        });
+        assert_eq!(
+            result.lock().unwrap().take(),
+            Some(Err(SourceErrorKind::Fatal))
+        );
+        assert_eq!(script.shared.lock().parked_polls, 0);
+        t.join().unwrap();
+    }
+
+    /// As for a lane poll: `poll_events` waiting with no bound returns only
+    /// when something wakes it.
+    #[test]
+    #[expect(clippy::disallowed_methods, reason = "the test joins the thread")]
+    fn refusing_the_next_poll_events_wakes_a_waiting_call() {
+        let (mut source, script) = opened();
+        let result = Arc::new(Mutex::new(None));
+        let t = {
+            let result = Arc::clone(&result);
+            std::thread::spawn(move || {
+                let polled = source.poll_events(Duration::MAX).map(drop);
+                *result.lock().unwrap() = Some(polled.map_err(|e| e.kind()));
+            })
+        };
+        crate::wait_until(crate::HANG, "poll_events parks", || {
+            script.shared.lock().parked_event_polls == 1
+        });
+        script.refuse_next_poll_events(SourceErrorKind::Fatal);
+        crate::wait_until(
+            crate::HANG,
+            "the waiting poll_events returns the refusal",
+            || result.lock().unwrap().is_some(),
+        );
+        assert_eq!(
+            result.lock().unwrap().take(),
+            Some(Err(SourceErrorKind::Fatal))
+        );
+        assert_eq!(script.shared.lock().parked_event_polls, 0);
         t.join().unwrap();
     }
 }

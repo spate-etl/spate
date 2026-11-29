@@ -58,6 +58,9 @@ its control plane and observes everything the runtime asks of it:
 | `wait_committed(timeout, partition, offset)` | Block until the committed watermark reaches `offset`. Panics if the timeout passes first, naming the partition and the last committed watermark. |
 | `paused_lanes()` | Which lanes the runtime has paused, under backpressure or at the pending-batch ceiling. |
 | `flush_commits_calls()`, `is_open()` | Lifecycle observation. |
+| `refuse_next_open(kind)`, `refuse_next_poll_events(kind)`, `refuse_next_commit(kind)` | Make the next call return an error of the given `SourceErrorKind`. The refused call changes nothing in the source. |
+| `refuse_next_poll(partition, kind)` | Make the next poll of the lane serving `partition` return an error of `kind`. The pushed payloads stay queued for the poll after it. |
+| `refusals_left()` | How many scripted refusals are not yet served. |
 
 The mock is deliberately strict: misuse that would indicate a runtime bug
 (pausing an unassigned lane, duplicate lane ids, revoking an unknown lane)

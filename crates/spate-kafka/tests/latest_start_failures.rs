@@ -504,7 +504,7 @@ mod silent_coordinator {
         silent: Arc<AtomicBool>,
     }
 
-    fn hold(silent: &AtomicBool) {
+    fn hold_frames(silent: &AtomicBool) {
         while silent.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -540,7 +540,7 @@ mod silent_coordinator {
                         if n == 0 {
                             return;
                         }
-                        hold(&s2);
+                        hold_frames(&s2);
                         if c_out.write_all(&buf[..n]).is_err() {
                             return;
                         }
@@ -561,7 +561,7 @@ mod silent_coordinator {
                     {
                         s.store(true, Ordering::SeqCst);
                     }
-                    hold(&s);
+                    hold_frames(&s);
                     if b_out.write_all(&len).is_err() || b_out.write_all(&frame).is_err() {
                         return;
                     }
@@ -576,7 +576,7 @@ mod silent_coordinator {
             }
         }
 
-        fn release(&self) {
+        fn release_frames(&self) {
             self.armed.store(false, Ordering::SeqCst);
             self.silent.store(false, Ordering::SeqCst);
         }
@@ -645,7 +645,7 @@ mod silent_coordinator {
             }
         }
         let waited = started.elapsed();
-        proxy.release();
+        proxy.release_frames();
         driver.join().expect("driver");
         (seen, waited)
     }
@@ -687,7 +687,7 @@ mod silent_coordinator {
         let run = latest::Run::start(cfg);
         let exit = run.wait_exit(HANG);
         let silent = proxy.silent.load(Ordering::SeqCst);
-        proxy.release();
+        proxy.release_frames();
         assert!(
             exit.is_some(),
             "silent={silent}: the run had not ended {HANG:?} after its start, past a 15 s startup_timeout"
@@ -713,7 +713,7 @@ mod silent_coordinator {
         run.trigger_stop();
         let exit = run.wait_exit(HANG);
         let silent = proxy.silent.load(Ordering::SeqCst);
-        proxy.release();
+        proxy.release_frames();
         assert!(silent, "the stop sent no commit");
         let exit = exit.unwrap_or_else(|| panic!("the run had not ended {HANG:?} after its stop"));
         let report = exit.expect("the run started");
@@ -752,7 +752,7 @@ mod silent_coordinator {
         });
         run.trigger_stop();
         let exit = run.wait_exit(HANG);
-        proxy.release();
+        proxy.release_frames();
         let exit = exit.unwrap_or_else(|| panic!("the run had not ended {HANG:?} after its stop"));
         exit.expect("the run started");
     }
@@ -795,7 +795,7 @@ mod silent_coordinator {
             proxy.silent.load(Ordering::SeqCst)
         });
         kafka.container().stop_with_timeout(Some(0)).expect("kill");
-        proxy.release();
+        proxy.release_frames();
         let started = Instant::now();
         let mut seen = Vec::new();
         while seen.last().map(String::as_str) != Some("dropped") {
@@ -884,7 +884,7 @@ mod silent_coordinator {
             let _ = tx.send(());
         });
         let dropped = rx.recv_timeout(HANG).is_ok();
-        proxy.release();
+        proxy.release_frames();
         if !dropped {
             // The feed's clients are still connected.
             std::mem::forget(io);

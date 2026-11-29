@@ -45,7 +45,7 @@ pub(crate) struct ScriptedStore {
     inner: LocalFileSystem,
     gets: AtomicU32,
     /// The GET, counted from 1 with HEADs not counted, held until
-    /// [`release`](Self::release); 0 holds none.
+    /// [`release_gets`](Self::release_gets); 0 holds none.
     hold: AtomicU32,
     holding: AtomicBool,
     release: watch::Sender<bool>,
@@ -82,7 +82,7 @@ impl ScriptedStore {
         })
     }
 
-    /// Hold the `n`th GET, counted from 1, until [`release`](Self::release).
+    /// Hold the `n`th GET, counted from 1, until [`release_gets`](Self::release_gets).
     pub(crate) fn hold_get(&self, n: u32) {
         self.hold.store(n, Ordering::SeqCst);
     }
@@ -93,7 +93,7 @@ impl ScriptedStore {
     }
 
     /// Let the held GET reach the files.
-    pub(crate) fn release(&self) {
+    pub(crate) fn release_gets(&self) {
         self.release.send_replace(true);
     }
 

@@ -536,7 +536,7 @@ fn units_held_at_start(name: &str, threads: u32, explicit: Option<usize>) -> usi
         script.deliver(unit_over(&data, "a.ndjson"));
     }
     // A depth above the queued units is never reached, so the gate holds
-    // every GET until `open_gate`.
+    // every GET until `release_gets`.
     let (store, spy) = spying_local_store(SpyOptions {
         gate_depth: 17,
         gate_deadline: Duration::from_secs(300),
@@ -561,7 +561,7 @@ fn units_held_at_start(name: &str, threads: u32, explicit: Option<usize>) -> usi
         !script.held().is_empty()
     });
     let held = script.held().len();
-    spy.open_gate();
+    spy.release_gets();
     stop(&l);
     held
 }
@@ -965,7 +965,7 @@ fn a_finished_unit_is_acknowledged_before_the_poll_timeout() {
     let (feed, script) = scripted_feed();
     let receipt = script.deliver(unit_over(&data, "w.ndjson"));
     // A depth of two is never reached by one GET, so the gate holds it
-    // until `open_gate`; the deadline outlasts every wait below.
+    // until `release_gets`; the deadline outlasts every wait below.
     let (store, spy) = spying_local_store(SpyOptions {
         gate_depth: 2,
         gate_deadline: Duration::from_secs(300),
@@ -1006,7 +1006,7 @@ fn a_finished_unit_is_acknowledged_before_the_poll_timeout() {
     wait_until(DEADLINE, "the reader renews the unit", || {
         renewals_of(&script, receipt) > 0
     });
-    spy.open_gate();
+    spy.release_gets();
     wait_until(DEADLINE, "the unit is acknowledged", || {
         script.acknowledged() == vec![receipt]
     });
@@ -1311,7 +1311,7 @@ fn the_lane_clock_reaches_the_lanes() {
     wait_until(DEADLINE, "the idle lane waits on the clock", || {
         clock.has_slept_until(deadline)
     });
-    store.release();
+    store.release_gets();
     wait_until(DEADLINE, "the object is read and acknowledged", || {
         script.acknowledged().len() == 1
     });
@@ -1404,7 +1404,7 @@ fn a_finished_lane_waiting_on_the_sink_does_not_starve_its_sibling() {
     wait_until(DEADLINE, "the first object's write is held", || {
         l.script.held_writes() == 1
     });
-    store.release();
+    store.release_gets();
     // Whichever object the held GET belongs to, its rows can only reach the
     // sink in a second write, read while the first object's lane is still
     // on the thread, finished and held.
@@ -1544,7 +1544,7 @@ fn a_412_mid_read_acknowledges_only_after_emitted_records_are_acknowledged() {
     });
     let current = recs("current", 3);
     stage(&data, "a.ndjson", &current);
-    store.release();
+    store.release_gets();
 
     wait_until(DEADLINE, "the key is re-enqueued", || {
         script.published().len() == 1

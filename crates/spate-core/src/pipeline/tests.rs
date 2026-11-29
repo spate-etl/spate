@@ -5114,7 +5114,7 @@ impl StuckRun {
     /// Release every held poll and wait for each held thread to drop its lane
     /// on its way out, so none outlives the test, then return the run's
     /// result.
-    fn release_and_join(self) -> Result<ExitReport, super::runtime::StartError> {
+    fn release_polls_and_join(self) -> Result<ExitReport, super::runtime::StartError> {
         let held = self.release.len();
         drop(self.release);
         wait_until(
@@ -5154,7 +5154,7 @@ fn a_thread_that_never_stops_does_not_hold_run() {
     });
     let abandoned = run.abandon_lines();
     let budgets = run.h.sink_budgets.lock().unwrap().clone();
-    let report = run.release_and_join().expect("the run starts");
+    let report = run.release_polls_and_join().expect("the run starts");
     let ExitState::Failed(failure) = report.state else {
         panic!(
             "a thread that never stopped fails the run: {:?}",
@@ -5192,7 +5192,7 @@ fn a_thread_that_stops_within_the_grace_is_joined() {
     // reads the stop clock nowhere else.
     run.clock.wait_for_reads();
     let abandoned = run.abandon_lines();
-    let report = run.release_and_join().expect("the run starts");
+    let report = run.release_polls_and_join().expect("the run starts");
     assert!(
         matches!(report.state, ExitState::Completed),
         "{:?}",
@@ -5214,7 +5214,7 @@ fn a_controller_panic_does_not_wait_on_a_thread_that_never_stops() {
         run.h.join.is_finished()
     });
     let abandoned = run.abandon_lines();
-    let report = run.release_and_join().expect("the run starts");
+    let report = run.release_polls_and_join().expect("the run starts");
     let ExitState::Failed(failure) = report.state else {
         panic!("a controller panic fails the run: {:?}", report.state);
     };
@@ -5239,7 +5239,7 @@ fn a_controller_panic_joins_a_thread_that_stops_within_the_grace() {
     // the threads' deadline, so two more reads mean it is in the join.
     run.clock.wait_for_reads();
     let abandoned = run.abandon_lines();
-    let report = run.release_and_join().expect("the run starts");
+    let report = run.release_polls_and_join().expect("the run starts");
     let ExitState::Failed(failure) = report.state else {
         panic!("a controller panic fails the run: {:?}", report.state);
     };
@@ -6958,7 +6958,7 @@ struct HeldAcks {
 
 impl HeldAcks {
     /// Resolve every held batch Delivered and withhold no more.
-    fn release(&self) {
+    fn release_acks(&self) {
         self.release.store(true, Ordering::Relaxed);
         self.held.lock().unwrap().clear();
     }
@@ -7030,7 +7030,7 @@ fn a_pending_head_ages_the_watermark_gauge_until_the_watermark_moves() {
         "a head pending for six intervals: {held:?}"
     );
 
-    acks.release();
+    acks.release_acks();
     // Commits ride the tick, so each check moves the clock one interval.
     wait_until(Duration::from_secs(5), "everything commits", || {
         clock.advance(interval);
@@ -7096,7 +7096,7 @@ fn a_rebalance_keeps_the_watermark_gauge_aging_until_the_held_batches_resolve() 
         "a head pending for six intervals across a rebalance: {held:?}"
     );
 
-    acks.release();
+    acks.release_acks();
     tick(&h, &clock, interval);
     let resolved = age();
     assert!(
@@ -7135,7 +7135,7 @@ fn a_pending_head_neither_turns_liveness_nor_counts_as_a_stall() {
     let status = http_status(addr, "/healthz");
     let finished = h.join.is_finished();
     let stalled = h.shared.lock().unwrap().stalled.clone();
-    acks.release();
+    acks.release_acks();
     h.shutdown.trigger();
     let report = h.join.join().unwrap().unwrap();
 

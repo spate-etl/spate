@@ -599,7 +599,7 @@ async fn slow_fetch_does_not_block_other_ids() {
     let stub = RegistryStub::start();
     stub.script("/schemas/ids/100", 200, schema_body(SCHEMA_V1), 0);
     stub.script("/schemas/ids/200", 200, schema_body(SCHEMA_V1), 0);
-    stub.hold("/schemas/ids/100");
+    stub.hold_requests("/schemas/ids/100");
     let addr = stub.addr();
 
     let builder = AvroDeserializerBuilder::new(
@@ -649,7 +649,7 @@ async fn slow_fetch_does_not_block_other_ids() {
     .unwrap();
 
     // Release the gate: the slow id now resolves too.
-    stub.release();
+    stub.release_requests();
     let rows = tokio::task::spawn_blocking(move || {
         let mut out = EmitCollector::new();
         drive_until_ready(&mut deser, &slow, &mut out).map(|()| out.payloads())
@@ -1447,7 +1447,7 @@ async fn an_evicted_id_refetches_while_another_fetch_is_held() {
     let hits = stub.clone();
     let mut deser = tokio::task::spawn_blocking(move || {
         decode_each(&mut deser, 1..=cap() + 1);
-        hits.hold(&by_id(stuck));
+        hits.hold_requests(&by_id(stuck));
         let (ack, _rx) = AckRef::test_pair();
         let blocked = deser.deserialize(
             &raw_payload(&confluent_payload(stuck, 1)),
@@ -1467,7 +1467,7 @@ async fn an_evicted_id_refetches_while_another_fetch_is_held() {
     assert_eq!(stub.request_calls_to(&by_id(1)), 2);
     assert_eq!(stub.request_calls_to(&by_id(stuck)), 0, "still held");
 
-    stub.release();
+    stub.release_requests();
     tokio::task::spawn_blocking(move || decode_each(&mut deser, [stuck]))
         .await
         .unwrap();

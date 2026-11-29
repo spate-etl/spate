@@ -163,8 +163,8 @@ impl StoreSpy {
         self.depth.peak.load(Ordering::SeqCst)
     }
 
-    /// Open the gate for every GET held at it and every later one.
-    pub(crate) fn open_gate(&self) {
+    /// Let every GET held at the gate through, and every later one.
+    pub(crate) fn release_gets(&self) {
         self.depth.open.send_replace(true);
     }
 

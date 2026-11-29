@@ -108,15 +108,15 @@ impl RegistryStub {
             });
     }
 
-    /// Holds each request for `path` until [`release`](Self::release). One
+    /// Holds each request for `path` until [`release_requests`](Self::release_requests). One
     /// path is held at a time: a later call holds its path in place of the
     /// last. A held request is recorded once it is let through.
-    pub fn hold(&self, path: &str) {
+    pub fn hold_requests(&self, path: &str) {
         lock(&self.state.gate).held = Some(path.to_owned());
     }
 
     /// Lets the held requests through.
-    pub fn release(&self) {
+    pub fn release_requests(&self) {
         lock(&self.state.gate).held = None;
         self.state.changed.notify_all();
     }
@@ -334,7 +334,7 @@ mod tests {
         let stub = RegistryStub::start();
         stub.script("/a", 200, "a", 0);
         stub.script("/b", 200, "b", 0);
-        stub.hold("/a");
+        stub.hold_requests("/a");
         std::thread::scope(|scope| {
             // A failed assertion lets the held request through, so the scope's
             // join does not wait for its read to time out.
@@ -349,7 +349,7 @@ mod tests {
             drop(gate);
             assert_eq!(body(&get(stub.addr(), "/b", "")), "b");
             assert_eq!(stub.requests().len(), 1, "{:?}", stub.requests());
-            stub.release();
+            stub.release_requests();
             assert_eq!(body(&held.join().unwrap()), "a");
         });
         assert_eq!(stub.request_calls_to("/a"), 1);
@@ -361,7 +361,7 @@ mod tests {
 
     impl Drop for Release<'_> {
         fn drop(&mut self) {
-            self.0.release();
+            self.0.release_requests();
         }
     }
 }

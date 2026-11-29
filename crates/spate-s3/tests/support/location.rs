@@ -85,7 +85,7 @@ impl LocationHooks {
         self.0.failing_gets.store(n, Ordering::SeqCst);
     }
 
-    /// Leave every later GET unanswered.
+    /// Leave every later GET unanswered. Nothing releases them.
     pub(crate) fn hang_gets(&self) {
         self.0.hang.store(true, Ordering::SeqCst);
     }

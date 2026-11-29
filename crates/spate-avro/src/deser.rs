@@ -517,6 +517,7 @@ where
 #[expect(deprecated, reason = "fixtures call the datum free functions directly")]
 mod tests {
     use super::*;
+    use crate::testutil::raw_payload;
     use apache_avro::to_avro_datum;
     use apache_avro::types::Value;
     use spate_core::error::DeserErrorKind;
@@ -529,13 +530,6 @@ mod tests {
         {"name":"id","type":"long"},
         {"name":"name","type":"string"},
         {"name":"region","type":"string","default":"emea"}]}"#;
-
-    fn raw_payload(bytes: &[u8]) -> RawPayload<'_> {
-        RawPayload {
-            offset: 42,
-            ..spate_test::raw_payload(bytes)
-        }
-    }
 
     fn writer_schema() -> Schema {
         Schema::parse_str(WRITER_V1).unwrap()

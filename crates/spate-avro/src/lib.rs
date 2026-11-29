@@ -49,6 +49,8 @@ mod de;
 mod deser;
 mod registry;
 mod resolve;
+#[cfg(test)]
+mod testutil;
 mod wire;
 
 #[cfg(feature = "testing")]

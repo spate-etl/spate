@@ -34,11 +34,11 @@ Connectors are grouped by role:
 | [JSON](formats/json/README.mdx) | Format (deserializer) | `spate-json` | `json` | `deserializer: { json: ... }` |
 | [Amazon SQS](feeds/sqs/README.mdx) | Feed | `spate-sqs` | `sqs` | `feed: { sqs: ... }` |
 | [Kafka](feeds/kafka/README.mdx) | Feed | `spate-kafka` | `kafka` | `feed: { kafka: ... }` |
-| [Memory / Capture](memory.mdx) | Test source + sink | `spate-test` | — (separate dev-dependency) | `source: { memory: {} }` / `sink: { capture: {} }` (informational) |
+| [Scripted / Capture](memory.mdx) | Test source + sink | `spate-test` | — (separate dev-dependency) | `source: { scripted: {} }` / `sink: { capture: {} }` (informational) |
 
-Datagen and Memory / Capture are not for production deployments. Datagen
-keeps no durable progress, and Memory / Capture ships as a separate
-dev-dependency. Memory / Capture is dual-role, being neither a production
+Datagen and Scripted / Capture are not for production deployments. Datagen
+keeps no durable progress, and Scripted / Capture ships as a separate
+dev-dependency. Scripted / Capture is dual-role, being neither a production
 source nor a sink, so it lives at the connectors root rather than under
 `sources/` or `sinks/`; Datagen fills the source role only and sits with the
 other sources.
@@ -105,7 +105,7 @@ other sources.
   moves to the dead-letter topic unread. See
   [the connector page](feeds/kafka/README.mdx) and
   [how a stop runs](feeds/kafka/README.mdx#stop).
-- **Memory / Capture (test)** — deterministic, in-process, and honest about
+- **Scripted / Capture (test)** — deterministic, in-process, and honest about
   the same contracts: commits only advance past durably "written" data, so
   tests can assert the at-least-once behavior itself. Not for production.
 

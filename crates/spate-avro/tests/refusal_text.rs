@@ -11,7 +11,7 @@ use spate_core::pipeline::{ExitState, Pipeline, RuntimeOptions};
 use spate_core::record::PartitionId;
 use spate_core::sink::KeyHashRouter;
 use spate_core::source::LaneId;
-use spate_test::{HANG, PipelineRun, TestEncoder, capture_sink, memory_source};
+use spate_test::{HANG, PipelineRun, TestEncoder, capture_sink, scripted_source};
 
 const SCHEMA: &str =
     r#"{"type":"record","name":"Login","fields":[{"name":"status","type":"string"}]}"#;
@@ -27,7 +27,7 @@ pipeline: {{ name: {name}, threads: 1, io_threads: 1 }}
 admin: {{ listen: none }}
 metrics: {{ exporter: none }}
 checkpoint: {{ interval: 100ms }}
-source: {{ memory: {{}} }}
+source: {{ scripted: {{}} }}
 deserializer:
   avro:
     mode: raw
@@ -67,7 +67,7 @@ where
     T: Send + 'static,
     D: Deserializer<Owned<T>> + Clone + Send + 'static,
 {
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
     let (sink, _script) = capture_sink(1, 1);
     let pipeline =
         Pipeline::from_config(PipelineConfig::from_str(&config(name, reader)).expect("config"))

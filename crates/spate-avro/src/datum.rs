@@ -180,7 +180,7 @@ mod tests {
         )
     }
 
-    use spate_test::test_ack;
+    use spate_test::ack_ref;
 
     #[derive(Debug, serde::Deserialize, PartialEq)]
     struct Event {
@@ -193,7 +193,7 @@ mod tests {
         let payload = datum(7, "orders");
         let mut out = EmitCollector::new();
         AvroDatumDeserializer::<Owned<Event>>::new(raw_core())
-            .deserialize(&raw_payload(&payload), &test_ack(), &mut out)
+            .deserialize(&raw_payload(&payload), &ack_ref(), &mut out)
             .unwrap();
         assert_eq!(out.records.len(), 1);
         assert_eq!(out.records[0].meta.offset, 42);
@@ -210,7 +210,7 @@ mod tests {
     fn tombstones_emit_nothing() {
         let mut out = EmitCollector::<Event>::new();
         AvroDatumDeserializer::<Owned<Event>>::new(raw_core())
-            .deserialize(&raw_payload(b""), &test_ack(), &mut out)
+            .deserialize(&raw_payload(b""), &ack_ref(), &mut out)
             .unwrap();
         assert!(out.records.is_empty());
     }
@@ -219,7 +219,7 @@ mod tests {
     fn garbage_is_malformed() {
         let mut out = EmitCollector::<Event>::new();
         let err = AvroDatumDeserializer::<Owned<Event>>::new(raw_core())
-            .deserialize(&raw_payload(&[0xFF, 0xFF, 0xFF]), &test_ack(), &mut out)
+            .deserialize(&raw_payload(&[0xFF, 0xFF, 0xFF]), &ack_ref(), &mut out)
             .unwrap_err();
         assert_eq!(err.kind(), DeserErrorKind::Malformed, "{err}");
     }
@@ -234,7 +234,7 @@ mod tests {
         let payload = datum(1, "x");
         let mut out = EmitCollector::<Wrong>::new();
         let err = AvroDatumDeserializer::<Owned<Wrong>>::new(raw_core())
-            .deserialize(&raw_payload(&payload), &test_ack(), &mut out)
+            .deserialize(&raw_payload(&payload), &ack_ref(), &mut out)
             .unwrap_err();
         assert_eq!(err.kind(), DeserErrorKind::Malformed, "{err}");
         // A decode error's text can quote the record, so none is attached.
@@ -253,7 +253,7 @@ mod tests {
         );
         let mut out = EmitCollector::<Event>::new();
         let err = AvroDatumDeserializer::<Owned<Event>>::new(core)
-            .deserialize(&raw_payload(&datum(4, "poison")), &test_ack(), &mut out)
+            .deserialize(&raw_payload(&datum(4, "poison")), &ack_ref(), &mut out)
             .unwrap_err();
         assert!(
             err.kind() == DeserErrorKind::SchemaUnavailable && err.reason().contains("nope"),
@@ -278,7 +278,7 @@ mod tests {
         let framed = crate::wire::single_object_frame(fingerprint, &datum(9, "so"));
         let mut out = EmitCollector::<Event>::new();
         AvroDatumDeserializer::<Owned<Event>>::new(core)
-            .deserialize(&raw_payload(&framed), &test_ack(), &mut out)
+            .deserialize(&raw_payload(&framed), &ack_ref(), &mut out)
             .unwrap();
         assert_eq!(out.records[0].payload.id, 9);
     }

@@ -758,7 +758,7 @@ fn a_unit_whose_record_is_deleted_while_held_is_read_to_its_end() {
     delete_records_below(&brokers, WORK, 0, 1);
 
     hold_open(&held.a, &held.a_clock);
-    held.b.script.release_held();
+    held.b.script.release_writes();
     wait_until(HANG, "B writes every row", || {
         written(&held.b.script).len() == held.rows.len()
     });
@@ -790,7 +790,7 @@ fn a_gap_at_a_partitions_end_does_not_hold_a_job_open() {
     // assignment starts at the commit below the log start.
     assert_eq!(held.a.stop(), ExitState::Completed);
     group_stable(&brokers, &held.group, 1);
-    held.b.script.release_held();
+    held.b.script.release_writes();
 
     assert_eq!(
         run_to_exit(&held.b, &held.b_clock).state,
@@ -848,14 +848,14 @@ fn a_stopping_worker_commits_finished_units_before_leaving_the_group() {
     });
     a.shutdown.trigger();
     wait_until(HANG, "the stop begins", || {
-        a.recording.stopped_receiving() == 1
+        a.recording.stop_receiving_calls() == 1
     });
     clock.advance(DRAIN_TIMEOUT - STOP_RESERVE);
     let receipt = a.recording.receipts()[1];
     wait_until(HANG, "the unfinished unit is handed back", || {
         a.recording.handed_back() == [receipt]
     });
-    a.script.release_held();
+    a.script.release_writes();
     let report = a.run.wait_exit(HANG).expect("A exits").unwrap();
     assert_eq!(report.state, ExitState::Completed);
     assert_eq!(committed(&brokers, &group, WORK), Some(1));

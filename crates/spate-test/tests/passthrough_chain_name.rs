@@ -8,7 +8,7 @@ use spate_core::pipeline::{Pipeline, RuntimeOptions};
 use spate_core::record::PartitionId;
 use spate_core::source::LaneId;
 use spate_test::{
-    PipelineRun, TestEncoder, capture_sink, memory_source, metric_value, passthrough_runtime,
+    PipelineRun, TestEncoder, capture_sink, metric_value, passthrough_runtime, scripted_source,
 };
 use std::time::Duration;
 
@@ -19,14 +19,14 @@ pipeline: { name: chain-name, threads: 1, io_threads: 1 }
 admin: { listen: "127.0.0.1:0" }
 metrics: { exporter: prometheus }
 checkpoint: { interval: 100ms }
-source: { memory: {} }
+source: { scripted: {} }
 sink: { capture: {} }
 "#;
 
 /// The deserializer's series carries `component="main.deserializer"`.
 #[test]
 fn the_chain_is_named_main() {
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
     let (sink, _script) = capture_sink(1, 1);
     let pipeline =
         Pipeline::from_config(PipelineConfig::from_str(CONFIG).expect("config")).expect("builder");
@@ -43,7 +43,7 @@ fn the_chain_is_named_main() {
     let p = PartitionId(0);
     handle.assign_lanes(&[(LaneId(0), p)]);
     let last = handle.push(p, None, b"row");
-    assert!(handle.wait_committed(p, last + 1, DEADLINE), "commit");
+    handle.wait_committed(DEADLINE, p, last + 1);
     shutdown.trigger();
     let report = run
         .wait_exit(DEADLINE)

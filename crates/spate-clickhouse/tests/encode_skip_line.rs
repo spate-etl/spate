@@ -13,7 +13,7 @@ use spate_core::pipeline::{Pipeline, RuntimeOptions};
 use spate_core::record::PartitionId;
 use spate_core::sink::KeyHashRouter;
 use spate_core::source::LaneId;
-use spate_test::{HANG, LogCapture, PipelineRun, TestDeserializer, capture_sink, memory_source};
+use spate_test::{HANG, LogCapture, PipelineRun, TestDeserializer, capture_sink, scripted_source};
 use tracing::Level;
 
 const CONFIG: &str = r#"
@@ -21,7 +21,7 @@ pipeline: { name: encode-skip-line, threads: 1, io_threads: 1 }
 admin: { listen: none }
 metrics: { exporter: none }
 checkpoint: { interval: 100ms }
-source: { memory: {} }
+source: { scripted: {} }
 sink: { capture: {} }
 "#;
 
@@ -49,7 +49,7 @@ fn row(payload: Vec<u8>) -> Row {
 fn the_skip_line_omits_the_refused_value() {
     let logs = LogCapture::install_global(Level::WARN);
 
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
     let (sink, _script) = capture_sink(1, 1);
     let runtime = Pipeline::from_config(PipelineConfig::from_str(CONFIG).expect("config"))
         .expect("builder")
@@ -79,10 +79,7 @@ fn the_skip_line_omits_the_refused_value() {
     let p = PartitionId(0);
     handle.assign_lanes(&[(LaneId(0), p)]);
     let last = handle.push(p, None, PAYLOAD);
-    assert!(
-        handle.wait_committed(p, last + 1, HANG),
-        "the pipeline did not commit past the skipped row"
-    );
+    handle.wait_committed(HANG, p, last + 1);
     shutdown.trigger();
     let report = run
         .wait_exit(HANG)

@@ -10,7 +10,7 @@ use spate_core::pipeline::{Pipeline, RuntimeOptions};
 use spate_core::record::PartitionId;
 use spate_core::sink::KeyHashRouter;
 use spate_core::source::LaneId;
-use spate_test::{HANG, PipelineRun, TestEncoder, capture_sink, decode_rows, memory_source};
+use spate_test::{HANG, PipelineRun, TestEncoder, capture_sink, decode_rows, scripted_source};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -116,7 +116,7 @@ where
          admin: {{ listen: none }}\n\
          metrics: {{ exporter: none }}\n\
          checkpoint: {{ interval: 100ms }}\n\
-         source: {{ memory: {{}} }}\n\
+         source: {{ scripted: {{}} }}\n\
          deserializer:\n\
          \x20 avro:\n\
          \x20   mode: raw\n\
@@ -129,7 +129,7 @@ where
     let deser = build(
         &AvroDeserializerBuilder::from_component_config(&section, &pipeline.io_handle()).unwrap(),
     );
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
     let (sink, script) = capture_sink(1, 1);
     let runtime = pipeline
         .sink(sink)
@@ -156,10 +156,7 @@ where
     for (groups, ticks) in [(1, 1 << 20), (10, 1 << 20), (1, ADMITTED_TICKS)] {
         let base = reset();
         let at = handle.push(p, None, &batch(groups, ticks));
-        assert!(
-            handle.wait_committed(p, at + 1, HANG),
-            "committed past {groups} groups of {ticks}"
-        );
+        handle.wait_committed(HANG, p, at + 1);
         peaks.push(PEAK.load(Ordering::Relaxed) - base);
     }
     shutdown.trigger();

@@ -36,7 +36,7 @@
 
 use spate::prelude::*;
 use spate::source::LaneId;
-use spate_test::{TestDeserializer, TestEncoder, capture_sink, memory_source};
+use spate_test::{TestDeserializer, TestEncoder, capture_sink, scripted_source};
 use std::time::Duration;
 
 /// `pipeline.name` is the `pipeline` label on every series the `Meter` mints,
@@ -51,7 +51,7 @@ const CONFIG: &str = r#"
 pipeline: { name: storefront-orders, threads: 1 }
 admin: { listen: none }
 checkpoint: { interval: 200ms }
-source: { memory: {} }
+source: { scripted: {} }
 sink: { capture: {} }
 "#;
 
@@ -91,7 +91,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // assembly and the assertions at the end render from it.
     let exposition = pipeline.metrics().clone();
 
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
     let (sink, script) = capture_sink(1, 1);
     let sink = sink.with_pool_config({
         let mut cfg = SinkPoolConfig::default();
@@ -200,11 +200,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .as_bytes(),
     );
 
-    assert!(
-        handle.wait_committed(p0, last + 1, Duration::from_secs(10)),
-        "the offset never committed (last committed: {:?})",
-        handle.last_committed(p0),
-    );
+    handle.wait_committed(Duration::from_secs(10), p0, last + 1);
     shutdown.trigger();
     let report = join.join().expect("pipeline thread")?;
 

@@ -90,7 +90,7 @@ fn a_redelivered_unit_is_read_again_from_its_start() {
     );
 
     let second = script.redeliver(first);
-    l.script.release_held();
+    l.script.release_writes();
     wait_until(DEADLINE, "the redelivery is acknowledged", || {
         script.acknowledged() == vec![second]
     });
@@ -175,7 +175,7 @@ fn a_publish_is_confirmed_through_the_feed_trait() {
     script.hold_publishes();
     let mut held = feed.publish(unit_over(&data, "held.ndjson"));
     assert!(held.try_outcome().is_none(), "a held publish is pending");
-    script.confirm_held_publishes();
+    script.release_publishes();
     assert!(matches!(held.try_outcome(), Some(Ok(()))));
 
     wait_until(DEADLINE, "the confirmed unit is acknowledged", || {
@@ -814,7 +814,7 @@ fn a_unit_over_several_writes_is_acknowledged_with_every_row_written() {
         "the held write read as resolved"
     );
 
-    l.script.release_held();
+    l.script.release_writes();
     wait_until(DEADLINE, "the unit is acknowledged", || {
         !script.acknowledged().is_empty()
     });
@@ -848,7 +848,7 @@ fn a_receipt_answered_gone_on_renewal_is_let_go() {
     wait_until(DEADLINE, "a renewal is answered Gone", || {
         script.gone().contains(&first)
     });
-    l.script.release_held();
+    l.script.release_writes();
     wait_until(DEADLINE, "the redelivery is acknowledged", || {
         script.acknowledged() == vec![second]
     });
@@ -944,7 +944,7 @@ fn a_retryable_receive_or_renewal_is_tried_again() {
     wait_until(DEADLINE, "the receive and the renewal are refused", || {
         script.refusals_left() == 0
     });
-    l.script.release_held();
+    l.script.release_writes();
     wait_until(DEADLINE, "the unit is acknowledged", || {
         script.acknowledged() == vec![receipt]
     });
@@ -1063,7 +1063,7 @@ fn a_unit_whose_write_outlasts_the_chase_is_acknowledged_before_the_tick() {
     wait_until(DEADLINE, "the write is held", || {
         sink_script.held_writes() == 1
     });
-    sink_script.release_held();
+    sink_script.release_writes();
     wait_until(DEADLINE, "the unit is acknowledged", || {
         script.acknowledged() == vec![receipt]
     });
@@ -1419,7 +1419,7 @@ fn a_finished_lane_waiting_on_the_sink_does_not_starve_its_sibling() {
         script.acknowledged().len() < 2,
         "the first unit is still held"
     );
-    l.script.release_held();
+    l.script.release_writes();
     wait_until(DEADLINE, "both units are acknowledged", || {
         script.acknowledged().len() == 2
     });
@@ -1509,7 +1509,7 @@ fn a_412_re_enqueues_the_key_at_its_current_etag_before_acknowledging() {
         "acknowledged before the publish settled"
     );
 
-    script.confirm_held_publishes();
+    script.release_publishes();
     wait_until(DEADLINE, "both units are acknowledged", || {
         script.acknowledged().len() == 2
     });
@@ -1562,7 +1562,7 @@ fn a_412_mid_read_acknowledges_only_after_emitted_records_are_acknowledged() {
         !script.acknowledged().contains(&first),
         "acknowledged before the sink acknowledged its records"
     );
-    l.script.release_held();
+    l.script.release_writes();
     wait_until(DEADLINE, "the old unit is acknowledged", || {
         script.acknowledged().contains(&first)
     });
@@ -1808,7 +1808,7 @@ fn a_stopping_reader_reads_on_until_the_reserve_then_hands_back() {
     });
     l.shutdown.trigger();
     wait_until(DEADLINE, "the stop begins", || {
-        script.stopped_receiving() == 1
+        script.stop_receiving_calls() == 1
     });
     let renewals = renewals_of(&script, receipt);
     wait_until(DEADLINE, "the held unit is renewed", || {
@@ -1822,11 +1822,11 @@ fn a_stopping_reader_reads_on_until_the_reserve_then_hands_back() {
     wait_until(DEADLINE, "the unit is handed back", || {
         script.handed_back() == vec![receipt]
     });
-    l.script.release_held();
+    l.script.release_writes();
     assert_eq!(exit(&l).state, ExitState::Completed);
     assert!(script.acknowledged().is_empty());
     assert!(script.gone().is_empty());
-    assert_eq!(script.stopped_receiving(), 1);
+    assert_eq!(script.stop_receiving_calls(), 1);
     assert_eq!(script.closes().len(), 1);
 }
 
@@ -1848,10 +1848,10 @@ fn a_unit_finished_during_the_stop_is_acknowledged_and_not_handed_back() {
     });
     l.shutdown.trigger();
     wait_until(DEADLINE, "the stop begins", || {
-        script.stopped_receiving() == 1
+        script.stop_receiving_calls() == 1
     });
     script.deliver(unit_over(&data, "late.ndjson"));
-    l.script.release_held();
+    l.script.release_writes();
     assert_eq!(exit(&l).state, ExitState::Completed);
     assert_eq!(script.acknowledged(), vec![receipt]);
     assert!(script.handed_back().is_empty());
@@ -1877,9 +1877,9 @@ fn a_feed_that_does_not_hand_back_drains_at_once_on_a_stop() {
         l.script.held_writes() == 1
     });
     l.shutdown.trigger();
-    l.script.release_held();
+    l.script.release_writes();
     assert_eq!(exit(&l).state, ExitState::Completed);
-    assert_eq!(script.stopped_receiving(), 0);
+    assert_eq!(script.stop_receiving_calls(), 0);
     assert!(script.handed_back().is_empty());
 }
 
@@ -1903,10 +1903,10 @@ fn a_failed_run_hands_back_its_unread_units_at_once() {
     wait_until(DEADLINE, "the unit is handed back", || {
         script.handed_back() == vec![receipt]
     });
-    l.script.release_held();
+    l.script.release_writes();
     assert!(matches!(exit(&l).state, ExitState::Failed(_)));
     assert!(script.acknowledged().is_empty());
-    assert_eq!(script.stopped_receiving(), 1);
+    assert_eq!(script.stop_receiving_calls(), 1);
 }
 
 /// Pins that a unit whose re-enqueue the feed has not confirmed by the
@@ -1936,10 +1936,10 @@ fn a_412_unit_still_publishing_at_the_reserve_is_handed_back() {
         });
         l.shutdown.trigger();
         wait_until(DEADLINE, "the stop begins", || {
-            script.stopped_receiving() == 1
+            script.stop_receiving_calls() == 1
         });
         if confirm {
-            script.confirm_held_publishes();
+            script.release_publishes();
         } else {
             clock.advance(DRAIN_TIMEOUT - STOP_RESERVE);
         }

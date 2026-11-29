@@ -10,14 +10,14 @@ use spate_core::record::PartitionId;
 use spate_core::sink::KeyHashRouter;
 use spate_core::source::LaneId;
 use spate_json::JsonDeserializerBuilder;
-use spate_test::{HANG, PipelineRun, TestEncoder, capture_sink, memory_source};
+use spate_test::{HANG, PipelineRun, TestEncoder, capture_sink, scripted_source};
 
 const CONFIG: &str = r#"
 pipeline: { name: json-refusal-text, threads: 1, io_threads: 1 }
 admin: { listen: none }
 metrics: { exporter: none }
 checkpoint: { interval: 100ms }
-source: { memory: {} }
+source: { scripted: {} }
 deserializer:
   json: { on_error: fail }
 sink: { capture: {} }
@@ -58,7 +58,7 @@ fn under_simd_json_an_unknown_variant_fails_the_pipeline_without_quoting_it() {
 /// The failure reason a pipeline stops with after the typed deserializer,
 /// built through `choose`, refuses one record.
 fn refusal(choose: impl FnOnce(JsonDeserializerBuilder) -> JsonDeserializerBuilder) -> String {
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
     let (sink, _script) = capture_sink(1, 1);
     let pipeline =
         Pipeline::from_config(PipelineConfig::from_str(CONFIG).expect("config")).expect("builder");

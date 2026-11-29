@@ -11,7 +11,7 @@ use spate_core::record::PartitionId;
 use spate_core::sink::{KeyHashRouter, shard_queues};
 use spate_core::source::{LaneId, Source, SourceCtx, SourceEvent, SourceLane};
 use spate_json::{JsonDeserializerBuilder, JsonDeserializerConfig, JsonFraming, JsonOnError};
-use spate_test::{TestEncoder, memory_source, metric_series, metric_value, render_metrics};
+use spate_test::{TestEncoder, metric_series, metric_value, render_metrics, scripted_source};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -54,7 +54,7 @@ where
         .build();
 
     let mut cp = Checkpointer::new();
-    let (mut source, handle) = memory_source();
+    let (mut source, handle) = scripted_source();
     source.open(SourceCtx::new(cp.handle())).unwrap();
     cp.begin_epoch(&[P0], 1);
     handle.assign_lanes(&[(L0, P0)]);

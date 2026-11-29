@@ -1,5 +1,5 @@
 //! End-to-end: an NDJSON payload decoded through a real operator chain via the
-//! public API and `spate-test`'s memory source: one payload → N records, with a
+//! public API and `spate-test`'s scripted source: one payload → N records, with a
 //! malformed line skipped and a filtered record dropped. Driven the way the
 //! runtime drives a source (lane poll → `push_batch`), so it is deterministic
 //! and needs no threads. This is the template for testing your own JSON
@@ -13,7 +13,7 @@ use spate_core::record::PartitionId;
 use spate_core::sink::{KeyHashRouter, shard_queues};
 use spate_core::source::{LaneId, Source, SourceCtx, SourceEvent, SourceLane};
 use spate_json::{JsonDeserializerBuilder, JsonDeserializerConfig, JsonFraming, JsonOnError};
-use spate_test::{TestEncoder, decode_rows, memory_source};
+use spate_test::{TestEncoder, decode_rows, scripted_source};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -52,7 +52,7 @@ fn ndjson_payload_explodes_and_skips_poison_through_the_chain() {
 
     // Drive it the way the runtime drives a source.
     let mut cp = Checkpointer::new();
-    let (mut source, handle) = memory_source();
+    let (mut source, handle) = scripted_source();
     source.open(SourceCtx::new(cp.handle())).unwrap();
     cp.begin_epoch(&[P0], 1);
     handle.assign_lanes(&[(L0, P0)]);

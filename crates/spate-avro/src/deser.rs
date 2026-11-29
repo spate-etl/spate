@@ -764,14 +764,14 @@ mod tests {
         )
     }
 
-    use spate_test::test_ack;
+    use spate_test::ack_ref;
 
     #[test]
     fn value_round_trip_and_meta() {
         let payload = datum(7, "orders");
         let mut out = EmitCollector::new();
         AvroValueDeserializer::new(raw_core(None))
-            .deserialize(&raw_payload(&payload), &test_ack(), &mut out)
+            .deserialize(&raw_payload(&payload), &ack_ref(), &mut out)
             .unwrap();
         assert_eq!(out.records.len(), 1);
         let rec = &out.records[0];
@@ -797,7 +797,7 @@ mod tests {
         let payload = datum(7, "orders");
         let mut out = EmitCollector::new();
         AvroSerdeDeserializer::<EventV2>::new(raw_core(Some(READER_V2)))
-            .deserialize(&raw_payload(&payload), &test_ack(), &mut out)
+            .deserialize(&raw_payload(&payload), &ack_ref(), &mut out)
             .unwrap();
         assert_eq!(
             out.records[0].payload,
@@ -813,7 +813,7 @@ mod tests {
     fn tombstones_emit_nothing() {
         let mut out = EmitCollector::<AvroValue>::new();
         AvroValueDeserializer::new(raw_core(None))
-            .deserialize(&raw_payload(b""), &test_ack(), &mut out)
+            .deserialize(&raw_payload(b""), &ack_ref(), &mut out)
             .unwrap();
         assert!(out.records.is_empty());
     }
@@ -822,7 +822,7 @@ mod tests {
     fn garbage_is_malformed() {
         let mut out = EmitCollector::<AvroValue>::new();
         let err = AvroValueDeserializer::new(raw_core(None))
-            .deserialize(&raw_payload(&[0xFF, 0xFF, 0xFF]), &test_ack(), &mut out)
+            .deserialize(&raw_payload(&[0xFF, 0xFF, 0xFF]), &ack_ref(), &mut out)
             .unwrap_err();
         assert_eq!(err.kind(), DeserErrorKind::Malformed, "{err}");
     }
@@ -837,7 +837,7 @@ mod tests {
         let payload = datum(1, "x");
         let mut out = EmitCollector::<Wrong>::new();
         let err = AvroSerdeDeserializer::<Wrong>::new(raw_core(None))
-            .deserialize(&raw_payload(&payload), &test_ack(), &mut out)
+            .deserialize(&raw_payload(&payload), &ack_ref(), &mut out)
             .unwrap_err();
         assert_eq!(
             err.to_string(),
@@ -868,7 +868,7 @@ mod tests {
         );
         let mut out = EmitCollector::<AvroValue>::new();
         let err = AvroValueDeserializer::new(core)
-            .deserialize(&raw_payload(&payload), &test_ack(), &mut out)
+            .deserialize(&raw_payload(&payload), &ack_ref(), &mut out)
             .unwrap_err();
         assert_eq!(
             err.to_string(),
@@ -894,7 +894,7 @@ mod tests {
             );
             let mut out = EmitCollector::<AvroValue>::new();
             let err = AvroValueDeserializer::new(core)
-                .deserialize(&raw_payload(&datum), &test_ack(), &mut out)
+                .deserialize(&raw_payload(&datum), &ack_ref(), &mut out)
                 .unwrap_err();
             assert_eq!(
                 err.to_string(),
@@ -914,7 +914,7 @@ mod tests {
         let payload = datum(1, "hunter2");
         let mut out = EmitCollector::<AvroValue>::new();
         let err = AvroValueDeserializer::new(raw_core(Some(READER)))
-            .deserialize(&raw_payload(&payload), &test_ack(), &mut out)
+            .deserialize(&raw_payload(&payload), &ack_ref(), &mut out)
             .unwrap_err();
         assert_eq!(
             err.to_string(),
@@ -943,12 +943,12 @@ mod tests {
 
         let mut out = EmitCollector::<AvroValue>::new();
         AvroValueDeserializer::new(core(fingerprint))
-            .deserialize(&raw_payload(&framed), &test_ack(), &mut out)
+            .deserialize(&raw_payload(&framed), &ack_ref(), &mut out)
             .unwrap();
         assert_eq!(out.records.len(), 1);
 
         let err = AvroValueDeserializer::new(core(fingerprint ^ 1))
-            .deserialize(&raw_payload(&framed), &test_ack(), &mut out)
+            .deserialize(&raw_payload(&framed), &ack_ref(), &mut out)
             .unwrap_err();
         assert_eq!(err.kind(), DeserErrorKind::SchemaUnavailable, "{err}");
     }
@@ -970,7 +970,7 @@ mod tests {
 
         let mut out = EmitCollector::<AvroValue>::new();
         let err = AvroValueDeserializer::new(core)
-            .deserialize(&raw_payload(&datum(4, "poison")), &test_ack(), &mut out)
+            .deserialize(&raw_payload(&datum(4, "poison")), &ack_ref(), &mut out)
             .unwrap_err();
         assert!(
             err.kind() == DeserErrorKind::SchemaUnavailable && err.reason().contains("nope"),

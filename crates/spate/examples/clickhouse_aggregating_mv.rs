@@ -9,7 +9,7 @@
 //! carried. ClickHouse owns the state construction and its versioning; the
 //! framework ships rows.
 //!
-//! This example uses `spate-test`'s in-memory source, so it runs against
+//! This example uses `spate-test`'s scripted source, so it runs against
 //! nothing but ClickHouse.
 //!
 //! # Run it
@@ -74,7 +74,7 @@ use serde::Serialize;
 use spate::clickhouse::{self, ClickHouseRow};
 use spate::prelude::*;
 use spate::source::LaneId;
-use spate_test::{TestDeserializer, memory_source};
+use spate_test::{TestDeserializer, scripted_source};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
@@ -125,7 +125,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pipeline = Pipeline::from_path(Path::new(&config_path))?;
 
     // ── Source: in-memory (a Kafka source would supply this from a broker) ─
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
 
     // ── Sink: ClickHouse, pointed at the Null landing table ────────────────
     // Validated against the *Null* table (plain columns). If this sink is ever
@@ -186,11 +186,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Watermarks advance once the sink acknowledges durably. Wait for the
     // commit covering the last event, then drain gracefully.
-    assert!(
-        handle.wait_committed(p0, last + 1, Duration::from_secs(10)),
-        "the offset never committed (last committed: {:?})",
-        handle.last_committed(p0),
-    );
+    handle.wait_committed(Duration::from_secs(10), p0, last + 1);
     shutdown.trigger();
     let report = join.join().expect("pipeline thread")?;
 

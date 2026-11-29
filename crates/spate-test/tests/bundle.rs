@@ -1,5 +1,5 @@
 //! A whole assembly through the `Pipeline` builder over this crate's mocks:
-//! memory source in, capturing sink bundle out. Framework users take this
+//! scripted source in, capturing sink bundle out. Framework users take this
 //! path to test their own pipelines.
 
 use spate_core::config::PipelineConfig;
@@ -10,7 +10,7 @@ use spate_core::record::PartitionId;
 use spate_core::sink::{FrameCodec, FrameCodecFactory, KeyHashRouter};
 use spate_core::source::LaneId;
 use spate_test::{
-    BytesPassthrough, CaptureSink, TestEncoder, capture_sink, decode_rows, memory_source,
+    BytesPassthrough, CaptureSink, TestEncoder, capture_sink, decode_rows, scripted_source,
     unique_name,
 };
 use std::time::Duration;
@@ -24,7 +24,7 @@ fn config() -> PipelineConfig {
 pipeline: {{ name: {name}, threads: 1, io_threads: 1 }}
 admin: {{ listen: none }}
 metrics: {{ exporter: none }}
-source: {{ memory: {{}} }}
+source: {{ scripted: {{}} }}
 sink: {{ capture: {{}} }}
 "#
     ))
@@ -117,7 +117,7 @@ fn a_capture_sinks_codec_codes_every_captured_frame() {
     reason = "the test joins the pipeline thread"
 )]
 fn run_three_records(sink: CaptureSink) {
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
 
     let runtime = Pipeline::from_config(config())
         .expect("builder")
@@ -155,11 +155,7 @@ fn run_three_records(sink: CaptureSink) {
 
     // At-least-once: the watermark (one-past-last) only reaches past
     // `last` once the capture writer durably acknowledged every record.
-    assert!(
-        handle.wait_committed(p, last + 1, Duration::from_secs(10)),
-        "timed out waiting for the commit (last: {:?})",
-        handle.last_committed(p)
-    );
+    handle.wait_committed(Duration::from_secs(10), p, last + 1);
     shutdown.trigger();
     let report = join.join().expect("join").expect("run");
     assert_eq!(report.exit_code(), 0, "clean drain");

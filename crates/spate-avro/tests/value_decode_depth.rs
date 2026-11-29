@@ -14,7 +14,7 @@ use spate_core::record::PartitionId;
 use spate_core::sink::KeyHashRouter;
 use spate_core::source::LaneId;
 use spate_test::{
-    HANG, PipelineRun, TestEncoder, capture_sink, decode_rows, memory_source, metric_sum,
+    HANG, PipelineRun, TestEncoder, capture_sink, decode_rows, metric_sum, scripted_source,
     unique_name,
 };
 
@@ -66,7 +66,7 @@ where
          admin: {{ listen: none }}\n\
          metrics: {{ exporter: prometheus }}\n\
          checkpoint: {{ interval: 100ms }}\n\
-         source: {{ memory: {{}} }}\n\
+         source: {{ scripted: {{}} }}\n\
          deserializer:\n\
          \x20 avro:\n\
          \x20   mode: raw\n\
@@ -80,7 +80,7 @@ where
     let deser = build(
         &AvroDeserializerBuilder::from_component_config(&section, &pipeline.io_handle()).unwrap(),
     );
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
     let (sink, script) = capture_sink(1, 1);
     let runtime = pipeline
         .sink(sink)
@@ -107,10 +107,7 @@ where
     handle.push(p, None, &list(1, 1));
     handle.push(p, None, &list(50_000, 0));
     let last = handle.push(p, None, &list(1, 2));
-    assert!(
-        handle.wait_committed(p, last + 1, HANG),
-        "the pipeline committed past the deep datum"
-    );
+    handle.wait_committed(HANG, p, last + 1);
     shutdown.trigger();
     running
         .wait_exit(HANG)

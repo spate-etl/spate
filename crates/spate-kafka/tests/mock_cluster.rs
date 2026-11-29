@@ -2964,7 +2964,7 @@ fn markers_behind_a_stalled_head_leave_the_lane_polling() {
             && script.held_writes() == 1
     });
 
-    script.release_held();
+    script.release_writes();
     wait_for_value(
         HANG,
         "the head and the markers commit",

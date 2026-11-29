@@ -12,11 +12,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// To observe a resolution, take the handle from a batch polled against a
 /// real `Checkpointer`, as the crate-level example does.
 #[must_use]
-pub fn test_ack() -> AckRef {
+pub fn ack_ref() -> AckRef {
     AckRef::test_pair().0
 }
 
-/// A record carrying `payload`, with zeroed metadata and a [`test_ack`] handle.
+/// A record carrying `payload`, with zeroed metadata and a [`ack_ref`] handle.
 #[must_use]
 pub fn record<T>(payload: T) -> Record<T> {
     Record {
@@ -27,7 +27,7 @@ pub fn record<T>(payload: T) -> Record<T> {
             event_time_ms: 0,
             key_hash: None,
         },
-        ack: test_ack(),
+        ack: ack_ref(),
     }
 }
 

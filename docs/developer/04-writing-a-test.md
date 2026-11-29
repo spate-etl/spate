@@ -43,7 +43,7 @@ A test that can run on an earlier harness is written there.
 
 ### The in-memory doubles
 
-Use `spate-test`'s in-memory source and capture sink for pipeline behavior.
+Use `spate-test`'s scripted source and capture sink for pipeline behavior.
 A test written against them needs no infrastructure and runs in milliseconds.
 [Testing pipelines](../user-guide/03-guides/testing-pipelines.mdx) walks through the source handle, the sink script, and the committed watermark as the assertion.
 
@@ -52,6 +52,22 @@ The crate also has these helpers:
 - The `scripted_feed` helper plays a feed backend with no queue and no clock.
 - The `LogCapture` type returns a log line once the code writes it.
 - The `render_metrics` helper renders a metrics exposition under a recorder of the test's own.
+
+#### Name a test double
+
+A double you add, in `spate-test` or in a crate's own tests, follows the names its peers use.
+
+- Name a role double for how the test drives it.
+  A `Scripted*` double yields what its script gives it, a `Capture*` double records what it is handed, and a `Test*` stage has fixed behavior and no handle.
+  Name a helper for a stage's seam for that seam, as `EmitCollector` is for `EmitRecord`.
+- Build a double that has a handle with a function named for the double, returning the double with a `<Role>Script`, as `scripted_source` does.
+- Name a count of calls to a method `<method>_calls`, as `FeedScript::read_depth_calls` is.
+  Name a log of what a call acted on with a participle, as `FeedScript::acknowledged` is, and a log of the calls themselves with the call's plural noun, as `FeedScript::closes` is.
+  Name what is in a state now with a participle or a noun phrase, as `FeedScript::held` and `SinkScript::held_writes` are.
+- Start holding calls with `hold_<call>s`, or hold one call through a scripted outcome such as `WriteOutcome::held`, and let them go with `release_<call>s`.
+- Name a setter on a scripted value `with_<noun>`, as `WriteOutcome::with_delay` is, and a flag with no value with a participle.
+- Give a wait its timeout first, and make it panic naming what it waited for, as `wait_until` and `SourceScript::wait_committed` do.
+  `PipelineRun::wait_exit` returns an `Option`, because it hands back the run's result, and `None` on a zero timeout tells a test the run is still going.
 
 ### Paused tokio time
 

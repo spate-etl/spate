@@ -116,7 +116,7 @@ fn launch_job(
 /// Depth reads of `of` the end check has taken: the worker's startup also
 /// asks each depth once, to refuse a feed that cannot count.
 fn check_reads(script: &FeedScript, of: DepthOf) -> usize {
-    script.depth_reads(of).saturating_sub(1)
+    script.read_depth_calls(of).saturating_sub(1)
 }
 
 /// Wait until the end check has taken `n` depth reads of `of`.
@@ -638,7 +638,7 @@ fn a_stop_during_the_window_ends_without_draining() {
         clock.advance(STEP * STEPS as u32);
         assert_eq!(check_reads(&script, DepthOf::Feed), reads);
         assert_eq!(check_reads(&script, DepthOf::DeadLetters), 0);
-        assert_eq!(script.stopped_receiving(), usize::from(hands_back));
+        assert_eq!(script.stop_receiving_calls(), usize::from(hands_back));
         assert!(script.handed_back().is_empty());
     }
 }
@@ -670,17 +670,20 @@ fn a_bounded_job_stopping_on_its_last_unit_reads_no_marker_or_depth() {
     });
     l.shutdown.trigger();
     wait_until(DEADLINE, "the stop begins", || {
-        script.stopped_receiving() == 1
+        script.stop_receiving_calls() == 1
     });
     let gets = hooks.gets();
-    let feed_reads = script.depth_reads(DepthOf::Feed);
-    let dead_letter_reads = script.depth_reads(DepthOf::DeadLetters);
-    l.script.release_held();
+    let feed_reads = script.read_depth_calls(DepthOf::Feed);
+    let dead_letter_reads = script.read_depth_calls(DepthOf::DeadLetters);
+    l.script.release_writes();
     assert_eq!(exit(&l).state, ExitState::Completed);
     assert_eq!(script.acknowledged(), vec![receipt]);
     assert_eq!(hooks.gets(), gets, "an end marker read during the stop");
-    assert_eq!(script.depth_reads(DepthOf::Feed), feed_reads);
-    assert_eq!(script.depth_reads(DepthOf::DeadLetters), dead_letter_reads);
+    assert_eq!(script.read_depth_calls(DepthOf::Feed), feed_reads);
+    assert_eq!(
+        script.read_depth_calls(DepthOf::DeadLetters),
+        dead_letter_reads
+    );
 }
 
 /// Pins that a depth read the feed refuses for good, such as for a missing

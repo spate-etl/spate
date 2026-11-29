@@ -203,7 +203,7 @@ fn a_unit_is_deleted_only_after_its_last_record_is_acknowledged() {
             "the unit was deleted while its last write was held"
         );
     }
-    worker.script.release_held();
+    worker.script.release_writes();
     wait_for_value(
         DEADLINE,
         "the unit is deleted",
@@ -247,7 +247,7 @@ fn a_unit_read_in_ranges_is_deleted_after_its_last_range_is_acknowledged() {
         (0, 0),
         "the unit was deleted while a range's last write was held"
     );
-    worker.script.release_held();
+    worker.script.release_writes();
     wait_for_value(
         DEADLINE,
         "the unit is deleted",
@@ -321,7 +321,7 @@ fn a_unit_whose_worker_is_killed_mid_read_is_delivered_again() {
     )
     .expect("the wait ends on a read");
 
-    a.script.release_held();
+    a.script.release_writes();
     let _ = a.stop();
     assert_eq!(b.stop(), ExitState::Completed);
 }
@@ -354,7 +354,7 @@ fn held_units_are_renewed_while_the_sink_stalls() {
         [1],
         "the unit was delivered again during the stall"
     );
-    worker.script.release_held();
+    worker.script.release_writes();
     wait_for_value(
         DEADLINE,
         "the unit is deleted",
@@ -395,9 +395,9 @@ fn a_stopping_worker_finishes_units_inside_the_drain_deadline() {
     assert!(worker.script.writes().len() < rows.len());
     worker.shutdown.trigger();
     wait_until(DEADLINE, "the stop begins", || {
-        worker.recording.stopped_receiving() == 1
+        worker.recording.stop_receiving_calls() == 1
     });
-    worker.script.release_held();
+    worker.script.release_writes();
     let report = worker
         .run
         .wait_exit(DEADLINE)
@@ -445,14 +445,14 @@ fn a_stopping_worker_hands_back_what_it_still_holds_at_once() {
     let b = launch_with_source(&data, TWO_RANGES, &section, |_| {});
     a.shutdown.trigger();
     wait_until(DEADLINE, "A's stop begins", || {
-        a.recording.stopped_receiving() == 1
+        a.recording.stop_receiving_calls() == 1
     });
     clock.advance(DRAIN_TIMEOUT - STOP_RESERVE);
     let receipt = a.recording.receipts()[0];
     wait_until(DEADLINE, "A hands the unit back", || {
         a.recording.handed_back() == [receipt]
     });
-    a.script.release_held();
+    a.script.release_writes();
     wait_until(Duration::from_secs(10), "B receives the unit", || {
         b.recording.first_seen().is_some()
     });
@@ -498,13 +498,13 @@ fn a_unit_a_stopping_worker_receives_again_is_handed_back_again() {
     });
     a.shutdown.trigger();
     wait_until(DEADLINE, "A's stop begins", || {
-        a.recording.stopped_receiving() == 1
+        a.recording.stop_receiving_calls() == 1
     });
     clock.advance(DRAIN_TIMEOUT - STOP_RESERVE);
     wait_until(DEADLINE, "A hands the unit back", || {
         !a.recording.handed_back().is_empty()
     });
-    a.script.release_held();
+    a.script.release_writes();
     let report = a.run.wait_exit(DEADLINE).expect("A exits").unwrap();
     assert_eq!(report.state, ExitState::Completed);
 
@@ -558,14 +558,14 @@ fn the_hand_back_and_sink_drain_finish_inside_the_drain_timeout() {
     });
     worker.shutdown.trigger();
     wait_until(DEADLINE, "the stop begins", || {
-        worker.recording.stopped_receiving() == 1
+        worker.recording.stop_receiving_calls() == 1
     });
     clock.advance(DRAIN_TIMEOUT - STOP_RESERVE);
     let receipt = worker.recording.receipts()[1];
     wait_until(DEADLINE, "the unfinished unit is handed back", || {
         worker.recording.handed_back() == [receipt]
     });
-    worker.script.release_held();
+    worker.script.release_writes();
     let report = worker
         .run
         .wait_exit(DEADLINE)
@@ -820,7 +820,7 @@ fn launch_bounded(data: &Path, feed_section: &str, clock: &Arc<TestClock>) -> Wo
 /// probe included.
 fn wait_for_reads(worker: &Worker, n: usize) {
     wait_until(DEADLINE, &format!("{n} depth reads"), || {
-        worker.recording.depth_reads() >= n
+        worker.recording.read_depth_calls() >= n
     });
 }
 
@@ -853,7 +853,7 @@ fn step_or_exit(
         if exit.is_none() {
             exit = worker.run.wait_exit(Duration::ZERO);
         }
-        exit.is_some() || worker.recording.depth_reads() > reads
+        exit.is_some() || worker.recording.read_depth_calls() > reads
     });
     exit.map(|report| report.expect("the run starts"))
 }
@@ -893,7 +893,11 @@ fn a_bounded_job_waits_for_the_end_marker() {
     let probe = 1;
     clock.advance(STEP * STEPS as u32);
     assert!(running(&worker), "no marker, no end");
-    assert_eq!(worker.recording.depth_reads(), probe, "no window opened");
+    assert_eq!(
+        worker.recording.read_depth_calls(),
+        probe,
+        "no window opened"
+    );
 
     std::fs::write(&end, marker).unwrap();
     clock.advance(STEP);
@@ -943,9 +947,9 @@ fn a_dead_lettered_unit_ends_the_job_stalled() {
     .expect("the wait ends on a read");
     // The worker reads the queue each step while the unit is held, so the
     // window opens on whichever read finds it empty.
-    let first = worker.recording.depth_reads();
+    let first = worker.recording.read_depth_calls();
     let report = loop {
-        let reads = worker.recording.depth_reads();
+        let reads = worker.recording.read_depth_calls();
         if let Some(report) = step_or_exit(&worker, &clock, reads) {
             break report;
         }
@@ -1015,7 +1019,7 @@ fn an_idle_worker_reads_a_unit_redelivered_after_its_owner_dies() {
     )
     .expect("the wait ends on a read");
     let report = loop {
-        let now = worker.recording.depth_reads();
+        let now = worker.recording.read_depth_calls();
         if let Some(report) = step_or_exit(&worker, &clock, now) {
             break report;
         }

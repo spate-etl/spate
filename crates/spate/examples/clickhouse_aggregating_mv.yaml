@@ -19,9 +19,9 @@ metrics:
   exporter: none
 
 source:
-  # The in-memory source is built programmatically in the example; this
+  # The scripted source is built programmatically in the example; this
   # section only has to parse. A Kafka source would carry its own config.
-  memory: {}
+  scripted: {}
 
 sink:
   batch:

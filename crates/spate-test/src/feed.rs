@@ -70,7 +70,7 @@ struct State {
     dead_letter_depth_reads: usize,
     /// The answer to `hands_back`.
     hands_back: bool,
-    stopped_receiving: usize,
+    stop_receiving_calls: usize,
     handed_back: Vec<Receipt>,
     closes: Vec<Duration>,
     signal: ReaderSignal,
@@ -378,16 +378,17 @@ impl FeedScript {
     }
 
     /// Leave every later `publish` unsettled until
-    /// [`confirm_held_publishes`](Self::confirm_held_publishes).
+    /// [`release_publishes`](Self::release_publishes).
     pub fn hold_publishes(&self) {
         let mut state = self.lock();
         state.hold_publishes = true;
         state.signal.wake();
     }
 
-    /// Confirm every held publish, queue a delivery of each unit in publish
-    /// order, and stop holding publishes.
-    pub fn confirm_held_publishes(&self) {
+    /// Release every held publish: settle each one's [`Confirmation`] as
+    /// confirmed, queue a delivery of each unit in publish order, and stop
+    /// holding publishes.
+    pub fn release_publishes(&self) {
         let mut state = self.lock();
         state.hold_publishes = false;
         for (unit, confirmer) in std::mem::take(&mut state.held_publishes) {
@@ -433,7 +434,7 @@ impl FeedScript {
     /// script.dead_letter(receipt);
     /// assert!(read(DepthOf::Feed).unwrap().is_empty());
     /// assert_eq!(read(DepthOf::DeadLetters).unwrap().visible, 1);
-    /// assert_eq!(script.depth_reads(DepthOf::Feed), 3);
+    /// assert_eq!(script.read_depth_calls(DepthOf::Feed), 3);
     /// ```
     pub fn answer_depth(&self, of: DepthOf, answer: Result<Depth, FeedError>) {
         let mut state = self.lock();
@@ -464,7 +465,7 @@ impl FeedScript {
     /// feed.stop_receiving();
     /// feed.hand_back(receipt).unwrap();
     /// feed.close(Duration::from_secs(1));
-    /// assert_eq!(script.stopped_receiving(), 1);
+    /// assert_eq!(script.stop_receiving_calls(), 1);
     /// assert_eq!(script.handed_back(), vec![receipt]);
     /// assert!(script.held().is_empty());
     /// assert_eq!(script.closes(), vec![Duration::from_secs(1)]);
@@ -479,8 +480,8 @@ impl FeedScript {
     /// The feed keeps answering `receive` after it, so a test sees whether
     /// the reader stopped asking.
     #[must_use]
-    pub fn stopped_receiving(&self) -> usize {
-        self.lock().stopped_receiving
+    pub fn stop_receiving_calls(&self) -> usize {
+        self.lock().stop_receiving_calls
     }
 
     /// Every receipt handed back, in order. A handed-back delivery is no
@@ -500,7 +501,7 @@ impl FeedScript {
 
     /// How many depth reads of `of` the feed has answered.
     #[must_use]
-    pub fn depth_reads(&self, of: DepthOf) -> usize {
+    pub fn read_depth_calls(&self, of: DepthOf) -> usize {
         let state = self.lock();
         match of {
             DepthOf::DeadLetters => state.dead_letter_depth_reads,
@@ -515,7 +516,9 @@ impl FeedScript {
     }
 
     /// The receipts received and not yet acknowledged, failed or lapsed, in
-    /// receipt order.
+    /// receipt order. These are the deliveries the reader holds, in the
+    /// [`Feed`] trait's sense; a publish [`hold_publishes`](Self::hold_publishes)
+    /// keeps open is not among them.
     #[must_use]
     pub fn held(&self) -> Vec<Receipt> {
         self.lock().held.keys().copied().collect()
@@ -677,7 +680,7 @@ impl Feed for ScriptedFeed {
     }
 
     fn stop_receiving(&self) {
-        self.lock().stopped_receiving += 1;
+        self.lock().stop_receiving_calls += 1;
     }
 
     fn hand_back(&self, receipt: Receipt) -> Result<(), FeedError> {
@@ -744,8 +747,8 @@ mod tests {
         assert!(!depth.approximate);
         let dead = read(DepthOf::DeadLetters);
         assert_eq!((dead.visible, dead.in_flight), (3, 0));
-        assert_eq!(script.depth_reads(DepthOf::Feed), 2);
-        assert_eq!(script.depth_reads(DepthOf::DeadLetters), 1);
+        assert_eq!(script.read_depth_calls(DepthOf::Feed), 2);
+        assert_eq!(script.read_depth_calls(DepthOf::DeadLetters), 1);
     }
 
     /// Pins that scripted depth answers are served in order per destination
@@ -865,7 +868,7 @@ mod tests {
         let ids = |d: Vec<Delivery>| d.into_iter().map(|d| d.unit.id).collect::<Vec<_>>();
         assert_eq!(ids(feed.receive(8).unwrap()), vec!["plain"]);
 
-        script.confirm_held_publishes();
+        script.release_publishes();
         assert!(matches!(held.try_outcome(), Some(Ok(()))));
         assert_eq!(ids(feed.receive(8).unwrap()), vec!["held"]);
         assert_eq!(
@@ -897,11 +900,8 @@ mod tests {
         assert!(park.park(Duration::ZERO), "hold_publishes did not wake");
         let _held = feed.publish(unit("p"));
         assert!(!park.park(Duration::ZERO), "a held publish woke the reader");
-        script.confirm_held_publishes();
-        assert!(
-            park.park(Duration::ZERO),
-            "confirm_held_publishes did not wake"
-        );
+        script.release_publishes();
+        assert!(park.park(Duration::ZERO), "release_publishes did not wake");
         script.hand_back_on_stop();
         assert!(park.park(Duration::ZERO), "hand_back_on_stop did not wake");
     }

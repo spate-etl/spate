@@ -1,0 +1,7 @@
+**Breaking:** **The spate-test doubles and their handles follow one set of names** (`spate-test`)
+
+The source double is `ScriptedSource`, built by `scripted_source()`, with its lanes `ScriptedLane` and batches `ScriptedBatch`. Its handle is `SourceScript`. In previous versions these were `MemorySource`, `memory_source()`, `MemoryLane`, `MemoryBatch` and `SourceHandle`. The source reports the component type `scripted`, so its own metric family is `spate_scripted_source_opens_total`, and a pipeline config names it `source: { scripted: {} }`. In previous versions it reported `memory`.
+
+`SourceScript::wait_committed` takes the timeout first, `wait_committed(timeout, partition, offset)`, and panics when the timeout passes, naming the partition and the last offset it committed. In previous versions it took the timeout last and returned a `bool`. Replace `assert!(handle.wait_committed(p, offset, timeout), …)` with `handle.wait_committed(timeout, p, offset)`. `DrainBarrierProbe::wait` also panics when its timeout passes, and returns nothing. In previous versions it returned a `bool`.
+
+These methods are renamed, with the same behavior: `FeedScript::stopped_receiving` is `stop_receiving_calls`, `FeedScript::depth_reads` is `read_depth_calls`, `FeedScript::confirm_held_publishes` is `release_publishes`, `SinkScript::release_held` is `release_writes`, `WriteOutcome::after` is `with_delay`, and the fixture `test_ack` is `ack_ref`.

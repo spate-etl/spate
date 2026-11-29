@@ -17,7 +17,7 @@ use spate_core::admin::MAX_CONNECTIONS;
 use spate_core::config::PipelineConfig;
 use spate_core::pipeline::{Pipeline, RuntimeOptions};
 use spate_test::{
-    HANG, LogCapture, PipelineRun, TestEncoder, capture_sink, memory_source, passthrough_runtime,
+    HANG, LogCapture, PipelineRun, TestEncoder, capture_sink, passthrough_runtime, scripted_source,
     unique_name, wait_until,
 };
 use spate_test_support::{admin_addr, http};
@@ -52,12 +52,12 @@ fn admin_clients_hold_a_bounded_number_of_server_descriptors() {
         "pipeline: {{ name: {name}, threads: 1, io_threads: 1 }}\n\
          admin: {{ listen: 127.0.0.1:0 }}\n\
          metrics: {{ exporter: none }}\n\
-         source: {{ memory: {{}} }}\n\
+         source: {{ scripted: {{}} }}\n\
          sink: {{ capture: {{}} }}\n",
         name = unique_name("admin-conns"),
     ))
     .expect("config");
-    let (source, _handle) = memory_source();
+    let (source, _handle) = scripted_source();
     let (sink, _script) = capture_sink(1, 1);
     let pipeline = Pipeline::from_config(config).expect("pipeline");
     let runtime = passthrough_runtime(

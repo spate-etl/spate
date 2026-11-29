@@ -122,7 +122,7 @@ In a real assembly the chain factory is the closure you hand to
 `Pipeline::chains`, and it gets a `ChainCtx` carrying the queues, budget,
 and pipeline name. See
 [Assembling a pipeline](../03-guides/assembling-a-pipeline.mdx). The example
-instead builds a `Checkpointer` and memory source by hand and pushes a
+instead builds a `Checkpointer` and scripted source by hand and pushes a
 batch through the chain directly, the same moves the runtime makes, which
 doubles as a harness for unit-testing an operator in isolation
 ([Testing pipelines](../03-guides/testing-pipelines.mdx)).

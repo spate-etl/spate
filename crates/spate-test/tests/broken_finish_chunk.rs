@@ -9,7 +9,7 @@ use spate_core::pipeline::{ExitState, Pipeline, RuntimeOptions};
 use spate_core::record::{PartitionId, Record};
 use spate_core::sink::RowEncoder;
 use spate_core::source::LaneId;
-use spate_test::{PipelineRun, capture_sink, memory_source, passthrough_runtime, wait_until};
+use spate_test::{PipelineRun, capture_sink, passthrough_runtime, scripted_source, wait_until};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -47,13 +47,13 @@ pipeline: { name: broken-finish, threads: 1, io_threads: 1 }
 admin: { listen: none }
 metrics: { exporter: none }
 checkpoint: { interval: 30s, drain_timeout: 5s, stalled_fail_after: 60s }
-source: { memory: {} }
+source: { scripted: {} }
 sink: { capture: {} }
 "#;
 
 #[test]
 fn a_finalize_failure_on_the_shutdown_drain_fails_the_run() {
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
     let (sink_a, _script) = capture_sink(1, 1);
     let encoder = BrokenFinishEncoder::default();
     let encoded = Arc::clone(&encoder.encoded);

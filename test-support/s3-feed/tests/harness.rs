@@ -64,17 +64,17 @@ fn the_recording_passes_each_call_on_and_records_it() {
 
     recording.read_depth(DepthOf::Feed);
     recording.read_depth(DepthOf::DeadLetters);
-    assert_eq!(recording.depth_reads(), 1);
-    assert_eq!(script.depth_reads(DepthOf::DeadLetters), 1);
+    assert_eq!(recording.read_depth_calls(), 1);
+    assert_eq!(script.read_depth_calls(DepthOf::DeadLetters), 1);
 
     assert!(format!("{recording:?}").starts_with("Recording {"));
-    assert_eq!(recording.stopped_receiving(), 0);
+    assert_eq!(recording.stop_receiving_calls(), 0);
     assert!(!recording.hands_back());
     script.hand_back_on_stop();
     assert!(recording.hands_back());
     recording.stop_receiving();
-    assert_eq!(recording.stopped_receiving(), 1);
-    assert_eq!(script.stopped_receiving(), 1);
+    assert_eq!(recording.stop_receiving_calls(), 1);
+    assert_eq!(script.stop_receiving_calls(), 1);
     recording.hand_back(second).unwrap();
     assert_eq!(recording.handed_back(), [second]);
     assert_eq!(script.handed_back(), [second]);
@@ -132,7 +132,7 @@ fn publish_waits_for_the_confirmation() {
         wait_until(HANG, "the publish reaches the feed", || {
             script.published().len() == 1
         });
-        script.confirm_held_publishes();
+        script.release_publishes();
         publishing.join().expect("the publish settles");
     });
 }
@@ -198,7 +198,7 @@ fn stop_ends_the_run_and_the_feed_sees_it() {
     let worker = launch(&data, feed, "");
     acknowledged(&script, 1);
     assert_eq!(worker.stop(), ExitState::Completed);
-    assert_eq!(worker.recording.stopped_receiving(), 1);
+    assert_eq!(worker.recording.stop_receiving_calls(), 1);
     assert_eq!(worker.recording.closes().len(), 1);
 }
 
@@ -222,7 +222,7 @@ fn pre_and_customize_reach_the_worker() {
     wait_until(HANG, "the first write is held", || {
         worker.script.held_writes() == 1
     });
-    worker.script.release_held();
+    worker.script.release_writes();
     acknowledged(&script, 1);
     worker.stop();
 
@@ -347,11 +347,11 @@ fn stalled_report() -> ExitReport {
     };
     let mut exit = None;
     for _ in 0..100 {
-        let reads = worker.recording.depth_reads();
+        let reads = worker.recording.read_depth_calls();
         clock.advance(STEP);
         wait_until(HANG, "the next depth read or the end", || {
             exit = worker.run.wait_exit(Duration::ZERO);
-            exit.is_some() || worker.recording.depth_reads() > reads
+            exit.is_some() || worker.recording.read_depth_calls() > reads
         });
         if exit.is_some() {
             break;

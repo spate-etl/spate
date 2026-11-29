@@ -16,8 +16,8 @@ durably written the data behind them. Configure one with a single-key
 | [S3 (object storage)](s3/README.mdx) | `source: { s3: ... }` | Reads the objects and byte ranges that work units name, and the objects that storage notifications announce; a bounded backfill ends on its own. |
 | [Datagen](datagen/README.mdx) | `source: { datagen: ... }` | Synthetic storefront events generated in process, at a configurable rate and optionally bounded; keeps no durable progress, so it is a demo and test source. |
 
-The [Memory / Capture](../memory.mdx) test connector also acts as a source
-(`source: { memory: {} }`); it is a dual-role dev aid documented at the
+The [Scripted / Capture](../memory.mdx) test connector also acts as a source
+(`source: { scripted: {} }`); it is a dual-role dev aid documented at the
 connectors root, not here.
 
 Writing your own source is a small trait pair (`Source` + `SourceLane`);

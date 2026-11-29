@@ -1,5 +1,5 @@
 //! A multi-sink **split** assembly through the `Pipeline` builder over this
-//! crate's mocks: memory source in, two capturing sinks out, routed by
+//! crate's mocks: scripted source in, two capturing sinks out, routed by
 //! payload. This is the path a framework user takes to test a split
 //! pipeline (routing, the `unmatched` policy, and at-least-once across sinks).
 
@@ -12,7 +12,7 @@ use spate_core::record::PartitionId;
 use spate_core::sink::KeyHashRouter;
 use spate_core::source::LaneId;
 use spate_test::{
-    BytesPassthrough, PipelineRun, TestEncoder, capture_sink, decode_rows, memory_source,
+    BytesPassthrough, PipelineRun, TestEncoder, capture_sink, decode_rows, scripted_source,
 };
 use std::time::Duration;
 
@@ -20,7 +20,7 @@ const CONFIG: &str = r#"
 pipeline: { name: split-test, threads: 1, io_threads: 1 }
 admin: { listen: none }
 metrics: { exporter: none }
-source: { memory: {} }
+source: { scripted: {} }
 sinks:
   a: { capture: {} }
   b: { capture: {} }
@@ -32,7 +32,7 @@ sinks:
     reason = "the test joins the pipeline thread"
 )]
 fn split_routes_to_named_sinks_and_commits_at_least_once() {
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
     let (sink_a, script_a) = capture_sink(1, 1);
     let (sink_b, script_b) = capture_sink(1, 1);
 
@@ -78,11 +78,7 @@ fn split_routes_to_named_sinks_and_commits_at_least_once() {
 
     // At-least-once: the watermark reaches one-past-last only after every
     // record (routed to either sink, or Skipped) is accounted for.
-    assert!(
-        handle.wait_committed(p, last + 1, Duration::from_secs(10)),
-        "commit timeout (last committed: {:?})",
-        handle.last_committed(p)
-    );
+    handle.wait_committed(Duration::from_secs(10), p, last + 1);
     shutdown.trigger();
     let report = join.join().expect("join").expect("run");
     assert_eq!(report.exit_code(), 0, "clean drain");
@@ -112,7 +108,7 @@ fn split_routes_to_named_sinks_and_commits_at_least_once() {
 
 #[test]
 fn split_unmatched_fail_stops_the_pipeline() {
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
     let (sink_a, _script_a) = capture_sink(1, 1);
 
     const ONE_SINK: &str = r#"
@@ -120,7 +116,7 @@ pipeline: { name: split-fail, threads: 1, io_threads: 1 }
 admin: { listen: none }
 metrics: { exporter: none }
 checkpoint: { interval: 200ms, drain_timeout: 2s, stalled_fail_after: 3s }
-source: { memory: {} }
+source: { scripted: {} }
 sinks:
   a: { capture: {} }
 "#;

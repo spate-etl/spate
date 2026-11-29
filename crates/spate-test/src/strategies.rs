@@ -20,7 +20,7 @@ pub fn payloads(max_items: usize, max_len: usize) -> impl Strategy<Value = Vec<V
 
 /// A lane layout: 1..=`max_lanes` lanes with dense ids, each serving a
 /// distinct partition drawn from `0..max_partitions`. Suitable for
-/// [`SourceHandle::assign_lanes`](crate::SourceHandle::assign_lanes).
+/// [`SourceScript::assign_lanes`](crate::SourceScript::assign_lanes).
 pub fn lane_layout(
     max_lanes: usize,
     max_partitions: u32,
@@ -90,7 +90,7 @@ pub fn write_outcomes(max: usize) -> impl Strategy<Value = Vec<WriteOutcome>> {
         8 => Just(WriteOutcome::ok()),
         2 => Just(WriteOutcome::retryable("scripted retryable failure")),
         1 => (1u64..50)
-            .prop_map(|ms| WriteOutcome::ok().after(Duration::from_millis(ms))),
+            .prop_map(|ms| WriteOutcome::ok().with_delay(Duration::from_millis(ms))),
         1 => Just(WriteOutcome::fatal("scripted fatal failure")),
     ];
     prop::collection::vec(outcome, 0..=max)

@@ -47,7 +47,7 @@ pub enum ScriptedResult {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct WriteOutcome {
-    /// Wait for [`SinkScript::release_held`] before the delay starts.
+    /// Wait for [`SinkScript::release_writes`] before the delay starts.
     pub hold: bool,
     /// Sleep this long (tokio time, controllable with `test-util`) before
     /// resolving.
@@ -89,13 +89,13 @@ impl WriteOutcome {
 
     /// Resolve only after `delay` of tokio time.
     #[must_use]
-    pub fn after(mut self, delay: Duration) -> Self {
+    pub fn with_delay(mut self, delay: Duration) -> Self {
         self.delay = Some(delay);
         self
     }
 
     /// Keep the write open until the test calls
-    /// [`SinkScript::release_held`].
+    /// [`SinkScript::release_writes`].
     ///
     /// No amount of time releases a held write, real or tokio, so a test can
     /// assert what the pipeline does while a write is outstanding without
@@ -135,7 +135,7 @@ struct SinkState {
     per_endpoint: FastMap<(usize, usize), VecDeque<WriteOutcome>>,
     probe_failures: FastMap<(usize, usize), String>,
     writes: Vec<CapturedWrite>,
-    /// Count of `release_held` calls. A held write waits for this to pass
+    /// Count of `release_writes` calls. A held write waits for this to pass
     /// the count it read when it started.
     releases: u64,
     /// Writes waiting on a release.
@@ -241,7 +241,7 @@ impl SinkScript {
     ///
     /// A held outcome that a later write consumes holds again until the next
     /// call.
-    pub fn release_held(&self) {
+    pub fn release_writes(&self) {
         let wakers = {
             let mut st = self.lock();
             st.releases += 1;
@@ -252,7 +252,7 @@ impl SinkScript {
         }
     }
 
-    /// How many writes are waiting on [`release_held`](Self::release_held).
+    /// How many writes are waiting on [`release_writes`](Self::release_writes).
     #[must_use]
     pub fn held_writes(&self) -> usize {
         self.lock().holding

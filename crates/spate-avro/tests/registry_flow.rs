@@ -81,7 +81,7 @@ where
         spate_test::HANG,
         deser,
         &raw_payload(payload),
-        &spate_test::test_ack(),
+        &spate_test::ack_ref(),
         out,
         || clock.advance(Duration::from_secs(5)),
     )
@@ -102,7 +102,7 @@ where
         spate_test::HANG,
         deser,
         &raw_payload(payload),
-        &spate_test::test_ack(),
+        &spate_test::ack_ref(),
         out,
         || {},
     )
@@ -306,7 +306,7 @@ fn decode_on(
         spate_test::HANG,
         deser,
         &raw_payload(&payload),
-        &spate_test::test_ack(),
+        &spate_test::ack_ref(),
         &mut EmitCollector::new(),
         || rt.block_on(async { tokio::time::sleep(Duration::from_millis(1)).await }),
     )
@@ -421,7 +421,7 @@ async fn no_refetch_while_the_backoff_holds() {
     let probe = stub.clone();
 
     let (frozen_hits, rows) = tokio::task::spawn_blocking(move || {
-        let ack = spate_test::test_ack();
+        let ack = spate_test::ack_ref();
         let mut out = EmitCollector::new();
         let reads = || clock.reads.load(Ordering::SeqCst);
         let mut replay = || {
@@ -1353,7 +1353,7 @@ async fn reader_projection_does_not_hide_truncated_writer_string() {
     deser
         .deserialize(
             &raw_payload(&[18, 2, b'a']),
-            &spate_test::test_ack(),
+            &spate_test::ack_ref(),
             &mut out,
         )
         .unwrap();
@@ -1363,7 +1363,7 @@ async fn reader_projection_does_not_hide_truncated_writer_string() {
     );
     for bytes in [&[18, 34][..], &[18, 4, b'a'][..]] {
         let mut out = EmitCollector::new();
-        let result = deser.deserialize(&raw_payload(bytes), &spate_test::test_ack(), &mut out);
+        let result = deser.deserialize(&raw_payload(bytes), &spate_test::ack_ref(), &mut out);
         assert!(
             result
                 .as_ref()

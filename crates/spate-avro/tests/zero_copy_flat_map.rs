@@ -6,7 +6,7 @@
 //! buffer* the source handed the chain.
 //!
 //! Driven exactly the way a framework user's test drives the spate-test
-//! mocks (see spate-test's own contract tests): memory source → lane poll →
+//! mocks (see spate-test's own contract tests): scripted source → lane poll →
 //! `push_batch`. Copy this file as the template for your own borrowed
 //! pipelines.
 
@@ -23,7 +23,7 @@ use spate_core::ops::{ChunkConfig, Emitter, PushOutcome, chain};
 use spate_core::record::{PartitionId, RawPayload, Record};
 use spate_core::sink::{RowEncoder, ShardRouter, shard_queues};
 use spate_core::source::{LaneId, Source, SourceCtx, SourceEvent, SourceLane};
-use spate_test::memory_source;
+use spate_test::scripted_source;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -217,10 +217,10 @@ fn borrowed_batch_explodes_zero_copy_through_the_chain() {
     )
     .build();
 
-    // Drive it the way the runtime drives a source: spate-test memory source,
+    // Drive it the way the runtime drives a source: spate-test scripted source,
     // one lane, one pushed payload, lane poll → push_batch.
     let mut cp = Checkpointer::new();
-    let (mut source, handle) = memory_source();
+    let (mut source, handle) = scripted_source();
     source.open(SourceCtx::new(cp.handle())).unwrap();
     cp.begin_epoch(&[P0], 1);
     handle.assign_lanes(&[(L0, P0)]);

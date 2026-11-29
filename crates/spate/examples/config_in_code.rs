@@ -35,7 +35,7 @@
 use spate::config::{ComponentConfig, ConfigError, MetricsExporter, PipelineSection, YamlValue};
 use spate::prelude::*;
 use spate::source::LaneId;
-use spate_test::{TestDeserializer, TestEncoder, capture_sink, memory_source};
+use spate_test::{TestDeserializer, TestEncoder, capture_sink, scripted_source};
 use std::time::Duration;
 
 // ANCHOR: config
@@ -55,7 +55,7 @@ fn config() -> Result<PipelineConfig, ConfigError> {
     // tags are informational.
     let mut cfg = PipelineConfig::new(
         pipeline,
-        ComponentConfig::new("memory", empty_body()),
+        ComponentConfig::new("scripted", empty_body()),
         ComponentConfig::new("capture", empty_body()),
     )
     .with_deserializer(ComponentConfig::new("split", empty_body()));
@@ -90,9 +90,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let pipeline = Pipeline::from_config(cfg)?;
 
-    // The in-memory source and the capturing sink stand in for the connectors
+    // The scripted source and the capturing sink stand in for the connectors
     // a real embedding builds from its own settings.
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
     let (sink, script) = capture_sink(1, 1);
     let sink = sink.with_pool_config({
         let mut pool = SinkPoolConfig::default();
@@ -129,11 +129,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     handle.assign_lanes(&[(LaneId(0), p0)]);
     let last = handle.push(p0, Some(b"demo"), &b"alpha,beta,gamma"[..]);
 
-    assert!(
-        handle.wait_committed(p0, last + 1, Duration::from_secs(10)),
-        "the offset never committed (last committed: {:?})",
-        handle.last_committed(p0),
-    );
+    handle.wait_committed(Duration::from_secs(10), p0, last + 1);
     shutdown.trigger();
     let report = join.join().expect("pipeline thread")?;
 

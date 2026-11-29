@@ -10,7 +10,7 @@ use spate_core::record::PartitionId;
 use spate_core::sink::KeyHashRouter;
 use spate_core::source::LaneId;
 use spate_test::{
-    BytesPassthrough, PipelineRun, TestEncoder, WriteOutcome, capture_sink, memory_source,
+    BytesPassthrough, PipelineRun, TestEncoder, WriteOutcome, capture_sink, scripted_source,
 };
 use std::time::Duration;
 
@@ -19,7 +19,7 @@ pipeline: { name: fatal-sink-write, threads: 1, io_threads: 1 }
 admin: { listen: none }
 metrics: { exporter: none }
 checkpoint: { interval: 100ms, drain_timeout: 2s, stalled_fail_after: 200ms }
-source: { memory: {} }
+source: { scripted: {} }
 sinks:
   a: { capture: {} }
   b: { capture: {} }
@@ -29,7 +29,7 @@ sinks:
 /// abandoned the batch and names only that sink. Regression for #710.
 #[test]
 fn the_stall_failure_names_the_sink_and_its_error() {
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
     let (sink_a, _script_a) = capture_sink(1, 1);
     let (sink_b, script_b) = capture_sink(1, 1);
     script_b.enqueue_global(WriteOutcome::fatal("certificate rejected"));

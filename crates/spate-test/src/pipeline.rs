@@ -24,7 +24,7 @@ use spate_core::source::Source;
 /// use spate_core::config::PipelineConfig;
 /// use spate_core::pipeline::{Pipeline, RuntimeOptions};
 /// use spate_test::{
-///     PipelineRun, TestEncoder, capture_sink, memory_source, passthrough_runtime, unique_name,
+///     PipelineRun, TestEncoder, capture_sink, scripted_source, passthrough_runtime, unique_name,
 /// };
 ///
 /// let config = PipelineConfig::from_str(&format!(
@@ -32,13 +32,13 @@ use spate_core::source::Source;
 /// pipeline: {{ name: {name}, threads: 1, io_threads: 1 }}
 /// admin: {{ listen: none }}
 /// metrics: {{ exporter: none }}
-/// source: {{ memory: {{}} }}
+/// source: {{ scripted: {{}} }}
 /// sink: {{ capture: {{}} }}
 /// "#,
 ///     name = unique_name("docs"),
 /// ))
 /// .expect("config");
-/// let (source, _handle) = memory_source();
+/// let (source, _handle) = scripted_source();
 /// let (sink, _script) = capture_sink(1, 1);
 /// let pipeline = Pipeline::from_config(config).expect("builder");
 /// let runtime =

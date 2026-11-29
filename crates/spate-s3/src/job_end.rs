@@ -508,7 +508,7 @@ mod tests {
         );
         assert!(!end.idle(&feed, || Ok(Some(0))).unwrap());
         assert_eq!(
-            script.depth_reads(DepthOf::Feed),
+            script.read_depth_calls(DepthOf::Feed),
             1,
             "the woken poll did not find the marker read's answer"
         );

@@ -10,7 +10,7 @@ use spate_core::telemetry::cpu::{compiled_simd, detected_simd};
 use std::env::consts::ARCH;
 
 use spate_test::{
-    HANG, LogCapture, PipelineRun, TestEncoder, capture_sink, memory_source, passthrough_runtime,
+    HANG, LogCapture, PipelineRun, TestEncoder, capture_sink, passthrough_runtime, scripted_source,
 };
 
 /// Start a pipeline named `name`, stop it, and wait for its clean exit.
@@ -20,11 +20,11 @@ fn run_once(name: &str) {
 pipeline: {{ name: {name}, threads: 1, io_threads: 1 }}
 admin: {{ listen: none }}
 metrics: {{ exporter: none }}
-source: {{ memory: {{}} }}
+source: {{ scripted: {{}} }}
 sink: {{ capture: {{}} }}
 "#
     );
-    let (source, _handle) = memory_source();
+    let (source, _handle) = scripted_source();
     let (sink, _script) = capture_sink(1, 1);
     let pipeline =
         Pipeline::from_config(PipelineConfig::from_str(&config).expect("config")).expect("builder");

@@ -11,7 +11,7 @@ use spate_core::metrics::{Exporter, MetricsSettings, install};
 use spate_core::pipeline::{Pipeline, RuntimeOptions};
 use spate_core::record::PartitionId;
 use spate_core::source::LaneId;
-use spate_test::{TestEncoder, capture_sink, decode_rows, memory_source, passthrough_runtime};
+use spate_test::{TestEncoder, capture_sink, decode_rows, passthrough_runtime, scripted_source};
 use std::time::Duration;
 
 // Prometheus exporter so the mocks' families are recorded; port 0 lets the OS
@@ -20,7 +20,7 @@ const CONFIG: &str = r#"
 pipeline: { name: seam-test, threads: 1, io_threads: 1 }
 admin: { listen: "127.0.0.1:0" }
 metrics: { exporter: prometheus }
-source: { memory: {} }
+source: { scripted: {} }
 sink: { capture: {} }
 "#;
 
@@ -30,7 +30,7 @@ sink: { capture: {} }
     reason = "the test joins the pipeline thread"
 )]
 fn source_and_sink_receive_role_scoped_meters() {
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
     let (sink, script) = capture_sink(1, 1);
 
     let pipeline =
@@ -52,11 +52,7 @@ fn source_and_sink_receive_role_scoped_meters() {
     for payload in [&b"alpha"[..], b"beta"] {
         last = handle.push(p, Some(b"key"), payload);
     }
-    assert!(
-        handle.wait_committed(p, last + 1, Duration::from_secs(10)),
-        "timed out waiting for commit (last: {:?})",
-        handle.last_committed(p)
-    );
+    handle.wait_committed(Duration::from_secs(10), p, last + 1);
     shutdown.trigger();
     let report = join.join().expect("join").expect("run");
     assert_eq!(report.exit_code(), 0, "clean drain");
@@ -78,11 +74,11 @@ fn source_and_sink_receive_role_scoped_meters() {
     .expect("reuse installed exporter")
     .render();
 
-    // The source's family: namespace = its `component_type()` ("memory"),
+    // The source's family: namespace = its `component_type()` ("scripted"),
     // role = source (from wiring position), standard labels attached.
     assert!(
         rendered.contains(
-            r#"spate_memory_source_opens_total{pipeline="seam-test",component="source",component_type="memory"}"#
+            r#"spate_scripted_source_opens_total{pipeline="seam-test",component="source",component_type="scripted"}"#
         ),
         "source family missing:\n{rendered}"
     );

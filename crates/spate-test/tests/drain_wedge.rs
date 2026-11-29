@@ -24,7 +24,7 @@ use spate_core::record::PartitionId;
 use spate_core::sink::{KeyHashRouter, QueueSection, SinkPoolConfig};
 use spate_core::source::LaneId;
 use spate_test::{
-    BytesPassthrough, PipelineRun, TestEncoder, WriteOutcome, capture_sink, memory_source,
+    BytesPassthrough, PipelineRun, TestEncoder, WriteOutcome, capture_sink, scripted_source,
 };
 use std::time::{Duration, Instant};
 
@@ -33,14 +33,14 @@ pipeline: { name: drain-wedge, threads: 1, io_threads: 1 }
 admin: { listen: none }
 metrics: { exporter: none }
 checkpoint: { interval: 200ms, drain_timeout: 2s, stalled_fail_after: 60s }
-source: { memory: {} }
+source: { scripted: {} }
 sinks:
   a: { capture: {} }
 "#;
 
 #[test]
 fn shutdown_terminates_while_every_permit_is_held_by_a_failing_sink() {
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
     let (sink, script) = capture_sink(1, 1);
     // One permit, and batches that seal on a single row: the second row's
     // batch has nowhere to go the moment the first write starts retrying.

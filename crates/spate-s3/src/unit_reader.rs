@@ -1428,7 +1428,7 @@ mod tests {
         start(reader);
         spate_test::wait_until(Duration::from_secs(30), "the window opens", || {
             poll(reader);
-            script.depth_reads(spate_core::feed::DepthOf::Feed) == 1
+            script.read_depth_calls(spate_core::feed::DepthOf::Feed) == 1
         });
         (clock, io)
     }
@@ -1448,7 +1448,7 @@ mod tests {
         clock.advance(Duration::from_secs(15));
         poll(&mut reader);
         assert_eq!(
-            script.depth_reads(spate_core::feed::DepthOf::Feed),
+            script.read_depth_calls(spate_core::feed::DepthOf::Feed),
             1,
             "the window went on over the retired lane"
         );
@@ -1544,7 +1544,7 @@ mod tests {
         clock.advance(Duration::from_secs(15));
         poll(&mut reader);
         assert_eq!(
-            script.depth_reads(spate_core::feed::DepthOf::Feed),
+            script.read_depth_calls(spate_core::feed::DepthOf::Feed),
             1,
             "the window went on over the revoked lane"
         );
@@ -2832,7 +2832,7 @@ mod tests {
         poll(&mut reader);
         finish(&mut reader, lanes[0], 3);
         assert!(reader.reading_on_stop(), "its re-enqueue is unconfirmed");
-        script.confirm_held_publishes();
+        script.release_publishes();
         poll(&mut reader);
         assert!(!reader.reading_on_stop());
 
@@ -2860,7 +2860,7 @@ mod tests {
                 assert!(!reader.reading_on_stop());
             }
             reader.stop_reading().unwrap();
-            assert_eq!(script.stopped_receiving(), 0);
+            assert_eq!(script.stop_receiving_calls(), 0);
             assert!(script.handed_back().is_empty());
             assert_eq!(script.held(), vec![receipt]);
             assert!(reader.lanes.contains_key(&p), "the lane is still held");
@@ -2912,19 +2912,19 @@ mod tests {
             poll(&mut reader);
         }
         reader.stop_reading().unwrap();
-        assert_eq!(script.stopped_receiving(), 1);
+        assert_eq!(script.stop_receiving_calls(), 1);
 
         let (mut reader, script, _rt) = stopping_reader();
         start(&mut reader);
         let (_, receipt, _) = hold_one(&mut reader, &script);
         reader.stop_reading().unwrap();
-        assert_eq!(script.stopped_receiving(), 1);
+        assert_eq!(script.stop_receiving_calls(), 1);
         assert_eq!(script.handed_back(), vec![receipt]);
 
         let (mut reader, script, _rt) = stopping_reader();
         start(&mut reader);
         assert!(!reader.reading_on_stop());
-        assert_eq!(script.stopped_receiving(), 1);
+        assert_eq!(script.stop_receiving_calls(), 1);
     }
 
     /// Pins how `stop_reading` settles each answer to a hand-back: `Gone`
@@ -3432,7 +3432,7 @@ mod tests {
         reader.lanes[&lanes[0]].tracker.set_terminal(3);
         assert!(reader.reading_on_stop(), "its re-enqueue is unconfirmed");
         assert_eq!(script.published().len(), 1);
-        script.confirm_held_publishes();
+        script.release_publishes();
         reader.commit(&[(lanes[0], 3)]).unwrap();
         poll(&mut reader);
         assert!(!reader.reading_on_stop());
@@ -3609,7 +3609,7 @@ mod tests {
             "acknowledged before the publish settled"
         );
         assert!(script.renewed().contains(&receipt));
-        script.confirm_held_publishes();
+        script.release_publishes();
         poll(&mut reader);
         assert_eq!(script.acknowledged(), vec![receipt]);
         assert!(script.failed().is_empty());
@@ -3780,7 +3780,7 @@ mod tests {
         poll(&mut reader);
         script.redeliver(receipt);
         assert_eq!(lanes_revoked(poll(&mut reader)).len(), 1);
-        script.confirm_held_publishes();
+        script.release_publishes();
         for _ in 0..4 {
             reader.poll_events(Duration::ZERO).unwrap();
         }
@@ -3933,7 +3933,7 @@ mod tests {
             "acknowledged before the re-enqueue"
         );
         assert_eq!(script.published().len(), 1);
-        script.confirm_held_publishes();
+        script.release_publishes();
         poll(&mut reader);
         assert_eq!(script.acknowledged(), vec![receipt]);
     }
@@ -4087,7 +4087,7 @@ mod tests {
             "acknowledged with no re-enqueue confirmed"
         );
         assert_eq!(script.published().len(), 1, "the key is re-enqueued");
-        script.confirm_held_publishes();
+        script.release_publishes();
         for _ in 0..2 {
             reader.poll_events(Duration::ZERO).unwrap();
         }

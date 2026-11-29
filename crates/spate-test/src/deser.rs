@@ -210,7 +210,7 @@ impl<'buf, T> EmitRecord<'buf, T> for EmitCollector<T> {
 /// let mut deser = TestDeserializer::passthrough();
 /// let mut out = EmitCollector::new();
 /// let raw = spate_test::raw_payload(b"row");
-/// deserialize_until_ready(HANG, &mut deser, &raw, &spate_test::test_ack(), &mut out, || {})
+/// deserialize_until_ready(HANG, &mut deser, &raw, &spate_test::ack_ref(), &mut out, || {})
 ///     .expect("decodes");
 /// assert_eq!(out.payloads(), vec![b"row".to_vec()]);
 /// ```
@@ -248,7 +248,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{HANG, raw_payload, test_ack};
+    use crate::{HANG, ack_ref, raw_payload};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -327,7 +327,7 @@ mod tests {
             HANG,
             &mut deser,
             &raw_payload(b"row"),
-            &test_ack(),
+            &ack_ref(),
             &mut out,
             || {
                 ready.fetch_add(1, Ordering::SeqCst);
@@ -348,7 +348,7 @@ mod tests {
             HANG,
             &mut deser,
             &raw_payload(b"row"),
-            &test_ack(),
+            &ack_ref(),
             &mut out,
             || {
                 ready.fetch_add(1, Ordering::SeqCst);
@@ -374,7 +374,7 @@ mod tests {
             Duration::ZERO,
             &mut deser,
             &raw_payload(b"row"),
-            &test_ack(),
+            &ack_ref(),
             &mut out,
             || {},
         );

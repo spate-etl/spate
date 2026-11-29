@@ -92,16 +92,16 @@ against in-memory mocks, so it needs no infrastructure to build or run:
 
 ```rust,no_run
 use spate::prelude::*;
-use spate_test::{TestDeserializer, TestEncoder, capture_sink, memory_source};
+use spate_test::{TestDeserializer, TestEncoder, capture_sink, scripted_source};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = PipelineConfig::from_str(
         "pipeline: { name: demo, threads: 1 }\n\
          checkpoint: { interval: 100ms }\n\
-         source: { memory: {} }\n\
+         source: { scripted: {} }\n\
          sink: { capture: {} }",
     )?;
-    let (source, _handle) = memory_source();
+    let (source, _handle) = scripted_source();
     let (sink, _script) = capture_sink(1, 1);
 
     let report = Pipeline::from_config(config)?
@@ -124,7 +124,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Swap `memory_source()` for `KafkaSource::from_component_config` and the
+Swap `scripted_source()` for `KafkaSource::from_component_config` and the
 capture sink for a ClickHouse one, and the chain in the middle does not
 change. `run` installs signal handling and blocks until the pipeline has
 drained; tests use `into_runtime` instead, which hands back a shutdown handle

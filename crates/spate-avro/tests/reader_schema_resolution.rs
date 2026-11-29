@@ -17,8 +17,8 @@ use spate_core::record::PartitionId;
 use spate_core::sink::KeyHashRouter;
 use spate_core::source::LaneId;
 use spate_test::{
-    EmitCollector, HANG, PipelineRun, TestEncoder, capture_sink, confluent_frame, decode_rows,
-    memory_source, metric_sum, raw_payload, test_ack, unique_name,
+    EmitCollector, HANG, PipelineRun, TestEncoder, ack_ref, capture_sink, confluent_frame,
+    decode_rows, metric_sum, raw_payload, scripted_source, unique_name,
 };
 use spate_test_support::RegistryStub;
 
@@ -112,7 +112,7 @@ where
          admin: {{ listen: none }}\n\
          metrics: {{ exporter: prometheus }}\n\
          checkpoint: {{ interval: 100ms }}\n\
-         source: {{ memory: {{}} }}\n\
+         source: {{ scripted: {{}} }}\n\
          deserializer:\n\
          \x20 avro:\n\
          {avro}\
@@ -126,7 +126,7 @@ where
     let deser = build(
         &AvroDeserializerBuilder::from_component_config(&section, &pipeline.io_handle()).unwrap(),
     );
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
     let (sink, script) = capture_sink(1, 1);
     let runtime = pipeline
         .sink(sink)
@@ -154,10 +154,7 @@ where
     for payload in payloads {
         last = handle.push(p, None, payload);
     }
-    assert!(
-        handle.wait_committed(p, last + 1, HANG),
-        "the pipeline committed past the deep datum"
-    );
+    handle.wait_committed(HANG, p, last + 1);
     shutdown.trigger();
     running
         .wait_exit(HANG)
@@ -255,7 +252,7 @@ fn spate(writer: &str, reader: &str, datum: &[u8]) -> Result<AvroValue, String> 
         .build_value();
     let mut out = EmitCollector::<AvroValue>::new();
     deser
-        .deserialize(&raw_payload(datum), &test_ack(), &mut out)
+        .deserialize(&raw_payload(datum), &ack_ref(), &mut out)
         .map_err(|e| e.to_string())?;
     Ok(out.records.pop().expect("one record").payload)
 }

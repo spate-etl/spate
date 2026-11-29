@@ -149,7 +149,7 @@ fn slow_sink_backpressure_does_not_deadlock_the_backfill() {
     let yaml = fx.config_yaml("backpressure: { max_inflight_bytes: 64KiB }");
     let l = launch_scripted(&yaml, test_options(), |script| {
         for _ in 0..6 {
-            script.enqueue_global(WriteOutcome::ok().after(Duration::from_millis(250)));
+            script.enqueue_global(WriteOutcome::ok().with_delay(Duration::from_millis(250)));
         }
     });
     let report = l.run.wait_exit(Duration::from_secs(90)).unwrap().unwrap();

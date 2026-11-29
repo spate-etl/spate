@@ -196,7 +196,7 @@ fn a_scripted_feed_records_hand_backs_and_closes() {
     let mut closed = feed.close(Duration::from_secs(2)).expect("the feed closes");
     assert!(matches!(closed.try_outcome(), Some(Ok(()))));
 
-    assert_eq!(script.stopped_receiving(), 2);
+    assert_eq!(script.stop_receiving_calls(), 2);
     assert_eq!(script.handed_back(), vec![first, second]);
     assert_eq!(script.held(), vec![kept]);
     assert_eq!(script.closes(), vec![Duration::from_secs(2)]);

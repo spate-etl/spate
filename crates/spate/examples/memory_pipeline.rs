@@ -32,7 +32,7 @@
 // ANCHOR: imports
 use spate::prelude::*;
 use spate::source::LaneId;
-use spate_test::{TestDeserializer, TestEncoder, capture_sink, memory_source};
+use spate_test::{TestDeserializer, TestEncoder, capture_sink, scripted_source};
 use std::time::Duration;
 // ANCHOR_END: imports
 
@@ -45,7 +45,7 @@ pipeline: { name: memory-demo, threads: 1 }
 admin: { listen: none }
 checkpoint: { interval: 200ms }
 metrics: { exporter: none }
-source: { memory: {} }
+source: { scripted: {} }
 sink: { capture: {} }
 "#;
 // ANCHOR_END: config
@@ -64,12 +64,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pipeline = Pipeline::from_config(PipelineConfig::from_str(CONFIG)?)?;
     // ANCHOR_END: init
 
-    // The in-memory source pairs with a handle that scripts assignments and
+    // The scripted source pairs with a handle that scripts assignments and
     // pushes records; a Kafka source gets all of this from the broker. The
     // sink is one shard with one replica, captured in memory, and its script
     // handle reads back every durable write.
     // ANCHOR: mocks
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
 
     let (sink, script) = capture_sink(1, 1);
     let pool_cfg = {
@@ -138,11 +138,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         last = handle.push(p0, Some(b"demo"), payload);
     }
 
-    assert!(
-        handle.wait_committed(p0, last + 1, spate_test::HANG),
-        "the offset never committed (last committed: {:?})",
-        handle.last_committed(p0),
-    );
+    handle.wait_committed(spate_test::HANG, p0, last + 1);
     shutdown.trigger();
     let report = join.join().expect("pipeline thread")?;
     // ANCHOR_END: drive

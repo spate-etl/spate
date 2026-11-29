@@ -813,14 +813,14 @@ pub(crate) fn read_depth(feed: &dyn Feed, of: DepthOf) -> Result<Depth, FeedErro
 /// Step `clock` once and wait for the worker's next depth read. The run hands
 /// its report out once, so this returns it when the worker exits instead.
 fn step_to_read(worker: &Worker, clock: &TestClock) -> Option<spate_core::pipeline::ExitReport> {
-    let reads = worker.recording.depth_reads();
+    let reads = worker.recording.read_depth_calls();
     clock.advance(STEP);
     let mut exit = None;
     wait_until(HANG, "the next depth read or the end", || {
         if exit.is_none() {
             exit = worker.run.wait_exit(Duration::ZERO);
         }
-        exit.is_some() || worker.recording.depth_reads() > reads
+        exit.is_some() || worker.recording.read_depth_calls() > reads
     });
     exit.map(|report| report.unwrap())
 }

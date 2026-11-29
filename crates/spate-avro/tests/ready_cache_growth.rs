@@ -14,7 +14,7 @@ use spate_core::pipeline::{Pipeline, RuntimeOptions};
 use spate_core::record::PartitionId;
 use spate_core::sink::KeyHashRouter;
 use spate_core::source::LaneId;
-use spate_test::{PipelineRun, TestEncoder, capture_sink, memory_source};
+use spate_test::{PipelineRun, TestEncoder, capture_sink, scripted_source};
 use spate_test_support::RegistryStub;
 use std::time::Duration;
 
@@ -56,7 +56,7 @@ fn holds_flat_memory(name: &str, n: u32, longs: usize, schema: impl Fn(u32) -> S
         "pipeline: {{ name: {name}, threads: {THREADS} }}\n\
          admin: {{ listen: none }}\n\
          metrics: {{ exporter: none }}\n\
-         source: {{ memory: {{}} }}\n\
+         source: {{ scripted: {{}} }}\n\
          sink: {{ capture: {{}} }}\n"
     );
     let pipeline =
@@ -66,7 +66,7 @@ fn holds_flat_memory(name: &str, n: u32, longs: usize, schema: impl Fn(u32) -> S
         .expect("builder")
         .build_value();
 
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
     let (sink, _script) = capture_sink(1, 1);
     let runtime = pipeline
         .sink(sink)
@@ -107,10 +107,7 @@ fn holds_flat_memory(name: &str, n: u32, longs: usize, schema: impl Fn(u32) -> S
         }
         for (p, offset) in partitions.iter().zip(&last) {
             if let Some(offset) = offset {
-                assert!(
-                    handle.wait_committed(*p, offset + 1, COMMITTED),
-                    "partition {p:?} never committed {offset}"
-                );
+                handle.wait_committed(COMMITTED, *p, offset + 1);
             }
         }
     };

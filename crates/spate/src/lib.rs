@@ -66,7 +66,7 @@
 //!
 //! ```
 //! use spate::prelude::*;
-//! use spate_test::{BytesPassthrough, TestEncoder, capture_sink, memory_source};
+//! use spate_test::{BytesPassthrough, TestEncoder, capture_sink, scripted_source};
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let config = PipelineConfig::from_str(
@@ -74,10 +74,10 @@
 //!      admin: { listen: none }\n\
 //!      checkpoint: { interval: 100ms }\n\
 //!      metrics: { exporter: none }\n\
-//!      source: { memory: {} }\n\
+//!      source: { scripted: {} }\n\
 //!      sink: { capture: {} }",
 //! )?;
-//! let (source, handle) = memory_source();
+//! let (source, handle) = scripted_source();
 //! let (sink, script) = capture_sink(1, 1);
 //!
 //! let runtime = Pipeline::from_config(config)?
@@ -101,10 +101,7 @@
 //! let join = std::thread::spawn(move || runtime.run());
 //! handle.assign_lanes(&[(spate::source::LaneId(0), PartitionId(0))]);
 //! let last = handle.push(PartitionId(0), None, b"hello");
-//! assert!(
-//!     handle.wait_committed(PartitionId(0), last + 1, spate_test::HANG),
-//!     "the offset never committed"
-//! );
+//! handle.wait_committed(spate_test::HANG, PartitionId(0), last + 1);
 //! shutdown.trigger();
 //! let report = join.join().expect("join")?;
 //! assert_eq!(report.exit_code(), 0);

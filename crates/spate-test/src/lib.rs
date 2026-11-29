@@ -75,6 +75,8 @@
 //!
 //! To test one stage without a source, build its input with [`raw_payload`],
 //! [`record`] and [`ack_ref`], and its config with [`component_config`].
+//! [`raw_payload_at`] sets the payload's offset, for a test that checks the
+//! offset reaches each record.
 //! [`confluent_frame`] puts a schema-registry header in front of a payload.
 //! [`deserialize_until_ready`] replays a payload until a deserializer that
 //! waits on something, such as a schema fetch, gives its answer.
@@ -101,7 +103,9 @@ pub mod strategies;
 pub use deser::{EmitCollector, TestDeserializer, deserialize_until_ready};
 pub use exposition::{MetricSample, metric_series, metric_sum, metric_value, render_metrics};
 pub use feed::{FeedScript, ScriptedFeed, scripted_feed};
-pub use fixtures::{ack_ref, component_config, confluent_frame, raw_payload, record, unique_name};
+pub use fixtures::{
+    ack_ref, component_config, confluent_frame, raw_payload, raw_payload_at, record, unique_name,
+};
 pub use logs::{LogCapture, capture_logs, show_logs};
 pub use pipeline::passthrough_runtime;
 pub use run::{HANG, PipelineRun, wait_for_value, wait_until};

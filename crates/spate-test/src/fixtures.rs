@@ -43,6 +43,17 @@ pub fn raw_payload(bytes: &[u8]) -> RawPayload<'_> {
     }
 }
 
+/// A keyless payload over `bytes` at partition 0 and `offset`, timestamp 0.
+///
+/// For a test that checks the offset reaches each record the payload yields.
+#[must_use]
+pub fn raw_payload_at(bytes: &[u8], offset: i64) -> RawPayload<'_> {
+    RawPayload {
+        offset,
+        ..raw_payload(bytes)
+    }
+}
+
 /// A component config of type `component_type`, with `yaml` as its body.
 ///
 /// `yaml` is the section's body without the tag line, and may be indented.
@@ -91,6 +102,17 @@ mod tests {
     #[test]
     fn confluent_frame_of_an_empty_body_is_the_header() {
         assert_eq!(confluent_frame(7, &[]), [0x00, 0x00, 0x00, 0x00, 0x07]);
+    }
+
+    #[test]
+    fn raw_payload_at_moves_only_the_offset() {
+        let at = raw_payload_at(b"x", 42);
+        let base = raw_payload(b"x");
+        assert_eq!(at.offset, 42);
+        assert_eq!(at.bytes, base.bytes);
+        assert_eq!(at.key, base.key);
+        assert_eq!(at.partition, base.partition);
+        assert_eq!(at.timestamp_ms, base.timestamp_ms);
     }
 
     #[test]

@@ -31,14 +31,20 @@ pub enum DistributedCheckError {
     /// A system-table query failed. The user opted into fail-fast
     /// verification, so connectivity problems fail startup too —
     /// distinguishably from mismatches.
-    #[error("sink.clickhouse.distributed_check: could not fetch {what} from {url}: {reason}")]
+    #[error(
+        "sink.clickhouse.distributed_check: could not fetch {what} from {url}{}",
+        crate::http::hint_suffix(source)
+    )]
     Fetch {
         /// What was being fetched (`cluster topology` / `table engine`).
         what: &'static str,
         /// The endpoint URL queried.
         url: String,
-        /// Human-readable cause.
-        reason: String,
+        /// The client's error, or the `startup_timeout` bound when it passes
+        /// or its timing thread does not start. Its type can change when
+        /// Spate updates its ClickHouse client.
+        #[source]
+        source: Box<dyn std::error::Error + Send + Sync>,
     },
     /// Config and cluster/DDL disagree (pre-formatted diff).
     #[error("{0}")]
@@ -116,10 +122,10 @@ impl DistributedCheck {
             .bind(&self.cluster)
             .fetch_all::<ClusterReplicaRow>();
         let replicas = self.startup.request(topology).await.map_err(|failed| {
-            failed.map(|reason| DistributedCheckError::Fetch {
+            failed.map(|source| DistributedCheckError::Fetch {
                 what: "cluster topology",
                 url: self.endpoint.display_url().to_string(),
-                reason,
+                source,
             })
         })?;
         if replicas.is_empty() {
@@ -230,10 +236,10 @@ impl DistributedCheck {
             .request(query.fetch_all::<TableEngineRow>())
             .await
             .map_err(|failed| {
-                failed.map(|reason| DistributedCheckError::Fetch {
+                failed.map(|source| DistributedCheckError::Fetch {
                     what: "table engine",
                     url: self.endpoint.display_url().to_string(),
-                    reason,
+                    source,
                 })
             })?;
         let Some(row) = engines.first() else {
@@ -574,6 +580,12 @@ mod tests {
             matches!(err, DistributedCheckError::Fetch { .. }),
             "{err:?}"
         );
-        assert!(err.to_string().contains("UnknownIssuer"), "{err}");
+        assert!(
+            err.to_string()
+                .ends_with("; add the issuing CA to the system trust store or `tls.root_ca`"),
+            "{err}"
+        );
+        let shown = spate_core::error::chain(&err);
+        assert_eq!(shown.matches("UnknownIssuer").count(), 1, "{shown}");
     }
 }

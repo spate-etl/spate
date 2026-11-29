@@ -240,7 +240,7 @@ where
         .name("spate-batch".to_owned())
         .spawn(move || {
             let exit = start(seeded)
-                .map_err(|e| e.to_string())
+                .map_err(|e| spate::error::chain(&*e))
                 .and_then(|runtime| {
                     drop(handle_tx.send(runtime.shutdown_handle()));
                     runtime

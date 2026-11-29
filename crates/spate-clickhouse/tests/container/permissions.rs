@@ -170,7 +170,7 @@ distributed_check:
         .await
         .expect_err("the topology read needs SELECT ON system.clusters");
     assert_eq!(err.kind(), ConnectErrorKind::Refused, "{err}");
-    let Some(spate_clickhouse::DistributedCheckError::Fetch { what, reason, .. }) =
+    let Some(spate_clickhouse::DistributedCheckError::Fetch { what, source, .. }) =
         find_source(&err)
     else {
         panic!("the topology read should be refused for lack of the grant, got: {err}");
@@ -179,6 +179,7 @@ distributed_check:
         *what, "cluster topology",
         "the guard failed at the wrong query"
     );
+    let reason = source.to_string();
     assert!(
         reason.contains("ACCESS_DENIED"),
         "the server should refuse the read outright, got: {reason}"

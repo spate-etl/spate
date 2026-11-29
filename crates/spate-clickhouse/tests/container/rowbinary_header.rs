@@ -67,7 +67,7 @@ async fn a_same_width_alter_is_rejected_rather_than_silently_miswritten() {
         .write_batch(&sink.endpoints[0][0], &batch)
         .await
         .expect_err("the header no longer describes the table");
-    let reason = err.reason();
+    let reason = &spate_core::error::chain(&err);
     assert_eq!(err.class(), ErrorClass::Fatal, "{reason}");
     assert!(
         reason.contains("Code: 117"),

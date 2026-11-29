@@ -120,7 +120,7 @@ async fn a_block_the_server_rejects_is_fatal() {
             .write_batch(&sink.endpoints[0][0], &batch)
             .await
             .expect_err("the server rejects the block");
-        let reason = err.reason();
+        let reason = &spate_core::error::chain(&err);
         let code = spate_clickhouse::testing::exception_code(reason);
         eprintln!("lane {lane}, {compression}: the server answered code {code:?}");
         assert_eq!(
@@ -170,7 +170,7 @@ async fn a_block_header_the_server_cannot_read_fails_fatally() {
             .write_batch(&sink.endpoints[0][0], &batch)
             .await
             .expect_err("the server cannot read the column header");
-        let reason = err.reason();
+        let reason = &spate_core::error::chain(&err);
         let code = spate_clickhouse::testing::exception_code(reason);
         eprintln!("lane {lane}, {case}: the server answered code {code:?}");
         assert_eq!(code, Some(expected), "{case}: {reason}");
@@ -202,7 +202,7 @@ async fn a_value_over_the_binary_string_cap_fails_fatally() {
         .write_batch(&sink.endpoints[0][0], &batch)
         .await
         .expect_err("the value is over the cap");
-    let reason = err.reason();
+    let reason = &spate_core::error::chain(&err);
     assert_eq!(
         spate_clickhouse::testing::exception_code(reason),
         Some(131),

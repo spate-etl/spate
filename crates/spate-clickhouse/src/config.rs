@@ -767,9 +767,9 @@ impl ClickHouseSinkBuilder {
                 .request(writer.check_settings(endpoint))
                 .await
                 .map_err(|e| {
-                    failed(e.map(|reason| SchemaError::Settings {
+                    failed(e.map(|source| SchemaError::Settings {
                         url: endpoint.display_url().to_string(),
-                        reason,
+                        source,
                     }))
                 })?;
         }
@@ -806,7 +806,8 @@ impl ClickHouseSinkBuilder {
 }
 
 /// The startup error for `failure`, with the check's own error as its
-/// `source()` and its text as the reason.
+/// `source()` and its text as the reason. That text names the check and the
+/// replica; the client's error behind it is the check error's own source.
 fn failed<E: std::error::Error + Send + Sync + 'static>(failure: Classed<E>) -> ConnectError {
     let reason = failure.error.to_string();
     ConnectError::from_class(COMPONENT, failure.class, reason).with_source(failure.error)
@@ -1516,12 +1517,15 @@ settings: { insert_quorum: "auto" }
         let err = test_startup::past_the_bound(&io, &clock, STARTUP, &held, build).unwrap_err();
         assert_eq!(err.kind(), ConnectErrorKind::Unavailable, "{err}");
         let Some(SchemaError::Fetch {
-            url: named, reason, ..
+            url: named, source, ..
         }) = find_source(&err)
         else {
             panic!("expected the schema read to fail: {err}");
         };
-        assert_eq!((named.as_str(), reason.as_str()), (url.as_str(), NO_ANSWER));
+        assert_eq!(
+            (named.as_str(), source.to_string().as_str()),
+            (url.as_str(), NO_ANSWER)
+        );
     }
 
     /// A replica that answers the schema read and never answers the settings
@@ -1537,10 +1541,13 @@ settings: { insert_quorum: "auto" }
         let build = bounded_builder(&url, &given, "").connect::<spate_core::deser::Owned<IdOnly>>();
         let err = test_startup::past_the_bound(&io, &clock, STARTUP, &held, build).unwrap_err();
         assert_eq!(err.kind(), ConnectErrorKind::Unavailable, "{err}");
-        let Some(SchemaError::Settings { url: named, reason }) = find_source(&err) else {
+        let Some(SchemaError::Settings { url: named, source }) = find_source(&err) else {
             panic!("expected the settings check to fail: {err}");
         };
-        assert_eq!((named.as_str(), reason.as_str()), (url.as_str(), NO_ANSWER));
+        assert_eq!(
+            (named.as_str(), source.to_string().as_str()),
+            (url.as_str(), NO_ANSWER)
+        );
     }
 
     /// Each `distributed_check` query that gets no answer fails `connect` at
@@ -1576,13 +1583,13 @@ settings: { insert_quorum: "auto" }
             let Some(DistributedCheckError::Fetch {
                 what,
                 url: named,
-                reason,
+                source,
             }) = find_source(&err)
             else {
                 panic!("expected the {query} query to fail: {err}");
             };
             assert_eq!(
-                (*what, named.as_str(), reason.as_str()),
+                (*what, named.as_str(), source.to_string().as_str()),
                 (query, url.as_str(), NO_ANSWER)
             );
         }

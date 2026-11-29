@@ -323,7 +323,7 @@ fn tls_reason(registry: &str, scheme: &str, tls: &rustls::Error) -> String {
             let key = (scheme == "https").then_some("registry.tls.root_ca");
             let rejects =
                 format!("schema registry {registry} presented a certificate the client rejects");
-            spate_core::error::tls_reason_text(&rejects, spate_core::tls_hint!(rustls, tls, key))
+            spate_core::error::with_hint(rejects, spate_core::tls_hint!(rustls, tls, key))
         }
         rustls::Error::AlertReceived(AlertDescription::CertificateRequired) => format!(
             "schema registry {registry} requires a client certificate, which the client does \

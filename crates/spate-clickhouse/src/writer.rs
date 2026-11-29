@@ -328,7 +328,7 @@ fn insert_error(err: clickhouse::error::Error, coded: bool) -> SinkError {
 /// An insert retries an unanticipated error: the retry is idempotent under
 /// dedup tokens and shows in the breaker metrics if it persists.
 fn client_error(doing: &str, err: clickhouse::error::Error) -> SinkError {
-    let reason = spate_core::error::tls_reason_text(&doing, crate::http::tls_hint(&err));
+    let reason = spate_core::error::with_hint(doing.to_owned(), crate::http::tls_hint(&err));
     SinkError::from_class(classify_client_error(&err, ErrorClass::Retryable), reason)
         .with_source(err)
 }

@@ -719,10 +719,7 @@ struct State {
 
 /// `reason`, followed by each sink that abandoned a batch and why.
 fn with_sink_failures(reason: String, sink_failures: &SinkFailures) -> String {
-    match sink_failures.describe() {
-        Some(sinks) => format!("{reason}; {sinks}"),
-        None => reason,
-    }
+    crate::error::with_hint(reason, sink_failures.describe())
 }
 
 /// The pending-ceiling gate for one partition's lanes. `None` (with a

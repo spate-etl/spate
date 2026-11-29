@@ -129,10 +129,7 @@ pub(crate) fn store_failure(
     doing: impl fmt::Display,
     e: &object_store::Error,
 ) -> SourceError {
-    let reason = match store_hint(e) {
-        Some(hint) => format!("{doing}; {hint}"),
-        None => doing.to_string(),
-    };
+    let reason = spate_core::error::with_hint(doing.to_string(), store_hint(e));
     SourceError::from_class(class, reason).with_source(StoreError::new(e))
 }
 
@@ -190,10 +187,7 @@ const STATUS_MARKER: &str = "Server returned non-2xx status code: ";
 /// it, for a reason or log line that carries the store's text itself.
 pub(crate) fn bounded_reason(e: &object_store::Error) -> String {
     let StoreError(text) = StoreError::new(e);
-    match store_hint(e) {
-        Some(hint) => format!("{text}; {hint}"),
-        None => text,
-    }
+    spate_core::error::with_hint(text, store_hint(e))
 }
 
 /// How to trust the issuer of the certificate behind `e`'s TLS rejection,

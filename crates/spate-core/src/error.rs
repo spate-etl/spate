@@ -556,7 +556,7 @@ macro_rules! tls_rejection {
 macro_rules! tls_reason {
     ($($rustls:ident)::+, $tls:expr, $key:expr) => {{
         let tls: &$($rustls)::+::Error = $tls;
-        $crate::error::tls_reason_text(tls, $crate::tls_hint!($($rustls)::+, tls, $key))
+        $crate::error::with_hint(tls.to_string(), $crate::tls_hint!($($rustls)::+, tls, $key))
     }};
 }
 
@@ -596,15 +596,15 @@ pub fn tls_hint_text(unknown_issuer: bool, key: Option<&str>) -> Option<String> 
     })
 }
 
-/// The text [`tls_reason!`] returns: the TLS error's text, then the hint
-/// [`tls_hint!`] gave, if any.
+/// `text`, then `; ` and `hint` when there is one, or `text` alone.
 #[doc(hidden)]
 #[must_use]
-pub fn tls_reason_text(tls: &dyn std::fmt::Display, hint: Option<String>) -> String {
-    match hint {
-        Some(hint) => format!("{tls}; {hint}"),
-        None => tls.to_string(),
+pub fn with_hint(mut text: String, hint: Option<String>) -> String {
+    if let Some(hint) = hint {
+        text.push_str("; ");
+        text.push_str(&hint);
     }
+    text
 }
 
 #[cfg(test)]

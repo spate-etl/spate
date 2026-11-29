@@ -7,8 +7,8 @@
 mod support;
 
 use spate_core::checkpoint::Checkpointer;
-use spate_core::clock::TestClock as StopClock;
-use spate_core::clock::tokio::{Clock, SharedClock, Sleep, TestClock};
+use spate_core::clock::TestClock;
+use spate_core::clock::tokio::{Clock, SharedClock, Sleep, TestClock as IoTestClock};
 use spate_core::config::{ConfigError, FeedSection, PipelineConfig};
 use spate_core::feed::memory::MemoryFeed;
 use spate_core::feed::{Confirmation, Delivery, Feed, FeedError, FeedWaker, Receipt, Unit};
@@ -42,7 +42,7 @@ fn launch_worker(
     feed: ScriptedFeed,
     location: Option<&str>,
     store: Option<Arc<dyn object_store::ObjectStore>>,
-    clock: Option<Arc<TestClock>>,
+    clock: Option<Arc<IoTestClock>>,
 ) -> Launched {
     launch_worker_on(data, feed, location, store, clock, None)
 }
@@ -54,8 +54,8 @@ fn launch_worker_on(
     feed: ScriptedFeed,
     location: Option<&str>,
     store: Option<Arc<dyn object_store::ObjectStore>>,
-    clock: Option<Arc<TestClock>>,
-    stop_clock: Option<Arc<StopClock>>,
+    clock: Option<Arc<IoTestClock>>,
+    stop_clock: Option<Arc<TestClock>>,
 ) -> Launched {
     let mut section = "feed:\n  scripted: {}\n".to_owned();
     if let Some(location) = location {
@@ -123,7 +123,7 @@ fn a_worker_exits_when_no_fingerprint_appears_within_a_settling_window() {
     let (store, hooks) = location_store();
     let (feed, script) = scripted_feed();
     script.deliver(unit_over(&data, "a.ndjson"));
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
 
     let l = launch_worker(
         &data,
@@ -160,7 +160,7 @@ fn a_fingerprint_written_within_the_window_lets_the_worker_start() {
     let (store, hooks) = location_store();
     let (feed, script) = scripted_feed();
     let receipt = script.deliver(unit_over(&data, "a.ndjson"));
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
 
     let l = launch_worker(
         &data,
@@ -189,7 +189,7 @@ fn a_fingerprint_read_that_never_answers_ends_at_the_window() {
     let (store, hooks) = location_store();
     hooks.hang_gets();
     let (feed, _script) = scripted_feed();
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
 
     let l = launch_worker(
         &data,
@@ -218,7 +218,7 @@ fn a_transient_location_error_is_retried_within_the_window() {
     hooks.fail_next_gets(1);
     let (feed, script) = scripted_feed();
     let receipt = script.deliver(unit_over(&data, "a.ndjson"));
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
 
     let l = launch_worker(
         &data,
@@ -249,7 +249,7 @@ fn a_stop_during_the_fingerprint_wait_ends_the_run() {
             script.hand_back_on_stop();
         }
         script.deliver(unit_over(&data, "a.ndjson"));
-        let clock = TestClock::frozen();
+        let clock = IoTestClock::frozen();
 
         let l = launch_worker_on(
             &data,
@@ -257,7 +257,7 @@ fn a_stop_during_the_fingerprint_wait_ends_the_run() {
             Some(LOCATION),
             Some(store),
             Some(Arc::clone(&clock)),
-            Some(StopClock::frozen()),
+            Some(TestClock::frozen()),
         );
         wait_for_gets(&hooks, 1);
         l.shutdown.trigger();
@@ -329,7 +329,7 @@ fn a_late_wakeup_does_not_shift_the_next_fingerprint_read() {
     let data = data_dir(&dir);
     let (store, hooks) = location_store();
     let (feed, _script) = scripted_feed();
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let l = launch_worker(
         &data,
         feed,
@@ -357,7 +357,7 @@ fn a_stop_during_a_read_that_never_answers_ends_the_run() {
     hooks.hang_gets();
     let (feed, script) = scripted_feed();
     script.deliver(unit_over(&data, "a.ndjson"));
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let l = launch_worker(
         &data,
         feed,
@@ -381,7 +381,7 @@ fn a_read_in_flight_is_kept_across_poll_steps() {
     let (store, hooks) = location_store();
     hooks.hang_gets();
     let (feed, _script) = scripted_feed();
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let l = launch_worker(
         &data,
         feed,
@@ -406,7 +406,7 @@ fn a_read_in_flight_is_kept_across_poll_steps() {
 /// already reached.
 #[derive(Debug)]
 struct PastWakeups {
-    inner: Arc<TestClock>,
+    inner: Arc<IoTestClock>,
     asked: AtomicBool,
     wakeups: AtomicUsize,
 }
@@ -435,7 +435,7 @@ fn a_read_in_flight_is_checked_at_the_next_step_only() {
     let (store, hooks) = location_store();
     hooks.hang_gets();
     let (feed, _script) = scripted_feed();
-    let test_clock = TestClock::frozen();
+    let test_clock = IoTestClock::frozen();
     let clock = Arc::new(PastWakeups {
         inner: Arc::clone(&test_clock),
         asked: AtomicBool::new(false),
@@ -485,7 +485,7 @@ fn a_location_failing_every_read_reports_the_last_error_at_the_window() {
     let rt = runtime();
     let (store, hooks) = location_store();
     hooks.fail_next_gets(usize::MAX);
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let mut source = S3Source::from_component_config(&config.source, rt.handle(), line_framer)
         .unwrap()
         .with_location_store(store)
@@ -548,7 +548,7 @@ fn an_unanswered_read_after_a_failed_one_names_the_failure() {
     let (store, hooks) = location_store();
     hooks.fail_next_gets(1);
     let (feed, _script) = scripted_feed();
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let l = launch_worker(
         &data,
         feed,
@@ -574,7 +574,7 @@ fn a_read_finding_nothing_clears_an_earlier_failure() {
     let (store, hooks) = location_store();
     hooks.fail_next_gets(1);
     let (feed, _script) = scripted_feed();
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let l = launch_worker(
         &data,
         feed,
@@ -610,7 +610,7 @@ fn the_fingerprint_wait_logs_the_location_and_window() {
         .build()
         .unwrap();
     let (store, hooks) = location_store();
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let mut source = S3Source::from_component_config(&config.source, rt.handle(), line_framer)
         .unwrap()
         .with_location_store(store)
@@ -2044,7 +2044,7 @@ fn a_stopping_solo_run_receives_nothing_more_from_its_lister() {
         test_options(),
         |sink| sink.enqueue_global(WriteOutcome::ok().held()),
         Arc::new(AsMemory(feed)),
-        StopClock::frozen(),
+        TestClock::frozen(),
         |source, _io| source,
     );
     // The lister cuts `a.ndjson` into two range units, and `b` and `c`

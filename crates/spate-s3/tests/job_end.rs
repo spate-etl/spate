@@ -8,8 +8,8 @@
 
 mod support;
 
-use spate_core::clock::TestClock as StopClock;
-use spate_core::clock::tokio::TestClock;
+use spate_core::clock::TestClock;
+use spate_core::clock::tokio::TestClock as IoTestClock;
 use spate_core::feed::memory::MemoryFeed;
 use spate_core::feed::{
     Confirmation, Delivery, Depth, DepthOf, DepthReading, DepthReporter, Feed, FeedError,
@@ -56,7 +56,7 @@ fn launch_bounded(
     feed: Arc<dyn Feed>,
     hooks: &LocationHooks,
     store: Arc<dyn object_store::ObjectStore>,
-    clock: &Arc<TestClock>,
+    clock: &Arc<IoTestClock>,
     extra: &str,
 ) -> Launched {
     hooks.seed(FINGERPRINT_KEY, fingerprint(data, "Auto", "0a").as_bytes());
@@ -69,8 +69,8 @@ fn launch_bounded_on_clock(
     feed: Arc<dyn Feed>,
     hooks: &LocationHooks,
     store: Arc<dyn object_store::ObjectStore>,
-    clock: &Arc<TestClock>,
-    stop_clock: Arc<StopClock>,
+    clock: &Arc<IoTestClock>,
+    stop_clock: Arc<TestClock>,
 ) -> Launched {
     hooks.seed(FINGERPRINT_KEY, fingerprint(data, "Auto", "0a").as_bytes());
     launch_job(data, feed, store, clock, "", |_| {}, Some(stop_clock))
@@ -81,7 +81,7 @@ fn launch_unlisted(
     data: &Path,
     feed: Arc<dyn Feed>,
     store: Arc<dyn object_store::ObjectStore>,
-    clock: &Arc<TestClock>,
+    clock: &Arc<IoTestClock>,
     extra: &str,
 ) -> Launched {
     launch_job(data, feed, store, clock, extra, |_| {}, None)
@@ -91,10 +91,10 @@ fn launch_job(
     data: &Path,
     feed: Arc<dyn Feed>,
     store: Arc<dyn object_store::ObjectStore>,
-    clock: &Arc<TestClock>,
+    clock: &Arc<IoTestClock>,
     extra: &str,
     pre: impl FnOnce(&SinkScript),
-    stop_clock: Option<Arc<StopClock>>,
+    stop_clock: Option<Arc<TestClock>>,
 ) -> Launched {
     let yaml = PipelineYaml::file("s3-job-end", data)
         .section(&format!(
@@ -128,7 +128,7 @@ fn wait_for_reads(script: &FeedScript, of: DepthOf, n: usize) {
 
 /// Advance `steps` steps of 15 s, waiting after each for the next read of
 /// the feed, counted from `reads` already answered. Returns the count.
-fn step_reads(clock: &TestClock, script: &FeedScript, mut reads: usize, steps: usize) -> usize {
+fn step_reads(clock: &IoTestClock, script: &FeedScript, mut reads: usize, steps: usize) -> usize {
     for _ in 0..steps {
         clock.advance(STEP);
         reads += 1;
@@ -155,7 +155,7 @@ fn a_worker_waits_out_a_marker_older_than_its_start() {
     let (store, hooks) = location_store();
     hooks.seed(END_KEY, RUN_A.as_bytes());
     let (feed, script) = scripted_feed();
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let l = launch_bounded(&data, Arc::new(feed), &hooks, store, &clock, "");
 
     wait_for_reads(&script, DepthOf::Feed, 1);
@@ -185,7 +185,7 @@ fn a_gap_longer_than_the_interval_restarts_the_window() {
     let (store, hooks) = location_store();
     hooks.seed(END_KEY, RUN_A.as_bytes());
     let (feed, script) = scripted_feed();
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let l = launch_bounded(&data, Arc::new(feed), &hooks, store, &clock, "");
 
     wait_for_reads(&script, DepthOf::Feed, 1);
@@ -209,7 +209,7 @@ fn a_marker_replaced_during_the_window_does_not_end_the_job() {
     let (store, hooks) = location_store();
     hooks.seed(END_KEY, RUN_A.as_bytes());
     let (feed, script) = scripted_feed();
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let l = launch_bounded(&data, Arc::new(feed), &hooks, store, &clock, "");
 
     wait_for_reads(&script, DepthOf::Feed, 1);
@@ -239,7 +239,7 @@ fn a_marker_deleted_during_the_window_does_not_end_the_job() {
     let (store, hooks) = location_store();
     hooks.seed(END_KEY, RUN_A.as_bytes());
     let (feed, script) = scripted_feed();
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let l = launch_bounded(&data, Arc::new(feed), &hooks, store, &clock, "");
 
     wait_for_reads(&script, DepthOf::Feed, 1);
@@ -267,7 +267,7 @@ fn a_nonzero_read_inside_the_window_restarts_it() {
     let (store, hooks) = location_store();
     hooks.seed(END_KEY, RUN_A.as_bytes());
     let (feed, script) = scripted_feed();
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let l = launch_bounded(&data, Arc::new(feed), &hooks, store, &clock, "");
 
     wait_for_reads(&script, DepthOf::Feed, 1);
@@ -297,7 +297,7 @@ fn a_unit_taken_during_the_window_restarts_it() {
     let (store, hooks) = location_store();
     hooks.seed(END_KEY, RUN_A.as_bytes());
     let (feed, script) = scripted_feed();
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let l = launch_bounded(&data, Arc::new(feed), &hooks, store, &clock, "");
 
     wait_for_reads(&script, DepthOf::Feed, 1);
@@ -324,7 +324,7 @@ fn a_failed_count_read_does_not_end_the_job() {
     let (store, hooks) = location_store();
     hooks.seed(END_KEY, RUN_A.as_bytes());
     let (feed, script) = scripted_feed();
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let l = launch_bounded(&data, Arc::new(feed), &hooks, store, &clock, "");
 
     wait_for_reads(&script, DepthOf::Feed, 1);
@@ -348,7 +348,7 @@ fn a_failed_marker_read_at_the_window_end_does_not_end_the_job() {
     let (store, hooks) = location_store();
     hooks.seed(END_KEY, RUN_A.as_bytes());
     let (feed, script) = scripted_feed();
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let l = launch_bounded(&data, Arc::new(feed), &hooks, store, &clock, "");
 
     wait_for_reads(&script, DepthOf::Feed, 1);
@@ -373,7 +373,7 @@ fn a_failed_dead_letter_read_does_not_end_the_job_completed() {
     let (store, hooks) = location_store();
     hooks.seed(END_KEY, RUN_A.as_bytes());
     let (feed, script) = scripted_feed();
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let l = launch_bounded(&data, Arc::new(feed), &hooks, store, &clock, "");
 
     wait_for_reads(&script, DepthOf::Feed, 1);
@@ -401,7 +401,7 @@ fn exactly_one_dead_letter_ends_the_job_stalled() {
     let (feed, script) = scripted_feed();
     let poison = script.deliver(Unit::new("poison", b"x".to_vec()));
     script.dead_letter(poison);
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let l = launch_bounded(&data, Arc::new(feed), &hooks, store, &clock, "");
 
     wait_for_reads(&script, DepthOf::Feed, 1);
@@ -430,7 +430,7 @@ fn an_empty_dead_letter_destination_ends_the_job_completed() {
     hooks.seed(END_KEY, RUN_A.as_bytes());
     let (feed, script) = scripted_feed();
     let receipt = script.deliver(unit_over(&data, "a.ndjson"));
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let l = launch_bounded(&data, Arc::new(feed), &hooks, store, &clock, "");
 
     wait_until(DEADLINE, "the unit is acknowledged", || {
@@ -458,7 +458,7 @@ fn a_dead_letter_does_not_stop_a_job_with_work_left() {
     for _ in 0..=STEPS * 2 {
         script.answer_depth(DepthOf::Feed, count(1));
     }
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let l = launch_bounded(&data, Arc::new(feed), &hooks, store, &clock, "");
 
     wait_for_reads(&script, DepthOf::Feed, 1);
@@ -486,7 +486,7 @@ fn a_continuous_job_does_not_end_on_an_empty_feed() {
     let (feed, script) = scripted_feed();
     let poison = script.deliver(Unit::new("poison", b"x".to_vec()));
     script.dead_letter(poison);
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let yaml = PipelineYaml::file("s3-job-end-continuous", &data)
         .section("feed:\n  scripted: {}\n")
         .build();
@@ -521,7 +521,7 @@ fn a_settling_window_key_sets_the_fingerprint_wait() {
     let data = data_dir(&dir);
     let (store, hooks) = location_store();
     let (feed, _script) = scripted_feed();
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let yaml = PipelineYaml::file("s3-job-end-window", &data)
         .section(&format!(
             "feed:\n  scripted: {{}}\n  location: {LOCATION}\n  settling_window: 1m\n"
@@ -560,7 +560,7 @@ fn a_settling_window_key_sets_the_end_window() {
     let (store, hooks) = location_store();
     hooks.seed(END_KEY, RUN_A.as_bytes());
     let (feed, script) = scripted_feed();
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let l = launch_bounded(
         &data,
         Arc::new(feed),
@@ -622,14 +622,14 @@ fn a_stop_during_the_window_ends_without_draining() {
         if hands_back {
             script.hand_back_on_stop();
         }
-        let clock = TestClock::frozen();
+        let clock = IoTestClock::frozen();
         let l = launch_bounded_on_clock(
             &data,
             Arc::new(feed),
             &hooks,
             store,
             &clock,
-            StopClock::frozen(),
+            TestClock::frozen(),
         );
 
         wait_for_reads(&script, DepthOf::Feed, 1);
@@ -660,10 +660,10 @@ fn a_bounded_job_stopping_on_its_last_unit_reads_no_marker_or_depth() {
         &data,
         Arc::new(feed),
         store,
-        &TestClock::frozen(),
+        &IoTestClock::frozen(),
         "  units_held: 1\n",
         |sink| sink.enqueue_global(WriteOutcome::ok().held()),
-        Some(StopClock::frozen()),
+        Some(TestClock::frozen()),
     );
     wait_until(DEADLINE, "the first write is held", || {
         l.script.held_writes() == 1
@@ -696,7 +696,7 @@ fn a_fatal_depth_read_fails_the_job() {
     let (store, hooks) = location_store();
     hooks.seed(END_KEY, RUN_A.as_bytes());
     let (feed, script) = scripted_feed();
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let l = launch_bounded(&data, Arc::new(feed), &hooks, store, &clock, "");
 
     wait_for_reads(&script, DepthOf::Feed, 1);
@@ -813,7 +813,7 @@ fn a_feed_that_reports_no_depth_fails_a_bounded_job_at_open() {
     let (store, hooks) = location_store();
     let (feed, script) = scripted_feed();
     script.deliver(Unit::new("u", b"x".to_vec()));
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let l = launch_bounded(
         &data,
         Arc::new(Wrapped::new(feed, &[])),
@@ -841,7 +841,7 @@ fn a_feed_that_reports_no_depth_fails_before_the_fingerprint_wait() {
     let data = data_dir(&dir);
     let (store, _hooks) = location_store();
     let (feed, _script) = scripted_feed();
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let l = launch_unlisted(&data, Arc::new(Wrapped::new(feed, &[])), store, &clock, "");
     let reason = failure_reason(&exit(&l));
     assert!(
@@ -859,7 +859,7 @@ fn a_feed_that_cannot_count_its_dead_letters_fails_at_open() {
     let (store, hooks) = location_store();
     hooks.seed(END_KEY, RUN_A.as_bytes());
     let (feed, script) = scripted_feed();
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let feed = Wrapped::new(feed, &[DepthOf::Feed]);
     let l = launch_bounded(&data, Arc::new(feed), &hooks, store, &clock, "");
     let reason = failure_reason(&exit(&l));
@@ -879,7 +879,7 @@ fn a_fatal_dead_letter_read_names_the_destination() {
     let (store, hooks) = location_store();
     hooks.seed(END_KEY, RUN_A.as_bytes());
     let (feed, script) = scripted_feed();
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let l = launch_bounded(&data, Arc::new(feed), &hooks, store, &clock, "");
 
     wait_for_reads(&script, DepthOf::Feed, 1);
@@ -909,7 +909,7 @@ fn a_failed_closing_receive_restarts_the_check() {
     let feed = Wrapped::new(inner, BOTH);
     let throttled = Arc::clone(&feed.throttled);
     let refused = Arc::clone(&feed.refused);
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let l = launch_bounded(&data, Arc::new(feed), &hooks, store, &clock, "");
 
     wait_for_reads(&script, DepthOf::Feed, 1);
@@ -952,7 +952,7 @@ fn a_unit_failed_back_in_the_poll_that_took_it_restarts_the_check() {
         pending: Some(Arc::clone(&pending)),
         ..Wrapped::new(inner, BOTH)
     };
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let l = launch_bounded(&data, Arc::new(feed), &hooks, store, &clock, "");
 
     wait_for_reads(&script, DepthOf::Feed, 1);
@@ -1003,7 +1003,7 @@ fn a_failed_receive_during_the_dead_letter_read_restarts_the_check() {
     };
     let throttled = Arc::clone(&feed.throttled);
     let refused = Arc::clone(&feed.refused);
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let l = launch_bounded(&data, Arc::new(feed), &hooks, store, &clock, "");
 
     wait_for_reads(&script, DepthOf::Feed, 1);
@@ -1072,7 +1072,7 @@ fn configure_feed_takes_a_settling_window_on_the_in_process_feed() {
         .expect("the S3 source leaves the in-process feed's window to the core");
 }
 
-fn launch_solo(data: &Path, extra: &str, clock: &Arc<TestClock>) -> Launched {
+fn launch_solo(data: &Path, extra: &str, clock: &Arc<IoTestClock>) -> Launched {
     let yaml = PipelineYaml::file("s3-job-end-solo", data)
         .section(&format!("feed:\n  memory: {{}}\n{extra}"))
         .build();
@@ -1097,7 +1097,7 @@ fn a_solo_bounded_job_ends_with_no_settling_window() {
     let b = recs("b", 5);
     fs::write(data.join("a.ndjson"), lines_bytes(&a)).unwrap();
     fs::write(data.join("b.ndjson"), lines_bytes(&b)).unwrap();
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let l = launch_solo(&data, "", &clock);
     let report = exit(&l);
     assert_eq!(report.state, ExitState::Completed);
@@ -1114,7 +1114,7 @@ fn a_solo_job_with_a_dead_lettered_unit_ends_stalled() {
     let data = data_dir(&dir);
     // Not gzip, though the name says so: every read of it fails.
     fs::write(data.join("broken.ndjson.gz"), b"not gzip").unwrap();
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let l = launch_solo(&data, "  attempt_cap: 1\n", &clock);
     let report = exit(&l);
     assert_eq!(report.exit_code(), 1);
@@ -1182,7 +1182,7 @@ fn launch_seeded_scripted(
         options(),
         pre,
         Arc::new(feed.clone()),
-        |source, _io| source.with_io_clock(TestClock::frozen()),
+        |source, _io| source.with_io_clock(IoTestClock::frozen()),
     )
 }
 

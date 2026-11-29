@@ -10,7 +10,7 @@ mod support;
 
 use spate_core::checkpoint::Checkpointer;
 use spate_core::clock::TestClock;
-use spate_core::clock::tokio::{Clock as _, TestClock as LaneClock};
+use spate_core::clock::tokio::{Clock as _, TestClock as IoTestClock};
 use spate_core::config::{FeedSection, PipelineConfig};
 use spate_core::feed::memory::{FeedCounts, MemoryFeed};
 use spate_core::feed::{Feed, FeedErrorKind, FeedOrigin, Receipt, STOP_RESERVE, Unit};
@@ -1290,7 +1290,7 @@ fn the_lane_clock_reaches_the_lanes() {
     )]));
     let store = ScriptedStore::new(dir.path());
     store.hold_get(1);
-    let clock = LaneClock::frozen();
+    let clock = IoTestClock::frozen();
     let poll = test_options().poll_timeout;
     let deadline = clock.now() + poll;
     let (held_store, lane_clock) = (Arc::clone(&store), Arc::clone(&clock));

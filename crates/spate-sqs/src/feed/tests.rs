@@ -8,8 +8,8 @@ use crate::queue::BoxFuture;
 use crate::scripted::{Failure, Message, ScriptedQueue};
 use spate_core::backoff::DEFAULT_JITTER;
 use spate_core::clock::LONGEST_DEADLINE;
-use spate_core::clock::TestClock as SyncTestClock;
-use spate_core::clock::tokio::TestClock;
+use spate_core::clock::TestClock;
+use spate_core::clock::tokio::TestClock as IoTestClock;
 use spate_core::error::{ConnectErrorKind, chain, find_source};
 use spate_core::feed::{FeedPark, wake_channel};
 use spate_core::metrics::{FeedOp, Meter};
@@ -44,7 +44,7 @@ fn start(visibility: Duration) -> (SqsFeed, Arc<ScriptedQueue>) {
 }
 
 /// [`start`] with every deadline in the feed on `clock`.
-fn start_on_clock(visibility: Duration, clock: &Arc<TestClock>) -> (SqsFeed, Arc<ScriptedQueue>) {
+fn start_on_clock(visibility: Duration, clock: &Arc<IoTestClock>) -> (SqsFeed, Arc<ScriptedQueue>) {
     let queue = Arc::new(ScriptedQueue::default());
     let feed = SqsFeed::start_on_clock(
         Arc::clone(&queue) as Arc<dyn Queue>,
@@ -58,8 +58,8 @@ fn start_on_clock(visibility: Duration, clock: &Arc<TestClock>) -> (SqsFeed, Arc
 }
 
 /// [`start`] on a test clock frozen at the runtime's current instant.
-fn start_clocked(visibility: Duration) -> (SqsFeed, Arc<ScriptedQueue>, Arc<TestClock>) {
-    let clock = TestClock::frozen();
+fn start_clocked(visibility: Duration) -> (SqsFeed, Arc<ScriptedQueue>, Arc<IoTestClock>) {
+    let clock = IoTestClock::frozen();
     let (feed, queue) = start_on_clock(visibility, &clock);
     (feed, queue, clock)
 }
@@ -656,8 +656,8 @@ fn start_gated(visibility: Duration) -> (SqsFeed, Arc<Gated>) {
 
 /// [`start_gated`] with every deadline in the feed and in the [`Gated`]
 /// double on a frozen test clock.
-fn start_gated_clocked(visibility: Duration) -> (SqsFeed, Arc<Gated>, Arc<TestClock>) {
-    let clock = TestClock::frozen();
+fn start_gated_clocked(visibility: Duration) -> (SqsFeed, Arc<Gated>, Arc<IoTestClock>) {
+    let clock = IoTestClock::frozen();
     let queue = Arc::new(Gated {
         clock: Some(Arc::clone(&clock) as SharedClock),
         ..Gated::default()
@@ -906,7 +906,7 @@ async fn hangs_on(step: Arc<Mutex<&'static str>>, on: &'static str) -> Result<()
 /// a thread of its own, on a frozen clock.
 struct BoundRun {
     step: Arc<Mutex<&'static str>>,
-    clock: Arc<SyncTestClock>,
+    clock: Arc<TestClock>,
     done: mpsc::Receiver<Result<(), ConnectError>>,
 }
 
@@ -919,7 +919,7 @@ impl BoundRun {
         W: Future<Output = Result<(), ConnectError>>,
     {
         let step = Arc::new(Mutex::new("starting"));
-        let clock = SyncTestClock::frozen();
+        let clock = TestClock::frozen();
         let (tx, done) = mpsc::channel();
         let running = Arc::clone(&step);
         let given = SyncClock::new(Arc::clone(&clock) as _);
@@ -1664,7 +1664,7 @@ fn connect_ends_at_the_bound_on_the_clock_it_is_given() {
         .enable_all()
         .build()
         .unwrap();
-    let clock = SyncTestClock::frozen();
+    let clock = TestClock::frozen();
     let given = SyncClock::new(Arc::clone(&clock) as _);
     let handle = io.handle().clone();
     let (tx, done) = mpsc::channel();
@@ -1716,7 +1716,7 @@ fn connect_refuses_a_config_validate_refuses() {
         .enable_all()
         .build()
         .unwrap();
-    let clock = SyncTestClock::frozen();
+    let clock = TestClock::frozen();
     let given = SyncClock::new(Arc::clone(&clock) as _);
     let handle = io.handle().clone();
     let (tx, done) = mpsc::channel();
@@ -4161,7 +4161,7 @@ fn off_runtime<T: Send>(f: impl FnOnce() -> T + Send) -> T {
 /// and the next is armed a period later.
 #[tokio::test(start_paused = true)]
 async fn the_renewal_tick_runs_on_the_injected_clock() {
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let base = clock.now();
     let period = MINUTE / 3;
     // Tokio time moves before the feed starts, so a tick armed from tokio
@@ -5581,7 +5581,7 @@ fn within_step(delay: Duration, step: Duration) -> bool {
 
 /// The one deadline armed on `clock` in the jitter window of a `step` wait
 /// from `from`, once it is armed.
-async fn retry_deadline(clock: &TestClock, from: Instant, step: Duration) -> Instant {
+async fn retry_deadline(clock: &IoTestClock, from: Instant, step: Duration) -> Instant {
     let armed = || {
         clock
             .slept_until()
@@ -5597,7 +5597,7 @@ async fn retry_deadline(clock: &TestClock, from: Instant, step: Duration) -> Ins
 
 /// Steps `clock` through one retry per step of `steps` from `from`, and
 /// returns each retry's wait.
-async fn step_through_retries(clock: &TestClock, from: Instant, steps: &[u64]) -> Vec<Duration> {
+async fn step_through_retries(clock: &IoTestClock, from: Instant, steps: &[u64]) -> Vec<Duration> {
     let mut now = from;
     let mut waits = Vec::new();
     for &step in steps {
@@ -5757,7 +5757,7 @@ async fn a_failing_publish_backs_off_from_200ms_to_5s_for_each_batch() {
 async fn seven_failed_settles() -> (
     SqsFeed,
     Arc<ScriptedQueue>,
-    Arc<TestClock>,
+    Arc<IoTestClock>,
     Delivery,
     (Instant, Instant, Vec<Duration>),
 ) {
@@ -5871,7 +5871,7 @@ async fn a_second_settle_retry_is_given_up_by_its_doubled_step() {
 #[test]
 fn a_settle_retry_past_the_instant_range_is_given_up() {
     let ms = Duration::from_millis;
-    let now = TestClock::frozen().now();
+    let now = IoTestClock::frozen().now();
     assert_eq!(retry_at(now, Duration::MAX, now + ms(1000)), None);
     assert_eq!(retry_at(now, ms(200), now + ms(200)), None);
     assert_eq!(retry_at(now, ms(200), now + ms(201)), Some(now + ms(200)));

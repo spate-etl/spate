@@ -12,7 +12,7 @@
 //! depend on them.
 
 use object_store::ObjectStoreExt as _;
-use spate_core::clock::TestClock as StopClock;
+use spate_core::clock::TestClock;
 use spate_core::config::{ConfigError, FeedSection, PipelineConfig};
 use spate_core::error::ConnectError;
 use spate_core::feed::{
@@ -279,7 +279,7 @@ pub fn launch_customized<F: Feed + 'static>(
     pre: impl FnOnce(&SinkScript),
     customize: impl FnOnce(S3Source) -> S3Source,
     checkpoint: &str,
-    stop_clock: Option<Arc<StopClock>>,
+    stop_clock: Option<Arc<TestClock>>,
 ) -> Worker<F> {
     launch_framed(
         connect,
@@ -311,7 +311,7 @@ pub fn launch_framed<F: Feed + 'static>(
     framer: impl Fn() -> Box<dyn RecordFramer> + Send + Sync + 'static,
     customize: impl FnOnce(S3Source) -> S3Source,
     checkpoint: &str,
-    stop_clock: Option<Arc<StopClock>>,
+    stop_clock: Option<Arc<TestClock>>,
 ) -> Worker<F> {
     let yaml = pipeline_yaml(source_yaml, feed_section, checkpoint);
     let mut config = PipelineConfig::from_str(&yaml).unwrap();

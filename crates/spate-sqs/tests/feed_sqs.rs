@@ -13,8 +13,8 @@
 //! so a unit that arrives at the end of a poll still has 2 s above the
 //! threshold under which the feed drops it unseen.
 
-use spate_core::clock::TestClock as StopClock;
-use spate_core::clock::tokio::TestClock;
+use spate_core::clock::TestClock;
+use spate_core::clock::tokio::TestClock as IoTestClock;
 use spate_core::config::{FeedSection, PipelineConfig};
 use spate_core::error::{ConnectError, ConnectErrorKind};
 use spate_core::feed::{Feed, STOP_RESERVE, Unit, wake_channel};
@@ -120,7 +120,7 @@ fn launch_stopping(
     data: &Path,
     source_extra: &str,
     feed_section: &str,
-    clock: &Arc<StopClock>,
+    clock: &Arc<TestClock>,
     pre: impl FnOnce(&SinkScript),
 ) -> Worker {
     launch_customized(
@@ -150,7 +150,7 @@ fn launch_customized(
     pre: impl FnOnce(&SinkScript),
     customize: impl FnOnce(S3Source) -> S3Source,
     checkpoint: &str,
-    stop_clock: Option<Arc<StopClock>>,
+    stop_clock: Option<Arc<TestClock>>,
 ) -> Worker {
     spate_test_s3_feed::launch_customized(
         |section, io| {
@@ -380,7 +380,7 @@ fn a_stopping_worker_finishes_units_inside_the_drain_deadline() {
     let dir = tempfile::tempdir().unwrap();
     let data = data_dir(&dir);
     let (unit, rows) = two_range_unit(&data, "f");
-    let clock = StopClock::frozen();
+    let clock = TestClock::frozen();
     let worker = launch_stopping(
         &data,
         TWO_RANGES,
@@ -434,7 +434,7 @@ fn a_stopping_worker_hands_back_what_it_still_holds_at_once() {
     let section = feed_yaml(&mq, &url, Duration::from_secs(300), "");
     // One unit held, so A has no receive in flight to take the unit back.
     let held_one = feed_yaml(&mq, &url, Duration::from_secs(300), "  units_held: 1\n");
-    let clock = StopClock::frozen();
+    let clock = TestClock::frozen();
     let a = launch_stopping(&data, TWO_RANGES, &held_one, &clock, |sink| {
         sink.enqueue_global(WriteOutcome::ok().held());
     });
@@ -486,7 +486,7 @@ fn a_unit_a_stopping_worker_receives_again_is_handed_back_again() {
     let data = data_dir(&dir);
     let (unit, rows) = two_range_unit(&data, "a");
     let section = feed_yaml(&mq, &url, Duration::from_secs(300), "  units_held: 4\n");
-    let clock = StopClock::frozen();
+    let clock = TestClock::frozen();
     // A holds room past the unit's two lanes, so its 20 s receive is in
     // flight when it hands the unit back, and no other worker is receiving.
     let a = launch_stopping(&data, TWO_RANGES, &section, &clock, |sink| {
@@ -540,7 +540,7 @@ fn the_hand_back_and_sink_drain_finish_inside_the_drain_timeout() {
     let data = data_dir(&dir);
     let finished = stage(&data, "f.ndjson", &recs("f", 1));
     let (unfinished, _) = two_range_unit(&data, "u");
-    let clock = StopClock::frozen();
+    let clock = TestClock::frozen();
     let worker = launch_stopping(
         &data,
         TWO_RANGES,
@@ -803,7 +803,7 @@ fn list_once(data: &Path, feed_section: &str) {
 }
 
 /// Launch a bounded worker whose end check runs on `clock`.
-fn launch_bounded(data: &Path, feed_section: &str, clock: &Arc<TestClock>) -> Worker {
+fn launch_bounded(data: &Path, feed_section: &str, clock: &Arc<IoTestClock>) -> Worker {
     let clock = Arc::clone(clock);
     launch_customized(
         data,
@@ -826,7 +826,7 @@ fn wait_for_reads(worker: &Worker, n: usize) {
 
 /// Advance `steps` steps, waiting after each for one more depth read, from
 /// `reads` already taken. Returns the count.
-fn step_reads(worker: &Worker, clock: &TestClock, mut reads: usize, steps: usize) -> usize {
+fn step_reads(worker: &Worker, clock: &IoTestClock, mut reads: usize, steps: usize) -> usize {
     for _ in 0..steps {
         clock.advance(STEP);
         reads += 1;
@@ -844,7 +844,7 @@ fn running(worker: &Worker) -> bool {
 /// run hands its report out once, so this keeps it.
 fn step_or_exit(
     worker: &Worker,
-    clock: &TestClock,
+    clock: &IoTestClock,
     reads: usize,
 ) -> Option<spate_core::pipeline::ExitReport> {
     clock.advance(STEP);
@@ -877,7 +877,7 @@ fn a_bounded_job_waits_for_the_end_marker() {
     let marker = std::fs::read(&end).expect("the lister wrote the end marker");
     std::fs::remove_file(&end).unwrap();
 
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let worker = launch_bounded(&data, &section, &clock);
     wait_for_value(
         DEADLINE,
@@ -930,7 +930,7 @@ fn a_dead_lettered_unit_ends_the_job_stalled() {
     // The unit now names an object that is gone, so every read fails it.
     std::fs::remove_file(data.join("gone.ndjson")).unwrap();
 
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let worker = launch_bounded(&data, &section, &clock);
     let dead = format!("{}-dlq", path_of(&url));
     wait_for_value(
@@ -998,7 +998,7 @@ fn an_idle_worker_reads_a_unit_redelivered_after_its_owner_dies() {
     });
     owner.abandon();
 
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let worker = launch_bounded(&data, &section, &clock);
     wait_for_reads(&worker, 2);
     let reads = step_reads(&worker, &clock, 2, STEPS);
@@ -1042,7 +1042,7 @@ fn a_delayed_unit_keeps_the_job_running() {
     mq.send_delayed(path_of(&url), "later", Duration::from_secs(900))
         .unwrap();
 
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let worker = launch_bounded(&data, &section, &clock);
     wait_for_reads(&worker, 2);
     step_reads(&worker, &clock, 2, STEPS + 2);

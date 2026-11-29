@@ -483,11 +483,11 @@ impl Offsets for Brokers {
             let code = error.rdkafka_error_code();
             let text = code.and_then(|code| self.consumer.context().take_error(code));
             // The error callback has logged the event already.
-            let reason =
-                crate::error::poll_reason("the depth reader's poll", &error, text.as_deref());
-            Some((
-                crate::error::classify_poll_error(&error, true, text.as_deref()),
-                FeedError::new(FeedErrorKind::Fatal, reason).with_source(error),
+            Some(crate::error::poll_feed_error(
+                "the depth reader's poll",
+                &error,
+                true,
+                text.as_deref(),
             ))
         })
     }

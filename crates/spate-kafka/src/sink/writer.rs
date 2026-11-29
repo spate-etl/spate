@@ -290,10 +290,7 @@ impl ShardWriter for KafkaWriter {
         if let Some(first) = inflight.first_error() {
             return Err(report_error(
                 first.rdkafka_error_code(),
-                &format!(
-                    "{} of {total} delivery reports failed, the first with this error",
-                    inflight.failed()
-                ),
+                &format!("{} of {total} delivery reports failed", inflight.failed()),
                 self.rejection(endpoint),
             )
             .with_source(first.clone()));
@@ -497,8 +494,7 @@ mod tests {
         let rejection = ctx.rejection_within(Duration::from_secs(75));
 
         for reason in [
-            "1 of 1 delivery reports failed; first: Message production error: MessageTimedOut \
-             (Local: Message timed out)",
+            "1 of 1 delivery reports failed",
             "delivery reports missing past the deadline (1s + 5s grace)",
         ] {
             let timed_out = Some(RDKafkaErrorCode::MessageTimedOut);

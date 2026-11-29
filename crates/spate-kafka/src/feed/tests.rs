@@ -929,6 +929,10 @@ fn a_fatal_producer_error_latches_the_feed_with_its_cause() {
             "{}",
             err.reason()
         );
+        assert!(
+            spate_core::error::find_source::<KafkaError>(&err).is_some(),
+            "{code:?}: {err:?}"
+        );
     }
     let publisher = idle_publisher();
     report_error(

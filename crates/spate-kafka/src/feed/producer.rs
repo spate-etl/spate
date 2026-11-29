@@ -6,6 +6,7 @@ use super::write::{Failure, Write};
 use crate::client::{Hooks, ProducerHooks, SpateContext, log_error};
 use rdkafka::message::DeliveryResult;
 use rdkafka::statistics::Statistics;
+use spate_core::feed::{FeedError, FeedErrorKind};
 use std::sync::Arc;
 
 /// The context the feed's producer runs under.
@@ -37,13 +38,22 @@ impl Hooks for FeedProducerHooks {
         log_error(&error, reason, instance);
         match error.rdkafka_error_code() {
             Some(code) if crate::error::ends_idempotent_producer(code) => {
-                self.core
-                    .latch(&format!("the feed's producer stopped: {reason}"));
+                self.core.latch_error(
+                    FeedError::new(
+                        FeedErrorKind::Fatal,
+                        format!("the feed's producer stopped: {reason}"),
+                    )
+                    .with_source(error),
+                );
             }
             Some(code) if crate::error::rejection(code, reason) => {
-                self.core.latch(&format!(
-                    "the client's credential or TLS handshake was rejected: {reason}"
-                ));
+                self.core.latch_error(
+                    FeedError::new(
+                        FeedErrorKind::Fatal,
+                        format!("the client's credential or TLS handshake was rejected: {reason}"),
+                    )
+                    .with_source(error),
+                );
             }
             _ => {}
         }

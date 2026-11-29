@@ -346,7 +346,7 @@ When the code allows more than one outcome, accept each one it allows.
 A test that asserts one of them fails whenever the other happens.
 
 With `topic.metadata.propagation.max.ms` below the sink's delivery timeout, a write to a missing topic fails as `Fatal` or as `Retryable`, depending on when librdkafka's metadata answer arrives.
-The sink test in [`spate-kafka/tests/sink_mock_cluster.rs`](repo:crates/spate-kafka/tests/sink_mock_cluster.rs) accepts both and checks the reason that goes with each:
+The sink test in [`spate-kafka/tests/sink_mock_cluster.rs`](repo:crates/spate-kafka/tests/sink_mock_cluster.rs) accepts both and checks the text that goes with each:
 
 ```rust
 let first = write().await;
@@ -355,7 +355,10 @@ let hint = match first.class() {
     ErrorClass::Retryable => "Unknown topic",
     other => panic!("first: {other:?}: {first}"),
 };
-assert!(first.reason().contains(hint), "first: {first}");
+assert!(
+    spate_core::error::chain(&first).contains(hint),
+    "first: {first}"
+);
 ```
 
 A child process can exit before the test writes to it.

@@ -295,7 +295,10 @@ async fn a_write_to_a_missing_topic_fails() {
         ErrorClass::Retryable => "Unknown topic",
         other => panic!("first: {other:?}: {first}"),
     };
-    assert!(first.reason().contains(hint), "first: {first}");
+    assert!(
+        spate_core::error::chain(&first).contains(hint),
+        "first: {first}"
+    );
     assert!(
         spate_core::error::find_source::<rdkafka::error::KafkaError>(&first).is_some(),
         "{first:?}"

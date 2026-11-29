@@ -45,7 +45,6 @@ use rdkafka::{Offset, TopicPartitionList};
 use serde::{Deserialize, Serialize};
 use spate_core::error::ConnectError;
 use spate_core::error::ErrorClass;
-use spate_core::feed::{FeedError, FeedErrorKind};
 use spate_core::hash::FastMap;
 use spate_core::task::{ThreadHandle, spawn_thread};
 use std::num::NonZeroU32;
@@ -502,18 +501,19 @@ impl Follower {
     fn on_error(&self, error: &KafkaError) {
         let code = error.rdkafka_error_code();
         let text = code.and_then(|code| self.consumer.context().take_error(code));
-        let reason =
-            crate::error::poll_reason("the attempt follower's poll", error, text.as_deref());
-        match crate::error::classify_poll_error(error, true, text.as_deref()) {
-            ErrorClass::Fatal => {
-                self.core.latch_error(
-                    FeedError::new(FeedErrorKind::Fatal, reason).with_source(error.clone()),
-                );
-            }
-            _ => tracing::warn!(
-                error = %format_args!("{reason}: {}", spate_core::error::chain(error)),
+        let (class, failed) = crate::error::poll_feed_error(
+            "the attempt follower's poll",
+            error,
+            true,
+            text.as_deref(),
+        );
+        if class == ErrorClass::Fatal {
+            self.core.latch_error(failed);
+        } else {
+            tracing::warn!(
+                error = %format_args!("{}: {}", failed.reason(), spate_core::error::chain(error)),
                 "the attempt follower's poll failed"
-            ),
+            );
         }
     }
 }

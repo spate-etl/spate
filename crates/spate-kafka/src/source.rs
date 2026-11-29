@@ -380,9 +380,11 @@ pub struct KafkaSource {
     /// assignment, and from every later loss of the last one. The deadline is
     /// measured from `since`; an accepted assignment, empty or not, clears it.
     assignment_wait: Option<AssignmentWait>,
-    /// The latest consumer poll error other than `AllBrokersDown`, timed
-    /// from its arrival, for the deadline error to name. Cleared with
-    /// `assignment_wait` by an accepted assignment.
+    /// The latest consumer error, timed from its arrival, for the deadline
+    /// error to name: a poll error other than `AllBrokersDown`, a start
+    /// position that could not be settled, or a rebalance error that gave up
+    /// every partition. Cleared with `assignment_wait` by an accepted
+    /// assignment.
     last_consumer_error: Option<(Stopwatch, SourceError)>,
     /// Messages that leaked onto a main queue and were rewound.
     main_queue_rewinds: u64,
@@ -5906,6 +5908,20 @@ mod tests {
             assert_eq!(source.after_drain, None);
         }
 
+        /// A start position that could not be settled after the first
+        /// assignment is the last consumer error, which the deadline error
+        /// after a lost assignment carries as its source.
+        #[test]
+        fn a_start_retry_after_the_first_assignment_is_the_last_consumer_error() {
+            let (mut source, _clock) = opened_unassigned(latest_config(), 1);
+            source.saw_first_assignment = true;
+            let offers = vec![(0, tpl_of(&[0]))];
+            let reason = SourceError::retryable("committing a start offset");
+            let _ = source.retry_starts(offers, &[0], false, &reason);
+            let last = source.last_consumer_error.as_ref().map(|(_, e)| e.reason());
+            assert_eq!(last, Some("committing a start offset"));
+        }
+
         /// A committed-offset lookup that fails for one partition holds the offer
         /// under `latest`, since leaving it to librdkafka would start the
         /// partition at its end. `earliest` leaves it to librdkafka.
@@ -7477,6 +7493,37 @@ mod tests {
                 .as_ref()
                 .expect("the release arms it");
             assert_eq!(wait.cause.as_deref(), Some("a revocation"));
+        }
+
+        /// A rebalance error that gives up every partition is the last
+        /// consumer error, so the deadline error carries its code as the
+        /// source.
+        #[test]
+        fn a_rebalance_error_is_the_deadline_errors_source() {
+            let mut cfg = test_config();
+            cfg.assignment_timeout = Duration::from_secs(300);
+            let mut source = opened_source_with(cfg, &[]);
+            let clock = freeze(&mut source);
+            push_error(&source, RDKafkaErrorCode::RebalanceInProgress);
+            let first = source.poll_events(Duration::ZERO);
+            assert!(first.is_err(), "{first:?}");
+            clock.advance(Duration::from_secs(301));
+            match source.poll_events(Duration::ZERO) {
+                Err(e) => {
+                    let shown = spate_core::error::chain(&e);
+                    assert_eq!(e.class(), ErrorClass::Fatal, "{shown}");
+                    assert!(
+                        shown.contains("; last consumer error 301s ago: "),
+                        "{shown}"
+                    );
+                    assert_eq!(
+                        spate_core::error::find_source::<RDKafkaErrorCode>(&e),
+                        Some(&RDKafkaErrorCode::RebalanceInProgress),
+                        "{shown}"
+                    );
+                }
+                other => panic!("expected the deadline error, got {other:?}"),
+            }
         }
 
         /// An assignment clears the deadline and the recorded consumer error

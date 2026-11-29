@@ -13,6 +13,7 @@
 
 use rdkafka::error::{KafkaError, RDKafkaErrorCode};
 use spate_core::error::{ErrorClass, SourceError, TLS_REJECTION_ALERTS};
+use spate_core::feed::{FeedError, FeedErrorKind};
 
 /// Render a client-creation error without any rejected property value.
 ///
@@ -240,6 +241,26 @@ pub(crate) fn poll_error(
         poll_reason(prefix, err, text),
     )
     .with_source(err.clone())
+}
+
+/// The feed error for a consumer poll error, with the class
+/// [`classify_poll_error`] gives it: `Fatal` for a fatal class and
+/// `Retryable` otherwise, the reason [`poll_reason`] writes, and the error as
+/// its source.
+pub(crate) fn poll_feed_error(
+    prefix: &str,
+    err: &KafkaError,
+    after_startup: bool,
+    text: Option<&str>,
+) -> (ErrorClass, FeedError) {
+    let class = classify_poll_error(err, after_startup, text);
+    let kind = if class == ErrorClass::Fatal {
+        FeedErrorKind::Fatal
+    } else {
+        FeedErrorKind::Retryable
+    };
+    let error = FeedError::new(kind, poll_reason(prefix, err, text)).with_source(err.clone());
+    (class, error)
 }
 
 /// Classify a [`KafkaError`] returned by a consumer/queue poll, defaulting to

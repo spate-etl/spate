@@ -490,19 +490,16 @@ impl Driver {
     fn on_error(&self, error: &KafkaError) {
         let code = error.rdkafka_error_code();
         let text = code.and_then(|code| self.consumer.context().take_error(code));
-        let reason = crate::error::poll_reason("consumer poll", error, text.as_deref());
-        match crate::error::classify_poll_error(error, self.assigned_once, text.as_deref()) {
-            ErrorClass::Fatal => {
-                self.core.latch_error(
-                    FeedError::new(FeedErrorKind::Fatal, reason).with_source(error.clone()),
-                );
-            }
-            _ => {
-                let mut st = self.core.lock();
-                st.signal.fail_soon(
-                    FeedError::new(FeedErrorKind::Retryable, reason).with_source(error.clone()),
-                );
-            }
+        let (class, failed) = crate::error::poll_feed_error(
+            "consumer poll",
+            error,
+            self.assigned_once,
+            text.as_deref(),
+        );
+        if class == ErrorClass::Fatal {
+            self.core.latch_error(failed);
+        } else {
+            self.core.lock().signal.fail_soon(failed);
         }
     }
 

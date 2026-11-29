@@ -1042,6 +1042,7 @@ mod tests {
             result.lock().unwrap().take(),
             Some(Err(SourceErrorKind::Fatal))
         );
+        assert_eq!(script.shared.lock().parked_polls, 0);
         t.join().unwrap();
     }
 
@@ -1072,6 +1073,7 @@ mod tests {
             result.lock().unwrap().take(),
             Some(Err(SourceErrorKind::Fatal))
         );
+        assert_eq!(script.shared.lock().parked_event_polls, 0);
         t.join().unwrap();
     }
 }

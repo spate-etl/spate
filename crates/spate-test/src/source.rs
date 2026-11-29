@@ -598,6 +598,13 @@ mod tests {
     }
 
     #[test]
+    fn wait_committed_returns_once_a_commit_reaches_the_target() {
+        let (mut source, script) = opened();
+        source.commit(&[(PartitionId(0), 3)]).unwrap();
+        script.wait_committed(Duration::ZERO, PartitionId(0), 3);
+    }
+
+    #[test]
     #[should_panic(expected = "the revoked lanes to drain")]
     fn a_drain_probe_panics_at_its_bound_while_a_lane_is_out() {
         let (_source, script) = opened();

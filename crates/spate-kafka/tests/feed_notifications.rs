@@ -36,7 +36,7 @@ const BUCKET: &str = "notified";
 #[test]
 #[ignore = "requires Docker"]
 fn a_key_with_reserved_and_non_ascii_bytes_reads_its_object() {
-    let n = notifying();
+    let n = Notifying::start();
     let rows = recs("notified", 5);
     n.put(
         &Path::parse("dir/é x#y[1]%.ndjson").unwrap(),
@@ -72,7 +72,7 @@ fn a_key_with_reserved_and_non_ascii_bytes_reads_its_object() {
 #[test]
 #[ignore = "requires Docker"]
 fn an_object_overwritten_before_its_read_is_read_at_its_new_etag() {
-    let n = notifying();
+    let n = Notifying::start();
     let first = recs("first", 3);
     let second = recs("second", 5);
     let path = Path::parse("dir/over+written c%25.ndjson").unwrap();
@@ -135,7 +135,7 @@ fn an_object_overwritten_before_its_read_is_read_at_its_new_etag() {
 #[test]
 #[ignore = "requires Docker"]
 fn every_notified_key_reads_its_own_object() {
-    let n = notifying();
+    let n = Notifying::start();
     let keys = [
         "p/a space.ndjson",
         "p/a+b c%25.ndjson",
@@ -250,7 +250,7 @@ fn every_notified_key_reads_its_own_object() {
 #[test]
 #[ignore = "requires Docker"]
 fn a_multipart_object_is_announced_at_its_stored_size_and_read() {
-    let n = notifying();
+    let n = Notifying::start();
     let path = Path::parse("multi/parts.ndjson").unwrap();
     // Large rows keep the object over one 5 MiB part with few records for
     // the sink to write.
@@ -470,6 +470,47 @@ impl std::ops::Deref for Reading {
 }
 
 impl Notifying {
+    /// Starts the broker and the selected store in its network namespace, with
+    /// [`BUCKET`] sending its notifications to the work topic. The broker maps
+    /// the store's port: the store reaches the broker on the listener it
+    /// advertises to other containers.
+    fn start() -> Notifying {
+        let store = Store::selected().expect("the selected S3 lane");
+        let kafka = SingleBroker::start(
+            KafkaBroker::selected()
+                .with_mapped_port(0, KAFKA_PORT)
+                .with_mapped_port(0, store.container_port().tcp()),
+        )
+        .expect("start kafka container");
+        let brokers = kafka.bootstrap().to_owned();
+        let s3_port = kafka
+            .container()
+            .get_host_port_ipv4(store.container_port())
+            .expect("S3 port");
+        create_topics(&brokers);
+        let s3 = S3Store::start_notifying(kafka.container().id(), s3_port, WORK)
+            .expect("start the S3 store");
+        s3.create_bucket(BUCKET).expect("create bucket");
+        // A store's refusal reaches the caller: a bucket that does not exist has
+        // no notification configuration to set.
+        let refused = s3.put_bucket_notification("absent");
+        assert!(refused.is_err(), "{refused:?}");
+        s3.put_bucket_notification(BUCKET)
+            .expect("configure notifications");
+        let client = s3.client_builder(BUCKET).build().expect("S3 client");
+        let io = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        Notifying {
+            s3,
+            client,
+            io,
+            brokers,
+            _kafka: kafka,
+        }
+    }
+
     /// Writes `rows`, one per line, at `path` with `options`.
     fn put(&self, path: &Path, rows: &[String], options: PutOptions) {
         let mut body = Vec::new();
@@ -496,46 +537,5 @@ impl Notifying {
             |_| {},
         );
         Reading { worker, group }
-    }
-}
-
-/// Starts the broker and the selected store in its network namespace, with
-/// [`BUCKET`] sending its notifications to the work topic. The broker maps
-/// the store's port: the store reaches the broker on the listener it
-/// advertises to other containers.
-fn notifying() -> Notifying {
-    let store = Store::selected().expect("the selected S3 lane");
-    let kafka = SingleBroker::start(
-        KafkaBroker::selected()
-            .with_mapped_port(0, KAFKA_PORT)
-            .with_mapped_port(0, store.container_port().tcp()),
-    )
-    .expect("start kafka container");
-    let brokers = kafka.bootstrap().to_owned();
-    let s3_port = kafka
-        .container()
-        .get_host_port_ipv4(store.container_port())
-        .expect("S3 port");
-    create_topics(&brokers);
-    let s3 = S3Store::start_notifying(kafka.container().id(), s3_port, WORK)
-        .expect("start the S3 store");
-    s3.create_bucket(BUCKET).expect("create bucket");
-    // A store's refusal reaches the caller: a bucket that does not exist has
-    // no notification configuration to set.
-    let refused = s3.put_bucket_notification("absent");
-    assert!(refused.is_err(), "{refused:?}");
-    s3.put_bucket_notification(BUCKET)
-        .expect("configure notifications");
-    let client = s3.client_builder(BUCKET).build().expect("S3 client");
-    let io = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    Notifying {
-        s3,
-        client,
-        io,
-        brokers,
-        _kafka: kafka,
     }
 }

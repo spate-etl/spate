@@ -15,7 +15,7 @@ use super::*;
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn insert_alone_reaches_system_columns() {
-    let srv = bare_server("admin-secret").await;
+    let srv = Server::start_bare("admin-secret").await;
     for ddl in [
         "CREATE TABLE orders (id UInt64, name String, amount Nullable(Float64)) \
          ENGINE = MergeTree ORDER BY id \
@@ -87,7 +87,7 @@ async fn insert_alone_reaches_system_columns() {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn distributed_check_sees_the_table_through_a_grant_on_it() {
-    let srv = bare_server("admin-secret").await;
+    let srv = Server::start_bare("admin-secret").await;
     let cluster = single_shard_cluster(&srv.admin).await;
 
     let mut ddl = vec![
@@ -195,7 +195,7 @@ distributed_check:
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn insert_alone_passes_the_settings_check() {
-    let srv = bare_server("admin-secret").await;
+    let srv = Server::start_bare("admin-secret").await;
     for ddl in [
         "CREATE TABLE orders (id UInt64, name String, amount Nullable(Float64)) \
          ENGINE = MergeTree ORDER BY id",

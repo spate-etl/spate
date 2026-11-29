@@ -5,7 +5,7 @@ use super::*;
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn schema_validation_startup_scenarios() {
-    let srv = server().await; // creates `orders`
+    let srv = Server::start().await; // creates `orders`
     for ddl in [
         "CREATE TABLE mat (id UInt64, twice UInt64 MATERIALIZED id * 2, al UInt64 ALIAS id) \
          ENGINE = MergeTree ORDER BY id",
@@ -84,7 +84,7 @@ async fn schema_validation_startup_scenarios() {
 async fn schema_validation_first_record_scenarios() {
     use spate_core::error::{ErrorClass, SinkError};
 
-    let srv = server().await; // `orders` (id UInt64, name String, amount Nullable(Float64))
+    let srv = Server::start().await; // `orders` (id UInt64, name String, amount Nullable(Float64))
     for ddl in [
         "CREATE TABLE dt_col (id UInt64, x DateTime) ENGINE = MergeTree ORDER BY id",
         "CREATE TABLE plain_s (id UInt64, s String) ENGINE = MergeTree ORDER BY id",

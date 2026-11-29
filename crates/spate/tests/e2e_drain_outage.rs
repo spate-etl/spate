@@ -45,7 +45,7 @@ const EXIT_BOUND: Duration = Duration::from_secs(60);
 #[test]
 #[ignore = "requires Docker"]
 fn shutdown_during_a_sink_outage_still_exits_at_its_deadline() {
-    let h = Harness::up();
+    let h = Harness::start();
     let mut params = PipelineParams::defaults("e2e-drain-outage");
     // One permit per shard, small batches and queues: the outage saturates the
     // in-flight window within a batch or two instead of depending on volume.

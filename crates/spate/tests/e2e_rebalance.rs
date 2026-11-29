@@ -28,7 +28,7 @@ use support::*;
     reason = "the test joins the intruder thread"
 )]
 fn rebalance_under_load_preserves_every_record() {
-    let h = Harness::up();
+    let h = Harness::start();
     let mut params = PipelineParams::defaults("e2e-rebalance");
     // Two consumers in the pipeline, so the intruder's join and leave each
     // revoke both of them at once.

@@ -37,6 +37,50 @@ struct Server {
     admin: clickhouse::Client,
 }
 
+impl Server {
+    /// [`Self::start_bare`] with `orders` already created.
+    async fn start() -> Server {
+        let srv = Self::start_bare(SERVER_PASSWORD).await;
+        srv.admin
+            .query(
+                "CREATE TABLE orders (id UInt64, name String, amount Nullable(Float64)) \
+                 ENGINE = MergeTree ORDER BY id \
+                 SETTINGS non_replicated_deduplication_window = 100",
+            )
+            .execute()
+            .await
+            .expect("create table");
+        srv
+    }
+
+    /// A server on the lane [`lane_image`] selects, with no tables created.
+    ///
+    /// `default` holds `access_management`, which the image otherwise withholds,
+    /// so a test can mint a restricted user and check what that user can reach.
+    async fn start_bare(password: &str) -> Server {
+        let (name, tag) = lane_image();
+        let container = started_only(
+            ClickHouse::default()
+                .with_name(name)
+                .with_tag(tag)
+                .with_env_var("CLICKHOUSE_USER", "default")
+                .with_env_var("CLICKHOUSE_PASSWORD", password)
+                .with_env_var("CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT", "1"),
+        )
+        .start()
+        .await
+        .expect("start clickhouse");
+        let (url, admin) = answering(&container, password, "clickhouse")
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        Server {
+            _container: container,
+            url,
+            admin,
+        }
+    }
+}
+
 /// How long `docker start` itself gets. Readiness is not in here; the
 /// fixtures wait for that in [`answering`], which reports a server that exits
 /// or never answers with its exit code and output.
@@ -139,21 +183,6 @@ fn admin(url: &str, password: &str) -> clickhouse::Client {
         .with_url(url)
         .with_user("default")
         .with_password(password)
-}
-
-/// [`bare_server`] with `orders` already created.
-async fn server() -> Server {
-    let srv = bare_server(SERVER_PASSWORD).await;
-    srv.admin
-        .query(
-            "CREATE TABLE orders (id UInt64, name String, amount Nullable(Float64)) \
-             ENGINE = MergeTree ORDER BY id \
-             SETTINGS non_replicated_deduplication_window = 100",
-        )
-        .execute()
-        .await
-        .expect("create table");
-    srv
 }
 
 /// [`support::sealed_for`] under the sinks' default compression, which every
@@ -280,33 +309,6 @@ where
         n,
         token,
     ))
-}
-
-/// A server on the lane [`lane_image`] selects, with no tables created.
-///
-/// `default` holds `access_management`, which the image otherwise withholds,
-/// so a test can mint a restricted user and check what that user can reach.
-async fn bare_server(password: &str) -> Server {
-    let (name, tag) = lane_image();
-    let container = started_only(
-        ClickHouse::default()
-            .with_name(name)
-            .with_tag(tag)
-            .with_env_var("CLICKHOUSE_USER", "default")
-            .with_env_var("CLICKHOUSE_PASSWORD", password)
-            .with_env_var("CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT", "1"),
-    )
-    .start()
-    .await
-    .expect("start clickhouse");
-    let (url, admin) = answering(&container, password, "clickhouse")
-        .await
-        .unwrap_or_else(|e| panic!("{e}"));
-    Server {
-        _container: container,
-        url,
-        admin,
-    }
 }
 
 /// A single-shard cluster from the server's default `remote_servers`,

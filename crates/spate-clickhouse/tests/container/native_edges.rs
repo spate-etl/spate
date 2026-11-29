@@ -48,7 +48,7 @@ fn edge_row() -> EdgeRow {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn native_edge_case_columns_match_the_literal_row() {
-    let srv = bare_server("edges-secret").await;
+    let srv = Server::start_bare("edges-secret").await;
     srv.admin
         .query(DDL)
         .execute()

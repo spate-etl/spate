@@ -67,7 +67,7 @@ distributed_check:
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn server_hash_parity_holds_for_string_and_u64_keys() {
-    let srv = bare_server(PW).await;
+    let srv = Server::start_bare(PW).await;
 
     // `hex()` renders the 64-bit hash as 16 uppercase hex digits, which is
     // what `{:016X}` produces from our computed hash, so the two sides are
@@ -113,7 +113,7 @@ async fn server_hash_parity_holds_for_string_and_u64_keys() {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn distributed_check_passes_against_a_real_distributed_table() {
-    let srv = bare_server(PW).await;
+    let srv = Server::start_bare(PW).await;
     let cluster = single_shard_cluster(&srv.admin).await;
 
     srv.admin
@@ -147,7 +147,7 @@ async fn distributed_check_passes_against_a_real_distributed_table() {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn drifted_sharding_expression_fails_against_a_real_table() {
-    let srv = bare_server(PW).await;
+    let srv = Server::start_bare(PW).await;
     let cluster = single_shard_cluster(&srv.admin).await;
 
     srv.admin

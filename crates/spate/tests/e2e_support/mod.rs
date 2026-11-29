@@ -100,14 +100,14 @@ pub struct Harness {
 impl Harness {
     /// Start Kafka + ClickHouse + the stub schema registry. Slow on first
     /// use (image pulls); panics with context on any failure.
-    pub fn up() -> Self {
+    pub fn start() -> Self {
         let kafka = SingleBroker::start(KafkaBroker::selected().transactional())
             .unwrap_or_else(|e| panic!("{e}"));
         let brokers = kafka.bootstrap().to_owned();
         Self::around(Brokers::One(Box::new(kafka)), brokers, 1)
     }
 
-    /// [`Self::up`] with a three-node cluster of the selected broker. Waits
+    /// [`Self::start`] with a three-node cluster of the selected broker. Waits
     /// until a client sees all three nodes, since none of them is ready alone,
     /// and Redpanda's leader balancer is off.
     ///
@@ -117,7 +117,7 @@ impl Harness {
     /// with the node ids metadata last listed; when the balancer cannot be
     /// turned off, with rpk's output. On a panic while the cluster runs, the
     /// cluster also writes each node's state, health and log tail to stderr.
-    pub fn up_cluster() -> Self {
+    pub fn start_cluster() -> Self {
         let cluster = KafkaCluster::start(&spate_test::unique_name("e2e-kafka"))
             .unwrap_or_else(|e| panic!("{e}"));
         let brokers = cluster.bootstrap().to_owned();

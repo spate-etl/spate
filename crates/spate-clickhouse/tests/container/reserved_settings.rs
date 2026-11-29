@@ -17,7 +17,7 @@ fn reserved() -> Vec<&'static str> {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn no_setting_is_an_alias_of_a_reserved_one() {
-    let srv = bare_server("alias-secret").await;
+    let srv = Server::start_bare("alias-secret").await;
     let aliases: Vec<String> = srv
         .admin
         .query("SELECT name FROM system.settings WHERE has(?, alias_for)")
@@ -33,7 +33,7 @@ async fn no_setting_is_an_alias_of_a_reserved_one() {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn a_reserved_name_spelled_otherwise_is_an_unknown_setting() {
-    let srv = bare_server("case-secret").await;
+    let srv = Server::start_bare("case-secret").await;
     for name in reserved() {
         for spelling in [name.to_ascii_uppercase(), format!(" {name}")] {
             // A database that exists: 26.3 matches `database` in any case and

@@ -70,7 +70,7 @@ fn start_outage(h: &Harness, params: &PipelineParams) -> RunningPipeline {
 #[test]
 #[ignore = "requires Docker"]
 fn sink_outage_backpressures_and_loses_nothing() {
-    let h = Harness::up();
+    let h = Harness::start();
     let params = outage_params("e2e-outage");
     let total = TOTAL;
     let pipeline = start_outage(&h, &params);
@@ -132,7 +132,7 @@ fn sink_outage_backpressures_and_loses_nothing() {
 #[test]
 #[ignore = "requires Docker"]
 fn sink_outage_holds_pending_work_at_its_limit() {
-    let h = Harness::up();
+    let h = Harness::start();
     let mut params = outage_params("e2e-outage-limit");
     params.max_pending_batches = 4;
     // A chunk holds at least one row.

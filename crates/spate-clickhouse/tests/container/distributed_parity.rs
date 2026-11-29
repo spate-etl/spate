@@ -273,84 +273,88 @@ fn cluster_xml(pw: &str, h0: &str, h1: &str) -> String {
     )
 }
 
-/// Start one node on the selected lane: password auth, joined to `net` under
-/// the hostname `host`, with the cluster XML dropped into `config.d` before
-/// boot.
-async fn start_node(pw: &str, net: &str, host: &str, xml: &str) -> Node {
-    let (image, tag) = lane_image();
-    let container = started_only(
-        ClickHouse::default()
-            .with_name(image)
-            .with_tag(tag)
-            .with_env_var("CLICKHOUSE_USER", "default")
-            .with_env_var("CLICKHOUSE_PASSWORD", pw)
-            .with_network(net)
-            .with_container_name(host)
-            .with_copy_to(
-                "/etc/clickhouse-server/config.d/cluster.xml",
-                xml.as_bytes().to_vec(),
-            ),
-    )
-    .start()
-    .await
-    .unwrap_or_else(|e| panic!("start clickhouse node {host}: {e}"));
-    let (url, admin) = answering(&container, pw, host)
+impl Node {
+    /// Start one node on the selected lane: password auth, joined to `net` under
+    /// the hostname `host`, with the cluster XML dropped into `config.d` before
+    /// boot.
+    async fn start(pw: &str, net: &str, host: &str, xml: &str) -> Node {
+        let (image, tag) = lane_image();
+        let container = started_only(
+            ClickHouse::default()
+                .with_name(image)
+                .with_tag(tag)
+                .with_env_var("CLICKHOUSE_USER", "default")
+                .with_env_var("CLICKHOUSE_PASSWORD", pw)
+                .with_network(net)
+                .with_container_name(host)
+                .with_copy_to(
+                    "/etc/clickhouse-server/config.d/cluster.xml",
+                    xml.as_bytes().to_vec(),
+                ),
+        )
+        .start()
         .await
-        .unwrap_or_else(|e| panic!("{e}"));
-    Node {
-        _container: container,
-        url,
-        admin,
-        host: host.to_string(),
+        .unwrap_or_else(|e| panic!("start clickhouse node {host}: {e}"));
+        let (url, admin) = answering(&container, pw, host)
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        Node {
+            _container: container,
+            url,
+            admin,
+            host: host.to_string(),
+        }
     }
 }
 
-/// Bring up the two-node `parity` cluster and assert its topology resolves
-/// in config order before any real test runs.
-async fn two_node_cluster(pw: &str) -> Cluster {
-    let net = unique("spate-parity-net");
-    let h0 = unique("spate-ch0");
-    let h1 = unique("spate-ch1");
-    let xml = cluster_xml(pw, &h0, &h1);
+impl Cluster {
+    /// Bring up the two-node `parity` cluster and assert its topology resolves
+    /// in config order before any real test runs.
+    async fn start(pw: &str) -> Cluster {
+        let net = unique("spate-parity-net");
+        let h0 = unique("spate-ch0");
+        let h1 = unique("spate-ch1");
+        let xml = cluster_xml(pw, &h0, &h1);
 
-    // Node 0 also creates the shared network; node 1 joins it. Node 0 boots
-    // fine though h1 is not up yet; cluster hosts resolve lazily, only when
-    // a distributed query runs (after both are up and the cache is dropped).
-    let node0 = start_node(pw, &net, &h0, &xml).await;
-    let node1 = start_node(pw, &net, &h1, &xml).await;
-    let cluster = Cluster { node0, node1 };
+        // Node 0 also creates the shared network; node 1 joins it. Node 0 boots
+        // fine though h1 is not up yet; cluster hosts resolve lazily, only when
+        // a distributed query runs (after both are up and the cache is dropped).
+        let node0 = Node::start(pw, &net, &h0, &xml).await;
+        let node1 = Node::start(pw, &net, &h1, &xml).await;
+        let cluster = Cluster { node0, node1 };
 
-    for n in [&cluster.node0, &cluster.node1] {
-        n.admin
-            .query("SYSTEM DROP DNS CACHE")
-            .execute()
+        for n in [&cluster.node0, &cluster.node1] {
+            n.admin
+                .query("SYSTEM DROP DNS CACHE")
+                .execute()
+                .await
+                .expect("drop dns cache");
+        }
+
+        // Sanity: shard 1 == node 0's host, shard 2 == node 1's host. The whole
+        // parity story depends on this ordering (sink shard i == cluster
+        // shard_num i+1); if the fixture wired it backwards, every proof below
+        // would be meaningless.
+        let topology = cluster
+            .node0
+            .admin
+            .query(
+                "SELECT shard_num, host_name FROM system.clusters \
+                 WHERE cluster = 'parity' ORDER BY shard_num",
+            )
+            .fetch_all::<(u32, String)>()
             .await
-            .expect("drop dns cache");
+            .expect("cluster topology");
+        assert_eq!(
+            topology,
+            vec![
+                (1, cluster.node0.host.clone()),
+                (2, cluster.node1.host.clone()),
+            ],
+            "cluster `parity` must list the two shards in remote_servers order"
+        );
+        cluster
     }
-
-    // Sanity: shard 1 == node 0's host, shard 2 == node 1's host. The whole
-    // parity story depends on this ordering (sink shard i == cluster
-    // shard_num i+1); if the fixture wired it backwards, every proof below
-    // would be meaningless.
-    let topology = cluster
-        .node0
-        .admin
-        .query(
-            "SELECT shard_num, host_name FROM system.clusters \
-             WHERE cluster = 'parity' ORDER BY shard_num",
-        )
-        .fetch_all::<(u32, String)>()
-        .await
-        .expect("cluster topology");
-    assert_eq!(
-        topology,
-        vec![
-            (1, cluster.node0.host.clone()),
-            (2, cluster.node1.host.clone()),
-        ],
-        "cluster `parity` must list the two shards in remote_servers order"
-    );
-    cluster
 }
 
 /// Create `lines_local`/`lines_twin` on both nodes, and the two
@@ -615,7 +619,7 @@ async fn remote_subqueries(admin: &clickhouse::Client, initial_query_id: &str) -
 #[ignore = "requires Docker"]
 async fn distributed_insert_and_sink_place_rows_identically() {
     let pw = "parity-secret";
-    let c = two_node_cluster(pw).await;
+    let c = Cluster::start(pw).await;
     create_tables(&c).await;
 
     let (payloads, rows) = make_data(12, 3);
@@ -705,7 +709,7 @@ async fn distributed_insert_and_sink_place_rows_identically() {
 #[ignore = "requires Docker"]
 async fn select_on_sharding_key_queries_exactly_one_shard() {
     let pw = "pruning-secret";
-    let c = two_node_cluster(pw).await;
+    let c = Cluster::start(pw).await;
     create_tables(&c).await;
 
     // Populate via a synchronous distributed insert (both shards fill).
@@ -801,7 +805,7 @@ const WEIGHTED_CHECK: &str = "distributed_check:\n\
 #[ignore = "requires Docker"]
 async fn weighted_distributed_insert_and_sink_place_rows_identically() {
     let pw = "weighted-secret";
-    let c = two_node_cluster(pw).await;
+    let c = Cluster::start(pw).await;
     create_weighted_tables(&c).await;
 
     // The live cluster must report the weights the proof depends on.

@@ -41,7 +41,7 @@ pub use corpus::{fnv1a, pin};
 #[cfg(feature = "container")]
 pub use docker_name::docker_name;
 #[cfg(feature = "elasticmq")]
-pub use elasticmq::{ElasticMq, Message, QUERY_PORT};
+pub use elasticmq::{ElasticMq, QUERY_PORT, Received};
 pub use http::{http, http_with_body, http_with_headers};
 #[cfg(feature = "kafka-client")]
 pub use kafka::PartitionState;

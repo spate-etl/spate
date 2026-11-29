@@ -17,7 +17,7 @@ use rdkafka::admin::{NewTopic, TopicReplication};
 use rdkafka::consumer::Consumer as _;
 use rdkafka::producer::{BaseRecord, Producer as _};
 use spate_test_support::{
-    ElasticMq, KafkaBroker, Message, S3Store, SingleBroker, Store, consumer, create_topics,
+    ElasticMq, KafkaBroker, Received, S3Store, SingleBroker, Store, consumer, create_topics,
     docker_name, producer, send,
 };
 
@@ -190,7 +190,7 @@ fn elasticmq_sends_receives_and_deletes() {
 
     let received = elasticmq.receive_messages(&queue).unwrap();
     let [
-        Message {
+        Received {
             body: got,
             receipt_handle,
         },

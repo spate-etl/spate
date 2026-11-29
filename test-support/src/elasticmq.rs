@@ -22,7 +22,7 @@ const READY: Duration = Duration::from_secs(30);
 
 /// A message as a receive returned it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Message {
+pub struct Received {
     /// The body, unescaped.
     pub body: String,
     /// The handle that deletes this receipt of the message.
@@ -229,7 +229,7 @@ impl ElasticMq {
     ///
     /// Fails when the API refuses the call or a message lacks a body or a
     /// receipt handle.
-    pub fn receive_messages(&self, queue: &str) -> Result<Vec<Message>, String> {
+    pub fn receive_messages(&self, queue: &str) -> Result<Vec<Received>, String> {
         let reply = call(
             self.api,
             queue,
@@ -246,7 +246,7 @@ impl ElasticMq {
                 let body = element(message, "Body");
                 let handle = element(message, "ReceiptHandle");
                 match (body, handle) {
-                    (Some(body), Some(handle)) => Ok(Message {
+                    (Some(body), Some(handle)) => Ok(Received {
                         body: unescape(body),
                         receipt_handle: unescape(handle),
                     }),

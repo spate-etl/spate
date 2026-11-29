@@ -416,12 +416,12 @@ impl Follower {
         for partition in (0..=i32::MAX).take(partitions.get() as usize) {
             tpl.add_partition_offset(topic, partition, Offset::Beginning)
                 .map_err(|e| {
-                    ConnectError::refused(COMPONENT, format!("assigning `{topic}`: {e}"))
+                    ConnectError::refused(COMPONENT, format!("assigning `{topic}`")).with_source(e)
                 })?;
         }
-        consumer
-            .assign(&tpl)
-            .map_err(|e| ConnectError::refused(COMPONENT, format!("assigning `{topic}`: {e}")))?;
+        consumer.assign(&tpl).map_err(|e| {
+            ConnectError::refused(COMPONENT, format!("assigning `{topic}`")).with_source(e)
+        })?;
         let mut positions = Vec::with_capacity(partitions.get() as usize);
         for partition in (0..=i32::MAX).take(partitions.get() as usize) {
             let mut one = TopicPartitionList::new();
@@ -501,13 +501,19 @@ impl Follower {
     fn on_error(&self, error: &KafkaError) {
         let code = error.rdkafka_error_code();
         let text = code.and_then(|code| self.consumer.context().take_error(code));
-        let reason =
-            crate::error::poll_reason("the attempt follower's poll", error, text.as_deref());
-        match crate::error::classify_poll_error(error, true, text.as_deref()) {
-            ErrorClass::Fatal => {
-                self.core.latch(&reason);
-            }
-            _ => tracing::warn!(error = %reason, "the attempt follower's poll failed"),
+        let (class, failed) = crate::error::poll_feed_error(
+            "the attempt follower's poll",
+            error,
+            true,
+            text.as_deref(),
+        );
+        if class == ErrorClass::Fatal {
+            self.core.latch_error(failed);
+        } else {
+            tracing::warn!(
+                error = %format_args!("{}: {}", failed.reason(), spate_core::error::chain(error)),
+                "the attempt follower's poll failed"
+            );
         }
     }
 }
@@ -826,16 +832,15 @@ mod tests {
         follower.on_error(&KafkaError::MessageConsumption(C::BrokerTransportFailure));
         assert!(!follower.core.latched());
         follower.on_error(&KafkaError::MessageConsumption(C::TopicAuthorizationFailed));
-        let reason = follower
-            .core
-            .lock()
-            .signal
-            .latched()
-            .cloned()
-            .unwrap()
-            .reason()
-            .to_owned();
-        assert!(reason.contains("the attempt follower's poll"), "{reason}");
+        let latched = follower.core.lock().signal.latched().cloned().unwrap();
+        assert!(
+            latched.reason().contains("the attempt follower's poll"),
+            "{latched}"
+        );
+        assert_eq!(
+            spate_core::error::find_source::<KafkaError>(&latched),
+            Some(&KafkaError::MessageConsumption(C::TopicAuthorizationFailed))
+        );
     }
 
     /// Pins that `UnknownTopicOrPartition` from a poll latches the feed.

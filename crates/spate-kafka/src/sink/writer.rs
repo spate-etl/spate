@@ -260,8 +260,9 @@ impl ShardWriter for KafkaWriter {
                     Err((error, _returned)) => {
                         return Err(producer_error(
                             error.rdkafka_error_code(),
-                            &format!("produce to \"{}\" failed: {error}", self.topic),
-                        ));
+                            &format!("produce to \"{}\" failed", self.topic),
+                        )
+                        .with_source(error));
                     }
                 }
             }
@@ -286,15 +287,13 @@ impl ShardWriter for KafkaWriter {
                 self.rejection(endpoint),
             ));
         }
-        if let Some((code, reason)) = inflight.first_error() {
+        if let Some(first) = inflight.first_error() {
             return Err(report_error(
-                *code,
-                &format!(
-                    "{} of {total} delivery reports failed; first: {reason}",
-                    inflight.failed()
-                ),
+                first.rdkafka_error_code(),
+                &format!("{} of {total} delivery reports failed", inflight.failed()),
                 self.rejection(endpoint),
-            ));
+            )
+            .with_source(first.clone()));
         }
         Ok(())
     }
@@ -314,7 +313,7 @@ impl ShardWriter for KafkaWriter {
                 .client()
                 .fetch_metadata(Some(&topic), PROBE_TIMEOUT)
                 .map_err(|e| {
-                    producer_error(e.rdkafka_error_code(), &format!("metadata fetch: {e}"))
+                    producer_error(e.rdkafka_error_code(), "metadata fetch").with_source(e)
                 })?;
             let Some(meta) = metadata.topics().iter().find(|t| t.name() == topic) else {
                 return Err(SinkError::retryable(format!(
@@ -325,8 +324,9 @@ impl ShardWriter for KafkaWriter {
                 let code: RDKafkaErrorCode = err.into();
                 return Err(producer_error(
                     Some(code),
-                    &format!("topic \"{topic}\" metadata error: {code}"),
-                ));
+                    &format!("topic \"{topic}\" metadata error"),
+                )
+                .with_source(code));
             }
             if meta.partitions().is_empty() {
                 return Err(SinkError::retryable(format!(
@@ -337,9 +337,7 @@ impl ShardWriter for KafkaWriter {
         })
         .await;
         let outcome = outcome.unwrap_or_else(|join_error| {
-            Err(SinkError::retryable(format!(
-                "probe task failed: {join_error}"
-            )))
+            Err(SinkError::retryable("probe task failed").with_source(join_error))
         });
         match self.rejection(endpoint) {
             Some(rejection) => {
@@ -496,8 +494,7 @@ mod tests {
         let rejection = ctx.rejection_within(Duration::from_secs(75));
 
         for reason in [
-            "1 of 1 delivery reports failed; first: Message production error: MessageTimedOut \
-             (Local: Message timed out)",
+            "1 of 1 delivery reports failed",
             "delivery reports missing past the deadline (1s + 5s grace)",
         ] {
             let timed_out = Some(RDKafkaErrorCode::MessageTimedOut);

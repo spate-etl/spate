@@ -1108,8 +1108,8 @@ fn a_corrupt_batch_fails_the_lane() {
 
         let error = lane
             .poll(64, Duration::from_secs(5))
-            .expect_err("the next poll fails")
-            .to_string();
+            .expect_err("the next poll fails");
+        let error = spate_core::error::chain(&error);
         assert!(
             error.contains("(Fatal)") && error.contains("BadMessage"),
             "{error}"
@@ -1160,7 +1160,7 @@ fn a_skipped_v1_message_fails_the_lane() {
                 }
             }
             Ok(None) => {}
-            Err(e) => outcome = Some(e.to_string()),
+            Err(e) => outcome = Some(spate_core::error::chain(&e)),
         }
         outcome.is_some() || offsets.contains(&2)
     });
@@ -1237,8 +1237,8 @@ fn a_mid_batch_authorization_failure_fails_the_lane() {
 
         let error = lane
             .poll(64, Duration::from_secs(5))
-            .expect_err("the next poll fails")
-            .to_string();
+            .expect_err("the next poll fails");
+        let error = spate_core::error::chain(&error);
         assert!(
             error.contains("(Fatal)") && error.contains("TopicAuthorizationFailed"),
             "{error}"
@@ -3973,7 +3973,7 @@ fn a_dynamic_member_fenced_on_join_still_drops() {
             if let Err(e) = source.poll_events(Duration::from_millis(100))
                 && e.class() == ErrorClass::Fatal
             {
-                fatal = Some(e.to_string());
+                fatal = Some(spate_core::error::chain(&e));
             }
             fatal.is_some()
         });

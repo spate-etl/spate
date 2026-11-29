@@ -120,8 +120,8 @@ fn an_unreadable_batch_behind_the_fetcher_fails_the_lane() {
 
         match lanes[0].poll(64, Duration::from_secs(5)) {
             Err(e) if e.class() == ErrorClass::Fatal => {
-                assert!(e.reason().contains("MagicByte 3"), "{e}");
-                assert!(e.reason().contains("cannot read"), "{e}");
+                assert!(spate_core::error::chain(&e).contains("MagicByte 3"), "{e}");
+                assert!(spate_core::error::chain(&e).contains("cannot read"), "{e}");
             }
             Err(other) => panic!("{other}"),
             Ok(batch) => panic!(
@@ -173,7 +173,7 @@ fn an_unreadable_batch_at_the_tail_fails_the_next_poll() {
         assert_eq!(offsets_of(first), Some(vec![0]));
         match lanes[0].poll(2, Duration::from_secs(10)) {
             Err(e) if e.class() == ErrorClass::Fatal => {
-                assert!(e.reason().contains("MagicByte 3"), "{e}");
+                assert!(spate_core::error::chain(&e).contains("MagicByte 3"), "{e}");
             }
             Err(other) => panic!("{other}"),
             Ok(b) => panic!("no error after the unreadable batch: {:?}", offsets_of(b)),
@@ -210,7 +210,7 @@ fn an_unknown_codec_first_in_a_poll_names_the_codec() {
             Ok(b) => panic!("delivered an unreadable batch: {:?}", offsets_of(b)),
             Err(e) => {
                 assert_eq!(e.class(), ErrorClass::Fatal, "{e}");
-                reason = Some(e.reason().to_owned());
+                reason = Some(spate_core::error::chain(&e));
                 true
             }
         }
@@ -272,7 +272,7 @@ fn a_record_at_the_top_of_the_offset_range_fails_the_lane() {
                 Ok(b) => delivered.extend(offsets_of(b).unwrap_or_default()),
                 Err(e) => {
                     assert_eq!(e.class(), ErrorClass::Fatal, "{name}: {e}");
-                    reason = Some(e.reason().to_owned());
+                    reason = Some(spate_core::error::chain(&e));
                 }
             }
             reason.is_some()
@@ -531,7 +531,7 @@ fn a_corrupt_message_before_the_first_commit_stops_again_after_a_restart() {
             let _ = source.poll_events(Duration::from_millis(10));
             match lanes[0].poll(64, Duration::from_millis(50)) {
                 Err(e) if e.class() == ErrorClass::Fatal => {
-                    reason = Some(e.reason().to_owned());
+                    reason = Some(spate_core::error::chain(&e));
                     true
                 }
                 Err(other) => panic!("{other}"),

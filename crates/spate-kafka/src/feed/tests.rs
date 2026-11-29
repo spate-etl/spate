@@ -307,10 +307,7 @@ fn moving(core: &Core, receipt: Receipt) -> Box<Write> {
 }
 
 fn failure(code: C) -> Failure {
-    Failure {
-        code: Some(code),
-        reason: format!("{code:?}"),
-    }
+    Failure::of(&KafkaError::MessageProduction(code))
 }
 
 /// Pins that a move finishes its offset only on a confirmed report: a
@@ -553,7 +550,12 @@ fn a_fatal_write_report_stops_the_feed() {
     let fatal = moving(&core, second);
     core.settle(*fatal, Err(failure(C::UnknownTopicOrPartition)));
     let mut st = core.lock();
-    assert_eq!(st.signal.latched().unwrap().kind(), FeedErrorKind::Fatal);
+    let latched = st.signal.latched().unwrap();
+    assert_eq!(latched.kind(), FeedErrorKind::Fatal);
+    assert_eq!(
+        spate_core::error::find_source::<KafkaError>(latched),
+        Some(&KafkaError::MessageProduction(C::UnknownTopicOrPartition))
+    );
     assert!(st.resends.is_empty());
     assert_eq!(offsets(st.tracker.take_commits()), vec![(tp(0), 1)]);
 }
@@ -577,6 +579,10 @@ fn a_publish_settles_by_its_report() {
     assert!(settle(Ok(())).is_ok());
     let refused = settle(Err(failure(C::MessageSizeTooLarge))).unwrap_err();
     assert_eq!(refused.kind(), FeedErrorKind::Refused);
+    assert_eq!(
+        spate_core::error::find_source::<KafkaError>(&refused),
+        Some(&KafkaError::MessageProduction(C::MessageSizeTooLarge))
+    );
     assert!(core.lock().signal.latched().is_none());
     let retry = settle(Err(failure(C::MessageTimedOut))).unwrap_err();
     assert_eq!(retry.kind(), FeedErrorKind::Retryable);
@@ -922,6 +928,10 @@ fn a_fatal_producer_error_latches_the_feed_with_its_cause() {
             err.reason().contains("Cluster authorization failed"),
             "{}",
             err.reason()
+        );
+        assert!(
+            spate_core::error::find_source::<KafkaError>(&err).is_some(),
+            "{code:?}: {err:?}"
         );
     }
     let publisher = idle_publisher();
@@ -2597,7 +2607,7 @@ mod cluster {
             lines,
             [
                 "ERROR spate_kafka::feed: the Kafka feed stopped \
-                 error=the Kafka feed's consumer thread panicked",
+                 error=feed error (Fatal): the Kafka feed's consumer thread panicked",
                 "ERROR spate_core::task: background thread panicked \
                  thread=\"spate-kafka-feed\" panic=\"intent lock: PoisonError { .. }\"",
             ]
@@ -2736,6 +2746,37 @@ mod cluster {
         assert_eq!(committed(&brokers, &group), Some(1));
         admission.stop();
         drop((d, cluster));
+    }
+
+    /// Pins that a fatal rebalance error stops the feed with the error's code
+    /// as the source.
+    #[test]
+    fn a_fatal_rebalance_error_stops_the_feed() {
+        let cluster = cluster_with(1);
+        let brokers = cluster.bootstrap_servers();
+        let group = spate_test::unique_name("lost-fatal");
+        let (_config, core, _producer, mut d) = parts_for(&brokers, &group);
+        d.consumer
+            .context()
+            .intents
+            .lock()
+            .unwrap()
+            .push_back(Intent::Error(
+                rdkafka::error::RDKafkaErrorCode::GroupAuthorizationFailed,
+            ));
+        d.serve_intents();
+        let latched = core
+            .lock()
+            .signal
+            .latched()
+            .cloned()
+            .expect("the feed stopped");
+        assert_eq!(latched.kind(), FeedErrorKind::Fatal, "{latched}");
+        assert_eq!(latched.reason(), "rebalance error");
+        assert_eq!(
+            spate_core::error::find_source::<rdkafka::error::RDKafkaErrorCode>(&latched),
+            Some(&rdkafka::error::RDKafkaErrorCode::GroupAuthorizationFailed)
+        );
     }
 
     /// Pins that a rebalance error resumes the partitions the thread paused:
@@ -3300,17 +3341,21 @@ mod cluster {
         .with_step(STEP * 100)
         .with_request_bound(HANG);
         gate.pass();
-        let reason = core
+        let latched = core
             .lock()
             .signal
             .latched()
             .cloned()
-            .expect("the feed stopped")
-            .reason()
-            .to_owned();
+            .expect("the feed stopped");
         assert!(
-            reason.contains("reading the watermarks of `units-attempts`"),
-            "{reason}"
+            latched
+                .reason()
+                .contains("reading the watermarks of `units-attempts`"),
+            "{latched}"
+        );
+        assert!(
+            spate_core::error::find_source::<rdkafka::error::KafkaError>(&latched).is_some(),
+            "{latched:?}"
         );
     }
 

@@ -982,7 +982,7 @@ pub(crate) fn from_start(
 pub(crate) fn retryable<T>(call: &str, outcome: Result<T, SourceError>) -> Result<T, String> {
     match outcome {
         Ok(value) => Ok(value),
-        Err(e) if e.class() == ErrorClass::Retryable => Err(e.reason().to_owned()),
+        Err(e) if e.class() == ErrorClass::Retryable => Err(spate_core::error::chain(&e)),
         Err(e) => panic!("{call}: {e}"),
     }
 }

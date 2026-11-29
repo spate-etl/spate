@@ -380,10 +380,12 @@ pub struct KafkaSource {
     /// assignment, and from every later loss of the last one. The deadline is
     /// measured from `since`; an accepted assignment, empty or not, clears it.
     assignment_wait: Option<AssignmentWait>,
-    /// The latest consumer poll error other than `AllBrokersDown`, timed
-    /// from its arrival, for the deadline error to name. Cleared with
-    /// `assignment_wait` by an accepted assignment.
-    last_consumer_error: Option<(Stopwatch, String)>,
+    /// The latest consumer error, timed from its arrival, for the deadline
+    /// error to name: a poll error other than `AllBrokersDown`, a start
+    /// position that could not be settled, or a rebalance error that gave up
+    /// every partition. Cleared with `assignment_wait` by an accepted
+    /// assignment.
+    last_consumer_error: Option<(Stopwatch, SourceError)>,
     /// Messages that leaked onto a main queue and were rewound.
     main_queue_rewinds: u64,
     /// Bound on the committed-offset reads made before one assignment, shared
@@ -663,8 +665,9 @@ impl KafkaSource {
         let started = self.members.get(k).is_some_and(|m| m.saw_first_assignment);
         SourceError::from_class(
             crate::error::classify_consumer_error(code, started),
-            format!("rebalance error: {code}"),
+            "rebalance error",
         )
+        .with_source(code)
     }
 
     /// Accept one consumer's assignment from its settled `start` offsets:
@@ -883,7 +886,7 @@ impl KafkaSource {
         &mut self,
         offers: &[(usize, TopicPartitionList)],
         lookup_until: Instant,
-    ) -> Result<Result<Vec<Prepared>, String>, SourceError> {
+    ) -> Result<Result<Vec<Prepared>, SourceError>, SourceError> {
         if self.config.uncommitted_start() == Some(Offset::End) {
             return self.read_latest_starts(offers, lookup_until);
         }
@@ -924,7 +927,7 @@ impl KafkaSource {
         (
             Vec<(usize, TopicPartitionList)>,
             Vec<Prepared>,
-            Option<String>,
+            Option<SourceError>,
         ),
         SourceError,
     > {
@@ -948,7 +951,7 @@ impl KafkaSource {
                     // Nothing reached the group, so nothing here says it moved on.
                     Err(e) => {
                         start_failure("committing a start offset", &e)?;
-                        retry = Some(format!("committing a start offset: {e}"));
+                        retry = Some(retry_error("committing a start offset", &e));
                     }
                 }
             }
@@ -966,7 +969,7 @@ impl KafkaSource {
                         self.discard_refused(k, &tpl)?;
                         continue;
                     }
-                    _ => retry = Some(format!("committing a start offset: {e}")),
+                    _ => retry = Some(retry_error("committing a start offset", &e)),
                 }
             }
             offers.push((k, tpl));
@@ -1007,7 +1010,7 @@ impl KafkaSource {
         offers: Vec<(usize, TopicPartitionList)>,
         held: &[usize],
         reassign: bool,
-        reason: &str,
+        reason: &SourceError,
     ) -> SourceEvent<KafkaLane> {
         for (k, tpl) in offers {
             if held.contains(&k) {
@@ -1019,16 +1022,13 @@ impl KafkaSource {
         }
         self.start_retry_at = Some(self.clock.now() + START_RETRY_PACE);
         tracing::warn!(
-            error = reason,
+            error = %spate_core::error::chain(reason),
             topic = %self.config.topic,
             "could not settle a start position; holding the assignment to retry"
         );
-        self.note_assignment_loss(format!("a start position: {reason}"));
-        // `note_assignment_loss` keeps no cause before the first assignment, so
-        // the startup deadline names this as the last error.
-        if !self.saw_first_assignment {
-            self.last_consumer_error = Some((Stopwatch::start(&*self.clock), reason.to_owned()));
-        }
+        self.note_assignment_loss("a start position could not be settled".to_owned());
+        // The deadline error names the cause as its last error.
+        self.last_consumer_error = Some((Stopwatch::start(&*self.clock), reason.clone()));
         SourceEvent::Idle
     }
 
@@ -1108,7 +1108,7 @@ impl KafkaSource {
         &mut self,
         offers: &[(usize, TopicPartitionList)],
         lookup_until: Instant,
-    ) -> Result<Result<Vec<Prepared>, String>, SourceError> {
+    ) -> Result<Result<Vec<Prepared>, SourceError>, SourceError> {
         for (k, _) in offers {
             self.members[*k].committed_at_assign.clear();
         }
@@ -1127,9 +1127,9 @@ impl KafkaSource {
         let consumer = Arc::clone(&self.members[*reader].consumer);
         let budget = lookup_until.saturating_duration_since(self.clock.now());
         if budget.is_zero() {
-            return Ok(Err(
-                "no time left for the committed offset lookup".to_owned()
-            ));
+            return Ok(Err(SourceError::retryable(
+                "no time left for the committed offset lookup",
+            )));
         }
         #[cfg(test)]
         Self::before_call(
@@ -1167,11 +1167,11 @@ impl KafkaSource {
                 // A commit that names no position: taking it as no commit would
                 // commit the end over records nothing read.
                 offset => {
-                    return Ok(Err(format!(
+                    return Ok(Err(SourceError::retryable(format!(
                         "reading a committed offset: partition {} holds {offset:?}, which names \
                          no position",
                         elem.partition()
-                    )));
+                    ))));
                 }
             }
         }
@@ -1198,7 +1198,9 @@ impl KafkaSource {
                     .in_scope(|| read_ends(consumer.client(), ends, budget))
                     .unwrap_or_default();
             } else if budget.is_zero() {
-                return Ok(Err("no time left to list end offsets".to_owned()));
+                return Ok(Err(SourceError::retryable(
+                    "no time left to list end offsets",
+                )));
             } else if let Err(e) = list_offsets(consumer.client(), &mut ends, budget) {
                 return read_failure("listing end offsets", &e);
             }
@@ -1240,7 +1242,9 @@ impl KafkaSource {
                         plan_start(Offset::Offset(offset), epoch, end, true),
                     )
                 } else {
-                    return Ok(Err(format!("no start read for partition {partition}")));
+                    return Ok(Err(SourceError::retryable(format!(
+                        "no start read for partition {partition}"
+                    ))));
                 };
                 let at = match plan {
                     Start::Beginning => Offset::Beginning,
@@ -1597,8 +1601,7 @@ impl KafkaSource {
         // `AllBrokersDown` can follow the failure that took the last broker
         // down, and would otherwise hide it from the deadline error.
         if code != Some(rdkafka::error::RDKafkaErrorCode::AllBrokersDown) {
-            self.last_consumer_error =
-                Some((Stopwatch::start(&*self.clock), error.reason().to_owned()));
+            self.last_consumer_error = Some((Stopwatch::start(&*self.clock), error.clone()));
         }
         error
     }
@@ -1709,7 +1712,9 @@ impl KafkaSource {
                 member.assignment.clear();
                 member.rejoin();
                 if self.holds_no_lanes() {
-                    self.note_assignment_loss(format!("rebalance error: {code}"));
+                    self.note_assignment_loss("a rebalance error".to_owned());
+                    let error = self.rebalance_error(k, code);
+                    self.last_consumer_error = Some((Stopwatch::start(&*self.clock), error));
                 }
                 self.prune_partition_series();
                 if lanes.is_empty() {
@@ -1833,7 +1838,7 @@ fn start_from(offset: i64) -> KafkaResult<i64> {
 /// A code [`classify_start_error`] classes as fatal, naming `doing`.
 fn start_failure(doing: &str, e: &KafkaError) -> Result<StartFailure, SourceError> {
     match e.rdkafka_error_code().map(classify_start_error) {
-        Some(StartFailure::Fatal) => Err(SourceError::fatal(format!("{doing}: {e}"))),
+        Some(StartFailure::Fatal) => Err(SourceError::fatal(doing).with_source(e.clone())),
         Some(failure) => Ok(failure),
         None => Ok(StartFailure::Retry),
     }
@@ -1841,9 +1846,14 @@ fn start_failure(doing: &str, e: &KafkaError) -> Result<StartFailure, SourceErro
 
 /// A failed read of start positions: fatal, or the reason to retry. A read names
 /// no member, so a code that would discard one offer retries them all.
-fn read_failure<T>(doing: &str, e: &KafkaError) -> Result<Result<T, String>, SourceError> {
+fn read_failure<T>(doing: &str, e: &KafkaError) -> Result<Result<T, SourceError>, SourceError> {
     start_failure(doing, e)?;
-    Ok(Err(format!("{doing}: {e}")))
+    Ok(Err(retry_error(doing, e)))
+}
+
+/// The reason to retry a start after `doing` failed with `e`.
+fn retry_error(doing: &str, e: &KafkaError) -> SourceError {
+    SourceError::retryable(doing).with_source(e.clone())
 }
 
 /// Fill `consumer_lag` for a partition librdkafka reports as unknown, from
@@ -1939,7 +1949,7 @@ fn assignment_deadline_error(
     config: &KafkaSourceConfig,
     waited: Duration,
     cause: Option<&str>,
-    last_error: Option<(Duration, &str)>,
+    last_error: Option<(Duration, &SourceError)>,
 ) -> Option<SourceError> {
     let deadline = match cause {
         None => config.startup_timeout,
@@ -1960,10 +1970,13 @@ fn assignment_deadline_error(
             config.group_id, config.topic
         ),
     };
-    if let Some((age, error)) = last_error {
-        reason.push_str(&format!("; last consumer error {age:?} ago: {error}"));
-    }
-    Some(SourceError::fatal(reason))
+    Some(match last_error {
+        Some((age, error)) => {
+            reason.push_str(&format!("; last consumer error {age:?} ago"));
+            SourceError::fatal(reason).with_source(error.clone())
+        }
+        None => SourceError::fatal(reason),
+    })
 }
 
 /// A run of statistics snapshots in which one owned partition was fetched
@@ -2069,7 +2082,7 @@ fn track_misplaced(
 }
 
 fn fatal(what: &'static str) -> impl Fn(rdkafka::error::KafkaError) -> SourceError {
-    move |e| SourceError::fatal(format!("{what}: {e}"))
+    move |e| SourceError::fatal(what).with_source(e)
 }
 
 impl Source for KafkaSource {
@@ -2207,7 +2220,7 @@ impl Source for KafkaSource {
                 wait.cause.as_deref(),
                 self.last_consumer_error
                     .as_ref()
-                    .map(|(at, error)| (at.elapsed(&*self.clock), error.as_str())),
+                    .map(|(at, error)| (at.elapsed(&*self.clock), error)),
             )
         {
             return Err(e);
@@ -2338,15 +2351,16 @@ impl Source for KafkaSource {
             member
                 .consumer
                 .store_offsets(tpl)
-                .map_err(|e| SourceError::retryable(format!("store offsets: {e}")))?;
+                .map_err(|e| SourceError::retryable("store offsets").with_source(e))?;
             if let Some(elem) = tpl.elements().into_iter().find(|e| e.error().is_err()) {
-                return Err(SourceError::retryable(format!(
-                    "store offset for partition {}: {}",
-                    elem.partition(),
-                    elem.error()
-                        .err()
-                        .map_or_else(String::new, |e| e.to_string())
-                )));
+                let error = SourceError::retryable(format!(
+                    "store offset for partition {}",
+                    elem.partition()
+                ));
+                return Err(match elem.error() {
+                    Err(e) => error.with_source(e),
+                    Ok(()) => error,
+                });
             }
         }
         Ok(())
@@ -2387,7 +2401,9 @@ impl Source for KafkaSource {
                             "sync commit failed; this consumer's stored offsets may replay"
                         );
                     }
-                    first_error.get_or_insert(SourceError::retryable(format!("sync commit: {e}")));
+                    first_error.get_or_insert_with(|| {
+                        SourceError::retryable("sync commit").with_source(e)
+                    });
                 }
             }
         }
@@ -2530,8 +2546,7 @@ impl KafkaSource {
             if tpl.count() == 0 {
                 continue;
             }
-            op(&member.consumer, &tpl)
-                .map_err(|e| SourceError::retryable(format!("{what}: {e}")))?;
+            op(&member.consumer, &tpl).map_err(|e| SourceError::retryable(what).with_source(e))?;
         }
         Ok(())
     }
@@ -4951,7 +4966,10 @@ mod tests {
                 .commit(&[(PartitionId(0), 5)])
                 .expect_err("a store of an unassigned partition fails");
             assert_eq!(err.class(), ErrorClass::Retryable, "{err}");
-            assert!(err.reason().starts_with("store offsets: "), "{err}");
+            assert!(
+                spate_core::error::chain(&err).contains("store offsets: "),
+                "{err}"
+            );
         }
 
         /// A rebalance error on one consumer while another keeps its lanes
@@ -5615,7 +5633,7 @@ mod tests {
                 assert_eq!(calls(&recorded), want, "a lookup that took {spent} s");
                 if listing.is_none() {
                     assert_eq!(
-                        read.err().as_deref(),
+                        read.err().as_ref().map(SourceError::reason),
                         Some("no time left to list end offsets"),
                         "the offers are retried"
                     );
@@ -5886,8 +5904,22 @@ mod tests {
         fn a_retried_accept_arms_no_reassign() {
             let (mut source, _clock) = opened_unassigned(latest_config(), 1);
             let offers = vec![(0, tpl_of(&[0]))];
-            let _ = source.retry_starts(offers, &[0], false, "a reason");
+            let _ = source.retry_starts(offers, &[0], false, &SourceError::retryable("a reason"));
             assert_eq!(source.after_drain, None);
+        }
+
+        /// A start position that could not be settled after the first
+        /// assignment is the last consumer error, which the deadline error
+        /// after a lost assignment carries as its source.
+        #[test]
+        fn a_start_retry_after_the_first_assignment_is_the_last_consumer_error() {
+            let (mut source, _clock) = opened_unassigned(latest_config(), 1);
+            source.saw_first_assignment = true;
+            let offers = vec![(0, tpl_of(&[0]))];
+            let reason = SourceError::retryable("committing a start offset");
+            let _ = source.retry_starts(offers, &[0], false, &reason);
+            let last = source.last_consumer_error.as_ref().map(|(_, e)| e.reason());
+            assert_eq!(last, Some("committing a start offset"));
         }
 
         /// A committed-offset lookup that fails for one partition holds the offer
@@ -6297,7 +6329,10 @@ mod tests {
         match source.flush_commits() {
             Err(e) => {
                 assert_eq!(e.class(), ErrorClass::Retryable, "{e}");
-                assert!(e.reason().contains("AssignmentLost"), "{e}");
+                assert!(
+                    spate_core::error::chain(&e).contains("AssignmentLost"),
+                    "{e}"
+                );
             }
             other => panic!("expected the lost member's failure, got {other:?}"),
         }
@@ -6345,7 +6380,10 @@ mod tests {
         );
         match source.flush_commits() {
             Err(e) => {
-                assert!(e.reason().contains("AssignmentLost"), "{e}");
+                assert!(
+                    spate_core::error::chain(&e).contains("AssignmentLost"),
+                    "{e}"
+                );
             }
             other => panic!("expected the lost member's failure, got {other:?}"),
         }
@@ -6374,7 +6412,10 @@ mod tests {
             .expect("flush ran")
             .expect_err("the broker refuses the commit");
         assert_eq!(err.class(), ErrorClass::Retryable, "{err}");
-        assert!(err.reason().starts_with("sync commit: "), "{err}");
+        assert!(
+            spate_core::error::chain(&err).contains("sync commit: "),
+            "{err}"
+        );
         assert!(
             !warned.iter().any(|l| l.contains("sync commit failed")),
             "{warned:#?}"
@@ -6409,8 +6450,14 @@ mod tests {
         );
         let err = flushed.expect_err("an unanswered commit is a failed one");
         assert_eq!(err.class(), ErrorClass::Retryable, "{err}");
-        assert!(err.reason().starts_with("sync commit: "), "{err}");
-        assert!(err.reason().contains("OperationTimedOut"), "{err}");
+        assert!(
+            spate_core::error::chain(&err).contains("sync commit: "),
+            "{err}"
+        );
+        assert!(
+            spate_core::error::chain(&err).contains("OperationTimedOut"),
+            "{err}"
+        );
     }
 
     /// A source whose offsets are all committed drops while its coordinator is
@@ -6453,7 +6500,10 @@ mod tests {
             .expect("flush ran")
             .expect_err("the broker refuses the commit");
         assert_eq!(err.class(), ErrorClass::Retryable, "{err}");
-        assert!(err.reason().starts_with("sync commit: "), "{err}");
+        assert!(
+            spate_core::error::chain(&err).contains("sync commit: "),
+            "{err}"
+        );
         for k in 0..2 {
             let field = format!("consumer={k}");
             assert!(
@@ -6666,8 +6716,8 @@ mod tests {
             let mut seen = None;
             spate_test::wait_until(HANG, "the fatal error", || {
                 match source.poll_events(Duration::from_millis(50)) {
-                    Err(e) if e.reason().contains("Static consumer fenced") => {
-                        seen = Some((e.class(), e.reason().to_owned()));
+                    Err(e) if spate_core::error::chain(&e).contains("Static consumer fenced") => {
+                        seen = Some((e.class(), spate_core::error::chain(&e)));
                         true
                     }
                     _ => false,
@@ -7011,9 +7061,7 @@ mod tests {
             "{deadline}"
         );
         assert!(
-            deadline
-                .reason()
-                .contains("mechanism handshake failed: Local: "),
+            spate_core::error::chain(&deadline).contains("mechanism handshake failed: Local: "),
             "{deadline}"
         );
     }
@@ -7033,8 +7081,11 @@ mod tests {
             let error = assignment_deadline_error(
                 &cfg,
                 Duration::from_secs(301),
-                Some("rebalance error: Broker: Not coordinator"),
-                Some((Duration::from_secs(12), "consumer poll: SSL")),
+                Some("a rebalance error"),
+                Some((
+                    Duration::from_secs(12),
+                    &SourceError::retryable("consumer poll: SSL"),
+                )),
             )
             .expect("the deadline has passed");
 
@@ -7044,9 +7095,7 @@ mod tests {
                 "{error}"
             );
             assert!(
-                error
-                    .reason()
-                    .contains("rebalance error: Broker: Not coordinator"),
+                error.reason().contains("after a rebalance error"),
                 "names the last rebalance event: {error}"
             );
             assert!(
@@ -7054,10 +7103,15 @@ mod tests {
                 "names the group: {error}"
             );
             assert!(
-                error
-                    .reason()
-                    .ends_with("; last consumer error 12s ago: consumer poll: SSL"),
-                "names the last consumer error: {error}"
+                error.reason().ends_with("; last consumer error 12s ago"),
+                "names the last consumer error's age: {error}"
+            );
+            assert_eq!(
+                std::error::Error::source(&error)
+                    .and_then(|e| e.downcast_ref::<SourceError>())
+                    .map(SourceError::reason),
+                Some("consumer poll: SSL"),
+                "carries the last consumer error"
             );
         }
 
@@ -7124,7 +7178,10 @@ mod tests {
                 &cfg,
                 Duration::from_secs(31),
                 None,
-                Some((Duration::from_secs(2), "consumer poll: SSL")),
+                Some((
+                    Duration::from_secs(2),
+                    &SourceError::retryable("consumer poll: SSL"),
+                )),
             )
             .expect("the startup deadline has passed");
 
@@ -7143,10 +7200,13 @@ mod tests {
                 error.reason().contains(r#"brokers "localhost:9092""#),
                 "names the brokers: {error}"
             );
-            assert!(
-                error
-                    .reason()
-                    .ends_with("; last consumer error 2s ago: consumer poll: SSL"),
+            assert_eq!(
+                spate_core::error::chain(&error),
+                format!(
+                    "source error (Fatal): {}; last consumer error 2s ago: source error \
+                     (Retryable): consumer poll: SSL",
+                    error.reason().split("; last").next().unwrap()
+                ),
                 "names the last consumer error: {error}"
             );
         }
@@ -7201,7 +7261,7 @@ mod tests {
             let (mut transport, mut down) = (false, false);
             spate_test::wait_until(HANG, "a transport failure, then AllBrokersDown", || {
                 if let Err(e) = source.poll_events(Duration::from_millis(50)) {
-                    let e = e.to_string();
+                    let e = spate_core::error::chain(&e);
                     transport |= e.contains("BrokerTransportFailure");
                     down = e.contains("AllBrokersDown");
                 }
@@ -7217,11 +7277,49 @@ mod tests {
                     assert_eq!(e.class(), ErrorClass::Fatal, "{e}");
                     assert!(e.reason().contains(window), "{e}");
                     assert!(e.reason().contains("last consumer error"), "{e}");
-                    assert!(e.reason().contains("BrokerTransportFailure"), "{e}");
-                    assert!(e.reason().contains("Connection refused"), "{e}");
-                    assert!(!e.reason().contains("AllBrokersDown"), "{e}");
+                    let shown = spate_core::error::chain(&e);
+                    assert!(shown.contains("BrokerTransportFailure"), "{shown}");
+                    assert!(shown.contains("Connection refused"), "{shown}");
+                    assert!(!shown.contains("AllBrokersDown"), "{shown}");
                 }
                 other => panic!("expected the deadline error, got {other:?}"),
+            }
+        }
+
+        /// Pins that a consumer error carries the client's error and that
+        /// neither it nor the lines logged while polling show a configured
+        /// password.
+        #[cfg(feature = "tls")]
+        #[test]
+        fn a_consumer_error_carries_no_configured_password() {
+            let mut cfg = test_config();
+            for (key, value) in [
+                ("security.protocol", "sasl_plaintext"),
+                ("sasl.mechanism", "PLAIN"),
+                ("sasl.username", "spate"),
+                ("sasl.password", "hunter2"),
+            ] {
+                cfg.rdkafka.insert(key.to_owned(), value.to_owned());
+            }
+            let mut failed = None;
+            let lines = spate_test::capture_logs(tracing::Level::DEBUG, || {
+                let (mut source, _clock) = opened_unassigned(cfg, 1);
+                spate_test::wait_until(HANG, "a consumer error", || {
+                    failed = source.poll_events(Duration::from_millis(50)).err();
+                    failed.is_some()
+                });
+            });
+            let failed = failed.expect("set by the wait");
+            assert!(
+                spate_core::error::find_source::<rdkafka::error::KafkaError>(&failed).is_some(),
+                "{failed:?}"
+            );
+            for shown in [spate_core::error::chain(&failed), format!("{failed:?}")] {
+                assert!(!shown.contains("hunter2"), "{shown}");
+            }
+            assert!(!lines.is_empty());
+            for line in &lines {
+                assert!(!line.contains("hunter2"), "{line}");
             }
         }
 
@@ -7244,10 +7342,11 @@ mod tests {
                 Err(e) => {
                     assert_eq!(e.class(), ErrorClass::Fatal, "{e}");
                     assert!(!e.reason().contains("before the deadline"), "{e}");
+                    let shown = spate_core::error::chain(&e);
                     assert!(
-                        e.reason()
-                            .contains("; last consumer error 2s ago: consumer poll: "),
-                        "{e}"
+                        shown.contains("; last consumer error 2s ago: ")
+                            && shown.contains("consumer poll: "),
+                        "{shown}"
                     );
                 }
                 other => panic!("expected the deadline error, got {other:?}"),
@@ -7361,10 +7460,11 @@ mod tests {
             match source.poll_events(Duration::from_millis(50)) {
                 Err(e) => {
                     assert_eq!(e.class(), ErrorClass::Fatal, "{e}");
+                    let shown = spate_core::error::chain(&e);
                     assert!(
-                        e.reason()
-                            .contains("; last consumer error 12s ago: consumer poll: "),
-                        "{e}"
+                        shown.contains("; last consumer error 12s ago: ")
+                            && shown.contains("consumer poll: "),
+                        "{shown}"
                     );
                 }
                 other => panic!("expected the deadline error, got {other:?}"),
@@ -7395,6 +7495,37 @@ mod tests {
             assert_eq!(wait.cause.as_deref(), Some("a revocation"));
         }
 
+        /// A rebalance error that gives up every partition is the last
+        /// consumer error, so the deadline error carries its code as the
+        /// source.
+        #[test]
+        fn a_rebalance_error_is_the_deadline_errors_source() {
+            let mut cfg = test_config();
+            cfg.assignment_timeout = Duration::from_secs(300);
+            let mut source = opened_source_with(cfg, &[]);
+            let clock = freeze(&mut source);
+            push_error(&source, RDKafkaErrorCode::RebalanceInProgress);
+            let first = source.poll_events(Duration::ZERO);
+            assert!(first.is_err(), "{first:?}");
+            clock.advance(Duration::from_secs(301));
+            match source.poll_events(Duration::ZERO) {
+                Err(e) => {
+                    let shown = spate_core::error::chain(&e);
+                    assert_eq!(e.class(), ErrorClass::Fatal, "{shown}");
+                    assert!(
+                        shown.contains("; last consumer error 301s ago: "),
+                        "{shown}"
+                    );
+                    assert_eq!(
+                        spate_core::error::find_source::<RDKafkaErrorCode>(&e),
+                        Some(&RDKafkaErrorCode::RebalanceInProgress),
+                        "{shown}"
+                    );
+                }
+                other => panic!("expected the deadline error, got {other:?}"),
+            }
+        }
+
         /// An assignment clears the deadline and the recorded consumer error
         /// even when it is empty. A group with more members than partitions
         /// hands some member nothing, and that member keeps running: it is in
@@ -7407,6 +7538,10 @@ mod tests {
             match source.poll_events(Duration::ZERO) {
                 Err(e) => {
                     assert!(e.reason().contains("rebalance error"), "{e}");
+                    assert_eq!(
+                        spate_core::error::find_source::<RDKafkaErrorCode>(&e),
+                        Some(&RDKafkaErrorCode::RebalanceInProgress)
+                    );
                 }
                 other => panic!("expected the classified error, got {other:?}"),
             }
@@ -7416,13 +7551,13 @@ mod tests {
                 .and_then(|wait| wait.cause.clone())
                 .expect("the error arms the deadline");
             assert!(
-                cause.starts_with("rebalance error:"),
+                cause == "a rebalance error",
                 "the error arms the deadline and names itself: {cause}"
             );
 
             source.last_consumer_error = Some((
                 Stopwatch::start(&*source.clock),
-                "consumer poll: SSL".to_owned(),
+                SourceError::retryable("consumer poll: SSL"),
             ));
             push_intent(&source, Intent::Assign(TopicPartitionList::new()));
             poll_quiet(&mut source);

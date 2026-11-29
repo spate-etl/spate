@@ -373,21 +373,24 @@ impl Core {
     }
 
     /// Make the feed answer every later call with a Fatal error built from
-    /// `reason`, drop the writes waiting to be sent again, reject a close
-    /// the consumer thread has not taken, and wake the reader. The consumer
-    /// thread then commits nothing more and ends. The first latch wins.
-    /// Returns the latched error.
+    /// `reason`, as [`Core::latch_error`] does.
     pub(crate) fn latch(&self, reason: &str) -> FeedError {
+        self.latch_error(FeedError::new(FeedErrorKind::Fatal, reason))
+    }
+
+    /// Make the feed answer every later call with `error`, drop the writes
+    /// waiting to be sent again, reject a close the consumer thread has not
+    /// taken, and wake the reader. The consumer thread then commits nothing
+    /// more and ends. The first latch wins. Returns the latched error.
+    pub(crate) fn latch_error(&self, error: FeedError) -> FeedError {
         let (error, first, close) = {
             let mut st = self.lock();
-            let (error, first) = st
-                .signal
-                .latch(FeedError::new(FeedErrorKind::Fatal, reason));
+            let (error, first) = st.signal.latch(error);
             st.resends.clear();
             (error, first, st.close.take())
         };
         if first {
-            tracing::error!(error = %error.reason(), "the Kafka feed stopped");
+            tracing::error!(error = %spate_core::error::chain(&error), "the Kafka feed stopped");
         }
         if let Some(close) = close {
             close.confirmer.reject(error.clone());
@@ -474,9 +477,12 @@ impl Core {
 
     fn failed(&self, mut write: Write, failure: Failure) {
         if let Write::Publish { confirmer, .. } = write {
+            let publishing = |kind| {
+                FeedError::new(kind, "publishing the unit").with_source(failure.error.clone())
+            };
             let error = match write::classify_write(failure.code) {
-                WriteClass::Refused => FeedError::new(FeedErrorKind::Refused, failure.reason),
-                WriteClass::Fatal => self.latch(&failure.reason),
+                WriteClass::Refused => publishing(FeedErrorKind::Refused),
+                WriteClass::Fatal => self.latch_error(publishing(FeedErrorKind::Fatal)),
                 // A fatal producer error latches before librdkafka purges
                 // the queue, so a publish purged by it reports the cause.
                 WriteClass::Retryable => self
@@ -484,7 +490,7 @@ impl Core {
                     .signal
                     .latched()
                     .cloned()
-                    .unwrap_or_else(|| FeedError::new(FeedErrorKind::Retryable, failure.reason)),
+                    .unwrap_or_else(|| publishing(FeedErrorKind::Retryable)),
             };
             confirmer.reject(error);
             return;
@@ -492,18 +498,20 @@ impl Core {
         let topic = Arc::clone(&write.message().topic);
         match write::classify_write(failure.code) {
             WriteClass::Refused | WriteClass::Fatal => {
-                self.latch(&format!(
-                    "writing {} to `{topic}` failed: {}",
-                    write.what(),
-                    failure.reason
-                ));
+                self.latch_error(
+                    FeedError::new(
+                        FeedErrorKind::Fatal,
+                        format!("writing {} to `{topic}` failed", write.what()),
+                    )
+                    .with_source(failure.error),
+                );
             }
             WriteClass::Retryable => {
                 let Some(backoff) = write.backoff_mut() else {
                     // A fence: the next pass that stalls writes another.
                     tracing::debug!(
                         %topic,
-                        error = %failure.reason,
+                        error = %failure.error,
                         "writing {} failed; it is not sent again",
                         write.what()
                     );
@@ -522,7 +530,7 @@ impl Core {
                 }
                 tracing::warn!(
                     %topic,
-                    error = %failure.reason,
+                    error = %failure.error,
                     ?retry_in,
                     "writing {what} failed; queued to send again after the backoff",
                 );
@@ -757,10 +765,8 @@ impl KafkaFeed {
         let follower = Follower::new(&config, Arc::clone(&core))?
             .spawn()
             .map_err(|e| {
-                ConnectError::unavailable(
-                    COMPONENT,
-                    format!("starting the attempt follower's thread: {e}"),
-                )
+                ConnectError::unavailable(COMPONENT, "starting the attempt follower's thread")
+                    .with_source(e)
             })?;
         // Built before the gate and consumer start, so a failed start
         // returns through `Drop`, which stops and joins what has started.
@@ -779,14 +785,12 @@ impl KafkaFeed {
             config.delivery_timeout,
         );
         feed.gate = Some(gate.spawn().map_err(|e| {
-            ConnectError::unavailable(COMPONENT, format!("starting the feed's gate thread: {e}"))
+            ConnectError::unavailable(COMPONENT, "starting the feed's gate thread").with_source(e)
         })?);
         feed.thread = Some(
             spawn_thread("spate-kafka-feed", move || consumer::run(driver)).map_err(|e| {
-                ConnectError::unavailable(
-                    COMPONENT,
-                    format!("starting the feed's consumer thread: {e}"),
-                )
+                ConnectError::unavailable(COMPONENT, "starting the feed's consumer thread")
+                    .with_source(e)
             })?,
         );
         feed.depth = Some(start_depth(&config, &feed.core)?);
@@ -817,7 +821,7 @@ fn start_depth(config: &Trusted, core: &Arc<Core>) -> Result<DepthThread, Connec
         depth::run(&core, &brokers, &rx);
     })
     .map_err(|e| {
-        ConnectError::unavailable(COMPONENT, format!("starting the feed's depth thread: {e}"))
+        ConnectError::unavailable(COMPONENT, "starting the feed's depth thread").with_source(e)
     })?;
     Ok(DepthThread {
         requests: Mutex::new(tx),
@@ -921,7 +925,7 @@ fn parts(
         })?;
     consumer
         .subscribe(&[&config.topic, &config.retry_topic])
-        .map_err(|e| ConnectError::refused(COMPONENT, format!("subscribing: {e}")))?;
+        .map_err(|e| ConnectError::refused(COMPONENT, "subscribing").with_source(e))?;
     let driver = Driver::new(Arc::clone(&core), consumer, producer.clone(), call_bound);
     Ok((core, producer, driver))
 }

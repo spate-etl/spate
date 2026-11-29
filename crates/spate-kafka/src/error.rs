@@ -13,6 +13,7 @@
 
 use rdkafka::error::{KafkaError, RDKafkaErrorCode};
 use spate_core::error::{ErrorClass, SourceError, TLS_REJECTION_ALERTS};
+use spate_core::feed::{FeedError, FeedErrorKind};
 
 /// Render a client-creation error without any rejected property value.
 ///
@@ -201,8 +202,8 @@ pub(crate) fn tls_rejection(code: RDKafkaErrorCode, text: &str) -> bool {
         }))
 }
 
-/// The reason a consumer/queue poll error reports: `prefix`, the error, and
-/// the error callback's `text` when known.
+/// The reason a consumer/queue poll error reports: `prefix` and the error
+/// callback's `text` when known. The error itself is the source.
 ///
 /// An error for a fetched batch this build cannot read or decompress also
 /// names its likely cause, since the code reads only as "Not implemented" or
@@ -221,13 +222,14 @@ pub(crate) fn poll_reason(prefix: &str, err: &KafkaError, text: Option<&str>) ->
         _ => "",
     };
     match text {
-        Some(text) => format!("{prefix}: {err}: {text}{note}"),
-        None => format!("{prefix}: {err}{note}"),
+        Some(text) => format!("{prefix}: {text}{note}"),
+        None => format!("{prefix}{note}"),
     }
 }
 
 /// The source error for a consumer/queue poll error: the class
-/// [`classify_poll_error`] gives it and the reason [`poll_reason`] writes.
+/// [`classify_poll_error`] gives it, the reason [`poll_reason`] writes, and
+/// the error as its source.
 pub(crate) fn poll_error(
     prefix: &str,
     err: &KafkaError,
@@ -238,6 +240,27 @@ pub(crate) fn poll_error(
         classify_poll_error(err, after_startup, text),
         poll_reason(prefix, err, text),
     )
+    .with_source(err.clone())
+}
+
+/// The feed error for a consumer poll error, with the class
+/// [`classify_poll_error`] gives it: `Fatal` for a fatal class and
+/// `Retryable` otherwise, the reason [`poll_reason`] writes, and the error as
+/// its source.
+pub(crate) fn poll_feed_error(
+    prefix: &str,
+    err: &KafkaError,
+    after_startup: bool,
+    text: Option<&str>,
+) -> (ErrorClass, FeedError) {
+    let class = classify_poll_error(err, after_startup, text);
+    let kind = if class == ErrorClass::Fatal {
+        FeedErrorKind::Fatal
+    } else {
+        FeedErrorKind::Retryable
+    };
+    let error = FeedError::new(kind, poll_reason(prefix, err, text)).with_source(err.clone());
+    (class, error)
 }
 
 /// Classify a [`KafkaError`] returned by a consumer/queue poll, defaulting to
@@ -574,6 +597,24 @@ mod tests {
         assert_eq!(classify_poll_error(&err, true, None), ErrorClass::Fatal);
     }
 
+    /// Pins that a poll error's reason holds the prefix and the callback's
+    /// text, and that the client's error is the source and prints once.
+    #[test]
+    fn a_poll_error_carries_the_client_error_once() {
+        let err = KafkaError::MessageConsumption(C::BrokerTransportFailure);
+        let error = poll_error("consumer poll", &err, true, Some("Connection refused"));
+        assert_eq!(error.reason(), "consumer poll: Connection refused");
+        assert_eq!(
+            spate_core::error::find_source::<KafkaError>(&error),
+            Some(&err)
+        );
+        assert_eq!(
+            spate_core::error::chain(&error),
+            "source error (Retryable): consumer poll: Connection refused: Message consumption \
+             error: BrokerTransportFailure (Local: Broker transport failure)"
+        );
+    }
+
     /// A poll reason carries the callback text when known, and only an
     /// unreadable or undecompressable batch adds a note.
     #[test]
@@ -585,9 +626,8 @@ mod tests {
                 &unreadable,
                 Some("Decompression (codec 0x5) failed")
             ),
-            "poll: Message consumption error: NotImplemented (Local: Not implemented): \
-             Decompression (codec 0x5) failed (a fetched batch uses a compression codec or \
-             message format this build cannot read)"
+            "poll: Decompression (codec 0x5) failed (a fetched batch uses a compression codec \
+             or message format this build cannot read)"
         );
         assert_eq!(
             poll_reason(
@@ -595,15 +635,14 @@ mod tests {
                 &KafkaError::MessageConsumption(C::BadCompression),
                 None
             ),
-            "poll: Message consumption error: BadCompression (Local: Invalid compressed data) \
-             (a fetched batch does not decompress, or a zstd batch decompresses past \
+            "poll (a fetched batch does not decompress, or a zstd batch decompresses past \
              `receive.message.max.bytes`)"
         );
         for err in [
             KafkaError::MessageConsumption(C::BadMessage),
             KafkaError::MessageConsumptionFatal(C::FencedInstanceId),
         ] {
-            assert_eq!(poll_reason("poll", &err, None), format!("poll: {err}"));
+            assert_eq!(poll_reason("poll", &err, None), "poll");
         }
     }
 

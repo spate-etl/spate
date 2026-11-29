@@ -106,7 +106,12 @@ impl FakeWriter {
         self.release.store(true, Ordering::SeqCst);
     }
 
-    fn enqueue_for(&self, shard: usize, replica: usize, outcomes: impl IntoIterator<Item = Outcome>) {
+    fn enqueue_for(
+        &self,
+        shard: usize,
+        replica: usize,
+        outcomes: impl IntoIterator<Item = Outcome>,
+    ) {
         self.script
             .lock()
             .unwrap()
@@ -234,7 +239,11 @@ fn fixture_with_basis(
     // handle set per series (`metrics::ownership`), and under `cargo test`
     // these fixtures are alive concurrently in one process. Sharing a label
     // set would make all but the first a shadow that publishes no gauge.
-    let labels = ComponentLabels::new("test", spate_test::unique_name("sink"), "mock");
+    let labels = ComponentLabels::new(
+        spate_test::unique_name("test"),
+        spate_test::unique_name("sink"),
+        "fake",
+    );
     queues.attach_metrics(&labels).expect("free queue series");
     let endpoints: Vec<Vec<ReplicaTag>> = (0..shards)
         .map(|s| {
@@ -456,7 +465,12 @@ async fn max_bytes_counts_raw_bytes() {
     drop(f.queues);
     f.pool.drain(Duration::from_secs(5)).await;
 
-    let sealed: Vec<(u64, u64)> = f.writer.writes().iter().map(|c| (c.rows, c.bytes)).collect();
+    let sealed: Vec<(u64, u64)> = f
+        .writer
+        .writes()
+        .iter()
+        .map(|c| (c.rows, c.bytes))
+        .collect();
     assert_eq!(
         sealed,
         vec![(3, 300), (3, 300)],
@@ -702,7 +716,11 @@ async fn record_level_errors_abandon_without_retry() {
             abandoned: 1
         }
     );
-    assert_eq!(f.writer.writes().len(), 1, "no retry on record-level errors");
+    assert_eq!(
+        f.writer.writes().len(),
+        1,
+        "no retry on record-level errors"
+    );
     assert_eq!(ack_rx.try_recv().unwrap().status, AckStatus::Failed);
 }
 
@@ -1447,7 +1465,11 @@ fn a_worker_that_ignores_the_deadline_is_force_aborted() {
             .build()
             .expect("runtime");
         rt.block_on(async {
-            let labels = ComponentLabels::new("test", spate_test::unique_name("sink"), "mock");
+            let labels = ComponentLabels::new(
+                spate_test::unique_name("test"),
+                spate_test::unique_name("sink"),
+                "fake",
+            );
             let metrics = vec![Arc::new(SinkShardMetrics::new(
                 &labels,
                 0,
@@ -3318,7 +3340,11 @@ fn sink_pool_keeps_its_auto_traits() {
 /// reports its counts: the drain prefers the joined handle over the timer.
 #[tokio::test(start_paused = true)]
 async fn a_shard_finishing_as_the_backstop_fires_still_reports() {
-    let labels = ComponentLabels::new("test", spate_test::unique_name("sink"), "mock");
+    let labels = ComponentLabels::new(
+        spate_test::unique_name("test"),
+        spate_test::unique_name("sink"),
+        "fake",
+    );
     let metrics = vec![Arc::new(SinkShardMetrics::new(
         &labels,
         0,
@@ -3537,7 +3563,11 @@ async fn drain_counts_the_largest_deadline_as_a_year() {
 #[tokio::test(start_paused = true)]
 async fn finished_shards_behind_an_overrun_still_report() {
     const SHARDS: u32 = 300;
-    let labels = ComponentLabels::new("test", spate_test::unique_name("sink"), "mock");
+    let labels = ComponentLabels::new(
+        spate_test::unique_name("test"),
+        spate_test::unique_name("sink"),
+        "fake",
+    );
     let metrics = (0..SHARDS)
         .map(|s| {
             Arc::new(SinkShardMetrics::new(

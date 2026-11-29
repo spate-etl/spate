@@ -1258,7 +1258,11 @@ mod tests {
             &CheckpointSection::default(),
             Box::new(chain),
             vec![queues],
-            &ComponentLabels::new("test", spate_test::unique_name("driver"), "driver"),
+            &ComponentLabels::new(
+                spate_test::unique_name("test"),
+                spate_test::unique_name("driver"),
+                "driver",
+            ),
             clock.clone(),
         );
         let (ack, _acks) = crate::checkpoint::AckRef::test_pair();

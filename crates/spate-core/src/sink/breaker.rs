@@ -408,7 +408,11 @@ mod tests {
     use std::time::Duration;
 
     fn set(replicas: usize, threshold: u32) -> BreakerSet {
-        let labels = ComponentLabels::new("p", spate_test::unique_name("breaker"), "test");
+        let labels = ComponentLabels::new(
+            spate_test::unique_name("test"),
+            spate_test::unique_name("breaker"),
+            "fake",
+        );
         let names: Vec<String> = (0..replicas).map(|r| format!("r{r}")).collect();
         BreakerSet::new(
             replicas,
@@ -654,7 +658,11 @@ mod tests {
     /// wait on, so the shard is unwritable for good.
     #[tokio::test(start_paused = true)]
     async fn a_zero_probe_budget_cannot_wedge_a_replica_shut() {
-        let labels = ComponentLabels::new("p", spate_test::unique_name("breaker"), "test");
+        let labels = ComponentLabels::new(
+            spate_test::unique_name("test"),
+            spate_test::unique_name("breaker"),
+            "fake",
+        );
         let mut b = BreakerSet::new(
             1,
             BreakerSection {
@@ -688,7 +696,11 @@ mod tests {
     /// open the replica for a year and do not panic the shard worker.
     #[tokio::test(start_paused = true)]
     async fn an_absurd_open_for_does_not_panic_the_state_machine() {
-        let labels = ComponentLabels::new("p", spate_test::unique_name("breaker"), "test");
+        let labels = ComponentLabels::new(
+            spate_test::unique_name("test"),
+            spate_test::unique_name("breaker"),
+            "fake",
+        );
         let mut b = BreakerSet::new(
             1,
             BreakerSection {
@@ -804,7 +816,11 @@ mod tests {
 
         let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
         let handle = recorder.handle();
-        let labels = ComponentLabels::new("p", spate_test::unique_name("breaker"), "test");
+        let labels = ComponentLabels::new(
+            spate_test::unique_name("test"),
+            spate_test::unique_name("breaker"),
+            "fake",
+        );
         let gauge = |name: &str, labels: &[(&str, &str)]| {
             spate_test::metric_value(&handle.render(), name, labels)
         };

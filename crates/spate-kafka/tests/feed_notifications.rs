@@ -108,7 +108,9 @@ fn an_object_overwritten_before_its_read_is_read_at_its_new_etag() {
     let current = unquoted(current.as_deref().expect("an ETag"));
     let messages = read_topic(&n.brokers, WORK, 3);
     let stale = (0..2)
-        .find(|&i| record(&messages[i])["s3"]["object"]["eTag"].as_str() != Some(current))
+        .find(|&i| {
+            notification_record(&messages[i])["s3"]["object"]["eTag"].as_str() != Some(current)
+        })
         .expect("one notification names the first version");
     let stale_id = messages[stale].key.clone().map_or_else(
         || format!("{WORK}/0/{stale}"),
@@ -196,9 +198,11 @@ fn every_notified_key_reads_its_own_object() {
         let expect = announced(store, key, "Put");
         let message = messages
             .iter()
-            .find(|m| record(m)["s3"]["object"]["key"].as_str() == Some(expect.key.as_str()))
+            .find(|m| {
+                notification_record(m)["s3"]["object"]["key"].as_str() == Some(expect.key.as_str())
+            })
             .unwrap_or_else(|| panic!("no notification announces {key:?} as {:?}", expect.key));
-        let record = record(message);
+        let record = notification_record(message);
         let payload = message.payload.as_deref().map_or(0, <[u8]>::len);
         assert_eq!(
             message
@@ -284,7 +288,7 @@ fn a_multipart_object_is_announced_at_its_stored_size_and_read() {
     )
     .expect("the wait ends on a read");
     let messages = read_topic(&n.brokers, WORK, 1);
-    let record = record(&messages[0]);
+    let record = notification_record(&messages[0]);
     let expect = announced(n.s3.store(), path.as_ref(), "CompleteMultipartUpload");
     assert_eq!(record["eventName"], expect.event_name);
     assert_eq!(
@@ -411,7 +415,7 @@ fn rustfs_encoded(key: &str) -> String {
 
 /// The one record of a notification message, inside RustFS's envelope or
 /// not.
-fn record(message: &support::Read) -> Value {
+fn notification_record(message: &support::Read) -> Value {
     let body: Value =
         serde_json::from_slice(message.payload.as_deref().expect("a payload")).expect("JSON");
     body["Records"][0].clone()

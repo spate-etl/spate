@@ -1039,7 +1039,12 @@ mod tests {
     }
 
     /// One notification record, as AWS writes it.
-    fn record(event: &str, bucket: &str, key: &str, size: Option<u64>) -> serde_json::Value {
+    fn notification_record(
+        event: &str,
+        bucket: &str,
+        key: &str,
+        size: Option<u64>,
+    ) -> serde_json::Value {
         serde_json::json!({
             "eventVersion": "2.1",
             "eventSource": "aws:s3",
@@ -1054,7 +1059,7 @@ mod tests {
 
     /// A created record for `key` in the source's bucket.
     fn created(key: &str, size: u64) -> serde_json::Value {
-        record("ObjectCreated:Put", "bucket", key, Some(size))
+        notification_record("ObjectCreated:Put", "bucket", key, Some(size))
     }
 
     fn message(records: &[serde_json::Value]) -> Vec<u8> {
@@ -1629,13 +1634,18 @@ mod tests {
             "ObjectCreated:Copy",
             "ObjectCreated:CompleteMultipartUpload",
         ] {
-            let message = [record(event, "bucket", "data/a.ndjson", Some(10))];
+            let message = [notification_record(
+                event,
+                "bucket",
+                "data/a.ndjson",
+                Some(10),
+            )];
             assert_eq!(keys(decoded(&message)), ["data/a.ndjson"], "{event}");
         }
         let envelope = serde_json::json!({
             "EventName": "s3:ObjectCreated:Put",
             "Key": "bucket/data/a.ndjson",
-            "Records": [record("s3:ObjectCreated:Put", "bucket", "data%2Fa.ndjson", Some(10))],
+            "Records": [notification_record("s3:ObjectCreated:Put", "bucket", "data%2Fa.ndjson", Some(10))],
         });
         let body = serde_json::to_vec(&envelope).unwrap();
         assert_eq!(keys(decode(&body, &scope(), packing())), ["data/a.ndjson"]);
@@ -1647,7 +1657,8 @@ mod tests {
     /// source names no bucket; a whole-bucket source reads any key.
     #[test]
     fn a_record_for_another_bucket_or_prefix_is_dead_lettered() {
-        let other = record("ObjectCreated:Put", "elsewhere", "data/a.ndjson", Some(10));
+        let other =
+            notification_record("ObjectCreated:Put", "elsewhere", "data/a.ndjson", Some(10));
         let reason = failed(decoded(&[created("data/a.ndjson", 10), other]));
         assert!(reason.contains("notification record 1"), "{reason}");
         assert!(reason.contains("the bucket \"elsewhere\""), "{reason}");
@@ -1689,7 +1700,7 @@ mod tests {
         }
         let reason = failed(decoded(&[created("data/a%zz", 0)]));
         assert!(reason.contains("malformed `%` escape"), "{reason}");
-        let reason = failed(decoded(&[record(
+        let reason = failed(decoded(&[notification_record(
             "ObjectCreated:Put",
             "elsewhere",
             "data/empty.ndjson",
@@ -1702,7 +1713,7 @@ mod tests {
             keys(decoded(&[created("data/one.ndjson", 1)])),
             ["data/one.ndjson"]
         );
-        let reason = failed(decoded(&[record(
+        let reason = failed(decoded(&[notification_record(
             "ObjectCreated:Put",
             "bucket",
             "data/a",
@@ -1739,7 +1750,7 @@ mod tests {
             "s3:s3:ObjectCreated:Put",
             "ObjectRemoved:ObjectCreated:Put",
         ] {
-            acknowledged(decoded(&[record(
+            acknowledged(decoded(&[notification_record(
                 event,
                 "elsewhere",
                 "other/a.ndjson",
@@ -2107,8 +2118,8 @@ mod tests {
     #[test]
     fn a_dropped_record_leaves_the_records_after_it() {
         for dropped in [
-            record("ObjectRemoved:Delete", "bucket", "data/gone.ndjson", None),
-            record(
+            notification_record("ObjectRemoved:Delete", "bucket", "data/gone.ndjson", None),
+            notification_record(
                 "ObjectRestore:Completed",
                 "elsewhere",
                 "other/a.ndjson",

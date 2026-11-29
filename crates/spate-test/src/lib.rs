@@ -69,7 +69,8 @@
 //! [`scripted_feed`].
 //!
 //! For failure-path testing, script the sink
-//! ([`SinkScript::enqueue_for`]) and the deserializer
+//! ([`SinkScript::enqueue_for`]), the source
+//! ([`SourceScript::refuse_next_commit`] and its peers) and the deserializer
 //! ([`TestDeserializer::fail_on_prefix`]); for property tests, enable the
 //! `proptest` feature and use [`strategies`].
 //!

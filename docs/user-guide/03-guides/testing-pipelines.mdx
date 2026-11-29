@@ -21,7 +21,7 @@ need `spate` and `spate-test`, the latter as a dev-dependency.
 
 | Mock | Handle | Role |
 |---|---|---|
-| `scripted_source()` → `ScriptedSource` | `SourceScript` | Scripts lane assignments/revocations, pushes payloads, observes commits and pauses. |
+| `scripted_source()` → `ScriptedSource` | `SourceScript` | Scripts lane assignments/revocations, pushes payloads, refuses calls, observes commits and pauses. |
 | `capture_sink(shards, replicas)` → `CaptureSink` | `SinkScript` | A full `SinkBundle` over a `CaptureWriter`; records every write, scripts failures and probe health. |
 | `scripted_feed()` → `ScriptedFeed` | `FeedScript` | A work feed for a source that reads one; scripts deliveries, redeliveries and refused calls, and records what the source acknowledges. |
 | [`passthrough_runtime`](https://docs.rs/spate-test/latest/spate_test/fn.passthrough_runtime.html) | — | Assembles the usual test pipeline: one chain from a source through an encoder to one sink, with signal handling off. |
@@ -156,8 +156,8 @@ row payloads.
 
 ### Scripting failures
 
-Unscripted writes succeed, so happy-path tests need no scripting. For
-failure paths:
+Unscripted writes and source calls succeed, so happy-path tests need no
+scripting. For failure paths in the sink:
 
 - `script.enqueue_for(shard, replica, WriteOutcome::retryable("boom"))` —
   the next write to that endpoint fails retryably (the framework retries the
@@ -173,6 +173,20 @@ failure paths:
 - `script.enqueue_global(...)` — same, for the next write to any endpoint.
 - `script.fail_probe(shard, replica, "down")` / `heal_probe` — drive the
   readiness probe, and with it `/readyz`.
+
+For failure paths in the source, the source handle refuses the next call with
+a chosen `SourceErrorKind`:
+
+- `handle.refuse_next_open(SourceErrorKind::Fatal)` — the next `open` returns
+  an error of that kind. The run fails whatever the kind.
+- `handle.refuse_next_poll_events(kind)`, `handle.refuse_next_commit(kind)` and
+  `handle.refuse_next_poll(partition, kind)` — the next call returns an error of
+  that kind. `refuse_next_poll` refuses the next poll of the lane serving
+  `partition`. A `Fatal` refusal fails the run. The run logs any other kind as
+  a warning and does not fail.
+- A refused call changes nothing in the source. It takes no event or payload
+  and records no commit, so the next call gets what the refused one would have.
+- `handle.refusals_left()` counts the refusals not yet served.
 
 ## Testing stages in isolation
 

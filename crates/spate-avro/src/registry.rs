@@ -323,10 +323,7 @@ fn tls_reason(registry: &str, scheme: &str, tls: &rustls::Error) -> String {
             let key = (scheme == "https").then_some("registry.tls.root_ca");
             let rejects =
                 format!("schema registry {registry} presented a certificate the client rejects");
-            match spate_core::tls_hint!(rustls, tls, key) {
-                Some(hint) => format!("{rejects}; {hint}"),
-                None => rejects,
-            }
+            spate_core::error::tls_reason_text(&rejects, spate_core::tls_hint!(rustls, tls, key))
         }
         rustls::Error::AlertReceived(AlertDescription::CertificateRequired) => format!(
             "schema registry {registry} requires a client certificate, which the client does \
@@ -670,7 +667,11 @@ async fn fetch_one(
 
 /// Records `error` as the client's rejection unless one is already set.
 fn record(rejection: &Rejection, error: DeserError) {
-    tracing::error!(reason = %chain(&error), "registry rejected the client");
+    let reason = match std::error::Error::source(&error) {
+        Some(source) => format!("{}: {}", error.reason(), chain(source)),
+        None => error.reason().to_owned(),
+    };
+    tracing::error!(%reason, "registry rejected the client");
     let _ = rejection.set(AssertUnwindSafe(error));
 }
 
@@ -1036,6 +1037,26 @@ mod tests {
         fn now(&self) -> Instant {
             panic!("clock read")
         }
+    }
+
+    /// Pins that a recorded rejection logs its reason and the source's chain,
+    /// without the deserializer's prefix: the fetcher or the pre-warm logs it
+    /// before any record fails.
+    #[test]
+    fn a_recorded_rejection_logs_its_reason_and_cause() {
+        let rejection = Rejection::default();
+        let error = DeserError::fatal("schema registry r rejected the client")
+            .with_source(std::io::Error::other("the cause"));
+        let lines = spate_test::capture_logs(tracing::Level::ERROR, || record(&rejection, error));
+        assert_eq!(
+            lines,
+            vec![
+                "ERROR spate_avro::registry: registry rejected the client \
+                 reason=schema registry r rejected the client: the cause"
+                    .to_owned()
+            ]
+        );
+        assert!(rejection.get().is_some(), "the rejection is recorded");
     }
 
     /// Pins that a panic in the fetcher task is logged at `ERROR` with the
@@ -1492,6 +1513,7 @@ mod tests {
         assert_eq!(shown.matches("UnknownIssuer").count(), 1, "{shown}");
         for text in [shown, format!("{error:?}")] {
             assert!(!text.contains("hunter2"), "{text}");
+            assert!(!text.contains("schemas/ids"), "{text}");
         }
     }
 

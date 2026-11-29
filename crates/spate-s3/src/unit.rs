@@ -189,7 +189,7 @@ pub(crate) fn units(
                         .expect("an object is cut only when it has an ETag"),
                     range,
                 )?,
-                SplitDescriptor::with_range(object.clone(), range),
+                SplitDescriptor::new_with_range(object.clone(), range),
             ),
         };
         Ok(Unit::new(id, descriptor.encode()?))
@@ -1965,12 +1965,12 @@ mod tests {
             last_modified_ms: 1,
         };
         let range = SplitRange::new(0, 100, b'\n');
-        let body = SplitDescriptor::with_range(object("\"abc\u{1}\""), range)
+        let body = SplitDescriptor::new_with_range(object("\"abc\u{1}\""), range)
             .encode()
             .unwrap();
         let reason = failed(decode(&body, &scope(), packing()));
         assert!(reason.contains("cannot be sent in `If-Match`"), "{reason}");
-        let body = SplitDescriptor::with_range(object("\"abc\""), range)
+        let body = SplitDescriptor::new_with_range(object("\"abc\""), range)
             .encode()
             .unwrap();
         assert_eq!(keys(decode(&body, &scope(), packing())), ["data/a.ndjson"]);
@@ -2037,7 +2037,7 @@ mod tests {
     #[test]
     fn a_ranged_descriptor_outside_the_prefix_fails() {
         let object = member("secret/a.ndjson", 300, "\"e\"");
-        let body = SplitDescriptor::with_range(object, SplitRange::new(0, 100, b'\n'))
+        let body = SplitDescriptor::new_with_range(object, SplitRange::new(0, 100, b'\n'))
             .encode()
             .unwrap();
         let reason = failed(decode(&body, &scope(), packing()));

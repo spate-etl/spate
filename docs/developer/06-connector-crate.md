@@ -125,8 +125,6 @@ When a required part reads what an earlier step installed, a staged builder take
 
 **Follow:** `PipelineRuntime::with_feed` in [`crates/spate-core/src/pipeline/runtime.rs`](repo:crates/spate-core/src/pipeline/runtime.rs).
 
-**Departs:** `SplitDescriptor::with_range` ([#1607](https://github.com/spate-etl/spate/issues/1607)).
-
 **Checked by:** review.
 
 ### Give each role's errors one shape

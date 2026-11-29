@@ -168,7 +168,7 @@ impl SplitRange {
 /// meaningful (composite offsets index into it). Out-of-process producers
 /// (an event-notification handler, a single-shot invocation minting one
 /// unit from an S3 event) construct via [`SplitDescriptor::new`] or
-/// [`SplitDescriptor::with_range`] (which stamp the version;
+/// [`SplitDescriptor::new_with_range`] (which stamp the version;
 /// [`encode`](SplitDescriptor::encode) refuses anything else) and mint ids
 /// with [`split_id_for`] or [`split_id_for_range`] respectively, which
 /// together are the whole cross-process contract. Fields are freely readable.
@@ -207,8 +207,9 @@ struct VersionProbe {
 impl SplitDescriptor {
     /// Build a descriptor over `objects` (listing order, since ordinals
     /// index into it), stamped with the current [`DESCRIPTOR_VERSION`].
-    /// [`with_range`](SplitDescriptor::with_range) builds a ranged one, and
-    /// [`encode`](SplitDescriptor::encode) refuses any other version.
+    /// [`new_with_range`](SplitDescriptor::new_with_range) builds a ranged
+    /// one, and [`encode`](SplitDescriptor::encode) refuses any other
+    /// version.
     #[must_use]
     pub fn new(objects: Vec<DescriptorObject>) -> SplitDescriptor {
         SplitDescriptor {
@@ -224,7 +225,7 @@ impl SplitDescriptor {
     /// `range.start < range.end <= object.size`. `object` must be
     /// uncompressed, as [`SplitRange`] states.
     #[must_use]
-    pub fn with_range(object: DescriptorObject, range: SplitRange) -> SplitDescriptor {
+    pub fn new_with_range(object: DescriptorObject, range: SplitRange) -> SplitDescriptor {
         SplitDescriptor {
             v: DESCRIPTOR_VERSION,
             objects: vec![object],
@@ -716,7 +717,7 @@ mod tests {
 
     #[test]
     fn ranged_descriptor_round_trips_and_its_encoding_is_pinned() {
-        let desc = SplitDescriptor::with_range(
+        let desc = SplitDescriptor::new_with_range(
             ranged_object(100, Some("\"e\"")),
             SplitRange::new(40, 80, b'\n'),
         );
@@ -735,33 +736,33 @@ mod tests {
         let pinned = || ranged_object(100, Some("\"e\""));
         let two_members = SplitDescriptor {
             objects: vec![pinned(), pinned()],
-            ..SplitDescriptor::with_range(pinned(), SplitRange::new(0, 10, b'\n'))
+            ..SplitDescriptor::new_with_range(pinned(), SplitRange::new(0, 10, b'\n'))
         };
         let no_members = SplitDescriptor {
             objects: vec![],
-            ..SplitDescriptor::with_range(pinned(), SplitRange::new(0, 10, b'\n'))
+            ..SplitDescriptor::new_with_range(pinned(), SplitRange::new(0, 10, b'\n'))
         };
         let cases = [
             ("member", two_members),
             ("member", no_members),
             (
                 "ETag",
-                SplitDescriptor::with_range(
+                SplitDescriptor::new_with_range(
                     ranged_object(100, None),
                     SplitRange::new(0, 10, b'\n'),
                 ),
             ),
             (
                 "empty",
-                SplitDescriptor::with_range(pinned(), SplitRange::new(10, 10, b'\n')),
+                SplitDescriptor::new_with_range(pinned(), SplitRange::new(10, 10, b'\n')),
             ),
             (
                 "empty",
-                SplitDescriptor::with_range(pinned(), SplitRange::new(11, 10, b'\n')),
+                SplitDescriptor::new_with_range(pinned(), SplitRange::new(11, 10, b'\n')),
             ),
             (
                 "past the object",
-                SplitDescriptor::with_range(pinned(), SplitRange::new(0, 101, b'\n')),
+                SplitDescriptor::new_with_range(pinned(), SplitRange::new(0, 101, b'\n')),
             ),
         ];
         for (needle, desc) in cases {
@@ -773,7 +774,7 @@ mod tests {
             assert!(err.reason.contains(needle), "decode: {}", err.reason);
         }
         // A range covering the whole object is valid.
-        let whole = SplitDescriptor::with_range(pinned(), SplitRange::new(0, 100, b'\n'));
+        let whole = SplitDescriptor::new_with_range(pinned(), SplitRange::new(0, 100, b'\n'));
         SplitDescriptor::decode(&whole.encode().unwrap()).unwrap();
     }
 

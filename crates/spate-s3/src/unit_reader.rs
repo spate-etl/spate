@@ -2453,7 +2453,9 @@ mod tests {
             last_modified_ms: 1,
         };
         let range = crate::split::SplitRange::new(0, TARGET, delimiter);
-        let body = SplitDescriptor::with_range(object, range).encode().unwrap();
+        let body = SplitDescriptor::new_with_range(object, range)
+            .encode()
+            .unwrap();
         Unit::new(key, body)
     }
 

@@ -532,7 +532,9 @@ pub(crate) fn ranged_spec(data: &Path, name: &str, start: u64, end: u64, delimit
         etag: Some(etag.clone()),
         last_modified_ms: 1,
     };
-    SplitDescriptor::with_range(object, range).encode().unwrap()
+    SplitDescriptor::new_with_range(object, range)
+        .encode()
+        .unwrap()
 }
 
 /// Byte offset at which each line of `lines_bytes(lines)` starts.

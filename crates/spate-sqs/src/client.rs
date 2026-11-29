@@ -151,7 +151,7 @@ async fn trust_roots(
         tokio::task::spawn_blocking(move || TrustRoots::load(system(), root_ca.as_deref()))
             .await
             .map_err(|e| {
-                ConnectError::unavailable(COMPONENT, format!("loading the trust roots: {e}"))
+                ConnectError::unavailable(COMPONENT, "loading the trust roots").with_source(e)
             })?;
     loaded.map_err(root_ca_error)
 }
@@ -201,7 +201,7 @@ pub(crate) fn http_client(roots: &TrustRoots) -> Result<SharedHttpClient, Connec
         .with_trust_store(TrustStore::empty().with_pem_certificate(roots.to_pem()))
         .build()
         .map_err(|e| {
-            ConnectError::refused(COMPONENT, format!("building the SQS TLS context: {e}"))
+            ConnectError::refused(COMPONENT, "building the SQS TLS context").with_source(e)
         })?;
     // The connector the SDK's default client builds, with this trust store.
     Ok(

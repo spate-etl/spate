@@ -101,7 +101,8 @@ pub(crate) struct CallError {
     pub(crate) class: ErrorClass,
     /// The call failed on a batch-shape code: a batcher bug.
     pub(crate) batch_shape: bool,
-    /// The call, and the trust hint for a certificate from an unknown issuer.
+    /// What the feed was doing, such as the call, and the trust hint for a
+    /// certificate from an unknown issuer.
     pub(crate) message: String,
     /// The client's error.
     pub(crate) source: Option<Arc<ClientError>>,
@@ -307,7 +308,7 @@ pub(crate) fn call_error<E>(
 where
     E: ProvideErrorMetadata + TypedFatal + Error + Send + Sync + 'static,
 {
-    let (class, batch_shape, hint) = classify(&e, root_ca);
+    let (class, batch_shape, hint) = classify_call_error(&e, root_ca);
     let message = match hint {
         Some(hint) => format!("SQS {op}; {hint}"),
         None => format!("SQS {op}"),
@@ -322,7 +323,7 @@ where
 
 /// `e`'s class, whether it is a batch-shape failure, and the trust hint for
 /// a TLS rejection that has one.
-fn classify<E>(
+fn classify_call_error<E>(
     e: &SdkError<E, HttpResponse>,
     root_ca: Option<&str>,
 ) -> (ErrorClass, bool, Option<String>)

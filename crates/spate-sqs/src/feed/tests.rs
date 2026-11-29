@@ -473,7 +473,7 @@ async fn a_fatal_receive_is_sticky_and_a_retryable_one_is_returned_once() {
     let (feed, queue) = start(MINUTE);
     let (waker, park) = wake_channel();
     feed.set_waker(waker);
-    queue.fail_next_receive(CallError::retryable("throttled"));
+    queue.fail_next_receive_call(CallError::retryable("throttled"));
     assert!(feed.receive(1).unwrap().is_empty());
     until("the failure wakes the reader", || park.park(Duration::ZERO)).await;
     let e = feed.receive(1).unwrap_err();
@@ -484,7 +484,7 @@ async fn a_fatal_receive_is_sticky_and_a_retryable_one_is_returned_once() {
     let (feed, queue) = start(MINUTE);
     let (waker, park) = wake_channel();
     feed.set_waker(waker);
-    queue.fail_next_receive(CallError::fatal("queue missing"));
+    queue.fail_next_receive_call(CallError::fatal("queue missing"));
     assert!(feed.receive(1).unwrap().is_empty());
     until("the failure wakes the reader", || park.park(Duration::ZERO)).await;
     for _ in 0..2 {
@@ -1967,7 +1967,7 @@ async fn a_receive_answered_with_a_receive_failure_keeps_buffered_units() {
     for _ in 0..2 {
         // The receive task's next poll fails, and the reader's next
         // `receive` answers with it, handing out nothing.
-        queue.fail_next_receive(CallError::retryable("InternalError"));
+        queue.fail_next_receive_call(CallError::retryable("InternalError"));
         step(Duration::from_secs(25)).await;
         assert_eq!(
             feed.receive(1).unwrap_err().kind(),
@@ -2468,7 +2468,7 @@ fn the_stop_line_carries_the_client_error_without_the_response() {
                 crate::error::denied_with("hunter2"),
                 None,
             );
-            queue.fail_next_receive(denied);
+            queue.fail_next_receive_call(denied);
             assert!(feed.receive(1).unwrap().is_empty());
             until("the feed stops", || feed.receive(1).is_err()).await;
         });
@@ -2726,7 +2726,7 @@ async fn close_sends_queued_deletes_within_its_bound() {
     settle_tasks().await;
     assert_eq!(queue.deletes().len(), 1);
     assert_eq!(queue.deletes()[0][0].handle, "h0");
-    assert_eq!(queue.delete_within(), [Some(within)]);
+    assert_eq!(queue.deletes_within(), [Some(within)]);
     assert!(within <= deadline - Instant::now());
     assert!(closed.try_outcome().unwrap().is_ok());
 }
@@ -2923,7 +2923,7 @@ fn close_called_off_the_runtime_bounds_by_tokio_time() {
     let closed = feed.close(within).unwrap();
     rt.block_on(closed).unwrap();
     assert_eq!(queue.deletes().len(), 1);
-    assert_eq!(queue.delete_within(), [Some(within)]);
+    assert_eq!(queue.deletes_within(), [Some(within)]);
 
     let idle = start_on(&Arc::new(ScriptedQueue::default()));
     rt.block_on(idle.close(Duration::ZERO).unwrap()).unwrap();
@@ -4773,7 +4773,7 @@ async fn close_drops_a_delete_past_its_bound_by_the_injected_clock() {
         queue.inner.deletes().len() == 1
     })
     .await;
-    assert_eq!(queue.inner.delete_within(), [Some(bound - clock.now())]);
+    assert_eq!(queue.inner.deletes_within(), [Some(bound - clock.now())]);
     tokio::time::advance(MINUTE).await;
     settle_tasks().await;
     assert_eq!(queue.inner.deletes().len(), 1, "tokio time moved the close");
@@ -5263,10 +5263,10 @@ fn calls_sent_again_are_counted_by_operation() {
         let (waker, _park) = wake_channel();
         feed.set_waker(waker);
         queue.ready(Message::new("u"));
-        queue.fail_next_receive(retryable());
+        queue.fail_next_receive_call(retryable());
         assert!(feed.receive(1).unwrap().is_empty());
         until("the first receive fails", || queue.receives().len() == 1).await;
-        queue.fail_next_receive(retryable());
+        queue.fail_next_receive_call(retryable());
         step(Duration::from_millis(300)).await;
         until("the second receive fails", || queue.receives().len() == 2).await;
         step(Duration::from_millis(500)).await;
@@ -5369,7 +5369,7 @@ fn a_call_sent_at_the_next_tick_or_failed_fatal_is_no_retry() {
     let rendered = counted(|meter| async move {
         let (feed, queue) = start(MINUTE);
         feed.attach_metrics(FeedMetricsCtx::new(Some(meter.clone())));
-        queue.fail_next_receive(fatal());
+        queue.fail_next_receive_call(fatal());
         assert!(feed.receive(1).unwrap().is_empty());
         until("the receive fails", || feed.receive(1).is_err()).await;
 
@@ -5540,7 +5540,7 @@ fn only_the_receive_after_a_failure_is_a_retry() {
         feed.attach_metrics(FeedMetricsCtx::new(Some(meter)));
         let (waker, _park) = wake_channel();
         feed.set_waker(waker);
-        queue.fail_next_receive(CallError::retryable("InternalError"));
+        queue.fail_next_receive_call(CallError::retryable("InternalError"));
         assert!(feed.receive(1).unwrap().is_empty());
         until("the first receive fails", || queue.receives().len() == 1).await;
         step(Duration::from_secs(60)).await;

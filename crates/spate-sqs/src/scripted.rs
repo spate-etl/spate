@@ -67,7 +67,7 @@ struct Script {
     ready: VecDeque<Message>,
     /// Answer each receive only once its wait has passed.
     end_of_poll: bool,
-    receive_error: Option<CallError>,
+    receive_errors: VecDeque<CallError>,
     send_errors: VecDeque<CallError>,
     visibility_errors: VecDeque<CallError>,
     visibility_delays: VecDeque<Duration>,
@@ -135,8 +135,10 @@ impl ScriptedQueue {
         self.lock().end_of_poll = true;
     }
 
-    pub(crate) fn fail_next_receive(&self, e: CallError) {
-        self.lock().receive_error = Some(e);
+    /// Fail the next `ReceiveMessage` whole with `e`, after recording it.
+    /// Each call queues one more failed call.
+    pub(crate) fn fail_next_receive_call(&self, e: CallError) {
+        self.lock().receive_errors.push_back(e);
     }
 
     /// Fail the next `SendMessageBatch` whole with `e`, after recording it.
@@ -202,6 +204,8 @@ impl ScriptedQueue {
         self.lock().sends.clone()
     }
 
+    /// The entries of each `ChangeMessageVisibilityBatch`, in call order. The
+    /// call's noun has no plural, so the log takes the name its setters use.
     pub(crate) fn visibility(&self) -> Vec<Vec<VisibilityEntry>> {
         self.lock().visibility.clone()
     }
@@ -217,7 +221,7 @@ impl ScriptedQueue {
     }
 
     /// The bound each `DeleteMessageBatch` was given, in call order.
-    pub(crate) fn delete_within(&self) -> Vec<Option<Duration>> {
+    pub(crate) fn deletes_within(&self) -> Vec<Option<Duration>> {
         self.lock().delete_within.clone()
     }
 
@@ -266,7 +270,7 @@ impl Queue for ScriptedQueue {
             let (end_of_poll, error) = {
                 let mut script = self.lock();
                 script.receives.push(request);
-                (script.end_of_poll, script.receive_error.take())
+                (script.end_of_poll, script.receive_errors.pop_front())
             };
             if let Some(e) = error {
                 return Err(e);
@@ -380,5 +384,30 @@ impl QueueAttributes for ScriptedQueue {
             }
         };
         Box::pin(async move { answer })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Receive failures queue: each call takes the next one, in the order they
+    /// were queued, and the call after them answers.
+    #[tokio::test]
+    async fn queued_receive_failures_answer_one_call_each_in_order() {
+        let queue = ScriptedQueue::default();
+        queue.fail_next_receive_call(CallError::retryable("first"));
+        queue.fail_next_receive_call(CallError::fatal("second"));
+        let request = ReceiveRequest {
+            max: 10,
+            visibility: 30,
+            wait: 0,
+        };
+        let first = queue.receive(request).await.unwrap_err();
+        assert_eq!(first.message, "first");
+        let second = queue.receive(request).await.unwrap_err();
+        assert_eq!(second.message, "second");
+        assert_eq!(queue.receive(request).await.unwrap(), Vec::new());
+        assert_eq!(queue.receives().len(), 3);
     }
 }

@@ -1804,7 +1804,7 @@ fn drained_with_unacknowledged_batches_fails_instead_of_completing() {
         failure.reason.contains("unacknowledged")
             && failure
                 .reason
-                .contains("sink `orders` abandoned a batch: write timed out"),
+                .ends_with("rerun to complete; sink `orders` abandoned a batch: write timed out"),
         "{}",
         failure.reason
     );

@@ -309,10 +309,7 @@ where
     E: ProvideErrorMetadata + TypedFatal + Error + Send + Sync + 'static,
 {
     let (class, batch_shape, hint) = classify_call_error(&e, root_ca);
-    let message = match hint {
-        Some(hint) => format!("SQS {op}; {hint}"),
-        None => format!("SQS {op}"),
-    };
+    let message = spate_core::error::with_hint(format!("SQS {op}"), hint);
     CallError {
         class,
         batch_shape,

@@ -29,7 +29,6 @@
 use spate_avro::AvroValueDeserializer;
 use spate_core::checkpoint::AckRef;
 use spate_core::error::DeserErrorKind;
-use spate_core::record::{PartitionId, RawPayload};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
@@ -218,13 +217,7 @@ pub(crate) fn warm(
     payload: &[u8],
     want: Warm,
 ) {
-    let raw = RawPayload {
-        bytes: payload,
-        key: None,
-        partition: PartitionId(0),
-        offset: 0,
-        timestamp_ms: 0,
-    };
+    let raw = spate_test::raw_payload(payload);
     let outcome =
         spate_test::deserialize_until_ready(spate_test::HANG, deser, &raw, ack, sink, || {
             rt.block_on(async { tokio::time::sleep(WARM_POLL).await });

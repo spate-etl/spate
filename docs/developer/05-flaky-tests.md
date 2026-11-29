@@ -303,14 +303,15 @@ let addr = listener.local_addr().expect("addr");
 drop(listener);
 ```
 
-Name each resource with `spate_test::unique_name`, from [`spate-test/src/fixtures.rs`](repo:crates/spate-test/src/fixtures.rs), which never returns the same name twice in one process:
+Name each resource other than a Docker network or container with `spate_test::unique_name`, from [`spate-test/src/fixtures.rs`](repo:crates/spate-test/src/fixtures.rs), which never returns the same name twice in one process:
 
 ```rust
 let group = spate_test::unique_name("two-workers");
 ```
 
-Every process on the host shares Docker's names, and an aborted run leaves its containers and networks behind.
-Name a Docker network or container with `spate_test_support::docker_name`, from [`test-support/src/docker_name.rs`](repo:test-support/src/docker_name.rs), which adds the process id and the time.
+Name a Docker network or container with `spate_test_support::docker_name`, from [`test-support/src/docker_name.rs`](repo:test-support/src/docker_name.rs).
+Every process on the host shares Docker's names, and an aborted run leaves its containers and networks behind, so a name distinct within one process can still collide.
+That helper adds the process id and the time to the name.
 
 A gauge series has one live owner per process ([INV-10](../INVARIANTS.md)).
 Give each fixture its own `pipeline` and `component` labels from `unique_name`, and filter an exposition on your own label before you read a value from it.

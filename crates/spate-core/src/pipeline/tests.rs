@@ -3555,7 +3555,9 @@ fn a_backpressure_value_refused_at_load_is_refused_by_run() {
             bp.high_ratio = 0.8;
         }),
         ("high ratio above one", |bp| bp.high_ratio = 1.5),
-        ("zero budget", |bp| bp.max_inflight_bytes = bytesize::ByteSize::b(0)),
+        ("zero budget", |bp| {
+            bp.max_inflight_bytes = bytesize::ByteSize::b(0)
+        }),
         ("equal ratios", |bp| {
             bp.low_ratio = 0.5;
             bp.high_ratio = 0.5;

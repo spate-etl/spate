@@ -34,7 +34,7 @@ deserializer:
 ```
 
 Each value above is the default. Framing is set in code, with
-`JsonDeserializerBuilder::framing`. A `framing` key in the section is rejected
+`JsonDeserializerBuilder::with_framing`. A `framing` key in the section is rejected
 as an unknown key.
 
 With `reject_duplicate_keys: false`, `build_value()` keeps the last value of a
@@ -59,7 +59,7 @@ has the full key table.
 
 ## Framings
 
-`JsonDeserializerBuilder::framing` takes a `JsonFraming`, which decides how many
+`JsonDeserializerBuilder::with_framing` takes a `JsonFraming`, which decides how many
 records one payload yields. The default is `Single`.
 
 - `Single` — the whole payload is one document and yields one record.

@@ -27,7 +27,7 @@ fn builder() -> JsonDeserializerBuilder {
     config.reject_duplicate_keys = false;
     JsonDeserializerBuilder::new(config)
         .expect("the config validates")
-        .framing(JsonFraming::Lines)
+        .with_framing(JsonFraming::Lines)
 }
 
 /// Decode one NDJSON payload with one malformed line through a chain built with

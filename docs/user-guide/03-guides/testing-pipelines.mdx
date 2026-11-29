@@ -40,8 +40,8 @@ A test config is an ordinary config:
 ```rust file=crates/spate/examples/memory_pipeline.rs region=config
 ```
 
-The `memory` and `capture` tags in `source:` and `sink:` are informational
-here, since the in-memory pieces are built programmatically, not from those
+The `scripted` and `capture` tags in `source:` and `sink:` are informational
+here, since the test connectors are built programmatically, not from those
 sections. What bites once a second pipeline runs beside this one is whatever
 is process-wide:
 

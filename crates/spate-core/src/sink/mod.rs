@@ -445,6 +445,21 @@ pub trait ShardWriter: Send + Sync + 'static {
     }
 }
 
+/// A writer that accepts every batch and writes nothing.
+#[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct NullWriter;
+
+#[cfg(any(test, feature = "testing"))]
+impl ShardWriter for NullWriter {
+    type Endpoint = ();
+
+    async fn write_batch(&self, (): &(), _batch: &SealedBatch) -> Result<(), SinkError> {
+        Ok(())
+    }
+}
+
 /// Routes records to shards on metadata alone, the **meta-only tier** of
 /// sink routing. Pure and cheap; called per record on pipeline threads.
 ///

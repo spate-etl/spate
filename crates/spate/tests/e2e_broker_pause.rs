@@ -25,7 +25,7 @@ use support::*;
 #[test]
 #[ignore = "requires Docker"]
 fn a_silent_broker_mid_stream_loses_nothing() {
-    let h = Harness::up();
+    let h = Harness::start();
     let mut params = PipelineParams::defaults("e2e-broker-pause");
     params.rdkafka = vec![
         ("socket.timeout.ms", "5000"),
@@ -86,7 +86,7 @@ fn a_silent_broker_mid_stream_loses_nothing() {
 #[test]
 #[ignore = "requires Docker"]
 fn a_stop_during_a_silent_broker_ends_the_run() {
-    let h = Harness::up();
+    let h = Harness::start();
     let mut params = PipelineParams::defaults("e2e-stop-pause");
     params.rdkafka = vec![
         ("socket.timeout.ms", "5000"),
@@ -128,7 +128,7 @@ fn a_stop_during_a_silent_broker_ends_the_run() {
 #[test]
 #[ignore = "requires Docker"]
 fn a_read_of_a_paused_server_returns_its_timeout() {
-    let h = Harness::up();
+    let h = Harness::start();
     let (topic, table) = ("paused-reads", "paused_reads");
     h.create_topic(topic, 1);
     h.create_table(table);

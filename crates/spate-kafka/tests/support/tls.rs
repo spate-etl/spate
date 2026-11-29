@@ -2,8 +2,8 @@
 //! against it.
 
 use super::Raw as _;
+use super::drain_lane;
 use super::sink::sealed;
-use super::{broker, drain_lane};
 use rdkafka::ClientConfig;
 use rdkafka::producer::{BaseProducer, Producer as _};
 use spate_core::checkpoint::Checkpointer;
@@ -13,7 +13,7 @@ use spate_core::tls::TlsSection;
 use spate_kafka::KafkaSinkConfig;
 use spate_kafka::{KafkaSink, KafkaSource, KafkaSourceConfig};
 use spate_test::HANG;
-use spate_test_support::{SingleBroker, TestCa, pem};
+use spate_test_support::{KafkaBroker, SingleBroker, TestCa, pem};
 use std::collections::BTreeMap;
 use std::time::Duration;
 use testcontainers::ImageExt as _;
@@ -21,15 +21,15 @@ use testcontainers::ImageExt as _;
 /// The records [`connector_clients`] writes and reads back.
 pub(crate) const RECORDS: usize = 10;
 
-/// Boots a TLS broker signed by a fresh CA, and returns the CA as PEM, the
-/// container and its address.
-pub(crate) fn tls_broker() -> (String, SingleBroker, String) {
+/// Boots a TLS broker signed by a fresh CA, and returns the CA as PEM and the
+/// container.
+pub(crate) fn start_tls_broker() -> (String, SingleBroker) {
     let ca = TestCa::new("spate-kafka-test CA");
     let (chain, key) = ca.leaf(&["127.0.0.1", "localhost"]);
     // Kafka reads these as properties, where `\n` is a newline.
     let inline = |pem: String| pem.replace('\n', "\\n");
     let kafka = SingleBroker::start(
-        broker()
+        KafkaBroker::selected()
             .with_env_var(
                 "KAFKA_LISTENER_SECURITY_PROTOCOL_MAP",
                 "BROKER:PLAINTEXT,PLAINTEXT:SSL,CONTROLLER:PLAINTEXT",
@@ -45,8 +45,7 @@ pub(crate) fn tls_broker() -> (String, SingleBroker, String) {
             ),
     )
     .expect("start kafka container");
-    let brokers = kafka.bootstrap().to_owned();
-    (pem("CERTIFICATE", &ca.der()), kafka, brokers)
+    (pem("CERTIFICATE", &ca.der()), kafka)
 }
 
 /// Runs a sink, its readiness probe and a source over TLS on `topic`, each

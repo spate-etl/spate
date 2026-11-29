@@ -50,7 +50,7 @@ pub(crate) struct SourceLog {
     pub(crate) resume_errors: VecDeque<SourceError>,
     /// The lane of every `release_batch` call, in order.
     pub(crate) releases: Vec<LaneId>,
-    pub(crate) flush_commits: usize,
+    pub(crate) flush_commits_calls: usize,
     pub(crate) opened: bool,
     /// The contract `framing_contract` reports; `None` is `PerRecord`.
     pub(crate) framing: Option<crate::framing::FramingContract>,
@@ -379,7 +379,7 @@ impl Source for FakeSource {
 
     fn flush_commits(&mut self) -> Result<(), SourceError> {
         let mut log = self.shared.lock().unwrap();
-        log.flush_commits += 1;
+        log.flush_commits_calls += 1;
         log.log.push("flush_commits".into());
         if log.fail_commits {
             return Err(SourceError::retryable("scripted flush failure"));
@@ -583,7 +583,7 @@ impl<'a> PayloadBatch<'a> for FakeBatch<'a> {
 /// A feed that hands back, over an in-process feed, under the backend key a
 /// test names. It records each `close` and its bound, and settles the close
 /// at once unless told to hold it.
-pub(crate) struct HandingBack {
+pub(crate) struct HandingBackFeed {
     inner: MemoryFeed,
     backend: &'static str,
     hold_close: bool,
@@ -594,9 +594,9 @@ pub(crate) struct HandingBack {
     held: Mutex<Vec<crate::feed::Confirmer>>,
 }
 
-impl HandingBack {
-    pub(crate) fn new(backend: &'static str) -> HandingBack {
-        HandingBack {
+impl HandingBackFeed {
+    pub(crate) fn new(backend: &'static str) -> HandingBackFeed {
+        HandingBackFeed {
             inner: MemoryFeed::new(),
             backend,
             hold_close: false,
@@ -607,7 +607,7 @@ impl HandingBack {
     }
 
     /// Hold each close until a test rejects or settles it.
-    pub(crate) fn holding_its_close(mut self) -> HandingBack {
+    pub(crate) fn holding_its_close(mut self) -> HandingBackFeed {
         self.hold_close = true;
         self
     }
@@ -627,13 +627,13 @@ impl HandingBack {
     }
 
     /// Log `close` into `log` beside the source's entries.
-    pub(crate) fn logging_into(mut self, log: SharedLog) -> HandingBack {
+    pub(crate) fn logging_into(mut self, log: SharedLog) -> HandingBackFeed {
         self.log = Some(log);
         self
     }
 }
 
-impl crate::feed::Feed for HandingBack {
+impl crate::feed::Feed for HandingBackFeed {
     fn component_type(&self) -> &str {
         self.backend
     }

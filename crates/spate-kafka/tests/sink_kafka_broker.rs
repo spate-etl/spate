@@ -19,10 +19,10 @@ use spate_core::sink::KeyHashRouter;
 use spate_kafka::KafkaSinkConfig;
 use spate_kafka::{KafkaSink, KafkaSource, KafkaSourceConfig};
 use spate_test::{HANG, PipelineRun};
-use spate_test_support::SingleBroker;
+use spate_test_support::{KafkaBroker, SingleBroker};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
-use support::{broker, consume};
+use support::consume;
 
 const IN_TOPIC: &str = "orders";
 const A_TOPIC: &str = "orders-a";
@@ -72,7 +72,7 @@ fn consume_payloads(brokers: &str, topic: &str, expect: usize) -> Vec<Vec<u8>> {
 #[test]
 #[ignore = "requires Docker"]
 fn kafka_to_kafka_split_round_trip() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
 
     // Input: alternating `a-<i>` / `b-<i>` payloads. Warmup singles create

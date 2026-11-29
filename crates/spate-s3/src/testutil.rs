@@ -66,7 +66,7 @@ pub(crate) struct HookStore {
     /// that ignores `If-None-Match` does.
     pub(crate) creates_overwrite: bool,
     /// Conditional creates so far.
-    pub(crate) creates: AtomicUsize,
+    pub(crate) create_calls: AtomicUsize,
     /// The offset of each offset listing, in order.
     pub(crate) offsets: std::sync::Mutex<Vec<object_store::path::Path>>,
     /// Where stored PUTs and DELETEs are logged.
@@ -107,7 +107,7 @@ impl object_store::ObjectStore for HookStore {
         }
         let mut opts = opts;
         if matches!(opts.mode, object_store::PutMode::Create) {
-            self.creates.fetch_add(1, Ordering::SeqCst);
+            self.create_calls.fetch_add(1, Ordering::SeqCst);
             if self.creates_exist {
                 return Err(object_store::Error::AlreadyExists {
                     path: location.to_string(),

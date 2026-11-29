@@ -3,7 +3,7 @@ use super::*;
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn multi_frame_batches_land_and_read_back_exactly() {
-    let srv = server().await;
+    let srv = Server::start().await;
     let sink = sink_for(&srv.url).await;
 
     let expected = orders(0..1_000);
@@ -26,7 +26,7 @@ async fn multi_frame_batches_land_and_read_back_exactly() {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn same_token_dedupes_different_token_inserts() {
-    let srv = server().await;
+    let srv = Server::start().await;
     let sink = sink_for(&srv.url).await;
     let rows = orders(0..100);
 
@@ -60,7 +60,7 @@ async fn same_token_dedupes_different_token_inserts() {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn a_server_default_cannot_turn_deduplication_off() {
-    let srv = server().await;
+    let srv = Server::start().await;
     for ddl in [
         "CREATE USER writer IDENTIFIED BY 'writer-secret' \
          SETTINGS deduplicate_insert = 'disable'",
@@ -89,7 +89,7 @@ async fn a_server_default_cannot_turn_deduplication_off() {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn a_replica_that_pins_deduplication_off_fails_the_build() {
-    let srv = server().await;
+    let srv = Server::start().await;
     for ddl in [
         "CREATE USER writer IDENTIFIED BY 'writer-secret' \
          SETTINGS deduplicate_insert = 'disable' CONST",
@@ -127,7 +127,7 @@ async fn a_replica_that_pins_deduplication_off_fails_the_build() {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn probe_reflects_connectivity() {
-    let srv = server().await;
+    let srv = Server::start().await;
     let sink = sink_for(&srv.url).await;
     sink.writer
         .probe(&sink.endpoints[0][0])
@@ -137,7 +137,7 @@ async fn probe_reflects_connectivity() {
     // A server that goes away after the sink is built: the sink reads the
     // table's schema when it is built, so an endpoint that never answers
     // cannot produce one.
-    let doomed = server().await;
+    let doomed = Server::start().await;
     let unreachable = sink_for(&doomed.url).await;
     drop(doomed);
     assert!(
@@ -154,7 +154,7 @@ async fn probe_reflects_connectivity() {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn a_refused_setting_fails_the_build() {
-    let srv = server().await;
+    let srv = Server::start().await;
     for (setting, code) in [
         ("insert_qourum: \"2\"", "UNKNOWN_SETTING"),
         ("async_insert: \"maybe\"", "CANNOT_PARSE_BOOL"),
@@ -184,7 +184,7 @@ async fn a_refused_setting_fails_the_build() {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn a_setting_that_empties_select_one_builds() {
-    let srv = server().await;
+    let srv = Server::start().await;
     let sink = sink_with::<Owned<Order>>(
         &srv.url,
         "orders",

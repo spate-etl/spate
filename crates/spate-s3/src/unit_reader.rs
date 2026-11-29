@@ -1148,16 +1148,16 @@ mod tests {
         (reader, script, rt)
     }
 
-    /// A reader over a [`Refusing`] feed that hands back.
+    /// A reader over a [`RefusingFeed`] that hands back.
     fn stopping_refusing() -> (
         UnitReader,
-        Arc<Refusing>,
+        Arc<RefusingFeed>,
         FeedScript,
         tokio::runtime::Runtime,
     ) {
         let (inner, script) = scripted_feed();
         script.hand_back_on_stop();
-        let feed = Arc::new(Refusing::new(inner));
+        let feed = Arc::new(RefusingFeed::new(inner));
         let (reader, rt) = reader_over(Arc::clone(&feed) as Arc<dyn Feed>, None, None);
         (reader, feed, script, rt)
     }
@@ -1166,7 +1166,7 @@ mod tests {
     /// `fail` answer the error kind set for them, without reaching the
     /// script, and whose `hand_back` answers the kind set for one receipt.
     /// It records the `max` of every `receive`.
-    struct Refusing {
+    struct RefusingFeed {
         inner: ScriptedFeed,
         receives: Mutex<Vec<usize>>,
         receive: Mutex<Option<FeedErrorKind>>,
@@ -1175,9 +1175,9 @@ mod tests {
         hand_back: Mutex<Option<(Receipt, FeedErrorKind)>>,
     }
 
-    impl Refusing {
-        fn new(inner: ScriptedFeed) -> Refusing {
-            Refusing {
+    impl RefusingFeed {
+        fn new(inner: ScriptedFeed) -> RefusingFeed {
+            RefusingFeed {
                 inner,
                 receives: Mutex::new(Vec::new()),
                 receive: Mutex::new(None),
@@ -1195,7 +1195,7 @@ mod tests {
         }
     }
 
-    impl Feed for Refusing {
+    impl Feed for RefusingFeed {
         fn component_type(&self) -> &str {
             self.inner.component_type()
         }
@@ -1206,7 +1206,7 @@ mod tests {
 
         fn receive(&self, max: usize) -> Result<Vec<Delivery>, FeedError> {
             self.receives.lock().unwrap().push(max);
-            Refusing::answer(&self.receive)?;
+            RefusingFeed::answer(&self.receive)?;
             self.inner.receive(max)
         }
 
@@ -1215,12 +1215,12 @@ mod tests {
         }
 
         fn acknowledge(&self, receipt: Receipt) -> Result<(), FeedError> {
-            Refusing::answer(&self.acknowledge)?;
+            RefusingFeed::answer(&self.acknowledge)?;
             self.inner.acknowledge(receipt)
         }
 
         fn fail(&self, receipt: Receipt, reason: &str) -> Result<(), FeedError> {
-            Refusing::answer(&self.fail)?;
+            RefusingFeed::answer(&self.fail)?;
             self.inner.fail(receipt, reason)
         }
 
@@ -1355,7 +1355,7 @@ mod tests {
     #[test]
     fn a_retryable_acknowledge_keeps_the_reader_from_draining() {
         let (inner, script) = scripted_feed();
-        let feed = Arc::new(Refusing::new(inner));
+        let feed = Arc::new(RefusingFeed::new(inner));
         let (mut reader, rt) = reader_over(Arc::clone(&feed) as Arc<dyn Feed>, None, None);
         end_solo(&mut reader, &rt);
         start(&mut reader);
@@ -1377,7 +1377,7 @@ mod tests {
     #[test]
     fn an_unsent_fail_keeps_the_reader_from_draining() {
         let (inner, script) = scripted_feed();
-        let feed = Arc::new(Refusing::new(inner));
+        let feed = Arc::new(RefusingFeed::new(inner));
         let (mut reader, rt) = reader_over(Arc::clone(&feed) as Arc<dyn Feed>, None, None);
         end_solo(&mut reader, &rt);
         start(&mut reader);
@@ -2168,7 +2168,7 @@ mod tests {
         // A unit whose lane retired while its acknowledge is answered
         // `Retryable` keeps its slot.
         let (inner, script) = scripted_feed();
-        let feed = Arc::new(Refusing::new(inner));
+        let feed = Arc::new(RefusingFeed::new(inner));
         *feed.acknowledge.lock().unwrap() = Some(FeedErrorKind::Retryable);
         let (mut reader, _rt) = reader_over(feed.clone(), Some(1), None);
         let a = script.deliver(descriptor_unit(0));
@@ -2564,7 +2564,7 @@ mod tests {
             );
         };
         let (inner, script) = scripted_feed();
-        let feed = Arc::new(Refusing::new(inner));
+        let feed = Arc::new(RefusingFeed::new(inner));
         let (mut reader, _rt) = reader_over(feed.clone(), None, None);
         script.deliver(descriptor_unit(0));
         start(&mut reader);
@@ -2578,7 +2578,7 @@ mod tests {
         fatal(reader.commit(&[(lane[0], 5)]));
 
         let (inner, script) = scripted_feed();
-        let feed = Arc::new(Refusing::new(inner));
+        let feed = Arc::new(RefusingFeed::new(inner));
         let (mut reader, _rt) = reader_over(feed.clone(), None, None);
         script.deliver(descriptor_unit(0));
         start(&mut reader);
@@ -2593,7 +2593,7 @@ mod tests {
     #[test]
     fn a_failing_unit_opens_no_pending_range_while_its_fail_is_retried() {
         let (inner, script) = scripted_feed();
-        let feed = Arc::new(Refusing::new(inner));
+        let feed = Arc::new(RefusingFeed::new(inner));
         let (mut reader, _rt) = reader_over(feed.clone(), Some(2), None);
         script.deliver(descriptor_unit(0));
         script.deliver(ranged_unit("a", 3));
@@ -2624,7 +2624,7 @@ mod tests {
     #[test]
     fn a_unit_with_nothing_to_read_is_acknowledged_by_the_sweep() {
         let (inner, script) = scripted_feed();
-        let feed = Arc::new(Refusing::new(inner));
+        let feed = Arc::new(RefusingFeed::new(inner));
         *feed.acknowledge.lock().unwrap() = Some(FeedErrorKind::Retryable);
         let (mut reader, _rt) = reader_over(feed.clone(), Some(1), None);
         let test_event = br#"{"Service":"Amazon S3","Event":"s3:TestEvent","Bucket":"bucket"}"#;
@@ -2650,7 +2650,7 @@ mod tests {
     #[test]
     fn a_retryable_receive_is_tried_again_on_the_next_poll() {
         let (inner, script) = scripted_feed();
-        let feed = Arc::new(Refusing::new(inner));
+        let feed = Arc::new(RefusingFeed::new(inner));
         let (mut reader, _rt) = reader_over(feed.clone(), None, None);
         script.deliver(descriptor_unit(0));
         start(&mut reader);
@@ -2665,7 +2665,7 @@ mod tests {
     #[test]
     fn a_full_reader_asks_the_feed_for_no_units() {
         let (inner, script) = scripted_feed();
-        let feed = Arc::new(Refusing::new(inner));
+        let feed = Arc::new(RefusingFeed::new(inner));
         let (mut reader, _rt) = reader_over(Arc::clone(&feed) as Arc<dyn Feed>, Some(1), None);
         script.deliver(descriptor_unit(0));
         script.deliver(descriptor_unit(1));
@@ -3983,12 +3983,12 @@ mod tests {
 
     /// A [`Feed`] over a scripted feed that runs a hook inside its next
     /// `fail`, placing what a lane thread does at that point of the sweep.
-    struct FailHook {
+    struct FailHookFeed {
         inner: ScriptedFeed,
         hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
-    impl Feed for FailHook {
+    impl Feed for FailHookFeed {
         fn component_type(&self) -> &str {
             self.inner.component_type()
         }
@@ -4035,7 +4035,7 @@ mod tests {
     #[test]
     fn an_overwrite_reported_during_the_sweep_is_re_enqueued() {
         let (inner, script) = scripted_feed();
-        let feed = Arc::new(FailHook {
+        let feed = Arc::new(FailHookFeed {
             inner,
             hook: Mutex::new(None),
         });
@@ -4122,7 +4122,7 @@ mod tests {
     fn a_refused_or_gone_answer_from_the_feed_stops_the_reader() {
         use spate_core::error::ErrorClass;
         let (inner, script) = scripted_feed();
-        let feed = Arc::new(Refusing::new(inner));
+        let feed = Arc::new(RefusingFeed::new(inner));
         let (mut reader, _rt) = reader_over(feed.clone(), None, None);
         script.deliver(descriptor_unit(0));
         start(&mut reader);

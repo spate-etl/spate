@@ -1225,14 +1225,14 @@ mod tests {
         };
         handle.request(7);
         spate_test::wait_until(spate_test::HANG, "the failed fetch settles", || {
-            stub.path_hits("/schemas/ids/7") == 1 && handle.pending() == 0
+            stub.request_calls_to("/schemas/ids/7") == 1 && handle.pending() == 0
         });
 
         handle.request(7);
         spate_test::wait_until(spate_test::HANG, "the fetcher declines the id", || {
             handle.pending() == 0
         });
-        assert_eq!(stub.path_hits("/schemas/ids/7"), 1);
+        assert_eq!(stub.request_calls_to("/schemas/ids/7"), 1);
     }
 
     /// A request dropped at the bound is taken once a fetch has settled.

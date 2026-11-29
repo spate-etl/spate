@@ -49,7 +49,7 @@ impl Hold {
         });
     }
 
-    fn release(&self) {
+    fn release_thread(&self) {
         self.state.0.lock().unwrap().1 = true;
         self.state.1.notify_all();
     }
@@ -178,7 +178,7 @@ fn the_drop_answers_a_revocation_queued_after_the_last_poll() {
                     >= 3
             })
     });
-    hold.release();
+    hold.release_thread();
 
     let (dropped, on_drop) = mpsc::channel();
     let dropping = spawn_thread("drop-feed", move || {

@@ -54,7 +54,7 @@ async fn active_parts(admin: &clickhouse::Client) -> u64 {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn multi_partition_batch_stays_idempotent_per_partition() {
-    let srv = bare_server("partition-secret").await;
+    let srv = Server::start_bare("partition-secret").await;
     srv.admin
         .query(
             "CREATE TABLE dated (id UInt64, dt Date) ENGINE = MergeTree \
@@ -135,7 +135,7 @@ async fn multi_partition_batch_stays_idempotent_per_partition() {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn single_partition_batch_forms_one_dedup_unit() {
-    let srv = bare_server("partition-secret").await;
+    let srv = Server::start_bare("partition-secret").await;
     srv.admin
         .query(
             "CREATE TABLE dated (id UInt64, dt Date) ENGINE = MergeTree \

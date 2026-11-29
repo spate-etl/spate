@@ -453,7 +453,7 @@ fn topic_count_once(brokers: &str, topic: &str) -> Result<usize, String> {
 #[test]
 #[ignore = "requires Docker"]
 fn kafka_to_clickhouse_examples_deliver_and_drain() {
-    let h = Harness::up();
+    let h = Harness::start();
     let env = ch_env(&h);
 
     // ── kafka_avro_to_clickhouse: Confluent Avro → RowBinary ───────────────
@@ -806,7 +806,7 @@ fn kafka_to_clickhouse_examples_deliver_and_drain() {
 #[ignore = "requires Docker"]
 fn kafka_to_kafka_split_example_fans_out_and_drains() {
     // The shared harness boots ClickHouse too; this example does not use it.
-    let h = Harness::up();
+    let h = Harness::start();
     for topic in ["orders", "orders-eu", "orders-us"] {
         h.create_topic(topic, 2);
     }
@@ -908,7 +908,7 @@ fn kafka_to_kafka_split_example_fans_out_and_drains() {
 #[test]
 #[ignore = "requires Docker"]
 fn clickhouse_aggregating_mv_example_builds_states() {
-    let h = Harness::up();
+    let h = Harness::start();
     ddl(
         &h,
         "CREATE TABLE orders_agg (\
@@ -1010,7 +1010,7 @@ fn clickhouse_aggregating_mv_example_builds_states() {
 #[test]
 #[ignore = "requires Docker"]
 fn clickhouse_load_completes_and_repeats_its_workload() {
-    let h = Harness::up();
+    let h = Harness::start();
     // The DDL in the example's module doc.
     ddl(
         &h,

@@ -226,7 +226,7 @@ mod tests {
     /// `Result` from a script of refusals, and leaves each publish, close and,
     /// when it `counts`, depth read for the test to settle.
     #[derive(Default)]
-    struct Fake {
+    struct FakeFeed {
         calls: Mutex<Vec<String>>,
         refusals: Mutex<VecDeque<FeedErrorKind>>,
         deliveries: Mutex<Vec<Delivery>>,
@@ -238,7 +238,7 @@ mod tests {
         call_takes: Mutex<Option<(Arc<TestClock>, Duration)>>,
     }
 
-    impl Fake {
+    impl FakeFeed {
         fn log(&self, call: String) {
             self.calls.lock().unwrap().push(call);
         }
@@ -277,7 +277,7 @@ mod tests {
         }
     }
 
-    impl Feed for Fake {
+    impl Feed for FakeFeed {
         fn component_type(&self) -> &str {
             "fake"
         }
@@ -367,7 +367,7 @@ mod tests {
     /// own, under `pipeline`.
     struct Rig {
         feed: MeteredFeed,
-        fake: Arc<Fake>,
+        fake: Arc<FakeFeed>,
         clock: Arc<TestClock>,
         recorder: PrometheusRecorder,
         pipeline: &'static str,
@@ -375,10 +375,10 @@ mod tests {
 
     impl Rig {
         fn new(pipeline: &'static str) -> Rig {
-            Rig::with_fake(pipeline, Fake::default())
+            Rig::with_fake(pipeline, FakeFeed::default())
         }
 
-        fn with_fake(pipeline: &'static str, fake: Fake) -> Rig {
+        fn with_fake(pipeline: &'static str, fake: FakeFeed) -> Rig {
             let recorder = PrometheusBuilder::new().build_recorder();
             let fake = Arc::new(fake);
             let clock = TestClock::frozen();
@@ -666,9 +666,9 @@ mod tests {
     fn counting(pipeline: &'static str) -> Rig {
         Rig::with_fake(
             pipeline,
-            Fake {
+            FakeFeed {
                 counts: true,
-                ..Fake::default()
+                ..FakeFeed::default()
             },
         )
     }

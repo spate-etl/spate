@@ -1105,21 +1105,13 @@ mod tests {
         test_config, test_options,
     };
     use crate::record::PartitionId;
-    use crate::sink::{SealedBatch, SinkParts, SinkPoolConfig};
+    use crate::sink::{NullWriter, SealedBatch, SinkParts, SinkPoolConfig};
     use crate::source::LaneId;
     use bytesize::ByteSize;
     use spate_test::wait_until;
     use std::sync::Mutex;
     use std::sync::atomic::Ordering;
     use std::time::Duration;
-
-    struct NullWriter;
-    impl crate::sink::ShardWriter for NullWriter {
-        type Endpoint = ();
-        async fn write_batch(&self, (): &(), _batch: &SealedBatch) -> Result<(), SinkError> {
-            Ok(())
-        }
-    }
 
     /// Records each [`SinkMetricsCtx::meter`] the builder hands it.
     struct ProbeWriter {

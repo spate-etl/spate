@@ -21,8 +21,8 @@ use rdkafka::admin::{AdminClient, AdminOptions, NewTopic, TopicReplication};
 use rdkafka::client::DefaultClientContext;
 use rdkafka::consumer::{BaseConsumer, Consumer};
 use rdkafka::producer::Producer as _;
-use spate_core::clock::TestClock as StopClock;
-use spate_core::clock::tokio::TestClock;
+use spate_core::clock::TestClock;
+use spate_core::clock::tokio::TestClock as IoTestClock;
 use spate_core::error::{ConnectError, ConnectErrorKind};
 use spate_core::feed::{DEFAULT_SETTLING_WINDOW, DepthOf, Feed, STOP_RESERVE, Unit};
 use spate_core::pipeline::ExitState;
@@ -31,7 +31,7 @@ use spate_test::{HANG, WriteOutcome, wait_for_value, wait_until};
 use spate_test_s3_feed::{
     DRAIN_TIMEOUT, TWO_RANGES, data_dir, recs, sorted, stage, two_range_unit, written,
 };
-use spate_test_support::{ChildTest, SingleBroker};
+use spate_test_support::{ChildTest, KafkaBroker, SingleBroker};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use support::feed::{
@@ -42,8 +42,8 @@ use support::feed::{
     produce_raw, publish, publisher_on, read_attempts, read_depth, run_to_exit,
 };
 use support::{
-    TRANSACTION_TIMEOUT, Transaction, broker, delete_records_below, log_end, log_end_once,
-    produce_transaction, transactional_broker,
+    TRANSACTION_TIMEOUT, Transaction, delete_records_below, log_end, log_end_once,
+    produce_transaction,
 };
 
 /// The members' session timeout. A member that dies holds its partitions
@@ -115,7 +115,7 @@ fn worker_a_holds_a_unit_until_it_is_killed() {
 #[test]
 #[ignore = "requires Docker"]
 fn a_unit_whose_worker_is_killed_mid_read_is_delivered_again() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     create_topics(&brokers);
     let group = spate_test::unique_name("killed");
@@ -188,7 +188,7 @@ fn a_unit_whose_worker_is_killed_mid_read_is_delivered_again() {
 #[test]
 #[ignore = "requires Docker"]
 fn a_unit_that_kills_its_worker_at_each_read_reaches_the_dead_letter_topic() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     create_topics(&brokers);
     let group = spate_test::unique_name("killed-twice");
@@ -307,7 +307,7 @@ fn refusal(connected: Result<KafkaFeed, ConnectError>) -> String {
 #[test]
 #[ignore = "requires Docker"]
 fn startup_refuses_a_missing_retry_or_dead_letter_topic() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     for (work, role, missing) in [
         ("no-retry", "retry", retry_of("no-retry")),
@@ -340,7 +340,7 @@ fn startup_refuses_a_missing_retry_or_dead_letter_topic() {
 #[test]
 #[ignore = "requires Docker"]
 fn startup_refuses_a_compacted_work_retry_or_dead_letter_topic() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     for (work, role, policy) in [
         ("compacted-work", "work", "compact"),
@@ -413,7 +413,7 @@ fn startup_refuses_a_compacted_work_retry_or_dead_letter_topic() {
 #[test]
 #[ignore = "requires Docker"]
 fn startup_refuses_a_notification_topic_without_log_append_time() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     let topics_for = |work: &str, entries: Vec<(&'static str, &'static str)>| {
         vec![
@@ -461,7 +461,7 @@ fn startup_refuses_a_notification_topic_without_log_append_time() {
 #[test]
 #[ignore = "requires Docker"]
 fn startup_refuses_a_missing_or_uncompacted_attempt_topic() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     for (work, policy, needle) in [
         ("no-attempts", None, "does not exist".to_owned()),
@@ -509,7 +509,7 @@ fn startup_refuses_a_missing_or_uncompacted_attempt_topic() {
 #[ignore = "requires Docker"]
 fn a_confirmed_write_is_below_the_next_high_watermark() {
     use rdkafka::producer::{FutureProducer, FutureRecord};
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     create_topics(&brokers);
     // The shared producer only queues; this one awaits each write's report.
@@ -582,7 +582,7 @@ fn create_topics_of(brokers: &str, work: &str, entries: &[(&str, &str)]) {
 #[test]
 #[ignore = "requires Docker"]
 fn the_publisher_runs_the_configuration_checks_at_connect() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     let io = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -632,7 +632,7 @@ fn the_publisher_runs_the_configuration_checks_at_connect() {
 #[test]
 #[ignore = "requires Docker"]
 fn a_keyless_message_is_read_as_a_unit() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     create_topics(&brokers);
     let group = spate_test::unique_name("keyless");
@@ -662,7 +662,7 @@ fn a_keyless_message_is_read_as_a_unit() {
 #[test]
 #[ignore = "requires Docker"]
 fn a_dead_letter_topic_entry_ends_the_job_stalled() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     create_topics(&brokers);
     let group = spate_test::unique_name("dead-bounded");
@@ -676,7 +676,7 @@ fn a_dead_letter_topic_entry_ends_the_job_stalled() {
         &[(Some(&[0xff, 0xfe][..]), &b"not utf-8"[..])],
     );
 
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let worker = launch_bounded(ON_BROKER, &data, &section, &clock);
     wait_for_value(
         HANG,
@@ -702,7 +702,7 @@ fn a_dead_letter_topic_entry_ends_the_job_stalled() {
 #[ignore = "requires Docker"]
 #[expect(clippy::disallowed_methods, reason = "the test joins the thread")]
 fn a_bounded_job_ends_once_every_workers_partitions_are_committed() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     create_two_partition_work(&brokers);
     let group = spate_test::unique_name("two-workers");
@@ -726,8 +726,8 @@ fn a_bounded_job_ends_once_every_workers_partitions_are_committed() {
         "the units span both partitions"
     );
 
-    let clock_a = TestClock::frozen();
-    let clock_b = TestClock::frozen();
+    let clock_a = IoTestClock::frozen();
+    let clock_b = IoTestClock::frozen();
     let a = launch_bounded(ON_BROKER, &data, &section, &clock_a);
     let b = launch_bounded(ON_BROKER, &data, &section, &clock_b);
     wait_until(HANG, "every row is written once between them", || {
@@ -751,7 +751,7 @@ fn a_bounded_job_ends_once_every_workers_partitions_are_committed() {
 #[test]
 #[ignore = "requires Docker"]
 fn a_unit_whose_record_is_deleted_while_held_is_read_to_its_end() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     create_topics(&brokers);
     let held = HeldUnit::start(&brokers, "deleted-held", 50);
@@ -781,7 +781,7 @@ fn a_unit_whose_record_is_deleted_while_held_is_read_to_its_end() {
 #[test]
 #[ignore = "requires Docker"]
 fn a_gap_at_a_partitions_end_does_not_hold_a_job_open() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     create_topics(&brokers);
     let held = HeldUnit::start(&brokers, "deleted-gap", 5);
@@ -822,7 +822,7 @@ fn create_two_partition_work(brokers: &str) {
 #[test]
 #[ignore = "requires Docker"]
 fn a_stopping_worker_commits_finished_units_before_leaving_the_group() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     create_topics(&brokers);
     let group = spate_test::unique_name("stopping");
@@ -834,7 +834,7 @@ fn a_stopping_worker_commits_finished_units_before_leaving_the_group() {
         "session.timeout.ms: \"6000\"",
         "session.timeout.ms: \"30000\"",
     );
-    let clock = StopClock::frozen();
+    let clock = TestClock::frozen();
     let a = launch_stopping(ON_BROKER, &data, TWO_RANGES, &section, &clock, |sink| {
         sink.enqueue_global(WriteOutcome::ok().held())
     });
@@ -893,7 +893,8 @@ const HALF_WINDOW: Duration = DEFAULT_SETTLING_WINDOW.checked_div(2).expect("non
 
 /// Run `body` on a broker that takes transactions, with the feed's topics made.
 fn on_transactional_broker(body: impl FnOnce(&str)) {
-    let kafka = SingleBroker::start(transactional_broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected().transactional())
+        .expect("start kafka container");
     create_topics(kafka.bootstrap());
     body(kafka.bootstrap());
 }
@@ -916,7 +917,7 @@ fn staged(job: &BoundedJob, tag: &str) -> (Unit, Vec<String>) {
 #[test]
 #[ignore = "requires Docker"]
 fn a_member_reads_a_partition_whose_commit_is_above_its_end() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     create_topics(&brokers);
     let job = listed(&brokers, "above-end", "");
@@ -926,7 +927,7 @@ fn a_member_reads_a_partition_whose_commit_is_above_its_end() {
     support::commit_at(&brokers, &job.group, WORK, 5);
     assert_eq!(job.committed(WORK), Some(5));
 
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let worker = launch_bounded(ON_BROKER, &job.data, &job.section, &clock);
     wait_for_value(
         HANG,
@@ -947,7 +948,7 @@ fn a_member_reads_a_partition_whose_commit_is_above_its_end() {
 #[test]
 #[ignore = "requires Docker"]
 fn a_feed_commit_carries_the_epoch_of_the_record_before_it() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     create_topics(&brokers);
     let job = listed(&brokers, "commit-epoch", "");
@@ -955,7 +956,7 @@ fn a_feed_commit_carries_the_epoch_of_the_record_before_it() {
     job.publish("a.ndjson", &a);
     job.publish("b.ndjson", &b);
 
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let worker = launch_bounded(ON_BROKER, &job.data, &job.section, &clock);
     wait_for_value(
         HANG,
@@ -984,7 +985,7 @@ fn a_feed_commit_carries_the_epoch_of_the_record_before_it() {
 #[test]
 #[ignore = "requires Docker"]
 fn a_member_reads_the_units_below_a_commit_the_leader_answers_lower() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     create_topics(&brokers);
     let job = listed(&brokers, "truncated", "");
@@ -1000,7 +1001,7 @@ fn a_member_reads_the_units_below_a_commit_the_leader_answers_lower() {
         (Offset::Offset(2), 7)
     );
 
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let worker = launch_bounded(ON_BROKER, &job.data, &job.section, &clock);
     wait_for_value(
         HANG,
@@ -1024,7 +1025,7 @@ fn a_member_reads_the_units_below_a_commit_the_leader_answers_lower() {
 #[test]
 #[ignore = "requires Docker"]
 fn a_member_reads_a_partition_whose_epoch_carrying_commit_is_above_its_end() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     create_topics(&brokers);
     let job = listed(&brokers, "above-end-epoch", "");
@@ -1034,7 +1035,7 @@ fn a_member_reads_a_partition_whose_epoch_carrying_commit_is_above_its_end() {
     let epoch = support::record_epoch(&brokers, WORK, 0);
     support::commit_with_epoch(&brokers, &job.group, WORK, 5, epoch);
 
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let worker = launch_bounded(ON_BROKER, &job.data, &job.section, &clock);
     wait_for_value(
         HANG,
@@ -1089,7 +1090,7 @@ fn wait_for_end(job: &BoundedJob, worker: &Worker, rows: &[String], topic: &str)
 /// the work offset is committed, with the object back and the unit's rows.
 fn moved_to(
     job: &BoundedJob,
-    clock: &std::sync::Arc<TestClock>,
+    clock: &std::sync::Arc<IoTestClock>,
     topic: &str,
 ) -> (Worker, Vec<String>) {
     let rows = recs("moved", 2);
@@ -1136,7 +1137,7 @@ fn a_unit_behind_an_open_transaction_on(brokers: &str) {
     job.publish("later.ndjson", &later);
     rows.extend(later);
 
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let worker = launch_bounded(ON_BROKER, &job.data, &job.section, &clock);
     hold_open(&worker, &clock);
     assert!(written(&worker.script).is_empty());
@@ -1165,7 +1166,7 @@ fn a_retry_write_behind_an_open_transaction_holds_a_bounded_job_open() {
 fn a_retry_write_behind_an_open_transaction_on(brokers: &str) {
     let job = listed(brokers, "open-retry", "");
     let open = produce_transaction(brokers, RETRY, 1, "held", Transaction::Open);
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let (worker, rows) = moved_to(&job, &clock, RETRY);
     hold_open(&worker, &clock);
     assert_eq!(job.committed(RETRY), None);
@@ -1186,7 +1187,7 @@ fn a_dead_letter_write_behind_an_open_transaction_stalls_a_bounded_job() {
 fn a_dead_letter_write_behind_an_open_transaction_on(brokers: &str) {
     let job = listed(brokers, "open-dead", "  attempt_cap: 1\n");
     let _open = produce_transaction(brokers, DEAD, 1, "held", Transaction::Open);
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let (worker, _) = moved_to(&job, &clock, DEAD);
     let depth = read_depth(&*worker.feed, DepthOf::DeadLetters).unwrap();
     assert_eq!(
@@ -1204,7 +1205,7 @@ fn an_open_transaction_alone_on_the_dead_letter_topic_stalls_a_bounded_job() {
     on_transactional_broker(|brokers| {
         let job = listed(brokers, "alone-dead", "");
         let _open = produce_transaction(brokers, DEAD, 1, "held", Transaction::Open);
-        let clock = TestClock::frozen();
+        let clock = IoTestClock::frozen();
         let worker = launch_bounded(ON_BROKER, &job.data, &job.section, &clock);
         assert_stalled(&run_to_exit(&worker, &clock));
     });
@@ -1218,7 +1219,7 @@ fn an_aborted_transaction_alone_on_the_dead_letter_topic_stalls_a_bounded_job() 
     on_transactional_broker(|brokers| {
         let job = listed(brokers, "aborted-dead", "");
         let _ended = produce_transaction(brokers, DEAD, 1, "gone", Transaction::Abort);
-        let clock = TestClock::frozen();
+        let clock = IoTestClock::frozen();
         let worker = launch_bounded(ON_BROKER, &job.data, &job.section, &clock);
         assert_stalled(&run_to_exit(&worker, &clock));
     });
@@ -1239,7 +1240,7 @@ fn an_aborted_transaction_at_the_end_on(brokers: &str) {
     job.publish("kept.ndjson", &rows);
     let _ended = produce_transaction(brokers, WORK, 1, "gone", Transaction::Abort);
 
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let worker = launch_bounded(ON_BROKER, &job.data, &job.section, &clock);
     wait_for_end(&job, &worker, &rows, WORK);
     assert_eq!(run_to_exit(&worker, &clock).state, ExitState::Completed);
@@ -1248,7 +1249,7 @@ fn an_aborted_transaction_at_the_end_on(brokers: &str) {
     // the group started.
     let later_rows = recs("later", 2);
     job.publish("later.ndjson", &later_rows);
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let later = launch_bounded(ON_BROKER, &job.data, &job.section, &clock);
     wait_for_end(&job, &later, &later_rows, WORK);
     assert_eq!(run_to_exit(&later, &clock).state, ExitState::Completed);
@@ -1265,7 +1266,7 @@ fn an_aborted_transaction_on_the_work_topic_ends_a_bounded_job() {
         let rows = recs("kept", 2);
         job.publish("kept.ndjson", &rows);
 
-        let clock = TestClock::frozen();
+        let clock = IoTestClock::frozen();
         let worker = launch_bounded(ON_BROKER, &job.data, &job.section, &clock);
         wait_for_end(&job, &worker, &rows, WORK);
         assert_eq!(run_to_exit(&worker, &clock).state, ExitState::Completed);
@@ -1285,7 +1286,7 @@ fn a_transaction_committed_during_the_window_on(brokers: &str) {
     let (held, rows) = staged(&job, "held");
     let open = open_transaction_with(brokers, WORK, "held", &[held]);
 
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let worker = launch_bounded(ON_BROKER, &job.data, &job.section, &clock);
     hold_for(&worker, &clock, HALF_WINDOW);
     let depth = read_depth(&*worker.feed, DepthOf::Feed).unwrap();
@@ -1309,7 +1310,7 @@ fn a_transaction_aborted_during_the_window_on(brokers: &str) {
     let job = listed(brokers, "window-abort", "");
     let open = produce_transaction(brokers, RETRY, 1, "held", Transaction::Open);
 
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let worker = launch_bounded(ON_BROKER, &job.data, &job.section, &clock);
     hold_for(&worker, &clock, HALF_WINDOW);
     let depth = read_depth(&*worker.feed, DepthOf::Feed).unwrap();
@@ -1333,7 +1334,7 @@ fn a_transaction_opened_during_a_window_on(brokers: &str) {
     let mut rows = recs("first", 2);
     job.publish("first.ndjson", &rows);
 
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let worker = launch_bounded(ON_BROKER, &job.data, &job.section, &clock);
     wait_for_end(&job, &worker, &rows, WORK);
     hold_for(&worker, &clock, HALF_WINDOW);
@@ -1368,7 +1369,7 @@ fn a_stop_during_a_hold_on(brokers: &str) {
     let (held, rows) = staged(&job, "held");
     let open = open_transaction_with(brokers, WORK, "held", &[held]);
 
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let worker = launch_bounded(ON_BROKER, &job.data, &job.section, &clock);
     hold_open(&worker, &clock);
     assert_eq!(worker.stop(), ExitState::Completed);
@@ -1376,7 +1377,7 @@ fn a_stop_during_a_hold_on(brokers: &str) {
 
     open.commit_transaction(TRANSACTION_TIMEOUT)
         .expect("commit");
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let next = launch_bounded(ON_BROKER, &job.data, &job.section, &clock);
     wait_for_end(&job, &next, &rows, WORK);
     assert_eq!(run_to_exit(&next, &clock).state, ExitState::Completed);
@@ -1410,7 +1411,7 @@ fn an_aborted_transaction_at_the_end_of_the_attempt_topic_ends_a_bounded_job() {
         let rows = recs("kept", 2);
         job.publish("kept.ndjson", &rows);
 
-        let clock = TestClock::frozen();
+        let clock = IoTestClock::frozen();
         let worker = launch_bounded(ON_BROKER, &job.data, &job.section, &clock);
         wait_until(HANG, "the unit is admitted and read", || {
             written(&worker.script) == sorted(rows.clone())
@@ -1527,7 +1528,7 @@ fn an_open_transaction_on_the_attempt_topic_keeps_the_attempt_cap() {
         let object = job.data.join("failing.ndjson");
         job.publish("failing.ndjson", &rows);
         std::fs::rename(&object, job.dir.path().join("failing.away")).unwrap();
-        let clock = TestClock::frozen();
+        let clock = IoTestClock::frozen();
         let worker = launch_bounded(ON_BROKER, &job.data, &job.section, &clock);
         // Twice the cap, plus one, attempt writes, or the dead-letter write.
         let enough = usize::try_from(2 * CAP + 1).unwrap();
@@ -1605,7 +1606,7 @@ fn admin_on(brokers: &str) -> (AdminClient<DefaultClientContext>, tokio::runtime
 fn job_with_its_unit_read(
     brokers: &str,
     tag: &str,
-    clock: &std::sync::Arc<TestClock>,
+    clock: &std::sync::Arc<IoTestClock>,
 ) -> (BoundedJob, Worker) {
     let job = listed(brokers, tag, "");
     let rows = recs("kept", 2);
@@ -1626,7 +1627,7 @@ fn job_with_its_unit_read(
 }
 
 fn a_deleted_topic_fails_the_job_on(brokers: &str, topic: &str) {
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let (_job, worker) = job_with_its_unit_read(brokers, "topic-deleted", &clock);
     let (admin, io) = admin_on(brokers);
     for deleted in io
@@ -1653,7 +1654,7 @@ fn a_deleted_topic_fails_the_job_on(brokers: &str, topic: &str) {
 #[ignore = "requires Docker"]
 fn partitions_added_during_a_bounded_job_let_it_complete() {
     on_transactional_broker(|brokers| {
-        let clock = TestClock::frozen();
+        let clock = IoTestClock::frozen();
         let (_job, worker) = job_with_its_unit_read(brokers, "grown", &clock);
         let (admin, io) = admin_on(brokers);
         let more = [WORK, RETRY, DEAD].map(|t| rdkafka::admin::NewPartitions::new(t, 6));

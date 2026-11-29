@@ -8,8 +8,8 @@ use rdkafka::Offset;
 use rdkafka::consumer::BaseConsumer;
 use rdkafka::message::{Header, Message, OwnedHeaders};
 use rdkafka::producer::{BaseProducer, BaseRecord, Producer};
-use spate_core::clock::TestClock as StopClock;
-use spate_core::clock::tokio::TestClock;
+use spate_core::clock::TestClock;
+use spate_core::clock::tokio::TestClock as IoTestClock;
 use spate_core::config::{FeedSection, PipelineConfig};
 use spate_core::error::ConnectError;
 use spate_core::feed::{
@@ -51,7 +51,7 @@ pub(crate) const PASS_READS: usize = 4;
 /// reads the feed's consumer thread makes.
 #[derive(Debug)]
 pub(crate) struct FeedClock {
-    inner: Arc<StopClock>,
+    inner: Arc<TestClock>,
     /// Reads on the consumer thread. Held across each read and each advance,
     /// so a read counted after an advance's sample reads the advanced clock.
     reads: Mutex<usize>,
@@ -60,12 +60,12 @@ pub(crate) struct FeedClock {
 impl FeedClock {
     pub(crate) fn frozen() -> Arc<FeedClock> {
         Arc::new(FeedClock {
-            inner: StopClock::frozen(),
+            inner: TestClock::frozen(),
             reads: Mutex::new(0),
         })
     }
 
-    fn reads(&self) -> usize {
+    fn now_calls(&self) -> usize {
         *self.reads.lock().unwrap()
     }
 
@@ -81,7 +81,7 @@ impl FeedClock {
     pub(crate) fn commit_window(&self) {
         let sample = self.advance(COMMIT_INTERVAL);
         wait_until(HANG, "a consumer pass after the advance", || {
-            self.reads() >= sample + PASS_READS
+            self.now_calls() >= sample + PASS_READS
         });
     }
 
@@ -94,14 +94,14 @@ impl FeedClock {
         mut read: impl FnMut() -> T,
         done: impl Fn(&T) -> bool,
     ) -> T {
-        let mut sample = self.reads();
+        let mut sample = self.now_calls();
         let mut advances = 0;
         spate_test::wait_for_value(
             HANG,
             what,
             || {
                 let value = read();
-                if !done(&value) && self.reads() >= sample + PASS_READS {
+                if !done(&value) && self.now_calls() >= sample + PASS_READS {
                     advances += 1;
                     assert!(advances <= 10, "{what}: not after ten commit intervals");
                     sample = self.advance(COMMIT_INTERVAL);
@@ -135,9 +135,6 @@ pub(crate) fn feed_yaml(brokers: &str, group: &str, section: &str, body: &str) -
          heartbeat.interval.ms: \"2000\"\n{body}"
     )
 }
-
-/// The shared recording over the Kafka feed.
-pub(crate) type Recording = spate_test_s3_feed::Recording<KafkaFeed>;
 
 /// A pipeline reading `data` through the Kafka feed its `feed:` section
 /// names.
@@ -240,7 +237,7 @@ pub(crate) fn launch_customized(
     pre: impl FnOnce(&SinkScript),
     customize: impl FnOnce(S3Source) -> S3Source,
     checkpoint: &str,
-    stop_clock: Option<Arc<StopClock>>,
+    stop_clock: Option<Arc<TestClock>>,
 ) -> Worker {
     spate_test_s3_feed::launch_customized(
         connect,
@@ -647,9 +644,9 @@ pub(crate) struct HeldUnit {
     /// The rows of the held unit.
     pub(crate) rows: Vec<String>,
     pub(crate) a: Worker,
-    pub(crate) a_clock: Arc<TestClock>,
+    pub(crate) a_clock: Arc<IoTestClock>,
     pub(crate) b: Worker,
-    pub(crate) b_clock: Arc<TestClock>,
+    pub(crate) b_clock: Arc<IoTestClock>,
     _dir: tempfile::TempDir,
 }
 
@@ -676,8 +673,8 @@ impl HeldUnit {
         let (section_a, section_b) = (section("z-idle"), section("a-holder"));
         list_once(publisher_on(&section_a), &data, &section_a);
 
-        let a_clock = TestClock::frozen();
-        let b_clock = TestClock::frozen();
+        let a_clock = IoTestClock::frozen();
+        let b_clock = IoTestClock::frozen();
         let a = launch_bounded(ON_BROKER, &data, &section_a, &a_clock);
         let b = launch_bounded_with(ON_BROKER, &data, &section_b, &b_clock, |sink| {
             sink.enqueue_global(WriteOutcome::ok().held());
@@ -739,7 +736,7 @@ pub(crate) fn launch_bounded(
     connect: Connect,
     data: &Path,
     section_yaml: &str,
-    clock: &Arc<TestClock>,
+    clock: &Arc<IoTestClock>,
 ) -> Worker {
     launch_bounded_with(connect, data, section_yaml, clock, |_| {})
 }
@@ -750,7 +747,7 @@ pub(crate) fn launch_bounded_with(
     connect: Connect,
     data: &Path,
     section_yaml: &str,
-    clock: &Arc<TestClock>,
+    clock: &Arc<IoTestClock>,
     pre: impl FnOnce(&SinkScript),
 ) -> Worker {
     let source = format!("  s3:\n    url: \"file://{}/\"\n", data.display());
@@ -774,7 +771,7 @@ pub(crate) fn launch_stopping(
     data: &Path,
     source_extra: &str,
     feed_section: &str,
-    clock: &Arc<StopClock>,
+    clock: &Arc<TestClock>,
     pre: impl FnOnce(&SinkScript),
 ) -> Worker {
     let source = format!(
@@ -812,7 +809,7 @@ pub(crate) fn read_depth(feed: &dyn Feed, of: DepthOf) -> Result<Depth, FeedErro
 
 /// Step `clock` once and wait for the worker's next depth read. The run hands
 /// its report out once, so this returns it when the worker exits instead.
-fn step_to_read(worker: &Worker, clock: &TestClock) -> Option<spate_core::pipeline::ExitReport> {
+fn step_to_read(worker: &Worker, clock: &IoTestClock) -> Option<spate_core::pipeline::ExitReport> {
     let reads = worker.recording.read_depth_calls();
     clock.advance(STEP);
     let mut exit = None;
@@ -832,7 +829,10 @@ fn step_to_read(worker: &Worker, clock: &TestClock) -> Option<spate_core::pipeli
 /// # Panics
 ///
 /// When the worker has not exited within [`spate_test::HANG`].
-pub(crate) fn run_to_exit(worker: &Worker, clock: &TestClock) -> spate_core::pipeline::ExitReport {
+pub(crate) fn run_to_exit(
+    worker: &Worker,
+    clock: &IoTestClock,
+) -> spate_core::pipeline::ExitReport {
     let mut report = None;
     wait_until(HANG, "the job ends", || {
         report = step_to_read(worker, clock);
@@ -847,7 +847,7 @@ pub(crate) fn run_to_exit(worker: &Worker, clock: &TestClock) -> spate_core::pip
 /// # Panics
 ///
 /// When the worker exits, naming the state it reported.
-pub(crate) fn hold_open(worker: &Worker, clock: &TestClock) {
+pub(crate) fn hold_open(worker: &Worker, clock: &IoTestClock) {
     hold_for(worker, clock, 2 * DEFAULT_SETTLING_WINDOW);
 }
 
@@ -856,7 +856,7 @@ pub(crate) fn hold_open(worker: &Worker, clock: &TestClock) {
 /// # Panics
 ///
 /// When the worker exits, naming the state it reported.
-pub(crate) fn hold_for(worker: &Worker, clock: &TestClock, span: Duration) {
+pub(crate) fn hold_for(worker: &Worker, clock: &IoTestClock, span: Duration) {
     for _ in 0..span.as_secs() / STEP.as_secs() {
         if let Some(report) = step_to_read(worker, clock) {
             panic!("the job ended while held open: {:?}", report.state);

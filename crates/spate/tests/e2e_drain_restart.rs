@@ -48,7 +48,7 @@ fn more_consumers_after_a_restart_lose_nothing() {
 /// group and table and check nothing was lost. Each instance is `(name,
 /// Kafka consumers)`.
 fn drain_then_resume(first: (&'static str, usize), second: (&'static str, usize), partitions: i32) {
-    let h = Harness::up();
+    let h = Harness::start();
     let mut params = PipelineParams::defaults(first.0);
     params.kafka_consumers = first.1;
     let total = 120_000;

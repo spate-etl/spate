@@ -60,14 +60,19 @@ A double you add, in `spate-test` or in a crate's own tests, follows the names i
 - Name a role double for how the test drives it.
   A `Scripted*` double yields what its script gives it, a `Capture*` double records what it is handed, and a `Test*` stage has fixed behavior and no handle.
   Name a helper for a stage's seam for that seam, as `EmitCollector` is for `EmitRecord`.
+- Name a double private to one crate's tests after the doubles that crate already has.
+  `spate-core`'s sink writer double is `FakeWriter`, because its other private doubles are `FakeSource`, `FakeLane` and `FakeChain`.
+- End a `Feed` double's name in `Feed`, as `ScriptedFeed` does.
 - Build a double that has a handle with a function named for the double, returning the double with a `<Role>Script`, as `scripted_source` does.
 - Name a count of calls to a method `<method>_calls`, as `FeedScript::read_depth_calls` is.
   Name a log of what a call acted on with a participle, as `FeedScript::acknowledged` is, and a log of the calls themselves with the call's plural noun, as `FeedScript::closes` is.
   Name what is in a state now with a participle or a noun phrase, as `FeedScript::held` and `SinkScript::held_writes` are.
-- Start holding calls with `hold_<call>s`, or hold one call through a scripted outcome such as `WriteOutcome::held`, and let them go with `release_<call>s`.
+- Start holding calls with `hold_<call>s`, and let them go with `release_<call>s`.
+  To hold one call, use `hold_<call>` or a scripted outcome such as `WriteOutcome::held`.
 - Name a setter on a scripted value `with_<noun>`, as `WriteOutcome::with_delay` is, and a flag with no value with a participle.
 - Give a wait its timeout first, and make it panic naming what it waited for, as `wait_until` and `SourceScript::wait_committed` do.
   `PipelineRun::wait_exit` returns an `Option`, because it hands back the run's result, and `None` on a zero timeout tells a test the run is still going.
+- Take a double's `pipeline` and `component` labels from `unique_name`, as [Own every name, port and metric label](05-flaky-tests.md#own-every-name-port-and-metric-label) says.
 
 ### Paused tokio time
 
@@ -84,6 +89,8 @@ Use `spate_core::clock::TestClock` for code that holds a `spate_core::clock::Sha
 Tokio time cannot be paused there.
 A `TestClock` moves only when the test moves it.
 The tokio one records each deadline the code sleeps until, so a test can wait for the timer before it advances.
+
+Where a file imports the same name from both clock modules, such as `TestClock`, import the tokio one with an `Io` prefix, as `TestClock as IoTestClock`, and keep the plain name for the other.
 
 A test clock does not reach a vendor client's own timers.
 A test of what librdkafka does with time goes on the next harness.
@@ -123,6 +130,9 @@ Use a container for what no double can show: a client's wire behavior, a store's
 Mark the test `#[ignore = "requires Docker"]`, so that a normal run skips it.
 Start its image through `spate_test_support::container_image`, which reads the image pinned under `ci/<service>/`.
 [Run the container suites](03-commands.md#run-the-container-suites) says how to run them.
+
+Start a container fixture through an associated `start` function, as `SingleBroker::start` and `ElasticMq::start` do.
+Name its Docker network or container with `spate_test_support::docker_name`, as [Own every name, port and metric label](05-flaky-tests.md#own-every-name-port-and-metric-label) says.
 
 ## Know what a test binary shares
 

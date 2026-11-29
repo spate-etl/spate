@@ -44,7 +44,7 @@ async fn count_table(admin: &clickhouse::Client, table: &str) -> u64 {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn sinks_write_to_independent_tables() {
-    let srv = server().await; // also creates the unrelated `orders` table
+    let srv = Server::start().await; // also creates the unrelated `orders` table
     make_table(&srv.admin, "orders_a").await;
     make_table(&srv.admin, "orders_b").await;
     let sink_a = sink_for_table(&srv.url, "orders_a").await;
@@ -87,7 +87,7 @@ async fn sinks_write_to_independent_tables() {
 async fn a_failed_table_write_is_isolated_from_the_others() {
     use spate_core::error::ErrorClass;
 
-    let srv = server().await;
+    let srv = Server::start().await;
     make_table(&srv.admin, "orders_a").await;
     let healthy = sink_for_table(&srv.url, "orders_a").await;
 
@@ -96,7 +96,7 @@ async fn a_failed_table_write_is_isolated_from_the_others() {
     // watermark (worst-status merge; see spate-test's split tests). The sink
     // reads its table's schema when it is built, so the server has to be
     // alive for that and unreachable afterwards.
-    let doomed = server().await;
+    let doomed = Server::start().await;
     make_table(&doomed.admin, "orders_b").await;
     let unreachable = sink_for_table(&doomed.url, "orders_b").await;
     drop(doomed);

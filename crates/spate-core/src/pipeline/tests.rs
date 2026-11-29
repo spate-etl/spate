@@ -249,11 +249,11 @@ fn passes(h: &Harness, n: usize) {
 /// Advance `clock` by `by` and wait for the commit tick it fires: the tick's
 /// `FlushNow` reaching the chain, and the controller finishing that pass.
 fn tick(h: &Harness, clock: &crate::clock::TestClock, by: Duration) {
-    let flushed = flushes(h);
+    let flushed = flush_calls(h);
     let target = controller_passes(h) + 2;
     clock.advance(by);
     wait_until(Duration::from_secs(5), "the commit tick", || {
-        flushes(h) > flushed && controller_passes(h) >= target
+        flush_calls(h) > flushed && controller_passes(h) >= target
     });
 }
 
@@ -312,7 +312,7 @@ fn happy_path_consumes_and_commits() {
     assert!(h.drained.load(Ordering::Relaxed), "sink drain must run");
     let log = h.shared.lock().unwrap();
     assert!(log.opened);
-    assert!(log.flush_commits >= 1, "shutdown must flush commits");
+    assert!(log.flush_commits_calls >= 1, "shutdown must flush commits");
 }
 
 /// A tick commit that fails because the stop began during it leaves its
@@ -378,7 +378,7 @@ fn revocation_drains_flushes_and_commits_in_order() {
         .push_back(Script::Revoke(vec![LaneId(0)]));
     wait_until(Duration::from_secs(5), "revocation processed", || {
         let log = h.shared.lock().unwrap();
-        log.log.iter().any(|e| e == "revoke-delivered") && log.flush_commits >= 1
+        log.log.iter().any(|e| e == "revoke-delivered") && log.flush_commits_calls >= 1
     });
     let consumed_at_revoke = h.chain.consumed.load(Ordering::Relaxed);
     wait_until(Duration::from_secs(5), "the revoked lane dropped", || {
@@ -1396,13 +1396,13 @@ fn a_revoked_partition_leaves_the_final_watermarks() {
         batches_seen: 0,
     });
     two_committed_partitions(&h);
-    let flushes = h.shared.lock().unwrap().flush_commits;
+    let flushes = h.shared.lock().unwrap().flush_commits_calls;
     h.script
         .lock()
         .unwrap()
         .push_back(Script::Revoke(vec![LaneId(1)]));
     wait_until(Duration::from_secs(5), "revocation processed", || {
-        logged(&h, "revoke-delivered") && h.shared.lock().unwrap().flush_commits > flushes
+        logged(&h, "revoke-delivered") && h.shared.lock().unwrap().flush_commits_calls > flushes
     });
     h.shutdown.trigger();
     let report = h.join.join().unwrap().unwrap();
@@ -1465,13 +1465,13 @@ fn a_partition_keeps_its_final_watermark_after_a_revocation() {
         batches_seen: 0,
     });
     two_lanes_on_one_committed_partition(&h);
-    let flushes = h.shared.lock().unwrap().flush_commits;
+    let flushes = h.shared.lock().unwrap().flush_commits_calls;
     h.script
         .lock()
         .unwrap()
         .push_back(Script::Revoke(vec![LaneId(1)]));
     wait_until(Duration::from_secs(5), "revocation processed", || {
-        logged(&h, "revoke-delivered") && h.shared.lock().unwrap().flush_commits > flushes
+        logged(&h, "revoke-delivered") && h.shared.lock().unwrap().flush_commits_calls > flushes
     });
     h.shutdown.trigger();
     let report = h.join.join().unwrap().unwrap();
@@ -1550,10 +1550,10 @@ fn ok_harness() -> Harness {
 }
 
 fn revoke_and_wait(h: &Harness, lanes: Vec<LaneId>) {
-    let flushes = h.shared.lock().unwrap().flush_commits;
+    let flushes = h.shared.lock().unwrap().flush_commits_calls;
     h.script.lock().unwrap().push_back(Script::Revoke(lanes));
     wait_until(Duration::from_secs(5), "revocation processed", || {
-        logged(h, "revoke-delivered") && h.shared.lock().unwrap().flush_commits > flushes
+        logged(h, "revoke-delivered") && h.shared.lock().unwrap().flush_commits_calls > flushes
     });
 }
 
@@ -1746,7 +1746,7 @@ fn drained_source_completes_pipeline_without_external_trigger() {
     assert!(h.drained.load(Ordering::Relaxed), "sink drain must run");
     let log = h.shared.lock().unwrap();
     assert!(
-        log.flush_commits >= 1,
+        log.flush_commits_calls >= 1,
         "drained completion must flush commits synchronously"
     );
 }
@@ -3678,13 +3678,13 @@ fn the_runtime_counts_the_calls_its_source_makes_through_the_feed() {
 
 /// The in-process feed, counting the dead-letter reads made on it and failing
 /// each one when `fails` is set.
-struct DeadLetterReads {
+struct DeadLetterReadsFeed {
     inner: MemoryFeed,
     reads: Arc<AtomicUsize>,
     fails: bool,
 }
 
-impl crate::feed::Feed for DeadLetterReads {
+impl crate::feed::Feed for DeadLetterReadsFeed {
     fn component_type(&self) -> &str {
         self.inner.component_type()
     }
@@ -3735,7 +3735,7 @@ fn the_runtime_reads_dead_letters_only_on_its_interval() {
         let mut cfg = test_config(1);
         cfg.feed = feed_section("memory: {}");
         let reads = Arc::new(AtomicUsize::new(0));
-        let feed = DeadLetterReads {
+        let feed = DeadLetterReadsFeed {
             inner: MemoryFeed::new(),
             reads: Arc::clone(&reads),
             fails: false,
@@ -3765,7 +3765,7 @@ fn the_runtime_reads_dead_letters_on_its_clock() {
     let mut cfg = test_config(1);
     cfg.feed = feed_section("memory: {}");
     let reads = Arc::new(AtomicUsize::new(0));
-    let feed = DeadLetterReads {
+    let feed = DeadLetterReadsFeed {
         inner: MemoryFeed::new(),
         reads: Arc::clone(&reads),
         fails: false,
@@ -3796,7 +3796,7 @@ fn the_runtime_reads_dead_letters_on_its_clock() {
 fn a_failed_dead_letter_read_warns() {
     let mut cfg = test_config(1);
     cfg.feed = feed_section("memory: {}");
-    let feed = DeadLetterReads {
+    let feed = DeadLetterReadsFeed {
         inner: MemoryFeed::new(),
         reads: Arc::default(),
         fails: true,
@@ -3831,13 +3831,13 @@ fn keyed_feed(
         Confirmation, Delivery, Feed, FeedError, FeedMetricsCtx, FeedWaker, Receipt, Unit,
     };
 
-    struct Keyed<A> {
+    struct KeyedFeed<A> {
         inner: MemoryFeed,
         key: &'static str,
         attach: A,
     }
 
-    impl<A: Fn(FeedMetricsCtx) + Send + Sync> Feed for Keyed<A> {
+    impl<A: Fn(FeedMetricsCtx) + Send + Sync> Feed for KeyedFeed<A> {
         fn component_type(&self) -> &str {
             self.key
         }
@@ -3864,7 +3864,7 @@ fn keyed_feed(
         }
     }
 
-    Arc::new(Keyed {
+    Arc::new(KeyedFeed {
         inner: MemoryFeed::new(),
         key,
         attach,
@@ -5114,7 +5114,7 @@ impl StuckRun {
     /// Release every held poll and wait for each held thread to drop its lane
     /// on its way out, so none outlives the test, then return the run's
     /// result.
-    fn release_and_join(self) -> Result<ExitReport, super::runtime::StartError> {
+    fn release_polls_and_join(self) -> Result<ExitReport, super::runtime::StartError> {
         let held = self.release.len();
         drop(self.release);
         wait_until(
@@ -5154,7 +5154,7 @@ fn a_thread_that_never_stops_does_not_hold_run() {
     });
     let abandoned = run.abandon_lines();
     let budgets = run.h.sink_budgets.lock().unwrap().clone();
-    let report = run.release_and_join().expect("the run starts");
+    let report = run.release_polls_and_join().expect("the run starts");
     let ExitState::Failed(failure) = report.state else {
         panic!(
             "a thread that never stopped fails the run: {:?}",
@@ -5192,7 +5192,7 @@ fn a_thread_that_stops_within_the_grace_is_joined() {
     // reads the stop clock nowhere else.
     run.clock.wait_for_reads();
     let abandoned = run.abandon_lines();
-    let report = run.release_and_join().expect("the run starts");
+    let report = run.release_polls_and_join().expect("the run starts");
     assert!(
         matches!(report.state, ExitState::Completed),
         "{:?}",
@@ -5214,7 +5214,7 @@ fn a_controller_panic_does_not_wait_on_a_thread_that_never_stops() {
         run.h.join.is_finished()
     });
     let abandoned = run.abandon_lines();
-    let report = run.release_and_join().expect("the run starts");
+    let report = run.release_polls_and_join().expect("the run starts");
     let ExitState::Failed(failure) = report.state else {
         panic!("a controller panic fails the run: {:?}", report.state);
     };
@@ -5239,7 +5239,7 @@ fn a_controller_panic_joins_a_thread_that_stops_within_the_grace() {
     // the threads' deadline, so two more reads mean it is in the join.
     run.clock.wait_for_reads();
     let abandoned = run.abandon_lines();
-    let report = run.release_and_join().expect("the run starts");
+    let report = run.release_polls_and_join().expect("the run starts");
     let ExitState::Failed(failure) = report.state else {
         panic!("a controller panic fails the run: {:?}", report.state);
     };
@@ -5260,11 +5260,11 @@ fn a_pipeline_thread_logs_to_the_subscriber_run_was_called_under() {
         |runtime| runtime,
         blocked_flush_chain,
     );
-    let flushed = flushes(&h);
+    let flushed = flush_calls(&h);
     h.shutdown.trigger();
     // The stop's flush retries from here, after the drivers' deadline was set.
     wait_until(spate_test::HANG, "the stop's flush to block", || {
-        flushes(&h) > flushed
+        flush_calls(&h) > flushed
     });
     clock.advance(Duration::from_millis(100));
     let line = h.logs.wait_for_line(
@@ -5322,7 +5322,7 @@ fn a_feed_refuses_a_drain_timeout_within_the_read_reserve() {
         let h = start_with(
             cfg,
             test_options(),
-            |runtime| runtime.with_feed(Arc::new(HandingBack::new(backend))),
+            |runtime| runtime.with_feed(Arc::new(HandingBackFeed::new(backend))),
             ok_chain,
         );
         assert_eq!(
@@ -5345,7 +5345,7 @@ fn a_feed_refuses_a_drain_timeout_within_the_read_reserve() {
     };
     let mut cfg = stop_config(crate::feed::STOP_RESERVE + Duration::from_millis(1));
     cfg.feed = feed_section("sqs: {}");
-    completes(cfg, Some(Arc::new(HandingBack::new("sqs"))));
+    completes(cfg, Some(Arc::new(HandingBackFeed::new("sqs"))));
     for drain_timeout in [crate::feed::STOP_RESERVE, Duration::from_secs(3)] {
         let mut cfg = stop_config(drain_timeout);
         cfg.feed = feed_section("memory: {}");
@@ -5508,14 +5508,14 @@ fn a_drained_run_does_not_stop_reading() {
     let clock = crate::clock::TestClock::frozen();
     let mut cfg = stop_config(drain_timeout);
     cfg.feed = feed_section("sqs: {}");
-    let kept = Arc::new(Mutex::new(None::<Arc<HandingBack>>));
+    let kept = Arc::new(Mutex::new(None::<Arc<HandingBackFeed>>));
     let keep = Arc::clone(&kept);
     let h = start_stopping(
         cfg,
         true,
         &clock,
         move |_| {
-            let feed = Arc::new(HandingBack::new("sqs"));
+            let feed = Arc::new(HandingBackFeed::new("sqs"));
             *keep.lock().unwrap() = Some(Arc::clone(&feed));
             Some(feed)
         },
@@ -5540,14 +5540,14 @@ fn the_runtime_closes_its_feed_after_the_final_commit() {
     let clock = crate::clock::TestClock::frozen();
     let mut cfg = stop_config(Duration::from_secs(600));
     cfg.feed = feed_section("sqs: {}");
-    let kept = Arc::new(Mutex::new(None::<Arc<HandingBack>>));
+    let kept = Arc::new(Mutex::new(None::<Arc<HandingBackFeed>>));
     let keep = Arc::clone(&kept);
     let h = start_stopping(
         cfg,
         false,
         &clock,
         move |log| {
-            let feed = Arc::new(HandingBack::new("sqs").logging_into(Arc::clone(log)));
+            let feed = Arc::new(HandingBackFeed::new("sqs").logging_into(Arc::clone(log)));
             *keep.lock().unwrap() = Some(Arc::clone(&feed));
             Some(feed)
         },
@@ -5582,14 +5582,14 @@ fn the_close_gets_the_rest_of_the_deadline() {
     let clock = crate::clock::TestClock::frozen();
     let mut cfg = stop_config(drain_timeout);
     cfg.feed = feed_section("sqs: {}");
-    let kept = Arc::new(Mutex::new(None::<Arc<HandingBack>>));
+    let kept = Arc::new(Mutex::new(None::<Arc<HandingBackFeed>>));
     let keep = Arc::clone(&kept);
     let h = start_stopping(
         cfg,
         true,
         &clock,
         move |_| {
-            let feed = Arc::new(HandingBack::new("sqs"));
+            let feed = Arc::new(HandingBackFeed::new("sqs"));
             *keep.lock().unwrap() = Some(Arc::clone(&feed));
             Some(feed)
         },
@@ -5627,7 +5627,7 @@ fn a_close_that_never_settles_ends_at_the_deadline() {
         cfg,
         true,
         &clock,
-        |_| Some(Arc::new(HandingBack::new("sqs").holding_its_close())),
+        |_| Some(Arc::new(HandingBackFeed::new("sqs").holding_its_close())),
         ok_chain,
     );
     h.shutdown.trigger();
@@ -5713,7 +5713,7 @@ fn a_source_that_failed_to_open_is_not_asked_to_stop_reading() {
         "source open failed: source error (Fatal): scripted open failure: scripted cause"
     );
     assert_eq!(h.shared.lock().unwrap().stop_reading_calls, 0);
-    assert_eq!(h.shared.lock().unwrap().flush_commits, 0);
+    assert_eq!(h.shared.lock().unwrap().flush_commits_calls, 0);
 }
 
 /// A lane whose batch blocks, assigned and revoked, with the revocation
@@ -5911,7 +5911,7 @@ fn the_drain_deadline_counts_from_the_trigger() {
     let clock = crate::clock::TestClock::frozen();
     let mut cfg = stop_config(drain_timeout);
     cfg.feed = feed_section("sqs: {}");
-    let kept = Arc::new(Mutex::new(None::<Arc<HandingBack>>));
+    let kept = Arc::new(Mutex::new(None::<Arc<HandingBackFeed>>));
     let keep = Arc::clone(&kept);
     let in_open = Arc::clone(&clock);
     let stop_clock = Arc::clone(&clock);
@@ -5923,7 +5923,7 @@ fn the_drain_deadline_counts_from_the_trigger() {
             log.advance_in_open = Some((in_open, opening));
         },
         move |runtime, _| {
-            let feed = Arc::new(HandingBack::new("sqs"));
+            let feed = Arc::new(HandingBackFeed::new("sqs"));
             *keep.lock().unwrap() = Some(Arc::clone(&feed));
             let runtime = runtime.with_stop_clock(stop_clock).with_feed(feed);
             runtime.shutdown_handle().trigger();
@@ -5944,14 +5944,14 @@ fn a_rejected_close_warns_with_its_reason() {
     let clock = crate::clock::TestClock::frozen();
     let mut cfg = stop_config(Duration::from_secs(600));
     cfg.feed = feed_section("sqs: {}");
-    let kept = Arc::new(Mutex::new(None::<Arc<HandingBack>>));
+    let kept = Arc::new(Mutex::new(None::<Arc<HandingBackFeed>>));
     let keep = Arc::clone(&kept);
     let h = start_stopping(
         cfg,
         false,
         &clock,
         move |_| {
-            let feed = Arc::new(HandingBack::new("sqs").holding_its_close());
+            let feed = Arc::new(HandingBackFeed::new("sqs").holding_its_close());
             *keep.lock().unwrap() = Some(Arc::clone(&feed));
             Some(feed)
         },
@@ -5986,14 +5986,14 @@ fn a_close_settled_after_it_is_recorded_ends_the_run_completed() {
     let clock = crate::clock::TestClock::frozen();
     let mut cfg = stop_config(Duration::from_secs(600));
     cfg.feed = feed_section("sqs: {}");
-    let kept = Arc::new(Mutex::new(None::<Arc<HandingBack>>));
+    let kept = Arc::new(Mutex::new(None::<Arc<HandingBackFeed>>));
     let keep = Arc::clone(&kept);
     let h = start_stopping(
         cfg,
         false,
         &clock,
         move |_| {
-            let feed = Arc::new(HandingBack::new("sqs").holding_its_close());
+            let feed = Arc::new(HandingBackFeed::new("sqs").holding_its_close());
             *keep.lock().unwrap() = Some(Arc::clone(&feed));
             Some(feed)
         },
@@ -6181,7 +6181,7 @@ fn finished_calls(h: &Harness) -> usize {
     h.shared.lock().unwrap().finished_calls.values().sum()
 }
 
-fn flushes(h: &Harness) -> usize {
+fn flush_calls(h: &Harness) -> usize {
     h.chain.flushes.load(Ordering::Relaxed)
 }
 
@@ -6189,17 +6189,17 @@ fn flushes(h: &Harness) -> usize {
 /// 0, each answered by the `FlushNow` it sends, and return the flushes the
 /// wakes added.
 fn wake(h: &Harness, times: usize) -> usize {
-    let before = flushes(h);
+    let before = flush_calls(h);
     for i in 1..=times {
         h.script
             .lock()
             .unwrap()
             .push_back(Script::CommitReady(vec![PartitionId(0)]));
         wait_until(FINISH_DEADLINE, "the thread serves the wake", || {
-            flushes(h) >= before + i
+            flush_calls(h) >= before + i
         });
     }
-    flushes(h) - before
+    flush_calls(h) - before
 }
 
 fn shut_down(h: Harness) {
@@ -6337,7 +6337,7 @@ fn a_finished_thread_still_flushes_its_tail_when_idle() {
     });
     assign(&h, &[(0, 1)]);
     wait_until(FINISH_DEADLINE, "the tail is flushed", || {
-        polls_of(&h, 0) == 2 && held.lock().unwrap().is_empty() && flushes(&h) >= 1
+        polls_of(&h, 0) == 2 && held.lock().unwrap().is_empty() && flush_calls(&h) >= 1
     });
     assert_eq!(polls_of(&h, 0), 2);
     shut_down(h);
@@ -6527,11 +6527,11 @@ fn the_commit_tick_fires_at_the_interval_on_the_injected_clock() {
     wait_until(Duration::from_secs(5), "the batch consumed", || {
         h.chain.consumed.load(Ordering::Relaxed) == 10
     });
-    let flushed = flushes(&h);
+    let flushed = flush_calls(&h);
 
     clock.advance(Duration::from_secs(600) - Duration::from_millis(1));
     passes(&h, 3);
-    assert_eq!(flushes(&h), flushed, "the tick fired early");
+    assert_eq!(flush_calls(&h), flushed, "the tick fired early");
     assert!(h.shared.lock().unwrap().committed.is_empty());
 
     clock.advance(Duration::from_millis(1));
@@ -6539,7 +6539,7 @@ fn the_commit_tick_fires_at_the_interval_on_the_injected_clock() {
         h.shared.lock().unwrap().committed.get(&PartitionId(0)) == Some(&10)
     });
     wait_until(Duration::from_secs(5), "the tick's FlushNow", || {
-        flushes(&h) > flushed
+        flush_calls(&h) > flushed
     });
     h.shutdown.trigger();
     h.join.join().unwrap().unwrap();
@@ -6920,13 +6920,13 @@ fn a_revoked_partitions_failed_commit_waits_while_another_is_chased() {
         logged(&h, "commit-failed")
     });
 
-    let flushed = h.shared.lock().unwrap().flush_commits;
+    let flushed = h.shared.lock().unwrap().flush_commits_calls;
     h.script
         .lock()
         .unwrap()
         .push_back(Script::Revoke(vec![LaneId(0)]));
     wait_until(Duration::from_secs(5), "the revocation", || {
-        h.shared.lock().unwrap().flush_commits > flushed
+        h.shared.lock().unwrap().flush_commits_calls > flushed
     });
     // The pass handling the revocation finishes before the next poll, and it is
     // the last that may send the revoked position.
@@ -6958,7 +6958,7 @@ struct HeldAcks {
 
 impl HeldAcks {
     /// Resolve every held batch Delivered and withhold no more.
-    fn release(&self) {
+    fn release_acks(&self) {
         self.release.store(true, Ordering::Relaxed);
         self.held.lock().unwrap().clear();
     }
@@ -7030,7 +7030,7 @@ fn a_pending_head_ages_the_watermark_gauge_until_the_watermark_moves() {
         "a head pending for six intervals: {held:?}"
     );
 
-    acks.release();
+    acks.release_acks();
     // Commits ride the tick, so each check moves the clock one interval.
     wait_until(Duration::from_secs(5), "everything commits", || {
         clock.advance(interval);
@@ -7096,7 +7096,7 @@ fn a_rebalance_keeps_the_watermark_gauge_aging_until_the_held_batches_resolve() 
         "a head pending for six intervals across a rebalance: {held:?}"
     );
 
-    acks.release();
+    acks.release_acks();
     tick(&h, &clock, interval);
     let resolved = age();
     assert!(
@@ -7135,7 +7135,7 @@ fn a_pending_head_neither_turns_liveness_nor_counts_as_a_stall() {
     let status = http_status(addr, "/healthz");
     let finished = h.join.is_finished();
     let stalled = h.shared.lock().unwrap().stalled.clone();
-    acks.release();
+    acks.release_acks();
     h.shutdown.trigger();
     let report = h.join.join().unwrap().unwrap();
 
@@ -7250,14 +7250,14 @@ fn a_blocked_revocation_flush_ends_at_its_deadline_on_the_stop_clock() {
                 .log
                 .iter()
                 .any(|e| e == "revoke-delivered")
-                && flushes(&h) >= 3
+                && flush_calls(&h) >= 3
         },
     );
 
     clock.advance(drain - Duration::from_millis(1));
-    let flushed = flushes(&h);
+    let flushed = flush_calls(&h);
     wait_until(Duration::from_secs(5), "the flush still retrying", || {
-        flushes(&h) >= flushed + 3
+        flush_calls(&h) >= flushed + 3
     });
     assert!(!committed_after_revoke(&h), "the revocation ended early");
 
@@ -7297,10 +7297,10 @@ fn a_blocked_flush_ends_at_the_lanes_deadline_on_the_stop_clock() {
     wait_until(Duration::from_secs(5), "the batch consumed", || {
         h.chain.consumed.load(Ordering::Relaxed) == 10
     });
-    let flushed = flushes(&h);
+    let flushed = flush_calls(&h);
     h.shutdown.trigger();
     wait_until(Duration::from_secs(5), "the drain's flush retrying", || {
-        flushes(&h) >= flushed + 3
+        flush_calls(&h) >= flushed + 3
     });
     clock.advance(drain);
     joined(&h);
@@ -7330,16 +7330,16 @@ fn idle_flush_fires_once_at_its_lull_on_the_injected_clock() {
 
     clock.advance(lull - Duration::from_millis(1));
     lane_polls(3);
-    assert_eq!(flushes(&h), 0, "the idle flush fired early");
+    assert_eq!(flush_calls(&h), 0, "the idle flush fired early");
 
     clock.advance(Duration::from_millis(1));
     wait_until(Duration::from_secs(5), "the idle flush", || {
-        flushes(&h) == 1
+        flush_calls(&h) == 1
     });
 
     clock.advance(lull);
     lane_polls(3);
-    assert_eq!(flushes(&h), 1, "one idle flush per lull");
+    assert_eq!(flush_calls(&h), 1, "one idle flush per lull");
     h.shutdown.trigger();
     h.join.join().unwrap().unwrap();
 }
@@ -7363,7 +7363,7 @@ fn a_startup_error_ends_a_blocked_flush_at_the_grace_on_the_stop_clock() {
         blocked_flush_chain,
     );
     wait_until(Duration::from_secs(5), "the stop's flush retrying", || {
-        flushes(&h) >= 3
+        flush_calls(&h) >= 3
     });
     assert!(!h.join.is_finished(), "the flush ended before the grace");
     clock.advance(drain);
@@ -7410,7 +7410,7 @@ fn the_lull_ends_on_time_beside(sibling: Vec<(i64, Vec<u8>)>) -> bool {
     let h = start_idle_on_clock(&clock, lull, &[]);
     assign(&h, &[(0, 1)]);
     through_batch(&h, 0);
-    let before = flushes(&h);
+    let before = flush_calls(&h);
     clock.advance(lull - Duration::from_millis(1));
     h.script
         .lock()
@@ -7426,7 +7426,7 @@ fn the_lull_ends_on_time_beside(sibling: Vec<(i64, Vec<u8>)>) -> bool {
     wait_until(Duration::from_secs(5), "the next pass", || {
         polls_of(&h, 1) >= seen + 2
     });
-    let flushed = flushes(&h) > before;
+    let flushed = flush_calls(&h) > before;
     h.shutdown.trigger();
     h.join.join().unwrap().unwrap();
     flushed
@@ -7456,10 +7456,10 @@ fn a_finished_thread_flushes_at_its_lull_on_the_injected_clock() {
     wait_until(Duration::from_secs(5), "the lane finishes", || {
         polls_of(&h, 0) == 2
     });
-    let flushed = flushes(&h);
+    let flushed = flush_calls(&h);
     clock.advance(lull);
     wait_until(Duration::from_secs(5), "the idle flush", || {
-        flushes(&h) > flushed
+        flush_calls(&h) > flushed
     });
     h.shutdown.trigger();
     h.join.join().unwrap().unwrap();
@@ -7484,10 +7484,10 @@ fn a_thread_with_no_lanes_flushes_at_its_lull_on_the_injected_clock() {
     wait_until(Duration::from_secs(5), "the revocation commits", || {
         committed_after_revoke(&h)
     });
-    let flushed = flushes(&h);
+    let flushed = flush_calls(&h);
     clock.advance(lull);
     wait_until(Duration::from_secs(5), "the idle flush", || {
-        flushes(&h) > flushed
+        flush_calls(&h) > flushed
     });
     h.shutdown.trigger();
     h.join.join().unwrap().unwrap();

@@ -1099,7 +1099,7 @@ mod tests {
         cut_after: usize,
         cut_fatal: bool,
         error_text: Option<String>,
-        gets: AtomicU32,
+        get_calls: AtomicU32,
         ranges: std::sync::Mutex<Vec<RangeKind>>,
         /// The tokio instant of each GET, in request order.
         get_instants: std::sync::Mutex<Vec<tokio::time::Instant>>,
@@ -1173,7 +1173,7 @@ mod tests {
                 cut_after: 0,
                 cut_fatal: false,
                 error_text: None,
-                gets: AtomicU32::new(0),
+                get_calls: AtomicU32::new(0),
                 ranges: std::sync::Mutex::new(Vec::new()),
                 get_instants: std::sync::Mutex::new(Vec::new()),
                 empty_before_cut: false,
@@ -1320,7 +1320,7 @@ mod tests {
             location: &Path,
             options: GetOptions,
         ) -> object_store::Result<GetResult> {
-            let nth = self.gets.fetch_add(1, Ordering::Relaxed) + 1;
+            let nth = self.get_calls.fetch_add(1, Ordering::Relaxed) + 1;
             self.ranges.lock().unwrap().push(range_kind(&options.range));
             self.get_instants
                 .lock()
@@ -1610,7 +1610,7 @@ mod tests {
         let task = tokio::spawn(run_fetcher(params));
         park().await;
         assert_eq!(
-            store.gets.load(Ordering::Relaxed),
+            store.get_calls.load(Ordering::Relaxed),
             2,
             "the second member's GET started with nothing read"
         );
@@ -1879,7 +1879,7 @@ mod tests {
             rx.try_recv().is_err(),
             "paused fetcher must not deliver messages"
         );
-        assert_eq!(flaky.gets.load(Ordering::Relaxed), 0, "nor read ahead");
+        assert_eq!(flaky.get_calls.load(Ordering::Relaxed), 0, "nor read ahead");
         pause.store(false, Ordering::Relaxed);
         let mut msgs = Vec::new();
         while let Some(m) = rx.recv().await {
@@ -2391,7 +2391,7 @@ mod tests {
                     assembled(&msgs),
                     vec![("p/a".to_string(), b"0123456789abcdef".to_vec())]
                 );
-                assert_eq!(flaky.gets.load(Ordering::Relaxed), 2 * MAX_ATTEMPTS);
+                assert_eq!(flaky.get_calls.load(Ordering::Relaxed), 2 * MAX_ATTEMPTS);
                 // Each window waits from the base.
                 for window in [RangeKind::Bounded(0, 8), RangeKind::Bounded(8, 16)] {
                     assert_steps(&flaky.get_gaps_of(window), &[1, 2, 4, 8, 16, 32, 64]);
@@ -2405,7 +2405,7 @@ mod tests {
                     )))
                 ));
                 assert_eq!(assembled(&msgs[..msgs.len() - 1])[0].1, b"01234567");
-                assert_eq!(flaky.gets.load(Ordering::Relaxed), 2 * MAX_ATTEMPTS);
+                assert_eq!(flaky.get_calls.load(Ordering::Relaxed), 2 * MAX_ATTEMPTS);
             }
         }
     }
@@ -2448,7 +2448,7 @@ mod tests {
                         _
                     )))
                 ));
-                assert_eq!(flaky.gets.load(Ordering::Relaxed), MAX_ATTEMPTS);
+                assert_eq!(flaky.get_calls.load(Ordering::Relaxed), MAX_ATTEMPTS);
             }
         }
     }
@@ -2494,7 +2494,7 @@ mod tests {
             last_failure(msgs),
             SplitFailure::Poison(PoisonKind::RetriesExhausted, _)
         ));
-        assert_eq!(flaky.gets.load(Ordering::Relaxed), MAX_ATTEMPTS);
+        assert_eq!(flaky.get_calls.load(Ordering::Relaxed), MAX_ATTEMPTS);
         assert_steps(&flaky.get_gaps(), &[1, 2, 4, 8, 16, 32, 64]);
     }
 
@@ -2555,7 +2555,7 @@ mod tests {
                 vec![("p/a".to_string(), b"0123456789".to_vec())],
                 "etag {etag}"
             );
-            let gets = flaky.gets.load(Ordering::Relaxed);
+            let gets = flaky.get_calls.load(Ordering::Relaxed);
             assert_eq!(
                 retried.load(Ordering::Relaxed),
                 u64::from(gets - 1),
@@ -3538,7 +3538,7 @@ mod tests {
         range_refused: bool,
         /// GETs, counted from 1, up to this one fail with a retryable error.
         transient_gets: u32,
-        gets: AtomicU32,
+        get_calls: AtomicU32,
         /// The tokio instant of each HEAD, in request order.
         head_instants: std::sync::Mutex<Vec<tokio::time::Instant>>,
         /// Answers for the HEADs, in order; the inner store answers once
@@ -3556,7 +3556,7 @@ mod tests {
                 precondition_on,
                 range_refused: false,
                 transient_gets: 0,
-                gets: AtomicU32::new(0),
+                get_calls: AtomicU32::new(0),
                 head_instants: std::sync::Mutex::new(Vec::new()),
                 heads: std::sync::Mutex::new(std::collections::VecDeque::new()),
                 seen: std::sync::Mutex::new(Vec::new()),
@@ -3573,12 +3573,12 @@ mod tests {
             self
         }
 
-        fn seen(&self) -> Vec<Seen> {
+        fn requests(&self) -> Vec<Seen> {
             self.seen.lock().unwrap().clone()
         }
 
-        fn heads(&self) -> usize {
-            self.seen().iter().filter(|(_, _, head)| *head).count()
+        fn head_calls(&self) -> usize {
+            self.requests().iter().filter(|(_, _, head)| *head).count()
         }
     }
 
@@ -3635,7 +3635,7 @@ mod tests {
                 }
                 return self.inner.get_opts(location, options).await;
             }
-            let nth = self.gets.fetch_add(1, Ordering::Relaxed) + 1;
+            let nth = self.get_calls.fetch_add(1, Ordering::Relaxed) + 1;
             if nth <= self.transient_gets {
                 return Err(object_store::Error::Generic {
                     store: "head",
@@ -3770,7 +3770,7 @@ mod tests {
         )
         .await;
         assert_eq!(assembled(&msgs)[0].1.len(), 30);
-        let seen = store.seen();
+        let seen = store.requests();
         assert_eq!(seen.len(), 3, "{seen:?}");
         for (if_match, version, head) in seen {
             assert_eq!(if_match, entry.etag);
@@ -3784,7 +3784,7 @@ mod tests {
             ..entry
         };
         fetch_from(Arc::clone(&store), unpinned, notified(Some("v1")), None).await;
-        assert_eq!(store.seen(), [(None, Some("v1".to_owned()), false)]);
+        assert_eq!(store.requests(), [(None, Some("v1".to_owned()), false)]);
     }
 
     /// Pins that a notification whose `versionId` is absent, null, `""` or
@@ -3827,7 +3827,7 @@ mod tests {
         for origin in origins {
             let store = Arc::new(HeadStore::new(inner.clone(), 0));
             fetch_from(Arc::clone(&store), entry.clone(), origin.clone(), None).await;
-            let seen = store.seen();
+            let seen = store.requests();
             assert!(!seen.is_empty());
             assert!(
                 seen.iter().all(|(_, version, _)| version.is_none()),
@@ -3854,7 +3854,7 @@ mod tests {
             })
             .collect();
         assert_eq!(chunks, [b"0123456789".as_slice()]);
-        assert_eq!(store.heads(), 1);
+        assert_eq!(store.head_calls(), 1);
         let SplitFailure::Overwritten(overwrite) = last_failure(msgs) else {
             panic!("not an overwrite");
         };
@@ -3903,7 +3903,7 @@ mod tests {
             let (inner, entry) = thirty_bytes().await;
             let store = Arc::new(HeadStore::new(inner, 1));
             let msgs = fetch_from(Arc::clone(&store), entry, origin.clone(), None).await;
-            assert_eq!(store.heads(), 0, "{origin:?}");
+            assert_eq!(store.head_calls(), 0, "{origin:?}");
             assert!(
                 matches!(
                     last_failure(msgs),
@@ -3930,7 +3930,7 @@ mod tests {
             ..entry
         };
         let msgs = fetch_from(Arc::clone(&store), entry, notified(None), None).await;
-        assert_eq!(store.heads(), 1);
+        assert_eq!(store.head_calls(), 1);
         assert!(matches!(
             last_failure(msgs),
             SplitFailure::Poison(PoisonKind::EtagDrift, _)
@@ -4048,8 +4048,8 @@ mod tests {
             panic!("a 416 on a notification read must report an overwrite");
         };
         assert_eq!(overwrite.size, 5);
-        assert_eq!(store.heads(), 1);
-        assert_eq!(store.seen().len(), 3, "two GETs and the HEAD, no retry");
+        assert_eq!(store.head_calls(), 1);
+        assert_eq!(store.requests().len(), 3, "two GETs and the HEAD, no retry");
     }
 
     /// Pins that a transient HEAD failure after a 412 is retried and counted
@@ -4075,7 +4075,7 @@ mod tests {
         )
         .await;
         assert!(matches!(last_failure(msgs), SplitFailure::Overwritten(_)));
-        assert_eq!(store.heads(), 2);
+        assert_eq!(store.head_calls(), 2);
         assert_eq!(retried.load(Ordering::Relaxed), 1);
 
         let failing = (0..MAX_ATTEMPTS).map(|_| Err(transient())).collect();
@@ -4085,7 +4085,7 @@ mod tests {
             last_failure(msgs),
             SplitFailure::Poison(PoisonKind::RetriesExhausted, _)
         ));
-        assert_eq!(store.heads(), MAX_ATTEMPTS as usize);
+        assert_eq!(store.head_calls(), MAX_ATTEMPTS as usize);
     }
 
     /// Pins that the HEAD after a refused read retries on a budget and
@@ -4109,7 +4109,7 @@ mod tests {
         );
         let msgs = fetch_from(Arc::clone(&store), entry, notified(None), None).await;
         assert!(matches!(last_failure(msgs), SplitFailure::Overwritten(_)));
-        assert_eq!(store.heads(), MAX_ATTEMPTS as usize);
+        assert_eq!(store.head_calls(), MAX_ATTEMPTS as usize);
         assert_steps(
             &gaps(&store.head_instants.lock().unwrap()),
             &[1, 2, 4, 8, 16, 32, 64],

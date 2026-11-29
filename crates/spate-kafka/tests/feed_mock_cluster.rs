@@ -12,8 +12,8 @@ use support::Raw as _;
 
 use rdkafka::mocking::MockCoordinator;
 use rdkafka::types::RDKafkaRespErr;
-use spate_core::clock::TestClock as StopClock;
-use spate_core::clock::tokio::TestClock;
+use spate_core::clock::TestClock;
+use spate_core::clock::tokio::TestClock as IoTestClock;
 use spate_core::error::{ConnectError, ConnectErrorKind};
 use spate_core::feed::{DepthOf, Feed, FeedError, FeedErrorKind, FeedMetricsCtx, Receipt, Unit};
 use spate_core::metrics::Meter;
@@ -1244,7 +1244,7 @@ fn a_bounded_job_on_kafka_ends_completed() {
     let section = bounded_section(&brokers, &group, &dir);
     list_once(publisher_on_mock(&section), &data, &section);
 
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let worker = launch_bounded(ON_MOCK, &data, &section, &clock);
     wait_for_value(
         HANG,
@@ -1279,7 +1279,7 @@ fn a_bounded_job_that_published_nothing_ends_completed() {
     let section = bounded_section(&brokers, &group, &dir);
     list_once(publisher_on_mock(&section), &data, &section);
 
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let worker = launch_bounded(ON_MOCK, &data, &section, &clock);
     let report = run_to_exit(&worker, &clock);
     assert_eq!(report.state, ExitState::Completed);
@@ -1302,7 +1302,7 @@ fn a_commit_above_the_end_holds_a_bounded_job_until_a_member_reads() {
     support::commit_at(&brokers, &job.group, WORK, 5);
     cluster.refuse_joins();
 
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let worker = launch_bounded(ON_MOCK, &job.data, &job.section, &clock);
     hold_open(&worker, &clock);
     assert!(written(&worker.script).is_empty(), "the worker joined");
@@ -1338,7 +1338,7 @@ fn a_message_with_no_unit_ends_a_bounded_job_stalled() {
         &[(Some(&[0xff, 0xfe][..]), &b"not utf-8"[..])],
     );
 
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let worker = launch_bounded(ON_MOCK, &data, &section, &clock);
     wait_for_value(
         HANG,
@@ -1380,7 +1380,7 @@ fn a_marker_on_the_attempt_topic_leaves_the_gate_caught_up() {
     let unit = stage(&data, "a.ndjson", &rows);
     produce_raw(&brokers, WORK, &[(Some(unit.id.as_bytes()), &unit.body)]);
 
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let worker = launch_bounded(ON_MOCK, &data, &section, &clock);
     wait_until(HANG, "the unit is admitted and read", || {
         written(&worker.script) == sorted(rows.clone())
@@ -1401,7 +1401,7 @@ fn a_marker_on_the_work_topic_ends_a_bounded_job() {
         job.publish("b.ndjson", &rows);
         write_marker(&brokers, WORK, 0, marker);
 
-        let clock = TestClock::frozen();
+        let clock = IoTestClock::frozen();
         let worker = launch_bounded(ON_MOCK, &job.data, &job.section, &clock);
         wait_for_value(
             HANG,
@@ -1429,7 +1429,7 @@ fn a_marker_on_the_retry_topic_ends_a_bounded_job() {
     let job = listed(&brokers, "retry-marker");
     write_marker(&brokers, RETRY, 0, Marker::Commit);
 
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let worker = launch_bounded(ON_MOCK, &job.data, &job.section, &clock);
     wait_for_value(
         HANG,
@@ -1465,7 +1465,7 @@ fn a_partition_holding_only_a_marker_ends_a_bounded_job() {
     write_marker(&brokers, WORK, 0, Marker::Commit);
     write_marker(&brokers, WORK, 1, Marker::Commit);
 
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let worker = launch_bounded(ON_MOCK, &job.data, &job.section, &clock);
     wait_for_value(
         HANG,
@@ -1524,7 +1524,7 @@ fn a_marker_written_after_the_last_commit_ends_the_job() {
     let job = listed(&brokers, "late-marker");
     job.publish("b.ndjson", &recs("b", 2));
 
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let worker = launch_bounded(ON_MOCK, &job.data, &job.section, &clock);
     wait_for_value(
         HANG,
@@ -1553,7 +1553,7 @@ fn a_broker_outage_before_a_marker_still_ends_a_bounded_job() {
     let job = listed(&brokers, "outage-marker");
     job.publish("b.ndjson", &recs("b", 2));
 
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let worker = launch_bounded(ON_MOCK, &job.data, &job.section, &clock);
     wait_for_value(
         HANG,
@@ -1598,7 +1598,7 @@ fn a_failed_commit_past_a_marker_lands_on_a_later_pass() {
         &[RDKafkaRespErr::RD_KAFKA_RESP_ERR_OFFSET_METADATA_TOO_LARGE],
     );
 
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let worker = launch_bounded(ON_MOCK, &job.data, &job.section, &clock);
     wait_for_value(
         HANG,
@@ -1619,7 +1619,7 @@ fn a_marker_on_the_dead_letter_topic_stalls_a_bounded_job() {
     let job = listed(&brokers, "dead-marker");
     write_marker(&brokers, DEAD, 0, Marker::Commit);
 
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let worker = launch_bounded(ON_MOCK, &job.data, &job.section, &clock);
     assert_stalled(&run_to_exit(&worker, &clock));
 }
@@ -1647,7 +1647,7 @@ fn a_marker_behind_a_corrupt_batch_commits_nothing_past_it() {
         ),
         "      check.crcs: \"true\"\n",
     );
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let worker = launch_bounded(ON_MOCK, &job.data, &section, &clock);
     let report = run_to_exit(&worker, &clock);
     assert!(
@@ -1753,7 +1753,7 @@ fn a_worker_holding_nothing_stops_without_reading_on() {
     let group = spate_test::unique_name("idle-stop");
     let dir = tempfile::tempdir().unwrap();
     let data = data_dir(&dir);
-    let clock = StopClock::frozen();
+    let clock = TestClock::frozen();
     let worker = launch_stopping(
         ON_MOCK,
         &data,
@@ -1917,7 +1917,7 @@ fn a_sought_partition_is_paused_before_its_fetch_starts() {
     // An epoch on the commit makes the feed seek to it.
     support::commit_with_epoch(&brokers, &job.group, WORK, 2, 0);
     job.section.push_str("      debug: topic\n");
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let lines = spate_test::capture_logs(tracing::Level::DEBUG, || {
         let worker = launch_bounded(ON_MOCK, &job.data, &job.section, &clock);
         wait_until(HANG, "every unit past the commit is read", || {

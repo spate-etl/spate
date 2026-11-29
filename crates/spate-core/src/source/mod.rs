@@ -638,7 +638,9 @@ mod tests {
         assert!(!cx.per_partition_detail);
 
         let stage = Arc::new(SourceMetrics::new(&ComponentLabels::new(
-            "p", "source", "probe",
+            spate_test::unique_name("test"),
+            spate_test::unique_name("source"),
+            "probe",
         )));
         let cx = SourceMetricsCtx::new(None)
             .with_stage_metrics(Arc::clone(&stage))

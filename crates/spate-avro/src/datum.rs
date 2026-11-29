@@ -145,6 +145,7 @@ where
 mod tests {
     use super::*;
     use crate::deser::SchemaSourceMode;
+    use crate::testutil::raw_payload;
     use apache_avro::Schema;
     use apache_avro::to_avro_datum;
     use spate_core::deser::Owned;
@@ -155,13 +156,6 @@ mod tests {
     const WRITER: &str = r#"{"type":"record","name":"Event","fields":[
         {"name":"id","type":"int"},
         {"name":"name","type":"string"}]}"#;
-
-    fn raw_payload(bytes: &[u8]) -> RawPayload<'_> {
-        RawPayload {
-            offset: 42,
-            ..spate_test::raw_payload(bytes)
-        }
-    }
 
     fn datum(id: i32, name: &str) -> Vec<u8> {
         let schema = Schema::parse_str(WRITER).unwrap();

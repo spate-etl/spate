@@ -9,7 +9,7 @@ use spate_test_support::{S3Store, Store};
 use std::sync::Arc;
 
 pub(crate) struct Gateway {
-    store: S3Store,
+    container: S3Store,
     pub(crate) bucket: String,
     /// One runtime and client for all seeding/assertion I/O. Some helpers
     /// are polled in `wait_until` loops, so per-call construction would
@@ -21,17 +21,17 @@ pub(crate) struct Gateway {
 impl Gateway {
     /// Start the selected store and create the test bucket.
     pub(crate) fn start(bucket: &str) -> Gateway {
-        let store = S3Store::start(None)
+        let container = S3Store::start(None)
             .expect("start the S3 store (is Docker running? first run pulls the image)");
-        store.create_bucket(bucket).expect("create the bucket");
+        container.create_bucket(bucket).expect("create the bucket");
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
             .unwrap();
-        let client = build_client(&store, bucket);
+        let client = build_client(&container, bucket);
         Gateway {
-            store,
+            container,
             bucket: bucket.to_string(),
             rt,
             client,
@@ -40,23 +40,23 @@ impl Gateway {
 
     /// The store this gateway runs.
     pub(crate) fn store(&self) -> Store {
-        self.store.store()
+        self.container.store()
     }
 
     /// The `store:` passthrough options a source needs to reach this
     /// store, as indented YAML map entries.
     pub(crate) fn store_options_yaml(&self) -> String {
-        self.store.store_options_yaml()
+        self.container.store_options_yaml()
     }
 
     pub(crate) fn seed(&self, objects: Vec<(String, Vec<u8>)>) {
         use futures_util::StreamExt as _;
-        let store = &self.client;
+        let client = &self.client;
         self.rt.block_on(async {
             futures_util::stream::iter(objects.into_iter().map(|(key, body)| {
-                let store = Arc::clone(store);
+                let client = Arc::clone(client);
                 async move {
-                    store
+                    client
                         .put(&StorePath::from(key.as_str()), PutPayload::from(body))
                         .await
                         .expect("seed object");
@@ -70,7 +70,7 @@ impl Gateway {
 
     /// The bucket's client as its concrete type, for its paginated listing.
     pub(crate) fn s3(&self) -> AmazonS3 {
-        self.store
+        self.container
             .client_builder(&self.bucket)
             .build()
             .expect("client builds")
@@ -79,13 +79,18 @@ impl Gateway {
     /// PUT `body` at the raw `key`, which `object_store`'s `Path` cannot
     /// hold, such as a folder marker ending in `/`.
     pub(crate) fn put_raw(&self, key: &str, body: &str) {
-        self.store
+        self.container
             .put_raw(&self.bucket, key, body)
             .unwrap_or_else(|e| panic!("PUT {key}: {e}"));
     }
 }
 
 /// A signed `object_store` client for seeding and assertions.
-fn build_client(store: &S3Store, bucket: &str) -> Arc<dyn ObjectStore> {
-    Arc::new(store.client_builder(bucket).build().expect("client builds"))
+fn build_client(container: &S3Store, bucket: &str) -> Arc<dyn ObjectStore> {
+    Arc::new(
+        container
+            .client_builder(bucket)
+            .build()
+            .expect("client builds"),
+    )
 }

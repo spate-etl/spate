@@ -17,8 +17,7 @@ use serde_json::Value;
 use spate_core::pipeline::ExitState;
 use spate_test::{HANG, wait_for_value, wait_until};
 use spate_test_s3_feed::{recs, written};
-use spate_test_support::{KAFKA_PORT, RGW_OPAQUE_DATA, S3Store, SingleBroker, Store};
-use support::broker;
+use spate_test_support::{KAFKA_PORT, KafkaBroker, RGW_OPAQUE_DATA, S3Store, SingleBroker, Store};
 use support::feed::{
     DEAD, ON_BROKER, RETRY, WORK, Worker, committed_once, create_topics, feed_yaml, high_watermark,
     high_watermark_once, launch_source, read_topic,
@@ -37,7 +36,7 @@ const BUCKET: &str = "notified";
 #[test]
 #[ignore = "requires Docker"]
 fn a_key_with_reserved_and_non_ascii_bytes_reads_its_object() {
-    let n = notifying();
+    let n = Notifying::start();
     let rows = recs("notified", 5);
     n.put(
         &Path::parse("dir/é x#y[1]%.ndjson").unwrap(),
@@ -73,7 +72,7 @@ fn a_key_with_reserved_and_non_ascii_bytes_reads_its_object() {
 #[test]
 #[ignore = "requires Docker"]
 fn an_object_overwritten_before_its_read_is_read_at_its_new_etag() {
-    let n = notifying();
+    let n = Notifying::start();
     let first = recs("first", 3);
     let second = recs("second", 5);
     let path = Path::parse("dir/over+written c%25.ndjson").unwrap();
@@ -109,7 +108,9 @@ fn an_object_overwritten_before_its_read_is_read_at_its_new_etag() {
     let current = unquoted(current.as_deref().expect("an ETag"));
     let messages = read_topic(&n.brokers, WORK, 3);
     let stale = (0..2)
-        .find(|&i| record(&messages[i])["s3"]["object"]["eTag"].as_str() != Some(current))
+        .find(|&i| {
+            notification_record(&messages[i])["s3"]["object"]["eTag"].as_str() != Some(current)
+        })
         .expect("one notification names the first version");
     let stale_id = messages[stale].key.clone().map_or_else(
         || format!("{WORK}/0/{stale}"),
@@ -136,7 +137,7 @@ fn an_object_overwritten_before_its_read_is_read_at_its_new_etag() {
 #[test]
 #[ignore = "requires Docker"]
 fn every_notified_key_reads_its_own_object() {
-    let n = notifying();
+    let n = Notifying::start();
     let keys = [
         "p/a space.ndjson",
         "p/a+b c%25.ndjson",
@@ -197,9 +198,11 @@ fn every_notified_key_reads_its_own_object() {
         let expect = announced(store, key, "Put");
         let message = messages
             .iter()
-            .find(|m| record(m)["s3"]["object"]["key"].as_str() == Some(expect.key.as_str()))
+            .find(|m| {
+                notification_record(m)["s3"]["object"]["key"].as_str() == Some(expect.key.as_str())
+            })
             .unwrap_or_else(|| panic!("no notification announces {key:?} as {:?}", expect.key));
-        let record = record(message);
+        let record = notification_record(message);
         let payload = message.payload.as_deref().map_or(0, <[u8]>::len);
         assert_eq!(
             message
@@ -251,7 +254,7 @@ fn every_notified_key_reads_its_own_object() {
 #[test]
 #[ignore = "requires Docker"]
 fn a_multipart_object_is_announced_at_its_stored_size_and_read() {
-    let n = notifying();
+    let n = Notifying::start();
     let path = Path::parse("multi/parts.ndjson").unwrap();
     // Large rows keep the object over one 5 MiB part with few records for
     // the sink to write.
@@ -285,7 +288,7 @@ fn a_multipart_object_is_announced_at_its_stored_size_and_read() {
     )
     .expect("the wait ends on a read");
     let messages = read_topic(&n.brokers, WORK, 1);
-    let record = record(&messages[0]);
+    let record = notification_record(&messages[0]);
     let expect = announced(n.s3.store(), path.as_ref(), "CompleteMultipartUpload");
     assert_eq!(record["eventName"], expect.event_name);
     assert_eq!(
@@ -412,7 +415,7 @@ fn rustfs_encoded(key: &str) -> String {
 
 /// The one record of a notification message, inside RustFS's envelope or
 /// not.
-fn record(message: &support::Read) -> Value {
+fn notification_record(message: &support::Read) -> Value {
     let body: Value =
         serde_json::from_slice(message.payload.as_deref().expect("a payload")).expect("JSON");
     body["Records"][0].clone()
@@ -471,6 +474,47 @@ impl std::ops::Deref for Reading {
 }
 
 impl Notifying {
+    /// Starts the broker and the selected store in its network namespace, with
+    /// [`BUCKET`] sending its notifications to the work topic. The broker maps
+    /// the store's port: the store reaches the broker on the listener it
+    /// advertises to other containers.
+    fn start() -> Notifying {
+        let store = Store::selected().expect("the selected S3 lane");
+        let kafka = SingleBroker::start(
+            KafkaBroker::selected()
+                .with_mapped_port(0, KAFKA_PORT)
+                .with_mapped_port(0, store.container_port().tcp()),
+        )
+        .expect("start kafka container");
+        let brokers = kafka.bootstrap().to_owned();
+        let s3_port = kafka
+            .container()
+            .get_host_port_ipv4(store.container_port())
+            .expect("S3 port");
+        create_topics(&brokers);
+        let s3 = S3Store::start_notifying(kafka.container().id(), s3_port, WORK)
+            .expect("start the S3 store");
+        s3.create_bucket(BUCKET).expect("create bucket");
+        // A store's refusal reaches the caller: a bucket that does not exist has
+        // no notification configuration to set.
+        let refused = s3.put_bucket_notification("absent");
+        assert!(refused.is_err(), "{refused:?}");
+        s3.put_bucket_notification(BUCKET)
+            .expect("configure notifications");
+        let client = s3.client_builder(BUCKET).build().expect("S3 client");
+        let io = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        Notifying {
+            s3,
+            client,
+            io,
+            brokers,
+            _kafka: kafka,
+        }
+    }
+
     /// Writes `rows`, one per line, at `path` with `options`.
     fn put(&self, path: &Path, rows: &[String], options: PutOptions) {
         let mut body = Vec::new();
@@ -497,46 +541,5 @@ impl Notifying {
             |_| {},
         );
         Reading { worker, group }
-    }
-}
-
-/// Starts the broker and the selected store in its network namespace, with
-/// [`BUCKET`] sending its notifications to the work topic. The broker maps
-/// the store's port: the store reaches the broker on the listener it
-/// advertises to other containers.
-fn notifying() -> Notifying {
-    let store = Store::selected().expect("the selected S3 lane");
-    let kafka = SingleBroker::start(
-        broker()
-            .with_mapped_port(0, KAFKA_PORT)
-            .with_mapped_port(0, store.container_port().tcp()),
-    )
-    .expect("start kafka container");
-    let brokers = kafka.bootstrap().to_owned();
-    let s3_port = kafka
-        .container()
-        .get_host_port_ipv4(store.container_port())
-        .expect("S3 port");
-    create_topics(&brokers);
-    let s3 = S3Store::start_notifying(kafka.container().id(), s3_port, WORK)
-        .expect("start the S3 store");
-    s3.create_bucket(BUCKET).expect("create bucket");
-    // A store's refusal reaches the caller: a bucket that does not exist has
-    // no notification configuration to set.
-    let refused = s3.put_bucket_notification("absent");
-    assert!(refused.is_err(), "{refused:?}");
-    s3.put_bucket_notification(BUCKET)
-        .expect("configure notifications");
-    let client = s3.client_builder(BUCKET).build().expect("S3 client");
-    let io = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    Notifying {
-        s3,
-        client,
-        io,
-        brokers,
-        _kafka: kafka,
     }
 }

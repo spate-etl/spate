@@ -412,7 +412,7 @@ mod tests {
         name: String,
     }
 
-    fn raw(bytes: &[u8]) -> RawPayload<'_> {
+    fn raw_payload(bytes: &[u8]) -> RawPayload<'_> {
         RawPayload {
             offset: 42,
             ..spate_test::raw_payload(bytes)
@@ -475,8 +475,12 @@ mod tests {
     fn single_round_trip_and_meta() {
         let mut d = builder(JsonFraming::Single, JsonOnError::Skip, false).build_serde::<Ev>();
         let mut out = EmitCollector::new();
-        d.deserialize(&raw(br#"{"id":7,"name":"orders"}"#), &ack_ref(), &mut out)
-            .unwrap();
+        d.deserialize(
+            &raw_payload(br#"{"id":7,"name":"orders"}"#),
+            &ack_ref(),
+            &mut out,
+        )
+        .unwrap();
         assert_eq!(out.records.len(), 1);
         assert_eq!(out.records[0].meta.offset, 42);
         assert_eq!(
@@ -494,7 +498,8 @@ mod tests {
         let mut out = EmitCollector::new();
         let payload =
             b"{\"id\":1,\"name\":\"a\"}\n{\"id\":2,\"name\":\"b\"}\n{\"id\":3,\"name\":\"c\"}";
-        d.deserialize(&raw(payload), &ack_ref(), &mut out).unwrap();
+        d.deserialize(&raw_payload(payload), &ack_ref(), &mut out)
+            .unwrap();
         assert_eq!(out.records.len(), 3);
         assert_eq!(out.records[2].payload.id, 3);
         // every derived record carries the payload's offset (one Kafka message)
@@ -506,7 +511,7 @@ mod tests {
         let mut d = builder(JsonFraming::Array, JsonOnError::Skip, false).build_serde::<Ev>();
         let mut out = EmitCollector::new();
         d.deserialize(
-            &raw(br#"[{"id":1,"name":"a"},{"id":2,"name":"b"}]"#),
+            &raw_payload(br#"[{"id":1,"name":"a"},{"id":2,"name":"b"}]"#),
             &ack_ref(),
             &mut out,
         )
@@ -518,8 +523,9 @@ mod tests {
     fn empty_and_blank_payloads_are_tombstones() {
         let mut d = builder(JsonFraming::Single, JsonOnError::Skip, false).build_value();
         let mut out = EmitCollector::new();
-        d.deserialize(&raw(b""), &ack_ref(), &mut out).unwrap();
-        d.deserialize(&raw(b"  \n  "), &ack_ref(), &mut out)
+        d.deserialize(&raw_payload(b""), &ack_ref(), &mut out)
+            .unwrap();
+        d.deserialize(&raw_payload(b"  \n  "), &ack_ref(), &mut out)
             .unwrap();
         assert!(out.records.is_empty());
     }
@@ -589,7 +595,7 @@ mod tests {
                     for bytes in [&b""[..], b"  \n  "] {
                         let payload = RawPayload {
                             key: Some(b"user-7"),
-                            ..raw(bytes)
+                            ..raw_payload(bytes)
                         };
                         let mut out = EmitCollector::new();
                         d.deserialize(&payload, &ack_ref(), &mut out)
@@ -616,13 +622,13 @@ mod tests {
     fn malformed_single_skips_or_fails() {
         let mut skip = builder(JsonFraming::Single, JsonOnError::Skip, false).build_serde::<Ev>();
         let mut out = EmitCollector::new();
-        skip.deserialize(&raw(b"{not json"), &ack_ref(), &mut out)
+        skip.deserialize(&raw_payload(b"{not json"), &ack_ref(), &mut out)
             .unwrap();
         assert!(out.records.is_empty(), "skip drops the bad payload");
 
         let mut fail = builder(JsonFraming::Single, JsonOnError::Fail, false).build_serde::<Ev>();
         let err = fail
-            .deserialize(&raw(b"{not json"), &ack_ref(), &mut out)
+            .deserialize(&raw_payload(b"{not json"), &ack_ref(), &mut out)
             .unwrap_err();
         assert_eq!(err.kind(), DeserErrorKind::Malformed, "{err}");
     }
@@ -632,7 +638,8 @@ mod tests {
         let mut d = builder(JsonFraming::Lines, JsonOnError::Skip, false).build_serde::<Ev>();
         let mut out = EmitCollector::new();
         let payload = b"{\"id\":1,\"name\":\"a\"}\nGARBAGE\n{\"id\":3,\"name\":\"c\"}";
-        d.deserialize(&raw(payload), &ack_ref(), &mut out).unwrap();
+        d.deserialize(&raw_payload(payload), &ack_ref(), &mut out)
+            .unwrap();
         assert_eq!(out.records.len(), 2, "good lines flow, bad line dropped");
         assert_eq!(out.records[0].payload.id, 1);
         assert_eq!(out.records[1].payload.id, 3);
@@ -644,7 +651,7 @@ mod tests {
         let mut out = EmitCollector::new();
         let payload = b"{\"id\":1,\"name\":\"a\"}\nGARBAGE\n{\"id\":3,\"name\":\"c\"}";
         let err = d
-            .deserialize(&raw(payload), &ack_ref(), &mut out)
+            .deserialize(&raw_payload(payload), &ack_ref(), &mut out)
             .unwrap_err();
         assert_eq!(err.kind(), DeserErrorKind::Malformed, "{err}");
         // Fail is atomic: the good line before GARBAGE must NOT be emitted, or
@@ -661,7 +668,7 @@ mod tests {
         let mut out = EmitCollector::new();
         // The second element does not match `Ev`; the whole array is dropped.
         d.deserialize(
-            &raw(br#"[{"id":1,"name":"a"},{"oops":true}]"#),
+            &raw_payload(br#"[{"id":1,"name":"a"},{"oops":true}]"#),
             &ack_ref(),
             &mut out,
         )
@@ -675,7 +682,7 @@ mod tests {
         let mut out = EmitCollector::new();
         let err = d
             .deserialize(
-                &raw(br#"[{"id":1,"name":"a"},{"oops":true}]"#),
+                &raw_payload(br#"[{"id":1,"name":"a"},{"oops":true}]"#),
                 &ack_ref(),
                 &mut out,
             )
@@ -697,7 +704,7 @@ mod tests {
         let refusal = |b: JsonDeserializerBuilder| {
             b.build_serde::<Ev>()
                 .deserialize(
-                    &raw(br#"[{"id":hunter2}]"#),
+                    &raw_payload(br#"[{"id":hunter2}]"#),
                     &ack_ref(),
                     &mut EmitCollector::new(),
                 )
@@ -721,7 +728,7 @@ mod tests {
         let mut allow = builder(JsonFraming::Single, JsonOnError::Skip, false).build_value();
         let mut out = EmitCollector::new();
         allow
-            .deserialize(&raw(br#"{"id":1,"id":2}"#), &ack_ref(), &mut out)
+            .deserialize(&raw_payload(br#"{"id":1,"id":2}"#), &ack_ref(), &mut out)
             .unwrap();
         assert_eq!(out.records.len(), 1);
         assert_eq!(out.records[0].payload["id"], serde_json::json!(2));
@@ -729,7 +736,7 @@ mod tests {
         // reject_duplicate_keys + fail: hard error, labeled duplicate_key.
         let mut reject = builder(JsonFraming::Single, JsonOnError::Fail, true).build_value();
         let err = reject
-            .deserialize(&raw(br#"{"id":1,"id":2}"#), &ack_ref(), &mut out)
+            .deserialize(&raw_payload(br#"{"id":1,"id":2}"#), &ack_ref(), &mut out)
             .unwrap_err();
         match err {
             e if e.kind() == DeserErrorKind::Malformed => assert!(
@@ -746,7 +753,11 @@ mod tests {
         let mut d = builder(JsonFraming::Single, JsonOnError::Fail, true).build_value();
         let mut out = EmitCollector::new();
         let err = d
-            .deserialize(&raw(br#"{"outer":{"a":1,"a":2}}"#), &ack_ref(), &mut out)
+            .deserialize(
+                &raw_payload(br#"{"outer":{"a":1,"a":2}}"#),
+                &ack_ref(),
+                &mut out,
+            )
             .unwrap_err();
         assert_eq!(err.kind(), DeserErrorKind::Malformed, "{err}");
     }
@@ -758,7 +769,7 @@ mod tests {
         let mut d = builder(JsonFraming::Single, JsonOnError::Fail, true).build_serde::<Ev>();
         let mut out = EmitCollector::new();
         let err = d
-            .deserialize(&raw(b"{not valid json"), &ack_ref(), &mut out)
+            .deserialize(&raw_payload(b"{not valid json"), &ack_ref(), &mut out)
             .unwrap_err();
         match err {
             e if e.kind() == DeserErrorKind::Malformed => assert!(
@@ -780,7 +791,8 @@ mod tests {
             let mut out = EmitCollector::new();
             let payload =
                 b"{\"id\":1,\"name\":\"a\"}\nGARBAGE\nALSO BAD\n{\"id\":4,\"name\":\"d\"}";
-            d.deserialize(&raw(payload), &ack_ref(), &mut out).unwrap();
+            d.deserialize(&raw_payload(payload), &ack_ref(), &mut out)
+                .unwrap();
             assert_eq!(out.records.len(), 2);
         });
         let needle =

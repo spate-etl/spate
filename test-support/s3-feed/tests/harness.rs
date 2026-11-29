@@ -10,9 +10,9 @@ use spate_json::JsonLinesFramer;
 use spate_s3::{S3Source, SplitDescriptor};
 use spate_test::{FeedScript, HANG, ScriptedFeed, WriteOutcome, scripted_feed, wait_until};
 use spate_test_s3_feed::{
-    CHECKPOINT, PipelineConfigFeed, Recording, STEP, TWO_RANGES, Worker, assert_stalled, data_dir,
-    file_source, launch_customized, launch_framed, pipeline_yaml, publish, recs, sorted, stage,
-    stage_with_etag, two_range_unit, written,
+    CHECKPOINT, PipelineConfigFeed, RecordingFeed, STEP, TWO_RANGES, Worker, assert_stalled,
+    data_dir, file_source, launch_customized, launch_framed, pipeline_yaml, publish, recs, sorted,
+    stage, stage_with_etag, two_range_unit, written,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -42,7 +42,7 @@ fn acknowledged(script: &FeedScript, n: usize) {
 #[test]
 fn the_recording_passes_each_call_on_and_records_it() {
     let (feed, script) = scripted_feed();
-    let recording = Recording::new(Arc::new(feed));
+    let recording = RecordingFeed::new(Arc::new(feed));
     assert_eq!(recording.component_type(), "scripted");
     let first = script.deliver(Unit::new("a", b"a".to_vec()));
     let before = Instant::now();
@@ -67,7 +67,7 @@ fn the_recording_passes_each_call_on_and_records_it() {
     assert_eq!(recording.read_depth_calls(), 1);
     assert_eq!(script.read_depth_calls(DepthOf::DeadLetters), 1);
 
-    assert!(format!("{recording:?}").starts_with("Recording {"));
+    assert!(format!("{recording:?}").starts_with("RecordingFeed {"));
     assert_eq!(recording.stop_receiving_calls(), 0);
     assert!(!recording.hands_back());
     script.hand_back_on_stop();
@@ -86,7 +86,7 @@ fn the_recording_passes_each_call_on_and_records_it() {
 /// The waker reaches the feed, which signals it for a unit already queued.
 #[test]
 fn the_recording_passes_the_section_check_on() {
-    let recording = Recording::new(Arc::new(MemoryFeed::new()));
+    let recording = RecordingFeed::new(Arc::new(MemoryFeed::new()));
     let section: FeedSection =
         serde_yaml::from_str("memory: {}\nlocation: s3://ops/jobs/1/").expect("section");
     let err = recording.check_section(&section).unwrap_err().to_string();
@@ -96,7 +96,7 @@ fn the_recording_passes_the_section_check_on() {
 #[test]
 fn the_recording_passes_the_waker_on() {
     let (feed, script) = scripted_feed();
-    let recording = Recording::new(Arc::new(feed));
+    let recording = RecordingFeed::new(Arc::new(feed));
     script.deliver(Unit::new("a", b"a".to_vec()));
     let (waker, park) = wake_channel();
     recording.set_waker(waker);
@@ -106,7 +106,7 @@ fn the_recording_passes_the_waker_on() {
 #[test]
 fn the_recording_passes_acknowledge_fail_and_publish_on() {
     let (feed, script) = scripted_feed();
-    let recording = Recording::new(Arc::new(feed));
+    let recording = RecordingFeed::new(Arc::new(feed));
     let done = script.deliver(Unit::new("done", b"d".to_vec()));
     let bad = script.deliver(Unit::new("bad", b"b".to_vec()));
     recording.receive(8).unwrap();

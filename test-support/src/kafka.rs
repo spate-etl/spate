@@ -554,7 +554,7 @@ pub struct KafkaCluster {
 
 impl KafkaCluster {
     /// Starts three nodes on `network`, a Docker network the caller names and
-    /// no other test uses.
+    /// no other test uses, such as one from `docker_name`.
     ///
     /// # Errors
     ///

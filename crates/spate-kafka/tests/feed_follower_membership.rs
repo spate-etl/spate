@@ -14,9 +14,8 @@ mod support;
 use spate_core::feed::{Feed, Unit, wake_channel};
 use spate_kafka::KafkaFeed;
 use spate_test::{HANG, LogCapture, wait_for_value, wait_until};
-use spate_test_support::SingleBroker;
+use spate_test_support::{KafkaBroker, SingleBroker};
 use std::time::{Duration, Instant};
-use support::broker;
 use support::feed::{WORK, committed_once, create_topics, feed_yaml, publish, section};
 
 /// The member's session timeout, as the harness's section sets it.
@@ -41,7 +40,7 @@ fn assignments(capture: &LogCapture) -> usize {
 #[ignore = "requires Docker"]
 fn the_attempt_follower_leaves_the_feed_members_assignment_alone() {
     let capture = LogCapture::install_global(tracing::Level::INFO);
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     let io = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)

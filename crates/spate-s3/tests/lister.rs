@@ -7,8 +7,8 @@
 mod support;
 
 use spate_core::checkpoint::Checkpointer;
-use spate_core::clock::TestClock as StopClock;
-use spate_core::clock::tokio::{Clock, SharedClock, Sleep, TestClock};
+use spate_core::clock::TestClock;
+use spate_core::clock::tokio::{Clock, SharedClock, Sleep, TestClock as IoTestClock};
 use spate_core::config::{ConfigError, FeedSection, PipelineConfig};
 use spate_core::feed::memory::MemoryFeed;
 use spate_core::feed::{Confirmation, Delivery, Feed, FeedError, FeedWaker, Receipt, Unit};
@@ -42,7 +42,7 @@ fn launch_worker(
     feed: ScriptedFeed,
     location: Option<&str>,
     store: Option<Arc<dyn object_store::ObjectStore>>,
-    clock: Option<Arc<TestClock>>,
+    clock: Option<Arc<IoTestClock>>,
 ) -> Launched {
     launch_worker_on(data, feed, location, store, clock, None)
 }
@@ -54,8 +54,8 @@ fn launch_worker_on(
     feed: ScriptedFeed,
     location: Option<&str>,
     store: Option<Arc<dyn object_store::ObjectStore>>,
-    clock: Option<Arc<TestClock>>,
-    stop_clock: Option<Arc<StopClock>>,
+    clock: Option<Arc<IoTestClock>>,
+    stop_clock: Option<Arc<TestClock>>,
 ) -> Launched {
     let mut section = "feed:\n  scripted: {}\n".to_owned();
     if let Some(location) = location {
@@ -123,7 +123,7 @@ fn a_worker_exits_when_no_fingerprint_appears_within_a_settling_window() {
     let (store, hooks) = location_store();
     let (feed, script) = scripted_feed();
     script.deliver(unit_over(&data, "a.ndjson"));
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
 
     let l = launch_worker(
         &data,
@@ -146,7 +146,7 @@ fn a_worker_exits_when_no_fingerprint_appears_within_a_settling_window() {
         reason.contains(LOCATION) && reason.contains("300s"),
         "{reason}"
     );
-    assert_eq!(hooks.gets(), reads, "no read at the window itself");
+    assert_eq!(hooks.get_calls(), reads, "no read at the window itself");
     assert!(script.delivered().is_empty(), "nothing was received");
 }
 
@@ -160,7 +160,7 @@ fn a_fingerprint_written_within_the_window_lets_the_worker_start() {
     let (store, hooks) = location_store();
     let (feed, script) = scripted_feed();
     let receipt = script.deliver(unit_over(&data, "a.ndjson"));
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
 
     let l = launch_worker(
         &data,
@@ -189,7 +189,7 @@ fn a_fingerprint_read_that_never_answers_ends_at_the_window() {
     let (store, hooks) = location_store();
     hooks.hang_gets();
     let (feed, _script) = scripted_feed();
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
 
     let l = launch_worker(
         &data,
@@ -218,7 +218,7 @@ fn a_transient_location_error_is_retried_within_the_window() {
     hooks.fail_next_gets(1);
     let (feed, script) = scripted_feed();
     let receipt = script.deliver(unit_over(&data, "a.ndjson"));
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
 
     let l = launch_worker(
         &data,
@@ -249,7 +249,7 @@ fn a_stop_during_the_fingerprint_wait_ends_the_run() {
             script.hand_back_on_stop();
         }
         script.deliver(unit_over(&data, "a.ndjson"));
-        let clock = TestClock::frozen();
+        let clock = IoTestClock::frozen();
 
         let l = launch_worker_on(
             &data,
@@ -257,7 +257,7 @@ fn a_stop_during_the_fingerprint_wait_ends_the_run() {
             Some(LOCATION),
             Some(store),
             Some(Arc::clone(&clock)),
-            Some(StopClock::frozen()),
+            Some(TestClock::frozen()),
         );
         wait_for_gets(&hooks, 1);
         l.shutdown.trigger();
@@ -329,7 +329,7 @@ fn a_late_wakeup_does_not_shift_the_next_fingerprint_read() {
     let data = data_dir(&dir);
     let (store, hooks) = location_store();
     let (feed, _script) = scripted_feed();
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let l = launch_worker(
         &data,
         feed,
@@ -357,7 +357,7 @@ fn a_stop_during_a_read_that_never_answers_ends_the_run() {
     hooks.hang_gets();
     let (feed, script) = scripted_feed();
     script.deliver(unit_over(&data, "a.ndjson"));
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let l = launch_worker(
         &data,
         feed,
@@ -381,7 +381,7 @@ fn a_read_in_flight_is_kept_across_poll_steps() {
     let (store, hooks) = location_store();
     hooks.hang_gets();
     let (feed, _script) = scripted_feed();
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let l = launch_worker(
         &data,
         feed,
@@ -396,7 +396,11 @@ fn a_read_in_flight_is_kept_across_poll_steps() {
             clock.has_slept_until(next)
         });
     });
-    assert_eq!(hooks.gets(), 1, "the read in flight is not issued again");
+    assert_eq!(
+        hooks.get_calls(),
+        1,
+        "the read in flight is not issued again"
+    );
     l.shutdown.trigger();
     clock.advance(POLL);
     assert_eq!(exit(&l).state, ExitState::Completed);
@@ -406,7 +410,7 @@ fn a_read_in_flight_is_kept_across_poll_steps() {
 /// already reached.
 #[derive(Debug)]
 struct PastWakeups {
-    inner: Arc<TestClock>,
+    inner: Arc<IoTestClock>,
     asked: AtomicBool,
     wakeups: AtomicUsize,
 }
@@ -435,7 +439,7 @@ fn a_read_in_flight_is_checked_at_the_next_step_only() {
     let (store, hooks) = location_store();
     hooks.hang_gets();
     let (feed, _script) = scripted_feed();
-    let test_clock = TestClock::frozen();
+    let test_clock = IoTestClock::frozen();
     let clock = Arc::new(PastWakeups {
         inner: Arc::clone(&test_clock),
         asked: AtomicBool::new(false),
@@ -485,7 +489,7 @@ fn a_location_failing_every_read_reports_the_last_error_at_the_window() {
     let rt = runtime();
     let (store, hooks) = location_store();
     hooks.fail_next_gets(usize::MAX);
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let mut source = S3Source::from_component_config(&config.source, rt.handle(), line_framer)
         .unwrap()
         .with_location_store(store)
@@ -548,7 +552,7 @@ fn an_unanswered_read_after_a_failed_one_names_the_failure() {
     let (store, hooks) = location_store();
     hooks.fail_next_gets(1);
     let (feed, _script) = scripted_feed();
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let l = launch_worker(
         &data,
         feed,
@@ -574,7 +578,7 @@ fn a_read_finding_nothing_clears_an_earlier_failure() {
     let (store, hooks) = location_store();
     hooks.fail_next_gets(1);
     let (feed, _script) = scripted_feed();
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let l = launch_worker(
         &data,
         feed,
@@ -610,7 +614,7 @@ fn the_fingerprint_wait_logs_the_location_and_window() {
         .build()
         .unwrap();
     let (store, hooks) = location_store();
-    let clock = TestClock::frozen();
+    let clock = IoTestClock::frozen();
     let mut source = S3Source::from_component_config(&config.source, rt.handle(), line_framer)
         .unwrap()
         .with_location_store(store)
@@ -690,7 +694,7 @@ fn a_continuous_job_reads_no_marker_or_fingerprint() {
             get.key
         );
     }
-    assert_eq!(spy.lists(), 0, "a worker never lists");
+    assert_eq!(spy.list_calls(), 0, "a worker never lists");
 }
 
 /// A source over `data` for a lister run, with `extra` source keys.
@@ -725,13 +729,13 @@ fn file_location(dir: &tempfile::TempDir) -> (String, PathBuf) {
 
 /// A feed that notes, at its first publish, whether the location holds an
 /// end marker and a fingerprint, then publishes to a scripted feed.
-struct Observing {
+struct ObservingFeed {
     inner: ScriptedFeed,
     location: PathBuf,
     first: Mutex<Option<(bool, bool)>>,
 }
 
-impl Feed for Observing {
+impl Feed for ObservingFeed {
     fn component_type(&self) -> &str {
         self.inner.component_type()
     }
@@ -794,7 +798,7 @@ fn a_lister_run_deletes_an_earlier_marker_before_its_first_publish() {
     fs::write(path.join("end"), b"run=earlier\n").unwrap();
     let rt = runtime();
     let (inner, script) = scripted_feed();
-    let feed = Arc::new(Observing {
+    let feed = Arc::new(ObservingFeed {
         inner,
         location: path.clone(),
         first: Mutex::new(None),
@@ -952,7 +956,7 @@ fn a_lister_whose_fingerprint_write_reports_already_exists_compares_the_stored_o
         .with_location_store(store)
         .list_once(&section("scripted", Some(LOCATION)), Arc::new(feed))
         .unwrap();
-    assert_eq!(hooks.creates(), 1, "one conditional create");
+    assert_eq!(hooks.create_calls(), 1, "one conditional create");
     assert_eq!(script.published().len(), 1);
 }
 
@@ -971,7 +975,7 @@ fn a_lister_recreates_a_fingerprint_missing_after_already_exists() {
         .with_location_store(store)
         .list_once(&section("scripted", Some(LOCATION)), Arc::new(feed))
         .unwrap();
-    assert_eq!(hooks.creates(), 2);
+    assert_eq!(hooks.create_calls(), 2);
     assert_eq!(
         hooks.read(FINGERPRINT_KEY).unwrap(),
         fingerprint(&data, "Auto", "0a").as_bytes()
@@ -1018,17 +1022,17 @@ fn a_lister_on_a_durable_feed_without_a_location_refuses() {
     assert!(err.reason().contains("`feed.location`"), "{err}");
     assert!(err.reason().contains("`scripted`"), "{err}");
     assert!(script.published().is_empty());
-    assert_eq!(spy.lists(), 0);
+    assert_eq!(spy.list_calls(), 0);
     assert!(spy.gets().is_empty());
-    assert_eq!(hooks.requests(), 0);
+    assert_eq!(hooks.request_calls(), 0);
 }
 
 /// A scripted feed that refuses every `feed:` section in `check_section`.
-struct RefusingSection(ScriptedFeed);
+struct RefusingSectionFeed(ScriptedFeed);
 
 const SECTION_REFUSAL: &str = "feed.scripted: `attempt_cap` does not apply to `scripted`";
 
-impl Feed for RefusingSection {
+impl Feed for RefusingSectionFeed {
     fn component_type(&self) -> &str {
         self.0.component_type()
     }
@@ -1071,15 +1075,15 @@ fn a_lister_whose_feed_refuses_the_section_refuses() {
         .with_location_store(store)
         .list_once(
             &section("scripted", Some(LOCATION)),
-            Arc::new(RefusingSection(feed)),
+            Arc::new(RefusingSectionFeed(feed)),
         )
         .unwrap_err();
     assert_eq!(err.class(), spate_core::error::ErrorClass::Fatal, "{err}");
     assert!(err.reason().contains(SECTION_REFUSAL), "{err}");
     assert!(script.published().is_empty());
-    assert_eq!(spy.lists(), 0);
+    assert_eq!(spy.list_calls(), 0);
     assert!(spy.gets().is_empty());
-    assert_eq!(hooks.requests(), 0);
+    assert_eq!(hooks.request_calls(), 0);
 }
 
 /// A lister source over `s3://data-bucket/data/`, reading `data` and keeping
@@ -1211,7 +1215,7 @@ fn a_lister_on_the_memory_feed_with_a_location_refuses() {
     assert_eq!(err.class(), spate_core::error::ErrorClass::Fatal, "{err}");
     assert!(err.reason().contains("`feed.location`"), "{err}");
     assert!(script.published().is_empty());
-    assert_eq!(hooks.requests(), 0);
+    assert_eq!(hooks.request_calls(), 0);
 }
 
 /// Pins that a lister run given a feed other than the one its section names
@@ -1234,8 +1238,8 @@ fn a_lister_given_a_feed_the_section_does_not_name_refuses() {
     assert!(err.reason().contains("names the `sqs` feed"), "{err}");
     assert!(err.reason().contains("given the `scripted` feed"), "{err}");
     assert!(script.published().is_empty());
-    assert_eq!(spy.lists(), 0);
-    assert_eq!(hooks.requests(), 0);
+    assert_eq!(spy.list_calls(), 0);
+    assert_eq!(hooks.request_calls(), 0);
 }
 
 /// Pins the published units through `list_once`: each small object in
@@ -1371,7 +1375,7 @@ fn a_lister_whose_create_follows_a_rivals_write_ends_as_the_store_answers() {
         let key = object_store::path::Path::from("jobs/a/fingerprint");
         gw.client.get(&key).await.unwrap().bytes().await.unwrap()
     });
-    assert_eq!(hooks.creates(), 1);
+    assert_eq!(hooks.create_calls(), 1);
     match gw.store() {
         Store::Rustfs | Store::Rgw => {
             let err = run.unwrap_err().to_string();
@@ -1741,7 +1745,7 @@ fn a_lister_run_refuses_the_in_process_feed() {
     assert_eq!(class, spate_core::error::ErrorClass::Fatal, "{err}");
     assert!(reason.contains("durable feed"), "{reason}");
     assert_eq!(feed.counts().visible, 0, "nothing is published");
-    assert_eq!(hooks.requests(), 0);
+    assert_eq!(hooks.request_calls(), 0);
 }
 
 /// Pins that a lister run refuses a feed other than the one the section
@@ -1765,7 +1769,7 @@ fn a_lister_run_refuses_a_feed_the_section_does_not_name() {
         "{reason}"
     );
     assert_eq!(feed.counts().visible, 0, "nothing is published");
-    assert_eq!(hooks.requests(), 0);
+    assert_eq!(hooks.request_calls(), 0);
 }
 
 /// Pins that a lister run called from a thread in a Tokio runtime context
@@ -1845,7 +1849,7 @@ fn a_restarted_solo_run_lists_from_the_beginning() {
         sorted(captured_rows(&l.script)) == sorted(a.clone())
     });
     stop(&l);
-    assert_eq!(spy.lists(), 1);
+    assert_eq!(spy.list_calls(), 1);
 
     fs::write(data.join("b.ndjson"), lines_bytes(&b)).unwrap();
     let (store, spy) = spying_local_store(SpyOptions::default());
@@ -1855,7 +1859,7 @@ fn a_restarted_solo_run_lists_from_the_beginning() {
         sorted(captured_rows(&l.script)) == sorted(both.clone())
     });
     stop(&l);
-    assert_eq!(spy.lists(), 1);
+    assert_eq!(spy.list_calls(), 1);
 }
 
 /// Pins that a solo run on the in-process feed warns once that it lists the
@@ -1984,9 +1988,9 @@ fn a_solo_run_reads_small_objects_as_one_unit() {
 
 /// A scripted feed that names itself `memory`, so a section naming the
 /// in-process feed runs its solo lister over the script.
-struct AsMemory(ScriptedFeed);
+struct AsMemoryFeed(ScriptedFeed);
 
-impl Feed for AsMemory {
+impl Feed for AsMemoryFeed {
     fn component_type(&self) -> &str {
         "memory"
     }
@@ -2043,8 +2047,8 @@ fn a_stopping_solo_run_receives_nothing_more_from_its_lister() {
         &yaml,
         test_options(),
         |sink| sink.enqueue_global(WriteOutcome::ok().held()),
-        Arc::new(AsMemory(feed)),
-        StopClock::frozen(),
+        Arc::new(AsMemoryFeed(feed)),
+        TestClock::frozen(),
         |source, _io| source,
     );
     // The lister cuts `a.ndjson` into two range units, and `b` and `c`
@@ -2133,9 +2137,9 @@ fn a_failed_solo_listing_fails_the_run() {
 }
 
 /// The in-process feed, except that a publish panics.
-struct PanickingPublish(MemoryFeed);
+struct PanickingPublishFeed(MemoryFeed);
 
-impl Feed for PanickingPublish {
+impl Feed for PanickingPublishFeed {
     fn component_type(&self) -> &str {
         self.0.component_type()
     }
@@ -2178,7 +2182,7 @@ fn a_panicked_solo_lister_fails_the_run() {
         &yaml,
         test_options(),
         |_| {},
-        Arc::new(PanickingPublish(MemoryFeed::new())),
+        Arc::new(PanickingPublishFeed(MemoryFeed::new())),
         move |source, _io| source.with_store(store),
     );
     let reason = failure_reason(&exit(&l));
@@ -2229,5 +2233,5 @@ fn a_lister_run_refuses_a_location_that_does_not_parse() {
     assert_eq!(class, spate_core::error::ErrorClass::Fatal, "{err}");
     assert!(reason.contains("is not a URL"), "{reason}");
     assert!(script.published().is_empty());
-    assert_eq!(hooks.requests(), 0);
+    assert_eq!(hooks.request_calls(), 0);
 }

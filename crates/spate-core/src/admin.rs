@@ -29,7 +29,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::clock::tokio::{Clock as _, Sleep, SystemClock as RuntimeClock, before};
+use crate::clock::tokio::{Clock as _, Sleep, SystemClock as IoSystemClock, before};
 use crate::clock::{SharedClock, SystemClock};
 use crate::telemetry::RateLimit;
 
@@ -294,7 +294,7 @@ impl AdminServer {
                                     error = %err,
                                     "the admin server cannot accept a connection; retrying"
                                 );
-                                backoff = Some(RuntimeClock.sleep_until(RuntimeClock.now() + ACCEPT_BACKOFF));
+                                backoff = Some(IoSystemClock.sleep_until(IoSystemClock.now() + ACCEPT_BACKOFF));
                             }
                             continue;
                         }
@@ -363,8 +363,8 @@ where
     let mut builder = http1::Builder::new();
     builder.keep_alive(false).max_buf_size(READ_BUFFER);
     let conn = builder.serve_connection(io, service);
-    let deadline = RuntimeClock.now() + CONNECTION_DEADLINE;
-    match before(&RuntimeClock, deadline, conn).await {
+    let deadline = IoSystemClock.now() + CONNECTION_DEADLINE;
+    match before(&IoSystemClock, deadline, conn).await {
         Some(Ok(())) => {}
         Some(Err(err)) => tracing::debug!(error = %err, "admin connection error"),
         None => tracing::debug!("admin connection closed at its deadline"),

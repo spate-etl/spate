@@ -18,7 +18,7 @@ use support::*;
 #[test]
 #[ignore = "requires Docker"]
 fn happy_path_delivers_exactly_and_commits() {
-    let h = Harness::up();
+    let h = Harness::start();
     let params = PipelineParams::defaults("e2e-happy");
     let partitions = 6;
     let total = 50_000;

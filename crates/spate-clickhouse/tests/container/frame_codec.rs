@@ -75,7 +75,7 @@ async fn truncate(admin: &clickhouse::Client, table: &str) {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn coded_frames_insert_under_every_compression() {
-    let srv = server().await;
+    let srv = Server::start().await;
     let expected = orders(0..600);
     let chunks: Vec<&[Order]> = expected.chunks(200).collect();
     for format in ["native", "rowbinary"] {
@@ -104,7 +104,7 @@ async fn coded_frames_insert_under_every_compression() {
     reason = "the code each lane answers is read from the test's output"
 )]
 async fn a_block_the_server_rejects_is_fatal() {
-    let srv = server().await;
+    let srv = Server::start().await;
     let lane = std::env::var("SPATE_CLICKHOUSE_LANE").unwrap_or_else(|_| "primary".into());
     let rows = orders(0..100);
     for compression in ["lz4", "zstd"] {
@@ -147,7 +147,7 @@ async fn a_block_the_server_rejects_is_fatal() {
     reason = "the code each lane answers is read from the test's output"
 )]
 async fn a_block_header_the_server_cannot_read_fails_fatally() {
-    let srv = server().await;
+    let srv = Server::start().await;
     let lane = std::env::var("SPATE_CLICKHOUSE_LANE").unwrap_or_else(|_| "primary".into());
     let sink = sink_with::<Owned<Order>>(&srv.url, "orders", &settings("native", "none")).await;
     // Block header: the column and row counts as varints, then per column its
@@ -185,7 +185,7 @@ async fn a_block_header_the_server_cannot_read_fails_fatally() {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn a_value_over_the_binary_string_cap_fails_fatally() {
-    let srv = server().await;
+    let srv = Server::start().await;
     let capped = format!(
         "{}settings: {{ format_binary_max_string_size: \"4\" }}\n",
         settings("rowbinary", "none")
@@ -218,7 +218,7 @@ async fn a_value_over_the_binary_string_cap_fails_fatally() {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn one_insert_carries_blocks_of_very_different_sizes() {
-    let srv = server().await;
+    let srv = Server::start().await;
     // About 1.2 MB of RowBinary in the first chunk, against a 256 KiB floor.
     let expected = orders(0..41_000);
     let (big, rest) = expected.split_at(40_000);
@@ -267,7 +267,7 @@ fn noise(n: usize) -> Vec<Noise> {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn incompressible_rows_insert_and_read_back() {
-    let srv = server().await;
+    let srv = Server::start().await;
     srv.admin
         .query(
             "CREATE TABLE noise (a UInt64, b UInt64, c UInt64, d UInt64) \
@@ -314,7 +314,7 @@ async fn incompressible_rows_insert_and_read_back() {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn empty_and_one_row_batches() {
-    let srv = server().await;
+    let srv = Server::start().await;
     let proxy = Proxy::start(&srv.url, false).await;
     for format in ["native", "rowbinary"] {
         for compression in ["lz4", "zstd", "none"] {
@@ -356,7 +356,7 @@ async fn empty_and_one_row_batches() {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn a_retry_resends_identical_bytes_and_inserts_once() {
-    let srv = server().await;
+    let srv = Server::start().await;
     let proxy = Proxy::start(&srv.url, true).await;
     let sink = sink_with::<Owned<Order>>(proxy.url(), "orders", &settings("native", "lz4")).await;
     let rows = orders(0..500);

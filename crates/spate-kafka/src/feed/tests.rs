@@ -6738,7 +6738,8 @@ mod docker {
     #[test]
     #[ignore = "requires Docker"]
     fn a_revocation_commits_before_it_unassigns() {
-        let (_kafka, brokers) = start_broker();
+        let kafka = start_broker();
+        let brokers = kafka.bootstrap().to_owned();
         let io = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -6888,7 +6889,8 @@ mod docker {
     #[test]
     #[ignore = "requires Docker"]
     fn a_gate_pass_admits_on_an_empty_or_emptied_attempt_partition() {
-        let (_kafka, brokers) = start_broker();
+        let kafka = start_broker();
+        let brokers = kafka.bootstrap().to_owned();
         let io = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -7018,10 +7020,8 @@ mod docker {
         })
     }
 
-    fn start_broker() -> (SingleBroker, String) {
-        let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
-        let brokers = kafka.bootstrap().to_owned();
-        (kafka, brokers)
+    fn start_broker() -> SingleBroker {
+        SingleBroker::start(KafkaBroker::selected()).expect("start kafka container")
     }
 
     /// Pins that a follower catches up on a compacted attempt partition
@@ -7030,7 +7030,8 @@ mod docker {
     #[test]
     #[ignore = "requires Docker"]
     fn a_follower_catches_up_on_a_compacted_live_tail() {
-        let (_container, brokers) = start_broker();
+        let kafka = start_broker();
+        let brokers = kafka.bootstrap().to_owned();
         create_compacted(&brokers, "live-tail");
         let one: &[u8] = br#"{"v":1,"attempts":1}"#;
         write(
@@ -7160,7 +7161,8 @@ mod docker {
     #[test]
     #[ignore = "requires Docker"]
     fn a_follower_catches_up_when_the_tail_is_a_tombstone() {
-        let (_container, brokers) = start_broker();
+        let kafka = start_broker();
+        let brokers = kafka.bootstrap().to_owned();
         create_compacted(&brokers, "tombstone-tail");
         let one: &[u8] = br#"{"v":1,"attempts":1}"#;
         write(
@@ -7279,7 +7281,7 @@ mod feed_metrics {
 
     /// Gives `stats` one broker that has sent `tx` requests.
     fn sent(stats: &mut Statistics, tx: u64) {
-        let mut broker = crate::testutil::broker("k1:9092/1", "learned", 1);
+        let mut broker = crate::testutil::broker_stats("k1:9092/1", "learned", 1);
         broker.tx = tx;
         stats.brokers.insert(broker.name.clone(), broker);
     }

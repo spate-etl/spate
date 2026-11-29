@@ -482,12 +482,12 @@ fn statistics_populate_kafka_sink_fixed_families() {
 #[derive(Debug)]
 struct CountingClock {
     inner: Arc<IoTestClock>,
-    reads: AtomicUsize,
+    now_calls: AtomicUsize,
 }
 
 impl IoClock for CountingClock {
     fn now(&self) -> tokio::time::Instant {
-        self.reads.fetch_add(1, Ordering::SeqCst);
+        self.now_calls.fetch_add(1, Ordering::SeqCst);
         self.inner.now()
     }
 
@@ -551,7 +551,7 @@ fn a_full_queue_fails_the_batch_at_the_send_deadline() {
     let test_clock = io.block_on(async { IoTestClock::frozen() });
     let clock = Arc::new(CountingClock {
         inner: Arc::clone(&test_clock),
-        reads: AtomicUsize::new(0),
+        now_calls: AtomicUsize::new(0),
     });
     let delivery_timeout = Duration::from_secs(300);
     let send_window = delivery_timeout + DELIVERY_GRACE;
@@ -565,7 +565,7 @@ fn a_full_queue_fails_the_batch_at_the_send_deadline() {
     // further read is a queue-full retry.
     let in_backoff = |from: usize| {
         wait_until(HANG, "a queue-full retry", || {
-            clock.reads.load(Ordering::SeqCst) >= from + 2
+            clock.now_calls.load(Ordering::SeqCst) >= from + 2
         });
     };
 
@@ -573,9 +573,9 @@ fn a_full_queue_fails_the_batch_at_the_send_deadline() {
     let write = spawn_write(&io, &sink, rows_batch(&sink, 2));
     in_backoff(0);
     test_clock.advance(send_window - Duration::from_nanos(1));
-    let reads = clock.reads.load(Ordering::SeqCst);
+    let reads = clock.now_calls.load(Ordering::SeqCst);
     wait_until(HANG, "a retry after the advance", || {
-        clock.reads.load(Ordering::SeqCst) > reads
+        clock.now_calls.load(Ordering::SeqCst) > reads
     });
     cluster.broker_up(1).expect("broker up");
     io.block_on(write)
@@ -583,7 +583,7 @@ fn a_full_queue_fails_the_batch_at_the_send_deadline() {
         .expect("the queue drained before the deadline");
 
     cluster.broker_down(1).expect("broker down");
-    let reads = clock.reads.load(Ordering::SeqCst);
+    let reads = clock.now_calls.load(Ordering::SeqCst);
     let write = spawn_write(&io, &sink, rows_batch(&sink, 2));
     in_backoff(reads);
     test_clock.advance(send_window);

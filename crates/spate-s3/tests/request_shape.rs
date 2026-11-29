@@ -156,7 +156,7 @@ fn a_bounded_backfill_lists_once_and_reads_each_object_in_one_get() {
     );
 
     assert_eq!(
-        spy.lists(),
+        spy.list_calls(),
         1,
         "one LIST for the whole run: the solo lister's. Readers take units, \
          never listings"
@@ -239,7 +239,7 @@ fn concurrent_reads_reach_the_in_flight_budget() {
         4,
         "four held units must issue four concurrent get_opts calls"
     );
-    assert_eq!(spy.lists(), 1, "still one LIST across four lanes");
+    assert_eq!(spy.list_calls(), 1, "still one LIST across four lanes");
     assert_eq!(
         spy.gets().len(),
         staged.names().len(),
@@ -318,7 +318,7 @@ fn the_feed_section_sets_read_parallelism() {
         12,
         "twelve units held must issue twelve concurrent get_opts calls"
     );
-    assert_eq!(spy.lists(), 1, "the solo run lists the prefix once");
+    assert_eq!(spy.list_calls(), 1, "the solo run lists the prefix once");
 }
 
 /// A scripted feed that reports the backend `tag`, standing in for a
@@ -407,6 +407,6 @@ fn a_worker_on_a_durable_feed_issues_no_listing() {
             sorted(staged.expected.clone()),
             "{tag}"
         );
-        assert_eq!(spy.lists(), 0, "a worker on {tag} never lists");
+        assert_eq!(spy.list_calls(), 0, "a worker on {tag} never lists");
     }
 }

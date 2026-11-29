@@ -192,7 +192,7 @@ async fn unknown_id_negative_caches_until_ttl_expiry() {
         err.kind() == DeserErrorKind::SchemaUnavailable,
         "poison id surfaces as unavailable (policy applies): {err}"
     );
-    let hits_after_first = stub.hits();
+    let hits_after_first = stub.request_calls();
 
     // Within the TTL, with the clock unmoved: answered from the negative
     // cache, no new requests.
@@ -203,7 +203,7 @@ async fn unknown_id_negative_caches_until_ttl_expiry() {
         .deserialize(&raw_payload(&payload), &ack, &mut out)
         .unwrap_err();
     assert_eq!(err.kind(), DeserErrorKind::SchemaUnavailable, "{err}");
-    assert_eq!(stub.hits(), hits_after_first);
+    assert_eq!(stub.request_calls(), hits_after_first);
 
     // A nanosecond short of the configured TTL: still answered from the
     // negative cache.
@@ -212,7 +212,7 @@ async fn unknown_id_negative_caches_until_ttl_expiry() {
         .deserialize(&raw_payload(&payload), &ack, &mut out)
         .unwrap_err();
     assert_eq!(err.kind(), DeserErrorKind::SchemaUnavailable, "{err}");
-    assert_eq!(stub.hits(), hits_after_first);
+    assert_eq!(stub.request_calls(), hits_after_first);
 
     // After expiry the schema exists now: refetch succeeds.
     stub.script("/schemas/ids/5", 200, schema_body(SCHEMA_V1), 0);
@@ -261,7 +261,7 @@ async fn a_negative_entry_at_the_ttl_floor_refetches_on_expiry() {
     .unwrap()
     .expect("the expired negative entry refetches with the clock unmoved");
     assert_eq!(rows.len(), 1);
-    assert_eq!(stub.path_hits("/schemas/ids/6"), 2);
+    assert_eq!(stub.request_calls_to("/schemas/ids/6"), 2);
 }
 
 /// The registry's 404 warning, as the fetcher logs it.
@@ -339,7 +339,7 @@ fn unknown_id_warnings_are_rate_limited() {
         clock.advance(Duration::from_secs(10));
         decode_unknown_ids(&rt, &mut deser, 100 + IDS..101 + IDS);
     });
-    assert!(stub.hits() > IDS as usize, "every id is fetched");
+    assert!(stub.request_calls() > IDS as usize, "every id is fetched");
     let warned = unknown_id_warnings(&lines);
     assert_eq!(warned.len(), 6, "{warned:#?}");
     assert!(
@@ -408,7 +408,7 @@ async fn no_refetch_while_the_backoff_holds() {
     let test_clock = TestClock::frozen();
     let clock = Arc::new(CountingClock {
         inner: Arc::clone(&test_clock),
-        reads: AtomicUsize::new(0),
+        now_calls: AtomicUsize::new(0),
     });
     let builder = AvroDeserializerBuilder::new_on_clock(
         settings(addr, Duration::from_secs(30)),
@@ -423,7 +423,7 @@ async fn no_refetch_while_the_backoff_holds() {
     let (frozen_hits, rows) = tokio::task::spawn_blocking(move || {
         let ack = spate_test::ack_ref();
         let mut out = EmitCollector::new();
-        let reads = || clock.reads.load(Ordering::SeqCst);
+        let reads = || clock.now_calls.load(Ordering::SeqCst);
         let mut replay = || {
             assert!(
                 deser
@@ -442,7 +442,7 @@ async fn no_refetch_while_the_backoff_holds() {
                 reads() > refusals
             });
         }
-        let frozen_hits = probe.path_hits("/schemas/ids/13");
+        let frozen_hits = probe.request_calls_to("/schemas/ids/13");
         test_clock.advance(Duration::from_millis(200));
         let rows = drive_until_ready(&mut deser, &payload, &mut out).map(|()| out.payloads());
         (frozen_hits, rows)
@@ -455,18 +455,18 @@ async fn no_refetch_while_the_backoff_holds() {
             .len(),
         1
     );
-    assert_eq!(stub.path_hits("/schemas/ids/13"), 2);
+    assert_eq!(stub.request_calls_to("/schemas/ids/13"), 2);
 }
 
 /// A frozen [`TestClock`] that counts its reads.
 struct CountingClock {
     inner: Arc<TestClock>,
-    reads: AtomicUsize,
+    now_calls: AtomicUsize,
 }
 
 impl Clock for CountingClock {
     fn now(&self) -> Instant {
-        self.reads.fetch_add(1, Ordering::SeqCst);
+        self.now_calls.fetch_add(1, Ordering::SeqCst);
         self.inner.now()
     }
 }
@@ -484,7 +484,7 @@ async fn a_transient_failure_is_stamped_on_the_deserializers_clock() {
     let test_clock = TestClock::frozen();
     let clock = Arc::new(CountingClock {
         inner: Arc::clone(&test_clock),
-        reads: AtomicUsize::new(0),
+        now_calls: AtomicUsize::new(0),
     });
     let builder = AvroDeserializerBuilder::new_on_clock(
         settings(addr, Duration::from_secs(30)),
@@ -498,7 +498,7 @@ async fn a_transient_failure_is_stamped_on_the_deserializers_clock() {
     let rows = tokio::task::spawn_blocking(move || {
         let (ack, _rx) = AckRef::test_pair();
         let mut out = EmitCollector::new();
-        let reads = || clock.reads.load(Ordering::SeqCst);
+        let reads = || clock.now_calls.load(Ordering::SeqCst);
         // No backoff and no negative entry yet, so the first read is the
         // stamp of the first 503.
         assert!(
@@ -529,7 +529,7 @@ async fn a_transient_failure_is_stamped_on_the_deserializers_clock() {
     .unwrap()
     .expect("the id decodes once the clock passes each backoff");
     assert_eq!(rows.len(), 1);
-    assert_eq!(stub.path_hits("/schemas/ids/11"), 3);
+    assert_eq!(stub.request_calls_to("/schemas/ids/11"), 3);
 }
 
 /// Each refetch of a transiently failing id waits on the deserializer's
@@ -557,7 +557,7 @@ async fn a_transient_id_is_refetched_once_its_backoff_passes() {
     .expect("the id decodes once its backoff passes on the clock");
     assert_eq!(rows.len(), 1);
     assert_eq!(
-        stub.path_hits("/schemas/ids/11"),
+        stub.request_calls_to("/schemas/ids/11"),
         7,
         "one request per failure, then the schema"
     );
@@ -689,7 +689,7 @@ async fn prewarm_loads_subjects_at_startup() {
         spate_test::wait_until(
             spate_test::HANG,
             "the pre-warm requests the subject",
-            || hits.path_hits("/subjects/events-value/versions/latest") > 0,
+            || hits.request_calls_to("/subjects/events-value/versions/latest") > 0,
         );
         let mut out = EmitCollector::new();
         drive_until_ready(&mut deser, &payload, &mut out).map(|()| out.payloads())
@@ -843,7 +843,7 @@ async fn prewarm_skips_a_schema_that_is_not_avro() {
         spate_test::wait_until(
             spate_test::HANG,
             "the pre-warm reaches the second subject",
-            || hits.path_hits("/subjects/sentinel-value/versions/latest") > 0,
+            || hits.request_calls_to("/subjects/sentinel-value/versions/latest") > 0,
         );
     })
     .await
@@ -909,7 +909,7 @@ async fn a_prewarm_forbidden_is_not_a_rejection() {
         spate_test::wait_until(
             spate_test::HANG,
             "the pre-warm reaches the second subject",
-            || hits.path_hits("/subjects/sentinel-value/versions/latest") > 0,
+            || hits.request_calls_to("/subjects/sentinel-value/versions/latest") > 0,
         );
     })
     .await
@@ -996,7 +996,7 @@ async fn a_prewarm_sends_basic_auth() {
         let _builder =
             AvroDeserializerBuilder::new(cfg, &tokio::runtime::Handle::current()).unwrap();
         spate_test::wait_until(spate_test::HANG, "prewarm request is received", || {
-            stub.hits() > 0
+            stub.request_calls() > 0
         });
         assert_eq!(
             stub.requests(),
@@ -1421,17 +1421,21 @@ async fn an_evicted_schema_is_refetched_on_its_next_record() {
     let hits = stub.clone();
     tokio::task::spawn_blocking(move || {
         decode_each(&mut deser, 1..=cap() + 1);
-        assert_eq!(hits.path_hits(&by_id(1)), 1);
+        assert_eq!(hits.request_calls_to(&by_id(1)), 1);
         decode_each(&mut deser, [1, cap() + 1]);
     })
     .await
     .unwrap();
     assert_eq!(
-        stub.path_hits(&by_id(1)),
+        stub.request_calls_to(&by_id(1)),
         2,
         "the evicted id is fetched again"
     );
-    assert_eq!(stub.path_hits(&by_id(cap() + 1)), 1, "a held id is not");
+    assert_eq!(
+        stub.request_calls_to(&by_id(cap() + 1)),
+        1,
+        "a held id is not"
+    );
 }
 
 /// An evicted id is fetched and decodes while another id's fetch is stuck.
@@ -1460,8 +1464,8 @@ async fn an_evicted_id_refetches_while_another_fetch_is_held() {
     })
     .await
     .unwrap();
-    assert_eq!(stub.path_hits(&by_id(1)), 2);
-    assert_eq!(stub.path_hits(&by_id(stuck)), 0, "still held");
+    assert_eq!(stub.request_calls_to(&by_id(1)), 2);
+    assert_eq!(stub.request_calls_to(&by_id(stuck)), 0, "still held");
 
     stub.release();
     tokio::task::spawn_blocking(move || decode_each(&mut deser, [stuck]))
@@ -1502,12 +1506,20 @@ async fn a_fetch_weighs_the_schema() {
     tokio::task::spawn_blocking(move || {
         decode_each(&mut deser, 1..COUNT);
         decode_each(&mut deser, [1]);
-        assert_eq!(hits.path_hits(&by_id(1)), 1, "one under the bound fits");
+        assert_eq!(
+            hits.request_calls_to(&by_id(1)),
+            1,
+            "one under the bound fits"
+        );
         decode_each(&mut deser, [COUNT, 1]);
     })
     .await
     .unwrap();
-    assert_eq!(stub.path_hits(&by_id(1)), 2, "the first id was evicted");
+    assert_eq!(
+        stub.request_calls_to(&by_id(1)),
+        2,
+        "the first id was evicted"
+    );
 }
 
 /// A pre-warm counts toward the byte bound: of more subjects than fit, the
@@ -1539,16 +1551,20 @@ async fn a_prewarm_weighs_the_schema() {
     let hits = stub.clone();
     tokio::task::spawn_blocking(move || {
         spate_test::wait_until(spate_test::HANG, "the pre-warm ends", || {
-            hits.path_hits(&latest(0)) > 0
+            hits.request_calls_to(&latest(0)) > 0
         });
         decode_each(&mut deser, [COUNT]);
-        assert_eq!(hits.path_hits(&by_id(COUNT)), 0, "the last subject is held");
+        assert_eq!(
+            hits.request_calls_to(&by_id(COUNT)),
+            0,
+            "the last subject is held"
+        );
         decode_each(&mut deser, [1]);
     })
     .await
     .unwrap();
     assert_eq!(
-        stub.path_hits(&by_id(1)),
+        stub.request_calls_to(&by_id(1)),
         1,
         "the first subject was evicted"
     );
@@ -1575,7 +1591,7 @@ async fn a_prewarm_refuses_a_schema_above_the_byte_bound() {
     let hits = stub.clone();
     let err = tokio::task::spawn_blocking(move || {
         spate_test::wait_until(spate_test::HANG, "the pre-warm ends", || {
-            hits.path_hits(&latest("end-value")) > 0
+            hits.request_calls_to(&latest("end-value")) > 0
         });
         let payload = confluent_payload(5, 1);
         drive_until_ready(&mut deser, &payload, &mut EmitCollector::new()).unwrap_err()
@@ -1583,7 +1599,11 @@ async fn a_prewarm_refuses_a_schema_above_the_byte_bound() {
     .await
     .unwrap();
     assert_eq!(err.kind(), DeserErrorKind::SchemaUnavailable, "{err}");
-    assert_eq!(stub.path_hits(&by_id(5)), 1, "the pre-warm did not hold it");
+    assert_eq!(
+        stub.request_calls_to(&by_id(5)),
+        1,
+        "the pre-warm did not hold it"
+    );
 }
 
 /// A schema the cache would hold above its byte bound is refused: its
@@ -1616,7 +1636,7 @@ async fn a_schema_above_the_byte_bound_poisons_the_id() {
             )
         );
     }
-    assert_eq!(stub.path_hits(&by_id(5)), 1, "the refusal is cached");
+    assert_eq!(stub.request_calls_to(&by_id(5)), 1, "the refusal is cached");
 }
 
 /// The lines in `lines` holding `message`, as the text after it.

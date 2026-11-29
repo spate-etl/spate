@@ -159,10 +159,14 @@ fn a_worker_waits_out_a_marker_older_than_its_start() {
     let l = launch_bounded(&data, Arc::new(feed), &hooks, store, &clock, "");
 
     wait_for_reads(&script, DepthOf::Feed, 1);
-    let opened = hooks.gets();
+    let opened = hooks.get_calls();
     let reads = step_reads(&clock, &script, 1, STEPS - 1);
     assert!(running(&l), "one step short of the window");
-    assert_eq!(hooks.gets(), opened, "no marker read inside the window");
+    assert_eq!(
+        hooks.get_calls(),
+        opened,
+        "no marker read inside the window"
+    );
     assert_eq!(check_reads(&script, DepthOf::DeadLetters), 0);
 
     clock.advance(STEP);
@@ -170,7 +174,7 @@ fn a_worker_waits_out_a_marker_older_than_its_start() {
     assert_eq!(report.state, ExitState::Completed);
     assert_eq!(report.exit_code(), 0);
     assert_eq!(check_reads(&script, DepthOf::Feed), reads + 1);
-    assert_eq!(hooks.gets(), opened + 1, "one closing marker read");
+    assert_eq!(hooks.get_calls(), opened + 1, "one closing marker read");
     assert_eq!(check_reads(&script, DepthOf::DeadLetters), 1);
 }
 
@@ -189,7 +193,7 @@ fn a_gap_longer_than_the_interval_restarts_the_window() {
     let l = launch_bounded(&data, Arc::new(feed), &hooks, store, &clock, "");
 
     wait_for_reads(&script, DepthOf::Feed, 1);
-    let opened = hooks.gets();
+    let opened = hooks.get_calls();
     clock.advance(STEP * STEPS as u32);
     wait_for_gets(&hooks, opened + 1);
     wait_for_reads(&script, DepthOf::Feed, 2);
@@ -246,13 +250,13 @@ fn a_marker_deleted_during_the_window_does_not_end_the_job() {
     step_reads(&clock, &script, 1, 5);
     hooks.remove(END_KEY);
     step_reads(&clock, &script, 6, STEPS - 5);
-    let closing = hooks.gets();
+    let closing = hooks.get_calls();
     for _ in 0..3 {
         clock.advance(STEP);
-        let next = hooks.gets() + 1;
+        let next = hooks.get_calls() + 1;
         wait_for_gets(&hooks, next);
     }
-    assert!(hooks.gets() > closing);
+    assert!(hooks.get_calls() > closing);
     assert!(running(&l), "no marker, no end");
     assert_eq!(check_reads(&script, DepthOf::DeadLetters), 0);
     stop(&l);
@@ -274,7 +278,7 @@ fn a_nonzero_read_inside_the_window_restarts_it() {
     let reads = step_reads(&clock, &script, 1, 5);
     script.answer_depth(DepthOf::Feed, count(1));
     let reads = step_reads(&clock, &script, reads, 1);
-    let restart = hooks.gets() + 1;
+    let restart = hooks.get_calls() + 1;
     clock.advance(STEP);
     wait_for_gets(&hooks, restart);
     wait_for_reads(&script, DepthOf::Feed, reads + 1);
@@ -306,7 +310,7 @@ fn a_unit_taken_during_the_window_restarts_it() {
     wait_until(DEADLINE, "the unit is acknowledged", || {
         script.acknowledged() == vec![receipt]
     });
-    let gets = hooks.gets();
+    let gets = hooks.get_calls();
     clock.advance(STEP);
     wait_for_gets(&hooks, gets + 1);
     wait_for_reads(&script, DepthOf::Feed, reads + 1);
@@ -354,7 +358,7 @@ fn a_failed_marker_read_at_the_window_end_does_not_end_the_job() {
     wait_for_reads(&script, DepthOf::Feed, 1);
     let reads = step_reads(&clock, &script, 1, STEPS - 1);
     hooks.fail_next_gets(1);
-    let failed = hooks.gets() + 1;
+    let failed = hooks.get_calls() + 1;
     let reads = step_reads(&clock, &script, reads, 1);
     wait_for_gets(&hooks, failed);
     assert!(running(&l), "a failed closing read ends nothing");
@@ -465,11 +469,11 @@ fn a_dead_letter_does_not_stop_a_job_with_work_left() {
     // Each step reads the marker, opens a window and finds the feed busy.
     let mut windows = 1;
     for _ in 0..STEPS + 2 {
-        let gets = hooks.gets();
+        let gets = hooks.get_calls();
         clock.advance(STEP);
         windows += 1;
         wait_for_reads(&script, DepthOf::Feed, windows);
-        assert_eq!(hooks.gets(), gets + 1, "one marker read per window");
+        assert_eq!(hooks.get_calls(), gets + 1, "one marker read per window");
     }
     assert!(running(&l));
     assert_eq!(check_reads(&script, DepthOf::DeadLetters), 0);
@@ -672,13 +676,17 @@ fn a_bounded_job_stopping_on_its_last_unit_reads_no_marker_or_depth() {
     wait_until(DEADLINE, "the stop begins", || {
         script.stop_receiving_calls() == 1
     });
-    let gets = hooks.gets();
+    let gets = hooks.get_calls();
     let feed_reads = script.read_depth_calls(DepthOf::Feed);
     let dead_letter_reads = script.read_depth_calls(DepthOf::DeadLetters);
     l.script.release_writes();
     assert_eq!(exit(&l).state, ExitState::Completed);
     assert_eq!(script.acknowledged(), vec![receipt]);
-    assert_eq!(hooks.gets(), gets, "an end marker read during the stop");
+    assert_eq!(
+        hooks.get_calls(),
+        gets,
+        "an end marker read during the stop"
+    );
     assert_eq!(script.read_depth_calls(DepthOf::Feed), feed_reads);
     assert_eq!(
         script.read_depth_calls(DepthOf::DeadLetters),
@@ -918,7 +926,7 @@ fn a_failed_closing_receive_restarts_the_check() {
     script.answer_depth(DepthOf::Feed, Ok(Depth::new("the scripted feed", true)));
     throttle(&throttled, &refused);
     let unit = script.deliver(Unit::new("late", b"x".to_vec()));
-    let gets = hooks.gets();
+    let gets = hooks.get_calls();
     clock.advance(STEP);
     wait_for_gets(&hooks, gets + 1);
     // A restarted window reads again one step after its last read.
@@ -926,7 +934,7 @@ fn a_failed_closing_receive_restarts_the_check() {
     let mut exited = None;
     wait_until(DEADLINE, "the run ends or reads the marker again", || {
         exited = l.run.wait_exit(Duration::ZERO);
-        exited.is_some() || hooks.gets() >= gets + 2
+        exited.is_some() || hooks.get_calls() >= gets + 2
     });
     assert!(
         exited.is_none(),
@@ -965,7 +973,7 @@ fn a_unit_failed_back_in_the_poll_that_took_it_restarts_the_check() {
     wait_until(DEADLINE, "the unit is failed back", || {
         script.failed().iter().any(|(r, _)| *r == receipt)
     });
-    let gets = hooks.gets();
+    let gets = hooks.get_calls();
     for reporter in pending.lock().unwrap().drain(..) {
         reporter.report(Ok(Depth::new(
             "the scripted dead-letter destination",
@@ -977,7 +985,7 @@ fn a_unit_failed_back_in_the_poll_that_took_it_restarts_the_check() {
     let mut exited = None;
     wait_until(DEADLINE, "the run ends or reads the marker again", || {
         exited = l.run.wait_exit(Duration::ZERO);
-        exited.is_some() || hooks.gets() > gets
+        exited.is_some() || hooks.get_calls() > gets
     });
     assert!(
         exited.is_none(),
@@ -1026,13 +1034,13 @@ fn a_failed_receive_during_the_dead_letter_read_restarts_the_check() {
             false,
         )));
     }
-    let gets = hooks.gets();
+    let gets = hooks.get_calls();
     // A restarted window reads again one step after its last read.
     clock.advance(STEP);
     let mut exited = None;
     wait_until(DEADLINE, "the run ends or reads the marker again", || {
         exited = l.run.wait_exit(Duration::ZERO);
-        exited.is_some() || hooks.gets() > gets
+        exited.is_some() || hooks.get_calls() > gets
     });
     assert!(
         exited.is_none(),

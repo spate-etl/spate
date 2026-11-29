@@ -755,15 +755,15 @@ mod tests {
             })
         }
 
-        fn reads(&self) -> usize {
+        fn now_calls(&self) -> usize {
             self.reads.load(Ordering::SeqCst)
         }
 
         /// Wait until the reader has read the clock again.
         fn wait_for_a_read(&self) {
-            let seen = self.reads();
+            let seen = self.now_calls();
             spate_test::wait_until(spate_test::HANG, "the waiter reads the clock", || {
-                self.reads() > seen + 1
+                self.now_calls() > seen + 1
             });
         }
     }

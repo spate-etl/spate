@@ -108,13 +108,13 @@ impl ScriptedStore {
     }
 
     /// Every request, in order.
-    pub(crate) fn seen(&self) -> Vec<Seen> {
+    pub(crate) fn requests(&self) -> Vec<Seen> {
         self.seen.lock().unwrap().clone()
     }
 
     /// The HEADs the store saw.
-    pub(crate) fn heads(&self) -> usize {
-        self.seen().iter().filter(|s| s.head).count()
+    pub(crate) fn head_calls(&self) -> usize {
+        self.requests().iter().filter(|s| s.head).count()
     }
 }
 

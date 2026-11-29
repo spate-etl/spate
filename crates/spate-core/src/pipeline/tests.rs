@@ -249,11 +249,11 @@ fn passes(h: &Harness, n: usize) {
 /// Advance `clock` by `by` and wait for the commit tick it fires: the tick's
 /// `FlushNow` reaching the chain, and the controller finishing that pass.
 fn tick(h: &Harness, clock: &crate::clock::TestClock, by: Duration) {
-    let flushed = flushes(h);
+    let flushed = flush_calls(h);
     let target = controller_passes(h) + 2;
     clock.advance(by);
     wait_until(Duration::from_secs(5), "the commit tick", || {
-        flushes(h) > flushed && controller_passes(h) >= target
+        flush_calls(h) > flushed && controller_passes(h) >= target
     });
 }
 
@@ -5260,11 +5260,11 @@ fn a_pipeline_thread_logs_to_the_subscriber_run_was_called_under() {
         |runtime| runtime,
         blocked_flush_chain,
     );
-    let flushed = flushes(&h);
+    let flushed = flush_calls(&h);
     h.shutdown.trigger();
     // The stop's flush retries from here, after the drivers' deadline was set.
     wait_until(spate_test::HANG, "the stop's flush to block", || {
-        flushes(&h) > flushed
+        flush_calls(&h) > flushed
     });
     clock.advance(Duration::from_millis(100));
     let line = h.logs.wait_for_line(
@@ -6181,7 +6181,7 @@ fn finished_calls(h: &Harness) -> usize {
     h.shared.lock().unwrap().finished_calls.values().sum()
 }
 
-fn flushes(h: &Harness) -> usize {
+fn flush_calls(h: &Harness) -> usize {
     h.chain.flushes.load(Ordering::Relaxed)
 }
 
@@ -6189,17 +6189,17 @@ fn flushes(h: &Harness) -> usize {
 /// 0, each answered by the `FlushNow` it sends, and return the flushes the
 /// wakes added.
 fn wake(h: &Harness, times: usize) -> usize {
-    let before = flushes(h);
+    let before = flush_calls(h);
     for i in 1..=times {
         h.script
             .lock()
             .unwrap()
             .push_back(Script::CommitReady(vec![PartitionId(0)]));
         wait_until(FINISH_DEADLINE, "the thread serves the wake", || {
-            flushes(h) >= before + i
+            flush_calls(h) >= before + i
         });
     }
-    flushes(h) - before
+    flush_calls(h) - before
 }
 
 fn shut_down(h: Harness) {
@@ -6337,7 +6337,7 @@ fn a_finished_thread_still_flushes_its_tail_when_idle() {
     });
     assign(&h, &[(0, 1)]);
     wait_until(FINISH_DEADLINE, "the tail is flushed", || {
-        polls_of(&h, 0) == 2 && held.lock().unwrap().is_empty() && flushes(&h) >= 1
+        polls_of(&h, 0) == 2 && held.lock().unwrap().is_empty() && flush_calls(&h) >= 1
     });
     assert_eq!(polls_of(&h, 0), 2);
     shut_down(h);
@@ -6527,11 +6527,11 @@ fn the_commit_tick_fires_at_the_interval_on_the_injected_clock() {
     wait_until(Duration::from_secs(5), "the batch consumed", || {
         h.chain.consumed.load(Ordering::Relaxed) == 10
     });
-    let flushed = flushes(&h);
+    let flushed = flush_calls(&h);
 
     clock.advance(Duration::from_secs(600) - Duration::from_millis(1));
     passes(&h, 3);
-    assert_eq!(flushes(&h), flushed, "the tick fired early");
+    assert_eq!(flush_calls(&h), flushed, "the tick fired early");
     assert!(h.shared.lock().unwrap().committed.is_empty());
 
     clock.advance(Duration::from_millis(1));
@@ -6539,7 +6539,7 @@ fn the_commit_tick_fires_at_the_interval_on_the_injected_clock() {
         h.shared.lock().unwrap().committed.get(&PartitionId(0)) == Some(&10)
     });
     wait_until(Duration::from_secs(5), "the tick's FlushNow", || {
-        flushes(&h) > flushed
+        flush_calls(&h) > flushed
     });
     h.shutdown.trigger();
     h.join.join().unwrap().unwrap();
@@ -7250,14 +7250,14 @@ fn a_blocked_revocation_flush_ends_at_its_deadline_on_the_stop_clock() {
                 .log
                 .iter()
                 .any(|e| e == "revoke-delivered")
-                && flushes(&h) >= 3
+                && flush_calls(&h) >= 3
         },
     );
 
     clock.advance(drain - Duration::from_millis(1));
-    let flushed = flushes(&h);
+    let flushed = flush_calls(&h);
     wait_until(Duration::from_secs(5), "the flush still retrying", || {
-        flushes(&h) >= flushed + 3
+        flush_calls(&h) >= flushed + 3
     });
     assert!(!committed_after_revoke(&h), "the revocation ended early");
 
@@ -7297,10 +7297,10 @@ fn a_blocked_flush_ends_at_the_lanes_deadline_on_the_stop_clock() {
     wait_until(Duration::from_secs(5), "the batch consumed", || {
         h.chain.consumed.load(Ordering::Relaxed) == 10
     });
-    let flushed = flushes(&h);
+    let flushed = flush_calls(&h);
     h.shutdown.trigger();
     wait_until(Duration::from_secs(5), "the drain's flush retrying", || {
-        flushes(&h) >= flushed + 3
+        flush_calls(&h) >= flushed + 3
     });
     clock.advance(drain);
     joined(&h);
@@ -7330,16 +7330,16 @@ fn idle_flush_fires_once_at_its_lull_on_the_injected_clock() {
 
     clock.advance(lull - Duration::from_millis(1));
     lane_polls(3);
-    assert_eq!(flushes(&h), 0, "the idle flush fired early");
+    assert_eq!(flush_calls(&h), 0, "the idle flush fired early");
 
     clock.advance(Duration::from_millis(1));
     wait_until(Duration::from_secs(5), "the idle flush", || {
-        flushes(&h) == 1
+        flush_calls(&h) == 1
     });
 
     clock.advance(lull);
     lane_polls(3);
-    assert_eq!(flushes(&h), 1, "one idle flush per lull");
+    assert_eq!(flush_calls(&h), 1, "one idle flush per lull");
     h.shutdown.trigger();
     h.join.join().unwrap().unwrap();
 }
@@ -7363,7 +7363,7 @@ fn a_startup_error_ends_a_blocked_flush_at_the_grace_on_the_stop_clock() {
         blocked_flush_chain,
     );
     wait_until(Duration::from_secs(5), "the stop's flush retrying", || {
-        flushes(&h) >= 3
+        flush_calls(&h) >= 3
     });
     assert!(!h.join.is_finished(), "the flush ended before the grace");
     clock.advance(drain);
@@ -7410,7 +7410,7 @@ fn the_lull_ends_on_time_beside(sibling: Vec<(i64, Vec<u8>)>) -> bool {
     let h = start_idle_on_clock(&clock, lull, &[]);
     assign(&h, &[(0, 1)]);
     through_batch(&h, 0);
-    let before = flushes(&h);
+    let before = flush_calls(&h);
     clock.advance(lull - Duration::from_millis(1));
     h.script
         .lock()
@@ -7426,7 +7426,7 @@ fn the_lull_ends_on_time_beside(sibling: Vec<(i64, Vec<u8>)>) -> bool {
     wait_until(Duration::from_secs(5), "the next pass", || {
         polls_of(&h, 1) >= seen + 2
     });
-    let flushed = flushes(&h) > before;
+    let flushed = flush_calls(&h) > before;
     h.shutdown.trigger();
     h.join.join().unwrap().unwrap();
     flushed
@@ -7456,10 +7456,10 @@ fn a_finished_thread_flushes_at_its_lull_on_the_injected_clock() {
     wait_until(Duration::from_secs(5), "the lane finishes", || {
         polls_of(&h, 0) == 2
     });
-    let flushed = flushes(&h);
+    let flushed = flush_calls(&h);
     clock.advance(lull);
     wait_until(Duration::from_secs(5), "the idle flush", || {
-        flushes(&h) > flushed
+        flush_calls(&h) > flushed
     });
     h.shutdown.trigger();
     h.join.join().unwrap().unwrap();
@@ -7484,10 +7484,10 @@ fn a_thread_with_no_lanes_flushes_at_its_lull_on_the_injected_clock() {
     wait_until(Duration::from_secs(5), "the revocation commits", || {
         committed_after_revoke(&h)
     });
-    let flushed = flushes(&h);
+    let flushed = flush_calls(&h);
     clock.advance(lull);
     wait_until(Duration::from_secs(5), "the idle flush", || {
-        flushes(&h) > flushed
+        flush_calls(&h) > flushed
     });
     h.shutdown.trigger();
     h.join.join().unwrap().unwrap();

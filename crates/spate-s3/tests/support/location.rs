@@ -66,17 +66,17 @@ pub(crate) fn location_store_over(
 
 impl LocationHooks {
     /// GETs and HEADs so far.
-    pub(crate) fn gets(&self) -> usize {
+    pub(crate) fn get_calls(&self) -> usize {
         self.0.gets.load(Ordering::SeqCst)
     }
 
     /// Every request so far, of any kind.
-    pub(crate) fn requests(&self) -> usize {
+    pub(crate) fn request_calls(&self) -> usize {
         self.0.requests.load(Ordering::SeqCst)
     }
 
     /// Conditional creates so far.
-    pub(crate) fn creates(&self) -> usize {
+    pub(crate) fn create_calls(&self) -> usize {
         self.0.creates.load(Ordering::SeqCst)
     }
 

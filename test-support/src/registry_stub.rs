@@ -130,13 +130,13 @@ impl RegistryStub {
 
     /// How many requests were let through.
     #[must_use]
-    pub fn hits(&self) -> usize {
+    pub fn request_calls(&self) -> usize {
         lock(&self.state.requests).len()
     }
 
     /// How many requests for `path` were let through, whatever their query.
     #[must_use]
-    pub fn path_hits(&self, path: &str) -> usize {
+    pub fn request_calls_to(&self, path: &str) -> usize {
         lock(&self.state.requests)
             .iter()
             .filter(|r| r.target.split('?').next() == Some(path))
@@ -299,10 +299,10 @@ mod tests {
         );
         get(stub.addr(), "/schemas/ids/6", "");
         assert_eq!(stub.requests()[0].target, "/schemas/ids/5?deleted=true");
-        assert_eq!(stub.path_hits("/schemas/ids/5"), 1);
-        assert_eq!(stub.path_hits("/schemas/ids/6"), 1);
-        assert_eq!(stub.path_hits("/schemas/ids/7"), 0);
-        assert_eq!(stub.hits(), 2);
+        assert_eq!(stub.request_calls_to("/schemas/ids/5"), 1);
+        assert_eq!(stub.request_calls_to("/schemas/ids/6"), 1);
+        assert_eq!(stub.request_calls_to("/schemas/ids/7"), 0);
+        assert_eq!(stub.request_calls(), 2);
     }
 
     /// Requests are recorded in order, each with its `Authorization` values
@@ -352,7 +352,7 @@ mod tests {
             stub.release();
             assert_eq!(body(&held.join().unwrap()), "a");
         });
-        assert_eq!(stub.path_hits("/a"), 1);
+        assert_eq!(stub.request_calls_to("/a"), 1);
         assert_eq!(lock(&stub.state.gate).waiting, 0);
     }
 

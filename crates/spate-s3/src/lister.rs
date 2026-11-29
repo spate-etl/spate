@@ -660,7 +660,7 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(err.contains("read as absent twice"), "{err}");
-        assert_eq!(store.creates.load(Ordering::SeqCst), 2);
+        assert_eq!(store.create_calls.load(Ordering::SeqCst), 2);
     }
 
     /// Pins that a 403 on the end marker's HEAD, a read, names
@@ -1821,7 +1821,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(feed.keys(), ["data/c"]);
-        assert_eq!(job.ops.creates.load(Ordering::SeqCst), 0);
+        assert_eq!(job.ops.create_calls.load(Ordering::SeqCst), 0);
     }
 
     /// Pins that a checkpoint found beside no fingerprint is deleted with an
@@ -2119,7 +2119,7 @@ mod tests {
         )
         .unwrap();
         assert!(is_marker(&rt.block_on(job.end()).unwrap()));
-        assert_eq!(job.ops.creates.load(Ordering::SeqCst), 0);
+        assert_eq!(job.ops.create_calls.load(Ordering::SeqCst), 0);
     }
 
     /// Pins that a refused end marker write fails the run as fatal, naming

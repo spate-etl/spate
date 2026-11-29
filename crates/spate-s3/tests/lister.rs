@@ -146,7 +146,7 @@ fn a_worker_exits_when_no_fingerprint_appears_within_a_settling_window() {
         reason.contains(LOCATION) && reason.contains("300s"),
         "{reason}"
     );
-    assert_eq!(hooks.gets(), reads, "no read at the window itself");
+    assert_eq!(hooks.get_calls(), reads, "no read at the window itself");
     assert!(script.delivered().is_empty(), "nothing was received");
 }
 
@@ -396,7 +396,11 @@ fn a_read_in_flight_is_kept_across_poll_steps() {
             clock.has_slept_until(next)
         });
     });
-    assert_eq!(hooks.gets(), 1, "the read in flight is not issued again");
+    assert_eq!(
+        hooks.get_calls(),
+        1,
+        "the read in flight is not issued again"
+    );
     l.shutdown.trigger();
     clock.advance(POLL);
     assert_eq!(exit(&l).state, ExitState::Completed);
@@ -690,7 +694,7 @@ fn a_continuous_job_reads_no_marker_or_fingerprint() {
             get.key
         );
     }
-    assert_eq!(spy.lists(), 0, "a worker never lists");
+    assert_eq!(spy.list_calls(), 0, "a worker never lists");
 }
 
 /// A source over `data` for a lister run, with `extra` source keys.
@@ -952,7 +956,7 @@ fn a_lister_whose_fingerprint_write_reports_already_exists_compares_the_stored_o
         .with_location_store(store)
         .list_once(&section("scripted", Some(LOCATION)), Arc::new(feed))
         .unwrap();
-    assert_eq!(hooks.creates(), 1, "one conditional create");
+    assert_eq!(hooks.create_calls(), 1, "one conditional create");
     assert_eq!(script.published().len(), 1);
 }
 
@@ -971,7 +975,7 @@ fn a_lister_recreates_a_fingerprint_missing_after_already_exists() {
         .with_location_store(store)
         .list_once(&section("scripted", Some(LOCATION)), Arc::new(feed))
         .unwrap();
-    assert_eq!(hooks.creates(), 2);
+    assert_eq!(hooks.create_calls(), 2);
     assert_eq!(
         hooks.read(FINGERPRINT_KEY).unwrap(),
         fingerprint(&data, "Auto", "0a").as_bytes()
@@ -1018,9 +1022,9 @@ fn a_lister_on_a_durable_feed_without_a_location_refuses() {
     assert!(err.reason().contains("`feed.location`"), "{err}");
     assert!(err.reason().contains("`scripted`"), "{err}");
     assert!(script.published().is_empty());
-    assert_eq!(spy.lists(), 0);
+    assert_eq!(spy.list_calls(), 0);
     assert!(spy.gets().is_empty());
-    assert_eq!(hooks.requests(), 0);
+    assert_eq!(hooks.request_calls(), 0);
 }
 
 /// A scripted feed that refuses every `feed:` section in `check_section`.
@@ -1077,9 +1081,9 @@ fn a_lister_whose_feed_refuses_the_section_refuses() {
     assert_eq!(err.class(), spate_core::error::ErrorClass::Fatal, "{err}");
     assert!(err.reason().contains(SECTION_REFUSAL), "{err}");
     assert!(script.published().is_empty());
-    assert_eq!(spy.lists(), 0);
+    assert_eq!(spy.list_calls(), 0);
     assert!(spy.gets().is_empty());
-    assert_eq!(hooks.requests(), 0);
+    assert_eq!(hooks.request_calls(), 0);
 }
 
 /// A lister source over `s3://data-bucket/data/`, reading `data` and keeping
@@ -1211,7 +1215,7 @@ fn a_lister_on_the_memory_feed_with_a_location_refuses() {
     assert_eq!(err.class(), spate_core::error::ErrorClass::Fatal, "{err}");
     assert!(err.reason().contains("`feed.location`"), "{err}");
     assert!(script.published().is_empty());
-    assert_eq!(hooks.requests(), 0);
+    assert_eq!(hooks.request_calls(), 0);
 }
 
 /// Pins that a lister run given a feed other than the one its section names
@@ -1234,8 +1238,8 @@ fn a_lister_given_a_feed_the_section_does_not_name_refuses() {
     assert!(err.reason().contains("names the `sqs` feed"), "{err}");
     assert!(err.reason().contains("given the `scripted` feed"), "{err}");
     assert!(script.published().is_empty());
-    assert_eq!(spy.lists(), 0);
-    assert_eq!(hooks.requests(), 0);
+    assert_eq!(spy.list_calls(), 0);
+    assert_eq!(hooks.request_calls(), 0);
 }
 
 /// Pins the published units through `list_once`: each small object in
@@ -1371,7 +1375,7 @@ fn a_lister_whose_create_follows_a_rivals_write_ends_as_the_store_answers() {
         let key = object_store::path::Path::from("jobs/a/fingerprint");
         gw.client.get(&key).await.unwrap().bytes().await.unwrap()
     });
-    assert_eq!(hooks.creates(), 1);
+    assert_eq!(hooks.create_calls(), 1);
     match gw.store() {
         Store::Rustfs | Store::Rgw => {
             let err = run.unwrap_err().to_string();
@@ -1741,7 +1745,7 @@ fn a_lister_run_refuses_the_in_process_feed() {
     assert_eq!(class, spate_core::error::ErrorClass::Fatal, "{err}");
     assert!(reason.contains("durable feed"), "{reason}");
     assert_eq!(feed.counts().visible, 0, "nothing is published");
-    assert_eq!(hooks.requests(), 0);
+    assert_eq!(hooks.request_calls(), 0);
 }
 
 /// Pins that a lister run refuses a feed other than the one the section
@@ -1765,7 +1769,7 @@ fn a_lister_run_refuses_a_feed_the_section_does_not_name() {
         "{reason}"
     );
     assert_eq!(feed.counts().visible, 0, "nothing is published");
-    assert_eq!(hooks.requests(), 0);
+    assert_eq!(hooks.request_calls(), 0);
 }
 
 /// Pins that a lister run called from a thread in a Tokio runtime context
@@ -1845,7 +1849,7 @@ fn a_restarted_solo_run_lists_from_the_beginning() {
         sorted(captured_rows(&l.script)) == sorted(a.clone())
     });
     stop(&l);
-    assert_eq!(spy.lists(), 1);
+    assert_eq!(spy.list_calls(), 1);
 
     fs::write(data.join("b.ndjson"), lines_bytes(&b)).unwrap();
     let (store, spy) = spying_local_store(SpyOptions::default());
@@ -1855,7 +1859,7 @@ fn a_restarted_solo_run_lists_from_the_beginning() {
         sorted(captured_rows(&l.script)) == sorted(both.clone())
     });
     stop(&l);
-    assert_eq!(spy.lists(), 1);
+    assert_eq!(spy.list_calls(), 1);
 }
 
 /// Pins that a solo run on the in-process feed warns once that it lists the
@@ -2229,5 +2233,5 @@ fn a_lister_run_refuses_a_location_that_does_not_parse() {
     assert_eq!(class, spate_core::error::ErrorClass::Fatal, "{err}");
     assert!(reason.contains("is not a URL"), "{reason}");
     assert!(script.published().is_empty());
-    assert_eq!(hooks.requests(), 0);
+    assert_eq!(hooks.request_calls(), 0);
 }

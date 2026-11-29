@@ -358,7 +358,7 @@ pub(crate) fn failure_reason(report: &ExitReport) -> String {
 /// Wait until the location store has answered `n` reads in all.
 pub(crate) fn wait_for_gets(hooks: &location::LocationHooks, n: usize) {
     wait_until(DEADLINE, &format!("{n} location reads"), || {
-        hooks.gets() >= n
+        hooks.get_calls() >= n
     });
 }
 

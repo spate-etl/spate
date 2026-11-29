@@ -143,7 +143,7 @@ pub(crate) struct StoreSpy {
 
 impl StoreSpy {
     /// LIST calls (`list` and `list_with_delimiter` together).
-    pub(crate) fn lists(&self) -> usize {
+    pub(crate) fn list_calls(&self) -> usize {
         self.lists.load(Ordering::Relaxed)
     }
 

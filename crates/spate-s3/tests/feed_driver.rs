@@ -1517,7 +1517,7 @@ fn a_412_re_enqueues_the_key_at_its_current_etag_before_acknowledging() {
     assert_eq!(script.acknowledged()[0], first);
     assert!(script.failed().is_empty(), "{:?}", script.failed());
     assert_eq!(sorted(written_rows(&l.script)), sorted(current));
-    assert_eq!(store.heads(), 1);
+    assert_eq!(store.head_calls(), 1);
 }
 
 /// Pins that an object overwritten while its read is under way delivers the
@@ -1684,7 +1684,7 @@ fn a_head_after_a_412_classifies_404_and_403_as_the_read_does() {
             }
         }
         assert!(script.published().is_empty(), "{answer:?}");
-        assert_eq!(store.heads(), 1, "{answer:?}");
+        assert_eq!(store.head_calls(), 1, "{answer:?}");
     }
 }
 
@@ -1747,7 +1747,7 @@ fn a_412_on_a_lister_unit_is_failed_back() {
     stop(&l);
     assert_eq!(script.failed()[0].0, first);
     assert!(script.published().is_empty());
-    assert_eq!(store.heads(), 0);
+    assert_eq!(store.head_calls(), 0);
 }
 
 /// Pins that a unit waiting on an unsettled re-enqueue is not acknowledged

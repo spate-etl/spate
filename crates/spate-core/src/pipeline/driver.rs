@@ -1163,12 +1163,12 @@ mod tests {
     }
 
     impl Driving<'_> {
-        fn flushes(&self) -> usize {
+        fn flush_calls(&self) -> usize {
             self.shared.flushes.load(Ordering::Relaxed)
         }
 
         fn wait_for_flushes(&self, n: usize) {
-            wait_until(HANG, "the thread flushes", || self.flushes() >= n);
+            wait_until(HANG, "the thread flushes", || self.flush_calls() >= n);
         }
 
         /// Return once a pass has started after this call. A heartbeat on the

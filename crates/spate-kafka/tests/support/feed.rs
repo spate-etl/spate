@@ -65,7 +65,7 @@ impl FeedClock {
         })
     }
 
-    fn reads(&self) -> usize {
+    fn now_calls(&self) -> usize {
         *self.reads.lock().unwrap()
     }
 
@@ -81,7 +81,7 @@ impl FeedClock {
     pub(crate) fn commit_window(&self) {
         let sample = self.advance(COMMIT_INTERVAL);
         wait_until(HANG, "a consumer pass after the advance", || {
-            self.reads() >= sample + PASS_READS
+            self.now_calls() >= sample + PASS_READS
         });
     }
 
@@ -94,14 +94,14 @@ impl FeedClock {
         mut read: impl FnMut() -> T,
         done: impl Fn(&T) -> bool,
     ) -> T {
-        let mut sample = self.reads();
+        let mut sample = self.now_calls();
         let mut advances = 0;
         spate_test::wait_for_value(
             HANG,
             what,
             || {
                 let value = read();
-                if !done(&value) && self.reads() >= sample + PASS_READS {
+                if !done(&value) && self.now_calls() >= sample + PASS_READS {
                     advances += 1;
                     assert!(advances <= 10, "{what}: not after ten commit intervals");
                     sample = self.advance(COMMIT_INTERVAL);

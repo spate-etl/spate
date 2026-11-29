@@ -50,7 +50,7 @@ fuzz_target!(|input: Input| {
 
     let (start, end, delimiter) = input.range;
     let valid = input.ranged.etag.is_some() && start < end && end <= input.ranged.size;
-    let ranged = SplitDescriptor::with_range(
+    let ranged = SplitDescriptor::new_with_range(
         descriptor_object(input.ranged),
         SplitRange::new(start, end, delimiter),
     );

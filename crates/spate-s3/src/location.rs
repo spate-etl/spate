@@ -364,7 +364,7 @@ pub(crate) async fn read_end(
 /// An `object_store` failure on `object`, classed by
 /// [`classify_store_error`](crate::error::classify_store_error).
 pub(crate) fn io_error(location: &Location, object: &Path, e: &object_store::Error) -> SourceError {
-    error_with(location, object, e, "")
+    error_with(location, object, e, None)
 }
 
 /// [`io_error`] for a read, which on AWS S3 a 403 can mean the object is
@@ -375,11 +375,9 @@ pub(crate) fn read_error(
     object: &Path,
     e: &object_store::Error,
 ) -> SourceError {
-    let hint = if matches!(e, object_store::Error::PermissionDenied { .. }) {
-        "; on AWS S3 an absent object reads as 403 without `s3:ListBucket` on its bucket"
-    } else {
-        ""
-    };
+    let hint = matches!(e, object_store::Error::PermissionDenied { .. }).then(|| {
+        "on AWS S3 an absent object reads as 403 without `s3:ListBucket` on its bucket".to_owned()
+    });
     error_with(location, object, e, hint)
 }
 
@@ -387,7 +385,7 @@ fn error_with(
     location: &Location,
     object: &Path,
     e: &object_store::Error,
-    hint: &str,
+    hint: Option<String>,
 ) -> SourceError {
     store_error(
         format_args!(
@@ -397,7 +395,7 @@ fn error_with(
         ),
         e,
     )
-    .map_reason(|reason| reason + hint)
+    .map_reason(|reason| spate_core::error::with_hint(reason, hint))
 }
 
 /// Wait for the lister's fingerprint at `location` and compare it with

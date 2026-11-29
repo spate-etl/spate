@@ -84,7 +84,7 @@ impl DecoderCore {
                 Err(SectionPath::deserializer(COMPONENT_TYPE).error(format!(
                     "splits each payload as `JsonFraming::{:?}`, but the source already frames \
                      one record per payload; build the deserializer with \
-                     `JsonDeserializerBuilder::framing(JsonFraming::Single)`, or use a source \
+                     `JsonDeserializerBuilder::with_framing(JsonFraming::Single)`, or use a source \
                      that leaves framing to the deserializer",
                     self.framing
                 )))
@@ -427,7 +427,7 @@ mod tests {
             reject_duplicate_keys: dup,
         })
         .expect("the config validates")
-        .framing(framing)
+        .with_framing(framing)
     }
 
     /// The refusal for a framing that splits payloads under a source that
@@ -436,7 +436,7 @@ mod tests {
         format!(
             "deserializer.json: splits each payload as `JsonFraming::{variant}`, but the source \
              already frames one record per payload; build the deserializer with \
-             `JsonDeserializerBuilder::framing(JsonFraming::Single)`, or use a source that \
+             `JsonDeserializerBuilder::with_framing(JsonFraming::Single)`, or use a source that \
              leaves framing to the deserializer"
         )
     }

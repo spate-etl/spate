@@ -125,7 +125,7 @@ When a required part reads what an earlier step installed, a staged builder take
 
 **Follow:** `PipelineRuntime::with_feed` in [`crates/spate-core/src/pipeline/runtime.rs`](repo:crates/spate-core/src/pipeline/runtime.rs).
 
-**Departs:** `JsonDeserializerBuilder::framing`, `KafkaEncoder::with_max_message_bytes`, `KafkaBytesEncoder::with_key_fn`, `KafkaJsonEncoder::with_key_fn` and `SplitDescriptor::with_range` ([#1607](https://github.com/spate-etl/spate/issues/1607)).
+**Departs:** `KafkaEncoder::with_max_message_bytes`, `KafkaBytesEncoder::with_key_fn`, `KafkaJsonEncoder::with_key_fn` and `SplitDescriptor::with_range` ([#1607](https://github.com/spate-etl/spate/issues/1607)).
 
 **Checked by:** review.
 

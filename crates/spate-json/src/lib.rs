@@ -4,7 +4,7 @@
 //! an HTTP body) into either your own serde types ([`JsonSerdeDeserializer`])
 //! or dynamically-typed [`JsonValue`] records ([`JsonValueDeserializer`]).
 //! Three framings, set with
-//! [`JsonDeserializerBuilder::framing`], map onto the framework's "one
+//! [`JsonDeserializerBuilder::with_framing`], map onto the framework's "one
 //! payload → 0..N records" contract:
 //!
 //! - **`Single`** — the whole payload is one JSON document → one record (the

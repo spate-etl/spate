@@ -66,7 +66,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ANCHOR: deserializer
     let mut config = JsonDeserializerConfig::default();
     config.on_error = JsonOnError::Skip;
-    let json = JsonDeserializerBuilder::new(config)?.framing(JsonFraming::Lines);
+    let json = JsonDeserializerBuilder::new(config)?.with_framing(JsonFraming::Lines);
     // ANCHOR_END: deserializer
 
     // NDJSON in → typed `Event` → filter → project to a row → capturing sink.

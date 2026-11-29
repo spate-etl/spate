@@ -12,7 +12,7 @@
 //! ```
 //!
 //! How a payload splits into documents is set in code, with
-//! [`JsonDeserializerBuilder::framing`], since it follows the producer's
+//! [`JsonDeserializerBuilder::with_framing`], since it follows the producer's
 //! format and the source the pipeline is built with.
 
 use crate::backend::Backend;
@@ -22,7 +22,7 @@ use serde::de::DeserializeOwned;
 use spate_core::config::{ComponentConfig, ConfigError};
 
 /// How one payload is split into JSON documents, set with
-/// [`JsonDeserializerBuilder::framing`].
+/// [`JsonDeserializerBuilder::with_framing`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum JsonFraming {
@@ -144,7 +144,7 @@ impl JsonDeserializerBuilder {
     /// a `JsonLinesFramer`, has split the payload already. The deserializer
     /// then refuses any framing but `Single` when the pipeline starts.
     #[must_use]
-    pub fn framing(mut self, framing: JsonFraming) -> Self {
+    pub fn with_framing(mut self, framing: JsonFraming) -> Self {
         self.framing = framing;
         self
     }
@@ -246,7 +246,7 @@ mod tests {
     #[test]
     fn the_builder_takes_the_framing_it_is_given() {
         for framing in [JsonFraming::Single, JsonFraming::Lines, JsonFraming::Array] {
-            let b = builder("{}").framing(framing);
+            let b = builder("{}").with_framing(framing);
             assert_eq!(b.framing, framing);
             assert_eq!(b.core().framing, framing);
         }

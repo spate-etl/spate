@@ -33,7 +33,7 @@ fn ndjson_payload_explodes_and_skips_poison_through_the_chain() {
     config.on_error = JsonOnError::Skip;
     let deser = JsonDeserializerBuilder::new(config)
         .expect("the config validates")
-        .framing(JsonFraming::Lines)
+        .with_framing(JsonFraming::Lines)
         .build_serde::<Event>();
 
     // Chain: decode → filter → project to a byte row → sink into one shard.

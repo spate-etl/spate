@@ -338,7 +338,7 @@ fn base(
     config.reject_duplicate_keys = reject_duplicate_keys;
     JsonDeserializerBuilder::new(config)
         .expect("the config validates")
-        .framing(framing)
+        .with_framing(framing)
 }
 
 /// Settings for a case that varies all three knobs rather than only the

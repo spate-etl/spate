@@ -47,7 +47,7 @@ sink: {{ capture: {{}} }}
             let chunk = ctx.chunk();
             let deser = JsonDeserializerBuilder::from_component_config(&section)
                 .unwrap()
-                .framing(JsonFraming::Array)
+                .with_framing(JsonFraming::Array)
                 .build_serde::<Rec>();
             chain_owned::<Rec, _>(deser)
                 .map(|_: Rec| b"row".to_vec())
@@ -64,7 +64,7 @@ sink: {{ capture: {{}} }}
         err.to_string(),
         "deserializer.json: splits each payload as `JsonFraming::Array`, but the source \
          already frames one record per payload; build \
-         the deserializer with `JsonDeserializerBuilder::framing(JsonFraming::Single)`, or use \
+         the deserializer with `JsonDeserializerBuilder::with_framing(JsonFraming::Single)`, or use \
          a source that leaves framing to the deserializer"
     );
     assert!(script.writes().is_empty(), "nothing reaches the sink");

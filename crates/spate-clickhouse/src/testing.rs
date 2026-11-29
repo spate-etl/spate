@@ -78,8 +78,8 @@ pub fn reserved_settings() -> Vec<&'static str> {
     crate::writer::reserved_names().collect()
 }
 
-/// The server exception code in an error's `reason`, as the sink reads it to
-/// classify the error.
+/// The server exception code in an error's text, such as its
+/// `spate::error::chain`, as the sink reads it to classify the error.
 #[must_use]
 pub fn exception_code(reason: &str) -> Option<u32> {
     crate::error::exception_code(reason)

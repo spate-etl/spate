@@ -122,12 +122,14 @@ server fails a request that carries another spelling, such as
 
 When the sink is built, it sends `settings` to every replica on a `SELECT 1`,
 together with `deduplicate_insert`. A setting a replica refuses fails startup
-with that replica's URL and the server's message. That covers a name the server
+with an error that names the replica and holds the server's message as its
+source. Logs print both, and so does `spate::error::chain`. That covers a name the server
 does not know and a value it cannot parse. The error is of kind `Refused` when
 the server's code is one an insert also treats as fatal, such as an unknown
 name, a constraint that pins the setting, or a bool that does not parse. Any
 other code, such as the one for a value an enum setting does not accept, is of
-kind `Unavailable`. A misspelled `insert_quorum` fails like this:
+kind `Unavailable`. A misspelled `insert_quorum` fails like this, as `chain`
+prints it:
 
 ```text
 the ClickHouse sink cannot start: sink.clickhouse: replica http://ch-1.internal:8123 failed the settings check: bad response: Code: 115. DB::Exception: Setting insert_qourum is neither a builtin setting nor started with the prefix 'SQL_' registered for user-defined settings: Maybe you meant ['insert_quorum']. (UNKNOWN_SETTING) …
@@ -196,16 +198,16 @@ that does not parse fails the sink at startup. A config with no
 
 A replica certificate that fails verification is a
 [fatal error](../../../02-concepts/04-error-handling.mdx#fatal-errors-panics-and-stalled-watermarks),
-and its message carries the rustls reason, such as `UnknownIssuer` or
+and its source carries the rustls reason, such as `UnknownIssuer` or
 `certificate expired`. The check uses the client's clock, so a clock that is
 wrong can fail a valid certificate the same way. A TLS alert with which the
 server rejects the handshake, such as `HandshakeFailure` or
 `CertificateRequired`, is fatal too, and so is a server that shares no protocol
-version, cipher suite or other handshake parameter with the client. The message
+version, cipher suite or other handshake parameter with the client. The source
 names the alert or the mismatch. A user the server does not know, a wrong
-password and a denied grant are fatal the same way, and the message carries the
+password and a denied grant are fatal the same way, and the source carries the
 server's exception, such as `Code: 516` (`AUTHENTICATION_FAILED`). Startup fails
-with that message, as it does on any other TLS failure. Mid-run, the
+with that error, as it does on any other TLS failure. Mid-run, the
 `sink write failed` warning carries it, the batch is not retried on another
 replica, and the pipeline fails once `checkpoint.stalled_fail_after` elapses, or
 on a [seeded S3 run](../../sources/s3/README.mdx#a-run-on-a-seeded-feed) fails

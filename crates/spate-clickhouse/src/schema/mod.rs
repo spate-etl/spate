@@ -62,8 +62,9 @@ pub enum SchemaError {
         table: String,
         /// The replica URL.
         url: String,
-        /// The client's error, or the `startup_timeout` bound that passed.
-        /// Its type can change when Spate updates its ClickHouse client.
+        /// The client's error, or the `startup_timeout` bound when it passes
+        /// or its timing thread does not start. Its type can change when
+        /// Spate updates its ClickHouse client.
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
@@ -83,8 +84,9 @@ pub enum SchemaError {
         /// The replica URL, redacted.
         url: String,
         /// The client's error, such as the server's answer, or the
-        /// `startup_timeout` bound that passed. Its type can change when
-        /// Spate updates its ClickHouse client.
+        /// `startup_timeout` bound when it passes or its timing thread does
+        /// not start. Its type can change when Spate updates its ClickHouse
+        /// client.
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },

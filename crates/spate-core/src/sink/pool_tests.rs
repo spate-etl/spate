@@ -1,5 +1,5 @@
 //! Behavioral tests for the sink worker pool, driven through a scriptable
-//! mock writer.
+//! fake writer.
 
 #![expect(
     clippy::disallowed_methods,
@@ -16,7 +16,7 @@ use crate::metrics::{ComponentLabels, E2eBasis, SinkShardMetrics, names};
 use crate::record::NO_EVENT_TIME_MS;
 use bytes::Bytes;
 use bytesize::ByteSize;
-use spate_test::wait_until;
+use spate_test::{ReplicaTag, wait_until};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -35,20 +35,14 @@ enum Outcome {
     /// the breaker mutex. `ProbeGuard::drop`'s poison tolerance stays
     /// uncovered by this.
     Panic(Duration),
-    /// Block the runtime thread outright until [`MockWriter::release_blocked`],
+    /// Block the runtime thread outright until [`FakeWriter::release_blocked`],
     /// so an abort cannot land until it returns (simulates a writer doing
     /// synchronous work between awaits).
     BlockThread,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct MockEndpoint {
-    shard: usize,
-    replica: usize,
-}
-
 #[derive(Clone, Debug)]
-struct Call {
+struct WriteAttempt {
     replica: usize,
     token: String,
     rows: u64,
@@ -69,21 +63,21 @@ struct Call {
 }
 
 #[derive(Debug)]
-struct MockWriter {
+struct FakeWriter {
     script: Mutex<FastMap<(usize, usize), std::collections::VecDeque<Outcome>>>,
     global_default: Mutex<Outcome>,
-    log: Mutex<Vec<Call>>,
+    log: Mutex<Vec<WriteAttempt>>,
     concurrent: AtomicUsize,
     max_concurrent: AtomicUsize,
     /// Ends an `Outcome::BlockThread`.
     release: AtomicBool,
-    /// Stamps `Call::at` and runs the scripted delays, when set.
+    /// Stamps `WriteAttempt::at` and runs the scripted delays, when set.
     clock: Mutex<Option<Arc<TestClock>>>,
 }
 
-impl MockWriter {
+impl FakeWriter {
     fn new() -> Arc<Self> {
-        Arc::new(MockWriter {
+        Arc::new(FakeWriter {
             script: Mutex::new(FastMap::default()),
             global_default: Mutex::new(Outcome::Write(Duration::ZERO)),
             log: Mutex::new(Vec::new()),
@@ -112,7 +106,7 @@ impl MockWriter {
         self.release.store(true, Ordering::SeqCst);
     }
 
-    fn script(&self, shard: usize, replica: usize, outcomes: impl IntoIterator<Item = Outcome>) {
+    fn enqueue_for(&self, shard: usize, replica: usize, outcomes: impl IntoIterator<Item = Outcome>) {
         self.script
             .lock()
             .unwrap()
@@ -125,15 +119,15 @@ impl MockWriter {
         *self.global_default.lock().unwrap() = outcome;
     }
 
-    fn calls(&self) -> Vec<Call> {
+    fn writes(&self) -> Vec<WriteAttempt> {
         self.log.lock().unwrap().clone()
     }
 }
 
-impl ShardWriter for MockWriter {
-    type Endpoint = MockEndpoint;
+impl ShardWriter for FakeWriter {
+    type Endpoint = ReplicaTag;
 
-    async fn write_batch(&self, ep: &MockEndpoint, batch: &SealedBatch) -> Result<(), SinkError> {
+    async fn write_batch(&self, ep: &ReplicaTag, batch: &SealedBatch) -> Result<(), SinkError> {
         let outcome = {
             let mut script = self.script.lock().unwrap();
             script
@@ -141,7 +135,7 @@ impl ShardWriter for MockWriter {
                 .and_then(std::collections::VecDeque::pop_front)
                 .unwrap_or_else(|| self.global_default.lock().unwrap().clone())
         };
-        self.log.lock().unwrap().push(Call {
+        self.log.lock().unwrap().push(WriteAttempt {
             replica: ep.replica,
             token: batch.dedup_token.clone(),
             rows: batch.rows,
@@ -191,9 +185,9 @@ impl ShardWriter for MockWriter {
 struct ScriptedCause;
 
 struct Fixture {
-    writer: Arc<MockWriter>,
+    writer: Arc<FakeWriter>,
     queues: ShardQueues,
-    pool: SinkPool<MockWriter>,
+    pool: SinkPool<FakeWriter>,
     budget: Arc<InflightBudget>,
     /// The register the pool records each abandoned batch's reason in.
     failures: SinkFailures,
@@ -232,7 +226,7 @@ fn fixture_with_basis(
     queue_cap: usize,
     basis: E2eBasis,
 ) -> Fixture {
-    let writer = MockWriter::new();
+    let writer = FakeWriter::new();
     writer.clock.lock().unwrap().clone_from(&clock);
     let (mut queues, receivers) = shard_queues(shards, queue_cap);
     let budget = Arc::new(InflightBudget::new());
@@ -242,10 +236,10 @@ fn fixture_with_basis(
     // set would make all but the first a shadow that publishes no gauge.
     let labels = ComponentLabels::new("test", spate_test::unique_name("sink"), "mock");
     queues.attach_metrics(&labels).expect("free queue series");
-    let endpoints: Vec<Vec<MockEndpoint>> = (0..shards)
+    let endpoints: Vec<Vec<ReplicaTag>> = (0..shards)
         .map(|s| {
             (0..replicas)
-                .map(|r| MockEndpoint {
+                .map(|r| ReplicaTag {
                     shard: s,
                     replica: r,
                 })
@@ -374,7 +368,7 @@ async fn chunks_from_many_senders_merge_into_one_big_batch() {
     drop(f.queues);
     let report = f.pool.drain(Duration::from_secs(5)).await;
 
-    let calls = f.writer.calls();
+    let calls = f.writer.writes();
     assert_eq!(
         report,
         DrainReport {
@@ -404,7 +398,7 @@ async fn linger_seals_a_partial_batch() {
     drop(ack);
 
     tokio::time::sleep(Duration::from_millis(1100)).await;
-    let calls = f.writer.calls();
+    let calls = f.writer.writes();
     assert_eq!(calls.len(), 1, "linger sealed without hitting thresholds");
     assert_eq!(calls[0].rows, 3);
     assert_eq!(
@@ -437,7 +431,7 @@ async fn byte_threshold_seals_independently_of_rows() {
     drop(f.queues);
     let report = f.pool.drain(Duration::from_secs(5)).await;
     assert_eq!(report.flushed, 3);
-    assert_eq!(f.writer.calls().len(), 3);
+    assert_eq!(f.writer.writes().len(), 3);
 }
 
 /// `batch.max_bytes` compares the chunks' pre-codec lengths, so ten-byte
@@ -462,7 +456,7 @@ async fn max_bytes_counts_raw_bytes() {
     drop(f.queues);
     f.pool.drain(Duration::from_secs(5)).await;
 
-    let sealed: Vec<(u64, u64)> = f.writer.calls().iter().map(|c| (c.rows, c.bytes)).collect();
+    let sealed: Vec<(u64, u64)> = f.writer.writes().iter().map(|c| (c.rows, c.bytes)).collect();
     assert_eq!(
         sealed,
         vec![(3, 300), (3, 300)],
@@ -493,19 +487,19 @@ async fn settle_releases_what_the_handoff_budgeted() {
 async fn retries_resend_the_sealed_frames_unchanged() {
     let f = fixture(1, 2, small_batches(), 16);
     f.writer
-        .script(0, 0, [Outcome::Fail(ErrorClass::Retryable, Duration::ZERO)]);
+        .enqueue_for(0, 0, [Outcome::Fail(ErrorClass::Retryable, Duration::ZERO)]);
     let (ack, _rx) = AckRef::test_pair();
     f.queues.try_send(0, coded_chunk(100, 10, &ack)).unwrap();
     drop(ack);
     drop(f.queues);
     f.pool.drain(Duration::from_secs(30)).await;
 
-    let calls = f.writer.calls();
+    let calls = f.writer.writes();
     assert_eq!(calls.len(), 2, "one failed attempt, one retry");
     let (first, retry) = (&calls[0], &calls[1]);
     assert_eq!(first.token, retry.token);
     assert_eq!(first.frames, retry.frames);
-    let ptrs = |c: &Call| c.frames.iter().map(|f| f.as_ptr()).collect::<Vec<_>>();
+    let ptrs = |c: &WriteAttempt| c.frames.iter().map(|f| f.as_ptr()).collect::<Vec<_>>();
     assert_eq!(
         ptrs(first),
         ptrs(retry),
@@ -517,9 +511,9 @@ async fn retries_resend_the_sealed_frames_unchanged() {
 async fn failover_rotates_replicas_and_reuses_the_dedup_token() {
     let f = fixture(1, 3, small_batches(), 16);
     f.writer
-        .script(0, 0, [Outcome::Fail(ErrorClass::Retryable, Duration::ZERO)]);
+        .enqueue_for(0, 0, [Outcome::Fail(ErrorClass::Retryable, Duration::ZERO)]);
     f.writer
-        .script(0, 1, [Outcome::Fail(ErrorClass::Retryable, Duration::ZERO)]);
+        .enqueue_for(0, 1, [Outcome::Fail(ErrorClass::Retryable, Duration::ZERO)]);
 
     let (ack, ack_rx) = AckRef::test_pair();
     f.queues.try_send(0, chunk(1, 1, &ack)).unwrap();
@@ -527,7 +521,7 @@ async fn failover_rotates_replicas_and_reuses_the_dedup_token() {
     drop(f.queues);
     let report = f.pool.drain(Duration::from_secs(30)).await;
 
-    let calls = f.writer.calls();
+    let calls = f.writer.writes();
     assert_eq!(
         report,
         DrainReport {
@@ -555,7 +549,7 @@ async fn open_breakers_are_skipped_by_later_batches() {
     cfg.breaker.open_for = Duration::from_secs(60);
     let f = fixture(1, 2, cfg, 16);
     f.writer
-        .script(0, 0, [Outcome::Fail(ErrorClass::Retryable, Duration::ZERO)]);
+        .enqueue_for(0, 0, [Outcome::Fail(ErrorClass::Retryable, Duration::ZERO)]);
 
     let (ack, _rx) = AckRef::test_pair();
     // Batch 1 fails on replica 0 (opens its breaker), succeeds on 1.
@@ -567,7 +561,7 @@ async fn open_breakers_are_skipped_by_later_batches() {
     drop(f.queues);
     f.pool.drain(Duration::from_secs(5)).await;
 
-    let calls = f.writer.calls();
+    let calls = f.writer.writes();
     assert_eq!(calls.len(), 3);
     assert_eq!(calls[2].replica, 1, "open breaker skipped");
     assert_ne!(calls[1].token, calls[2].token, "distinct batches");
@@ -580,7 +574,7 @@ async fn single_replica_recovers_through_half_open_probe() {
     cfg.breaker.open_for = Duration::from_secs(5);
     let f = fixture(1, 1, cfg, 16);
     f.writer
-        .script(0, 0, [Outcome::Fail(ErrorClass::Retryable, Duration::ZERO)]);
+        .enqueue_for(0, 0, [Outcome::Fail(ErrorClass::Retryable, Duration::ZERO)]);
 
     let (ack, ack_rx) = AckRef::test_pair();
     f.queues.try_send(0, chunk(1, 1, &ack)).unwrap();
@@ -595,7 +589,7 @@ async fn single_replica_recovers_through_half_open_probe() {
             abandoned: 0
         }
     );
-    let calls = f.writer.calls();
+    let calls = f.writer.writes();
     assert_eq!(
         calls.len(),
         2,
@@ -650,7 +644,7 @@ async fn exhausted_attempts_abandon_and_fail_acks() {
             abandoned: 1
         }
     );
-    assert_eq!(f.writer.calls().len(), 3, "exactly max_attempts writes");
+    assert_eq!(f.writer.writes().len(), 3, "exactly max_attempts writes");
     assert_eq!(ack_rx.try_recv().unwrap().status, AckStatus::Failed);
     assert_eq!(
         f.failures.describe().as_deref(),
@@ -665,7 +659,7 @@ async fn exhausted_attempts_abandon_and_fail_acks() {
 async fn fatal_errors_abandon_without_retry() {
     let f = fixture(1, 2, small_batches(), 16);
     f.writer
-        .script(0, 0, [Outcome::Fail(ErrorClass::Fatal, Duration::ZERO)]);
+        .enqueue_for(0, 0, [Outcome::Fail(ErrorClass::Fatal, Duration::ZERO)]);
 
     let (ack, ack_rx) = AckRef::test_pair();
     f.queues.try_send(0, chunk(1, 1, &ack)).unwrap();
@@ -680,7 +674,7 @@ async fn fatal_errors_abandon_without_retry() {
             abandoned: 1
         }
     );
-    assert_eq!(f.writer.calls().len(), 1, "no rotation on fatal errors");
+    assert_eq!(f.writer.writes().len(), 1, "no rotation on fatal errors");
     assert_eq!(ack_rx.try_recv().unwrap().status, AckStatus::Failed);
 }
 
@@ -689,7 +683,7 @@ async fn fatal_errors_abandon_without_retry() {
 #[tokio::test(start_paused = true)]
 async fn record_level_errors_abandon_without_retry() {
     let f = fixture(1, 2, small_batches(), 16);
-    f.writer.script(
+    f.writer.enqueue_for(
         0,
         0,
         [Outcome::Fail(ErrorClass::RecordLevel, Duration::ZERO)],
@@ -708,7 +702,7 @@ async fn record_level_errors_abandon_without_retry() {
             abandoned: 1
         }
     );
-    assert_eq!(f.writer.calls().len(), 1, "no retry on record-level errors");
+    assert_eq!(f.writer.writes().len(), 1, "no retry on record-level errors");
     assert_eq!(ack_rx.try_recv().unwrap().status, AckStatus::Failed);
 }
 
@@ -723,7 +717,7 @@ async fn drain_flushes_partials_and_abandons_hung_writes() {
         ..SinkPoolConfig::default()
     };
     let f = fixture(2, 1, cfg, 16);
-    f.writer.script(1, 0, [Outcome::Hang]);
+    f.writer.enqueue_for(1, 0, [Outcome::Hang]);
 
     let (ok_ack, ok_rx) = AckRef::test_pair();
     let (hung_ack, hung_rx) = AckRef::test_pair();
@@ -762,7 +756,7 @@ async fn write_task_panic_abandons_exactly_the_panicked_batch() {
     cfg.inflight.max_per_shard = 2;
     let f = fixture(1, 1, cfg, 16);
     // First write (seq 0) hangs 50ms then succeeds; second (seq 1) panics.
-    f.writer.script(
+    f.writer.enqueue_for(
         0,
         0,
         [
@@ -806,7 +800,7 @@ async fn write_task_panic_abandons_exactly_the_panicked_batch() {
 #[tokio::test(start_paused = true)]
 async fn drain_deadline_published_after_worker_parks_is_observed() {
     let f = fixture(1, 1, small_batches(), 16);
-    f.writer.script(0, 0, [Outcome::Hang]);
+    f.writer.enqueue_for(0, 0, [Outcome::Hang]);
 
     let (ack, ack_rx) = AckRef::test_pair();
     f.queues.try_send(0, chunk(4, 8, &ack)).unwrap();
@@ -895,7 +889,7 @@ async fn drain_force_seal_does_not_block_on_a_held_permit() {
     };
     cfg.inflight.max_per_shard = 1;
     let f = fixture(1, 1, cfg, 16);
-    f.writer.script(0, 0, [Outcome::Hang]);
+    f.writer.enqueue_for(0, 0, [Outcome::Hang]);
 
     let (a_ack, a_rx) = AckRef::test_pair();
     let (b_ack, b_rx) = AckRef::test_pair();
@@ -1051,7 +1045,7 @@ async fn a_batch_waiting_for_a_permit_counts_its_shard_as_gated() {
     cfg.inflight.max_per_shard = 1;
     let f = fixture(1, 1, cfg, 16);
     f.writer
-        .script(0, 0, [Outcome::Write(Duration::from_secs(10))]);
+        .enqueue_for(0, 0, [Outcome::Write(Duration::from_secs(10))]);
 
     let (ack, ack_rx) = AckRef::test_pair();
     // A: seals on max_bytes and holds the only permit for 10 s.
@@ -1070,7 +1064,7 @@ async fn a_batch_waiting_for_a_permit_counts_its_shard_as_gated() {
     assert_eq!(f.budget.gated_shards(), 1, "B waits for a permit");
     // A returns and B launches.
     tokio::time::sleep(Duration::from_secs(10)).await;
-    assert_eq!(f.writer.calls().len(), 2, "B launched");
+    assert_eq!(f.writer.writes().len(), 2, "B launched");
     assert_eq!(f.budget.gated_shards(), 0, "nothing waits once B launched");
     drop(ack);
     drop(f.queues);
@@ -1100,7 +1094,7 @@ async fn writes_with_permits_to_spare_leave_the_shard_ungated() {
         f.queues.try_send(0, chunk(1, 8, &ack)).unwrap();
         f.budget.add(8);
         tokio::time::sleep(Duration::from_millis(10)).await;
-        assert_eq!(f.writer.calls().len(), sent, "each batch launches");
+        assert_eq!(f.writer.writes().len(), sent, "each batch launches");
         assert_eq!(f.budget.gated_shards(), 0, "{sent} writes, 4 permits");
     }
     drop(ack);
@@ -1387,7 +1381,7 @@ async fn an_unabortable_write_does_not_hold_the_worker_past_its_grace() {
 
 /// Releases the writer's blocked runtime thread on drop, so a failed test's
 /// runtime teardown does not wait on it forever.
-struct ReleaseOnDrop(Arc<MockWriter>);
+struct ReleaseOnDrop(Arc<FakeWriter>);
 
 impl Drop for ReleaseOnDrop {
     fn drop(&mut self) {
@@ -1398,8 +1392,8 @@ impl Drop for ReleaseOnDrop {
 /// A one-shard pool whose one write blocks a runtime thread, with its
 /// queues closed, so a drain waits on that write alone.
 struct BlockedWrite {
-    writer: Arc<MockWriter>,
-    pool: SinkPool<MockWriter>,
+    writer: Arc<FakeWriter>,
+    pool: SinkPool<FakeWriter>,
     budget: Arc<InflightBudget>,
     ack_rx: crossbeam_channel::Receiver<AckMsg>,
     _release: ReleaseOnDrop,
@@ -1427,7 +1421,7 @@ fn one_blocked_write(clock: &Arc<TestClock>) -> BlockedWrite {
     f.queues.try_send(0, chunk(1, 8, &ack)).unwrap();
     f.budget.add(8);
     wait_until(Duration::from_secs(5), "the write starts", || {
-        !f.writer.calls().is_empty()
+        !f.writer.writes().is_empty()
     });
     BlockedWrite {
         writer: f.writer,
@@ -1467,7 +1461,7 @@ fn a_worker_that_ignores_the_deadline_is_force_aborted() {
             });
             let clock = TestClock::frozen();
             let pool = SinkPool::from_workers(
-                MockWriter::new(),
+                FakeWriter::new(),
                 vec![wedged],
                 drain_tx,
                 metrics,
@@ -1558,7 +1552,7 @@ fn random_streams_conserve_rows_and_resolve_every_ack() {
                     drop(f.queues);
                     let report = f.pool.drain(Duration::from_secs(10)).await;
 
-                    let written: u64 = f.writer.calls().iter().map(|c| c.rows).sum();
+                    let written: u64 = f.writer.writes().iter().map(|c| c.rows).sum();
                     prop_assert_eq!(written, sent_rows, "row conservation");
                     prop_assert!(report.abandoned == 0);
                     for rx in receivers {
@@ -1600,7 +1594,7 @@ fn runtime_teardown_without_drain_fails_unwritten_acks() {
             .try_send(0, chunk(1, 8, &in_flight_ack))
             .expect("send in-flight");
         wait_until(Duration::from_secs(5), "the first batch is written", || {
-            fx.writer.calls().len() == 1
+            fx.writer.writes().len() == 1
         });
         // Sealed with no permit free, it waits in the worker and gates intake.
         fx.queues
@@ -1616,7 +1610,7 @@ fn runtime_teardown_without_drain_fails_unwritten_acks() {
             .try_send(0, chunk(1, 8, &queued_ack))
             .expect("send queued");
         assert_eq!(
-            fx.writer.calls().len(),
+            fx.writer.writes().len(),
             1,
             "only the first batch is written"
         );
@@ -1682,7 +1676,7 @@ fn sink_records_metric_matches_rows_written_exactly() {
             let report = fx.pool.drain(Duration::from_secs(5)).await;
             assert_eq!(report.flushed, 2);
             assert_eq!(report.abandoned, 0);
-            let written: u64 = fx.writer.calls().iter().map(|c| c.rows).sum();
+            let written: u64 = fx.writer.writes().iter().map(|c| c.rows).sum();
             assert_eq!(written, 12, "writer saw every row exactly once");
         });
     });
@@ -1871,7 +1865,7 @@ fn shard_healthy_drops_to_zero_when_every_breaker_opens() {
                 }
             );
             // One attempt per replica before attempts are exhausted.
-            let calls = fx.writer.calls();
+            let calls = fx.writer.writes();
             assert_eq!(calls.len(), 2, "one attempt on each replica");
             assert_eq!(ack_rx.try_recv().unwrap().status, AckStatus::Failed);
         });
@@ -1925,7 +1919,7 @@ fn replica_errors_attribute_failures_asymmetrically() {
                     abandoned: 1
                 }
             );
-            let calls = fx.writer.calls();
+            let calls = fx.writer.writes();
             assert_eq!(
                 (calls[0].replica, calls[1].replica, calls[2].replica),
                 (0, 1, 0),
@@ -1971,7 +1965,7 @@ fn replica_errors_attribute_failures_asymmetrically() {
 /// permit-wait histogram.
 ///
 /// Paused time makes every figure exact rather than approximate. The only
-/// timers are the mock's own sleeps, so the runtime advances to them and
+/// timers are the fake writer's own sleeps, so the runtime advances to them and
 /// nothing else.
 #[test]
 fn permit_wait_separates_queueing_from_a_slow_write() {
@@ -2216,7 +2210,7 @@ fn write_duration_separates_failed_attempts_from_successful_ones() {
             cfg.breaker.failure_threshold = u32::MAX;
             let fx = fixture(1, 1, cfg, 16);
             // A slow failure, then a fast success.
-            fx.writer.script(
+            fx.writer.enqueue_for(
                 0,
                 0,
                 [
@@ -2328,7 +2322,7 @@ fn retry_backoff_gauge_reads_the_step_a_sleeping_shard_is_serving() {
             tokio::time::sleep(Duration::from_secs(1)).await;
 
             assert_eq!(
-                fx.writer.calls().len(),
+                fx.writer.writes().len(),
                 1,
                 "one attempt made, and the shard is asleep before the next"
             );
@@ -2426,7 +2420,7 @@ fn a_quarantine_wait_neither_retries_nor_advances_the_ladder() {
         rt.block_on(async {
             let cfg = quarantine_contention();
             let fx = fixture(1, 1, cfg, 16);
-            fx.writer.script(
+            fx.writer.enqueue_for(
                 0,
                 0,
                 [
@@ -2443,7 +2437,7 @@ fn a_quarantine_wait_neither_retries_nor_advances_the_ladder() {
             // all-half-open wait rather than racing A for the slot.
             tokio::time::sleep(Duration::from_secs(6)).await;
             assert_eq!(
-                fx.writer.calls().len(),
+                fx.writer.writes().len(),
                 2,
                 "A has failed once and is now holding the probe"
             );
@@ -2454,7 +2448,7 @@ fn a_quarantine_wait_neither_retries_nor_advances_the_ladder() {
             // 1s step B is now sleeping.
             tokio::time::sleep(Duration::from_millis(34_500)).await;
 
-            let calls = fx.writer.calls();
+            let calls = fx.writer.writes();
             assert_eq!(
                 calls.len(),
                 3,
@@ -2512,7 +2506,7 @@ fn a_recovered_replica_is_picked_up_without_waiting_out_a_timer() {
         let mut cfg = quarantine_contention();
         cfg.breaker.open_for = Duration::from_secs(60);
         let fx = fixture(1, 1, cfg, 16);
-        fx.writer.script(
+        fx.writer.enqueue_for(
             0,
             0,
             [
@@ -2541,7 +2535,7 @@ fn a_recovered_replica_is_picked_up_without_waiting_out_a_timer() {
             }
         );
 
-        let calls = fx.writer.calls();
+        let calls = fx.writer.writes();
         // Three attempts: one failure, one probe, one write. Which *batch*
         // makes which is not determined (both park on the same `open_for`
         // deadline and poll order decides), and it does not matter here, since
@@ -2585,7 +2579,7 @@ fn a_panicked_probe_does_not_wedge_the_shard() {
         let mut cfg = quarantine_contention();
         cfg.breaker.open_for = Duration::from_secs(2);
         let fx = fixture(1, 1, cfg, 16);
-        fx.writer.script(
+        fx.writer.enqueue_for(
             0,
             0,
             [
@@ -2601,7 +2595,7 @@ fn a_panicked_probe_does_not_wedge_the_shard() {
         // single probe, and died inside it.
         tokio::time::sleep(Duration::from_secs(3)).await;
         assert_eq!(
-            fx.writer.calls().len(),
+            fx.writer.writes().len(),
             2,
             "A failed once and then panicked in its probe"
         );
@@ -2647,7 +2641,7 @@ fn a_released_probe_slot_wakes_the_batch_that_was_waiting_for_it() {
         let mut cfg = quarantine_contention();
         cfg.breaker.open_for = Duration::from_secs(600);
         let fx = fixture(1, 1, cfg, 16);
-        fx.writer.script(
+        fx.writer.enqueue_for(
             0,
             0,
             [
@@ -2680,7 +2674,7 @@ fn a_released_probe_slot_wakes_the_batch_that_was_waiting_for_it() {
             "A dies in its probe; B must still get through"
         );
 
-        let calls = fx.writer.calls();
+        let calls = fx.writer.writes();
         assert_eq!(calls.len(), 3, "A failed, A probed and died, B wrote");
         // A's probe began at the open deadline and held for 10s before dying.
         let died = calls[1].at + Duration::from_secs(10);
@@ -2730,13 +2724,13 @@ async fn linger_seals_on_the_injected_clock() {
     drop(ack);
 
     paused_hour().await;
-    assert!(f.writer.calls().is_empty(), "sealed on tokio's clock");
+    assert!(f.writer.writes().is_empty(), "sealed on tokio's clock");
     clock.advance(Duration::from_secs(1) - Duration::from_nanos(1));
     paused_hour().await;
-    assert!(f.writer.calls().is_empty(), "sealed before the linger");
+    assert!(f.writer.writes().is_empty(), "sealed before the linger");
     clock.advance(Duration::from_nanos(1));
     paused_hour().await;
-    let calls = f.writer.calls();
+    let calls = f.writer.writes();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].rows, 3);
     assert_eq!(ack_rx.try_recv().unwrap().status, AckStatus::Delivered);
@@ -2768,7 +2762,7 @@ async fn a_new_batch_lingers_from_its_own_first_chunk() {
     clock.advance(Duration::from_millis(500));
     f.queues.try_send(0, chunk(1, 1, &ack)).unwrap();
     paused_hour().await;
-    assert_eq!(f.writer.calls().len(), 1, "the first batch seals by size");
+    assert_eq!(f.writer.writes().len(), 1, "the first batch seals by size");
 
     // The second batch opens at 750ms, so it lingers until 1.75s.
     clock.advance(Duration::from_millis(250));
@@ -2777,13 +2771,13 @@ async fn a_new_batch_lingers_from_its_own_first_chunk() {
     clock.advance(Duration::from_millis(250));
     paused_hour().await;
     assert_eq!(
-        f.writer.calls().len(),
+        f.writer.writes().len(),
         1,
         "sealed at the previous batch's linger"
     );
     clock.advance(Duration::from_millis(750));
     paused_hour().await;
-    assert_eq!(f.writer.calls().len(), 2, "sealed at its own linger");
+    assert_eq!(f.writer.writes().len(), 2, "sealed at its own linger");
     drop(ack);
 
     drop(f.queues);
@@ -2848,9 +2842,9 @@ async fn a_zero_drain_deadline_sweeps_without_the_clock_moving() {
 }
 
 /// Yield until `writer` has seen `n` calls.
-async fn wait_for_calls(writer: &MockWriter, n: usize) {
+async fn wait_for_calls(writer: &FakeWriter, n: usize) {
     tokio::time::timeout(Duration::from_secs(600), async {
-        while writer.calls().len() < n {
+        while writer.writes().len() < n {
             // A timer, so paused time can reach the deadline.
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
@@ -2871,7 +2865,7 @@ async fn an_open_breaker_waits_for_the_injected_clock() {
     cfg.retry.max = Duration::ZERO;
     let clock = TestClock::frozen();
     let f = fixture_on(&clock, 1, 1, cfg, 16);
-    f.writer.script(
+    f.writer.enqueue_for(
         0,
         0,
         [
@@ -2887,13 +2881,13 @@ async fn an_open_breaker_waits_for_the_injected_clock() {
     drop(ack);
 
     paused_hour().await;
-    assert_eq!(f.writer.calls().len(), 1, "probed on tokio's clock");
+    assert_eq!(f.writer.writes().len(), 1, "probed on tokio's clock");
     clock.advance(open_for - Duration::from_nanos(1));
     paused_hour().await;
-    assert_eq!(f.writer.calls().len(), 1, "probed before the window");
+    assert_eq!(f.writer.writes().len(), 1, "probed before the window");
     clock.advance(Duration::from_nanos(1));
     paused_hour().await;
-    let calls = f.writer.calls();
+    let calls = f.writer.writes();
     assert_eq!(calls.len(), 2);
     assert_eq!(
         calls[1].at,
@@ -2926,7 +2920,7 @@ fn retry_backoff_sleeps_on_the_injected_clock() {
             cfg.breaker.failure_threshold = u32::MAX;
             let clock = TestClock::frozen();
             let f = fixture_on(&clock, 1, 1, cfg, 16);
-            f.writer.script(
+            f.writer.enqueue_for(
                 0,
                 0,
                 [
@@ -2947,11 +2941,11 @@ fn retry_backoff_sleeps_on_the_injected_clock() {
             };
 
             paused_hour().await;
-            assert_eq!(f.writer.calls().len(), 1, "retried on tokio's clock");
+            assert_eq!(f.writer.writes().len(), 1, "retried on tokio's clock");
             assert!(backoff() == 2.0, "the gauge reads the step it sleeps");
             clock.advance(delay);
             paused_hour().await;
-            assert_eq!(f.writer.calls().len(), 2);
+            assert_eq!(f.writer.writes().len(), 2);
             assert!(backoff() == 0.0, "the gauge is withdrawn after the sleep");
             assert_eq!(ack_rx.try_recv().unwrap().status, AckStatus::Delivered);
 
@@ -2974,7 +2968,7 @@ async fn an_unaddable_backoff_waits_instead_of_abandoning() {
     let clock = TestClock::frozen();
     let f = fixture_on(&clock, 1, 1, cfg, 16);
     f.writer
-        .script(0, 0, [Outcome::Fail(ErrorClass::Retryable, Duration::ZERO)]);
+        .enqueue_for(0, 0, [Outcome::Fail(ErrorClass::Retryable, Duration::ZERO)]);
     let (ack, ack_rx) = AckRef::test_pair();
     f.queues.try_send(0, chunk(1, 8, &ack)).unwrap();
     drop(ack);
@@ -3026,7 +3020,7 @@ async fn first_retries_of(shards: usize) -> Vec<Duration> {
     let f = fixture_on(&clock, shards, 1, one_second_full_jitter(), 16);
     let (ack, _ack_rx) = AckRef::test_pair();
     for shard in 0..shards {
-        f.writer.script(
+        f.writer.enqueue_for(
             shard,
             0,
             [Outcome::Fail(ErrorClass::Retryable, Duration::ZERO)],
@@ -3036,7 +3030,7 @@ async fn first_retries_of(shards: usize) -> Vec<Duration> {
     drop(ack);
 
     paused_hour().await;
-    assert_eq!(f.writer.calls().len(), shards, "each batch failed once");
+    assert_eq!(f.writer.writes().len(), shards, "each batch failed once");
     let delays = first_retry_deadlines(&clock, t0)
         .into_iter()
         .map(|at| at - t0)
@@ -3052,7 +3046,7 @@ async fn two_batches_of_one_shard_retry_at_different_instants() {
     let clock = TestClock::frozen();
     let t0 = clock.now();
     let f = fixture_on(&clock, 1, 1, one_second_full_jitter(), 16);
-    f.writer.script(
+    f.writer.enqueue_for(
         0,
         0,
         [
@@ -3066,7 +3060,7 @@ async fn two_batches_of_one_shard_retry_at_different_instants() {
     drop(ack);
 
     paused_hour().await;
-    assert_eq!(f.writer.calls().len(), 2, "both batches failed once");
+    assert_eq!(f.writer.writes().len(), 2, "both batches failed once");
     let deadlines = first_retry_deadlines(&clock, t0);
     assert_eq!(deadlines.len(), 2, "{deadlines:?}");
     assert_ne!(deadlines[0], deadlines[1], "both batches drew alike");
@@ -3121,7 +3115,7 @@ async fn a_retry_ladder_grows_by_the_configured_multiplier() {
     );
     clock.advance(Duration::from_secs(1));
     paused_hour().await;
-    assert_eq!(f.writer.calls().len(), 2, "the batch retried once");
+    assert_eq!(f.writer.writes().len(), 2, "the batch retried once");
     assert!(
         clock.has_slept_until(t0 + Duration::from_secs(4)),
         "second step is initial * multiplier"
@@ -3317,7 +3311,7 @@ fn an_age_past_the_i64_range_records_the_largest_age_and_acks() {
 #[test]
 fn sink_pool_keeps_its_auto_traits() {
     fn assert<T: Send + Sync>() {}
-    assert::<SinkPool<MockWriter>>();
+    assert::<SinkPool<FakeWriter>>();
 }
 
 /// A shard that finishes in the same wake as the backstop comes due still
@@ -3342,7 +3336,7 @@ async fn a_shard_finishing_as_the_backstop_fires_still_reports() {
     });
     let clock = TestClock::frozen();
     let pool = SinkPool::from_workers(
-        MockWriter::new(),
+        FakeWriter::new(),
         vec![worker],
         drain_tx,
         metrics,
@@ -3458,9 +3452,9 @@ async fn a_linger_past_a_year_seals_at_a_year() {
     drop(ack);
 
     tokio::time::sleep(crate::clock::LONGEST_DEADLINE - Duration::from_millis(1)).await;
-    assert!(f.writer.calls().is_empty(), "sealed before a year");
+    assert!(f.writer.writes().is_empty(), "sealed before a year");
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let calls = f.writer.calls();
+    let calls = f.writer.writes();
     assert_eq!(calls.len(), 1, "linger sealed at a year");
     assert_eq!(calls[0].rows, 1);
     assert_eq!(ack_rx.try_recv().unwrap().status, AckStatus::Delivered);
@@ -3480,7 +3474,7 @@ fn sink_errors_metric_counts_each_write_error_under_its_class() {
             .expect("runtime");
         rt.block_on(async {
             let fx = fixture(1, 1, small_batches(), 16);
-            fx.writer.script(
+            fx.writer.enqueue_for(
                 0,
                 0,
                 [
@@ -3494,7 +3488,7 @@ fn sink_errors_metric_counts_each_write_error_under_its_class() {
             drop(fx.queues);
             let report = fx.pool.drain(Duration::from_secs(5)).await;
             assert_eq!(report.abandoned, 1);
-            assert_eq!(fx.writer.calls().len(), 2, "one retry, then abandon");
+            assert_eq!(fx.writer.writes().len(), 2, "one retry, then abandon");
             assert_eq!(ack_rx.try_recv().unwrap().status, AckStatus::Failed);
         });
     });
@@ -3568,7 +3562,7 @@ async fn finished_shards_behind_an_overrun_still_report() {
         }));
     }
     let pool = SinkPool::from_workers(
-        MockWriter::new(),
+        FakeWriter::new(),
         workers,
         drain_tx,
         metrics,

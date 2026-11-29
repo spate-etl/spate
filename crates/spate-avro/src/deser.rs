@@ -517,11 +517,11 @@ where
 #[expect(deprecated, reason = "fixtures call the datum free functions directly")]
 mod tests {
     use super::*;
-    use crate::testutil::raw_payload;
     use apache_avro::to_avro_datum;
     use apache_avro::types::Value;
     use spate_core::error::DeserErrorKind;
     use spate_test::EmitCollector;
+    use spate_test::{raw_payload, raw_payload_at};
 
     const WRITER_V1: &str = r#"{"type":"record","name":"Event","fields":[
         {"name":"id","type":"int"},
@@ -765,7 +765,7 @@ mod tests {
         let payload = datum(7, "orders");
         let mut out = EmitCollector::new();
         AvroValueDeserializer::new(raw_core(None))
-            .deserialize(&raw_payload(&payload), &ack_ref(), &mut out)
+            .deserialize(&raw_payload_at(&payload, 42), &ack_ref(), &mut out)
             .unwrap();
         assert_eq!(out.records.len(), 1);
         let rec = &out.records[0];

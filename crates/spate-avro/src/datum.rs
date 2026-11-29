@@ -145,12 +145,12 @@ where
 mod tests {
     use super::*;
     use crate::deser::SchemaSourceMode;
-    use crate::testutil::raw_payload;
     use apache_avro::Schema;
     use apache_avro::to_avro_datum;
     use spate_core::deser::Owned;
     use spate_core::error::DeserErrorKind;
     use spate_test::EmitCollector;
+    use spate_test::{raw_payload, raw_payload_at};
     use std::sync::Arc;
 
     const WRITER: &str = r#"{"type":"record","name":"Event","fields":[
@@ -187,7 +187,7 @@ mod tests {
         let payload = datum(7, "orders");
         let mut out = EmitCollector::new();
         AvroDatumDeserializer::<Owned<Event>>::new(raw_core())
-            .deserialize(&raw_payload(&payload), &ack_ref(), &mut out)
+            .deserialize(&raw_payload_at(&payload, 42), &ack_ref(), &mut out)
             .unwrap();
         assert_eq!(out.records.len(), 1);
         assert_eq!(out.records[0].meta.offset, 42);

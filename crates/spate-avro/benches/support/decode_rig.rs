@@ -36,7 +36,7 @@ use spate_avro::{
 };
 use spate_core::checkpoint::AckRef;
 use spate_core::deser::{Deserializer, EmitRecord, Owned, RecFamily};
-use spate_core::record::{Flow, PartitionId, RawPayload, Record};
+use spate_core::record::{Flow, RawPayload, Record};
 use std::hint::black_box;
 use std::time::Duration;
 
@@ -80,13 +80,7 @@ pub(crate) struct BatchRig<D> {
 
 /// Wrap payload bytes for one deserialize call.
 pub(crate) fn raw_payload(bytes: &[u8]) -> RawPayload<'_> {
-    RawPayload {
-        bytes,
-        key: None,
-        partition: PartitionId(0),
-        offset: 1,
-        timestamp_ms: 0,
-    }
+    spate_test::raw_payload_at(bytes, 1)
 }
 
 /// The measured work: one payload through one deserializer.

@@ -61,6 +61,7 @@ use spate_core::record::{PartitionId, RawPayload, Record};
 use spate_core::sink::{DrainReport, SinkFailures, SinkPool, SinkPoolConfig, shard_queues};
 use spate_core::source::{LaneId, Source, SourceCtx, SourceEvent, SourceLane};
 use spate_test::scripted_source;
+use spate_test_support::docker_name;
 use std::sync::Arc;
 use std::time::Duration;
 use testcontainers_modules::testcontainers::{ContainerAsync, ImageExt};
@@ -212,23 +213,6 @@ struct Cluster {
     node1: Node,
 }
 
-/// A docker-safe unique token. The atomic counter guarantees uniqueness
-/// across calls within this process (two tests run concurrently and macOS's
-/// coarse `SystemTime` resolution can otherwise collide on the same
-/// microsecond); pid + time keep it distinct across processes and across
-/// leftover containers from a previous aborted run.
-fn unique(tag: &str) -> String {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{SystemTime, UNIX_EPOCH};
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system clock")
-        .as_nanos();
-    format!("{tag}-{}-{}-{n}", std::process::id(), nanos % 1_000_000)
-}
-
 /// `remote_servers` XML defining TWO clusters over the same two nodes:
 /// `parity` (equal weights) and `parity_weighted` (weights 9/10), two
 /// single-replica shards each, native port 9000, addressed by container
@@ -311,9 +295,9 @@ impl Cluster {
     /// Bring up the two-node `parity` cluster and assert its topology resolves
     /// in config order before any real test runs.
     async fn start(pw: &str) -> Cluster {
-        let net = unique("spate-parity-net");
-        let h0 = unique("spate-ch0");
-        let h1 = unique("spate-ch1");
+        let net = docker_name("spate-parity-net");
+        let h0 = docker_name("spate-ch0");
+        let h1 = docker_name("spate-ch1");
         let xml = cluster_xml(pw, &h0, &h1);
 
         // Node 0 also creates the shared network; node 1 joins it. Node 0 boots
@@ -741,7 +725,7 @@ async fn select_on_sharding_key_queries_exactly_one_shard() {
 
     // Pruned query: literal `=` on the sharding key; force=2 makes ClickHouse
     // throw if it could NOT prune (a guardrail that the optimizer engaged).
-    let pruned_id = unique("pruned-query");
+    let pruned_id = spate_test::unique_name("pruned-query");
     let count = c
         .node0
         .admin
@@ -768,7 +752,7 @@ async fn select_on_sharding_key_queries_exactly_one_shard() {
     // Negative control: pruning off. The initiator contacts BOTH shards, so
     // the remote node DOES log a subquery, proving the query_log method
     // detects remote contact and that the pruned zero above is real.
-    let full_id = unique("full-scan-query");
+    let full_id = spate_test::unique_name("full-scan-query");
     let _ = c
         .node0
         .admin

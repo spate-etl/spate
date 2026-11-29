@@ -309,6 +309,9 @@ Name each resource with `spate_test::unique_name`, from [`spate-test/src/fixture
 let group = spate_test::unique_name("two-workers");
 ```
 
+Every process on the host shares Docker's names, and an aborted run leaves its containers and networks behind.
+Name a Docker network or container with `spate_test_support::docker_name`, from [`test-support/src/docker_name.rs`](repo:test-support/src/docker_name.rs), which adds the process id and the time.
+
 A gauge series has one live owner per process ([INV-10](../INVARIANTS.md)).
 Give each fixture its own `pipeline` and `component` labels from `unique_name`, and filter an exposition on your own label before you read a value from it.
 

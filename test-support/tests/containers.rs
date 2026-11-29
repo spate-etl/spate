@@ -7,7 +7,7 @@
 //!   --locked --run-ignored ignored-only
 //! ```
 
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use futures_util::TryStreamExt as _;
 use object_store::path::Path as StorePath;
@@ -18,7 +18,7 @@ use rdkafka::consumer::Consumer as _;
 use rdkafka::producer::{BaseRecord, Producer as _};
 use spate_test_support::{
     ElasticMq, KafkaBroker, Message, S3Store, SingleBroker, Store, consumer, create_topics,
-    producer, send,
+    docker_name, producer, send,
 };
 
 /// Bounds a hang only.
@@ -34,10 +34,7 @@ const HANG: Duration = Duration::from_secs(60);
 #[test]
 #[ignore = "requires Docker"]
 fn s3_store_round_trips_an_object() {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let network = format!("spate-test-support-{}-{nanos}", std::process::id());
+    let network = docker_name("spate-test-support");
     let s3_store = S3Store::start(Some(&network)).expect("start the S3 store");
     let lane = Store::selected().unwrap().lane();
     assert_eq!(s3_store.store().lane(), lane);

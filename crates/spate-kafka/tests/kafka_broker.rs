@@ -17,7 +17,9 @@ use spate_core::record::PartitionId;
 use spate_core::source::{Source, SourceCtx, SourceEvent, SourceLane, SourceMetricsCtx};
 use spate_kafka::{KafkaSource, KafkaSourceConfig};
 use spate_test::HANG;
-use spate_test_support::{Broker, CLUSTER_NODES, KafkaBroker, KafkaCluster, SingleBroker};
+use spate_test_support::{
+    Broker, CLUSTER_NODES, KafkaBroker, KafkaCluster, SingleBroker, docker_name,
+};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -823,8 +825,8 @@ fn real_broker_a_source_reads_below_a_commit_the_leader_answers_lower() {
 #[test]
 #[ignore = "requires Docker"]
 fn real_broker_an_error_source_starts_at_its_commit_after_a_clean_leader_move() {
-    let cluster = KafkaCluster::start(&spate_test::unique_name("leader-move"))
-        .unwrap_or_else(|e| panic!("{e}"));
+    let cluster =
+        KafkaCluster::start(&docker_name("leader-move")).unwrap_or_else(|e| panic!("{e}"));
     cluster
         .await_brokers(Duration::from_secs(120))
         .unwrap_or_else(|e| panic!("{e}"));
@@ -895,8 +897,7 @@ fn real_broker_an_error_source_starts_at_its_commit_after_a_clean_leader_move() 
 #[ignore = "requires Docker"]
 fn real_broker_a_leadership_transfer_moves_the_leader() {
     const ONE_REPLICA: &str = "orders-one-replica";
-    let cluster =
-        KafkaCluster::start(&spate_test::unique_name("transfer")).unwrap_or_else(|e| panic!("{e}"));
+    let cluster = KafkaCluster::start(&docker_name("transfer")).unwrap_or_else(|e| panic!("{e}"));
     cluster
         .await_brokers(Duration::from_secs(120))
         .unwrap_or_else(|e| panic!("{e}"));

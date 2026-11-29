@@ -40,8 +40,8 @@ use spate::sink::{KeyHashRouter, QueueSection};
 use spate_test::{HANG, LogCapture, PipelineRun, metric_series, metric_value};
 use spate_test_support::{
     CLUSTER_NODES, KafkaBroker, KafkaCluster, PartitionState, RegistryStub, SingleBroker,
-    admin_addr, committed_offsets, consumer, container_image, create_topics, high_watermark,
-    high_watermark_once, http, producer, ready, send, topic_partitions_once,
+    admin_addr, committed_offsets, consumer, container_image, create_topics, docker_name,
+    high_watermark, high_watermark_once, http, producer, ready, send, topic_partitions_once,
     transactional_producer,
 };
 use std::net::SocketAddr;
@@ -118,8 +118,8 @@ impl Harness {
     /// turned off, with rpk's output. On a panic while the cluster runs, the
     /// cluster also writes each node's state, health and log tail to stderr.
     pub fn start_cluster() -> Self {
-        let cluster = KafkaCluster::start(&spate_test::unique_name("e2e-kafka"))
-            .unwrap_or_else(|e| panic!("{e}"));
+        let cluster =
+            KafkaCluster::start(&docker_name("e2e-kafka")).unwrap_or_else(|e| panic!("{e}"));
         let brokers = cluster.bootstrap().to_owned();
         cluster
             .await_brokers(Duration::from_secs(120))

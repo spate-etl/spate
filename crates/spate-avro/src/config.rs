@@ -417,7 +417,7 @@ impl AvroDeserializerBuilder {
         config: AvroDeserializerConfig,
         io: &tokio::runtime::Handle,
     ) -> Result<AvroDeserializerBuilder, ConfigError> {
-        Self::new_on(&config, io, SyncClock::system())
+        Self::construct(&config, io, SyncClock::system())
     }
 
     /// Build from the pipeline's `deserializer` component section.
@@ -451,10 +451,10 @@ impl AvroDeserializerBuilder {
         io: &tokio::runtime::Handle,
         clock: spate_core::clock::SharedClock,
     ) -> Result<AvroDeserializerBuilder, ConfigError> {
-        Self::new_on(&config, io, SyncClock::new(clock))
+        Self::construct(&config, io, SyncClock::new(clock))
     }
 
-    fn new_on(
+    fn construct(
         config: &AvroDeserializerConfig,
         io: &tokio::runtime::Handle,
         clock: SyncClock,

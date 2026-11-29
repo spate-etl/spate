@@ -46,7 +46,7 @@ fn start(visibility: Duration) -> (SqsFeed, Arc<ScriptedQueue>) {
 /// [`start`] with every deadline in the feed on `clock`.
 fn start_on_clock(visibility: Duration, clock: &Arc<TestClock>) -> (SqsFeed, Arc<ScriptedQueue>) {
     let queue = Arc::new(ScriptedQueue::default());
-    let feed = SqsFeed::start_on(
+    let feed = SqsFeed::start_on_clock(
         Arc::clone(&queue) as Arc<dyn Queue>,
         Arc::clone(&queue) as Arc<dyn startup::QueueAttributes>,
         DEAD_URL.to_owned(),
@@ -662,7 +662,7 @@ fn start_gated_clocked(visibility: Duration) -> (SqsFeed, Arc<Gated>, Arc<TestCl
         clock: Some(Arc::clone(&clock) as SharedClock),
         ..Gated::default()
     });
-    let feed = SqsFeed::start_on(
+    let feed = SqsFeed::start_on_clock(
         Arc::clone(&queue) as Arc<dyn Queue>,
         Arc::new(ScriptedQueue::default()),
         DEAD_URL.to_owned(),

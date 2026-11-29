@@ -602,7 +602,7 @@ impl SqsFeed {
         config: &SqsFeedConfig,
         io: &tokio::runtime::Handle,
     ) -> SqsFeed {
-        Self::start_on(
+        Self::start_on_clock(
             queue,
             attributes,
             dead_letter_url,
@@ -616,7 +616,7 @@ impl SqsFeed {
     ///
     /// A test clock drives only a feed over a test double: the SDK times its
     /// own calls on tokio time.
-    fn start_on(
+    fn start_on_clock(
         queue: Arc<dyn Queue>,
         attributes: Arc<dyn QueueAttributes>,
         dead_letter_url: String,

@@ -83,6 +83,8 @@ impl DatagenSource {
     }
 
     /// Test seam: time the lanes' rate gates on `clock`.
+    ///
+    /// Behind `cfg(test)`, because only this crate's unit tests use it.
     #[cfg(test)]
     #[must_use]
     pub(crate) fn with_clock(mut self, clock: spate_core::clock::SharedClock) -> DatagenSource {

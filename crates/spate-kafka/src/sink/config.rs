@@ -528,7 +528,7 @@ impl KafkaSink {
     /// certificate, or when librdkafka refuses to create the producer or the
     /// probe producer.
     pub fn new(cfg: KafkaSinkConfig) -> Result<KafkaSink, ConfigError> {
-        build_on(
+        construct(
             cfg,
             &SectionPath::sink(COMPONENT_TYPE),
             SyncClock::system(),
@@ -555,7 +555,7 @@ impl KafkaSink {
     /// [`new`](Self::new). Every error starts at the section's
     /// [`path`](ComponentConfig::path).
     pub fn from_component_config(section: &ComponentConfig) -> Result<KafkaSink, ConfigError> {
-        build_on(
+        construct(
             KafkaSinkConfig::from_component_config(section)?,
             &section.path(),
             SyncClock::system(),
@@ -578,7 +578,7 @@ impl KafkaSink {
         clock: spate_core::clock::SharedClock,
         io_clock: IoSharedClock,
     ) -> Result<KafkaSink, ConfigError> {
-        build_on(
+        construct(
             cfg,
             &SectionPath::sink(COMPONENT_TYPE),
             SyncClock::new(clock),
@@ -587,7 +587,7 @@ impl KafkaSink {
     }
 }
 
-fn build_on(
+fn construct(
     cfg: KafkaSinkConfig,
     at: &SectionPath,
     clock: SyncClock,

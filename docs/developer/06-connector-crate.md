@@ -438,10 +438,13 @@ Give a clock on the tokio runtime through `with_io_clock`, which takes a `spate_
 
 A constructor that reads the clock while it builds cannot take it from a setter.
 Name that seam for the constructor it extends plus `_on_clock`, or `_on_clocks` when it takes both clocks, as `KafkaSink::new_on_clocks` does.
+The type of its clock parameter says which clock an `_on_clock` seam takes.
 
-**Why:** a reader then knows from the name which clock a seam takes, and the tests of every connector inject a clock the same way.
+**Why:** a reader then finds every clock seam by its name, and the tests of every connector inject a clock the same way.
 
-**Follow:** `KafkaSource::with_clock`, `S3Source::with_io_clock` and `KafkaFeed::connect_without_config_checks_on_clock`.
+**Follow:** `KafkaSource::with_clock` in [`crates/spate-kafka/src/source.rs`](repo:crates/spate-kafka/src/source.rs), `S3Source::with_io_clock` in [`crates/spate-s3/src/source.rs`](repo:crates/spate-s3/src/source.rs), and `KafkaFeed::connect_without_config_checks_on_clock` in [`crates/spate-kafka/src/feed/mod.rs`](repo:crates/spate-kafka/src/feed/mod.rs).
+
+**Checked by:** review.
 
 ### Declare each test target and its features
 

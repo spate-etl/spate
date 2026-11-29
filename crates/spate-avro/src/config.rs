@@ -398,7 +398,7 @@ pub struct AvroDeserializerBuilder {
 impl AvroDeserializerBuilder {
     /// Build from a config.
     ///
-    /// `runtime` hosts the registry fetcher task and the startup pre-warm
+    /// `io` hosts the registry fetcher task and the startup pre-warm
     /// (Confluent mode); pass the pipeline's I/O runtime handle. In
     /// `confluent` mode this reads `registry.tls.root_ca`, and on Linux and
     /// other non-Apple Unix the system trust store. Unlike the JSON builder,
@@ -415,9 +415,9 @@ impl AvroDeserializerBuilder {
     /// `registry.tls.root_ca` holds a usable certificate.
     pub fn new(
         config: AvroDeserializerConfig,
-        runtime: &tokio::runtime::Handle,
+        io: &tokio::runtime::Handle,
     ) -> Result<AvroDeserializerBuilder, ConfigError> {
-        Self::new_on(&config, runtime, SyncClock::system())
+        Self::construct(&config, io, SyncClock::system())
     }
 
     /// Build from the pipeline's `deserializer` component section.
@@ -428,16 +428,15 @@ impl AvroDeserializerBuilder {
     /// [`new`](Self::new).
     pub fn from_component_config(
         section: &ComponentConfig,
-        runtime: &tokio::runtime::Handle,
+        io: &tokio::runtime::Handle,
     ) -> Result<AvroDeserializerBuilder, ConfigError> {
-        Self::new(
-            AvroDeserializerConfig::from_component_config(section)?,
-            runtime,
-        )
+        Self::new(AvroDeserializerConfig::from_component_config(section)?, io)
     }
 
     /// Test seam: time the negative cache, the fetch backoff and the
     /// unknown-id warning's rate limit on `clock`.
+    ///
+    /// A constructor, because the fetcher it spawns holds `clock`.
     ///
     /// Behind the off-by-default `testing` feature, outside the semver
     /// surface.
@@ -447,17 +446,17 @@ impl AvroDeserializerBuilder {
     /// As [`new`](Self::new).
     #[cfg(feature = "testing")]
     #[doc(hidden)]
-    pub fn new_with_clock(
+    pub fn new_on_clock(
         config: AvroDeserializerConfig,
-        runtime: &tokio::runtime::Handle,
+        io: &tokio::runtime::Handle,
         clock: spate_core::clock::SharedClock,
     ) -> Result<AvroDeserializerBuilder, ConfigError> {
-        Self::new_on(&config, runtime, SyncClock::new(clock))
+        Self::construct(&config, io, SyncClock::new(clock))
     }
 
-    fn new_on(
+    fn construct(
         config: &AvroDeserializerConfig,
-        runtime: &tokio::runtime::Handle,
+        io: &tokio::runtime::Handle,
         clock: SyncClock,
     ) -> Result<AvroDeserializerBuilder, ConfigError> {
         let checked = config.checked()?;
@@ -492,7 +491,7 @@ impl AvroDeserializerBuilder {
                     Arc::clone(&rejection),
                     config.negative_cache_ttl,
                     clock,
-                    runtime,
+                    io,
                 );
                 if !config.prewarm_subjects.is_empty() {
                     let subjects = config.prewarm_subjects.clone();
@@ -502,7 +501,7 @@ impl AvroDeserializerBuilder {
                             .await;
                     };
                     // Detached: the pre-warm ends once it has walked the subject list.
-                    spate_core::task::spawn_on("avro-registry-prewarm", prewarm, runtime).detach();
+                    spate_core::task::spawn_on("avro-registry-prewarm", prewarm, io).detach();
                 }
                 SchemaSourceMode::Confluent {
                     registry: handle,

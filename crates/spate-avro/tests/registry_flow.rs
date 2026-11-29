@@ -56,7 +56,7 @@ fn builder_on(
     ttl: Duration,
     clock: &Arc<TestClock>,
 ) -> AvroDeserializerBuilder {
-    AvroDeserializerBuilder::new_with_clock(
+    AvroDeserializerBuilder::new_on_clock(
         settings(addr, ttl),
         &tokio::runtime::Handle::current(),
         Arc::clone(clock) as _,
@@ -410,7 +410,7 @@ async fn no_refetch_while_the_backoff_holds() {
         inner: Arc::clone(&test_clock),
         reads: AtomicUsize::new(0),
     });
-    let builder = AvroDeserializerBuilder::new_with_clock(
+    let builder = AvroDeserializerBuilder::new_on_clock(
         settings(addr, Duration::from_secs(30)),
         &tokio::runtime::Handle::current(),
         Arc::clone(&clock) as _,
@@ -486,7 +486,7 @@ async fn a_transient_failure_is_stamped_on_the_deserializers_clock() {
         inner: Arc::clone(&test_clock),
         reads: AtomicUsize::new(0),
     });
-    let builder = AvroDeserializerBuilder::new_with_clock(
+    let builder = AvroDeserializerBuilder::new_on_clock(
         settings(addr, Duration::from_secs(30)),
         &tokio::runtime::Handle::current(),
         Arc::clone(&clock) as _,

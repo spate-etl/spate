@@ -340,7 +340,7 @@ fn stalled_report() -> ExitReport {
             &file_source(&data, ""),
             &section,
             |_| {},
-            move |source| source.with_clock(clock),
+            move |source| source.with_io_clock(clock),
             CHECKPOINT,
             None,
         )

@@ -60,7 +60,7 @@ use crate::metrics::S3SourceMetrics;
 use crate::split::Packing;
 use crate::unit::{Cursor, Decoded, Origin, Part, Scope, decode, re_enqueue_body};
 use spate_core::checkpoint::AckIssuer;
-use spate_core::clock::tokio::Clock;
+use spate_core::clock::tokio::SharedClock;
 use spate_core::error::SourceError;
 use spate_core::feed::{
     Confirmation, Delivery, Feed, FeedError, FeedErrorKind, FeedPark, FeedWaker, Receipt, Unit,
@@ -91,7 +91,7 @@ pub(crate) struct LaneParts {
     pub(crate) store: Arc<dyn object_store::ObjectStore>,
     pub(crate) handle: tokio::runtime::Handle,
     /// Times each lane's receive deadline.
-    pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) clock: SharedClock,
     pub(crate) issuer: AckIssuer,
     pub(crate) make_framer: FramerFactory,
     /// Which whole objects are read in ranges, and which ranged units the
@@ -1063,7 +1063,7 @@ mod tests {
     use crate::lane_ctx::PoisonKind;
     use crate::split::{DescriptorObject, SplitDescriptor};
     use spate_core::checkpoint::Checkpointer;
-    use spate_core::clock::tokio::{Clock, SystemClock, TestClock};
+    use spate_core::clock::tokio::{SystemClock, TestClock};
     use spate_core::feed::{Confirmation, Unit};
     use spate_core::metrics::{Meter, render_local};
     use spate_core::source::SourceLane as _;
@@ -1419,7 +1419,7 @@ mod tests {
                 location,
                 window: Duration::from_secs(60),
             },
-            Arc::clone(&clock) as Arc<dyn Clock>,
+            Arc::clone(&clock) as SharedClock,
             io.handle().clone(),
             spate_core::source::StopSignal::default(),
         );

@@ -12,7 +12,7 @@ use crate::admin::HealthState;
 use crate::backoff::Backoff;
 use crate::backpressure::{BackpressureParams, InflightBudget, Transition, WatermarkController};
 use crate::checkpoint::{AckRef, AdvanceCounter};
-use crate::clock::{Clock, Stopwatch, SystemClock};
+use crate::clock::{Clock, SharedClock, Stopwatch, SystemClock};
 use crate::config::{BackpressureSection, CheckpointSection};
 use crate::error::{ErrorClass, FatalError};
 use crate::hash::FastMap;
@@ -120,9 +120,9 @@ pub(crate) struct DriverContext<L> {
     /// cannot defer shutdown to the barrier timeout.
     pub shutdown: Arc<AtomicBool>,
     /// Drives the idle flush.
-    pub clock: Arc<dyn Clock + Send + Sync>,
+    pub clock: SharedClock,
     /// Reads the drain deadlines, which the stop path cuts on this clock.
-    pub stop_clock: Arc<dyn Clock + Send + Sync>,
+    pub stop_clock: SharedClock,
 }
 
 /// The ends of a [`DriverContext::detached`] thread that its caller drives.

@@ -24,7 +24,7 @@ use crate::unit_reader::{LaneParts, UNITS_HELD, UnitReader};
 use futures_util::FutureExt as _;
 use object_store::aws::{AmazonS3, AmazonS3Builder, AmazonS3ConfigKey};
 use object_store::{ClientConfigKey, ObjectStore, ObjectStoreScheme};
-use spate_core::clock::tokio::{Clock, SystemClock};
+use spate_core::clock::tokio::{SharedClock, SystemClock};
 use spate_core::config::{ComponentConfig, ConfigError, FeedSection};
 use spate_core::error::SourceError;
 use spate_core::feed::{DEFAULT_ATTEMPT_CAP, DepthOf, Feed, FeedOrigin, memory};
@@ -79,7 +79,7 @@ pub struct S3Source {
     location_store: Option<Arc<dyn ObjectStore>>,
     /// Times the wait for the job fingerprint, the end check and the lanes'
     /// receive deadline.
-    clock: Arc<dyn Clock>,
+    clock: SharedClock,
     /// The `feed:` section's settling window, or its default.
     settling_window: Duration,
     /// Whether `open` runs a lister into the feed: on the in-process feed,
@@ -274,7 +274,7 @@ impl S3Source {
     #[cfg(feature = "testing")]
     #[doc(hidden)]
     #[must_use]
-    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> S3Source {
+    pub fn with_io_clock(mut self, clock: SharedClock) -> S3Source {
         self.clock = clock;
         self
     }

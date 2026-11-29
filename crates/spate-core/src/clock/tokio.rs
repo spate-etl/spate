@@ -33,6 +33,12 @@ pub trait Clock: Send + Sync + std::fmt::Debug {
     fn sleep_until(&self, deadline: Instant) -> Sleep;
 }
 
+/// A clock shared by the types that hold one.
+///
+/// `RefUnwindSafe`, so a public type holding it stays `UnwindSafe` and
+/// `RefUnwindSafe`.
+pub type SharedClock = std::sync::Arc<dyn Clock + std::panic::RefUnwindSafe>;
+
 /// The production clock, on the runtime's tokio time.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct SystemClock;

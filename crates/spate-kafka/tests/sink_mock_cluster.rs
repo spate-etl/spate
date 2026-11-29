@@ -20,7 +20,9 @@ use support::Raw as _;
 
 use rdkafka::types::RDKafkaRespErr;
 use spate_core::clock::SystemClock;
-use spate_core::clock::tokio::{Clock as IoClock, Sleep, TestClock as IoTestClock};
+use spate_core::clock::tokio::{
+    Clock as IoClock, SharedClock as IoSharedClock, Sleep, TestClock as IoTestClock,
+};
 use spate_core::config::PipelineConfig;
 use spate_core::deser::Owned;
 use spate_core::error::{ErrorClass, SinkError};
@@ -32,7 +34,6 @@ use spate_kafka::{KafkaEncoder, KafkaMessage, KafkaSink, KafkaSinkConfig, Messag
 use spate_test::{
     HANG, PipelineRun, memory_source, metric_series, passthrough_runtime, unique_name, wait_until,
 };
-use std::panic::RefUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -504,7 +505,7 @@ impl IoClock for CountingClock {
 const DELIVERY_GRACE: Duration = Duration::from_secs(5);
 
 /// A sink whose writer runs its deadlines on `io_clock`.
-fn sink_on(brokers: &str, extra: &str, io_clock: Arc<dyn IoClock + RefUnwindSafe>) -> KafkaSink {
+fn sink_on(brokers: &str, extra: &str, io_clock: IoSharedClock) -> KafkaSink {
     KafkaSink::new_on_clocks(sink_config(brokers, extra), Arc::new(SystemClock), io_clock)
         .expect("sink build")
 }

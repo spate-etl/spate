@@ -1274,7 +1274,7 @@ fn a_notification_outside_the_urls_prefix_is_failed_back() {
     stop(&l);
 }
 
-/// Pins that the clock `with_clock` sets times the lanes' receive deadline:
+/// Pins that the clock `with_io_clock` sets times the lanes' receive deadline:
 /// a live lane whose object read is held waits on that clock for the
 /// driver's poll timeout, and the run stops by moving it.
 #[test]
@@ -1303,7 +1303,7 @@ fn the_lane_clock_reaches_the_lanes() {
             source
                 .with_store(held_store)
                 .with_feed(feed)
-                .with_clock(lane_clock)
+                .with_io_clock(lane_clock)
         },
     );
 

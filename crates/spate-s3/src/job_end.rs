@@ -14,7 +14,7 @@
 
 use crate::location::{Location, read_end};
 use object_store::ObjectStore;
-use spate_core::clock::tokio::Clock;
+use spate_core::clock::tokio::SharedClock;
 use spate_core::error::{ErrorClass, SourceError};
 use spate_core::feed::{
     DepthOf, DepthReading, EndAction, EndCheck, EndOutcome, Feed, FeedWaker, MarkerRead,
@@ -49,7 +49,7 @@ pub(crate) struct JobEnd {
     /// location or a seeded feed, after the lister has finished on a solo
     /// run.
     check: Option<EndCheck>,
-    clock: Arc<dyn Clock>,
+    clock: SharedClock,
     handle: tokio::runtime::Handle,
     stop: StopSignal,
     /// Signalled when a marker read finishes, so the reader's park ends.
@@ -71,7 +71,7 @@ pub(crate) struct JobEnd {
 impl JobEnd {
     pub(crate) fn new(
         finish: Finish,
-        clock: Arc<dyn Clock>,
+        clock: SharedClock,
         handle: tokio::runtime::Handle,
         stop: StopSignal,
     ) -> JobEnd {

@@ -46,13 +46,13 @@ fn start(visibility: Duration) -> (SqsFeed, Arc<ScriptedQueue>) {
 /// [`start`] with every deadline in the feed on `clock`.
 fn start_on_clock(visibility: Duration, clock: &Arc<TestClock>) -> (SqsFeed, Arc<ScriptedQueue>) {
     let queue = Arc::new(ScriptedQueue::default());
-    let feed = SqsFeed::start_on(
+    let feed = SqsFeed::start_on_clock(
         Arc::clone(&queue) as Arc<dyn Queue>,
         Arc::clone(&queue) as Arc<dyn startup::QueueAttributes>,
         DEAD_URL.to_owned(),
         &config(visibility),
         &tokio::runtime::Handle::current(),
-        Arc::clone(clock) as Arc<dyn Clock>,
+        Arc::clone(clock) as SharedClock,
     );
     (feed, queue)
 }
@@ -532,7 +532,7 @@ struct Gated {
     deletes_at: Mutex<Vec<Instant>>,
     /// Stamps calls and bounds held ones on this clock when set, and on
     /// tokio time otherwise.
-    clock: Option<Arc<dyn Clock>>,
+    clock: Option<SharedClock>,
 }
 
 impl Gated {
@@ -659,16 +659,16 @@ fn start_gated(visibility: Duration) -> (SqsFeed, Arc<Gated>) {
 fn start_gated_clocked(visibility: Duration) -> (SqsFeed, Arc<Gated>, Arc<TestClock>) {
     let clock = TestClock::frozen();
     let queue = Arc::new(Gated {
-        clock: Some(Arc::clone(&clock) as Arc<dyn Clock>),
+        clock: Some(Arc::clone(&clock) as SharedClock),
         ..Gated::default()
     });
-    let feed = SqsFeed::start_on(
+    let feed = SqsFeed::start_on_clock(
         Arc::clone(&queue) as Arc<dyn Queue>,
         Arc::new(ScriptedQueue::default()),
         DEAD_URL.to_owned(),
         &config(visibility),
         &tokio::runtime::Handle::current(),
-        Arc::clone(&clock) as Arc<dyn Clock>,
+        Arc::clone(&clock) as SharedClock,
     );
     (feed, queue, clock)
 }

@@ -10,7 +10,7 @@ use super::{DriverEvent, ExitState, PauseCause, ThreadControl};
 use crate::admin::HealthState;
 use crate::backpressure::InflightBudget;
 use crate::checkpoint::Checkpointer;
-use crate::clock::{Clock, Stopwatch, SystemClock};
+use crate::clock::{Clock, SharedClock, Stopwatch, SystemClock};
 use crate::error::{ErrorClass, FatalError};
 use crate::feed::STOP_RESERVE;
 use crate::hash::{FastMap, FastSet};
@@ -79,9 +79,9 @@ pub(crate) struct ControllerContext<S: Source> {
     /// blocked batch once it is set.
     pub shutdown: Arc<AtomicBool>,
     /// The clock a stop's reserve and deadlines are read on.
-    pub stop_clock: Arc<dyn Clock + Send + Sync>,
+    pub stop_clock: SharedClock,
     /// The clock the commit tick and the fast-commit window are read on.
-    pub clock: Arc<dyn Clock + Send + Sync>,
+    pub clock: SharedClock,
     /// [`CLOSE_SHARE`] when the pipeline's feed hands back, else zero.
     pub close_share: Duration,
     pub health: Arc<HealthState>,

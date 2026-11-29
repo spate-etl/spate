@@ -472,14 +472,14 @@ fn settle(
     }
 }
 
-/// Spawn the fetcher task on `handle` and return the requester side.
+/// Spawn the fetcher task on `io` and return the requester side.
 pub(crate) fn spawn_fetcher(
     http: reqwest::Client,
     endpoint: Arc<Endpoint>,
     rejection: Rejection,
     negative_cache_ttl: Duration,
     clock: SyncClock,
-    runtime: &tokio::runtime::Handle,
+    io: &tokio::runtime::Handle,
 ) -> RegistryHandle {
     let cache = Arc::new(SchemaCache::new(negative_cache_ttl, clock.clone()));
     let (tx, mut rx) = mpsc::channel::<u32>(MAX_PENDING);
@@ -563,7 +563,7 @@ pub(crate) fn spawn_fetcher(
     };
     // Detached: every deserializer holds a clone of the `RegistryHandle`, so
     // no one clone can own the task. It ends when the last sender drops.
-    spate_core::task::spawn_on("avro-registry-fetcher", fetcher, runtime).detach();
+    spate_core::task::spawn_on("avro-registry-fetcher", fetcher, io).detach();
     RegistryHandle {
         tx,
         pending,

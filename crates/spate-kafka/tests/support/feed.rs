@@ -215,7 +215,7 @@ pub(crate) fn launch_on(
     let clock = Arc::clone(clock);
     launch_customized(
         move |section, io| {
-            KafkaFeed::connect_without_config_checks_on(
+            KafkaFeed::connect_without_config_checks_on_clock(
                 spate_kafka::KafkaFeedConfig::from_section(section).unwrap(),
                 io,
                 clock,
@@ -463,7 +463,7 @@ pub(crate) fn direct_on(clock: &Arc<FeedClock>, yaml: &str) -> Direct {
     let clock = Arc::clone(clock);
     direct_with(
         move |section, io| {
-            KafkaFeed::connect_without_config_checks_on(
+            KafkaFeed::connect_without_config_checks_on_clock(
                 spate_kafka::KafkaFeedConfig::from_section(section).unwrap(),
                 io,
                 clock,
@@ -760,7 +760,7 @@ pub(crate) fn launch_bounded_with(
         &source,
         section_yaml,
         pre,
-        move |s| s.with_clock(clock),
+        move |s| s.with_io_clock(clock),
         CHECKPOINT,
         None,
     )

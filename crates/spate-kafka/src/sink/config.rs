@@ -40,13 +40,12 @@ use bytesize::ByteSize;
 use rdkafka::producer::ThreadedProducer;
 use serde::Deserialize;
 use spate_core::clock::SyncClock;
-use spate_core::clock::tokio::{Clock as IoClock, SystemClock as IoSystemClock};
+use spate_core::clock::tokio::{SharedClock as IoSharedClock, SystemClock as IoSystemClock};
 use spate_core::config::{ComponentConfig, ConfigError, SectionPath, redact};
 use spate_core::deser::{Owned, RecFamily};
 use spate_core::sink::{SinkBundle, SinkParts, SinkPoolConfig, SinkProbeFn, endpoint_probe};
 use spate_core::tls::TlsSection;
 use std::collections::BTreeMap;
-use std::panic::RefUnwindSafe;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -529,7 +528,7 @@ impl KafkaSink {
     /// certificate, or when librdkafka refuses to create the producer or the
     /// probe producer.
     pub fn new(cfg: KafkaSinkConfig) -> Result<KafkaSink, ConfigError> {
-        build_on(
+        construct(
             cfg,
             &SectionPath::sink(COMPONENT_TYPE),
             SyncClock::system(),
@@ -556,7 +555,7 @@ impl KafkaSink {
     /// [`new`](Self::new). Every error starts at the section's
     /// [`path`](ComponentConfig::path).
     pub fn from_component_config(section: &ComponentConfig) -> Result<KafkaSink, ConfigError> {
-        build_on(
+        construct(
             KafkaSinkConfig::from_component_config(section)?,
             &section.path(),
             SyncClock::system(),
@@ -566,7 +565,8 @@ impl KafkaSink {
 
     /// [`new`](Self::new) with the clocks the sink reads: `clock` stamps and
     /// ages a broker's rejection, and `io_clock` runs the writer's send and
-    /// report deadlines.
+    /// report deadlines. A constructor, because the producer takes `clock`
+    /// when it is created.
     ///
     /// # Errors
     ///
@@ -576,9 +576,9 @@ impl KafkaSink {
     pub fn new_on_clocks(
         cfg: KafkaSinkConfig,
         clock: spate_core::clock::SharedClock,
-        io_clock: Arc<dyn IoClock + RefUnwindSafe>,
+        io_clock: IoSharedClock,
     ) -> Result<KafkaSink, ConfigError> {
-        build_on(
+        construct(
             cfg,
             &SectionPath::sink(COMPONENT_TYPE),
             SyncClock::new(clock),
@@ -587,11 +587,11 @@ impl KafkaSink {
     }
 }
 
-fn build_on(
+fn construct(
     cfg: KafkaSinkConfig,
     at: &SectionPath,
     clock: SyncClock,
-    io_clock: Arc<dyn IoClock + RefUnwindSafe>,
+    io_clock: IoSharedClock,
 ) -> Result<KafkaSink, ConfigError> {
     cfg.validate_at(at)?;
     crate::security::warn_sasl_plaintext(&cfg.rdkafka, at);

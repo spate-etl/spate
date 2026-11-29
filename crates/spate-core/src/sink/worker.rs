@@ -18,7 +18,7 @@ use crate::backpressure::InflightBudget;
 use crate::checkpoint::AckSet;
 use crate::clock::Clock as _;
 use crate::clock::deadline_after;
-use crate::clock::tokio::{Clock, Sleep, Stopwatch, before};
+use crate::clock::tokio::{Clock, SharedClock, Sleep, Stopwatch, before};
 use crate::error::ErrorClass;
 use crate::hash::FastMap;
 use crate::metrics::{AttemptOutcome, FlushReason, SinkShardMetrics};
@@ -190,7 +190,7 @@ pub(crate) struct ShardWorker<W: ShardWriter> {
     /// retry jitter is drawn from with the shard and the sequence number.
     pub(crate) seed_base: u64,
     /// Every timer and timestamp the worker and its write tasks take.
-    pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) clock: SharedClock,
 }
 
 /// Worker-loop state that outcome handling needs together.

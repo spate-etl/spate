@@ -383,9 +383,7 @@ impl Shared {
     fn set_fatal(&self, e: &CallError) {
         let (error, first, sending, queued, close) = {
             let mut st = self.lock();
-            let (error, first) = st
-                .signal
-                .latch(FeedError::new(FeedErrorKind::Fatal, e.message.as_str()));
+            let (error, first) = st.signal.latch(e.feed_error(FeedErrorKind::Fatal));
             (
                 error,
                 first,
@@ -395,19 +393,17 @@ impl Shared {
             )
         };
         if first {
-            tracing::error!(error = %error.reason(), "the SQS feed stopped");
+            tracing::error!(error = %spate_core::error::chain(&error), "the SQS feed stopped");
         }
         if let Some(close) = close {
             close.reject(error.clone());
         }
         let unknown = FeedError::new(
             FeedErrorKind::Retryable,
-            format!(
-                "the feed stopped while the unit was being sent, so SQS may or may not \
-                 have stored it: {}",
-                error.reason()
-            ),
-        );
+            "the feed stopped while the unit was being sent, so SQS may or may not have \
+             stored it",
+        )
+        .with_source(error.clone());
         for p in sending {
             p.confirmer.reject(unknown.clone());
         }
@@ -936,8 +932,9 @@ impl Feed for SqsFeed {
                         ErrorClass::Retryable => FeedErrorKind::Retryable,
                         _ => FeedErrorKind::Fatal,
                     },
-                    format!("reading the counts of {what}: {}", e.message),
-                )),
+                    format!("reading the counts of {what}"),
+                )
+                .with_source(e)),
             };
             reporter.report(outcome);
             // The source checks a reading only when it polls, so the answer
@@ -1218,12 +1215,11 @@ async fn receive_task(shared: Arc<Shared>) {
                 return;
             }
             Err(e) => {
-                tracing::warn!(error = %e.message, "receiving from SQS failed; retrying");
+                tracing::warn!(error = %spate_core::error::chain(&e), "receiving from SQS failed; retrying");
                 {
                     let mut st = shared.lock();
                     ended(&mut st);
-                    st.signal
-                        .fail_soon(FeedError::new(FeedErrorKind::Retryable, e.message));
+                    st.signal.fail_soon(e.feed_error(FeedErrorKind::Retryable));
                 }
                 shared.progress.notify_one();
                 // Real time: it paces retries and no deadline reads it.
@@ -1446,7 +1442,7 @@ async fn extend_chunk(
             Extended::Done
         }
         Err(e) => {
-            tracing::warn!(error = %e.message, "extending held units failed");
+            tracing::warn!(error = %spate_core::error::chain(&e), "extending held units failed");
             // With a period or less left, the next tick comes too late.
             // Otherwise the units are marked again, so the next tick tries
             // them with a fresh extension.
@@ -1558,7 +1554,7 @@ async fn send_hand_backs(shared: &Shared) -> Result<(), ()> {
                     let answer = call.await;
                     if let Err(e) = &answer {
                         *last_error.lock().unwrap_or_else(PoisonError::into_inner) =
-                            Some(e.message.clone());
+                            Some(spate_core::error::chain(e));
                     }
                     answer
                 }
@@ -1780,7 +1776,7 @@ where
                 let now = shared.now();
                 let limit = until(oldest, bound);
                 let Some(at) = retry_at(now, backoff.next_delay(), limit) else {
-                    tracing::debug!(error = %e.message, "dropping a batch {doing} units past its deadline");
+                    tracing::debug!(error = %spate_core::error::chain(&e), "dropping a batch {doing} units past its deadline");
                     // A close's bound reports its own drops.
                     if settling == Settling::Fail && limit == oldest {
                         shared.count(|m| m.dropped_fails(chunk.len() as u64));
@@ -1886,18 +1882,16 @@ async fn publish_batch(shared: &Shared, entries: Vec<SendEntry>) -> Result<(), (
             }
             Err(e) if e.class != ErrorClass::Retryable => {
                 let error = if e.batch_shape {
-                    FeedError::new(FeedErrorKind::Refused, e.message.clone())
+                    e.feed_error(FeedErrorKind::Refused)
                 } else if retried {
                     FeedError::new(
                         FeedErrorKind::Retryable,
-                        format!(
-                            "an earlier send of the unit failed, so SQS may or may not \
-                             have stored it: {}",
-                            e.message
-                        ),
+                        "an earlier send of the unit failed, so SQS may or may not have \
+                         stored it",
                     )
+                    .with_source(e.clone())
                 } else {
-                    FeedError::new(FeedErrorKind::Fatal, e.message.clone())
+                    e.feed_error(FeedErrorKind::Fatal)
                 };
                 let batch = std::mem::take(&mut shared.lock().sending);
                 for p in batch {
@@ -1907,7 +1901,7 @@ async fn publish_batch(shared: &Shared, entries: Vec<SendEntry>) -> Result<(), (
                 return Err(());
             }
             Err(e) => {
-                tracing::warn!(error = %e.message, "publishing to SQS failed; retrying");
+                tracing::warn!(error = %spate_core::error::chain(&e), "publishing to SQS failed; retrying");
                 retried = true;
                 // Real time: it paces retries and no deadline reads it.
                 tokio::time::sleep(backoff.next_delay()).await;

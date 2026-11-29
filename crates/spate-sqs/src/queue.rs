@@ -5,7 +5,7 @@
 //! stands in for SQS.
 
 use crate::client;
-use crate::error::{CallError, call_error};
+use crate::error::{CallError, ClientError, call_error};
 use crate::startup::QueueAttributes;
 use aws_sdk_sqs::Client;
 use aws_sdk_sqs::config::retry::RetryConfig;
@@ -18,6 +18,7 @@ use spate_core::error::ErrorClass;
 use spate_core::hash::FastMap;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// The String message attribute that carries a unit's id.
@@ -141,7 +142,7 @@ impl SdkQueue {
             ))
             .send()
             .await
-            .map_err(|e| call_error("GetQueueAttributes", &e, self.root_ca_key))?;
+            .map_err(|e| call_error("GetQueueAttributes", e, self.root_ca_key))?;
         Ok(out
             .attributes()
             .into_iter()
@@ -166,7 +167,8 @@ fn built<T>(entry: Result<T, aws_sdk_sqs::error::BuildError>) -> Result<T, CallE
     entry.map_err(|e| CallError {
         class: ErrorClass::Fatal,
         batch_shape: true,
-        message: format!("building a batch entry: {e}"),
+        message: "building a batch entry".to_owned(),
+        source: Some(Arc::new(ClientError::new(e))),
     })
 }
 
@@ -213,7 +215,7 @@ impl Queue for SdkQueue {
                 .config_override(self.receive_timeouts.clone())
                 .send()
                 .await
-                .map_err(|e| call_error("ReceiveMessage", &e, self.root_ca_key))?;
+                .map_err(|e| call_error("ReceiveMessage", e, self.root_ca_key))?;
             Ok(out
                 .messages()
                 .iter()
@@ -268,7 +270,7 @@ impl Queue for SdkQueue {
                 )
                 .send()
                 .await
-                .map_err(|e| call_error("SendMessageBatch", &e, self.root_ca_key))?;
+                .map_err(|e| call_error("SendMessageBatch", e, self.root_ca_key))?;
             Ok(BatchOutcome {
                 successful: out.successful().iter().map(|s| s.id().to_owned()).collect(),
                 failed: failures(out.failed()),
@@ -303,7 +305,7 @@ impl Queue for SdkQueue {
             let out = call
                 .send()
                 .await
-                .map_err(|e| call_error("ChangeMessageVisibilityBatch", &e, self.root_ca_key))?;
+                .map_err(|e| call_error("ChangeMessageVisibilityBatch", e, self.root_ca_key))?;
             Ok(BatchOutcome {
                 successful: out.successful().iter().map(|s| s.id().to_owned()).collect(),
                 failed: failures(out.failed()),
@@ -337,7 +339,7 @@ impl Queue for SdkQueue {
             let out = call
                 .send()
                 .await
-                .map_err(|e| call_error("DeleteMessageBatch", &e, self.root_ca_key))?;
+                .map_err(|e| call_error("DeleteMessageBatch", e, self.root_ca_key))?;
             Ok(BatchOutcome {
                 successful: out.successful().iter().map(|s| s.id().to_owned()).collect(),
                 failed: failures(out.failed()),
@@ -349,6 +351,18 @@ impl Queue for SdkQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pins that a refused batch entry is a batch-shape failure carrying the
+    /// builder's error as its source.
+    #[test]
+    fn a_refused_entry_carries_the_builder_error() {
+        let refused = aws_sdk_sqs::error::BuildError::missing_field("id", "an entry needs one");
+        let e = built::<()>(Err(refused)).unwrap_err();
+        assert!(e.batch_shape && e.class == ErrorClass::Fatal, "{e:?}");
+        assert_eq!(e.message, "building a batch entry");
+        let shown = spate_core::error::chain(&e);
+        assert!(shown.contains("an entry needs one"), "{shown}");
+    }
     use crate::config::SqsFeedConfig;
     use crate::config::tests::{PARTITION_REGIONS, sdk_host};
     use crate::test_stub::{ScriptedCredentials, queue_with, sqs_stub};
@@ -465,13 +479,18 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(e.class, ErrorClass::Fatal, "{}", e.message);
-        assert!(
-            e.message.ends_with(
-                "invalid peer certificate: UnknownIssuer; add the issuing CA to the system \
-                 trust store or `tls.root_ca`"
-            ),
-            "{}",
-            e.message
+        assert_eq!(
+            e.message,
+            "SQS GetQueueAttributes; add the issuing CA to the system trust store or \
+             `tls.root_ca`"
+        );
+        let shown = spate_core::error::chain(&e);
+        assert_eq!(
+            shown
+                .matches("invalid peer certificate: UnknownIssuer")
+                .count(),
+            1,
+            "{shown}"
         );
     }
 
@@ -634,7 +653,8 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(e.class, ErrorClass::Retryable, "{}", e.message);
-        assert!(e.message.contains("no profile named ops"), "{}", e.message);
+        let shown = spate_core::error::chain(&e);
+        assert!(shown.contains("no profile named ops"), "{shown}");
     }
 
     /// Pins that a credentials load the TLS layer rejected fails the call
@@ -651,7 +671,8 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(e.class, ErrorClass::Fatal, "{}", e.message);
-        assert!(e.message.contains("UnknownIssuer"), "{}", e.message);
+        let shown = spate_core::error::chain(&e);
+        assert!(shown.contains("UnknownIssuer"), "{shown}");
     }
 
     /// Pins that a queue holding a finished credentials load nobody awaited

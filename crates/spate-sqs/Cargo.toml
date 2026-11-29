@@ -25,7 +25,7 @@ aws-smithy-http-client = { workspace = true }
 aws-types = { workspace = true }
 humantime-serde = { workspace = true }
 serde_json = { workspace = true }
-# The rustls the SDK's client links, for `tls_rejection!` and `tls_reason!`.
+# The rustls the SDK's client links, for `tls_rejection!` and `tls_hint!`.
 rustls = { workspace = true }
 serde = { workspace = true }
 spate-core = { workspace = true, features = ["tls-roots"] }

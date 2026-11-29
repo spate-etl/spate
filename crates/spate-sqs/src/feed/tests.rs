@@ -10,7 +10,7 @@ use spate_core::backoff::DEFAULT_JITTER;
 use spate_core::clock::LONGEST_DEADLINE;
 use spate_core::clock::TestClock as SyncTestClock;
 use spate_core::clock::tokio::TestClock;
-use spate_core::error::ConnectErrorKind;
+use spate_core::error::{ConnectErrorKind, chain, find_source};
 use spate_core::feed::{FeedPark, wake_channel};
 use spate_core::metrics::{FeedOp, Meter};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -476,10 +476,9 @@ async fn a_fatal_receive_is_sticky_and_a_retryable_one_is_returned_once() {
     queue.fail_next_receive(CallError::retryable("throttled"));
     assert!(feed.receive(1).unwrap().is_empty());
     until("the failure wakes the reader", || park.park(Duration::ZERO)).await;
-    assert_eq!(
-        feed.receive(1).unwrap_err().kind(),
-        FeedErrorKind::Retryable
-    );
+    let e = feed.receive(1).unwrap_err();
+    assert_eq!(e.kind(), FeedErrorKind::Retryable);
+    assert!(find_source::<CallError>(&e).is_some(), "{e:?}");
     assert!(feed.receive(1).unwrap().is_empty());
 
     let (feed, queue) = start(MINUTE);
@@ -489,7 +488,9 @@ async fn a_fatal_receive_is_sticky_and_a_retryable_one_is_returned_once() {
     assert!(feed.receive(1).unwrap().is_empty());
     until("the failure wakes the reader", || park.park(Duration::ZERO)).await;
     for _ in 0..2 {
-        assert_eq!(feed.receive(1).unwrap_err().kind(), FeedErrorKind::Fatal);
+        let e = feed.receive(1).unwrap_err();
+        assert_eq!(e.kind(), FeedErrorKind::Fatal);
+        assert!(find_source::<CallError>(&e).is_some(), "{e:?}");
     }
     assert_eq!(
         feed.renew(Receipt(0)).unwrap_err().kind(),
@@ -861,10 +862,9 @@ async fn a_batch_shape_failure_refuses_its_publishes_and_stops_the_feed() {
     queue.fail_next_send_call(CallError::batch_shape("BatchRequestTooLong"));
     let mut published = feed.publish(Unit::new("u", "body"));
     until("the publish settles", || published.try_outcome().is_some()).await;
-    assert_eq!(
-        published.try_outcome().unwrap().unwrap_err().kind(),
-        FeedErrorKind::Refused
-    );
+    let e = published.try_outcome().unwrap().unwrap_err();
+    assert_eq!(e.kind(), FeedErrorKind::Refused);
+    assert!(find_source::<CallError>(&e).is_some(), "{e:?}");
     assert_eq!(feed.receive(1).unwrap_err().kind(), FeedErrorKind::Fatal);
 }
 
@@ -1433,6 +1433,13 @@ async fn a_publish_retry_stops_once_the_feed_stops() {
         published.try_outcome().is_some()
     })
     .await;
+    let e = published.try_outcome().unwrap().unwrap_err();
+    assert_eq!(e.kind(), FeedErrorKind::Retryable);
+    assert_eq!(
+        chain(&e),
+        "feed error (Retryable): the feed stopped while the unit was being sent, so SQS \
+         may or may not have stored it: feed error (Fatal): AccessDenied"
+    );
     tokio::time::advance(Duration::from_secs(10)).await;
     settle_tasks().await;
     assert_eq!(
@@ -1512,10 +1519,9 @@ async fn a_send_fatal_on_its_first_attempt_reads_fatal() {
     let mut c = feed.publish(Unit::new("p", "body"));
     until("the publish settles", || c.try_outcome().is_some()).await;
     assert_eq!(queue.sends().len(), 1);
-    assert_eq!(
-        c.try_outcome().unwrap().unwrap_err().kind(),
-        FeedErrorKind::Fatal
-    );
+    let e = c.try_outcome().unwrap().unwrap_err();
+    assert_eq!(e.kind(), FeedErrorKind::Fatal);
+    assert!(find_source::<CallError>(&e).is_some(), "{e:?}");
 }
 
 /// Pins that a retried fail call is bounded by the time left when the retry
@@ -1589,7 +1595,7 @@ async fn a_send_timed_out_then_denied_reads_retryable() {
     let e = tokio::time::timeout(MINUTE, c).await.unwrap().unwrap_err();
     assert_eq!(calls.load(Ordering::SeqCst), 2, "{e}");
     assert_eq!(e.kind(), FeedErrorKind::Retryable, "{e}");
-    assert!(e.to_string().contains("AccessDenied"), "{e}");
+    assert!(chain(&e).contains("AccessDenied"), "{e}");
 }
 
 /// Pins that a batch-shape failure after a retried send keeps Refused.
@@ -2084,16 +2090,18 @@ async fn a_failed_count_read_keeps_its_class() {
     queue.fail_attributes(DEAD_URL, CallError::fatal("AccessDenied"));
     let e = depth(&feed, DepthOf::DeadLetters).await.unwrap_err();
     assert_eq!(e.kind(), FeedErrorKind::Fatal);
+    let shown = chain(&e);
     assert!(
-        e.reason().contains("AccessDenied") && e.reason().contains(DEAD_URL),
-        "{e}"
+        shown.contains("AccessDenied") && shown.contains(DEAD_URL),
+        "{shown}"
     );
     queue.fail_attributes(QUEUE_URL, CallError::retryable("throttled"));
     let e = depth(&feed, DepthOf::Feed).await.unwrap_err();
     assert_eq!(e.kind(), FeedErrorKind::Retryable);
+    let shown = chain(&e);
     assert!(
-        e.reason().contains("throttled") && e.reason().contains(QUEUE_URL),
-        "{e}"
+        shown.contains("throttled") && shown.contains(QUEUE_URL),
+        "{shown}"
     );
 }
 
@@ -2441,6 +2449,37 @@ async fn a_failed_hand_back_call_is_retried_within_its_bound() {
         sent.iter().all(|t| *t < deadline),
         "a hand-back was sent at or past {deadline:?}: {sent:?}"
     );
+}
+
+/// Pins that the line logging a stopped feed carries the SDK's error and
+/// none of the raw response.
+#[test]
+fn the_stop_line_carries_the_client_error_without_the_response() {
+    let lines = spate_test::capture_logs(tracing::Level::ERROR, || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (feed, queue) = start(MINUTE);
+            let denied = crate::error::call_error(
+                "ReceiveMessage",
+                crate::error::denied_with("hunter2"),
+                None,
+            );
+            queue.fail_next_receive(denied);
+            assert!(feed.receive(1).unwrap().is_empty());
+            until("the feed stops", || feed.receive(1).is_err()).await;
+        });
+    });
+    let stops: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.contains("the SQS feed stopped"))
+        .collect();
+    assert_eq!(stops.len(), 1, "{lines:#?}");
+    assert!(stops[0].contains("not authorized"), "{lines:#?}");
+    assert!(!stops[0].contains("hunter2"), "{lines:#?}");
 }
 
 /// Pins the stop's log lines: one line for a stop asked twice, counting the
@@ -3548,7 +3587,7 @@ fn an_unlisted_sender_error_refuses_connect() {
         let config = SqsFeedConfig::from_section(&section).unwrap();
         match SqsFeed::connect_with_static_credentials(config, io.handle(), "x", "x") {
             Err(e) if e.kind() == ConnectErrorKind::Refused => {
-                let m = e.reason().to_owned();
+                let m = chain(&e);
                 assert!(m.contains("InvalidAction"), "{header}: {m}")
             }
             Err(e) => panic!("{header}: {e}"),

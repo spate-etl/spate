@@ -15,9 +15,10 @@ use aws_sdk_sqs::operation::get_queue_attributes::GetQueueAttributesError;
 use aws_sdk_sqs::operation::receive_message::ReceiveMessageError;
 use aws_sdk_sqs::operation::send_message_batch::SendMessageBatchError;
 use spate_core::error::{ErrorClass, chain};
+use spate_core::feed::{FeedError, FeedErrorKind};
 use std::error::Error;
 use std::fmt;
-use std::fmt::Write as _;
+use std::sync::Arc;
 
 /// The prefix SQS puts on its own error codes in the query protocol, which
 /// the JSON protocol reports through its compatibility header.
@@ -94,13 +95,17 @@ fn code_in(code: &str, names: &[&str]) -> bool {
 }
 
 /// A failed call, classified.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(crate) struct CallError {
     /// How a caller reacts: `Fatal` or `Retryable`, never `RecordLevel`.
     pub(crate) class: ErrorClass,
     /// The call failed on a batch-shape code: a batcher bug.
     pub(crate) batch_shape: bool,
+    /// What the feed was doing, such as the call, and the trust hint for a
+    /// certificate from an unknown issuer.
     pub(crate) message: String,
+    /// The client's error.
+    pub(crate) source: Option<Arc<ClientError>>,
 }
 
 impl fmt::Display for CallError {
@@ -109,7 +114,50 @@ impl fmt::Display for CallError {
     }
 }
 
-impl Error for CallError {}
+impl Error for CallError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        self.source.as_deref().map(|e| e as &(dyn Error + 'static))
+    }
+}
+
+impl CallError {
+    /// A feed error of `kind` with this call as its reason and this error as
+    /// its source.
+    pub(crate) fn feed_error(&self, kind: FeedErrorKind) -> FeedError {
+        FeedError::new(kind, self.message.clone()).with_source(self.clone())
+    }
+}
+
+/// The SDK's error behind a [`CallError`]. Its `Debug` prints the error's
+/// text alone: the SDK's own `Debug` prints the raw HTTP response, whose
+/// headers and body can hold a received message.
+pub(crate) struct ClientError(Box<dyn Error + Send + Sync>);
+
+impl ClientError {
+    pub(crate) fn new(error: impl Error + Send + Sync + 'static) -> ClientError {
+        ClientError(Box::new(error))
+    }
+}
+
+impl fmt::Display for ClientError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl fmt::Debug for ClientError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("ClientError")
+            .field(&chain(&*self.0))
+            .finish()
+    }
+}
+
+impl Error for ClientError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(&*self.0)
+    }
+}
 
 impl CallError {
     #[cfg(test)]
@@ -118,6 +166,7 @@ impl CallError {
             class: ErrorClass::Retryable,
             batch_shape: false,
             message: message.to_owned(),
+            source: None,
         }
     }
 
@@ -127,6 +176,7 @@ impl CallError {
             class: ErrorClass::Fatal,
             batch_shape: false,
             message: message.to_owned(),
+            source: None,
         }
     }
 
@@ -136,8 +186,23 @@ impl CallError {
             class: ErrorClass::Fatal,
             batch_shape: true,
             message: message.to_owned(),
+            source: None,
         }
     }
+}
+
+/// A denied call whose response carries `secret` in a header and in its
+/// body, as a received message would.
+#[cfg(test)]
+pub(crate) fn denied_with(secret: &str) -> SdkError<ReceiveMessageError, HttpResponse> {
+    let meta = aws_sdk_sqs::error::ErrorMetadata::builder()
+        .code("AccessDenied")
+        .message("not authorized")
+        .build();
+    let mut raw = HttpResponse::new(403.try_into().unwrap(), secret.to_owned().into());
+    raw.headers_mut()
+        .insert("x-amz-meta-note", secret.to_owned());
+    SdkError::service_error(ReceiveMessageError::generic(meta), raw)
 }
 
 /// The typed variants an operation's error has for the Fatal codes. The SDK
@@ -232,39 +297,47 @@ impl TypedFatal for DeleteMessageBatchError {
 /// Retryable for a code in [`RETRYABLE`] at any status; otherwise Fatal for a
 /// TLS rejection, a batch-shape code, a 401 or 403 the service answered, a
 /// Fatal code in either spelling, or a 400 that carries a code; Retryable for
-/// everything else. The message carries the error's source chain, and for a
+/// everything else. The message names the call, and for a
 /// certificate from an unknown issuer how to trust it, naming `root_ca` when
 /// given.
 pub(crate) fn call_error<E>(
     op: &str,
-    e: &SdkError<E, HttpResponse>,
+    e: SdkError<E, HttpResponse>,
     root_ca: Option<&str>,
 ) -> CallError
 where
     E: ProvideErrorMetadata + TypedFatal + Error + Send + Sync + 'static,
 {
-    let mut message = format!("SQS {op}: {}", chain(e));
-    let fatal = |message, batch_shape| CallError {
-        class: ErrorClass::Fatal,
+    let (class, batch_shape, hint) = classify_call_error(&e, root_ca);
+    let message = match hint {
+        Some(hint) => format!("SQS {op}; {hint}"),
+        None => format!("SQS {op}"),
+    };
+    CallError {
+        class,
         batch_shape,
         message,
-    };
-    let retryable = |message| CallError {
-        class: ErrorClass::Retryable,
-        batch_shape: false,
-        message,
-    };
+        source: Some(Arc::new(ClientError::new(e))),
+    }
+}
+
+/// `e`'s class, whether it is a batch-shape failure, and the trust hint for
+/// a TLS rejection that has one.
+fn classify_call_error<E>(
+    e: &SdkError<E, HttpResponse>,
+    root_ca: Option<&str>,
+) -> (ErrorClass, bool, Option<String>)
+where
+    E: ProvideErrorMetadata + TypedFatal + Error + Send + Sync + 'static,
+{
+    let fatal = |batch_shape| (ErrorClass::Fatal, batch_shape, None);
+    let retryable = || (ErrorClass::Retryable, false, None);
     if let Some(tls) = spate_core::tls_rejection!(rustls, e) {
-        let reason = spate_core::tls_reason!(rustls, tls, root_ca);
-        // The reason opens with the error's own text, which the chain may
-        // already carry.
-        let text = tls.to_string();
-        if message.contains(&text) {
-            message.push_str(&reason[text.len()..]);
-        } else {
-            let _ = write!(message, ": {reason}");
-        }
-        return fatal(message, false);
+        return (
+            ErrorClass::Fatal,
+            false,
+            spate_core::tls_hint!(rustls, tls, root_ca),
+        );
     }
     let code = e.code().unwrap_or_default();
     let typed = e.as_service_error();
@@ -273,7 +346,7 @@ where
     // Checked before the status: SQS documents its throttling codes as 403
     // as well as 400.
     if !batch_shape && code_in(code, RETRYABLE) {
-        return retryable(message);
+        return retryable();
     }
     let status = e.raw_response().map(|r| r.status().as_u16());
     let rejected = matches!(status, Some(401 | 403));
@@ -286,9 +359,9 @@ where
         || code_in(code, KMS_KEY)
         || typed.is_some_and(TypedFatal::typed_fatal)
     {
-        fatal(message, batch_shape)
+        fatal(batch_shape)
     } else {
-        retryable(message)
+        retryable()
     }
 }
 
@@ -312,6 +385,36 @@ mod tests {
         service(SendMessageBatchError::generic(meta), 400)
     }
 
+    /// Pins that the SDK's error is the source and its text prints once.
+    #[test]
+    fn a_client_error_is_the_source_and_prints_once() {
+        let e = call_error("ReceiveMessage", denied_with("x"), None);
+        assert_eq!(e.message, "SQS ReceiveMessage");
+        let client = spate_core::error::find_source::<ClientError>(&e).expect("attached");
+        assert_eq!(client.to_string(), "service error");
+        assert_eq!(
+            format!("{client:?}"),
+            "ClientError(\"service error: unhandled error (AccessDenied): Error { code: \\\"AccessDenied\\\", \
+             message: \\\"not authorized\\\" }\")"
+        );
+        assert_eq!(
+            chain(&e),
+            "SQS ReceiveMessage: service error: unhandled error (AccessDenied): Error { code: \
+             \"AccessDenied\", message: \"not authorized\" }"
+        );
+    }
+
+    /// Pins that neither the chain nor `Debug` of a call error shows the raw
+    /// response, which the SDK's own `Debug` prints.
+    #[test]
+    fn a_call_error_leaves_out_the_raw_response() {
+        assert!(format!("{:?}", denied_with("hunter2")).contains("hunter2"));
+        let e = call_error("ReceiveMessage", denied_with("hunter2"), None);
+        for shown in [chain(&e), format!("{e:?}")] {
+            assert!(!shown.contains("hunter2"), "{shown}");
+        }
+    }
+
     /// A call error renders as its message.
     #[test]
     fn a_call_error_renders_its_message() {
@@ -328,7 +431,7 @@ mod tests {
             "QueueDoesNotExist",
             "AWS.SimpleQueueService.NonExistentQueue",
         ] {
-            let e = call_error("ReceiveMessage", &receive_error(code), None);
+            let e = call_error("ReceiveMessage", receive_error(code), None);
             assert_eq!(e.class, ErrorClass::Fatal, "{code}");
             assert!(!e.batch_shape, "{code}");
         }
@@ -336,7 +439,7 @@ mod tests {
             "TooManyEntriesInBatchRequest",
             "AWS.SimpleQueueService.TooManyEntriesInBatchRequest",
         ] {
-            let e = call_error("SendMessageBatch", &batch_error(code), None);
+            let e = call_error("SendMessageBatch", batch_error(code), None);
             assert_eq!(e.class, ErrorClass::Fatal, "{code}");
             assert!(e.batch_shape, "{code}");
         }
@@ -386,14 +489,14 @@ mod tests {
         ];
         for (name, e) in cases {
             assert_eq!(
-                call_error("GetQueueAttributes", &service(e, 400), None).class,
+                call_error("GetQueueAttributes", service(e, 400), None).class,
                 ErrorClass::Fatal,
                 "{name}"
             );
         }
         let untyped = GetQueueAttributesError::generic(meta());
         assert_eq!(
-            call_error("GetQueueAttributes", &service(untyped, 500), None).class,
+            call_error("GetQueueAttributes", service(untyped, 500), None).class,
             ErrorClass::Retryable
         );
     }
@@ -405,7 +508,7 @@ mod tests {
         assert_eq!(
             call_error(
                 "ReceiveMessage",
-                &receive_error("InvalidClientTokenId"),
+                receive_error("InvalidClientTokenId"),
                 None
             )
             .class,
@@ -414,13 +517,13 @@ mod tests {
         let meta = ErrorMetadata::builder().code("SomethingElse").build();
         let forbidden = service(ReceiveMessageError::generic(meta), 403);
         assert_eq!(
-            call_error("ReceiveMessage", &forbidden, None).class,
+            call_error("ReceiveMessage", forbidden, None).class,
             ErrorClass::Fatal
         );
         assert_eq!(
             call_error(
                 "ReceiveMessage",
-                &receive_error("AWS.SimpleQueueService.RequestThrottled"),
+                receive_error("AWS.SimpleQueueService.RequestThrottled"),
                 None
             )
             .class,
@@ -429,7 +532,7 @@ mod tests {
         let meta = ErrorMetadata::builder().code("InternalError").build();
         let failed = service(ReceiveMessageError::generic(meta), 500);
         assert_eq!(
-            call_error("ReceiveMessage", &failed, None).class,
+            call_error("ReceiveMessage", failed, None).class,
             ErrorClass::Retryable
         );
     }
@@ -463,39 +566,39 @@ mod tests {
         ];
         for (code, (receive, send)) in cases {
             assert_eq!(
-                call_error("ReceiveMessage", &service(receive, 400), None).class,
+                call_error("ReceiveMessage", service(receive, 400), None).class,
                 ErrorClass::Fatal,
                 "typed {code}"
             );
             assert_eq!(
-                call_error("SendMessageBatch", &service(send, 400), None).class,
+                call_error("SendMessageBatch", service(send, 400), None).class,
                 ErrorClass::Fatal,
                 "typed {code}"
             );
             assert_eq!(
-                call_error("ReceiveMessage", &receive_error(code), None).class,
+                call_error("ReceiveMessage", receive_error(code), None).class,
                 ErrorClass::Fatal,
                 "{code}"
             );
             assert_eq!(
-                call_error("SendMessageBatch", &batch_error(code), None).class,
+                call_error("SendMessageBatch", batch_error(code), None).class,
                 ErrorClass::Fatal,
                 "{code}"
             );
         }
         let (receive, send) = typed!(KmsThrottled);
         assert_eq!(
-            call_error("ReceiveMessage", &service(receive, 400), None).class,
+            call_error("ReceiveMessage", service(receive, 400), None).class,
             ErrorClass::Retryable
         );
         assert_eq!(
-            call_error("SendMessageBatch", &service(send, 400), None).class,
+            call_error("SendMessageBatch", service(send, 400), None).class,
             ErrorClass::Retryable
         );
         assert_eq!(
             call_error(
                 "SendMessageBatch",
-                &batch_error("KMS.ThrottlingException"),
+                batch_error("KMS.ThrottlingException"),
                 None
             )
             .class,
@@ -522,9 +625,10 @@ mod tests {
             "RequestExpired",
             "SomeNewSenderError",
         ] {
-            let e = call_error("ReceiveMessage", &receive_error(code), None);
+            let e = call_error("ReceiveMessage", receive_error(code), None);
             assert_eq!(e.class, ErrorClass::Fatal, "{code}");
-            assert!(e.message.contains(code), "{code}: {}", e.message);
+            let shown = spate_core::error::chain(&e);
+            assert!(shown.contains(code), "{code}: {shown}");
         }
         for fault in ["Sender", "Receiver"] {
             let meta = ErrorMetadata::builder()
@@ -533,7 +637,7 @@ mod tests {
                 .build();
             let e = service(ReceiveMessageError::generic(meta), 400);
             assert_eq!(
-                call_error("ReceiveMessage", &e, None).class,
+                call_error("ReceiveMessage", e, None).class,
                 ErrorClass::Fatal,
                 "{fault}"
             );
@@ -548,27 +652,27 @@ mod tests {
         let cases = [
             call_error(
                 "ReceiveMessage",
-                &service(ReceiveMessageError::generic(meta()), 400),
+                service(ReceiveMessageError::generic(meta()), 400),
                 None,
             ),
             call_error(
                 "GetQueueAttributes",
-                &service(GetQueueAttributesError::generic(meta()), 400),
+                service(GetQueueAttributesError::generic(meta()), 400),
                 None,
             ),
             call_error(
                 "SendMessageBatch",
-                &service(SendMessageBatchError::generic(meta()), 400),
+                service(SendMessageBatchError::generic(meta()), 400),
                 None,
             ),
             call_error(
                 "ChangeMessageVisibilityBatch",
-                &service(ChangeMessageVisibilityBatchError::generic(meta()), 400),
+                service(ChangeMessageVisibilityBatchError::generic(meta()), 400),
                 None,
             ),
             call_error(
                 "DeleteMessageBatch",
-                &service(DeleteMessageBatchError::generic(meta()), 400),
+                service(DeleteMessageBatchError::generic(meta()), 400),
                 None,
             ),
         ];
@@ -602,13 +706,13 @@ mod tests {
                 };
                 let receive = service(ReceiveMessageError::generic(meta()), status);
                 assert_eq!(
-                    call_error("ReceiveMessage", &receive, None).class,
+                    call_error("ReceiveMessage", receive, None).class,
                     ErrorClass::Retryable,
                     "{code} at {status}"
                 );
                 let send = service(SendMessageBatchError::generic(meta()), status);
                 assert_eq!(
-                    call_error("SendMessageBatch", &send, None).class,
+                    call_error("SendMessageBatch", send, None).class,
                     ErrorClass::Retryable,
                     "{code} at {status}"
                 );
@@ -622,15 +726,15 @@ mod tests {
         );
         let over = ReceiveMessageError::OverLimit(OverLimit::builder().meta(meta()).build());
         assert_eq!(
-            call_error("ReceiveMessage", &service(receive, 400), None).class,
+            call_error("ReceiveMessage", service(receive, 400), None).class,
             ErrorClass::Retryable
         );
         assert_eq!(
-            call_error("GetQueueAttributes", &service(attributes, 400), None).class,
+            call_error("GetQueueAttributes", service(attributes, 400), None).class,
             ErrorClass::Retryable
         );
         assert_eq!(
-            call_error("ReceiveMessage", &service(over, 400), None).class,
+            call_error("ReceiveMessage", service(over, 400), None).class,
             ErrorClass::Retryable
         );
     }
@@ -663,7 +767,7 @@ mod tests {
                 let meta = ErrorMetadata::builder().code(code).build();
                 let e = service(ReceiveMessageError::generic(meta), status);
                 assert_eq!(
-                    call_error("ReceiveMessage", &e, None).class,
+                    call_error("ReceiveMessage", e, None).class,
                     ErrorClass::Retryable,
                     "{code} at {status}"
                 );
@@ -681,7 +785,7 @@ mod tests {
         ] {
             let e = service(ReceiveMessageError::generic(meta), 401);
             assert_eq!(
-                call_error("ReceiveMessage", &e, None).class,
+                call_error("ReceiveMessage", e, None).class,
                 ErrorClass::Fatal
             );
         }
@@ -693,21 +797,21 @@ mod tests {
     fn the_sender_rule_needs_a_400_with_a_code() {
         let codeless = ReceiveMessageError::generic(ErrorMetadata::builder().build());
         assert_eq!(
-            call_error("ReceiveMessage", &service(codeless, 400), None).class,
+            call_error("ReceiveMessage", service(codeless, 400), None).class,
             ErrorClass::Retryable
         );
         let raw = HttpResponse::new(400.try_into().unwrap(), "".into());
         let unparsed: SdkError<ReceiveMessageError, HttpResponse> =
             SdkError::response_error("unparsed", raw);
         assert_eq!(
-            call_error("ReceiveMessage", &unparsed, None).class,
+            call_error("ReceiveMessage", unparsed, None).class,
             ErrorClass::Retryable
         );
         for status in [404, 408, 429] {
             let meta = ErrorMetadata::builder().code("InvalidAction").build();
             let e = service(ReceiveMessageError::generic(meta), status);
             assert_eq!(
-                call_error("ReceiveMessage", &e, None).class,
+                call_error("ReceiveMessage", e, None).class,
                 ErrorClass::Retryable,
                 "{status}"
             );
@@ -718,13 +822,13 @@ mod tests {
             .build();
         let failed = service(ReceiveMessageError::generic(meta), 500);
         assert_eq!(
-            call_error("ReceiveMessage", &failed, None).class,
+            call_error("ReceiveMessage", failed, None).class,
             ErrorClass::Retryable
         );
         let timed_out: SdkError<ReceiveMessageError, HttpResponse> =
             SdkError::timeout_error("timed out");
         assert_eq!(
-            call_error("ReceiveMessage", &timed_out, None).class,
+            call_error("ReceiveMessage", timed_out, None).class,
             ErrorClass::Retryable
         );
     }

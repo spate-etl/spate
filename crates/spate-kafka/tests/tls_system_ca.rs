@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::{collections::BTreeMap, fs};
-use support::tls::{create_topic, raw, tls_broker};
+use support::tls::{create_topic, raw, start_tls_broker};
 use testcontainers::core::wait::ExitWaitStrategy;
 use testcontainers::core::{AccessMode, Mount, WaitFor};
 use testcontainers::runners::SyncRunner;
@@ -50,7 +50,8 @@ fn probe_ca_default_completes_a_tls_handshake() {
     if client_arm() {
         return;
     }
-    let (ca_pem, _kafka, brokers) = tls_broker();
+    let (ca_pem, kafka) = start_tls_broker();
+    let brokers = kafka.bootstrap().to_owned();
     // `probe` first: it shares the broker certificate, so a certificate
     // defect fails there and cannot pass as a verification failure below.
     // `ci/debian/` pins the image, pulled by digest.
@@ -93,7 +94,8 @@ fn system_openssl_default_preserves_hashed_directory_trust() {
     let (image, tag) = container_image(&["--pull", "rust"]);
     let out = Scratch::new(Path::new(env!("CARGO_TARGET_TMPDIR")).join("tls_system_ca"));
     let binary = build_system_linked(&image, &tag, &out.0);
-    let (ca_pem, _kafka, brokers) = tls_broker();
+    let (ca_pem, kafka) = start_tls_broker();
+    let brokers = kafka.bootstrap().to_owned();
 
     let client = GenericImage::new(&image, &tag)
         .with_wait_for(WaitFor::exit(ExitWaitStrategy::new()))

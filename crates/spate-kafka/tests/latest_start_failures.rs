@@ -583,7 +583,7 @@ mod silent_coordinator {
     }
 
     /// The selected broker, advertising `proxy`'s address.
-    fn broker_behind_a_proxy() -> (SingleBroker, Proxy, String) {
+    fn start_broker_behind_a_proxy() -> (SingleBroker, Proxy) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let advertised = listener.local_addr().expect("addr");
         let kafka = SingleBroker::start(
@@ -593,8 +593,7 @@ mod silent_coordinator {
         )
         .expect("start kafka");
         let proxy = Proxy::on(listener, kafka.bootstrap().to_owned());
-        let brokers = proxy.addr.clone();
-        (kafka, proxy, brokers)
+        (kafka, proxy)
     }
 
     /// A source whose client gives up on a silent broker in seconds.
@@ -610,7 +609,8 @@ mod silent_coordinator {
     /// silent. Returns what the driver thread reported, in order.
     #[expect(clippy::disallowed_methods, reason = "the test joins the thread")]
     fn deadline_then_drop(trigger: i16) -> (Vec<String>, Duration) {
-        let (_container, proxy, brokers) = broker_behind_a_proxy();
+        let (_container, proxy) = start_broker_behind_a_proxy();
+        let brokers = proxy.addr.clone();
         support::create_topic(&brokers, TOPIC, 1);
         let cfg = short_timeouts(&brokers, "deadline");
         proxy.trigger.store(trigger, Ordering::SeqCst);
@@ -680,7 +680,8 @@ mod silent_coordinator {
     #[test]
     #[ignore = "requires Docker"]
     fn a_pipeline_with_an_unanswered_start_commit_ends_at_the_startup_deadline() {
-        let (_container, proxy, brokers) = broker_behind_a_proxy();
+        let (_container, proxy) = start_broker_behind_a_proxy();
+        let brokers = proxy.addr.clone();
         support::create_topic(&brokers, TOPIC, 1);
         let cfg = short_timeouts(&brokers, "pipeline");
         proxy.armed.store(true, Ordering::SeqCst);
@@ -699,7 +700,8 @@ mod silent_coordinator {
     #[test]
     #[ignore = "requires Docker"]
     fn a_stop_with_a_silent_coordinator_ends_the_run() {
-        let (_container, proxy, brokers) = broker_behind_a_proxy();
+        let (_container, proxy) = start_broker_behind_a_proxy();
+        let brokers = proxy.addr.clone();
         support::create_topic(&brokers, TOPIC, 1);
         support::produce_to(&brokers, TOPIC, 0, 0..10);
         let mut cfg = latest::config(&brokers, TOPIC, "stop", "earliest");
@@ -730,7 +732,8 @@ mod silent_coordinator {
     #[test]
     #[ignore = "requires Docker"]
     fn a_stop_with_nothing_to_commit_and_a_silent_coordinator_ends_the_run() {
-        let (_container, proxy, brokers) = broker_behind_a_proxy();
+        let (_container, proxy) = start_broker_behind_a_proxy();
+        let brokers = proxy.addr.clone();
         support::create_topic(&brokers, TOPIC, 1);
         support::produce_to(&brokers, TOPIC, 0, 0..10);
         let cfg = latest::config(&brokers, TOPIC, "idle", "earliest");
@@ -766,7 +769,8 @@ mod silent_coordinator {
         reason = "the test joins the thread, or leaves it behind on failure"
     )]
     fn a_source_whose_broker_dies_at_the_start_commit_drops_at_the_startup_deadline() {
-        let (kafka, proxy, brokers) = broker_behind_a_proxy();
+        let (kafka, proxy) = start_broker_behind_a_proxy();
+        let brokers = proxy.addr.clone();
         support::create_topic(&brokers, TOPIC, 1);
         let cfg = short_timeouts(&brokers, "killed");
         proxy.armed.store(true, Ordering::SeqCst);
@@ -825,7 +829,8 @@ mod silent_coordinator {
         committed: bool,
     ) -> (Option<Result<(), spate_core::feed::FeedError>>, bool) {
         use spate_core::feed::Feed as _;
-        let (container, proxy, brokers) = broker_behind_a_proxy();
+        let (container, proxy) = start_broker_behind_a_proxy();
+        let brokers = proxy.addr.clone();
         support::feed::create_topics(&brokers);
         support::produce_to(&brokers, "units", 0, 0..3);
         let group = spate_test::unique_name("feed-silent");

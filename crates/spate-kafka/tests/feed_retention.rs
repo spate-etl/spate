@@ -14,8 +14,7 @@ mod support;
 use spate_core::pipeline::ExitState;
 use spate_test::{HANG, LogCapture, wait_until};
 use spate_test_s3_feed::{STEP, recs, stage, written};
-use spate_test_support::SingleBroker;
-use support::broker;
+use spate_test_support::{KafkaBroker, SingleBroker};
 use support::delete_records_below;
 use support::feed::{
     HeldUnit, WORK, committed, create_topics, group_stable, hold_for, produce_raw, run_to_exit,
@@ -30,7 +29,7 @@ use support::feed::{
 fn a_unit_lost_to_a_rebalance_after_its_record_is_deleted_is_reported() {
     let capture = LogCapture::install_global(tracing::Level::WARN);
 
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     create_topics(&brokers);
     let held = HeldUnit::start(&brokers, "deleted-lost", 5);

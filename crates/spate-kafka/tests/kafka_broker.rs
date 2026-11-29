@@ -17,14 +17,14 @@ use spate_core::record::PartitionId;
 use spate_core::source::{Source, SourceCtx, SourceEvent, SourceLane, SourceMetricsCtx};
 use spate_kafka::{KafkaSource, KafkaSourceConfig};
 use spate_test::HANG;
-use spate_test_support::{Broker, CLUSTER_NODES, KafkaCluster, SingleBroker};
+use spate_test_support::{Broker, CLUSTER_NODES, KafkaBroker, KafkaCluster, SingleBroker};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use support::{
-    Transaction, Watched, await_assignment, broker, drain_lane, log_end, produce,
-    produce_transaction, settled_end, transactional_broker,
+    Transaction, Watched, await_assignment, drain_lane, log_end, produce, produce_transaction,
+    settled_end,
 };
 
 const TOPIC: &str = "orders";
@@ -44,7 +44,7 @@ fn config(brokers: &str, group: &str) -> KafkaSourceConfig {
 #[test]
 #[ignore = "requires Docker"]
 fn real_broker_full_lifecycle() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
 
     // Auto-created topic has a single partition, which is enough for the
@@ -96,7 +96,7 @@ fn real_broker_full_lifecycle() {
 #[ignore = "requires Docker"]
 #[expect(clippy::disallowed_methods, reason = "the test joins the thread")]
 fn real_broker_revocation_commit_persists_revoked_offsets() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
 
     produce(&brokers, TOPIC, 50, 1, "rev");
@@ -194,7 +194,7 @@ fn real_broker_backlog_reports_summable_lag() {
     const PER_PARTITION: usize = 5_000;
     const CONSUME_PER_LANE: usize = 100;
 
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
 
     // Explicit multi-partition topic: auto-creation yields a single partition,
@@ -267,7 +267,7 @@ fn real_broker_backlog_reports_summable_lag() {
 #[test]
 #[ignore = "requires Docker"]
 fn real_broker_a_member_that_never_answers_its_offer_is_replaced() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     produce(&brokers, TOPIC, 1, 1, "never");
     for (answer, group) in [
@@ -287,7 +287,7 @@ fn real_broker_a_member_that_never_answers_its_offer_is_replaced() {
 #[test]
 #[ignore = "requires Docker"]
 fn real_broker_revocation_commits_every_consumers_offsets() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     support::create_topic(&brokers, TOPIC, 2);
     produce(&brokers, TOPIC, 25, 2, "both");
@@ -347,12 +347,10 @@ fn real_broker_revocation_commits_every_consumers_offsets() {
     );
 }
 
-/// A broker that takes transactions, and its bootstrap address. The container
-/// stops when the handle drops.
-fn transaction_broker() -> (SingleBroker, String) {
-    let kafka = SingleBroker::start(transactional_broker()).expect("start kafka container");
-    let brokers = kafka.bootstrap().to_owned();
-    (kafka, brokers)
+/// A broker that takes transactions. The container stops when the handle
+/// drops.
+fn start_transactional_broker() -> SingleBroker {
+    SingleBroker::start(KafkaBroker::selected().transactional()).expect("start kafka container")
 }
 
 /// One round of the aborting producer: a transaction of one large record,
@@ -392,7 +390,8 @@ fn real_broker_a_partition_at_the_ceiling_stops_fetching() {
     /// The default `queued.max.messages.kbytes`.
     const PREFETCH_BYTES: f64 = 65_536.0 * 1024.0;
     const ONE_X: usize = 40;
-    let (_kafka, brokers) = transaction_broker();
+    let kafka = start_transactional_broker();
+    let brokers = kafka.bootstrap().to_owned();
     let producer = support::transactional_producer(&brokers, TOPIC, "ceiling");
     let commit_one = |payload: &[u8]| {
         producer.begin_transaction().expect("begin");
@@ -572,7 +571,8 @@ fn lag_reaches_zero_across_a_restart(
 #[test]
 #[ignore = "requires Docker"]
 fn real_broker_lag_reaches_zero_after_a_committed_transaction() {
-    let (_container, brokers) = transaction_broker();
+    let kafka = start_transactional_broker();
+    let brokers = kafka.bootstrap().to_owned();
     produce(&brokers, "plain", 100, 1, "plain");
     lag_reaches_zero_across_a_restart(
         &brokers,
@@ -595,7 +595,8 @@ fn real_broker_lag_reaches_zero_after_a_committed_transaction() {
 #[test]
 #[ignore = "requires Docker"]
 fn real_broker_lag_reaches_zero_after_an_aborted_transaction() {
-    let (_container, brokers) = transaction_broker();
+    let kafka = start_transactional_broker();
+    let brokers = kafka.bootstrap().to_owned();
     let _ = produce_transaction(&brokers, TOPIC, 100, "kept", Transaction::Commit);
     let _ = produce_transaction(&brokers, TOPIC, 100, "dropped", Transaction::Abort);
     let end = settled_end(&brokers, TOPIC, 0);
@@ -607,7 +608,8 @@ fn real_broker_lag_reaches_zero_after_an_aborted_transaction() {
 #[test]
 #[ignore = "requires Docker"]
 fn real_broker_lag_reaches_zero_reading_uncommitted() {
-    let (_container, brokers) = transaction_broker();
+    let kafka = start_transactional_broker();
+    let brokers = kafka.bootstrap().to_owned();
     let _ = produce_transaction(&brokers, TOPIC, 100, "kept", Transaction::Commit);
     let _ = produce_transaction(&brokers, TOPIC, 100, "dropped", Transaction::Abort);
     let mut cfg = config(&brokers, "uncommitted");
@@ -622,7 +624,8 @@ fn real_broker_lag_reaches_zero_reading_uncommitted() {
 #[test]
 #[ignore = "requires Docker"]
 fn real_broker_an_open_transaction_holds_lag_at_the_last_stable_offset() {
-    let (_container, brokers) = transaction_broker();
+    let kafka = start_transactional_broker();
+    let brokers = kafka.bootstrap().to_owned();
     produce(&brokers, TOPIC, 100, 1, "plain");
     let open = produce_transaction(&brokers, TOPIC, 50, "open", Transaction::Open);
     let _ = produce_transaction(&brokers, TOPIC, 10, "behind", Transaction::Commit);
@@ -656,7 +659,8 @@ fn real_broker_an_open_transaction_holds_lag_at_the_last_stable_offset() {
 #[test]
 #[ignore = "requires Docker"]
 fn real_broker_alternating_writes_settle_at_zero() {
-    let (_container, brokers) = transaction_broker();
+    let kafka = start_transactional_broker();
+    let brokers = kafka.bootstrap().to_owned();
     produce(&brokers, TOPIC, 1, 1, "first");
     let mut watched = Watched::open(config(&brokers, "alternating"));
     watched.read(0, 1);
@@ -686,7 +690,8 @@ fn real_broker_alternating_writes_settle_at_zero() {
 #[test]
 #[ignore = "requires Docker"]
 fn real_broker_a_commit_past_a_marker_restarts_at_the_next_record() {
-    let (_container, brokers) = transaction_broker();
+    let kafka = start_transactional_broker();
+    let brokers = kafka.bootstrap().to_owned();
     let _ = produce_transaction(&brokers, TOPIC, 10, "kept", Transaction::Commit);
     let mut watched = Watched::open(config(&brokers, "restarts"));
     watched.read(0, 10);
@@ -708,7 +713,8 @@ fn real_broker_a_commit_past_a_marker_restarts_at_the_next_record() {
 #[test]
 #[ignore = "requires Docker"]
 fn real_broker_latest_on_a_marker_only_partition_retires_nothing() {
-    let (_container, brokers) = transaction_broker();
+    let kafka = start_transactional_broker();
+    let brokers = kafka.bootstrap().to_owned();
     let _ = produce_transaction(&brokers, TOPIC, 5, "kept", Transaction::Commit);
     let mut cfg = config(&brokers, "latest");
     cfg.rdkafka
@@ -733,7 +739,8 @@ fn real_broker_latest_on_a_marker_only_partition_retires_nothing() {
 #[test]
 #[ignore = "requires Docker"]
 fn real_broker_earliest_on_an_aborted_only_partition_commits_past_its_marker() {
-    let (_container, brokers) = transaction_broker();
+    let kafka = start_transactional_broker();
+    let brokers = kafka.bootstrap().to_owned();
     let _ = produce_transaction(&brokers, TOPIC, 100, "dropped", Transaction::Abort);
     let mut watched = Watched::open(config(&brokers, "aborted-only"));
     let end = settled_end(&brokers, TOPIC, 0);
@@ -752,7 +759,7 @@ fn real_broker_earliest_on_an_aborted_only_partition_commits_past_its_marker() {
 #[test]
 #[ignore = "requires Docker"]
 fn real_broker_a_source_commit_carries_the_epoch_of_the_record_before_it() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     produce(&brokers, TOPIC, 5, 1, "before");
     let epoch = support::record_epoch(&brokers, TOPIC, 4);
@@ -792,7 +799,7 @@ fn real_broker_a_source_commit_carries_the_epoch_of_the_record_before_it() {
 #[test]
 #[ignore = "requires Docker"]
 fn real_broker_a_source_reads_below_a_commit_the_leader_answers_lower() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     produce(&brokers, TOPIC, 5, 1, "truncated");
     for reset in ["latest", "earliest"] {
@@ -983,7 +990,8 @@ fn starts_under_error(brokers: &str, group: &str, epoch: i32) -> Vec<i64> {
 #[test]
 #[ignore = "requires Docker"]
 fn real_broker_a_switch_to_read_uncommitted_delivers_nothing_it_passed() {
-    let (_container, brokers) = transaction_broker();
+    let kafka = start_transactional_broker();
+    let brokers = kafka.bootstrap().to_owned();
     let _ = produce_transaction(&brokers, TOPIC, 5, "dropped", Transaction::Abort);
     let mut watched = Watched::open(config(&brokers, "switch"));
     let end = settled_end(&brokers, TOPIC, 0);
@@ -1017,7 +1025,8 @@ fn complete_the_revocation(watched: &mut Watched) {
 #[test]
 #[ignore = "requires Docker"]
 fn real_broker_revocation_before_a_marker_loses_nothing() {
-    let (_container, brokers) = transaction_broker();
+    let kafka = start_transactional_broker();
+    let brokers = kafka.bootstrap().to_owned();
     let _ = produce_transaction(&brokers, "unserved", 5, "kept", Transaction::Commit);
     // The marker takes the last offset, so the last record ends one short.
     let end = settled_end(&brokers, "unserved", 0);
@@ -1080,7 +1089,7 @@ mod latest_start {
     use support::latest;
 
     fn on_a_broker(partitions: i32, body: impl FnOnce(&str, &str)) {
-        let kafka = SingleBroker::start(broker()).expect("start kafka container");
+        let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
         let brokers = kafka.bootstrap().to_owned();
         support::create_topic(&brokers, TOPIC, partitions);
         body(&brokers, TOPIC);
@@ -1249,7 +1258,8 @@ mod latest_start {
     #[test]
     #[ignore = "requires Docker"]
     fn an_open_transaction_is_not_skipped_by_a_new_group() {
-        let kafka = SingleBroker::start(transactional_broker()).expect("start kafka container");
+        let kafka = SingleBroker::start(KafkaBroker::selected().transactional())
+            .expect("start kafka container");
         let brokers = kafka.bootstrap().to_owned();
         support::create_topic(&brokers, TOPIC, 1);
         support::produce_to(&brokers, TOPIC, 0, 0..2);

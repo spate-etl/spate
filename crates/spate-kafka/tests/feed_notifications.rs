@@ -17,8 +17,7 @@ use serde_json::Value;
 use spate_core::pipeline::ExitState;
 use spate_test::{HANG, wait_for_value, wait_until};
 use spate_test_s3_feed::{recs, written};
-use spate_test_support::{KAFKA_PORT, RGW_OPAQUE_DATA, S3Store, SingleBroker, Store};
-use support::broker;
+use spate_test_support::{KAFKA_PORT, KafkaBroker, RGW_OPAQUE_DATA, S3Store, SingleBroker, Store};
 use support::feed::{
     DEAD, ON_BROKER, RETRY, WORK, Worker, committed_once, create_topics, feed_yaml, high_watermark,
     high_watermark_once, launch_source, read_topic,
@@ -507,7 +506,7 @@ impl Notifying {
 fn notifying() -> Notifying {
     let store = Store::selected().expect("the selected S3 lane");
     let kafka = SingleBroker::start(
-        broker()
+        KafkaBroker::selected()
             .with_mapped_port(0, KAFKA_PORT)
             .with_mapped_port(0, store.container_port().tcp()),
     )

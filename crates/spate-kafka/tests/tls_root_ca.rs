@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use support::Raw as _;
 use support::feed::{ON_BROKER, direct_with, publisher_on};
-use support::tls::{connector_clients, create_topic, raw, tls_broker, tls_source};
+use support::tls::{connector_clients, create_topic, raw, start_tls_broker, tls_source};
 
 const NAME: &str = "root_ca_adds_to_the_system_roots";
 const ARM: &str = "SPATE_TEST_ROOT_CA_ARM";
@@ -39,7 +39,8 @@ fn root_ca_adds_to_the_system_roots() {
     if client_arm() {
         return;
     }
-    let (ca_pem, _kafka, brokers) = tls_broker();
+    let (ca_pem, kafka) = start_tls_broker();
+    let brokers = kafka.bootstrap().to_owned();
     let dir = tempfile::tempdir().unwrap();
     let broker_ca = dir.path().join("broker-ca.pem");
     std::fs::write(&broker_ca, &ca_pem).unwrap();

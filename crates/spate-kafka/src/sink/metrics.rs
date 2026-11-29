@@ -242,7 +242,7 @@ impl KafkaProducerStatsMetrics {
 )]
 mod tests {
     use super::*;
-    use crate::testutil::{broker, window};
+    use crate::testutil::{broker_stats, window};
     use spate_test::render_metrics;
     use std::collections::HashMap;
 
@@ -259,7 +259,7 @@ mod tests {
     fn producer_totals_and_queue_gauges_render() {
         let rendered = render_metrics(|| {
             let mut m = KafkaProducerStatsMetrics::new(meter());
-            let mut b = broker("k1:9092/1", "learned", 1);
+            let mut b = broker_stats("k1:9092/1", "learned", 1);
             b.tx = 42;
             b.txbytes = 8_192;
             b.rx = 41;
@@ -294,7 +294,7 @@ mod tests {
     #[test]
     fn counters_keep_counting_across_a_broker_leaving_and_returning() {
         let counting = |name: &str, nodeid: i32, n: u64| {
-            let mut b = broker(name, "learned", nodeid);
+            let mut b = broker_stats(name, "learned", nodeid);
             b.tx = n;
             b.txbytes = n;
             b.rx = n;
@@ -338,7 +338,7 @@ mod tests {
     fn broker_latency_windows_convert_and_gate_on_cnt() {
         let rendered = render_metrics(|| {
             let mut m = KafkaProducerStatsMetrics::new(meter());
-            let mut b = broker("k1:9092/1", "learned", 1);
+            let mut b = broker_stats("k1:9092/1", "learned", 1);
             b.rtt = Some(window(1_500, 3_000, 10)); // microseconds
             b.int_latency = Some(window(2_000, 9_000, 25)); // microseconds
             b.outbuf_latency = Some(window(0, 0, 0)); // sampled nothing
@@ -368,14 +368,14 @@ mod tests {
     fn internal_logical_and_bootstrap_brokers_are_filtered() {
         let rendered = render_metrics(|| {
             let mut m = KafkaProducerStatsMetrics::new(meter());
-            let mut learned = broker("k1:9092/1", "learned", 1);
+            let mut learned = broker_stats("k1:9092/1", "learned", 1);
             learned.txretries = 5;
             learned.txerrs = 2;
-            let mut configured_bootstrap = broker("seed:9092/-1", "configured", -1);
+            let mut configured_bootstrap = broker_stats("seed:9092/-1", "configured", -1);
             configured_bootstrap.txretries = 7; // counts in sums, no per-broker series
-            let mut internal = broker(":0/internal", "internal", -1);
+            let mut internal = broker_stats(":0/internal", "internal", -1);
             internal.txretries = 100; // excluded everywhere
-            let mut logical = broker("GroupCoordinator", "logical", 1);
+            let mut logical = broker_stats("GroupCoordinator", "logical", 1);
             logical.txretries = 50; // excluded everywhere
             let stats = Statistics {
                 brokers: HashMap::from([
@@ -409,20 +409,20 @@ mod tests {
     fn a_coordinator_only_broker_counts_as_up() {
         let rendered = render_metrics(|| {
             let mut m = KafkaProducerStatsMetrics::new(meter());
-            let mut coordinator_only = broker("k1:9092/1", "learned", 1);
+            let mut coordinator_only = broker_stats("k1:9092/1", "learned", 1);
             coordinator_only.nodename = "k1:9092".to_owned();
             coordinator_only.state = "DOWN".to_owned();
             coordinator_only.txretries = 5;
-            let mut coord_link = broker("TxnCoordinator", "logical", -1);
+            let mut coord_link = broker_stats("TxnCoordinator", "logical", -1);
             coord_link.nodename = "k1:9092".to_owned();
             coord_link.txretries = 50;
-            let mut dark = broker("k2:9092/2", "learned", 2);
+            let mut dark = broker_stats("k2:9092/2", "learned", 2);
             dark.nodename = "k2:9092".to_owned();
             dark.state = "DOWN".to_owned();
-            let mut dark_link = broker("GroupCoordinator", "logical", -1);
+            let mut dark_link = broker_stats("GroupCoordinator", "logical", -1);
             dark_link.nodename = "k2:9092".to_owned();
             dark_link.state = "DOWN".to_owned();
-            let mut orphan_link = broker("OrphanCoordinator", "logical", -1);
+            let mut orphan_link = broker_stats("OrphanCoordinator", "logical", -1);
             orphan_link.nodename = "k9:9092".to_owned();
             let stats = Statistics {
                 brokers: HashMap::from([
@@ -465,8 +465,14 @@ mod tests {
             let mut m = KafkaProducerStatsMetrics::new(meter());
             let two = Statistics {
                 brokers: HashMap::from([
-                    ("k1:9092/1".to_owned(), broker("k1:9092/1", "learned", 1)),
-                    ("k2:9092/2".to_owned(), broker("k2:9092/2", "learned", 2)),
+                    (
+                        "k1:9092/1".to_owned(),
+                        broker_stats("k1:9092/1", "learned", 1),
+                    ),
+                    (
+                        "k2:9092/2".to_owned(),
+                        broker_stats("k2:9092/2", "learned", 2),
+                    ),
                 ]),
                 ..Default::default()
             };
@@ -474,7 +480,7 @@ mod tests {
             let one = Statistics {
                 brokers: HashMap::from([(
                     "k1:9092/1".to_owned(),
-                    broker("k1:9092/1", "learned", 1),
+                    broker_stats("k1:9092/1", "learned", 1),
                 )]),
                 ..Default::default()
             };
@@ -496,8 +502,8 @@ mod tests {
     fn a_departed_broker_reads_down() {
         let rendered = render_metrics(|| {
             let mut m = KafkaProducerStatsMetrics::new(meter());
-            let stay = broker("k1:9092/1", "learned", 1);
-            let mut gone = broker("k2:9092/2", "learned", 2);
+            let stay = broker_stats("k1:9092/1", "learned", 1);
+            let mut gone = broker_stats("k2:9092/2", "learned", 2);
             gone.rtt = Some(window(1_500, 3_000, 10));
             gone.int_latency = Some(window(1_500, 3_000, 10));
             gone.outbuf_latency = Some(window(1_500, 3_000, 10));

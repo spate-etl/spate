@@ -48,7 +48,7 @@ pub(crate) fn stop_at(consumer: &BaseConsumer<SourceContext>, line: &str) {
 
 /// An `UP` broker entry keyed `name`, with its node name taken from `name`
 /// without the `/<nodeid>` suffix.
-pub(crate) fn broker(name: &str, source: &str, nodeid: i32) -> Broker {
+pub(crate) fn broker_stats(name: &str, source: &str, nodeid: i32) -> Broker {
     Broker {
         name: name.to_owned(),
         nodename: name

@@ -31,7 +31,7 @@ use spate_test::{HANG, WriteOutcome, wait_for_value, wait_until};
 use spate_test_s3_feed::{
     DRAIN_TIMEOUT, TWO_RANGES, data_dir, recs, sorted, stage, two_range_unit, written,
 };
-use spate_test_support::{ChildTest, SingleBroker};
+use spate_test_support::{ChildTest, KafkaBroker, SingleBroker};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use support::feed::{
@@ -42,8 +42,8 @@ use support::feed::{
     produce_raw, publish, publisher_on, read_attempts, read_depth, run_to_exit,
 };
 use support::{
-    TRANSACTION_TIMEOUT, Transaction, broker, delete_records_below, log_end, log_end_once,
-    produce_transaction, transactional_broker,
+    TRANSACTION_TIMEOUT, Transaction, delete_records_below, log_end, log_end_once,
+    produce_transaction,
 };
 
 /// The members' session timeout. A member that dies holds its partitions
@@ -115,7 +115,7 @@ fn worker_a_holds_a_unit_until_it_is_killed() {
 #[test]
 #[ignore = "requires Docker"]
 fn a_unit_whose_worker_is_killed_mid_read_is_delivered_again() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     create_topics(&brokers);
     let group = spate_test::unique_name("killed");
@@ -188,7 +188,7 @@ fn a_unit_whose_worker_is_killed_mid_read_is_delivered_again() {
 #[test]
 #[ignore = "requires Docker"]
 fn a_unit_that_kills_its_worker_at_each_read_reaches_the_dead_letter_topic() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     create_topics(&brokers);
     let group = spate_test::unique_name("killed-twice");
@@ -307,7 +307,7 @@ fn refusal(connected: Result<KafkaFeed, ConnectError>) -> String {
 #[test]
 #[ignore = "requires Docker"]
 fn startup_refuses_a_missing_retry_or_dead_letter_topic() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     for (work, role, missing) in [
         ("no-retry", "retry", retry_of("no-retry")),
@@ -340,7 +340,7 @@ fn startup_refuses_a_missing_retry_or_dead_letter_topic() {
 #[test]
 #[ignore = "requires Docker"]
 fn startup_refuses_a_compacted_work_retry_or_dead_letter_topic() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     for (work, role, policy) in [
         ("compacted-work", "work", "compact"),
@@ -413,7 +413,7 @@ fn startup_refuses_a_compacted_work_retry_or_dead_letter_topic() {
 #[test]
 #[ignore = "requires Docker"]
 fn startup_refuses_a_notification_topic_without_log_append_time() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     let topics_for = |work: &str, entries: Vec<(&'static str, &'static str)>| {
         vec![
@@ -461,7 +461,7 @@ fn startup_refuses_a_notification_topic_without_log_append_time() {
 #[test]
 #[ignore = "requires Docker"]
 fn startup_refuses_a_missing_or_uncompacted_attempt_topic() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     for (work, policy, needle) in [
         ("no-attempts", None, "does not exist".to_owned()),
@@ -509,7 +509,7 @@ fn startup_refuses_a_missing_or_uncompacted_attempt_topic() {
 #[ignore = "requires Docker"]
 fn a_confirmed_write_is_below_the_next_high_watermark() {
     use rdkafka::producer::{FutureProducer, FutureRecord};
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     create_topics(&brokers);
     // The shared producer only queues; this one awaits each write's report.
@@ -582,7 +582,7 @@ fn create_topics_of(brokers: &str, work: &str, entries: &[(&str, &str)]) {
 #[test]
 #[ignore = "requires Docker"]
 fn the_publisher_runs_the_configuration_checks_at_connect() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     let io = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -632,7 +632,7 @@ fn the_publisher_runs_the_configuration_checks_at_connect() {
 #[test]
 #[ignore = "requires Docker"]
 fn a_keyless_message_is_read_as_a_unit() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     create_topics(&brokers);
     let group = spate_test::unique_name("keyless");
@@ -662,7 +662,7 @@ fn a_keyless_message_is_read_as_a_unit() {
 #[test]
 #[ignore = "requires Docker"]
 fn a_dead_letter_topic_entry_ends_the_job_stalled() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     create_topics(&brokers);
     let group = spate_test::unique_name("dead-bounded");
@@ -702,7 +702,7 @@ fn a_dead_letter_topic_entry_ends_the_job_stalled() {
 #[ignore = "requires Docker"]
 #[expect(clippy::disallowed_methods, reason = "the test joins the thread")]
 fn a_bounded_job_ends_once_every_workers_partitions_are_committed() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     create_two_partition_work(&brokers);
     let group = spate_test::unique_name("two-workers");
@@ -751,7 +751,7 @@ fn a_bounded_job_ends_once_every_workers_partitions_are_committed() {
 #[test]
 #[ignore = "requires Docker"]
 fn a_unit_whose_record_is_deleted_while_held_is_read_to_its_end() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     create_topics(&brokers);
     let held = HeldUnit::start(&brokers, "deleted-held", 50);
@@ -781,7 +781,7 @@ fn a_unit_whose_record_is_deleted_while_held_is_read_to_its_end() {
 #[test]
 #[ignore = "requires Docker"]
 fn a_gap_at_a_partitions_end_does_not_hold_a_job_open() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     create_topics(&brokers);
     let held = HeldUnit::start(&brokers, "deleted-gap", 5);
@@ -822,7 +822,7 @@ fn create_two_partition_work(brokers: &str) {
 #[test]
 #[ignore = "requires Docker"]
 fn a_stopping_worker_commits_finished_units_before_leaving_the_group() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     create_topics(&brokers);
     let group = spate_test::unique_name("stopping");
@@ -893,7 +893,8 @@ const HALF_WINDOW: Duration = DEFAULT_SETTLING_WINDOW.checked_div(2).expect("non
 
 /// Run `body` on a broker that takes transactions, with the feed's topics made.
 fn on_transactional_broker(body: impl FnOnce(&str)) {
-    let kafka = SingleBroker::start(transactional_broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected().transactional())
+        .expect("start kafka container");
     create_topics(kafka.bootstrap());
     body(kafka.bootstrap());
 }
@@ -916,7 +917,7 @@ fn staged(job: &BoundedJob, tag: &str) -> (Unit, Vec<String>) {
 #[test]
 #[ignore = "requires Docker"]
 fn a_member_reads_a_partition_whose_commit_is_above_its_end() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     create_topics(&brokers);
     let job = listed(&brokers, "above-end", "");
@@ -947,7 +948,7 @@ fn a_member_reads_a_partition_whose_commit_is_above_its_end() {
 #[test]
 #[ignore = "requires Docker"]
 fn a_feed_commit_carries_the_epoch_of_the_record_before_it() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     create_topics(&brokers);
     let job = listed(&brokers, "commit-epoch", "");
@@ -984,7 +985,7 @@ fn a_feed_commit_carries_the_epoch_of_the_record_before_it() {
 #[test]
 #[ignore = "requires Docker"]
 fn a_member_reads_the_units_below_a_commit_the_leader_answers_lower() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     create_topics(&brokers);
     let job = listed(&brokers, "truncated", "");
@@ -1024,7 +1025,7 @@ fn a_member_reads_the_units_below_a_commit_the_leader_answers_lower() {
 #[test]
 #[ignore = "requires Docker"]
 fn a_member_reads_a_partition_whose_epoch_carrying_commit_is_above_its_end() {
-    let kafka = SingleBroker::start(broker()).expect("start kafka container");
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
     let brokers = kafka.bootstrap().to_owned();
     create_topics(&brokers);
     let job = listed(&brokers, "above-end-epoch", "");

@@ -22,12 +22,10 @@ use spate_core::source::{
 };
 use spate_kafka::{KafkaSource, KafkaSourceConfig};
 use spate_test::HANG;
-use spate_test_support::KafkaBroker;
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use testcontainers::ContainerRequest;
 
 pub(crate) mod feed;
 pub(crate) mod group;
@@ -211,16 +209,6 @@ pub(crate) fn a_member_that_never_answers_its_offer(
         let _ = b.poll(Duration::from_millis(50));
         offers(&a) >= 2
     });
-}
-
-/// The broker the selected `ci/kafka/` lane pins, pulled by digest.
-pub(crate) fn broker() -> ContainerRequest<KafkaBroker> {
-    KafkaBroker::selected().into()
-}
-
-/// [`broker`], taking transactions.
-pub(crate) fn transactional_broker() -> ContainerRequest<KafkaBroker> {
-    KafkaBroker::selected().transactional().into()
 }
 
 /// Enqueue `count` records to partition `p`, with payload `{tag}-p{p}-{i}` and

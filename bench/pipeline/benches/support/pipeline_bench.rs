@@ -287,7 +287,7 @@ impl Rig {
         pool.batch.linger = LINGER;
         let sink = SinkParts::new(
             "discard",
-            NullWriter {
+            CountWriter {
                 written: Arc::clone(&written),
             },
             vec![vec![()]],
@@ -387,13 +387,13 @@ struct Written {
     bytes: AtomicU64,
 }
 
-/// A sink writer that counts what it is handed and discards it.
+/// A sink writer that counts the rows and bytes it is handed and discards them.
 #[derive(Debug)]
-struct NullWriter {
+struct CountWriter {
     written: Arc<Written>,
 }
 
-impl ShardWriter for NullWriter {
+impl ShardWriter for CountWriter {
     type Endpoint = ();
 
     async fn write_batch(&self, (): &(), batch: &SealedBatch) -> Result<(), SinkError> {

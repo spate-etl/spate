@@ -6,7 +6,7 @@ use super::{DriverEvent, ExitReport, ExitState, SinkRuntime, ThreadControl};
 use crate::admin::{AdminServer, HealthState, HealthThresholds};
 use crate::backpressure::{InflightBudget, WatermarkController};
 use crate::checkpoint::Checkpointer;
-use crate::clock::{Clock, SystemClock, deadline_after};
+use crate::clock::{Clock, SharedClock, SystemClock, deadline_after};
 use crate::config::{
     ConfigError, HANDING_BACK_DRAIN_TIMEOUT, MetricsExporter, PinningMode, PipelineConfig,
     check_duration,
@@ -116,11 +116,11 @@ impl ShutdownHandle {
 pub(crate) struct StopRequest {
     flag: Arc<AtomicBool>,
     at: std::sync::Mutex<Option<Instant>>,
-    clock: std::sync::Mutex<Arc<dyn Clock + Send + Sync>>,
+    clock: std::sync::Mutex<SharedClock>,
 }
 
 impl StopRequest {
-    fn new(clock: Arc<dyn Clock + Send + Sync>) -> StopRequest {
+    fn new(clock: SharedClock) -> StopRequest {
         StopRequest {
             flag: Arc::new(AtomicBool::new(false)),
             at: std::sync::Mutex::new(None),
@@ -204,10 +204,10 @@ pub struct PipelineRuntime<S: Source> {
     stop: Arc<StopRequest>,
     // Set when the drain begins; the drivers read it.
     shutdown: Arc<AtomicBool>,
-    stop_clock: Arc<dyn Clock + Send + Sync>,
+    stop_clock: SharedClock,
     // Drives the commit tick, the fast-commit window, the stall check, the
     // idle flush and the health probe.
-    clock: crate::clock::SharedClock,
+    clock: SharedClock,
     // How long a `CommitReady` partition keeps the tightened cadence; `None`
     // is one `checkpoint.interval`.
     chase_window: Option<Duration>,
@@ -326,7 +326,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
     #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     #[must_use]
-    pub fn with_stop_clock(mut self, clock: Arc<dyn Clock + Send + Sync>) -> Self {
+    pub fn with_stop_clock(mut self, clock: SharedClock) -> Self {
         *self.stop.clock.lock().expect("stop request lock") = Arc::clone(&clock);
         self.stop_clock = clock;
         self
@@ -342,7 +342,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
     #[must_use]
     pub fn with_clock(
         mut self,
-        clock: Arc<dyn Clock + Send + Sync + std::panic::RefUnwindSafe>,
+        clock: SharedClock,
     ) -> Self {
         self.clock = clock;
         self

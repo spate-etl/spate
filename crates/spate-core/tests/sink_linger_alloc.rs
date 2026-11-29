@@ -5,10 +5,9 @@ use bytes::Bytes;
 use bytesize::ByteSize;
 use spate_core::backpressure::InflightBudget;
 use spate_core::checkpoint::AckSet;
-use spate_core::error::SinkError;
 use spate_core::metrics::{ComponentLabels, E2eBasis, SinkShardMetrics};
 use spate_core::sink::{
-    EncodedChunk, SealedBatch, ShardWriter, SinkFailures, SinkPool, SinkPoolConfig, shard_queues,
+    EncodedChunk, NullWriter, SinkFailures, SinkPool, SinkPoolConfig, shard_queues,
 };
 use spate_test_support::alloc::{Counting, count};
 use std::sync::Arc;
@@ -16,14 +15,6 @@ use std::time::Duration;
 
 #[global_allocator]
 static GLOBAL: Counting = Counting;
-
-struct Noop;
-impl ShardWriter for Noop {
-    type Endpoint = ();
-    async fn write_batch(&self, _: &(), _: &SealedBatch) -> Result<(), SinkError> {
-        Ok(())
-    }
-}
 
 fn chunk() -> EncodedChunk {
     EncodedChunk {
@@ -47,7 +38,7 @@ fn intake_passes_under_a_lingering_batch_do_not_allocate_each() {
         .unwrap();
     let (queues, pool, mut chunks) = rt.block_on(async {
         let (queues, receivers) = shard_queues(1, N + 8);
-        let labels = ComponentLabels::new("sink_linger_alloc", "sink", "mock");
+        let labels = ComponentLabels::new("sink_linger_alloc", "sink", "null");
         let metrics = vec![SinkShardMetrics::new(
             &labels,
             0,
@@ -59,7 +50,7 @@ fn intake_passes_under_a_lingering_batch_do_not_allocate_each() {
         cfg.batch.max_bytes = ByteSize::b(u64::MAX);
         cfg.batch.linger = Duration::from_secs(3600);
         let pool = SinkPool::spawn(
-            Arc::new(Noop),
+            Arc::new(NullWriter),
             vec![vec![()]],
             receivers,
             cfg,

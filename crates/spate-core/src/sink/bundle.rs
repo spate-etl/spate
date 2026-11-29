@@ -157,16 +157,7 @@ impl<W: ShardWriter> SinkBundle for SinkParts<W> {
 #[cfg(all(test, not(loom)))]
 mod tests {
     use super::*;
-    use crate::error::SinkError;
-    use crate::sink::SealedBatch;
-
-    struct NullWriter;
-    impl ShardWriter for NullWriter {
-        type Endpoint = ();
-        async fn write_batch(&self, (): &(), _batch: &SealedBatch) -> Result<(), SinkError> {
-            Ok(())
-        }
-    }
+    use crate::sink::NullWriter;
 
     #[test]
     fn default_replica_labels_follow_topology_shape() {

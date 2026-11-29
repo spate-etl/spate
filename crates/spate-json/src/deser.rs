@@ -412,14 +412,7 @@ mod tests {
         name: String,
     }
 
-    fn raw_payload(bytes: &[u8]) -> RawPayload<'_> {
-        RawPayload {
-            offset: 42,
-            ..spate_test::raw_payload(bytes)
-        }
-    }
-
-    use spate_test::ack_ref;
+    use spate_test::{ack_ref, raw_payload, raw_payload_at};
 
     fn builder(framing: JsonFraming, on_error: JsonOnError, dup: bool) -> JsonDeserializerBuilder {
         JsonDeserializerBuilder::new(JsonDeserializerConfig {
@@ -476,7 +469,7 @@ mod tests {
         let mut d = builder(JsonFraming::Single, JsonOnError::Skip, false).build_serde::<Ev>();
         let mut out = EmitCollector::new();
         d.deserialize(
-            &raw_payload(br#"{"id":7,"name":"orders"}"#),
+            &raw_payload_at(br#"{"id":7,"name":"orders"}"#, 42),
             &ack_ref(),
             &mut out,
         )
@@ -498,7 +491,7 @@ mod tests {
         let mut out = EmitCollector::new();
         let payload =
             b"{\"id\":1,\"name\":\"a\"}\n{\"id\":2,\"name\":\"b\"}\n{\"id\":3,\"name\":\"c\"}";
-        d.deserialize(&raw_payload(payload), &ack_ref(), &mut out)
+        d.deserialize(&raw_payload_at(payload, 42), &ack_ref(), &mut out)
             .unwrap();
         assert_eq!(out.records.len(), 3);
         assert_eq!(out.records[2].payload.id, 3);

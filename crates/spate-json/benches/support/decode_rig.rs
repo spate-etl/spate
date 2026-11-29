@@ -84,8 +84,7 @@ pub(crate) struct Rig<D> {
 pub(crate) fn raw_payload<'a>(bytes: &'a [u8], key: Option<&'a [u8]>) -> RawPayload<'a> {
     RawPayload {
         key,
-        offset: 1,
-        ..spate_test::raw_payload(bytes)
+        ..spate_test::raw_payload_at(bytes, 1)
     }
 }
 

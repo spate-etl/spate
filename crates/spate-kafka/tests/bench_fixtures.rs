@@ -111,7 +111,7 @@ fn keyless() -> KafkaEncoder<Owned<Vec<u8>>, KafkaBytesEncoder> {
 }
 
 fn keyed() -> KafkaEncoder<Owned<Vec<u8>>, KafkaBytesEncoder> {
-    KafkaEncoder::new(KafkaBytesEncoder::with_key_fn(messages::key_prefix))
+    KafkaEncoder::new(KafkaBytesEncoder::new().with_key_fn(messages::key_prefix))
 }
 
 fn json() -> KafkaEncoder<Owned<Event>, KafkaJsonEncoder<Owned<Event>>> {
@@ -225,7 +225,7 @@ fn the_typed_documents_match_the_payload_length() {
 #[test]
 fn the_guard_trips_on_the_header_bytes_not_the_payload() {
     let run = drive(
-        KafkaEncoder::with_max_message_bytes(HeaderStamp, GUARD_LIMIT),
+        KafkaEncoder::new(HeaderStamp).with_max_message_bytes(GUARD_LIMIT),
         messages::payloads(RECORDS),
     );
     assert_eq!(run.accepted, 0, "the size guard accepted a stamped record");
@@ -243,7 +243,7 @@ fn the_guard_trips_on_the_header_bytes_not_the_payload() {
 
     assert!(
         framed(
-            KafkaEncoder::with_max_message_bytes(KafkaBytesEncoder::new(), GUARD_LIMIT),
+            KafkaEncoder::new(KafkaBytesEncoder::new()).with_max_message_bytes(GUARD_LIMIT),
             messages::payloads(RECORDS)
         )
         .0 > 0,
@@ -264,14 +264,14 @@ fn the_header_stamp_adds_the_declared_byte_count() {
     let exact = PAYLOAD_LEN + HEADER_BYTES;
     assert!(
         framed(
-            KafkaEncoder::with_max_message_bytes(HeaderStamp, exact),
+            KafkaEncoder::new(HeaderStamp).with_max_message_bytes(exact),
             messages::payloads(RECORDS)
         )
         .0 > 0,
         "a stamped message is larger than {exact} bytes"
     );
     let run = drive(
-        KafkaEncoder::with_max_message_bytes(HeaderStamp, exact - 1),
+        KafkaEncoder::new(HeaderStamp).with_max_message_bytes(exact - 1),
         messages::payloads(RECORDS),
     );
     assert_eq!(
@@ -338,9 +338,9 @@ fn the_typed_corpus_carries_a_key() {
     assert_eq!(events.len(), RECORDS);
     assert!(
         framed(
-            KafkaEncoder::new(KafkaJsonEncoder::<Owned<Event>>::with_key_fn(
-                messages::event_key
-            )),
+            KafkaEncoder::new(
+                KafkaJsonEncoder::<Owned<Event>>::new().with_key_fn(messages::event_key)
+            ),
             events
         )
         .0 > 0

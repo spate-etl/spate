@@ -107,7 +107,7 @@ pub(crate) fn bytes_keyless() -> Rig<Vec<u8>, KafkaBytesEncoder> {
 
 pub(crate) fn bytes_keyed() -> Rig<Vec<u8>, KafkaBytesEncoder> {
     rig(
-        KafkaEncoder::new(KafkaBytesEncoder::with_key_fn(messages::key_prefix)),
+        KafkaEncoder::new(KafkaBytesEncoder::new().with_key_fn(messages::key_prefix)),
         messages::payloads(RECORDS),
     )
 }
@@ -119,7 +119,7 @@ pub(crate) fn stamped_headers() -> Rig<Vec<u8>, HeaderStamp> {
 /// The same stamped messages under a limit the headers push them past.
 pub(crate) fn stamped_over_limit() -> Rig<Vec<u8>, HeaderStamp> {
     rig(
-        KafkaEncoder::with_max_message_bytes(HeaderStamp, messages::GUARD_LIMIT),
+        KafkaEncoder::new(HeaderStamp).with_max_message_bytes(messages::GUARD_LIMIT),
         messages::payloads(RECORDS),
     )
 }

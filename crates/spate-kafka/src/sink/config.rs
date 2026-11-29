@@ -467,7 +467,7 @@ impl KafkaSink {
     /// formats) with this sink's `max_message_bytes` guard.
     #[must_use]
     pub fn encoder_with<F: RecFamily, M: MessageEncoder<F>>(&self, inner: M) -> KafkaEncoder<F, M> {
-        KafkaEncoder::with_max_message_bytes(inner, self.max_message_bytes)
+        KafkaEncoder::new(inner).with_max_message_bytes(self.max_message_bytes)
     }
 
     /// A readiness probe over the sink's probe-only producer (topic

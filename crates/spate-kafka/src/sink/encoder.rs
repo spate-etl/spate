@@ -173,8 +173,9 @@ pub trait MessageEncoder<F: RecFamily>: Send + Clone + 'static {
 /// batch fatally at the writer instead.
 ///
 /// Construct via [`KafkaSink`](crate::KafkaSink)'s `encoder_*` helpers
-/// (which bake the configured limit in) or directly with [`new`](Self::new)
-/// / [`with_max_message_bytes`](Self::with_max_message_bytes).
+/// (which bake the configured limit in) or directly with [`new`](Self::new),
+/// setting another limit with
+/// [`with_max_message_bytes`](Self::with_max_message_bytes).
 ///
 /// [`ErrorClass::RecordLevel`]: spate_core::error::ErrorClass::RecordLevel
 #[derive(Debug)]
@@ -190,19 +191,20 @@ impl<F: RecFamily, M: MessageEncoder<F>> KafkaEncoder<F, M> {
     /// (1,000,000 bytes).
     #[must_use]
     pub fn new(inner: M) -> Self {
-        Self::with_max_message_bytes(inner, DEFAULT_MAX_MESSAGE_BYTES)
-    }
-
-    /// An encoder enforcing a specific `max_message_bytes` (key + payload +
-    /// headers).
-    #[must_use]
-    pub fn with_max_message_bytes(inner: M, max_message_bytes: usize) -> Self {
         KafkaEncoder {
             inner,
-            max_message_bytes,
+            max_message_bytes: DEFAULT_MAX_MESSAGE_BYTES,
             scratch: KafkaMessage::default(),
             _family: PhantomData,
         }
+    }
+
+    /// Enforce `max_message_bytes` (key + payload + headers) in place of
+    /// the default.
+    #[must_use]
+    pub fn with_max_message_bytes(mut self, max_message_bytes: usize) -> Self {
+        self.max_message_bytes = max_message_bytes;
+        self
     }
 }
 
@@ -277,7 +279,7 @@ impl KafkaBytesEncoder {
         Self::default()
     }
 
-    /// Passthrough with a payload-derived key.
+    /// Derive each message's key from the payload with `key_fn`.
     ///
     /// ```
     /// use spate_kafka::{BytesKeyFn, KafkaBytesEncoder};
@@ -287,13 +289,12 @@ impl KafkaBytesEncoder {
     /// }
     ///
     /// let key: BytesKeyFn = first_field;
-    /// let encoder = KafkaBytesEncoder::with_key_fn(key);
+    /// let encoder = KafkaBytesEncoder::new().with_key_fn(key);
     /// ```
     #[must_use]
-    pub fn with_key_fn(key_fn: BytesKeyFn) -> Self {
-        KafkaBytesEncoder {
-            key_fn: Some(key_fn),
-        }
+    pub fn with_key_fn(mut self, key_fn: BytesKeyFn) -> Self {
+        self.key_fn = Some(key_fn);
+        self
     }
 }
 
@@ -350,7 +351,8 @@ impl<F: RecFamily> KafkaJsonEncoder<F> {
         }
     }
 
-    /// JSON encoding with a record-derived key.
+    /// Derive each message's key from the record with `key_fn`. The
+    /// serializer stays as set.
     ///
     /// ```
     /// use serde::Serialize;
@@ -367,15 +369,12 @@ impl<F: RecFamily> KafkaJsonEncoder<F> {
     /// }
     ///
     /// let key: KeyFn<Owned<Order>> = order_id;
-    /// let encoder = KafkaJsonEncoder::<Owned<Order>>::with_key_fn(key);
+    /// let encoder = KafkaJsonEncoder::<Owned<Order>>::new().with_key_fn(key);
     /// ```
     #[must_use]
-    pub fn with_key_fn(key_fn: KeyFn<F>) -> Self {
-        KafkaJsonEncoder {
-            key_fn: Some(key_fn),
-            backend: Backend::SerdeJson,
-            _family: PhantomData,
-        }
+    pub fn with_key_fn(mut self, key_fn: KeyFn<F>) -> Self {
+        self.key_fn = Some(key_fn);
+        self
     }
 
     /// Serialize with `simd-json`, whose string escaping scans 16 or 32
@@ -483,7 +482,7 @@ mod tests {
         fn first_four(payload: &[u8]) -> Option<&[u8]> {
             payload.get(..4)
         }
-        let mut enc = KafkaEncoder::new(KafkaBytesEncoder::with_key_fn(first_four));
+        let mut enc = KafkaEncoder::new(KafkaBytesEncoder::new().with_key_fn(first_four));
         let mut buf = BytesMut::new();
         enc.encode(&record(b"user-1234:event".to_vec()), &mut buf)
             .unwrap();
@@ -502,7 +501,8 @@ mod tests {
         fn key_of(event: &Event) -> Option<&[u8]> {
             Some(event.user.as_bytes())
         }
-        let mut enc = KafkaEncoder::new(KafkaJsonEncoder::<Owned<Event>>::with_key_fn(key_of));
+        let mut enc =
+            KafkaEncoder::new(KafkaJsonEncoder::<Owned<Event>>::new().with_key_fn(key_of));
         let mut buf = BytesMut::new();
         enc.encode(
             &record(Event {
@@ -754,7 +754,9 @@ mod tests {
         fn key_of(reading: &Reading) -> Option<&[u8]> {
             Some(reading.user.as_bytes())
         }
-        let original = KafkaJsonEncoder::<Owned<Reading>>::with_key_fn(key_of).with_simd_json();
+        let original = KafkaJsonEncoder::<Owned<Reading>>::new()
+            .with_key_fn(key_of)
+            .with_simd_json();
         let mut enc = KafkaEncoder::new(original.clone());
         let mut buf = BytesMut::new();
         let reading = Reading {
@@ -777,7 +779,9 @@ mod tests {
             Some(event.user.as_bytes())
         }
         let mut enc = KafkaEncoder::new(
-            KafkaJsonEncoder::<Owned<Event>>::with_key_fn(key_of).with_simd_json(),
+            KafkaJsonEncoder::<Owned<Event>>::new()
+                .with_key_fn(key_of)
+                .with_simd_json(),
         );
         let mut buf = BytesMut::new();
         enc.encode(&record(Event { user: "ada".into() }), &mut buf)
@@ -787,9 +791,37 @@ mod tests {
         assert_eq!(payload, Some(br#"{"user":"ada"}"#.to_vec()));
     }
 
+    /// A key function set after `with_simd_json` leaves the serializer as
+    /// set; `1e300` is written without the `+` serde_json gives it.
+    #[test]
+    fn a_key_fn_set_after_simd_json_keeps_simd_json() {
+        #[derive(serde::Serialize)]
+        struct Reading {
+            user: String,
+            value: f64,
+        }
+        fn key_of(reading: &Reading) -> Option<&[u8]> {
+            Some(reading.user.as_bytes())
+        }
+        let mut enc = KafkaEncoder::new(
+            KafkaJsonEncoder::<Owned<Reading>>::new()
+                .with_simd_json()
+                .with_key_fn(key_of),
+        );
+        let mut buf = BytesMut::new();
+        let reading = Reading {
+            user: "ada".into(),
+            value: 1e300,
+        };
+        enc.encode(&record(reading), &mut buf).unwrap();
+        let (key, payload) = single_message(&buf);
+        assert_eq!(key, Some(b"ada".to_vec()));
+        assert_eq!(payload, Some(br#"{"user":"ada","value":1e300}"#.to_vec()));
+    }
+
     #[test]
     fn oversized_record_is_record_level() {
-        let mut enc = KafkaEncoder::with_max_message_bytes(KafkaBytesEncoder::new(), 8);
+        let mut enc = KafkaEncoder::new(KafkaBytesEncoder::new()).with_max_message_bytes(8);
         let err = enc
             .encode(&record(vec![0u8; 9]), &mut BytesMut::new())
             .unwrap_err();
@@ -811,12 +843,12 @@ mod tests {
         }
         // 5-byte payload alone passes an 8-byte limit; key + payload (10)
         // does not; the guard sums key + payload (+ headers, none here).
-        let mut keyless = KafkaEncoder::with_max_message_bytes(KafkaBytesEncoder::new(), 8);
+        let mut keyless = KafkaEncoder::new(KafkaBytesEncoder::new()).with_max_message_bytes(8);
         keyless
             .encode(&record(vec![0u8; 5]), &mut BytesMut::new())
             .unwrap();
-        let mut keyed =
-            KafkaEncoder::with_max_message_bytes(KafkaBytesEncoder::with_key_fn(whole), 8);
+        let mut keyed = KafkaEncoder::new(KafkaBytesEncoder::new().with_key_fn(whole))
+            .with_max_message_bytes(8);
         let err = keyed
             .encode(&record(vec![0u8; 5]), &mut BytesMut::new())
             .unwrap_err();
@@ -844,7 +876,7 @@ mod tests {
         }
         // 5-byte payload alone clears an 80-byte limit; payload + "big" (3) +
         // 100-byte value (108) does not.
-        let mut enc = KafkaEncoder::with_max_message_bytes(BigHeader, 80);
+        let mut enc = KafkaEncoder::new(BigHeader).with_max_message_bytes(80);
         let err = enc
             .encode(&record(vec![0u8; 5]), &mut BytesMut::new())
             .unwrap_err();
@@ -859,7 +891,7 @@ mod tests {
         fn key_if_marked(payload: &[u8]) -> Option<&[u8]> {
             payload.starts_with(b"K:").then(|| &payload[..1])
         }
-        let mut enc = KafkaEncoder::new(KafkaBytesEncoder::with_key_fn(key_if_marked));
+        let mut enc = KafkaEncoder::new(KafkaBytesEncoder::new().with_key_fn(key_if_marked));
         let mut buf = BytesMut::new();
         enc.encode(&record(b"K:first".to_vec()), &mut buf).unwrap();
         enc.encode(&record(b"second".to_vec()), &mut buf).unwrap();

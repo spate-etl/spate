@@ -80,8 +80,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ANCHOR: encoder
     let eu_sink = kafka::KafkaSink::from_component_config(pipeline.config().sink_config("eu")?)?;
     let us_sink = kafka::KafkaSink::from_component_config(pipeline.config().sink_config("us")?)?;
-    let eu_enc = eu_sink.encoder_with(KafkaBytesEncoder::with_key_fn(order_key));
-    let us_enc = us_sink.encoder_with(KafkaBytesEncoder::with_key_fn(order_key));
+    let eu_enc = eu_sink.encoder_with(KafkaBytesEncoder::new().with_key_fn(order_key));
+    let us_enc = us_sink.encoder_with(KafkaBytesEncoder::new().with_key_fn(order_key));
     // ANCHOR_END: encoder
 
     // ── The chain, and run ──────────────────────────────────────────────

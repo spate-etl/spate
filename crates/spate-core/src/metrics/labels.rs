@@ -339,7 +339,7 @@ pub(crate) fn classify_namespace(namespace: &str) -> Result<(), NamespaceRejecti
 }
 
 /// Validate a `Meter` namespace token, panicking with a specific message on
-/// rejection. The construction-time wiring check behind
+/// rejection. The wiring check behind
 /// [`Meter::with_namespace`](super::Meter::with_namespace).
 pub(crate) fn validate_namespace(namespace: &str) {
     match classify_namespace(namespace) {

@@ -110,7 +110,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .build()
         })
         // ANCHOR: options
-        .runtime_options(RuntimeOptions {
+        .with_options(RuntimeOptions {
             // The demo shuts down itself.
             handle_signals: false,
             ..RuntimeOptions::default()

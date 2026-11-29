@@ -345,7 +345,7 @@ range. When code passes the feed, the runtime refuses a `settling_window` out of
 range itself and asks the feed to check the section, so a passed `MemoryFeed`
 refuses a `location` or a `settling_window`. The `memory`
 body is checked when the pipeline starts, before the source opens, unless code
-passes a feed to `Pipeline::feed` or `Pipeline::seeded_feed`.
+passes a feed to `Pipeline::with_feed` or `Pipeline::with_seeded_feed`.
 
 ```yaml file=crates/spate/examples/s3_backfill.rs region=feed
 ```
@@ -355,7 +355,7 @@ The block is rendered from
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `<backend>` | component | `required` | Exactly one key naming the backend. `memory` is the in-process feed, which takes no keys of its own. It holds units within this process. A source that lists its own input publishes to it, and its page says so; code can publish to it by keeping a `MemoryFeed` handle and passing it to `Pipeline::feed`, and such a run ends only at a shutdown. A `MemoryFeed` that code fills before the run and passes to `Pipeline::seeded_feed` lets a source end the run once the feed is read, and its page says so. Units from another process need a durable backend. Any other name is a backend built in code; its page under [Feeds](../04-connectors/feeds/README.mdx) documents its body. |
+| `<backend>` | component | `required` | Exactly one key naming the backend. `memory` is the in-process feed, which takes no keys of its own. It holds units within this process. A source that lists its own input publishes to it, and its page says so; code can publish to it by keeping a `MemoryFeed` handle and passing it to `Pipeline::with_feed`, and such a run ends only at a shutdown. A `MemoryFeed` that code fills before the run and passes to `Pipeline::with_seeded_feed` lets a source end the run once the feed is read, and its page says so. Units from another process need a durable backend. Any other name is a backend built in code; its page under [Feeds](../04-connectors/feeds/README.mdx) documents its body. |
 | `units_held` | integer | `none` | How many units the source holds and reads at once. A source that reads one unit in parts can count each part in progress against it, and its page says so. Unset, the source's own default applies, and its page states the figure. At least 1. |
 | `attempt_cap` | integer | `10` | The delivery on which the in-process feed moves a failed unit to its dead-letter list, and the [Kafka feed](../04-connectors/feeds/kafka/README.mdx) moves it to its dead-letter destination. That feed also moves a unit whose recorded deliveries have reached the cap, without delivering it again. A backend that cannot honor the key refuses it. A source that re-enqueues units caps their re-enqueues at it, and its page says so. At least 1. |
 | `location` | string | `none` | A [job location](glossary.mdx#job-location), an object-store prefix, for a source that reads one. A job on a durable feed that names one is bounded, and one that names none is continuous. That source's page says what the prefix holds. The in-process feed refuses it. |
@@ -363,11 +363,11 @@ The block is rendered from
 
 The runtime builds the in-process feed itself from `memory`. Any other backend
 is built in code from its config type, decoded from the section or set field by
-field, and passed to `Pipeline::feed`, and the runtime refuses a feed whose
+field, and passed to `Pipeline::with_feed`, and the runtime refuses a feed whose
 backend differs from the key the section names. The section's backend keys, and
 `attempt_cap` as the feed's delivery cap, apply only when the feed's config is
-decoded from the section, so a feed passed to `Pipeline::feed` or
-`Pipeline::seeded_feed` keeps the settings it was built with. `units_held`,
+decoded from the section, so a feed passed to `Pipeline::with_feed` or
+`Pipeline::with_seeded_feed` keeps the settings it was built with. `units_held`,
 `location` and `settling_window` apply to every feed, since the source reads
 them, and so does `attempt_cap` as the re-enqueue cap of a source that
 re-enqueues units.

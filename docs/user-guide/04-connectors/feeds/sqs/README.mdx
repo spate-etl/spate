@@ -14,7 +14,7 @@ The backend lives in its own crate so that a source names no backend
 ([ADR-0069](../../../../adr/0069-feed-backends-live-in-their-own-crates.md)).
 
 Decode the pipeline's `feed:` section into an `SqsFeedConfig`, connect the feed
-with the I/O runtime handle, and pass it to `Pipeline::feed`:
+with the I/O runtime handle, and pass it to `Pipeline::with_feed`:
 
 ```rust file=crates/spate/examples/s3_sqs_backfill.rs region=connect
 ```

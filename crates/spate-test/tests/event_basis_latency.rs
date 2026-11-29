@@ -41,7 +41,7 @@ fn a_record_at_the_bottom_of_the_event_time_range_is_committed() {
                 .route(move |row: Vec<u8>, out| out.emit(a, row))
                 .build()
         })
-        .runtime_options(RuntimeOptions {
+        .with_options(RuntimeOptions {
             handle_signals: false,
             ..RuntimeOptions::default()
         })

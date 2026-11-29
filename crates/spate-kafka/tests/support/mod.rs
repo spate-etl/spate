@@ -660,7 +660,8 @@ pub(crate) fn recorded_meter(
 ) {
     let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
     let handle = recorder.handle();
-    let meter = spate_core::metrics::Meter::with_namespace("kafka", pipeline, "source", "kafka");
+    let meter =
+        spate_core::metrics::Meter::new(pipeline, "source", "kafka").with_namespace("kafka");
     (recorder, handle, meter)
 }
 

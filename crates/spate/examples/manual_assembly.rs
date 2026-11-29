@@ -30,6 +30,7 @@
 
 use spate::backpressure::InflightBudget;
 use spate::metrics::{ComponentLabels, MetricsSettings, SinkShardMetrics, install};
+use spate::ops::SplitTarget;
 use spate::pipeline::{PipelineRuntime, SinkRuntime, metrics_settings};
 use spate::prelude::*;
 use spate::sink::{QueueSection, SinkDrainFn, SinkFailures, SinkPool, shard_queues};
@@ -220,33 +221,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // ANCHOR: runtime
     // ── 4. The runtime — what `.chains` + `.into_runtime` do ────────────
-    // The factory takes a bare thread index and threads the queues, budget
-    // and pipeline name itself, covering most of what `ChainCtx` carries.
-    // The rest, for a split pipeline, is each named sink's queues and
-    // chunking.
+    // The runtime calls its factory with a bare thread index. Wrapping it in
+    // `ChainCtx::new` hands the chain the same context `Pipeline::chains`
+    // gives, so the factory body is the one a builder assembly writes. A
+    // split pipeline adds each further sink with `ChainCtx::with_sink`.
     //
-    // The contract `ChainCtx` discharges structurally is yours here: every
+    // The contract the builder discharges structurally is yours here: every
     // `ShardQueues` clone must die with the chains that hold it, because the
     // sink drains only once the last one is gone. One smuggled into
     // longer-lived state turns a graceful drain into a deadline-bounded
     // abandon. This closure is dropped by the runtime before the drain, so
-    // its clone is safe.
+    // the clone in `target` is safe.
     let (source, handle) = memory_source();
+    // This sink's chunking, as `resolve` gave it.
+    let target = SplitTarget::new("default".to_string(), queues, Arc::clone(&budget))
+        .with_chunk(resolved.chunk);
     let chain_name = pipeline_name.clone();
-    let chain_budget = Arc::clone(&budget);
-    let chains = move |_thread: usize| {
+    let chains = move |thread: usize| {
+        let ctx = ChainCtx::new(thread, chain_name.clone(), target.clone());
+        let chunk = ctx.chunk();
         chain_owned::<Vec<u8>, _>(TestDeserializer::split_on(b','))
-            .with_metrics(chain_name.clone(), "main")
+            .with_metrics(ctx.pipeline, "main")
             .filter(|order_id: &Vec<u8>| !order_id.is_empty())
             .map(|order_id: Vec<u8>| order_id.to_ascii_uppercase())
-            .sink(
-                TestEncoder,
-                KeyHashRouter,
-                // This sink's chunking, as `resolve` gave it.
-                resolved.chunk,
-                queues.clone(),
-                Arc::clone(&chain_budget),
-            )
+            .sink(TestEncoder, KeyHashRouter, chunk, ctx.queues, ctx.budget)
             .build()
     };
 

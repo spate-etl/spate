@@ -4833,7 +4833,7 @@ mod cluster {
             )
         };
         metrics::with_local_recorder(&recorder, || {
-            let meter = Meter::with_namespace("kafka_feed", group.clone(), "feed", "kafka");
+            let meter = Meter::new(group.clone(), "feed", "kafka").with_namespace("kafka_feed");
             core.attach_metrics(FeedMetricsCtx::new(Some(meter)).with_partition_detail(true));
             let owned: Vec<Tp> = owned_tps(&core).into_iter().collect();
             core.publish_consumer_stats(&super::feed_metrics::consumer_snapshot(6), &owned);
@@ -4889,7 +4889,7 @@ mod cluster {
         let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
         let prom = recorder.handle();
         metrics::with_local_recorder(&recorder, || {
-            let meter = Meter::with_namespace("kafka_feed", group.clone(), "feed", "kafka");
+            let meter = Meter::new(group.clone(), "feed", "kafka").with_namespace("kafka_feed");
             core.attach_metrics(FeedMetricsCtx::new(Some(meter)).with_partition_detail(true));
             *d.consumer.context().stats.lock().unwrap() =
                 Some(Box::new(super::feed_metrics::consumer_snapshot(6)));
@@ -7219,7 +7219,7 @@ mod feed_metrics {
 
     /// The scope the runtime hands a Kafka feed, under a pipeline of its own.
     fn feed_meter() -> Meter {
-        Meter::with_namespace("kafka_feed", unique_name("feed-metrics"), "feed", "kafka")
+        Meter::new(unique_name("feed-metrics"), "feed", "kafka").with_namespace("kafka_feed")
     }
 
     fn attached(detail: bool) -> FeedMetricsCtx {
@@ -7552,7 +7552,8 @@ mod feed_metrics {
         let rendered = render_metrics(|| {
             let mut writes = writes.into_iter();
             for pipeline in [&first, &second] {
-                let meter = Meter::with_namespace("kafka_feed", pipeline.clone(), "feed", "kafka");
+                let meter =
+                    Meter::new(pipeline.clone(), "feed", "kafka").with_namespace("kafka_feed");
                 feed.attach_metrics(FeedMetricsCtx::new(Some(meter)));
                 feed.core.settle(writes.next().unwrap(), Ok(()));
             }
@@ -7577,7 +7578,8 @@ mod feed_metrics {
         let hooks = FeedProducerHooks::new(Arc::clone(&core));
         let (first, second) = (unique_name("first"), unique_name("second"));
         let attach = |pipeline: &str, detail: bool| {
-            let meter = Meter::with_namespace("kafka_feed", pipeline.to_owned(), "feed", "kafka");
+            let meter =
+                Meter::new(pipeline.to_owned(), "feed", "kafka").with_namespace("kafka_feed");
             core.attach_metrics(FeedMetricsCtx::new(Some(meter)).with_partition_detail(detail));
         };
         let mut later = consumer_snapshot(6);

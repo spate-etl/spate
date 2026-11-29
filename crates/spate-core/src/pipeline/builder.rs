@@ -40,9 +40,9 @@
 //! |---|---|
 //! | `from_config(config)` | [`telemetry::init`](crate::telemetry::init) → [`metrics::install`](crate::metrics::install)`(&`[`metrics_settings`](crate::pipeline::metrics_settings)`(&config))` → `tokio::runtime::Builder` (`io_threads` workers) → [`InflightBudget::new`](crate::backpressure::InflightBudget::new) |
 //! | `.sink(bundle)` | [`SinkBundle::into_parts`](crate::sink::SinkBundle::into_parts) → [`SinkOptions::resolve`] (the sink's chunk, queue capacity and pool, validated) → [`shard_queues`](crate::sink::shard_queues) → [`ShardQueues::with_frame_codec`](crate::sink::ShardQueues::with_frame_codec) when the parts carry a [`frame_codec`](crate::sink::SinkParts::frame_codec) → [`SinkShardMetrics::try_new`](crate::metrics::SinkShardMetrics::try_new) per shard → [`SinkPool::spawn`](crate::sink::SinkPool::spawn) → a boxed drain closure |
-//! | `.chains(f)` | the factory handed to [`PipelineRuntime::new`], with queue/budget/name plumbing pre-threaded per call |
-//! | `.feed(feed)` | [`PipelineRuntime::with_feed`] |
-//! | `.seeded_feed(feed)` | [`PipelineRuntime::with_seeded_feed`] |
+//! | `.chains(f)` | the factory handed to [`PipelineRuntime::new`], wrapped to build each thread's context with [`ChainCtx::new`] and [`ChainCtx::with_sink`] |
+//! | `.with_feed(feed)` | [`PipelineRuntime::with_feed`] |
+//! | `.with_seeded_feed(feed)` | [`PipelineRuntime::with_seeded_feed`] |
 //! | `.into_runtime(source)` / `.run(source)` | [`PipelineRuntime::new`]`(config, source, factory, `[`SinkRuntime`]`{..}, budget)` + [`PipelineRuntime::with_io_runtime`] |
 //!
 //! # Shutdown and drop ordering
@@ -156,13 +156,53 @@ pub struct ChainCtx {
     /// terminal via [`chunk`](Self::chunk); split pipelines resolve each
     /// branch's chunk by name through [`sink`](Self::sink) instead.
     chunk: ChunkConfig,
-    /// This thread's clone of every installed sink's queues and resolved
-    /// chunking, keyed by the name passed to [`Pipeline::add_sink`]. Resolved
-    /// through [`sink`](Self::sink). The clones die with the driver.
-    named: Vec<(String, ShardQueues, ChunkConfig)>,
+    /// This thread's handles for every installed sink, keyed by the name
+    /// passed to [`Pipeline::add_sink`]. Resolved through
+    /// [`sink`](Self::sink). The clones die with the driver.
+    named: Vec<SplitTarget>,
 }
 
 impl ChainCtx {
+    /// The wiring for pipeline thread `thread` of `pipeline`, with `sink` as
+    /// its first sink. `queues`, `budget` and [`chunk`](Self::chunk) come from
+    /// `sink`; add each further sink of a split pipeline with
+    /// [`with_sink`](Self::with_sink).
+    ///
+    /// [`Pipeline`] builds every `ChainCtx` it hands the chain factory this
+    /// way. An assembly that calls [`PipelineRuntime::new`] can do the same
+    /// in the closure it passes, and reuse the factory body it gives
+    /// [`Pipeline::chains`].
+    #[must_use]
+    pub fn new(thread: usize, pipeline: impl Into<String>, sink: SplitTarget) -> Self {
+        ChainCtx {
+            thread,
+            queues: sink.queues.clone(),
+            budget: Arc::clone(&sink.budget),
+            pipeline: pipeline.into(),
+            chunk: sink.chunk,
+            named: vec![sink],
+        }
+    }
+
+    /// Add a sink that [`sink`](Self::sink) resolves by the target's name.
+    /// The target keeps the in-flight budget it was built with.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a sink of the same name was already added, as
+    /// [`Pipeline::add_sink`] refuses one. The chain factory runs once per
+    /// thread, on the cold path, before any data flows.
+    #[must_use]
+    pub fn with_sink(mut self, sink: SplitTarget) -> Self {
+        assert!(
+            !self.named.iter().any(|t| t.name == sink.name),
+            "ChainCtx::with_sink: a sink named {:?} was already added",
+            sink.name
+        );
+        self.named.push(sink);
+        self
+    }
+
     /// The named sink's handles (name, shard queues, shared in-flight budget)
     /// for a split-terminal branch. Pass the result straight to
     /// [`SplitBuilder::add`](crate::ops::SplitBuilder::add). The single-sink
@@ -174,16 +214,14 @@ impl ChainCtx {
     /// once per thread, on the cold path, before any data flows.
     #[must_use]
     pub fn sink(&self, name: &str) -> SplitTarget {
-        let (_, queues, chunk) = self
-            .named
+        self.named
             .iter()
-            .find(|(n, _, _)| n == name)
+            .find(|t| t.name == name)
+            .cloned()
             .unwrap_or_else(|| {
-                let known: Vec<&str> = self.named.iter().map(|(n, _, _)| n.as_str()).collect();
+                let known: Vec<&str> = self.named.iter().map(|t| t.name.as_str()).collect();
                 panic!("ChainCtx::sink: no sink named {name:?} (installed sinks: {known:?})")
-            });
-        SplitTarget::new(name.to_string(), queues.clone(), Arc::clone(&self.budget))
-            .with_chunk(*chunk)
+            })
     }
 
     /// The **first** installed sink's resolved terminal-stage chunking, the
@@ -821,6 +859,10 @@ impl Pipeline {
     /// monomorphized ([`chain_owned`](crate::ops::chain_owned) and
     /// friends); the returned `Box<dyn RunnableChain>` is the single
     /// per-batch erasure boundary.
+    ///
+    /// Required: [`into_runtime`](Self::into_runtime) fails without it. The
+    /// factory reads the sinks installed after
+    /// [`from_config`](Self::from_config), so it comes in a step of its own.
     #[must_use]
     pub fn chains<F>(mut self, factory: F) -> Self
     where
@@ -832,7 +874,7 @@ impl Pipeline {
 
     /// Override the runtime options (signal handling, loop timings).
     #[must_use]
-    pub fn runtime_options(mut self, options: RuntimeOptions) -> Self {
+    pub fn with_options(mut self, options: RuntimeOptions) -> Self {
         self.options = options;
         self
     }
@@ -858,9 +900,9 @@ impl Pipeline {
     /// the in-process feed, keep a handle to a `MemoryFeed` and pass it here.
     /// Calls on a handle kept this way are not recorded. A feed the code
     /// fills before the run and never publishes into again goes to
-    /// [`seeded_feed`](Self::seeded_feed) instead.
+    /// [`with_seeded_feed`](Self::with_seeded_feed) instead.
     #[must_use]
-    pub fn feed(mut self, feed: Arc<dyn Feed>) -> Self {
+    pub fn with_feed(mut self, feed: Arc<dyn Feed>) -> Self {
         self.feed = Some((feed, FeedOrigin::Given));
         self
     }
@@ -869,7 +911,7 @@ impl Pipeline {
     /// publishes every unit before `run`, and nothing after. The source
     /// learns this as [`FeedOrigin::Seeded`], and may then list nothing into
     /// the feed and end the run once its units have settled. The rules
-    /// `run` checks are those of [`feed`](Self::feed).
+    /// `run` checks are those of [`with_feed`](Self::with_feed).
     ///
     /// A run that ends with [`ExitState::Completed`](super::ExitState) may
     /// have stopped before every unit settled. Keep a handle to the feed
@@ -877,7 +919,7 @@ impl Pipeline {
     /// [`unsettled`](crate::feed::memory::MemoryFeed::unsettled) and
     /// [`dead_letters`](crate::feed::memory::MemoryFeed::dead_letters).
     #[must_use]
-    pub fn seeded_feed(mut self, feed: Arc<dyn Feed>) -> Self {
+    pub fn with_seeded_feed(mut self, feed: Arc<dyn Feed>) -> Self {
         self.feed = Some((feed, FeedOrigin::Seeded));
         self
     }
@@ -911,7 +953,10 @@ impl Pipeline {
         let mut named = Vec::with_capacity(self.sinks.len());
         for (sink_name, assembly) in std::mem::take(&mut self.sinks) {
             intro_queues.push(assembly.queues.clone());
-            named.push((sink_name, assembly.queues, assembly.chunk));
+            named.push(
+                SplitTarget::new(sink_name, assembly.queues, Arc::clone(&self.budget))
+                    .with_chunk(assembly.chunk),
+            );
             drains.push(assembly.drain);
             if let Some(probe) = assembly.probe {
                 probes.push(probe);
@@ -922,7 +967,7 @@ impl Pipeline {
         // one mismatch invisible to `add_sink_with`. (A *malformed* block is
         // already rejected by `PipelineConfig::validate` on the YAML loaders.)
         for config_name in self.config.sink_names() {
-            if named.iter().any(|(n, _, _)| *n == config_name) {
+            if named.iter().any(|t| t.name == config_name) {
                 continue;
             }
             let declared = self
@@ -940,21 +985,18 @@ impl Pipeline {
                 );
             }
         }
-        let default_queues = named[0].1.clone();
-        let default_chunk = named[0].2;
-        let budget = Arc::clone(&self.budget);
+        let mut named = named.into_iter();
+        let first = named.next().ok_or(BuildError::MissingSink)?;
+        let rest: Vec<SplitTarget> = named.collect();
         let name = self.config.pipeline.name.clone();
         // This wrapper is the factory the runtime drops before the sink
         // drain; the queue clones it captures die there.
         let chains = move |thread: usize| {
-            factory(ChainCtx {
-                thread,
-                queues: default_queues.clone(),
-                budget: Arc::clone(&budget),
-                pipeline: name.clone(),
-                chunk: default_chunk,
-                named: named.clone(),
-            })
+            let ctx = rest.iter().cloned().fold(
+                ChainCtx::new(thread, name.clone(), first.clone()),
+                ChainCtx::with_sink,
+            );
+            factory(ctx)
         };
         let runtime = PipelineRuntime::new(
             self.config,
@@ -1365,7 +1407,7 @@ mod tests {
                 seen.lock().unwrap().push(ctx.thread);
                 fake_chain(&cs, &log)
             })
-            .runtime_options(test_options())
+            .with_options(test_options())
             .into_runtime(source)
             .expect("into_runtime");
 
@@ -1383,14 +1425,14 @@ mod tests {
         assert_eq!(threads, vec![0, 1], "one ChainCtx per pipeline thread");
     }
 
-    /// Pins that `Pipeline::feed` and `Pipeline::seeded_feed` reach the
+    /// Pins that `Pipeline::with_feed` and `Pipeline::with_seeded_feed` reach the
     /// source as `Given` and `Seeded`.
     #[test]
     fn each_feed_setter_hands_the_source_its_origin() {
         type Setter = fn(Pipeline, Arc<dyn Feed>) -> Pipeline;
         let setters: [(Setter, FeedOrigin); 2] = [
-            (Pipeline::feed, FeedOrigin::Given),
-            (Pipeline::seeded_feed, FeedOrigin::Seeded),
+            (Pipeline::with_feed, FeedOrigin::Given),
+            (Pipeline::with_seeded_feed, FeedOrigin::Seeded),
         ];
         for (set, origin) in setters {
             let (source, shared, script) = FakeSource::new();
@@ -1405,7 +1447,7 @@ mod tests {
                 .sink(null_sink(1))
                 .expect("sink")
                 .chains(move |_ctx| fake_chain(&chain_shared, &log))
-                .runtime_options(test_options());
+                .with_options(test_options());
             let report = set(pipeline, Arc::new(MemoryFeed::new()))
                 .run(source)
                 .expect("run");
@@ -1692,7 +1734,7 @@ mod tests {
                 ));
                 fake_chain(&cs, &log)
             })
-            .runtime_options(test_options())
+            .with_options(test_options())
             .into_runtime(source)
             .expect("into_runtime");
 
@@ -1771,7 +1813,7 @@ mod tests {
                 cap.lock().unwrap().push((code(&ctx, "a"), code(&ctx, "b")));
                 fake_chain(&cs, &log)
             })
-            .runtime_options(test_options())
+            .with_options(test_options())
             .into_runtime(source)
             .expect("into_runtime");
 
@@ -1819,7 +1861,7 @@ mod tests {
                 cap.lock().unwrap().push(ctx.chunk().target_bytes);
                 fake_chain(&cs, &log)
             })
-            .runtime_options(test_options())
+            .with_options(test_options())
             .into_runtime(source)
             .expect("into_runtime");
 
@@ -1885,6 +1927,51 @@ mod tests {
             target_bytes,
             encode_policy: crate::error::ErrorPolicy::Skip,
         }
+    }
+
+    /// A sink target over `shards` queues with a chunk of `target_bytes`.
+    fn target(
+        name: &str,
+        shards: usize,
+        target_bytes: usize,
+        budget: &Arc<InflightBudget>,
+    ) -> SplitTarget {
+        let (queues, _receivers) = shard_queues(shards, 1);
+        SplitTarget::new(name.to_string(), queues, Arc::clone(budget))
+            .with_chunk(chunk_of(target_bytes))
+    }
+
+    /// `new` takes the single-sink handles from the first target, and
+    /// `with_sink` adds a target `sink` resolves without replacing them.
+    #[test]
+    fn chain_ctx_new_resolves_first_and_named_sinks() {
+        let budget = Arc::new(InflightBudget::new());
+        let other_budget = Arc::new(InflightBudget::new());
+        let ctx = ChainCtx::new(3, "p", target("a", 1, 100, &budget)).with_sink(target(
+            "b",
+            2,
+            200,
+            &other_budget,
+        ));
+
+        assert_eq!(ctx.thread, 3);
+        assert_eq!(ctx.pipeline, "p");
+        assert_eq!(ctx.queues.num_shards(), 1);
+        assert_eq!(ctx.chunk().target_bytes, 100);
+        assert!(Arc::ptr_eq(&ctx.budget, &budget));
+        let a = ctx.sink("a");
+        assert_eq!((a.queues.num_shards(), a.chunk.target_bytes), (1, 100));
+        let b = ctx.sink("b");
+        assert_eq!((b.queues.num_shards(), b.chunk.target_bytes), (2, 200));
+        assert!(Arc::ptr_eq(&b.budget, &other_budget));
+    }
+
+    #[test]
+    #[should_panic(expected = "a sink named \"a\" was already added")]
+    fn chain_ctx_with_sink_refuses_a_duplicate_name() {
+        let budget = Arc::new(InflightBudget::new());
+        let _ = ChainCtx::new(0, "p", target("a", 1, 100, &budget))
+            .with_sink(target("a", 2, 200, &budget));
     }
 
     /// The YAML `queue:` block reaches the installed queues, sized from the
@@ -2097,7 +2184,7 @@ mod tests {
                     .add_sink("hot", null_sink(1))
                     .expect("installed")
                     .chains(move |_| fake_chain(&chain_shared, &shared))
-                    .runtime_options(test_options())
+                    .with_options(test_options())
                     .into_runtime(source)
                     .expect("into_runtime");
                 drop(runtime);
@@ -2191,7 +2278,7 @@ mod tests {
             .sink(null_sink(1))
             .expect("sink")
             .chains(move |_| fake_chain(&cs, &log))
-            .runtime_options(test_options())
+            .with_options(test_options())
             .into_runtime(source)
             .expect("into_runtime");
 
@@ -2238,7 +2325,7 @@ mod tests {
             .sink(null_sink(2))
             .expect("sink")
             .chains(move |_ctx| fake_chain(&cs, &log))
-            .runtime_options(test_options());
+            .with_options(test_options());
 
         // The run goes on its own thread, so a wait that fails here fails the
         // test instead of leaving the run without a shutdown.

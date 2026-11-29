@@ -794,7 +794,7 @@ mod tests {
         let rendered = render_local(|| {
             // A connector owns the `kafka` namespace: local names are
             // auto-prefixed `spate_kafka_`.
-            let meter = Meter::with_namespace("kafka", "orders", "orders_kafka", "kafka");
+            let meter = Meter::new("orders", "orders_kafka", "kafka").with_namespace("kafka");
             meter
                 .counter("schema_fetches_total", &[("registry", "prod".into())])
                 .increment(3);
@@ -831,14 +831,14 @@ mod tests {
     #[test]
     #[should_panic(expected = "reserved framework root")]
     fn custom_meter_rejects_reserved_namespace() {
-        Meter::with_namespace("sink", "p", "c", "t");
+        let _ = Meter::new("p", "c", "t").with_namespace("sink");
     }
 
     /// `coordination` has no framework emitter and stays a reserved root.
     #[test]
     #[should_panic(expected = "reserved framework root")]
     fn coordination_stays_a_reserved_namespace() {
-        Meter::with_namespace("coordination", "p", "c", "t");
+        let _ = Meter::new("p", "c", "t").with_namespace("coordination");
     }
 
     /// `feed` is the runtime's root for the calls a source makes through its
@@ -846,13 +846,13 @@ mod tests {
     #[test]
     #[should_panic(expected = "reserved framework root")]
     fn feed_is_a_reserved_namespace() {
-        Meter::with_namespace("feed", "p", "c", "t");
+        let _ = Meter::new("p", "c", "t").with_namespace("feed");
     }
 
     #[test]
     #[should_panic(expected = "lowercase")]
     fn custom_meter_rejects_invalid_namespace() {
-        Meter::with_namespace("Bad Name", "p", "c", "t");
+        let _ = Meter::new("p", "c", "t").with_namespace("Bad Name");
     }
 
     #[test]
@@ -951,7 +951,7 @@ mod tests {
         };
         let meters = [
             Meter::new("p", "c", "t"),
-            Meter::with_namespace("connector", "p", "c", "t"),
+            Meter::new("p", "c", "t").with_namespace("connector"),
             Meter::for_component("connector", MetricRole::Feed, "p", "c").expect("scopes a family"),
         ];
         for meter in &meters {

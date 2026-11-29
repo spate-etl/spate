@@ -3416,7 +3416,7 @@ fn the_feed_section_defaults() {
 }
 
 /// Pins that `run` refuses a `location` on an in-process feed passed in
-/// through `Pipeline::feed` or `Pipeline::seeded_feed`, which skip building
+/// through `Pipeline::with_feed` or `Pipeline::with_seeded_feed`, which skip building
 /// the feed from the section, before the source is handed the feed. The
 /// source refuses any feed it is handed, so a check made after that fails on
 /// the text.
@@ -3453,7 +3453,7 @@ fn a_memory_feed_passed_in_with_a_location_is_refused() {
 }
 
 /// Pins that `run` refuses a `settling_window` on an in-process feed passed
-/// in through `Pipeline::feed`, which skips building the feed from the
+/// in through `Pipeline::with_feed`, which skips building the feed from the
 /// section.
 #[test]
 fn a_memory_feed_passed_in_with_a_settling_window_is_refused() {
@@ -3621,7 +3621,7 @@ fn the_runtime_counts_the_calls_its_source_makes_through_the_feed() {
 
     // One unit dead-lettered and one waiting, through calls the runtime does
     // not see.
-    let backend = Arc::new(MemoryFeed::with_attempt_cap(std::num::NonZeroU32::MIN));
+    let backend = Arc::new(MemoryFeed::new_with_attempt_cap(std::num::NonZeroU32::MIN));
     drop(backend.publish(Unit::new("poison", Vec::new())));
     let poison = backend.receive(1).unwrap().remove(0);
     backend.fail(poison.receipt, "unreadable").unwrap();
@@ -4086,7 +4086,7 @@ fn a_location_beside_a_durable_backend_is_not_refused() {
     cfg.feed = feed_section("sqs: {}\nlocation: s3://ops/jobs/backfill-1/");
     let h = start_with_config(cfg, ok_chain);
     let err = config_error_before_open(h);
-    assert!(err.contains("pass it to `Pipeline::feed`"), "{err}");
+    assert!(err.contains("pass it to `Pipeline::with_feed`"), "{err}");
 }
 
 /// Pins that a section naming a backend other than `memory`, with no feed
@@ -4097,7 +4097,7 @@ fn a_backend_built_in_code_without_a_feed_fails_startup() {
     cfg.feed = feed_section("sqs: {}");
     let h = start_with_config(cfg, ok_chain);
     let err = config_error_before_open(h);
-    assert!(err.contains("pass it to `Pipeline::feed`"), "{err}");
+    assert!(err.contains("pass it to `Pipeline::with_feed`"), "{err}");
 }
 
 /// Pins that a feed passed in with no `feed:` section fails startup.
@@ -4111,7 +4111,7 @@ fn a_feed_given_without_a_feed_section_fails_startup() {
     );
     let err = config_error_before_open(h);
     assert!(err.contains("no `feed:` section"), "{err}");
-    assert!(err.contains("`Pipeline::feed`"), "{err}");
+    assert!(err.contains("`Pipeline::with_feed`"), "{err}");
 }
 
 /// Pins that a seeded feed passed in with no `feed:` section fails startup,
@@ -4126,7 +4126,7 @@ fn a_seeded_feed_without_a_feed_section_names_its_setter() {
     );
     let err = config_error_before_open(h);
     assert!(
-        err.contains("no `feed:` section") && err.contains("`Pipeline::seeded_feed`"),
+        err.contains("no `feed:` section") && err.contains("`Pipeline::with_seeded_feed`"),
         "{err}"
     );
 }

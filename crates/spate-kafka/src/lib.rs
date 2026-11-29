@@ -68,7 +68,7 @@
 //! unit to a retry topic, or at the attempt cap to a dead-letter topic.
 //! `main()` decodes the pipeline's `feed: { kafka: ... }` section into a
 //! [`KafkaFeedConfig`], builds the feed from it with [`KafkaFeed::connect`],
-//! and passes it to `Pipeline::feed`. Code that builds its pipeline without a
+//! and passes it to `Pipeline::with_feed`. Code that builds its pipeline without a
 //! file starts from [`KafkaFeedConfig::new`]. A process that only publishes,
 //! such as a lister run, builds a [`KafkaFeedPublisher`] from the same
 //! config, which joins no group.

@@ -68,7 +68,7 @@ fn the_skip_line_omits_the_refused_value() {
                 )
                 .build()
         })
-        .runtime_options(RuntimeOptions {
+        .with_options(RuntimeOptions {
             handle_signals: false,
             ..RuntimeOptions::default()
         })

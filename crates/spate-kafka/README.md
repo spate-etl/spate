@@ -184,7 +184,7 @@ on the sink page cover each case.
 
 The feed reads the `kafka:` body of the pipeline's `feed:` section. `main()`
 decodes it with `KafkaFeedConfig::from_section`, builds the feed with
-`KafkaFeed::connect` and passes it to `Pipeline::feed`. Code without a pipeline
+`KafkaFeed::connect` and passes it to `Pipeline::with_feed`. Code without a pipeline
 file starts from `KafkaFeedConfig::new` instead. An unknown key is rejected.
 
 ```yaml

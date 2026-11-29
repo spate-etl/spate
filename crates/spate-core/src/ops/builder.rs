@@ -334,7 +334,7 @@ impl<DF: RecFamily, CurF: RecFamily, D, P> ChainBuilder<DF, CurF, D, P> {
 
     /// Error policy for the deserializer stage (default: `Skip`).
     #[must_use]
-    pub fn deser_error_policy(mut self, policy: ErrorPolicy) -> Self {
+    pub fn with_deser_error_policy(mut self, policy: ErrorPolicy) -> Self {
         self.deser_policy = policy;
         self
     }

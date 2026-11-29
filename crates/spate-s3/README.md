@@ -142,7 +142,7 @@ read. If that feed holds dead letters at the end, the run fails with the
 a restarted solo run lists and reads the whole prefix again, and a startup
 `WARN` says so.
 
-A run on a `MemoryFeed` passed with `Pipeline::seeded_feed` lists nothing and
+A run on a `MemoryFeed` passed with `Pipeline::with_seeded_feed` lists nothing and
 ends once every unit is acknowledged or dead-lettered. It exits `Completed`
 with dead letters, which the code that seeded the feed reads from
 `MemoryFeed::dead_letters`. Any other job runs until it is shut down.

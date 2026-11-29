@@ -401,12 +401,8 @@ mod tests {
 
     /// A `Meter` like the one a chain hands its deserializer, under [`TEST_NS`].
     fn test_metrics(pipeline: &str) -> DeserMetricsCtx {
-        let meter = Meter::with_namespace(
-            TEST_NS,
-            pipeline.to_owned(),
-            "main.deserializer",
-            COMPONENT_TYPE,
-        );
+        let meter = Meter::new(pipeline.to_owned(), "main.deserializer", COMPONENT_TYPE)
+            .with_namespace(TEST_NS);
         DeserMetricsCtx::new(Some(meter))
     }
 

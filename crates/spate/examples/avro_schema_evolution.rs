@@ -258,7 +258,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )
                 .build()
         })
-        .runtime_options(RuntimeOptions {
+        .with_options(RuntimeOptions {
             handle_signals: false, // the demo triggers shutdown itself
             ..RuntimeOptions::default()
         })

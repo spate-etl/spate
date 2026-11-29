@@ -23,14 +23,14 @@
 //!
 //! - [`Meter::new`] uses the `custom` namespace → `spate_custom_*`. This is the
 //!   bucket for pipeline-author metrics.
-//! - [`Meter::with_namespace`] takes a segment a connector owns (`"kafka"` →
-//!   `spate_kafka_*`). The runtime keeps a connector's roles apart when it
-//!   injects a component's `Meter`, under `spate_kafka_source_*`,
+//! - [`Meter::with_namespace`] moves a scope to a segment a connector owns
+//!   (`"kafka"` → `spate_kafka_*`). The runtime keeps a connector's roles
+//!   apart when it injects a component's `Meter`, under `spate_kafka_source_*`,
 //!   `spate_kafka_sink_*` and `spate_kafka_feed_*`, and a chain hands its
 //!   deserializer one under `spate_<component_type>_deser_*`. The role is
 //!   derived from the wiring position, not set by hand.
 //!
-//! The namespace is validated once, at construction. It must be a lowercase
+//! The namespace is validated once, when it is set. It must be a lowercase
 //! `[a-z][a-z0-9_]*` segment and must not be one of the framework's reserved
 //! stage roots (`source`, `sink`, …).
 //!
@@ -44,7 +44,7 @@
 //!   by its role. **A deserializer** receives one from the chain's
 //!   [`with_metrics`](crate::ops::ChainBuilder::with_metrics).
 //! - **Standalone** (a tool, a test, an example) constructs one with
-//!   [`Meter::new`] / [`Meter::with_namespace`].
+//!   [`Meter::new`], then [`Meter::with_namespace`] for a connector segment.
 //!
 //! # Hot-path discipline
 //!
@@ -131,33 +131,32 @@ impl Meter {
         component: impl Into<SharedString>,
         component_type: impl Into<SharedString>,
     ) -> Self {
-        Self::with_namespace(
-            super::names::CUSTOM_NAMESPACE,
-            pipeline,
-            component,
-            component_type,
-        )
+        Meter {
+            labels: ComponentLabels::new(pipeline, component, component_type),
+            prefix: namespace_prefix(super::names::CUSTOM_NAMESPACE),
+        }
     }
 
-    /// A scope under a specific `spate_<namespace>_` bucket, for a connector
-    /// that owns a segment (e.g. `"kafka"` → `spate_kafka_*`).
+    /// This scope moved under a specific `spate_<namespace>_` bucket, for a
+    /// connector that owns a segment (e.g. `"kafka"` → `spate_kafka_*`),
+    /// keeping its labels. The namespace replaces the whole prefix, including
+    /// the role segment of a `Meter` the runtime hands a component.
+    ///
+    /// ```
+    /// use spate_core::metrics::Meter;
+    ///
+    /// let meter = Meter::new("orders", "src", "kafka").with_namespace("kafka");
+    /// ```
     ///
     /// # Panics
     ///
     /// Panics if `namespace` is empty, is not a lowercase `[a-z][a-z0-9_]*`
     /// segment, or is one of the framework's reserved stage roots (`source`,
     /// `sink`, …). This is a construction-time wiring check.
-    pub fn with_namespace(
-        namespace: &str,
-        pipeline: impl Into<SharedString>,
-        component: impl Into<SharedString>,
-        component_type: impl Into<SharedString>,
-    ) -> Self {
-        validate_namespace(namespace);
-        Meter {
-            labels: ComponentLabels::new(pipeline, component, component_type),
-            prefix: format!("{}{namespace}_", super::names::PREFIX),
-        }
+    #[must_use]
+    pub fn with_namespace(mut self, namespace: &str) -> Self {
+        self.prefix = namespace_prefix(namespace);
+        self
     }
 
     /// The scope the framework hands a component (a `Source`, a sink
@@ -303,4 +302,10 @@ impl Meter {
     pub fn labels(&self) -> &ComponentLabels {
         &self.labels
     }
+}
+
+/// The `spate_<namespace>_` prefix for a validated `namespace`.
+fn namespace_prefix(namespace: &str) -> String {
+    validate_namespace(namespace);
+    format!("{}{namespace}_", super::names::PREFIX)
 }

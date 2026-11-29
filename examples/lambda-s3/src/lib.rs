@@ -205,14 +205,14 @@ where
 {
     let start = move |feed: Arc<dyn Feed>| {
         let (pipeline, source) = assemble()?;
-        Ok(pipeline.seeded_feed(feed).into_runtime(source)?)
+        Ok(pipeline.with_seeded_feed(feed).into_runtime(source)?)
     };
     run_seeded(messages, start, stop).await
 }
 // ANCHOR_END: run_batch
 
 /// [`run_batch`] for code that builds the runtime itself: `start` receives
-/// the seeded feed, for `Pipeline::seeded_feed`.
+/// the seeded feed, for `Pipeline::with_seeded_feed`.
 pub async fn run_seeded<A, S>(messages: Vec<Message>, start: A, stop: S) -> Vec<String>
 where
     A: FnOnce(Arc<dyn Feed>) -> Result<PipelineRuntime<S3Source>, BoxError> + Send + 'static,
@@ -221,7 +221,7 @@ where
     let ids: Vec<String> = messages.iter().map(|m| m.id.clone()).collect();
     // A unit that fails once is reported, so SQS owns the retry and its
     // `maxReceiveCount` moves the message to the dead-letter queue.
-    let feed = MemoryFeed::with_attempt_cap(NonZeroU32::MIN);
+    let feed = MemoryFeed::new_with_attempt_cap(NonZeroU32::MIN);
     for message in messages {
         drop(feed.publish(Unit::new(message.id, message.body)));
     }

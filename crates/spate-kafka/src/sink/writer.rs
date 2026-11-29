@@ -614,9 +614,9 @@ mod tests {
     #[test]
     fn attach_metrics_gates_on_statistics_and_meter() {
         let mut disabled = test_writer(false);
-        disabled.attach_metrics(SinkMetricsCtx::new(Some(Meter::with_namespace(
-            "kafka", "orders", "out", "kafka",
-        ))));
+        disabled.attach_metrics(SinkMetricsCtx::new(Some(
+            Meter::new("orders", "out", "kafka").with_namespace("kafka"),
+        )));
         assert!(disabled.stats_slot.lock().unwrap().is_none());
 
         let mut no_meter = test_writer(true);
@@ -624,9 +624,9 @@ mod tests {
         assert!(no_meter.stats_slot.lock().unwrap().is_none());
 
         let mut enabled = test_writer(true);
-        enabled.attach_metrics(SinkMetricsCtx::new(Some(Meter::with_namespace(
-            "kafka", "orders", "out", "kafka",
-        ))));
+        enabled.attach_metrics(SinkMetricsCtx::new(Some(
+            Meter::new("orders", "out", "kafka").with_namespace("kafka"),
+        )));
         assert!(enabled.stats_slot.lock().unwrap().is_some());
     }
 

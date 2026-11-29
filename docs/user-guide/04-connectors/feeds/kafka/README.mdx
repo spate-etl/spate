@@ -24,7 +24,7 @@ source names no backend
 ([ADR-0069](../../../../adr/0069-feed-backends-live-in-their-own-crates.md)).
 
 Decode the pipeline's `feed:` section into a `KafkaFeedConfig`, connect the feed
-with the I/O runtime handle, and pass it to `Pipeline::feed`:
+with the I/O runtime handle, and pass it to `Pipeline::with_feed`:
 
 ```rust file=crates/spate/examples/s3_kafka_backfill.rs region=connect
 ```
@@ -192,9 +192,9 @@ the four topics, and `Write` on the work topic. It needs no `Read` and no
 group ACL.
 
 Connecting logs `the Kafka feed's publisher started` with the work topic, its
-`cleanup.policy` and its `message.timestamp.type`. Passed to `Pipeline::feed`
-as a worker's feed, the handle fails the worker at its first read, with an
-error naming `KafkaFeed::connect`.
+`cleanup.policy` and its `message.timestamp.type`. Passed to
+`Pipeline::with_feed` as a worker's feed, the handle fails the worker at its
+first read, with an error naming `KafkaFeed::connect`.
 
 ## Topics
 

@@ -59,7 +59,7 @@ fn split_routes_to_named_sinks_and_commits_at_least_once() {
                 })
                 .build()
         })
-        .runtime_options(RuntimeOptions {
+        .with_options(RuntimeOptions {
             handle_signals: false,
             ..RuntimeOptions::default()
         })
@@ -143,7 +143,7 @@ sinks:
                 })
                 .build()
         })
-        .runtime_options(RuntimeOptions {
+        .with_options(RuntimeOptions {
             handle_signals: false,
             ..RuntimeOptions::default()
         })

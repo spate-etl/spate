@@ -90,7 +90,7 @@ fn shutdown_terminates_while_every_permit_is_held_by_a_failing_sink() {
                 .route(move |row: Vec<u8>, out| out.emit(a, row))
                 .build()
         })
-        .runtime_options(RuntimeOptions {
+        .with_options(RuntimeOptions {
             handle_signals: false,
             ..RuntimeOptions::default()
         })

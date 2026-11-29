@@ -87,7 +87,7 @@ fn assemble(
                 )
                 .build()
         })
-        .runtime_options(RuntimeOptions {
+        .with_options(RuntimeOptions {
             handle_signals: false, // each scenario ends itself
             ..RuntimeOptions::default()
         })

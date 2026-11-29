@@ -178,7 +178,7 @@ fn pause_stops_delivery_and_resume_recovers_gapless() {
     let mut source = KafkaSource::new(cfg)
         .expect("the config validates")
         .with_clock(Arc::clone(&clock) as _);
-    let meter = spate_core::metrics::Meter::with_namespace("kafka", "pause", "source", "kafka");
+    let meter = spate_core::metrics::Meter::new("pause", "source", "kafka").with_namespace("kafka");
     source.attach_metrics(SourceMetricsCtx::new(Some(meter)));
     source.open(SourceCtx::new(cp.handle())).expect("open");
     let mut lanes = await_assignment(&mut source, HANG);
@@ -691,7 +691,8 @@ fn statistics_populate_kafka_source_metrics() {
         // The runtime would mint this Meter from `component_type()` via
         // `Meter::for_component`; tests use the public constructor (prefix
         // `spate_kafka_` instead of the role-scoped `spate_kafka_source_`).
-        let meter = spate_core::metrics::Meter::with_namespace("kafka", "stats", "source", "kafka");
+        let meter =
+            spate_core::metrics::Meter::new("stats", "source", "kafka").with_namespace("kafka");
         source.attach_metrics(SourceMetricsCtx::new(Some(meter)).with_partition_detail(true));
         source.open(SourceCtx::new(cp.handle())).expect("open");
         // A failure carries the source's warnings: a partition that is not
@@ -797,7 +798,8 @@ fn statistics_disabled_registers_no_families() {
         // A Meter is present (the runtime always mints one from a declared
         // `component_type`); only the disabled interval should suppress the
         // families.
-        let meter = spate_core::metrics::Meter::with_namespace("kafka", "stats", "source", "kafka");
+        let meter =
+            spate_core::metrics::Meter::new("stats", "source", "kafka").with_namespace("kafka");
         source.attach_metrics(SourceMetricsCtx::new(Some(meter)).with_partition_detail(true));
         source.open(SourceCtx::new(cp.handle())).expect("open");
         // Drive the control plane a few times; with stats off no snapshot
@@ -1077,8 +1079,8 @@ fn a_corrupt_batch_fails_the_lane() {
     metrics::with_local_recorder(&recorder, || {
         let mut cp = Checkpointer::new();
         let mut source = KafkaSource::new(cfg).expect("the config validates");
-        let meter =
-            spate_core::metrics::Meter::with_namespace("kafka", "corrupt-batch", "source", "kafka");
+        let meter = spate_core::metrics::Meter::new("corrupt-batch", "source", "kafka")
+            .with_namespace("kafka");
         source.attach_metrics(SourceMetricsCtx::new(Some(meter)).with_partition_detail(true));
         source.open(SourceCtx::new(cp.handle())).expect("open");
         let mut lanes = await_assignment(&mut source, HANG);
@@ -1195,12 +1197,8 @@ fn a_mid_batch_authorization_failure_fails_the_lane() {
     metrics::with_local_recorder(&recorder, || {
         let mut cp = Checkpointer::new();
         let mut source = KafkaSource::new(cfg).expect("the config validates");
-        let meter = spate_core::metrics::Meter::with_namespace(
-            "kafka",
-            "mid-batch-auth",
-            "source",
-            "kafka",
-        );
+        let meter = spate_core::metrics::Meter::new("mid-batch-auth", "source", "kafka")
+            .with_namespace("kafka");
         source.attach_metrics(SourceMetricsCtx::new(Some(meter)).with_partition_detail(true));
         source.open(SourceCtx::new(cp.handle())).expect("open");
         let mut lanes = await_assignment(&mut source, HANG);

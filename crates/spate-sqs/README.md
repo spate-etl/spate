@@ -19,7 +19,7 @@ feature `s3`.
 
 The feed reads the `sqs:` body of the pipeline's `feed:` section. `main()`
 decodes it with `SqsFeedConfig::from_section`, builds the feed with
-`SqsFeed::connect` and passes it to `Pipeline::feed`. Code without a pipeline
+`SqsFeed::connect` and passes it to `Pipeline::with_feed`. Code without a pipeline
 file starts from `SqsFeedConfig::new(queue_url)` instead. Only `queue_url` is
 required, and an unknown key is rejected.
 

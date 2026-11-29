@@ -232,7 +232,7 @@ until then replays data unnecessarily.
 
 ## Testing shutdown
 
-Disable signal handling with `handle_signals: false` in `runtime_options`
+Disable signal handling with `handle_signals: false` in `with_options`
 and drive the drain yourself, with the `into_runtime` + `shutdown_handle`
 pattern in [Testing pipelines](testing-pipelines.mdx). From
 [`memory_pipeline.rs`](repo:crates/spate/examples/memory_pipeline.rs)

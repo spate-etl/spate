@@ -861,7 +861,7 @@ mod tests {
     /// `spate_kafka_<local>` (the runtime's role-scoped variant would be
     /// `spate_kafka_source_<local>`; the translation is identical).
     fn meter() -> Meter {
-        Meter::with_namespace("kafka", "orders", "orders_in", "kafka")
+        Meter::new("orders", "orders_in", "kafka").with_namespace("kafka")
     }
 
     const STD: &str = r#"pipeline="orders",component="orders_in",component_type="kafka""#;

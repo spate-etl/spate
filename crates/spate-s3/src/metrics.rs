@@ -170,7 +170,7 @@ mod tests {
     fn every_family_renders_under_its_exported_name() {
         let rendered = render_metrics(|| {
             let metrics =
-                S3SourceMetrics::new(&Meter::with_namespace("s3", "metrics", "families", "s3"));
+                S3SourceMetrics::new(&Meter::new("metrics", "families", "s3").with_namespace("s3"));
             metrics.object_completed();
             metrics.remaining_objects_added(7);
             metrics.remaining_objects_settled(2);

@@ -380,7 +380,7 @@ impl SinkMetricsCtx {
     /// use spate_core::metrics::{Meter, render_local};
     /// use spate_core::sink::SinkMetricsCtx;
     ///
-    /// let meter = Meter::with_namespace("probe_sink", "orders", "sink", "probe");
+    /// let meter = Meter::new("orders", "sink", "probe").with_namespace("probe_sink");
     /// let cx = SinkMetricsCtx::new(Some(meter));
     /// let meter = cx.meter.expect("a scoped Meter");
     /// let text = render_local(|| meter.counter("writes_total", &[]).increment(1));

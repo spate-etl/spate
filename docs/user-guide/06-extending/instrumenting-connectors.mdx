@@ -165,8 +165,8 @@ The rules the `Meter` enforces for you:
 
 - **You never type the prefix.** `Meter::new(...)` uses the `custom` namespace
   (`spate_custom_*`), the bucket for pipeline-author metrics;
-  `Meter::with_namespace(...)` claims a connector segment
-  (`spate_<namespace>_*`). The namespace is validated once at construction and
+  `.with_namespace(...)` on it claims a connector segment
+  (`spate_<namespace>_*`). The namespace is validated once, when it is set, and
   **cannot be a reserved framework stage root** (`source`, `sink`, `deser`, …),
   so a custom family can never collide with a current or future framework
   metric. This is the shape Prometheus's own `namespace_subsystem_name`

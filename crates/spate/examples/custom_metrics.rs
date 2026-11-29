@@ -84,7 +84,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // under one of those roots, so a namespace that constructs at all cannot
     // collide with the taxonomy, present or future.
     // ANCHOR: namespace
-    let storefront = Meter::with_namespace("storefront", "metrics-demo", "orders-in", "storefront");
+    let storefront =
+        Meter::new("metrics-demo", "orders-in", "storefront").with_namespace("storefront");
     let orders_fetched = storefront.counter("orders_fetched_total", &[("shop", "eu-west".into())]);
     orders_fetched.increment(batch_size);
     // ANCHOR_END: namespace

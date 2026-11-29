@@ -133,7 +133,7 @@ impl Run {
                     .sink(TestEncoder, KeyHashRouter, chunk, ctx.queues, ctx.budget)
                     .build()
             })
-            .runtime_options(RuntimeOptions {
+            .with_options(RuntimeOptions {
                 handle_signals: false,
                 ..options()
             })

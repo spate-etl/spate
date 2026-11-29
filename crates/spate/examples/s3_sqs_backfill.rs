@@ -110,7 +110,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?),
         other => return Err(format!("this binary builds the `sqs` feed, not `{other}`").into()),
     };
-    let pipeline = pipeline.feed(Arc::clone(&feed) as Arc<dyn Feed>);
+    let pipeline = pipeline.with_feed(Arc::clone(&feed) as Arc<dyn Feed>);
     // ANCHOR_END: connect
 
     // A lister run blocks its thread and refuses a Tokio runtime context, so
@@ -141,7 +141,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )
                 .build()
         })
-        .runtime_options(RuntimeOptions {
+        .with_options(RuntimeOptions {
             handle_signals: false,
             ..RuntimeOptions::default()
         })

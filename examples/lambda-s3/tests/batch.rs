@@ -89,7 +89,7 @@ async fn the_units_a_stop_leaves_are_reported() {
     let start = move |feed: Arc<dyn Feed>| {
         let (pipeline, source) = assembled()?;
         let runtime = pipeline
-            .seeded_feed(feed)
+            .with_seeded_feed(feed)
             .into_runtime(source)?
             .with_stop_clock(stop_clock);
         *kept.lock().unwrap() = Some(runtime.shutdown_handle());

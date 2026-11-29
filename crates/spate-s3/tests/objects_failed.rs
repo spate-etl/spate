@@ -57,7 +57,7 @@ fn a_missing_object_counts_not_found_once_per_delivery() {
     let dir = tempfile::tempdir().unwrap();
     let data = data_dir(&dir);
 
-    let feed = MemoryFeed::with_attempt_cap(NonZeroU32::new(CAP).unwrap());
+    let feed = MemoryFeed::new_with_attempt_cap(NonZeroU32::new(CAP).unwrap());
     drop(feed.publish(unit_over(&data, "missing.ndjson")));
     let (spy_store, spy) = spying_local_store(SpyOptions::default());
     let yaml = PipelineYaml::file("s3-objects-failed-descriptor", &data)
@@ -102,7 +102,7 @@ fn a_missing_member_fails_its_whole_unit() {
     let body = SplitDescriptor::new(vec![member("rows.ndjson"), member("missing.ndjson")])
         .encode()
         .unwrap();
-    let feed = MemoryFeed::with_attempt_cap(NonZeroU32::new(CAP).unwrap());
+    let feed = MemoryFeed::new_with_attempt_cap(NonZeroU32::new(CAP).unwrap());
     drop(feed.publish(Unit::new("two-members", body)));
     let (spy_store, spy) = spying_local_store(SpyOptions::default());
     let yaml = PipelineYaml::file("s3-objects-failed-member", &data)
@@ -145,7 +145,7 @@ fn a_missing_member_fails_its_whole_unit() {
 /// Run `unit` over the files under `data` on a feed that dead-letters it on
 /// its first failure, and stop once it has.
 fn read_until_dead_lettered(name: &str, data: &Path, unit: Unit) -> Launched {
-    let feed = MemoryFeed::with_attempt_cap(NonZeroU32::MIN);
+    let feed = MemoryFeed::new_with_attempt_cap(NonZeroU32::MIN);
     drop(feed.publish(unit));
     let yaml = PipelineYaml::file(name, data).fed_by_code().build();
     let source_feed = Arc::new(feed.clone());

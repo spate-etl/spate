@@ -219,7 +219,7 @@ pub(crate) fn launch_customized_on_clock(
     )
 }
 
-/// [`launch_customized`] with `feed` passed to `Pipeline::feed`, for the
+/// [`launch_customized`] with `feed` passed to `Pipeline::with_feed`, for the
 /// config's `feed:` section to name.
 pub(crate) fn launch_with_feed(
     yaml: &str,
@@ -239,7 +239,7 @@ pub(crate) fn launch_with_feed(
     )
 }
 
-/// [`launch_customized`] with `feed` passed to `Pipeline::seeded_feed`, for
+/// [`launch_customized`] with `feed` passed to `Pipeline::with_seeded_feed`, for
 /// the config's `feed:` section to name.
 pub(crate) fn launch_with_seeded_feed(
     yaml: &str,
@@ -300,8 +300,8 @@ fn launch_inner(
     let name = config.pipeline.name.clone();
     let mut pipeline = Pipeline::from_config(config).expect("pipeline builds");
     pipeline = match feed {
-        Some((feed, true)) => pipeline.seeded_feed(feed),
-        Some((feed, false)) => pipeline.feed(feed),
+        Some((feed, true)) => pipeline.with_seeded_feed(feed),
+        Some((feed, false)) => pipeline.with_feed(feed),
         None => pipeline,
     };
     let io = pipeline.io_handle();

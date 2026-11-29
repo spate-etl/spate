@@ -180,7 +180,7 @@ budget, and a schema id the registry cannot serve. One payload
 is at most one record, so a payload fails whole.
 
 Such a payload takes the deserializer stage's error policy, which
-`deser_error_policy` on the chain sets:
+`with_deser_error_policy` on the chain sets:
 
 - **Skip** is the default for the deserializer stage. The payload is dropped, a
   rate-limited `WARN` is logged with an error text that quotes no string,

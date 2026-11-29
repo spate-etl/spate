@@ -21,7 +21,7 @@ use spate_core::checkpoint::AckRef;
 use spate_core::deser::{Deserializer, EmitRecord, Owned};
 use spate_core::error::{DeserError, SinkError};
 use spate_core::ops::{ChunkConfig, PushOutcome, chain};
-use spate_core::record::{PartitionId, RawPayload, Record};
+use spate_core::record::{RawPayload, Record};
 use spate_core::sink::{EncodedChunk, RowEncoder, shard_queues};
 use spate_core::source::PayloadBatch;
 use std::sync::Arc;
@@ -91,13 +91,7 @@ impl<'buf> PayloadBatch<'buf> for VecBatch<'buf> {
         let bytes = self.payloads.get(self.idx)?;
         let offset = self.idx as i64;
         self.idx += 1;
-        Some(RawPayload {
-            bytes,
-            key: None,
-            partition: PartitionId(0),
-            offset,
-            timestamp_ms: 0,
-        })
+        Some(spate_test::raw_payload_at(bytes, offset))
     }
 
     fn ack(&self) -> &AckRef {

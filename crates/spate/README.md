@@ -115,7 +115,7 @@ build host.
 - [Examples index](https://github.com/spate-etl/spate/blob/main/crates/spate/examples/README.md)
   — every example by what it shows, with the features and infrastructure each
   one needs.
-- [`spate-test`](https://crates.io/crates/spate-test) — the in-memory source and
+- [`spate-test`](https://crates.io/crates/spate-test) — the scripted source and
   sink for testing a pipeline with no infrastructure.
 - [Changelog](https://github.com/spate-etl/spate/blob/main/CHANGELOG.md) — what
   changed in each release.

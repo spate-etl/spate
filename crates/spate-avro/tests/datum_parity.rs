@@ -600,7 +600,7 @@ fn assert_malformed<T: Debug + Send + 'static>(
     bytes: &[u8],
 ) {
     let mut out = EmitCollector::new();
-    let result = deser.deserialize(&raw_payload(bytes), &spate_test::test_ack(), &mut out);
+    let result = deser.deserialize(&raw_payload(bytes), &spate_test::ack_ref(), &mut out);
     assert!(
         result
             .as_ref()
@@ -626,7 +626,7 @@ fn value_rejects_truncated_string_body() {
             if warm {
                 let mut out = EmitCollector::new();
                 deser
-                    .deserialize(&raw_payload(&[2, b'a']), &spate_test::test_ack(), &mut out)
+                    .deserialize(&raw_payload(&[2, b'a']), &spate_test::ack_ref(), &mut out)
                     .unwrap();
                 assert_eq!(
                     out.records[0].payload,
@@ -676,7 +676,7 @@ fn complete_datums_keep_value_backend_semantics() {
             }
             let mut out = EmitCollector::new();
             deser
-                .deserialize(&raw_payload(&datum), &spate_test::test_ack(), &mut out)
+                .deserialize(&raw_payload(&datum), &spate_test::ack_ref(), &mut out)
                 .unwrap();
             assert_eq!(
                 out.payloads(),
@@ -685,7 +685,7 @@ fn complete_datums_keep_value_backend_semantics() {
         }
         let mut out = EmitCollector::new();
         deser
-            .deserialize(&raw_payload(&[]), &spate_test::test_ack(), &mut out)
+            .deserialize(&raw_payload(&[]), &spate_test::ack_ref(), &mut out)
             .unwrap();
         assert!(out.records.is_empty());
     }
@@ -700,7 +700,7 @@ fn value_big_decimal_round_trip() {
     let mut out = EmitCollector::new();
     builder(sch)
         .build_value()
-        .deserialize(&raw_payload(&bytes), &spate_test::test_ack(), &mut out)
+        .deserialize(&raw_payload(&bytes), &spate_test::ack_ref(), &mut out)
         .unwrap();
     assert_eq!(out.records[0].payload, expected);
 }

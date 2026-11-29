@@ -38,7 +38,7 @@ use spate::ops::{ChunkConfig, PushOutcome, chain_owned};
 use spate::record::{PartitionId, RawPayload, Record};
 use spate::sink::{KeyHashRouter, shard_queues};
 use spate::source::{LaneId, Source, SourceCtx, SourceEvent, SourceLane};
-use spate_test::{TestDeserializer, TestEncoder, memory_source};
+use spate_test::{TestDeserializer, TestEncoder, scripted_source};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -146,7 +146,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Drive it the way a pipeline thread does: poll a batch from a lane,
     // push it through the chain, flush the terminal buffers.
     let mut cp = Checkpointer::new();
-    let (mut source, handle) = memory_source();
+    let (mut source, handle) = scripted_source();
     source.open(SourceCtx::new(cp.handle()))?;
     let p0 = PartitionId(0);
     cp.begin_epoch(&[p0], 1);

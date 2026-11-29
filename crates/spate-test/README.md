@@ -8,12 +8,12 @@ dev-dependency beside the [`spate`](https://crates.io/crates/spate) facade.
 
 ## Sources and sinks
 
-- `memory_source` returns a `MemorySource` and its `SourceHandle`. The handle
+- `scripted_source` returns a `ScriptedSource` and its `SourceScript`. The handle
   assigns and revokes lanes, pushes payloads, and records every commit and flush
   the source is asked for, along with the lanes paused now. `wait_committed`
-  blocks until a partition's committed offset reaches a target, or a timeout
-  passes. The source panics on misuse, such as pausing a lane that was never
-  assigned.
+  blocks until a partition's committed offset reaches a target, and panics if
+  a timeout passes first. The source panics on misuse, such as pausing a lane
+  that was never assigned.
 - `capture_sink` returns a `CaptureSink` and its `SinkScript`. The sink is a
   whole sink bundle with a chosen number of shards and replicas, so it goes
   straight into a pipeline. Unscripted writes succeed.
@@ -73,7 +73,7 @@ call. The feed has no queue and no clock behind it, and its backend key is
 - `confluent_frame` writes a payload in the Confluent wire format: the magic
   byte, the schema id big-endian, then the payload, as a schema-registry
   serializer writes it.
-- `test_ack` builds an acknowledgement handle whose resolution is discarded. A
+- `ack_ref` builds an acknowledgement handle whose resolution is discarded. A
   test that checks a resolution polls a batch against a real checkpointer, as
   the crate-level example on docs.rs does.
 - `component_config` builds a component's config section from a type tag and

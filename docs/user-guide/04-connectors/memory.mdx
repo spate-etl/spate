@@ -1,10 +1,10 @@
 ---
-description: "The spate-test crate's memory connectors run a complete in-process pipeline for demos, CI, and testing a pipeline's own chain, with no external infrastructure."
+description: "The spate-test crate's test connectors run a complete in-process pipeline for demos, CI, and testing a pipeline's own chain, with no external infrastructure."
 ---
 
-# Memory connectors (spate-test)
+# Test connectors (spate-test)
 
-The `spate-test` crate ships in-memory connectors that run a **complete,
+The `spate-test` crate ships test connectors that run a **complete,
 real pipeline** (checkpointing, backpressure, graceful drain, the actual
 `SinkPool`) with no external infrastructure. They are not stubs of the
 engine; they are real `Source` and `SinkBundle` implementations whose I/O
@@ -30,7 +30,7 @@ spate-test = { version = "...", path = "..." }   # same workspace/registry as sp
 They are not production connectors. Nothing is durable, and the source is
 driven entirely by the test that owns it.
 
-## The source: `memory_source()` + `SourceHandle`
+## The source: `scripted_source()` + `SourceScript`
 
 {/*
   This fence and the `capture_sink` one below are each two or three lines (an
@@ -40,22 +40,22 @@ driven entirely by the test that owns it.
 */}
 
 ```rust
-use spate_test::memory_source;
+use spate_test::scripted_source;
 
-let (source, handle) = memory_source();      // source goes to the pipeline,
+let (source, handle) = scripted_source();    // source goes to the pipeline,
                                              // handle stays with the test
 ```
 
-`MemorySource` implements `Source`; the cloneable `SourceHandle` scripts
+`ScriptedSource` implements `Source`; the cloneable `SourceScript` scripts
 its control plane and observes everything the runtime asks of it:
 
 | Handle method | What it does |
 |---|---|
 | `assign_lanes(&[(LaneId, PartitionId)])` | Queue an assignment event, like a rebalance would. |
-| `revoke_lanes(&[LaneId])` | Queue a revocation; returns a `DrainBarrierProbe` to observe the drain choreography. |
+| `revoke_lanes(&[LaneId])` | Queue a revocation; returns a `DrainBarrierProbe` to observe the drain choreography. Its `wait(timeout)` blocks until every revoked lane arrives and panics if the timeout passes first. |
 | `push(partition, key, payload)` | Queue one payload; returns its assigned offset. `push_many` / `push_at` for batches and explicit timestamps. |
 | `last_committed(partition)` | The most recent committed watermark — **one past the last offset**, and only advanced after the sink durably acknowledged (the at-least-once assertion). `committed()` returns the full history. |
-| `wait_committed(partition, offset, timeout)` | Block until the committed watermark reaches `offset` or the timeout lapses; returns whether it did. |
+| `wait_committed(timeout, partition, offset)` | Block until the committed watermark reaches `offset`. Panics if the timeout passes first, naming the partition and the last committed watermark. |
 | `paused_lanes()` | Which lanes the runtime has paused, under backpressure or at the pending-batch ceiling. |
 | `flush_commits_calls()`, `is_open()` | Lifecycle observation. |
 
@@ -79,9 +79,9 @@ no scripting; the `SinkScript` handle drives everything else:
 | Script method | What it does |
 |---|---|
 | `writes()` | Every write attempt so far, in the order they started: shard, replica, rows, bytes, dedup token, payload, and how it resolved, which reads `ScriptedResult::Pending` until it does. |
-| `enqueue_for(shard, replica, outcome)` | Script the next write to one endpoint: `WriteOutcome::ok()`, `::retryable("...")`, `::fatal("...")`, each optionally `.after(delay)` or `.held()`. |
+| `enqueue_for(shard, replica, outcome)` | Script the next write to one endpoint: `WriteOutcome::ok()`, `::retryable("...")`, `::fatal("...")`, each optionally `.with_delay(delay)` or `.held()`. |
 | `enqueue_global(outcome)` | Same, for the next otherwise-unscripted write to any endpoint. |
-| `release_held()` / `held_writes()` | Release every write a `.held()` outcome keeps open, and count the writes still waiting. No amount of time releases a held write, so a test can assert what the pipeline does while a write is outstanding without reading a clock. |
+| `release_writes()` / `held_writes()` | Release every write a `.held()` outcome keeps open, and count the writes still waiting. No amount of time releases a held write, so a test can assert what the pipeline does while a write is outstanding without reading a clock. |
 | `fail_probe(shard, replica, reason)` / `heal_probe(...)` | Drive the readiness probe (and with it `/readyz`) per replica. |
 
 Scripting a `retryable` outcome exercises the framework's real retry and
@@ -103,14 +103,14 @@ usually shrink `batch.linger` so flushes are fast.
 
 ## Configuration tags
 
-In pipeline YAML, the sections are informational, because the in-memory pieces
+In pipeline YAML, the sections are informational, because the test connectors
 are constructed programmatically and their factories read nothing:
 
 ```yaml
 pipeline: { name: memory-demo, threads: 1 }
 admin: { listen: none }            # no admin server; the port stays free
 metrics: { exporter: none }        # installs no recorder
-source: { memory: {} }
+source: { scripted: {} }
 sink: { capture: {} }
 ```
 

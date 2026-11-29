@@ -10,7 +10,7 @@ use spate_core::sink::{RowEncoder, SealedBatch, ShardWriter};
 use spate_core::source::{LaneId, PayloadBatch, Source, SourceCtx, SourceEvent, SourceLane};
 use spate_test::{
     EmitCollector, ReplicaTag, ScriptedResult, TestDeserializer, TestEncoder, WriteOutcome,
-    capture_writer, decode_rows, memory_source, raw_payload, record, test_ack,
+    ack_ref, capture_writer, decode_rows, raw_payload, record, scripted_source,
 };
 use std::time::Duration;
 
@@ -20,22 +20,22 @@ const L0: LaneId = LaneId(0);
 const L1: LaneId = LaneId(1);
 
 fn opened_source() -> (
-    spate_test::MemorySource,
-    spate_test::SourceHandle,
+    spate_test::ScriptedSource,
+    spate_test::SourceScript,
     Checkpointer,
 ) {
     let mut cp = Checkpointer::new();
-    let (mut source, handle) = memory_source();
+    let (mut source, handle) = scripted_source();
     source.open(SourceCtx::new(cp.handle())).unwrap();
     cp.begin_epoch(&[P0, P1], 1);
     (source, handle, cp)
 }
 
 fn assigned_lanes(
-    source: &mut spate_test::MemorySource,
-    handle: &spate_test::SourceHandle,
+    source: &mut spate_test::ScriptedSource,
+    handle: &spate_test::SourceScript,
     lanes: &[(LaneId, PartitionId)],
-) -> Vec<spate_test::MemoryLane> {
+) -> Vec<spate_test::ScriptedLane> {
     handle.assign_lanes(lanes);
     match source.poll_events(Duration::from_millis(100)).unwrap() {
         SourceEvent::LanesAssigned(lanes) => lanes,
@@ -66,7 +66,7 @@ fn poll_events_times_out_to_idle() {
 
 #[test]
 fn poll_events_before_open_is_a_fatal_error() {
-    let (mut source, _handle) = memory_source();
+    let (mut source, _handle) = scripted_source();
     let Err(err) = source.poll_events(Duration::ZERO) else {
         panic!("an unopened source yielded an event");
     };
@@ -206,7 +206,7 @@ fn revoke_probe_tracks_arrivals() {
     assert!(!probe.completed());
     barrier.arrive();
     assert!(probe.completed());
-    assert!(probe.wait(Duration::ZERO));
+    probe.wait(spate_test::HANG);
 }
 
 #[test]
@@ -310,7 +310,7 @@ async fn endpoint_scripts_take_precedence_over_global_fifo() {
 #[tokio::test(start_paused = true)]
 async fn delays_run_on_tokio_time() {
     let (writer, script) = capture_writer();
-    script.enqueue_global(WriteOutcome::ok().after(Duration::from_secs(30)));
+    script.enqueue_global(WriteOutcome::ok().with_delay(Duration::from_secs(30)));
     let ep = ReplicaTag {
         shard: 0,
         replica: 0,
@@ -356,7 +356,7 @@ async fn a_held_write_resolves_only_when_released() {
     );
     assert_eq!(script.writes()[0].result, ScriptedResult::Pending);
 
-    script.release_held();
+    script.release_writes();
     first.await.unwrap();
     assert_eq!(script.held_writes(), 0);
     assert_eq!(script.writes()[0].result, ScriptedResult::Ok);
@@ -368,7 +368,7 @@ async fn a_held_write_resolves_only_when_released() {
         "an earlier release does not reach a later hold"
     );
     assert_eq!(script.writes()[1].result, ScriptedResult::Pending);
-    script.release_held();
+    script.release_writes();
     assert!(
         second.await.is_err(),
         "the scripted result follows the hold"
@@ -386,7 +386,7 @@ async fn a_held_write_resolves_only_when_released() {
 #[tokio::test(start_paused = true)]
 async fn a_delayed_write_reads_as_pending_until_its_delay_ends() {
     let (writer, script) = capture_writer();
-    script.enqueue_global(WriteOutcome::ok().after(Duration::from_secs(30)));
+    script.enqueue_global(WriteOutcome::ok().with_delay(Duration::from_secs(30)));
     let ep = ReplicaTag {
         shard: 0,
         replica: 0,
@@ -412,7 +412,7 @@ async fn a_delayed_write_reads_as_pending_until_its_delay_ends() {
 #[tokio::test(start_paused = true)]
 async fn writes_resolving_out_of_order_keep_their_own_results() {
     let (writer, script) = capture_writer();
-    script.enqueue_global(WriteOutcome::ok().after(Duration::from_secs(30)));
+    script.enqueue_global(WriteOutcome::ok().with_delay(Duration::from_secs(30)));
     script.enqueue_global(WriteOutcome::retryable("r"));
     let ep = ReplicaTag {
         shard: 0,
@@ -500,7 +500,7 @@ fn decode_rows_panics_on_truncation() {
 
 #[test]
 fn deserializer_modes() {
-    let ack = test_ack();
+    let ack = ack_ref();
     let raw = RawPayload {
         offset: 5,
         timestamp_ms: 5,
@@ -558,7 +558,7 @@ fn split_on_refuses_a_source_that_frames_each_record() {
 
 #[test]
 fn blocked_collector_stops_split_emission() {
-    let ack = test_ack();
+    let ack = ack_ref();
     let raw = raw_payload(b"1|2|3|4");
     let mut out = EmitCollector::blocking_after(2);
     TestDeserializer::split_on(b'|')
@@ -602,7 +602,7 @@ async fn a_dropped_held_write_is_no_longer_held() {
 #[tokio::test(start_paused = true)]
 async fn a_dropped_delayed_write_stays_pending() {
     let (writer, script) = capture_writer();
-    script.enqueue_global(WriteOutcome::ok().after(Duration::from_secs(30)));
+    script.enqueue_global(WriteOutcome::ok().with_delay(Duration::from_secs(30)));
     let ep = ReplicaTag {
         shard: 0,
         replica: 0,

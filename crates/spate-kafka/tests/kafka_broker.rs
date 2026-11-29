@@ -506,7 +506,7 @@ fn real_broker_a_partition_at_the_ceiling_stops_fetching() {
     );
 
     let end = settled_end(&brokers, TOPIC, 0);
-    script.release_held();
+    script.release_writes();
     let delivered = || -> Vec<Vec<u8>> {
         script
             .writes()

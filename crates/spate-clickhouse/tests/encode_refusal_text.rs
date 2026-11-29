@@ -12,14 +12,14 @@ use spate_core::pipeline::{ExitState, Pipeline, RuntimeOptions};
 use spate_core::record::PartitionId;
 use spate_core::sink::KeyHashRouter;
 use spate_core::source::LaneId;
-use spate_test::{HANG, PipelineRun, TestDeserializer, capture_sink, memory_source};
+use spate_test::{HANG, PipelineRun, TestDeserializer, capture_sink, scripted_source};
 
 const CONFIG: &str = r#"
 pipeline: { name: encode-refusal-text, threads: 1, io_threads: 1 }
 admin: { listen: none }
 metrics: { exporter: none }
 checkpoint: { interval: 100ms }
-source: { memory: {} }
+source: { scripted: {} }
 sink: { capture: {} }
 "#;
 
@@ -45,7 +45,7 @@ fn row(payload: Vec<u8>) -> Row {
 
 #[test]
 fn the_failure_reason_omits_the_refused_value() {
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
     let (sink, _script) = capture_sink(1, 1);
     let runtime = Pipeline::from_config(PipelineConfig::from_str(CONFIG).expect("config"))
         .expect("builder")

@@ -285,7 +285,7 @@ fn a_confirmed_held_publish_counts_apart_from_a_scripted_id() {
     deliver(&feed, &script, "a");
     script.hold_publishes();
     drop(feed.publish(unit("a")));
-    script.confirm_held_publishes();
+    script.release_publishes();
     let got = receive(&feed);
     assert_eq!(got.iter().map(|d| d.1).collect::<Vec<_>>(), vec![1]);
     let second = script.redeliver(got[0].0);

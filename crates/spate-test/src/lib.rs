@@ -3,11 +3,12 @@
 #![cfg_attr(docsrs, doc(auto_cfg(hide(loom))))]
 //! Testing utilities for the Spate framework.
 //!
-//! Every mock pairs with a scripting/observation handle: [`MemorySource`] +
-//! [`SourceHandle`] for the source side, [`CaptureWriter`] + [`SinkScript`]
-//! for the sink side, plus [`TestDeserializer`], [`TestEncoder`], and
-//! [`EmitCollector`] to exercise the stages in between. All are deterministic
-//! and need no external infrastructure.
+//! The source, sink and feed doubles each pair with a scripting handle:
+//! [`ScriptedSource`] + [`SourceScript`], [`CaptureWriter`] or
+//! [`CaptureSink`] + [`SinkScript`], and [`ScriptedFeed`] + [`FeedScript`].
+//! The stage helpers [`TestDeserializer`], [`TestEncoder`] and
+//! [`EmitCollector`] have no handle. All are deterministic and need no
+//! external infrastructure.
 //!
 //! # Example: source → deserialize → encode → acknowledge → commit
 //!
@@ -19,12 +20,12 @@
 //! use spate_core::record::PartitionId;
 //! use spate_core::sink::RowEncoder;
 //! use spate_core::source::{LaneId, PayloadBatch, Source, SourceCtx, SourceEvent, SourceLane};
-//! use spate_test::{EmitCollector, TestDeserializer, TestEncoder, memory_source};
+//! use spate_test::{EmitCollector, TestDeserializer, TestEncoder, scripted_source};
 //! use std::time::Duration;
 //!
-//! // Wire a real checkpointer to the in-memory source.
+//! // Wire a real checkpointer to the scripted source.
 //! let mut cp = Checkpointer::new();
-//! let (mut source, handle) = memory_source();
+//! let (mut source, handle) = scripted_source();
 //! source.open(SourceCtx::new(cp.handle())).unwrap();
 //!
 //! let p = PartitionId(0);
@@ -73,12 +74,15 @@
 //! `proptest` feature and use [`strategies`].
 //!
 //! To test one stage without a source, build its input with [`raw_payload`],
-//! [`record`] and [`test_ack`], and its config with [`component_config`].
+//! [`record`] and [`ack_ref`], and its config with [`component_config`].
 //! [`confluent_frame`] puts a schema-registry header in front of a payload.
 //! [`deserialize_until_ready`] replays a payload until a deserializer that
 //! waits on something, such as a schema fetch, gives its answer.
 //! To assert on metrics, render them with [`render_metrics`] and read series
 //! back with [`metric_value`], [`metric_sum`] or [`metric_series`].
+//!
+//! The doubles follow the names in the developer guide's
+//! [Name a test double](https://spate.kainth.dev/docs/developer/writing-a-test#name-a-test-double).
 
 mod deser;
 mod exposition;
@@ -97,7 +101,7 @@ pub mod strategies;
 pub use deser::{EmitCollector, TestDeserializer, deserialize_until_ready};
 pub use exposition::{MetricSample, metric_series, metric_sum, metric_value, render_metrics};
 pub use feed::{FeedScript, ScriptedFeed, scripted_feed};
-pub use fixtures::{component_config, confluent_frame, raw_payload, record, test_ack, unique_name};
+pub use fixtures::{ack_ref, component_config, confluent_frame, raw_payload, record, unique_name};
 pub use logs::{LogCapture, capture_logs, show_logs};
 pub use pipeline::passthrough_runtime;
 pub use run::{HANG, PipelineRun, wait_for_value, wait_until};
@@ -106,7 +110,7 @@ pub use sink::{
     WriteOutcome, capture_sink, capture_writer, decode_rows,
 };
 pub use source::{
-    DrainBarrierProbe, MemoryBatch, MemoryLane, MemorySource, SourceHandle, memory_source,
+    DrainBarrierProbe, ScriptedBatch, ScriptedLane, ScriptedSource, SourceScript, scripted_source,
 };
 
 /// Re-export of the framework's byte-passthrough deserializer.

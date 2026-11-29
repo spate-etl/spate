@@ -9,14 +9,14 @@ use spate_core::pipeline::{ExitState, Pipeline, RuntimeOptions};
 use spate_core::record::PartitionId;
 use spate_core::sink::KeyHashRouter;
 use spate_core::source::LaneId;
-use spate_test::{BytesPassthrough, HANG, PipelineRun, TestEncoder, capture_sink, memory_source};
+use spate_test::{BytesPassthrough, HANG, PipelineRun, TestEncoder, capture_sink, scripted_source};
 
 const CONFIG: &str = r"
 pipeline: { name: event-basis-latency, threads: 1, io_threads: 1 }
 admin: { listen: none }
 metrics: { exporter: none, e2e_basis: event }
 checkpoint: { interval: 100ms, drain_timeout: 2s }
-source: { memory: {} }
+source: { scripted: {} }
 sinks:
   a: { capture: {} }
 ";
@@ -26,7 +26,7 @@ sinks:
 /// cleanly.
 #[test]
 fn a_record_at_the_bottom_of_the_event_time_range_is_committed() {
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
     let (sink, script) = capture_sink(1, 1);
     let runtime = Pipeline::from_config(PipelineConfig::from_str(CONFIG).expect("config"))
         .expect("builder")
@@ -53,15 +53,9 @@ fn a_record_at_the_bottom_of_the_event_time_range_is_committed() {
     let p = PartitionId(0);
     handle.assign_lanes(&[(LaneId(0), p)]);
     handle.push_at(p, None, b"oldest", Some(i64::MIN));
-    assert!(
-        handle.wait_committed(p, 1, HANG),
-        "the watermark never passed the record"
-    );
+    handle.wait_committed(HANG, p, 1);
     handle.push_at(p, None, b"next", Some(i64::MIN));
-    assert!(
-        handle.wait_committed(p, 2, HANG),
-        "the watermark never passed the next record"
-    );
+    handle.wait_committed(HANG, p, 2);
 
     shutdown.trigger();
     let report = run

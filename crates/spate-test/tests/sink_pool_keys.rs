@@ -9,7 +9,7 @@ use spate_core::pipeline::{Pipeline, RuntimeOptions, SinkOptions};
 use spate_core::record::PartitionId;
 use spate_core::sink::{BatchSection, KeyHashRouter, SinkPoolConfig};
 use spate_core::source::LaneId;
-use spate_test::{BytesPassthrough, HANG, PipelineRun, TestEncoder, capture_sink, memory_source};
+use spate_test::{BytesPassthrough, HANG, PipelineRun, TestEncoder, capture_sink, scripted_source};
 use std::time::Duration;
 
 /// Records pushed in each run.
@@ -23,7 +23,7 @@ pipeline: {{ name: sink-pool-keys, threads: 1, io_threads: 1 }}
 admin: {{ listen: none }}
 metrics: {{ exporter: none }}
 checkpoint: {{ interval: 100ms, drain_timeout: 2s }}
-source: {{ memory: {{}} }}
+source: {{ scripted: {{}} }}
 sinks:
   a:
     chunk: {{ target_bytes: 1 }}
@@ -38,7 +38,7 @@ sinks:
 /// seals a batch before shutdown, and wait for every row to be written. Only
 /// a `max_rows: 1` that reaches the spawned pool writes them.
 fn rows_are_written(config: PipelineConfig, options: SinkOptions) {
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
     let mut base = SinkPoolConfig::default();
     base.batch.linger = Duration::from_secs(3600);
     let (sink, script) = capture_sink(1, 1);

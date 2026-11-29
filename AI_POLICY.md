@@ -60,7 +60,7 @@ unacknowledged data, is judged on evidence rather than on reasoning that reads
 well. A plausible explanation of why the fix is correct is not evidence. A
 failing test that passes afterwards is.
 
-`spate-test`'s in-memory source and capture sink reproduce most engine behavior
+`spate-test`'s scripted source and capture sink reproduce most engine behavior
 with no infrastructure at all, so that test is cheap to write. It is the most
 useful thing you can attach.
 

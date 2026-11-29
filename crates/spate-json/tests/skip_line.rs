@@ -13,7 +13,7 @@ use spate_core::record::PartitionId;
 use spate_core::sink::KeyHashRouter;
 use spate_core::source::LaneId;
 use spate_json::{JsonDeserializerBuilder, JsonDeserializerConfig, JsonOnError};
-use spate_test::{HANG, LogCapture, PipelineRun, TestEncoder, capture_sink, memory_source};
+use spate_test::{HANG, LogCapture, PipelineRun, TestEncoder, capture_sink, scripted_source};
 use tracing::Level;
 
 const SKIPPED: &str = "json record skipped by on_error policy";
@@ -25,7 +25,7 @@ pipeline: {{ name: {name}, threads: 1, io_threads: 1 }}
 admin: {{ listen: none }}
 metrics: {{ exporter: none }}
 checkpoint: {{ interval: 100ms }}
-source: {{ memory: {{}} }}
+source: {{ scripted: {{}} }}
 sink: {{ capture: {{}} }}
 "#
     )
@@ -65,7 +65,7 @@ where
     T: Send + 'static,
     D: Deserializer<Owned<T>> + Clone + Send + 'static,
 {
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
     let (sink, _script) = capture_sink(1, 1);
     let runtime = Pipeline::from_config(PipelineConfig::from_str(&config(name)).expect("config"))
         .expect("builder")
@@ -91,10 +91,7 @@ where
     handle.push(p, None, good);
     let refused_at = handle.push(p, None, refused);
     assert_eq!(refused_at, 1, "the refused record's offset");
-    assert!(
-        handle.wait_committed(p, refused_at + 1, HANG),
-        "{name}: the pipeline did not commit past the refused record"
-    );
+    handle.wait_committed(HANG, p, refused_at + 1);
     shutdown.trigger();
     let report = run
         .wait_exit(HANG)

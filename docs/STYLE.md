@@ -165,10 +165,11 @@ Rules:
 - **Each role directory has a `README.mdx` card index**: a table of
   `name · config tag · one-line summary`, one row per connector. Every
   connector in the tree appears in exactly one card index.
-- **Memory / Capture** is the sole exception: it is a dual-role test connector,
-  so it is a flat `memory.mdx` at the connectors root, cross-listed (not moved)
-  from the `sources/` and `sinks/` indexes. Its shape is likewise exempt from
-  the § 3 template, with one page documenting both roles, section per role.
+- **Scripted / Capture** is the sole exception: it is a dual-role test
+  connector, so it is a flat `memory.mdx` at the connectors root, cross-listed
+  (not moved) from the `sources/` and `sinks/` indexes. Its shape is likewise
+  exempt from the § 3 template, with one page documenting both roles, section
+  per role.
 
 ## 3. Per-connector page template
 

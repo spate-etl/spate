@@ -27,8 +27,8 @@ use spate_core::record::PartitionId;
 use spate_core::sink::KeyHashRouter;
 use spate_core::source::LaneId;
 use spate_test::{
-    BytesPassthrough, CaptureSink, MemorySource, TestEncoder, capture_sink, memory_source,
-    metric_series,
+    BytesPassthrough, CaptureSink, ScriptedSource, TestEncoder, capture_sink, metric_series,
+    scripted_source,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -40,7 +40,7 @@ pipeline: { name: age-seal-repro, threads: 1, io_threads: 1 }
 admin: { listen: none }
 metrics: { exporter: prometheus }
 checkpoint: { interval: 200ms, max_pending_batches: 1000000, drain_timeout: 10s }
-source: { memory: {} }
+source: { scripted: {} }
 sinks:
   hot: { capture: {} }
   rare: { capture: {} }
@@ -51,7 +51,7 @@ pipeline: { name: age-seal-control, threads: 1, io_threads: 1 }
 admin: { listen: none }
 metrics: { exporter: none }
 checkpoint: { interval: 200ms, max_pending_batches: 1000000, drain_timeout: 10s }
-source: { memory: {} }
+source: { scripted: {} }
 sinks:
   hot: { capture: {} }
   rare: { capture: {} }
@@ -88,13 +88,13 @@ struct Sample {
 /// reads the exposition in process.
 fn build_pipeline(
     config: &str,
-    source: MemorySource,
+    source: ScriptedSource,
     sink_hot: CaptureSink,
     sink_rare: CaptureSink,
     options: RuntimeOptions,
 ) -> (
     Arc<dyn Fn() -> String + Send + Sync>,
-    PipelineRuntime<MemorySource>,
+    PipelineRuntime<ScriptedSource>,
 ) {
     let pipeline = Pipeline::from_config(PipelineConfig::from_str(config).expect("config"))
         .expect("builder")
@@ -138,7 +138,7 @@ fn build_pipeline(
     reason = "the test joins the pipeline thread"
 )]
 fn commits_advance_past_low_volume_branch_under_sustained_load() {
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
     let (sink_hot, script_hot) = capture_sink(1, 1);
     let (sink_rare, script_rare) = capture_sink(1, 1);
 
@@ -291,7 +291,7 @@ fn commits_advance_past_low_volume_branch_under_sustained_load() {
     reason = "the test joins the pipeline thread"
 )]
 fn low_volume_branch_acks_resolve_once_load_stops() {
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
     let (sink_hot, _script_hot) = capture_sink(1, 1);
     let (sink_rare, _script_rare) = capture_sink(1, 1);
 
@@ -323,11 +323,7 @@ fn low_volume_branch_acks_resolve_once_load_stops() {
 
     // Load has stopped: polls come back empty, `idle_flush` runs
     // `flush_terminal`, the cold buffer seals, and everything commits.
-    assert!(
-        handle.wait_committed(p, last + 1, Duration::from_secs(15)),
-        "idle pipeline failed to commit everything (last committed: {:?})",
-        handle.last_committed(p)
-    );
+    handle.wait_committed(Duration::from_secs(15), p, last + 1);
     shutdown.trigger();
     join.join().expect("join").expect("run");
 }

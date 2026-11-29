@@ -10,7 +10,9 @@
 
 use spate_core::config::PipelineConfig;
 use spate_core::pipeline::{Pipeline, RuntimeOptions};
-use spate_test::{HANG, LogCapture, TestEncoder, capture_sink, memory_source, passthrough_runtime};
+use spate_test::{
+    HANG, LogCapture, TestEncoder, capture_sink, passthrough_runtime, scripted_source,
+};
 use spate_test_support::{admin_addr, http};
 
 // Port 0 is the case under test. `exporter: none` leaves `/metrics` a 404 and
@@ -19,7 +21,7 @@ const CONFIG: &str = r#"
 pipeline: { name: admin-addr-test, threads: 1, io_threads: 1 }
 admin: { listen: "127.0.0.1:0" }
 metrics: { exporter: none }
-source: { memory: {} }
+source: { scripted: {} }
 sink: { capture: {} }
 "#;
 
@@ -33,7 +35,7 @@ fn the_bound_admin_address_is_logged_and_serves() {
     // `spate_core::telemetry` assigns to a startup milestone.
     let capture = LogCapture::install_global(tracing::Level::INFO);
 
-    let (source, _handle) = memory_source();
+    let (source, _handle) = scripted_source();
     let (sink, _script) = capture_sink(1, 1);
 
     let pipeline =

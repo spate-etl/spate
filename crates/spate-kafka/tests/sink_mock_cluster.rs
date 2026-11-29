@@ -32,7 +32,7 @@ use spate_core::sink::{SealedBatch, ShardWriter, SinkMetricsCtx};
 use spate_core::source::LaneId;
 use spate_kafka::{KafkaEncoder, KafkaMessage, KafkaSink, KafkaSinkConfig, MessageEncoder};
 use spate_test::{
-    HANG, PipelineRun, memory_source, metric_series, passthrough_runtime, unique_name, wait_until,
+    HANG, PipelineRun, metric_series, passthrough_runtime, scripted_source, unique_name, wait_until,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -153,7 +153,7 @@ fn pipeline_config(sink_keys: &str) -> String {
 pipeline: {{ name: {name}, threads: 1, io_threads: 1 }}
 admin: {{ listen: none }}
 metrics: {{ exporter: none }}
-source: {{ memory: {{}} }}
+source: {{ scripted: {{}} }}
 sink: {{ {sink_keys}kafka: {{}} }}
 "#
     )
@@ -166,11 +166,11 @@ fn spawn_pipeline(
     sink: KafkaSink,
     sink_keys: &str,
 ) -> (
-    spate_test::SourceHandle,
+    spate_test::SourceScript,
     spate_core::pipeline::ShutdownHandle,
     PipelineRun,
 ) {
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
     let encoder = sink.encoder_bytes();
     let pipeline = Pipeline::from_config(
         PipelineConfig::from_str(&pipeline_config(sink_keys)).expect("config"),
@@ -198,12 +198,7 @@ fn pipeline_commits_only_after_delivery_reports() {
     for payload in [&b"alpha"[..], b"beta", b"gamma"] {
         last = handle.push(p, Some(b"key"), payload);
     }
-    assert!(
-        handle.wait_committed(p, last + 1, Duration::from_secs(20)),
-        "watermark must advance once delivery reports confirmed (last \
-         committed: {:?})",
-        handle.last_committed(p)
-    );
+    handle.wait_committed(Duration::from_secs(20), p, last + 1);
 
     shutdown.trigger();
     let report = run

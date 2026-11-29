@@ -265,7 +265,7 @@ fn a_stop_during_the_fingerprint_wait_ends_the_run() {
         let report = exit(&l);
         assert_eq!(report.state, ExitState::Completed);
         assert!(script.delivered().is_empty(), "nothing was received");
-        assert_eq!(script.stopped_receiving(), usize::from(hands_back));
+        assert_eq!(script.stop_receiving_calls(), usize::from(hands_back));
         assert!(script.handed_back().is_empty());
     }
 }
@@ -2059,9 +2059,9 @@ fn a_stopping_solo_run_receives_nothing_more_from_its_lister() {
     });
     l.shutdown.trigger();
     wait_until(DEADLINE, "the stop begins", || {
-        script.stopped_receiving() == 1
+        script.stop_receiving_calls() == 1
     });
-    l.script.release_held();
+    l.script.release_writes();
     assert_eq!(exit(&l).state, ExitState::Completed);
     assert_eq!(script.delivered().len(), 1, "received after the stop began");
     assert!(script.handed_back().is_empty());

@@ -42,8 +42,8 @@
 use spate::prelude::*;
 use spate::source::LaneId;
 use spate_test::{
-    BytesPassthrough, CaptureSink, MemorySource, PipelineRun, ScriptedResult, TestEncoder,
-    WriteOutcome, capture_sink, decode_rows, memory_source, wait_until,
+    BytesPassthrough, CaptureSink, PipelineRun, ScriptedResult, ScriptedSource, TestEncoder,
+    WriteOutcome, capture_sink, decode_rows, scripted_source, wait_until,
 };
 use std::time::Duration;
 
@@ -70,8 +70,8 @@ fn prompt_pool() -> SinkPoolConfig {
 fn assemble(
     config: &str,
     sink: CaptureSink,
-    source: MemorySource,
-) -> Result<PipelineRuntime<MemorySource>, Box<dyn std::error::Error>> {
+    source: ScriptedSource,
+) -> Result<PipelineRuntime<ScriptedSource>, Box<dyn std::error::Error>> {
     Ok(Pipeline::from_config(PipelineConfig::from_str(config)?)?
         .sink(sink)?
         .chains(|ctx| {
@@ -106,10 +106,10 @@ pipeline: { name: sink-failures-retryable, threads: 1, io_threads: 2 }
 admin: { listen: none }
 metrics: { exporter: none }
 checkpoint: { interval: 100ms, drain_timeout: 5s }
-source: { memory: {} }
+source: { scripted: {} }
 sink: { capture: {} }
 "#;
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
     // One shard, two replicas: a retry has somewhere else to go.
     let (sink, script) = capture_sink(1, 2);
     // Replica choice is a per-shard round-robin cursor shared by every
@@ -135,11 +135,7 @@ sink: { capture: {} }
 
     // The watermark still reaches one-past-last. A retryable failure buys
     // the sink time; it does not cost the pipeline progress.
-    assert!(
-        handle.wait_committed(p, last + 1, Duration::from_secs(30)),
-        "the watermark advances after the retry (last committed: {:?})",
-        handle.last_committed(p),
-    );
+    handle.wait_committed(Duration::from_secs(30), p, last + 1);
     shutdown.trigger();
     // Bounded on purpose, here and below: an unbounded wait turns a wedged
     // pipeline into a hung process rather than a failing one.
@@ -186,10 +182,10 @@ pipeline: { name: sink-failures-probe, threads: 1, io_threads: 2 }
 checkpoint: { interval: 100ms, drain_timeout: 5s }
 admin: { listen: none }
 metrics: { exporter: none }
-source: { memory: {} }
+source: { scripted: {} }
 sink: { capture: {} }
 "#;
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
     let (sink, script) = capture_sink(1, 2);
     let sink = sink.with_pool_config(prompt_pool());
     // A bundle's parts carry the probe the readiness loop polls. Cloning the
@@ -216,7 +212,7 @@ sink: { capture: {} }
     let p = PartitionId(0);
     handle.assign_lanes(&[(LaneId(0), p)]);
     let before = *handle.push_many(p, ORDERS).last().expect("three offsets");
-    assert!(handle.wait_committed(p, before + 1, Duration::from_secs(30)));
+    handle.wait_committed(Duration::from_secs(30), p, before + 1);
 
     // One replica stops answering. The probe covers every replica of every
     // shard and returns the first error it meets, so one bad endpoint fails
@@ -234,11 +230,7 @@ sink: { capture: {} }
     // are separate questions, and only the probe was scripted to fail, so
     // records keep committing through the outage.
     let during = *handle.push_many(p, ORDERS).last().expect("three offsets");
-    assert!(
-        handle.wait_committed(p, during + 1, Duration::from_secs(30)),
-        "records still commit while readiness is red (last committed: {:?})",
-        handle.last_committed(p),
-    );
+    handle.wait_committed(Duration::from_secs(30), p, during + 1);
 
     script.heal_probe(0, 1);
     asker.block_on(probe()).expect("readiness recovers");
@@ -267,10 +259,10 @@ pipeline: { name: sink-failures-fatal, threads: 1, io_threads: 2 }
 checkpoint: { interval: 100ms, drain_timeout: 5s, stalled_fail_after: 1s }
 admin: { listen: none }
 metrics: { exporter: none }
-source: { memory: {} }
+source: { scripted: {} }
 sink: { capture: {} }
 "#;
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
     let (sink, script) = capture_sink(1, 1);
     let sink = sink.with_pool_config(prompt_pool());
 
@@ -281,7 +273,7 @@ sink: { capture: {} }
     let p = PartitionId(0);
     handle.assign_lanes(&[(LaneId(0), p)]);
     let healthy = *handle.push_many(p, ORDERS).last().expect("three offsets");
-    assert!(handle.wait_committed(p, healthy + 1, Duration::from_secs(30)));
+    handle.wait_committed(Duration::from_secs(30), p, healthy + 1);
     let committed_before = handle.last_committed(p).expect("first wave committed");
 
     // The destination breaks for good, and a second wave arrives into it.
@@ -352,16 +344,16 @@ checkpoint: { interval: 100ms, drain_timeout: 10s }
 backpressure: { max_inflight_bytes: 1KiB, high_ratio: 0.5, low_ratio: 0.25, min_pause: 50ms }
 admin: { listen: none }
 metrics: { exporter: none }
-source: { memory: {} }
+source: { scripted: {} }
 sink: { capture: {}, chunk: { target_bytes: 256B } }
 "#;
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
     let (sink, script) = capture_sink(1, 1);
     let sink = sink.with_pool_config(prompt_pool());
     // Every write takes its time. Unscripted writes are instant, so the
     // scenario recovers on its own once these are consumed.
     for _ in 0..6 {
-        script.enqueue_global(WriteOutcome::ok().after(Duration::from_millis(300)));
+        script.enqueue_global(WriteOutcome::ok().with_delay(Duration::from_millis(300)));
     }
 
     let runtime = assemble(CONFIG, sink, source)?;
@@ -381,11 +373,7 @@ sink: { capture: {}, chunk: { target_bytes: 256B } }
 
     // And it recovers: the budget drains as writes acknowledge, the lanes
     // resume, and every record commits.
-    assert!(
-        handle.wait_committed(p, last + 1, Duration::from_secs(60)),
-        "the backlog drains once the sink catches up (last committed: {:?})",
-        handle.last_committed(p),
-    );
+    handle.wait_committed(Duration::from_secs(60), p, last + 1);
     shutdown.trigger();
     let report = run
         .wait_exit(Duration::from_secs(30))

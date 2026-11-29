@@ -25,7 +25,7 @@ use serde::Deserialize;
 use spate::json::{JsonDeserializerBuilder, JsonDeserializerConfig, JsonFraming, JsonOnError};
 use spate::prelude::*;
 use spate::source::LaneId;
-use spate_test::{TestEncoder, capture_sink, memory_source};
+use spate_test::{TestEncoder, capture_sink, scripted_source};
 use std::time::Duration;
 
 const CONFIG: &str = r#"
@@ -33,7 +33,7 @@ pipeline: { name: json-ndjson-demo, threads: 1 }
 admin: { listen: none }
 checkpoint: { interval: 200ms }
 metrics: { exporter: none }
-source: { memory: {} }
+source: { scripted: {} }
 sink: { capture: {} }
 "#;
 
@@ -53,7 +53,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     spate::telemetry::init(spate::telemetry::LogFormat::Pretty, "info");
     let pipeline = Pipeline::from_config(PipelineConfig::from_str(CONFIG)?)?;
 
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
 
     let (sink, script) = capture_sink(1, 1);
     let pool_cfg = {
@@ -108,11 +108,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     .as_bytes();
     let last = handle.push(p0, Some(b"demo"), payload);
 
-    assert!(
-        handle.wait_committed(p0, last + 1, Duration::from_secs(10)),
-        "the offset never committed (last committed: {:?})",
-        handle.last_committed(p0),
-    );
+    handle.wait_committed(Duration::from_secs(10), p0, last + 1);
     shutdown.trigger();
     let report = join.join().expect("pipeline thread")?;
 

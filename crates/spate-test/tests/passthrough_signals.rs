@@ -6,7 +6,7 @@ use spate_core::config::PipelineConfig;
 use spate_core::pipeline::{Pipeline, RuntimeOptions};
 use spate_core::record::PartitionId;
 use spate_core::source::LaneId;
-use spate_test::{PipelineRun, TestEncoder, capture_sink, memory_source, passthrough_runtime};
+use spate_test::{PipelineRun, TestEncoder, capture_sink, passthrough_runtime, scripted_source};
 use std::time::Duration;
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -17,7 +17,7 @@ pipeline: { name: signal-off, threads: 1, io_threads: 1 }
 admin: { listen: none }
 metrics: { exporter: none }
 checkpoint: { interval: 100ms }
-source: { memory: {} }
+source: { scripted: {} }
 sink: { capture: {} }
 "#;
 
@@ -33,7 +33,7 @@ fn a_sigterm_leaves_the_run_going() {
         .unwrap();
     let mut listener = signals.block_on(async { signal(SignalKind::terminate()).unwrap() });
 
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
     let (sink, _script) = capture_sink(1, 1);
     let pipeline =
         Pipeline::from_config(PipelineConfig::from_str(CONFIG).expect("config")).expect("builder");
@@ -57,11 +57,7 @@ fn a_sigterm_leaves_the_run_going() {
     // has had time to start any listener the run was given.
     for _ in 0..5 {
         let last = handle.push(p, None, b"row");
-        assert!(
-            handle.wait_committed(p, last + 1, DEADLINE),
-            "the run stopped committing after a SIGTERM (last: {:?})",
-            handle.last_committed(p)
-        );
+        handle.wait_committed(DEADLINE, p, last + 1);
         let sent = std::process::Command::new("kill")
             .args(["-TERM", &pid])
             .status()

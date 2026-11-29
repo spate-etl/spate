@@ -92,7 +92,7 @@ fn a_unit_is_deleted_only_after_its_last_record_is_acknowledged() {
         at.is_none_or(|at| at <= 0),
         "the group committed {at:?} while the unit's last write was held"
     );
-    worker.script.release_held();
+    worker.script.release_writes();
     clock
         .advance_until(
             "the unit's offset is committed",
@@ -1511,7 +1511,7 @@ fn each_partition_passes_its_own_marker() {
         ),
         "the held unit's partition moved"
     );
-    worker.script.release_held();
+    worker.script.release_writes();
     assert_eq!(worker.stop(), ExitState::Completed);
 }
 
@@ -1708,8 +1708,8 @@ fn a_depth_read_passes_over_a_transient_answer() {
     assert!(read_depth(&feed, DepthOf::Feed).unwrap().is_empty());
     let e = read_depth(&feed, DepthOf::DeadLetters).unwrap_err();
     assert_eq!(e.kind(), FeedErrorKind::Fatal, "{e}");
-    assert_eq!(script.depth_reads(DepthOf::Feed), 2);
-    assert_eq!(script.depth_reads(DepthOf::DeadLetters), 2);
+    assert_eq!(script.read_depth_calls(DepthOf::Feed), 2);
+    assert_eq!(script.read_depth_calls(DepthOf::DeadLetters), 2);
 }
 
 /// Pins that startup refuses a `checkpoint.drain_timeout` within the stop's
@@ -1765,7 +1765,7 @@ fn a_worker_holding_nothing_stops_without_reading_on() {
     worker.shutdown.trigger();
     let report = worker.run.wait_exit(HANG).expect("the run exits").unwrap();
     assert_eq!(report.state, ExitState::Completed);
-    assert_eq!(worker.recording.stopped_receiving(), 1);
+    assert_eq!(worker.recording.stop_receiving_calls(), 1);
     assert_eq!(worker.recording.closes().len(), 1);
 }
 

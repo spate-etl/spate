@@ -1,13 +1,13 @@
-//! In-memory source mock with a scripting handle.
+//! Scripted source double with a scripting handle.
 //!
-//! [`MemorySource`] implements [`Source`]; the paired [`SourceHandle`]
+//! [`ScriptedSource`] implements [`Source`]; the paired [`SourceScript`]
 //! scripts the control plane (assignments, revocations, pushed payloads)
 //! and observes everything the source is asked to do (commits, pauses,
 //! flushes). The mock is strict about misuse. Pausing an unassigned lane,
 //! revoking an unknown lane, or a duplicate lane id panics with a clear
 //! message.
 
-use crate::run::{deadline, left};
+use crate::run::{deadline, hung, left};
 use spate_core::checkpoint::AckIssuer;
 use spate_core::error::SourceError;
 use spate_core::hash::FastMap;
@@ -66,8 +66,6 @@ struct SharedSync {
     data_cv: Condvar,
     /// Notified on assign/revoke; wakes a waiting `poll_events`.
     event_cv: Condvar,
-    /// Notified on commit; wakes a waiting `wait_committed`.
-    commit_cv: Condvar,
 }
 
 impl SharedSync {
@@ -76,31 +74,31 @@ impl SharedSync {
     }
 }
 
-/// Build a paired in-memory source and its scripting handle.
+/// Build a paired scripted source and its scripting handle.
 #[must_use]
-pub fn memory_source() -> (MemorySource, SourceHandle) {
+pub fn scripted_source() -> (ScriptedSource, SourceScript) {
     let shared = Arc::new(SharedSync::default());
     (
-        MemorySource {
+        ScriptedSource {
             shared: Arc::clone(&shared),
             issuer: None,
             opens: None,
         },
-        SourceHandle { shared },
+        SourceScript { shared },
     )
 }
 
-/// Scripts and observes a [`MemorySource`]. Cloneable; all clones address
+/// Scripts and observes a [`ScriptedSource`]. Cloneable; all clones address
 /// the same source.
 #[derive(Clone, Debug)]
-pub struct SourceHandle {
+pub struct SourceScript {
     shared: Arc<SharedSync>,
 }
 
-impl SourceHandle {
+impl SourceScript {
     /// Queue an assignment event: the source's next
     /// [`poll_events`](Source::poll_events) returns
-    /// [`SourceEvent::LanesAssigned`] with one [`MemoryLane`] per pair.
+    /// [`SourceEvent::LanesAssigned`] with one [`ScriptedLane`] per pair.
     ///
     /// # Panics
     ///
@@ -217,36 +215,25 @@ impl SourceHandle {
     }
 
     /// Block until `partition`'s most recent committed offset reaches at least
-    /// `offset`, or `timeout` elapses; returns whether the target was met.
+    /// `offset`, waiting up to `timeout`.
     ///
-    /// The blocking counterpart to [`last_committed`](Self::last_committed),
-    /// waking on each [`Source::commit`] rather than polling. Pass the
-    /// one-past-last watermark (e.g. `last_offset + 1`) to wait for every
-    /// pushed record to be durably committed.
-    #[must_use]
-    pub fn wait_committed(&self, partition: PartitionId, offset: i64, timeout: Duration) -> bool {
-        let deadline = deadline(timeout);
-        let mut st = self.shared.lock();
-        loop {
-            let reached = st
-                .committed
-                .iter()
-                .rev()
-                .find(|&&(p, _)| p == partition)
-                .is_some_and(|&(_, o)| o >= offset);
-            if reached {
-                return true;
-            }
-            let Some(left) = left(deadline) else {
-                return false;
-            };
-            let (guard, _) = self
-                .shared
-                .commit_cv
-                .wait_timeout(st, left)
-                .expect("spate-test source state poisoned");
-            st = guard;
-        }
+    /// The blocking counterpart to [`last_committed`](Self::last_committed).
+    /// Pass the one-past-last watermark (e.g. `last_offset + 1`) to wait for
+    /// every pushed record to be committed. `timeout` catches a hang and never
+    /// decides a result, as in [`wait_until`](crate::wait_until): pass
+    /// [`HANG`](crate::HANG).
+    ///
+    /// # Panics
+    ///
+    /// When `timeout` passes first, naming the partition and the target and
+    /// carrying the last offset committed for the partition.
+    pub fn wait_committed(&self, timeout: Duration, partition: PartitionId, offset: i64) {
+        crate::wait_for_value(
+            timeout,
+            &format!("{partition:?} to commit offset {offset}"),
+            || self.last_committed(partition),
+            |committed| committed.is_some_and(|o| o >= offset),
+        );
     }
 
     /// Lanes currently paused via [`Source::pause`], ascending.
@@ -287,29 +274,40 @@ impl DrainBarrierProbe {
         self.barrier.remaining()
     }
 
-    /// Block until the drain completes or `timeout` elapses; returns
-    /// whether it completed.
-    #[must_use]
-    pub fn wait(&self, timeout: Duration) -> bool {
-        self.barrier.wait(timeout)
+    /// Block until every revoked lane has arrived, waiting up to `timeout`.
+    ///
+    /// `timeout` catches a hang and never decides a result, as in
+    /// [`wait_until`](crate::wait_until): pass [`HANG`](crate::HANG).
+    ///
+    /// # Panics
+    ///
+    /// When `timeout` passes first, carrying the parties still outstanding.
+    pub fn wait(&self, timeout: Duration) {
+        if !self.barrier.wait(timeout) {
+            panic!(
+                "{}\n--- parties outstanding ---\n{}",
+                hung(timeout, "the revoked lanes to drain"),
+                self.barrier.remaining()
+            );
+        }
     }
 }
 
-/// In-memory [`Source`] driven entirely by its [`SourceHandle`].
+/// A [`Source`] driven entirely by its [`SourceScript`].
 #[derive(Debug)]
-pub struct MemorySource {
+pub struct ScriptedSource {
     shared: Arc<SharedSync>,
     issuer: Option<AckIssuer>,
-    /// `spate_memory_source_opens_total`, resolved in `attach_metrics`.
+    /// `spate_scripted_source_opens_total`, resolved in `attach_metrics`.
     opens: Option<Counter>,
 }
 
-/// The key [`MemorySource`] reports. It scopes the source's own metric
-/// families under `spate_memory_source_*`.
-const COMPONENT_TYPE: &str = "memory";
+/// The key [`ScriptedSource`] reports, and the one a `source:` section names.
+/// It scopes the source's own metric families under `spate_scripted_source_*`.
+const COMPONENT_TYPE: &str = "scripted";
 
-impl Source for MemorySource {
-    type Lane = MemoryLane;
+impl Source for ScriptedSource {
+    type Lane = ScriptedLane;
 
     fn component_type(&self) -> &str {
         COMPONENT_TYPE
@@ -317,7 +315,7 @@ impl Source for MemorySource {
 
     fn attach_metrics(&mut self, cx: SourceMetricsCtx) {
         // Exercise the connector-metrics seam with a family under the
-        // source's `spate_memory_source_*` namespace.
+        // source's `spate_scripted_source_*` namespace.
         self.opens = cx.meter.map(|meter| meter.counter("opens_total", &[]));
     }
 
@@ -330,7 +328,7 @@ impl Source for MemorySource {
         Ok(())
     }
 
-    fn poll_events(&mut self, timeout: Duration) -> Result<SourceEvent<MemoryLane>, SourceError> {
+    fn poll_events(&mut self, timeout: Duration) -> Result<SourceEvent<ScriptedLane>, SourceError> {
         let issuer = self
             .issuer
             .as_ref()
@@ -358,7 +356,7 @@ impl Source for MemorySource {
             ScriptEvent::Assign(pairs) => SourceEvent::LanesAssigned(
                 pairs
                     .into_iter()
-                    .map(|(id, partition)| MemoryLane {
+                    .map(|(id, partition)| ScriptedLane {
                         id,
                         partition,
                         shared: Arc::clone(&self.shared),
@@ -373,7 +371,6 @@ impl Source for MemorySource {
 
     fn commit(&mut self, watermarks: &[(PartitionId, i64)]) -> Result<(), SourceError> {
         self.shared.lock().committed.extend_from_slice(watermarks);
-        self.shared.commit_cv.notify_all();
         Ok(())
     }
 
@@ -409,11 +406,11 @@ impl Source for MemorySource {
     }
 }
 
-/// Data-plane lane of a [`MemorySource`]: drains pushed payloads for one
+/// Data-plane lane of a [`ScriptedSource`]: drains pushed payloads for one
 /// partition. Polls block (up to the timeout) while the lane is paused or
 /// its queue is empty, waking on push and resume.
 #[derive(Debug)]
-pub struct MemoryLane {
+pub struct ScriptedLane {
     id: LaneId,
     partition: PartitionId,
     shared: Arc<SharedSync>,
@@ -421,8 +418,8 @@ pub struct MemoryLane {
     buf: Vec<PayloadData>,
 }
 
-impl SourceLane for MemoryLane {
-    type Batch<'a> = MemoryBatch<'a>;
+impl SourceLane for ScriptedLane {
+    type Batch<'a> = ScriptedBatch<'a>;
 
     fn id(&self) -> LaneId {
         self.id
@@ -436,7 +433,7 @@ impl SourceLane for MemoryLane {
         &mut self,
         max_records: usize,
         timeout: Duration,
-    ) -> Result<Option<MemoryBatch<'_>>, SourceError> {
+    ) -> Result<Option<ScriptedBatch<'_>>, SourceError> {
         if max_records == 0 {
             return Ok(None);
         }
@@ -478,7 +475,7 @@ impl SourceLane for MemoryLane {
         }
         let last_offset = self.buf.last().expect("non-empty batch").offset;
         let ack = self.issuer.issue(self.partition, last_offset);
-        Ok(Some(MemoryBatch {
+        Ok(Some(ScriptedBatch {
             items: &self.buf,
             next: 0,
             partition: self.partition,
@@ -489,14 +486,14 @@ impl SourceLane for MemoryLane {
 
 /// One poll's payloads, borrowing the lane's buffer.
 #[derive(Debug)]
-pub struct MemoryBatch<'a> {
+pub struct ScriptedBatch<'a> {
     items: &'a [PayloadData],
     next: usize,
     partition: PartitionId,
     ack: spate_core::checkpoint::AckRef,
 }
 
-impl<'a> PayloadBatch<'a> for MemoryBatch<'a> {
+impl<'a> PayloadBatch<'a> for ScriptedBatch<'a> {
     fn next_payload(&mut self) -> Option<RawPayload<'a>> {
         let item = self.items.get(self.next)?;
         self.next += 1;
@@ -526,7 +523,7 @@ mod tests {
     #[test]
     fn a_timeout_past_the_clock_range_returns_what_is_there() {
         let mut cp = Checkpointer::new();
-        let (mut source, handle) = memory_source();
+        let (mut source, handle) = scripted_source();
         source.open(SourceCtx::new(cp.handle())).unwrap();
         cp.begin_epoch(&[PartitionId(0)], 1);
         handle.assign_lanes(&[(LaneId(0), PartitionId(0))]);
@@ -537,7 +534,7 @@ mod tests {
         handle.push(PartitionId(0), None, b"ready");
         assert!(lanes[0].poll(16, Duration::MAX).unwrap().is_some());
         source.commit(&[(PartitionId(0), 1)]).unwrap();
-        assert!(handle.wait_committed(PartitionId(0), 1, Duration::MAX));
+        handle.wait_committed(Duration::MAX, PartitionId(0), 1);
     }
 
     /// Each blocking call of the source and its handle returns at once on a
@@ -545,7 +542,7 @@ mod tests {
     #[test]
     fn a_zero_timeout_returns_at_once_with_nothing_there() {
         let mut cp = Checkpointer::new();
-        let (mut source, handle) = memory_source();
+        let (mut source, handle) = scripted_source();
         source.open(SourceCtx::new(cp.handle())).unwrap();
         cp.begin_epoch(&[PartitionId(0)], 1);
         assert!(matches!(
@@ -558,14 +555,61 @@ mod tests {
             panic!("expected an assignment");
         };
         assert!(lanes[0].poll(16, Duration::ZERO).unwrap().is_none());
-        assert!(!handle.wait_committed(PartitionId(0), 1, Duration::ZERO));
+    }
+
+    /// Opens a source and returns it with its script, for the tests that
+    /// commit directly.
+    fn opened() -> (ScriptedSource, SourceScript) {
+        let cp = Checkpointer::new();
+        let (mut source, script) = scripted_source();
+        source.open(SourceCtx::new(cp.handle())).unwrap();
+        (source, script)
+    }
+
+    #[test]
+    #[should_panic(expected = "PartitionId(0) to commit offset 1")]
+    fn wait_committed_panics_at_its_bound_with_nothing_committed() {
+        let (_source, script) = opened();
+        script.wait_committed(Duration::ZERO, PartitionId(0), 1);
+    }
+
+    /// The panic carries the partition's latest commit, the value that
+    /// explains a hang.
+    #[test]
+    fn wait_committed_panics_with_the_latest_commit() {
+        let (mut source, script) = opened();
+        source.commit(&[(PartitionId(0), 41)]).unwrap();
+        source.commit(&[(PartitionId(0), 42)]).unwrap();
+        let panic = std::panic::catch_unwind(|| {
+            script.wait_committed(Duration::ZERO, PartitionId(0), 50);
+        })
+        .expect_err("the target is not committed");
+        let message = panic.downcast_ref::<String>().expect("a formatted panic");
+        assert!(message.contains("42"), "{message}");
+        assert!(!message.contains("41"), "{message}");
+    }
+
+    /// A commit past the target meets it, on a zero bound.
+    #[test]
+    fn wait_committed_returns_once_a_commit_passes_the_target() {
+        let (mut source, script) = opened();
+        source.commit(&[(PartitionId(0), 5)]).unwrap();
+        script.wait_committed(Duration::ZERO, PartitionId(0), 3);
+    }
+
+    #[test]
+    #[should_panic(expected = "the revoked lanes to drain")]
+    fn a_drain_probe_panics_at_its_bound_while_a_lane_is_out() {
+        let (_source, script) = opened();
+        script.assign_lanes(&[(LaneId(0), PartitionId(0))]);
+        script.revoke_lanes(&[LaneId(0)]).wait(Duration::ZERO);
     }
 
     #[test]
     #[expect(clippy::disallowed_methods, reason = "the test joins the thread")]
     fn poll_blocks_until_a_push_from_another_thread() {
         let mut cp = Checkpointer::new();
-        let (mut source, handle) = memory_source();
+        let (mut source, handle) = scripted_source();
         source.open(SourceCtx::new(cp.handle())).unwrap();
         cp.begin_epoch(&[PartitionId(0)], 1);
         handle.assign_lanes(&[(LaneId(0), PartitionId(0))]);

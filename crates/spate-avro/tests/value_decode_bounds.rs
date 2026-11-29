@@ -9,7 +9,7 @@ use apache_avro::{BigDecimal, Days, Decimal, Duration, Millis, Months, Schema, t
 use spate_avro::{AvroDeserializerBuilder, AvroDeserializerConfig, AvroSchemaSection};
 use spate_core::deser::{Deserializer, Owned};
 use spate_core::error::{DeserError, DeserErrorKind};
-use spate_test::{EmitCollector, raw_payload, test_ack};
+use spate_test::{EmitCollector, ack_ref, raw_payload};
 
 fn builder(schema: &str, reader: Option<&str>) -> AvroDeserializerBuilder {
     let mut settings = AvroDeserializerConfig::raw(AvroSchemaSection::inline(schema));
@@ -26,7 +26,7 @@ fn decode<T: Send + 'static>(
     datum: &[u8],
 ) -> Result<Vec<T>, DeserError> {
     let mut out = EmitCollector::<T>::new();
-    deser.deserialize(&raw_payload(datum), &test_ack(), &mut out)?;
+    deser.deserialize(&raw_payload(datum), &ack_ref(), &mut out)?;
     Ok(out.records.into_iter().map(|r| r.payload).collect())
 }
 

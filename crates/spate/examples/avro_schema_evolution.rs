@@ -73,7 +73,7 @@ use serde::Deserialize;
 use spate::avro::{AvroDeserializerBuilder, AvroDeserializerConfig, AvroSchemaSection, AvroValue};
 use spate::prelude::*;
 use spate::source::LaneId;
-use spate_test::{PipelineRun, TestEncoder, capture_sink, memory_source};
+use spate_test::{PipelineRun, TestEncoder, capture_sink, scripted_source};
 use std::error::Error;
 use std::time::Duration;
 
@@ -139,7 +139,7 @@ pipeline: { name: avro-evolution-demo, threads: 1 }
 admin: { listen: none }
 checkpoint: { interval: 200ms }
 metrics: { exporter: none }
-source: { memory: {} }
+source: { scripted: {} }
 sink: { capture: {} }
 "#;
 
@@ -224,7 +224,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let deserializer =
         AvroDeserializerBuilder::new(settings, &pipeline.io_handle())?.build_serde::<Order>();
 
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
     let (sink, script) = capture_sink(1, 1);
     let sink = sink.with_pool_config({
         let mut cfg = SinkPoolConfig::default();
@@ -284,11 +284,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Bounded on purpose, here and below: an unbounded wait turns a wedged
     // pipeline into a hung process rather than a failing one.
-    assert!(
-        handle.wait_committed(p0, last + 1, Duration::from_secs(30)),
-        "every payload commits (last committed: {:?})",
-        handle.last_committed(p0),
-    );
+    handle.wait_committed(Duration::from_secs(30), p0, last + 1);
     shutdown.trigger();
     let report = run
         .wait_exit(Duration::from_secs(30))

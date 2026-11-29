@@ -12,7 +12,7 @@
 // per-cluster config, so no extra containers are needed for the weighted
 // proof.
 //
-//   A. Placement parity. A REAL pipeline (memory source -> flat_map explode
+//   A. Placement parity. A REAL pipeline (scripted source -> flat_map explode
 //      -> ClickHouse sink with `sink.router::<_>(sku_key)`) writes rows
 //      DIRECTLY into each node's shard-local `lines_local`. The SAME logical
 //      rows are then inserted through a `Distributed` table (`lines_twin_dist`,
@@ -60,7 +60,7 @@ use spate_core::ops::{ChunkConfig, Emitter, PushOutcome, chain};
 use spate_core::record::{PartitionId, RawPayload, Record};
 use spate_core::sink::{DrainReport, SinkFailures, SinkPool, SinkPoolConfig, shard_queues};
 use spate_core::source::{LaneId, Source, SourceCtx, SourceEvent, SourceLane};
-use spate_test::memory_source;
+use spate_test::scripted_source;
 use std::sync::Arc;
 use std::time::Duration;
 use testcontainers_modules::testcontainers::{ContainerAsync, ImageExt};
@@ -140,7 +140,7 @@ fn parse_batch(text: &str) -> SkuBatch {
     SkuBatch { sku, lines }
 }
 
-/// A trivial line-format deserializer for the memory source's byte payloads.
+/// A trivial line-format deserializer for the scripted source's byte payloads.
 struct BatchDeser;
 
 impl Deserializer<Owned<SkuBatch>> for BatchDeser {
@@ -464,7 +464,7 @@ async fn try_parity_sink(
         .await
 }
 
-/// Drive one full pipeline: memory source -> `BatchDeser` -> `flat_map`
+/// Drive one full pipeline: scripted source -> `BatchDeser` -> `flat_map`
 /// explode -> ClickHouse sink (record-routed by `sku`), wired to a real
 /// [`SinkPool`] so chunks flow chain -> per-shard queues -> workers ->
 /// `ClickHouseWriter` -> the servers. Returns the pool's drain report.
@@ -526,7 +526,7 @@ async fn run_pipeline(sink: ClickHouseSink, payloads: &[String]) -> DrainReport 
     // Drive the source exactly as the runtime does: one lane, push every
     // sku-batch payload, poll one batch, run it through the chain.
     let mut cp = Checkpointer::new();
-    let (mut source, handle) = memory_source();
+    let (mut source, handle) = scripted_source();
     source
         .open(SourceCtx::new(cp.handle()))
         .expect("open source");

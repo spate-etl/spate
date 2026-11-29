@@ -42,7 +42,7 @@ fn a_unit_lost_to_a_rebalance_after_its_record_is_deleted_is_reported() {
     // assignment starts at the commit below the log start.
     assert_eq!(held.a.stop(), ExitState::Completed);
     group_stable(&brokers, &held.group, 1);
-    held.b.script.release_held();
+    held.b.script.release_writes();
     wait_until(HANG, "B writes the later unit", || {
         let written = written(&held.b.script);
         rows.iter().all(|row| written.contains(row))

@@ -5,7 +5,7 @@ use spate_core::config::PipelineConfig;
 use spate_core::metrics::{Exporter, MetricsSettings, install};
 use spate_core::pipeline::{Pipeline, RuntimeOptions};
 use spate_test::{
-    PipelineRun, TestEncoder, capture_sink, memory_source, metric_value, passthrough_runtime,
+    PipelineRun, TestEncoder, capture_sink, metric_value, passthrough_runtime, scripted_source,
 };
 use std::time::Duration;
 
@@ -13,7 +13,7 @@ const CONFIG: &str = r#"
 pipeline: { name: options-apply, threads: 1, io_threads: 1 }
 admin: { listen: "127.0.0.1:0" }
 metrics: { exporter: prometheus }
-source: { memory: {} }
+source: { scripted: {} }
 sink: { capture: {} }
 "#;
 
@@ -21,7 +21,7 @@ sink: { capture: {} }
 /// in them reaches the runtime.
 #[test]
 fn the_options_given_are_the_options_the_run_uses() {
-    let (source, _handle) = memory_source();
+    let (source, _handle) = scripted_source();
     let (sink, _script) = capture_sink(1, 1);
     let pipeline =
         Pipeline::from_config(PipelineConfig::from_str(CONFIG).expect("config")).expect("builder");

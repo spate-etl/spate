@@ -53,7 +53,7 @@ pub const TWO_RANGES: &str = "    split_target_bytes: 1MiB\n";
 pub struct Recording<F> {
     inner: Arc<F>,
     seen: Arc<Mutex<Vec<(u32, Receipt, Instant)>>>,
-    depth_reads: Arc<AtomicUsize>,
+    read_depth_calls: Arc<AtomicUsize>,
     stops: Arc<AtomicUsize>,
     handed_back: Arc<Mutex<Vec<Receipt>>>,
     closes: Arc<Mutex<Vec<Duration>>>,
@@ -64,7 +64,7 @@ impl<F> Clone for Recording<F> {
         Recording {
             inner: Arc::clone(&self.inner),
             seen: Arc::clone(&self.seen),
-            depth_reads: Arc::clone(&self.depth_reads),
+            read_depth_calls: Arc::clone(&self.read_depth_calls),
             stops: Arc::clone(&self.stops),
             handed_back: Arc::clone(&self.handed_back),
             closes: Arc::clone(&self.closes),
@@ -76,8 +76,8 @@ impl<F> std::fmt::Debug for Recording<F> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Recording")
             .field("deliveries", &self.deliveries())
-            .field("depth_reads", &self.depth_reads())
-            .field("stops", &self.stopped_receiving())
+            .field("read_depth_calls", &self.read_depth_calls())
+            .field("stops", &self.stop_receiving_calls())
             .finish_non_exhaustive()
     }
 }
@@ -88,7 +88,7 @@ impl<F> Recording<F> {
         Recording {
             inner,
             seen: Arc::default(),
-            depth_reads: Arc::default(),
+            read_depth_calls: Arc::default(),
             stops: Arc::default(),
             handed_back: Arc::default(),
             closes: Arc::default(),
@@ -131,12 +131,12 @@ impl<F> Recording<F> {
 
     /// Reads of the feed's depth, the startup probe included. Reads of the
     /// retry and dead-letter depths are not counted.
-    pub fn depth_reads(&self) -> usize {
-        self.depth_reads.load(Ordering::SeqCst)
+    pub fn read_depth_calls(&self) -> usize {
+        self.read_depth_calls.load(Ordering::SeqCst)
     }
 
     /// Calls of [`Feed::stop_receiving`].
-    pub fn stopped_receiving(&self) -> usize {
+    pub fn stop_receiving_calls(&self) -> usize {
         self.stops.load(Ordering::SeqCst)
     }
 
@@ -196,7 +196,7 @@ impl<F: Feed> Feed for Recording<F> {
 
     fn read_depth(&self, of: DepthOf) -> Option<DepthReading> {
         if of == DepthOf::Feed {
-            self.depth_reads.fetch_add(1, Ordering::SeqCst);
+            self.read_depth_calls.fetch_add(1, Ordering::SeqCst);
         }
         self.inner.read_depth(of)
     }

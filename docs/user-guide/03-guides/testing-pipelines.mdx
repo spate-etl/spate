@@ -1,14 +1,15 @@
 ---
-description: "Testing a pipeline deterministically against in-memory source and sink mocks, with no external infrastructure."
+description: "Testing a pipeline deterministically against the scripted source and capture sink, with no external infrastructure."
 ---
 
 # Testing pipelines
 
 The `spate-test` crate is the first-class way to test pipelines you build
-with this framework: deterministic in-memory mocks, no Docker, no external
-infrastructure. Every mock pairs with a scripting/observation handle (the
-`tower-test` philosophy). You drive the source side, script the sink side,
-and assert on what got written and committed.
+with this framework: deterministic in-process mocks, no Docker, no external
+infrastructure. The source, sink and feed mocks each pair with a scripting
+handle (the `tower-test` philosophy); the stage helpers have none. You drive
+the source side, script the sink side, and assert on what got written and
+committed.
 
 Everything below comes from
 [`memory_pipeline.rs`](repo:crates/spate/examples/memory_pipeline.rs),
@@ -20,8 +21,9 @@ need `spate` and `spate-test`, the latter as a dev-dependency.
 
 | Mock | Handle | Role |
 |---|---|---|
-| `memory_source()` → `MemorySource` | `SourceHandle` | Scripts lane assignments/revocations, pushes payloads, observes commits and pauses. |
+| `scripted_source()` → `ScriptedSource` | `SourceScript` | Scripts lane assignments/revocations, pushes payloads, observes commits and pauses. |
 | `capture_sink(shards, replicas)` → `CaptureSink` | `SinkScript` | A full `SinkBundle` over a `CaptureWriter`; records every write, scripts failures and probe health. |
+| `scripted_feed()` → `ScriptedFeed` | `FeedScript` | A work feed for a source that reads one; scripts deliveries, redeliveries and refused calls, and records what the source acknowledges. |
 | [`passthrough_runtime`](https://docs.rs/spate-test/latest/spate_test/fn.passthrough_runtime.html) | — | Assembles the usual test pipeline: one chain from a source through an encoder to one sink, with signal handling off. |
 | `TestDeserializer` | — | Payload → records: `passthrough()`, `split_on(b',')`, `fail_on_prefix(...)` for poison payloads. |
 | `TestEncoder` / `decode_rows` | — | Length-prefixed row encoder whose frames tests can decode back into rows. |
@@ -101,7 +103,7 @@ the blocking `run` on a thread:
 these as plain `#[test]` functions, not `#[tokio::test]`.
 :::
 
-## Driving the source: `SourceHandle`
+## Driving the source: `SourceScript`
 
 Assign a lane, push payloads, wait for the committed watermark to cover the
 last offset, then trigger the drain and join the spawned run for its
@@ -130,12 +132,11 @@ is the at-least-once contract.
 read", the same convention the framework commits everywhere, which is why the
 target is `last + 1`.
 
-`handle.wait_committed(partition, last + 1, timeout)` blocks until the
-partition's committed watermark reaches the target or the timeout lapses, and
-returns whether it got there. Assert on the result so a pipeline that stops
-committing fails the test at the timeout, and print
-`handle.last_committed(partition)` in the message to show how far it got. The
-timeout only catches a pipeline that stopped. Pass `spate_test::HANG`, a
+`handle.wait_committed(timeout, partition, last + 1)` blocks until the
+partition's committed watermark reaches the target. A pipeline that stops
+committing fails the test at the timeout: the panic names the partition and
+the last watermark it committed, to show how far it got. The timeout only
+catches a pipeline that stopped. Pass `spate_test::HANG`, a
 minute, which no working pipeline in a test approaches even on a loaded
 machine. A test of how long something takes runs on a test clock instead,
 because a wall-clock bound close to the real time fails whenever the machine
@@ -161,11 +162,11 @@ failure paths:
 - `script.enqueue_for(shard, replica, WriteOutcome::retryable("boom"))` —
   the next write to that endpoint fails retryably (the framework retries the
   same sealed batch, rotating replicas); `WriteOutcome::fatal(...)` abandons
-  the batch and stalls the watermark; `.after(duration)` adds a delay, and
+  the batch and stalls the watermark; `.with_delay(duration)` adds a delay, and
   `script.writes()` shows the write as `ScriptedResult::Pending` until it
   resolves.
 - `WriteOutcome::ok().held()` — the write stays open until
-  `script.release_held()`, whatever the clock does, so a test can assert
+  `script.release_writes()`, whatever the clock does, so a test can assert
   what the pipeline does while a write is outstanding.
   `script.held_writes()` counts the writes still waiting. A shutdown waits
   on a held write like any other, so release it before stopping the run.
@@ -187,7 +188,7 @@ input and `record(payload)` an encoder's, both with zeroed metadata you can
 overwrite field by field. For a deserializer that reads a schema-registry
 header, `confluent_frame(schema_id, body)` writes that header in front of
 `body`. A record's acknowledgment handle, and the one
-`test_ack()` returns, discards its resolution, so a test that asserts on a
+`ack_ref()` returns, discards its resolution, so a test that asserts on a
 commit polls its batch against a real `Checkpointer` instead.
 `component_config("json", yaml)` builds a component's config section from its
 YAML body, for testing a builder that reads one.
@@ -200,7 +201,7 @@ answer.
 
 ## Related
 
-- [Memory connectors](../04-connectors/memory.mdx) — the same mocks as
+- [Test connectors](../04-connectors/memory.mdx) — the same mocks as
   local-dev connectors.
 - [Assembling a pipeline](assembling-a-pipeline.mdx) — the builder steps
   used above.

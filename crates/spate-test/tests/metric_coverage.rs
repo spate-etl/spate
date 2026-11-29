@@ -13,7 +13,7 @@ use spate_core::metrics::names;
 use spate_core::pipeline::{Pipeline, RuntimeOptions};
 use spate_core::record::PartitionId;
 use spate_core::source::LaneId;
-use spate_test::{TestEncoder, capture_sink, decode_rows, memory_source, passthrough_runtime};
+use spate_test::{TestEncoder, capture_sink, decode_rows, passthrough_runtime, scripted_source};
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -22,7 +22,7 @@ pipeline: { name: coverage, threads: 2, io_threads: 1 }
 admin: { listen: "127.0.0.1:0" }
 metrics: { exporter: prometheus }
 checkpoint: { interval: 100ms }
-source: { memory: {} }
+source: { scripted: {} }
 sink: { capture: {} }
 "#;
 
@@ -33,7 +33,7 @@ pipeline: { name: coverage-detail, threads: 2, io_threads: 1 }
 admin: { listen: "127.0.0.1:0" }
 metrics: { exporter: prometheus, per_partition_detail: true }
 checkpoint: { interval: 100ms }
-source: { memory: {} }
+source: { scripted: {} }
 sink: { capture: {} }
 "#;
 
@@ -62,7 +62,7 @@ fn run_scenario(config: &str) -> Coverage {
     let witness = recorder.witness();
     metrics::set_global_recorder(recorder).expect("the witness owns the global recorder");
 
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
     let (sink, script) = capture_sink(1, 1);
 
     let pipeline =
@@ -88,11 +88,7 @@ fn run_scenario(config: &str) -> Coverage {
     for payload in [&b"alpha"[..], b"beta", b"gamma"] {
         last = handle.push(p, Some(b"key"), payload);
     }
-    assert!(
-        handle.wait_committed(p, last + 1, Duration::from_secs(10)),
-        "timed out waiting for commit (last: {:?})",
-        handle.last_committed(p)
-    );
+    handle.wait_committed(Duration::from_secs(10), p, last + 1);
     shutdown.trigger();
     let report = join.join().expect("join").expect("run");
     assert_eq!(report.exit_code(), 0, "clean drain");
@@ -148,17 +144,17 @@ fn the_witness_separates_written_series_from_registered_ones() {
         );
     }
 
-    // The memory source publishes no consumer lag, so this family stays
+    // The scripted source publishes no consumer lag, so this family stays
     // unwritten.
     assert!(
         !written.contains(names::SOURCE_LAG_RECORDS),
-        "the memory source publishes no consumer lag, so this cannot have been written"
+        "the scripted source publishes no consumer lag, so this cannot have been written"
     );
 }
 
 /// The framework series this scenario reaches while the pipeline runs.
 ///
-/// The scenario is one pipeline over `spate-test`'s mocks: a memory source, a
+/// The scenario is one pipeline over `spate-test`'s mocks: a scripted source, a
 /// passthrough chain and a capture sink, run to a clean drain. It has no Kafka
 /// consumer and no failures.
 ///

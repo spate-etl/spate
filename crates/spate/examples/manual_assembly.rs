@@ -36,7 +36,7 @@ use spate::prelude::*;
 use spate::sink::{QueueSection, SinkDrainFn, SinkFailures, SinkPool, shard_queues};
 use spate::source::LaneId;
 use spate::telemetry;
-use spate_test::{TestDeserializer, TestEncoder, capture_sink, memory_source};
+use spate_test::{TestDeserializer, TestEncoder, capture_sink, scripted_source};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -50,7 +50,7 @@ const CONFIG: &str = r#"
 pipeline: { name: manual-assembly-demo, threads: 1, io_threads: 1 }
 admin: { listen: none }
 checkpoint: { interval: 200ms }
-source: { memory: {} }
+source: { scripted: {} }
 sink: { capture: {} }
 "#;
 
@@ -232,7 +232,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // longer-lived state turns a graceful drain into a deadline-bounded
     // abandon. This closure is dropped by the runtime before the drain, so
     // the clone in `target` is safe.
-    let (source, handle) = memory_source();
+    let (source, handle) = scripted_source();
     // This sink's chunking, as `resolve` gave it.
     let target = SplitTarget::new("default".to_string(), queues, Arc::clone(&budget))
         .with_chunk(resolved.chunk);
@@ -269,11 +269,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         last = handle.push(orders, Some(b"eu-west"), payload);
     }
 
-    assert!(
-        handle.wait_committed(orders, last + 1, Duration::from_secs(10)),
-        "the last offset never committed (last committed: {:?})",
-        handle.last_committed(orders),
-    );
+    handle.wait_committed(Duration::from_secs(10), orders, last + 1);
     shutdown.trigger();
     let report = join.join().expect("pipeline thread")?;
 

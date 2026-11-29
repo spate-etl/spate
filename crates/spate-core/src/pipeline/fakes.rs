@@ -50,7 +50,7 @@ pub(crate) struct SourceLog {
     pub(crate) resume_errors: VecDeque<SourceError>,
     /// The lane of every `release_batch` call, in order.
     pub(crate) releases: Vec<LaneId>,
-    pub(crate) flush_commits: usize,
+    pub(crate) flush_commits_calls: usize,
     pub(crate) opened: bool,
     /// The contract `framing_contract` reports; `None` is `PerRecord`.
     pub(crate) framing: Option<crate::framing::FramingContract>,
@@ -379,7 +379,7 @@ impl Source for FakeSource {
 
     fn flush_commits(&mut self) -> Result<(), SourceError> {
         let mut log = self.shared.lock().unwrap();
-        log.flush_commits += 1;
+        log.flush_commits_calls += 1;
         log.log.push("flush_commits".into());
         if log.fail_commits {
             return Err(SourceError::retryable("scripted flush failure"));

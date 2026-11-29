@@ -312,7 +312,7 @@ fn happy_path_consumes_and_commits() {
     assert!(h.drained.load(Ordering::Relaxed), "sink drain must run");
     let log = h.shared.lock().unwrap();
     assert!(log.opened);
-    assert!(log.flush_commits >= 1, "shutdown must flush commits");
+    assert!(log.flush_commits_calls >= 1, "shutdown must flush commits");
 }
 
 /// A tick commit that fails because the stop began during it leaves its
@@ -378,7 +378,7 @@ fn revocation_drains_flushes_and_commits_in_order() {
         .push_back(Script::Revoke(vec![LaneId(0)]));
     wait_until(Duration::from_secs(5), "revocation processed", || {
         let log = h.shared.lock().unwrap();
-        log.log.iter().any(|e| e == "revoke-delivered") && log.flush_commits >= 1
+        log.log.iter().any(|e| e == "revoke-delivered") && log.flush_commits_calls >= 1
     });
     let consumed_at_revoke = h.chain.consumed.load(Ordering::Relaxed);
     wait_until(Duration::from_secs(5), "the revoked lane dropped", || {
@@ -1396,13 +1396,13 @@ fn a_revoked_partition_leaves_the_final_watermarks() {
         batches_seen: 0,
     });
     two_committed_partitions(&h);
-    let flushes = h.shared.lock().unwrap().flush_commits;
+    let flushes = h.shared.lock().unwrap().flush_commits_calls;
     h.script
         .lock()
         .unwrap()
         .push_back(Script::Revoke(vec![LaneId(1)]));
     wait_until(Duration::from_secs(5), "revocation processed", || {
-        logged(&h, "revoke-delivered") && h.shared.lock().unwrap().flush_commits > flushes
+        logged(&h, "revoke-delivered") && h.shared.lock().unwrap().flush_commits_calls > flushes
     });
     h.shutdown.trigger();
     let report = h.join.join().unwrap().unwrap();
@@ -1465,13 +1465,13 @@ fn a_partition_keeps_its_final_watermark_after_a_revocation() {
         batches_seen: 0,
     });
     two_lanes_on_one_committed_partition(&h);
-    let flushes = h.shared.lock().unwrap().flush_commits;
+    let flushes = h.shared.lock().unwrap().flush_commits_calls;
     h.script
         .lock()
         .unwrap()
         .push_back(Script::Revoke(vec![LaneId(1)]));
     wait_until(Duration::from_secs(5), "revocation processed", || {
-        logged(&h, "revoke-delivered") && h.shared.lock().unwrap().flush_commits > flushes
+        logged(&h, "revoke-delivered") && h.shared.lock().unwrap().flush_commits_calls > flushes
     });
     h.shutdown.trigger();
     let report = h.join.join().unwrap().unwrap();
@@ -1550,10 +1550,10 @@ fn ok_harness() -> Harness {
 }
 
 fn revoke_and_wait(h: &Harness, lanes: Vec<LaneId>) {
-    let flushes = h.shared.lock().unwrap().flush_commits;
+    let flushes = h.shared.lock().unwrap().flush_commits_calls;
     h.script.lock().unwrap().push_back(Script::Revoke(lanes));
     wait_until(Duration::from_secs(5), "revocation processed", || {
-        logged(h, "revoke-delivered") && h.shared.lock().unwrap().flush_commits > flushes
+        logged(h, "revoke-delivered") && h.shared.lock().unwrap().flush_commits_calls > flushes
     });
 }
 
@@ -1746,7 +1746,7 @@ fn drained_source_completes_pipeline_without_external_trigger() {
     assert!(h.drained.load(Ordering::Relaxed), "sink drain must run");
     let log = h.shared.lock().unwrap();
     assert!(
-        log.flush_commits >= 1,
+        log.flush_commits_calls >= 1,
         "drained completion must flush commits synchronously"
     );
 }
@@ -5713,7 +5713,7 @@ fn a_source_that_failed_to_open_is_not_asked_to_stop_reading() {
         "source open failed: source error (Fatal): scripted open failure: scripted cause"
     );
     assert_eq!(h.shared.lock().unwrap().stop_reading_calls, 0);
-    assert_eq!(h.shared.lock().unwrap().flush_commits, 0);
+    assert_eq!(h.shared.lock().unwrap().flush_commits_calls, 0);
 }
 
 /// A lane whose batch blocks, assigned and revoked, with the revocation
@@ -6920,13 +6920,13 @@ fn a_revoked_partitions_failed_commit_waits_while_another_is_chased() {
         logged(&h, "commit-failed")
     });
 
-    let flushed = h.shared.lock().unwrap().flush_commits;
+    let flushed = h.shared.lock().unwrap().flush_commits_calls;
     h.script
         .lock()
         .unwrap()
         .push_back(Script::Revoke(vec![LaneId(0)]));
     wait_until(Duration::from_secs(5), "the revocation", || {
-        h.shared.lock().unwrap().flush_commits > flushed
+        h.shared.lock().unwrap().flush_commits_calls > flushed
     });
     // The pass handling the revocation finishes before the next poll, and it is
     // the last that may send the revoked position.

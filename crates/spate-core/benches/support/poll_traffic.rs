@@ -335,7 +335,7 @@ impl Rig {
         self.budget.sub(usize::MAX);
         self.clock.reset();
         self.controller =
-            WatermarkController::new_with_clock(*self.controller.params(), self.clock.clone());
+            WatermarkController::new_on_clock(*self.controller.params(), self.clock.clone());
     }
 
     /// One drive: every iteration of the script, in order. Returns the number
@@ -455,7 +455,7 @@ pub(crate) fn rig(profile: Profile, expect_transitions: usize) -> Rig {
     );
     let clock = BenchClock::new();
     Rig {
-        controller: WatermarkController::new_with_clock(params, clock.clone()),
+        controller: WatermarkController::new_on_clock(params, clock.clone()),
         budget: InflightBudget::new(),
         clock,
         script,

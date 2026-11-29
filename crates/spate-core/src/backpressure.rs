@@ -250,14 +250,14 @@ impl WatermarkController<SystemClock> {
     /// Controller on the real monotonic clock.
     #[must_use]
     pub fn new(params: BackpressureParams) -> Self {
-        Self::new_with_clock(params, SystemClock)
+        Self::new_on_clock(params, SystemClock)
     }
 }
 
 impl<C: Clock> WatermarkController<C> {
     /// Controller on an injected clock.
     #[must_use]
-    pub fn new_with_clock(params: BackpressureParams, clock: C) -> Self {
+    pub fn new_on_clock(params: BackpressureParams, clock: C) -> Self {
         Self {
             params,
             state: State::Normal,
@@ -415,7 +415,7 @@ mod tests {
 
     fn setup(clock: &TestClock) -> (WatermarkController<&TestClock>, InflightBudget) {
         (
-            WatermarkController::new_with_clock(params(), clock),
+            WatermarkController::new_on_clock(params(), clock),
             InflightBudget::new(),
         )
     }
@@ -688,7 +688,7 @@ mod tests {
     #[test]
     fn a_contended_rejection_pauses_at_once_with_zero_min_pause() {
         let clock = TestClock::frozen();
-        let mut ctl = WatermarkController::new_with_clock(
+        let mut ctl = WatermarkController::new_on_clock(
             BackpressureParams {
                 min_pause: Duration::ZERO,
                 ..params()

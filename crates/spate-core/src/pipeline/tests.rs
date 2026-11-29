@@ -3535,6 +3535,41 @@ fn a_checkpoint_duration_above_a_day_passed_in_is_refused() {
     }
 }
 
+/// Pins that `run` refuses the backpressure values `validate` refuses, with
+/// the same text, on a config built in code. Regression for #1522.
+#[test]
+fn a_backpressure_value_refused_at_load_is_refused_by_run() {
+    let base = || {
+        let mut cfg = test_config(1);
+        // Up to the load-time floor, so `validate` reaches the backpressure
+        // section.
+        cfg.checkpoint.interval = Duration::from_millis(100);
+        cfg
+    };
+    base().validate().expect("the base config is valid");
+    type Set = fn(&mut crate::config::BackpressureSection);
+    // Inverted first: without the check, `run` panics on it at once.
+    let cases: [(&str, Set); 4] = [
+        ("inverted ratios", |bp| {
+            bp.low_ratio = 0.9;
+            bp.high_ratio = 0.8;
+        }),
+        ("high ratio above one", |bp| bp.high_ratio = 1.5),
+        ("zero budget", |bp| bp.max_inflight_bytes = bytesize::ByteSize::b(0)),
+        ("equal ratios", |bp| {
+            bp.low_ratio = 0.5;
+            bp.high_ratio = 0.5;
+        }),
+    ];
+    for (case, set) in cases {
+        let mut cfg = base();
+        set(&mut cfg.backpressure);
+        let want = cfg.validate().expect_err(case).to_string();
+        let err = config_error_before_open(start_with_config(cfg, ok_chain));
+        assert_eq!(err, want, "{case}");
+    }
+}
+
 /// Pins that `Source::configure_feed`'s default refuses the section, naming
 /// the source, so a source that reads no feed fails at startup.
 #[test]

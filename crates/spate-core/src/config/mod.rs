@@ -734,16 +734,7 @@ impl PipelineConfig {
         if self.checkpoint.stalled_fail_after.is_zero() {
             return fail("checkpoint.stalled_fail_after: must be greater than zero".into());
         }
-        if self.backpressure.max_inflight_bytes.as_u64() == 0 {
-            return fail("backpressure.max_inflight_bytes: must be greater than zero".into());
-        }
-        let (low, high) = (self.backpressure.low_ratio, self.backpressure.high_ratio);
-        if !(low > 0.0 && low < high && high <= 1.0) {
-            return fail(format!(
-                "backpressure ratios must satisfy 0 < `low_ratio` < `high_ratio` <= 1 \
-                 (got low_ratio={low}, high_ratio={high})"
-            ));
-        }
+        self.reject_bad_backpressure()?;
         match (&self.sink, &self.sinks) {
             (Some(_), Some(_)) => {
                 return fail("set exactly one of `sink:` or `sinks:`, not both".into());
@@ -852,6 +843,20 @@ impl PipelineConfig {
                 .map_err(|e| ConfigError::Validation(format!("{key}: {e}")))?;
         }
         Ok(())
+    }
+
+    /// Reject a zero `backpressure.max_inflight_bytes`, or ratios outside
+    /// `0 < low_ratio < high_ratio <= 1`. Split out of
+    /// [`validate`](Self::validate) so the runtime, which a programmatic config
+    /// reaches without validation, enforces it too.
+    pub(crate) fn reject_bad_backpressure(&self) -> Result<(), ConfigError> {
+        let section = &self.backpressure;
+        crate::backpressure::check_budget(
+            section.max_inflight_bytes.as_u64(),
+            section.high_ratio,
+            section.low_ratio,
+        )
+        .map_err(ConfigError::Validation)
     }
 
     /// Reject a `feed.settling_window` outside 20 s to 24 h: shorter than the
@@ -1664,6 +1669,12 @@ sinks:
                 "pipeline: { name: x }\nbackpressure: { low_ratio: 0.9, high_ratio: 0.8 }",
                 "backpressure ratios must satisfy 0 < `low_ratio` < `high_ratio` <= 1 \
                  (got low_ratio=0.9, high_ratio=0.8)"
+                    .to_owned(),
+            ),
+            (
+                "pipeline: { name: x }\nbackpressure: { low_ratio: 0.5, high_ratio: 0.5 }",
+                "backpressure ratios must satisfy 0 < `low_ratio` < `high_ratio` <= 1 \
+                 (got low_ratio=0.5, high_ratio=0.5)"
                     .to_owned(),
             ),
             (

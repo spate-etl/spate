@@ -323,12 +323,12 @@ fn the_feed_section_sets_read_parallelism() {
 
 /// A scripted feed that reports the backend `tag`, standing in for a
 /// durable feed the default lane does not run.
-struct Tagged {
+struct TaggedFeed {
     inner: ScriptedFeed,
     tag: &'static str,
 }
 
-impl Feed for Tagged {
+impl Feed for TaggedFeed {
     fn component_type(&self) -> &str {
         self.tag
     }
@@ -395,7 +395,7 @@ fn a_worker_on_a_durable_feed_issues_no_listing() {
             &yaml,
             test_options(),
             |_| {},
-            Arc::new(Tagged { inner, tag }),
+            Arc::new(TaggedFeed { inner, tag }),
             move |source, _| source.with_store(spy_store),
         );
         spate_test::wait_until(Duration::from_secs(30), "the unit is acknowledged", || {

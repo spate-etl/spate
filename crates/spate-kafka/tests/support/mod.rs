@@ -59,15 +59,15 @@ pub(crate) enum Answer {
 
 /// A consumer context that records each rebalance, answering it inline only
 /// when told to.
-struct Recording {
+struct RecordingContext {
     answers: bool,
     offers: Mutex<Vec<TopicPartitionList>>,
     revocations: Mutex<usize>,
 }
 
-impl ClientContext for Recording {}
+impl ClientContext for RecordingContext {}
 
-impl ConsumerContext for Recording {
+impl ConsumerContext for RecordingContext {
     fn rebalance(
         &self,
         base_consumer: &BaseConsumer<Self>,
@@ -96,15 +96,15 @@ fn recording_member(
     topic: &str,
     group: &str,
     answers: bool,
-) -> ManuallyDrop<BaseConsumer<Recording>> {
-    let consumer: BaseConsumer<Recording> = raw_config()
+) -> ManuallyDrop<BaseConsumer<RecordingContext>> {
+    let consumer: BaseConsumer<RecordingContext> = raw_config()
         .set("bootstrap.servers", brokers)
         .set("group.id", group)
         .set("session.timeout.ms", "6000")
         .set("max.poll.interval.ms", "6000")
         .set("heartbeat.interval.ms", "1000")
         .set("enable.auto.commit", "false")
-        .build_with(Recording {
+        .build_with(RecordingContext {
             answers,
             offers: Mutex::new(Vec::new()),
             revocations: Mutex::new(0),
@@ -122,7 +122,8 @@ pub(crate) fn a_stale_member_cannot_replace_a_peers_offset(
     topic: &str,
     group: &str,
 ) {
-    let offers = |c: &BaseConsumer<Recording>| c.context().offers.lock().expect("offers").len();
+    let offers =
+        |c: &BaseConsumer<RecordingContext>| c.context().offers.lock().expect("offers").len();
     let a = recording_member(brokers, topic, group, false);
     spate_test::wait_until(HANG, "A's offer", || {
         let _ = a.poll(Duration::from_millis(100));
@@ -134,7 +135,7 @@ pub(crate) fn a_stale_member_cannot_replace_a_peers_offset(
         let _ = b.poll(Duration::from_millis(50));
         offers(&b) >= 1
     });
-    let commit = |c: &BaseConsumer<Recording>, offset: i64| {
+    let commit = |c: &BaseConsumer<RecordingContext>, offset: i64| {
         let mut tpl = TopicPartitionList::new();
         tpl.add_partition_offset(topic, 0, Offset::Offset(offset))
             .expect("offset");
@@ -159,9 +160,10 @@ pub(crate) fn a_member_that_never_answers_its_offer(
     answer: Answer,
 ) {
     let member = |answers| recording_member(brokers, topic, group, answers);
-    let offers = |c: &BaseConsumer<Recording>| c.context().offers.lock().expect("offers").len();
+    let offers =
+        |c: &BaseConsumer<RecordingContext>| c.context().offers.lock().expect("offers").len();
     let revocations =
-        |c: &BaseConsumer<Recording>| *c.context().revocations.lock().expect("revocations");
+        |c: &BaseConsumer<RecordingContext>| *c.context().revocations.lock().expect("revocations");
 
     let a = member(false);
     spate_test::wait_until(HANG, "A's offer", || {

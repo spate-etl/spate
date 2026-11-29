@@ -3678,13 +3678,13 @@ fn the_runtime_counts_the_calls_its_source_makes_through_the_feed() {
 
 /// The in-process feed, counting the dead-letter reads made on it and failing
 /// each one when `fails` is set.
-struct DeadLetterReads {
+struct DeadLetterReadsFeed {
     inner: MemoryFeed,
     reads: Arc<AtomicUsize>,
     fails: bool,
 }
 
-impl crate::feed::Feed for DeadLetterReads {
+impl crate::feed::Feed for DeadLetterReadsFeed {
     fn component_type(&self) -> &str {
         self.inner.component_type()
     }
@@ -3735,7 +3735,7 @@ fn the_runtime_reads_dead_letters_only_on_its_interval() {
         let mut cfg = test_config(1);
         cfg.feed = feed_section("memory: {}");
         let reads = Arc::new(AtomicUsize::new(0));
-        let feed = DeadLetterReads {
+        let feed = DeadLetterReadsFeed {
             inner: MemoryFeed::new(),
             reads: Arc::clone(&reads),
             fails: false,
@@ -3765,7 +3765,7 @@ fn the_runtime_reads_dead_letters_on_its_clock() {
     let mut cfg = test_config(1);
     cfg.feed = feed_section("memory: {}");
     let reads = Arc::new(AtomicUsize::new(0));
-    let feed = DeadLetterReads {
+    let feed = DeadLetterReadsFeed {
         inner: MemoryFeed::new(),
         reads: Arc::clone(&reads),
         fails: false,
@@ -3796,7 +3796,7 @@ fn the_runtime_reads_dead_letters_on_its_clock() {
 fn a_failed_dead_letter_read_warns() {
     let mut cfg = test_config(1);
     cfg.feed = feed_section("memory: {}");
-    let feed = DeadLetterReads {
+    let feed = DeadLetterReadsFeed {
         inner: MemoryFeed::new(),
         reads: Arc::default(),
         fails: true,
@@ -3831,13 +3831,13 @@ fn keyed_feed(
         Confirmation, Delivery, Feed, FeedError, FeedMetricsCtx, FeedWaker, Receipt, Unit,
     };
 
-    struct Keyed<A> {
+    struct KeyedFeed<A> {
         inner: MemoryFeed,
         key: &'static str,
         attach: A,
     }
 
-    impl<A: Fn(FeedMetricsCtx) + Send + Sync> Feed for Keyed<A> {
+    impl<A: Fn(FeedMetricsCtx) + Send + Sync> Feed for KeyedFeed<A> {
         fn component_type(&self) -> &str {
             self.key
         }
@@ -3864,7 +3864,7 @@ fn keyed_feed(
         }
     }
 
-    Arc::new(Keyed {
+    Arc::new(KeyedFeed {
         inner: MemoryFeed::new(),
         key,
         attach,
@@ -5322,7 +5322,7 @@ fn a_feed_refuses_a_drain_timeout_within_the_read_reserve() {
         let h = start_with(
             cfg,
             test_options(),
-            |runtime| runtime.with_feed(Arc::new(HandingBack::new(backend))),
+            |runtime| runtime.with_feed(Arc::new(HandingBackFeed::new(backend))),
             ok_chain,
         );
         assert_eq!(
@@ -5345,7 +5345,7 @@ fn a_feed_refuses_a_drain_timeout_within_the_read_reserve() {
     };
     let mut cfg = stop_config(crate::feed::STOP_RESERVE + Duration::from_millis(1));
     cfg.feed = feed_section("sqs: {}");
-    completes(cfg, Some(Arc::new(HandingBack::new("sqs"))));
+    completes(cfg, Some(Arc::new(HandingBackFeed::new("sqs"))));
     for drain_timeout in [crate::feed::STOP_RESERVE, Duration::from_secs(3)] {
         let mut cfg = stop_config(drain_timeout);
         cfg.feed = feed_section("memory: {}");
@@ -5508,14 +5508,14 @@ fn a_drained_run_does_not_stop_reading() {
     let clock = crate::clock::TestClock::frozen();
     let mut cfg = stop_config(drain_timeout);
     cfg.feed = feed_section("sqs: {}");
-    let kept = Arc::new(Mutex::new(None::<Arc<HandingBack>>));
+    let kept = Arc::new(Mutex::new(None::<Arc<HandingBackFeed>>));
     let keep = Arc::clone(&kept);
     let h = start_stopping(
         cfg,
         true,
         &clock,
         move |_| {
-            let feed = Arc::new(HandingBack::new("sqs"));
+            let feed = Arc::new(HandingBackFeed::new("sqs"));
             *keep.lock().unwrap() = Some(Arc::clone(&feed));
             Some(feed)
         },
@@ -5540,14 +5540,14 @@ fn the_runtime_closes_its_feed_after_the_final_commit() {
     let clock = crate::clock::TestClock::frozen();
     let mut cfg = stop_config(Duration::from_secs(600));
     cfg.feed = feed_section("sqs: {}");
-    let kept = Arc::new(Mutex::new(None::<Arc<HandingBack>>));
+    let kept = Arc::new(Mutex::new(None::<Arc<HandingBackFeed>>));
     let keep = Arc::clone(&kept);
     let h = start_stopping(
         cfg,
         false,
         &clock,
         move |log| {
-            let feed = Arc::new(HandingBack::new("sqs").logging_into(Arc::clone(log)));
+            let feed = Arc::new(HandingBackFeed::new("sqs").logging_into(Arc::clone(log)));
             *keep.lock().unwrap() = Some(Arc::clone(&feed));
             Some(feed)
         },
@@ -5582,14 +5582,14 @@ fn the_close_gets_the_rest_of_the_deadline() {
     let clock = crate::clock::TestClock::frozen();
     let mut cfg = stop_config(drain_timeout);
     cfg.feed = feed_section("sqs: {}");
-    let kept = Arc::new(Mutex::new(None::<Arc<HandingBack>>));
+    let kept = Arc::new(Mutex::new(None::<Arc<HandingBackFeed>>));
     let keep = Arc::clone(&kept);
     let h = start_stopping(
         cfg,
         true,
         &clock,
         move |_| {
-            let feed = Arc::new(HandingBack::new("sqs"));
+            let feed = Arc::new(HandingBackFeed::new("sqs"));
             *keep.lock().unwrap() = Some(Arc::clone(&feed));
             Some(feed)
         },
@@ -5627,7 +5627,7 @@ fn a_close_that_never_settles_ends_at_the_deadline() {
         cfg,
         true,
         &clock,
-        |_| Some(Arc::new(HandingBack::new("sqs").holding_its_close())),
+        |_| Some(Arc::new(HandingBackFeed::new("sqs").holding_its_close())),
         ok_chain,
     );
     h.shutdown.trigger();
@@ -5911,7 +5911,7 @@ fn the_drain_deadline_counts_from_the_trigger() {
     let clock = crate::clock::TestClock::frozen();
     let mut cfg = stop_config(drain_timeout);
     cfg.feed = feed_section("sqs: {}");
-    let kept = Arc::new(Mutex::new(None::<Arc<HandingBack>>));
+    let kept = Arc::new(Mutex::new(None::<Arc<HandingBackFeed>>));
     let keep = Arc::clone(&kept);
     let in_open = Arc::clone(&clock);
     let stop_clock = Arc::clone(&clock);
@@ -5923,7 +5923,7 @@ fn the_drain_deadline_counts_from_the_trigger() {
             log.advance_in_open = Some((in_open, opening));
         },
         move |runtime, _| {
-            let feed = Arc::new(HandingBack::new("sqs"));
+            let feed = Arc::new(HandingBackFeed::new("sqs"));
             *keep.lock().unwrap() = Some(Arc::clone(&feed));
             let runtime = runtime.with_stop_clock(stop_clock).with_feed(feed);
             runtime.shutdown_handle().trigger();
@@ -5944,14 +5944,14 @@ fn a_rejected_close_warns_with_its_reason() {
     let clock = crate::clock::TestClock::frozen();
     let mut cfg = stop_config(Duration::from_secs(600));
     cfg.feed = feed_section("sqs: {}");
-    let kept = Arc::new(Mutex::new(None::<Arc<HandingBack>>));
+    let kept = Arc::new(Mutex::new(None::<Arc<HandingBackFeed>>));
     let keep = Arc::clone(&kept);
     let h = start_stopping(
         cfg,
         false,
         &clock,
         move |_| {
-            let feed = Arc::new(HandingBack::new("sqs").holding_its_close());
+            let feed = Arc::new(HandingBackFeed::new("sqs").holding_its_close());
             *keep.lock().unwrap() = Some(Arc::clone(&feed));
             Some(feed)
         },
@@ -5986,14 +5986,14 @@ fn a_close_settled_after_it_is_recorded_ends_the_run_completed() {
     let clock = crate::clock::TestClock::frozen();
     let mut cfg = stop_config(Duration::from_secs(600));
     cfg.feed = feed_section("sqs: {}");
-    let kept = Arc::new(Mutex::new(None::<Arc<HandingBack>>));
+    let kept = Arc::new(Mutex::new(None::<Arc<HandingBackFeed>>));
     let keep = Arc::clone(&kept);
     let h = start_stopping(
         cfg,
         false,
         &clock,
         move |_| {
-            let feed = Arc::new(HandingBack::new("sqs").holding_its_close());
+            let feed = Arc::new(HandingBackFeed::new("sqs").holding_its_close());
             *keep.lock().unwrap() = Some(Arc::clone(&feed));
             Some(feed)
         },

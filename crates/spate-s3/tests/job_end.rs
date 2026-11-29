@@ -726,7 +726,7 @@ fn a_fatal_depth_read_fails_the_job() {
 /// names, its receives fail retryably while `throttled` is set, counted in
 /// `refused`, and with
 /// `pending` its dead-letter reads wait there until the test settles them.
-struct Wrapped {
+struct WrappingFeed {
     inner: ScriptedFeed,
     counts: &'static [DepthOf],
     throttled: Arc<AtomicBool>,
@@ -734,9 +734,9 @@ struct Wrapped {
     pending: Option<Arc<Mutex<Vec<DepthReporter>>>>,
 }
 
-impl Wrapped {
-    fn new(inner: ScriptedFeed, counts: &'static [DepthOf]) -> Wrapped {
-        Wrapped {
+impl WrappingFeed {
+    fn new(inner: ScriptedFeed, counts: &'static [DepthOf]) -> WrappingFeed {
+        WrappingFeed {
             inner,
             counts,
             throttled: Arc::default(),
@@ -746,7 +746,7 @@ impl Wrapped {
     }
 }
 
-impl Feed for Wrapped {
+impl Feed for WrappingFeed {
     fn component_type(&self) -> &str {
         self.inner.component_type()
     }
@@ -824,7 +824,7 @@ fn a_feed_that_reports_no_depth_fails_a_bounded_job_at_open() {
     let clock = IoTestClock::frozen();
     let l = launch_bounded(
         &data,
-        Arc::new(Wrapped::new(feed, &[])),
+        Arc::new(WrappingFeed::new(feed, &[])),
         &hooks,
         store,
         &clock,
@@ -850,7 +850,13 @@ fn a_feed_that_reports_no_depth_fails_before_the_fingerprint_wait() {
     let (store, _hooks) = location_store();
     let (feed, _script) = scripted_feed();
     let clock = IoTestClock::frozen();
-    let l = launch_unlisted(&data, Arc::new(Wrapped::new(feed, &[])), store, &clock, "");
+    let l = launch_unlisted(
+        &data,
+        Arc::new(WrappingFeed::new(feed, &[])),
+        store,
+        &clock,
+        "",
+    );
     let reason = failure_reason(&exit(&l));
     assert!(
         reason.contains("`scripted` feed reports no depth"),
@@ -868,7 +874,7 @@ fn a_feed_that_cannot_count_its_dead_letters_fails_at_open() {
     hooks.seed(END_KEY, RUN_A.as_bytes());
     let (feed, script) = scripted_feed();
     let clock = IoTestClock::frozen();
-    let feed = Wrapped::new(feed, &[DepthOf::Feed]);
+    let feed = WrappingFeed::new(feed, &[DepthOf::Feed]);
     let l = launch_bounded(&data, Arc::new(feed), &hooks, store, &clock, "");
     let reason = failure_reason(&exit(&l));
     assert!(
@@ -914,7 +920,7 @@ fn a_failed_closing_receive_restarts_the_check() {
     let (store, hooks) = location_store();
     hooks.seed(END_KEY, RUN_A.as_bytes());
     let (inner, script) = scripted_feed();
-    let feed = Wrapped::new(inner, BOTH);
+    let feed = WrappingFeed::new(inner, BOTH);
     let throttled = Arc::clone(&feed.throttled);
     let refused = Arc::clone(&feed.refused);
     let clock = IoTestClock::frozen();
@@ -956,9 +962,9 @@ fn a_unit_failed_back_in_the_poll_that_took_it_restarts_the_check() {
     hooks.seed(END_KEY, RUN_A.as_bytes());
     let (inner, script) = scripted_feed();
     let pending = Arc::new(Mutex::new(Vec::new()));
-    let feed = Wrapped {
+    let feed = WrappingFeed {
         pending: Some(Arc::clone(&pending)),
-        ..Wrapped::new(inner, BOTH)
+        ..WrappingFeed::new(inner, BOTH)
     };
     let clock = IoTestClock::frozen();
     let l = launch_bounded(&data, Arc::new(feed), &hooks, store, &clock, "");
@@ -1005,9 +1011,9 @@ fn a_failed_receive_during_the_dead_letter_read_restarts_the_check() {
     hooks.seed(END_KEY, RUN_A.as_bytes());
     let (inner, script) = scripted_feed();
     let pending = Arc::new(Mutex::new(Vec::new()));
-    let feed = Wrapped {
+    let feed = WrappingFeed {
         pending: Some(Arc::clone(&pending)),
-        ..Wrapped::new(inner, BOTH)
+        ..WrappingFeed::new(inner, BOTH)
     };
     let throttled = Arc::clone(&feed.throttled);
     let refused = Arc::clone(&feed.refused);
@@ -1344,7 +1350,7 @@ fn a_section_feed_on_a_durable_backend_opens_without_a_depth() {
     source
         .configure_feed(
             &section,
-            Arc::new(Wrapped::new(scripted_feed().0, &[])),
+            Arc::new(WrappingFeed::new(scripted_feed().0, &[])),
             FeedOrigin::Section,
         )
         .unwrap();

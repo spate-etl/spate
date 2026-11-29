@@ -729,13 +729,13 @@ fn file_location(dir: &tempfile::TempDir) -> (String, PathBuf) {
 
 /// A feed that notes, at its first publish, whether the location holds an
 /// end marker and a fingerprint, then publishes to a scripted feed.
-struct Observing {
+struct ObservingFeed {
     inner: ScriptedFeed,
     location: PathBuf,
     first: Mutex<Option<(bool, bool)>>,
 }
 
-impl Feed for Observing {
+impl Feed for ObservingFeed {
     fn component_type(&self) -> &str {
         self.inner.component_type()
     }
@@ -798,7 +798,7 @@ fn a_lister_run_deletes_an_earlier_marker_before_its_first_publish() {
     fs::write(path.join("end"), b"run=earlier\n").unwrap();
     let rt = runtime();
     let (inner, script) = scripted_feed();
-    let feed = Arc::new(Observing {
+    let feed = Arc::new(ObservingFeed {
         inner,
         location: path.clone(),
         first: Mutex::new(None),
@@ -1028,11 +1028,11 @@ fn a_lister_on_a_durable_feed_without_a_location_refuses() {
 }
 
 /// A scripted feed that refuses every `feed:` section in `check_section`.
-struct RefusingSection(ScriptedFeed);
+struct RefusingSectionFeed(ScriptedFeed);
 
 const SECTION_REFUSAL: &str = "feed.scripted: `attempt_cap` does not apply to `scripted`";
 
-impl Feed for RefusingSection {
+impl Feed for RefusingSectionFeed {
     fn component_type(&self) -> &str {
         self.0.component_type()
     }
@@ -1075,7 +1075,7 @@ fn a_lister_whose_feed_refuses_the_section_refuses() {
         .with_location_store(store)
         .list_once(
             &section("scripted", Some(LOCATION)),
-            Arc::new(RefusingSection(feed)),
+            Arc::new(RefusingSectionFeed(feed)),
         )
         .unwrap_err();
     assert_eq!(err.class(), spate_core::error::ErrorClass::Fatal, "{err}");
@@ -1988,9 +1988,9 @@ fn a_solo_run_reads_small_objects_as_one_unit() {
 
 /// A scripted feed that names itself `memory`, so a section naming the
 /// in-process feed runs its solo lister over the script.
-struct AsMemory(ScriptedFeed);
+struct AsMemoryFeed(ScriptedFeed);
 
-impl Feed for AsMemory {
+impl Feed for AsMemoryFeed {
     fn component_type(&self) -> &str {
         "memory"
     }
@@ -2047,7 +2047,7 @@ fn a_stopping_solo_run_receives_nothing_more_from_its_lister() {
         &yaml,
         test_options(),
         |sink| sink.enqueue_global(WriteOutcome::ok().held()),
-        Arc::new(AsMemory(feed)),
+        Arc::new(AsMemoryFeed(feed)),
         TestClock::frozen(),
         |source, _io| source,
     );
@@ -2137,9 +2137,9 @@ fn a_failed_solo_listing_fails_the_run() {
 }
 
 /// The in-process feed, except that a publish panics.
-struct PanickingPublish(MemoryFeed);
+struct PanickingPublishFeed(MemoryFeed);
 
-impl Feed for PanickingPublish {
+impl Feed for PanickingPublishFeed {
     fn component_type(&self) -> &str {
         self.0.component_type()
     }
@@ -2182,7 +2182,7 @@ fn a_panicked_solo_lister_fails_the_run() {
         &yaml,
         test_options(),
         |_| {},
-        Arc::new(PanickingPublish(MemoryFeed::new())),
+        Arc::new(PanickingPublishFeed(MemoryFeed::new())),
         move |source, _io| source.with_store(store),
     );
     let reason = failure_reason(&exit(&l));

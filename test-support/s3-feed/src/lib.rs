@@ -5,7 +5,7 @@
 //! capture sink, with one record per source batch and one row per sink write,
 //! so an object's records span several writes. Each suite connects its own
 //! feed and writes its own `feed:` section; the worker wraps the feed in a
-//! [`Recording`] that sees every call the pipeline makes.
+//! [`RecordingFeed`] that sees every call the pipeline makes.
 //!
 //! This is a crate of its own because it depends on spate-s3 and spate-core.
 //! In `spate-test-support`, every crate whose tests use that crate would
@@ -50,7 +50,7 @@ pub const TWO_RANGES: &str = "    split_target_bytes: 1MiB\n";
 /// A [`Feed`] that passes every call to `F` and records each delivery's
 /// count, receipt and when the reader took it. It counts the reads of the
 /// feed's depth and the stops, and records each hand-back and close.
-pub struct Recording<F> {
+pub struct RecordingFeed<F> {
     inner: Arc<F>,
     seen: Arc<Mutex<Vec<(u32, Receipt, Instant)>>>,
     read_depth_calls: Arc<AtomicUsize>,
@@ -59,9 +59,9 @@ pub struct Recording<F> {
     closes: Arc<Mutex<Vec<Duration>>>,
 }
 
-impl<F> Clone for Recording<F> {
+impl<F> Clone for RecordingFeed<F> {
     fn clone(&self) -> Self {
-        Recording {
+        RecordingFeed {
             inner: Arc::clone(&self.inner),
             seen: Arc::clone(&self.seen),
             read_depth_calls: Arc::clone(&self.read_depth_calls),
@@ -72,9 +72,9 @@ impl<F> Clone for Recording<F> {
     }
 }
 
-impl<F> std::fmt::Debug for Recording<F> {
+impl<F> std::fmt::Debug for RecordingFeed<F> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Recording")
+        f.debug_struct("RecordingFeed")
             .field("deliveries", &self.deliveries())
             .field("read_depth_calls", &self.read_depth_calls())
             .field("stops", &self.stop_receiving_calls())
@@ -82,10 +82,10 @@ impl<F> std::fmt::Debug for Recording<F> {
     }
 }
 
-impl<F> Recording<F> {
+impl<F> RecordingFeed<F> {
     /// Records the calls made on `inner`.
-    pub fn new(inner: Arc<F>) -> Recording<F> {
-        Recording {
+    pub fn new(inner: Arc<F>) -> RecordingFeed<F> {
+        RecordingFeed {
             inner,
             seen: Arc::default(),
             read_depth_calls: Arc::default(),
@@ -151,7 +151,7 @@ impl<F> Recording<F> {
     }
 }
 
-impl<F: Feed> Feed for Recording<F> {
+impl<F: Feed> Feed for RecordingFeed<F> {
     fn component_type(&self) -> &str {
         self.inner.component_type()
     }
@@ -226,7 +226,7 @@ pub struct Worker<F> {
     /// The feed as connected, outside its recording.
     pub feed: Arc<F>,
     /// The feed as the pipeline sees it.
-    pub recording: Recording<F>,
+    pub recording: RecordingFeed<F>,
     /// The pipeline's run thread.
     pub run: PipelineRun,
     /// The capture sink's script and record of writes.
@@ -320,7 +320,7 @@ pub fn launch_framed<F: Feed + 'static>(
     let section = pipeline.config().feed.clone().unwrap();
     let io = pipeline.io_handle();
     let feed = Arc::new(connect(&section, &io).unwrap());
-    let recording = Recording::new(Arc::clone(&feed));
+    let recording = RecordingFeed::new(Arc::clone(&feed));
     let source =
         customize(S3Source::from_component_config(&pipeline.config().source, &io, framer).unwrap());
     let mut pool = SinkPoolConfig::default();

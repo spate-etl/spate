@@ -136,9 +136,6 @@ pub(crate) fn feed_yaml(brokers: &str, group: &str, section: &str, body: &str) -
     )
 }
 
-/// The shared recording over the Kafka feed.
-pub(crate) type Recording = spate_test_s3_feed::Recording<KafkaFeed>;
-
 /// A pipeline reading `data` through the Kafka feed its `feed:` section
 /// names.
 pub(crate) type Worker = spate_test_s3_feed::Worker<KafkaFeed>;

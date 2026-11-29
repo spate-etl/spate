@@ -169,8 +169,9 @@ impl ChainCtx {
     /// [`with_sink`](Self::with_sink).
     ///
     /// [`Pipeline`] builds every `ChainCtx` it hands the chain factory this
-    /// way, so an assembly that calls [`PipelineRuntime::new`] can wrap the
-    /// same factory: `move |thread| factory(ChainCtx::new(thread, name.clone(), target.clone()))`.
+    /// way. An assembly that calls [`PipelineRuntime::new`] can do the same
+    /// in the closure it passes, and reuse the factory body it gives
+    /// [`Pipeline::chains`].
     #[must_use]
     pub fn new(thread: usize, pipeline: impl Into<String>, sink: SplitTarget) -> Self {
         ChainCtx {
@@ -859,9 +860,9 @@ impl Pipeline {
     /// friends); the returned `Box<dyn RunnableChain>` is the single
     /// per-batch erasure boundary.
     ///
-    /// Required: [`into_runtime`](Self::into_runtime) fails without it. It is
-    /// a step and not an argument of [`from_config`](Self::from_config),
-    /// because the factory reads the sinks installed after it.
+    /// Required: [`into_runtime`](Self::into_runtime) fails without it. The
+    /// factory reads the sinks installed after
+    /// [`from_config`](Self::from_config), so it comes in a step of its own.
     #[must_use]
     pub fn chains<F>(mut self, factory: F) -> Self
     where

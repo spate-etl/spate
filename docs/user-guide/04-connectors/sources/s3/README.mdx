@@ -464,9 +464,9 @@ the run lists the prefix into that feed, and code may also publish to a
 [How a bounded job ends](#how-a-bounded-job-ends) describes, and so does a solo
 run on the in-process feed the runtime built, once its listing is read. A run on
 a [seeded feed](#a-run-on-a-seeded-feed) ends once every unit in it is settled.
-A run given a `MemoryFeed` through `Pipeline::with_feed`, and any job on a durable
-feed with no `location`, ends at a shutdown. A lister run ends once it has
-published the listing.
+A run given a `MemoryFeed` through `Pipeline::with_feed`, and any job on a
+durable feed with no `location`, ends at a shutdown. A lister run ends once it
+has published the listing.
 
 ### A graceful stop
 
@@ -504,25 +504,24 @@ listing that fails fails the run, whatever the store error.
 The in-process feed keeps nothing across a restart, and a solo run keeps no
 checkpoint, so a restarted run lists and reads the whole prefix again, and a
 startup WARN says so. A solo run on the in-process feed the runtime built ends
-by itself once its listing is published and every unit is read, with no
-settling window; when the in-process dead-letter list then holds a unit it
-fails as a [stalled job](#how-a-bounded-job-ends). A run given a `MemoryFeed`
-through `Pipeline::with_feed` ends at a shutdown, since code may publish to it after
-the listing.
-Two solo instances, on one host or several, each list
-and read the whole prefix. The listing publishes as fast as the store lists,
-and the in-process feed holds one unit for each listed part not yet read, in
-memory and outside `units_held`. A single instance that must resume reads a
-durable feed with a `location`, filled by a separate
+by itself once its listing is published and every unit is read, with no settling
+window; when the in-process dead-letter list then holds a unit it fails as a
+[stalled job](#how-a-bounded-job-ends). A run given a `MemoryFeed` through
+`Pipeline::with_feed` ends at a shutdown, since code may publish to it after the
+listing. Two solo instances, on one host or several, each list and read the
+whole prefix. The listing publishes as fast as the store lists, and the
+in-process feed holds one unit for each listed part not yet read, in memory and
+outside `units_held`. A single instance that must resume reads a durable feed
+with a `location`, filled by a separate
 [lister run](#the-lister-run).
 :::
 
 ### A run on a seeded feed
 
 Code can fill a `MemoryFeed` before the run and pass it with
-`Pipeline::with_seeded_feed`, with `feed: { memory: {} }` in the file. The source
-lists nothing on a seeded feed, and a startup INFO line says so. It reads the
-units and [storage notifications](#storage-notifications) the feed holds.
+`Pipeline::with_seeded_feed`, with `feed: { memory: {} }` in the file. The
+source lists nothing on a seeded feed, and a startup INFO line says so. It reads
+the units and [storage notifications](#storage-notifications) the feed holds.
 
 The run ends by itself once the feed holds no unit waiting or held, with no
 settling window. Every unit is then either acknowledged or on the feed's
@@ -1175,14 +1174,14 @@ notifications, which [Security](#security-credentials-and-region) lists.
 ### One batch per invocation
 
 The example's `run_seeded` publishes each message body unchanged into a
-`MemoryFeed` built with an attempt cap of 1, under the message id, and hands
-the feed to a closure that passes it with `Pipeline::with_seeded_feed`. The run is a
-[run on a seeded feed](#a-run-on-a-seeded-feed), so the source lists nothing
-and reads each message as a [storage notification](#storage-notifications). A
-unit that fails once is dead-lettered, so SQS owns the retry.
-`Pipeline::from_config` refuses an async context, so `run_seeded` calls that
-closure and runs the pipeline on a thread of its own. `run_batch` builds that
-closure for a pipeline built from config:
+`MemoryFeed` built with an attempt cap of 1, under the message id, and hands the
+feed to a closure that passes it with `Pipeline::with_seeded_feed`. The run is a
+[run on a seeded feed](#a-run-on-a-seeded-feed), so the source lists nothing and
+reads each message as a [storage notification](#storage-notifications). A unit
+that fails once is dead-lettered, so SQS owns the retry. `Pipeline::from_config`
+refuses an async context, so `run_seeded` calls that closure and runs the
+pipeline on a thread of its own. `run_batch` builds that closure for a pipeline
+built from config:
 
 ```rust file=examples/lambda-s3/src/lib.rs region=run_batch
 ```

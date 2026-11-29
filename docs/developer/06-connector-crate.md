@@ -119,7 +119,7 @@ It takes `self` and returns `Self`.
 Name a constructor that takes more than `new` does `new_with_<noun>`, as `WatermarkController::new_with_clock` does.
 Give a step that does I/O or returns another type a verb, such as `connect`.
 Pass a value the role cannot run without to `new`, never to a `with_*` setter.
-A staged builder takes a required part that reads an earlier step's result in a step named for the part, as `Pipeline::chains` takes the chain factory after the sinks.
+When a required part reads what an earlier step installed, a staged builder takes it in a step named for the part, as `Pipeline::chains` takes the chain factory after the sinks.
 
 **Why:** a reader then knows from the name what comes back, and a role cannot be built without a part it needs.
 

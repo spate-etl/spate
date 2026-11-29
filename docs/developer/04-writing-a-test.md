@@ -64,7 +64,7 @@ To have the timers fire in order, call `tokio::time::sleep` in the test, and the
 
 ### A test clock
 
-Use `spate_core::clock::TestClock` for code that holds a `SharedClock` on OS threads or on a multi-thread runtime, and `spate_core::clock::tokio::TestClock` for code that holds the tokio `Clock` trait, such as a sink worker.
+Use `spate_core::clock::TestClock` for code that holds a `spate_core::clock::SharedClock` on OS threads or on a multi-thread runtime, and `spate_core::clock::tokio::TestClock` for code that holds a `spate_core::clock::tokio::SharedClock`, such as a sink worker.
 Tokio time cannot be paused there.
 A `TestClock` moves only when the test moves it.
 The tokio one records each deadline the code sleeps until, so a test can wait for the timer before it advances.

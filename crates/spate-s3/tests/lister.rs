@@ -8,7 +8,7 @@ mod support;
 
 use spate_core::checkpoint::Checkpointer;
 use spate_core::clock::TestClock as StopClock;
-use spate_core::clock::tokio::{Clock, Sleep, TestClock};
+use spate_core::clock::tokio::{Clock, SharedClock, Sleep, TestClock};
 use spate_core::config::{ConfigError, FeedSection, PipelineConfig};
 use spate_core::feed::memory::MemoryFeed;
 use spate_core::feed::{Confirmation, Delivery, Feed, FeedError, FeedWaker, Receipt, Unit};
@@ -69,7 +69,7 @@ fn launch_worker_on(
             source = source.with_location_store(store);
         }
         if let Some(clock) = clock {
-            source = source.with_clock(clock);
+            source = source.with_io_clock(clock);
         }
         source
     };
@@ -455,7 +455,7 @@ fn a_read_in_flight_is_checked_at_the_next_step_only() {
             Arc::new(feed),
             move |s, _| {
                 s.with_location_store(store)
-                    .with_clock(clock as Arc<dyn Clock>)
+                    .with_io_clock(clock as SharedClock)
             },
         )
     };
@@ -489,7 +489,7 @@ fn a_location_failing_every_read_reports_the_last_error_at_the_window() {
     let mut source = S3Source::from_component_config(&config.source, rt.handle(), line_framer)
         .unwrap()
         .with_location_store(store)
-        .with_clock(Arc::clone(&clock) as Arc<dyn Clock>);
+        .with_io_clock(Arc::clone(&clock) as SharedClock);
     let (feed, _script) = scripted_feed();
     source
         .configure_feed(
@@ -614,7 +614,7 @@ fn the_fingerprint_wait_logs_the_location_and_window() {
     let mut source = S3Source::from_component_config(&config.source, rt.handle(), line_framer)
         .unwrap()
         .with_location_store(store)
-        .with_clock(Arc::clone(&clock) as Arc<dyn Clock>);
+        .with_io_clock(Arc::clone(&clock) as SharedClock);
     let mut section = FeedSection::new(spate_test::component_config("scripted", "{}"));
     section.location = Some(LOCATION.to_owned());
     let (feed, _script) = scripted_feed();

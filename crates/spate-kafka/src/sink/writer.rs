@@ -29,10 +29,9 @@ use rdkafka::error::RDKafkaErrorCode;
 use rdkafka::message::{Header, OwnedHeaders};
 use rdkafka::producer::{BaseRecord, Producer, ThreadedProducer};
 use spate_core::backoff::Backoff;
-use spate_core::clock::tokio::Clock as IoClock;
+use spate_core::clock::tokio::SharedClock as IoSharedClock;
 use spate_core::error::SinkError;
 use spate_core::sink::{SealedBatch, ShardWriter, SinkMetricsCtx};
-use std::panic::RefUnwindSafe;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -102,7 +101,7 @@ pub struct KafkaWriter {
     stats_slot: Arc<Mutex<Option<KafkaProducerStatsMetrics>>>,
     statistics_enabled: bool,
     /// The clock the send and report deadlines run on.
-    io_clock: Arc<dyn IoClock + RefUnwindSafe>,
+    io_clock: IoSharedClock,
 }
 
 impl KafkaWriter {
@@ -112,7 +111,7 @@ impl KafkaWriter {
         delivery_timeout: Duration,
         stats_slot: Arc<Mutex<Option<KafkaProducerStatsMetrics>>>,
         statistics_enabled: bool,
-        io_clock: Arc<dyn IoClock + RefUnwindSafe>,
+        io_clock: IoSharedClock,
     ) -> Self {
         KafkaWriter {
             rejection_window,

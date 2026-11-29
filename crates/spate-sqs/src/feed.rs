@@ -32,7 +32,7 @@ use crate::queue::{
 };
 use crate::startup::{self, COUNT_ATTRIBUTES, QueueAttributes, counts};
 use spate_core::backoff::{Backoff, DEFAULT_JITTER};
-use spate_core::clock::tokio::{Clock, SystemClock, before};
+use spate_core::clock::tokio::{Clock, SharedClock, SystemClock, before};
 use spate_core::clock::{SyncClock, deadline_after};
 use spate_core::config::{ConfigError, FeedSection, redact};
 use spate_core::error::ConnectError;
@@ -353,7 +353,7 @@ struct Shared {
     dead_letter_url: String,
     settings: Settings,
     /// The clock every deadline in the feed is read and waited on.
-    clock: Arc<dyn Clock>,
+    clock: SharedClock,
     /// The feed's own metric handles, once the runtime hands it a `Meter`.
     /// A leaf lock: taken last, and never held across an `.await`.
     metrics: Mutex<Option<SqsFeedMetrics>>,
@@ -622,7 +622,7 @@ impl SqsFeed {
         dead_letter_url: String,
         config: &SqsFeedConfig,
         io: &tokio::runtime::Handle,
-        clock: Arc<dyn Clock>,
+        clock: SharedClock,
     ) -> SqsFeed {
         let shared = Arc::new(Shared {
             state: Mutex::new(State::default()),
@@ -1222,7 +1222,8 @@ async fn receive_task(shared: Arc<Shared>) {
                     st.signal.fail_soon(e.feed_error(FeedErrorKind::Retryable));
                 }
                 shared.progress.notify_one();
-                // Real time: it paces retries and no deadline reads it.
+                // Tokio time: this wait only paces retries. The settle
+                // retry waits on `shared.clock`, where a deadline ends it.
                 tokio::time::sleep(backoff.next_delay()).await;
                 retrying = true;
             }
@@ -1903,7 +1904,8 @@ async fn publish_batch(shared: &Shared, entries: Vec<SendEntry>) -> Result<(), (
             Err(e) => {
                 tracing::warn!(error = %spate_core::error::chain(&e), "publishing to SQS failed; retrying");
                 retried = true;
-                // Real time: it paces retries and no deadline reads it.
+                // Tokio time: this wait only paces retries. The settle
+                // retry waits on `shared.clock`, where a deadline ends it.
                 tokio::time::sleep(backoff.next_delay()).await;
             }
         }

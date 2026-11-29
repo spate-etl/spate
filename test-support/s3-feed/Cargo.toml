@@ -24,6 +24,6 @@ tokio = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]
 serde_yaml = { workspace = true }
-# `S3Source::with_clock`, for a bounded job's end check.
+# `S3Source::with_io_clock`, for a bounded job's end check.
 spate-s3 = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["rt-multi-thread"] }

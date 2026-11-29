@@ -340,10 +340,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
     #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     #[must_use]
-    pub fn with_clock(
-        mut self,
-        clock: SharedClock,
-    ) -> Self {
+    pub fn with_clock(mut self, clock: SharedClock) -> Self {
         self.clock = clock;
         self
     }

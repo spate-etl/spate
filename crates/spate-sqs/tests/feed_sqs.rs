@@ -810,7 +810,7 @@ fn launch_bounded(data: &Path, feed_section: &str, clock: &Arc<TestClock>) -> Wo
         "",
         feed_section,
         |_| {},
-        move |source| source.with_clock(clock),
+        move |source| source.with_io_clock(clock),
         CHECKPOINT,
         None,
     )

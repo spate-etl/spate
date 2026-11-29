@@ -95,7 +95,7 @@ The type's own crate already reaches it from every connector.
 Give each role type two constructors.
 The `new` constructor takes its config, calls the config's public `validate`, and returns `Result<Self, ConfigError>`.
 The `from_component_config` constructor takes the role's YAML section, parses the config and goes through the same checks.
-Both also take any runtime handle the role needs, as `S3Source::new` takes the I/O runtime's handle.
+A role that needs the I/O runtime borrows its handle in both, as `io: &tokio::runtime::Handle`, the way `S3Source::new` does.
 
 A role that needs I/O before it can run, such as the ClickHouse sink reading its table schema, builds in two steps, unless it is a feed backend.
 Its two constructors return a builder, and the builder's `connect` does the I/O and returns the role, as `ClickHouseSinkBuilder::connect` does.
@@ -430,6 +430,18 @@ It can be a constructor that injects a clock or skips a startup check, a module 
 The S3 crate's [`bench_seams.rs`](repo:crates/spate-s3/src/bench_seams.rs) states the rules a seam of that last kind follows.
 
 The test doubles that no shipped path reaches are listed in `.cargo/mutants.toml`, so cargo-mutants leaves them out.
+
+### Name a clock seam for the clock it takes
+
+Give a test clock to a built role through `with_clock`, which takes a `spate_core::clock::SharedClock`.
+Give a clock on the tokio runtime through `with_io_clock`, which takes a `spate_core::clock::tokio::SharedClock`.
+
+A constructor that reads the clock while it builds cannot take it from a setter.
+Name that seam for the constructor it extends plus `_on_clock`, or `_on_clocks` when it takes both clocks, as `KafkaSink::new_on_clocks` does.
+
+**Why:** a reader then knows from the name which clock a seam takes, and the tests of every connector inject a clock the same way.
+
+**Follow:** `KafkaSource::with_clock`, `S3Source::with_io_clock` and `KafkaFeed::connect_without_config_checks_on_clock`.
 
 ### Declare each test target and its features
 

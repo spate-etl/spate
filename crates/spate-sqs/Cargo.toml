@@ -38,7 +38,7 @@ spate-sqs = { path = ".", features = ["testing"] }
 aws-smithy-runtime-api = { workspace = true }
 serde_yaml = { workspace = true }
 spate-json = { workspace = true }
-# `testing`: `S3Source::with_clock`, so a bounded job's end check and the
+# `testing`: `S3Source::with_io_clock`, so a bounded job's end check and the
 # lanes' receive deadline run on a test clock.
 spate-s3 = { workspace = true, features = ["testing"] }
 # `testing`: `TestClock` and `SystemRoots::from_certs`.

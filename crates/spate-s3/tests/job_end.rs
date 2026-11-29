@@ -102,8 +102,9 @@ fn launch_job(
         ))
         .build();
     let clock = Arc::clone(clock);
-    let make_source =
-        move |source: spate_s3::S3Source, _io| source.with_location_store(store).with_clock(clock);
+    let make_source = move |source: spate_s3::S3Source, _io| {
+        source.with_location_store(store).with_io_clock(clock)
+    };
     match stop_clock {
         Some(stop_clock) => {
             launch_with_feed_on_clock(&yaml, options(), pre, feed, stop_clock, make_source)
@@ -495,7 +496,7 @@ fn a_continuous_job_does_not_end_on_an_empty_feed() {
         options(),
         |_| {},
         Arc::new(feed),
-        move |source, _io| source.with_clock(worker_clock),
+        move |source, _io| source.with_io_clock(worker_clock),
     );
     let fresh = script.deliver(unit_over(&data, "missing.ndjson"));
     wait_until(DEADLINE, "the worker takes a unit", || {
@@ -532,7 +533,11 @@ fn a_settling_window_key_sets_the_fingerprint_wait() {
         options(),
         |_| {},
         Arc::new(feed),
-        move |source, _io| source.with_location_store(store).with_clock(worker_clock),
+        move |source, _io| {
+            source
+                .with_location_store(store)
+                .with_io_clock(worker_clock)
+        },
     );
     wait_for_gets(&hooks, 1);
     let mut reads = 1;
@@ -1073,7 +1078,7 @@ fn launch_solo(data: &Path, extra: &str, clock: &Arc<TestClock>) -> Launched {
         &yaml,
         options(),
         |_| {},
-        move |source, _io| source.with_clock(clock),
+        move |source, _io| source.with_io_clock(clock),
     )
 }
 
@@ -1174,7 +1179,7 @@ fn launch_seeded_scripted(
         options(),
         pre,
         Arc::new(feed.clone()),
-        |source, _io| source.with_clock(TestClock::frozen()),
+        |source, _io| source.with_io_clock(TestClock::frozen()),
     )
 }
 

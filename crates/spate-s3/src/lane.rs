@@ -36,7 +36,7 @@ use crate::metrics::S3SourceMetrics;
 use crate::offset::{MAX_RECORD_INDEX, Position};
 use spate_core::checkpoint::{AckIssuer, AckRef};
 use spate_core::clock::deadline_after;
-use spate_core::clock::tokio::{Clock, before};
+use spate_core::clock::tokio::{SharedClock, before};
 use spate_core::error::SourceError;
 use spate_core::feed::FeedWaker;
 use spate_core::record::{PartitionId, RawPayload};
@@ -97,7 +97,7 @@ pub struct S3Lane {
     _fetcher: TaskHandle<()>,
     handle: tokio::runtime::Handle,
     /// Times each poll's receive deadline.
-    clock: Arc<dyn Clock>,
+    clock: SharedClock,
     issuer: AckIssuer,
     compression: S3Compression,
     framer: ObjectFramer,
@@ -158,7 +158,7 @@ impl S3Lane {
         rx: mpsc::Receiver<ChunkMsg>,
         fetcher: TaskHandle<()>,
         handle: tokio::runtime::Handle,
-        clock: Arc<dyn Clock>,
+        clock: SharedClock,
         issuer: AckIssuer,
         compression: S3Compression,
         make_framer: FramerFactory,
@@ -644,7 +644,7 @@ mod tests {
     use super::*;
     use spate_core::checkpoint::Checkpointer;
     use spate_core::clock::LONGEST_DEADLINE;
-    use spate_core::clock::tokio::{SystemClock, TestClock};
+    use spate_core::clock::tokio::{Clock, SystemClock, TestClock};
     use spate_core::error::ErrorClass;
     use spate_core::feed::wake_channel;
 
@@ -685,7 +685,7 @@ mod tests {
     fn rig_with(
         resume: Option<Position>,
         waker: FeedWaker,
-        make_clock: impl FnOnce() -> Arc<dyn Clock>,
+        make_clock: impl FnOnce() -> SharedClock,
     ) -> LaneRig {
         let rt = runtime();
         let clock = {

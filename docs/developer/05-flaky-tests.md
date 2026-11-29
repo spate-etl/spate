@@ -150,7 +150,7 @@ assert!(fetched());
 ```
 
 Test a timing property of the code on a clock the test moves.
-Code on OS threads or a multi-thread runtime holds a `SharedClock`, and the test hands it a `TestClock`.
+Code on OS threads or a multi-thread runtime holds a `spate_core::clock::SharedClock`, and the test hands it a `TestClock`.
 Code on a current-thread tokio runtime that reads `tokio::time` runs under `#[tokio::test(start_paused = true)]`.
 In [`spate-kafka/src/source.rs`](repo:crates/spate-kafka/src/source.rs), the Kafka source's hold runs on a frozen clock that the test moves to one millisecond before the hold's end and then to the end:
 

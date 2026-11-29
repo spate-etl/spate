@@ -5,7 +5,7 @@ use super::worker::{ShardWorker, WorkerReport};
 use super::{EncodedChunk, ShardWriter, SinkFailures};
 use crate::backpressure::InflightBudget;
 use crate::clock::deadline_after;
-use crate::clock::tokio::{Clock, SystemClock, before};
+use crate::clock::tokio::{SharedClock, SystemClock, before};
 use crate::error::SinkError;
 use crate::metrics::SinkShardMetrics;
 use std::sync::Arc;
@@ -37,7 +37,7 @@ pub struct SinkPool<W: ShardWriter> {
     drain_tx: watch::Sender<Option<Instant>>,
     metrics: Vec<Arc<SinkShardMetrics>>,
     /// The clock every deadline in the pool and its workers runs on.
-    clock: Arc<dyn Clock>,
+    clock: SharedClock,
 }
 
 /// How long past the drain deadline a shard worker gets before `drain` gives
@@ -64,7 +64,7 @@ pub struct SinkPool<W: ShardWriter> {
 const BACKSTOP_GRACE: Duration = Duration::from_secs(1);
 
 impl<W: ShardWriter> SinkPool<W> {
-    /// Spawn one worker per shard onto `runtime`.
+    /// Spawn one worker per shard onto `io`.
     ///
     /// `shard_endpoints[s]` are shard `s`'s replica endpoints;
     /// `receivers[s]` its chunk queue; `metrics[s]` its pre-registered
@@ -93,7 +93,7 @@ impl<W: ShardWriter> SinkPool<W> {
         pipeline_name: &str,
         sink_name: &str,
         failures: SinkFailures,
-        runtime: &tokio::runtime::Handle,
+        io: &tokio::runtime::Handle,
     ) -> Self {
         Self::spawn_on_clock(
             writer,
@@ -105,7 +105,7 @@ impl<W: ShardWriter> SinkPool<W> {
             pipeline_name,
             sink_name,
             failures,
-            runtime,
+            io,
             Arc::new(SystemClock),
         )
     }
@@ -125,8 +125,8 @@ impl<W: ShardWriter> SinkPool<W> {
         pipeline_name: &str,
         sink_name: &str,
         failures: SinkFailures,
-        runtime: &tokio::runtime::Handle,
-        clock: Arc<dyn Clock>,
+        io: &tokio::runtime::Handle,
+        clock: SharedClock,
     ) -> Self {
         assert_eq!(
             shard_endpoints.len(),
@@ -198,7 +198,7 @@ impl<W: ShardWriter> SinkPool<W> {
                     seed_base: seed,
                     clock: Arc::clone(&clock),
                 };
-                runtime.spawn(worker.run())
+                io.spawn(worker.run())
             })
             .collect();
 
@@ -220,7 +220,7 @@ impl<W: ShardWriter> SinkPool<W> {
         workers: Vec<JoinHandle<WorkerReport>>,
         drain_tx: watch::Sender<Option<Instant>>,
         metrics: Vec<Arc<SinkShardMetrics>>,
-        clock: Arc<dyn Clock>,
+        clock: SharedClock,
     ) -> Self {
         SinkPool {
             writer,

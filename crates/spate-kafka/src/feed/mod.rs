@@ -725,14 +725,15 @@ impl KafkaFeed {
     /// logs.
     ///
     /// librdkafka's timers stay on real time. A clock that does not move
-    /// never ends the connect checks at the bound.
+    /// never ends the connect checks at the bound. A constructor, because
+    /// the connect checks read `clock`.
     ///
     /// # Errors
     ///
     /// As [`connect_without_config_checks`](Self::connect_without_config_checks).
     #[cfg(feature = "testing")]
     #[doc(hidden)]
-    pub fn connect_without_config_checks_on(
+    pub fn connect_without_config_checks_on_clock(
         config: KafkaFeedConfig,
         io: &tokio::runtime::Handle,
         clock: spate_core::clock::SharedClock,

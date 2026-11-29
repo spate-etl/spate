@@ -85,7 +85,7 @@ struct Script {
     visibility: Vec<Vec<VisibilityEntry>>,
     visibility_within: Vec<Option<Duration>>,
     deletes: Vec<Vec<DeleteEntry>>,
-    delete_within: Vec<Option<Duration>>,
+    deletes_within: Vec<Option<Duration>>,
     /// Each queue's message counts, or the error a read of them fails with.
     /// A queue with neither reports all three as `0`.
     counts: FastMap<String, Result<[u64; 3], CallError>>,
@@ -222,7 +222,7 @@ impl ScriptedQueue {
 
     /// The bound each `DeleteMessageBatch` was given, in call order.
     pub(crate) fn deletes_within(&self) -> Vec<Option<Duration>> {
-        self.lock().delete_within.clone()
+        self.lock().deletes_within.clone()
     }
 
     /// Up to `max` messages.
@@ -351,7 +351,7 @@ impl Queue for ScriptedQueue {
             let mut script = self.lock();
             let ids: Vec<String> = entries.iter().map(|e| e.id.clone()).collect();
             script.deletes.push(entries);
-            script.delete_within.push(within);
+            script.deletes_within.push(within);
             if let Some(e) = script.delete_errors.pop_front() {
                 return Err(e);
             }

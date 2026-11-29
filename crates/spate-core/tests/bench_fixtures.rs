@@ -19,7 +19,7 @@
 //! claims are what this file checks.
 
 use spate_core::ops::ChunkConfig;
-use spate_core::record::{PartitionId, RawPayload, stable_key_hash};
+use spate_core::record::{RawPayload, stable_key_hash};
 use spate_core::sink::{KeyHashRouter, ShardRouter};
 use spate_test_support::pin;
 use std::collections::BTreeSet;
@@ -93,11 +93,8 @@ fn expected_transitions(profile: Profile) -> usize {
 /// key is hashed on the production path.
 fn meta_for(key: Option<&[u8]>) -> spate_core::record::RecordMeta {
     RawPayload {
-        bytes: b"",
         key,
-        partition: PartitionId(0),
-        offset: 0,
-        timestamp_ms: 0,
+        ..spate_test::raw_payload(b"")
     }
     .meta()
 }

@@ -11,7 +11,7 @@ use spate_core::checkpoint::{AckMsg, AckRef};
 use spate_core::deser::{Deserializer, EmitRecord, RecFamily};
 use spate_core::error::DeserError;
 use spate_core::ops::{ChunkConfig, Emitter, PushOutcome, chain};
-use spate_core::record::{PartitionId, RawPayload, Record, RecordMeta};
+use spate_core::record::{RawPayload, Record, RecordMeta};
 use spate_core::sink::{RowEncoder, ShardRouter, shard_queues};
 use spate_core::source::PayloadBatch;
 use spate_test_support::alloc::{Counting, count};
@@ -106,13 +106,7 @@ impl<'a> PayloadBatch<'a> for TestBatch<'a> {
         let buf = self.payloads.get(self.idx)?;
         let offset = self.idx as i64;
         self.idx += 1;
-        Some(RawPayload {
-            bytes: buf,
-            key: None,
-            partition: PartitionId(0),
-            offset,
-            timestamp_ms: 0,
-        })
+        Some(spate_test::raw_payload_at(buf, offset))
     }
     fn ack(&self) -> &AckRef {
         &self.ack

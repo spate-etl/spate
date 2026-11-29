@@ -15,7 +15,7 @@ use spate_core::checkpoint::AckRef;
 use spate_core::deser::{Deserializer, EmitRecord, Owned, RecFamily};
 use spate_core::error::DeserError;
 use spate_core::ops::{ChunkConfig, Emitter, PushOutcome, RunnableChain, chain, chain_owned};
-use spate_core::record::{PartitionId, RawPayload, Record, RecordMeta};
+use spate_core::record::{RawPayload, Record, RecordMeta};
 use spate_core::sink::{
     EncodedChunk, FrameCodec, FrameCodecFactory, KeyHashRouter, RowEncoder, ShardRouter,
     shard_queues,
@@ -194,11 +194,8 @@ impl<'a> PayloadBatch<'a> for TestBatch<'a> {
         let offset = self.idx as i64;
         self.idx += 1;
         Some(RawPayload {
-            bytes: buf,
             key,
-            partition: PartitionId(0),
-            offset,
-            timestamp_ms: 0,
+            ..spate_test::raw_payload_at(buf, offset)
         })
     }
     fn ack(&self) -> &AckRef {
@@ -394,11 +391,8 @@ fn assert_spreads(corpus: &Corpus, shards: usize) {
     let mut hit = vec![false; shards];
     for key in &corpus.keys {
         let meta = RawPayload {
-            bytes: b"",
             key: Some(key),
-            partition: PartitionId(0),
-            offset: 0,
-            timestamp_ms: 0,
+            ..spate_test::raw_payload(b"")
         }
         .meta();
         hit[KeyHashRouter.route(&meta, shards)] = true;

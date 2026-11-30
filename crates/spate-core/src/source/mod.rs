@@ -69,6 +69,7 @@ pub trait SourceLane: Send {
     fn partition(&self) -> PartitionId;
 
     /// Poll up to `max_records` payloads, waiting at most `timeout`.
+    /// In a debug build the pipeline fails when the batch yields more.
     /// `Ok(None)` means nothing arrived; the driver treats it as idle.
     /// A batch with no payloads counts against the pending ceiling like any
     /// other batch, and gives the idle flush no data. The driver polls again

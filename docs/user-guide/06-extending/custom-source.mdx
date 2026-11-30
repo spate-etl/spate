@@ -62,6 +62,10 @@ What the framework holds you to:
   committed position back. It counts against the
   [pending ceiling](../02-concepts/03-backpressure.mdx#the-checkpoint-ceiling)
   like any other batch. `Ok(None)` leaves those offsets uncommitted.
+- **A batch holds at most `max_records` payloads.** In a debug build the
+  pipeline fails with a fatal error when a batch yields more, so a batch that
+  never ends fails a test at once instead of filling memory. A release build
+  does not check.
 - **Idle lanes block, never spin.** `Ok(None)` means nothing arrived, but
   reach it by waiting up to `timeout` (a blocking queue read, a condvar,
   worst case a sleep). A zero-timeout poll loop busy-spins a pipeline

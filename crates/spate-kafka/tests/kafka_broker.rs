@@ -1038,13 +1038,12 @@ fn real_broker_revocation_before_a_marker_loses_nothing() {
     let mut read = 0;
     spate_test::wait_until(HANG, "the records", || {
         watched.serve();
+        let want = 5 - read;
         if let Some(mut batch) = watched.lanes[0]
-            .poll(5 - read, Duration::from_millis(200))
+            .poll(want, Duration::from_millis(200))
             .expect("lane poll")
         {
-            while spate_core::source::PayloadBatch::next_payload(&mut batch).is_some() {
-                read += 1;
-            }
+            read += spate_test::drain_batch(&mut batch, want).len();
         }
         read == 5
     });

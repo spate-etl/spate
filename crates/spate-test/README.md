@@ -67,6 +67,9 @@ call. The feed has no queue and no clock behind it, and its backend key is
   answers something other than `NotReady`, as the pipeline does, and returns
   that answer. A closure runs before each replay, for a test that moves a clock
   or drives a runtime.
+- `drain_batch` collects the payloads of a polled batch and panics once the
+  batch yields more than its poll asked for, so a batch that never ends fails
+  the test before it fills memory.
 
 ## Building inputs
 

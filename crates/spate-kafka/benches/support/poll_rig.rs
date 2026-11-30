@@ -1,6 +1,6 @@
-//! The source rig `poll_wall.rs` measures and `tests/bench_fixtures.rs`
-//! checks: a Kafka source with one lane, against librdkafka's in-process mock
-//! cluster, and the records it is fed.
+//! The source rig `poll_wall.rs` times, `poll_gungraun.rs` counts and
+//! `tests/bench_fixtures.rs` checks: a Kafka source with one lane, against
+//! librdkafka's in-process mock cluster, and the records it is fed.
 //!
 //! Included with `#[path]`. Each includer also declares `mod support` from
 //! `tests/support/mod.rs`.
@@ -21,9 +21,9 @@ pub(crate) const TOPIC: &str = "bench-poll";
 /// Records one drain reads, and one feed produces.
 pub(crate) const RECORDS: usize = 2_048;
 
-/// Drains in one measured region. Pinned, because the records a region reads
-/// are produced before it opens and sit in the cluster and the client until
-/// it drains them.
+/// Drains in one region of `poll_wall.rs`. Pinned, because the records a
+/// region reads are produced before it opens and sit in the cluster and the
+/// client until it drains them.
 pub(crate) const DRAINS: usize = 16;
 
 /// An upper bound on one record's bytes in the cluster's log: a payload

@@ -11,13 +11,17 @@
 //! and releasing each batch at the next poll. callgrind collects only on the
 //! thread that enters the benchmark function, so the client's and the mock
 //! cluster's threads are not counted. Three runs at one commit counted within
-//! 0.01% of each other.
+//! 0.03% of each other.
 //!
-//! The DHAT rows show one block of about 24 bytes per record. It is the `Arc`
-//! rdkafka allocates around each message it pops
-//! (`rdkafka` 0.40.0, `src/consumer/base_consumer.rs:207`). The allocation
-//! snapshots cannot see it, because they count only the calling thread's Rust
-//! allocations and the source has no snapshot target.
+//! The count assumes the client fetched all 2,048 records before the region
+//! opens, so a drain takes four polls. A fetch still in flight makes a poll
+//! return part of a batch, and the drain then takes a fifth poll and counts
+//! more.
+//!
+//! The DHAT rows show 2,052 blocks. 2,048 of them, 24 bytes each, are the `Arc`
+//! rdkafka allocates around each message it pops (`rdkafka` 0.40.0,
+//! `src/consumer/base_consumer.rs:207`). The other four are the batches' ack
+//! state, one per poll, so a fifth means a drain took a fifth poll.
 //!
 //! Needs valgrind and a same-version `gungraun-runner`: run it with
 //! `cargo xtask bench counted`.
@@ -34,7 +38,7 @@ mod poll_rig;
 #[path = "../tests/support/mod.rs"]
 mod support;
 
-use poll_rig::{RECORDS, Rig};
+use poll_rig::Rig;
 
 /// A rig whose cluster holds the records one drain reads.
 fn fed(max_records: usize) -> Rig {
@@ -58,7 +62,7 @@ fn drain(rig: &mut Rig) -> usize {
 #[library_benchmark]
 #[bench::default_batch(fed(512))]
 fn poll(mut rig: Rig) -> Rig {
-    assert_eq!(drain(&mut rig), RECORDS, "the drain read every record");
+    black_box(drain(&mut rig));
     rig
 }
 

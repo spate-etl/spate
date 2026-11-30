@@ -10,18 +10,20 @@
 //! each message for its batch, the batch's ack, `next_payload` for each record,
 //! and releasing each batch at the next poll. callgrind collects only on the
 //! thread that enters the benchmark function, so the client's and the mock
-//! cluster's threads are not counted. Three runs at one commit counted within
-//! 0.03% of each other.
+//! cluster's threads are not counted. Runs at one commit counted within 0.1% of
+//! each other, locally and on both CI architectures.
 //!
 //! The count assumes the client fetched all 2,048 records before the region
 //! opens, so a drain takes four polls. A fetch still in flight makes a poll
 //! return part of a batch, and the drain then takes a fifth poll and counts
 //! more.
 //!
-//! The DHAT rows show 2,052 blocks. 2,048 of them, 24 bytes each, are the `Arc`
-//! rdkafka allocates around each message it pops (`rdkafka` 0.40.0,
-//! `src/consumer/base_consumer.rs:207`). The other four are the batches' ack
-//! state, one per poll, so a fifth means a drain took a fifth poll.
+//! The DHAT rows keep only allocations made under the benchmark function, so
+//! they leave out the other threads too. They show 2,052 blocks. 2,048 of them,
+//! 24 bytes each, are the `Arc` rdkafka allocates around each message it pops
+//! (`rdkafka` 0.40.0, `src/consumer/base_consumer.rs:207`). The other four are
+//! the batches' ack state, one per poll, so a fifth means a drain took a fifth
+//! poll.
 //!
 //! Needs valgrind and a same-version `gungraun-runner`: run it with
 //! `cargo xtask bench counted`.

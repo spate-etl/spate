@@ -39,7 +39,7 @@
 //!
 //! `poll_gungraun.rs` counts the instructions of one drain over the same rig.
 //!
-//! Run:`cargo xtask bench ab --ref main --package spate-kafka --filter poll_`
+//! Run: `cargo xtask bench ab --ref main --package spate-kafka --filter poll_`
 
 use spate_bench::{Suite, bench_main};
 use std::cell::RefCell;

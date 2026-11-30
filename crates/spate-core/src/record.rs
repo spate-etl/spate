@@ -106,7 +106,21 @@ impl<'buf> RawPayload<'buf> {
     /// A payload with no key and no attributes.
     ///
     /// `timestamp_ms` is the event time in milliseconds since the epoch, or
-    /// [`NO_EVENT_TIME_MS`] when the source has none.
+    /// [`NO_EVENT_TIME_MS`] when the source has none. A source outside this
+    /// crate builds its payloads here, as the struct is `#[non_exhaustive]`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use spate_core::record::{PartitionId, RawPayload};
+    ///
+    /// let payload = RawPayload::new(b"order-19", PartitionId(3), 41, 1_700_000_000_000)
+    ///     .with_key(Some(b"customer-7"));
+    /// assert_eq!(payload.offset, 41);
+    /// assert_eq!(payload.timestamp_ms, 1_700_000_000_000);
+    /// assert_eq!(payload.key, Some(&b"customer-7"[..]));
+    /// assert_eq!(payload.attributes.headers().count(), 0);
+    /// ```
     #[inline]
     #[must_use]
     pub fn new(bytes: &'buf [u8], partition: PartitionId, offset: i64, timestamp_ms: i64) -> Self {
@@ -207,8 +221,8 @@ pub trait AttributeSource: Sync + RefUnwindSafe {
     }
 }
 
-/// The attributes of one payload, valid for `'buf`. `Copy`, one pointer
-/// wide, and empty unless the source set them.
+/// The attributes of one payload, valid for `'buf`. `Copy`, two words wide
+/// (a trait object reference), and empty unless the source set them.
 ///
 /// `Debug` shows the header count and whether the topic and object are set,
 /// never their content.

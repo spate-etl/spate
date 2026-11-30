@@ -4049,3 +4049,83 @@ fn not_ready_replay_keeps_attributes() {
     drop(c);
     assert_eq!(ack_rx.try_recv().unwrap().status, AckStatus::Delivered);
 }
+
+/// One payload with a `trace` header and one with none.
+fn traced_and_plain() -> Vec<(Vec<u8>, OwnedAttributes)> {
+    vec![
+        (
+            b"kept".to_vec(),
+            OwnedAttributes::new().with_header(b"trace", Some(b"t-1")),
+        ),
+        (b"dropped".to_vec(), OwnedAttributes::new()),
+    ]
+}
+
+/// `inspect` and `flat_map` read the attributes through a closure, and the
+/// batch is delivered.
+#[test]
+fn attributes_reach_inspect_and_flat_map() {
+    let (queues, mut rxs) = shard_queues(1, 64);
+    let budget = Arc::new(InflightBudget::new());
+    let seen = Arc::new(AtomicUsize::new(0));
+    let seen_in = Arc::clone(&seen);
+    let mut c = chain(WithAttributes(BytesPassthrough))
+        .inspect(move |rec: &Attributed<'_, Vec<u8>>| {
+            if rec.attributes.last("trace").is_some() {
+                seen_in.fetch_add(1, Ordering::Relaxed);
+            }
+        })
+        .flat_map::<Owned<Vec<u8>>, _>(
+            |rec: Attributed<'_, Vec<u8>>, em: &mut Emitter<'_, Owned<Vec<u8>>>| {
+                if let Some(v) = rec.attributes.last("trace").and_then(|h| h.value) {
+                    em.emit(v.to_vec());
+                }
+            },
+        )
+        .sink(
+            VecEncoder,
+            ToZero,
+            ChunkConfig::default(),
+            queues,
+            Arc::clone(&budget),
+        )
+        .build();
+    let bufs = traced_and_plain();
+    let (mut batch, ack_rx) = AttributedBatch::new(&bufs);
+    assert!(matches!(c.push_batch(&mut batch, 0), PushOutcome::Done));
+    assert!(matches!(c.flush(), PushOutcome::Done));
+    assert_eq!(drain_rows(&mut rxs[0]), vec![b"t-1".to_vec()]);
+    assert_eq!(seen.load(Ordering::Relaxed), 1);
+    drop(batch);
+    drop(c);
+    assert_eq!(ack_rx.try_recv().unwrap().status, AckStatus::Delivered);
+}
+
+/// `split().route()` reads the attributes through a closure, and the batch is
+/// delivered.
+#[test]
+fn attributes_reach_split_route() {
+    let bufs = traced_and_plain();
+    let (q, mut rx) = shard_queues(1, 64);
+    let budget = Arc::new(InflightBudget::new());
+    let mut split = chain(WithAttributes(BytesPassthrough)).split(ErrorPolicy::Skip);
+    let branch = split.add::<Owned<Vec<u8>>, _, _>(
+        VecEncoder,
+        ToZero,
+        SplitTarget::new("t".into(), q, Arc::clone(&budget)),
+    );
+    let mut c = split
+        .route(move |rec: Attributed<'_, Vec<u8>>, out| {
+            if let Some(v) = rec.attributes.last("trace").and_then(|h| h.value) {
+                out.emit(branch, v.to_vec());
+            }
+        })
+        .build();
+    let (mut batch, ack_rx) = AttributedBatch::new(&bufs);
+    assert!(matches!(c.push_batch(&mut batch, 0), PushOutcome::Done));
+    assert!(matches!(c.flush(), PushOutcome::Done));
+    assert_eq!(drain_rows(&mut rx[0]), vec![b"t-1".to_vec()]);
+    drop(batch);
+    drop(c);
+    assert_eq!(ack_rx.try_recv().unwrap().status, AckStatus::Delivered);
+}

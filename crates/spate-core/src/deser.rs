@@ -200,6 +200,27 @@ impl<F: RecFamily> RecFamily for AttributedFamily<F> {
 ///
 /// It reports the wrapped deserializer's `component_type`, and passes
 /// metrics, the framing check and every error through unchanged.
+///
+/// # Examples
+///
+/// A chain keeps the records whose payload carried a `traceparent` header,
+/// then maps each one back to its value with a `fn` item.
+///
+/// ```
+/// use spate_core::deser::{Attributed, BytesPassthrough, Owned, WithAttributes};
+///
+/// fn traced(rec: &Attributed<'_, Vec<u8>>) -> bool {
+///     rec.attributes.last("traceparent").is_some()
+/// }
+///
+/// fn value_of(rec: Attributed<'_, Vec<u8>>) -> Vec<u8> {
+///     rec.value
+/// }
+///
+/// let _traced = spate_core::ops::chain(WithAttributes(BytesPassthrough))
+///     .filter(traced)
+///     .map_rec::<Owned<Vec<u8>>, _>(value_of);
+/// ```
 #[derive(Clone, Copy, Debug, Default)]
 pub struct WithAttributes<D>(pub D);
 

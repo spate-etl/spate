@@ -744,11 +744,10 @@ mod tests {
             .poll(max, Duration::from_millis(50))
             .expect("poll must succeed");
         batch.map(|mut b| {
-            let mut out = Vec::new();
-            while let Some(p) = b.next_payload() {
-                out.push((p.offset, p.bytes.to_vec()));
-            }
-            out
+            spate_test::drain_batch(&mut b, max)
+                .into_iter()
+                .map(|p| (p.offset, p.bytes.to_vec()))
+                .collect()
         })
     }
 

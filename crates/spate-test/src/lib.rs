@@ -115,7 +115,8 @@ pub use sink::{
     WriteOutcome, capture_sink, capture_writer, decode_rows,
 };
 pub use source::{
-    DrainBarrierProbe, ScriptedBatch, ScriptedLane, ScriptedSource, SourceScript, scripted_source,
+    DrainBarrierProbe, ScriptedBatch, ScriptedLane, ScriptedSource, SourceScript, drain_batch,
+    scripted_source,
 };
 
 /// Re-export of the framework's byte-passthrough deserializer.

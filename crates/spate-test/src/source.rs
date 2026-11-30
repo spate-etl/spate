@@ -642,11 +642,73 @@ impl<'a> PayloadBatch<'a> for ScriptedBatch<'a> {
     }
 }
 
+/// Every payload of `batch`, from a poll that asked for at most
+/// `max_records`.
+///
+/// # Panics
+///
+/// When the batch yields more than `max_records` payloads. A lane returns no
+/// more than its poll asked for, so a batch that does is a defect, and the
+/// panic stops a batch that never ends before it fills memory.
+pub fn drain_batch<'a, B>(batch: &mut B, max_records: usize) -> Vec<RawPayload<'a>>
+where
+    B: PayloadBatch<'a> + ?Sized,
+{
+    let mut payloads = Vec::new();
+    while let Some(payload) = batch.next_payload() {
+        assert!(
+            payloads.len() < max_records,
+            "the batch yields more than the {max_records} payloads its poll asked for"
+        );
+        payloads.push(payload);
+    }
+    payloads
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use spate_core::checkpoint::Checkpointer;
     use std::time::Instant;
+
+    /// A batch that yields `left` payloads, or never ends when `left` is
+    /// `None`.
+    struct Yields {
+        left: Option<usize>,
+        ack: spate_core::checkpoint::AckRef,
+    }
+
+    impl<'a> PayloadBatch<'a> for Yields {
+        fn next_payload(&mut self) -> Option<RawPayload<'a>> {
+            if let Some(left) = &mut self.left {
+                *left = left.checked_sub(1)?;
+            }
+            Some(crate::raw_payload(b"x"))
+        }
+
+        fn ack(&self) -> &spate_core::checkpoint::AckRef {
+            &self.ack
+        }
+    }
+
+    #[test]
+    fn drain_batch_returns_a_batch_at_its_poll_size() {
+        let mut batch = Yields {
+            left: Some(3),
+            ack: crate::ack_ref(),
+        };
+        assert_eq!(drain_batch(&mut batch, 3).len(), 3);
+    }
+
+    #[test]
+    #[should_panic(expected = "the batch yields more than the 3 payloads its poll asked for")]
+    fn drain_batch_stops_a_batch_past_its_poll_size() {
+        let mut batch = Yields {
+            left: None,
+            ack: crate::ack_ref(),
+        };
+        let _ = drain_batch(&mut batch, 3);
+    }
 
     /// Each blocking call of the source and its handle takes a timeout past
     /// what `Instant` can represent, and returns what is already there.

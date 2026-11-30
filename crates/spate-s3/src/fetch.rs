@@ -3252,7 +3252,7 @@ mod tests {
         use crate::lane_ctx::SplitTracker;
         use crate::offset::Position;
         use spate_core::clock::tokio::SystemClock;
-        use spate_core::source::{PayloadBatch as _, SourceLane as _};
+        use spate_core::source::SourceLane as _;
 
         let flaky = FlakyStore {
             cut_after: plan.cut_after.unwrap_or(0),
@@ -3317,7 +3317,7 @@ mod tests {
                 .expect("the lane polls")
             {
                 Some(mut batch) => {
-                    while let Some(p) = batch.next_payload() {
+                    for p in spate_test::drain_batch(&mut batch, 1024) {
                         out.push((p.offset, p.bytes.to_vec()));
                     }
                 }

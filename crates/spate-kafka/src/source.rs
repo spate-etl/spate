@@ -4544,7 +4544,6 @@ mod tests {
             after: i64,
         ) -> (i64, Vec<i64>) {
             use crate::testutil::raw::{Raw as _, raw_config};
-            use spate_core::source::PayloadBatch as _;
             let producer: rdkafka::producer::BaseProducer = raw_config()
                 .set("bootstrap.servers", cluster.bootstrap_servers())
                 .build()
@@ -4567,7 +4566,7 @@ mod tests {
                     .poll(64, Duration::from_millis(100))
                     .expect("lane poll")
                 {
-                    while let Some(raw) = batch.next_payload() {
+                    for raw in spate_test::drain_batch(&mut batch, 64) {
                         seen.push(raw.offset);
                         if raw.offset > after && first.is_none() {
                             first = Some(raw.offset);
@@ -4600,7 +4599,6 @@ mod tests {
         /// start while it lags resumes at the log start. Regression for #1713.
         #[test]
         fn a_lagging_lane_resumes_at_the_log_start() {
-            use spate_core::source::PayloadBatch as _;
             let cluster = mock_holding(3);
             commit_positions(&cluster, 0);
             // The fetcher stops while one message waits in the partition's queue.
@@ -4617,7 +4615,7 @@ mod tests {
                     .poll(1, Duration::from_millis(100))
                     .expect("lane poll")
                 {
-                    while let Some(raw) = batch.next_payload() {
+                    for raw in spate_test::drain_batch(&mut batch, 1) {
                         seen.push(raw.offset);
                     }
                 }

@@ -143,6 +143,12 @@ impl Rig {
                 Some(mut batch) => {
                     empty = 0;
                     while let Some(payload) = batch.next_payload() {
+                        // Each poll asks for at most what is left, so a batch
+                        // that never ends trips this before it fills memory.
+                        debug_assert!(
+                            read < RECORDS,
+                            "the batch yields more than its poll asked for"
+                        );
                         each(&payload);
                         read += 1;
                     }

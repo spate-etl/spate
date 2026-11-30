@@ -43,7 +43,7 @@
 //! let ack = batch.ack().clone();
 //! let mut out = EmitCollector::new();
 //! let mut deser = TestDeserializer::passthrough();
-//! while let Some(raw) = batch.next_payload() {
+//! for raw in spate_test::drain_batch(&mut batch, 512) {
 //!     deser.deserialize(&raw, &ack, &mut out).unwrap();
 //! }
 //! let mut frame = bytes::BytesMut::new();
@@ -115,7 +115,8 @@ pub use sink::{
     WriteOutcome, capture_sink, capture_writer, decode_rows,
 };
 pub use source::{
-    DrainBarrierProbe, ScriptedBatch, ScriptedLane, ScriptedSource, SourceScript, scripted_source,
+    DrainBarrierProbe, ScriptedBatch, ScriptedLane, ScriptedSource, SourceScript, drain_batch,
+    scripted_source,
 };
 
 /// Re-export of the framework's byte-passthrough deserializer.

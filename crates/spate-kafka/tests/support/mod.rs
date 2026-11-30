@@ -17,8 +17,7 @@ use spate_core::error::{ErrorClass, SourceError};
 use spate_core::metrics::names;
 use spate_core::record::PartitionId;
 use spate_core::source::{
-    DrainBarrier, LaneId, PayloadBatch, Source, SourceCtx, SourceEvent, SourceLane,
-    SourceMetricsCtx,
+    DrainBarrier, LaneId, Source, SourceCtx, SourceEvent, SourceLane, SourceMetricsCtx,
 };
 use spate_kafka::{KafkaSource, KafkaSourceConfig};
 use spate_test::HANG;
@@ -655,17 +654,17 @@ pub(crate) fn recorded_meter(
     (recorder, handle, meter)
 }
 
-/// The offsets of `batch`, none for one that retires offsets, and acknowledges
-/// it by dropping it.
+/// The offsets of `batch` from a poll for `max_records`, none for one that
+/// retires offsets, and acknowledges it by dropping it.
 pub(crate) fn offsets_of(
     batch: Option<<<KafkaSource as Source>::Lane as SourceLane>::Batch<'_>>,
+    max_records: usize,
 ) -> Option<Vec<i64>> {
     batch.map(|mut b| {
-        let mut offsets = Vec::new();
-        while let Some(raw) = b.next_payload() {
-            offsets.push(raw.offset);
-        }
-        offsets
+        spate_test::drain_batch(&mut b, max_records)
+            .iter()
+            .map(|raw| raw.offset)
+            .collect()
     })
 }
 
@@ -741,6 +740,7 @@ impl Watched {
             self.lanes[lane]
                 .poll(64, Duration::from_millis(100))
                 .expect("lane poll"),
+            64,
         )
     }
 
@@ -1094,7 +1094,7 @@ pub(crate) fn drain_lane(
                 .poll(64, Duration::from_millis(500))
                 .expect("lane poll")
             {
-                while let Some(raw) = batch.next_payload() {
+                for raw in spate_test::drain_batch(&mut batch, 64) {
                     got.push((
                         raw.bytes.to_vec(),
                         raw.key.unwrap_or(&[]).to_vec(),

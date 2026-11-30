@@ -458,7 +458,7 @@ pub(crate) fn run_driver<L: SourceLane>(ctx: DriverContext<L>) -> DriverExit {
                             g.issued = g.issued.max(id.seq + 1);
                         }
                     }
-                    let mut counting = CountingBatch::new(&mut batch);
+                    let mut counting = CountingBatch::new(&mut batch, params.max_records);
                     let outcome = drive_batch(
                         chain.as_mut(),
                         &mut counting,
@@ -792,14 +792,17 @@ fn drive_batch(
 /// blocked-batch retries, so the totals are exact.
 struct CountingBatch<'a, 'buf> {
     inner: &'a mut dyn PayloadBatch<'buf>,
+    /// What the poll asked for, which a debug build holds the batch to.
+    max_records: usize,
     records: u64,
     bytes: u64,
 }
 
 impl<'a, 'buf> CountingBatch<'a, 'buf> {
-    fn new(inner: &'a mut dyn PayloadBatch<'buf>) -> Self {
+    fn new(inner: &'a mut dyn PayloadBatch<'buf>, max_records: usize) -> Self {
         CountingBatch {
             inner,
+            max_records,
             records: 0,
             bytes: 0,
         }
@@ -809,6 +812,13 @@ impl<'a, 'buf> CountingBatch<'a, 'buf> {
 impl<'buf> PayloadBatch<'buf> for CountingBatch<'_, 'buf> {
     fn next_payload(&mut self) -> Option<RawPayload<'buf>> {
         let payload = self.inner.next_payload()?;
+        // A batch that never ends would otherwise grow the chain's buffers
+        // until memory runs out, so a test fails here instead.
+        debug_assert!(
+            self.records < self.max_records as u64,
+            "the batch yields more than the {} payloads its poll asked for",
+            self.max_records
+        );
         self.records += 1;
         self.bytes +=
             payload.bytes.len() as u64 + payload.key.map(<[u8]>::len).unwrap_or_default() as u64;
@@ -1096,6 +1106,57 @@ mod tests {
             std::panic::resume_unwind(panic);
         }
         assert_eq!(exit, DriverExit::Completed);
+    }
+
+    /// A batch that yields `left` payloads.
+    struct Yields {
+        left: usize,
+        ack: crate::checkpoint::AckRef,
+    }
+
+    impl<'a> PayloadBatch<'a> for Yields {
+        fn next_payload(&mut self) -> Option<crate::record::RawPayload<'a>> {
+            self.left = self.left.checked_sub(1)?;
+            Some(crate::record::RawPayload {
+                bytes: b"x",
+                key: None,
+                partition: PartitionId(0),
+                offset: 0,
+                timestamp_ms: 0,
+            })
+        }
+
+        fn ack(&self) -> &crate::checkpoint::AckRef {
+            &self.ack
+        }
+    }
+
+    /// Counts the payloads of `batch` through a `CountingBatch` for a poll of
+    /// `max_records`.
+    fn count_through(batch: &mut Yields, max_records: usize) -> u64 {
+        let mut counting = CountingBatch::new(batch, max_records);
+        while counting.next_payload().is_some() {}
+        counting.records
+    }
+
+    #[test]
+    fn a_batch_at_its_poll_size_is_counted_whole() {
+        let mut batch = Yields {
+            left: 3,
+            ack: crate::checkpoint::AckRef::test_pair().0,
+        };
+        assert_eq!(count_through(&mut batch, 3), 3);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "the batch yields more than the 3 payloads its poll asked for")]
+    fn a_batch_past_its_poll_size_panics_in_a_debug_build() {
+        let mut batch = Yields {
+            left: 4,
+            ack: crate::checkpoint::AckRef::test_pair().0,
+        };
+        count_through(&mut batch, 3);
     }
 
     /// A lane whose first `batches` polls each return one payload.

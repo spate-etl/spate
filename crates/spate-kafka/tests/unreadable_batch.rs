@@ -6,7 +6,7 @@ mod support;
 
 use spate_core::checkpoint::Checkpointer;
 use spate_core::error::ErrorClass;
-use spate_core::source::{PayloadBatch, Source, SourceCtx, SourceLane, SourceMetricsCtx};
+use spate_core::source::{Source, SourceCtx, SourceLane, SourceMetricsCtx};
 use spate_kafka::{KafkaSource, KafkaSourceConfig};
 use spate_test::HANG;
 use std::collections::BTreeMap;
@@ -112,7 +112,7 @@ fn an_unreadable_batch_behind_the_fetcher_fails_the_lane() {
             .expect("record 0")
             .expect("a batch");
         let mut offsets = Vec::new();
-        while let Some(raw) = first.next_payload() {
+        for raw in spate_test::drain_batch(&mut first, 64) {
             offsets.push(raw.offset);
         }
         assert_eq!(offsets, [0]);
@@ -126,7 +126,7 @@ fn an_unreadable_batch_behind_the_fetcher_fails_the_lane() {
             Err(other) => panic!("{other}"),
             Ok(batch) => panic!(
                 "delivered past the unreadable batch: {:?}",
-                offsets_of(batch)
+                offsets_of(batch, 64)
             ),
         }
 
@@ -171,13 +171,16 @@ fn an_unreadable_batch_at_the_tail_fails_the_next_poll() {
         wait_for_fetch_queue(&mut source, &handle, "tail", 3.0);
 
         let first = lanes[0].poll(2, Duration::from_secs(10)).expect("record 0");
-        assert_eq!(offsets_of(first), Some(vec![0]));
+        assert_eq!(offsets_of(first, 2), Some(vec![0]));
         match lanes[0].poll(2, Duration::from_secs(10)) {
             Err(e) if e.class() == ErrorClass::Fatal => {
                 assert!(spate_core::error::chain(&e).contains("MagicByte 3"), "{e}");
             }
             Err(other) => panic!("{other}"),
-            Ok(b) => panic!("no error after the unreadable batch: {:?}", offsets_of(b)),
+            Ok(b) => panic!(
+                "no error after the unreadable batch: {:?}",
+                offsets_of(b, 2)
+            ),
         }
     });
 }
@@ -208,7 +211,7 @@ fn an_unknown_codec_first_in_a_poll_names_the_codec() {
             .expect("poll_events");
         match lanes[0].poll(64, Duration::from_millis(200)) {
             Ok(None) => false,
-            Ok(b) => panic!("delivered an unreadable batch: {:?}", offsets_of(b)),
+            Ok(b) => panic!("delivered an unreadable batch: {:?}", offsets_of(b, 64)),
             Err(e) => {
                 assert_eq!(e.class(), ErrorClass::Fatal, "{e}");
                 reason = Some(spate_core::error::chain(&e));
@@ -270,7 +273,7 @@ fn a_record_at_the_top_of_the_offset_range_fails_the_lane() {
                 .poll_events(Duration::from_millis(10))
                 .expect("poll_events");
             match lanes[0].poll(64, Duration::from_millis(100)) {
-                Ok(b) => delivered.extend(offsets_of(b).unwrap_or_default()),
+                Ok(b) => delivered.extend(offsets_of(b, 64).unwrap_or_default()),
                 Err(e) => {
                     assert_eq!(e.class(), ErrorClass::Fatal, "{name}: {e}");
                     reason = Some(spate_core::error::chain(&e));
@@ -328,7 +331,7 @@ fn a_batch_that_fails_its_crc_is_delivered_by_default() {
         let batch = lanes[0]
             .poll(64, Duration::from_millis(100))
             .expect("no check, so no error");
-        delivered.extend(offsets_of(batch).unwrap_or_default());
+        delivered.extend(offsets_of(batch, 64).unwrap_or_default());
         delivered.len() >= 2
     });
     assert_eq!(delivered, [0, 1]);
@@ -387,7 +390,7 @@ fn a_marker_behind_an_unreadable_batch_leaves_the_commit_alone() {
                 .poll_events(Duration::from_millis(10))
                 .expect("poll_events");
             match lanes[0].poll(64, Duration::from_millis(100)) {
-                Ok(b) => delivered.extend(offsets_of(b).unwrap_or_default()),
+                Ok(b) => delivered.extend(offsets_of(b, 64).unwrap_or_default()),
                 Err(e) => {
                     assert_eq!(e.class(), ErrorClass::Fatal, "{name}: {e}");
                     failed = true;
@@ -462,7 +465,7 @@ fn an_error_bars_the_marker_advance() {
             let first = lanes[0]
                 .poll(max_records, Duration::from_secs(10))
                 .expect("record 0");
-            assert_eq!(offsets_of(first), Some(vec![0]));
+            assert_eq!(offsets_of(first, max_records), Some(vec![0]));
             assert!(lanes[0].poll(max_records, Duration::from_secs(10)).is_err());
             cp.drain();
             let settled = cp.take_watermarks();
@@ -471,7 +474,11 @@ fn an_error_bars_the_marker_advance() {
             let after = lanes[0]
                 .poll(max_records, Duration::from_millis(100))
                 .expect("the marker is served");
-            assert_eq!(offsets_of(after), None, "the marker was passed");
+            assert_eq!(
+                offsets_of(after, max_records),
+                None,
+                "the marker was passed"
+            );
             cp.drain();
             assert_eq!(cp.take_watermarks(), [], "the marker was passed");
 
@@ -489,6 +496,7 @@ fn an_error_bars_the_marker_advance() {
                     lanes[0]
                         .poll(max_records, Duration::from_millis(100))
                         .expect("poll"),
+                    max_records,
                 );
                 cp.drain();
                 let moved = cp.take_watermarks();

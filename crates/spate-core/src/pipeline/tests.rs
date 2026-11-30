@@ -8230,3 +8230,32 @@ fn a_failed_report_converts_to_its_fatal_error() {
     let err = report.ok().expect_err("a failed run is an error");
     assert_eq!(err.to_string(), "fatal error in sink: boom");
 }
+
+/// A lane batch past the poll's `max_records` fails the run in a debug build
+/// and commits nothing.
+#[cfg(debug_assertions)]
+#[test]
+fn a_batch_past_its_poll_size_fails_the_pipeline() {
+    let h = start(|shared, log| FakeChain {
+        shared,
+        log,
+        mode: ChainMode::Ok,
+        batches_seen: 0,
+    });
+    // The first batch runs one payload past the poll's 512.
+    assign_one_lane(&h, &[0..513, 513..520]);
+    wait_until(spate_test::HANG, "run to return", || h.join.is_finished());
+    let report = h.join.join().unwrap().unwrap();
+    let ExitState::Failed(failure) = report.state else {
+        panic!("pipeline must fail");
+    };
+    assert!(
+        failure
+            .reason
+            .contains("the batch yields more than the 512 payloads its poll asked for"),
+        "{}",
+        failure.reason
+    );
+    let log = h.shared.lock().unwrap();
+    assert_eq!(log.committed.get(&PartitionId(0)).copied(), None);
+}

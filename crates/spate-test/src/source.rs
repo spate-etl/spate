@@ -671,18 +671,15 @@ mod tests {
     use spate_core::checkpoint::Checkpointer;
     use std::time::Instant;
 
-    /// A batch that yields `left` payloads, or never ends when `left` is
-    /// `None`.
+    /// A batch that yields `left` payloads.
     struct Yields {
-        left: Option<usize>,
+        left: usize,
         ack: spate_core::checkpoint::AckRef,
     }
 
     impl<'a> PayloadBatch<'a> for Yields {
         fn next_payload(&mut self) -> Option<RawPayload<'a>> {
-            if let Some(left) = &mut self.left {
-                *left = left.checked_sub(1)?;
-            }
+            self.left = self.left.checked_sub(1)?;
             Some(crate::raw_payload(b"x"))
         }
 
@@ -694,7 +691,7 @@ mod tests {
     #[test]
     fn drain_batch_returns_a_batch_at_its_poll_size() {
         let mut batch = Yields {
-            left: Some(3),
+            left: 3,
             ack: crate::ack_ref(),
         };
         assert_eq!(drain_batch(&mut batch, 3).len(), 3);
@@ -704,7 +701,7 @@ mod tests {
     #[should_panic(expected = "the batch yields more than the 3 payloads its poll asked for")]
     fn drain_batch_stops_a_batch_past_its_poll_size() {
         let mut batch = Yields {
-            left: None,
+            left: 4,
             ack: crate::ack_ref(),
         };
         let _ = drain_batch(&mut batch, 3);

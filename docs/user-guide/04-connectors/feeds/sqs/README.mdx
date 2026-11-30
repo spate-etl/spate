@@ -136,9 +136,9 @@ credentials.
 
 Inside each call other than a publish, the AWS SDK makes up to three attempts
 before the feed sees an error. A publish makes one attempt, as
-[Message mapping](#message-mapping) describes. The SDK retries SQS's request throttling,
-a 500, 502, 503 or 504 answer, a timeout and a broken connection. KMS
-throttling and the in-flight message limit reach the feed on the first
+[Message mapping](#message-mapping) describes. The SDK retries SQS's request
+throttling, a 500, 502, 503 or 504 answer, a timeout and a broken connection.
+KMS throttling and the in-flight message limit reach the feed on the first
 attempt, and the feed retries them itself.
 
 The wait before an SDK retry is drawn at random up to a step that doubles each

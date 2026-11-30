@@ -351,6 +351,7 @@ mod tests {
             acks: Vec::new(),
         };
         let mut wrapped = WithAttributes(ReportsFlow { answered: None });
+        assert_eq!(wrapped.component_type(), "inner");
         wrapped.deserialize(&raw, &ack, &mut sink).unwrap();
         assert_eq!(wrapped.0.answered, Some(Flow::Blocked));
     }

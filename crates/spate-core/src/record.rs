@@ -489,7 +489,8 @@ mod tests {
         assert_copy::<PartitionId>();
     }
 
-    /// A source with three header slots whose middle one cannot be read.
+    /// A source with three header slots whose middle one cannot be read, and
+    /// which answers for an index past its count.
     struct Gappy;
 
     impl AttributeSource for Gappy {
@@ -505,6 +506,10 @@ mod tests {
                 }),
                 2 => Some(Header {
                     name: b"c",
+                    value: None,
+                }),
+                3 => Some(Header {
+                    name: b"past",
                     value: None,
                 }),
                 _ => None,
@@ -532,6 +537,36 @@ mod tests {
             .with_header(b"a", Some(b"2"))
             .with_header(b"c", Some(b""))
             .with_header(&[0xff, 0xfe], Some(b"x"))
+    }
+
+    /// A source that keeps every default.
+    struct Silent;
+
+    impl AttributeSource for Silent {}
+
+    #[test]
+    fn a_source_reports_nothing_by_default() {
+        assert_eq!(Silent.header_count(), 0);
+        assert_eq!(Silent.header(0), None);
+        assert_eq!(Silent.topic(), None);
+        assert_eq!(Silent.object(), None);
+        let attributes = Attributes::new(&Silent);
+        assert_eq!(attributes.headers().next(), None);
+        assert_eq!(attributes.topic(), None);
+        assert_eq!(attributes.object(), None);
+    }
+
+    #[test]
+    fn headers_count_down_as_they_are_read() {
+        let owned = five_headers();
+        let mut headers = owned.as_attributes().headers();
+        assert_eq!(headers.size_hint(), (0, Some(5)));
+        headers.next();
+        assert_eq!(headers.size_hint(), (0, Some(4)));
+        assert_eq!(format!("{headers:?}"), "Headers { remaining: 4 }");
+        headers.by_ref().for_each(drop);
+        assert_eq!(headers.size_hint(), (0, Some(0)));
+        assert_eq!(headers.next(), None);
     }
 
     #[test]
@@ -584,8 +619,13 @@ mod tests {
     fn headers_skip_none_below_count() {
         let attributes = Attributes::new(&Gappy);
         let headers: Vec<Header<'_>> = attributes.headers().collect();
-        assert_eq!(headers, vec![header(b"a", Some(b"1")), header(b"c", None)]);
+        assert_eq!(
+            headers,
+            vec![header(b"a", Some(b"1")), header(b"c", None)],
+            "no header past the count"
+        );
         assert_eq!(attributes.last("c"), Some(header(b"c", None)));
+        assert_eq!(attributes.last("past"), None);
     }
 
     #[test]

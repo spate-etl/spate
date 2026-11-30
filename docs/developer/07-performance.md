@@ -11,7 +11,7 @@ This page answers one question about a change: did it cost anything?
 Do not allocate on the per-record path.
 The per-record path is the code a connector runs once for every record or message: a deserializer, an encoder, the operator chain, and a sink writer preparing each message of a batch.
 
-**Why:** the [user guide](../user-guide/README.mdx) promises zero per-record allocations on the pipeline threads.
+**Why:** an allocation on the per-record path costs time on every record, on a pipeline thread.
 Hold a sink writer's per-message work to the same rule.
 
 Code that runs once per batch, poll or object may allocate a bounded amount.
@@ -139,7 +139,8 @@ The command runs on Linux x86_64 and aarch64 only, and refuses any other host.
 Each figure is defined in [`spate_test_support::alloc`](repo:test-support/src/alloc.rs).
 The figures leave out allocations that C code makes through `malloc`, as libzstd and librdkafka do.
 They also leave out what a case allocates on any thread other than the one that runs it.
-The counted tier's DHAT rows include both.
+The counted tier's DHAT rows include C allocations made on the case's own thread.
+They leave out other threads too, because gungraun keeps an allocation only when the benchmark function is on its stack.
 
 ### Accept a count that moved
 

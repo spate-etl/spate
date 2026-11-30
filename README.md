@@ -53,8 +53,8 @@ One process runs one pipeline, in four stages. The property each stage holds
 to is stated and numbered in [docs/INVARIANTS.md](docs/INVARIANTS.md).
 
 **Extract** — one consumer per process by default. Partitions fan out across pipeline
-threads as zero-copy lanes, so a record is read from the source buffer and
-never copied on the way in. A thread that cannot keep up has its lanes paused
+threads as lanes. A Kafka lane hands each record to the chain straight from the
+client's buffer, with no copy. A thread that cannot keep up has its lanes paused
 while the controller keeps polling the source; it never blocks on a channel
 send, because a blocked poll loop is how a consumer gets evicted from its group.
 

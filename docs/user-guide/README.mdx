@@ -12,11 +12,12 @@ deserializers. You define the operator graph in code; YAML configures
 connectors and tuning, never the topology.
 
 One process runs one pipeline. CPU work (polling, deserialization, the
-operator chain) runs on dedicated pipeline threads, optionally core-pinned,
-with zero per-record allocations on the hot path; I/O (sink writes, schema
-fetches, the admin server) runs on a small shared tokio runtime. The design
-is Kubernetes-native: scrape-based Prometheus metrics, `/healthz` and
-`/readyz` probes, and drain-on-SIGTERM.
+operator chain) runs on dedicated pipeline threads, optionally core-pinned.
+The operator chain adds no per-record allocations. A source's poll and a
+deserializer can each allocate per record. I/O (sink writes, schema fetches,
+the admin server) runs on a small shared tokio runtime. The design is
+Kubernetes-native: scrape-based Prometheus metrics, `/healthz` and `/readyz`
+probes, and drain-on-SIGTERM.
 
 ## Guarantees at a glance
 

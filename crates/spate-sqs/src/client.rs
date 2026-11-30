@@ -11,7 +11,7 @@ use aws_config::meta::region::{ProvideRegion, RegionProviderChain};
 use aws_config::profile::region::ProfileFileRegionProvider;
 use aws_config::provider_config::ProviderConfig;
 use aws_sdk_sqs::Client;
-use aws_sdk_sqs::config::retry::RetryConfig;
+use aws_sdk_sqs::config::retry::{ReconnectMode, RetryConfig};
 use aws_sdk_sqs::config::timeout::TimeoutConfig;
 use aws_sdk_sqs::config::{BehaviorVersion, Region, SharedCredentialsProvider, SharedHttpClient};
 use aws_smithy_http_client::ConnectorBuilder;
@@ -71,11 +71,16 @@ async fn sdk_queue_with(
         Some(region) => Region::new(region),
         None => chain_region(&http).await?,
     };
-    let mut loader = aws_config::defaults(BehaviorVersion::v2026_01_12())
+    // A retry after a 5xx reconnects, so it can reach another host; this
+    // behavior version would otherwise keep the connection.
+    let retry = RetryConfig::standard()
+        .with_max_attempts(MAX_ATTEMPTS)
+        .with_reconnect_mode(ReconnectMode::ReconnectOnTransientError);
+    let mut loader = aws_config::defaults(BehaviorVersion::v2026_11_17())
         .http_client(http)
         .region(region)
         .timeout_config(timeouts(READ_TIMEOUT, OPERATION_TIMEOUT))
-        .retry_config(RetryConfig::standard().with_max_attempts(MAX_ATTEMPTS));
+        .retry_config(retry);
     if let Some(credentials) = credentials {
         loader = loader.credentials_provider(credentials);
     }

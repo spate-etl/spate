@@ -367,7 +367,15 @@ mod tests {
     use crate::config::tests::{PARTITION_REGIONS, sdk_host};
     use crate::test_stub::{ScriptedCredentials, queue_with, sqs_stub};
     use aws_credential_types::provider::error::CredentialsError;
-    use aws_sdk_sqs::config::{BehaviorVersion, Credentials, Region, SharedCredentialsProvider};
+    use aws_sdk_sqs::config::interceptors::BeforeTransmitInterceptorContextRef;
+    use aws_sdk_sqs::config::retry::{ReconnectMode, RetryConfig};
+    use aws_sdk_sqs::config::timeout::TimeoutConfig;
+    use aws_sdk_sqs::config::{
+        BehaviorVersion, ConfigBag, Credentials, Intercept, Region, RuntimeComponents,
+        SharedCredentialsProvider,
+    };
+    use aws_sdk_sqs::error::BoxError;
+    use aws_smithy_types::retry::RetrySpec;
     use spate_core::tls::{SystemRoots, TlsSection, TrustRoots};
     use spate_test_support::{TestCa, serve_tls, silent_server};
     use std::sync::Arc;
@@ -398,6 +406,93 @@ mod tests {
             tls: TlsSection::default(),
         })
         .await
+    }
+
+    /// Records the retry and timeout settings a call resolves, then stops it
+    /// before anything is sent.
+    #[derive(Debug, Clone, Default)]
+    struct Resolved(Arc<std::sync::Mutex<Option<(RetryConfig, TimeoutConfig)>>>);
+
+    impl Intercept for Resolved {
+        fn name(&self) -> &'static str {
+            "Resolved"
+        }
+
+        fn read_before_transmit(
+            &self,
+            _: &BeforeTransmitInterceptorContextRef<'_>,
+            _: &RuntimeComponents,
+            cfg: &mut ConfigBag,
+        ) -> Result<(), BoxError> {
+            let retry = cfg.load::<RetryConfig>().cloned().expect("a retry config");
+            let timeouts = cfg.load::<TimeoutConfig>().cloned().expect("timeouts");
+            *self.0.lock().unwrap() = Some((retry, timeouts));
+            Err("stopped before sending".into())
+        }
+    }
+
+    impl Resolved {
+        fn take(&self) -> (RetryConfig, TimeoutConfig) {
+            self.0.lock().unwrap().take().expect("the call reached the interceptor")
+        }
+    }
+
+    /// Pins the retry and timeout settings the client resolves: the SDK's
+    /// retry behavior 2.1 with a 50 ms first backoff, three attempts, a
+    /// reconnect after a transient error, and the feed's own timeouts, which
+    /// the SDK's defaults do not replace. `ReceiveMessage` is marked long
+    /// polling and keeps its longer timeouts.
+    #[tokio::test]
+    async fn the_client_resolves_its_retry_and_timeout_settings() {
+        let queue = queue_at("http://127.0.0.1:1").await;
+        let assert_retry = |retry: &RetryConfig| {
+            let spec = retry.retry_spec().expect("a retry spec");
+            assert!(spec.is_at_least(RetrySpec::V2_1), "{retry:?}");
+            assert_eq!(
+                spec.non_throttling_initial_backoff(),
+                Duration::from_millis(50)
+            );
+            assert_eq!(retry.max_attempts(), 3);
+            assert_eq!(
+                retry.reconnect_mode(),
+                ReconnectMode::ReconnectOnTransientError
+            );
+            spec.long_polling()
+        };
+        let assert_timeouts = |timeouts: &TimeoutConfig, read: u64, operation: u64| {
+            assert_eq!(timeouts.connect_timeout(), Some(Duration::from_secs(5)));
+            assert_eq!(timeouts.read_timeout(), Some(Duration::from_secs(read)));
+            assert_eq!(
+                timeouts.operation_timeout(),
+                Some(Duration::from_secs(operation))
+            );
+        };
+
+        let seen = Resolved::default();
+        let _ = queue
+            .client
+            .delete_message_batch()
+            .queue_url(&queue.queue_url)
+            .customize()
+            .config_override(aws_sdk_sqs::config::Builder::default().interceptor(seen.clone()))
+            .send()
+            .await;
+        let (retry, timeouts) = seen.take();
+        assert!(!assert_retry(&retry), "only a receive long-polls");
+        assert_timeouts(&timeouts, 5, 30);
+
+        let seen = Resolved::default();
+        let _ = queue
+            .client
+            .receive_message()
+            .queue_url(&queue.queue_url)
+            .customize()
+            .config_override(queue.receive_timeouts.clone().interceptor(seen.clone()))
+            .send()
+            .await;
+        let (retry, timeouts) = seen.take();
+        assert!(assert_retry(&retry), "a receive long-polls");
+        assert_timeouts(&timeouts, 25, 60);
     }
 
     /// Pins that the client takes its region from the queue URL's host, in

@@ -433,7 +433,11 @@ mod tests {
 
     impl Resolved {
         fn take(&self) -> (RetryConfig, TimeoutConfig) {
-            self.0.lock().unwrap().take().expect("the call reached the interceptor")
+            self.0
+                .lock()
+                .unwrap()
+                .take()
+                .expect("the call reached the interceptor")
         }
     }
 

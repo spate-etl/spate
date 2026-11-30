@@ -394,8 +394,9 @@ impl<S: Source + 'static> PipelineRuntime<S> {
     /// [`StartError::Config`] before the source opens for a zero thread
     /// count, a zero [`RuntimeOptions::max_records`], a current-thread I/O
     /// runtime, a `checkpoint.interval` or `checkpoint.drain_timeout` above
-    /// one day, a configuration the source or the feed refuses, or a chain
-    /// whose deserializer refuses the source's
+    /// one day, a zero `backpressure.max_inflight_bytes` or ratios outside
+    /// `0 < low_ratio < high_ratio <= 1`, a configuration the source or the
+    /// feed refuses, or a chain whose deserializer refuses the source's
     /// [`framing_contract`](crate::source::Source::framing_contract). Each
     /// other [`StartError`] variant for the startup step it names.
     pub fn run(mut self) -> Result<ExitReport, StartError> {
@@ -429,6 +430,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
         }
         self.config.reject_bad_settling_window()?;
         self.config.reject_checkpoint_above_a_day()?;
+        self.config.reject_bad_backpressure()?;
         if let (Some(section), Some((feed, origin))) = (&self.config.feed, &self.feed) {
             let named = section.backend().component_type();
             if feed.component_type() != named {

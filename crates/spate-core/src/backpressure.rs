@@ -174,8 +174,8 @@ impl BackpressureParams {
     /// # Panics
     ///
     /// Panics unless `max_inflight_bytes > 0` and
-    /// `0.0 < low_ratio <= high_ratio <= 1.0`. User-facing validation of the
-    /// same bounds happens at config load.
+    /// `0.0 < low_ratio < high_ratio <= 1.0`. Loading a config and starting a
+    /// pipeline refuse the same values with an error.
     #[must_use]
     pub fn from_budget(
         max_inflight_bytes: usize,
@@ -183,14 +183,10 @@ impl BackpressureParams {
         low_ratio: f64,
         min_pause: Duration,
     ) -> Self {
-        assert!(
-            max_inflight_bytes > 0,
-            "backpressure budget must be non-zero"
-        );
-        assert!(
-            0.0 < low_ratio && low_ratio <= high_ratio && high_ratio <= 1.0,
-            "backpressure ratios must satisfy 0 < low ({low_ratio}) <= high ({high_ratio}) <= 1"
-        );
+        let budget = u64::try_from(max_inflight_bytes).unwrap_or(u64::MAX);
+        if let Err(refusal) = check_budget(budget, high_ratio, low_ratio) {
+            panic!("{refusal}");
+        }
         #[allow(
             clippy::cast_precision_loss,
             clippy::cast_sign_loss,
@@ -203,6 +199,27 @@ impl BackpressureParams {
             min_pause,
         }
     }
+}
+
+/// Check a byte budget and its ratios against the rule every path holds them
+/// to: a non-zero budget and `0 < low_ratio < high_ratio <= 1`. The error is
+/// the refusal's text.
+pub(crate) fn check_budget(
+    max_inflight_bytes: u64,
+    high_ratio: f64,
+    low_ratio: f64,
+) -> Result<(), String> {
+    if max_inflight_bytes == 0 {
+        return Err("backpressure.max_inflight_bytes: must be greater than zero".into());
+    }
+    // Written so a NaN ratio fails it.
+    if !(low_ratio > 0.0 && low_ratio < high_ratio && high_ratio <= 1.0) {
+        return Err(format!(
+            "backpressure ratios must satisfy 0 < `low_ratio` < `high_ratio` <= 1 \
+             (got low_ratio={low_ratio}, high_ratio={high_ratio})"
+        ));
+    }
+    Ok(())
 }
 
 /// A pause or resume decision for the poll loop to apply to its source
@@ -780,9 +797,44 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "non-zero")]
+    #[should_panic(expected = "backpressure ratios")]
+    fn from_budget_rejects_equal_ratios() {
+        let _ = BackpressureParams::from_budget(1000, 0.5, 0.5, MIN_PAUSE);
+    }
+
+    #[test]
+    #[should_panic(expected = "greater than zero")]
     fn from_budget_rejects_zero_budget() {
         let _ = BackpressureParams::from_budget(0, 0.8, 0.5, MIN_PAUSE);
+    }
+
+    /// Pins the bounds of the one budget rule: each end of the ratio range,
+    /// NaN in either ratio, and a zero budget named before bad ratios.
+    #[test]
+    fn check_budget_holds_each_bound() {
+        for (high, low) in [(1.0, 0.5), (0.5, f64::MIN_POSITIVE)] {
+            assert_eq!(check_budget(1, high, low), Ok(()), "high={high} low={low}");
+        }
+        let ratios = |high: f64, low: f64| {
+            format!(
+                "backpressure ratios must satisfy 0 < `low_ratio` < `high_ratio` <= 1 \
+                 (got low_ratio={low}, high_ratio={high})"
+            )
+        };
+        let above_one = 1.0 + f64::EPSILON;
+        for (high, low) in [
+            (0.5, 0.0),
+            (0.5, 0.5),
+            (0.5, 0.8),
+            (above_one, 0.5),
+            (0.8, f64::NAN),
+            (f64::NAN, 0.5),
+        ] {
+            assert_eq!(check_budget(1, high, low), Err(ratios(high, low)));
+        }
+        let zero = Err("backpressure.max_inflight_bytes: must be greater than zero".to_owned());
+        assert_eq!(check_budget(0, 0.8, 0.5), zero);
+        assert_eq!(check_budget(0, 0.5, 0.8), zero);
     }
 
     mod properties {

@@ -36,6 +36,7 @@ url = { workspace = true }
 [dev-dependencies]
 spate-sqs = { path = ".", features = ["testing"] }
 aws-smithy-runtime-api = { workspace = true }
+aws-smithy-types = { workspace = true }
 serde_yaml = { workspace = true }
 spate-json = { workspace = true }
 # `testing`: `S3Source::with_io_clock`, so a bounded job's end check and the

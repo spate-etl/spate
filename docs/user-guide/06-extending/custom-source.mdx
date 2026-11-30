@@ -119,8 +119,8 @@ What an implementation is held to:
   each record that asks. Bounded one-time work for a payload is allowed, such
   as a client parsing a message's headers on first access.
 - **Reads arrive through a shared reference.** `AttributeSource` requires
-  `Sync`, so an implementation that caches what it parsed must be sound when
-  two threads read the same payload.
+  `Sync` and `RefUnwindSafe`, so an implementation that caches what it parsed
+  must be sound when two threads read the same payload.
 - **A header name is bytes.** It need not be UTF-8. A value is `None` for a
   null, which differs from an empty value. `header(index)` returns headers in
   the order the producer wrote them, and `None` for an index at or past

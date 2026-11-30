@@ -11,6 +11,7 @@
 
 use std::fmt;
 use std::ops::Range;
+use std::panic::RefUnwindSafe;
 
 use crate::checkpoint::AckRef;
 
@@ -180,7 +181,9 @@ impl fmt::Debug for Header<'_> {
 ///
 /// A header block the source's client refuses or cannot parse reads as no
 /// headers.
-pub trait AttributeSource: Sync {
+///
+/// `RefUnwindSafe` keeps a payload that carries attributes `UnwindSafe`.
+pub trait AttributeSource: Sync + RefUnwindSafe {
     /// How many headers the payload carries.
     fn header_count(&self) -> usize {
         0
@@ -663,10 +666,10 @@ mod tests {
     }
 
     #[test]
-    fn attributes_are_send_and_sync() {
-        fn assert_send_sync<T: Send + Sync>() {}
-        assert_send_sync::<Attributes<'_>>();
-        assert_send_sync::<RawPayload<'_>>();
-        assert_send_sync::<OwnedAttributes>();
+    fn attributes_keep_the_payload_auto_traits() {
+        fn assert_auto<T: Send + Sync + std::panic::UnwindSafe + RefUnwindSafe>() {}
+        assert_auto::<Attributes<'_>>();
+        assert_auto::<RawPayload<'_>>();
+        assert_auto::<OwnedAttributes>();
     }
 }

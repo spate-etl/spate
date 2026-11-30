@@ -1175,13 +1175,7 @@ mod tests {
             if std::mem::replace(&mut self.taken, true) {
                 return None;
             }
-            Some(crate::record::RawPayload {
-                bytes: b"x",
-                key: None,
-                partition: PartitionId(0),
-                offset: 0,
-                timestamp_ms: 0,
-            })
+            Some(crate::record::RawPayload::new(b"x", PartitionId(0), 0, 0))
         }
 
         fn ack(&self) -> &crate::checkpoint::AckRef {

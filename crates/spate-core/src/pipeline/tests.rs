@@ -7582,13 +7582,7 @@ fn the_fake_holds_the_ack_before_consumed_can_move() {
             self.left -= 1;
             self.held_at_first_payload
                 .get_or_insert_with(|| self.held.lock().unwrap().len());
-            Some(crate::record::RawPayload {
-                bytes: b"x",
-                key: None,
-                partition: PartitionId(0),
-                offset: 0,
-                timestamp_ms: 0,
-            })
+            Some(crate::record::RawPayload::new(b"x", PartitionId(0), 0, 0))
         }
         fn ack(&self) -> &crate::checkpoint::AckRef {
             &self.ack

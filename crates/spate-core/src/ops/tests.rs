@@ -4,11 +4,13 @@ use super::*;
 use crate::backpressure::InflightBudget;
 use crate::checkpoint::{AckMsg, AckRef, AckStatus};
 use crate::config::{ConfigError, SectionPath};
-use crate::deser::{BytesPassthrough, Deserializer, EmitRecord, Owned, RecFamily};
+use crate::deser::{
+    Attributed, BytesPassthrough, Deserializer, EmitRecord, Owned, RecFamily, WithAttributes,
+};
 use crate::error::{DeserError, ErrorPolicy, SinkError};
 use crate::framing::FramingContract;
 use crate::metrics::names;
-use crate::record::{NO_EVENT_TIME_MS, PartitionId, RawPayload, Record};
+use crate::record::{NO_EVENT_TIME_MS, OwnedAttributes, PartitionId, RawPayload, Record};
 use crate::sink::{
     EncodedChunk, FrameCodec, FrameCodecFactory, KeyHashRouter, RecordRouter, RowEncoder,
     ShardQueues, ShardRouter, shard_queues,
@@ -449,13 +451,7 @@ impl<'a> PayloadBatch<'a> for TestBatch<'a> {
         let buf = self.payloads.get(self.idx)?;
         let offset = self.idx as i64;
         self.idx += 1;
-        Some(RawPayload {
-            bytes: buf,
-            key: None,
-            partition: PartitionId(0),
-            offset,
-            timestamp_ms: offset * 10,
-        })
+        Some(RawPayload::new(buf, PartitionId(0), offset, offset * 10))
     }
 
     fn ack(&self) -> &AckRef {
@@ -3900,5 +3896,156 @@ fn a_split_record_reaches_each_branch_it_is_emitted_to() {
     drop(batch);
     assert_eq!(sub_rows, vec![b"both".to_vec()]);
     assert_eq!(key_rows, vec![b"a1".to_vec()]);
+    assert_eq!(ack_rx.try_recv().unwrap().status, AckStatus::Delivered);
+}
+
+// ---- payload attributes ------------------------------------------------------
+
+/// A batch whose payloads each carry their own attributes.
+struct AttributedBatch<'a> {
+    payloads: &'a [(Vec<u8>, OwnedAttributes)],
+    idx: usize,
+    ack: AckRef,
+}
+
+impl<'a> AttributedBatch<'a> {
+    fn new(
+        payloads: &'a [(Vec<u8>, OwnedAttributes)],
+    ) -> (Self, crossbeam_channel::Receiver<AckMsg>) {
+        let (ack, rx) = AckRef::test_pair();
+        (
+            AttributedBatch {
+                payloads,
+                idx: 0,
+                ack,
+            },
+            rx,
+        )
+    }
+}
+
+impl<'a> PayloadBatch<'a> for AttributedBatch<'a> {
+    fn next_payload(&mut self) -> Option<RawPayload<'a>> {
+        let (bytes, attributes) = self.payloads.get(self.idx)?;
+        let offset = self.idx as i64;
+        self.idx += 1;
+        Some(
+            RawPayload::new(bytes, PartitionId(0), offset, offset)
+                .with_attributes(attributes.as_attributes()),
+        )
+    }
+
+    fn ack(&self) -> &AckRef {
+        &self.ack
+    }
+}
+
+fn traced(rec: &Attributed<'_, Vec<u8>>) -> bool {
+    rec.attributes.last("trace").is_some()
+}
+
+fn value_of(rec: Attributed<'_, Vec<u8>>) -> Vec<u8> {
+    rec.value
+}
+
+#[test]
+fn attributes_reach_filter_and_map_rec() {
+    let (queues, mut rxs) = shard_queues(1, 64);
+    let budget = Arc::new(InflightBudget::new());
+    let mut c = chain(WithAttributes(BytesPassthrough))
+        .filter(traced)
+        .map_rec::<Owned<Vec<u8>>, _>(value_of)
+        .map(|mut value: Vec<u8>| {
+            value.push(b'!');
+            value
+        })
+        .sink(
+            VecEncoder,
+            ToZero,
+            ChunkConfig::default(),
+            queues,
+            Arc::clone(&budget),
+        )
+        .build();
+
+    let bufs = vec![
+        (
+            b"kept".to_vec(),
+            OwnedAttributes::new().with_header(b"trace", Some(b"t-1")),
+        ),
+        (b"dropped".to_vec(), OwnedAttributes::new()),
+    ];
+    let (mut batch, ack_rx) = AttributedBatch::new(&bufs);
+    assert!(matches!(c.push_batch(&mut batch, 0), PushOutcome::Done));
+    assert!(matches!(c.flush(), PushOutcome::Done));
+    assert_eq!(drain_rows(&mut rxs[0]), vec![b"kept!".to_vec()]);
+    drop(batch);
+    drop(c);
+    assert_eq!(ack_rx.try_recv().unwrap().status, AckStatus::Delivered);
+}
+
+/// Returns `NotReady` on its first call, then emits the payload's `schema`
+/// header value, or `none` when the payload has no such header.
+struct SchemaFromHeader {
+    not_ready: bool,
+}
+
+impl Deserializer<Owned<Vec<u8>>> for SchemaFromHeader {
+    fn component_type(&self) -> &str {
+        "test"
+    }
+
+    fn deserialize<'buf>(
+        &mut self,
+        raw: &RawPayload<'buf>,
+        ack: &AckRef,
+        out: &mut dyn EmitRecord<'buf, Vec<u8>>,
+    ) -> Result<(), DeserError> {
+        if std::mem::take(&mut self.not_ready) {
+            return Err(DeserError::not_ready("schema fetch in flight"));
+        }
+        let schema = raw
+            .attributes
+            .last("schema")
+            .and_then(|h| h.value)
+            .unwrap_or(b"none");
+        let _ = out.emit(Record {
+            payload: schema.to_vec(),
+            meta: raw.meta(),
+            ack: ack.clone(),
+        });
+        Ok(())
+    }
+}
+
+#[test]
+fn not_ready_replay_keeps_attributes() {
+    let (queues, mut rxs) = shard_queues(1, 64);
+    let budget = Arc::new(InflightBudget::new());
+    let mut c = chain_owned::<Vec<u8>, _>(SchemaFromHeader { not_ready: true })
+        .sink(
+            VecEncoder,
+            ToZero,
+            ChunkConfig::default(),
+            queues,
+            Arc::clone(&budget),
+        )
+        .build();
+
+    let bufs = vec![(
+        b"v".to_vec(),
+        OwnedAttributes::new().with_header(b"schema", Some(b"v7")),
+    )];
+    let (mut batch, ack_rx) = AttributedBatch::new(&bufs);
+    let PushOutcome::Blocked { resume_at, reason } = c.push_batch(&mut batch, 0) else {
+        panic!("expected Blocked while the schema is not ready");
+    };
+    assert_eq!((resume_at, reason), (0, BlockReason::NotReady));
+    // The retry replays the stashed copy of the payload.
+    assert!(matches!(c.push_batch(&mut batch, 0), PushOutcome::Done));
+    assert!(matches!(c.flush(), PushOutcome::Done));
+    assert_eq!(drain_rows(&mut rxs[0]), vec![b"v7".to_vec()]);
+    drop(batch);
+    drop(c);
     assert_eq!(ack_rx.try_recv().unwrap().status, AckStatus::Delivered);
 }

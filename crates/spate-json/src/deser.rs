@@ -553,13 +553,8 @@ mod tests {
             ),
         ];
         for (framing, on_error, bytes, records) in cases {
-            let payload = RawPayload {
-                bytes,
-                key: Some(key),
-                partition: PartitionId(3),
-                offset: 42,
-                timestamp_ms: 1_700_000_000_000,
-            };
+            let payload =
+                RawPayload::new(bytes, PartitionId(3), 42, 1_700_000_000_000).with_key(Some(key));
             let mut d = builder(framing, on_error, false).build_serde::<Ev>();
             let mut out = EmitCollector::new();
             d.deserialize(&payload, &ack_ref(), &mut out).unwrap();
@@ -586,10 +581,7 @@ mod tests {
                     let mut d = builder(framing, on_error, false).build_value();
                     d.attach_metrics(test_metrics(PIPELINE));
                     for bytes in [&b""[..], b"  \n  "] {
-                        let payload = RawPayload {
-                            key: Some(b"user-7"),
-                            ..raw_payload(bytes)
-                        };
+                        let payload = raw_payload(bytes).with_key(Some(b"user-7"));
                         let mut out = EmitCollector::new();
                         d.deserialize(&payload, &ack_ref(), &mut out)
                             .unwrap_or_else(|e| panic!("{framing:?} {on_error:?}: {e}"));

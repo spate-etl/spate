@@ -566,13 +566,7 @@ impl<'a> PayloadBatch<'a> for FakeBatch<'a> {
     fn next_payload(&mut self) -> Option<RawPayload<'a>> {
         let (offset, bytes) = self.payloads.get(self.idx)?;
         self.idx += 1;
-        Some(RawPayload {
-            bytes,
-            key: None,
-            partition: self.partition,
-            offset: *offset,
-            timestamp_ms: *offset,
-        })
+        Some(RawPayload::new(bytes, self.partition, *offset, *offset))
     }
 
     fn ack(&self) -> &crate::checkpoint::AckRef {

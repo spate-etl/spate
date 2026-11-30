@@ -71,4 +71,7 @@ pub use error::{
     SourceError, SourceErrorKind,
 };
 pub use framing::FramingContract;
-pub use record::{Flow, NO_EVENT_TIME_MS, PartitionId, RawPayload, Record, RecordMeta};
+pub use record::{
+    AttributeSource, Attributes, Flow, Header, Headers, NO_EVENT_TIME_MS, OwnedAttributes,
+    PartitionId, RawPayload, Record, RecordMeta,
+};

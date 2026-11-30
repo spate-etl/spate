@@ -62,7 +62,7 @@
 
 use spate_bench::{Suite, bench_main};
 use spate_core::ops::ChunkConfig;
-use spate_core::record::{RawPayload, RecordMeta, stable_key_hash};
+use spate_core::record::{RecordMeta, stable_key_hash};
 use spate_core::sink::{KeyHashRouter, ShardRouter};
 use std::cell::RefCell;
 
@@ -255,13 +255,7 @@ fn suite() -> Suite {
                 built
                     .keys()
                     .iter()
-                    .map(|key| {
-                        RawPayload {
-                            key: Some(key),
-                            ..spate_test::raw_payload(b"")
-                        }
-                        .meta()
-                    })
+                    .map(|key| spate_test::raw_payload(b"").with_key(Some(key)).meta())
                     .collect::<Vec<RecordMeta>>()
             },
             |b, metas| {

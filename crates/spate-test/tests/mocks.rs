@@ -10,7 +10,7 @@ use spate_core::sink::{RowEncoder, SealedBatch, ShardWriter};
 use spate_core::source::{LaneId, PayloadBatch, Source, SourceCtx, SourceEvent, SourceLane};
 use spate_test::{
     EmitCollector, ReplicaTag, ScriptedResult, TestDeserializer, TestEncoder, WriteOutcome,
-    ack_ref, capture_writer, decode_rows, raw_payload, raw_payload_at, record, scripted_source,
+    ack_ref, capture_writer, decode_rows, raw_payload, record, scripted_source,
 };
 use std::time::Duration;
 
@@ -498,10 +498,7 @@ fn decode_rows_panics_on_truncation() {
 #[test]
 fn deserializer_modes() {
     let ack = ack_ref();
-    let raw = RawPayload {
-        timestamp_ms: 5,
-        ..raw_payload_at(b"a,b,,c", 5)
-    };
+    let raw = RawPayload::new(b"a,b,,c", PartitionId(0), 5, 5);
 
     let mut out = EmitCollector::new();
     TestDeserializer::passthrough()

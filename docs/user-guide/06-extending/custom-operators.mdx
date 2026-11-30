@@ -103,6 +103,40 @@ owned-record chains like the one above infer everywhere. The example's
 second chain runs a borrowing family end to end.
 :::
 
+## Read a payload's headers with `WithAttributes`
+
+A source can report what it knows about a payload beyond its bytes: its
+headers, the topic it was read from, or the object it came from. A chain reads
+them by wrapping its deserializer in `WithAttributes`. Each record the
+deserializer emits then reaches the next stage as an `Attributed` record, with
+the payload's attributes beside the decoded value:
+
+```rust file=crates/spate/examples/custom_operator.rs region=attributes
+```
+
+`for_acme` and `value_of` are `fn` items:
+
+```rust file=crates/spate/examples/custom_operator.rs region=attributes_fns
+```
+
+An `Attributed` record borrows the payload, so its family is a borrowing one.
+`filter`, `inspect`, `flat_map` and `split().route()` read the attributes
+directly. `map` and `try_map` are offered again only after a `map_rec` maps
+each record to an owned value, and the sink's router and encoder take that
+value. A stage that needs a header after that point keeps it in the type
+`map_rec` maps to.
+
+A header name is bytes, because a producer can write a name that is not UTF-8.
+A value is `None` when the producer sent a null, which differs from an empty
+value. `headers()` yields every header in the order the producer wrote them,
+repeated names included, and `last(name)` returns the last header with that
+name. A payload whose source reports nothing reads as having no headers, topic
+or object.
+
+The sources shipped with Spate report no attributes. A custom source reports
+them as [Custom sources](custom-source.mdx#report-what-the-source-knows-about-a-payload)
+describes.
+
 ## `Collector` and `StageLifecycle`
 
 The traits underneath the combinators are public in `spate::ops` for advanced

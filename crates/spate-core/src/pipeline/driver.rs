@@ -1117,13 +1117,7 @@ mod tests {
     impl<'a> PayloadBatch<'a> for Yields {
         fn next_payload(&mut self) -> Option<crate::record::RawPayload<'a>> {
             self.left = self.left.checked_sub(1)?;
-            Some(crate::record::RawPayload {
-                bytes: b"x",
-                key: None,
-                partition: PartitionId(0),
-                offset: 0,
-                timestamp_ms: 0,
-            })
+            Some(crate::record::RawPayload::new(b"x", PartitionId(0), 0, 0))
         }
 
         fn ack(&self) -> &crate::checkpoint::AckRef {

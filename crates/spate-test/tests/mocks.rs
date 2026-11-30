@@ -114,12 +114,9 @@ fn max_records_bounds_each_batch() {
 
     let mut seen = Vec::new();
     while let Some(mut batch) = lanes[0].poll(2, Duration::ZERO).unwrap() {
-        let mut n = 0;
-        while let Some(raw) = batch.next_payload() {
+        for raw in spate_test::drain_batch(&mut batch, 2) {
             seen.push(raw.offset);
-            n += 1;
         }
-        assert!(n <= 2, "batch exceeded max_records");
     }
     assert_eq!(seen, vec![0, 1, 2, 3, 4]);
 }

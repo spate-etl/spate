@@ -1102,7 +1102,7 @@ fn a_corrupt_batch_fails_the_lane() {
             .expect("the poll meeting the error delivers what precedes it")
             .expect("a batch");
         let mut offsets = Vec::new();
-        while let Some(raw) = batch.next_payload() {
+        for raw in spate_test::drain_batch(&mut batch, 64) {
             offsets.push(raw.offset);
         }
         drop(batch);
@@ -1157,7 +1157,7 @@ fn a_skipped_v1_message_fails_the_lane() {
         serve_events(&mut source, &mut errors);
         match lane.poll(64, Duration::from_millis(200)) {
             Ok(Some(mut batch)) => {
-                while let Some(raw) = batch.next_payload() {
+                for raw in spate_test::drain_batch(&mut batch, 64) {
                     offsets.push(raw.offset);
                 }
             }
@@ -1227,7 +1227,7 @@ fn a_mid_batch_authorization_failure_fails_the_lane() {
             .expect("the poll meeting the error delivers what precedes it")
             .expect("a batch");
         let mut offsets = Vec::new();
-        while let Some(raw) = batch.next_payload() {
+        for raw in spate_test::drain_batch(&mut batch, 64) {
             offsets.push(raw.offset);
         }
         drop(batch);
@@ -1436,7 +1436,7 @@ impl Driver {
         for lane in &mut self.lanes {
             let partition = lane.partition().0;
             if let Some(mut batch) = lane.poll(64, wait).expect("lane poll") {
-                while let Some(raw) = batch.next_payload() {
+                for raw in spate_test::drain_batch(&mut batch, 64) {
                     read(partition, raw.offset);
                 }
             }
@@ -3855,9 +3855,7 @@ mod latest_start {
         wait_until(HANG, "partition 1's read", || {
             let _ = driver.source.poll_events(Duration::from_millis(10));
             if let Some(mut batch) = lane.poll(64, Duration::from_millis(10)).expect("poll") {
-                while batch.next_payload().is_some() {
-                    read += 1;
-                }
+                read += spate_test::drain_batch(&mut batch, 64).len();
             }
             read >= 2
         });
@@ -4020,7 +4018,7 @@ fn a_message_with_no_timestamp_reports_no_event_time() {
             .poll(64, Duration::from_millis(100))
             .expect("lane poll")
         {
-            while let Some(raw) = batch.next_payload() {
+            for raw in spate_test::drain_batch(&mut batch, 64) {
                 seen.push((raw.offset, raw.timestamp_ms));
             }
         }

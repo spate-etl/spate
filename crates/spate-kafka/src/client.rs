@@ -767,12 +767,13 @@ pub(crate) fn last_header(message: &BorrowedMessage<'_>, name: &CStr) -> Option<
     let mut headers = std::ptr::null_mut();
     let (mut value, mut size) = (std::ptr::null(), 0);
     // SAFETY: `message` keeps its pointer and the header list it lends valid
-    // while it is borrowed, `name` ends in a NUL, and the out pointers are
-    // live locals. A found value is `size` bytes librdkafka owns, copied
-    // before the borrow ends.
+    // while it is borrowed, and librdkafka sets the list whenever it reports
+    // no error. `name` ends in a NUL, and the out pointers are live locals. A
+    // found value is `size` bytes librdkafka owns, copied before the borrow
+    // ends.
     unsafe {
         let code = rdkafka::bindings::rd_kafka_message_headers(message.ptr(), &raw mut headers);
-        if code.is_error() || headers.is_null() {
+        if code.is_error() {
             return None;
         }
         let code = rdkafka::bindings::rd_kafka_header_get_last(

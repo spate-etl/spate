@@ -8242,7 +8242,8 @@ fn a_batch_past_its_poll_size_fails_the_pipeline() {
         mode: ChainMode::Ok,
         batches_seen: 0,
     });
-    assign_one_lane(&h, &[0..513]);
+    // The first batch runs one payload past the poll's 512.
+    assign_one_lane(&h, &[0..513, 513..520]);
     wait_until(spate_test::HANG, "run to return", || h.join.is_finished());
     let report = h.join.join().unwrap().unwrap();
     let ExitState::Failed(failure) = report.state else {

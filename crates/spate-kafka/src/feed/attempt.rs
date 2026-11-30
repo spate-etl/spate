@@ -47,11 +47,19 @@ use spate_core::error::ConnectError;
 use spate_core::error::ErrorClass;
 use spate_core::hash::FastMap;
 use spate_core::task::{ThreadHandle, spawn_thread};
+use std::ffi::CStr;
 use std::num::NonZeroU32;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
+/// The header that carries a retry copy's publish identity, as librdkafka
+/// takes a name.
+pub(crate) const ORIGIN_HEADER_C: &CStr = c"spate.origin";
+
 /// The header that carries a retry copy's publish identity.
-pub(crate) const ORIGIN_HEADER: &str = "spate.origin";
+pub(crate) const ORIGIN_HEADER: &str = match ORIGIN_HEADER_C.to_str() {
+    Ok(name) => name,
+    Err(_) => panic!("the header name is UTF-8"),
+};
 
 /// The key of the gate's fence records, which no identity equals.
 pub(crate) const FENCE_KEY: &str = "spate.fence";
@@ -71,24 +79,20 @@ impl PublishId {
 
     /// The identity a message read from `topic` counts under. A work-topic
     /// message uses its own coordinates whatever its headers say. Any other
-    /// message uses its last `spate.origin` header, or its own coordinates,
-    /// with a WARN, when that header is missing or not an identity.
+    /// message uses `origin`, the value of its last `spate.origin` header, or
+    /// its own coordinates, with a WARN, when that header is missing or not
+    /// an identity.
     pub(crate) fn of_message(
         topic: &str,
         partition: i32,
         offset: i64,
-        headers: &[(String, Option<Vec<u8>>)],
+        origin: Option<&[u8]>,
         topics: &Topics,
     ) -> PublishId {
         let own = PublishId::new(topic, partition, offset);
         if topic == &*topics.work {
             return own;
         }
-        let origin = headers
-            .iter()
-            .rev()
-            .find(|(name, _)| name == ORIGIN_HEADER)
-            .and_then(|(_, value)| value.as_deref());
         if let Some(id) = origin.and_then(PublishId::parse) {
             return id;
         }
@@ -549,10 +553,6 @@ mod tests {
         }
     }
 
-    fn origin(value: &[u8]) -> (String, Option<Vec<u8>>) {
-        (ORIGIN_HEADER.to_owned(), Some(value.to_vec()))
-    }
-
     /// Pins the hash against librdkafka's Java-compatible vectors
     /// (`rdmurmur2.c`), and the partition against the mask and the modulo:
     /// an unmasked hash puts `kafka` on 0, and `abs` of the signed hash puts
@@ -736,45 +736,23 @@ mod tests {
     }
 
     /// Pins which identity a message counts under: a work message its own
-    /// coordinates whatever its headers, a retry copy its last
-    /// `spate.origin` header, and a retry copy with no readable header its
-    /// own coordinates.
+    /// coordinates whatever its origin, a retry copy its origin, and a retry
+    /// copy with no readable origin its own coordinates.
     #[test]
     fn a_work_message_counts_under_its_own_coordinates_and_a_retry_copy_under_its_origin() {
         let topics = topics();
-        let id = |topic: &str, headers: &[(String, Option<Vec<u8>>)]| {
-            PublishId::of_message(topic, 2, 9, headers, &topics).to_string()
+        let id = |topic: &str, origin: Option<&[u8]>| {
+            PublishId::of_message(topic, 2, 9, origin, &topics).to_string()
         };
         assert_eq!(
-            PublishId::of_message("units", 2, 9, &[], &topics).as_bytes(),
+            PublishId::of_message("units", 2, 9, None, &topics).as_bytes(),
             b"units/2/9"
         );
-        assert_eq!(id("units", &[origin(b"units/0/1")]), "units/2/9");
-        assert_eq!(id("units-retry", &[origin(b"units/0/1")]), "units/0/1");
-        assert_eq!(id("units-retry", &[origin(b"units/0/0")]), "units/0/0");
-        assert_eq!(
-            id(
-                "units-retry",
-                &[
-                    origin(b"units/0/1"),
-                    ("other".to_owned(), Some(b"units/5/5".to_vec())),
-                    origin(b"units/3/4"),
-                ]
-            ),
-            "units/3/4"
-        );
-        assert_eq!(
-            id(
-                "units-retry",
-                &[
-                    origin(b"units/0/1"),
-                    ("other".to_owned(), Some(b"units/5/5".to_vec())),
-                ]
-            ),
-            "units/0/1"
-        );
+        assert_eq!(id("units", Some(b"units/0/1")), "units/2/9");
+        assert_eq!(id("units-retry", Some(b"units/0/1")), "units/0/1");
+        assert_eq!(id("units-retry", Some(b"units/0/0")), "units/0/0");
         // Parsed, so the identity is written in one form.
-        assert_eq!(id("units-retry", &[origin(b"units/01/+4")]), "units/1/4");
+        assert_eq!(id("units-retry", Some(b"units/01/+4")), "units/1/4");
         for malformed in [
             &b""[..],
             b"units",
@@ -788,20 +766,13 @@ mod tests {
             b"\xff/0/1",
         ] {
             assert_eq!(
-                id("units-retry", &[origin(malformed)]),
+                id("units-retry", Some(malformed)),
                 "units-retry/2/9",
                 "{}",
                 String::from_utf8_lossy(malformed)
             );
         }
-        assert_eq!(id("units-retry", &[]), "units-retry/2/9");
-        assert_eq!(
-            id(
-                "units-retry",
-                &[origin(b"units/0/1"), (ORIGIN_HEADER.to_owned(), None)]
-            ),
-            "units-retry/2/9"
-        );
+        assert_eq!(id("units-retry", None), "units-retry/2/9");
     }
 
     fn config() -> Trusted {

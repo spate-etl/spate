@@ -76,15 +76,17 @@
 //! ends, and the consumer leaves the group. The next owner of each
 //! partition reads it again from the last commit.
 
-use super::attempt::PublishId;
+use super::attempt::{ORIGIN_HEADER_C, PublishId};
 use super::events::{self, Cause};
 use super::inflight::Point;
 use super::inflight::{Position, Tp};
-use super::write::{self, Destination, Finish, Move, Outgoing, Producer, Tombstone, Write};
+use super::write::{
+    self, Destination, Finish, Move, OutHeaders, Outgoing, Producer, Tombstone, Write,
+};
 use super::{Closing, Core, Gating, LatchOnPanic, State, Topics};
 use crate::client::{
     CLOSE_WAIT, PendingCommit, check_assignment, close_in_background, create_partitions, epoch_of,
-    message_epoch, read_position, send_commit, set_epoch,
+    last_header, message_epoch, read_position, send_commit, set_epoch,
 };
 use crate::context::{Intent, SourceContext};
 #[cfg(test)]
@@ -94,7 +96,7 @@ use crate::epoch::{
 };
 use rdkafka::consumer::{BaseConsumer, Consumer};
 use rdkafka::error::{KafkaError, KafkaResult, RDKafkaErrorCode};
-use rdkafka::message::{BorrowedMessage, Headers, Message};
+use rdkafka::message::{BorrowedHeaders, BorrowedMessage, Message, OwnedHeaders};
 use rdkafka::producer::Producer as _;
 use rdkafka::{Offset, TopicPartitionList};
 use spate_core::error::ErrorClass;
@@ -1309,19 +1311,12 @@ pub(crate) enum Read {
 }
 
 pub(crate) fn read_message(message: &BorrowedMessage<'_>, topics: &Topics) -> Read {
-    let headers: Vec<(String, Option<Vec<u8>>)> = message
-        .headers()
-        .map(|hs| {
-            hs.iter()
-                .map(|h| (h.key.to_owned(), h.value.map(<[u8]>::to_vec)))
-                .collect()
-        })
-        .unwrap_or_default();
     read(
         (message.topic(), message.partition(), message.offset()),
         message.key(),
         message.payload(),
-        headers,
+        last_header(message, ORIGIN_HEADER_C).as_deref(),
+        || message.headers().map(BorrowedHeaders::detach),
         topics,
     )
 }
@@ -1330,13 +1325,15 @@ pub(crate) fn read_message(message: &BorrowedMessage<'_>, topics: &Topics) -> Re
 /// offset in `at`: its key as the id, or its position
 /// `<topic>/<partition>/<offset>` when it has no key, its value as the body,
 /// and the publish identity its attempts count under. Its count comes from
-/// its attempt record, which the gate reads. A message whose key is not
-/// UTF-8 names no unit.
+/// its attempt record, which the gate reads. `origin` is the value of its
+/// last `spate.origin` header. A message whose key is not UTF-8 names no
+/// unit, and `headers` copies its header list for the dead-letter topic.
 pub(crate) fn read(
     at: (&str, i32, i64),
     key: Option<&[u8]>,
     payload: Option<&[u8]>,
-    headers: Vec<(String, Option<Vec<u8>>)>,
+    origin: Option<&[u8]>,
+    headers: impl FnOnce() -> Option<OwnedHeaders>,
     topics: &Topics,
 ) -> Read {
     let (topic, partition, offset) = at;
@@ -1352,13 +1349,14 @@ pub(crate) fn read(
                 partition: None,
                 key: key.map(<[u8]>::to_vec),
                 payload: payload.map(<[u8]>::to_vec),
-                headers,
+                headers: headers()
+                    .map_or_else(|| OutHeaders::Built(Vec::new()), OutHeaders::Received),
             });
         }
     };
     Read::Unit {
         unit: Unit::new(id, payload.unwrap_or_default()),
-        identity: PublishId::of_message(topic, partition, offset, &headers, topics),
+        identity: PublishId::of_message(topic, partition, offset, origin, topics),
     }
 }
 

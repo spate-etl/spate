@@ -5,10 +5,14 @@
 #![allow(dead_code, reason = "each target uses a different subset")]
 
 use rdkafka::admin::{AdminClient, AdminOptions, NewTopic, TopicReplication};
+use rdkafka::bindings::{
+    rd_kafka_header_get_all, rd_kafka_header_get_last, rd_kafka_message_headers,
+};
 use rdkafka::client::{ClientContext, DefaultClientContext};
 use rdkafka::config::RDKafkaLogLevel;
 use rdkafka::consumer::{BaseConsumer, CommitMode, Consumer, ConsumerContext};
-use rdkafka::message::{BorrowedMessage, Header, Headers as _, Message as _, OwnedHeaders};
+use rdkafka::error::IsError as _;
+use rdkafka::message::{BorrowedMessage, Header, Message as _, OwnedHeaders};
 use rdkafka::producer::{BaseProducer, BaseRecord, Producer};
 use rdkafka::types::RDKafkaRespErr;
 use rdkafka::{Offset, TopicPartitionList};
@@ -21,6 +25,7 @@ use spate_core::source::{
 };
 use spate_kafka::{KafkaSource, KafkaSourceConfig, KafkaStoreConfig};
 use spate_test::HANG;
+use std::ffi::CStr;
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -961,30 +966,63 @@ pub(crate) fn read_kept<T>(
 pub(crate) struct Read {
     pub(crate) key: Option<Vec<u8>>,
     pub(crate) payload: Option<Vec<u8>>,
-    pub(crate) headers: Vec<(String, Option<Vec<u8>>)>,
+    /// Each header's name up to its first NUL, and its value.
+    pub(crate) headers: Vec<(Vec<u8>, Option<Vec<u8>>)>,
+    /// How many header names run past a NUL. librdkafka returns no name's
+    /// length, so the count is of names it does not find by the bytes it
+    /// returned.
+    pub(crate) names_past_a_nul: usize,
 }
 
 impl Read {
-    /// A copy of `message`'s key, value and headers.
+    /// A copy of `message`'s key, value and headers. The headers are read
+    /// through librdkafka, since rdkafka's accessors panic on a name that is
+    /// not UTF-8.
     pub(crate) fn of(message: &BorrowedMessage<'_>) -> Read {
-        Read {
+        let mut read = Read {
             key: message.key().map(<[u8]>::to_vec),
             payload: message.payload().map(<[u8]>::to_vec),
-            headers: message
-                .headers()
-                .map(|hs| {
-                    hs.iter()
-                        .map(|h| (h.key.to_owned(), h.value.map(<[u8]>::to_vec)))
-                        .collect()
-                })
-                .unwrap_or_default(),
+            headers: Vec::new(),
+            names_past_a_nul: 0,
+        };
+        let mut list = std::ptr::null_mut();
+        // SAFETY: `message` is live, and the list it lends stays valid while
+        // it is.
+        let code = unsafe { rd_kafka_message_headers(message.ptr(), &raw mut list) };
+        if code.is_error() {
+            return read;
         }
+        for idx in 0.. {
+            let (mut name, mut value, mut size) = (std::ptr::null(), std::ptr::null(), 0);
+            // SAFETY: `list` is the message's list and the out pointers are
+            // live locals.
+            let code = unsafe {
+                rd_kafka_header_get_all(list, idx, &raw mut name, &raw mut value, &raw mut size)
+            };
+            if code.is_error() {
+                break;
+            }
+            let (mut found, mut found_size) = (std::ptr::null(), 0);
+            // SAFETY: librdkafka ends each stored name with a NUL, and a
+            // non-null value is `size` bytes. The lookup compares lengths, so
+            // it misses a name longer than the bytes before its first NUL.
+            unsafe {
+                let value = (!value.is_null())
+                    .then(|| std::slice::from_raw_parts(value.cast::<u8>(), size).to_vec());
+                read.headers
+                    .push((CStr::from_ptr(name).to_bytes().to_vec(), value));
+                let code =
+                    rd_kafka_header_get_last(list, name, &raw mut found, &raw mut found_size);
+                read.names_past_a_nul += usize::from(code.is_error());
+            }
+        }
+        read
     }
 
     pub(crate) fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
-            .find(|(k, _)| k == name)
+            .find(|(k, _)| k == name.as_bytes())
             .and_then(|(_, v)| std::str::from_utf8(v.as_deref()?).ok())
     }
 }

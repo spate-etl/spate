@@ -8,6 +8,7 @@ use super::inflight::Position;
 use super::producer::FeedProducerContext;
 use crate::sink::owned_headers;
 use rdkafka::error::{KafkaError, RDKafkaErrorCode};
+use rdkafka::message::OwnedHeaders;
 use rdkafka::producer::{BaseRecord, ThreadedProducer};
 use spate_core::backoff::{Backoff, DEFAULT_JITTER};
 use spate_core::clock::{Clock, Stopwatch};
@@ -33,6 +34,30 @@ const RESEND_BACKOFF: Backoff = Backoff::new(Duration::from_millis(200), Duratio
 /// The feed's producer.
 pub(crate) type Producer = ThreadedProducer<FeedProducerContext>;
 
+/// The headers of a message to produce.
+#[derive(Debug)]
+pub(crate) enum OutHeaders {
+    /// Headers the feed builds for a unit's copy.
+    Built(Vec<(String, Option<Vec<u8>>)>),
+    /// A received message's list, copied whole.
+    Received(OwnedHeaders),
+}
+
+impl OutHeaders {
+    /// The list for one send. A failed write is sent again, so a received
+    /// list stays in place.
+    pub(crate) fn for_send(&self) -> OwnedHeaders {
+        match self {
+            OutHeaders::Built(headers) => owned_headers(
+                headers
+                    .iter()
+                    .map(|(key, value)| (key.as_str(), value.as_deref())),
+            ),
+            OutHeaders::Received(headers) => headers.clone(),
+        }
+    }
+}
+
 /// A message to produce, kept whole so a failed write can be sent again.
 #[derive(Debug)]
 pub(crate) struct Outgoing {
@@ -42,7 +67,7 @@ pub(crate) struct Outgoing {
     pub(crate) partition: Option<i32>,
     pub(crate) key: Option<Vec<u8>>,
     pub(crate) payload: Option<Vec<u8>>,
-    pub(crate) headers: Vec<(String, Option<Vec<u8>>)>,
+    pub(crate) headers: OutHeaders,
 }
 
 impl Outgoing {
@@ -70,7 +95,7 @@ impl Outgoing {
             partition: None,
             key: Some(unit.id.clone().into_bytes()),
             payload: Some(unit.body.clone()),
-            headers,
+            headers: OutHeaders::Built(headers),
         }
     }
 
@@ -87,7 +112,7 @@ impl Outgoing {
             partition: Some(partition),
             key: Some(key.to_vec()),
             payload: attempts.map(encode),
-            headers: Vec::new(),
+            headers: OutHeaders::Built(Vec::new()),
         }
     }
 }
@@ -359,17 +384,12 @@ pub(crate) fn send(core: &Core, producer: &Producer, write: Box<Write>) {
     // write itself travels as the opaque, so the record borrows copies.
     let (topic, partition, key, payload, headers) = {
         let m = write.message();
-        let headers = owned_headers(
-            m.headers
-                .iter()
-                .map(|(key, value)| (key.as_str(), value.as_deref())),
-        );
         (
             Arc::clone(&m.topic),
             m.partition,
             m.key.clone(),
             m.payload.clone(),
-            headers,
+            m.headers.for_send(),
         )
     };
     let mut record =

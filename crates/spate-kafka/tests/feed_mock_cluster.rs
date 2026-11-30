@@ -25,11 +25,12 @@ use spate_test_s3_feed::{data_dir, recs, sorted, stage, written};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use support::feed::{
-    ATTEMPT, ATTEMPT_PARTITIONS, BoundedJob, DEAD, FeedClock, ON_MOCK, RETRY, WORK, assert_stalled,
-    bounded_section, committed, committed_once, direct, direct_on, exists, feed_yaml,
-    high_watermark, high_watermark_once, hold_open, launch, launch_bounded, launch_customized,
-    launch_on, launch_stopping, list_once, produce_copy, produce_raw, publish, publisher_on_mock,
-    read_attempts, read_depth, read_topic, run_to_exit,
+    ATTEMPT, ATTEMPT_PARTITIONS, BoundedJob, DEAD, FeedClock, ON_MOCK, RETRY, RawHeader, WORK,
+    assert_stalled, bounded_section, committed, committed_once, direct, direct_on, exists,
+    feed_yaml, high_watermark, high_watermark_once, hold_open, launch, launch_bounded,
+    launch_customized, launch_on, launch_stopping, list_once, produce_copy, produce_raw,
+    produce_with_headers, publish, publisher_on_mock, read_attempts, read_depth, read_topic,
+    run_to_exit,
 };
 use support::{
     Marker, MockKafka, RawBatch, corrupt_batch, produce_batch, try_produce_batch, write_marker,
@@ -491,6 +492,154 @@ fn a_message_with_no_unit_goes_to_the_dead_letter_topic_at_once() {
     .expect("the wait ends on a read");
     assert_eq!(high_watermark(&brokers, RETRY), 0, "nothing was retried");
     assert!(worker.feed.receive(8).unwrap().is_empty());
+}
+
+/// A header name no UTF-8 decoder accepts.
+const NOT_UTF8: &[u8] = &[0xff, 0xfe];
+
+/// The keys of the first `n` attempt counts written, in offset order within
+/// each partition.
+fn counted_under(brokers: &str, n: usize) -> Vec<String> {
+    let mut keys: Vec<_> = read_attempts(brokers, ATTEMPT_PARTITIONS, n)
+        .into_iter()
+        .filter_map(|(_, key, count)| count.map(|_| key))
+        .collect();
+    keys.sort();
+    keys
+}
+
+/// Pins that a message with no unit reaches the dead-letter topic with its
+/// headers as sent: a name that is not UTF-8, a name with a NUL inside it, a
+/// null value and an empty one, in order.
+#[test]
+fn a_message_with_no_unit_keeps_its_headers_as_sent() {
+    let cluster = cluster(1);
+    let brokers = cluster.bootstrap_servers();
+    let group = spate_test::unique_name("no-unit-headers");
+    let sent: Vec<RawHeader<'_>> = vec![
+        (NOT_UTF8, Some(b"v")),
+        (b"n", None),
+        (b"e", Some(b"")),
+        (b"a\0b", Some(b"w")),
+    ];
+    produce_with_headers(
+        &brokers,
+        WORK,
+        &[(Some(NOT_UTF8), Some(b"not utf-8"), sent)],
+    );
+    let _worker = direct(&feed_yaml(&brokers, &group, "", ""));
+
+    let dead = read_topic(&brokers, DEAD, 1);
+    assert_eq!(dead[0].key.as_deref(), Some(NOT_UTF8));
+    assert_eq!(dead[0].payload.as_deref(), Some(&b"not utf-8"[..]));
+    assert_eq!(
+        dead[0].headers,
+        [
+            (NOT_UTF8.to_vec(), Some(b"v".to_vec())),
+            (b"n".to_vec(), None),
+            (b"e".to_vec(), Some(Vec::new())),
+            (b"a".to_vec(), Some(b"w".to_vec())),
+        ]
+    );
+    assert_eq!(dead[0].names_past_a_nul, 1, "`a\\0b` is kept whole");
+    wait_for_value(
+        HANG,
+        "its offset is committed",
+        || committed_once(&brokers, &group, WORK),
+        |read| *read == Ok(Some(1)),
+    )
+    .expect("the wait ends on a read");
+}
+
+/// Pins that a retry-topic message is read as its unit past a header whose
+/// name is not UTF-8, and counts under the `spate.origin` that follows it.
+#[test]
+fn a_retried_unit_is_read_past_a_header_name_that_is_not_utf8() {
+    let cluster = cluster(1);
+    let brokers = cluster.bootstrap_servers();
+    let group = spate_test::unique_name("retry-header-name");
+    produce_with_headers(
+        &brokers,
+        RETRY,
+        &[(
+            Some(b"day-1"),
+            Some(b"body"),
+            vec![
+                (NOT_UTF8, Some(b"v")),
+                (b"spate.origin", Some(b"units/0/0")),
+            ],
+        )],
+    );
+    let worker = direct(&feed_yaml(&brokers, &group, "", ""));
+
+    let delivery = worker.take("the retried unit");
+    assert_eq!(delivery.unit, Unit::new("day-1", b"body".to_vec()));
+    assert_eq!(counted_under(&brokers, 1), ["units/0/0"]);
+}
+
+/// Pins which header gives a retry-topic message its identity: the last one
+/// named `spate.origin`, byte for byte. A null value, no such header, and a
+/// longer name that starts with it each leave the message under its own
+/// position.
+#[test]
+fn a_retried_unit_counts_under_its_last_origin_header() {
+    let cluster = cluster(1);
+    let brokers = cluster.bootstrap_servers();
+    let group = spate_test::unique_name("retry-origin");
+    let message = |headers: Vec<RawHeader<'static>>| (None::<&[u8]>, Some(&b"body"[..]), headers);
+    produce_with_headers(
+        &brokers,
+        RETRY,
+        &[
+            message(vec![
+                (b"spate.origin", Some(b"units/0/7")),
+                (b"spate.origin", Some(b"units/0/8")),
+            ]),
+            message(vec![
+                (b"spate.origin", Some(b"units/0/9")),
+                (b"spate.origin", None),
+            ]),
+            message(vec![(b"x", Some(b"y"))]),
+            message(vec![(b"spate.origin\0x", Some(b"units/0/5"))]),
+        ],
+    );
+    let worker = direct(&feed_yaml(&brokers, &group, "", ""));
+
+    for what in ["the first", "the second", "the third", "the fourth"] {
+        let delivery = worker.take(what);
+        worker.feed.acknowledge(delivery.receipt).unwrap();
+    }
+    assert_eq!(
+        counted_under(&brokers, 4),
+        [
+            "units-retry/0/1",
+            "units-retry/0/2",
+            "units-retry/0/3",
+            "units/0/8"
+        ]
+    );
+}
+
+/// Pins that a message whose header block librdkafka cannot parse is read
+/// as its unit, with no origin: the record declares one header more than
+/// librdkafka accepts.
+#[test]
+fn a_header_block_that_does_not_parse_reads_as_no_headers() {
+    let cluster = cluster(1);
+    let brokers = cluster.bootstrap_servers();
+    let group = spate_test::unique_name("header-block");
+    let batch = RawBatch {
+        key: Some(b"u"),
+        value: b"body",
+        header_count: Some(100_001),
+        ..RawBatch::default()
+    };
+    assert_eq!(produce_batch(&brokers, RETRY, 0, &batch.encode()), 0);
+    let worker = direct(&feed_yaml(&brokers, &group, "", ""));
+
+    let delivery = worker.take("the unit");
+    assert_eq!(delivery.unit, Unit::new("u", b"body".to_vec()));
+    assert_eq!(counted_under(&brokers, 1), ["units-retry/0/0"]);
 }
 
 /// Pins that a feed the runtime attaches counts its confirmed attempt, retry

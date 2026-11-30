@@ -17,14 +17,15 @@ use super::gate::admission;
 use super::inflight::{Tp, offsets};
 use super::producer::FeedProducerHooks;
 use super::write::{
-    self, Attempt, DELIVERIES_HEADER, Destination, Failure, Finish, Move, Outgoing, Tombstone,
-    Write, WriteClass, classify_write, route,
+    self, Attempt, DELIVERIES_HEADER, Destination, Failure, Finish, Move, OutHeaders, Outgoing,
+    Tombstone, Write, WriteClass, classify_write, route,
 };
 use super::{Core, Gating, KafkaFeed, KafkaFeedPublisher, Ready};
 use crate::testutil::raw::raw_config;
 use crate::testutil::{assert_returns, returns_within};
 use rdkafka::Offset;
 use rdkafka::error::{KafkaError, RDKafkaErrorCode as C};
+use rdkafka::message::{Header, Headers as _, OwnedHeaders};
 use spate_core::backoff::{Backoff, DEFAULT_JITTER};
 use spate_core::clock::SyncClock;
 use spate_core::clock::TestClock;
@@ -81,7 +82,7 @@ fn cap(n: u32) -> NonZeroU32 {
 
 /// The publish identity of the work message at `offset` of partition 0.
 fn identity(core: &Core, offset: i64) -> PublishId {
-    PublishId::of_message("units", 0, offset, &[], &core.topics)
+    PublishId::of_message("units", 0, offset, None, &core.topics)
 }
 
 fn attempt_partition(core: &Core, identity: &PublishId) -> i32 {
@@ -123,6 +124,29 @@ fn a_unit_fails_to_the_dead_letter_topic_from_the_cap() {
     }
 }
 
+/// The headers the feed built for `message`.
+fn built(message: &Outgoing) -> &[(String, Option<Vec<u8>>)] {
+    match &message.headers {
+        OutHeaders::Built(headers) => headers,
+        other @ OutHeaders::Received(_) => panic!("{other:?}"),
+    }
+}
+
+/// Pins that a received list is sent whole on every send, since a failed
+/// write is sent again from the same message.
+#[test]
+fn a_received_header_list_is_sent_whole_on_each_send() {
+    let list = (0..2).fold(OwnedHeaders::new(), |list, _| {
+        list.insert(Header {
+            key: "h",
+            value: Some(b"v"),
+        })
+    });
+    let headers = OutHeaders::Received(list);
+    assert_eq!(headers.for_send().count(), 2);
+    assert_eq!(headers.for_send().count(), 2);
+}
+
 /// Pins what a message names: a UTF-8 key, the empty key included, is the
 /// unit's id and the value its body, a message with no key takes its own
 /// position as its id, and its attempts count under its publish identity: a
@@ -136,18 +160,15 @@ fn a_message_names_a_unit_by_its_key() {
         Read::Unit { unit, identity } => (unit, identity.to_string()),
         other => panic!("{other:?}"),
     };
-    let origin = || {
-        vec![
-            ("other".to_owned(), Some(b"9".to_vec())),
-            ("spate.origin".to_owned(), Some(b"units/3/4".to_vec())),
-        ]
-    };
+    let origin = Some(&b"units/3/4"[..]);
+    let none = || None;
     assert_eq!(
         unit_of(read(
             ("units-retry", 0, 7),
             Some(b"day-1"),
             Some(b"body"),
-            origin(),
+            origin,
+            none,
             topics,
         )),
         (Unit::new("day-1", b"body".to_vec()), "units/3/4".to_owned())
@@ -156,7 +177,8 @@ fn a_message_names_a_unit_by_its_key() {
         ("units", 1, 5),
         Some(b"empty"),
         None,
-        Vec::new(),
+        None,
+        none,
         topics,
     ));
     assert!(unit.body.is_empty());
@@ -166,14 +188,21 @@ fn a_message_names_a_unit_by_its_key() {
             ("units", 1, 6),
             Some(b""),
             Some(b"raw"),
-            Vec::new(),
+            None,
+            none,
             topics
         )),
         (Unit::new("", b"raw".to_vec()), "units/1/6".to_owned())
     );
-    let keyless = vec![("h".to_owned(), None)];
     assert_eq!(
-        unit_of(read(("units", 2, 9), None, Some(b"raw"), keyless, topics)),
+        unit_of(read(
+            ("units", 2, 9),
+            None,
+            Some(b"raw"),
+            origin,
+            none,
+            topics
+        )),
         (
             Unit::new("units/2/9", b"raw".to_vec()),
             "units/2/9".to_owned()
@@ -184,7 +213,8 @@ fn a_message_names_a_unit_by_its_key() {
             ("units-retry", 0, 7),
             None,
             Some(b"raw"),
-            origin(),
+            origin,
+            none,
             topics
         )),
         (
@@ -197,7 +227,8 @@ fn a_message_names_a_unit_by_its_key() {
             ("units-retry", 0, 7),
             None,
             Some(b"raw"),
-            Vec::new(),
+            None,
+            none,
             topics
         )),
         (
@@ -205,16 +236,22 @@ fn a_message_names_a_unit_by_its_key() {
             "units-retry/0/7".to_owned()
         )
     );
-    let (unit, identity) = unit_of(read(("units", 0, 3), None, None, Vec::new(), topics));
+    let (unit, identity) = unit_of(read(("units", 0, 3), None, None, None, none, topics));
     assert_eq!(unit, Unit::new("units/0/3", Vec::new()));
     assert_eq!(identity, "units/0/3");
     let key = Some(&[0xff, 0xfe][..]);
-    let headers = vec![("h".to_owned(), None)];
+    let received = || {
+        Some(OwnedHeaders::new().insert(Header {
+            key: "h",
+            value: None::<&[u8]>,
+        }))
+    };
     match read(
         ("units-retry", 0, 1),
         key,
         Some(b"raw"),
-        headers.clone(),
+        origin,
+        received,
         topics,
     ) {
         Read::NoUnit(out) => {
@@ -222,8 +259,22 @@ fn a_message_names_a_unit_by_its_key() {
             assert_eq!(out.partition, None);
             assert_eq!(out.key.as_deref(), key);
             assert_eq!(out.payload.as_deref(), Some(&b"raw"[..]));
-            assert_eq!(out.headers, headers);
+            let OutHeaders::Received(headers) = &out.headers else {
+                panic!("{:?}", out.headers)
+            };
+            assert_eq!(headers.count(), 1);
+            assert_eq!(
+                headers.get(0),
+                Header {
+                    key: "h",
+                    value: None
+                }
+            );
         }
+        other => panic!("{other:?}"),
+    }
+    match read(("units", 0, 2), key, None, None, none, topics) {
+        Read::NoUnit(out) => assert!(built(&out).is_empty()),
         other => panic!("{other:?}"),
     }
 }
@@ -695,12 +746,12 @@ fn a_unit_is_written_with_its_count() {
     let first = Outgoing::unit(Arc::from("units"), &unit, 0, None);
     assert_eq!(first.key.as_deref(), Some(&b"day-1"[..]));
     assert_eq!(first.payload.as_deref(), Some(&b"body"[..]));
-    assert!(first.headers.is_empty());
+    assert!(built(&first).is_empty());
     let origin = identity(&core(10), 7);
     let retried = Outgoing::unit(Arc::from("units-retry"), &unit, 3, Some(&origin));
     assert_eq!(
-        retried.headers,
-        vec![
+        built(&retried),
+        [
             (DELIVERIES_HEADER.to_owned(), Some(b"3".to_vec())),
             ("spate.origin".to_owned(), Some(b"units/0/7".to_vec())),
         ]
@@ -1265,15 +1316,11 @@ fn a_unit_is_admitted_below_the_cap_and_dead_lettered_at_it() {
             assert_eq!(moving.finish, Finish::Tombstone(at_id.clone()));
             assert_eq!(&*moving.message.topic, "units-dead");
             assert!(
-                moving
-                    .message
-                    .headers
+                built(&moving.message)
                     .contains(&("spate.origin".to_owned(), Some(at_id.as_bytes().to_vec())))
             );
             assert!(
-                moving
-                    .message
-                    .headers
+                built(&moving.message)
                     .contains(&(DELIVERIES_HEADER.to_owned(), Some(b"3".to_vec()))),
                 "the copy carries the recorded count"
             );
@@ -8566,7 +8613,7 @@ mod cluster {
             partition: Some(0),
             key: Some(b"units/0/0".to_vec()),
             payload: None,
-            headers: Vec::new(),
+            headers: write::OutHeaders::Built(Vec::new()),
         };
         write::send(
             &core,

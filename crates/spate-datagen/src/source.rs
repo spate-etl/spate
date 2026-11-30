@@ -348,11 +348,7 @@ mod tests {
     /// Events one poll releases, or `None` when the gate holds it.
     fn released(lane: &mut DatagenLane, max_records: usize) -> Option<usize> {
         let mut batch = lane.poll(max_records, Duration::ZERO).unwrap()?;
-        let mut count = 0;
-        while batch.next_payload().is_some() {
-            count += 1;
-        }
-        Some(count)
+        Some(spate_test::drain_batch(&mut batch, max_records).len())
     }
 
     /// Drain a lane to exhaustion, returning every payload it produced as
@@ -364,7 +360,7 @@ mod tests {
             let Some(mut batch) = lane.poll(max_records, POLL).unwrap() else {
                 break;
             };
-            while let Some(payload) = batch.next_payload() {
+            for payload in spate_test::drain_batch(&mut batch, max_records) {
                 out.push((
                     payload.offset,
                     String::from_utf8(payload.key.expect("keyed").to_vec()).unwrap(),
@@ -420,9 +416,7 @@ mod tests {
         let mut released = 0;
         for lane in &mut lanes {
             while let Some(mut batch) = lane.poll(4, POLL).unwrap() {
-                while batch.next_payload().is_some() {
-                    released += 1;
-                }
+                released += spate_test::drain_batch(&mut batch, 4).len();
                 if released % 10 == 0 {
                     break;
                 }
@@ -587,9 +581,7 @@ mod tests {
         let mut released = 0;
         while let Some(mut batch) = lanes[0].poll(8, POLL).unwrap() {
             let before = released;
-            while batch.next_payload().is_some() {
-                released += 1;
-            }
+            released += spate_test::drain_batch(&mut batch, 8).len();
             // An empty batch would keep this loop polling forever.
             assert!(released > before, "an empty batch after {released} events");
         }

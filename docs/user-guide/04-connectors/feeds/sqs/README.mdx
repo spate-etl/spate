@@ -134,6 +134,23 @@ retried at 400 or 403, and so are a 5xx answer, a 400 with no error code,
 any other 4xx answer such as a 408 or 429, a timeout and a failure to load
 credentials.
 
+Inside each call, the AWS SDK makes up to three attempts before the feed sees
+an error. It retries throttling, a 500, 502, 503 or 504 answer, a timeout and
+a broken connection. The wait before a retry is drawn at random up to a step
+that doubles each time, starting at 1 second after throttling and at 50
+milliseconds after any other error. When the server answers with an
+`x-amz-retry-after` header, the SDK waits as long as the header asks, held to
+at most 5 seconds above that step.
+
+The SDK's retries draw on a quota that every SQS client in the process shares
+for one region. A retry after throttling costs less of the quota than any
+other retry. Once the quota is spent, the SDK returns the error at once, and
+the feed retries the call itself as each section below describes. A receive
+that fails this way returns only after the wait its retry would have taken.
+
+A retry after a 500, 502, 503 or 504 answer opens a new connection, so the
+retry can reach another host.
+
 ## Startup checks
 
 The operator creates the queue and its dead-letter queue. Spate creates neither.

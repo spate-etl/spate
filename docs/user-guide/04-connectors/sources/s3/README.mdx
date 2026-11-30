@@ -1101,6 +1101,10 @@ A different object layout needs a different `RecordFramer`, either a custom one
 or another format's framer, given to the constructor in place of
 `JsonLinesFramer`. No fork is required.
 
+Framing runs on the pipeline thread and allocates per record.
+`RecordFramer::pop` returns each record as a `Vec<u8>` of its own, so every
+record costs at least one allocation before it reaches the deserializer.
+
 A framer takes part in [byte ranges](#large-objects-and-byte-ranges)
 through `RecordFramer::resync_delimiter`. Returning `Some(byte)` declares that
 a record starts after every occurrence of that byte, which `JsonLinesFramer`

@@ -357,6 +357,10 @@ tombstones
 liveness never depends on the controller, because every lane poll resets
 `max.poll.interval.ms`.
 
+A lane poll allocates once for each message it hands out, on the pipeline
+thread. The `rdkafka` client wraps each message it takes off the queue in a
+24-byte `Arc`. The payload and the key stay in librdkafka's buffers.
+
 ## Backpressure: pause and resume
 
 When the in-flight budget crosses its high watermark, or a shard queue rejects

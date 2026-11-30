@@ -85,6 +85,10 @@ name = "prepare_alloc"
 harness = false
 
 [[bench]]
+name = "poll_gungraun"
+harness = false
+
+[[bench]]
 name = "poll_wall"
 harness = false
 

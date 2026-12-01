@@ -3,10 +3,10 @@
 //! readers of committed offsets and of the retry, dead-letter and attempt
 //! topics.
 
-use super::{Read, Take, from_start, read_kept};
+use super::{Read, Take, from_start, owned_headers, read_kept};
 use rdkafka::Offset;
 use rdkafka::consumer::BaseConsumer;
-use rdkafka::message::{Header, Message, OwnedHeaders};
+use rdkafka::message::Message;
 use rdkafka::producer::{BaseProducer, BaseRecord, Producer};
 use spate_core::clock::TestClock;
 use spate_core::clock::tokio::TestClock as IoTestClock;
@@ -415,15 +415,12 @@ pub(crate) fn open_transaction_with(
 /// headers as read.
 pub(crate) fn produce_copy(brokers: &str, topic: &str, message: &Read) {
     let producer = spate_test_support::producer(brokers).expect("producer");
-    let headers = message
-        .headers
-        .iter()
-        .fold(OwnedHeaders::new(), |headers, (key, value)| {
-            headers.insert(Header {
-                key,
-                value: value.as_deref(),
-            })
-        });
+    let headers = owned_headers(
+        message
+            .headers
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_deref())),
+    );
     let mut record = BaseRecord::<[u8], [u8]>::to(topic)
         .partition(0)
         .headers(headers);

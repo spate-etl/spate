@@ -1,10 +1,21 @@
 //! Instruction counts for the Kafka source's lane poll (gungraun).
 //!
-//! One case over `support/poll_rig.rs`, the rig `poll_wall.rs` times: a
+//! Two cases over `support/poll_rig.rs`, the rig `poll_wall.rs` times: a
 //! `KafkaSource` with one lane against librdkafka's in-process mock cluster.
 //! The `#[bench]` argument opens the source, waits for the assignment and
 //! produces 2,048 records, outside the collected region. The region drains
 //! them, up to 512 per poll, the `RuntimeOptions` default.
+//!
+//! - `default_batch`: records with a payload and a key.
+//! - `headers`: the same records, each carrying the rig's four `HEADERS`, so
+//!   the cost of headers is counted apart from the plain shape.
+//!
+//! The drain reads each payload's bytes, headers and topic through
+//! `poll_rig::Tally`, so a source that reports headers and a topic is counted
+//! reading them.
+//!
+//! The two cases count the same while the Kafka source reports no headers,
+//! because librdkafka parses a message's headers only when they are read.
 //!
 //! The region holds the lane's poll: librdkafka's queue pops, the lane holding
 //! each message for its batch, the batch's ack, `next_payload` for each record,
@@ -19,11 +30,11 @@
 //! more.
 //!
 //! The DHAT rows keep only allocations made under the benchmark function, so
-//! they leave out the other threads too. They show 2,052 blocks. 2,048 of them,
-//! 24 bytes each, are the `Arc` rdkafka allocates around each message it pops
-//! (`rdkafka` 0.40.0, `src/consumer/base_consumer.rs:207`). The other four are
-//! the batches' ack state, one per poll, so a fifth means a drain took a fifth
-//! poll.
+//! they leave out the other threads too. Both cases show 2,052 blocks. 2,048
+//! of them, 24 bytes each, are the `Arc` rdkafka allocates around each message
+//! it pops (`rdkafka` 0.40.0, `src/consumer/base_consumer.rs:207`). The other
+//! four are the batches' ack state, one per poll, so a fifth means a drain took
+//! a fifth poll.
 //!
 //! Needs valgrind and a same-version `gungraun-runner`: run it with
 //! `cargo xtask bench counted`.
@@ -40,29 +51,29 @@ mod poll_rig;
 #[path = "../tests/support/mod.rs"]
 mod support;
 
-use poll_rig::Rig;
+use poll_rig::{Rig, Shape, Tally};
 
-/// A rig whose cluster holds the records one drain reads.
-fn fed(max_records: usize) -> Rig {
-    let (rig, _read) = Rig::new(max_records);
+/// A rig whose cluster holds the records one drain reads, each in `shape`.
+fn fed(shape: Shape, max_records: usize) -> Rig {
+    let (rig, _read) = Rig::new(max_records, shape);
     rig.feed();
     rig
 }
 
-/// The measured work: one drain, summing the payload bytes so each payload is
-/// read.
+/// The measured work: one drain, reading each payload through [`Tally`].
 #[inline(never)]
 fn drain(rig: &mut Rig) -> usize {
-    let mut bytes = 0usize;
-    let read = rig.drain(|payload| bytes += payload.bytes.len());
-    black_box(bytes);
+    let mut tally = Tally::default();
+    let read = rig.drain(|payload| tally.add(payload));
+    black_box(tally);
     read
 }
 
 // The rig is returned so the lane, the source and the cluster drop outside the
 // collected region.
 #[library_benchmark]
-#[bench::default_batch(fed(512))]
+#[bench::default_batch(fed(Shape::Plain, 512))]
+#[bench::headers(fed(Shape::Headers, 512))]
 fn poll(mut rig: Rig) -> Rig {
     black_box(drain(&mut rig));
     rig

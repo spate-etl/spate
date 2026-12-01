@@ -44,19 +44,20 @@
 use spate_bench::{Suite, bench_main};
 use std::cell::RefCell;
 
+#[expect(dead_code, reason = "only the plain shape is timed")]
 #[path = "support/poll_rig.rs"]
 mod poll_rig;
 #[path = "../tests/support/mod.rs"]
 mod support;
 
-use poll_rig::{DRAINS, RECORDS, Rig};
+use poll_rig::{DRAINS, RECORDS, Rig, Tally};
 
 fn case(suite: Suite, id: &str, max_records: usize) -> Suite {
     suite
         .case(
             id,
             move |corpus, _seed| {
-                let (rig, read) = Rig::new(max_records);
+                let (rig, read) = Rig::new(max_records, poll_rig::Shape::Plain);
                 for (payload, key, _offset) in &read {
                     corpus.absorb("payload", payload);
                     corpus.absorb("key", key);
@@ -73,11 +74,9 @@ fn case(suite: Suite, id: &str, max_records: usize) -> Suite {
                         rig.feed();
                     },
                     |()| {
-                        let mut bytes = 0usize;
-                        let read = rig
-                            .borrow_mut()
-                            .drain(|payload| bytes += payload.bytes.len());
-                        (read, bytes)
+                        let mut tally = Tally::default();
+                        let read = rig.borrow_mut().drain(|payload| tally.add(payload));
+                        (read, tally)
                     },
                 );
             },

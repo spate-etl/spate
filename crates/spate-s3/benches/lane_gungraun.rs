@@ -17,8 +17,8 @@
 //! not counted.
 //!
 //! Runs at one commit count the same, instruction for instruction, since
-//! nothing in the region waits on another thread. The DHAT rows show 2,085
-//! blocks for `one_object` and 2,833 for `small_objects`.
+//! nothing in the region waits on another thread. The DHAT rows show 2,086
+//! blocks for `one_object` and 2,838 for `small_objects`.
 //!
 //! Needs valgrind and a same-version `gungraun-runner`: run it with
 //! `cargo xtask bench counted`.

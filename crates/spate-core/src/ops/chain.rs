@@ -20,7 +20,7 @@ use crate::deser::{Deserializer, EmitRecord, RecFamily};
 use crate::error::{DeserErrorKind, ErrorPolicy, FatalError};
 use crate::framing::FramingContract;
 use crate::metrics::{DeserMetrics, OperatorMetrics};
-use crate::record::{Flow, RawPayload, Record, RecordMeta};
+use crate::record::{Flow, OwnedAttributes, RawPayload, Record, RecordMeta};
 use crate::source::PayloadBatch;
 use crate::telemetry::RateLimit;
 use std::marker::PhantomData;
@@ -512,6 +512,7 @@ struct PendingPayload {
     partition: crate::record::PartitionId,
     offset: i64,
     timestamp_ms: i64,
+    attributes: OwnedAttributes,
 }
 
 impl PendingPayload {
@@ -522,17 +523,14 @@ impl PendingPayload {
             partition: raw.partition,
             offset: raw.offset,
             timestamp_ms: raw.timestamp_ms,
+            attributes: OwnedAttributes::from(raw.attributes),
         }
     }
 
     fn as_raw(&self) -> RawPayload<'_> {
-        RawPayload {
-            bytes: &self.bytes,
-            key: self.key.as_deref(),
-            partition: self.partition,
-            offset: self.offset,
-            timestamp_ms: self.timestamp_ms,
-        }
+        RawPayload::new(&self.bytes, self.partition, self.offset, self.timestamp_ms)
+            .with_key(self.key.as_deref())
+            .with_attributes(self.attributes.as_attributes())
     }
 }
 

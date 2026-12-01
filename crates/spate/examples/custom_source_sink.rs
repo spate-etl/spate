@@ -77,13 +77,12 @@ impl<'a> PayloadBatch<'a> for CounterBatch<'a> {
         let bytes = self.payloads.get(self.idx)?;
         let offset = self.base_offset + self.idx as i64;
         self.idx += 1;
-        Some(RawPayload {
+        Some(RawPayload::new(
             bytes,
-            key: None,
-            partition: self.partition,
+            self.partition,
             offset,
-            timestamp_ms: NO_EVENT_TIME_MS,
-        })
+            NO_EVENT_TIME_MS,
+        ))
     }
 
     fn ack(&self) -> &AckRef {

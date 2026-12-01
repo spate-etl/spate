@@ -34,13 +34,7 @@ pub fn record<T>(payload: T) -> Record<T> {
 /// A keyless payload over `bytes` at partition 0, offset 0, timestamp 0.
 #[must_use]
 pub fn raw_payload(bytes: &[u8]) -> RawPayload<'_> {
-    RawPayload {
-        bytes,
-        key: None,
-        partition: PartitionId(0),
-        offset: 0,
-        timestamp_ms: 0,
-    }
+    raw_payload_at(bytes, 0)
 }
 
 /// A keyless payload over `bytes` at partition 0 and `offset`, timestamp 0.
@@ -48,10 +42,7 @@ pub fn raw_payload(bytes: &[u8]) -> RawPayload<'_> {
 /// For a test that checks the offset reaches each record the payload yields.
 #[must_use]
 pub fn raw_payload_at(bytes: &[u8], offset: i64) -> RawPayload<'_> {
-    RawPayload {
-        offset,
-        ..raw_payload(bytes)
-    }
+    RawPayload::new(bytes, PartitionId(0), offset, 0)
 }
 
 /// A component config of type `component_type`, with `yaml` as its body.

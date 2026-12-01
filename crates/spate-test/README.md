@@ -77,6 +77,9 @@ call. The feed has no queue and no clock behind it, and its backend key is
   raw payload. Both carry zeroed metadata.
 - `raw_payload_at` builds the same raw payload at a given offset, for a test
   that checks the offset reaches each record.
+- A payload's key and attributes are set with `with_key` and
+  `with_attributes`. `spate_core::record::OwnedAttributes` builds attributes
+  for a test: `raw_payload(bytes).with_attributes(owned.as_attributes())`.
 - `confluent_frame` writes a payload in the Confluent wire format: the magic
   byte, the schema id big-endian, then the payload, as a schema-registry
   serializer writes it.

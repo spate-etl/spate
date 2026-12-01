@@ -1,0 +1,7 @@
+**Breaking:** **A raw payload carries its source's attributes, and is built with a constructor** (`spate-core`, `spate`)
+
+`RawPayload` has an `attributes` field: the payload's headers, the topic it was read from, and the object it came from, read through `Attributes::headers`, `Attributes::last`, `Attributes::topic` and `Attributes::object`. A header name is bytes, and a value is `None` for a null. A source reports attributes by implementing `AttributeSource`, whose methods all default to none, and setting them with `RawPayload::with_attributes`. `OwnedAttributes` builds attributes for a test and keeps a copy past a batch. The sources shipped with Spate report no attributes.
+
+`RawPayload` is `#[non_exhaustive]`. Code outside `spate-core` can no longer build one with a struct literal. Build it with `RawPayload::new(bytes, partition, offset, timestamp_ms)`, then `with_key` and `with_attributes`. A field of an existing payload can still be read and assigned.
+
+`spate_core::deser::WithAttributes` wraps a deserializer so each record it emits carries its payload's attributes, as `Attributed { attributes, value }`, for the operators after it. That record borrows the payload, so a chain over it offers `map_rec` and `try_map_rec`, and `map` and `try_map` return after a `map_rec` maps each record to an owned value. A deserializer that returns `NotReady` replays its payload with the attributes it was polled with.

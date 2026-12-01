@@ -305,13 +305,15 @@ impl<'a> PayloadBatch<'a> for DatagenBatch<'a> {
     fn next_payload(&mut self) -> Option<RawPayload<'a>> {
         let item = self.items.get(self.next)?;
         self.next += 1;
-        Some(RawPayload {
-            bytes: &self.arena[item.value.clone()],
-            key: Some(&self.arena[item.key.clone()]),
-            partition: self.partition,
-            offset: item.offset,
-            timestamp_ms: item.timestamp_ms,
-        })
+        Some(
+            RawPayload::new(
+                &self.arena[item.value.clone()],
+                self.partition,
+                item.offset,
+                item.timestamp_ms,
+            )
+            .with_key(Some(&self.arena[item.key.clone()])),
+        )
     }
 
     fn ack(&self) -> &AckRef {

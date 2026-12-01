@@ -283,13 +283,7 @@ struct ScriptedBatch<'a> {
 impl<'a> PayloadBatch<'a> for ScriptedBatch<'a> {
     fn next_payload(&mut self) -> Option<RawPayload<'a>> {
         self.left = self.left.checked_sub(1)?;
-        Some(RawPayload {
-            bytes: PAYLOAD,
-            key: None,
-            partition: self.partition,
-            offset: 0,
-            timestamp_ms: 0,
-        })
+        Some(RawPayload::new(PAYLOAD, self.partition, 0, 0))
     }
 
     fn ack(&self) -> &AckRef {

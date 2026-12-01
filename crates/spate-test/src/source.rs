@@ -628,13 +628,10 @@ impl<'a> PayloadBatch<'a> for ScriptedBatch<'a> {
     fn next_payload(&mut self) -> Option<RawPayload<'a>> {
         let item = self.items.get(self.next)?;
         self.next += 1;
-        Some(RawPayload {
-            bytes: &item.bytes,
-            key: item.key.as_deref(),
-            partition: self.partition,
-            offset: item.offset,
-            timestamp_ms: item.timestamp_ms,
-        })
+        Some(
+            RawPayload::new(&item.bytes, self.partition, item.offset, item.timestamp_ms)
+                .with_key(item.key.as_deref()),
+        )
     }
 
     fn ack(&self) -> &spate_core::checkpoint::AckRef {

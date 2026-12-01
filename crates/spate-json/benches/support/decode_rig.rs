@@ -82,10 +82,7 @@ pub(crate) struct Rig<D> {
 /// Takes the rig's fields rather than the rig, so the caller can hold the
 /// payload while it borrows the deserializer and the sink mutably.
 pub(crate) fn raw_payload<'a>(bytes: &'a [u8], key: Option<&'a [u8]>) -> RawPayload<'a> {
-    RawPayload {
-        key,
-        ..spate_test::raw_payload_at(bytes, 1)
-    }
+    spate_test::raw_payload_at(bytes, 1).with_key(key)
 }
 
 /// The key a keyed case carries: 36 bytes, a UUID in text form.

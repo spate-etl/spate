@@ -19,7 +19,7 @@
 //! claims are what this file checks.
 
 use spate_core::ops::ChunkConfig;
-use spate_core::record::{RawPayload, stable_key_hash};
+use spate_core::record::stable_key_hash;
 use spate_core::sink::{KeyHashRouter, ShardRouter};
 use spate_test_support::pin;
 use std::collections::BTreeSet;
@@ -92,11 +92,7 @@ fn expected_transitions(profile: Profile) -> usize {
 /// The `RecordMeta` a payload with this key would carry, which is where the
 /// key is hashed on the production path.
 fn meta_for(key: Option<&[u8]>) -> spate_core::record::RecordMeta {
-    RawPayload {
-        key,
-        ..spate_test::raw_payload(b"")
-    }
-    .meta()
+    spate_test::raw_payload(b"").with_key(key).meta()
 }
 
 // ---------------------------------------------------------------------------

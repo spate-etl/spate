@@ -88,6 +88,14 @@ Records go out through the emitter rather than back through a return value, so
 a payload that contains a thousand records does not allocate a collection to
 hand them over.
 
+A deserializer sees the payload's attributes as `raw.attributes`, valid for
+`'buf` like its bytes. A deserializer that needs a header to decode, such as a
+schema id, reads it there. Wrapping a deserializer in `WithAttributes` hands
+the attributes to the operators after it, beside each record, as
+[Custom operators](custom-operators.mdx#read-a-payloads-headers-with-withattributes)
+shows. When a deserializer returns `NotReady`, the chain keeps an owned copy of
+the payload, its attributes included, and replays that copy.
+
 Two methods label the deserializer's metrics. A chain built with
 `with_metrics` reads `component_type` for its deserializer stage and passes the
 deserializer a `Meter` through `attach_metrics`.

@@ -7,9 +7,9 @@
 //! `StageLifecycle` traits in [`spate::ops`] are public for advanced stages,
 //! but closures are the intended API.)
 //!
-//! Two chains are driven here: one over owned records, where bare closures
-//! infer everywhere, and one over records that borrow the source buffer,
-//! which the `map_rec` tier handles.
+//! Three chains are driven here: one over owned records, where bare closures
+//! infer everywhere, one over records that borrow the source buffer, which
+//! the `map_rec` tier handles, and one that filters on a payload's headers.
 //!
 //! This example drives a chain by hand (poll a batch, push it through,
 //! flush), which is what a pipeline thread does in production. It bypasses
@@ -31,13 +31,13 @@
 
 use spate::backpressure::InflightBudget;
 use spate::checkpoint::{AckRef, Checkpointer};
-use spate::deser::{Deserializer, EmitRecord, Owned, RecFamily};
+use spate::deser::{Attributed, Deserializer, EmitRecord, Owned, RecFamily, WithAttributes};
 use spate::error::{DeserError, ErrorPolicy};
 use spate::hash::QualitySet;
 use spate::ops::{ChunkConfig, PushOutcome, chain_owned};
-use spate::record::{PartitionId, RawPayload, Record};
+use spate::record::{OwnedAttributes, PartitionId, RawPayload, Record};
 use spate::sink::{KeyHashRouter, shard_queues};
-use spate::source::{LaneId, Source, SourceCtx, SourceEvent, SourceLane};
+use spate::source::{LaneId, PayloadBatch, Source, SourceCtx, SourceEvent, SourceLane};
 use spate_test::{TestDeserializer, TestEncoder, scripted_source};
 use std::sync::Arc;
 use std::time::Duration;
@@ -99,6 +99,43 @@ impl Deserializer<OrderHeaderF> for OrderHeaderDeser {
 fn billing_key(order: OrderHeader<'_>) -> Vec<u8> {
     format!("{}/{}", order.customer_id, order.order_id).into_bytes()
 }
+
+// ─── Payload attributes ─────────────────────────────────────────────────
+
+/// Sets each payload's attributes, as a source whose client reports headers
+/// does. The scripted source this example polls reports none.
+struct WithHeaders<'a, B> {
+    batch: B,
+    headers: &'a [OwnedAttributes],
+    next: usize,
+}
+
+impl<'a, B: PayloadBatch<'a>> PayloadBatch<'a> for WithHeaders<'a, B> {
+    fn next_payload(&mut self) -> Option<RawPayload<'a>> {
+        let payload = self.batch.next_payload()?;
+        let headers = self.headers.get(self.next)?;
+        self.next += 1;
+        Some(payload.with_attributes(headers.as_attributes()))
+    }
+
+    fn ack(&self) -> &AckRef {
+        self.batch.ack()
+    }
+}
+
+// ANCHOR: attributes_fns
+/// Keeps a record whose payload carried the header `tenant: acme`. A
+/// producer can repeat a header, and `last` reads the last one it wrote.
+fn for_acme(rec: &Attributed<'_, Vec<u8>>) -> bool {
+    rec.attributes.last("tenant").and_then(|h| h.value) == Some(&b"acme"[..])
+}
+
+/// Drops the attributes once the filter has read them, so the stages after it
+/// and the sink see the plain value.
+fn value_of(rec: Attributed<'_, Vec<u8>>) -> Vec<u8> {
+    rec.value
+}
+// ANCHOR_END: attributes_fns
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     spate::telemetry::init(spate::telemetry::LogFormat::Pretty, "info");
@@ -252,9 +289,66 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("billing keys off borrowed records: {billed:?}");
     assert_eq!(billed, ["cust-2/o-17", "cust-3/o-18"]);
 
+    // ─── Reading a payload's headers ────────────────────────────────────
+    //
+    // `WithAttributes` wraps the deserializer, so each record carries the
+    // headers of the payload it came from. That family borrows the payload,
+    // so `map_rec` with a `fn` item maps each record back to its value before
+    // `map` and the sink.
+    let (tenant_queues, mut tenant_receivers) = shard_queues(1, 16);
+    let tenant_budget = Arc::new(InflightBudget::new());
+    // ANCHOR: attributes
+    let mut tenants = spate::ops::chain(WithAttributes(TestDeserializer::passthrough()))
+        .filter(for_acme)
+        .map_rec::<Owned<Vec<u8>>, _>(value_of)
+        .map(|order: Vec<u8>| order.to_ascii_uppercase())
+        .sink(
+            TestEncoder,
+            KeyHashRouter,
+            ChunkConfig::default(),
+            tenant_queues,
+            tenant_budget,
+        )
+        .build();
+    // ANCHOR_END: attributes
+
+    let headers = [
+        OwnedAttributes::new().with_header(b"tenant", Some(b"acme")),
+        OwnedAttributes::new().with_header(b"tenant", Some(b"globex")),
+        OwnedAttributes::new(),
+    ];
+    for payload in ["o-19", "o-20", "o-21"] {
+        handle.push(p0, None, payload.as_bytes());
+    }
+    let mut batch = WithHeaders {
+        batch: lanes[0]
+            .poll(64, Duration::from_millis(200))?
+            .expect("orders queued"),
+        headers: &headers,
+        next: 0,
+    };
+    assert!(matches!(
+        tenants.push_batch(&mut batch, 0),
+        PushOutcome::Done
+    ));
+    drop(batch);
+    assert!(matches!(tenants.flush(), PushOutcome::Done));
+
+    let mut acme = Vec::new();
+    while let Ok(chunk) = tenant_receivers[0].try_recv() {
+        acme.extend(
+            spate_test::decode_rows(&chunk.frame)
+                .into_iter()
+                .map(|r| String::from_utf8_lossy(&r).into_owned()),
+        );
+    }
+    println!("orders with the acme tenant header: {acme:?}");
+    assert_eq!(acme, ["O-19"]);
+
     // The checkpoint side saw everything resolve (drops included).
     drop(chain); // releases the acks parked in received-but-undropped chunks
     drop(orders);
+    drop(tenants);
     cp.drain();
     println!("committable watermarks: {:?}", cp.take_watermarks());
     Ok(())

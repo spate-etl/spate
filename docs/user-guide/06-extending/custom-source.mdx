@@ -87,6 +87,10 @@ all sharing the batch lifetime:
 ```rust file=crates/spate/examples/custom_source_sink.rs region=batch
 ```
 
+`RawPayload` is `#[non_exhaustive]`, so a source builds one with
+`RawPayload::new(bytes, partition, offset, timestamp_ms)`, as the batch above
+does, and adds a key with `with_key`.
+
 `RawPayload.key` feeds the sink's shard routing hash. Populate it if your
 source has message keys.
 
@@ -96,6 +100,34 @@ the epoch. A source with no event time for a payload reports
 batch in which no record has an event time from ingest. Any other value is
 read as an event time, so a source must not report a counter such as its
 offset there.
+
+### Report what the source knows about a payload
+
+`RawPayload.attributes` carries what the source knows about a payload beyond
+its bytes and position: its headers, the topic it was read from, or the object
+it came from. A source reports them by implementing `AttributeSource` on a
+type the batch lends for `'buf`, and passing
+`Attributes::new(&that_value)` to `with_attributes`. Every method defaults to
+none, so a source implements only what it has. Operators read the attributes
+through `WithAttributes`, as
+[Custom operators](custom-operators.mdx#read-a-payloads-headers-with-withattributes)
+shows.
+
+What an implementation is held to:
+
+- **A read does no I/O and never blocks.** It runs on the pipeline thread for
+  each record that asks. Bounded one-time work for a payload is allowed, such
+  as a client parsing a message's headers on first access.
+- **Reads arrive through a shared reference.** `AttributeSource` requires
+  `Sync` and `RefUnwindSafe`, so an implementation that caches what it parsed
+  must be sound when two threads read the same payload.
+- **A header name is bytes.** It need not be UTF-8. A value is `None` for a
+  null, which differs from an empty value. `header(index)` returns headers in
+  the order the producer wrote them, and `None` for an index at or past
+  `header_count`.
+- **A header block the client refuses or cannot parse reads as no headers.**
+  The payload is still delivered, and a deserializer that needs a header
+  handles its absence through its error policy.
 
 ## The control plane: `Source`
 

@@ -625,13 +625,12 @@ impl<'a> PayloadBatch<'a> for S3Batch<'a> {
     fn next_payload(&mut self) -> Option<RawPayload<'a>> {
         let rec = self.records.get(self.idx)?;
         self.idx += 1;
-        Some(RawPayload {
-            bytes: &rec.bytes,
-            key: None,
-            partition: self.partition,
-            offset: rec.offset,
-            timestamp_ms: rec.event_time_ms,
-        })
+        Some(RawPayload::new(
+            &rec.bytes,
+            self.partition,
+            rec.offset,
+            rec.event_time_ms,
+        ))
     }
 
     fn ack(&self) -> &AckRef {

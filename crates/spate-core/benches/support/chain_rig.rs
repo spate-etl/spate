@@ -193,10 +193,7 @@ impl<'a> PayloadBatch<'a> for TestBatch<'a> {
         let key = self.corpus.keys.get(self.idx).map(Vec::as_slice);
         let offset = self.idx as i64;
         self.idx += 1;
-        Some(RawPayload {
-            key,
-            ..spate_test::raw_payload_at(buf, offset)
-        })
+        Some(spate_test::raw_payload_at(buf, offset).with_key(key))
     }
     fn ack(&self) -> &AckRef {
         &self.ack
@@ -390,11 +387,7 @@ fn assert_encodes_to(corpus: &Corpus) {
 fn assert_spreads(corpus: &Corpus, shards: usize) {
     let mut hit = vec![false; shards];
     for key in &corpus.keys {
-        let meta = RawPayload {
-            key: Some(key),
-            ..spate_test::raw_payload(b"")
-        }
-        .meta();
+        let meta = spate_test::raw_payload(b"").with_key(Some(key)).meta();
         hit[KeyHashRouter.route(&meta, shards)] = true;
     }
     assert!(

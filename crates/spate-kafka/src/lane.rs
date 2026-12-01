@@ -424,13 +424,15 @@ impl<'a> PayloadBatch<'a> for KafkaBatch<'a> {
     fn next_payload(&mut self) -> Option<RawPayload<'a>> {
         let msg = self.msgs.get(self.idx)?;
         self.idx += 1;
-        Some(RawPayload {
-            bytes: msg.payload().unwrap_or(&[]),
-            key: msg.key(),
-            partition: self.partition,
-            offset: msg.offset(),
-            timestamp_ms: msg.timestamp().to_millis().unwrap_or(NO_EVENT_TIME_MS),
-        })
+        Some(
+            RawPayload::new(
+                msg.payload().unwrap_or(&[]),
+                self.partition,
+                msg.offset(),
+                msg.timestamp().to_millis().unwrap_or(NO_EVENT_TIME_MS),
+            )
+            .with_key(msg.key()),
+        )
     }
 
     fn ack(&self) -> &AckRef {

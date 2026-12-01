@@ -14,7 +14,7 @@ use crate::error::DeserError;
 #[cfg(not(loom))]
 use crate::framing::FramingContract;
 use crate::metrics::Meter;
-use crate::record::{Flow, RawPayload, Record};
+use crate::record::{Attributes, Flow, RawPayload, Record};
 
 /// Maps a payload-buffer lifetime to the deserialized record type.
 ///
@@ -173,10 +173,105 @@ impl Deserializer<Owned<Vec<u8>>> for BytesPassthrough {
     }
 }
 
+/// A record and the attributes of the payload it came from, emitted by
+/// [`WithAttributes`].
+#[derive(Debug)]
+pub struct Attributed<'buf, T> {
+    /// The payload's headers, topic and object.
+    pub attributes: Attributes<'buf>,
+    /// The record the wrapped deserializer emitted.
+    pub value: T,
+}
+
+/// The family of [`WithAttributes`]' records: `F`'s record beside the
+/// payload's attributes.
+///
+/// It borrows the payload, so a chain over it offers `map_rec` and
+/// `try_map_rec` in place of `map` and `try_map`.
+#[derive(Debug)]
+pub struct AttributedFamily<F>(std::marker::PhantomData<fn() -> F>);
+
+impl<F: RecFamily> RecFamily for AttributedFamily<F> {
+    type Rec<'buf> = Attributed<'buf, F::Rec<'buf>>;
+}
+
+/// Wraps a deserializer so each record it emits carries the attributes of
+/// the payload it came from, for the operators after it to read.
+///
+/// It reports the wrapped deserializer's `component_type`, and passes
+/// metrics, the framing check and every error through unchanged.
+///
+/// # Examples
+///
+/// A chain keeps the records whose payload carried a `traceparent` header,
+/// then maps each one back to its value with a `fn` item.
+///
+/// ```
+/// use spate_core::deser::{Attributed, BytesPassthrough, Owned, WithAttributes};
+///
+/// fn traced(rec: &Attributed<'_, Vec<u8>>) -> bool {
+///     rec.attributes.last("traceparent").is_some()
+/// }
+///
+/// fn value_of(rec: Attributed<'_, Vec<u8>>) -> Vec<u8> {
+///     rec.value
+/// }
+///
+/// let _traced = spate_core::ops::chain(WithAttributes(BytesPassthrough))
+///     .filter(traced)
+///     .map_rec::<Owned<Vec<u8>>, _>(value_of);
+/// ```
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WithAttributes<D>(pub D);
+
+/// Hands each record the wrapped deserializer emits on, with the payload's
+/// attributes beside it.
+struct AttachAttributes<'a, 'buf, T> {
+    attributes: Attributes<'buf>,
+    out: &'a mut dyn EmitRecord<'buf, Attributed<'buf, T>>,
+}
+
+impl<'buf, T> EmitRecord<'buf, T> for AttachAttributes<'_, 'buf, T> {
+    #[inline]
+    fn emit(&mut self, rec: Record<T>) -> Flow {
+        let attributes = self.attributes;
+        self.out
+            .emit(rec.map(|value| Attributed { attributes, value }))
+    }
+}
+
+impl<F: RecFamily, D: Deserializer<F>> Deserializer<AttributedFamily<F>> for WithAttributes<D> {
+    fn deserialize<'buf>(
+        &mut self,
+        raw: &RawPayload<'buf>,
+        ack: &AckRef,
+        out: &mut dyn EmitRecord<'buf, Attributed<'buf, F::Rec<'buf>>>,
+    ) -> Result<(), DeserError> {
+        let mut attach = AttachAttributes {
+            attributes: raw.attributes,
+            out,
+        };
+        self.0.deserialize(raw, ack, &mut attach)
+    }
+
+    fn component_type(&self) -> &str {
+        self.0.component_type()
+    }
+
+    fn attach_metrics(&mut self, cx: DeserMetricsCtx) {
+        self.0.attach_metrics(cx);
+    }
+
+    #[cfg(not(loom))]
+    fn check_source_framing(&self, source: FramingContract) -> Result<(), ConfigError> {
+        self.0.check_source_framing(source)
+    }
+}
+
 #[cfg(all(test, not(loom)))]
 mod tests {
     use super::*;
-    use crate::record::PartitionId;
+    use crate::record::{OwnedAttributes, PartitionId};
 
     struct Sink(Vec<Vec<u8>>);
     impl EmitRecord<'_, Vec<u8>> for Sink {
@@ -189,15 +284,166 @@ mod tests {
     #[test]
     fn passthrough_emits_one_owned_record() {
         let (ack, _rx) = AckRef::test_pair();
-        let raw = RawPayload {
-            bytes: b"abc",
-            key: None,
-            partition: PartitionId(0),
-            offset: 1,
-            timestamp_ms: 2,
-        };
+        let raw = RawPayload::new(b"abc", PartitionId(0), 1, 2);
         let mut sink = Sink(Vec::new());
         BytesPassthrough.deserialize(&raw, &ack, &mut sink).unwrap();
         assert_eq!(sink.0, vec![b"abc".to_vec()]);
+    }
+    /// Collects what [`WithAttributes`] emits, answering each with `flow`.
+    struct AttributedSink {
+        flow: Flow,
+        seen: Vec<(Vec<u8>, Option<Vec<u8>>, i64)>,
+        acks: Vec<AckRef>,
+    }
+
+    impl<'buf> EmitRecord<'buf, Attributed<'buf, Vec<u8>>> for AttributedSink {
+        fn emit(&mut self, rec: Record<Attributed<'buf, Vec<u8>>>) -> Flow {
+            let trace = rec
+                .payload
+                .attributes
+                .last("trace")
+                .and_then(|h| h.value)
+                .map(<[u8]>::to_vec);
+            self.seen.push((rec.payload.value, trace, rec.meta.offset));
+            self.acks.push(rec.ack);
+            self.flow
+        }
+    }
+
+    #[test]
+    fn with_attributes_emits_attributes_and_value() {
+        let (ack, ack_rx) = AckRef::test_pair();
+        let owned = OwnedAttributes::new().with_header(b"trace", Some(b"t-1"));
+        let raw =
+            RawPayload::new(b"abc", PartitionId(2), 7, 8).with_attributes(owned.as_attributes());
+        let mut sink = AttributedSink {
+            flow: Flow::Continue,
+            seen: Vec::new(),
+            acks: Vec::new(),
+        };
+        WithAttributes(BytesPassthrough)
+            .deserialize(&raw, &ack, &mut sink)
+            .unwrap();
+        assert_eq!(sink.seen, vec![(b"abc".to_vec(), Some(b"t-1".to_vec()), 7)]);
+        drop(ack);
+        assert!(
+            ack_rx.try_recv().is_err(),
+            "the emitted record holds its share of the ack"
+        );
+        drop(sink);
+        assert!(
+            ack_rx.try_recv().is_ok(),
+            "the batch resolves once the record drops"
+        );
+    }
+
+    /// Emits one record, and records the flow the emitter answered with.
+    struct ReportsFlow {
+        answered: Option<Flow>,
+    }
+
+    impl Deserializer<Owned<Vec<u8>>> for ReportsFlow {
+        fn component_type(&self) -> &str {
+            "inner"
+        }
+
+        fn deserialize<'buf>(
+            &mut self,
+            raw: &RawPayload<'buf>,
+            ack: &AckRef,
+            out: &mut dyn EmitRecord<'buf, Vec<u8>>,
+        ) -> Result<(), DeserError> {
+            self.answered = Some(out.emit(Record {
+                payload: raw.bytes.to_vec(),
+                meta: raw.meta(),
+                ack: ack.clone(),
+            }));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn with_attributes_passes_flow_through() {
+        let (ack, _rx) = AckRef::test_pair();
+        let raw = RawPayload::new(b"abc", PartitionId(0), 0, 0);
+        let mut sink = AttributedSink {
+            flow: Flow::Blocked,
+            seen: Vec::new(),
+            acks: Vec::new(),
+        };
+        let mut wrapped = WithAttributes(ReportsFlow { answered: None });
+        assert_eq!(wrapped.component_type(), "inner");
+        wrapped.deserialize(&raw, &ack, &mut sink).unwrap();
+        assert_eq!(wrapped.0.answered, Some(Flow::Blocked));
+    }
+
+    /// Refuses a per-record source, reports `NotReady`, and records that it
+    /// received its metrics context.
+    #[derive(Default)]
+    struct Particular {
+        attached: bool,
+    }
+
+    impl Deserializer<Owned<Vec<u8>>> for Particular {
+        fn component_type(&self) -> &str {
+            "particular"
+        }
+
+        fn deserialize<'buf>(
+            &mut self,
+            _raw: &RawPayload<'buf>,
+            _ack: &AckRef,
+            _out: &mut dyn EmitRecord<'buf, Vec<u8>>,
+        ) -> Result<(), DeserError> {
+            Err(DeserError::not_ready("schema fetch in flight"))
+        }
+
+        fn attach_metrics(&mut self, _cx: DeserMetricsCtx) {
+            self.attached = true;
+        }
+
+        fn check_source_framing(&self, source: FramingContract) -> Result<(), ConfigError> {
+            match source {
+                FramingContract::PerRecord => {
+                    Err(crate::config::SectionPath::deserializer("particular")
+                        .error("refuses a per-record source"))
+                }
+                FramingContract::WholePayload => Ok(()),
+            }
+        }
+    }
+
+    #[test]
+    fn with_attributes_passes_methods_through() {
+        let mut wrapped = WithAttributes(Particular::default());
+        assert_eq!(wrapped.component_type(), "particular");
+        assert!(
+            wrapped
+                .check_source_framing(FramingContract::PerRecord)
+                .is_err()
+        );
+        assert!(
+            wrapped
+                .check_source_framing(FramingContract::WholePayload)
+                .is_ok()
+        );
+        wrapped.attach_metrics(DeserMetricsCtx::new(None));
+        assert!(wrapped.0.attached);
+        let (ack, _rx) = AckRef::test_pair();
+        let raw = RawPayload::new(b"abc", PartitionId(0), 0, 0);
+        let mut sink = AttributedSink {
+            flow: Flow::Continue,
+            seen: Vec::new(),
+            acks: Vec::new(),
+        };
+        let err = wrapped.deserialize(&raw, &ack, &mut sink).unwrap_err();
+        assert_eq!(err.kind(), crate::error::DeserErrorKind::NotReady);
+        assert!(sink.seen.is_empty());
+    }
+
+    #[test]
+    fn attributed_rec_is_send() {
+        fn assert_send<T: Send>() {}
+        assert_send::<<AttributedFamily<Owned<Vec<u8>>> as RecFamily>::Rec<'_>>();
     }
 }

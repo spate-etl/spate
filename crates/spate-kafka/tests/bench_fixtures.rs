@@ -17,9 +17,10 @@
 //! The wall-clock rigs fail minutes into a comparison run when they go wrong,
 //! or measure a different shape with no error at all. Each produce case's
 //! messages are read back for their key and header count, and each poll drain
-//! must read exactly the records one feed produced.
+//! must read exactly the records one feed produced, in its case's shape.
 
 use bytes::BytesMut;
+use rdkafka::Message as _;
 use spate_core::deser::Owned;
 use spate_core::error::{ErrorClass, SinkError};
 use spate_core::hash::FastSet;
@@ -375,6 +376,61 @@ fn the_produce_bench_writes_each_case_shape() {
     }
 }
 
+/// Each poll shape's fed records carry it, and one drain through the
+/// bench's own [`poll_rig::Tally`] reads exactly them.
+///
+/// The rig's setup records sit below offset `RECORDS`, so the read-back keeps
+/// only the fed ones: a rig whose setup took the shape and whose feed did not
+/// fails here. The Kafka source reports no attributes, so the drain's walk over
+/// headers and topic reads nothing.
+#[test]
+fn each_poll_bench_case_reads_its_shape() {
+    let fed = poll_rig::RECORDS..2 * poll_rig::RECORDS;
+    // Each produce call numbers its payloads from 0.
+    let payload_bytes: usize = (0..poll_rig::RECORDS)
+        .map(|i| format!("{}-p0-{i}", poll_rig::TAG).len())
+        .sum();
+    for shape in [poll_rig::Shape::Plain, poll_rig::Shape::Headers] {
+        let id = format!("{shape:?}");
+        let (mut rig, _setup) = poll_rig::Rig::new(512, shape);
+        rig.settle();
+        rig.feed();
+        let mut tally = poll_rig::Tally::default();
+        assert_eq!(
+            rig.drain(|payload| tally.add(payload)),
+            poll_rig::RECORDS,
+            "{id}"
+        );
+        assert_eq!(
+            tally,
+            poll_rig::Tally {
+                bytes: payload_bytes,
+                header_bytes: 0,
+                topic_bytes: 0,
+            },
+            "{id}"
+        );
+
+        let first_fed = fed.start as i64;
+        let read = support::consume(&rig.brokers, poll_rig::TOPIC, &id, fed.len(), |message| {
+            (message.offset() >= first_fed).then(|| support::Read::of(message))
+        });
+        // Named here, apart from `Shape::headers`, which the rig produces from.
+        let want: &[(&str, &[u8])] = match shape {
+            poll_rig::Shape::Plain => &[],
+            poll_rig::Shape::Headers => &poll_rig::HEADERS,
+        };
+        let want: Vec<(String, Option<Vec<u8>>)> = want
+            .iter()
+            .map(|&(name, value)| (name.to_owned(), Some(value.to_vec())))
+            .collect();
+        assert!(
+            read.iter().all(|message| message.headers == want),
+            "{id}: every fed record carries {want:?}"
+        );
+    }
+}
+
 /// Each drain of the poll bench reads exactly the records one feed produced,
 /// and a region leaves nothing behind for the next.
 ///
@@ -383,7 +439,7 @@ fn the_produce_bench_writes_each_case_shape() {
 /// next drain's records.
 #[test]
 fn each_poll_bench_drain_reads_exactly_one_feed() {
-    let (mut rig, setup) = poll_rig::Rig::new(500);
+    let (mut rig, setup) = poll_rig::Rig::new(500, poll_rig::Shape::Plain);
     let first: Vec<i64> = setup.iter().map(|(_, _, offset)| *offset).collect();
     assert_eq!(first, (0..poll_rig::RECORDS as i64).collect::<Vec<_>>());
 

@@ -8,7 +8,7 @@ use rdkafka::admin::{AdminClient, AdminOptions, NewTopic, TopicReplication};
 use rdkafka::client::{ClientContext, DefaultClientContext};
 use rdkafka::config::RDKafkaLogLevel;
 use rdkafka::consumer::{BaseConsumer, CommitMode, Consumer, ConsumerContext};
-use rdkafka::message::{BorrowedMessage, Headers as _, Message as _};
+use rdkafka::message::{BorrowedMessage, Header, Headers as _, Message as _, OwnedHeaders};
 use rdkafka::producer::{BaseProducer, BaseRecord, Producer};
 use rdkafka::types::RDKafkaRespErr;
 use rdkafka::{Offset, TopicPartitionList};
@@ -212,17 +212,40 @@ pub(crate) fn a_member_that_never_answers_its_offer(
     });
 }
 
-/// Enqueue `count` records to partition `p`, with payload `{tag}-p{p}-{i}` and
-/// key `k{p}-{i}`.
-fn send_records(producer: &BaseProducer, topic: &str, p: i32, count: usize, tag: &str) {
+/// `pairs` as a message's headers, in order.
+pub(crate) fn owned_headers<'a>(
+    pairs: impl IntoIterator<Item = (&'a str, Option<&'a [u8]>)>,
+) -> OwnedHeaders {
+    pairs
+        .into_iter()
+        .fold(OwnedHeaders::new(), |headers, (key, value)| {
+            headers.insert(Header { key, value })
+        })
+}
+
+/// Enqueue `count` records to partition `p`, with payload `{tag}-p{p}-{i}`,
+/// key `k{p}-{i}`, and `headers` on each record.
+fn send_records(
+    producer: &BaseProducer,
+    topic: &str,
+    p: i32,
+    count: usize,
+    tag: &str,
+    headers: &[(&str, &[u8])],
+) {
     let deadline = Instant::now() + HANG;
     for i in 0..count {
         let payload = format!("{tag}-p{p}-{i}");
         let key = format!("k{p}-{i}");
-        let record = BaseRecord::to(topic)
+        let mut record = BaseRecord::to(topic)
             .partition(p)
             .payload(payload.as_bytes())
             .key(key.as_bytes());
+        if !headers.is_empty() {
+            record = record.headers(owned_headers(
+                headers.iter().map(|&(name, value)| (name, Some(value))),
+            ));
+        }
         spate_test_support::send(producer, record, deadline).expect("enqueue");
     }
 }
@@ -236,9 +259,21 @@ pub(crate) fn produce(
     partitions: i32,
     tag: &str,
 ) {
+    produce_with_headers(brokers, topic, per_partition, partitions, tag, &[]);
+}
+
+/// [`produce`], with `headers` on each record.
+pub(crate) fn produce_with_headers(
+    brokers: &str,
+    topic: &str,
+    per_partition: usize,
+    partitions: i32,
+    tag: &str,
+    headers: &[(&str, &[u8])],
+) {
     let producer = spate_test_support::producer(brokers).expect("producer");
     for p in 0..partitions {
-        send_records(&producer, topic, p, per_partition, tag);
+        send_records(&producer, topic, p, per_partition, tag, headers);
     }
     producer.flush(Duration::from_secs(60)).expect("flush");
 }
@@ -280,7 +315,7 @@ pub(crate) fn produce_transaction(
 ) -> BaseProducer {
     let producer = transactional_producer(brokers, topic, tag);
     producer.begin_transaction().expect("begin");
-    send_records(&producer, topic, 0, count, tag);
+    send_records(&producer, topic, 0, count, tag, &[]);
     producer.flush(TRANSACTION_TIMEOUT).expect("flush");
     match ending {
         Transaction::Commit => producer

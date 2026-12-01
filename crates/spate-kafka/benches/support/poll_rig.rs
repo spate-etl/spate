@@ -1,6 +1,7 @@
 //! The source rig `poll_wall.rs` times, `poll_gungraun.rs` counts and
 //! `tests/bench_fixtures.rs` checks: a Kafka source with one lane, against
-//! librdkafka's in-process mock cluster, and the records it is fed.
+//! librdkafka's in-process mock cluster, and the records it is fed, with or
+//! without headers.
 //!
 //! Included with `#[path]`. Each includer also declares `mod support` from
 //! `tests/support/mod.rs`.
@@ -13,7 +14,7 @@ use spate_test::HANG;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use crate::support::{MockKafka, await_assignment, drain_lane, produce, serve_events};
+use crate::support::{MockKafka, await_assignment, drain_lane, produce_with_headers, serve_events};
 
 /// The topic the source reads.
 pub(crate) const TOPIC: &str = "bench-poll";
@@ -26,9 +27,12 @@ pub(crate) const RECORDS: usize = 2_048;
 /// client until it drains them.
 pub(crate) const DRAINS: usize = 16;
 
-/// An upper bound on one record's bytes in the cluster's log: a payload
-/// `bench-p0-{i}` and a key `k0-{i}` from `support::produce`, 20 bytes at the
-/// largest index here, plus the record's own varint fields.
+/// An upper bound on one [`Shape::Plain`] record's bytes in the cluster's log:
+/// a payload `bench-p0-{i}` and a key `k0-{i}` from `support::produce`, 20
+/// bytes at the largest index here, plus the record's own varint fields.
+///
+/// Only the plain shape has a wall-clock case. [`HEADERS`] add 49 bytes to a
+/// record, which would take a region past the mock cluster's log limit below.
 const RECORD_BYTES_MAX: usize = 64;
 
 // A region stays under half of each limit that would change what it measures.
@@ -48,7 +52,56 @@ const _: () = assert!(
 const POLL_TIMEOUT: Duration = Duration::from_millis(100);
 
 /// The payload tag of every record produced.
-const TAG: &str = "bench";
+pub(crate) const TAG: &str = "bench";
+
+/// The headers each [`Shape::Headers`] record carries: four names and 8-byte
+/// values, the same on every record.
+pub(crate) const HEADERS: [(&str, &[u8]); 4] = [
+    ("h0", b"value-00"),
+    ("h1", b"value-01"),
+    ("h2", b"value-02"),
+    ("h3", b"value-03"),
+];
+
+/// What each record the rig produces carries besides its payload and key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Shape {
+    /// No headers.
+    Plain,
+    /// [`HEADERS`].
+    Headers,
+}
+
+impl Shape {
+    /// The headers each record of this shape carries.
+    pub(crate) fn headers(self) -> &'static [(&'static str, &'static [u8])] {
+        match self {
+            Shape::Plain => &[],
+            Shape::Headers => &HEADERS,
+        }
+    }
+}
+
+/// What a drain read of the payloads it handed out: their bytes, the names
+/// and values of their headers, and their topics.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Tally {
+    pub(crate) bytes: usize,
+    pub(crate) header_bytes: usize,
+    pub(crate) topic_bytes: usize,
+}
+
+impl Tally {
+    /// Read `payload` as the measured drain does: its bytes, each header and
+    /// its topic.
+    pub(crate) fn add(&mut self, payload: &RawPayload<'_>) {
+        self.bytes += payload.bytes.len();
+        for header in payload.attributes.headers() {
+            self.header_bytes += header.name.len() + header.value.map_or(0, <[u8]>::len);
+        }
+        self.topic_bytes += payload.attributes.topic().map_or(0, str::len);
+    }
+}
 
 /// The payload, key and offset of each record a drain read, as
 /// `support::drain_lane` returns them.
@@ -62,21 +115,23 @@ pub(crate) struct Rig {
     lane: KafkaLane,
     source: KafkaSource,
     checkpointer: Checkpointer,
-    brokers: String,
+    pub(crate) brokers: String,
     max_records: usize,
+    shape: Shape,
     _cluster: MockKafka,
 }
 
 impl Rig {
     /// A source assigned the one partition of a fresh topic, polling at most
     /// `max_records` per batch, with the payload, key and offset of the first
-    /// [`RECORDS`] records it read.
+    /// [`RECORDS`] records it read. Every record the rig produces takes
+    /// `shape`.
     ///
     /// `fetch.wait.max.ms` is 1. The mock cluster holds an empty fetch for the
     /// whole wait and does not end it when records arrive, so the default
     /// 500 ms would leave a drain idle. At 0 a client with nothing to fetch
     /// asks again at once, and that loop competes with the lane for a core.
-    pub(crate) fn new(max_records: usize) -> (Rig, Drained) {
+    pub(crate) fn new(max_records: usize, shape: Shape) -> (Rig, Drained) {
         let cluster = MockKafka::new();
         cluster.create_topic(TOPIC, 1, 1).expect("create topic");
         let brokers = cluster.bootstrap_servers();
@@ -96,7 +151,7 @@ impl Rig {
         let mut lane = lanes.pop().expect("one lane");
         checkpointer.begin_epoch(&[lane.partition()], 1);
 
-        produce(&brokers, TOPIC, RECORDS, 1, TAG);
+        produce_with_headers(&brokers, TOPIC, RECORDS, 1, TAG, shape.headers());
         let read = drain_lane(&mut source, &mut lane, RECORDS, HANG);
         let mut rig = Rig {
             lane,
@@ -104,6 +159,7 @@ impl Rig {
             checkpointer,
             brokers,
             max_records,
+            shape,
             _cluster: cluster,
         };
         rig.settle();
@@ -120,9 +176,9 @@ impl Rig {
         drop(self.checkpointer.take_watermarks());
     }
 
-    /// Produce the [`RECORDS`] records one drain reads.
+    /// Produce the [`RECORDS`] records one drain reads, in the rig's shape.
     pub(crate) fn feed(&self) {
-        produce(&self.brokers, TOPIC, RECORDS, 1, TAG);
+        produce_with_headers(&self.brokers, TOPIC, RECORDS, 1, TAG, self.shape.headers());
     }
 
     /// The measured work: poll the lane until it has handed out [`RECORDS`]

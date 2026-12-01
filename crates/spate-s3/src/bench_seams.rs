@@ -9,7 +9,9 @@
 //! instruction count being deterministic: under a runtime the number becomes
 //! a function of how the scheduler interleaved polls. Record framing is pure,
 //! synchronous, on the per-object path and so countable, but reaching it means
-//! reaching past the async surface.
+//! reaching past the async surface. The lane's poll is countable too once its
+//! channel already holds every chunk, so [`fed_lane`] builds a lane with
+//! nothing left to fetch.
 //!
 //! The rules a future seam has to honor:
 //!
@@ -20,17 +22,24 @@
 //!   types**. `ObjectFramer`, `ObjectEntry` and the rest stay private and free
 //!   to change; only the shape of the work is fixed. `MakeFramer` is an alias
 //!   over `std` and `spate-core` types, which a caller must be able to name to
-//!   supply a framer at all.
+//!   supply a framer at all. [`fed_lane`] is the one exception: it returns
+//!   [`S3Lane`], a public type of this crate, so a bench drives the lane
+//!   through the `SourceLane` trait. Nothing private crosses it.
 //! - Each function is one whole unit of the work a stage does (an object
 //!   run) rather than one internal call. Attribution below that level
 //!   comes from the callgrind profile the bench already writes.
 
+use crate::S3Lane;
 use crate::config::S3Compression;
+use crate::fetch::ChunkMsg;
 use crate::framer::{Codec, ObjectFramer};
 use crate::split::SplitRange;
 use crate::trim::RangeTrim;
 use bytes::Bytes;
+use spate_core::clock::tokio::SystemClock;
+use spate_core::feed::wake_channel;
 use spate_core::framing::RecordFramer;
+use std::any::Any;
 use std::io;
 use std::sync::Arc;
 
@@ -194,6 +203,67 @@ pub fn pack_members(objects: &[(&str, u64)], target_bytes: u64) -> Vec<usize> {
         members.push(minted.expect("a listed object mints its unit").objects);
     }
     members
+}
+
+/// A lane over one split whose fetcher has already delivered `objects`, each
+/// `(key, chunks)`, and the state that keeps it running.
+///
+/// The lane polls the way a source's does, on a one-worker runtime and the
+/// system clock, and each batch's ack reaches a checkpointer in the kept
+/// state. Every message is queued before this returns, so a poll never waits
+/// on a fetch. Drop the lane before the kept state, which holds the runtime
+/// the lane's fetcher is spawned on.
+///
+/// # Panics
+///
+/// If `objects` holds more than `u32::MAX` objects.
+pub fn fed_lane(
+    compression: S3Compression,
+    make_framer: MakeFramer,
+    objects: &[(String, Vec<Bytes>)],
+) -> (S3Lane, Box<dyn Any + Send>) {
+    // A start, the chunks and an end per object.
+    let messages = objects
+        .iter()
+        .map(|(_, chunks)| chunks.len() + 2)
+        .sum::<usize>();
+    let built = crate::lane::detached(
+        messages.max(1),
+        compression,
+        make_framer,
+        None,
+        wake_channel().0,
+        || Arc::new(SystemClock),
+    );
+    let send = |msg| {
+        built
+            .tx
+            .try_send(msg)
+            .expect("the channel holds every message");
+    };
+    for (ordinal, (key, chunks)) in objects.iter().enumerate() {
+        send(ChunkMsg::ObjectStart {
+            ordinal: u32::try_from(ordinal).expect("at most u32::MAX objects"),
+            key: key.clone(),
+            last_modified_ms: 1_000,
+        });
+        for chunk in chunks {
+            send(ChunkMsg::Chunk(chunk.clone()));
+        }
+        send(ChunkMsg::ObjectEnd);
+    }
+    let crate::lane::DetachedLane {
+        lane,
+        tx,
+        checkpointer,
+        tracker,
+        poison_rx,
+        runtime,
+    } = built;
+    (
+        lane,
+        Box::new((tx, checkpointer, tracker, poison_rx, runtime)),
+    )
 }
 
 #[cfg(test)]

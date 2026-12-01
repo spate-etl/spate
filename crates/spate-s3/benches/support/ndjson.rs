@@ -1,4 +1,4 @@
-//! Deterministic NDJSON object bodies for the framing bench.
+//! Deterministic NDJSON object bodies for the framing and lane benches.
 //!
 //! Every fixture is built outside the measured region and, where a codec
 //! applies, **compressed here**: a bench that compressed inside the measured

@@ -415,8 +415,12 @@ fn each_poll_bench_case_reads_its_shape() {
         let read = support::consume(&rig.brokers, poll_rig::TOPIC, &id, fed.len(), |message| {
             (message.offset() >= first_fed).then(|| support::Read::of(message))
         });
-        let want: Vec<(String, Option<Vec<u8>>)> = shape
-            .headers()
+        // Named here, apart from `Shape::headers`, which the rig produces from.
+        let want: &[(&str, &[u8])] = match shape {
+            poll_rig::Shape::Plain => &[],
+            poll_rig::Shape::Headers => &poll_rig::HEADERS,
+        };
+        let want: Vec<(String, Option<Vec<u8>>)> = want
             .iter()
             .map(|&(name, value)| (name.to_owned(), Some(value.to_vec())))
             .collect();

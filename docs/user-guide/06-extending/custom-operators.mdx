@@ -133,9 +133,9 @@ repeated names included, and `last(name)` returns the last header with that
 name. A payload whose source reports nothing reads as having no headers, topic
 or object.
 
-The Kafka source reports each payload's topic, and its headers when its
-`headers` setting is on. The other sources shipped with Spate report no
-attributes. A custom source reports them as
+Of the sources shipped with Spate,
+[the Kafka source](../04-connectors/sources/kafka/README.mdx#headers-and-topic)
+reports attributes, and the others report none. A custom source reports them as
 [Custom sources](custom-source.mdx#report-what-the-source-knows-about-a-payload)
 describes.
 

@@ -59,7 +59,7 @@ use rdkafka::{Message, TopicPartitionList};
 use spate_core::checkpoint::{AckIssuer, AckRef};
 use spate_core::error::SourceError;
 use spate_core::record::{
-    AttributeSource, Attributes, Header, NO_EVENT_TIME_MS, PartitionId, RawPayload,
+    AttributeSource, Attributes, Header, NO_EVENT_TIME_MS, OwnedAttributes, PartitionId, RawPayload,
 };
 use spate_core::source::{LaneId, PayloadBatch, SourceLane};
 use std::ffi::CStr;
@@ -497,7 +497,7 @@ impl KafkaBatch<'_> {
 #[derive(Debug)]
 pub(crate) enum Report {
     /// The configured topic alone. No message's header block is read.
-    Topic(TopicOnly),
+    Topic(OwnedAttributes),
     /// Each message's headers and topic, read from the message.
     Headers,
 }
@@ -507,19 +507,8 @@ impl Report {
         if headers {
             Report::Headers
         } else {
-            Report::Topic(TopicOnly(topic.into()))
+            Report::Topic(OwnedAttributes::new().with_topic(topic))
         }
-    }
-}
-
-/// The attributes of every payload while headers are off: the topic the
-/// source was configured with, the only one it reads.
-#[derive(Debug)]
-pub(crate) struct TopicOnly(Box<str>);
-
-impl AttributeSource for TopicOnly {
-    fn topic(&self) -> Option<&str> {
-        Some(&self.0)
     }
 }
 
@@ -553,8 +542,9 @@ impl Held {
             #[cfg(test)]
             self.header_reads.fetch_add(1, Ordering::Relaxed);
             let mut list = std::ptr::null_mut();
-            // SAFETY: the message is live while `self` is, and the parse that
-            // writes into it ran once, under `parsed`, before this call.
+            // SAFETY: the message is live while `self` is. The client writes
+            // the parsed list into the message only on the first call, which
+            // runs inside `parsed`'s initializer, so no other read races it.
             let err = unsafe { rdsys::rd_kafka_message_headers(self.msg.ptr(), &raw mut list) };
             (err == RD_KAFKA_RESP_ERR_NO_ERROR).then_some(list.cast_const())
         };
@@ -573,12 +563,13 @@ impl AttributeSource for Held {
     }
 
     fn header(&self, index: usize) -> Option<Header<'_>> {
+        let list = self.header_list()?;
         // The client casts the index to `int`, so an index past the count
         // could wrap onto a header.
-        if index >= self.header_count() {
+        // SAFETY: as in `header_count`.
+        if index >= unsafe { rdsys::rd_kafka_header_cnt(list) } {
             return None;
         }
-        let list = self.header_list()?;
         let (mut name, mut value, mut size) = (std::ptr::null(), std::ptr::null(), 0);
         // SAFETY: as in `header_count`; the index is below the count, and the
         // out pointers are written only on success.

@@ -382,9 +382,9 @@ With headers on, a payload reports them as the producer wrote them:
   and its payload is delivered unchanged. The client refuses a block of more
   than 100,000 headers, and one that does not parse.
 
-The Kafka sink writes a header name as a string and has no form for a null
-value. A chain that copies a source header to the sink therefore checks that
-the header's name is UTF-8 and that it has a value.
+A chain that copies a header to the Kafka sink meets the limits the sink page
+states under
+[Keys, headers, tombstones](../../sinks/kafka/README.mdx#keys-headers-tombstones).
 
 ### Header memory
 

@@ -234,8 +234,8 @@ fn every_floor_decodes_the_whole_body() {
 ///
 /// A sixth poll would mean the channel ran dry, which the counted case
 /// assumes it never does. What the closing poll takes shows only in the
-/// counted instructions. No S3 payload reports its object key yet, so the
-/// drain reads no key bytes.
+/// counted instructions. Every record reports its object's key, which the
+/// drain reads.
 #[test]
 fn each_lane_bench_case_drains_every_object() {
     for case in &lane_rig::CASES {
@@ -247,6 +247,8 @@ fn each_lane_bench_case_drains_every_object() {
             .flat_map(|(_, chunks)| chunks)
             .map(bytes::Bytes::len)
             .sum();
+        let each = lane_rig::RECORDS / case.objects;
+        let object_bytes: usize = objects.iter().map(|(key, _)| key.len() * each).sum();
         let drained = lane_rig::Rig::new(case).drain(lane_rig::MAX_RECORDS);
         assert_eq!(
             drained,
@@ -255,7 +257,7 @@ fn each_lane_bench_case_drains_every_object() {
                 payloads: lane_rig::RECORDS,
                 // Each record's line without its newline.
                 bytes: bytes - lane_rig::RECORDS,
-                object_bytes: 0,
+                object_bytes,
             },
             "{id}"
         );

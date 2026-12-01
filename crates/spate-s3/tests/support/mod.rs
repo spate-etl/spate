@@ -10,13 +10,18 @@ pub(crate) mod store;
 use object_store::ObjectStoreExt as _;
 use spate_core::clock::TestClock;
 use spate_core::config::PipelineConfig;
+use spate_core::deser::{Attributed, BytesPassthrough, Owned, WithAttributes};
 use spate_core::feed::{Feed, Unit};
 use spate_core::framing::RecordFramer;
+use spate_core::ops::chain;
+use spate_core::pipeline::PipelineRuntime;
 use spate_core::pipeline::{ExitReport, ExitState, Pipeline, RuntimeOptions, ShutdownHandle};
+use spate_core::sink::KeyHashRouter;
 use spate_json::JsonLinesFramer;
 use spate_s3::{DescriptorObject, S3Source, SplitDescriptor, SplitRange};
 use spate_test::{
-    PipelineRun, SinkScript, TestEncoder, capture_sink, passthrough_runtime, wait_until,
+    CaptureSink, PipelineRun, SinkScript, TestEncoder, capture_sink, passthrough_runtime,
+    wait_until,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -186,7 +191,16 @@ pub(crate) fn launch_customized(
     pre: impl FnOnce(&SinkScript),
     make_source: impl FnOnce(S3Source, tokio::runtime::Handle) -> S3Source,
 ) -> Launched {
-    launch_inner(yaml, options, pre, None, None, line_framer, make_source)
+    launch_inner(
+        yaml,
+        options,
+        pre,
+        None,
+        None,
+        line_framer,
+        make_source,
+        Records::Bytes,
+    )
 }
 
 /// Like [`launch_scripted`], with `framer` in place of [`line_framer`].
@@ -196,7 +210,16 @@ pub(crate) fn launch_framed(
     pre: impl FnOnce(&SinkScript),
     framer: impl Fn() -> Box<dyn RecordFramer> + Send + Sync + 'static,
 ) -> Launched {
-    launch_inner(yaml, options, pre, None, None, framer, |source, _io| source)
+    launch_inner(
+        yaml,
+        options,
+        pre,
+        None,
+        None,
+        framer,
+        |source, _io| source,
+        Records::Bytes,
+    )
 }
 
 /// [`launch_customized`] with the runtime's stop timed on `clock`, which the
@@ -216,6 +239,7 @@ pub(crate) fn launch_customized_on_clock(
         Some(clock),
         line_framer,
         make_source,
+        Records::Bytes,
     )
 }
 
@@ -236,6 +260,7 @@ pub(crate) fn launch_with_feed(
         None,
         line_framer,
         make_source,
+        Records::Bytes,
     )
 }
 
@@ -256,6 +281,7 @@ pub(crate) fn launch_with_seeded_feed(
         None,
         line_framer,
         make_source,
+        Records::Bytes,
     )
 }
 
@@ -277,9 +303,56 @@ pub(crate) fn launch_with_feed_on_clock(
         Some(clock),
         line_framer,
         make_source,
+        Records::Bytes,
     )
 }
 
+/// What the capture sink receives for each record.
+#[derive(Clone, Copy)]
+pub(crate) enum Records {
+    /// The record's bytes.
+    Bytes,
+    /// The record's object key, a tab, then its bytes.
+    Keyed,
+}
+
+/// A runtime whose chain writes each record as its object key, a tab and its
+/// bytes, read through `WithAttributes`.
+fn keyed_runtime(
+    pipeline: Pipeline,
+    source: S3Source,
+    sink: CaptureSink,
+    options: RuntimeOptions,
+) -> PipelineRuntime<S3Source> {
+    pipeline
+        .sink(sink)
+        .expect("install the sink")
+        .chains(|ctx| {
+            let chunk = ctx.chunk();
+            chain(WithAttributes(BytesPassthrough))
+                .map_rec::<Owned<Vec<u8>>, _>(key_then_bytes)
+                .sink(TestEncoder, KeyHashRouter, chunk, ctx.queues, ctx.budget)
+                .build()
+        })
+        .with_options(RuntimeOptions {
+            handle_signals: false,
+            ..options
+        })
+        .into_runtime(source)
+        .expect("build the runtime")
+}
+
+fn key_then_bytes(rec: Attributed<'_, Vec<u8>>) -> Vec<u8> {
+    let mut row = rec.attributes.object().unwrap_or("").as_bytes().to_vec();
+    row.push(b'\t');
+    row.extend_from_slice(&rec.value);
+    row
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every launch variant passes through here"
+)]
 fn launch_inner(
     yaml: &str,
     options: RuntimeOptions,
@@ -289,6 +362,7 @@ fn launch_inner(
     stop_clock: Option<Arc<TestClock>>,
     framer: impl Fn() -> Box<dyn RecordFramer> + Send + Sync + 'static,
     make_source: impl FnOnce(S3Source, tokio::runtime::Handle) -> S3Source,
+    records: Records,
 ) -> Launched {
     let mut config = PipelineConfig::from_str(yaml).expect("config parses");
     // Every launch gets its own pipeline name. Metric gauge series have a
@@ -312,7 +386,10 @@ fn launch_inner(
     );
     let (sink, script) = capture_sink(1, 1);
     pre(&script);
-    let runtime = passthrough_runtime(pipeline, source, sink, TestEncoder, options);
+    let runtime = match records {
+        Records::Bytes => passthrough_runtime(pipeline, source, sink, TestEncoder, options),
+        Records::Keyed => keyed_runtime(pipeline, source, sink, options),
+    };
     let runtime = match stop_clock {
         Some(clock) => runtime.with_stop_clock(clock),
         None => runtime,
@@ -393,14 +470,41 @@ pub(crate) fn launch_on_notifications(
     feed: Arc<dyn Feed>,
     pre: impl FnOnce(&SinkScript),
 ) -> Launched {
+    notifications_launch(scheme, root, feed, pre, Records::Bytes)
+}
+
+/// [`launch_on_notifications`] with each captured row the record's object
+/// key, a tab and its bytes.
+pub(crate) fn launch_keyed_on_notifications(
+    scheme: &str,
+    root: &Path,
+    feed: Arc<dyn Feed>,
+) -> Launched {
+    notifications_launch(scheme, root, feed, |_| {}, Records::Keyed)
+}
+
+fn notifications_launch(
+    scheme: &str,
+    root: &Path,
+    feed: Arc<dyn Feed>,
+    pre: impl FnOnce(&SinkScript),
+    records: Records,
+) -> Launched {
     let yaml = PipelineYaml::endpoint("s3-notification-test", "http://127.0.0.1:9")
         .fed_by_code()
         .build()
         .replace("\"s3://b/data/\"", &format!("\"{scheme}://b/data/\""));
     let store = Arc::new(object_store::local::LocalFileSystem::new_with_prefix(root).unwrap());
-    launch_customized(&yaml, test_options(), pre, move |source, _io| {
-        source.with_store(store).with_feed(feed)
-    })
+    launch_inner(
+        &yaml,
+        test_options(),
+        pre,
+        None,
+        None,
+        line_framer,
+        move |source, _io| source.with_store(store).with_feed(feed),
+        records,
+    )
 }
 
 /// A notification whose records each create the object of that size under
@@ -461,6 +565,31 @@ pub(crate) fn two_range_unit(data: &Path) -> (Unit, Vec<String>) {
     descriptor.objects[0].etag = Some(etag_of(data, "big.ndjson"));
     unit.body = descriptor.encode().unwrap();
     (unit, rows)
+}
+
+/// [`launch`] with each captured row the record's object key, a tab and its
+/// bytes.
+pub(crate) fn launch_keyed(yaml: &str, options: RuntimeOptions) -> Launched {
+    launch_keyed_customized(yaml, options, |source, _io| source)
+}
+
+/// [`launch_customized`] with each captured row the record's object key, a
+/// tab and its bytes.
+pub(crate) fn launch_keyed_customized(
+    yaml: &str,
+    options: RuntimeOptions,
+    make_source: impl FnOnce(S3Source, tokio::runtime::Handle) -> S3Source,
+) -> Launched {
+    launch_inner(
+        yaml,
+        options,
+        |_| {},
+        None,
+        None,
+        line_framer,
+        make_source,
+        Records::Keyed,
+    )
 }
 
 pub(crate) fn launch(yaml: &str, options: RuntimeOptions) -> Launched {

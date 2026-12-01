@@ -31,11 +31,12 @@
 //! more.
 //!
 //! The DHAT rows keep only allocations made under the benchmark function, so
-//! they leave out the other threads too. Both cases show 2,052 blocks. 2,048
-//! of them, 24 bytes each, are the `Arc` rdkafka allocates around each message
-//! it pops (`rdkafka` 0.40.0, `src/consumer/base_consumer.rs:207`). The other
-//! four are the batches' ack state, one per poll, so a fifth means a drain took
-//! a fifth poll.
+//! they leave out the other threads too. `default_batch` shows 2,052 blocks.
+//! 2,048 of them, 24 bytes each, are the `Arc` rdkafka allocates around each
+//! message it pops (`rdkafka` 0.40.0, `src/consumer/base_consumer.rs:207`).
+//! The other four are the batches' ack state, one per poll, so a fifth means a
+//! drain took a fifth poll. `headers` shows 18,436: the same 2,052, and eight
+//! more per message for librdkafka's parse of its four headers.
 //!
 //! Needs valgrind and a same-version `gungraun-runner`: run it with
 //! `cargo xtask bench counted`.

@@ -22,7 +22,7 @@ payload `Copy` and borrowed for one batch
 ([ADR-0013](0013-zero-copy-seam.md)), keep every public type `spate-core`'s own
 ([INV-6](../INVARIANTS.md#inv-6)), and add nothing per record for a pipeline
 that reads no attribute. Reading a Kafka message's headers makes the client
-parse them, with one allocation per header.
+parse them, with a few allocations per message and one per header.
 
 ## Considered options
 
@@ -52,7 +52,9 @@ so it is bytes. A refused or malformed header block reads as no headers.
 
 `AttributeSource` is `Sync`, so a handle can sit in a record that crosses to
 another thread, and each implementation must be sound under shared reads.
-`Debug` on every attribute type shows only counts and lengths.
+`Debug` on `Attributes`, `OwnedAttributes`, `Header` and `Headers` shows
+counts, lengths and whether a topic or object is set, and no attribute
+content.
 
 The deserializer reads `raw.attributes` directly. `WithAttributes` wraps a
 deserializer so each record it emits carries its payload's attributes as
@@ -73,9 +75,9 @@ planned source needs an attribute past the chain.
 - Good, because the Kafka source reports headers and topic, and the S3 source
   reports each record's object key, through one interface a custom source also
   implements.
-- Good, because an attribute no code reads is never fetched. With Kafka
-  headers on and never read, the counted poll costs the same as with headers
-  off.
+- Good, because an attribute no code reads is never fetched. In a hand-made
+  run with Kafka headers on and never read, the counted poll cost the same as
+  with headers off.
 - Good, because a new `RawPayload` field, or a new attribute, is additive.
 - Bad, because the change is breaking: a source outside `spate-core` can no
   longer build a `RawPayload` with a struct literal.
@@ -83,12 +85,18 @@ planned source needs an attribute past the chain.
 - Bad, because `AttributeSource: Sync` makes each implementation guard its own
   lazy state. The Kafka source keeps a once-per-message parse flag beside each
   held message.
-- Bad, because a `WithAttributes` record borrows its payload, so `map` and
-  `try_map` return only after a `map_rec` maps it to an owned value, and a
-  chain maps the attributes off before its sink.
+- Bad, because a `WithAttributes` record borrows its payload, so a chain over
+  it offers `map` and `try_map` only after a `map_rec` maps each record to an
+  owned value. Most chains map the attributes off before their sink, since a
+  sink's encoder would otherwise take the borrowed record.
+- Bad, because a parsed Kafka header list stays in memory until the lane's
+  batch is released: about 50 bytes per header beyond its name and value, up to
+  about 5 MB for one message at the client's cap of 100,000 headers. The
+  source's queued-bytes metric does not count it.
 - Bad, because a `NotReady` replay copies every header, which makes a Kafka
-  message parse its header block. The Kafka source reads headers only when its
-  `headers` setting is on, which it is not by default.
+  message parse its header block.
+- Neutral, because the two costs above are why the Kafka source reads headers
+  only when its `headers` setting is on, which it is not by default.
 - Neutral, because the S3 source reports only the object key. #2506 asks for
   the bucket.
 
@@ -119,14 +127,17 @@ Instruction counts, base against head, in Docker on aarch64 with valgrind
 The Kafka `headers` case went from 2,052 to 18,436 allocations, eight per
 message. The S3 cases added one allocation per drain for `one_object` and five
 for `small_objects`, as the lane's object list grew to its largest batch. No
-other case's allocation count moved. Most of the Kafka `default_batch` figure is
-the bench's own drain reading the topic. With those reads taken out, the source
-costs about 12 instructions per record over base, and the `headers` case counts
-the same as `default_batch`. Measured by
+other case's allocation count moved. These figures are measured by
 `crates/spate-core/benches/driver_gungraun.rs`,
 `crates/spate-kafka/benches/poll_gungraun.rs` and
 `crates/spate-s3/benches/lane_gungraun.rs`. No counted case reaches the datagen
 per-record path, so its cost is unmeasured.
+
+Most of the Kafka `default_batch` figure is the bench's own drain reading the
+topic. A hand-made variant of `poll_gungraun` whose drain reads no attribute,
+run on #2504's branch and not committed, counted the source at about 12
+instructions per record over base, and its `headers` case counted the same as
+`default_batch`.
 
 ## More information
 

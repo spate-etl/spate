@@ -63,6 +63,10 @@ harness = false
 name = "descriptor_gungraun"
 harness = false
 
+[[bench]]
+name = "lane_gungraun"
+harness = false
+
 # The allocation snapshot, driven by `cargo xtask bench alloc`.
 [[bench]]
 name = "framing_alloc"

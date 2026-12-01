@@ -14,6 +14,8 @@ use spate_s3::bench_seams::frame_objects;
 mod descriptors;
 #[path = "../benches/support/framing_rig.rs"]
 mod framing_rig;
+#[path = "../benches/support/lane_rig.rs"]
+mod lane_rig;
 #[path = "../benches/support/ndjson.rs"]
 mod ndjson;
 
@@ -224,4 +226,75 @@ fn every_floor_decodes_the_whole_body() {
             "the {name} floor decoded a different byte count"
         );
     }
+}
+
+/// Each lane case holds the objects its name says, and one drain through the
+/// bench's own `Rig::drain` reads every record in four full polls, then polls
+/// a fifth time for the last object's end and reads no record there.
+///
+/// A sixth poll would mean the channel ran dry, which the counted case
+/// assumes it never does. What the closing poll takes shows only in the
+/// counted instructions. No S3 payload reports its object key yet, so the
+/// drain reads no key bytes.
+#[test]
+fn each_lane_bench_case_drains_every_object() {
+    for case in &lane_rig::CASES {
+        let id = case.id;
+        let objects = case.objects();
+        assert_eq!(objects.len(), case.objects, "{id}: objects");
+        let bytes: usize = objects
+            .iter()
+            .flat_map(|(_, chunks)| chunks)
+            .map(bytes::Bytes::len)
+            .sum();
+        let drained = lane_rig::Rig::new(case).drain(lane_rig::MAX_RECORDS);
+        assert_eq!(
+            drained,
+            lane_rig::Drained {
+                polls: 5,
+                payloads: lane_rig::RECORDS,
+                // Each record's line without its newline.
+                bytes: bytes - lane_rig::RECORDS,
+                object_bytes: 0,
+            },
+            "{id}"
+        );
+    }
+}
+
+/// The drain polls at the size it is given: half the batch takes twice the
+/// polls, plus the closing one.
+#[test]
+fn a_smaller_poll_takes_more_polls() {
+    let drained = lane_rig::Rig::new(lane_rig::case("one_object")).drain(lane_rig::MAX_RECORDS / 2);
+    assert_eq!((drained.polls, drained.payloads), (9, lane_rig::RECORDS));
+}
+
+/// Each lane case's corpus, keys and chunk boundaries included, is the same
+/// at the merge base and the head of a comparison.
+#[test]
+fn the_lane_corpora_are_pinned_across_revisions() {
+    let pins: Vec<(&str, (usize, u64))> = lane_rig::CASES
+        .iter()
+        .map(|case| {
+            let mut corpus = Vec::new();
+            for (key, chunks) in case.objects() {
+                corpus.extend_from_slice(key.as_bytes());
+                for chunk in chunks {
+                    corpus.extend_from_slice(&chunk.len().to_le_bytes());
+                    corpus.extend_from_slice(&chunk);
+                }
+            }
+            (case.id, spate_test_support::pin(&corpus))
+        })
+        .collect();
+    assert_eq!(
+        pins,
+        vec![
+            ("one_object", (571_547, 0x8da414e9e85fc09c)),
+            ("small_objects", (579_699, 0x9d93d1c05a2d7b48)),
+        ],
+        "a lane corpus changed: if that is intended, every recorded count for \
+         lane_gungraun is against a different corpus"
+    );
 }

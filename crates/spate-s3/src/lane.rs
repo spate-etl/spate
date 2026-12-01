@@ -638,22 +638,81 @@ impl<'a> PayloadBatch<'a> for S3Batch<'a> {
     }
 }
 
+/// A lane over one split built outside a source, with what keeps it running.
+/// Its fetcher never sends, so the lane reads only what `tx` is given.
+///
+/// Fields drop in order, the lane before the runtime its fetcher is spawned
+/// on.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) struct DetachedLane {
+    pub(crate) lane: S3Lane,
+    pub(crate) tx: mpsc::Sender<ChunkMsg>,
+    pub(crate) checkpointer: spate_core::checkpoint::Checkpointer,
+    pub(crate) tracker: Arc<SplitTracker>,
+    pub(crate) poison_rx: std_mpsc::Receiver<PoisonReport>,
+    pub(crate) runtime: tokio::runtime::Runtime,
+}
+
+/// A [`DetachedLane`] on a one-worker runtime, whose channel holds `capacity`
+/// messages. `make_clock` runs inside that runtime, so a tokio clock reads
+/// its time.
+#[cfg(any(test, feature = "testing"))]
+pub(crate) fn detached(
+    capacity: usize,
+    compression: S3Compression,
+    make_framer: FramerFactory,
+    resume: Option<Position>,
+    waker: FeedWaker,
+    make_clock: impl FnOnce() -> SharedClock,
+) -> DetachedLane {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("a one-worker runtime");
+    let clock = {
+        let _entered = runtime.enter();
+        make_clock()
+    };
+    let (tx, rx) = mpsc::channel(capacity);
+    let checkpointer = spate_core::checkpoint::Checkpointer::new();
+    let tracker = Arc::new(SplitTracker::new());
+    let (poison_tx, poison_rx) = std_mpsc::channel();
+    let fetcher =
+        spate_core::task::spawn_on("s3-fetcher", std::future::pending(), runtime.handle());
+    let lane = S3Lane::new(
+        LaneId(0),
+        PartitionId(0),
+        rx,
+        fetcher,
+        runtime.handle().clone(),
+        clock,
+        checkpointer.handle(),
+        compression,
+        make_framer,
+        resume,
+        Arc::clone(&tracker),
+        poison_tx,
+        waker,
+        None,
+    );
+    DetachedLane {
+        lane,
+        tx,
+        checkpointer,
+        tracker,
+        poison_rx,
+        runtime,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use spate_core::checkpoint::Checkpointer;
     use spate_core::clock::LONGEST_DEADLINE;
     use spate_core::clock::tokio::{Clock, SystemClock, TestClock};
     use spate_core::error::ErrorClass;
     use spate_core::feed::wake_channel;
-
-    fn runtime() -> tokio::runtime::Runtime {
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .unwrap()
-    }
 
     struct LaneRig {
         lane: S3Lane,
@@ -686,39 +745,27 @@ mod tests {
         waker: FeedWaker,
         make_clock: impl FnOnce() -> SharedClock,
     ) -> LaneRig {
-        let rt = runtime();
-        let clock = {
-            let _entered = rt.enter();
-            make_clock()
-        };
-        let (tx, rx) = mpsc::channel(64);
-        let checkpointer = Checkpointer::new();
-        let tracker = Arc::new(SplitTracker::new());
-        let (poison_tx, poison_rx) = std_mpsc::channel();
-        // The rig sends the chunks itself, so the lane's fetcher only waits.
-        let fetcher = spate_core::task::spawn_on("s3-fetcher", std::future::pending(), rt.handle());
-        let lane = S3Lane::new(
-            LaneId(0),
-            PartitionId(0),
-            rx,
-            fetcher,
-            rt.handle().clone(),
-            clock,
-            checkpointer.handle(),
+        let DetachedLane {
+            lane,
+            tx,
+            checkpointer: _,
+            tracker,
+            poison_rx,
+            runtime,
+        } = detached(
+            64,
             S3Compression::Auto,
             Arc::new(crate::testutil::ndjson_framer),
             resume,
-            Arc::clone(&tracker),
-            poison_tx,
             waker,
-            None,
+            make_clock,
         );
         LaneRig {
             lane,
             tx: Some(tx),
             tracker,
             poison_rx,
-            _rt: rt,
+            _rt: runtime,
         }
     }
 

@@ -39,7 +39,7 @@ use spate_core::clock::deadline_after;
 use spate_core::clock::tokio::{SharedClock, before};
 use spate_core::error::SourceError;
 use spate_core::feed::FeedWaker;
-use spate_core::record::{PartitionId, RawPayload};
+use spate_core::record::{AttributeSource, Attributes, PartitionId, RawPayload};
 use spate_core::source::{LaneId, PayloadBatch, SourceLane};
 use spate_core::task::TaskHandle;
 use std::sync::Arc;
@@ -70,7 +70,7 @@ impl LaneWaker {
 /// The object currently being framed.
 struct CurrentObject {
     ordinal: u32,
-    key: String,
+    key: Arc<str>,
     /// Record index the next emitted record gets.
     next_record: u64,
     /// Event time stamped on this object's records.
@@ -82,6 +82,21 @@ struct HeldRecord {
     offset: i64,
     event_time_ms: i64,
     bytes: Vec<u8>,
+    /// The index of the record's object in the lane's `objects`.
+    object: usize,
+}
+
+/// An object with records in the current batch.
+#[derive(Debug)]
+struct HeldObject {
+    ordinal: u32,
+    key: Arc<str>,
+}
+
+impl AttributeSource for HeldObject {
+    fn object(&self) -> Option<&str> {
+        Some(&self.key)
+    }
 }
 
 /// Data-plane pollable unit of the S3 source: owns one slice's chunk
@@ -111,6 +126,8 @@ pub struct S3Lane {
     /// once the queue drains.
     pending_end: bool,
     held: Vec<HeldRecord>,
+    /// The objects `held` has records of, in order. Cleared with `held`.
+    objects: Vec<HeldObject>,
     /// Carries the terminal watermark to the control plane at the
     /// end-of-input decision.
     tracker: Arc<SplitTracker>,
@@ -187,6 +204,7 @@ impl S3Lane {
             current: None,
             pending_end: false,
             held: Vec::new(),
+            objects: Vec::new(),
             tracker,
             poison_tx,
             waker: LaneWaker { waker, sent: false },
@@ -212,6 +230,7 @@ impl S3Lane {
     /// the control plane retires the lane.
     fn poison(&mut self, kind: PoisonKind, reason: String) {
         self.held.clear();
+        self.objects.clear();
         self.current = None;
         self.pending_end = false;
         self.pending_discard = 0;
@@ -264,7 +283,7 @@ impl S3Lane {
             if cur.next_record > MAX_RECORD_INDEX {
                 // A property of the object's content: it will overflow on
                 // every delivery, which is what the feed's dead-letter cap is for.
-                let key = cur.key.clone();
+                let key = Arc::clone(&cur.key);
                 self.poison(
                     PoisonKind::Undecodable,
                     format!(
@@ -289,10 +308,17 @@ impl S3Lane {
                 "offsets must be monotonic"
             );
             self.watermark_candidate = offset + 1;
+            if self.objects.last().is_none_or(|o| o.ordinal != cur.ordinal) {
+                self.objects.push(HeldObject {
+                    ordinal: cur.ordinal,
+                    key: Arc::clone(&cur.key),
+                });
+            }
             self.held.push(HeldRecord {
                 offset,
                 event_time_ms: cur.event_time_ms,
                 bytes,
+                object: self.objects.len() - 1,
             });
         }
         Ok(())
@@ -386,7 +412,7 @@ impl S3Lane {
                     let key = self
                         .current
                         .as_ref()
-                        .map_or_else(String::new, |c| c.key.clone());
+                        .map_or_else(String::new, |c| c.key.to_string());
                     self.poison(
                         PoisonKind::Undecodable,
                         format!("finishing decode of \"{key}\": {e} (truncated object?)"),
@@ -413,7 +439,7 @@ impl S3Lane {
         let key = self
             .current
             .as_ref()
-            .map_or_else(String::new, |c| c.key.clone());
+            .map_or_else(String::new, |c| c.key.to_string());
         self.poison(
             PoisonKind::Undecodable,
             format!("decoding \"{key}\": {e} (corrupt or truncated object?)"),
@@ -468,6 +494,7 @@ impl SourceLane for S3Lane {
             return Ok(None);
         }
         self.held.clear();
+        self.objects.clear();
         let deadline = deadline_after(self.clock.now(), timeout);
         // Whether this poll has already tried the channel or decoded a step
         // of pending input. The deadline
@@ -597,6 +624,7 @@ impl SourceLane for S3Lane {
         let ack = self.issuer.issue(self.partition, last);
         Ok(Some(S3Batch {
             records: &self.held,
+            objects: &self.objects,
             idx: 0,
             partition: self.partition,
             ack,
@@ -607,6 +635,7 @@ impl SourceLane for S3Lane {
 /// One poll's records, borrowed from the lane's held buffer.
 pub struct S3Batch<'a> {
     records: &'a [HeldRecord],
+    objects: &'a [HeldObject],
     idx: usize,
     partition: PartitionId,
     ack: AckRef,
@@ -625,12 +654,10 @@ impl<'a> PayloadBatch<'a> for S3Batch<'a> {
     fn next_payload(&mut self) -> Option<RawPayload<'a>> {
         let rec = self.records.get(self.idx)?;
         self.idx += 1;
-        Some(RawPayload::new(
-            &rec.bytes,
-            self.partition,
-            rec.offset,
-            rec.event_time_ms,
-        ))
+        Some(
+            RawPayload::new(&rec.bytes, self.partition, rec.offset, rec.event_time_ms)
+                .with_attributes(Attributes::new(&self.objects[rec.object])),
+        )
     }
 
     fn ack(&self) -> &AckRef {
@@ -795,6 +822,124 @@ mod tests {
                 .map(|p| (p.offset, p.bytes.to_vec()))
                 .collect()
         })
+    }
+
+    /// Poll and collect each record's bytes and the object key it reports,
+    /// checking it reports no headers and no topic.
+    fn poll_keys(lane: &mut S3Lane, max: usize) -> Option<Vec<(Vec<u8>, String)>> {
+        let batch = lane
+            .poll(max, Duration::from_millis(50))
+            .expect("poll must succeed");
+        batch.map(|mut b| {
+            spate_test::drain_batch(&mut b, max)
+                .into_iter()
+                .map(|p| {
+                    assert_eq!(p.attributes.headers().count(), 0);
+                    assert_eq!(p.attributes.topic(), None);
+                    let key = p.attributes.object().expect("an object key");
+                    (p.bytes.to_vec(), key.to_owned())
+                })
+                .collect()
+        })
+    }
+
+    /// `pairs` as owned `(bytes, key)` rows.
+    fn keyed(pairs: &[(&str, &str)]) -> Vec<(Vec<u8>, String)> {
+        pairs
+            .iter()
+            .map(|(bytes, key)| (bytes.as_bytes().to_vec(), (*key).to_owned()))
+            .collect()
+    }
+
+    /// One batch across an object boundary: each record reports its own
+    /// object's key, and nothing else.
+    #[test]
+    fn each_record_reports_its_object_key() {
+        let mut r = rig(None);
+        start(&r, 0, "p/a.ndjson");
+        send(&r, ChunkMsg::Chunk(bytes::Bytes::from_static(b"a1\na2\n")));
+        send(&r, ChunkMsg::ObjectEnd);
+        start(&r, 1, "p/b.ndjson");
+        send(&r, ChunkMsg::Chunk(bytes::Bytes::from_static(b"b1\n")));
+        send(&r, ChunkMsg::ObjectEnd);
+        assert_eq!(
+            poll_keys(&mut r.lane, 512),
+            Some(keyed(&[
+                ("a1", "p/a.ndjson"),
+                ("a2", "p/a.ndjson"),
+                ("b1", "p/b.ndjson"),
+            ]))
+        );
+    }
+
+    /// An object resumed past its first record and read two records a poll
+    /// reports its key in every batch.
+    #[test]
+    fn a_key_reaches_every_batch_of_its_object() {
+        let mut r = rig(Some(Position {
+            ordinal: 0,
+            record: 1,
+        }));
+        start(&r, 0, "p/a.ndjson");
+        send(
+            &r,
+            ChunkMsg::Chunk(bytes::Bytes::from_static(b"r0\nr1\nr2\nr3\nr4\n")),
+        );
+        send(&r, ChunkMsg::ObjectEnd);
+        let first = poll_keys(&mut r.lane, 2);
+        let second = poll_keys(&mut r.lane, 2);
+        assert_eq!(
+            (first, second),
+            (
+                Some(keyed(&[("r1", "p/a.ndjson"), ("r2", "p/a.ndjson")])),
+                Some(keyed(&[("r3", "p/a.ndjson"), ("r4", "p/a.ndjson")])),
+            )
+        );
+    }
+
+    /// The lane keeps one entry per object of the current batch, and none
+    /// after a poll that poisons.
+    #[test]
+    fn held_objects_do_not_outlive_their_batch() {
+        let mut r = rig(None);
+        for (ordinal, key) in [(0, "p/a.ndjson"), (1, "p/b.ndjson")] {
+            start(&r, ordinal, key);
+            send(&r, ChunkMsg::Chunk(bytes::Bytes::from_static(b"x\ny\nz\n")));
+            send(&r, ChunkMsg::ObjectEnd);
+        }
+        assert_eq!(poll_batch(&mut r.lane, 2).map(|b| b.len()), Some(2));
+        assert_eq!(r.lane.objects.len(), 1);
+        assert_eq!(poll_batch(&mut r.lane, 2).map(|b| b.len()), Some(2));
+        assert_eq!(r.lane.objects.len(), 2);
+        start(&r, 2, "p/c.ndjson");
+        send(&r, ChunkMsg::Chunk(bytes::Bytes::from_static(b"c1\n")));
+        send(
+            &r,
+            ChunkMsg::LaneFailed(SplitFailure::Poison(
+                PoisonKind::Undecodable,
+                "unreadable".into(),
+            )),
+        );
+        assert_eq!(poll_batch(&mut r.lane, 512), None);
+        assert_eq!(r.lane.objects.len(), 0);
+    }
+
+    /// Records framed before an overwrite ends their object still report the
+    /// object's key.
+    #[test]
+    fn a_truncated_objects_records_keep_their_key() {
+        let mut r = rig(None);
+        start(&r, 0, "p/a.ndjson");
+        send(
+            &r,
+            ChunkMsg::Chunk(bytes::Bytes::from_static(b"a1\na2\na3")),
+        );
+        send(&r, overwrite());
+        drop(r.tx.take());
+        assert_eq!(
+            poll_keys(&mut r.lane, 512),
+            Some(keyed(&[("a1", "p/a.ndjson"), ("a2", "p/a.ndjson")]))
+        );
     }
 
     /// A small zstd chunk that decodes to a million two-byte records leaves

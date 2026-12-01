@@ -17,8 +17,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 use support::{
-    PipelineYaml, captured_rows, data_dir, exit, launch, launch_scripted, lines_bytes, recs,
-    sorted, test_options,
+    PipelineYaml, captured_rows, data_dir, exit, key_of, launch, launch_keyed, launch_scripted,
+    lines_bytes, recs, sorted, test_options,
 };
 
 /// A tempdir holding the object prefix (`data/`).
@@ -87,6 +87,26 @@ fn full_backfill_completes_itself() {
         "every unit retired before the drained exit: {:?}",
         report.final_watermarks
     );
+}
+
+/// A chain wrapped in `WithAttributes` reads each record's object key: the
+/// file's path from the filesystem root, for a `file://` URL.
+#[test]
+fn a_pipeline_reads_each_records_object_key() {
+    let fx = Fixture::new();
+    fx.write_plain("a.ndjson", &recs("a", 2));
+    fx.write_gzip("b.ndjson.gz", &recs("b", 1));
+
+    let l = launch_keyed(&fx.config_yaml(""), test_options());
+    assert_eq!(exit(&l).state, ExitState::Completed);
+
+    let data = fx.dir.path().join("data");
+    let mut expected: Vec<String> = Vec::new();
+    for (name, prefix, n) in [("a.ndjson", "a", 2), ("b.ndjson.gz", "b", 1)] {
+        let key = key_of(&data, name);
+        expected.extend(recs(prefix, n).into_iter().map(|r| format!("{key}\t{r}")));
+    }
+    assert_eq!(sorted(captured_rows(&l.script)), sorted(expected));
 }
 
 #[test]

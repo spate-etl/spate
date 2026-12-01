@@ -246,7 +246,7 @@ pub fn fed_lane(
     for (ordinal, (key, chunks)) in objects.iter().enumerate() {
         send(ChunkMsg::ObjectStart {
             ordinal: u32::try_from(ordinal).expect("at most u32::MAX objects"),
-            key: key.clone(),
+            key: key.as_str().into(),
             last_modified_ms: 1_000,
         });
         for chunk in chunks {

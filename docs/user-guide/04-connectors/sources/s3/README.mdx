@@ -1112,6 +1112,23 @@ does with `\n`. A format with a header, a byte-order mark, magic bytes or a
 quoted delimiter, as CSV has, returns `None`, which is the default. The source
 then reads every object whole, and logs that at `INFO` when it opens.
 
+### Each record's object key
+
+Each record reports the key of the object it was read from as its attributes'
+`object()`. A chain reads it by wrapping its deserializer in `WithAttributes`,
+as
+[Custom operators](../../../06-extending/custom-operators.mdx#read-a-payloads-headers-with-withattributes)
+describes. The key is the one the source read the object under:
+
+- for a listed object, the key as the store listed it;
+- for a work unit, the key the unit names;
+- for a [storage notification](#storage-notifications), the key after
+  form-decoding, or the key as written for a Ceph RGW record;
+- for a `file://` URL, the file's path from the filesystem root, with no
+  leading `/`.
+
+The bucket is not reported. A record reports no headers and no topic.
+
 ## Object errors fail the unit
 
 Object-level read problems are not record errors, and they are not instant

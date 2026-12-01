@@ -98,7 +98,7 @@ pub(crate) enum ChunkMsg {
         /// Ordinal within the lane's slice.
         ordinal: u32,
         /// Object key.
-        key: String,
+        key: Arc<str>,
         /// The object's last-modified time (ms since epoch), or
         /// [`NO_EVENT_TIME_MS`] when it has none.
         last_modified_ms: i64,
@@ -255,7 +255,7 @@ pub(crate) async fn run_fetcher(params: FetcherParams) {
         };
         let start = ChunkMsg::ObjectStart {
             ordinal,
-            key: entry.key.clone(),
+            key: Arc::from(entry.key.as_str()),
             last_modified_ms: entry.last_modified_ms,
         };
         if !ahead.alongside(gated_send(&pause, &tx, start)).await {
@@ -1540,7 +1540,7 @@ mod tests {
         let mut out: Vec<(String, Vec<u8>)> = Vec::new();
         for m in msgs {
             match m {
-                ChunkMsg::ObjectStart { key, .. } => out.push((key.clone(), Vec::new())),
+                ChunkMsg::ObjectStart { key, .. } => out.push((key.to_string(), Vec::new())),
                 ChunkMsg::Chunk(b) => out.last_mut().unwrap().1.extend_from_slice(b),
                 ChunkMsg::ObjectEnd => {}
                 ChunkMsg::LaneFailed(e) => panic!("lane failed: {e}"),
@@ -2735,7 +2735,7 @@ mod tests {
         for (ordinal, (entry, body)) in slice.iter().zip(bodies).enumerate() {
             msgs.push(ChunkMsg::ObjectStart {
                 ordinal: ordinal as u32,
-                key: entry.key.clone(),
+                key: entry.key.as_str().into(),
                 last_modified_ms: entry.last_modified_ms,
             });
             for window in body.chunks(range_bytes) {

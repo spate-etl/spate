@@ -897,8 +897,9 @@ mod tests {
         );
     }
 
-    /// The lane keeps one entry per object of the current batch, and none
-    /// after a poll that poisons.
+    /// The lane keeps one entry per object of the current batch, so a batch
+    /// drawn from one object holds one entry, and none after a poll that
+    /// poisons.
     #[test]
     fn held_objects_do_not_outlive_their_batch() {
         let mut r = rig(None);
@@ -911,6 +912,8 @@ mod tests {
         assert_eq!(r.lane.objects.len(), 1);
         assert_eq!(poll_batch(&mut r.lane, 2).map(|b| b.len()), Some(2));
         assert_eq!(r.lane.objects.len(), 2);
+        assert_eq!(poll_batch(&mut r.lane, 2).map(|b| b.len()), Some(2));
+        assert_eq!(r.lane.objects.len(), 1);
         start(&r, 2, "p/c.ndjson");
         send(&r, ChunkMsg::Chunk(bytes::Bytes::from_static(b"c1\n")));
         send(

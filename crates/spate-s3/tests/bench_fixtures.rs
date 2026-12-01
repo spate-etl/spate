@@ -229,11 +229,12 @@ fn every_floor_decodes_the_whole_body() {
 }
 
 /// Each lane case holds the objects its name says, and one drain through the
-/// bench's own `Rig::drain` reads every record in four full polls and a fifth
-/// that takes the last object's end.
+/// bench's own `Rig::drain` reads every record in four full polls, then polls
+/// a fifth time for the last object's end and reads no record there.
 ///
 /// A sixth poll would mean the channel ran dry, which the counted case
-/// assumes it never does. No S3 payload reports its object key yet, so the
+/// assumes it never does. What the closing poll takes shows only in the
+/// counted instructions. No S3 payload reports its object key yet, so the
 /// drain reads no key bytes.
 #[test]
 fn each_lane_bench_case_drains_every_object() {

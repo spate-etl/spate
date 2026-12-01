@@ -10,9 +10,9 @@
 //! The `#[bench]` argument builds the lane through `bench_seams::fed_lane` and
 //! queues every object's chunks on its channel, outside the collected region.
 //! The region holds the lane's polls: framing each object, holding each record
-//! for its batch, `next_payload` for each record with its object key, each
-//! batch's ack, and the closing poll that takes the last object's end. With
-//! the channel full, no poll waits on the runtime. callgrind collects only on
+//! for its batch, `next_payload` for each record, each batch's ack, and the
+//! closing poll that takes the last object's end. With the channel full, no
+//! poll waits on the runtime. callgrind collects only on
 //! the thread that enters the benchmark function, so the runtime's worker is
 //! not counted.
 //!

@@ -27,7 +27,9 @@
 //!   through the `SourceLane` trait. Nothing private crosses it.
 //! - Each function is one whole unit of the work a stage does (an object
 //!   run) rather than one internal call. Attribution below that level
-//!   comes from the callgrind profile the bench already writes.
+//!   comes from the callgrind profile the bench already writes. [`fed_lane`]
+//!   is the exception here too: it builds the lane, and the bench runs the
+//!   unit of work, the drain, through `SourceLane`.
 
 use crate::S3Lane;
 use crate::config::S3Compression;

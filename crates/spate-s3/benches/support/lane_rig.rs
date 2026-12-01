@@ -136,12 +136,24 @@ impl Rig {
                     )
                 });
             while let Some(payload) = batch.next_payload() {
+                // A batch that never ends trips this before it fills memory,
+                // at no cost to the release build the bench counts.
+                debug_assert!(
+                    drained.payloads < RECORDS,
+                    "the lane yields more records than it was fed"
+                );
                 drained.add(&payload);
             }
         }
         drained.polls += 1;
         if let Some(mut batch) = self.lane.poll(max_records, Duration::ZERO).expect("poll") {
             while let Some(payload) = batch.next_payload() {
+                // A batch that never ends trips this before it fills memory,
+                // at no cost to the release build the bench counts.
+                debug_assert!(
+                    drained.payloads < RECORDS,
+                    "the lane yields more records than it was fed"
+                );
                 drained.add(&payload);
             }
         }

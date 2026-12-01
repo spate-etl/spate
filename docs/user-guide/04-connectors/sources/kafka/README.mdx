@@ -58,6 +58,7 @@ source:
 | `assignment_timeout` | duration | `5m` | How long the source may hold no partitions, after having held some, before it reports a fatal error. The window covers all of the source's consumers together, so a consumer the group assigns nothing keeps running while another holds partitions. The deadline counts from the moment ownership is released, and any accepted assignment clears it, an empty one included, so a member the group assigns nothing keeps running. An empty assignment accepted beside an offer the source discarded clears neither deadline. The error names the last consumer error and how long ago it arrived. `0s` disables it. |
 | `misplaced_partition_timeout` | duration | `60s` | How long an owned partition may be fetched from a broker other than its leader before the source reports a fatal error. The error names the partition and both brokers. It also waits for three statistics snapshots in a row that show the partition off its leader. The check reads statistics, so `statistics_interval: 0s` turns it off, and it is off when the `rdkafka` map sets a non-empty `client.rack`. `0s` disables it. See [A partition left off its leader](#a-partition-left-off-its-leader). |
 | `statistics_interval` | duration | `5s` | librdkafka statistics emission interval, feeding the lag metrics and the `spate_kafka_source_*` families (broker health, latency, queue saturation, group stability). `0s` disables statistics and those families with it — **including `spate_source_lag_records`**, and turns off `misplaced_partition_timeout`, which has no other source: the series then does not exist at all (the source logs a warning at startup). Consumer lag is a golden signal, and disabling statistics gives it up. A non-zero value under `1ms` or above `24h` is refused. |
+| `headers` | bool | `false` | Whether each payload reports its message's headers. Off, a payload reports its topic alone and no header block is read. See [Headers and topic](#headers-and-topic). |
 | `rdkafka` | string map | `{}` | Raw librdkafka properties, applied verbatim after validation except for an `auto.offset.reset` of `latest` — see below. |
 | `tls.root_ca` | path | unset | A PEM file of CA certificates trusted in addition to the system roots. Needs the `kafka-tls` feature and `security.protocol` set to `ssl` or `sasl_ssl`. See [Security](#security-tls-mtls-sasl). |
 
@@ -360,6 +361,44 @@ liveness never depends on the controller, because every lane poll resets
 A lane poll allocates once for each message it hands out, on the pipeline
 thread. The `rdkafka` client wraps each message it takes off the queue in a
 24-byte `Arc`. The payload and the key stay in librdkafka's buffers.
+
+## Headers and topic
+
+Each payload reports the topic it was read from as its attributes. With
+`headers: true` it also reports its message's headers. A chain reads them by
+wrapping its deserializer in `WithAttributes`, as
+[Custom operators](../../../06-extending/custom-operators.mdx#read-a-payloads-headers-with-withattributes)
+describes.
+
+With headers on, a payload reports them as the producer wrote them:
+
+- Headers come in the order produced, repeated names included, and `last(name)`
+  returns the last one with that name.
+- A null value is `None`, and an empty value is `Some` of no bytes.
+- A name that is not UTF-8 reads as its bytes.
+- A name holding a NUL byte reads up to the NUL, because librdkafka gives no
+  length for a header name.
+- A message whose header block librdkafka refuses reads as having no headers,
+  and its payload is delivered unchanged. The client refuses a block of more
+  than 100,000 headers, and one that does not parse.
+
+The Kafka sink writes a header name as a string and has no form for a null
+value. A chain that copies a source header to the sink therefore checks that
+the header's name is UTF-8 and that it has a value.
+
+### Header memory
+
+The client parses a message's header block the first time a header is read,
+and keeps the parsed list until the lane's batch is released. A header block is
+read when the chain reads headers, and when a deserializer reports a payload
+not ready, because the chain then copies the payload with its attributes.
+
+Each parsed header takes about 50 bytes beyond its name and value: the size of
+librdkafka's header entry and the list slot that holds it. A message at the cap
+of 100,000 headers therefore takes about 5 MB more once parsed. A batch holds
+up to 512 messages by default, so with `headers: true` one pipeline thread can
+hold about 2.5 GB of parsed headers when every message is at the cap.
+`spate_kafka_source_fetch_queue_bytes` does not count it.
 
 ## Backpressure: pause and resume
 

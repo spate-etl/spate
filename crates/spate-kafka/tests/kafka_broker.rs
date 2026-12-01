@@ -1306,3 +1306,46 @@ mod latest_start {
         assert_eq!(offsets, (high - 3..high).collect::<Vec<i64>>());
     }
 }
+
+/// A real broker delivers a repeated header name, a null value and an empty
+/// one in the order produced, and the topic, on a topic whose name holds a dot
+/// and a dash.
+#[test]
+#[ignore = "requires Docker"]
+fn real_broker_headers_and_topic_reach_the_payload() {
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
+    let brokers = kafka.bootstrap().to_owned();
+    let topic = "spate.headers-1";
+    let headers: [(&str, Option<&[u8]>); 4] = [
+        ("a", Some(b"1")),
+        ("b", None),
+        ("a", Some(b"2")),
+        ("c", Some(b"")),
+    ];
+    let producer = spate_test_support::producer(&brokers).expect("producer");
+    let record = BaseRecord::<[u8], [u8]>::to(topic)
+        .partition(0)
+        .payload(b"v")
+        .headers(support::owned_headers(headers));
+    spate_test_support::send(&producer, record, Instant::now() + HANG).expect("enqueue");
+    producer.flush(Duration::from_secs(60)).expect("flush");
+
+    let mut cfg = config(&brokers, "headers");
+    cfg.topic = topic.to_owned();
+    cfg.headers = true;
+    let mut watched = Watched::open(cfg);
+    let (source, lane) = (&mut watched.source, &mut watched.lanes[0]);
+    let read = support::drain_lane_with(source, lane, 1, HANG, |raw| {
+        let headers: Vec<(Vec<u8>, Option<Vec<u8>>)> = raw
+            .attributes
+            .headers()
+            .map(|h| (h.name.to_vec(), h.value.map(<[u8]>::to_vec)))
+            .collect();
+        (headers, raw.attributes.topic().map(str::to_owned))
+    });
+    let want: Vec<(Vec<u8>, Option<Vec<u8>>)> = headers
+        .iter()
+        .map(|&(name, value)| (name.as_bytes().to_vec(), value.map(<[u8]>::to_vec)))
+        .collect();
+    assert_eq!(read, [(want, Some(topic.to_owned()))]);
+}

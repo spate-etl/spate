@@ -28,7 +28,7 @@ pub(crate) enum BatchCrc {
 }
 
 /// A record batch holding one record, written by hand because no client writes
-/// the headers these suites need.
+/// the batch headers, or the record headers, these suites need.
 #[derive(Clone, Copy)]
 pub(crate) struct RawBatch<'a> {
     pub(crate) magic: u8,
@@ -46,6 +46,11 @@ pub(crate) struct RawBatch<'a> {
     pub(crate) record_offset_delta: i64,
     pub(crate) key: Option<&'a [u8]>,
     pub(crate) value: &'a [u8],
+    /// The record's headers, each a name and a value, `None` for a null one.
+    pub(crate) headers: &'a [(&'a [u8], Option<&'a [u8]>)],
+    /// The header count the record declares, when it differs from the
+    /// headers written.
+    pub(crate) header_count: Option<i64>,
 }
 
 impl Default for RawBatch<'_> {
@@ -62,6 +67,8 @@ impl Default for RawBatch<'_> {
             record_offset_delta: 0,
             key: None,
             value: b"",
+            headers: &[],
+            header_count: None,
         }
     }
 }
@@ -81,7 +88,21 @@ impl RawBatch<'_> {
         }
         zigzag(&mut rec, self.value.len() as i64);
         rec.extend_from_slice(self.value);
-        zigzag(&mut rec, 0);
+        zigzag(
+            &mut rec,
+            self.header_count.unwrap_or(self.headers.len() as i64),
+        );
+        for (name, value) in self.headers {
+            zigzag(&mut rec, name.len() as i64);
+            rec.extend_from_slice(name);
+            match value {
+                Some(value) => {
+                    zigzag(&mut rec, value.len() as i64);
+                    rec.extend_from_slice(value);
+                }
+                None => zigzag(&mut rec, -1),
+            }
+        }
         let mut records = Vec::new();
         zigzag(&mut records, rec.len() as i64);
         records.extend_from_slice(&rec);

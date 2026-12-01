@@ -44,7 +44,6 @@
 use spate_bench::{Suite, bench_main};
 use std::cell::RefCell;
 
-#[expect(dead_code, reason = "only the plain shape is timed")]
 #[path = "support/poll_rig.rs"]
 mod poll_rig;
 #[path = "../tests/support/mod.rs"]

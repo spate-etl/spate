@@ -1,0 +1,3 @@
+**The Kafka source reports each payload's topic and headers** (`spate-kafka`)
+
+Each payload's attributes report the topic it was read from. With `headers: true` in the source section, they also report the message's headers in the order produced, repeated names and null values included. A header name is read as bytes, up to its first NUL. A message whose header block librdkafka refuses reports no headers, and its payload is delivered. Parsed headers stay in memory until the lane's batch is released, about 5 MB for a message at librdkafka's cap of 100,000 headers, so `headers` is off by default.

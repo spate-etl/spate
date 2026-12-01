@@ -15,7 +15,7 @@ use rdkafka::{Offset, TopicPartitionList};
 use spate_core::checkpoint::Checkpointer;
 use spate_core::error::{ErrorClass, SourceError};
 use spate_core::metrics::names;
-use spate_core::record::PartitionId;
+use spate_core::record::{PartitionId, RawPayload};
 use spate_core::source::{
     DrainBarrier, LaneId, Source, SourceCtx, SourceEvent, SourceLane, SourceMetricsCtx,
 };
@@ -1118,6 +1118,23 @@ pub(crate) fn drain_lane(
     want: usize,
     timeout: Duration,
 ) -> Vec<(Vec<u8>, Vec<u8>, i64)> {
+    drain_lane_with(source, lane, want, timeout, |raw| {
+        (
+            raw.bytes.to_vec(),
+            raw.key.unwrap_or(&[]).to_vec(),
+            raw.offset,
+        )
+    })
+}
+
+/// [`drain_lane`], keeping what `keep` takes from each payload.
+pub(crate) fn drain_lane_with<T>(
+    source: &mut KafkaSource,
+    lane: &mut <KafkaSource as Source>::Lane,
+    want: usize,
+    timeout: Duration,
+    mut keep: impl FnMut(&RawPayload<'_>) -> T,
+) -> Vec<T> {
     let mut got = Vec::new();
     let mut errors = Vec::new();
     spate_test::wait_for_value(
@@ -1130,11 +1147,7 @@ pub(crate) fn drain_lane(
                 .expect("lane poll")
             {
                 for raw in spate_test::drain_batch(&mut batch, 64) {
-                    got.push((
-                        raw.bytes.to_vec(),
-                        raw.key.unwrap_or(&[]).to_vec(),
-                        raw.offset,
-                    ));
+                    got.push(keep(&raw));
                 }
             }
             (got.len(), errors.clone())

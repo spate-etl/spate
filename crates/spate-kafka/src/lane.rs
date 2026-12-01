@@ -19,6 +19,13 @@
 //! erased lifetime is never observable: everything handed out is re-tied
 //! to the lane borrow.
 //!
+//! # Attributes
+//!
+//! With headers off, every payload's attributes are the lane's [`Report`],
+//! which holds the configured topic. With headers on, they are the payload's
+//! [`Held`] entry, which reads the message's headers and topic through
+//! librdkafka. Both borrow from the lane for as long as the payload does.
+//!
 //! # Offsets with no record
 //!
 //! A transaction marker takes an offset and is never delivered, and under
@@ -43,6 +50,7 @@
 use crate::client::{message_epoch, offset_to_retire, read_position};
 use crate::context::SourceContext;
 use crate::epoch::{EpochCache, log_first_below};
+use rdkafka::bindings::{self as rdsys, rd_kafka_resp_err_t::RD_KAFKA_RESP_ERR_NO_ERROR};
 use rdkafka::consumer::base_consumer::PartitionQueue;
 use rdkafka::consumer::{BaseConsumer, Consumer as _};
 use rdkafka::error::KafkaError;
@@ -50,10 +58,15 @@ use rdkafka::message::BorrowedMessage;
 use rdkafka::{Message, TopicPartitionList};
 use spate_core::checkpoint::{AckIssuer, AckRef};
 use spate_core::error::SourceError;
-use spate_core::record::{NO_EVENT_TIME_MS, PartitionId, RawPayload};
+use spate_core::record::{
+    AttributeSource, Attributes, Header, NO_EVENT_TIME_MS, PartitionId, RawPayload,
+};
 use spate_core::source::{LaneId, PayloadBatch, SourceLane};
+use std::ffi::CStr;
+#[cfg(test)]
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 /// How many zero-timeout empty returns pass between position reads. A thread
@@ -134,7 +147,9 @@ pub struct KafkaLane {
     partition: PartitionId,
     // Declared before `queue`: the messages are destroyed while the consumer
     // behind the queue is still alive.
-    held: Vec<BorrowedMessage<'static>>,
+    held: Vec<Held>,
+    /// What each payload reports as its attributes.
+    report: Report,
     queue: PartitionQueue<SourceContext>,
     consumer: Arc<BaseConsumer<SourceContext>>,
     issuer: AckIssuer,
@@ -170,6 +185,10 @@ impl std::fmt::Debug for KafkaLane {
 }
 
 impl KafkaLane {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "assembled in one place by the source's accept"
+    )]
     pub(crate) fn new(
         id: LaneId,
         partition: PartitionId,
@@ -178,11 +197,13 @@ impl KafkaLane {
         issuer: AckIssuer,
         position: TopicPartitionList,
         shared: Arc<Shared>,
+        report: Report,
     ) -> Self {
         KafkaLane {
             id,
             partition,
             held: Vec::new(),
+            report,
             queue,
             consumer,
             issuer,
@@ -203,6 +224,7 @@ impl KafkaLane {
         let ack = self.issuer.issue(self.partition, last_offset);
         KafkaBatch {
             msgs: &self.held,
+            report: &self.report,
             idx: 0,
             ack,
             partition: self.partition,
@@ -370,7 +392,7 @@ impl SourceLane for KafkaLane {
             Some(Ok(msg)) => {
                 // SAFETY: see `erase_lifetime`; the queue (and through it
                 // the consumer) outlives `held` within this lane.
-                self.held.push(unsafe { erase_lifetime(msg) });
+                self.held.push(Held::new(unsafe { erase_lifetime(msg) }));
             }
         }
         while self.held.len() < max_records {
@@ -381,7 +403,7 @@ impl SourceLane for KafkaLane {
                 }
                 Some(Ok(msg)) => {
                     // SAFETY: as above.
-                    self.held.push(unsafe { erase_lifetime(msg) });
+                    self.held.push(Held::new(unsafe { erase_lifetime(msg) }));
                 }
                 Some(Err(e)) => {
                     self.pending = Some(self.poll_error(&e));
@@ -391,12 +413,13 @@ impl SourceLane for KafkaLane {
             }
         }
 
-        let last = self
+        let last = &self
             .held
             .last()
-            .expect("batch has at least the first message");
+            .expect("batch has at least the first message")
+            .msg;
         let (last_offset, epoch) = (last.offset(), message_epoch(last));
-        let first = self.held[0].offset();
+        let first = self.held[0].msg.offset();
         self.note_epoch(last_offset, epoch);
         self.check_first(first);
         self.covered_to = Some(last_offset.saturating_add(1));
@@ -414,7 +437,8 @@ impl SourceLane for KafkaLane {
 /// offsets that hold no record has no messages.
 #[derive(Debug)]
 pub struct KafkaBatch<'a> {
-    msgs: &'a [BorrowedMessage<'static>],
+    msgs: &'a [Held],
+    report: &'a Report,
     idx: usize,
     ack: AckRef,
     partition: PartitionId,
@@ -422,8 +446,13 @@ pub struct KafkaBatch<'a> {
 
 impl<'a> PayloadBatch<'a> for KafkaBatch<'a> {
     fn next_payload(&mut self) -> Option<RawPayload<'a>> {
-        let msg = self.msgs.get(self.idx)?;
+        let held = self.msgs.get(self.idx)?;
         self.idx += 1;
+        let msg = &held.msg;
+        let attributes = match self.report {
+            Report::Topic(topic) => Attributes::new(topic),
+            Report::Headers => Attributes::new(held),
+        };
         Some(
             RawPayload::new(
                 msg.payload().unwrap_or(&[]),
@@ -431,12 +460,165 @@ impl<'a> PayloadBatch<'a> for KafkaBatch<'a> {
                 msg.offset(),
                 msg.timestamp().to_millis().unwrap_or(NO_EVENT_TIME_MS),
             )
-            .with_key(msg.key()),
+            .with_key(msg.key())
+            .with_attributes(attributes),
         )
     }
 
     fn ack(&self) -> &AckRef {
         &self.ack
+    }
+}
+
+#[cfg(test)]
+impl KafkaBatch<'_> {
+    /// How many messages the batch holds.
+    pub(crate) fn messages(&self) -> usize {
+        self.msgs.len()
+    }
+
+    /// The held entry of the batch's `index`th message, read directly.
+    pub(crate) fn held(&self, index: usize) -> &dyn AttributeSource {
+        &self.msgs[index]
+    }
+
+    /// How many times the batch's messages asked librdkafka for their header
+    /// lists.
+    pub(crate) fn header_reads(&self) -> u32 {
+        self.msgs
+            .iter()
+            .map(|held| held.header_reads.load(Ordering::Relaxed))
+            .sum()
+    }
+}
+
+/// What a lane's payloads report as their attributes, chosen by the source's
+/// `headers` setting.
+#[derive(Debug)]
+pub(crate) enum Report {
+    /// The configured topic alone. No message's header block is read.
+    Topic(TopicOnly),
+    /// Each message's headers and topic, read from the message.
+    Headers,
+}
+
+impl Report {
+    pub(crate) fn new(headers: bool, topic: &str) -> Report {
+        if headers {
+            Report::Headers
+        } else {
+            Report::Topic(TopicOnly(topic.into()))
+        }
+    }
+}
+
+/// The attributes of every payload while headers are off: the topic the
+/// source was configured with, the only one it reads.
+#[derive(Debug)]
+pub(crate) struct TopicOnly(Box<str>);
+
+impl AttributeSource for TopicOnly {
+    fn topic(&self) -> Option<&str> {
+        Some(&self.0)
+    }
+}
+
+/// A polled message and whether its header block has been read.
+#[derive(Debug)]
+struct Held {
+    msg: BorrowedMessage<'static>,
+    /// Set by the first header read: whether the block parsed. librdkafka
+    /// writes the parsed list into the message with no lock, so the parse
+    /// runs once, and a block that failed is not parsed again.
+    parsed: OnceLock<bool>,
+    /// How many times librdkafka was asked for the header list.
+    #[cfg(test)]
+    header_reads: AtomicU32,
+}
+
+impl Held {
+    fn new(msg: BorrowedMessage<'static>) -> Held {
+        Held {
+            msg,
+            parsed: OnceLock::new(),
+            #[cfg(test)]
+            header_reads: AtomicU32::new(0),
+        }
+    }
+
+    /// The message's parsed header list, parsing the block on the first call.
+    /// `None` when the message has no header block or it failed to parse.
+    fn header_list(&self) -> Option<*const rdsys::rd_kafka_headers_t> {
+        let read = || {
+            #[cfg(test)]
+            self.header_reads.fetch_add(1, Ordering::Relaxed);
+            let mut list = std::ptr::null_mut();
+            // SAFETY: the message is live while `self` is, and the parse that
+            // writes into it ran once, under `parsed`, before this call.
+            let err = unsafe { rdsys::rd_kafka_message_headers(self.msg.ptr(), &raw mut list) };
+            (err == RD_KAFKA_RESP_ERR_NO_ERROR).then_some(list.cast_const())
+        };
+        if !*self.parsed.get_or_init(|| read().is_some()) {
+            return None;
+        }
+        read()
+    }
+}
+
+impl AttributeSource for Held {
+    fn header_count(&self) -> usize {
+        // SAFETY: the message owns the list and frees it only when destroyed.
+        self.header_list()
+            .map_or(0, |list| unsafe { rdsys::rd_kafka_header_cnt(list) })
+    }
+
+    fn header(&self, index: usize) -> Option<Header<'_>> {
+        // The client casts the index to `int`, so an index past the count
+        // could wrap onto a header.
+        if index >= self.header_count() {
+            return None;
+        }
+        let list = self.header_list()?;
+        let (mut name, mut value, mut size) = (std::ptr::null(), std::ptr::null(), 0);
+        // SAFETY: as in `header_count`; the index is below the count, and the
+        // out pointers are written only on success.
+        let err = unsafe {
+            rdsys::rd_kafka_header_get_all(
+                list,
+                index,
+                &raw mut name,
+                &raw mut value,
+                &raw mut size,
+            )
+        };
+        if err != RD_KAFKA_RESP_ERR_NO_ERROR {
+            return None;
+        }
+        // SAFETY: on success the name points into the header the list holds,
+        // with a trailing NUL. The client gives no length, so a name holding a
+        // NUL reads up to it.
+        let name = unsafe { CStr::from_ptr(name) }.to_bytes();
+        let value = if value.is_null() {
+            None
+        } else {
+            // SAFETY: a value that is not null is `size` bytes in the list.
+            Some(unsafe { std::slice::from_raw_parts(value.cast::<u8>(), size) })
+        };
+        Some(Header { name, value })
+    }
+
+    fn topic(&self) -> Option<&str> {
+        let topic = self.msg.topic_ptr();
+        // Only a message with no partition lacks a topic object, and a
+        // partition queue delivers none.
+        if topic.is_null() {
+            return None;
+        }
+        // SAFETY: the message holds a reference on its topic object until it
+        // is destroyed, and the topic's name is NUL-terminated.
+        unsafe { CStr::from_ptr(rdsys::rd_kafka_topic_name(topic)) }
+            .to_str()
+            .ok()
     }
 }
 
@@ -561,6 +743,14 @@ mod tests {
         }
     }
 
+    /// The parse state each held message carries outside tests fits in two
+    /// words; its size depends on the platform's `OnceLock`.
+    #[test]
+    fn the_parse_state_is_at_most_two_words() {
+        let size = size_of::<OnceLock<bool>>();
+        assert!(size <= 2 * size_of::<usize>(), "{size} bytes");
+    }
+
     /// A lane's `UnknownTopicOrPartition` is fatal, and its reason names the
     /// partition the lane polls.
     #[test]
@@ -587,6 +777,7 @@ mod tests {
             SourceCtx::new(cp.handle()).issuer,
             position,
             Arc::new(Shared::new(None, -1)),
+            Report::new(false, "orders"),
         );
         let err = lane.poll_error(&KafkaError::MessageConsumption(
             RDKafkaErrorCode::UnknownTopicOrPartition,

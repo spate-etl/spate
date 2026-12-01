@@ -15,6 +15,9 @@
 //! partition number. Kafka tombstones (null payloads) surface as empty
 //! payload slices.
 //!
+//! Each payload reports its topic through its attributes, and its message's
+//! headers when [`KafkaSourceConfig::headers`] is set.
+//!
 //! Configuration is read from the pipeline's opaque `source: { kafka: ... }`
 //! section; see [`KafkaSourceConfig`] for the schema and the raw
 //! `rdkafka:` passthrough (framework-owned properties are validated and

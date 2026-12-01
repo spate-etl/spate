@@ -203,6 +203,18 @@ pub struct KafkaSourceConfig {
     /// [the metrics reference]: https://spate.kainth.dev/docs/METRICS
     #[serde(with = "humantime_serde", default = "default_statistics_interval")]
     pub statistics_interval: Duration,
+    /// Whether each payload reports its message's headers through its
+    /// attributes. Off by default, when the attributes carry the topic alone
+    /// and no header block is read.
+    ///
+    /// The client parses a message's headers on their first read and keeps
+    /// the parsed list until the lane's batch is released. Each parsed header
+    /// takes about 50 bytes beyond its name and value, so at librdkafka's cap
+    /// of 100,000 headers one message's list takes about 5 MB. A pipeline
+    /// thread holds one batch of up to `max_records` messages at a time. The
+    /// source's queued-bytes metric does not count this memory.
+    #[serde(default)]
+    pub headers: bool,
     /// Raw librdkafka properties, applied verbatim after validation, except
     /// that the consumer reads an `auto.offset.reset` of `latest` as
     /// `earliest`, since the source settles each start under `latest` itself.
@@ -266,6 +278,7 @@ impl std::fmt::Debug for KafkaSourceConfig {
             assignment_timeout,
             misplaced_partition_timeout,
             statistics_interval,
+            headers,
             rdkafka,
             tls,
         } = self;
@@ -279,6 +292,7 @@ impl std::fmt::Debug for KafkaSourceConfig {
             .field("assignment_timeout", assignment_timeout)
             .field("misplaced_partition_timeout", misplaced_partition_timeout)
             .field("statistics_interval", statistics_interval)
+            .field("headers", headers)
             .field("rdkafka", &redact::map(rdkafka.keys()))
             .field("tls", tls)
             .finish()
@@ -304,6 +318,7 @@ impl KafkaSourceConfig {
             assignment_timeout: default_assignment_timeout(),
             misplaced_partition_timeout: default_misplaced_partition_timeout(),
             statistics_interval: default_statistics_interval(),
+            headers: false,
             rdkafka: BTreeMap::new(),
             tls: TlsSection::default(),
         }
@@ -626,7 +641,15 @@ mod tests {
         assert_eq!(cfg.misplaced_partition_timeout, Duration::from_mins(1));
         assert_eq!(cfg.statistics_interval, Duration::from_secs(5));
         assert_eq!(cfg.consumers, 1);
+        assert!(!cfg.headers);
         assert!(cfg.rdkafka.is_empty());
+    }
+
+    #[test]
+    fn headers_reads_from_yaml() {
+        let body = format!("{}  headers: true\n", minimal());
+        let cfg = KafkaSourceConfig::from_component_config(&section(&body)).unwrap();
+        assert!(cfg.headers);
     }
 
     #[test]

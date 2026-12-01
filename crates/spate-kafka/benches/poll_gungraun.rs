@@ -14,8 +14,9 @@
 //! `poll_rig::Tally`, so a source that reports headers and a topic is counted
 //! reading them.
 //!
-//! The two cases count the same while the Kafka source reports no headers,
-//! because librdkafka parses a message's headers only when they are read.
+//! The `headers` case turns the source's `headers` setting on, so its count
+//! takes in librdkafka parsing each message's header block on its first read.
+//! `default_batch` leaves it off, and its payloads report the topic alone.
 //!
 //! The region holds the lane's poll: librdkafka's queue pops, the lane holding
 //! each message for its batch, the batch's ack, `next_payload` for each record,

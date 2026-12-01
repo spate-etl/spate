@@ -137,6 +137,7 @@ impl Rig {
         let brokers = cluster.bootstrap_servers();
         let mut config = KafkaSourceConfig::new(&brokers, TOPIC, "bench-poll");
         config.statistics_interval = Duration::ZERO;
+        config.headers = shape == Shape::Headers;
         config.rdkafka = BTreeMap::from([
             ("auto.offset.reset".to_owned(), "earliest".to_owned()),
             ("fetch.wait.max.ms".to_owned(), "1".to_owned()),

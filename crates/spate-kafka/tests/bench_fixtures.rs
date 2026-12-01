@@ -381,8 +381,8 @@ fn the_produce_bench_writes_each_case_shape() {
 ///
 /// The rig's setup records sit below offset `RECORDS`, so the read-back keeps
 /// only the fed ones: a rig whose setup took the shape and whose feed did not
-/// fails here. The Kafka source reports no attributes, so the drain's walk over
-/// headers and topic reads nothing.
+/// fails here. Both shapes report the topic, and only the header shape turns
+/// headers on, so the plain drain reads no header bytes.
 #[test]
 fn each_poll_bench_case_reads_its_shape() {
     let fed = poll_rig::RECORDS..2 * poll_rig::RECORDS;
@@ -401,12 +401,19 @@ fn each_poll_bench_case_reads_its_shape() {
             poll_rig::RECORDS,
             "{id}"
         );
+        let header_bytes: usize = match shape {
+            poll_rig::Shape::Plain => 0,
+            poll_rig::Shape::Headers => poll_rig::HEADERS
+                .iter()
+                .map(|(name, value)| name.len() + value.len())
+                .sum(),
+        };
         assert_eq!(
             tally,
             poll_rig::Tally {
                 bytes: payload_bytes,
-                header_bytes: 0,
-                topic_bytes: 0,
+                header_bytes: header_bytes * poll_rig::RECORDS,
+                topic_bytes: poll_rig::TOPIC.len() * poll_rig::RECORDS,
             },
             "{id}"
         );

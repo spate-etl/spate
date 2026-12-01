@@ -172,6 +172,11 @@ custom `MessageEncoder`, which can also set headers and mark tombstones
 librdkafka's partitioner on the message key; the framework's `shards` are
 producer-side worker parallelism, not Kafka partitions.
 
+`MessageEncoder` writes a header name as a string and has no form for a null
+value. A chain that copies a header from the
+[Kafka source](../../sources/kafka/README.mdx#headers-and-topic) to the sink
+therefore checks that the header's name is UTF-8 and that it has a value.
+
 ## JSON encoding with simd-json
 
 `KafkaJsonEncoder` serializes with `serde_json`. With feature

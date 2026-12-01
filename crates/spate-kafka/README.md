@@ -33,6 +33,7 @@ source:
     assignment_timeout: 5m    # time with no partitions before failing; 0s off
     misplaced_partition_timeout: 60s  # time fetching off the leader before failing; 0s off
     statistics_interval: 5s   # librdkafka statistics; 0s turns them off
+    headers: false            # report each message's headers as attributes
     rdkafka: {}               # raw librdkafka properties, checked at load
     tls: {}                   # root_ca: a CA file trusted beside the system roots
 ```
@@ -75,6 +76,15 @@ lists every refused property.
 covers each case, and
 [Delivery guarantees](https://spate.kainth.dev/docs/user-guide/concepts/delivery-guarantees)
 covers the framework's side.
+
+### Headers and topic
+
+Each payload reports its topic as an attribute, and with `headers: true` its
+message's headers too. A chain reads them through `WithAttributes`. Parsed
+headers stay in memory until the batch is released, about 5 MB for a message at
+librdkafka's cap of 100,000 headers. The
+[Kafka source page](https://spate.kainth.dev/docs/user-guide/connectors/sources/kafka#headers-and-topic)
+lists how each header reads.
 
 ### Parallelism
 
@@ -172,6 +182,9 @@ on the sink page cover each case.
 - A record carries only a hash of its source message key. A Kafka-to-Kafka
   pipeline that keeps keys derives them again with `with_key_fn` on
   `KafkaBytesEncoder` or `KafkaJsonEncoder`, or in its own `MessageEncoder`.
+- The sink writes a header name as a string and has no form for a null value.
+  A pipeline that copies a source header keeps it in its record type, and
+  checks that the name is UTF-8 and the value is present.
 - The sink names no partition, so librdkafka's partitioner places each message
   by its key.
 - The encoder checks `max_message_bytes` for each record. An oversized record

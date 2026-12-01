@@ -23,8 +23,8 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 use support::MockKafka;
 use support::{
-    Marker, RawBatch, Watched, await_assignment, control_batch, corrupt_batch, drain_lane, produce,
-    produce_batch, serve_events, v1_message, v2_batch,
+    Marker, RawBatch, Watched, await_assignment, control_batch, corrupt_batch, drain_lane,
+    drain_lane_with, produce, produce_batch, serve_events, v1_message, v2_batch,
 };
 
 const TOPIC: &str = "orders";
@@ -4130,4 +4130,79 @@ fn a_short_pause_keeps_the_prefetch() {
         prefetched,
         "the client fetched the partition again after the pause"
     );
+}
+
+/// Each header's name and value, as owned bytes.
+type OwnedHeaders = Vec<(Vec<u8>, Option<Vec<u8>>)>;
+
+/// The one record `batch` holds, read on a fresh cluster by a source reporting
+/// headers: its value and each header, as owned bytes.
+fn read_headers_of(batch: &RawBatch<'_>) -> (Vec<u8>, OwnedHeaders) {
+    let cluster = marker_cluster(1);
+    let brokers = cluster.bootstrap_servers();
+    assert_eq!(produce_batch(&brokers, TOPIC, 0, &batch.encode()), 0);
+    let mut cfg = config(&brokers, &spate_test::unique_name("headers"));
+    cfg.headers = true;
+    let mut watched = Watched::open(cfg);
+    let (source, lane) = (&mut watched.source, &mut watched.lanes[0]);
+    let mut read = drain_lane_with(source, lane, 1, HANG, |raw| {
+        let headers = raw
+            .attributes
+            .headers()
+            .map(|h| (h.name.to_vec(), h.value.map(<[u8]>::to_vec)))
+            .collect();
+        (raw.bytes.to_vec(), headers)
+    });
+    read.pop().expect("one record")
+}
+
+/// A header name that is not UTF-8 reads as its bytes, and one holding a NUL
+/// reads up to the NUL, since librdkafka returns no name length.
+#[test]
+fn a_header_name_that_is_not_utf8_reads_as_bytes() {
+    let headers: [(&[u8], Option<&[u8]>); 2] = [(&[0xff, 0xfe], Some(b"1")), (b"x\0y", Some(b"2"))];
+    let read = read_headers_of(&RawBatch {
+        crc: support::BatchCrc::Computed,
+        value: b"kept",
+        headers: &headers,
+        ..RawBatch::default()
+    });
+    assert_eq!(
+        read,
+        (
+            b"kept".to_vec(),
+            vec![
+                (vec![0xff, 0xfe], Some(b"1".to_vec())),
+                (b"x".to_vec(), Some(b"2".to_vec())),
+            ]
+        )
+    );
+}
+
+/// A record over librdkafka's cap of 100,000 headers reads as having none,
+/// and its value is delivered.
+#[test]
+fn a_block_over_the_header_cap_reads_as_no_headers() {
+    let headers: Vec<(&[u8], Option<&[u8]>)> = vec![(&b""[..], None); 100_001];
+    let read = read_headers_of(&RawBatch {
+        crc: support::BatchCrc::Computed,
+        value: b"kept",
+        headers: &headers,
+        ..RawBatch::default()
+    });
+    assert_eq!(read, (b"kept".to_vec(), Vec::new()));
+}
+
+/// A header block that declares more headers than it holds reads as having
+/// none, and its value is delivered.
+#[test]
+fn a_malformed_header_block_reads_as_no_headers() {
+    let read = read_headers_of(&RawBatch {
+        crc: support::BatchCrc::Computed,
+        value: b"kept",
+        headers: &[(b"a", Some(b"1"))],
+        header_count: Some(3),
+        ..RawBatch::default()
+    });
+    assert_eq!(read, (b"kept".to_vec(), Vec::new()));
 }

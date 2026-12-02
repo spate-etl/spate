@@ -1357,7 +1357,7 @@ mod tests {
             let _owner = meter.claim_gauge_or_shadow("depth", &[]);
             let _shadow = meter.claim_gauge_or_shadow("depth", &[]);
         });
-        let series = "spate_conn_role_depth_|orders|claim_logged|kafka|[]";
+        let series = "series=spate_conn_role_depth_|orders|claim_logged|kafka|[]";
         let reported: Vec<&String> = lines.iter().filter(|l| l.contains(series)).collect();
         assert_eq!(reported.len(), 1, "{}", lines.join("\n"));
     }

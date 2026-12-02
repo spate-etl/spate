@@ -415,17 +415,8 @@ impl<S: Source + 'static> PipelineRuntime<S> {
     /// other [`StartError`] variant for the startup step it names.
     pub fn run(mut self) -> Result<ExitReport, StartError> {
         cpu::log_once();
+        self.config.validate_at_start()?;
         let threads = self.thread_count();
-        if threads == 0 {
-            return Err(
-                ConfigError::Validation("pipeline.threads: must be at least 1".into()).into(),
-            );
-        }
-        if self.config.pipeline.io_threads == 0 {
-            return Err(
-                ConfigError::Validation("pipeline.io_threads: must be at least 1".into()).into(),
-            );
-        }
         if self.options.max_records == 0 {
             return Err(ConfigError::Validation(
                 "`RuntimeOptions::max_records` must be at least 1".into(),
@@ -442,9 +433,6 @@ impl<S: Source + 'static> PipelineRuntime<S> {
             )
             .into());
         }
-        self.config.reject_bad_settling_window()?;
-        self.config.reject_checkpoint_above_a_day()?;
-        self.config.reject_bad_backpressure()?;
         if let (Some(section), Some((feed, origin))) = (&self.config.feed, &self.feed) {
             let named = section.backend().component_type();
             if feed.component_type() != named {

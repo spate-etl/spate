@@ -854,6 +854,83 @@ pub(crate) fn test_config(threads: usize) -> PipelineConfig {
     }
 }
 
+/// One refusal case: what it breaks and how it breaks a valid config.
+pub(crate) type Refused = (&'static str, fn(&mut PipelineConfig));
+
+/// Values `PipelineConfig::validate` refuses that a config built in code can
+/// carry. Each case breaks one rule of [`refusable_config`].
+pub(crate) fn refused_at_load() -> Vec<Refused> {
+    fn fake_sink() -> SinkSection {
+        SinkSection::new(ComponentConfig::new("fake", serde_yaml::Value::Null))
+    }
+    fn only_sinks(cfg: &mut PipelineConfig, name: &str) {
+        cfg.sink = None;
+        cfg.sinks = Some(BTreeMap::from([(name.to_owned(), fake_sink())]));
+    }
+    vec![
+        // Inverted first: without the check, `run` panics on it at once.
+        ("inverted ratios", |cfg| {
+            cfg.backpressure.low_ratio = 0.9;
+            cfg.backpressure.high_ratio = 0.8;
+        }),
+        ("high ratio above one", |cfg| {
+            cfg.backpressure.high_ratio = 1.5;
+        }),
+        ("zero budget", |cfg| {
+            cfg.backpressure.max_inflight_bytes = bytesize::ByteSize::b(0);
+        }),
+        ("equal ratios", |cfg| {
+            cfg.backpressure.low_ratio = 0.5;
+            cfg.backpressure.high_ratio = 0.5;
+        }),
+        ("empty name", |cfg| cfg.pipeline.name = String::new()),
+        ("blank name", |cfg| cfg.pipeline.name = "  ".into()),
+        ("zero threads", |cfg| cfg.pipeline.threads = Some(0)),
+        ("zero io threads", |cfg| cfg.pipeline.io_threads = 0),
+        ("zero max pending batches", |cfg| {
+            cfg.checkpoint.max_pending_batches = 0;
+        }),
+        ("zero drain timeout", |cfg| {
+            cfg.checkpoint.drain_timeout = Duration::ZERO;
+        }),
+        ("zero stall limit", |cfg| {
+            cfg.checkpoint.stalled_fail_after = Duration::ZERO;
+        }),
+        ("both sink forms", |cfg| {
+            cfg.sinks = Some(BTreeMap::from([("eu".to_owned(), fake_sink())]));
+        }),
+        ("no sink", |cfg| cfg.sink = None),
+        ("empty sinks map", |cfg| {
+            cfg.sink = None;
+            cfg.sinks = Some(BTreeMap::new());
+        }),
+        ("empty sink name", |cfg| only_sinks(cfg, "")),
+        ("reserved sink name", |cfg| only_sinks(cfg, "sink")),
+        ("chunk in the source body", |cfg| {
+            cfg.source = ComponentConfig::new(
+                "fake",
+                serde_yaml::from_str("chunk: { target_bytes: 1KiB }").expect("body"),
+            );
+        }),
+        ("malformed block on a declared sink", |cfg| {
+            let mut keys: serde_yaml::Mapping =
+                serde_yaml::from_str("chunk: { target_bytes: 0 }").expect("block");
+            keys.insert("fake".into(), serde_yaml::Value::Null);
+            cfg.sink = Some(
+                serde_yaml::from_value(serde_yaml::Value::Mapping(keys)).expect("a sink section"),
+            );
+        }),
+    ]
+}
+
+/// [`test_config`] at the load-time floor on `checkpoint.interval`, so
+/// [`PipelineConfig::validate`] passes it.
+pub(crate) fn refusable_config() -> PipelineConfig {
+    let mut cfg = test_config(1);
+    cfg.checkpoint.interval = Duration::from_millis(100);
+    cfg
+}
+
 pub(crate) fn test_options() -> RuntimeOptions {
     RuntimeOptions {
         handle_signals: false,

@@ -26,8 +26,10 @@ use rdkafka::topic_partition_list::TopicPartitionListElem;
 use rdkafka::types::RDKafkaRespErr;
 use rdkafka::util::IntoOpaque;
 use rdkafka::{ClientConfig, Offset, TopicPartitionList};
+use spate_core::clock::SystemClock;
 use spate_core::config::{Denylist, DurationBounds, ReservedKeyError, check_duration, redact};
 use spate_core::hash::FastSet;
+use spate_core::task::spawn_thread;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ffi::CString;
@@ -47,19 +49,8 @@ pub(crate) const CLOSE_WAIT: Duration = Duration::from_secs(10);
 /// librdkafka's group running. The thread then ends when the close does, or
 /// with the process.
 pub(crate) fn close_in_background<T: Send + 'static>(clients: T, wait: Duration) -> bool {
-    let (closed, done) = mpsc::channel();
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "joining would wait out the close; the thread ends when close does"
-    )]
-    let spawned = std::thread::Builder::new()
-        .name("spate-kafka-close".to_owned())
-        .spawn(move || {
-            drop(clients);
-            let _ = closed.send(());
-        });
-    match spawned {
-        Ok(_) => done.recv_timeout(wait).is_ok(),
+    match spawn_thread("spate-kafka-close", move || drop(clients)) {
+        Ok(thread) => thread.join_by(SystemClock.now() + wait, &SystemClock).is_some(),
         // The refused closure, and the clients in it, dropped here.
         Err(e) => {
             tracing::warn!(error = %e, "could not start the clients' close");

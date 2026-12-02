@@ -172,6 +172,13 @@ process:
   thread keep its own `SourceMetrics` for counting polls while only the
   controller's instance publishes lag and active lanes.
 
+A connector or a pipeline author claims a single gauge through
+`Meter::try_claim_gauge` or `Meter::claim_gauge_or_shadow`. That claim is keyed
+by the gauge's own series: its full name, the standard labels and its extra
+labels in any order. The owner and shadow rules apply to it as they do to a
+handle struct, and the claim is held by the returned `ClaimedGauge` until it
+drops.
+
 On the assembly path (`Pipeline`) a collision is a hard `BuildError` /
 `StartError`. Two pipelines, or two components, sharing a name in one process
 is a wiring mistake caught before any data flows. Constructing a handle struct

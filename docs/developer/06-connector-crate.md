@@ -376,6 +376,8 @@ The test `names_follow_prometheus_conventions` in [`crates/spate-core/src/metric
 ### Resolve metric handles in `attach_metrics`
 
 Resolve a component's metric handles in its `attach_metrics` hook, from the context the framework passes.
+In a source, sink or feed, resolve a gauge that another live instance could write with `Meter::claim_gauge_or_shadow`, because the hook cannot return the error `Meter::try_claim_gauge` would.
+A deserializer's hook runs once per pipeline thread, so a deserializer claims no gauge.
 
 **Why:** every role then receives its `Meter` the same way.
 

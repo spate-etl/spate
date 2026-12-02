@@ -3543,7 +3543,9 @@ fn a_value_refused_at_load_is_refused_by_run() {
     refusable_config()
         .validate()
         .expect("the base config is valid");
-    for (case, set) in refused_at_load() {
+    let cases = refused_at_load();
+    assert!(!cases.is_empty(), "an empty list passes vacuously");
+    for (case, set) in cases {
         let mut cfg = refusable_config();
         set(&mut cfg);
         let want = cfg.validate().expect_err(case).to_string();

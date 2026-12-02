@@ -65,7 +65,8 @@ Two pipelines on one host collide unless they name different addresses, or one
 of them names `none`. Left alone, both take the same default. The builder binds
 the address when it builds the pipeline, so failing to take it stops the build
 and names the address it wanted. A process that builds a pipeline and never
-runs it, such as a one-off listing job, still holds the address until it exits.
+runs it, such as a one-off listing job, holds the address until the pipeline
+is dropped.
 
 A port of `0` asks the kernel to pick a free one. The builder logs the address
 the server bound, at `INFO`, under the message `admin server listening`, so you

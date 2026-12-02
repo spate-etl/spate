@@ -1,5 +1,5 @@
 ---
-description: "A non-generic Pipeline builder performs initialization in its constructor, making the metrics-exporter ordering hazard unconstructible rather than documented."
+description: "A non-generic Pipeline builder initializes the process in its constructor, so the metrics-exporter ordering hazard cannot be built. ADR-0118 narrows it."
 ---
 
 # ADR-0014 — A non-generic `Pipeline` builder that owns initialization
@@ -7,7 +7,10 @@ description: "A non-generic Pipeline builder performs initialization in its cons
 - **Status:** accepted
 - **Date:** 2026-07-07 (recorded 2026-08-06 from the decision log)
 - **Supersedes:** —
-- **Superseded by:** —
+- **Superseded by:**
+  [ADR-0118](0118-admin-server-binds-when-the-pipeline-is-built.md), for the
+  desugaring being exact: the builder alone binds the admin server before `run`
+  and takes readiness inputs
 
 ## Context and problem statement
 

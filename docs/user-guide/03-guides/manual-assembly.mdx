@@ -81,8 +81,10 @@ the source assignment and the sink connection.
 
 ### Process init — what `from_config` does
 
-The config, telemetry, the exporter, the I/O runtime and the in-flight
-byte budget, in that order. The order is why the builder owns this step:
+The config, telemetry, the exporter, the I/O runtime, the admin server with
+its metrics upkeep, and the in-flight byte budget, in that order. The snippet
+below leaves out the admin server, which `PipelineRuntime::run` binds under
+manual assembly. The order is why the builder owns this step:
 
 ```rust file=crates/spate/examples/manual_assembly.rs region=init
 ```

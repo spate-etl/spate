@@ -72,16 +72,21 @@ config edits trigger a rollout.
 
 ## Probes and the admin server
 
-The admin server binds `admin.listen` (default `0.0.0.0:9090`) when the
-pipeline is built, before any connector is built, and serves:
+The admin server binds `admin.listen` (default `0.0.0.0:9090`) when the pipeline
+is built, before any connector is built. A pipeline assembled by hand with
+`PipelineRuntime::new` is the exception: its server binds inside `run`, once the
+pipeline threads start, so nothing answers the probes during work done before
+`run`
+([Manual assembly](../03-guides/manual-assembly.mdx#what-only-the-builder-does)).
+The server serves:
 
 - `GET /readyz` — 200 once the source has received an assignment (lanes are
-  live), the sink's replicas answer connectivity probes, and every condition a
-  connector registered at build time is met, such as a lookup table's first
-  load. Until then it answers 503, and the body names each condition it waits
-  on, one per line, for example `awaiting sink connection`. Wire this to
-  `readinessProbe` so a pod takes traffic-shaped duties (its consumer-group
-  membership) only when it can write.
+  live), the sink's replicas answer connectivity probes, and every condition the
+  program registered with `Pipeline::readiness_input` is met. Until then it
+  answers 503, and the body names each condition it waits on, one per line, for
+  example `awaiting sink connection`. Wire this to `readinessProbe` so a pod
+  takes traffic-shaped duties (its consumer-group membership) only when it can
+  write.
 - `GET /healthz` — 200 while the pipeline is being built, whatever that work
   takes. Once the pipeline threads start, it answers 200 while every thread's
   poll loop heartbeat is fresh and no checkpoint watermark has stalled behind
@@ -117,13 +122,13 @@ readinessProbe: { httpGet: { path: /readyz, port: 9090 } }
 livenessProbe:  { httpGet: { path: /healthz, port: 9090 }, periodSeconds: 10 }
 ```
 
-These two probes are enough for a pipeline whose startup work takes minutes.
-A liveness probe does not restart the pod during that work, because `/healthz`
-answers 200 from the moment the server binds. Leave out a `startupProbe` on
-`/readyz`. A pod can be not ready at start for reasons a restart does not fix,
-such as a sink that is down, and a startup probe would restart it after its
-budget. A load that never finishes leaves the pod not ready, and
-`/readyz` names the load it waits on.
+For a pipeline built with the builder, these two probes are enough even when its
+startup work takes minutes. A liveness probe does not restart the pod during
+that work, because `/healthz` answers 200 from the moment the server binds.
+Leave out a `startupProbe` on `/readyz`. A pod can be not ready at start for
+reasons a restart does not fix, such as a sink that is down, and a startup probe
+would restart it after its budget. A load that never finishes leaves the pod not
+ready, and `/readyz` names the load it waits on.
 
 ## SIGTERM and the grace period
 

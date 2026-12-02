@@ -6,7 +6,8 @@ description: "The builder binds the admin server in Pipeline::from_config, so pr
 
 - **Status:** accepted
 - **Date:** 2026-12-02
-- **Supersedes:** —
+- **Supersedes:** [ADR-0014](0014-pipeline-builder-as-primary-assembly.md) (in
+  part: the desugaring into public primitives being exact)
 - **Superseded by:** —
 
 ## Context and problem statement
@@ -46,6 +47,12 @@ still binds in `run` and cannot register a readiness input. This is an exception
 to [ADR-0014](0014-pipeline-builder-as-primary-assembly.md)'s rule that the
 builder composes only public primitives, and the manual assembly guide states
 it.
+
+[ADR-0049](0049-coordination-section-in-the-pipeline-config.md)'s Confirmation
+says `run` calls the coordination hook before the admin server binds. That
+order holds under manual assembly. Under the builder the server is already
+bound when `run` calls the hook, and a section the source refuses still fails
+the start.
 
 ### Consequences
 

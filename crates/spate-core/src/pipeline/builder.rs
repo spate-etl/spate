@@ -719,7 +719,9 @@ impl Pipeline {
     /// names it in the body, one name per line. Use it for work done before
     /// the pipeline runs, such as loading a table, so a probe reports what
     /// the pod is waiting for. `name` reads as that line, for example
-    /// `loading lookup table geo`.
+    /// `loading lookup table geo`, with each control character shown as a
+    /// space. Names are not checked: an empty name shows as an empty line,
+    /// and two inputs with one name show as two lines.
     ///
     /// `/healthz` answers 200 until the pipeline threads start, whatever this
     /// work takes.

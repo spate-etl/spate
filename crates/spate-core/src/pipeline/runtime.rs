@@ -622,9 +622,9 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                 .build()?,
         };
 
-        // Admin bind, upkeep, and the controller thread are started *after*
-        // the driver threads (below) so a failure in any of them can stop
-        // the already-running drivers instead of leaking them.
+        // The controller thread, and under manual assembly the admin bind and
+        // upkeep, start *after* the driver threads (below) so a failure in any
+        // of them can stop the already-running drivers instead of leaking them.
 
         // The io tasks' handles live until the teardown and drop just before it
         // starts, since dropping one aborts its task.

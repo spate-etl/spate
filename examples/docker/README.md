@@ -41,10 +41,12 @@ but the drain does its job when given the time.
 The admin server (`admin.listen`, default `:9090`) serves:
 
 - `GET /readyz` — 200 once the source has an assignment, the sink's
-  replicas answer probes, and every condition registered at build time, such
-  as a lookup table's first load, is met. A 503 names each condition it waits
+  replicas answer probes, and every condition registered with
+  `Pipeline::readiness_input` is met. A 503 names each condition it waits
   on. Wire this to `readinessProbe`.
-- `GET /healthz` — 200 while the pipeline is being built. Once the pipeline
+- `GET /healthz` — 200 while the pipeline is being built, when the builder
+  binds the server. A pipeline assembled by hand binds it inside `run`
+  instead. Once the pipeline
   threads start, 200 while every thread's poll loop beats and no checkpoint
   watermark has stalled behind a failed batch for over 5 minutes while data
   flows. Wire this to `livenessProbe`; a wedged pipeline restarts instead of
@@ -70,19 +72,20 @@ past that closes the oldest.
   CPU limit** (or `pipeline.threads` explicitly) — a limitless pod sees
   the node's cores.
 - Kafka consumption parallelism is bounded by partition count; scale
-  horizontally by replicas (one consumer-group member per pod by default) and give
-  the topic enough partitions.
+  horizontally by replicas (one consumer-group member per pod by default) and
+  give the topic enough partitions.
 - `pipeline.pinning: compact` pins pipeline threads to cores. That only
   yields exclusive cores under the kubelet **static CPU manager** with
   Guaranteed QoS and integer CPU requests; otherwise it just sets affinity
   inside the shared cpuset. Leave it `none` unless you run that setup.
-- Memory: the dominant knobs are `backpressure.max_inflight_bytes` (in
-  the framework) plus librdkafka's prefetch, which is charged **per assigned
-  partition** and sits outside the in-flight budget — at the default
-  `queued.max.messages.kbytes` (65.5 MB) a 100-partition assignment can hold
-  ~6.6 GB. Aborted transactions on the topic are held outside that cap until
-  the pipeline polls past them. Size `resources.limits` above the sum with headroom for batches held
-  during retries, and cap prefetch explicitly if the assignment is wide.
+- Memory: the dominant knobs are `backpressure.max_inflight_bytes` (in the
+  framework) plus librdkafka's prefetch, which is charged
+  **per assigned partition** and sits outside the in-flight budget — at the
+  default `queued.max.messages.kbytes` (65.5 MB) a 100-partition assignment can
+  hold ~6.6 GB. Aborted transactions on the topic are held outside that cap
+  until the pipeline polls past them. Size `resources.limits` above the sum with
+  headroom for batches held during retries, and cap prefetch explicitly if the
+  assignment is wide.
 
 ## Backpressure and batch sizing
 

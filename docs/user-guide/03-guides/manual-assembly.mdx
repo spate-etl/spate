@@ -7,11 +7,14 @@ description: "Desugaring every builder step into the public primitives it compos
 The `Pipeline` builder is a **thin composition of public primitives**,
 following the hyper/axum layering contract: the convenience layer composes
 lower-level APIs that are themselves public, semver-committed, and
-documented. Nothing in the builder is magic or privileged; this page
-desugars every step into the primitives it calls, so you can drop below the
-builder at any point, for exotic wiring, for embedding, or to understand
-what you are running. The rationale is in
+documented. This page desugars every step into the primitives it calls, so
+you can drop below the builder at any point, for exotic wiring, for
+embedding, or to understand what you are running. The rationale is in
 [ADR-0014](../../adr/0014-pipeline-builder-as-primary-assembly.md).
+
+The builder does two things that no primitive does: it serves the admin server
+before `run`, and it takes readiness inputs through `Pipeline::readiness_input`.
+[What only the builder does](#what-only-the-builder-does) covers both.
 
 Every snippet below comes from
 [`manual_assembly.rs`](repo:crates/spate/examples/manual_assembly.rs),
@@ -28,7 +31,7 @@ runtimes, leaked queue clones. Use it when you need it, not by default.
 
 | Builder step | Public primitives |
 |---|---|
-| `Pipeline::from_config(config)` | `telemetry::init` → `metrics::install(&metrics_settings(&config))` → `tokio::runtime::Builder` (`io_threads` workers) → `InflightBudget::new` → `SinkFailures::new` |
+| `Pipeline::from_config(config)` | `telemetry::init` → `metrics::install(&metrics_settings(&config))` → `tokio::runtime::Builder` (`io_threads` workers) → the admin server and metrics upkeep (under manual assembly, `PipelineRuntime::run` starts both once the pipeline threads run) → `InflightBudget::new` → `SinkFailures::new` |
 | `.sink(bundle)` | `SinkBundle::into_parts` → `SinkOptions::resolve` → `shard_queues` → `ShardQueues::with_frame_codec` when the parts carry a `frame_codec` → `ComponentLabels` + `SinkShardMetrics::try_new` per shard → `SinkPool::spawn` → a boxed drain closure. `SinkOptions::resolve` gives this sink's chunking, queue slot count and validated pool from its YAML section, the `SinkOptions` and the connector's base pool. |
 | `.chains(f)` | the chain factory handed to `PipelineRuntime::new`, wrapped to build each thread's `ChainCtx` with `ChainCtx::new` and `ChainCtx::with_sink` |
 | `.into_runtime(source)` / `.run(source)` | `PipelineRuntime::new(config, source, factory, SinkRuntime, budget)` + `with_options` + `with_io_runtime` + `run` |
@@ -41,8 +44,9 @@ the root): `spate::telemetry`, `spate::metrics`, `spate::pipeline`
 
 ## The metric scopes the builder wires
 
-The mapping above is exact but for its metrics: the builder attaches scopes
-an assembly below it does not get for free.
+The mapping above is exact but for its metrics and the two items in
+[What only the builder does](#what-only-the-builder-does): the builder
+attaches scopes an assembly below it does not get for free.
 
 - **The queue-depth series** (`spate_queue_*`), attached to the shard
   queues before any chain terminal clones them. The seam that attaches it
@@ -60,12 +64,27 @@ Everything else in [Metrics](../../METRICS.md) is identical: the
 stage metrics, the per-shard sink metrics, the process metrics, and
 whatever your own components register through a `Meter` of their own.
 
+## What only the builder does
+
+`Pipeline::from_config` binds the admin server and starts the metrics upkeep,
+so `/healthz`, `/readyz` and `/metrics` answer while connectors are built and
+loaded. Under manual assembly, `PipelineRuntime::run` binds the server once the
+pipeline threads have started, as the map above shows. Work done before `run`
+then has no probes answering it, and a liveness probe can restart the pod
+during long startup work.
+
+`Pipeline::readiness_input` registers a condition that `/readyz` waits on.
+No primitive registers one, so under manual assembly `/readyz` waits only on
+the source assignment and the sink connection.
+
 ## Step by step
 
 ### Process init — what `from_config` does
 
-The config, telemetry, the exporter, the I/O runtime and the in-flight
-byte budget, in that order. The order is why the builder owns this step:
+The config, telemetry, the exporter, the I/O runtime, the admin server with
+its metrics upkeep, and the in-flight byte budget, in that order. The snippet
+below leaves out the admin server, which `PipelineRuntime::run` binds under
+manual assembly. The order is why the builder owns this step:
 
 ```rust file=crates/spate/examples/manual_assembly.rs region=init
 ```

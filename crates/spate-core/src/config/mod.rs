@@ -360,9 +360,9 @@ pub struct AdminSection {
     /// [`Pipeline::metrics`](crate::pipeline::Pipeline::metrics), which is
     /// what an embedding program mounting it on its own server uses.
     ///
-    /// A port of `0` asks the kernel to pick a free one, and the start logs
-    /// the address the server bound, at `INFO`. [Monitoring][mon] names the
-    /// message it goes out under.
+    /// A port of `0` asks the kernel to pick a free one, and the pipeline
+    /// logs the address the server bound, at `INFO`, when it binds.
+    /// [Monitoring][mon] names the message it goes out under.
     ///
     /// The server has no authentication, so bind it where only the probes
     /// and the scraper reach it. [`crate::admin`] states the limits it holds

@@ -8253,3 +8253,64 @@ fn a_batch_past_its_poll_size_fails_the_pipeline() {
     let log = h.shared.lock().unwrap();
     assert_eq!(log.committed.get(&PartitionId(0)).copied(), None);
 }
+
+/// A run handed the builder's health state arms it: liveness, which answers
+/// healthy while the pipeline is built, turns once a pipeline thread stops
+/// beating on the run's clock.
+#[test]
+fn a_run_arms_the_health_state_the_builder_started() {
+    let cfg = test_config(1);
+    let clock = crate::clock::TestClock::frozen();
+    let health = crate::admin::HealthState::assembling();
+    let io = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let metrics = super::runtime::install_or_reuse(&super::metrics_settings(&cfg)).unwrap();
+    let assembled = super::runtime::Assembled {
+        health: Arc::clone(&health),
+        admin: None,
+        upkeep: super::runtime::start_upkeep(&io, &metrics),
+    };
+    let (reached_tx, reached) = mpsc::channel();
+    let (release, release_rx) = mpsc::channel::<()>();
+    let run_clock = Arc::clone(&clock);
+    let h = start_prepared(
+        cfg,
+        test_options(),
+        move |log| {
+            log.held_polls.insert(LaneId(0), (reached_tx, release_rx));
+        },
+        move |runtime, _| {
+            runtime
+                .with_clock(run_clock as _)
+                .with_io_runtime(io)
+                .with_assembled(assembled)
+        },
+        ok_chain,
+    );
+    h.script
+        .lock()
+        .unwrap()
+        .push_back(Script::Assign(vec![LaneSpec {
+            id: LaneId(0),
+            partition: PartitionId(0),
+            batches: Vec::new(),
+        }]));
+    reached
+        .recv_timeout(spate_test::HANG)
+        .expect("the lane's poll is held");
+    let held_healthy = health.healthy();
+    clock.advance(
+        crate::admin::HealthThresholds::default().heartbeat_stale + Duration::from_millis(1),
+    );
+    let stale_healthy = health.healthy();
+    drop(release);
+    h.shutdown.trigger();
+    let report = h.join.join().unwrap().expect("the run starts");
+
+    assert!(held_healthy, "a thread that just beat is live");
+    assert!(!stale_healthy, "a thread held past the threshold is not");
+    assert_eq!(report.state, ExitState::Completed);
+}

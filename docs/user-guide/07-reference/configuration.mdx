@@ -109,7 +109,7 @@ semantics.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `listen` | socket address \| `none` | `0.0.0.0:9090` | Bind address. `none` runs no server: no probes, no scrape endpoint, and the port stays free. An address the process cannot take fails the start, naming that address. A port of `0` asks the kernel to pick a free one, and the start logs the address the server bound. The server has no authentication. It closes each connection after one request or 30 seconds, and serves at most 256 connections at once across all clients ([Docker](../05-deployment/docker.mdx#probes-and-the-admin-server)). |
+| `listen` | socket address \| `none` | `0.0.0.0:9090` | Bind address. `none` runs no server: no probes, no scrape endpoint, and the port stays free. The server binds when the pipeline is built, so an address the process cannot take fails the build, naming that address. A port of `0` asks the kernel to pick a free one, and the build logs the address the server bound. The server has no authentication. It closes each connection after one request or 30 seconds, and serves at most 256 connections at once across all clients ([Docker](../05-deployment/docker.mdx#probes-and-the-admin-server)). |
 
 ## `metrics:`
 

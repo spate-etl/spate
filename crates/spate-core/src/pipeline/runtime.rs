@@ -175,7 +175,10 @@ pub enum StartError {
     #[error(transparent)]
     Metrics(#[from] MetricsError),
     /// The admin server could not take its address. Set `admin.listen` to a
-    /// free address, or to `none` for a pipeline that needs no server.
+    /// free address, or to `none` for a pipeline that needs no server. Only
+    /// a manually assembled runtime binds in `run`; the builder binds in
+    /// [`Pipeline::from_config`](super::Pipeline::from_config) and fails
+    /// with [`BuildError::AdminBind`](super::BuildError::AdminBind) there.
     #[error("admin.listen: cannot bind {addr}: {source}")]
     AdminBind {
         /// The address `admin.listen` asked for.
@@ -216,6 +219,8 @@ pub struct PipelineRuntime<S: Source> {
     feed: Option<(Arc<dyn Feed>, FeedOrigin)>,
     io_busy_interval: Duration,
     io_busy_window: Duration,
+    // What the builder started before `run`; `None` binds in `run`.
+    assembled: Option<Assembled>,
 }
 
 impl<S: Source> std::fmt::Debug for PipelineRuntime<S> {
@@ -253,7 +258,16 @@ impl<S: Source + 'static> PipelineRuntime<S> {
             feed: None,
             io_busy_interval: IO_BUSY_INTERVAL,
             io_busy_window: IoBusySampler::WINDOW,
+            assembled: None,
         }
+    }
+
+    /// Take over the health state, admin server and metrics upkeep the
+    /// builder started, so `run` arms that state and binds nothing itself.
+    #[must_use]
+    pub(crate) fn with_assembled(mut self, assembled: Assembled) -> Self {
+        self.assembled = Some(assembled);
+        self
     }
 
     /// Sample the I/O runtime's busy ratio every `interval`, averaged over
@@ -577,11 +591,21 @@ impl<S: Source + 'static> PipelineRuntime<S> {
             chains.push(chain);
         }
 
-        let health = HealthState::with_clock(
-            threads,
-            HealthThresholds::default(),
-            Arc::clone(&self.clock),
-        );
+        let health = match &self.assembled {
+            Some(assembled) => {
+                assembled.health.arm(
+                    threads,
+                    HealthThresholds::default(),
+                    Arc::clone(&self.clock),
+                );
+                Arc::clone(&assembled.health)
+            }
+            None => HealthState::with_clock(
+                threads,
+                HealthThresholds::default(),
+                Arc::clone(&self.clock),
+            ),
+        };
 
         // I/O runtime: sink workers (spawned by the caller-built SinkPool
         // onto this runtime via its own handle), admin server, upkeep,
@@ -598,9 +622,9 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                 .build()?,
         };
 
-        // Admin bind, upkeep, and the controller thread are started *after*
-        // the driver threads (below) so a failure in any of them can stop
-        // the already-running drivers instead of leaking them.
+        // The controller thread, and under manual assembly the admin bind and
+        // upkeep, start *after* the driver threads (below) so a failure in any
+        // of them can stop the already-running drivers instead of leaking them.
 
         // The io tasks' handles live until the teardown and drop just before it
         // starts, since dropping one aborts its task.
@@ -743,46 +767,24 @@ impl<S: Source + 'static> PipelineRuntime<S> {
         // thread dies (the originals are moved into the controller below).
         let control_txs_for_stop = control_txs.clone();
 
-        // Admin bind now that the drivers are live: a bind failure (e.g. the
-        // address is taken) stops them instead of leaking them.
-        let (admin_stop_tx, admin_task) = match self.config.admin.listen {
-            Some(addr) => {
-                let render = handle.exports().then(|| handle.render_fn());
-                let admin = match io.block_on(AdminServer::bind(addr, render, Arc::clone(&health)))
-                {
-                    Ok(admin) => admin,
-                    Err(source) => {
-                        stop_drivers(
-                            &self.shutdown,
-                            &control_txs_for_stop,
-                            driver_handles,
-                            drain_timeout,
-                            &*self.stop_clock,
-                            &health,
-                        );
-                        return Err(StartError::AdminBind { addr, source });
-                    }
-                };
-                let (admin_stop_tx, admin_stop_rx) = watch::channel(false);
-                tracing::info!(addr = %admin.local_addr(), "admin server listening");
-                let admin_task =
-                    task::spawn_on("admin-server", admin.run(admin_stop_rx), io.handle());
-                (Some(admin_stop_tx), Some(admin_task))
-            }
-            None => {
-                if handle.exports() {
-                    tracing::warn!(
-                        "an exporter is installed but `admin.listen` is `none`, so \
-                         nothing serves /metrics; render the exposition through \
-                         Pipeline::metrics(), or set `metrics.exporter: none`"
+        // Under manual assembly the admin server binds now that the drivers
+        // are live, so a bind failure stops them instead of leaking them.
+        let (admin, upkeep_task) = match self.assembled.take() {
+            Some(Assembled { admin, upkeep, .. }) => (admin, upkeep),
+            None => match start_admin(&io, self.config.admin.listen, &handle, &health) {
+                Ok(admin) => (admin, start_upkeep(&io, &handle)),
+                Err((addr, source)) => {
+                    stop_drivers(
+                        &self.shutdown,
+                        &control_txs_for_stop,
+                        driver_handles,
+                        drain_timeout,
+                        &*self.stop_clock,
+                        &health,
                     );
+                    return Err(StartError::AdminBind { addr, source });
                 }
-                (None, None)
-            }
-        };
-        let upkeep_task = {
-            let _guard = io.enter();
-            handle.spawn_upkeep(Duration::from_secs(5))
+            },
         };
 
         let controller_ctx = ControllerContext {
@@ -952,12 +954,12 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                 close_by.saturating_duration_since(self.stop_clock.now()),
             );
         }
-        if let Some(tx) = &admin_stop_tx {
-            let _ = tx.send(true);
+        if let Some(admin) = &admin {
+            let _ = admin.stop.send(true);
         }
         // Each drop aborts its task and returns at once, so the tasks stop even
         // when the teardown below outlives `run`.
-        drop((signal_task, probe_task, admin_task, upkeep_task));
+        drop((signal_task, probe_task, admin, upkeep_task));
         let now = self.stop_clock.now();
         let give_up_at = deadline_after(close_by.map_or(now, |by| by.max(now)), CLOSE_GRACE);
         let feed_backend = kept_feed
@@ -1191,6 +1193,66 @@ pub(crate) fn install_or_reuse(settings: &MetricsSettings) -> Result<MetricsHand
         }
         Err(e) => Err(e),
     }
+}
+
+/// How often the metrics upkeep drains histograms and refreshes the process
+/// metrics.
+const UPKEEP_INTERVAL: Duration = Duration::from_secs(5);
+
+/// An admin server serving on the I/O runtime.
+pub(crate) struct RunningAdmin {
+    pub(crate) addr: SocketAddr,
+    stop: watch::Sender<bool>,
+    // Held for its drop, which aborts the server.
+    _task: task::TaskHandle<()>,
+}
+
+/// What the builder starts before `run`: the health state the probes read,
+/// the admin server and the metrics upkeep. Dropping it stops both tasks.
+pub(crate) struct Assembled {
+    pub(crate) health: Arc<HealthState>,
+    pub(crate) admin: Option<RunningAdmin>,
+    pub(crate) upkeep: task::TaskHandle<()>,
+}
+
+/// Bind `listen` and serve the probes on `io`, with `/metrics` when `metrics`
+/// renders an exposition. `None` for no address.
+pub(crate) fn start_admin(
+    io: &tokio::runtime::Runtime,
+    listen: Option<SocketAddr>,
+    metrics: &MetricsHandle,
+    health: &Arc<HealthState>,
+) -> Result<Option<RunningAdmin>, (SocketAddr, std::io::Error)> {
+    let Some(addr) = listen else {
+        if metrics.exports() {
+            tracing::warn!(
+                "an exporter is installed but `admin.listen` is `none`, so \
+                 nothing serves /metrics; render the exposition through \
+                 Pipeline::metrics(), or set `metrics.exporter: none`"
+            );
+        }
+        return Ok(None);
+    };
+    let render = metrics.exports().then(|| metrics.render_fn());
+    let server = io
+        .block_on(AdminServer::bind(addr, render, Arc::clone(health)))
+        .map_err(|source| (addr, source))?;
+    let (stop, stop_rx) = watch::channel(false);
+    tracing::info!(addr = %server.local_addr(), "admin server listening");
+    Ok(Some(RunningAdmin {
+        addr: server.local_addr(),
+        stop,
+        _task: task::spawn_on("admin-server", server.run(stop_rx), io.handle()),
+    }))
+}
+
+/// Start the metrics upkeep on `io`.
+pub(crate) fn start_upkeep(
+    io: &tokio::runtime::Runtime,
+    metrics: &MetricsHandle,
+) -> task::TaskHandle<()> {
+    let _guard = io.enter();
+    metrics.spawn_upkeep(UPKEEP_INTERVAL)
 }
 
 /// The [`MetricsSettings`] a pipeline configuration maps to.

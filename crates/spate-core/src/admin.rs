@@ -3,8 +3,10 @@
 //! One small hyper server per process, running on the I/O runtime. Probe
 //! semantics:
 //!
-//! - **`/readyz`** — 200 once the source has received its assignment and
-//!   the sinks are connected.
+//! - **`/readyz`** — 200 once the source has received its assignment, the
+//!   sinks are connected, and every condition a crate registered through
+//!   [`Pipeline::readiness_input`](crate::pipeline::Pipeline::readiness_input)
+//!   is met. A 503 names each condition still waited on, one per line.
 //! - **`/healthz`** — 200 while every pipeline thread's poll-loop heartbeat
 //!   is fresh AND no checkpoint watermark has stalled behind a failed batch
 //!   past the threshold while data flows. A stalled poll loop or a stalled
@@ -25,8 +27,8 @@
 use std::collections::VecDeque;
 use std::io;
 use std::net::SocketAddr;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::clock::tokio::{Clock as _, Sleep, SystemClock as IoSystemClock, before};
@@ -84,34 +86,149 @@ impl Default for HealthThresholds {
 }
 
 /// Shared health state, updated by the pipeline runtime and read by the
-/// probes. All methods are lock-free and callable from any thread.
+/// probes. Every method is callable from any thread. Registering a readiness
+/// input and listing the unready ones take a lock; every other method is
+/// lock-free.
 pub struct HealthState {
-    clock: SharedClock,
-    epoch: Instant,
-    thresholds: HealthThresholds,
-    assignment_received: AtomicBool,
-    sinks_connected: AtomicBool,
-    /// Per-pipeline-thread heartbeat, as millis since `epoch`.
-    heartbeats: Vec<AtomicU64>,
+    /// Unset while the pipeline is being built, when there are no pipeline
+    /// threads to watch yet.
+    liveness: OnceLock<Liveness>,
+    readiness: Arc<Readiness>,
+    assignment: Arc<InputState>,
+    sinks: Arc<InputState>,
     /// How long the oldest watermark stalled behind a failed batch has
     /// waited, in millis. Zero when no watermark is stalled.
     watermark_age_ms: AtomicU64,
     data_flowing: AtomicBool,
 }
 
+/// What liveness reads once the pipeline threads exist.
+struct Liveness {
+    clock: SharedClock,
+    epoch: Instant,
+    thresholds: HealthThresholds,
+    /// Per-pipeline-thread heartbeat, as millis since `epoch`.
+    heartbeats: Vec<AtomicU64>,
+}
+
+impl Liveness {
+    fn new(pipeline_threads: usize, thresholds: HealthThresholds, clock: SharedClock) -> Self {
+        Liveness {
+            epoch: clock.now(),
+            clock,
+            thresholds,
+            heartbeats: (0..pipeline_threads).map(|_| AtomicU64::new(0)).collect(),
+        }
+    }
+
+    fn millis_since_epoch(&self, now: Instant) -> u64 {
+        u64::try_from(now.saturating_duration_since(self.epoch).as_millis()).unwrap_or(u64::MAX)
+    }
+
+    fn heartbeat_age_at(&self, thread: usize, now: Instant) -> Option<Duration> {
+        let beat = self.heartbeats.get(thread)?.load(Ordering::Relaxed);
+        Some(Duration::from_millis(
+            self.millis_since_epoch(now).saturating_sub(beat),
+        ))
+    }
+}
+
+/// The conditions `/readyz` waits on.
+struct Readiness {
+    inputs: Mutex<Vec<Arc<InputState>>>,
+    /// How many inputs are not ready, so `ready` reads one atomic. Signed, so
+    /// two flips of one input racing in opposite directions cannot wrap it.
+    unready: AtomicIsize,
+}
+
+struct InputState {
+    name: String,
+    ready: AtomicBool,
+}
+
+impl Readiness {
+    fn register(&self, name: &str) -> Arc<InputState> {
+        // A control character in a name would break the one-name-per-line body.
+        let name = name
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        let input = Arc::new(InputState {
+            name,
+            ready: AtomicBool::new(false),
+        });
+        let mut inputs = self.inputs.lock().unwrap_or_else(PoisonError::into_inner);
+        self.unready.fetch_add(1, Ordering::Relaxed);
+        inputs.push(Arc::clone(&input));
+        input
+    }
+
+    fn set(&self, input: &InputState, ready: bool) {
+        if input.ready.swap(ready, Ordering::Relaxed) != ready {
+            let delta = if ready { -1 } else { 1 };
+            self.unready.fetch_add(delta, Ordering::Relaxed);
+        }
+    }
+
+    fn ready(&self) -> bool {
+        self.unready.load(Ordering::Relaxed) <= 0
+    }
+
+    fn unready_names(&self) -> Vec<String> {
+        self.inputs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .filter(|input| !input.ready.load(Ordering::Relaxed))
+            .map(|input| input.name.clone())
+            .collect()
+    }
+}
+
+/// A named condition `/readyz` waits on, from
+/// [`Pipeline::readiness_input`](crate::pipeline::Pipeline::readiness_input).
+///
+/// Until [`mark_ready`](Self::mark_ready) is called, `/readyz` answers 503
+/// and names it in the body. Dropping it unmarked leaves it not ready.
+pub struct ReadinessInput {
+    readiness: Arc<Readiness>,
+    state: Arc<InputState>,
+}
+
+impl ReadinessInput {
+    /// Mark the condition met. Later calls do nothing.
+    pub fn mark_ready(&self) {
+        self.readiness.set(&self.state, true);
+    }
+}
+
+impl std::fmt::Debug for ReadinessInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReadinessInput")
+            .field("name", &self.state.name)
+            .field("ready", &self.state.ready)
+            .finish_non_exhaustive()
+    }
+}
+
 impl std::fmt::Debug for HealthState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HealthState")
-            .field("epoch", &self.epoch)
-            .field("thresholds", &self.thresholds)
-            .field("assignment_received", &self.assignment_received)
-            .field("sinks_connected", &self.sinks_connected)
-            .field("heartbeats", &self.heartbeats)
+        let mut s = f.debug_struct("HealthState");
+        if let Some(live) = self.liveness.get() {
+            s.field("epoch", &live.epoch)
+                .field("thresholds", &live.thresholds)
+                .field("heartbeats", &live.heartbeats);
+        }
+        s.field("unready", &self.readiness.unready_names())
             .field("watermark_age_ms", &self.watermark_age_ms)
             .field("data_flowing", &self.data_flowing)
             .finish_non_exhaustive()
     }
 }
+
+/// The names the two conditions every pipeline has carry in a `/readyz` body.
+const AWAITING_ASSIGNMENT: &str = "awaiting source assignment";
+const AWAITING_SINKS: &str = "awaiting sink connection";
 
 impl HealthState {
     /// Create state for `pipeline_threads` heartbeating threads. All
@@ -127,52 +244,82 @@ impl HealthState {
         thresholds: HealthThresholds,
         clock: SharedClock,
     ) -> Arc<Self> {
+        let health = Self::assembling();
+        health.arm(pipeline_threads, thresholds, clock);
+        health
+    }
+
+    /// State for a pipeline still being built: live until [`arm`](Self::arm)
+    /// gives it the threads to watch.
+    pub(crate) fn assembling() -> Arc<Self> {
+        let readiness = Arc::new(Readiness {
+            inputs: Mutex::new(Vec::new()),
+            unready: AtomicIsize::new(0),
+        });
         Arc::new(HealthState {
-            epoch: clock.now(),
-            clock,
-            thresholds,
-            assignment_received: AtomicBool::new(false),
-            sinks_connected: AtomicBool::new(false),
-            heartbeats: (0..pipeline_threads).map(|_| AtomicU64::new(0)).collect(),
+            liveness: OnceLock::new(),
+            assignment: readiness.register(AWAITING_ASSIGNMENT),
+            sinks: readiness.register(AWAITING_SINKS),
+            readiness,
             watermark_age_ms: AtomicU64::new(0),
             data_flowing: AtomicBool::new(false),
         })
     }
 
-    fn millis_since_epoch(&self, now: Instant) -> u64 {
-        u64::try_from(now.saturating_duration_since(self.epoch).as_millis()).unwrap_or(u64::MAX)
+    /// Start watching `pipeline_threads` heartbeats on `clock`, all fresh
+    /// now. A second call changes nothing.
+    pub(crate) fn arm(
+        &self,
+        pipeline_threads: usize,
+        thresholds: HealthThresholds,
+        clock: SharedClock,
+    ) {
+        let _ = self
+            .liveness
+            .set(Liveness::new(pipeline_threads, thresholds, clock));
+    }
+
+    /// Register a condition `/readyz` waits on, not ready until marked.
+    pub(crate) fn readiness_input(&self, name: &str) -> ReadinessInput {
+        ReadinessInput {
+            readiness: Arc::clone(&self.readiness),
+            state: self.readiness.register(name),
+        }
+    }
+
+    /// The names of the conditions not yet ready, in registration order.
+    pub(crate) fn unready(&self) -> Vec<String> {
+        self.readiness.unready_names()
     }
 
     /// Beat thread `thread`'s heart on the clock given at construction, the
     /// system clock from [`new`](Self::new). Called once per poll iteration;
-    /// out of range indices are ignored.
+    /// out of range indices, and every call before the state is armed, are
+    /// ignored.
     pub fn heartbeat(&self, thread: usize) {
-        if let Some(hb) = self.heartbeats.get(thread) {
-            hb.store(self.millis_since_epoch(self.clock.now()), Ordering::Relaxed);
+        if let Some(live) = self.liveness.get()
+            && let Some(hb) = live.heartbeats.get(thread)
+        {
+            hb.store(live.millis_since_epoch(live.clock.now()), Ordering::Relaxed);
         }
     }
 
     /// How long ago thread `thread` last beat, to the millisecond, on the
-    /// clock given at construction. `None` for an index out of range.
+    /// clock given at construction. `None` for an index out of range, and
+    /// before the state is armed.
     pub(crate) fn heartbeat_age(&self, thread: usize) -> Option<Duration> {
-        self.heartbeat_age_at(thread, self.clock.now())
-    }
-
-    fn heartbeat_age_at(&self, thread: usize, now: Instant) -> Option<Duration> {
-        let beat = self.heartbeats.get(thread)?.load(Ordering::Relaxed);
-        Some(Duration::from_millis(
-            self.millis_since_epoch(now).saturating_sub(beat),
-        ))
+        let live = self.liveness.get()?;
+        live.heartbeat_age_at(thread, live.clock.now())
     }
 
     /// Mark whether the source has received its (initial) assignment.
     pub fn set_assignment_received(&self, received: bool) {
-        self.assignment_received.store(received, Ordering::Relaxed);
+        self.readiness.set(&self.assignment, received);
     }
 
     /// Mark whether all sinks report connectivity.
     pub fn set_sinks_connected(&self, connected: bool) {
-        self.sinks_connected.store(connected, Ordering::Relaxed);
+        self.readiness.set(&self.sinks, connected);
     }
 
     /// Report how long the longest-stalled watermark has waited behind a
@@ -186,34 +333,48 @@ impl HealthState {
         self.data_flowing.store(data_flowing, Ordering::Relaxed);
     }
 
-    /// Readiness: assignment received and sinks connected.
+    /// Readiness: the source has its assignment, the sinks are connected,
+    /// and every condition registered through
+    /// [`Pipeline::readiness_input`](crate::pipeline::Pipeline::readiness_input)
+    /// is marked ready.
     #[must_use]
     pub fn ready(&self) -> bool {
-        self.assignment_received.load(Ordering::Relaxed)
-            && self.sinks_connected.load(Ordering::Relaxed)
+        self.readiness.ready()
     }
 
     /// Liveness now, on the clock given at construction, the system clock
     /// from [`new`](Self::new).
     #[must_use]
     pub fn healthy(&self) -> bool {
-        self.healthy_at(self.clock.now())
+        self.liveness
+            .get()
+            .is_none_or(|live| self.healthy_at(live.clock.now()))
     }
 
-    /// Liveness as of `now` (injectable for tests).
+    /// Liveness as of `now` (injectable for tests). Always true before the
+    /// state is armed, while the pipeline is still being built.
     #[must_use]
     pub fn healthy_at(&self, now: Instant) -> bool {
-        let hearts_fresh = (0..self.heartbeats.len()).all(|thread| {
-            self.heartbeat_age_at(thread, now)
-                .is_some_and(|age| age <= self.thresholds.heartbeat_stale)
+        let Some(live) = self.liveness.get() else {
+            return true;
+        };
+        let hearts_fresh = (0..live.heartbeats.len()).all(|thread| {
+            live.heartbeat_age_at(thread, now)
+                .is_some_and(|age| age <= live.thresholds.heartbeat_stale)
         });
 
         let stuck_ms =
-            u64::try_from(self.thresholds.watermark_stuck.as_millis()).unwrap_or(u64::MAX);
+            u64::try_from(live.thresholds.watermark_stuck.as_millis()).unwrap_or(u64::MAX);
         let watermark_stuck = self.data_flowing.load(Ordering::Relaxed)
             && self.watermark_age_ms.load(Ordering::Relaxed) > stuck_ms;
 
         hearts_fresh && !watermark_stuck
+    }
+
+    /// When liveness started counting.
+    #[cfg(test)]
+    fn epoch(&self) -> Instant {
+        self.liveness.get().expect("armed").epoch
     }
 }
 
@@ -449,9 +610,19 @@ fn respond(
                 .expect("static response parts are valid")
         }
         ("/healthz", _) => probe(health.healthy()),
-        ("/readyz", _) => probe(health.ready()),
+        ("/readyz", _) => readiness(health),
         _ => plain(StatusCode::NOT_FOUND, "not found"),
     })
+}
+
+/// 200 `ok` when ready, else 503 naming each unready condition on a line.
+fn readiness(health: &HealthState) -> Response<Full<Bytes>> {
+    if health.ready() {
+        return plain(StatusCode::OK, "ok");
+    }
+    let mut body = health.unready().join("\n");
+    body.push('\n');
+    plain(StatusCode::SERVICE_UNAVAILABLE, body)
 }
 
 fn probe(ok: bool) -> Response<Full<Bytes>> {
@@ -462,11 +633,11 @@ fn probe(ok: bool) -> Response<Full<Bytes>> {
     }
 }
 
-fn plain(status: StatusCode, body: &'static str) -> Response<Full<Bytes>> {
+fn plain(status: StatusCode, body: impl Into<Bytes>) -> Response<Full<Bytes>> {
     Response::builder()
         .status(status)
         .header(hyper::header::CONTENT_TYPE, "text/plain; charset=utf-8")
-        .body(Full::new(Bytes::from_static(body.as_bytes())))
+        .body(Full::new(body.into()))
         .expect("static response parts are valid")
 }
 
@@ -494,8 +665,8 @@ mod tests {
         let health = HealthState::with_clock(1, thresholds(1000, 60_000), clock.clone());
         clock.advance(Duration::from_millis(300));
         health.heartbeat(0);
-        assert!(health.healthy_at(health.epoch + Duration::from_millis(1300)));
-        assert!(!health.healthy_at(health.epoch + Duration::from_millis(1301)));
+        assert!(health.healthy_at(health.epoch() + Duration::from_millis(1300)));
+        assert!(!health.healthy_at(health.epoch() + Duration::from_millis(1301)));
     }
 
     /// A thread's heartbeat age is the time since its last beat on the
@@ -540,6 +711,89 @@ mod tests {
         assert!(text.contains("heartbeat_stale: 1s"), "{text}");
     }
 
+    /// While the pipeline is built there are no threads to watch, so
+    /// liveness holds past the stale threshold. Once armed it reads the
+    /// heartbeats from that moment.
+    #[test]
+    fn an_assembling_state_is_live_until_armed() {
+        let clock = crate::clock::TestClock::frozen();
+        let health = HealthState::assembling();
+        clock.advance(Duration::from_secs(3600));
+        assert!(health.healthy(), "live while assembling");
+        health.heartbeat(0);
+        assert_eq!(health.heartbeat_age(0), None, "no heartbeat before arming");
+
+        health.arm(1, thresholds(1000, 60_000), clock.clone());
+        assert!(health.healthy(), "fresh at arming");
+        clock.advance(Duration::from_millis(1001));
+        assert!(!health.healthy(), "stale past the threshold once armed");
+    }
+
+    /// A second arm keeps the first: the epoch and the thread count do not
+    /// reset.
+    #[test]
+    fn a_second_arm_changes_nothing() {
+        let clock = crate::clock::TestClock::frozen();
+        let health = HealthState::assembling();
+        health.arm(1, thresholds(1000, 60_000), clock.clone());
+        let epoch = health.epoch();
+        clock.advance(Duration::from_millis(500));
+        health.arm(2, thresholds(1000, 60_000), clock.clone());
+        assert_eq!(health.epoch(), epoch);
+        assert_eq!(health.heartbeat_age(1), None, "still one thread");
+    }
+
+    /// A registered input holds readiness until marked, and each flip of the
+    /// built-in inputs counts once however often it repeats.
+    #[test]
+    fn readiness_counts_each_flip_once() {
+        let health = HealthState::new(1, HealthThresholds::default());
+        let table = health.readiness_input("loading lookup table geo");
+        for _ in 0..3 {
+            health.set_assignment_received(true);
+            health.set_sinks_connected(true);
+        }
+        assert!(!health.ready(), "the table is still loading");
+        assert_eq!(health.unready(), ["loading lookup table geo"]);
+
+        for _ in 0..2 {
+            table.mark_ready();
+        }
+        assert!(health.ready());
+        for _ in 0..3 {
+            health.set_sinks_connected(false);
+        }
+        assert_eq!(health.unready(), ["awaiting sink connection"]);
+        health.set_sinks_connected(true);
+        assert!(health.ready(), "one reconnect undoes repeated failures");
+    }
+
+    /// A readiness input's debug form names the condition and its state.
+    #[test]
+    fn a_readiness_input_debugs_as_its_name_and_state() {
+        let health = HealthState::new(1, HealthThresholds::default());
+        let input = health.readiness_input("loading geo");
+        assert_eq!(
+            format!("{input:?}"),
+            r#"ReadinessInput { name: "loading geo", ready: false, .. }"#
+        );
+    }
+
+    /// A control character in a name cannot add a line to the `/readyz` body.
+    #[test]
+    fn a_control_character_in_a_name_becomes_a_space() {
+        let health = HealthState::new(1, HealthThresholds::default());
+        let _input = health.readiness_input("loading\ngeo\r");
+        assert_eq!(
+            health.unready(),
+            [
+                "awaiting source assignment",
+                "awaiting sink connection",
+                "loading geo ",
+            ]
+        );
+    }
+
     #[test]
     fn readiness_requires_assignment_and_sinks() {
         let health = HealthState::new(2, HealthThresholds::default());
@@ -555,7 +809,7 @@ mod tests {
     #[test]
     fn liveness_detects_a_stale_heartbeat() {
         let health = HealthState::new(2, thresholds(1_000, 300_000));
-        let start = health.epoch;
+        let start = health.epoch();
         // Fresh at creation.
         assert!(health.healthy_at(start + Duration::from_millis(500)));
         // Thread 1 beats, thread 0 does not: stale after the threshold.

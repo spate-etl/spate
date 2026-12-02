@@ -37,11 +37,11 @@ use spate::kafka::KafkaSource;
 use spate::ops::{ChunkConfig, chain_owned};
 use spate::pipeline::{ExitReport, Pipeline, RuntimeOptions, ShutdownHandle, SinkOptions};
 use spate::sink::{KeyHashRouter, QueueSection};
-use spate_test::{HANG, LogCapture, PipelineRun, metric_series, metric_value};
+use spate_test::{HANG, PipelineRun, metric_series, metric_value};
 use spate_test_support::{
     CLUSTER_NODES, KafkaBroker, KafkaCluster, PartitionState, RegistryStub, SingleBroker,
-    admin_addr, committed_offsets, consumer, container_image, create_topics, docker_name,
-    high_watermark, high_watermark_once, http, producer, ready, send, topic_partitions_once,
+    committed_offsets, consumer, container_image, create_topics, docker_name, high_watermark,
+    high_watermark_once, http, producer, ready, send, topic_partitions_once,
     transactional_producer,
 };
 use std::net::SocketAddr;
@@ -54,7 +54,6 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use testcontainers::runners::SyncRunner;
 use testcontainers::{Container, GenericImage, ImageExt};
-use tracing::Level;
 
 /// The record that travels end to end: Avro in (field names), RowBinary out
 /// (field order is `#[derive(ClickHouseRow)]`'s generated column list).
@@ -486,6 +485,9 @@ impl Harness {
         // The builder owns init: exporter before any handle (idempotent
         // across scenarios), the shared I/O runtime, queues, pool, probe.
         let pipeline = Pipeline::from_config(config).expect("pipeline builder");
+        let admin = pipeline
+            .admin_addr()
+            .expect("the scenario config names an admin address");
         let source =
             KafkaSource::from_component_config(&pipeline.config().source).expect("kafka source");
         let deser_section = pipeline
@@ -544,11 +546,7 @@ impl Harness {
             .into_runtime(source)
             .expect("into_runtime");
         let shutdown = runtime.shutdown_handle();
-        // The start logs the bound address on the thread that calls `run`.
-        let logs = LogCapture::new();
-        let run_logs = logs.clone();
-        let run = PipelineRun::spawn(move || run_logs.during(Level::INFO, || runtime.run()));
-        let admin = await_admin(&logs, &run);
+        let run = PipelineRun::spawn(move || runtime.run());
         let sampler = Sampler::start(SampleTarget {
             pipeline: params.name,
             brokers: self.brokers.clone(),
@@ -575,29 +573,6 @@ impl Harness {
             sampler,
         }
     }
-}
-
-/// The address `run`'s admin server bound, read off its start line in `logs`.
-///
-/// # Panics
-///
-/// When the run ends before it logs the line, with what the run returned, and
-/// when no line arrives within [`HANG`].
-fn await_admin(logs: &LogCapture, run: &PipelineRun) -> SocketAddr {
-    logs.wait_for(HANG, "the admin server to announce its address", || {
-        // A run that binds and then ends at once has logged its line, so the
-        // line is read first.
-        if let Some(addr) = admin_addr(&logs.lines()) {
-            return Some(addr);
-        }
-        match run.wait_exit(Duration::ZERO) {
-            Some(Err(e)) => panic!("the pipeline failed to start: {e}"),
-            Some(Ok(report)) => {
-                panic!("the pipeline ended before its admin server bound: {report:?}")
-            }
-            None => None,
-        }
-    })
 }
 
 /// Everything scenario-specific about one pipeline instance.

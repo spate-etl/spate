@@ -167,7 +167,7 @@ struct Rendered {
 /// rendered config can name it as a literal.
 ///
 /// Nothing holds the port between here and the example's own bind. A lost race
-/// fails as `StartError::AdminBind` naming the address, which is louder than a
+/// fails as `BuildError::AdminBind` naming the address, which is louder than a
 /// fixed port shared across concurrent runs.
 fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")

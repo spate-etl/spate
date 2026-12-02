@@ -214,6 +214,13 @@ place of the single sink. The optional sections start from `default()`, a
 component body comes from `ComponentConfig::new`, and a deserializer comes from
 `with_deserializer` on the config the constructor returned.
 
+`Pipeline::from_config` refuses a config built in code on the rules the
+loader applies, with the same message, except two. A `checkpoint.interval`
+under 100ms runs. A `feed.location` or `feed.settling_window` beside `memory`
+is left to the feed passed to `Pipeline::with_feed`; the in-process
+`MemoryFeed` refuses both. `PipelineConfig::validate` applies every rule,
+those two included.
+
 [`config_in_code.rs`](repo:crates/spate/examples/config_in_code.rs) builds a
 whole configuration this way and runs a pipeline on it. Run it with
 `cargo run -p spate --example config_in_code`.

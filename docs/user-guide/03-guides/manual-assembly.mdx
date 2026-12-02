@@ -31,7 +31,7 @@ runtimes, leaked queue clones. Use it when you need it, not by default.
 
 | Builder step | Public primitives |
 |---|---|
-| `Pipeline::from_config(config)` | `telemetry::init` → `metrics::install(&metrics_settings(&config))` → `tokio::runtime::Builder` (`io_threads` workers) → the admin server and metrics upkeep (under manual assembly, `PipelineRuntime::run` starts both once the pipeline threads run) → `InflightBudget::new` → `SinkFailures::new` |
+| `Pipeline::from_config(config)` | the checks `PipelineConfig::validate` makes, apart from the 100ms floor on `checkpoint.interval` and the keys beside a `memory` feed (under manual assembly, `PipelineRuntime::run` makes them) → `telemetry::init` → `metrics::install(&metrics_settings(&config))` → `tokio::runtime::Builder` (`io_threads` workers) → the admin server and metrics upkeep (under manual assembly, `PipelineRuntime::run` starts both once the pipeline threads run) → `InflightBudget::new` → `SinkFailures::new` |
 | `.sink(bundle)` | `SinkBundle::into_parts` → `SinkOptions::resolve` → `shard_queues` → `ShardQueues::with_frame_codec` when the parts carry a `frame_codec` → `ComponentLabels` + `SinkShardMetrics::try_new` per shard → `SinkPool::spawn` → a boxed drain closure. `SinkOptions::resolve` gives this sink's chunking, queue slot count and validated pool from its YAML section, the `SinkOptions` and the connector's base pool. |
 | `.chains(f)` | the chain factory handed to `PipelineRuntime::new`, wrapped to build each thread's `ChainCtx` with `ChainCtx::new` and `ChainCtx::with_sink` |
 | `.into_runtime(source)` / `.run(source)` | `PipelineRuntime::new(config, source, factory, SinkRuntime, budget)` + `with_options` + `with_io_runtime` + `run` |

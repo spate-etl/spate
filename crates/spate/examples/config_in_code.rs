@@ -42,8 +42,9 @@ use std::time::Duration;
 /// The configuration a file would otherwise carry.
 ///
 /// `validate` runs the cross-field checks the YAML loaders run.
-/// `Pipeline::from_config` does not call it, so a config built here is
-/// unchecked until this line.
+/// `Pipeline::from_config` runs them too, except the 100ms floor on
+/// `checkpoint.interval` and the keys beside a `memory` feed. This line
+/// checks those as well.
 fn config() -> Result<PipelineConfig, ConfigError> {
     // `name` is the one field of the `pipeline` section with no default.
     let mut pipeline = PipelineSection::new("config-in-code");

@@ -251,8 +251,9 @@ pub enum PinningMode {
 #[non_exhaustive]
 pub struct CheckpointSection {
     /// How often committable watermarks are flushed to the source. From
-    /// 100ms to one day, as [`PipelineConfig::validate`] checks. A run
-    /// refuses a value above one day.
+    /// 100ms to one day, as [`PipelineConfig::validate`] checks. A config
+    /// built in code is refused above one day when it is built or run, and
+    /// a value under 100ms runs.
     #[serde(with = "humantime_serde")]
     pub interval: Duration,
     /// Hard per-partition ceiling on unacknowledged batches. A partition at
@@ -266,8 +267,7 @@ pub struct CheckpointSection {
     /// `terminationGracePeriodSeconds`, and more than
     /// [`STOP_RESERVE`](crate::feed::STOP_RESERVE) with a feed that
     /// [hands back](crate::feed::Feed::hands_back). Above zero and at most
-    /// one day, as [`PipelineConfig::validate`] checks. A run refuses a
-    /// value above one day.
+    /// one day, as [`PipelineConfig::validate`] checks.
     #[serde(with = "humantime_serde")]
     pub drain_timeout: Duration,
     /// A partition watermark stalled behind a failed batch for longer than
@@ -529,7 +529,8 @@ impl PipelineConfig {
     /// addresses its sink through [`sink_config`](Self::sink_config).
     ///
     /// The map is not checked here. [`validate`](Self::validate) rejects an
-    /// empty map, an empty name, and the reserved name `"sink"`.
+    /// empty map, an empty name, and the reserved name `"sink"`, and so does
+    /// building or running a pipeline from the config.
     ///
     /// ```
     /// use spate_core::config::{ComponentConfig, PipelineConfig, PipelineSection, YamlValue};

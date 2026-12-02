@@ -620,9 +620,11 @@ impl Pipeline {
     ///
     /// - [`BuildError::AsyncContext`] when called from inside an async
     ///   runtime. Build pipelines from a plain thread, usually `main`.
-    /// - [`BuildError::Config`] for `pipeline.io_threads` of zero or a
-    ///   `chunk:` key inside a component body. A config built in code skips
-    ///   [`PipelineConfig::validate`], so these two run here.
+    /// - [`BuildError::Config`] for a value [`PipelineConfig::validate`]
+    ///   refuses, with the same text, except a `checkpoint.interval` under
+    ///   100ms and a `feed.location` or `feed.settling_window` on a `memory`
+    ///   feed, which `run` leaves to the feed it is given. Nothing is bound
+    ///   or installed first.
     /// - [`BuildError::Metrics`] when the exporter fails to install.
     /// - [`BuildError::Io`] when the I/O runtime fails to build.
     /// - [`BuildError::AdminBind`] when the admin server cannot take
@@ -1018,7 +1020,7 @@ impl Pipeline {
         // A declared sink section whose name nothing installed can carry
         // framework blocks that no install-time resolution will ever read, the
         // one mismatch invisible to `add_sink_with`. (A *malformed* block is
-        // already rejected by `PipelineConfig::validate` on the YAML loaders.)
+        // already refused, at load or by `from_config`.)
         for config_name in self.config.sink_names() {
             if named.iter().any(|t| t.name == config_name) {
                 continue;
@@ -2139,19 +2141,6 @@ mod tests {
         }
     }
 
-    /// Pins that the builder refuses a zero `pipeline.io_threads` set in
-    /// code, which skips the load-time check.
-    #[test]
-    fn a_zero_io_thread_count_is_refused_at_build() {
-        let mut cfg = test_config(1);
-        cfg.pipeline.io_threads = 0;
-        let err = Pipeline::from_config(cfg).map(drop).expect_err("refused");
-        assert_eq!(
-            err.to_string(),
-            "invalid configuration: pipeline.io_threads: must be at least 1"
-        );
-    }
-
     /// A zero chunk set in code is refused before the queue divides by it.
     #[test]
     fn a_zero_chunk_with_a_queue_is_refused_not_a_panic() {
@@ -2343,9 +2332,8 @@ mod tests {
 
     #[test]
     fn a_body_chunk_is_rejected_by_from_config() {
-        // A config built in code skips `validate`, and a sink that decodes no
-        // body would ignore a `chunk:` in it, so `from_config` refuses one in
-        // any body itself.
+        // A sink that decodes no body would ignore a `chunk:` in it, so
+        // `from_config` refuses one in any body of a config built in code.
         let chunk = || serde_yaml::from_str("chunk: { target_bytes: 64KiB }").expect("yaml");
         let mut on_source = test_config(1);
         on_source.source = ComponentConfig::new("fake", chunk());

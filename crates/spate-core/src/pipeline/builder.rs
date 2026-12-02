@@ -1,12 +1,15 @@
 //! The pipeline builder: the primary assembly path.
 //!
 //! [`Pipeline::from_config`] owns startup initialization (telemetry, the
-//! metrics exporter, and the shared I/O runtime). Every metric handle built
+//! metrics exporter, the shared I/O runtime and the admin server). Every metric handle built
 //! afterwards (framework or custom) binds to the process's recorder, which
 //! always exists under `exporter: prometheus`, and connectors get an I/O
 //! handle before any thread spawns. The builder is a thin composition of the public
 //! primitives it replaces; nothing here is required, and the desugaring
-//! below remains a fully supported assembly path.
+//! below remains a fully supported assembly path. Two things are the
+//! builder's alone: the admin server answering before `run`, and
+//! [`Pipeline::readiness_input`]. Under manual assembly the server binds in
+//! [`PipelineRuntime::run`] once the pipeline threads start.
 //!
 //! The shape of an assembly (illustrative; connector construction is
 //! elided, and the `spate` crate's examples carry complete, compiling
@@ -38,7 +41,7 @@
 //!
 //! | Builder | Primitives |
 //! |---|---|
-//! | `from_config(config)` | [`telemetry::init`](crate::telemetry::init) → [`metrics::install`](crate::metrics::install)`(&`[`metrics_settings`](crate::pipeline::metrics_settings)`(&config))` → `tokio::runtime::Builder` (`io_threads` workers) → [`InflightBudget::new`](crate::backpressure::InflightBudget::new) |
+//! | `from_config(config)` | [`telemetry::init`](crate::telemetry::init) → [`metrics::install`](crate::metrics::install)`(&`[`metrics_settings`](crate::pipeline::metrics_settings)`(&config))` → `tokio::runtime::Builder` (`io_threads` workers) → the admin server and metrics upkeep, which [`PipelineRuntime::run`] starts itself under manual assembly → [`InflightBudget::new`](crate::backpressure::InflightBudget::new) |
 //! | `.sink(bundle)` | [`SinkBundle::into_parts`](crate::sink::SinkBundle::into_parts) → [`SinkOptions::resolve`] (the sink's chunk, queue capacity and pool, validated) → [`shard_queues`](crate::sink::shard_queues) → [`ShardQueues::with_frame_codec`](crate::sink::ShardQueues::with_frame_codec) when the parts carry a [`frame_codec`](crate::sink::SinkParts::frame_codec) → [`SinkShardMetrics::try_new`](crate::metrics::SinkShardMetrics::try_new) per shard → [`SinkPool::spawn`](crate::sink::SinkPool::spawn) → a boxed drain closure |
 //! | `.chains(f)` | the factory handed to [`PipelineRuntime::new`], wrapped to build each thread's context with [`ChainCtx::new`] and [`ChainCtx::with_sink`] |
 //! | `.with_feed(feed)` | [`PipelineRuntime::with_feed`] |
@@ -58,8 +61,10 @@
 
 use super::SinkRuntime;
 use super::runtime::{
-    PipelineRuntime, RuntimeOptions, StartError, install_or_reuse, metrics_settings,
+    Assembled, PipelineRuntime, RuntimeOptions, StartError, install_or_reuse, metrics_settings,
+    start_admin, start_upkeep,
 };
+use crate::admin::{HealthState, ReadinessInput};
 use crate::backpressure::InflightBudget;
 use crate::config::{ConfigError, PipelineConfig, SectionPath, SinkSection};
 use crate::feed::{Feed, FeedOrigin};
@@ -75,6 +80,7 @@ use crate::sink::{
 };
 use crate::source::Source;
 use crate::telemetry::{self, LogFormat};
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -92,6 +98,15 @@ pub enum BuildError {
     /// The I/O runtime failed to build.
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
+    /// The admin server could not take its address. Set `admin.listen` to a
+    /// free address, or to `none` for a pipeline that needs no server.
+    #[error("admin.listen: cannot bind {addr}: {source}")]
+    AdminBind {
+        /// The address `admin.listen` asked for.
+        addr: SocketAddr,
+        /// Why the kernel refused it.
+        source: std::io::Error,
+    },
     /// The sink bundle's topology or labels are unusable.
     #[error("sink: {0}")]
     Sink(String),
@@ -540,6 +555,8 @@ type ChainFactoryFn = Box<dyn FnMut(ChainCtx) -> Box<dyn RunnableChain> + Send>;
 pub struct Pipeline {
     config: PipelineConfig,
     metrics: MetricsHandle,
+    // Declared before `io`, so its tasks abort before the runtime drops.
+    assembled: Assembled,
     io: tokio::runtime::Runtime,
     budget: Arc<InflightBudget>,
     sink_failures: SinkFailures,
@@ -588,6 +605,16 @@ impl Pipeline {
     ///    `spate-io`. Connectors that need a handle before `run` (schema
     ///    fetchers, async pre-flight validation) use
     ///    [`io_handle`](Self::io_handle)/[`block_on`](Self::block_on).
+    /// 4. **The admin server** — bound to `admin.listen` and serving on the
+    ///    I/O runtime, with the metrics upkeep, so the probes and `/metrics`
+    ///    answer while the rest of assembly runs. `/healthz` answers 200
+    ///    until the pipeline threads start, and `/readyz` 503 until the
+    ///    source has its assignment, the sinks connect, and every
+    ///    [`readiness_input`](Self::readiness_input) is marked ready. The
+    ///    address is logged at `INFO` under `admin server listening` and
+    ///    returned by [`admin_addr`](Self::admin_addr). A pipeline built and
+    ///    never run, such as a one-off listing job, holds the address until
+    ///    it drops; set `admin.listen` to `none` there.
     ///
     /// # Errors
     ///
@@ -598,6 +625,8 @@ impl Pipeline {
     ///   [`PipelineConfig::validate`], so these two run here.
     /// - [`BuildError::Metrics`] when the exporter fails to install.
     /// - [`BuildError::Io`] when the I/O runtime fails to build.
+    /// - [`BuildError::AdminBind`] when the admin server cannot take
+    ///   `admin.listen`, such as an address already in use.
     pub fn from_config(config: PipelineConfig) -> Result<Self, BuildError> {
         if tokio::runtime::Handle::try_current().is_ok() {
             return Err(BuildError::AsyncContext);
@@ -619,9 +648,18 @@ impl Pipeline {
             .thread_name("spate-io")
             .enable_all()
             .build()?;
+        let health = HealthState::assembling();
+        let admin = start_admin(&io, config.admin.listen, &metrics, &health)
+            .map_err(|(addr, source)| BuildError::AdminBind { addr, source })?;
+        let upkeep = start_upkeep(&io, &metrics);
         Ok(Pipeline {
             config,
             metrics,
+            assembled: Assembled {
+                health,
+                admin,
+                upkeep,
+            },
             io,
             budget: Arc::new(InflightBudget::new()),
             sink_failures: SinkFailures::new(),
@@ -666,6 +704,28 @@ impl Pipeline {
     /// async pre-flight steps such as schema validation.
     pub fn block_on<F: Future>(&self, future: F) -> F::Output {
         self.io.block_on(future)
+    }
+
+    /// The address the admin server bound, or `None` under
+    /// `admin.listen: none`. With a port of `0` it carries the port the
+    /// kernel picked.
+    #[must_use]
+    pub fn admin_addr(&self) -> Option<SocketAddr> {
+        self.assembled.admin.as_ref().map(|admin| admin.addr)
+    }
+
+    /// Register a condition `/readyz` waits on. Until the returned input is
+    /// [marked ready](ReadinessInput::mark_ready), `/readyz` answers 503 and
+    /// names it in the body, one name per line. Use it for work done before
+    /// the pipeline runs, such as loading a table, so a probe reports what
+    /// the pod is waiting for. `name` reads as that line, for example
+    /// `loading lookup table geo`.
+    ///
+    /// `/healthz` answers 200 until the pipeline threads start, whatever this
+    /// work takes.
+    #[must_use]
+    pub fn readiness_input(&self, name: &str) -> ReadinessInput {
+        self.assembled.health.readiness_input(name)
     }
 
     /// Install the single sink under the reserved name `"default"` with
@@ -1011,6 +1071,7 @@ impl Pipeline {
             self.budget,
         )
         .with_options(self.options)
+        .with_assembled(self.assembled)
         .with_io_runtime(self.io);
         Ok(match self.feed {
             Some((feed, FeedOrigin::Seeded)) => runtime.with_seeded_feed(feed),
@@ -1146,6 +1207,47 @@ mod tests {
             mode: ChainMode::Ok,
             batches_seen: 0,
         })
+    }
+
+    /// An address another socket holds fails the build, naming the address,
+    /// before any assembly work runs.
+    #[test]
+    fn a_taken_admin_address_fails_the_build() {
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = taken.local_addr().expect("local addr");
+        let mut cfg = test_config(1);
+        cfg.admin.listen = Some(addr);
+        let err = Pipeline::from_config(cfg).expect_err("the address is taken");
+        let BuildError::AdminBind { addr: named, .. } = &err else {
+            panic!("expected BuildError::AdminBind, got {err:?}");
+        };
+        assert_eq!(*named, addr);
+        assert!(
+            err.to_string()
+                .starts_with(&format!("admin.listen: cannot bind {addr}: ")),
+            "{err}"
+        );
+    }
+
+    /// `admin.listen: none` builds with no server and no address.
+    #[test]
+    fn no_admin_address_builds_no_server() {
+        let mut cfg = test_config(1);
+        cfg.admin.listen = None;
+        let pipeline = Pipeline::from_config(cfg).expect("builder");
+        assert_eq!(pipeline.admin_addr(), None);
+    }
+
+    /// A pipeline dropped without running closes its admin server.
+    #[test]
+    fn a_dropped_pipeline_closes_its_admin_server() {
+        let pipeline = Pipeline::from_config(test_config(1)).expect("builder");
+        let addr = pipeline.admin_addr().expect("test_config listens");
+        std::net::TcpStream::connect(addr).expect("the server takes connections");
+        drop(pipeline);
+        wait_until(spate_test::HANG, "the admin port to refuse", || {
+            std::net::TcpStream::connect(addr).is_err()
+        });
     }
 
     #[test]
@@ -1464,7 +1566,12 @@ mod tests {
         use crate::config::{PipelineConfig, PipelineSection, YamlValue};
         let memory = || ComponentConfig::new("memory", YamlValue::Mapping(Default::default()));
         let zero = || fake_section("chunk: { target_bytes: 0 }");
-        let base = || PipelineConfig::new(PipelineSection::new("demo"), memory(), memory());
+        let base = || {
+            let mut config = PipelineConfig::new(PipelineSection::new("demo"), memory(), memory());
+            // The default `0.0.0.0:9090` would be bound at build.
+            config.admin.listen = None;
+            config
+        };
         let mut multi = base();
         multi.sink = None;
         multi.sinks = Some(std::collections::BTreeMap::from([(
@@ -1511,6 +1618,7 @@ mod tests {
                 )]),
             );
             let mut cfg = cfg;
+            cfg.admin.listen = None;
             cfg.sinks = Some(BTreeMap::from([("eu".to_owned(), fake_section(body))]));
             Pipeline::from_config(cfg)
                 .expect("builder")

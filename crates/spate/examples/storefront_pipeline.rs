@@ -59,7 +59,6 @@ use spate_datagen::StorefrontEvent;
 use spate_datagen::{DatagenSource, DatagenSourceConfig};
 use spate_json::JsonDeserializerBuilder;
 use spate_test::{TestEncoder, capture_sink, decode_rows};
-use std::net::SocketAddr;
 use std::time::Duration;
 
 /// Shards per sink. Above one, so the colocation checks at the foot have two
@@ -122,19 +121,13 @@ struct Ledger {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     spate::telemetry::init(spate::telemetry::LogFormat::Pretty, "info");
 
-    let mut config = PipelineConfig::from_str(CONFIG)?;
-    // The runtime binds the admin server inside `run`, which is past the last
-    // chance to print where it landed. Resolve port 0 to a concrete port here
-    // instead, so the URLs below are ones a reader can paste.
-    let admin = resolve_port(
-        config
-            .admin
-            .listen
-            .expect("this example serves the admin endpoints"),
-    )?;
-    config.admin.listen = Some(admin);
-
+    let config = PipelineConfig::from_str(CONFIG)?;
+    // The builder binds the admin server, so a port of 0 is already resolved
+    // and the URLs below are ones a reader can paste.
     let pipeline = Pipeline::from_config(config)?;
+    let admin = pipeline
+        .admin_addr()
+        .ok_or("this example serves the admin endpoints")?;
 
     // The source reads the opaque `source:` section, as a broker-backed one
     // does. Nothing above this line knows the stream is manufactured.
@@ -357,18 +350,6 @@ fn captured(script: &spate_test::SinkScript) -> (Vec<String>, FastMap<u64, usize
         }
     }
     (rows, shards)
-}
-
-/// Turn a port-0 listen address into the concrete one the runtime will bind.
-///
-/// Binding and releasing leaves a window in which something else could take
-/// the port; a demo trades that for a URL a reader can paste, and a real
-/// deployment names a fixed port in its config and needs none of this.
-fn resolve_port(listen: SocketAddr) -> std::io::Result<SocketAddr> {
-    if listen.port() != 0 {
-        return Ok(listen);
-    }
-    std::net::TcpListener::bind(listen)?.local_addr()
 }
 
 #[cfg(test)]

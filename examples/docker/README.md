@@ -40,12 +40,15 @@ but the drain does its job when given the time.
 
 The admin server (`admin.listen`, default `:9090`) serves:
 
-- `GET /readyz` — 200 once the source has an assignment **and** the sink's
-  replicas answer probes. Wire this to `readinessProbe`.
-- `GET /healthz` — 200 while every pipeline thread's poll loop beats and
-  no checkpoint watermark has stalled behind a failed batch for over 5 minutes
-  while data flows. Wire this to
-  `livenessProbe`; a wedged pipeline restarts instead of idling.
+- `GET /readyz` — 200 once the source has an assignment, the sink's
+  replicas answer probes, and every condition registered at build time, such
+  as a lookup table's first load, is met. A 503 names each condition it waits
+  on. Wire this to `readinessProbe`.
+- `GET /healthz` — 200 while the pipeline is being built. Once the pipeline
+  threads start, 200 while every thread's poll loop beats and no checkpoint
+  watermark has stalled behind a failed batch for over 5 minutes while data
+  flows. Wire this to `livenessProbe`; a wedged pipeline restarts instead of
+  idling.
 - `GET /metrics` — Prometheus exposition (see `docs/METRICS.md` for the
   taxonomy and alerting starting points). Scrape via PodMonitor or
   annotations.

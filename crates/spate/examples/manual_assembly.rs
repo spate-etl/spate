@@ -12,7 +12,9 @@
 //!
 //! Use this when you need to drop below one builder step, for example
 //! embedding the runtime in a host process, exotic sink wiring, or reading
-//! what you are running. Prefer the builder otherwise.
+//! what you are running. Prefer the builder otherwise. The builder alone
+//! serves the admin server before `run`; here `run` binds it once the
+//! pipeline threads start.
 //!
 //! [`Pipeline::from_config`]: spate::pipeline::Pipeline::from_config
 

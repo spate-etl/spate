@@ -7,7 +7,8 @@ description: "Building a pipeline with the builder, step by step, from process i
 `spate::pipeline::Pipeline` is the primary way to turn a config file, a
 source, a sink, and your operator chain into a running process. This guide
 walks the builder end to end; every step is a thin composition of public
-primitives you can drop down to at any point (see
+primitives you can drop down to at any point. Two things are the builder's
+alone: the admin server answering before `run`, and readiness inputs (see
 [Manual assembly](manual-assembly.mdx) for the full desugaring).
 
 The complete, compiling reference for everything below is
@@ -77,6 +78,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 2. **The metrics exporter** — installed from the config's `metrics` section.
 3. **The I/O runtime** — a tokio runtime with `pipeline.io_threads` workers
    (thread name `spate-io`) that will host sink workers and the admin server.
+4. **The admin server** — bound to `admin.listen` on the I/O runtime, so
+   `/healthz`, `/readyz` and `/metrics` answer during the rest of assembly.
+   `/healthz` answers 200 until the pipeline threads start, and `/readyz`
+   answers 503 until the pipeline is ready to take work.
+   `Pipeline::readiness_input` adds a condition `/readyz` waits on, for work
+   such as loading a table, and `Pipeline::admin_addr` returns the bound
+   address.
 
 The constructor does process init because **metric handles bind to the recorder
 present at the moment they are constructed**. A handle built before the exporter

@@ -62,12 +62,15 @@ Under `exporter: none`, a pipeline's series go to a recorder already in the
 process, such as one another pipeline installed, and appear in its exposition.
 
 Two pipelines on one host collide unless they name different addresses, or one
-of them names `none`. Left alone, both take the same default. Failing to take
-an address stops the start and names the address it wanted.
+of them names `none`. Left alone, both take the same default. The builder binds
+the address when it builds the pipeline, so failing to take it stops the build
+and names the address it wanted. A process that builds a pipeline and never
+runs it, such as a one-off listing job, still holds the address until it exits.
 
-A port of `0` asks the kernel to pick a free one. The start logs the address
+A port of `0` asks the kernel to pick a free one. The builder logs the address
 the server bound, at `INFO`, under the message `admin server listening`, so you
-can read the port back out of the log.
+can read the port back out of the log. In process, `Pipeline::admin_addr`
+returns it.
 
 Ordering is handled for you under the builder. Assembling by hand puts it back
 in your hands. See [Manual assembly](../03-guides/manual-assembly.mdx).

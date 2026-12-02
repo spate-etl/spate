@@ -351,12 +351,19 @@ impl S3Source {
     ///
     /// fn main() -> Result<(), Box<dyn std::error::Error>> {
     ///     let file = std::fs::read_to_string("pipeline.yaml")?;
-    ///     let pipeline = Pipeline::from_config(PipelineConfig::from_str(&file)?)?;
+    ///     let lister = std::env::args().nth(1).as_deref() == Some("list");
+    ///     let mut config = PipelineConfig::from_str(&file)?;
+    ///     if lister {
+    ///         // The builder binds the admin server; the lister serves no probes
+    ///         // and leaves the workers' address free.
+    ///         config.admin.listen = None;
+    ///     }
+    ///     let pipeline = Pipeline::from_config(config)?;
     ///     let section = pipeline.config().feed.clone().ok_or("the file names no feed")?;
     ///     let feed = connect_feed(&section, &pipeline.io_handle())?;
     ///     let source =
     ///         S3Source::from_component_config(&pipeline.config().source, &pipeline.io_handle(), framer)?;
-    ///     if std::env::args().nth(1).as_deref() == Some("list") {
+    ///     if lister {
     ///         // A failed run returns its error, so the process exits 1.
     ///         source.list_once(&section, feed)?;
     ///         return Ok(());

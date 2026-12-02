@@ -11,8 +11,9 @@
 //! # What the builder desugars to
 //!
 //! Every step is a thin composition of public primitives, and an assembly can
-//! drop down to them at any point (see the `spate::pipeline::Pipeline`
-//! module docs for the full mapping):
+//! drop down to them at any point, apart from the admin server answering
+//! before `run` (see the `spate::pipeline::Pipeline` module docs for the full
+//! mapping):
 //!
 //! - `Pipeline::from_path` — `telemetry::init` → `metrics::install`
 //!   (the exporter is installed before any handle exists) →

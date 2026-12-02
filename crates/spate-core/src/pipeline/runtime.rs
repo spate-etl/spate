@@ -406,12 +406,14 @@ impl<S: Source + 'static> PipelineRuntime<S> {
     /// # Errors
     ///
     /// [`StartError::Config`] before the source opens for a value
-    /// [`PipelineConfig::validate`] refuses, with the same text, except a
-    /// `checkpoint.interval` under 100ms, which runs. It also refuses a zero
+    /// [`PipelineConfig::validate`] refuses, with the same text, except two.
+    /// A `checkpoint.interval` under 100ms runs. A `feed.location` or an
+    /// in-range `feed.settling_window` beside `memory` is left to the feed
+    /// it is given, and a `feed.settling_window` out of its range gets the
+    /// range text. It also refuses a zero
     /// [`RuntimeOptions::max_records`], a current-thread I/O runtime, a
-    /// configuration the source or the feed refuses, such as a
-    /// `feed.location` beside `memory` that the feed it is given refuses,
-    /// or a chain whose deserializer refuses the source's
+    /// configuration the source or the feed refuses, or a chain whose
+    /// deserializer refuses the source's
     /// [`framing_contract`](crate::source::Source::framing_contract). Each
     /// other [`StartError`] variant for the startup step it names.
     pub fn run(mut self) -> Result<ExitReport, StartError> {

@@ -684,9 +684,10 @@ impl PipelineConfig {
     /// programmatically built configs (tests, `spate-test`) get the same
     /// checks. `Pipeline::from_config` and `PipelineRuntime::run` refuse a
     /// config built in code on every rule here except two: a
-    /// `checkpoint.interval` under 100ms, and a `feed.location` or
-    /// `feed.settling_window` on a `memory` feed, which the runtime leaves
-    /// to the feed it was given.
+    /// `checkpoint.interval` under 100ms, and a `feed.location` or an
+    /// in-range `feed.settling_window` on a `memory` feed, which the runtime
+    /// leaves to the feed it was given. A `feed.settling_window` out of its
+    /// range gets the range text there.
     ///
     /// # Errors
     ///

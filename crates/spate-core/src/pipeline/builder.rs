@@ -41,7 +41,7 @@
 //!
 //! | Builder | Primitives |
 //! |---|---|
-//! | `from_config(config)` | the checks [`PipelineConfig::validate`] makes, apart from the 100ms floor on `checkpoint.interval` and the keys beside a `memory` feed, which [`PipelineRuntime::run`] makes under manual assembly → [`telemetry::init`](crate::telemetry::init) → [`metrics::install`](crate::metrics::install)`(&`[`metrics_settings`](crate::pipeline::metrics_settings)`(&config))` → `tokio::runtime::Builder` (`io_threads` workers) → the admin server and metrics upkeep, which [`PipelineRuntime::run`] starts itself under manual assembly → [`InflightBudget::new`](crate::backpressure::InflightBudget::new) |
+//! | `from_config(config)` | the checks [`PipelineConfig::validate`] makes, apart from the 100ms floor on `checkpoint.interval` and the keys beside a `memory` feed (under manual assembly, [`PipelineRuntime::run`] makes the same checks) → [`telemetry::init`](crate::telemetry::init) → [`metrics::install`](crate::metrics::install)`(&`[`metrics_settings`](crate::pipeline::metrics_settings)`(&config))` → `tokio::runtime::Builder` (`io_threads` workers) → the admin server and metrics upkeep, which [`PipelineRuntime::run`] starts itself under manual assembly → [`InflightBudget::new`](crate::backpressure::InflightBudget::new) |
 //! | `.sink(bundle)` | [`SinkBundle::into_parts`](crate::sink::SinkBundle::into_parts) → [`SinkOptions::resolve`] (the sink's chunk, queue capacity and pool, validated) → [`shard_queues`](crate::sink::shard_queues) → [`ShardQueues::with_frame_codec`](crate::sink::ShardQueues::with_frame_codec) when the parts carry a [`frame_codec`](crate::sink::SinkParts::frame_codec) → [`SinkShardMetrics::try_new`](crate::metrics::SinkShardMetrics::try_new) per shard → [`SinkPool::spawn`](crate::sink::SinkPool::spawn) → a boxed drain closure |
 //! | `.chains(f)` | the factory handed to [`PipelineRuntime::new`], wrapped to build each thread's context with [`ChainCtx::new`] and [`ChainCtx::with_sink`] |
 //! | `.with_feed(feed)` | [`PipelineRuntime::with_feed`] |
@@ -622,9 +622,10 @@ impl Pipeline {
     ///   runtime. Build pipelines from a plain thread, usually `main`.
     /// - [`BuildError::Config`] for a value [`PipelineConfig::validate`]
     ///   refuses, with the same text, except a `checkpoint.interval` under
-    ///   100ms and a `feed.location` or `feed.settling_window` on a `memory`
-    ///   feed, which `run` leaves to the feed it is given. Nothing is bound
-    ///   or installed first.
+    ///   100ms and a `feed.location` or an in-range `feed.settling_window`
+    ///   on a `memory` feed, which `run` leaves to the feed it is given. A
+    ///   `feed.settling_window` out of its range gets the range text. Nothing
+    ///   is bound or installed first.
     /// - [`BuildError::Metrics`] when the exporter fails to install.
     /// - [`BuildError::Io`] when the I/O runtime fails to build.
     /// - [`BuildError::AdminBind`] when the admin server cannot take

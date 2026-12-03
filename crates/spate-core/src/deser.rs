@@ -116,7 +116,8 @@ pub struct DeserMetricsCtx {
     /// pipeline, the chain's `<component>.deserializer` and the deserializer's
     /// [`component_type`](Deserializer::component_type). `None` when that type
     /// cannot scope a family: `"custom"` or a reserved root opts out
-    /// silently, and a malformed value is logged and also yields `None`.
+    /// silently, and a value that begins with a reserved root or is malformed
+    /// is logged and also yields `None`.
     pub meter: Option<Meter>,
 }
 

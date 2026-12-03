@@ -289,9 +289,11 @@ fn validate_extra_labels(name: &str, extra: &[(&'static str, SharedString)]) {
 
 /// Why a `Meter` namespace token was rejected. The panicking constructor path
 /// ([`validate_namespace`]) and the non-panicking runtime path
-/// (`Meter::for_component`) share one rule set and phrase the outcome
+/// (`Meter::for_component`) share these rules and phrase the outcome
 /// differently. An explicit author call gets a hard error; a component default
-/// gets a silent opt-out or a warning.
+/// gets a silent opt-out or a warning. `validate_namespace` also refuses a
+/// role segment, which a component's namespace may hold because the runtime
+/// appends the role after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NamespaceRejection {
     /// Empty string.
@@ -303,6 +305,9 @@ pub(crate) enum NamespaceRejection {
     /// A framework stage root (`source`, `sink`, …); a custom family here would
     /// collide with the taxonomy.
     Reserved,
+    /// Led by a framework stage root (`source_active`), so its families would
+    /// sit inside that root's `spate_<root>_*` taxonomy.
+    ReservedLead,
 }
 
 impl NamespaceRejection {
@@ -312,36 +317,65 @@ impl NamespaceRejection {
             NamespaceRejection::Empty => "it is empty",
             NamespaceRejection::Malformed => "it is not a lowercase `[a-z][a-z0-9_]*` segment",
             NamespaceRejection::Reserved => "it is a reserved framework stage root",
+            NamespaceRejection::ReservedLead => {
+                "its first segment is a reserved framework stage root"
+            }
         }
     }
 }
 
+/// Whether `b` may appear in a namespace or local name. The Prometheus
+/// exporter rewrites any other character to `_`, so a name built from these
+/// renders as written.
+pub(crate) fn is_name_byte(b: u8) -> bool {
+    b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'
+}
+
+/// The first `_`-separated segment of `name`.
+pub(crate) fn first_segment(name: &str) -> &str {
+    name.split('_').next().unwrap_or_default()
+}
+
+/// The first `_`-separated segment of `name` that is a role segment in
+/// [`ROLE_SEGMENTS`](names::ROLE_SEGMENTS). Only whole segments match, so
+/// `feedback` holds none.
+pub(crate) fn role_segment(name: &str) -> Option<&str> {
+    name.split('_')
+        .find(|segment| names::ROLE_SEGMENTS.contains(segment))
+}
+
 /// Classify a `Meter` namespace token (the `<ns>` in the `spate_<ns>_` prefix
-/// every one of its metrics gets). Returns `Ok(())` if it is a usable,
-/// non-reserved segment, else why it was rejected. Both the panicking
-/// [`validate_namespace`] and the non-panicking `Meter::for_component` resolve
-/// through this function; rejecting a reserved root keeps custom names from
-/// colliding with the framework taxonomy.
+/// every one of its metrics gets). Returns `Ok(())` if it is a usable segment
+/// that neither is nor begins with a reserved root, else why it was rejected.
+/// Both the panicking [`validate_namespace`] and the non-panicking
+/// `Meter::for_component` resolve through this function, so no custom family
+/// lands inside the framework taxonomy.
 pub(crate) fn classify_namespace(namespace: &str) -> Result<(), NamespaceRejection> {
     if namespace.is_empty() {
         return Err(NamespaceRejection::Empty);
     }
-    let well_formed = namespace
-        .bytes()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-        && namespace.as_bytes()[0].is_ascii_lowercase();
+    let well_formed =
+        namespace.bytes().all(is_name_byte) && namespace.as_bytes()[0].is_ascii_lowercase();
     if !well_formed {
         return Err(NamespaceRejection::Malformed);
     }
     if names::RESERVED_ROOTS.contains(&namespace) {
         return Err(NamespaceRejection::Reserved);
     }
+    if names::RESERVED_ROOTS.contains(&first_segment(namespace)) {
+        return Err(NamespaceRejection::ReservedLead);
+    }
     Ok(())
 }
 
-/// Validate a `Meter` namespace token, panicking with a specific message on
+/// Validate a namespace an author names, panicking with a specific message on
 /// rejection. The wiring check behind
 /// [`Meter::with_namespace`](super::Meter::with_namespace).
+///
+/// On top of [`classify_namespace`], it refuses a role segment anywhere in the
+/// namespace. The runtime spells a component's families
+/// `spate_<component_type>_<role>_*`, so an author's namespace holding a role
+/// could spell one of them.
 pub(crate) fn validate_namespace(namespace: &str) {
     match classify_namespace(namespace) {
         Ok(()) => {}
@@ -358,6 +392,21 @@ pub(crate) fn validate_namespace(namespace: &str) {
              families would collide with `spate_{namespace}_*`. Use `\"custom\"` or \
              a connector segment like `\"kafka\"`."
         ),
+        Err(NamespaceRejection::ReservedLead) => panic!(
+            "Meter namespace `{namespace}` begins with the reserved framework root \
+             `{}`; its families would sit inside the framework's `spate_{}_*` \
+             taxonomy. Use `\"custom\"` or a connector segment like `\"kafka\"`.",
+            first_segment(namespace),
+            first_segment(namespace)
+        ),
+    }
+    if let Some(segment) = role_segment(namespace) {
+        panic!(
+            "Meter namespace `{namespace}` holds the role segment `{segment}`; the \
+             runtime reserves {:?} to scope a component's families by role, as \
+             `spate_<component_type>_<role>_*`. Name the namespace without it.",
+            names::ROLE_SEGMENTS
+        );
     }
 }
 

@@ -353,7 +353,8 @@ pub const CUSTOM_NAMESPACE: &str = "custom";
 /// The role segments the framework injects between a component's namespace and
 /// its metric names (`spate_<ns>_source_*`, `_sink_*`, `_feed_*`, `_deser_*`)
 /// to separate a connector's families by role. Reserved as the leading segment
-/// of a `Meter` local name, so a hand-written name with one cannot alias a
+/// of every `Meter` local name, and as any segment of the namespace and local
+/// names of a `Meter` an author builds, so a hand-written name cannot alias a
 /// role-scoped family.
 pub const ROLE_SEGMENTS: &[&str] = super::MetricRole::SEGMENTS;
 

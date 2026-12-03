@@ -895,10 +895,27 @@ mod tests {
         // `deserializer` is neither a reserved root nor `custom`, so it scopes a
         // family.
         assert!(Meter::for_component("deserializer", MetricRole::Deser, "p", "c").is_some());
-        // A malformed component_type (a legal label, an illegal name segment)
-        // yields None (a warning is logged, not asserted here).
-        assert!(Meter::for_component("clickhouse-v2", MetricRole::Sink, "p", "c").is_none());
-        assert!(Meter::for_component("", MetricRole::Source, "p", "c").is_none());
+        // A role segment inside a component_type is no alias: the runtime
+        // appends the role itself, and the label differs from any other
+        // component's.
+        assert!(Meter::for_component("kafka_feed", MetricRole::Source, "p", "c").is_some());
+        // A malformed or empty component_type (a legal label, an illegal name
+        // segment) yields None, with one warn whose `reason` names the fault.
+        for (component_type, reason) in [
+            ("clickhouse-v2", "it is not a lowercase"),
+            ("", "it is empty"),
+        ] {
+            let mut meter = None;
+            let lines = spate_test::capture_logs(tracing::Level::WARN, || {
+                meter = Meter::for_component(component_type, MetricRole::Sink, "p", "c");
+            });
+            assert!(meter.is_none(), "{component_type:?}: {meter:?}");
+            assert!(
+                lines.len() == 1 && lines[0].contains(&format!("reason=\"{reason}")),
+                "{component_type:?}: {}",
+                lines.join("\n")
+            );
+        }
 
         let rendered = render_local(|| {
             Meter::for_component("kafka", MetricRole::Source, "orders", "orders_in")
@@ -950,14 +967,6 @@ mod tests {
         for segment in names::ROLE_SEGMENTS {
             cases.push((format!("{segment}_items"), &[], "role segment"));
         }
-        let panics_with = |register: &dyn Fn(), expected: &str| {
-            let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(register))
-                .expect_err("the refusal panics");
-            let message = payload
-                .downcast_ref::<String>()
-                .expect("a formatted message");
-            assert!(message.contains(expected), "{message}");
-        };
         let meters = [
             Meter::new("p", "c", "t"),
             Meter::new("p", "c", "t").with_namespace("connector"),
@@ -972,11 +981,171 @@ mod tests {
         }
     }
 
-    /// Only a whole leading segment is reserved, so a name that merely begins
-    /// with a role's letters registers.
+    /// Only a whole segment is reserved, so a name that merely holds a role's
+    /// letters registers.
     #[test]
     fn a_local_name_may_begin_with_the_letters_of_a_role() {
         let _ = Meter::new("p", "c", "t").counter("feedback_total", &[]);
+        let _ = Meter::new("p", "c", "t").counter("x_sourced_total", &[]);
+    }
+
+    /// Runs `register` and asserts that it panics with a message holding
+    /// `expected`.
+    fn panics_with(register: &dyn Fn(), expected: &str) {
+        let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(register)) else {
+            panic!("no panic; expected one holding `{expected}`");
+        };
+        let message = payload
+            .downcast_ref::<String>()
+            .expect("a formatted message");
+        assert!(message.contains(expected), "{message}");
+    }
+
+    /// A role segment anywhere in an author's namespace would let the
+    /// namespace spell a family the runtime scopes by role
+    /// (`spate_<component_type>_<role>_*`).
+    #[test]
+    fn an_author_namespace_may_not_hold_a_role_segment() {
+        for segment in names::ROLE_SEGMENTS {
+            let expected = format!("role segment `{segment}`");
+            for namespace in [
+                format!("kafka_{segment}"),
+                format!("kafka_{segment}_lag"),
+                format!("acme_http_{segment}"),
+                format!("a_b_c_{segment}_d"),
+            ] {
+                panics_with(
+                    &|| drop(Meter::new("p", "c", "t").with_namespace(&namespace)),
+                    &expected,
+                );
+            }
+        }
+    }
+
+    /// A namespace led by a reserved root would put an author's family inside
+    /// the framework's `spate_<root>_*` taxonomy, where a counter sums into a
+    /// framework series and a gauge overwrites one.
+    #[test]
+    fn a_namespace_led_by_a_reserved_root_is_refused() {
+        let mut cases: Vec<(String, &str)> = names::RESERVED_ROOTS
+            .iter()
+            .map(|root| (format!("{root}_x"), *root))
+            .collect();
+        cases.push(("source_active".to_owned(), "source"));
+        cases.push(("source_records".to_owned(), "source"));
+        for (namespace, root) in &cases {
+            panics_with(
+                &|| drop(Meter::new("p", "c", "t").with_namespace(namespace)),
+                &format!("begins with the reserved framework root `{root}`"),
+            );
+        }
+    }
+
+    /// Only whole segments are reserved, so a namespace that holds a role's or
+    /// a root's letters registers.
+    #[test]
+    fn a_namespace_may_hold_the_letters_of_a_role_or_a_root() {
+        for namespace in [
+            "sinkhole",
+            "kafka_feeder",
+            "deserializer",
+            "queued",
+            "json_probe",
+        ] {
+            let _ = Meter::new("p", "c", "t")
+                .with_namespace(namespace)
+                .counter("hits_total", &[]);
+        }
+    }
+
+    /// A `component_type` led by a reserved root gets no `Meter`, with a warn
+    /// that names the root. A whole reserved root stays a silent opt-out.
+    #[test]
+    fn a_component_type_led_by_a_reserved_root_warns_and_opts_out() {
+        let mut led = None;
+        let lines = spate_test::capture_logs(tracing::Level::WARN, || {
+            led = Meter::for_component("source_x", MetricRole::Source, "p", "c");
+        });
+        assert!(led.is_none(), "{led:?}");
+        assert_eq!(lines.len(), 1, "{}", lines.join("\n"));
+        assert!(
+            lines[0].contains("reserved framework root `source`")
+                && lines[0].contains("component_type=\"source_x\"")
+                && !lines[0].contains("lowercase"),
+            "{}",
+            lines[0]
+        );
+
+        let mut whole = None;
+        let lines = spate_test::capture_logs(tracing::Level::WARN, || {
+            whole = Meter::for_component("source", MetricRole::Source, "p", "c");
+        });
+        assert!(whole.is_none(), "{whole:?}");
+        assert!(lines.is_empty(), "{}", lines.join("\n"));
+    }
+
+    /// An author's `Meter` refuses a role segment anywhere in a local name,
+    /// on every handle. The namespace an author names never holds one, so a
+    /// role in the local name is the only way left to spell a role-scoped
+    /// family (`acme` with `http_sink_x_total` against the `acme_http` sink's
+    /// `x_total`). A `Meter` the runtime scoped already carries its role, so it
+    /// refuses only a leading one.
+    #[test]
+    fn an_author_local_name_may_not_hold_a_role_segment() {
+        let runtime = || {
+            Meter::for_component("connector", MetricRole::Feed, "p", "c").expect("scopes a family")
+        };
+        let authors = [
+            Meter::new("p", "c", "t"),
+            Meter::new("p", "c", "t").with_namespace("connector"),
+            runtime().with_namespace("connector"),
+        ];
+        for segment in names::ROLE_SEGMENTS {
+            let expected = format!("the role segment `{segment}`");
+            for name in [
+                format!("x_{segment}_total"),
+                format!("http_{segment}_x_total"),
+                format!("a_b_c_{segment}_d"),
+                format!("items_{segment}"),
+            ] {
+                for meter in &authors {
+                    panics_with(&|| drop(meter.counter(&name, &[])), &expected);
+                    panics_with(&|| drop(meter.gauge(&name, &[])), &expected);
+                    panics_with(&|| drop(meter.histogram(&name, &[])), &expected);
+                    panics_with(&|| drop(meter.try_claim_gauge(&name, &[])), &expected);
+                    panics_with(&|| drop(meter.claim_gauge_or_shadow(&name, &[])), &expected);
+                }
+            }
+            let _ = runtime().counter(&format!("x_{segment}_total"), &[]);
+        }
+    }
+
+    /// The exporter rewrites any character outside `[a-zA-Z0-9_:]` to `_`, so a
+    /// local name holding one could render as another family
+    /// (`feed-units_total` as the role segment `feed`). Every `Meter` refuses
+    /// a local name outside lowercase `[a-z0-9_]`, on every handle.
+    #[test]
+    fn a_local_name_holds_only_lowercase_name_characters() {
+        let meters = [
+            Meter::new("p", "c", "t").with_namespace("kafka"),
+            Meter::for_component("kafka", MetricRole::Source, "p", "c").expect("scopes a family"),
+        ];
+        let expected = "must use only lowercase `[a-z0-9_]`";
+        for name in [
+            "feed-units_total",
+            "units.feed_total",
+            "Units_total",
+            "units:total",
+            "units total",
+        ] {
+            for meter in &meters {
+                panics_with(&|| drop(meter.counter(name, &[])), expected);
+                panics_with(&|| drop(meter.gauge(name, &[])), expected);
+                panics_with(&|| drop(meter.histogram(name, &[])), expected);
+                panics_with(&|| drop(meter.try_claim_gauge(name, &[])), expected);
+                panics_with(&|| drop(meter.claim_gauge_or_shadow(name, &[])), expected);
+            }
+        }
     }
 
     #[test]

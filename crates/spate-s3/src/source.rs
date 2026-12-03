@@ -464,13 +464,9 @@ impl S3Source {
             // Injected store: the URL still names the listing prefix, and the
             // bucket for notifications is its host under `s3` or `s3a`.
             Some(store) => {
-                let (_, path) = ObjectStoreScheme::parse(&url)
-                    .map_err(|e| {
-                        SourceError::fatal(format!(
-                            "parsing {}: {e}",
-                            redact::url(&self.config.url)
-                        ))
-                    })?;
+                let (_, path) = ObjectStoreScheme::parse(&url).map_err(|e| {
+                    SourceError::fatal(format!("parsing {}: {e}", redact::url(&self.config.url)))
+                })?;
                 let bucket = matches!(url.scheme(), "s3" | "s3a")
                     .then(|| url.host_str().map(str::to_owned))
                     .flatten();
@@ -918,9 +914,8 @@ fn units_held(
 }
 
 fn parse(url: &str) -> Result<Url, SourceError> {
-    Url::parse(url).map_err(|e| {
-        SourceError::fatal(format!("invalid URL {}", redact::url(url))).with_source(e)
-    })
+    Url::parse(url)
+        .map_err(|e| SourceError::fatal(format!("invalid URL {}", redact::url(url))).with_source(e))
 }
 
 fn opts(map: &std::collections::BTreeMap<String, String>) -> Vec<(String, String)> {
@@ -1343,9 +1338,7 @@ mod tests {
     /// adds a root.
     #[test]
     fn a_store_needs_a_root_only_when_it_verifies_against_the_system() {
-        let needs = |pairs: &[(&str, &str)]| {
-            needs_root(&apply_options(bare(), &map(pairs)))
-        };
+        let needs = |pairs: &[(&str, &str)]| needs_root(&apply_options(bare(), &map(pairs)));
         assert!(needs(&[]));
         assert!(!needs(&[("endpoint", "http://127.0.0.1:9000")]));
         assert!(!needs(&[("allow_invalid_certificates", "true")]));
@@ -1435,9 +1428,7 @@ mod tests {
     /// `endpoint`, and AWS's `https://` with neither.
     #[test]
     fn the_store_is_called_over_the_scheme_its_endpoint_names() {
-        let https = |pairs: &[(&str, &str)]| {
-            calls_https(&apply_options(bare(), &map(pairs)))
-        };
+        let https = |pairs: &[(&str, &str)]| calls_https(&apply_options(bare(), &map(pairs)));
         assert!(https(&[]));
         assert!(https(&[("endpoint", "https://s3.example")]));
         assert!(!https(&[("endpoint", "http://s3.example")]));

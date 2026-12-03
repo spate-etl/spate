@@ -899,10 +899,23 @@ mod tests {
         // appends the role itself, and the label differs from any other
         // component's.
         assert!(Meter::for_component("kafka_feed", MetricRole::Source, "p", "c").is_some());
-        // A malformed component_type (a legal label, an illegal name segment)
-        // yields None (a warning is logged, not asserted here).
-        assert!(Meter::for_component("clickhouse-v2", MetricRole::Sink, "p", "c").is_none());
-        assert!(Meter::for_component("", MetricRole::Source, "p", "c").is_none());
+        // A malformed or empty component_type (a legal label, an illegal name
+        // segment) yields None, with one warn whose `reason` names the fault.
+        for (component_type, reason) in [
+            ("clickhouse-v2", "it is not a lowercase"),
+            ("", "it is empty"),
+        ] {
+            let mut meter = None;
+            let lines = spate_test::capture_logs(tracing::Level::WARN, || {
+                meter = Meter::for_component(component_type, MetricRole::Sink, "p", "c");
+            });
+            assert!(meter.is_none(), "{component_type:?}: {meter:?}");
+            assert!(
+                lines.len() == 1 && lines[0].contains(&format!("reason=\"{reason}")),
+                "{component_type:?}: {}",
+                lines.join("\n")
+            );
+        }
 
         let rendered = render_local(|| {
             Meter::for_component("kafka", MetricRole::Source, "orders", "orders_in")

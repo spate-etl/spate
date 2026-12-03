@@ -992,8 +992,9 @@ mod tests {
     /// Runs `register` and asserts that it panics with a message holding
     /// `expected`.
     fn panics_with(register: &dyn Fn(), expected: &str) {
-        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(register))
-            .expect_err("the refusal panics");
+        let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(register)) else {
+            panic!("no panic; expected one holding `{expected}`");
+        };
         let message = payload
             .downcast_ref::<String>()
             .expect("a formatted message");

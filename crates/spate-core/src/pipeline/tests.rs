@@ -3529,43 +3529,25 @@ fn a_checkpoint_duration_above_a_day_passed_in_is_refused() {
         for within in [DAY, Duration::from_nanos(1)] {
             let mut cfg = test_config(1);
             set(&mut cfg, within);
-            cfg.reject_checkpoint_above_a_day()
+            cfg.validate_at_start()
                 .unwrap_or_else(|e| panic!("{key} {within:?}: {e}"));
         }
     }
 }
 
-/// Pins that `run` refuses the backpressure values `validate` refuses, with
-/// the same text, on a config built in code. Regression for #1522.
+/// Pins that `run` refuses each value `validate` refuses, with the same text
+/// and before the source opens, on a config built in code. Regression for
+/// #1522 and #2486.
 #[test]
-fn a_backpressure_value_refused_at_load_is_refused_by_run() {
-    let base = || {
-        let mut cfg = test_config(1);
-        // Up to the load-time floor, so `validate` reaches the backpressure
-        // section.
-        cfg.checkpoint.interval = Duration::from_millis(100);
-        cfg
-    };
-    base().validate().expect("the base config is valid");
-    type Set = fn(&mut crate::config::BackpressureSection);
-    // Inverted first: without the check, `run` panics on it at once.
-    let cases: [(&str, Set); 4] = [
-        ("inverted ratios", |bp| {
-            bp.low_ratio = 0.9;
-            bp.high_ratio = 0.8;
-        }),
-        ("high ratio above one", |bp| bp.high_ratio = 1.5),
-        ("zero budget", |bp| {
-            bp.max_inflight_bytes = bytesize::ByteSize::b(0)
-        }),
-        ("equal ratios", |bp| {
-            bp.low_ratio = 0.5;
-            bp.high_ratio = 0.5;
-        }),
-    ];
+fn a_value_refused_at_load_is_refused_by_run() {
+    refusable_config()
+        .validate()
+        .expect("the base config is valid");
+    let cases = refused_at_load();
+    assert!(!cases.is_empty(), "an empty list passes vacuously");
     for (case, set) in cases {
-        let mut cfg = base();
-        set(&mut cfg.backpressure);
+        let mut cfg = refusable_config();
+        set(&mut cfg);
         let want = cfg.validate().expect_err(case).to_string();
         let err = config_error_before_open(start_with_config(cfg, ok_chain));
         assert_eq!(err, want, "{case}");
@@ -4251,6 +4233,50 @@ fn a_refused_feed_section_fails_startup_without_a_warning() {
     assert!(err.to_string().contains("reads no feed"), "{err}");
     assert!(!shared.lock().unwrap().opened, "the source must not open");
     assert!(warnings.is_empty(), "{warnings:#?}");
+}
+
+/// Pins that a `memory` section with a `location` and a `settling_window`,
+/// built in code, is left to the feed passed in: one that is not a
+/// [`MemoryFeed`] and refuses neither key builds and completes the run.
+#[test]
+fn a_passed_feed_decides_the_keys_beside_memory() {
+    let section = || {
+        let mut section = feed_section("memory: {}\nlocation: s3://ops/jobs/backfill-1/");
+        if let Some(section) = section.as_mut() {
+            section.settling_window = Some(Duration::from_secs(30));
+        }
+        section
+    };
+    let mut cfg = test_config(1);
+    cfg.admin.listen = None;
+    cfg.feed = section();
+    drop(
+        crate::pipeline::Pipeline::from_config(cfg).expect("the build leaves the keys to the feed"),
+    );
+
+    let mut cfg = test_config(1);
+    cfg.feed = section();
+    let (source, shared, script) = FakeSource::new();
+    shared.lock().unwrap().accept_feed = true;
+    script.lock().unwrap().push_back(Script::Drained);
+    let chain_shared = Arc::new(ChainShared::default());
+    let (sink, _drained) = test_sink();
+    let log = Arc::clone(&shared);
+    let report = PipelineRuntime::new(
+        cfg,
+        source,
+        move |_thread| {
+            Box::new(ok_chain(Arc::clone(&chain_shared), Arc::clone(&log)))
+                as Box<dyn RunnableChain>
+        },
+        sink,
+        Arc::new(crate::backpressure::InflightBudget::new()),
+    )
+    .with_options(test_options())
+    .with_feed(HookedFeed::shared(|| {}))
+    .run()
+    .expect("the feed accepts the section");
+    assert_eq!(report.state, ExitState::Completed);
 }
 
 /// Pins that a `feed: { memory: {} }` section the source accepts starts and
@@ -5036,24 +5062,6 @@ fn joined(h: &Harness) {
     wait_until(Duration::from_secs(10), "run() to return", || {
         h.join.is_finished()
     });
-}
-
-/// Pins that `run` refuses a zero thread count set on a config built in code,
-/// which skips the load-time check, naming each key.
-#[test]
-fn a_zero_thread_count_passed_in_is_refused() {
-    let mut cfg = test_config(1);
-    cfg.pipeline.threads = Some(0);
-    assert_eq!(
-        config_error_before_open(start_with_config(cfg, ok_chain)),
-        "invalid configuration: pipeline.threads: must be at least 1"
-    );
-    let mut cfg = test_config(1);
-    cfg.pipeline.io_threads = 0;
-    assert_eq!(
-        config_error_before_open(start_with_config(cfg, ok_chain)),
-        "invalid configuration: pipeline.io_threads: must be at least 1"
-    );
 }
 
 /// A run that holds pipeline threads past their deadline.

@@ -41,7 +41,7 @@
 //!
 //! | Builder | Primitives |
 //! |---|---|
-//! | `from_config(config)` | [`telemetry::init`](crate::telemetry::init) → [`metrics::install`](crate::metrics::install)`(&`[`metrics_settings`](crate::pipeline::metrics_settings)`(&config))` → `tokio::runtime::Builder` (`io_threads` workers) → the admin server and metrics upkeep, which [`PipelineRuntime::run`] starts itself under manual assembly → [`InflightBudget::new`](crate::backpressure::InflightBudget::new) |
+//! | `from_config(config)` | the checks [`PipelineConfig::validate`] makes, apart from the 100ms floor on `checkpoint.interval` and the keys beside a `memory` feed (under manual assembly, [`PipelineRuntime::run`] makes the same checks) → [`telemetry::init`](crate::telemetry::init) → [`metrics::install`](crate::metrics::install)`(&`[`metrics_settings`](crate::pipeline::metrics_settings)`(&config))` → `tokio::runtime::Builder` (`io_threads` workers) → the admin server and metrics upkeep, which [`PipelineRuntime::run`] starts itself under manual assembly → [`InflightBudget::new`](crate::backpressure::InflightBudget::new) |
 //! | `.sink(bundle)` | [`SinkBundle::into_parts`](crate::sink::SinkBundle::into_parts) → [`SinkOptions::resolve`] (the sink's chunk, queue capacity and pool, validated) → [`shard_queues`](crate::sink::shard_queues) → [`ShardQueues::with_frame_codec`](crate::sink::ShardQueues::with_frame_codec) when the parts carry a [`frame_codec`](crate::sink::SinkParts::frame_codec) → [`SinkShardMetrics::try_new`](crate::metrics::SinkShardMetrics::try_new) per shard → [`SinkPool::spawn`](crate::sink::SinkPool::spawn) → a boxed drain closure |
 //! | `.chains(f)` | the factory handed to [`PipelineRuntime::new`], wrapped to build each thread's context with [`ChainCtx::new`] and [`ChainCtx::with_sink`] |
 //! | `.with_feed(feed)` | [`PipelineRuntime::with_feed`] |
@@ -620,9 +620,12 @@ impl Pipeline {
     ///
     /// - [`BuildError::AsyncContext`] when called from inside an async
     ///   runtime. Build pipelines from a plain thread, usually `main`.
-    /// - [`BuildError::Config`] for `pipeline.io_threads` of zero or a
-    ///   `chunk:` key inside a component body. A config built in code skips
-    ///   [`PipelineConfig::validate`], so these two run here.
+    /// - [`BuildError::Config`] for a value [`PipelineConfig::validate`]
+    ///   refuses, with the same text, except a `checkpoint.interval` under
+    ///   100ms and a `feed.location` or an in-range `feed.settling_window`
+    ///   on a `memory` feed, which `run` leaves to the feed it is given. A
+    ///   `feed.settling_window` out of its range gets the range text. Nothing
+    ///   is bound or installed first.
     /// - [`BuildError::Metrics`] when the exporter fails to install.
     /// - [`BuildError::Io`] when the I/O runtime fails to build.
     /// - [`BuildError::AdminBind`] when the admin server cannot take
@@ -631,16 +634,7 @@ impl Pipeline {
         if tokio::runtime::Handle::try_current().is_ok() {
             return Err(BuildError::AsyncContext);
         }
-        if config.pipeline.io_threads == 0 {
-            return Err(BuildError::Config(ConfigError::Validation(
-                "pipeline.io_threads: must be at least 1".into(),
-            )));
-        }
-        // The YAML loaders run the full `PipelineConfig::validate`; a
-        // programmatically built config skips it by design (minimal test
-        // fixtures). A sink that decodes no body would ignore a `chunk:`
-        // inside it, so this check runs here too.
-        config.reject_body_chunk().map_err(BuildError::Config)?;
+        config.validate_at_start().map_err(BuildError::Config)?;
         telemetry::init(LogFormat::Json, "info");
         let metrics = install_or_reuse(&metrics_settings(&config))?;
         let io = tokio::runtime::Builder::new_multi_thread()
@@ -1027,7 +1021,7 @@ impl Pipeline {
         // A declared sink section whose name nothing installed can carry
         // framework blocks that no install-time resolution will ever read, the
         // one mismatch invisible to `add_sink_with`. (A *malformed* block is
-        // already rejected by `PipelineConfig::validate` on the YAML loaders.)
+        // already refused, at load or by `from_config`.)
         for config_name in self.config.sink_names() {
             if named.iter().any(|t| t.name == config_name) {
                 continue;
@@ -1165,7 +1159,7 @@ mod tests {
     use crate::pipeline::ExitState;
     use crate::pipeline::fakes::{
         ChainMode, ChainShared, FakeChain, FakeSource, LaneSpec, Script, SourceLog, batches,
-        test_config, test_options,
+        refusable_config, refused_at_load, test_config, test_options,
     };
     use crate::record::PartitionId;
     use crate::sink::{NullWriter, SealedBatch, SinkParts, SinkPoolConfig};
@@ -1229,6 +1223,25 @@ mod tests {
                 .starts_with(&format!("admin.listen: cannot bind {addr}: ")),
             "{err}"
         );
+    }
+
+    /// Pins that `from_config` refuses each value `validate` refuses, with the
+    /// same text, before it binds the admin server. The address is taken, so
+    /// a refusal after the bind would read as the bind failing. Regression
+    /// for #2486.
+    #[test]
+    fn a_value_refused_at_load_is_refused_at_build() {
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = taken.local_addr().expect("local addr");
+        for (case, set) in refused_at_load() {
+            let mut cfg = refusable_config();
+            cfg.admin.listen = Some(addr);
+            set(&mut cfg);
+            let want = cfg.validate().expect_err(case).to_string();
+            let err = Pipeline::from_config(cfg).map(drop).expect_err(case);
+            assert!(matches!(err, BuildError::Config(_)), "{case}: {err:?}");
+            assert_eq!(err.to_string(), want, "{case}");
+        }
     }
 
     /// `admin.listen: none` builds with no server and no address.
@@ -1561,8 +1574,8 @@ mod tests {
     }
 
     /// A sink section assigned to the config in code carries no label, and
-    /// its `chunk:` errors still name the sink, at install and from
-    /// `validate`.
+    /// its `chunk:` errors still name the sink, from `validate`, from
+    /// `SinkOptions::resolve` and at build.
     #[test]
     fn a_chunk_mistake_names_a_sink_assigned_in_code() {
         use crate::config::{PipelineConfig, PipelineSection, YamlValue};
@@ -1588,20 +1601,23 @@ mod tests {
         ] {
             let want = format!("{want}: must be greater than zero");
             assert_eq!(config.validate().expect_err("refused").to_string(), want);
-            let err = Pipeline::from_config(config)
-                .expect("builder")
-                .add_sink(name, null_sink(1))
+            let resolved = SinkOptions::default()
+                .resolve(&config, name, SinkPoolConfig::default())
                 .map(drop)
-                .expect_err("refused at install");
-            assert_eq!(err.to_string(), want);
+                .expect_err("refused by resolve");
+            assert_eq!(resolved.to_string(), want);
+            let built = Pipeline::from_config(config)
+                .map(drop)
+                .expect_err("refused at build");
+            assert_eq!(built.to_string(), want);
         }
     }
 
     /// A `chunk:` mistake on a `sinks:` entry reads the same whether config
-    /// load or the builder catches it, and on the `sink:` form names the
-    /// section.
+    /// load, `SinkOptions::resolve` or the builder catches it, and on the
+    /// `sink:` form names the section.
     #[test]
-    fn a_chunk_mistake_reads_the_same_at_load_and_at_install() {
+    fn a_chunk_mistake_reads_the_same_at_load_and_at_build() {
         use crate::config::{PipelineConfig, PipelineSection, YamlValue};
         use std::collections::BTreeMap;
         let load = |sinks: &str| {
@@ -1610,7 +1626,7 @@ mod tests {
                 .expect_err("refused at load")
                 .to_string()
         };
-        let install = |body: &str| {
+        let in_code = |body: &str| {
             let cfg = PipelineConfig::new_multi_sink(
                 PipelineSection::new("demo"),
                 ComponentConfig::new("memory", YamlValue::Mapping(Default::default())),
@@ -1622,12 +1638,16 @@ mod tests {
             let mut cfg = cfg;
             cfg.admin.listen = None;
             cfg.sinks = Some(BTreeMap::from([("eu".to_owned(), fake_section(body))]));
-            Pipeline::from_config(cfg)
-                .expect("builder")
-                .add_sink_with("eu", null_sink(1), SinkOptions::default())
+            let resolved = SinkOptions::default()
+                .resolve(&cfg, "eu", SinkPoolConfig::default())
                 .map(drop)
-                .expect_err("refused at install")
-                .to_string()
+                .expect_err("refused by resolve")
+                .to_string();
+            let built = Pipeline::from_config(cfg)
+                .map(drop)
+                .expect_err("refused at build")
+                .to_string();
+            (resolved, built)
         };
         for (body, want) in [
             (
@@ -1644,7 +1664,9 @@ mod tests {
                 load(&format!("sinks:\n  eu: {{ fake: {{}}, {body} }}\n")),
                 want
             );
-            assert_eq!(install(body), want);
+            let (resolved, built) = in_code(body);
+            assert_eq!(resolved, want);
+            assert_eq!(built, want);
         }
         assert_eq!(
             load("sink: { fake: {}, chunk: { target_bytes: 0 } }\n"),
@@ -2120,19 +2142,6 @@ mod tests {
         }
     }
 
-    /// Pins that the builder refuses a zero `pipeline.io_threads` set in
-    /// code, which skips the load-time check.
-    #[test]
-    fn a_zero_io_thread_count_is_refused_at_build() {
-        let mut cfg = test_config(1);
-        cfg.pipeline.io_threads = 0;
-        let err = Pipeline::from_config(cfg).map(drop).expect_err("refused");
-        assert_eq!(
-            err.to_string(),
-            "invalid configuration: pipeline.io_threads: must be at least 1"
-        );
-    }
-
     /// A zero chunk set in code is refused before the queue divides by it.
     #[test]
     fn a_zero_chunk_with_a_queue_is_refused_not_a_panic() {
@@ -2324,9 +2333,8 @@ mod tests {
 
     #[test]
     fn a_body_chunk_is_rejected_by_from_config() {
-        // A config built in code skips `validate`, and a sink that decodes no
-        // body would ignore a `chunk:` in it, so `from_config` refuses one in
-        // any body itself.
+        // A sink that decodes no body would ignore a `chunk:` in it, so
+        // `from_config` refuses one in any body of a config built in code.
         let chunk = || serde_yaml::from_str("chunk: { target_bytes: 64KiB }").expect("yaml");
         let mut on_source = test_config(1);
         on_source.source = ComponentConfig::new("fake", chunk());

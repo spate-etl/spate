@@ -251,8 +251,9 @@ pub enum PinningMode {
 #[non_exhaustive]
 pub struct CheckpointSection {
     /// How often committable watermarks are flushed to the source. From
-    /// 100ms to one day, as [`PipelineConfig::validate`] checks. A run
-    /// refuses a value above one day.
+    /// 100ms to one day, as [`PipelineConfig::validate`] checks. A config
+    /// built in code is refused above one day when it is built or run, and
+    /// a value under 100ms runs.
     #[serde(with = "humantime_serde")]
     pub interval: Duration,
     /// Hard per-partition ceiling on unacknowledged batches. A partition at
@@ -266,8 +267,7 @@ pub struct CheckpointSection {
     /// `terminationGracePeriodSeconds`, and more than
     /// [`STOP_RESERVE`](crate::feed::STOP_RESERVE) with a feed that
     /// [hands back](crate::feed::Feed::hands_back). Above zero and at most
-    /// one day, as [`PipelineConfig::validate`] checks. A run refuses a
-    /// value above one day.
+    /// one day, as [`PipelineConfig::validate`] checks.
     #[serde(with = "humantime_serde")]
     pub drain_timeout: Duration,
     /// A partition watermark stalled behind a failed batch for longer than
@@ -529,7 +529,8 @@ impl PipelineConfig {
     /// addresses its sink through [`sink_config`](Self::sink_config).
     ///
     /// The map is not checked here. [`validate`](Self::validate) rejects an
-    /// empty map, an empty name, and the reserved name `"sink"`.
+    /// empty map, an empty name, and the reserved name `"sink"`, and so does
+    /// building or running a pipeline from the config.
     ///
     /// ```
     /// use spate_core::config::{ComponentConfig, PipelineConfig, PipelineSection, YamlValue};
@@ -681,7 +682,12 @@ impl PipelineConfig {
 
     /// Cross-field validation, run automatically by the loaders. Public so
     /// programmatically built configs (tests, `spate-test`) get the same
-    /// checks.
+    /// checks. `Pipeline::from_config` and `PipelineRuntime::run` refuse a
+    /// config built in code on every rule here except two: a
+    /// `checkpoint.interval` under 100ms, and a `feed.location` or an
+    /// in-range `feed.settling_window` on a `memory` feed, which the runtime
+    /// leaves to the feed it was given. A `feed.settling_window` out of its
+    /// range gets the range text there.
     ///
     /// # Errors
     ///
@@ -696,6 +702,34 @@ impl PipelineConfig {
     ///   body, and for a malformed `chunk`, `queue`, `batch`, `inflight`,
     ///   `retry` or `breaker` block on any declared sink.
     pub fn validate(&self) -> Result<(), ConfigError> {
+        // The commit loop fires once `interval` has passed since the last
+        // commit, so an interval below a poll cycle commits on nearly every
+        // loop.
+        // A floor keeps sub-100ms intervals from hammering the source's
+        // offset store for no durability gain. The sink write is the
+        // durability boundary, not the checkpoint.
+        const COMMIT_INTERVAL_FLOOR: DurationBounds =
+            DurationBounds::at_least(Duration::from_millis(100));
+        if let Err(e) = check_duration(self.checkpoint.interval, COMMIT_INTERVAL_FLOOR) {
+            return Err(ConfigError::Validation(format!(
+                "checkpoint.interval: {e}: the commit loop fires every interval, so \
+                 sub-100ms intervals hammer the source's offset store without \
+                 improving durability"
+            )));
+        }
+        if let Some(feed) = &self.feed
+            && feed.backend().component_type() == memory::COMPONENT_TYPE
+        {
+            memory::refuse_section_keys(feed)?;
+        }
+        self.validate_at_start()
+    }
+
+    /// Every rule of [`validate`](Self::validate) but two, for a config built
+    /// in code. Test fixtures commit every 20ms, so the `checkpoint.interval`
+    /// floor is left out. The runtime asks the feed it was given about a
+    /// `memory` section's keys through `Feed::check_section`.
+    pub(crate) fn validate_at_start(&self) -> Result<(), ConfigError> {
         let fail = |msg: String| Err(ConfigError::Validation(msg));
 
         if self.pipeline.name.trim().is_empty() {
@@ -707,22 +741,8 @@ impl PipelineConfig {
         if self.pipeline.threads == Some(0) {
             return fail("pipeline.threads: must be at least 1 when set".into());
         }
-        // The commit loop fires once `interval` has passed since the last
-        // commit, so an interval below a poll cycle commits on nearly every
-        // loop.
-        // A floor keeps sub-100ms intervals from hammering the source's
-        // offset store for no durability gain. The sink write is the
-        // durability boundary, not the checkpoint.
-        const COMMIT_INTERVAL_FLOOR: DurationBounds =
-            DurationBounds::at_least(Duration::from_millis(100));
-        if let Err(e) = check_duration(self.checkpoint.interval, COMMIT_INTERVAL_FLOOR) {
-            return fail(format!(
-                "checkpoint.interval: {e}: the commit loop fires every interval, so \
-                 sub-100ms intervals hammer the source's offset store without \
-                 improving durability"
-            ));
-        }
-        if let Err(e) = check_duration(self.checkpoint.interval, COMMIT_INTERVAL) {
+        // Raised to a day, an interval under the floor passes here.
+        if let Err(e) = check_duration(self.checkpoint.interval.max(ONE_DAY), COMMIT_INTERVAL) {
             return fail(format!("checkpoint.interval: {e}"));
         }
         if self.checkpoint.max_pending_batches == 0 {
@@ -734,7 +754,13 @@ impl PipelineConfig {
         if self.checkpoint.stalled_fail_after.is_zero() {
             return fail("checkpoint.stalled_fail_after: must be greater than zero".into());
         }
-        self.reject_bad_backpressure()?;
+        let backpressure = &self.backpressure;
+        crate::backpressure::check_budget(
+            backpressure.max_inflight_bytes.as_u64(),
+            backpressure.high_ratio,
+            backpressure.low_ratio,
+        )
+        .map_err(ConfigError::Validation)?;
         match (&self.sink, &self.sinks) {
             (Some(_), Some(_)) => {
                 return fail("set exactly one of `sink:` or `sinks:`, not both".into());
@@ -765,12 +791,6 @@ impl PipelineConfig {
             }
         }
         self.reject_body_chunk()?;
-        // The runtime asks the feed itself through `Feed::check_section`.
-        if let Some(feed) = &self.feed
-            && feed.backend().component_type() == memory::COMPONENT_TYPE
-        {
-            memory::refuse_section_keys(feed)?;
-        }
         self.reject_bad_settling_window()?;
         // Resolve every declared sink's framework blocks now, so a malformed
         // block is rejected at load, including for a `sinks:` entry this
@@ -784,10 +804,8 @@ impl PipelineConfig {
     /// Reject a `chunk:` key inside any component body. `chunk:` sits beside
     /// a sink's backend key, and the name is reserved, so no component reads
     /// it from its body; a sink that decodes no body would otherwise ignore
-    /// it. Split out of [`validate`](Self::validate) so
-    /// `Pipeline::from_config`, which skips full validation for minimal
-    /// programmatic configs, can still enforce it.
-    pub(crate) fn reject_body_chunk(&self) -> Result<(), ConfigError> {
+    /// it.
+    fn reject_body_chunk(&self) -> Result<(), ConfigError> {
         let others = std::iter::once(&self.source)
             .chain(self.deserializer.as_ref())
             .chain(self.feed.as_ref().map(FeedSection::backend));
@@ -820,52 +838,11 @@ impl PipelineConfig {
         single.chain(named)
     }
 
-    /// Reject a `checkpoint.interval` or `checkpoint.drain_timeout` above a
-    /// day, which is past what the controller can add to a clock reading.
-    /// The runtime calls it, since a programmatic config reaches a run
-    /// without [`validate`](Self::validate), which checks the same ceilings
-    /// with each key's floor. A value under its floor passes here.
-    pub(crate) fn reject_checkpoint_above_a_day(&self) -> Result<(), ConfigError> {
-        for (key, value, bounds) in [
-            (
-                "checkpoint.interval",
-                self.checkpoint.interval,
-                COMMIT_INTERVAL,
-            ),
-            (
-                "checkpoint.drain_timeout",
-                self.checkpoint.drain_timeout,
-                DRAIN_TIMEOUT,
-            ),
-        ] {
-            // Raised to a day, a value under its floor is in range.
-            check_duration(value.max(ONE_DAY), bounds)
-                .map_err(|e| ConfigError::Validation(format!("{key}: {e}")))?;
-        }
-        Ok(())
-    }
-
-    /// Reject a zero `backpressure.max_inflight_bytes`, or ratios outside
-    /// `0 < low_ratio < high_ratio <= 1`. Split out of
-    /// [`validate`](Self::validate) so the runtime, which a programmatic config
-    /// reaches without validation, enforces it too.
-    pub(crate) fn reject_bad_backpressure(&self) -> Result<(), ConfigError> {
-        let section = &self.backpressure;
-        crate::backpressure::check_budget(
-            section.max_inflight_bytes.as_u64(),
-            section.high_ratio,
-            section.low_ratio,
-        )
-        .map_err(ConfigError::Validation)
-    }
-
     /// Reject a `feed.settling_window` outside 20 s to 24 h: shorter than the
     /// longest gap between the end check's reads, or long enough to overflow
-    /// a deadline. Split out of [`validate`](Self::validate) so the runtime,
-    /// which a programmatic config reaches without validation, enforces it
-    /// too. It passes an in-range window on the in-process feed, which
+    /// a deadline. It passes an in-range window on the in-process feed, which
     /// refuses any window itself.
-    pub(crate) fn reject_bad_settling_window(&self) -> Result<(), ConfigError> {
+    fn reject_bad_settling_window(&self) -> Result<(), ConfigError> {
         const SETTLING_WINDOW: DurationBounds =
             DurationBounds::at_least(crate::feed::END_CHECK_INTERVAL).at_most(ONE_DAY);
         let Some(feed) = &self.feed else {

@@ -405,27 +405,21 @@ impl<S: Source + 'static> PipelineRuntime<S> {
     ///
     /// # Errors
     ///
-    /// [`StartError::Config`] before the source opens for a zero thread
-    /// count, a zero [`RuntimeOptions::max_records`], a current-thread I/O
-    /// runtime, a `checkpoint.interval` or `checkpoint.drain_timeout` above
-    /// one day, a zero `backpressure.max_inflight_bytes` or ratios outside
-    /// `0 < low_ratio < high_ratio <= 1`, a configuration the source or the
-    /// feed refuses, or a chain whose deserializer refuses the source's
+    /// [`StartError::Config`] before the source opens for a value
+    /// [`PipelineConfig::validate`] refuses, with the same text, except two.
+    /// A `checkpoint.interval` under 100ms runs. A `feed.location` or an
+    /// in-range `feed.settling_window` beside `memory` is left to the feed
+    /// it is given, and a `feed.settling_window` out of its range gets the
+    /// range text. It also refuses a zero
+    /// [`RuntimeOptions::max_records`], a current-thread I/O runtime, a
+    /// configuration the source or the feed refuses, or a chain whose
+    /// deserializer refuses the source's
     /// [`framing_contract`](crate::source::Source::framing_contract). Each
     /// other [`StartError`] variant for the startup step it names.
     pub fn run(mut self) -> Result<ExitReport, StartError> {
         cpu::log_once();
+        self.config.validate_at_start()?;
         let threads = self.thread_count();
-        if threads == 0 {
-            return Err(
-                ConfigError::Validation("pipeline.threads: must be at least 1".into()).into(),
-            );
-        }
-        if self.config.pipeline.io_threads == 0 {
-            return Err(
-                ConfigError::Validation("pipeline.io_threads: must be at least 1".into()).into(),
-            );
-        }
         if self.options.max_records == 0 {
             return Err(ConfigError::Validation(
                 "`RuntimeOptions::max_records` must be at least 1".into(),
@@ -442,9 +436,6 @@ impl<S: Source + 'static> PipelineRuntime<S> {
             )
             .into());
         }
-        self.config.reject_bad_settling_window()?;
-        self.config.reject_checkpoint_above_a_day()?;
-        self.config.reject_bad_backpressure()?;
         if let (Some(section), Some((feed, origin))) = (&self.config.feed, &self.feed) {
             let named = section.backend().component_type();
             if feed.component_type() != named {

@@ -60,7 +60,7 @@ use super::MetricsError;
 use super::labels::{
     ComponentLabels, NamespaceRejection, OwnedGauge, classify_namespace, validate_namespace,
 };
-use super::ownership::{SeriesClaim, gauge_key};
+use super::ownership::{SeriesClaim, gauge_key, note_shadowed};
 use metrics::{Counter, Gauge, Histogram, SharedString};
 
 // Declares each role with its segment once, and builds `MetricRole::SEGMENTS`
@@ -102,9 +102,10 @@ metric_roles! {
 /// An instrumentation scope: one component's three standard labels plus an
 /// `spate_<namespace>_` name prefix applied to every metric it mints.
 ///
-/// Cheap to clone; the handles it mints are the `metrics` facade's own
-/// `Arc`-backed handles, safe to clone across pipeline threads. Every clone
-/// feeds the same series.
+/// Cheap to clone. The counters, gauges and histograms it mints are the
+/// `metrics` facade's own `Arc`-backed handles, safe to clone across pipeline
+/// threads, and every clone feeds the same series. A [`ClaimedGauge`] is the
+/// exception: it holds its series' claim and is not `Clone`.
 ///
 /// ```
 /// use spate_core::metrics::Meter;
@@ -340,11 +341,14 @@ impl Meter {
     /// and return a shadow whose writes are dropped when another live owner
     /// holds it. Build-time only.
     ///
-    /// The path for a caller that cannot refuse to build, such as an
-    /// `attach_metrics` hook. A collision there must not stop a pipeline whose
-    /// data path is fine. A shadow is never promoted: it stays silent after
-    /// the owner drops. The rules on where to claim are
-    /// [`try_claim_gauge`](Self::try_claim_gauge)'s.
+    /// The path for a caller that cannot return an error, such as an
+    /// `attach_metrics` hook. When the pipeline runs the hook of its source,
+    /// feed or sink, a collision there also fails the build or the start with
+    /// [`MetricsError::DuplicateSeries`], as a collision between the
+    /// framework's own series does. Elsewhere, such as a hand-built harness,
+    /// the shadow runs silent and the process keeps going. A shadow is never
+    /// promoted: it stays silent after the owner drops. The rules on where to
+    /// claim are [`try_claim_gauge`](Self::try_claim_gauge)'s.
     ///
     /// # Panics
     ///
@@ -356,7 +360,11 @@ impl Meter {
         extra: &[(&'static str, SharedString)],
     ) -> ClaimedGauge {
         let (gauge, key) = self.gauge_and_key(name, extra);
-        ClaimedGauge::new(gauge, SeriesClaim::claim_or_shadow(key))
+        let claim = SeriesClaim::claim_or_shadow(key.clone());
+        if claim.is_none() {
+            note_shadowed(&key);
+        }
+        ClaimedGauge::new(gauge, claim)
     }
 
     /// Register a gauge and build the claim key for its series.

@@ -889,7 +889,9 @@ impl Pipeline {
             })
             .collect::<Result<_, MetricsError>>()?;
         let mut writer = parts.writer;
-        writer.attach_metrics(SinkMetricsCtx::new(sink_meter));
+        crate::metrics::refusing_shadows(|| {
+            writer.attach_metrics(SinkMetricsCtx::new(sink_meter))
+        })?;
         let pool = SinkPool::spawn(
             Arc::new(writer),
             parts.shard_endpoints,
@@ -1188,6 +1190,67 @@ mod tests {
         async fn write_batch(&self, (): &(), _batch: &SealedBatch) -> Result<(), SinkError> {
             Ok(())
         }
+    }
+
+    /// Claims the gauge `depth` in `attach_metrics`, as a connector would.
+    struct ClaimingWriter {
+        claimed: Option<crate::metrics::ClaimedGauge>,
+    }
+    impl crate::sink::ShardWriter for ClaimingWriter {
+        type Endpoint = ();
+        fn attach_metrics(&mut self, cx: SinkMetricsCtx) {
+            let meter = cx.meter.as_ref().expect("a claiming sink gets a Meter");
+            self.claimed = Some(meter.claim_gauge_or_shadow("depth", &[]));
+        }
+        async fn write_batch(&self, (): &(), _batch: &SealedBatch) -> Result<(), SinkError> {
+            Ok(())
+        }
+    }
+
+    fn claiming_sink() -> SinkParts<ClaimingWriter> {
+        SinkParts::new(
+            "claiming",
+            ClaimingWriter { claimed: None },
+            vec![vec![()]],
+            SinkPoolConfig::default(),
+        )
+    }
+
+    /// A gauge a sink writer claims in `attach_metrics` on a series another
+    /// live owner holds fails the build, as a framework handle set's collision
+    /// does. The hook cannot return the error itself.
+    #[test]
+    fn a_sink_gauge_claimed_on_a_live_series_fails_the_build() {
+        let name = test_config(1).pipeline.name;
+        let cfg = || {
+            let mut cfg = test_config(1);
+            cfg.pipeline.name.clone_from(&name);
+            cfg
+        };
+        let held = crate::metrics::Meter::for_component(
+            "claiming",
+            crate::metrics::MetricRole::Sink,
+            name.clone(),
+            "sink",
+        )
+        .expect("a Meter")
+        .try_claim_gauge("depth", &[])
+        .expect("free series");
+        let collision = Pipeline::from_config(cfg())
+            .expect("builder")
+            .sink(claiming_sink())
+            .expect_err("the writer's claim collides with the held gauge");
+        let BuildError::Metrics(crate::metrics::MetricsError::DuplicateSeries(key)) = &collision
+        else {
+            panic!("expected a duplicate series, got {collision:?}");
+        };
+        assert!(key.starts_with("spate_claiming_sink_depth_|"), "{key}");
+
+        drop(held);
+        Pipeline::from_config(cfg())
+            .expect("builder")
+            .sink(claiming_sink())
+            .expect("the writer claims the freed series");
     }
 
     fn null_sink(shards: usize) -> SinkParts<NullWriter> {

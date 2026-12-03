@@ -35,7 +35,9 @@
 //! to start on a collision; direct construction (`new`) logs and shadows.
 //! A connector or pipeline author claims a single gauge the same way, through
 //! [`Meter::try_claim_gauge`] or [`Meter::claim_gauge_or_shadow`], and holds
-//! the claim in the returned [`ClaimedGauge`].
+//! the claim in the returned [`ClaimedGauge`]. A collision inside the
+//! `attach_metrics` hook of a pipeline's source, feed or sink also refuses the
+//! build or the start.
 //! [The metrics reference] carries the same contract under Series ownership,
 //! alongside which series each stage publishes.
 //!
@@ -83,6 +85,7 @@ pub use meter::{ClaimedGauge, Meter};
 // connectors. Crate-internal only (see `Meter::for_component`).
 pub(crate) use meter::MetricRole;
 pub use operator::OperatorMetrics;
+pub(crate) use ownership::refusing_shadows;
 pub use pipeline::{PipelineMetrics, PipelineState};
 // The runtime owns the only instance and the sampler that feeds it.
 pub(crate) use pipeline::{IoBusySampler, IoRuntimeMetrics, busy_reading as io_busy_reading};
@@ -1360,5 +1363,33 @@ mod tests {
         let series = "series=spate_conn_role_depth_|orders|claim_logged|kafka|[]";
         let reported: Vec<&String> = lines.iter().filter(|l| l.contains(series)).collect();
         assert_eq!(reported.len(), 1, "{}", lines.join("\n"));
+    }
+
+    #[test]
+    fn a_refusing_scope_reports_a_shadowed_gauge_claim() {
+        let meter = claim_scope("claim_scope_refused");
+        let _owner = meter.claim_gauge_or_shadow("depth", &[]);
+        let refused = refusing_shadows(|| meter.claim_gauge_or_shadow("depth", &[]));
+        let Err(MetricsError::DuplicateSeries(key)) = refused else {
+            panic!("expected a duplicate series, got {refused:?}");
+        };
+        assert_eq!(
+            key,
+            "spate_conn_role_depth_|orders|claim_scope_refused|kafka|[]"
+        );
+    }
+
+    /// A shadow taken outside any scope, or inside an inner one, does not
+    /// fail a scope that took none itself.
+    #[test]
+    fn a_refusing_scope_sees_only_its_own_shadows() {
+        let meter = claim_scope("claim_scope_nested");
+        let _owner = meter.claim_gauge_or_shadow("depth", &[]);
+        let _outside = meter.claim_gauge_or_shadow("depth", &[]);
+        let outer = refusing_shadows(|| {
+            let inner = refusing_shadows(|| meter.claim_gauge_or_shadow("depth", &[]));
+            assert!(inner.is_err(), "the inner scope took the shadow");
+        });
+        assert!(outer.is_ok(), "{outer:?}");
     }
 }

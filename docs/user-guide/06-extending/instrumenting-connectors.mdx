@@ -288,7 +288,9 @@ handle method shapes exist to make them the path of least resistance:
   `MetricsError::DuplicateSeries`, so call it where your code can refuse to
   build. An `attach_metrics` hook cannot return an error, so call
   `Meter::claim_gauge_or_shadow` there: on a collision it logs an error and
-  returns a shadow whose writes are dropped.
+  returns a shadow whose writes are dropped. When the pipeline runs the hook
+  of your source, sink or feed, that collision also fails the build or the
+  start with `MetricsError::DuplicateSeries`.
 - **Claim from a component built once per pipeline.** A source, a sink, a feed
   or a shared resource such as a lookup table is built once. The `Meter` from
   `ChainCtx::meter` and the one a deserializer receives are minted once per

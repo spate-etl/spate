@@ -542,17 +542,19 @@ impl<S: Source + 'static> PipelineRuntime<S> {
         ))?);
         // The source resolves its handles in `attach_metrics`, so the call
         // follows the recorder install above. It precedes `configure_feed` and
-        // `open`.
-        self.source.attach_metrics(
-            SourceMetricsCtx::new(Meter::for_component(
-                &source_ct,
-                MetricRole::Source,
-                pipeline_name.clone(),
-                "source",
-            ))
-            .with_stage_metrics(Arc::clone(&controller_source_metrics))
-            .with_partition_detail(self.config.metrics.per_partition_detail),
-        );
+        // `open`. A gauge it claims on a live series refuses the start.
+        crate::metrics::refusing_shadows(|| {
+            self.source.attach_metrics(
+                SourceMetricsCtx::new(Meter::for_component(
+                    &source_ct,
+                    MetricRole::Source,
+                    pipeline_name.clone(),
+                    "source",
+                ))
+                .with_stage_metrics(Arc::clone(&controller_source_metrics))
+                .with_partition_detail(self.config.metrics.per_partition_detail),
+            );
+        })?;
 
         // The feed's handles, and those its backend resolves from its `Meter`,
         // bind to the recorder installed above, so the feed is wrapped and
@@ -565,15 +567,17 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                     feed.component_type().to_owned(),
                 ))?;
                 let feed = Arc::new(MeteredFeed::new(feed, metrics, Arc::clone(&self.clock)));
-                feed.attach_metrics(
-                    FeedMetricsCtx::new(Meter::for_component(
-                        feed.component_type(),
-                        MetricRole::Feed,
-                        pipeline_name.clone(),
-                        "feed",
-                    ))
-                    .with_partition_detail(self.config.metrics.per_partition_detail),
-                );
+                crate::metrics::refusing_shadows(|| {
+                    feed.attach_metrics(
+                        FeedMetricsCtx::new(Meter::for_component(
+                            feed.component_type(),
+                            MetricRole::Feed,
+                            pipeline_name.clone(),
+                            "feed",
+                        ))
+                        .with_partition_detail(self.config.metrics.per_partition_detail),
+                    );
+                })?;
                 self.source
                     .configure_feed(section, Arc::clone(&feed) as Arc<dyn Feed>, origin)?;
                 Some(feed)

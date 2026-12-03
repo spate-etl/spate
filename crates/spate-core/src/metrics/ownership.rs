@@ -27,6 +27,7 @@ use super::MetricsError;
 use super::labels::ComponentLabels;
 use crate::hash::FastSet;
 use metrics::SharedString;
+use std::cell::RefCell;
 use std::sync::{LazyLock, Mutex, PoisonError};
 
 /// Series keys with a live owner. Touched at build time only.
@@ -63,7 +64,9 @@ impl SeriesClaim {
     /// Claim `key`, or log and return `None` so the caller becomes a shadow.
     /// The infallible path, for direct construction (hand assembly, tests),
     /// where a label collision must not take down a process whose data path is
-    /// fine.
+    /// fine, and for a caller that cannot return an error, such as a
+    /// connector's `attach_metrics` hook, which [`refusing_shadows`] turns
+    /// into a refused build or start.
     pub(crate) fn claim_or_shadow(key: String) -> Option<Self> {
         if Self::insert(&key) {
             return Some(SeriesClaim { key });
@@ -95,6 +98,48 @@ impl Drop for SeriesClaim {
     fn drop(&mut self) {
         Self::registry().remove(&self.key);
     }
+}
+
+thread_local! {
+    /// The open [`refusing_shadows`] scope on this thread: `None` when no
+    /// scope is open, else the first key a claimed gauge shadowed inside it.
+    static SHADOWED: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
+}
+
+/// Run `f`, then fail with the first series a
+/// [`Meter::claim_gauge_or_shadow`](super::Meter::claim_gauge_or_shadow) call
+/// inside it shadowed.
+///
+/// A hook such as `attach_metrics` returns `()`, so a connector claims there
+/// through the shadowing path. The runtime wraps the source, feed and sink
+/// hooks in this scope, so a collision there stops the build or the start as
+/// a collision between the framework's own handle sets does.
+pub(crate) fn refusing_shadows<R>(f: impl FnOnce() -> R) -> Result<R, MetricsError> {
+    /// Restores the enclosing scope, on unwinding too.
+    struct Restore(Option<Option<String>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SHADOWED.with(|s| *s.borrow_mut() = self.0.take());
+        }
+    }
+    let outer = Restore(SHADOWED.with(|s| s.borrow_mut().replace(None)));
+    let out = f();
+    let shadowed = SHADOWED.with(|s| s.borrow_mut().take().flatten());
+    drop(outer);
+    match shadowed {
+        Some(key) => Err(MetricsError::DuplicateSeries(key)),
+        None => Ok(out),
+    }
+}
+
+/// Record that a claimed gauge shadowed `key`, for the open
+/// [`refusing_shadows`] scope. Does nothing outside one.
+pub(crate) fn note_shadowed(key: &str) {
+    SHADOWED.with(|s| {
+        if let Some(first @ None) = s.borrow_mut().as_mut() {
+            *first = Some(key.to_owned());
+        }
+    });
 }
 
 /// The claim key: a root, the three standard labels, and whatever extra pins

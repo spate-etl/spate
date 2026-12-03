@@ -1392,4 +1392,19 @@ mod tests {
         });
         assert!(outer.is_ok(), "{outer:?}");
     }
+
+    /// An inner scope that took no shadow leaves the outer scope's earlier one.
+    #[test]
+    fn an_inner_refusing_scope_keeps_the_outer_scopes_shadow() {
+        let meter = claim_scope("claim_scope_outer");
+        let _owner = meter.claim_gauge_or_shadow("depth", &[]);
+        let outer = refusing_shadows(|| {
+            let _shadow = meter.claim_gauge_or_shadow("depth", &[]);
+            refusing_shadows(|| ()).expect("the inner scope took no shadow");
+        });
+        assert!(
+            matches!(outer, Err(MetricsError::DuplicateSeries(_))),
+            "{outer:?}"
+        );
+    }
 }

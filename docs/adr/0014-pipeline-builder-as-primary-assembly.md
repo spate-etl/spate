@@ -1,5 +1,5 @@
 ---
-description: "A non-generic Pipeline builder initializes the process in its constructor, so the metrics-exporter ordering hazard cannot be built. ADR-0118 and ADR-0119 narrow it."
+description: "A non-generic Pipeline builder initializes the process in its constructor, so the exporter ordering hazard cannot be built. ADR-0118 and ADR-0119 narrow it."
 ---
 
 # ADR-0014 — A non-generic `Pipeline` builder that owns initialization
@@ -93,5 +93,7 @@ nothing. The desugaring is held to the manual primitives by the rustdoc on
 - Landed in `affb949` (#3).
 - [Assembling a pipeline](../user-guide/03-guides/assembling-a-pipeline.mdx) —
   the builder in use.
-- [Manual assembly](https://github.com/spate-etl/spate/blob/bed0b0c449e34f5c5be36a281c639451934425f9/docs/user-guide/03-guides/manual-assembly.mdx) — the
+- [Manual assembly][manual-assembly] — the
   lower-level path and the desugaring table.
+
+[manual-assembly]: https://github.com/spate-etl/spate/blob/bed0b0c449e34f5c5be36a281c639451934425f9/docs/user-guide/03-guides/manual-assembly.mdx

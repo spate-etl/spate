@@ -17,12 +17,12 @@ description: "Pipeline is the only public way to assemble a pipeline. The layer 
 
 `Pipeline` composes a lower layer that was public and semver-committed:
 `PipelineRuntime::new`, `SinkPool`, `SinkRuntime`, `metrics_settings` and the
-items that feed them. Since [ADR-0118](0118-admin-server-binds-when-the-pipeline-is-built.md)
-the builder does things that layer cannot: it binds the admin server before
-`run` and takes readiness inputs. `SinkPool::spawn` also skipped
-`SinkPoolConfig::validate`, which the builder runs. Keeping the layer public
-means adding public surface to close each such gap, or keeping a growing list
-of things only the builder does.
+items that feed them. Since
+[ADR-0118](0118-admin-server-binds-when-the-pipeline-is-built.md) the builder
+does things that layer cannot: it binds the admin server before `run` and takes
+readiness inputs. `SinkPool::spawn` also skipped `SinkPoolConfig::validate`,
+which the builder runs. Keeping the layer public means adding public surface to
+close each such gap, or keeping a growing list of things only the builder does.
 
 ## Considered options
 

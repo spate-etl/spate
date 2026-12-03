@@ -35,7 +35,8 @@ A `Meter` local name may not begin with a role segment (`source_`, `sink_`,
 by role. A `Meter` built by hand with `Meter::new` or `with_namespace` holds no
 role segment at any position of its namespace or its local names, because such
 a name could spell a component's role-scoped family and sum into its
-series. Dropping to the raw
+series. A local name uses only lowercase `[a-z0-9_]`, because the exporter
+rewrites any other character to `_`. Dropping to the raw
 `metrics` macros is the escape hatch for
 a metric you deliberately want *outside* the `spate_` namespace. See
 [Instrumenting connectors](user-guide/06-extending/instrumenting-connectors.mdx).

@@ -289,9 +289,11 @@ fn validate_extra_labels(name: &str, extra: &[(&'static str, SharedString)]) {
 
 /// Why a `Meter` namespace token was rejected. The panicking constructor path
 /// ([`validate_namespace`]) and the non-panicking runtime path
-/// (`Meter::for_component`) share one rule set and phrase the outcome
+/// (`Meter::for_component`) share these rules and phrase the outcome
 /// differently. An explicit author call gets a hard error; a component default
-/// gets a silent opt-out or a warning.
+/// gets a silent opt-out or a warning. `validate_namespace` also refuses a
+/// role segment, which a component's namespace may hold because the runtime
+/// appends the role after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NamespaceRejection {
     /// Empty string.
@@ -322,6 +324,13 @@ impl NamespaceRejection {
     }
 }
 
+/// Whether `b` may appear in a namespace or local name. The Prometheus
+/// exporter rewrites any other character to `_`, so a name built from these
+/// renders as written.
+pub(crate) fn is_name_byte(b: u8) -> bool {
+    b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'
+}
+
 /// The first `_`-separated segment of `name`.
 pub(crate) fn first_segment(name: &str) -> &str {
     name.split('_').next().unwrap_or_default()
@@ -345,10 +354,8 @@ pub(crate) fn classify_namespace(namespace: &str) -> Result<(), NamespaceRejecti
     if namespace.is_empty() {
         return Err(NamespaceRejection::Empty);
     }
-    let well_formed = namespace
-        .bytes()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-        && namespace.as_bytes()[0].is_ascii_lowercase();
+    let well_formed =
+        namespace.bytes().all(is_name_byte) && namespace.as_bytes()[0].is_ascii_lowercase();
     if !well_formed {
         return Err(NamespaceRejection::Malformed);
     }

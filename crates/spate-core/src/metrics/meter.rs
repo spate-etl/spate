@@ -66,7 +66,7 @@
 use super::MetricsError;
 use super::labels::{
     ComponentLabels, NamespaceRejection, OwnedGauge, classify_namespace, first_segment,
-    role_segment, validate_namespace,
+    is_name_byte, role_segment, validate_namespace,
 };
 use super::ownership::{SeriesClaim, gauge_key, note_shadowed};
 use metrics::{Counter, Gauge, Histogram, SharedString};
@@ -285,6 +285,14 @@ impl Meter {
             super::names::PREFIX,
             self.prefix
         );
+        // The exporter rewrites any other character to `_`, so `feed-units`
+        // would render as the role segment `feed` past the checks below.
+        assert!(
+            name.bytes().all(is_name_byte),
+            "metric local name `{name}` must use only lowercase `[a-z0-9_]`; the \
+             exporter rewrites any other character to `_`, so the rendered name \
+             could spell another family"
+        );
         // A local name may not lead with a role segment. The runtime injects
         // one between the namespace and the name (`spate_<ns>_<role>_*`), so a
         // hand-written name leading with one could alias a role-scoped family.
@@ -321,7 +329,8 @@ impl Meter {
     ///
     /// # Panics
     ///
-    /// Panics if `name` starts with `spate_`, or if its first `_`-separated
+    /// Panics if `name` starts with `spate_` or holds a character outside
+    /// lowercase `[a-z0-9_]`, or if its first `_`-separated
     /// segment is a role segment in
     /// [`ROLE_SEGMENTS`](super::names::ROLE_SEGMENTS) (`source`, `sink`,
     /// `feed`, `deser`). On a `Meter` an author built ([`Meter::new`],
@@ -342,7 +351,8 @@ impl Meter {
     ///
     /// # Panics
     ///
-    /// Panics if `name` starts with `spate_`, or if its first `_`-separated
+    /// Panics if `name` starts with `spate_` or holds a character outside
+    /// lowercase `[a-z0-9_]`, or if its first `_`-separated
     /// segment is a role segment in
     /// [`ROLE_SEGMENTS`](super::names::ROLE_SEGMENTS) (`source`, `sink`,
     /// `feed`, `deser`). On a `Meter` an author built ([`Meter::new`],
@@ -441,7 +451,8 @@ impl Meter {
     ///
     /// # Panics
     ///
-    /// Panics if `name` starts with `spate_`, or if its first `_`-separated
+    /// Panics if `name` starts with `spate_` or holds a character outside
+    /// lowercase `[a-z0-9_]`, or if its first `_`-separated
     /// segment is a role segment in
     /// [`ROLE_SEGMENTS`](super::names::ROLE_SEGMENTS) (`source`, `sink`,
     /// `feed`, `deser`). On a `Meter` an author built ([`Meter::new`],

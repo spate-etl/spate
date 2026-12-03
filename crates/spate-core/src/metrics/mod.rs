@@ -1120,6 +1120,34 @@ mod tests {
         }
     }
 
+    /// The exporter rewrites any character outside `[a-zA-Z0-9_:]` to `_`, so a
+    /// local name holding one could render as another family
+    /// (`feed-units_total` as the role segment `feed`). Every `Meter` refuses
+    /// a local name outside lowercase `[a-z0-9_]`, on every handle.
+    #[test]
+    fn a_local_name_holds_only_lowercase_name_characters() {
+        let meters = [
+            Meter::new("p", "c", "t").with_namespace("kafka"),
+            Meter::for_component("kafka", MetricRole::Source, "p", "c").expect("scopes a family"),
+        ];
+        let expected = "must use only lowercase `[a-z0-9_]`";
+        for name in [
+            "feed-units_total",
+            "units.feed_total",
+            "Units_total",
+            "units:total",
+            "units total",
+        ] {
+            for meter in &meters {
+                panics_with(&|| drop(meter.counter(name, &[])), expected);
+                panics_with(&|| drop(meter.gauge(name, &[])), expected);
+                panics_with(&|| drop(meter.histogram(name, &[])), expected);
+                panics_with(&|| drop(meter.try_claim_gauge(name, &[])), expected);
+                panics_with(&|| drop(meter.claim_gauge_or_shadow(name, &[])), expected);
+            }
+        }
+    }
+
     #[test]
     fn duration_histograms_use_configured_buckets() {
         let rendered = render_local(|| {

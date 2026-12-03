@@ -189,15 +189,17 @@ Your connector code is identical at either end. You never name the role, and a
 `Meter` local name may not itself begin with a role segment, such as `source_`,
 `feed_` or `deser_`, which the framework reserves for scoping a component by
 role.
+Instance identity, such as two sinks of the same type, stays in the `component`
+label, where same-meaning series belong.
 
 A `Meter` you build by hand, with `Meter::new` or `.with_namespace(...)`, holds
 no role segment anywhere: neither the namespace (`kafka_feed`) nor a local name
 (`http_sink_errors_total`) may contain one. Such a name could spell the family
 the runtime scopes for a component, and your counter would sum into that
 component's series. The runtime adds the role itself, so a namespace names the
-connector alone.
-Instance identity, such as two sinks of the same type, stays in the `component`
-label, where same-meaning series belong.
+connector alone. Every local name uses only lowercase `[a-z0-9_]`, because the
+exporter rewrites any other character to `_`, and `feed-units_total` would
+render with the role segment `feed`.
 
 ### From a pipeline author's operators
 

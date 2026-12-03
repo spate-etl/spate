@@ -8361,15 +8361,17 @@ fn run_beside_a_held_gauge(
     run.join.join().unwrap()
 }
 
-fn assert_refused_on(started: Result<ExitReport, StartError>, series: &str) {
+/// The series a refused start names, or a panic when the start was not
+/// refused on a duplicate series.
+fn refused_series(started: Result<ExitReport, StartError>) -> String {
     let err = match started {
         Err(err) => err,
         Ok(report) => panic!("expected a refused start, got {:?}", report.state),
     };
-    let StartError::Metrics(crate::metrics::MetricsError::DuplicateSeries(key)) = &err else {
+    let StartError::Metrics(crate::metrics::MetricsError::DuplicateSeries(key)) = err else {
         panic!("expected a duplicate series, got {err:?}");
     };
-    assert!(key.starts_with(series), "{key}");
+    key
 }
 
 /// A gauge a source claims in `attach_metrics` on a series another live owner
@@ -8391,7 +8393,11 @@ fn a_source_gauge_claimed_on_a_live_series_refuses_the_start() {
     let mut source = HookedSource::new(source);
     source.claim_gauge = true;
     let started = run_beside_a_held_gauge(cfg, source, None);
-    assert_refused_on(started, "spate_hooked_source_depth_|");
+    let series = refused_series(started);
+    assert!(
+        series.starts_with("spate_hooked_source_depth_|"),
+        "{series}"
+    );
 }
 
 #[test]
@@ -8410,7 +8416,8 @@ fn a_feed_gauge_claimed_on_a_live_series_refuses_the_start() {
     let (source, _shared, _script) = FakeSource::new();
     let started =
         run_beside_a_held_gauge(cfg, HookedSource::new(source), Some(HookedFeed::claiming()));
-    assert_refused_on(started, "spate_memory_feed_depth_|");
+    let series = refused_series(started);
+    assert!(series.starts_with("spate_memory_feed_depth_|"), "{series}");
 }
 
 /// The control: the same hooks on free series start and run.
@@ -8462,5 +8469,9 @@ fn a_rebuild_beside_a_close_left_running_is_refused_on_a_claimed_gauge() {
     let started = run_beside_a_held_gauge(cfg(), second, None);
     drop(release);
     run.wait_for_the_teardown();
-    assert_refused_on(started, "spate_hooked_source_depth_|");
+    let series = refused_series(started);
+    assert!(
+        series.starts_with("spate_hooked_source_depth_|"),
+        "{series}"
+    );
 }

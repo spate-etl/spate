@@ -203,31 +203,31 @@ impl Meter {
         if component_type == super::names::CUSTOM_NAMESPACE {
             return None;
         }
-        let reason = if super::names::first_segment(component_type) == super::names::CUSTOM_NAMESPACE
-        {
-            CUSTOM_PREFIX_REASON
-        } else {
-            match classify_namespace(component_type) {
-                Ok(()) => {
-                    return Some(Meter {
-                        labels: ComponentLabels::new(
-                            pipeline,
-                            component,
-                            component_type.to_string(),
-                        ),
-                        prefix: format!(
-                            "{}{component_type}_{}_",
-                            super::names::PREFIX,
-                            role.segment()
-                        ),
-                    });
+        let reason =
+            if super::names::first_segment(component_type) == super::names::CUSTOM_NAMESPACE {
+                CUSTOM_PREFIX_REASON
+            } else {
+                match classify_namespace(component_type) {
+                    Ok(()) => {
+                        return Some(Meter {
+                            labels: ComponentLabels::new(
+                                pipeline,
+                                component,
+                                component_type.to_string(),
+                            ),
+                            prefix: format!(
+                                "{}{component_type}_{}_",
+                                super::names::PREFIX,
+                                role.segment()
+                            ),
+                        });
+                    }
+                    // A reserved root opts out: no `Meter`, and the component's
+                    // stage metrics stay intact.
+                    Err(NamespaceRejection::Reserved) => return None,
+                    Err(rejection) => rejection.reason(),
                 }
-                // A reserved root opts out: no `Meter`, and the component's
-                // stage metrics stay intact.
-                Err(NamespaceRejection::Reserved) => return None,
-                Err(rejection) => rejection.reason(),
-            }
-        };
+            };
         // A malformed or root-led type is a wiring mistake. Surface it rather
         // than drop the component's families silently.
         tracing::warn!(
@@ -452,8 +452,7 @@ impl ClaimedGauge {
 /// Why [`Meter::for_component`] refuses a `component_type` that leads with the
 /// `custom` author bucket. A `Meter` built by hand may use such a namespace,
 /// so the rejection has no [`NamespaceRejection`].
-const CUSTOM_PREFIX_REASON: &str =
-    "its first `_` segment is `custom`, the pipeline-author bucket";
+const CUSTOM_PREFIX_REASON: &str = "its first `_` segment is `custom`, the pipeline-author bucket";
 
 /// The `spate_<namespace>_` prefix for a validated `namespace`.
 fn namespace_prefix(namespace: &str) -> String {

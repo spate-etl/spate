@@ -31,8 +31,15 @@
 //!   derived from the wiring position, not set by hand.
 //!
 //! The namespace is validated once, when it is set. It must be a lowercase
-//! `[a-z][a-z0-9_]*` segment and must not be one of the framework's reserved
-//! stage roots (`source`, `sink`, …).
+//! `[a-z][a-z0-9_]*` segment, and its first `_` segment must not be one of
+//! the framework's reserved stage roots (`source`, `sink`, …), so a custom
+//! family never lands inside the framework's taxonomy.
+//!
+//! A `Meter` an author builds ([`Meter::new`], [`Meter::with_namespace`])
+//! holds no role segment (`source`, `sink`, `feed`, `deser`) anywhere in its
+//! namespace or in a local name. The runtime spells a component's families
+//! `spate_<component_type>_<role>_*`, so an author's name holding a role could
+//! spell one of them, and its counter would sum into that component's series.
 //!
 //! # Where a `Meter` comes from
 //!
@@ -58,7 +65,8 @@
 
 use super::MetricsError;
 use super::labels::{
-    ComponentLabels, NamespaceRejection, OwnedGauge, classify_namespace, validate_namespace,
+    ComponentLabels, NamespaceRejection, OwnedGauge, classify_namespace, first_segment,
+    role_segment, validate_namespace,
 };
 use super::ownership::{SeriesClaim, gauge_key, note_shadowed};
 use metrics::{Counter, Gauge, Histogram, SharedString};
@@ -123,6 +131,18 @@ pub struct Meter {
     labels: ComponentLabels,
     /// The full `spate_<namespace>_` prefix prepended to every metric name.
     prefix: String,
+    /// Who named the prefix, which decides the local names it refuses.
+    scope: Scope,
+}
+
+/// Who named a [`Meter`]'s prefix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scope {
+    /// [`Meter::new`] or [`Meter::with_namespace`]. Its names hold no role
+    /// segment, so none can spell a family the runtime scopes by role.
+    Author,
+    /// [`Meter::for_component`]. Its prefix already ends in the role.
+    Runtime,
 }
 
 impl Meter {
@@ -139,6 +159,7 @@ impl Meter {
         Meter {
             labels: ComponentLabels::new(pipeline, component, component_type),
             prefix: namespace_prefix(super::names::CUSTOM_NAMESPACE),
+            scope: Scope::Author,
         }
     }
 
@@ -153,14 +174,20 @@ impl Meter {
     /// let meter = Meter::new("orders", "src", "kafka").with_namespace("kafka");
     /// ```
     ///
+    /// The returned scope is an author's: every local name it resolves is
+    /// refused if it holds a role segment, at any position.
+    ///
     /// # Panics
     ///
     /// Panics if `namespace` is empty, is not a lowercase `[a-z][a-z0-9_]*`
-    /// segment, or is one of the framework's reserved stage roots (`source`,
-    /// `sink`, …). This is a construction-time wiring check.
+    /// segment, is or begins with one of the framework's reserved stage roots
+    /// (`source`, `sink`, …), or holds a role segment in
+    /// [`ROLE_SEGMENTS`](super::names::ROLE_SEGMENTS) at any position
+    /// (`kafka_feed`). This is a construction-time wiring check.
     #[must_use]
     pub fn with_namespace(mut self, namespace: &str) -> Self {
         self.prefix = namespace_prefix(namespace);
+        self.scope = Scope::Author;
         self
     }
 
@@ -180,6 +207,10 @@ impl Meter {
     ///   custom `Meter`, and its stage metrics are unaffected. `custom` is
     ///   reserved for pipeline-author metrics ([`Meter::new`]), so a
     ///   component's families never share that bucket.
+    /// - a string that **begins with a reserved root** (`"queue_reader"`). The
+    ///   same `None`, logged at `warn` with the root it begins with, because
+    ///   such a name is a plausible choice whose families would otherwise stop
+    ///   without a word.
     /// - a **malformed** string (not a `[a-z][a-z0-9_]*` segment). The same
     ///   `None`, but logged at `warn`. A `component_type` that is a legal label
     ///   yet an illegal metric-name segment (e.g. `"clickhouse-v2"`) is almost
@@ -205,10 +236,26 @@ impl Meter {
                     super::names::PREFIX,
                     role.segment()
                 ),
+                scope: Scope::Runtime,
             }),
             // A reserved root opts out: no `Meter`, and the component's stage
             // metrics stay intact.
             Err(NamespaceRejection::Reserved) => None,
+            // A plausible name that happens to begin with a root. Say so, since
+            // its families stop while its stage metrics keep emitting.
+            Err(NamespaceRejection::ReservedLead) => {
+                let root = first_segment(component_type);
+                tracing::warn!(
+                    component_type,
+                    role = role.segment(),
+                    "component `component_type` begins with the reserved framework \
+                     root `{root}`, so this component's custom Meter families are \
+                     disabled (its framework stage metrics are unaffected); a \
+                     `component_type` whose first segment is not a reserved root \
+                     enables them"
+                );
+                None
+            }
             // Empty/malformed is a wiring mistake. Surface it rather than drop
             // the component's families silently.
             Err(reason) => {
@@ -241,14 +288,25 @@ impl Meter {
         // A local name may not lead with a role segment. The runtime injects
         // one between the namespace and the name (`spate_<ns>_<role>_*`), so a
         // hand-written name leading with one could alias a role-scoped family.
-        let first = name.split('_').next().unwrap_or_default();
+        let first = first_segment(name);
         assert!(
-            !super::names::ROLE_SEGMENTS.contains(&first),
+            role_segment(first).is_none(),
             "metric local name `{name}` must not begin with the role segment \
              `{first}_`; the runtime reserves {:?} to scope a component's families \
              by role",
             super::names::ROLE_SEGMENTS
         );
+        // An author's namespace never holds a role, so a role later in the
+        // local name is the one way left for its names to spell a family of a
+        // component whose `component_type` has several segments.
+        if let (Scope::Author, Some(segment)) = (self.scope, role_segment(name)) {
+            panic!(
+                "metric local name `{name}` must not hold the role segment \
+                 `{segment}` under a namespace an author names; the runtime \
+                 reserves {:?} to scope a component's families by role",
+                super::names::ROLE_SEGMENTS
+            );
+        }
         format!("{}{name}", self.prefix).into()
     }
 
@@ -266,8 +324,10 @@ impl Meter {
     /// Panics if `name` starts with `spate_`, or if its first `_`-separated
     /// segment is a role segment in
     /// [`ROLE_SEGMENTS`](super::names::ROLE_SEGMENTS) (`source`, `sink`,
-    /// `feed`, `deser`), in every namespace. Panics if `extra` shadows a standard label
-    /// or repeats a key.
+    /// `feed`, `deser`). On a `Meter` an author built ([`Meter::new`],
+    /// [`Meter::with_namespace`]), it also panics if any later segment of
+    /// `name` is a role segment. Panics if `extra` shadows a standard label or
+    /// repeats a key.
     pub fn counter(&self, name: &str, extra: &[(&'static str, SharedString)]) -> Counter {
         self.labels.register_counter(self.qualify(name), extra)
     }
@@ -285,8 +345,10 @@ impl Meter {
     /// Panics if `name` starts with `spate_`, or if its first `_`-separated
     /// segment is a role segment in
     /// [`ROLE_SEGMENTS`](super::names::ROLE_SEGMENTS) (`source`, `sink`,
-    /// `feed`, `deser`), in every namespace. Panics if `extra` shadows a standard label
-    /// or repeats a key.
+    /// `feed`, `deser`). On a `Meter` an author built ([`Meter::new`],
+    /// [`Meter::with_namespace`]), it also panics if any later segment of
+    /// `name` is a role segment. Panics if `extra` shadows a standard label or
+    /// repeats a key.
     pub fn gauge(&self, name: &str, extra: &[(&'static str, SharedString)]) -> Gauge {
         self.labels.register_gauge(self.qualify(name), extra)
     }
@@ -382,8 +444,10 @@ impl Meter {
     /// Panics if `name` starts with `spate_`, or if its first `_`-separated
     /// segment is a role segment in
     /// [`ROLE_SEGMENTS`](super::names::ROLE_SEGMENTS) (`source`, `sink`,
-    /// `feed`, `deser`), in every namespace. Panics if `extra` shadows a standard label
-    /// or repeats a key.
+    /// `feed`, `deser`). On a `Meter` an author built ([`Meter::new`],
+    /// [`Meter::with_namespace`]), it also panics if any later segment of
+    /// `name` is a role segment. Panics if `extra` shadows a standard label or
+    /// repeats a key.
     pub fn histogram(&self, name: &str, extra: &[(&'static str, SharedString)]) -> Histogram {
         self.labels.register_histogram(self.qualify(name), extra)
     }

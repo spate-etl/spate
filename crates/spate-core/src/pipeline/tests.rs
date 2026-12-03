@@ -3978,10 +3978,16 @@ fn a_feed_backend_receives_the_pipelines_per_partition_detail() {
 
 /// Pins that a backend whose key cannot scope a family receives no `Meter` and
 /// the job still runs: a reserved root and `custom` silently, a malformed key
-/// with a warning naming it. The per-partition setting arrives all the same.
+/// or one led by a reserved root with a warning naming it. The per-partition
+/// setting arrives all the same.
 #[test]
 fn a_feed_backend_whose_key_cannot_scope_a_family_receives_no_meter() {
-    for (key, warns) in [("feed", false), ("custom", false), ("not-a-segment", true)] {
+    for (key, warns) in [
+        ("feed", false),
+        ("custom", false),
+        ("not-a-segment", true),
+        ("queue_reader", true),
+    ] {
         let mut cfg = test_config(1);
         cfg.metrics.per_partition_detail = true;
         cfg.feed = feed_section(&format!("{key}: {{}}"));

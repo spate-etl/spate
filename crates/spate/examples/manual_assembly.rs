@@ -181,12 +181,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Two metric seams the builder wires and this file does not. The
     // `spate_queue_*` handles attach through a crate-internal seam on
     // `ShardQueues`, so an assembly below the builder publishes no queue
-    // series at all. The sink writer's own `spate_<component_type>_sink_*`
-    // scope attaches through the public `ShardWriter::attach_metrics`; only
-    // the derivation of its prefix is crate-internal (`Meter::for_component`
-    // appends the sink role to the component type), so by hand the namespace
-    // is one you name yourself with `Meter::with_namespace`. Everything else
-    // in the taxonomy is identical.
+    // series at all. The sink writer's own scope attaches through the public
+    // `ShardWriter::attach_metrics`, but the builder's prefix comes from
+    // `Meter::for_component`, which is crate-internal. By hand you name the
+    // namespace with `Meter::with_namespace`, so the writer's families render
+    // as `spate_<namespace>_*`, without the builder's `_sink` role segment.
+    // Everything else in the taxonomy is identical.
 
     // Where each sink records why it abandoned a batch. The runtime names
     // these reasons when a failed batch fails the pipeline.

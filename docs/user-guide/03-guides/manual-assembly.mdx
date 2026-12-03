@@ -54,11 +54,13 @@ attaches scopes an assembly below it does not get for free.
   and a dashboard or an alert reading one needs a builder assembly.
 - **The sink writer's own `spate_<component_type>_sink_*` scope** — the
   `Meter` a connector registers its own families through. Attaching one is
-  public (`ShardWriter::attach_metrics`, through `SinkMetricsCtx::new`); the
-  builder derives that namespace from the bundle's `component_type` and the
-  writer's wiring position, so by hand you name it yourself with
-  `Meter::with_namespace`, and a name that drifts from the connector's own
-  docs takes its families with it.
+  public (`ShardWriter::attach_metrics`, through `SinkMetricsCtx::new`). The
+  builder derives the prefix from the bundle's `component_type` and the
+  writer's wiring position, and that derivation is crate-internal. By hand you
+  name the namespace with `Meter::with_namespace`, which refuses a role
+  segment, so the writer's families render as `spate_<namespace>_*` and not
+  under the names the connector's page lists
+  ([#2529](https://github.com/spate-etl/spate/issues/2529)).
 
 Everything else in [Metrics](../../METRICS.md) is identical: the
 stage metrics, the per-shard sink metrics, the process metrics, and

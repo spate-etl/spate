@@ -176,7 +176,8 @@ pub struct FeedMetricsCtx {
     /// pipeline, `component="feed"` and the backend's
     /// [`component_type`](Feed::component_type). `None` when that type cannot
     /// scope a family: a reserved root or `custom` opts out silently, and a
-    /// malformed type is logged and also yields `None`.
+    /// type that begins with a reserved root or is malformed is logged and
+    /// also yields `None`.
     pub meter: Option<Meter>,
     /// The calling pipeline's `metrics.per_partition_detail`. Gates the
     /// backend's own per-partition families: when `false`, register and emit
@@ -196,14 +197,14 @@ impl FeedMetricsCtx {
     /// use spate_core::feed::FeedMetricsCtx;
     /// use spate_core::metrics::{Meter, render_local};
     ///
-    /// let meter = Meter::new("orders", "feed", "probe").with_namespace("probe_feed");
+    /// let meter = Meter::new("orders", "feed", "probe").with_namespace("probe");
     /// let cx = FeedMetricsCtx::new(Some(meter)).with_partition_detail(true);
     /// assert!(cx.per_partition_detail);
     ///
     /// let meter = cx.meter.expect("a scoped Meter");
     /// let text = render_local(|| meter.counter("receives_total", &[]).increment(1));
     /// assert!(text.lines().any(|l| {
-    ///     l == r#"spate_probe_feed_receives_total{pipeline="orders",component="feed",component_type="probe"} 1"#
+    ///     l == r#"spate_probe_receives_total{pipeline="orders",component="feed",component_type="probe"} 1"#
     /// }));
     /// ```
     #[must_use]

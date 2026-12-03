@@ -78,11 +78,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     //
     // The segment is validated once, right here at construction, and a bad one
     // panics rather than surfacing at scrape time: it must be a lowercase
-    // `[a-z][a-z0-9_]*` segment, and it must not be one of the framework's
-    // reserved stage roots (`source`, `sink`, `deser`, …; the set is
-    // `spate::metrics::names::RESERVED_ROOTS`). Every framework metric lives
-    // under one of those roots, so a namespace that constructs at all cannot
-    // collide with the taxonomy, present or future.
+    // `[a-z][a-z0-9_]*` segment, its first `_` segment must not be one of the
+    // framework's reserved stage roots (`source`, `sink`, `deser`, …; the set
+    // is `spate::metrics::names::RESERVED_ROOTS`), and no segment may be a
+    // role segment (`source`, `sink`, `feed`, `deser`). Every framework metric
+    // lives under one of those roots, so a namespace that constructs at all
+    // cannot collide with the taxonomy, present or future.
     // ANCHOR: namespace
     let storefront =
         Meter::new("metrics-demo", "orders-in", "storefront").with_namespace("storefront");
@@ -97,7 +98,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // families read `spate_datagen_source_*` rather than `spate_datagen_*`.
     // The role is derived from where the component sits, never named by the
     // connector, so one crate's source and sink halves stay apart. A local
-    // name must not lead with a role segment, such as `source_`.
+    // name on a Meter built by hand holds no role segment anywhere, such as
+    // `source`, so it cannot spell one of those role-scoped families.
 
     // ── Framework handles, side by side ────────────────────────────────
     // The same pattern the engine uses internally, available to custom

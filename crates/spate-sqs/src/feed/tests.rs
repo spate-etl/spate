@@ -4793,14 +4793,17 @@ async fn close_drops_a_delete_past_its_bound_by_the_injected_clock() {
     assert_eq!(feed.lock().close.as_ref().unwrap().dropped, 1);
 }
 
-const REFUSED: &str = "spate_sqs_feed_extensions_refused_total";
-const DROPPED: &str = "spate_sqs_feed_fails_dropped_total";
-const RETRIES: &str = "spate_sqs_feed_retries_total";
+const REFUSED: &str = "spate_sqs_extensions_refused_total";
+const DROPPED: &str = "spate_sqs_fails_dropped_total";
+const RETRIES: &str = "spate_sqs_retries_total";
 const CODES: [&str; 3] = ["ReceiptHandleIsInvalid", "MessageNotInflight", "other"];
 
-/// The `Meter` the runtime hands the feed of `pipeline`.
+/// The feed's `Meter` for `pipeline`, under the backend's namespace alone
+/// (`spate_sqs_*`). The runtime's adds the `feed` role segment
+/// (`spate_sqs_feed_*`) through `Meter::for_component`, which a test outside
+/// `spate-core` cannot call.
 fn meter(pipeline: &str) -> Meter {
-    Meter::new(pipeline.to_owned(), "feed", "sqs").with_namespace("sqs_feed")
+    Meter::new(pipeline.to_owned(), "feed", "sqs").with_namespace("sqs")
 }
 
 fn on_paused_runtime(f: impl Future<Output = ()>) {
@@ -4873,7 +4876,7 @@ async fn extend_three(
     (receipts, ticked)
 }
 
-/// Pins every `spate_sqs_feed_*` series at zero from the moment the feed is
+/// Pins every one of the feed's series at zero from the moment the feed is
 /// given its `Meter`, one per `code` and per `op` value.
 #[test]
 fn every_series_is_registered_at_attach() {

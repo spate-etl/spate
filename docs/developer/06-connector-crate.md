@@ -354,8 +354,10 @@ When the backend is faster for some data and slower for other data, each compone
 Declare the key a role's YAML section sits under once, as a `COMPONENT_TYPE` constant at the narrowest visibility its users need, such as `pub(crate) const COMPONENT_TYPE: &str = "s3";`.
 Return it from the role's `component_type` method, or pass it to `SinkParts::new` for a sink, and build `SectionPath` from it.
 One crate that serves several roles under one key declares it once for all of them, as spate-kafka does.
+The key does not begin with a reserved metric root such as `queue` or `source`, or the role receives no `Meter`.
 
 **Why:** the same string is the YAML key, the `component_type` label on the role's series and the namespace of its `Meter`, so one declaration keeps the three equal.
+A key that begins with a reserved root would put the role's families inside the framework's own `spate_<root>_*` taxonomy, so the runtime gives that role no `Meter` and logs a warning.
 
 **Follow:** [`crates/spate-s3/src/config.rs`](repo:crates/spate-s3/src/config.rs).
 

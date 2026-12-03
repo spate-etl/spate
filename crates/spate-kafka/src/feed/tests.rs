@@ -4828,12 +4828,12 @@ mod cluster {
         let stopped = |topic: &str| {
             spate_test::metric_value(
                 &prom.render(),
-                "spate_kafka_feed_partition_not_fetching",
+                "spate_kafka_partition_not_fetching",
                 &[("topic", topic), ("partition", "0")],
             )
         };
         metrics::with_local_recorder(&recorder, || {
-            let meter = Meter::new(group.clone(), "feed", "kafka").with_namespace("kafka_feed");
+            let meter = Meter::new(group.clone(), "feed", "kafka").with_namespace("kafka");
             core.attach_metrics(FeedMetricsCtx::new(Some(meter)).with_partition_detail(true));
             let owned: Vec<Tp> = owned_tps(&core).into_iter().collect();
             core.publish_consumer_stats(&super::feed_metrics::consumer_snapshot(6), &owned);
@@ -4889,7 +4889,7 @@ mod cluster {
         let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
         let prom = recorder.handle();
         metrics::with_local_recorder(&recorder, || {
-            let meter = Meter::new(group.clone(), "feed", "kafka").with_namespace("kafka_feed");
+            let meter = Meter::new(group.clone(), "feed", "kafka").with_namespace("kafka");
             core.attach_metrics(FeedMetricsCtx::new(Some(meter)).with_partition_detail(true));
             *d.consumer.context().stats.lock().unwrap() =
                 Some(Box::new(super::feed_metrics::consumer_snapshot(6)));
@@ -4900,7 +4900,7 @@ mod cluster {
             assert_eq!(
                 spate_test::metric_value(
                     &rendered,
-                    "spate_kafka_feed_partition_not_fetching",
+                    "spate_kafka_partition_not_fetching",
                     &[("topic", topic), ("partition", "0")],
                 ),
                 Some(1.0),
@@ -7219,9 +7219,12 @@ mod feed_metrics {
     use spate_test::{metric_value, render_metrics, unique_name};
     use std::collections::HashMap;
 
-    /// The scope the runtime hands a Kafka feed, under a pipeline of its own.
+    /// A Kafka feed's scope under a pipeline of its own. The runtime would
+    /// mint it with `Meter::for_component`, which also adds the `feed` role
+    /// segment (`spate_kafka_feed_*`); a test outside `spate-core` builds it
+    /// under the backend's namespace alone (`spate_kafka_*`).
     fn feed_meter() -> Meter {
-        Meter::new(unique_name("feed-metrics"), "feed", "kafka").with_namespace("kafka_feed")
+        Meter::new(unique_name("feed-metrics"), "feed", "kafka").with_namespace("kafka")
     }
 
     fn attached(detail: bool) -> FeedMetricsCtx {
@@ -7229,7 +7232,7 @@ mod feed_metrics {
     }
 
     fn value(rendered: &str, name: &str, labels: &[(&str, &str)]) -> Option<f64> {
-        metric_value(rendered, &format!("spate_kafka_feed_{name}"), labels)
+        metric_value(rendered, &format!("spate_kafka_{name}"), labels)
     }
 
     /// A `Core` whose clients would emit statistics every `interval`.
@@ -7537,7 +7540,7 @@ mod feed_metrics {
             unattached.attach_metrics(FeedMetricsCtx::new(None));
             unattached.settle(write, Ok(()));
         });
-        assert!(!rendered.contains("spate_kafka_feed_"), "{rendered}");
+        assert!(!rendered.contains("spate_kafka_"), "{rendered}");
     }
 
     /// Pins that a second attach replaces the first: later writes count under
@@ -7554,8 +7557,7 @@ mod feed_metrics {
         let rendered = render_metrics(|| {
             let mut writes = writes.into_iter();
             for pipeline in [&first, &second] {
-                let meter =
-                    Meter::new(pipeline.clone(), "feed", "kafka").with_namespace("kafka_feed");
+                let meter = Meter::new(pipeline.clone(), "feed", "kafka").with_namespace("kafka");
                 feed.attach_metrics(FeedMetricsCtx::new(Some(meter)));
                 feed.core.settle(writes.next().unwrap(), Ok(()));
             }
@@ -7580,8 +7582,7 @@ mod feed_metrics {
         let hooks = FeedProducerHooks::new(Arc::clone(&core));
         let (first, second) = (unique_name("first"), unique_name("second"));
         let attach = |pipeline: &str, detail: bool| {
-            let meter =
-                Meter::new(pipeline.to_owned(), "feed", "kafka").with_namespace("kafka_feed");
+            let meter = Meter::new(pipeline.to_owned(), "feed", "kafka").with_namespace("kafka");
             core.attach_metrics(FeedMetricsCtx::new(Some(meter)).with_partition_detail(detail));
         };
         let mut later = consumer_snapshot(6);
@@ -7774,6 +7775,6 @@ mod feed_metrics {
             publisher.attach_metrics(attached(true));
             hooks.stats(snapshot(7));
         });
-        assert!(!rendered.contains("spate_kafka_feed_"), "{rendered}");
+        assert!(!rendered.contains("spate_kafka_"), "{rendered}");
     }
 }

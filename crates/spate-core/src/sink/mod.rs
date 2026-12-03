@@ -365,8 +365,8 @@ pub struct SinkMetricsCtx {
     /// standard `pipeline`/`component`/`component_type`. `None` when the
     /// sink's [`component_type`](crate::sink::SinkParts::component_type)
     /// cannot scope a family: `"custom"` (reserved for pipeline-author
-    /// metrics) or a reserved root opts out silently, and a malformed value is
-    /// logged and also yields `None`.
+    /// metrics) or a reserved root opts out silently, and a value that begins
+    /// with a reserved root or is malformed is logged and also yields `None`.
     pub meter: Option<Meter>,
 }
 
@@ -380,11 +380,11 @@ impl SinkMetricsCtx {
     /// use spate_core::metrics::{Meter, render_local};
     /// use spate_core::sink::SinkMetricsCtx;
     ///
-    /// let meter = Meter::new("orders", "sink", "probe").with_namespace("probe_sink");
+    /// let meter = Meter::new("orders", "sink", "probe").with_namespace("probe");
     /// let cx = SinkMetricsCtx::new(Some(meter));
     /// let meter = cx.meter.expect("a scoped Meter");
     /// let text = render_local(|| meter.counter("writes_total", &[]).increment(1));
-    /// assert!(text.contains("spate_probe_sink_writes_total{"));
+    /// assert!(text.contains("spate_probe_writes_total{"));
     /// ```
     #[must_use]
     pub fn new(meter: Option<Meter>) -> Self {

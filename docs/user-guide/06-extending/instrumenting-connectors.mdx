@@ -167,9 +167,9 @@ The rules the `Meter` enforces for you:
   (`spate_custom_*`), the bucket for pipeline-author metrics;
   `.with_namespace(...)` on it claims a connector segment
   (`spate_<namespace>_*`). The namespace is validated once, when it is set, and
-  **cannot be a reserved framework stage root** (`source`, `sink`, `deser`, …),
-  so a custom family can never collide with a current or future framework
-  metric. This is the shape Prometheus's own `namespace_subsystem_name`
+  **cannot be or begin with a reserved framework stage root** (`source`,
+  `sink`, `deser`, …), so a custom family can never collide with a current or
+  future framework metric. This is the shape Prometheus's own `namespace_subsystem_name`
   convention describes: a single application prefix, with everything below it
   owned by the application.
 - **Standard labels are automatic.** The `extra` slice is `&[]` for none;
@@ -189,6 +189,13 @@ Your connector code is identical at either end. You never name the role, and a
 `Meter` local name may not itself begin with a role segment, such as `source_`,
 `feed_` or `deser_`, which the framework reserves for scoping a component by
 role.
+
+A `Meter` you build by hand, with `Meter::new` or `.with_namespace(...)`, holds
+no role segment anywhere: neither the namespace (`kafka_feed`) nor a local name
+(`http_sink_errors_total`) may contain one. Such a name could spell the family
+the runtime scopes for a component, and your counter would sum into that
+component's series. The runtime adds the role itself, so a namespace names the
+connector alone.
 Instance identity, such as two sinks of the same type, stays in the `component`
 label, where same-meaning series belong.
 
@@ -345,8 +352,9 @@ or the prefix.
   [`Source::component_type`](../07-reference/README.mdx); a sink passes it to
   `SinkParts::new`. That string is both the standard `component_type` label
   *and* the metric namespace, so it must be a distinct, non-reserved segment:
-  a reserved root such as `"source"` and the pipeline-author bucket `"custom"`
-  opt out (see below).
+  a reserved root such as `"source"`, a value that begins with one such as
+  `"queue_reader"`, and the pipeline-author bucket `"custom"` opt out (see
+  below).
 - **Receive the `Meter`.** A source overrides `Source::attach_metrics`, which
   the runtime calls once before `configure_feed` and `open`, with a
   `SourceMetricsCtx` holding the `Meter`. A sink's writer overrides
@@ -397,9 +405,11 @@ framework's `spate_checkpoint_*` detail; it does **not** gate
 `spate_source_lag_records`, which is ungated by design.
 
 The `Meter` is `None` when the `component_type` can't scope a family: a reserved
-root such as `"source"` or the author-reserved `"custom"` opts out silently, and
-a value that is a legal label but an illegal metric-name segment (a hyphen, say)
-is logged at `warn` and also yields `None`. The rule is the same for every role.
+root such as `"source"` or the author-reserved `"custom"` opts out silently. A
+value that begins with a reserved root, such as `"queue_reader"`, is logged at
+`warn` with the root it begins with, and yields `None`. A value that is a legal
+label but an illegal metric-name segment (a hyphen, say) is logged at `warn` and
+also yields `None`. The rule is the same for every role.
 
 A feed backend family counted per feed call takes its `op` label from
 [`FeedOp::label`](../07-reference/README.mdx), the values the framework's

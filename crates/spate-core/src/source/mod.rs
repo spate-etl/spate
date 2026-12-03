@@ -288,8 +288,9 @@ pub struct SourceMetricsCtx {
     /// families (e.g. consumer lag, broker statistics), and pre-labeled with
     /// the standard `pipeline`/`component`/`component_type`. `None` when
     /// [`Source::component_type`] cannot scope a family: `"custom"` or a
-    /// reserved root such as `"source"` opts out silently, and a malformed
-    /// value is logged and also yields `None`.
+    /// reserved root such as `"source"` opts out silently, and a value that
+    /// begins with a reserved root or is malformed is logged and also yields
+    /// `None`.
     pub meter: Option<Meter>,
     /// The framework's own source-stage handles (`spate_source_*`), shared with
     /// the controller. A source that can observe its own consumer lag
@@ -324,7 +325,7 @@ impl SourceMetricsCtx {
     /// use spate_core::metrics::{Meter, render_local};
     /// use spate_core::source::SourceMetricsCtx;
     ///
-    /// let meter = Meter::new("orders", "source", "probe").with_namespace("probe_source");
+    /// let meter = Meter::new("orders", "source", "probe").with_namespace("probe");
     /// let cx = SourceMetricsCtx::new(Some(meter)).with_partition_detail(true);
     /// assert!(cx.per_partition_detail);
     /// assert!(cx.stage_metrics.is_none());
@@ -332,7 +333,7 @@ impl SourceMetricsCtx {
     /// let meter = cx.meter.expect("a scoped Meter");
     /// let text = render_local(|| meter.counter("polls_total", &[]).increment(1));
     /// assert!(text.lines().any(|l| {
-    ///     l == r#"spate_probe_source_polls_total{pipeline="orders",component="source",component_type="probe"} 1"#
+    ///     l == r#"spate_probe_polls_total{pipeline="orders",component="source",component_type="probe"} 1"#
     /// }));
     /// ```
     #[must_use]

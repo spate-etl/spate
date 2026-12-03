@@ -509,7 +509,7 @@ fn the_feed_counts_its_writes_and_publishes_its_clients_statistics() {
     let prom = recorder.handle();
     metrics::with_local_recorder(&recorder, || {
         worker.feed.attach_metrics(FeedMetricsCtx::new(Some(
-            Meter::new(group.clone(), "feed", "kafka").with_namespace("kafka_feed"),
+            Meter::new(group.clone(), "feed", "kafka").with_namespace("kafka"),
         )));
     });
 
@@ -520,7 +520,7 @@ fn the_feed_counts_its_writes_and_publishes_its_clients_statistics() {
     }
 
     let value = |rendered: &str, name: &str, labels: &[(&str, &str)]| {
-        spate_test::metric_value(rendered, &format!("spate_kafka_feed_{name}"), labels)
+        spate_test::metric_value(rendered, &format!("spate_kafka_{name}"), labels)
     };
     wait_until(HANG, "the writes and statistics render", || {
         let r = prom.render();

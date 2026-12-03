@@ -1169,7 +1169,7 @@ struct BuiltStore {
 
 /// The S3 builder's settings in ADR-0088's order: the `AWS_` environment,
 /// then [`harden_client_defaults`], then the `store` passthrough `options`.
-/// Every S3 store the source builds starts here.
+/// Every S3 store that sends requests starts here.
 fn layered(options: &std::collections::BTreeMap<String, String>) -> AmazonS3Builder {
     #[expect(
         clippy::disallowed_methods,

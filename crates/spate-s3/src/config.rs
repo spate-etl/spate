@@ -146,7 +146,7 @@ impl std::fmt::Debug for S3SourceConfig {
             tls,
         } = self;
         f.debug_struct("S3SourceConfig")
-            .field("url", url)
+            .field("url", &redact::url(url))
             .field("compression", compression)
             .field("split_target_bytes", split_target_bytes)
             .field("prefetch_bytes", prefetch_bytes)
@@ -691,6 +691,23 @@ mod tests {
             assert!(
                 S3SourceConfig::from_component_config(&section(&body)).is_err(),
                 "must reject removed knob: {extra}"
+            );
+        }
+    }
+
+    /// Pins that `Debug` redacts the URL's userinfo, query and fragment,
+    /// including on a config that has not been validated.
+    #[test]
+    fn debug_redacts_the_url() {
+        for url in [
+            "s3://AKID:hunter2@bucket/data/",
+            "s3://bucket/data/?token=hunter2",
+            "s3://bucket/data/#hunter2",
+        ] {
+            let printed = format!("{:?}", S3SourceConfig::new(url));
+            assert!(
+                !printed.contains("hunter2") && printed.contains("bucket/data/"),
+                "{printed}"
             );
         }
     }

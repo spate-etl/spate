@@ -2,7 +2,7 @@
 //! point at them. The plain-HTTP stubs come from test-support.
 
 pub(crate) use spate_test_support::{
-    ACCESS_DENIED, listing_server, oversized_failure_server, reply_server,
+    ACCESS_DENIED, listing_server, oversized_failure_server, recording_reply_server, reply_server,
 };
 
 use object_store::RetryConfig;
@@ -11,6 +11,10 @@ use object_store::aws::AmazonS3Builder;
 /// A builder for bucket `b` at `endpoint`, with plain HTTP allowed and
 /// object_store's own retries off.
 pub(crate) fn builder_at(endpoint: &str) -> AmazonS3Builder {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the unit tests' store, pointed at a local stub"
+    )]
     AmazonS3Builder::new()
         .with_bucket_name("b")
         .with_region("us-east-1")

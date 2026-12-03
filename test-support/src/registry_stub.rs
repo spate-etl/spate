@@ -6,7 +6,7 @@ use std::io;
 use std::net::{SocketAddr, TcpStream};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
-use crate::serve::{read_head, respond, target, url};
+use crate::serve::{header_values, read_head, respond, target, url};
 use crate::serve_each;
 
 /// The content type of every response, as the registry sends it.
@@ -159,7 +159,7 @@ impl State {
         };
         lock(&self.requests).push(RegistryRequest {
             target,
-            authorization: authorization(&request),
+            authorization: header_values(&request, "authorization"),
         });
         let (status, body) = self.answer(&path);
         // The client reads the status code alone, so the reason is left empty.
@@ -201,17 +201,6 @@ impl State {
         }
         answer
     }
-}
-
-/// The value of each `Authorization` header in `request`, whatever its case.
-fn authorization(request: &[u8]) -> Vec<String> {
-    String::from_utf8_lossy(request)
-        .lines()
-        .skip(1)
-        .filter_map(|line| line.split_once(':'))
-        .filter(|(name, _)| name.trim().eq_ignore_ascii_case("authorization"))
-        .map(|(_, value)| value.trim().to_owned())
-        .collect()
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

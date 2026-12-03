@@ -119,6 +119,19 @@ the key, and add the reason for the bound after it, so the refusal reads
 Send a client identity that names Spate, as a default the passthrough can
 replace.
 
+An HTTP client names the crate and its version in its user agent. Where the
+client takes the whole header, send `<crate>/<version>`, such as
+`spate-s3/0.5.0`. Build it from your crate's own manifest with
+`concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"))`, so the
+version stays the one the crate ships.
+
+Some client libraries build the header themselves and take only part of it.
+An AWS SDK app name refuses `/`, and the ClickHouse client appends its own
+product token. With such a library, put the crate and its version in the part
+it takes. A Kafka client sends a `client.id` of
+`spate-<section>-<role>` instead, such as `spate-sink-probe`, so broker logs
+and metrics name each client a section builds.
+
 ## Logs
 
 Route the library's log callback to `tracing`. The subscriber that

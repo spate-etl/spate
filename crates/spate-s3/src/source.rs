@@ -25,7 +25,7 @@ use futures_util::FutureExt as _;
 use object_store::aws::{AmazonS3, AmazonS3Builder, AmazonS3ConfigKey};
 use object_store::{ClientConfigKey, ObjectStore, ObjectStoreScheme};
 use spate_core::clock::tokio::{SharedClock, SystemClock};
-use spate_core::config::{ComponentConfig, ConfigError, FeedSection};
+use spate_core::config::{ComponentConfig, ConfigError, FeedSection, redact};
 use spate_core::error::SourceError;
 use spate_core::feed::{DEFAULT_ATTEMPT_CAP, DepthOf, Feed, FeedOrigin, memory};
 use spate_core::framing::{FramingContract, RecordFramer};
@@ -43,6 +43,9 @@ use url::Url;
 /// unit is acknowledged without one, when the `feed:` section sets no
 /// `attempt_cap`. The SQS feed refuses that key, so it always uses this.
 pub(crate) const DEFAULT_RE_ENQUEUE_CAP: u32 = DEFAULT_ATTEMPT_CAP.get();
+
+/// The `User-Agent` the S3 client sends unless `store` sets `user_agent`.
+const USER_AGENT: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"));
 
 /// Where the source is in its lifecycle.
 enum State {
@@ -100,7 +103,7 @@ pub struct S3Source {
 impl std::fmt::Debug for S3Source {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("S3Source")
-            .field("url", &self.config.url)
+            .field("url", &redact::url(&self.config.url))
             .field("opened", &!matches!(self.state, State::Created))
             .finish()
     }
@@ -461,8 +464,9 @@ impl S3Source {
             // Injected store: the URL still names the listing prefix, and the
             // bucket for notifications is its host under `s3` or `s3a`.
             Some(store) => {
-                let (_, path) = ObjectStoreScheme::parse(&url)
-                    .map_err(|e| SourceError::fatal(format!("parsing {}: {e}", self.config.url)))?;
+                let (_, path) = ObjectStoreScheme::parse(&url).map_err(|e| {
+                    SourceError::fatal(format!("parsing {}: {e}", redact::url(&self.config.url)))
+                })?;
                 let bucket = matches!(url.scheme(), "s3" | "s3a")
                     .then(|| url.host_str().map(str::to_owned))
                     .flatten();
@@ -472,7 +476,7 @@ impl S3Source {
                 (store, path, None, bucket, resumable)
             }
             None => {
-                let built = store_named(&url, &self.config, &self.config.url)?;
+                let built = store_named(&url, &self.config, redact::url(&self.config.url))?;
                 (
                     Arc::from(built.store),
                     built.prefix,
@@ -510,7 +514,7 @@ impl S3Source {
                  location's store is built from it"
             )));
         }
-        let options = apply_options(AmazonS3Builder::from_env(), &self.config.store);
+        let options = layered(&self.config.store);
         let virtual_hosted = flag_set(&options, AmazonS3ConfigKey::VirtualHostedStyleRequest);
         let endpoint = [AmazonS3ConfigKey::Endpoint, AmazonS3ConfigKey::S3Endpoint]
             .iter()
@@ -910,7 +914,8 @@ fn units_held(
 }
 
 fn parse(url: &str) -> Result<Url, SourceError> {
-    Url::parse(url).map_err(|e| SourceError::fatal(format!("invalid URL {url}")).with_source(e))
+    Url::parse(url)
+        .map_err(|e| SourceError::fatal(format!("invalid URL {}", redact::url(url))).with_source(e))
 }
 
 fn opts(map: &std::collections::BTreeMap<String, String>) -> Vec<(String, String)> {
@@ -969,6 +974,10 @@ fn build_store(
     // `file://`, for infrastructure-free runs and tests, keeps the stock
     // behavior.
     if !matches!(scheme, ObjectStoreScheme::AmazonS3) {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "builds only a store other than S3, from its URL and `store` options"
+        )]
         let (store, prefix) =
             object_store::parse_url_opts(url, opts(options)).map_err(|e| e.to_string())?;
         return Ok(BuiltStore {
@@ -981,12 +990,8 @@ fn build_store(
             resumable: false,
         });
     }
-    // Harden the HTTP client (idle-connection recycling, explicit timeouts)
-    // before overlaying the operator's `store` options, so the passthrough
-    // still wins; see `harden_client_defaults`.
-    let builder = harden_client_defaults(AmazonS3Builder::from_env().with_url(url.as_str()));
+    let builder = layered(options).with_url(url.as_str());
     let unaddressable = UnaddressableKeys::default();
-    let builder = apply_options(builder, options);
     // `object_store` sends no `start-after` to an S3 directory bucket. It
     // lists the whole prefix and skips the keys at or before the offset,
     // and a directory bucket does not list in key order.
@@ -1162,11 +1167,24 @@ struct BuiltStore {
     resumable: bool,
 }
 
-/// Conservative HTTP-client defaults for the S3 backend, applied *before* the
-/// operator's `store` passthrough so the passthrough still overrides them (and
-/// so unrelated client options seeded from the environment, such as
-/// `allow_http` or a proxy, are left untouched, unlike a wholesale
-/// `with_client_options`).
+/// The S3 builder's settings in ADR-0088's order: the `AWS_` environment,
+/// then [`harden_client_defaults`], then the `store` passthrough `options`.
+/// Every S3 store that sends requests starts here.
+fn layered(options: &std::collections::BTreeMap<String, String>) -> AmazonS3Builder {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the one place an S3 store's settings start"
+    )]
+    let env = AmazonS3Builder::from_env();
+    apply_options(harden_client_defaults(env), options)
+}
+
+/// Conservative HTTP-client defaults for the S3 backend, applied over the
+/// environment and under the operator's `store` passthrough. Each replaces
+/// the same key read from the environment (`AWS_CONNECT_TIMEOUT`,
+/// `AWS_READ_TIMEOUT`, `AWS_POOL_IDLE_TIMEOUT`, `AWS_USER_AGENT`), and a
+/// `store` key replaces it. Client options these leave unset, such as
+/// `allow_http` or a proxy, keep their environment value.
 ///
 /// `pool_idle_timeout` matters most: object_store leaves it unset, so a lane
 /// can pull a connection the server (or an intermediary) has already
@@ -1177,9 +1195,14 @@ struct BuiltStore {
 /// body read; `connect_timeout` pins object_store's own 5s default explicitly.
 /// The overall request `timeout` keeps object_store's 30s default: bounded
 /// ranged GETs (see [`fetch`](crate::fetch)) each complete at network speed,
-/// well inside it.
+/// well inside it. `user_agent` names the crate and its version, so a store's
+/// access logs tell Spate's requests apart.
 fn harden_client_defaults(builder: AmazonS3Builder) -> AmazonS3Builder {
     builder
+        .with_config(
+            AmazonS3ConfigKey::Client(ClientConfigKey::UserAgent),
+            USER_AGENT,
+        )
         .with_config(
             AmazonS3ConfigKey::Client(ClientConfigKey::ConnectTimeout),
             "5s",
@@ -1315,9 +1338,7 @@ mod tests {
     /// adds a root.
     #[test]
     fn a_store_needs_a_root_only_when_it_verifies_against_the_system() {
-        let needs = |pairs: &[(&str, &str)]| {
-            needs_root(&apply_options(AmazonS3Builder::new(), &map(pairs)))
-        };
+        let needs = |pairs: &[(&str, &str)]| needs_root(&apply_options(bare(), &map(pairs)));
         assert!(needs(&[]));
         assert!(!needs(&[("endpoint", "http://127.0.0.1:9000")]));
         assert!(!needs(&[("allow_invalid_certificates", "true")]));
@@ -1407,9 +1428,7 @@ mod tests {
     /// `endpoint`, and AWS's `https://` with neither.
     #[test]
     fn the_store_is_called_over_the_scheme_its_endpoint_names() {
-        let https = |pairs: &[(&str, &str)]| {
-            calls_https(&apply_options(AmazonS3Builder::new(), &map(pairs)))
-        };
+        let https = |pairs: &[(&str, &str)]| calls_https(&apply_options(bare(), &map(pairs)));
         assert!(https(&[]));
         assert!(https(&[("endpoint", "https://s3.example")]));
         assert!(!https(&[("endpoint", "http://s3.example")]));
@@ -1558,6 +1577,26 @@ mod tests {
         assert!(!rejected(&url, roots, true).await);
     }
 
+    /// A builder with nothing seeded, for checks on the settings alone.
+    fn bare() -> AmazonS3Builder {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a builder whose settings a test reads, never built"
+        )]
+        AmazonS3Builder::new()
+    }
+
+    /// The listing prefix `object_store`'s own URL parser gives `url`.
+    fn stock_prefix(url: &Url) -> object_store::path::Path {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the stock parser, as the reference `build_store`'s prefix must match"
+        )]
+        let (_, prefix) =
+            object_store::parse_url_opts(url, std::iter::empty::<(String, String)>()).unwrap();
+        prefix
+    }
+
     fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         pairs
             .iter()
@@ -1568,7 +1607,7 @@ mod tests {
     #[test]
     fn apply_options_overrides_env_seeded_values() {
         // A builder already seeded from the environment (as `from_env` would).
-        let seeded = AmazonS3Builder::new()
+        let seeded = bare()
             .with_config(AmazonS3ConfigKey::Region, "env-region")
             .with_config(AmazonS3ConfigKey::Endpoint, "http://env-endpoint");
         let b = apply_options(seeded, &map(&[("aws_region", "opt-region")]));
@@ -1590,7 +1629,7 @@ mod tests {
         const TOKEN: &str =
             "/var/run/secrets/pods.eks.amazonaws.com/serviceaccount/eks-pod-identity-token";
         let b = apply_options(
-            AmazonS3Builder::new(),
+            bare(),
             &map(&[
                 ("aws_container_credentials_full_uri", URI),
                 ("aws_container_authorization_token_file", TOKEN),
@@ -1714,7 +1753,7 @@ mod tests {
     #[test]
     fn apply_options_applies_upper_case_keys() {
         let b = apply_options(
-            AmazonS3Builder::new(),
+            bare(),
             &map(&[("AWS_ENDPOINT_URL", "http://127.0.0.1:9000")]),
         );
         assert_eq!(
@@ -1729,8 +1768,7 @@ mod tests {
     fn build_store_s3_prefix_matches_parse_url_opts() {
         let url = Url::parse("s3://bucket/exports/2026/").unwrap();
         let got = build(&url, &BTreeMap::new()).unwrap().prefix;
-        let (_, want) =
-            object_store::parse_url_opts(&url, std::iter::empty::<(String, String)>()).unwrap();
+        let want = stock_prefix(&url);
         assert_eq!(got, want);
     }
 
@@ -1785,7 +1823,7 @@ mod tests {
     #[test]
     fn hardened_client_defaults_are_set_and_overridable() {
         let idle = AmazonS3ConfigKey::Client(ClientConfigKey::PoolIdleTimeout);
-        let b = harden_client_defaults(AmazonS3Builder::new());
+        let b = harden_client_defaults(bare());
         assert_eq!(
             b.get_config_value(&idle).as_deref(),
             Some("30s"),
@@ -1794,7 +1832,7 @@ mod tests {
         );
         // The operator's `store` passthrough still wins over the hardened value.
         let overridden = apply_options(
-            harden_client_defaults(AmazonS3Builder::new()),
+            harden_client_defaults(bare()),
             &map(&[("pool_idle_timeout", "5s")]),
         );
         assert_eq!(
@@ -1809,8 +1847,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let url = Url::from_directory_path(dir.path()).unwrap();
         let got = build(&url, &BTreeMap::new()).unwrap().prefix;
-        let (_, want) =
-            object_store::parse_url_opts(&url, std::iter::empty::<(String, String)>()).unwrap();
+        let want = stock_prefix(&url);
         assert_eq!(got, want, "file:// delegates to parse_url_opts unchanged");
     }
 
@@ -1860,6 +1897,90 @@ mod tests {
         assert!(
             err.contains("403") && err.contains("s3:ListBucket"),
             "{err}"
+        );
+    }
+
+    /// Pins that `Debug` redacts the source URL's fragment, which validation
+    /// lets through.
+    #[test]
+    fn debug_redacts_the_source_url() {
+        let (source, _rt) = fed_source("url: \"s3://bucket/p/#hunter2\"\n");
+        assert_eq!(
+            format!("{source:?}"),
+            r#"S3Source { url: "s3://bucket/p/#<redacted>", opened: false }"#
+        );
+    }
+
+    /// Pins that each request names the crate and its version in
+    /// `User-Agent`, and that `store: user_agent` replaces it.
+    #[tokio::test]
+    async fn requests_name_the_crate_in_their_user_agent() {
+        let crate_agent = format!("spate-s3/{}", env!("CARGO_PKG_VERSION"));
+        for (set, want) in [(None, crate_agent.as_str()), (Some("ops/1"), "ops/1")] {
+            let (endpoint, heads) = crate::test_servers::recording_reply_server(
+                "403 Forbidden",
+                crate::test_servers::ACCESS_DENIED,
+            );
+            // Both endpoint keys, so an `AWS_ENDPOINT_URL_S3` the test
+            // process inherits cannot send the request elsewhere.
+            let mut options = map(&[
+                ("endpoint", &endpoint),
+                ("aws_endpoint_url_s3", &endpoint),
+                ("allow_http", "true"),
+                ("region", "us-east-1"),
+                ("access_key_id", "AKIDTEST"),
+                ("secret_access_key", "secret"),
+            ]);
+            options.extend(set.map(|agent| ("user_agent".to_owned(), agent.to_owned())));
+            let built = build(&Url::parse("s3://b/p/").unwrap(), &options).unwrap();
+            let _ = built.store.list_with_delimiter(None).await;
+            let agents: std::collections::BTreeSet<String> =
+                heads.header("user-agent").into_iter().collect();
+            assert_eq!(agents, [want.to_owned()].into(), "{set:?}");
+        }
+    }
+
+    /// Pins ADR-0088's order: the environment, then the client defaults,
+    /// then `store`. Runs in a child process, which sets the environment.
+    #[test]
+    fn the_defaults_replace_the_environment_and_store_replaces_them() {
+        const NAME: &str =
+            "source::tests::the_defaults_replace_the_environment_and_store_replaces_them";
+        const ENV: [(&str, &str); 5] = [
+            ("AWS_REGION", "env-region"),
+            ("AWS_CONNECT_TIMEOUT", "99s"),
+            ("AWS_READ_TIMEOUT", "99s"),
+            ("AWS_POOL_IDLE_TIMEOUT", "99s"),
+            ("AWS_USER_AGENT", "env/1"),
+        ];
+        if std::env::var("AWS_USER_AGENT").as_deref() != Ok("env/1") {
+            spate_test_support::run_in_child(NAME, |child| child.envs(ENV));
+            return;
+        }
+        let read = |b: &AmazonS3Builder| {
+            [
+                AmazonS3ConfigKey::Region,
+                AmazonS3ConfigKey::Client(ClientConfigKey::ConnectTimeout),
+                AmazonS3ConfigKey::Client(ClientConfigKey::ReadTimeout),
+                AmazonS3ConfigKey::Client(ClientConfigKey::PoolIdleTimeout),
+                AmazonS3ConfigKey::Client(ClientConfigKey::UserAgent),
+            ]
+            .map(|key| b.get_config_value(&key).unwrap_or_default())
+        };
+        let crate_agent = format!("spate-s3/{}", env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            read(&layered(&BTreeMap::new())),
+            ["env-region", "5s", "30s", "30s", crate_agent.as_str()].map(str::to_owned)
+        );
+        let store = map(&[
+            ("connect_timeout", "1s"),
+            ("read_timeout", "2s"),
+            ("pool_idle_timeout", "3s"),
+            ("user_agent", "ops/1"),
+        ]);
+        assert_eq!(
+            read(&layered(&store)),
+            ["env-region", "1s", "2s", "3s", "ops/1"].map(str::to_owned)
         );
     }
 
@@ -2058,6 +2179,17 @@ mod tests {
             "{err}"
         );
         assert!(err.reason().contains("nope"), "{err}");
+
+        // Validation leaves a fragment in the URL, and the error redacts it.
+        let (mut source, _rt) = fed_source(
+            "url: \"s3://bucket/p/#hunter2\"\nstore:\n  aws_checksum_algorithm: \"nope\"\n",
+        );
+        let err = source.open(ctx()).unwrap_err();
+        assert!(
+            err.reason()
+                .starts_with("building the object store for s3://bucket/p/#<redacted>: "),
+            "{err}"
+        );
 
         let (source, _rt) = source_with_store("  aws_checksum_algorithm: \"nope\"\n");
         let location = source.parse_location("s3://ops/jobs/a/").unwrap();

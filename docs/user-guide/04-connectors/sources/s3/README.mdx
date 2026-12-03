@@ -147,6 +147,23 @@ any spelling of either key, because the client builds each request URI from it.
 So does one carrying userinfo, because the client never reads it and its errors
 quote each request URI.
 
+The source sets these client options of its own between the environment and
+`store`:
+
+| Option | Value |
+|---|---|
+| `connect_timeout` | `5s` |
+| `read_timeout` | `30s` |
+| `pool_idle_timeout` | `30s` |
+| `user_agent` | `spate-s3/<version>` |
+
+Each of these replaces the same option read from the environment, so
+`AWS_CONNECT_TIMEOUT`, `AWS_READ_TIMEOUT`, `AWS_POOL_IDLE_TIMEOUT` and
+`AWS_USER_AGENT` have no effect. Set the option under `store` to change it.
+
+The source does not set the overall request `timeout`. It is `object_store`'s
+default of 30 seconds unless `store` or `AWS_TIMEOUT` sets it.
+
 Bucket keys are **rejected at load time with an explanation**. The client is
 built from `url`, so a passthrough bucket could never take effect. Rejecting it
 keeps the configuration honest instead of leaving two sources of truth to

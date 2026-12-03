@@ -314,6 +314,10 @@ impl S3Store {
     /// with [`ACCESS_KEY`] and [`SECRET_KEY`] over plain HTTP.
     #[must_use]
     pub fn client_builder(&self, bucket: &str) -> AmazonS3Builder {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the container suites' own client, which stages and reads test objects"
+        )]
         AmazonS3Builder::new()
             .with_endpoint(self.endpoint())
             .with_allow_http(true)

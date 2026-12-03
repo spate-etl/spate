@@ -154,6 +154,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // The stand-in for the bucket's notification configuration.
     let bucket = std::env::var("S3_BUCKET")?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the example writes its objects with a client of its own"
+    )]
     let store = AmazonS3Builder::from_env()
         .with_bucket_name(&bucket)
         .build()?;

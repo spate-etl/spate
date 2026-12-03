@@ -119,6 +119,13 @@ the key, and add the reason for the bound after it, so the refusal reads
 Send a client identity that names Spate, as a default the passthrough can
 replace.
 
+An HTTP client sends `<crate>/<version>` as its user agent, such as
+`spate-s3/0.5.0`. Build it from your crate's own manifest with
+`concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"))`, so the
+version stays the one the crate ships. A Kafka client sends a `client.id` of
+`spate-<section>-<role>` instead, such as `spate-sink-probe`, so broker logs
+and metrics name each client a section builds.
+
 ## Logs
 
 Route the library's log callback to `tracing`. The subscriber that

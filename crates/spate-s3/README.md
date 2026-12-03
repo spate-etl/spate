@@ -50,7 +50,9 @@ their defaults.
   lists the forms it parses.
 - `compression: auto` decides per object by extension. `.gz` and `.gzip` are
   gzip, `.zst` and `.zstd` are zstd, and any other key is read uncompressed.
-- `store` options apply on top of the AWS environment variables. A bucket key
+- `store` options apply on top of the AWS environment variables and of the
+  source's own client defaults: the connect, read and pool-idle timeouts and a
+  `spate-s3/<version>` user agent. A bucket key
   fails at load, because the bucket comes from `url`. Under an S3 URL, a key
   that is not an `object_store` S3 option fails at load too.
 - `tls.root_ca` names a PEM bundle the client trusts in addition to the system
@@ -175,7 +177,8 @@ pages cover the framework's side.
 - **Credentials come from environment variables.** For `s3://`, the client reads
   the standard AWS variables. They cover EKS Pod Identity, IRSA, ECS task roles
   and EC2 instance metadata. It reads no profile file and no SSO cache. The
-  config's `Debug` output does not print `store` values. See
+  config's `Debug` output does not print `store` values, and it prints the
+  `url` with its userinfo, query and fragment redacted. See
   [Security](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3#security-credentials-and-region).
 - **A listing and a notification for one object read it twice.** Their units
   carry different ids, and the source reads each unit in full. A bucket that

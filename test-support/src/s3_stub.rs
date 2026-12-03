@@ -19,12 +19,20 @@ const NO_SUCH_KEY: &str = "<Error><Code>NoSuchKey</Code></Error>";
 
 /// Answers every request with `status_line`, such as `403 Forbidden`, and
 /// `body` as XML, then closes the connection.
+///
+/// # Panics
+///
+/// Panics when no local port can be bound.
 pub fn reply_server(status_line: &'static str, body: impl Into<String>) -> String {
     recording_reply_server(status_line, body).0
 }
 
 /// [`reply_server`], with the head of each request it answers kept in
 /// order.
+///
+/// # Panics
+///
+/// Panics when no local port can be bound.
 pub fn recording_reply_server(
     status_line: &'static str,
     body: impl Into<String>,

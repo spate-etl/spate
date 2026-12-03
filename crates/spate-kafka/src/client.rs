@@ -26,7 +26,7 @@ use rdkafka::topic_partition_list::TopicPartitionListElem;
 use rdkafka::types::RDKafkaRespErr;
 use rdkafka::util::IntoOpaque;
 use rdkafka::{ClientConfig, Offset, TopicPartitionList};
-use spate_core::clock::SystemClock;
+use spate_core::clock::{Clock as _, SystemClock};
 use spate_core::config::{Denylist, DurationBounds, ReservedKeyError, check_duration, redact};
 use spate_core::hash::FastSet;
 use spate_core::task::spawn_thread;
@@ -35,7 +35,7 @@ use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::fmt;
 use std::ops::Deref;
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// How long dropping a client may hold the thread that drops it.
@@ -50,7 +50,9 @@ pub(crate) const CLOSE_WAIT: Duration = Duration::from_secs(10);
 /// with the process.
 pub(crate) fn close_in_background<T: Send + 'static>(clients: T, wait: Duration) -> bool {
     match spawn_thread("spate-kafka-close", move || drop(clients)) {
-        Ok(thread) => thread.join_by(SystemClock.now() + wait, &SystemClock).is_some(),
+        Ok(thread) => thread
+            .join_by(SystemClock.now() + wait, &SystemClock)
+            .is_some(),
         // The refused closure, and the clients in it, dropped here.
         Err(e) => {
             tracing::warn!(error = %e, "could not start the clients' close");
@@ -1014,6 +1016,7 @@ mod tests {
     use rdkafka::consumer::BaseConsumer;
     use rdkafka::producer::BaseProducer;
     use spate_core::config::ConfigError;
+    use std::sync::mpsc;
 
     /// An assignment passes when each element is a distinct partition,
     /// numbered from zero, of one of the topics, the same partition number on

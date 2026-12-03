@@ -142,6 +142,10 @@ records as a whole arrive in no fixed order.
 field: `region`, `endpoint`, static credentials, `allow_http`, timeouts. Its
 values are applied **on top of the environment** when the client is built from
 `url`, so anything set here overrides what the environment resolved.
+An `endpoint` or `aws_endpoint_url_s3` that is not a URL fails at load, under
+any spelling of either key, because the client builds each request URI from it.
+So does one carrying userinfo, because the client never reads it and its errors
+quote each request URI.
 
 The source sets four client options of its own between the environment and
 `store`:
@@ -151,17 +155,13 @@ The source sets four client options of its own between the environment and
 | `connect_timeout` | `5s` |
 | `read_timeout` | `30s` |
 | `pool_idle_timeout` | `30s` |
-| `user_agent` | `spate-s3/<version>`, the crate's version |
+| `user_agent` | `spate-s3/<version>` |
 
 Each of these replaces the same option read from the environment, so
 `AWS_CONNECT_TIMEOUT`, `AWS_READ_TIMEOUT`, `AWS_POOL_IDLE_TIMEOUT` and
 `AWS_USER_AGENT` have no effect. Set the option under `store` to change it. The
 overall request `timeout` is not set by the source and keeps `object_store`'s
 default of 30 seconds.
-An `endpoint` or `aws_endpoint_url_s3` that is not a URL fails at load, under
-any spelling of either key, because the client builds each request URI from it.
-So does one carrying userinfo, because the client never reads it and its errors
-quote each request URI.
 
 Bucket keys are **rejected at load time with an explanation**. The client is
 built from `url`, so a passthrough bucket could never take effect. Rejecting it

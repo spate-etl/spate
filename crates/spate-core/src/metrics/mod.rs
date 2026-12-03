@@ -33,6 +33,11 @@
 //! counts, but publishes no gauge, so the owner's readings stand. The pipeline
 //! builder and runtime take the fallible constructors (`try_new`) and refuse
 //! to start on a collision; direct construction (`new`) logs and shadows.
+//! A connector or pipeline author claims a single gauge the same way, through
+//! [`Meter::try_claim_gauge`] or [`Meter::claim_gauge_or_shadow`], and holds
+//! the claim in the returned [`ClaimedGauge`]. A collision inside the
+//! `attach_metrics` hook of a pipeline's source, feed or sink also refuses the
+//! build or the start.
 //! [The metrics reference] carries the same contract under Series ownership,
 //! alongside which series each stage publishes.
 //!
@@ -75,11 +80,12 @@ pub(crate) use feed::FeedMetrics;
 #[cfg(not(loom))]
 pub use feed::FeedOp;
 pub use labels::ComponentLabels;
-pub use meter::Meter;
+pub use meter::{ClaimedGauge, Meter};
 // Role is derived by the runtime/builder from wiring position, never named by
 // connectors. Crate-internal only (see `Meter::for_component`).
 pub(crate) use meter::MetricRole;
 pub use operator::OperatorMetrics;
+pub(crate) use ownership::refusing_shadows;
 pub use pipeline::{PipelineMetrics, PipelineState};
 // The runtime owns the only instance and the sampler that feeds it.
 pub(crate) use pipeline::{IoBusySampler, IoRuntimeMetrics, busy_reading as io_busy_reading};
@@ -173,14 +179,17 @@ pub enum MetricsError {
     /// The exporter rejected its configuration.
     #[error("failed to build the metrics exporter: {0}")]
     Build(String),
-    /// Another live handle set already owns this gauge series (two pipelines,
-    /// or two components sharing a name, in one process). Gauge series cannot
-    /// be shared, so `Pipeline` assembly and `PipelineRuntime::run` stop on
-    /// it: two live owners would overwrite each other's readings. A pipeline
-    /// rebuilt *sequentially* is fine: drop the old one first.
+    /// Another live owner already holds this gauge series: two pipelines, two
+    /// components sharing a name, or two `Meter` namespaces spelling one gauge
+    /// name, in one process. Gauge series cannot be shared, so `Pipeline`
+    /// assembly and `PipelineRuntime::run` stop on it, and
+    /// [`Meter::try_claim_gauge`] returns it to its caller: two live owners
+    /// would overwrite each other's readings. A pipeline rebuilt
+    /// *sequentially* is fine: drop the old one first.
     #[error(
         "metric series {0} already has a live owner in this process; \
-         gauge series cannot be shared (rename the component or the pipeline)"
+         gauge series cannot be shared (rename the component, the pipeline or \
+         the gauge)"
     )]
     DuplicateSeries(String),
 }
@@ -1191,6 +1200,211 @@ mod tests {
                 .expect("prometheus still reusable")
                 .render()
                 .contains("spate_pipeline_info")
+        );
+    }
+
+    /// A `Meter` scope for one claimed-gauge test, under a two-segment
+    /// namespace like the `<component_type>_<role>` scope the runtime mints.
+    fn claim_scope(component: &str) -> Meter {
+        Meter::new("orders", component.to_owned(), "kafka").with_namespace("conn_role")
+    }
+
+    #[test]
+    fn a_second_live_claim_on_a_gauge_is_refused() {
+        let recorder = configured_builder().expect("buckets").build_recorder();
+        let handle = recorder.handle();
+        metrics::with_local_recorder(&recorder, || {
+            let meter = claim_scope("claim_refused");
+            let owner = meter.try_claim_gauge("depth", &[]).expect("free series");
+            owner.set(5.0);
+            assert_eq!(gauge_value(&handle.render(), "spate_conn_role_depth"), 5.0);
+            assert!(matches!(
+                meter.try_claim_gauge("depth", &[]),
+                Err(MetricsError::DuplicateSeries(_))
+            ));
+        });
+    }
+
+    /// Both gauges come through the infallible path, so the owner's claim is
+    /// taken there too.
+    #[test]
+    fn a_shadow_gauge_cannot_overwrite_its_owner() {
+        let recorder = configured_builder().expect("buckets").build_recorder();
+        let handle = recorder.handle();
+        metrics::with_local_recorder(&recorder, || {
+            let meter = claim_scope("claim_shadowed");
+            let owner = meter.claim_gauge_or_shadow("depth", &[]);
+            owner.set(5.0);
+            owner.increment(2.0);
+            let shadow = meter.claim_gauge_or_shadow("depth", &[]);
+            shadow.set(9.0);
+            shadow.increment(1.0);
+            assert_eq!(gauge_value(&handle.render(), "spate_conn_role_depth"), 7.0);
+        });
+    }
+
+    /// A pipeline rebuilt sequentially in one process re-claims its gauges.
+    #[test]
+    fn dropping_a_claimed_gauge_frees_its_series() {
+        let meter = claim_scope("claim_dropped");
+        let owner = meter.try_claim_gauge("depth", &[]).expect("free series");
+        assert!(meter.try_claim_gauge("depth", &[]).is_err());
+        drop(owner);
+        meter
+            .try_claim_gauge("depth", &[])
+            .expect("the drop freed the series");
+    }
+
+    #[test]
+    fn gauge_claims_separate_by_every_key_part() {
+        type Extras = Vec<(&'static str, SharedString)>;
+        let extra = |tier: &'static str, zone: &'static str| -> Extras {
+            vec![("tier", tier.into()), ("zone", zone.into())]
+        };
+        let base = claim_scope("claim_parts");
+        let _held = base
+            .try_claim_gauge("depth", &extra("x", "a"))
+            .expect("free series");
+        let other_type = Meter::new("orders", "claim_parts", "json").with_namespace("conn_role");
+        let other_pipeline =
+            Meter::new("payments", "claim_parts", "kafka").with_namespace("conn_role");
+        let cases: Vec<(&str, Meter, &str, Extras)> = vec![
+            ("pipeline", other_pipeline, "depth", extra("x", "a")),
+            (
+                "component",
+                claim_scope("claim_parts_other"),
+                "depth",
+                extra("x", "a"),
+            ),
+            ("component_type", other_type, "depth", extra("x", "a")),
+            (
+                "gauge name",
+                claim_scope("claim_parts"),
+                "size",
+                extra("x", "a"),
+            ),
+            (
+                "extra label key",
+                claim_scope("claim_parts"),
+                "depth",
+                vec![("tier", "x".into()), ("region", "a".into())],
+            ),
+            (
+                "first extra value",
+                claim_scope("claim_parts"),
+                "depth",
+                extra("y", "a"),
+            ),
+            (
+                "second extra value",
+                claim_scope("claim_parts"),
+                "depth",
+                extra("x", "b"),
+            ),
+            (
+                "number of extras",
+                claim_scope("claim_parts"),
+                "depth",
+                vec![("tier", "x".into())],
+            ),
+        ];
+        for (part, meter, name, labels) in cases {
+            assert!(
+                meter.try_claim_gauge(name, &labels).is_ok(),
+                "a different {part} is a different series and must claim"
+            );
+        }
+    }
+
+    /// The facade treats labels in any order as one series.
+    #[test]
+    fn extra_label_order_does_not_split_a_claim() {
+        let meter = claim_scope("claim_order");
+        let _held = meter
+            .try_claim_gauge("depth", &[("tier", "x".into()), ("zone", "a".into())])
+            .expect("free series");
+        assert!(matches!(
+            meter.try_claim_gauge("depth", &[("zone", "a".into()), ("tier", "x".into())]),
+            Err(MetricsError::DuplicateSeries(_))
+        ));
+    }
+
+    /// `conn_role` with `depth` and `conn` with `role_depth` are both
+    /// `spate_conn_role_depth`.
+    #[test]
+    fn two_namespaces_spelling_one_series_share_a_claim() {
+        let _held = claim_scope("claim_spelling")
+            .try_claim_gauge("depth", &[])
+            .expect("free series");
+        let other = Meter::new("orders", "claim_spelling", "kafka").with_namespace("conn");
+        assert!(matches!(
+            other.try_claim_gauge("role_depth", &[]),
+            Err(MetricsError::DuplicateSeries(_))
+        ));
+    }
+
+    /// Pins existing behaviour: a gauge key and a handle-set key on equal
+    /// labels never meet.
+    #[test]
+    fn a_gauge_claim_does_not_collide_with_a_stage_claim() {
+        let _stage = SourceMetrics::try_new(&labels("claim_vs_stage")).expect("free series");
+        claim_scope("claim_vs_stage")
+            .try_claim_gauge("depth", &[])
+            .expect("a gauge claim beside a stage claim");
+    }
+
+    #[test]
+    fn a_shadowed_gauge_claim_logs_its_series() {
+        let lines = spate_test::capture_logs(tracing::Level::ERROR, || {
+            let meter = claim_scope("claim_logged");
+            let _owner = meter.claim_gauge_or_shadow("depth", &[]);
+            let _shadow = meter.claim_gauge_or_shadow("depth", &[]);
+        });
+        let series = "series=spate_conn_role_depth_|orders|claim_logged|kafka|[]";
+        let reported: Vec<&String> = lines.iter().filter(|l| l.contains(series)).collect();
+        assert_eq!(reported.len(), 1, "{}", lines.join("\n"));
+    }
+
+    #[test]
+    fn a_refusing_scope_reports_a_shadowed_gauge_claim() {
+        let meter = claim_scope("claim_scope_refused");
+        let _owner = meter.claim_gauge_or_shadow("depth", &[]);
+        let refused = refusing_shadows(|| meter.claim_gauge_or_shadow("depth", &[]));
+        let Err(MetricsError::DuplicateSeries(key)) = refused else {
+            panic!("expected a duplicate series, got {refused:?}");
+        };
+        assert_eq!(
+            key,
+            "spate_conn_role_depth_|orders|claim_scope_refused|kafka|[]"
+        );
+    }
+
+    /// A shadow taken outside any scope, or inside an inner one, does not
+    /// fail a scope that took none itself.
+    #[test]
+    fn a_refusing_scope_sees_only_its_own_shadows() {
+        let meter = claim_scope("claim_scope_nested");
+        let _owner = meter.claim_gauge_or_shadow("depth", &[]);
+        let _outside = meter.claim_gauge_or_shadow("depth", &[]);
+        let outer = refusing_shadows(|| {
+            let inner = refusing_shadows(|| meter.claim_gauge_or_shadow("depth", &[]));
+            assert!(inner.is_err(), "the inner scope took the shadow");
+        });
+        assert!(outer.is_ok(), "{outer:?}");
+    }
+
+    /// An inner scope that took no shadow leaves the outer scope's earlier one.
+    #[test]
+    fn an_inner_refusing_scope_keeps_the_outer_scopes_shadow() {
+        let meter = claim_scope("claim_scope_outer");
+        let _owner = meter.claim_gauge_or_shadow("depth", &[]);
+        let outer = refusing_shadows(|| {
+            let _shadow = meter.claim_gauge_or_shadow("depth", &[]);
+            refusing_shadows(|| ()).expect("the inner scope took no shadow");
+        });
+        assert!(
+            matches!(outer, Err(MetricsError::DuplicateSeries(_))),
+            "{outer:?}"
         );
     }
 }

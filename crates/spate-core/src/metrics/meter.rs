@@ -56,7 +56,11 @@
 //!
 //! [the metrics reference]: https://spate.kainth.dev/docs/METRICS
 
-use super::labels::{ComponentLabels, NamespaceRejection, classify_namespace, validate_namespace};
+use super::MetricsError;
+use super::labels::{
+    ComponentLabels, NamespaceRejection, OwnedGauge, classify_namespace, validate_namespace,
+};
+use super::ownership::{SeriesClaim, gauge_key, note_shadowed};
 use metrics::{Counter, Gauge, Histogram, SharedString};
 
 // Declares each role with its segment once, and builds `MetricRole::SEGMENTS`
@@ -98,9 +102,10 @@ metric_roles! {
 /// An instrumentation scope: one component's three standard labels plus an
 /// `spate_<namespace>_` name prefix applied to every metric it mints.
 ///
-/// Cheap to clone; the handles it mints are the `metrics` facade's own
-/// `Arc`-backed handles, safe to clone across pipeline threads. Every clone
-/// feeds the same series.
+/// Cheap to clone. The counters, gauges and histograms it mints are the
+/// `metrics` facade's own `Arc`-backed handles, safe to clone across pipeline
+/// threads, and every clone feeds the same series. A [`ClaimedGauge`] is the
+/// exception: it holds its series' claim and is not `Clone`.
 ///
 /// ```
 /// use spate_core::metrics::Meter;
@@ -270,6 +275,11 @@ impl Meter {
     /// Resolve a gauge under this scope (local name, auto-prefixed).
     /// Build-time only. Name it by [the naming rules](https://spate.kainth.dev/docs/user-guide/extending/instrumenting-connectors#contracts).
     ///
+    /// The gauge holds no claim on its series, so a second handle on the same
+    /// series writes over it. Take [`try_claim_gauge`](Self::try_claim_gauge)
+    /// or [`claim_gauge_or_shadow`](Self::claim_gauge_or_shadow) when another
+    /// live instance could resolve the same series.
+    ///
     /// # Panics
     ///
     /// Panics if `name` starts with `spate_`, or if its first `_`-separated
@@ -279,6 +289,89 @@ impl Meter {
     /// or repeats a key.
     pub fn gauge(&self, name: &str, extra: &[(&'static str, SharedString)]) -> Gauge {
         self.labels.register_gauge(self.qualify(name), extra)
+    }
+
+    /// Resolve a gauge under this scope and claim its series for as long as
+    /// the returned [`ClaimedGauge`] lives, or fail because another live
+    /// owner holds it. Build-time only.
+    ///
+    /// Use it where the caller can return the error and refuse to build.
+    /// Where it cannot, such as an `attach_metrics` hook, take
+    /// [`claim_gauge_or_shadow`](Self::claim_gauge_or_shadow). Claim a gauge
+    /// from something built once per pipeline: a `Meter` minted per pipeline
+    /// thread repeats its labels on every thread, so the second thread's claim
+    /// fails.
+    ///
+    /// The series is the qualified name with the three standard labels and
+    /// `extra`, whatever the order of `extra`.
+    ///
+    /// ```
+    /// use spate_core::metrics::Meter;
+    ///
+    /// let meter = Meter::new("orders", "doc_claimed_table", "ip").with_namespace("lookup");
+    /// let entries = meter.try_claim_gauge("entries", &[])?;
+    /// entries.set(1_024.0);
+    ///
+    /// // A second claim on the series is refused while `entries` lives.
+    /// assert!(meter.try_claim_gauge("entries", &[]).is_err());
+    /// drop(entries);
+    /// assert!(meter.try_claim_gauge("entries", &[]).is_ok());
+    /// # Ok::<(), spate_core::metrics::MetricsError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`MetricsError::DuplicateSeries`] when another live claim holds the
+    /// series.
+    ///
+    /// # Panics
+    ///
+    /// As [`gauge`](Self::gauge).
+    pub fn try_claim_gauge(
+        &self,
+        name: &str,
+        extra: &[(&'static str, SharedString)],
+    ) -> Result<ClaimedGauge, MetricsError> {
+        let (gauge, key) = self.gauge_and_key(name, extra);
+        let claim = SeriesClaim::try_claim(key)?;
+        Ok(ClaimedGauge::new(gauge, Some(claim)))
+    }
+
+    /// Resolve a gauge under this scope and claim its series, or log an error
+    /// and return a shadow whose writes are dropped when another live owner
+    /// holds it. Build-time only.
+    ///
+    /// The path for a caller that cannot return an error, such as an
+    /// `attach_metrics` hook. When the pipeline runs the hook of its source,
+    /// feed or sink, a collision there also fails the build or the start with
+    /// [`MetricsError::DuplicateSeries`], as a collision between the
+    /// framework's own series does. Elsewhere, such as a hand-built harness,
+    /// the shadow runs silent and the process keeps going. A shadow is never
+    /// promoted: it stays silent after the owner drops. The rules on where to
+    /// claim are [`try_claim_gauge`](Self::try_claim_gauge)'s.
+    ///
+    /// # Panics
+    ///
+    /// As [`gauge`](Self::gauge).
+    #[must_use]
+    pub fn claim_gauge_or_shadow(
+        &self,
+        name: &str,
+        extra: &[(&'static str, SharedString)],
+    ) -> ClaimedGauge {
+        let (gauge, key) = self.gauge_and_key(name, extra);
+        let claim = SeriesClaim::claim_or_shadow(key.clone());
+        if claim.is_none() {
+            note_shadowed(&key);
+        }
+        ClaimedGauge::new(gauge, claim)
+    }
+
+    /// Register a gauge and build the claim key for its series.
+    fn gauge_and_key(&self, name: &str, extra: &[(&'static str, SharedString)]) -> (Gauge, String) {
+        let qualified = self.qualify(name);
+        let key = gauge_key(&qualified, &self.labels, extra);
+        (self.labels.register_gauge(qualified, extra), key)
     }
 
     /// Resolve a histogram under this scope (local name, auto-prefixed).
@@ -301,6 +394,43 @@ impl Meter {
     #[must_use]
     pub fn labels(&self) -> &ComponentLabels {
         &self.labels
+    }
+}
+
+/// A gauge that holds the claim on its own series, from
+/// [`Meter::try_claim_gauge`] or [`Meter::claim_gauge_or_shadow`].
+///
+/// The owner publishes. A shadow, built while another live claim held the
+/// series, drops every write so the owner's reading stands. Dropping the gauge
+/// frees its claim, so the gauge and its claim live and die together. It is
+/// not `Clone`; share it behind an `Arc` when several holders write it.
+///
+/// The last value written stays rendered after the drop: the exporter keeps a
+/// registered series for the life of the process.
+#[derive(Debug)]
+pub struct ClaimedGauge {
+    gauge: OwnedGauge,
+    _claim: Option<SeriesClaim>,
+}
+
+impl ClaimedGauge {
+    fn new(gauge: Gauge, claim: Option<SeriesClaim>) -> Self {
+        ClaimedGauge {
+            gauge: OwnedGauge::new(gauge, claim.is_some()),
+            _claim: claim,
+        }
+    }
+
+    /// Set the gauge to `value`. A shadow drops the write.
+    #[inline]
+    pub fn set(&self, value: f64) {
+        self.gauge.set(value);
+    }
+
+    /// Add `value` to the gauge. A shadow drops the write.
+    #[inline]
+    pub fn increment(&self, value: f64) {
+        self.gauge.increment(value);
     }
 }
 

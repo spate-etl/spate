@@ -172,6 +172,15 @@ process:
   thread keep its own `SourceMetrics` for counting polls while only the
   controller's instance publishes lag and active lanes.
 
+A connector or a pipeline author claims a single gauge through
+`Meter::try_claim_gauge` or `Meter::claim_gauge_or_shadow`. That claim is keyed
+by the gauge's own series: its full name, the standard labels and its extra
+labels in any order. The owner and shadow rules apply to it as they do to a
+handle struct, and the claim is held by the returned `ClaimedGauge` until it
+drops. A collision inside the `attach_metrics` hook of a pipeline's source,
+feed or sink fails the build or the start, the same way as a collision between
+the framework's own series.
+
 On the assembly path (`Pipeline`) a collision is a hard `BuildError` /
 `StartError`. Two pipelines, or two components, sharing a name in one process
 is a wiring mistake caught before any data flows. Constructing a handle struct
@@ -191,8 +200,8 @@ Consequences worth stating outright:
   has not closed by the time `run` gives up on it, the close goes on in the
   background. It keeps the feed's series claimed, and the source's when the
   source kept the `SourceMetricsCtx::stage_metrics` handle, as the Kafka
-  source does.
-  A pipeline rebuilt in the same process with the same name fails to build
+  source does. It also keeps any gauge the source or the feed claimed.
+  A pipeline rebuilt in the same process with the same name fails to start
   until that close ends.
 - **Ownership is process-local.** Horizontal replicas never collide: each pod is
   its own recorder and Prometheus attaches `instance` at scrape, so identical

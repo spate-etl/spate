@@ -223,7 +223,8 @@ impl ComponentLabels {
     }
 }
 
-/// A gauge that publishes only for the handle set that **owns** its series.
+/// A gauge that publishes only for the handle set, or the
+/// [`ClaimedGauge`](super::ClaimedGauge), that **owns** its series.
 ///
 /// Registration still happens for a shadow. The key is the same, so it is the
 /// same series and nothing extra renders, but every write is dropped, leaving

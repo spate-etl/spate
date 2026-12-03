@@ -281,6 +281,27 @@ handle method shapes exist to make them the path of least resistance:
   because counters sum, but it publishes no gauge. A shadow is the failure you
   are most likely to meet in tests. See [Testing](#testing) below for why your
   fixtures need per-test labels.
+- **Claim a gauge that another live instance could write.** A gauge from
+  `Meter::gauge` holds no claim. `Meter::try_claim_gauge` claims the gauge's
+  series and returns a `ClaimedGauge`, which holds the claim until it drops.
+  When another live owner holds the series, `try_claim_gauge` returns
+  `MetricsError::DuplicateSeries`, so call it where your code can refuse to
+  build. An `attach_metrics` hook cannot return an error, so call
+  `Meter::claim_gauge_or_shadow` there: on a collision it logs an error and
+  returns a shadow whose writes are dropped. When the pipeline runs the hook
+  of your source, sink or feed, that collision also fails the build or the
+  start with `MetricsError::DuplicateSeries`.
+- **Claim from a component built once per pipeline.** A source, a sink, a feed
+  or a shared resource such as a lookup table is built once. The `Meter` from
+  `ChainCtx::meter` and the one a deserializer receives are minted once per
+  pipeline thread with the same labels, so a claim through either collides on
+  the second thread.
+- **Give an `absolute()` counter one writer for the life of the process.**
+  Under the Prometheus exporter Spate installs, `Counter::absolute` keeps the
+  largest value the process has seen, and the series outlives the component
+  that wrote it. If a second writer reports a lower total, such as a client
+  rebuilt in the same process whose totals start from zero, the series stays
+  flat until that total passes the old one.
 
 :::warning
 The exporter installs a **process-global** recorder, and a handle binds to

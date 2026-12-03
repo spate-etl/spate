@@ -15,8 +15,7 @@ use super::{FrameCodecFactory, ShardWriter, SinkPoolConfig, SinkProbeFn};
 /// tuning, and optional metadata (metric labels, readiness probe).
 ///
 /// Consumed once by the pipeline builder, which turns it into shard
-/// queues, per-shard metrics, and a spawned
-/// [`SinkPool`](crate::sink::SinkPool).
+/// queues, per-shard metrics, and one worker per shard.
 pub trait SinkBundle {
     /// The connector's [`ShardWriter`] implementation.
     type Writer: ShardWriter;
@@ -107,9 +106,7 @@ impl<W: ShardWriter> SinkParts<W> {
     }
 
     /// The replica labels to use: the configured ones, or the
-    /// `"{component_type}-{shard}-{replica}"` defaults. Manual assemblies
-    /// can feed these to
-    /// [`SinkShardMetrics::new`](crate::metrics::SinkShardMetrics::new).
+    /// `"{component_type}-{shard}-{replica}"` defaults.
     pub(crate) fn effective_replica_labels(&self) -> Vec<Vec<String>> {
         if self.replica_labels.is_empty() {
             self.shard_endpoints

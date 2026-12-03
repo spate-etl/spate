@@ -138,8 +138,7 @@ pub struct InflightSection {
     /// consuming its queue, which fills and surfaces as backpressure.
     ///
     /// Must be at least 1 and at most tokio's [`Semaphore::MAX_PERMITS`];
-    /// [`SinkPoolConfig::validate`] rejects anything else, and
-    /// [`SinkPool::spawn`](super::SinkPool::spawn) panics on it.
+    /// [`SinkPoolConfig::validate`] rejects anything else.
     pub max_per_shard: usize,
 }
 

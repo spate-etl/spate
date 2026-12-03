@@ -1,15 +1,11 @@
-//! The pipeline builder: the primary assembly path.
+//! The pipeline builder: the only public assembly path.
 //!
 //! [`Pipeline::from_config`] owns startup initialization (telemetry, the
 //! metrics exporter, the shared I/O runtime and the admin server). Every metric handle built
 //! afterwards (framework or custom) binds to the process's recorder, which
 //! always exists under `exporter: prometheus`, and connectors get an I/O
-//! handle before any thread spawns. The builder is a thin composition of the public
-//! primitives it replaces; nothing here is required, and the desugaring
-//! below remains a fully supported assembly path. Two things are the
-//! builder's alone: the admin server answering before `run`, and
-//! [`Pipeline::readiness_input`]. Under manual assembly the server binds in
-//! [`PipelineRuntime::run`] once the pipeline threads start.
+//! handle before any thread spawns. The admin server answers from
+//! `from_config` on, before `run`.
 //!
 //! The shape of an assembly (illustrative; connector construction is
 //! elided, and the `spate` crate's examples carry complete, compiling
@@ -33,20 +29,6 @@
 //! report.log();
 //! std::process::exit(report.exit_code());
 //! ```
-//!
-//! # Desugaring
-//!
-//! Each builder step is a direct lift of the manual assembly it replaces
-//! (all of it public API):
-//!
-//! | Builder | Primitives |
-//! |---|---|
-//! | `from_config(config)` | the checks [`PipelineConfig::validate`] makes, apart from the 100ms floor on `checkpoint.interval` and the keys beside a `memory` feed (under manual assembly, [`PipelineRuntime::run`] makes the same checks) → [`telemetry::init`](crate::telemetry::init) → [`metrics::install`](crate::metrics::install)`(&`[`metrics_settings`](crate::pipeline::metrics_settings)`(&config))` → `tokio::runtime::Builder` (`io_threads` workers) → the admin server and metrics upkeep, which [`PipelineRuntime::run`] starts itself under manual assembly → [`InflightBudget::new`](crate::backpressure::InflightBudget::new) |
-//! | `.sink(bundle)` | [`SinkBundle::into_parts`](crate::sink::SinkBundle::into_parts) → [`SinkOptions::resolve`] (the sink's chunk, queue capacity and pool, validated) → [`shard_queues`](crate::sink::shard_queues) → [`ShardQueues::with_frame_codec`](crate::sink::ShardQueues::with_frame_codec) when the parts carry a [`frame_codec`](crate::sink::SinkParts::frame_codec) → [`SinkShardMetrics::try_new`](crate::metrics::SinkShardMetrics::try_new) per shard → [`SinkPool::spawn`](crate::sink::SinkPool::spawn) → a boxed drain closure |
-//! | `.chains(f)` | the factory handed to [`PipelineRuntime::new`], wrapped to build each thread's context with [`ChainCtx::new`] and [`ChainCtx::with_sink`] |
-//! | `.with_feed(feed)` | [`PipelineRuntime::with_feed`] |
-//! | `.with_seeded_feed(feed)` | [`PipelineRuntime::with_seeded_feed`] |
-//! | `.into_runtime(source)` / `.run(source)` | [`PipelineRuntime::new`]`(config, source, factory, `[`SinkRuntime`]`{..}, budget)` + [`PipelineRuntime::with_io_runtime`] |
 //!
 //! # Shutdown and drop ordering
 //!
@@ -184,11 +166,6 @@ impl ChainCtx {
     /// its first sink. `queues`, `budget` and [`chunk`](Self::chunk) come from
     /// `sink`; add each further sink of a split pipeline with
     /// [`with_sink`](Self::with_sink).
-    ///
-    /// [`Pipeline`] builds every `ChainCtx` it hands the chain factory this
-    /// way. An assembly that calls [`PipelineRuntime::new`] can do the same
-    /// in the closure it passes, and reuse the factory body it gives
-    /// [`Pipeline::chains`].
     #[must_use]
     pub(crate) fn new(thread: usize, pipeline: impl Into<String>, sink: SplitTarget) -> Self {
         ChainCtx {
@@ -504,7 +481,6 @@ fn one_place<T>(
 /// What [`SinkOptions::resolve`] gives for one sink: the values
 /// [`Pipeline::add_sink_with`] installs.
 #[derive(Clone, Copy, Debug)]
-#[non_exhaustive]
 pub(crate) struct ResolvedSink {
     /// The chain terminal's chunking.
     pub chunk: ChunkConfig,
@@ -749,9 +725,8 @@ impl Pipeline {
     /// Install a named sink. This builds the per-shard chunk queues, registers
     /// the per-shard metrics (E2E basis from the config; the sink `name`
     /// becomes the `component` label, so each sink's `spate_sink_*` series is
-    /// distinct), spawns the [`SinkPool`] workers on the I/O runtime, and
-    /// wires the drain and readiness probe. The named sinks share the one
-    /// pipeline
+    /// distinct), spawns one worker per shard on the I/O runtime, and wires
+    /// the drain and readiness probe. The named sinks share the one pipeline
     /// [`InflightBudget`] and one backpressure controller (a stall on any sink
     /// pauses the shared source).
     ///
@@ -761,7 +736,11 @@ impl Pipeline {
     /// [`BuildError::Sink`] for an empty or reserved name (`"sink"` is the
     /// default sink's metric label), an empty or ragged topology, or label
     /// shapes that do not match it;
-    /// [`BuildError::Config`] when [`SinkOptions::resolve`] fails;
+    /// [`BuildError::Config`] naming the sink when a key is set both in
+    /// `options` and in its YAML section, a block does not decode,
+    /// `chunk.target_bytes` or `queue.max_bytes` is zero, the queue does not
+    /// fit `usize` on this platform or makes more chunks than a queue holds,
+    /// or the pool fails [`SinkPoolConfig::validate`];
     /// [`BuildError::Metrics`] holding
     /// [`MetricsError::DuplicateSeries`] when its metric series are already
     /// claimed.

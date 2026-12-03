@@ -9,8 +9,8 @@ use std::time::Duration;
 /// Operator-stage handles (`spate_operator_*`).
 ///
 /// `error_type` names what the stage did with an error. A stage carries no
-/// error class of its own, so the retryable class belongs to
-/// [`SinkShardMetrics`](super::SinkShardMetrics).
+/// error class of its own, so the retryable class is counted in the sink's
+/// `spate_sink_errors_total`.
 #[derive(Debug)]
 pub struct OperatorMetrics {
     records_in: Counter,

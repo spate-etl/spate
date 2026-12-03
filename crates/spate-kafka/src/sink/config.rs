@@ -472,8 +472,7 @@ impl KafkaSink {
 
     /// A readiness probe over the sink's probe-only producer (topic
     /// metadata fetch, so unknown topics fail fast). This is the probe
-    /// [`SinkBundle::into_parts`] attaches; manual assemblies hand it to
-    /// `SinkRuntime.probe` directly.
+    /// [`SinkBundle::into_parts`] attaches.
     pub fn probe_fn(&self) -> SinkProbeFn {
         endpoint_probe(self.writer.clone(), Arc::clone(&self.probe_endpoints))
     }

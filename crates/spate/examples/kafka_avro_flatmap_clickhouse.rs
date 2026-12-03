@@ -19,11 +19,10 @@
 //!   keyed on each row's own `order_id` places them the way
 //!   `xxHash64(order_id)` would, which is what a `Distributed` read needs.
 //!
-//! # What the builder desugars to
+//! # Assembly
 //!
-//! Same six-step assembly as the sibling example (see the
-//! `spate::pipeline::Pipeline` module docs for the full mapping); the only
-//! differences are the nested record shape and the columnar encoder:
+//! The same assembly as the sibling example; the only differences are the
+//! nested record shape and the columnar encoder:
 //!
 //! 1. `Pipeline::from_path` — telemetry, metrics exporter (before any handle),
 //!    the shared I/O runtime, and the inflight budget.

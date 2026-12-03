@@ -44,7 +44,7 @@
 //! # Hot-path discipline
 //!
 //! All handles are pre-registered at pipeline build time via the structs in
-//! this module ([`SourceMetrics`], [`SinkShardMetrics`], ...). The record
+//! this module ([`SourceMetrics`], [`CheckpointMetrics`], ...). The record
 //! loop only ever touches resolved `Counter`/`Gauge`/`Histogram` handles,
 //! and methods take per-batch aggregates.
 //!
@@ -333,7 +333,7 @@ static INSTALLED_SETTINGS: std::sync::OnceLock<MetricsSettings> = std::sync::Onc
 /// return the handle the admin server renders from.
 ///
 /// **Call this before constructing any metric handle structs**
-/// ([`SinkShardMetrics`] and friends).
+/// ([`SourceMetrics`] and friends).
 /// Handles bind to the recorder present at construction, and handles built
 /// earlier record into the void. A later [`Exporter::Prometheus`] call
 /// returns the handle from the first one, with a warning when the requested

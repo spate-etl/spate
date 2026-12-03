@@ -1,5 +1,5 @@
 ---
-description: "The builder binds the admin server in Pipeline::from_config, so probes answer during assembly. Binding early and readiness inputs are builder-only."
+description: "The builder binds the admin server in Pipeline::from_config, so probes answer during assembly. Binding early and readiness inputs are builder-only. ADR-0119 narrows it."
 ---
 
 # ADR-0118 — The admin server binds when the pipeline is built, so probes answer during assembly
@@ -8,7 +8,9 @@ description: "The builder binds the admin server in Pipeline::from_config, so pr
 - **Date:** 2026-12-02
 - **Supersedes:** [ADR-0014](0014-pipeline-builder-as-primary-assembly.md) (in
   part: the desugaring into public primitives being exact)
-- **Superseded by:** —
+- **Superseded by:**
+  [ADR-0119](0119-the-builder-is-the-only-public-assembly-path.md), for the
+  bind kept in `PipelineRuntime::run` for manual assembly
 
 ## Context and problem statement
 
@@ -95,7 +97,7 @@ no rig.
 - Landed in the pull request that closes issue #684.
 - [ADR-0014](0014-pipeline-builder-as-primary-assembly.md) — the builder as the
   primary assembly path.
-- [Manual assembly](../user-guide/03-guides/manual-assembly.mdx#what-only-the-builder-does)
+- [Manual assembly](https://github.com/spate-etl/spate/blob/bed0b0c449e34f5c5be36a281c639451934425f9/docs/user-guide/03-guides/manual-assembly.mdx#what-only-the-builder-does)
   — what only the builder does.
 - [Docker](../user-guide/05-deployment/docker.mdx) — the probes and how to wire
   them.

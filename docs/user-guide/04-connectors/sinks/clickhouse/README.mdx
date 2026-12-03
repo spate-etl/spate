@@ -386,9 +386,7 @@ workers, the drain hook, and a readiness probe (`probe_fn`) over **every
 replica of every shard** that drives the sinks-connected half of
 `/readyz`. The probe deliberately uses its own client set, since sharing the
 insert clients would report the write path healthy only because probing
-keeps its connections warm. Manual assemblies hand `probe_fn()` to
-`SinkRuntime.probe` directly (see
-[Manual assembly](../../../03-guides/manual-assembly.mdx)).
+keeps its connections warm.
 
 ## Metrics
 

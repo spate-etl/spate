@@ -6,7 +6,7 @@ description: "The spate-test crate's test connectors run a complete in-process p
 
 The `spate-test` crate ships test connectors that run a **complete,
 real pipeline** (checkpointing, backpressure, graceful drain, the actual
-`SinkPool`) with no external infrastructure. They are not stubs of the
+sink workers) with no external infrastructure. They are not stubs of the
 engine; they are real `Source` and `SinkBundle` implementations whose I/O
 happens in process, each paired with a scripting/observation handle.
 

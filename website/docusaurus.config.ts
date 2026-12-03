@@ -45,6 +45,8 @@ import {
 //     developer/code-and-comments, developer/reading-a-review ->
 //     developer/before-review (the developer guide was rewritten; fuzzing
 //     moved to developer/writing-a-test).
+//   - guides/manual-assembly -> guides/assembling-a-pipeline (the builder is
+//     the only public assembly path; see ADR-0119).
 //
 // A redirect whose `to` names a page that no longer exists FAILS the build, so
 // deleting a page means deleting any redirect aimed at it. This is only caught
@@ -75,6 +77,10 @@ const clientRedirects: PluginConfig = [
       { from: '/docs/developer/per-record-path', to: '/docs/developer/performance' },
       { from: '/docs/developer/code-style', to: '/docs/developer/code-and-comments' },
       { from: '/docs/developer/reading-a-review', to: '/docs/developer/before-review' },
+      {
+        from: '/docs/user-guide/guides/manual-assembly',
+        to: '/docs/user-guide/guides/assembling-a-pipeline',
+      },
     ],
   },
 ];

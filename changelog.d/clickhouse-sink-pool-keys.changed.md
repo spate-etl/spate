@@ -18,4 +18,4 @@ sink:
     shards: [{ replicas: ["http://clickhouse:8123"] }]
 ```
 
-`ClickHouseSinkConfig` no longer has the `batch`, `inflight`, `retry` and `breaker` fields, and `ClickHouseSink` no longer has `pool`. In code, set a block per sink with `SinkOptions::with_batch`, `with_inflight`, `with_retry` or `with_breaker`, or build a `SinkPoolConfig` for a pipeline assembled from the primitives. The pool's bounds are checked when the pipeline installs the sink, and an error starts at `sink` or `sinks.<name>` in place of `sink.clickhouse` or `sinks.<name>.clickhouse`. Pool values are unchanged for a config that set none of the four blocks.
+`ClickHouseSinkConfig` no longer has the `batch`, `inflight`, `retry` and `breaker` fields, and `ClickHouseSink` no longer has `pool`. In code, set a block per sink with `SinkOptions::with_batch`, `with_inflight`, `with_retry` or `with_breaker`. The pool's bounds are checked when the pipeline installs the sink, and an error starts at `sink` or `sinks.<name>` in place of `sink.clickhouse` or `sinks.<name>.clickhouse`. Pool values are unchanged for a config that set none of the four blocks.

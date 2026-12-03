@@ -4,6 +4,6 @@
 
 `/healthz` answers 200 from the build until the pipeline threads start, and then checks their heartbeats as before. A liveness probe no longer restarts a pod whose startup work runs long.
 
-A 503 from `/readyz` lists each condition it waits on, one per line, such as `awaiting sink connection`. It answered `unavailable` before. This applies under manual assembly too.
+A 503 from `/readyz` lists each condition it waits on, one per line, such as `awaiting sink connection`. It answered `unavailable` before.
 
-A program that builds a pipeline and never runs it, such as an S3 lister, now holds the admin address until the pipeline is dropped. Set `admin.listen: none` in such a program so it does not take the address its workers use. Manual assembly with `PipelineRuntime::new` still binds the server in `run`.
+A program that builds a pipeline and never runs it, such as an S3 lister, now holds the admin address until the pipeline is dropped. Set `admin.listen: none` in such a program so it does not take the address its workers use.

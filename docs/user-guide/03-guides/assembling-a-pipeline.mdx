@@ -4,12 +4,9 @@ description: "Building a pipeline with the builder, step by step, from process i
 
 # Assembling a pipeline
 
-`spate::pipeline::Pipeline` is the primary way to turn a config file, a
-source, a sink, and your operator chain into a running process. This guide
-walks the builder end to end; every step is a thin composition of public
-primitives you can drop down to at any point. Two things are the builder's
-alone: the admin server answering before `run`, and readiness inputs (see
-[Manual assembly](manual-assembly.mdx) for the full desugaring).
+`spate::pipeline::Pipeline` turns a config file, a source, a sink, and your
+operator chain into a running process. It is the only public way to assemble a
+pipeline. This guide walks the builder end to end.
 
 The complete, compiling reference for everything below is
 [`kafka_avro_to_clickhouse.rs`](repo:crates/spate/examples/kafka_avro_to_clickhouse.rs)
@@ -74,8 +71,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 1. **Telemetry** — `telemetry::init(Json, "info")`. Idempotent, first init
    wins: to customize the log format or filter, call `spate::telemetry::init`
-   yourself *before* building the pipeline (the demos use `Pretty`).
+   yourself *before* building the pipeline (the demos use `Pretty`). A host
+   process that installed its own global `tracing` subscriber first keeps it
+   the same way.
 2. **The metrics exporter** — installed from the config's `metrics` section.
+   A host process that installed its own metrics recorder first keeps it. The
+   builder logs a warning, Spate's series go to that recorder, and `/metrics`
+   renders nothing.
 3. **The I/O runtime** — a tokio runtime with `pipeline.io_threads` workers
    (thread name `spate-io`) that will host sink workers and the admin server.
 4. **The admin server** — bound to `admin.listen` on the I/O runtime, so
@@ -133,8 +135,8 @@ I/O runtime is already alive, so:
 `sink` accepts anything implementing `spate::sink::SinkBundle`. Every
 connector's sink type does, and a hand-rolled `SinkParts` does too, so
 custom sinks need no extra impl. From the bundle the builder derives the
-per-shard chunk queues, registers per-shard metrics, spawns the sink workers
-(`SinkPool`) on the I/O runtime, and wires the drain hook and the readiness
+per-shard chunk queues, registers per-shard metrics, spawns one sink worker
+per shard on the I/O runtime, and wires the drain hook and the readiness
 probe that drives `/readyz`.
 
 `sink_with` adds `SinkOptions`, which sets the framework's
@@ -250,7 +252,5 @@ detail.
   loads.
 - [Testing pipelines](testing-pipelines.mdx) — the `into_runtime` pattern
   over `spate-test` mocks.
-- [Manual assembly](manual-assembly.mdx) — every builder step desugared to
-  public primitives.
 - [Architecture](../02-concepts/01-architecture.mdx) — what the assembled
   process looks like at runtime.

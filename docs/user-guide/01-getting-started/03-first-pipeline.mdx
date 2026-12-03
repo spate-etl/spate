@@ -212,10 +212,8 @@ Walking the assembly:
 - **`.run(source)`** blocks until SIGTERM/SIGINT (drain) or a fatal error,
   then returns an exit report.
 
-Each step is a thin composition of public primitives you can drop down to,
-apart from the admin server answering before `run`, which only the builder
-does. The full mapping is in the `spate::pipeline::Pipeline` module docs and in
-[Manual assembly](../03-guides/manual-assembly.mdx).
+[Assembling a pipeline](../03-guides/assembling-a-pipeline.mdx) covers each
+step in full.
 
 ## 5. Run it, watch it, stop it
 

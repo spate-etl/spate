@@ -157,9 +157,9 @@ impl Meter {
     /// # Panics
     ///
     /// Panics if `namespace` is empty, is not a lowercase `[a-z][a-z0-9_]*`
-    /// segment, or is or begins with one of the framework's reserved stage
-    /// roots (`"source"`, `"source_active"`, …). This is a construction-time
-    /// wiring check.
+    /// segment, or has one of the framework's reserved stage roots as its
+    /// first `_` segment (`"source"`, `"source_active"`, …). This is a
+    /// construction-time wiring check.
     #[must_use]
     pub fn with_namespace(mut self, namespace: &str) -> Self {
         self.prefix = namespace_prefix(namespace);
@@ -203,9 +203,11 @@ impl Meter {
         if component_type == super::names::CUSTOM_NAMESPACE {
             return None;
         }
-        let reason =
+        // `segment` is the reserved first segment that refused the type, when
+        // one did, so the warning names it.
+        let (reason, segment) =
             if super::names::first_segment(component_type) == super::names::CUSTOM_NAMESPACE {
-                CUSTOM_PREFIX_REASON
+                (CUSTOM_PREFIX_REASON, Some(super::names::CUSTOM_NAMESPACE))
             } else {
                 match classify_namespace(component_type) {
                     Ok(()) => {
@@ -225,7 +227,10 @@ impl Meter {
                     // A reserved root opts out: no `Meter`, and the component's
                     // stage metrics stay intact.
                     Err(NamespaceRejection::Reserved) => return None,
-                    Err(rejection) => rejection.reason(),
+                    Err(rejection @ NamespaceRejection::ReservedPrefix(root)) => {
+                        (rejection.reason(), Some(root))
+                    }
+                    Err(rejection) => (rejection.reason(), None),
                 }
             };
         // A malformed or root-led type is a wiring mistake. Surface it rather
@@ -234,9 +239,11 @@ impl Meter {
             component_type,
             role = role.segment(),
             reason,
+            segment,
             "component `component_type` cannot scope a metric namespace, so this \
              component's custom Meter families are disabled (its framework stage \
-             metrics are unaffected); `reason` says what to change"
+             metrics are unaffected); use a lowercase [a-z][a-z0-9_]* key whose \
+             first `_` segment is neither a reserved root nor `custom` to enable them"
         );
         None
     }

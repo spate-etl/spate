@@ -167,8 +167,9 @@ The rules the `Meter` enforces for you:
   (`spate_custom_*`), the bucket for pipeline-author metrics;
   `.with_namespace(...)` on it claims a connector segment
   (`spate_<namespace>_*`). The namespace is validated once, when it is set, and
-  **cannot be or begin with a reserved framework stage root** (`source`, `sink`,
-  `deser`, …): `"source"` and `"source_active"` are both refused. Every
+  **its first `_` segment cannot be a reserved framework stage root**
+  (`source`, `sink`, `deser`, …): `"source"` and `"source_active"` are both
+  refused, and `"sources"` is accepted. Every
   framework metric is named `spate_<root>_*`, so a custom family can never
   collide with a current or future framework metric. This is the shape
   Prometheus's own `namespace_subsystem_name` convention describes: a single
@@ -346,9 +347,9 @@ or the prefix.
   [`Source::component_type`](../07-reference/README.mdx); a sink passes it to
   `SinkParts::new`. That string is both the standard `component_type` label
   *and* the metric namespace, so it must be a distinct, non-reserved segment.
-  A key that is or begins with a reserved root, such as `"source"` or
-  `"queue_reader"`, or with the pipeline-author bucket `"custom"`, gets no
-  `Meter` (see below).
+  A key whose first `_` segment is a reserved root, such as `"source"` or
+  `"queue_reader"`, or the pipeline-author bucket `"custom"`, gets no `Meter`
+  (see below).
 - **Receive the `Meter`.** A source overrides `Source::attach_metrics`, which
   the runtime calls once before `configure_feed` and `open`, with a
   `SourceMetricsCtx` holding the `Meter`. A sink's writer overrides

@@ -365,9 +365,9 @@ pub struct SinkMetricsCtx {
     /// standard `pipeline`/`component`/`component_type`. `None` when the
     /// sink's [`component_type`](crate::sink::SinkParts::component_type)
     /// cannot scope a family: `"custom"` (reserved for pipeline-author
-    /// metrics) or a reserved root opts out silently, and a value that begins
-    /// with one of them (`"queue_reader"`) or is malformed is logged and also
-    /// yields `None`.
+    /// metrics) or a reserved root opts out silently, and a value whose first
+    /// `_` segment is one of them (`"queue_reader"`) or that is malformed is
+    /// logged and also yields `None`.
     pub meter: Option<Meter>,
 }
 

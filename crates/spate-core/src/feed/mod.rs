@@ -176,8 +176,8 @@ pub struct FeedMetricsCtx {
     /// pipeline, `component="feed"` and the backend's
     /// [`component_type`](Feed::component_type). `None` when that type cannot
     /// scope a family: a reserved root or `custom` opts out silently, and a
-    /// type that begins with one of them (`"queue_reader"`) or is malformed is
-    /// logged and also yields `None`.
+    /// type whose first `_` segment is one of them (`"queue_reader"`) or that
+    /// is malformed is logged and also yields `None`.
     pub meter: Option<Meter>,
     /// The calling pipeline's `metrics.per_partition_detail`. Gates the
     /// backend's own per-partition families: when `false`, register and emit

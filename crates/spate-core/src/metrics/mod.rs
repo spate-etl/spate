@@ -962,7 +962,8 @@ mod tests {
         let warned = for_component_warnings("queue_reader");
         assert_eq!(warned.len(), 1, "{warned:?}");
         assert!(
-            warned[0].contains("its first `_` segment is a reserved framework stage root"),
+            warned[0].contains("its first `_` segment is a reserved framework stage root")
+                && warned[0].contains("segment=\"queue\""),
             "{}",
             warned[0]
         );
@@ -978,7 +979,8 @@ mod tests {
         let warned = for_component_warnings("custom_x");
         assert_eq!(warned.len(), 1, "{warned:?}");
         assert!(
-            warned[0].contains("its first `_` segment is `custom`, the pipeline-author bucket"),
+            warned[0].contains("its first `_` segment is `custom`, the pipeline-author bucket")
+                && warned[0].contains("segment=\"custom\""),
             "{}",
             warned[0]
         );

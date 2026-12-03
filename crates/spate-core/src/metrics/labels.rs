@@ -328,7 +328,7 @@ impl NamespaceRejection {
 /// whose first `_` segment is not a reserved root, else why it was rejected.
 /// Both the panicking [`validate_namespace`] and the non-panicking
 /// `Meter::for_component` resolve through this function. Every framework name
-/// starts `spate_<root>_`, so rejecting a namespace that is or begins with a
+/// starts `spate_<root>_`, so rejecting a namespace whose first segment is a
 /// reserved root keeps custom names from colliding with the framework taxonomy.
 pub(crate) fn classify_namespace(namespace: &str) -> Result<(), NamespaceRejection> {
     if namespace.is_empty() {

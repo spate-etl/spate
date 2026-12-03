@@ -29,9 +29,9 @@ keeps its families apart. A deserializer receives one from the chain's
 `with_metrics`, scoped `spate_<component_type>_deser_*` and labeled like its
 `spate_deser_*` stage, so the two join on `pipeline` and `component`. A
 component whose `component_type` is a reserved root or `custom` receives none.
-One whose `component_type` begins with a reserved root or `custom`
-(`queue_reader`, `custom_http`) receives none either, and the runtime logs a
-warning naming it. A `Meter` local name may not begin with a role segment
+One whose `component_type` has a reserved root or `custom` as its first `_`
+segment (`queue_reader`, `custom_http`) receives none either, and the runtime
+logs a warning naming it. A `Meter` local name may not begin with a role segment
 (`source_`, `sink_`, `feed_`, `deser_`), because the framework reserves those to
 scope a component by role. Dropping to the raw `metrics` macros is the escape
 hatch for a metric you deliberately want *outside* the `spate_` namespace. See

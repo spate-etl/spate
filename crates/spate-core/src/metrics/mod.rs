@@ -90,7 +90,7 @@ pub use pipeline::{PipelineMetrics, PipelineState};
 // The runtime owns the only instance and the sampler that feeds it.
 pub(crate) use pipeline::{IoBusySampler, IoRuntimeMetrics, busy_reading as io_busy_reading};
 pub use queue::QueueMetrics;
-pub use sink::{BackoffGuard, FlushReason, SinkShardMetrics};
+pub(crate) use sink::{FlushReason, SinkShardMetrics};
 // Labels a family the sink worker alone observes; no connector can produce a
 // write attempt of its own, so this stays crate-internal like `MetricRole`.
 pub(crate) use sink::AttemptOutcome;

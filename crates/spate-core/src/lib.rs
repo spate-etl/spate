@@ -20,6 +20,12 @@
 //! [Decisions]: https://spate.kainth.dev/docs/adr/
 //! [Metrics]: https://spate.kainth.dev/docs/METRICS
 
+// Counts only inside a `count` window on the thread that opened it, so tests
+// that open none run as under the system allocator.
+#[cfg(all(test, not(loom)))]
+#[global_allocator]
+static COUNTING: spate_test_support::alloc::Counting = spate_test_support::alloc::Counting;
+
 // tokio's own sources change shape under `--cfg loom` (net disappears), so
 // anything touching tokio::net is compiled out of loom model builds.
 #[cfg(not(loom))]

@@ -237,7 +237,7 @@ impl<S: Source> std::fmt::Debug for PipelineRuntime<S> {
 impl<S: Source + 'static> PipelineRuntime<S> {
     /// Assemble a runtime. `chains` builds one erased chain per pipeline
     /// thread (thread index in).
-    pub fn new(
+    pub(crate) fn new(
         config: PipelineConfig,
         source: S,
         chains: impl FnMut(usize) -> Box<dyn RunnableChain> + Send + 'static,
@@ -284,7 +284,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
 
     /// Override runtime options (returns `self` for chaining).
     #[must_use]
-    pub fn with_options(mut self, options: RuntimeOptions) -> Self {
+    pub(crate) fn with_options(mut self, options: RuntimeOptions) -> Self {
         self.options = options;
         self
     }
@@ -306,7 +306,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
     /// stall while records flow. `run` returns [`StartError::Config`] for a
     /// current-thread runtime.
     #[must_use]
-    pub fn with_io_runtime(mut self, io: tokio::runtime::Runtime) -> Self {
+    pub(crate) fn with_io_runtime(mut self, io: tokio::runtime::Runtime) -> Self {
         self.io = Some(io);
         self
     }
@@ -315,7 +315,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
     /// section to name; see [`Pipeline::with_feed`](super::Pipeline::with_feed) for
     /// the rules `run` checks.
     #[must_use]
-    pub fn with_feed(mut self, feed: Arc<dyn Feed>) -> Self {
+    pub(crate) fn with_feed(mut self, feed: Arc<dyn Feed>) -> Self {
         self.feed = Some((feed, FeedOrigin::Given));
         self
     }
@@ -325,7 +325,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
     /// [`Pipeline::with_seeded_feed`](super::Pipeline::with_seeded_feed) for what the
     /// source may then assume.
     #[must_use]
-    pub fn with_seeded_feed(mut self, feed: Arc<dyn Feed>) -> Self {
+    pub(crate) fn with_seeded_feed(mut self, feed: Arc<dyn Feed>) -> Self {
         self.feed = Some((feed, FeedOrigin::Seeded));
         self
     }
@@ -1261,7 +1261,7 @@ pub(crate) fn start_upkeep(
 /// exporter. Handles built before any install bind to the no-op recorder
 /// and render nothing.
 #[must_use]
-pub fn metrics_settings(config: &PipelineConfig) -> MetricsSettings {
+pub(crate) fn metrics_settings(config: &PipelineConfig) -> MetricsSettings {
     MetricsSettings {
         exporter: match config.metrics.exporter {
             MetricsExporter::Prometheus => Exporter::Prometheus,

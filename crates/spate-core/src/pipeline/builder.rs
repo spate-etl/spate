@@ -190,7 +190,7 @@ impl ChainCtx {
     /// in the closure it passes, and reuse the factory body it gives
     /// [`Pipeline::chains`].
     #[must_use]
-    pub fn new(thread: usize, pipeline: impl Into<String>, sink: SplitTarget) -> Self {
+    pub(crate) fn new(thread: usize, pipeline: impl Into<String>, sink: SplitTarget) -> Self {
         ChainCtx {
             thread,
             queues: sink.queues.clone(),
@@ -210,7 +210,7 @@ impl ChainCtx {
     /// [`Pipeline::add_sink`] refuses one. The chain factory runs once per
     /// thread, on the cold path, before any data flows.
     #[must_use]
-    pub fn with_sink(mut self, sink: SplitTarget) -> Self {
+    pub(crate) fn with_sink(mut self, sink: SplitTarget) -> Self {
         assert!(
             !self.named.iter().any(|t| t.name == sink.name),
             "ChainCtx::with_sink: a sink named {:?} was already added",
@@ -405,9 +405,7 @@ impl SinkOptions {
 
     /// The values [`Pipeline::add_sink_with`] installs for the sink `name`,
     /// from its YAML section in `config`, these options and the connector's
-    /// pool `base` ([`SinkParts::pool`](crate::sink::SinkParts::pool)). A
-    /// manual assembly calls it to size its queues and spawn its pool as
-    /// the builder would.
+    /// pool `base` ([`SinkParts::pool`](crate::sink::SinkParts::pool)).
     ///
     /// A YAML pool block overlays `base` field by field; a pool block set
     /// here replaces it whole. The result passes
@@ -422,28 +420,7 @@ impl SinkOptions {
     /// `queue.max_bytes` is zero, does not fit `usize` on this platform or
     /// makes more chunks than a queue holds, or the pool fails
     /// [`SinkPoolConfig::validate`].
-    ///
-    /// ```
-    /// use spate_core::config::PipelineConfig;
-    /// use spate_core::pipeline::SinkOptions;
-    /// use spate_core::sink::SinkPoolConfig;
-    ///
-    /// let config = PipelineConfig::from_str(
-    ///     r#"
-    /// pipeline: { name: demo }
-    /// source: { memory: {} }
-    /// sink:
-    ///   queue: { max_bytes: 2MiB }
-    ///   chunk: { target_bytes: 128KiB }
-    ///   memory: {}
-    /// "#,
-    /// )?;
-    /// let resolved = SinkOptions::default().resolve(&config, "default", SinkPoolConfig::default())?;
-    /// assert_eq!(resolved.queue_capacity, 16);
-    /// assert_eq!(resolved.chunk.target_bytes, 128 * 1024);
-    /// # Ok::<(), spate_core::config::ConfigError>(())
-    /// ```
-    pub fn resolve(
+    pub(crate) fn resolve(
         &self,
         config: &PipelineConfig,
         name: &str,
@@ -528,7 +505,7 @@ fn one_place<T>(
 /// [`Pipeline::add_sink_with`] installs.
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
-pub struct ResolvedSink {
+pub(crate) struct ResolvedSink {
     /// The chain terminal's chunking.
     pub chunk: ChunkConfig,
     /// Each shard queue's slot count, for [`shard_queues`].
@@ -2375,8 +2352,8 @@ mod tests {
         }
     }
 
-    /// A manual assembly that calls `SinkOptions::resolve` gets the chunk and
-    /// slot count `add_sink_with` installs.
+    /// The YAML `queue:` and `chunk:` blocks reach the installed sink as
+    /// `SinkOptions::resolve` reads them.
     #[test]
     fn resolve_gives_what_add_sink_with_installs() {
         let mut config = test_config(1);

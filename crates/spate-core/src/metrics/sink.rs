@@ -15,7 +15,7 @@ use std::time::Duration;
 
 /// Why a sink batch was sealed and flushed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FlushReason {
+pub(crate) enum FlushReason {
     /// `max_rows` reached.
     Rows,
     /// `max_bytes` reached.
@@ -64,7 +64,7 @@ struct ReplicaMetrics {
 
 /// Sink-shard handles (`spate_sink_*`), one struct per shard worker.
 #[derive(Debug)]
-pub struct SinkShardMetrics {
+pub(crate) struct SinkShardMetrics {
     records: Counter,
     bytes: Counter,
     batch_rows: Histogram,
@@ -101,6 +101,20 @@ pub struct SinkShardMetrics {
 }
 
 impl SinkShardMetrics {
+    /// [`try_new`](Self::try_new) for tests, which build more than one handle
+    /// set over a series. On a collision this instance logs and becomes a
+    /// shadow: its counters still record, its gauges do not.
+    #[cfg(test)]
+    pub(crate) fn new(
+        labels: &ComponentLabels,
+        shard: u32,
+        replicas: &[String],
+        e2e_basis: E2eBasis,
+    ) -> Self {
+        let claim = SeriesClaim::claim_or_shadow(Self::key(labels, shard));
+        Self::build(labels, shard, replicas, e2e_basis, claim)
+    }
+
     /// Resolve all handles for one shard. `replicas` are display names used
     /// as the `replica` label (bounded by cluster topology). `e2e_basis`
     /// selects the time base for `spate_e2e_latency_seconds`; [the metrics
@@ -114,29 +128,15 @@ impl SinkShardMetrics {
     /// live handle set publishes them. The gauges here are edge-triggered
     /// (health flips on a breaker transition, backoff on a retry), so a second
     /// writer's reading would stand until the owner's next transition, which
-    /// for a quarantined shard may be never. A collision therefore logs and
-    /// leaves this instance a shadow: its counters still record, its gauges do
-    /// not. Assembly through [`Pipeline`](crate::pipeline::Pipeline) refuses
-    /// to build instead.
-    ///
-    /// [the metrics reference]: https://spate.kainth.dev/docs/METRICS
-    pub fn new(
-        labels: &ComponentLabels,
-        shard: u32,
-        replicas: &[String],
-        e2e_basis: E2eBasis,
-    ) -> Self {
-        let claim = SeriesClaim::claim_or_shadow(Self::key(labels, shard));
-        Self::build(labels, shard, replicas, e2e_basis, claim)
-    }
-
-    /// Resolve all handles for one shard, failing when another live handle set
-    /// already owns the shard's series. The pipeline builder's path.
+    /// for a quarantined shard may be never.
     ///
     /// # Errors
     ///
-    /// [`MetricsError::DuplicateSeries`] on a collision.
-    pub fn try_new(
+    /// [`MetricsError::DuplicateSeries`] when another live handle set already
+    /// owns the shard's series.
+    ///
+    /// [the metrics reference]: https://spate.kainth.dev/docs/METRICS
+    pub(crate) fn try_new(
         labels: &ComponentLabels,
         shard: u32,
         replicas: &[String],
@@ -322,7 +322,7 @@ impl SinkShardMetrics {
     /// future records zero, and an age above `i64::MAX` milliseconds records
     /// `i64::MAX` milliseconds.
     #[inline]
-    pub fn e2e_observed(&self, ingest_age: Duration, oldest_event_ms: i64) {
+    pub(crate) fn e2e_observed(&self, ingest_age: Duration, oldest_event_ms: i64) {
         let latency = match self.e2e_basis {
             E2eBasis::Event if oldest_event_ms != NO_EVENT_TIME_MS => {
                 let now_ms = crate::clock::wall_now()
@@ -353,7 +353,7 @@ impl SinkShardMetrics {
     /// write task. All four are counted by [`abandoned`](Self::abandoned),
     /// and the last three happen in steady state with no drain in sight.
     #[inline]
-    pub fn flushed(&self, reason: FlushReason, rows: u64, bytes: u64, d: Duration) {
+    pub(crate) fn flushed(&self, reason: FlushReason, rows: u64, bytes: u64, d: Duration) {
         self.records.increment(rows);
         self.bytes.increment(bytes);
         self.batch_rows.record(rows as f64);
@@ -422,7 +422,7 @@ impl SinkShardMetrics {
 
     /// Count flush attempts beyond the first.
     #[inline]
-    pub fn retries(&self, n: u64) {
+    pub(crate) fn retries(&self, n: u64) {
         self.retries.increment(n);
     }
 
@@ -463,7 +463,7 @@ impl SinkShardMetrics {
     /// `0` while the other sleep is still running. In-tree the key is the
     /// batch sequence number, which is monotonic per shard.
     #[must_use]
-    pub fn backing_off(&self, batch: u64, delay: Duration) -> BackoffGuard<'_> {
+    pub(crate) fn backing_off(&self, batch: u64, delay: Duration) -> BackoffGuard<'_> {
         self.publish_backoff(|steps| {
             let previous = steps.insert(batch, delay.as_secs_f64());
             debug_assert!(
@@ -505,7 +505,7 @@ impl SinkShardMetrics {
 
     /// Count write errors of one taxonomy class.
     #[inline]
-    pub fn errors(&self, class: ErrorClass, n: u64) {
+    pub(crate) fn errors(&self, class: ErrorClass, n: u64) {
         match class {
             ErrorClass::Retryable => self.err_retryable.increment(n),
             ErrorClass::RecordLevel => self.err_record.increment(n),
@@ -515,26 +515,26 @@ impl SinkShardMetrics {
 
     /// Set the number of sealed batches currently in flight.
     #[inline]
-    pub fn set_inflight(&self, batches: usize) {
+    pub(crate) fn set_inflight(&self, batches: usize) {
         self.inflight.set(batches as f64);
     }
 
     /// Mark one replica healthy (circuit closed) or quarantined (open).
-    pub fn set_replica_healthy(&self, replica: usize, healthy: bool) {
+    pub(crate) fn set_replica_healthy(&self, replica: usize, healthy: bool) {
         if let Some(r) = self.replicas.get(replica) {
             r.healthy.set(if healthy { 1.0 } else { 0.0 });
         }
     }
 
     /// Count a circuit-breaker open transition on one replica.
-    pub fn breaker_opened(&self, replica: usize) {
+    pub(crate) fn breaker_opened(&self, replica: usize) {
         if let Some(r) = self.replicas.get(replica) {
             r.breaker_opens.increment(1);
         }
     }
 
     /// Count one failed write attempt attributed to a replica.
-    pub fn replica_error(&self, replica: usize) {
+    pub(crate) fn replica_error(&self, replica: usize) {
         if let Some(r) = self.replicas.get(replica) {
             r.errors.increment(1);
         }
@@ -544,7 +544,7 @@ impl SinkShardMetrics {
     /// Level-set and idempotent. The shard's breaker set republishes it on
     /// every write outcome, not only on a transition, so a reading that has
     /// gone stale corrects itself within one probe cycle.
-    pub fn set_shard_healthy(&self, up: bool) {
+    pub(crate) fn set_shard_healthy(&self, up: bool) {
         self.shard_healthy.set(if up { 1.0 } else { 0.0 });
     }
 
@@ -568,14 +568,14 @@ impl SinkShardMetrics {
     }
 
     /// Count batches abandoned at the drain deadline.
-    pub fn abandoned(&self, n: u64) {
+    pub(crate) fn abandoned(&self, n: u64) {
         self.abandoned.increment(n);
     }
 
     /// Record that this shard's worker had to be force-aborted because it did
     /// not return by the drain deadline. A framework bug, not an operating
     /// condition; see `SinkPool::drain`.
-    pub fn drain_overrun(&self) {
+    pub(crate) fn drain_overrun(&self) {
         self.drain_overrun.increment(1);
     }
 }
@@ -586,7 +586,7 @@ impl SinkShardMetrics {
 /// task being aborted mid-sleep) withdraws this batch's step and republishes
 /// the shard's max, `0` when it was the last one sleeping.
 #[derive(Debug)]
-pub struct BackoffGuard<'a> {
+pub(crate) struct BackoffGuard<'a> {
     metrics: &'a SinkShardMetrics,
     batch: u64,
 }

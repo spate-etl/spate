@@ -10,12 +10,12 @@ use std::sync::{Arc, Mutex};
 /// [`SinkRuntime`](crate::pipeline::SinkRuntime). A pipeline that fails behind
 /// an abandoned batch names each sink recorded here and its reason.
 #[derive(Clone, Debug, Default)]
-pub struct SinkFailures(Arc<Mutex<Vec<(String, String)>>>);
+pub(crate) struct SinkFailures(Arc<Mutex<Vec<(String, String)>>>);
 
 impl SinkFailures {
     /// An empty register.
     #[must_use]
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 

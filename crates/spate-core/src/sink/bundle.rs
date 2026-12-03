@@ -110,7 +110,7 @@ impl<W: ShardWriter> SinkParts<W> {
     /// `"{component_type}-{shard}-{replica}"` defaults. Manual assemblies
     /// can feed these to
     /// [`SinkShardMetrics::new`](crate::metrics::SinkShardMetrics::new).
-    pub fn effective_replica_labels(&self) -> Vec<Vec<String>> {
+    pub(crate) fn effective_replica_labels(&self) -> Vec<Vec<String>> {
         if self.replica_labels.is_empty() {
             self.shard_endpoints
                 .iter()

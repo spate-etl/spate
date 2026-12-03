@@ -37,8 +37,8 @@ mod controller;
 pub(crate) mod driver;
 mod runtime;
 
-pub use builder::{BuildError, ChainCtx, Pipeline, PipelineError, ResolvedSink, SinkOptions};
-pub use runtime::{PipelineRuntime, RuntimeOptions, ShutdownHandle, StartError, metrics_settings};
+pub use builder::{BuildError, ChainCtx, Pipeline, PipelineError, SinkOptions};
+pub use runtime::{PipelineRuntime, RuntimeOptions, ShutdownHandle, StartError};
 
 use crate::error::FatalError;
 use crate::record::PartitionId;
@@ -128,7 +128,7 @@ pub use crate::sink::DrainReport;
 ///
 /// Built by the sink layer (`SinkPool`) or by tests; the runtime does not
 /// see worker internals.
-pub struct SinkRuntime {
+pub(crate) struct SinkRuntime {
     /// Sending side of the per-shard chunk queues, one entry per installed
     /// sink (the runtime only uses capacity introspection for the
     /// backpressure resume gate; the chain's terminal stage holds clones).
@@ -157,9 +157,10 @@ impl std::fmt::Debug for SinkRuntime {
     }
 }
 
+pub(crate) use crate::sink::SinkDrainFn;
 /// Boxed sink drain hook, defined next to the sink layer that produces it
 /// and re-exported here where the runtime consumes it.
-pub use crate::sink::{SinkDrainFn, SinkProbeFn};
+pub use crate::sink::SinkProbeFn;
 
 /// Terminal state of a pipeline run.
 #[derive(Clone, Debug, PartialEq, Eq)]

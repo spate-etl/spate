@@ -192,7 +192,7 @@ struct ScriptedCause;
 struct Fixture {
     writer: Arc<FakeWriter>,
     queues: ShardQueues,
-    pool: SinkPool<FakeWriter>,
+    pool: SinkPool,
     budget: Arc<InflightBudget>,
     /// The register the pool records each abandoned batch's reason in.
     failures: SinkFailures,
@@ -1411,7 +1411,7 @@ impl Drop for ReleaseOnDrop {
 /// queues closed, so a drain waits on that write alone.
 struct BlockedWrite {
     writer: Arc<FakeWriter>,
-    pool: SinkPool<FakeWriter>,
+    pool: SinkPool,
     budget: Arc<InflightBudget>,
     ack_rx: crossbeam_channel::Receiver<AckMsg>,
     _release: ReleaseOnDrop,
@@ -1482,13 +1482,8 @@ fn a_worker_that_ignores_the_deadline_is_force_aborted() {
                 unreachable!()
             });
             let clock = TestClock::frozen();
-            let pool = SinkPool::from_workers(
-                FakeWriter::new(),
-                vec![wedged],
-                drain_tx,
-                metrics,
-                Arc::clone(&clock) as _,
-            );
+            let pool =
+                SinkPool::from_workers(vec![wedged], drain_tx, metrics, Arc::clone(&clock) as _);
             // Read before any overrun, when the counter may not render yet.
             let overruns = || {
                 spate_test::metric_value(
@@ -3333,7 +3328,7 @@ fn an_age_past_the_i64_range_records_the_largest_age_and_acks() {
 #[test]
 fn sink_pool_keeps_its_auto_traits() {
     fn assert<T: Send + Sync>() {}
-    assert::<SinkPool<FakeWriter>>();
+    assert::<SinkPool>();
 }
 
 /// A shard that finishes in the same wake as the backstop comes due still
@@ -3361,13 +3356,7 @@ async fn a_shard_finishing_as_the_backstop_fires_still_reports() {
         }
     });
     let clock = TestClock::frozen();
-    let pool = SinkPool::from_workers(
-        FakeWriter::new(),
-        vec![worker],
-        drain_tx,
-        metrics,
-        Arc::clone(&clock) as _,
-    );
+    let pool = SinkPool::from_workers(vec![worker], drain_tx, metrics, Arc::clone(&clock) as _);
 
     let t0 = clock.now();
     let deadline = Duration::from_millis(200);
@@ -3591,17 +3580,100 @@ async fn finished_shards_behind_an_overrun_still_report() {
             }
         }));
     }
-    let pool = SinkPool::from_workers(
-        FakeWriter::new(),
-        workers,
-        drain_tx,
-        metrics,
-        Arc::new(SystemClock) as _,
-    );
+    let pool = SinkPool::from_workers(workers, drain_tx, metrics, Arc::new(SystemClock) as _);
     let report = pool.drain(Duration::from_millis(200)).await;
     assert_eq!(
         report.flushed,
         u64::from(SHARDS - 1),
         "finished shards were force-aborted for the backstop"
     );
+}
+
+/// Allocation bound for the worker's intake loop while a batch lingers: an
+/// intake pass that parks on the linger timer does not allocate.
+mod linger_alloc {
+    use super::*;
+    use crate::checkpoint::AckSet;
+    use crate::sink::{
+        EncodedChunk, NullWriter, SinkFailures, SinkPool, SinkPoolConfig, shard_queues,
+    };
+    use spate_test_support::alloc::count;
+
+    fn linger_chunk() -> EncodedChunk {
+        EncodedChunk {
+            oldest_ingest: std::time::Instant::now(),
+            oldest_event_ms: 0,
+            frame: Bytes::from_static(b"x"),
+            raw_len: 1,
+            rows: 1,
+            acks: AckSet::new(),
+        }
+    }
+
+    /// Thousands of single-chunk intake passes under one lingering batch
+    /// allocate far fewer times than there are passes.
+    #[test]
+    fn intake_passes_under_a_lingering_batch_do_not_allocate_each() {
+        const N: usize = 4096;
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let (queues, pool, mut chunks) = rt.block_on(async {
+            let (queues, receivers) = shard_queues(1, N + 8);
+            let labels = ComponentLabels::new("sink_linger_alloc", "sink", "null");
+            let metrics = vec![SinkShardMetrics::new(
+                &labels,
+                0,
+                &["r0".into()],
+                E2eBasis::Ingest,
+            )];
+            let mut cfg = SinkPoolConfig::default();
+            cfg.batch.max_rows = u64::MAX;
+            cfg.batch.max_bytes = ByteSize::b(u64::MAX);
+            cfg.batch.linger = Duration::from_secs(3600);
+            let pool = SinkPool::spawn(
+                Arc::new(NullWriter),
+                vec![vec![()]],
+                receivers,
+                cfg,
+                Arc::new(InflightBudget::new()),
+                metrics,
+                "sink_linger_alloc",
+                "sink",
+                SinkFailures::new(),
+                &tokio::runtime::Handle::current(),
+            );
+            let mut chunks: Vec<EncodedChunk> = (0..N + 1).map(|_| linger_chunk()).collect();
+            // Warm up: the first chunk opens the batch, so linger is armed after.
+            queues.try_send(0, chunks.pop().unwrap()).ok().unwrap();
+            for _ in 0..8 {
+                tokio::task::yield_now().await;
+            }
+            (queues, pool, chunks)
+        });
+        // The pool's tasks run on this current-thread runtime, so the window
+        // sees the intake passes the yields drive.
+        let ((), counts) = count(|| {
+            rt.block_on(async {
+                for c in chunks.drain(..) {
+                    queues.try_send(0, c).ok().unwrap();
+                    for _ in 0..4 {
+                        tokio::task::yield_now().await;
+                    }
+                }
+            });
+        })
+        .expect("`Counting` is this binary's global allocator");
+        // Each `realloc` counts as an allocation call, as `alloc` does.
+        let allocs = counts.allocs + counts.reallocs;
+        drop(queues);
+        rt.block_on(async {
+            let _ = pool.drain(Duration::from_secs(5)).await;
+        });
+        assert!(
+            allocs < (N as u64) / 2,
+            "{allocs} allocations over {N} intake passes while a batch lingers"
+        );
+    }
 }

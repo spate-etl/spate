@@ -6,7 +6,6 @@ use super::{EncodedChunk, ShardWriter, SinkFailures};
 use crate::backpressure::InflightBudget;
 use crate::clock::deadline_after;
 use crate::clock::tokio::{SharedClock, SystemClock, before};
-use crate::error::SinkError;
 use crate::metrics::SinkShardMetrics;
 use std::sync::Arc;
 use std::time::Duration;
@@ -30,9 +29,7 @@ pub struct DrainReport {
 /// [`ShardQueues`](super::ShardQueues) (senders) to the pipeline threads'
 /// terminal stages, and the receivers to [`SinkPool::spawn`].
 #[derive(Debug)]
-pub struct SinkPool<W: ShardWriter> {
-    writer: Arc<W>,
-    endpoints: Vec<Arc<Vec<W::Endpoint>>>,
+pub(crate) struct SinkPool {
     workers: Vec<JoinHandle<WorkerReport>>,
     drain_tx: watch::Sender<Option<Instant>>,
     metrics: Vec<Arc<SinkShardMetrics>>,
@@ -63,7 +60,7 @@ pub struct SinkPool<W: ShardWriter> {
 /// `SystemClock` agree.
 const BACKSTOP_GRACE: Duration = Duration::from_secs(1);
 
-impl<W: ShardWriter> SinkPool<W> {
+impl SinkPool {
     /// Spawn one worker per shard onto `io`.
     ///
     /// `shard_endpoints[s]` are shard `s`'s replica endpoints;
@@ -83,7 +80,7 @@ impl<W: ShardWriter> SinkPool<W> {
         clippy::too_many_arguments,
         reason = "construction-time wiring call, used once by the pipeline runtime"
     )]
-    pub fn spawn(
+    pub(crate) fn spawn<W: ShardWriter>(
         writer: Arc<W>,
         shard_endpoints: Vec<Vec<W::Endpoint>>,
         receivers: Vec<mpsc::Receiver<EncodedChunk>>,
@@ -115,7 +112,7 @@ impl<W: ShardWriter> SinkPool<W> {
         clippy::too_many_arguments,
         reason = "construction-time wiring call: `spawn`'s parameters plus the clock"
     )]
-    pub(crate) fn spawn_on_clock(
+    pub(crate) fn spawn_on_clock<W: ShardWriter>(
         writer: Arc<W>,
         shard_endpoints: Vec<Vec<W::Endpoint>>,
         receivers: Vec<mpsc::Receiver<EncodedChunk>>,
@@ -203,8 +200,6 @@ impl<W: ShardWriter> SinkPool<W> {
             .collect();
 
         SinkPool {
-            writer,
-            endpoints,
             workers,
             drain_tx,
             metrics,
@@ -216,35 +211,17 @@ impl<W: ShardWriter> SinkPool<W> {
     /// tested against a worker that ignores its deadline.
     #[cfg(test)]
     pub(crate) fn from_workers(
-        writer: Arc<W>,
         workers: Vec<JoinHandle<WorkerReport>>,
         drain_tx: watch::Sender<Option<Instant>>,
         metrics: Vec<Arc<SinkShardMetrics>>,
         clock: SharedClock,
     ) -> Self {
         SinkPool {
-            writer,
-            endpoints: Vec::new(),
             workers,
             drain_tx,
             metrics,
             clock,
         }
-    }
-
-    /// Probe every replica of every shard (readiness). Fails on the first
-    /// unhealthy endpoint.
-    ///
-    /// # Errors
-    ///
-    /// The first [`SinkError`] a replica's probe returns.
-    pub async fn probe_all(&self) -> Result<(), SinkError> {
-        for shard in &self.endpoints {
-            for endpoint in shard.iter() {
-                self.writer.probe(endpoint).await?;
-            }
-        }
-        Ok(())
     }
 
     /// Drain the pool. Workers force-seal partial batches, then in-flight
@@ -263,7 +240,7 @@ impl<W: ShardWriter> SinkPool<W> {
     /// [`ShardQueues`](super::ShardQueues) clone first. Workers only enter
     /// their drain phase once their queue closes, or once the deadline is
     /// published while a clone is still held.
-    pub async fn drain(self, deadline: Duration) -> DrainReport {
+    pub(crate) async fn drain(self, deadline: Duration) -> DrainReport {
         let deadline_at = deadline_after(self.clock.now(), deadline);
         let _ = self.drain_tx.send(Some(deadline_at));
         // Absolute, so joining the shards in sequence still bounds the whole

@@ -104,10 +104,6 @@ name = "config_in_code"
 test = true
 
 [[example]]
-name = "manual_assembly"
-test = true
-
-[[example]]
 name = "custom_operator"
 test = true
 

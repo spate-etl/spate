@@ -31,8 +31,9 @@
 //!   derived from the wiring position, not set by hand.
 //!
 //! The namespace is validated once, when it is set. It must be a lowercase
-//! `[a-z][a-z0-9_]*` segment and must not be one of the framework's reserved
-//! stage roots (`source`, `sink`, …).
+//! `[a-z][a-z0-9_]*` segment, and its first `_` segment must not be one of the
+//! framework's reserved stage roots (`source`, `sink`, …), so `"source"` and
+//! `"source_active"` are both refused.
 //!
 //! # Where a `Meter` comes from
 //!
@@ -156,8 +157,9 @@ impl Meter {
     /// # Panics
     ///
     /// Panics if `namespace` is empty, is not a lowercase `[a-z][a-z0-9_]*`
-    /// segment, or is one of the framework's reserved stage roots (`source`,
-    /// `sink`, …). This is a construction-time wiring check.
+    /// segment, or is or begins with one of the framework's reserved stage
+    /// roots (`"source"`, `"source_active"`, …). This is a construction-time
+    /// wiring check.
     #[must_use]
     pub fn with_namespace(mut self, namespace: &str) -> Self {
         self.prefix = namespace_prefix(namespace);
@@ -180,8 +182,12 @@ impl Meter {
     ///   custom `Meter`, and its stage metrics are unaffected. `custom` is
     ///   reserved for pipeline-author metrics ([`Meter::new`]), so a
     ///   component's families never share that bucket.
+    /// - a string whose first `_` segment is a reserved root or `custom`
+    ///   (`"queue_reader"`, `"custom_http"`), whose families would land under
+    ///   that root's or the author bucket's names. The same `None`, logged at
+    ///   `warn`.
     /// - a **malformed** string (not a `[a-z][a-z0-9_]*` segment). The same
-    ///   `None`, but logged at `warn`. A `component_type` that is a legal label
+    ///   `None`, logged at `warn`. A `component_type` that is a legal label
     ///   yet an illegal metric-name segment (e.g. `"clickhouse-v2"`) is almost
     ///   always a wiring mistake that would otherwise drop the component's
     ///   families silently while its framework stage metrics keep emitting.
@@ -197,33 +203,42 @@ impl Meter {
         if component_type == super::names::CUSTOM_NAMESPACE {
             return None;
         }
-        match classify_namespace(component_type) {
-            Ok(()) => Some(Meter {
-                labels: ComponentLabels::new(pipeline, component, component_type.to_string()),
-                prefix: format!(
-                    "{}{component_type}_{}_",
-                    super::names::PREFIX,
-                    role.segment()
-                ),
-            }),
-            // A reserved root opts out: no `Meter`, and the component's stage
-            // metrics stay intact.
-            Err(NamespaceRejection::Reserved) => None,
-            // Empty/malformed is a wiring mistake. Surface it rather than drop
-            // the component's families silently.
-            Err(reason) => {
-                tracing::warn!(
-                    component_type,
-                    role = role.segment(),
-                    reason = reason.reason(),
-                    "component `component_type` is unusable as a metric namespace, \
-                     so this component's custom Meter families are disabled (its \
-                     framework stage metrics are unaffected); use a lowercase \
-                     [a-z][a-z0-9_]* segment to enable them"
-                );
-                None
+        let reason = if super::names::first_segment(component_type) == super::names::CUSTOM_NAMESPACE
+        {
+            CUSTOM_PREFIX_REASON
+        } else {
+            match classify_namespace(component_type) {
+                Ok(()) => {
+                    return Some(Meter {
+                        labels: ComponentLabels::new(
+                            pipeline,
+                            component,
+                            component_type.to_string(),
+                        ),
+                        prefix: format!(
+                            "{}{component_type}_{}_",
+                            super::names::PREFIX,
+                            role.segment()
+                        ),
+                    });
+                }
+                // A reserved root opts out: no `Meter`, and the component's
+                // stage metrics stay intact.
+                Err(NamespaceRejection::Reserved) => return None,
+                Err(rejection) => rejection.reason(),
             }
-        }
+        };
+        // A malformed or root-led type is a wiring mistake. Surface it rather
+        // than drop the component's families silently.
+        tracing::warn!(
+            component_type,
+            role = role.segment(),
+            reason,
+            "component `component_type` cannot scope a metric namespace, so this \
+             component's custom Meter families are disabled (its framework stage \
+             metrics are unaffected); `reason` says what to change"
+        );
+        None
     }
 
     /// Fully-qualify a local metric name under this scope's `spate_<namespace>_`
@@ -241,7 +256,7 @@ impl Meter {
         // A local name may not lead with a role segment. The runtime injects
         // one between the namespace and the name (`spate_<ns>_<role>_*`), so a
         // hand-written name leading with one could alias a role-scoped family.
-        let first = name.split('_').next().unwrap_or_default();
+        let first = super::names::first_segment(name);
         assert!(
             !super::names::ROLE_SEGMENTS.contains(&first),
             "metric local name `{name}` must not begin with the role segment \
@@ -433,6 +448,12 @@ impl ClaimedGauge {
         self.gauge.increment(value);
     }
 }
+
+/// Why [`Meter::for_component`] refuses a `component_type` that leads with the
+/// `custom` author bucket. A `Meter` built by hand may use such a namespace,
+/// so the rejection has no [`NamespaceRejection`].
+const CUSTOM_PREFIX_REASON: &str =
+    "its first `_` segment is `custom`, the pipeline-author bucket";
 
 /// The `spate_<namespace>_` prefix for a validated `namespace`.
 fn namespace_prefix(namespace: &str) -> String {

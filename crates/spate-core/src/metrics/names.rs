@@ -357,6 +357,13 @@ pub const CUSTOM_NAMESPACE: &str = "custom";
 /// role-scoped family.
 pub const ROLE_SEGMENTS: &[&str] = super::MetricRole::SEGMENTS;
 
+/// The first `_`-separated segment of a metric name or namespace, the part
+/// [`RESERVED_ROOTS`], [`ROLE_SEGMENTS`] and [`CUSTOM_NAMESPACE`] are matched
+/// against.
+pub(crate) fn first_segment(name: &str) -> &str {
+    name.split('_').next().unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -416,7 +423,7 @@ mod tests {
             let rest = name
                 .strip_prefix(PREFIX)
                 .unwrap_or_else(|| panic!("`{name}` must be spate_-prefixed"));
-            let root = rest.split('_').next().unwrap_or("");
+            let root = first_segment(rest);
             assert!(
                 RESERVED_ROOTS.contains(&root),
                 "`{name}` has root `{root}` not in RESERVED_ROOTS — add it so \

@@ -858,6 +858,140 @@ mod tests {
         let _ = Meter::new("p", "c", "t").with_namespace("feed");
     }
 
+    /// Pins that a namespace leading with a reserved root cannot write the
+    /// framework's series under that root. Regression for #2523.
+    #[test]
+    fn a_namespace_starting_with_a_reserved_root_cannot_write_a_framework_series() {
+        let recorder = configured_builder()
+            .expect("bucket config must be valid")
+            .build_recorder();
+        let handle = recorder.handle();
+        metrics::with_local_recorder(&recorder, || {
+            let owner =
+                SourceMetrics::try_new(&labels("reserved_prefix_alias")).expect("free series");
+            owner.set_active_lanes(3);
+            let _ = std::panic::catch_unwind(|| {
+                Meter::new("orders", "reserved_prefix_alias", "kafka")
+                    .with_namespace("source_active")
+                    .gauge("lanes", &[])
+                    .set(9.0);
+            });
+            assert_eq!(
+                gauge_value(&handle.render(), names::SOURCE_ACTIVE_LANES),
+                3.0,
+                "a custom Meter overwrote the framework's active-lanes reading"
+            );
+        });
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "begins with the reserved framework root `source`; custom families would collide with `spate_source_*`"
+    )]
+    fn a_namespace_leading_with_a_reserved_root_is_refused() {
+        let _ = Meter::new("p", "c", "t").with_namespace("source_active");
+    }
+
+    /// The root is the first segment, however many follow it.
+    #[test]
+    #[should_panic(
+        expected = "begins with the reserved framework root `source`; custom families would collide with `spate_source_*`"
+    )]
+    fn a_namespace_of_three_segments_leading_with_a_root_is_refused() {
+        let _ = Meter::new("p", "c", "t").with_namespace("source_active_lanes");
+    }
+
+    /// The panic names the root the namespace leads with.
+    #[test]
+    #[should_panic(
+        expected = "begins with the reserved framework root `queue`; custom families would collide with `spate_queue_*`"
+    )]
+    fn a_refused_namespace_names_the_root_it_leads_with() {
+        let _ = Meter::new("p", "c", "t").with_namespace("queue_reader");
+    }
+
+    /// Pins that each reserved root is refused alone and as the first segment
+    /// of a longer namespace, and that the refusal carries that root.
+    #[test]
+    fn every_reserved_root_is_refused_alone_and_as_a_lead() {
+        for root in names::RESERVED_ROOTS {
+            assert_eq!(
+                labels::classify_namespace(root),
+                Err(labels::NamespaceRejection::Reserved),
+                "{root}"
+            );
+            for namespace in [format!("{root}_x"), format!("{root}_x_y")] {
+                assert_eq!(
+                    labels::classify_namespace(&namespace),
+                    Err(labels::NamespaceRejection::ReservedPrefix(root)),
+                    "{namespace}"
+                );
+            }
+        }
+    }
+
+    /// Pins that a root is matched as a whole segment, and only as the first
+    /// one: a longer word that starts with a root, or a root later in the
+    /// namespace, is accepted.
+    #[test]
+    fn a_root_matches_only_as_the_whole_first_segment() {
+        for namespace in ["sources", "sinkhole", "kafka_queue"] {
+            assert_eq!(labels::classify_namespace(namespace), Ok(()), "{namespace}");
+        }
+    }
+
+    /// The warnings `for_component` logs for `component_type`.
+    fn for_component_warnings(component_type: &str) -> Vec<String> {
+        let tag = format!("component_type=\"{component_type}\"");
+        spate_test::capture_logs(tracing::Level::WARN, || {
+            assert!(
+                Meter::for_component(component_type, MetricRole::Source, "p", "c").is_none(),
+                "{component_type} scoped a family"
+            );
+        })
+        .into_iter()
+        .filter(|line| line.contains(&tag))
+        .collect()
+    }
+
+    /// Pins that a component whose type leads with a reserved root gets no
+    /// `Meter` and a warning that says why, while a bare root opts out
+    /// silently.
+    #[test]
+    fn a_component_type_leading_with_a_root_gets_no_meter_and_a_warning() {
+        let warned = for_component_warnings("queue_reader");
+        assert_eq!(warned.len(), 1, "{warned:?}");
+        assert!(
+            warned[0].contains("its first `_` segment is a reserved framework stage root"),
+            "{}",
+            warned[0]
+        );
+        assert_eq!(for_component_warnings("queue"), Vec::<String>::new());
+    }
+
+    /// Pins that a component whose type leads with `custom` gets no `Meter` and
+    /// a warning, since its families would land in the pipeline-author bucket,
+    /// while bare `custom` opts out silently. `custom` is matched as the whole
+    /// first segment, and an author's own `Meter` may still use the namespace.
+    #[test]
+    fn a_component_type_leading_with_custom_gets_no_meter_and_a_warning() {
+        let warned = for_component_warnings("custom_x");
+        assert_eq!(warned.len(), 1, "{warned:?}");
+        assert!(
+            warned[0].contains("its first `_` segment is `custom`, the pipeline-author bucket"),
+            "{}",
+            warned[0]
+        );
+        assert_eq!(for_component_warnings("custom"), Vec::<String>::new());
+        for scoped in ["customer", "kafka_custom"] {
+            assert!(
+                Meter::for_component(scoped, MetricRole::Source, "p", "c").is_some(),
+                "{scoped}"
+            );
+        }
+        let _ = Meter::new("p", "c", "t").with_namespace("custom_x");
+    }
+
     #[test]
     #[should_panic(expected = "lowercase")]
     fn custom_meter_rejects_invalid_namespace() {
@@ -889,6 +1023,9 @@ mod tests {
         // A reserved component_type yields no Meter rather than panicking.
         assert!(Meter::for_component("source", MetricRole::Source, "p", "c").is_none());
         assert!(Meter::for_component("sink", MetricRole::Sink, "p", "c").is_none());
+        // So does one whose first segment is a reserved root or `custom`.
+        assert!(Meter::for_component("queue_reader", MetricRole::Source, "p", "c").is_none());
+        assert!(Meter::for_component("custom_x", MetricRole::Sink, "p", "c").is_none());
         // The `custom` author bucket is off-limits to component scoping, so it
         // too gets no Meter.
         assert!(Meter::for_component("custom", MetricRole::Sink, "p", "c").is_none());

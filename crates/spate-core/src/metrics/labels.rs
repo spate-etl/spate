@@ -303,6 +303,10 @@ pub(crate) enum NamespaceRejection {
     /// A framework stage root (`source`, `sink`, …); a custom family here would
     /// collide with the taxonomy.
     Reserved,
+    /// Has a framework stage root as its first `_` segment (`source_active`
+    /// leads with `source`), so its families would land under that root's
+    /// `spate_<root>_*` names. Carries the root.
+    ReservedPrefix(&'static str),
 }
 
 impl NamespaceRejection {
@@ -312,16 +316,20 @@ impl NamespaceRejection {
             NamespaceRejection::Empty => "it is empty",
             NamespaceRejection::Malformed => "it is not a lowercase `[a-z][a-z0-9_]*` segment",
             NamespaceRejection::Reserved => "it is a reserved framework stage root",
+            NamespaceRejection::ReservedPrefix(_) => {
+                "its first `_` segment is a reserved framework stage root"
+            }
         }
     }
 }
 
 /// Classify a `Meter` namespace token (the `<ns>` in the `spate_<ns>_` prefix
-/// every one of its metrics gets). Returns `Ok(())` if it is a usable,
-/// non-reserved segment, else why it was rejected. Both the panicking
-/// [`validate_namespace`] and the non-panicking `Meter::for_component` resolve
-/// through this function; rejecting a reserved root keeps custom names from
-/// colliding with the framework taxonomy.
+/// every one of its metrics gets). Returns `Ok(())` if it is a usable segment
+/// whose first `_` segment is not a reserved root, else why it was rejected.
+/// Both the panicking [`validate_namespace`] and the non-panicking
+/// `Meter::for_component` resolve through this function. Every framework name
+/// starts `spate_<root>_`, so rejecting a namespace that is or begins with a
+/// reserved root keeps custom names from colliding with the framework taxonomy.
 pub(crate) fn classify_namespace(namespace: &str) -> Result<(), NamespaceRejection> {
     if namespace.is_empty() {
         return Err(NamespaceRejection::Empty);
@@ -333,10 +341,12 @@ pub(crate) fn classify_namespace(namespace: &str) -> Result<(), NamespaceRejecti
     if !well_formed {
         return Err(NamespaceRejection::Malformed);
     }
-    if names::RESERVED_ROOTS.contains(&namespace) {
-        return Err(NamespaceRejection::Reserved);
+    let first = names::first_segment(namespace);
+    match names::RESERVED_ROOTS.iter().find(|root| **root == first) {
+        Some(_) if first == namespace => Err(NamespaceRejection::Reserved),
+        Some(root) => Err(NamespaceRejection::ReservedPrefix(root)),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// Validate a `Meter` namespace token, panicking with a specific message on
@@ -357,6 +367,11 @@ pub(crate) fn validate_namespace(namespace: &str) {
             "Meter namespace `{namespace}` is a reserved framework root; custom \
              families would collide with `spate_{namespace}_*`. Use `\"custom\"` or \
              a connector segment like `\"kafka\"`."
+        ),
+        Err(NamespaceRejection::ReservedPrefix(root)) => panic!(
+            "Meter namespace `{namespace}` begins with the reserved framework root \
+             `{root}`; custom families would collide with `spate_{root}_*`. Use \
+             `\"custom\"` or a connector segment like `\"kafka\"`."
         ),
     }
 }

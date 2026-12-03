@@ -73,11 +73,12 @@ impl SeriesClaim {
         }
         tracing::error!(
             series = %key,
-            "another live owner already holds this metric series; this \
-             instance publishes no gauge writes, so the owner's readings stay \
-             truthful, and any counters it has still sum. The usual cause is two \
-             pipelines or two components sharing a name in one process, or two \
-             Meter namespaces that spell one gauge name."
+            "another live owner already holds this metric series. A gauge claimed \
+             in a pipeline's source, feed or sink hook refuses the build or start. \
+             Elsewhere this instance publishes no gauge writes, so the owner's \
+             readings stay truthful, and any counters it has still sum. The usual \
+             cause is two pipelines or two components sharing a name in one \
+             process, or two Meter namespaces that spell one gauge name."
         );
         None
     }
@@ -111,9 +112,10 @@ thread_local! {
 /// inside it shadowed.
 ///
 /// A hook such as `attach_metrics` returns `()`, so a connector claims there
-/// through the shadowing path. The runtime wraps the source, feed and sink
-/// hooks in this scope, so a collision there stops the build or the start as
-/// a collision between the framework's own handle sets does.
+/// through the shadowing path. The builder wraps the sink's hook in this
+/// scope and the runtime wraps the source's and the feed's, so a collision
+/// there stops the build or the start as a collision between the framework's
+/// own handle sets does.
 pub(crate) fn refusing_shadows<R>(f: impl FnOnce() -> R) -> Result<R, MetricsError> {
     /// Restores the enclosing scope, on unwinding too.
     struct Restore(Option<Option<String>>);

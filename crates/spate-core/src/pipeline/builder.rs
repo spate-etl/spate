@@ -91,8 +91,10 @@ pub enum BuildError {
     /// The configuration failed to load or validate.
     #[error(transparent)]
     Config(#[from] ConfigError),
-    /// The metrics exporter failed to install, or another live handle set
-    /// already owns a metric series this pipeline or sink would publish.
+    /// The metrics exporter failed to install, or another live owner, a
+    /// handle set or a claimed gauge, already holds a metric series this
+    /// pipeline or sink would publish, including a gauge the sink claims in
+    /// its `attach_metrics` hook.
     #[error(transparent)]
     Metrics(#[from] MetricsError),
     /// The I/O runtime failed to build.

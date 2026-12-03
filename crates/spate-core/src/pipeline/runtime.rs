@@ -170,8 +170,10 @@ pub enum StartError {
     /// Invalid effective configuration.
     #[error(transparent)]
     Config(#[from] ConfigError),
-    /// The metrics exporter could not be installed, or another live handle
-    /// set already owns a metric series this pipeline would publish.
+    /// The metrics exporter could not be installed, or another live owner, a
+    /// handle set or a claimed gauge, already holds a metric series this
+    /// pipeline would publish, including a gauge the source or feed claims in
+    /// its `attach_metrics` hook.
     #[error(transparent)]
     Metrics(#[from] MetricsError),
     /// The admin server could not take its address. Set `admin.listen` to a

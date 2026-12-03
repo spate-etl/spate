@@ -201,7 +201,7 @@ Consequences worth stating outright:
   background. It keeps the feed's series claimed, and the source's when the
   source kept the `SourceMetricsCtx::stage_metrics` handle, as the Kafka
   source does. It also keeps any gauge the source or the feed claimed.
-  A pipeline rebuilt in the same process with the same name fails to build
+  A pipeline rebuilt in the same process with the same name fails to start
   until that close ends.
 - **Ownership is process-local.** Horizontal replicas never collide: each pod is
   its own recorder and Prometheus attaches `instance` at scrape, so identical

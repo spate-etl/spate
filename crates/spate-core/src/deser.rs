@@ -71,7 +71,8 @@ pub trait Deserializer<F: RecFamily>: Send {
     /// The key this deserializer registers under (`"json"`, `"avro"`). It is
     /// the `component_type` label on the chain's `spate_deser_*` series and
     /// the namespace of the `Meter` the deserializer receives, scoped
-    /// `spate_<component_type>_deser_*`.
+    /// `spate_<component_type>_deser_*`. A key that is or begins with a
+    /// reserved root or `custom` gets no `Meter`.
     ///
     /// A deserializer that wraps another returns the inner one's type.
     fn component_type(&self) -> &str;
@@ -116,7 +117,8 @@ pub struct DeserMetricsCtx {
     /// pipeline, the chain's `<component>.deserializer` and the deserializer's
     /// [`component_type`](Deserializer::component_type). `None` when that type
     /// cannot scope a family: `"custom"` or a reserved root opts out
-    /// silently, and a malformed value is logged and also yields `None`.
+    /// silently, and a value that begins with one of them (`"queue_reader"`)
+    /// or is malformed is logged and also yields `None`.
     pub meter: Option<Meter>,
 }
 

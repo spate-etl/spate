@@ -345,9 +345,10 @@ pub const RESERVED_ROOTS: &[&str] = &[
 /// The default namespace for pipeline-author custom metrics (`Meter::new` /
 /// `ChainCtx::meter`) → `spate_custom_*`. Well-formed and not a reserved
 /// root, so a `Meter` may use it. The runtime's `Meter::for_component` will
-/// *not* scope a built-in component here; a component must declare its own
-/// `component_type`, keeping author `spate_custom_*` families and component
-/// families in separate buckets.
+/// *not* scope a component here, nor under a `component_type` whose first `_`
+/// segment is `custom`; a component must declare its own `component_type`,
+/// keeping author `spate_custom_*` families and component families in
+/// separate buckets.
 pub const CUSTOM_NAMESPACE: &str = "custom";
 
 /// The role segments the framework injects between a component's namespace and

@@ -78,11 +78,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     //
     // The segment is validated once, right here at construction, and a bad one
     // panics rather than surfacing at scrape time: it must be a lowercase
-    // `[a-z][a-z0-9_]*` segment, and it must not be one of the framework's
-    // reserved stage roots (`source`, `sink`, `deser`, …; the set is
-    // `spate::metrics::names::RESERVED_ROOTS`). Every framework metric lives
-    // under one of those roots, so a namespace that constructs at all cannot
-    // collide with the taxonomy, present or future.
+    // `[a-z][a-z0-9_]*` segment, and its first `_` segment must not be one of
+    // the framework's reserved stage roots (`source`, `sink`, `deser`, …; the
+    // set is `spate::metrics::names::RESERVED_ROOTS`). Every framework metric
+    // lives under one of those roots, so a namespace that constructs at all
+    // cannot collide with the taxonomy, present or future.
     // ANCHOR: namespace
     let storefront =
         Meter::new("metrics-demo", "orders-in", "storefront").with_namespace("storefront");

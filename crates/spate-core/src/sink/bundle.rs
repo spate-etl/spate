@@ -48,7 +48,8 @@ pub struct SinkParts<W: ShardWriter> {
     pub pool: SinkPoolConfig,
     /// The key this sink registers under (e.g. `"clickhouse"`): the
     /// `component_type` label on its series and the namespace of its
-    /// custom-metrics `Meter`.
+    /// custom-metrics `Meter`. A key that is or begins with a reserved root or
+    /// `custom` gets no `Meter`.
     pub component_type: String,
     /// Per-replica display labels for shard metrics, same shape as
     /// `shard_endpoints`. Defaults to `"{component_type}-{shard}-{replica}"`.

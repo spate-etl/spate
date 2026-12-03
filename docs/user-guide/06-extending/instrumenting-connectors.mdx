@@ -167,9 +167,10 @@ The rules the `Meter` enforces for you:
   (`spate_custom_*`), the bucket for pipeline-author metrics;
   `.with_namespace(...)` on it claims a connector segment
   (`spate_<namespace>_*`). The namespace is validated once, when it is set, and
-  **cannot be a reserved framework stage root** (`source`, `sink`, `deser`, …),
-  so a custom family can never collide with a current or future framework
-  metric. This is the shape Prometheus's own `namespace_subsystem_name`
+  **cannot be or begin with a reserved framework stage root** (`source`,
+  `sink`, `deser`, …): `"source"` and `"source_active"` are both refused. Every
+  framework metric is named `spate_<root>_*`, so a custom family can never
+  collide with a current or future framework metric. This is the shape Prometheus's own `namespace_subsystem_name`
   convention describes: a single application prefix, with everything below it
   owned by the application.
 - **Standard labels are automatic.** The `extra` slice is `&[]` for none;
@@ -344,9 +345,10 @@ or the prefix.
 - **Declare a `component_type`.** A source implements
   [`Source::component_type`](../07-reference/README.mdx); a sink passes it to
   `SinkParts::new`. That string is both the standard `component_type` label
-  *and* the metric namespace, so it must be a distinct, non-reserved segment:
-  a reserved root such as `"source"` and the pipeline-author bucket `"custom"`
-  opt out (see below).
+  *and* the metric namespace, so it must be a distinct, non-reserved segment.
+  A key that is or begins with a reserved root, such as `"source"` or
+  `"queue_reader"`, or with the pipeline-author bucket `"custom"`, gets no
+  `Meter` (see below).
 - **Receive the `Meter`.** A source overrides `Source::attach_metrics`, which
   the runtime calls once before `configure_feed` and `open`, with a
   `SourceMetricsCtx` holding the `Meter`. A sink's writer overrides
@@ -396,10 +398,18 @@ families honor the operator's cardinality choice. It gates your families and the
 framework's `spate_checkpoint_*` detail; it does **not** gate
 `spate_source_lag_records`, which is ungated by design.
 
-The `Meter` is `None` when the `component_type` can't scope a family: a reserved
-root such as `"source"` or the author-reserved `"custom"` opts out silently, and
-a value that is a legal label but an illegal metric-name segment (a hyphen, say)
-is logged at `warn` and also yields `None`. The rule is the same for every role.
+The `Meter` is `None` when the `component_type` can't scope a family. A reserved
+root such as `"source"`, or the author-reserved `"custom"`, opts out silently.
+A key whose first `_` segment is one of those, such as `"queue_reader"` or
+`"custom_http"`, is logged at `warn` and also yields `None`, because its
+families would land under the framework's or the pipeline author's names. So
+is a value that is a legal label but an illegal metric-name segment (a hyphen,
+say). The rule is the same for every role.
+
+The key is also the YAML key the component is configured under and the
+`component_type` label on its stage series. A component whose key gets no
+`Meter` keeps its stage metrics, and getting its own families back means
+renaming the key, which renames the YAML key and the label with it.
 
 A feed backend family counted per feed call takes its `op` label from
 [`FeedOp::label`](../07-reference/README.mdx), the values the framework's

@@ -288,8 +288,9 @@ pub struct SourceMetricsCtx {
     /// families (e.g. consumer lag, broker statistics), and pre-labeled with
     /// the standard `pipeline`/`component`/`component_type`. `None` when
     /// [`Source::component_type`] cannot scope a family: `"custom"` or a
-    /// reserved root such as `"source"` opts out silently, and a malformed
-    /// value is logged and also yields `None`.
+    /// reserved root such as `"source"` opts out silently, and a type that
+    /// begins with one of them (`"queue_reader"`) or is malformed is logged
+    /// and also yields `None`.
     pub meter: Option<Meter>,
     /// The framework's own source-stage handles (`spate_source_*`), shared with
     /// the controller. A source that can observe its own consumer lag
@@ -373,7 +374,8 @@ pub trait Source: Send {
     /// is on the sink side. It is the `component_type` label on the source's
     /// stage series and the namespace of its custom-metrics
     /// [`Meter`](SourceMetricsCtx::meter): declaring `"kafka"` scopes the source's own
-    /// families under `spate_kafka_source_*`.
+    /// families under `spate_kafka_source_*`. A key that is or begins with a
+    /// reserved root or `custom` gets no `Meter`.
     fn component_type(&self) -> &str;
 
     /// How the payloads this source emits are framed, so the framework can

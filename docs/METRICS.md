@@ -15,11 +15,12 @@ three standard labels below and **auto-prefixes the name `spate_<namespace>_`**,
 so custom series live under the same `spate_` umbrella and an operator finds
 everything under one root. You pass a local name (`schema_fetches_total`); the
 `Meter` adds the prefix. The namespace is `custom` for pipeline-author metrics
-(`spate_custom_*`) or a segment a connector claims (`spate_kafka_*`), and it can
-never be one of the framework's reserved stage roots (`source`, `deser`,
-`operator`, `queue`, `backpressure`, `sink`, `checkpoint`, `coordination`,
-`feed`, `e2e`, `pipeline`), so custom families cannot collide with a framework
-metric. A built-in source or sink receives its `Meter` from the runtime, scoped
+(`spate_custom_*`) or a segment a connector claims (`spate_kafka_*`). Its first
+`_` segment can never be one of the framework's reserved stage roots (`source`,
+`deser`, `operator`, `queue`, `backpressure`, `sink`, `checkpoint`,
+`coordination`, `feed`, `e2e`, `pipeline`), so neither `source` nor
+`source_active` is a namespace. Every framework metric is named
+`spate_<root>_*`, so custom families cannot collide with a framework metric. A built-in source or sink receives its `Meter` from the runtime, scoped
 by its declared `component_type` and its role (`spate_<component_type>_source_*`
 / `_sink_*`). A feed backend receives one scoped by its `component_type`
 (`spate_<component_type>_feed_*`), so a connector that plays more than one role
@@ -27,6 +28,9 @@ keeps its families apart. A deserializer receives one from the chain's
 `with_metrics`, scoped `spate_<component_type>_deser_*` and labeled like its
 `spate_deser_*` stage, so the two join on `pipeline` and `component`. A
 component whose `component_type` is a reserved root or `custom` receives none.
+One whose `component_type` begins with a reserved root or `custom`
+(`queue_reader`, `custom_http`) receives none either, and the runtime logs a
+warning naming it.
 A `Meter` local name may not begin with a role segment (`source_`, `sink_`,
 `feed_`, `deser_`), because the framework reserves those to scope a component
 by role. Dropping to the raw

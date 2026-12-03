@@ -1,0 +1,5 @@
+**Breaking:** **A `Meter` namespace may not begin with a reserved metric root** (`spate-core`)
+
+`Meter::with_namespace` panics when the namespace's first `_` segment is a reserved root such as `source` or `queue`, so `"source_active"` is refused as `"source"` is. In previous versions only the bare root was refused, and a `Meter` under `"source_active"` could write the framework's `spate_source_active_lanes` series. A pipeline that registered its own families under such a namespace must move them to another one.
+
+A source, sink, feed backend or deserializer whose `component_type` begins with a reserved root or with `custom`, such as `queue_reader` or `custom_http`, receives no `Meter`, and the runtime logs a warning naming the type. Its stage metrics are unaffected. In previous versions such a component received a `Meter`. The `component_type` is also the component's YAML key and the `component_type` label on its stage series, so giving the component its own families back means renaming the key, and dashboards that select its series by `component_type` need the new value.

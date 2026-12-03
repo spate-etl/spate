@@ -167,11 +167,11 @@ The rules the `Meter` enforces for you:
   (`spate_custom_*`), the bucket for pipeline-author metrics;
   `.with_namespace(...)` on it claims a connector segment
   (`spate_<namespace>_*`). The namespace is validated once, when it is set, and
-  **cannot be or begin with a reserved framework stage root** (`source`,
-  `sink`, `deser`, …), so a custom family can never collide with a current or
-  future framework metric. This is the shape Prometheus's own `namespace_subsystem_name`
-  convention describes: a single application prefix, with everything below it
-  owned by the application.
+  **cannot be or begin with a reserved framework stage root** (`source`, `sink`,
+  `deser`, …), so a custom family can never collide with a current or future
+  framework metric. This is the shape Prometheus's own
+  `namespace_subsystem_name` convention describes: a single application prefix,
+  with everything below it owned by the application.
 - **Standard labels are automatic.** The `extra` slice is `&[]` for none;
   values are `SharedString`, so `"prod".into()` and an owned `String` from
   config both work. Push per-instance identity (a topic, a shard) into `extra`

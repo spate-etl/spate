@@ -49,26 +49,21 @@
 // `spate-ch1-<nonce>` rather than a fixed `ch-shard-0`.
 
 use super::*;
-use bytesize::ByteSize;
 use spate_clickhouse::{ClickHouseDistributedRouter, ShardKey};
-use spate_core::backpressure::InflightBudget;
-use spate_core::checkpoint::{AckRef, Checkpointer};
+use spate_core::checkpoint::AckRef;
+use spate_core::config::PipelineConfig;
 use spate_core::deser::{Deserializer, EmitRecord, Owned};
 use spate_core::error::DeserError;
-use spate_core::metrics::{ComponentLabels, E2eBasis, SinkShardMetrics};
-use spate_core::ops::{ChunkConfig, Emitter, PushOutcome, chain};
+use spate_core::ops::{Emitter, chain};
+use spate_core::pipeline::{Pipeline, RuntimeOptions};
 use spate_core::record::{PartitionId, RawPayload, Record};
-use spate_core::sink::{DrainReport, SinkFailures, SinkPool, SinkPoolConfig, shard_queues};
-use spate_core::source::{LaneId, Source, SourceCtx, SourceEvent, SourceLane};
-use spate_test::scripted_source;
+use spate_core::sink::DrainReport;
+use spate_core::source::LaneId;
+use spate_test::{HANG, PipelineRun, scripted_source};
 use spate_test_support::docker_name;
-use std::sync::Arc;
-use std::time::Duration;
 use testcontainers_modules::testcontainers::{ContainerAsync, ImageExt};
 
 const PIPELINE: &str = "parity";
-/// The sink's name, which is also its metrics `component` label.
-const SINK: &str = "clickhouse";
 
 // ---- the user-side record types + their owned families ----------------------
 
@@ -412,141 +407,119 @@ async fn create_weighted_tables(c: &Cluster) {
     }
 }
 
-/// A sink over the given `(url, weight)` shards in order, writing the given
-/// shard-local table as RowBinary, with an optional `distributed_check:`
-/// block appended verbatim.
-async fn parity_sink(
-    table: &str,
-    shards: &[(&str, u32)],
-    pw: &str,
-    check: Option<&str>,
-) -> ClickHouseSink {
-    try_parity_sink(table, shards, pw, check)
-        .await
-        .expect("schema fetch and distributed check")
-}
-
-/// [`parity_sink`] without the unwrap.
-async fn try_parity_sink(
-    table: &str,
-    shards: &[(&str, u32)],
-    pw: &str,
-    check: Option<&str>,
-) -> Result<ClickHouseSink, ConnectError> {
+/// The `clickhouse:` body of a sink over the given `(url, weight)` shards in
+/// order, writing the given shard-local table as RowBinary, with an optional
+/// `distributed_check:` block appended verbatim.
+fn sink_body(table: &str, shards: &[(&str, u32)], pw: &str, check: Option<&str>) -> String {
     let shard_lines: String = shards
         .iter()
         .map(|(url, weight)| format!("  - replicas: [\"{url}\"]\n    weight: {weight}\n"))
         .collect();
-    let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
+    format!(
         "table: {table}\n\
          shards:\n{shard_lines}\
          username: default\n\
          password: {pw}\n\
          {check}",
         check = check.unwrap_or_default(),
-    ))
-    .expect("sink config yaml");
+    )
+}
+
+/// Connect a sink over `body` outside any pipeline.
+async fn try_parity_sink(body: &str) -> Result<ClickHouseSink, ConnectError> {
+    let cfg: ClickHouseSinkConfig = serde_yaml::from_str(body).expect("sink config yaml");
     ClickHouseSinkBuilder::new(cfg)
         .expect("valid sink config")
         .connect::<Owned<LineRow>>()
         .await
 }
 
-/// Drive one full pipeline: scripted source -> `BatchDeser` -> `flat_map`
-/// explode -> ClickHouse sink (record-routed by `sku`), wired to a real
-/// [`SinkPool`] so chunks flow chain -> per-shard queues -> workers ->
-/// `ClickHouseWriter` -> the servers. Returns the pool's drain report.
-async fn run_pipeline(sink: ClickHouseSink, payloads: &[String]) -> DrainReport {
-    const P0: PartitionId = PartitionId(0);
-    const L0: LaneId = LaneId(0);
-
-    let num_shards = sink.endpoints.len();
-    // Read everything that borrows `sink` before the endpoints move out.
-    let router = sink.router::<Owned<LineRow>>(sku_key);
-    let mut pool_cfg = SinkPoolConfig::default();
-    pool_cfg.batch.max_rows = 100_000;
-    pool_cfg.batch.max_bytes = ByteSize::b(64 * 1024 * 1024);
-    pool_cfg.batch.linger = Duration::from_millis(100);
-    let writer = Arc::new(sink.writer.clone());
-    let encoder = sink.encoder::<Owned<LineRow>>();
-    let codec = sink.frame_codec();
-    let endpoints = sink.endpoints; // partial move; the rest of `sink` drops at scope end
-
-    let (queues, receivers) = shard_queues(num_shards, 256);
-    let queues = match codec {
-        Some(codec) => queues.with_frame_codec(codec),
-        None => queues,
-    };
-    let budget = Arc::new(InflightBudget::new());
-
-    let mut driver = chain(BatchDeser)
-        .flat_map::<Owned<LineRow>, _>(explode)
-        .sink(
-            encoder,
-            router,
-            ChunkConfig::default(),
-            queues,
-            Arc::clone(&budget),
-        )
-        .build();
-
-    // Per-shard metric handles. With no exporter installed they record into
-    // the void, since these tests assert on ClickHouse contents, not
-    // /metrics.
-    let labels = ComponentLabels::new(PIPELINE, SINK, "clickhouse");
-    let metrics: Vec<SinkShardMetrics> = (0..num_shards)
-        .map(|s| SinkShardMetrics::new(&labels, s as u32, &[format!("ch-{s}-0")], E2eBasis::Ingest))
-        .collect();
-
-    let pool = SinkPool::spawn(
-        writer,
-        endpoints,
-        receivers,
-        pool_cfg,
-        budget,
-        metrics,
-        PIPELINE,
-        SINK,
-        SinkFailures::new(),
-        &tokio::runtime::Handle::current(),
+/// Drive one full pipeline through the builder: scripted source ->
+/// `BatchDeser` -> `flat_map` explode -> ClickHouse sink (record-routed by
+/// `sku`) -> the servers, with the sink connected from `body`. Returns once
+/// every payload is committed and the pipeline has stopped, with the sink's
+/// drain report.
+fn run_pipeline(body: &str, payloads: &[String]) -> DrainReport {
+    let sink_section: String = body.lines().map(|l| format!("    {l}\n")).collect();
+    let config = format!(
+        "pipeline: {{ name: {PIPELINE}, threads: 1, io_threads: 1 }}\n\
+         admin: {{ listen: none }}\n\
+         metrics: {{ exporter: none }}\n\
+         checkpoint: {{ interval: 100ms }}\n\
+         source: {{ scripted: {{}} }}\n\
+         sink:\n\
+         \x20 batch: {{ max_rows: 100000, max_bytes: 64MiB, linger: 100ms }}\n\
+         \x20 clickhouse:\n{sink_section}"
     );
+    // The builder refuses a thread that is inside a runtime context, and the
+    // test body runs on one, so the pipeline is built on a thread of its own.
+    tokio::task::block_in_place(|| {
+        std::thread::scope(|s| {
+            s.spawn(|| build_and_run(&config, payloads))
+                .join()
+                .expect("the pipeline thread panicked")
+        })
+    })
+}
 
-    // Drive the source exactly as the runtime does: one lane, push every
-    // sku-batch payload, poll one batch, run it through the chain.
-    let mut cp = Checkpointer::new();
-    let (mut source, handle) = scripted_source();
-    source
-        .open(SourceCtx::new(cp.handle()))
-        .expect("open source");
-    cp.begin_epoch(&[P0], 1);
-    handle.assign_lanes(&[(L0, P0)]);
-    let mut lanes = match source
-        .poll_events(Duration::from_millis(200))
-        .expect("poll source events")
-    {
-        SourceEvent::LanesAssigned(lanes) => lanes,
-        other => panic!("expected lane assignment, got {other:?}"),
-    };
+fn build_and_run(config: &str, payloads: &[String]) -> DrainReport {
+    const P0: PartitionId = PartitionId(0);
+
+    let pipeline =
+        Pipeline::from_config(PipelineConfig::from_str(config).expect("config")).expect("builder");
+    let sink = pipeline
+        .block_on(
+            ClickHouseSinkBuilder::from_component_config(
+                pipeline
+                    .config()
+                    .sink_config("default")
+                    .expect("sink section"),
+            )
+            .expect("valid sink config")
+            .connect::<Owned<LineRow>>(),
+        )
+        .expect("schema fetch and distributed check");
+    let router = sink.router::<Owned<LineRow>>(sku_key);
+    let encoder = sink.encoder::<Owned<LineRow>>();
+    let (source, handle) = scripted_source();
+    let runtime = pipeline
+        .sink(sink)
+        .expect("sink")
+        .chains(move |ctx| {
+            let chunk = ctx.chunk();
+            chain(BatchDeser)
+                .flat_map::<Owned<LineRow>, _>(explode)
+                .sink(
+                    encoder.clone(),
+                    router.clone(),
+                    chunk,
+                    ctx.queues,
+                    ctx.budget,
+                )
+                .build()
+        })
+        .with_options(RuntimeOptions {
+            handle_signals: false,
+            ..RuntimeOptions::default()
+        })
+        .into_runtime(source)
+        .expect("into_runtime");
+    let shutdown = runtime.shutdown_handle();
+    let run = PipelineRun::spawn(move || runtime.run());
+
+    handle.assign_lanes(&[(LaneId(0), P0)]);
+    let mut last = 0;
     for payload in payloads {
-        handle.push(P0, None, payload.as_bytes());
+        last = handle.push(P0, None, payload.as_bytes());
     }
-    let mut batch = lanes[0]
-        .poll(payloads.len(), Duration::from_millis(200))
-        .expect("poll batch")
-        .expect("one batch of all pushed payloads");
-    match driver.push_batch(&mut batch, 0) {
-        PushOutcome::Done => {}
-        other => panic!("chain did not fully process the batch: {other:?}"),
-    }
-    match driver.flush() {
-        PushOutcome::Done => {}
-        other => panic!("chain flush did not complete: {other:?}"),
-    }
-
-    // Dropping the chain closes the shard queues; only then do the workers
-    // enter their drain phase (the pool's documented contract).
-    drop(driver);
-    pool.drain(Duration::from_secs(30)).await
+    handle.wait_committed(HANG, P0, last + 1);
+    shutdown.trigger();
+    let report = run
+        .wait_exit(HANG)
+        .expect("the pipeline did not stop")
+        .expect("run");
+    assert_eq!(report.exit_code(), 0, "{:?}", report.state);
+    report.sink_drain.expect("the sink drained")
 }
 
 /// All rows of a table in a stable order, for bit-for-bit comparison.
@@ -617,14 +590,13 @@ async fn distributed_insert_and_sink_place_rows_identically() {
     );
 
     // Run the real pipeline: rows land directly in each node's lines_local.
-    let sink = parity_sink(
+    let body = sink_body(
         "lines_local",
         &[(&c.node0.url, 1), (&c.node1.url, 1)],
         pw,
         None,
-    )
-    .await;
-    let report = run_pipeline(sink, &payloads).await;
+    );
+    let report = run_pipeline(&body, &payloads);
     assert_eq!(
         report.abandoned, 0,
         "every routed batch must durably land — none may be abandoned"
@@ -835,22 +807,16 @@ async fn weighted_distributed_insert_and_sink_place_rows_identically() {
          under the equal-weight split"
     );
 
-    // The startup guard against the LIVE weighted cluster: the matching
-    // config passes; a weight-drifted config (1/1) fails before writing —
-    // system.clusters really carries shard_weight 9/10 and the check reads it.
-    let sink = parity_sink(
-        "lines_w_local",
-        &[(&c.node0.url, 9), (&c.node1.url, 10)],
-        pw,
-        Some(WEIGHTED_CHECK),
-    )
-    .await;
-    let err = try_parity_sink(
+    // The startup guard against the LIVE weighted cluster: a weight-drifted
+    // config (1/1) fails before writing, and the matching config passes it
+    // when the pipeline below connects. system.clusters really carries
+    // shard_weight 9/10 and the check reads it.
+    let err = try_parity_sink(&sink_body(
         "lines_w_local",
         &[(&c.node0.url, 1), (&c.node1.url, 1)],
         pw,
         Some(WEIGHTED_CHECK),
-    )
+    ))
     .await
     .expect_err("weight drift must fail the startup check");
     assert_eq!(err.kind(), ConnectErrorKind::Refused, "{err}");
@@ -861,7 +827,13 @@ async fn weighted_distributed_insert_and_sink_place_rows_identically() {
 
     // Run the real pipeline with the weighted router: rows land directly in
     // each node's lines_w_local.
-    let report = run_pipeline(sink, &payloads).await;
+    let body = sink_body(
+        "lines_w_local",
+        &[(&c.node0.url, 9), (&c.node1.url, 10)],
+        pw,
+        Some(WEIGHTED_CHECK),
+    );
+    let report = run_pipeline(&body, &payloads);
     assert_eq!(report.abandoned, 0, "no batch may be abandoned");
     assert!(report.flushed >= 1, "the pool must have flushed");
 

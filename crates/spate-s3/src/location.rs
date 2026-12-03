@@ -183,6 +183,10 @@ impl Location {
 /// The S3 client `url` alone builds, with nothing read from the environment
 /// and nothing sent. Fails for a host form the client does not parse.
 pub(crate) fn offline_store(url: &Url) -> object_store::Result<AmazonS3> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "parses the bucket out of a URL and sends no request"
+    )]
     AmazonS3Builder::new().with_url(url.as_str()).build()
 }
 

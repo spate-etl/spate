@@ -4,9 +4,9 @@
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::net::TcpStream;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use crate::serve::{head, read_head, respond, target, url};
+use crate::serve::{head, header_values, read_head, respond, target, url};
 use crate::serve_each;
 
 /// The content type of every S3 stub response.
@@ -20,9 +20,21 @@ const NO_SUCH_KEY: &str = "<Error><Code>NoSuchKey</Code></Error>";
 /// Answers every request with `status_line`, such as `403 Forbidden`, and
 /// `body` as XML, then closes the connection.
 pub fn reply_server(status_line: &'static str, body: impl Into<String>) -> String {
+    recording_reply_server(status_line, body).0
+}
+
+/// [`reply_server`], with the head of each request it answers kept in
+/// order.
+pub fn recording_reply_server(
+    status_line: &'static str,
+    body: impl Into<String>,
+) -> (String, RequestHeads) {
     let body: String = body.into();
-    url(serve_each(move |mut stream| {
-        let _ = read_head(&mut stream).and_then(|_| {
+    let heads = RequestHeads::default();
+    let kept = heads.clone();
+    let url = url(serve_each(move |mut stream| {
+        let _ = read_head(&mut stream).and_then(|head| {
+            kept.0.lock().expect("request heads").push(head);
             respond(
                 &mut stream,
                 status_line,
@@ -31,7 +43,30 @@ pub fn reply_server(status_line: &'static str, body: impl Into<String>) -> Strin
                 body.as_bytes(),
             )
         });
-    }))
+    }));
+    (url, heads)
+}
+
+/// The heads of the requests a stub received, shared with its server.
+#[derive(Clone, Debug, Default)]
+pub struct RequestHeads(Arc<Mutex<Vec<Vec<u8>>>>);
+
+impl RequestHeads {
+    /// The values of the `name` header, whatever its case, across every
+    /// request received so far, in order.
+    ///
+    /// # Panics
+    ///
+    /// Panics when a server thread panicked while holding the list.
+    #[must_use]
+    pub fn header(&self, name: &str) -> Vec<String> {
+        self.0
+            .lock()
+            .expect("request heads")
+            .iter()
+            .flat_map(|head| header_values(head, name))
+            .collect()
+    }
 }
 
 /// Answers every request `403 Forbidden`, declares a body of `declared`

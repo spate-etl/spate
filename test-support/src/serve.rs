@@ -71,6 +71,17 @@ pub(crate) fn read_head(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
     Ok(request)
 }
 
+/// The value of each `name` header in `request`, whatever its case.
+pub(crate) fn header_values(request: &[u8], name: &str) -> Vec<String> {
+    String::from_utf8_lossy(request)
+        .lines()
+        .skip(1)
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(found, _)| found.trim().eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.trim().to_owned())
+        .collect()
+}
+
 /// The request target's path and query.
 pub(crate) fn target(request: &[u8]) -> (String, String) {
     let line = String::from_utf8_lossy(request);

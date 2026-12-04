@@ -113,7 +113,7 @@ pub struct BatchSection {
     /// bounding latency at low throughput.
     ///
     /// At most a year ([`LONGEST_DEADLINE`]); [`SinkPoolConfig::validate`]
-    /// rejects more, and a pool spawned without it seals at a year.
+    /// rejects more.
     #[serde(with = "humantime_serde")]
     pub linger: Duration,
 }

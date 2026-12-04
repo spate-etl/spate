@@ -57,9 +57,7 @@ pub struct SinkParts<W: ShardWriter> {
     /// healthy because probing keeps it warm.
     pub probe: Option<SinkProbeFn>,
     /// Optional [`FrameCodec`](crate::sink::FrameCodec), run on each chunk
-    /// when it seals. The builder attaches it to the sink's queues; a manual
-    /// assembly passes it to
-    /// [`ShardQueues::with_frame_codec`](crate::sink::ShardQueues::with_frame_codec).
+    /// when it seals. The builder attaches it to the sink's queues.
     pub frame_codec: Option<FrameCodecFactory>,
 }
 

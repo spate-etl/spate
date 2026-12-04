@@ -10,7 +10,10 @@ description: "Pipeline is the only public way to assemble a pipeline. The layer 
   part: the lower layer staying public and semver-committed, and the builder
   documenting its exact desugaring);
   [ADR-0118](0118-admin-server-binds-when-the-pipeline-is-built.md) (in part:
-  the bind kept in `PipelineRuntime::run` for manual assembly)
+  the bind kept in `PipelineRuntime::run` for manual assembly);
+  [ADR-0109](0109-framework-sink-keys-sit-beside-the-component-key.md) (in part:
+  `SinkOptions::resolve` being public for a pipeline assembled from the
+  primitives)
 - **Superseded by:** —
 
 ## Context and problem statement

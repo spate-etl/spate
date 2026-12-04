@@ -22,7 +22,7 @@ pub struct DrainReport {
     pub abandoned: u64,
 }
 
-/// Shard workers plus the handles to probe and drain them.
+/// Shard workers plus the handles to drain them.
 ///
 /// Construction wiring: build the queues with
 /// [`shard_queues`](super::shard_queues), hand the

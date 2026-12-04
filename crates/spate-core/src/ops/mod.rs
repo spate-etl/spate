@@ -72,16 +72,6 @@
 //! [`ChainBuilder::flat_map`] and [`ChainBuilder::stage`] have no output
 //! binding, so a single generic method serves both kinds of family.
 //!
-//! # Stage types
-//!
-//! The builder records each stage in its type: [`ChainBuilder::map`] returns
-//! a `ChainBuilder<…, MapPart<P, G>>`, and building the chain assembles the
-//! recorded parts into [`Map`], [`Filter`] and the rest around the terminal
-//! stage. These types are public so a builder's type can be written out, in
-//! a helper's return type or a struct field. Code outside Spate cannot
-//! assemble a chain from them, and [`Assemble`] and [`StageLifecycle`] are
-//! sealed.
-//!
 //! ```
 //! use spate_core::backpressure::InflightBudget;
 //! use spate_core::deser::{BytesPassthrough, Owned};
@@ -123,6 +113,16 @@
 //!     .build();
 //! # let _ = &mut pipeline_chain;
 //! ```
+//!
+//! # Stage types
+//!
+//! The builder records each stage in its type: [`ChainBuilder::map`] returns
+//! a `ChainBuilder<…, MapPart<P, G>>`, and building the chain assembles the
+//! recorded parts into [`Map`], [`Filter`] and the rest around the terminal
+//! stage. These types are public so a builder's type can be written out, in
+//! a helper's return type or a struct field. Code outside Spate cannot
+//! assemble a chain from them, and [`Assemble`], [`StageLifecycle`] and
+//! [`Collector`] are sealed.
 
 mod builder;
 mod chain;
@@ -133,8 +133,9 @@ mod stage;
 pub(crate) mod tests;
 
 mod sealed {
-    /// The private supertrait that keeps [`Assemble`](super::Assemble) and
-    /// [`StageLifecycle`](super::StageLifecycle) closed to other crates.
+    /// The private supertrait that keeps [`Assemble`](super::Assemble),
+    /// [`StageLifecycle`](super::StageLifecycle) and
+    /// [`Collector`](super::Collector) closed to other crates.
     #[expect(
         unnameable_types,
         reason = "a sealing supertrait is reachable through the traits it seals, and no other crate may name it"
@@ -254,9 +255,11 @@ pub trait RunnableChain: Send {
 ///
 /// A [`Stage`] sends its output through [`StageOutput`] to the next stage,
 /// which it bounds by `Collector`. Stages compose statically, so a whole
-/// chain monomorphizes into one inlined loop body. To write an operator,
-/// implement [`Stage`].
-pub trait Collector<T> {
+/// chain monomorphizes into one inlined loop body.
+///
+/// This trait is sealed: only the chain's own stages implement it. To write
+/// an operator, implement [`Stage`].
+pub trait Collector<T>: sealed::Sealed {
     /// Push one record. [`Flow::Blocked`] propagates up to the boundary.
     fn push(&mut self, rec: Record<T>) -> Flow;
 }

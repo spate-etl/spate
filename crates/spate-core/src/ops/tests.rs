@@ -4916,6 +4916,8 @@ struct ScriptedTerm {
     rows: usize,
 }
 
+impl super::sealed::Sealed for ScriptedTerm {}
+
 impl<'b> Collector<Tagged<'b>> for ScriptedTerm {
     fn push(&mut self, _rec: Record<Tagged<'b>>) -> Flow {
         self.rows += 1;

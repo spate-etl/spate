@@ -157,8 +157,6 @@ impl std::fmt::Debug for SinkRuntime {
 }
 
 pub(crate) use crate::sink::SinkDrainFn;
-/// Boxed sink probe hook, defined next to the sink layer that produces it
-/// and re-exported here where the runtime consumes it.
 pub use crate::sink::SinkProbeFn;
 
 /// Terminal state of a pipeline run.

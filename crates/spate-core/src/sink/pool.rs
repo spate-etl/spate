@@ -237,8 +237,10 @@ impl SinkPool {
     /// A worker that does not stop by `deadline` is force-aborted
     /// `BACKSTOP_GRACE` later; its acknowledgments fail with it (so
     /// at-least-once holds and the data replays), but its counts are missing
-    /// from the returned report. So the drain returns as long as the I/O
-    /// runtime can fire that deadline. Writers that block their thread on
+    /// from the returned report. So the joins end as long as the I/O
+    /// runtime can fire that deadline. The writer and its endpoints drop
+    /// after the joins, outside that bound, so a client whose drop blocks
+    /// holds the drain until it returns. Writers that block their thread on
     /// every I/O worker leave nothing to fire it, and the drain then does not
     /// return.
     ///

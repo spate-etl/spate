@@ -109,10 +109,11 @@ second chain runs a borrowing family end to end.
 ## Read a payload's headers with `WithAttributes`
 
 A source can report what it knows about a payload beyond its bytes: its
-headers, the topic it was read from, or the object it came from. A chain reads
-them by wrapping its deserializer in `WithAttributes`. Each record the
-deserializer emits then reaches the next stage as an `Attributed` record, with
-the payload's attributes beside the decoded value:
+headers, the topic it was read from, or the object it came from and that
+object's bucket. A chain reads them by wrapping its deserializer in
+`WithAttributes`. Each record the deserializer emits then reaches the next
+stage as an `Attributed` record, with the payload's attributes beside the
+decoded value:
 
 ```rust file=crates/spate/examples/custom_operator.rs region=attributes
 ```
@@ -133,8 +134,8 @@ A header name is bytes, because a producer can write a name that is not UTF-8.
 A value is `None` when the producer sent a null, which differs from an empty
 value. `headers()` yields every header in the order the producer wrote them,
 repeated names included, and `last(name)` returns the last header with that
-name. A payload whose source reports nothing reads as having no headers, topic
-or object.
+name. A payload whose source reports nothing reads as having no headers, topic,
+bucket or object.
 
 Of the sources shipped with Spate,
 [the Kafka source](../04-connectors/sources/kafka/README.mdx#headers-and-topic)

@@ -181,7 +181,7 @@ impl Deserializer<Owned<Vec<u8>>> for BytesPassthrough {
 /// [`WithAttributes`].
 #[derive(Debug)]
 pub struct Attributed<'buf, T> {
-    /// The payload's headers, topic and object.
+    /// The payload's headers, topic, bucket and object.
     pub attributes: Attributes<'buf>,
     /// The record the wrapped deserializer emitted.
     pub value: T,

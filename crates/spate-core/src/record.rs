@@ -104,7 +104,7 @@ pub struct RawPayload<'buf> {
     /// event time, so a source must not report a counter such as its offset.
     pub timestamp_ms: i64,
     /// What the source knows about the payload beyond its bytes and position:
-    /// headers, the topic, the object it was read from.
+    /// headers, the topic, the bucket and object it was read from.
     pub attributes: Attributes<'buf>,
 }
 
@@ -221,6 +221,11 @@ pub trait AttributeSource: Sync + RefUnwindSafe {
         None
     }
 
+    /// The bucket or container holding the object the payload was read from.
+    fn bucket(&self) -> Option<&str> {
+        None
+    }
+
     /// The object or file the payload was read from.
     fn object(&self) -> Option<&str> {
         None
@@ -230,13 +235,13 @@ pub trait AttributeSource: Sync + RefUnwindSafe {
 /// The attributes of one payload, valid for `'buf`. `Copy`, two words wide
 /// (a trait object reference), and empty unless the source set them.
 ///
-/// `Debug` shows the header count and whether the topic and object are set,
-/// never their content.
+/// `Debug` shows the header count and whether the topic, bucket and object
+/// are set, never their content.
 #[derive(Clone, Copy, Default)]
 pub struct Attributes<'buf>(Option<&'buf dyn AttributeSource>);
 
 impl<'buf> Attributes<'buf> {
-    /// No headers, topic or object.
+    /// No headers, topic, bucket or object.
     pub const NONE: Self = Attributes(None);
 
     /// The attributes `source` reports.
@@ -275,6 +280,12 @@ impl<'buf> Attributes<'buf> {
         self.0?.topic()
     }
 
+    /// The bucket or container holding the object the payload was read from.
+    #[must_use]
+    pub fn bucket(&self) -> Option<&'buf str> {
+        self.0?.bucket()
+    }
+
     /// The object or file the payload was read from.
     #[must_use]
     pub fn object(&self) -> Option<&'buf str> {
@@ -287,6 +298,7 @@ impl fmt::Debug for Attributes<'_> {
         f.debug_struct("Attributes")
             .field("headers", &self.0.map_or(0, AttributeSource::header_count))
             .field("topic", &self.topic().is_some())
+            .field("bucket", &self.bucket().is_some())
             .field("object", &self.object().is_some())
             .finish()
     }
@@ -334,8 +346,8 @@ impl fmt::Debug for Headers<'_> {
 /// batch and for tests. Build one with the `with_*` methods, or copy one
 /// with `OwnedAttributes::from(attributes)`.
 ///
-/// `Debug` shows the header count and whether the topic and object are set,
-/// never their content.
+/// `Debug` shows the header count and whether the topic, bucket and object
+/// are set, never their content.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct OwnedAttributes {
     /// Every header name and value, back to back.
@@ -343,11 +355,12 @@ pub struct OwnedAttributes {
     /// Each header's name range and, unless null, value range in `arena`.
     headers: Vec<(Range<usize>, Option<Range<usize>>)>,
     topic: Option<String>,
+    bucket: Option<String>,
     object: Option<String>,
 }
 
 impl OwnedAttributes {
-    /// No headers, topic or object. Allocates nothing.
+    /// No headers, topic, bucket or object. Allocates nothing.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -364,6 +377,13 @@ impl OwnedAttributes {
     #[must_use]
     pub fn with_topic(mut self, topic: &str) -> Self {
         self.topic = Some(topic.to_owned());
+        self
+    }
+
+    /// These attributes with the bucket set to `bucket`.
+    #[must_use]
+    pub fn with_bucket(mut self, bucket: &str) -> Self {
+        self.bucket = Some(bucket.to_owned());
         self
     }
 
@@ -394,7 +414,7 @@ impl OwnedAttributes {
 }
 
 impl From<Attributes<'_>> for OwnedAttributes {
-    /// Copies every header, the topic and the object. Copying
+    /// Copies every header, the topic, the bucket and the object. Copying
     /// [`Attributes::NONE`] allocates nothing.
     fn from(attributes: Attributes<'_>) -> Self {
         let mut owned = OwnedAttributes::new();
@@ -402,6 +422,7 @@ impl From<Attributes<'_>> for OwnedAttributes {
             owned.push_header(header.name, header.value);
         }
         owned.topic = attributes.topic().map(str::to_owned);
+        owned.bucket = attributes.bucket().map(str::to_owned);
         owned.object = attributes.object().map(str::to_owned);
         owned
     }
@@ -424,6 +445,10 @@ impl AttributeSource for OwnedAttributes {
         self.topic.as_deref()
     }
 
+    fn bucket(&self) -> Option<&str> {
+        self.bucket.as_deref()
+    }
+
     fn object(&self) -> Option<&str> {
         self.object.as_deref()
     }
@@ -434,6 +459,7 @@ impl fmt::Debug for OwnedAttributes {
         f.debug_struct("OwnedAttributes")
             .field("headers", &self.headers.len())
             .field("topic", &self.topic.is_some())
+            .field("bucket", &self.bucket.is_some())
             .field("object", &self.object.is_some())
             .finish()
     }
@@ -540,6 +566,10 @@ mod tests {
             Some("orders")
         }
 
+        fn bucket(&self) -> Option<&str> {
+            Some("exports")
+        }
+
         fn object(&self) -> Option<&str> {
             Some("2026/11/30/part-0.json")
         }
@@ -569,10 +599,12 @@ mod tests {
         assert_eq!(Silent.header_count(), 0);
         assert_eq!(Silent.header(0), None);
         assert_eq!(Silent.topic(), None);
+        assert_eq!(Silent.bucket(), None);
         assert_eq!(Silent.object(), None);
         let attributes = Attributes::new(&Silent);
         assert_eq!(attributes.headers().next(), None);
         assert_eq!(attributes.topic(), None);
+        assert_eq!(attributes.bucket(), None);
         assert_eq!(attributes.object(), None);
     }
 
@@ -596,6 +628,7 @@ mod tests {
         assert_eq!(none.headers().size_hint(), (0, Some(0)));
         assert_eq!(none.last("a"), None);
         assert_eq!(none.topic(), None);
+        assert_eq!(none.bucket(), None);
         assert_eq!(none.object(), None);
     }
 
@@ -655,9 +688,11 @@ mod tests {
             .with_header(b"a", Some(b"1"))
             .with_header(b"c", None)
             .with_topic("orders")
+            .with_bucket("exports")
             .with_object("2026/11/30/part-0.json");
         assert_eq!(copied, built);
         assert_eq!(copied.as_attributes().topic(), Some("orders"));
+        assert_eq!(copied.as_attributes().bucket(), Some("exports"));
         assert_eq!(
             copied.as_attributes().object(),
             Some("2026/11/30/part-0.json")
@@ -680,11 +715,20 @@ mod tests {
         let attributes = owned.as_attributes();
         assert_eq!(
             format!("{attributes:?}"),
-            "Attributes { headers: 1, topic: true, object: false }"
+            "Attributes { headers: 1, topic: true, bucket: false, object: false }"
         );
         assert_eq!(
             format!("{owned:?}"),
-            "OwnedAttributes { headers: 1, topic: true, object: false }"
+            "OwnedAttributes { headers: 1, topic: true, bucket: false, object: false }"
+        );
+        let in_bucket = OwnedAttributes::new().with_bucket("secret-bucket");
+        assert_eq!(
+            format!("{:?}", in_bucket.as_attributes()),
+            "Attributes { headers: 0, topic: false, bucket: true, object: false }"
+        );
+        assert_eq!(
+            format!("{in_bucket:?}"),
+            "OwnedAttributes { headers: 0, topic: false, bucket: true, object: false }"
         );
         assert_eq!(
             format!("{:?}", attributes.headers()),
@@ -694,12 +738,14 @@ mod tests {
             format!("{:?}", attributes.last("trace").unwrap()),
             "Header { name_len: 5, value_len: Some(7) }"
         );
-        let payload = RawPayload::new(b"v", PartitionId(0), 0, 0).with_attributes(attributes);
-        let rendered = format!("{payload:?}");
-        assert!(
-            !rendered.contains("hunter2") && !rendered.contains("secret"),
-            "{rendered}"
-        );
+        for attributes in [attributes, in_bucket.as_attributes()] {
+            let payload = RawPayload::new(b"v", PartitionId(0), 0, 0).with_attributes(attributes);
+            let rendered = format!("{payload:?}");
+            assert!(
+                !rendered.contains("hunter2") && !rendered.contains("secret"),
+                "{rendered}"
+            );
+        }
     }
 
     #[test]

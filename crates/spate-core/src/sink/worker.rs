@@ -42,21 +42,18 @@ pub(crate) const ABORT_GRACE: Duration = Duration::from_millis(500);
 /// Bounds on the quarantine re-check heartbeat, which is otherwise
 /// `breaker.open_for`.
 ///
-/// The floor covers `open_for: 0s` on a pool spawned directly with
-/// [`SinkPool::spawn`](super::SinkPool::spawn), as the crate's tests do,
-/// which skips
-/// [`SinkPoolConfig::validate`](super::config::SinkPoolConfig::validate).
-/// The wait is driven from
-/// `open_for`, and `sleep_until(now)` returns instantly, so a zero would spin
-/// on the breaker mutex.
+/// The floor holds because
+/// [`SinkPoolConfig::validate`](super::config::SinkPoolConfig::validate)
+/// accepts an `open_for` as short as 1ns. A task parked on a half-open
+/// replica whose probe budget is spent has no probe deadline to wait for, so
+/// it waits on the wake signal or this heartbeat. Without the floor it would
+/// re-read the breaker under its mutex on every timer tick.
 ///
 /// The ceiling holds because `open_for` is a *probe cadence*, how hard to lean
 /// on an endpoint that has been failing, and not a statement about how often a
 /// task may re-read state it already shares. An operator asking for an hour
 /// between probes is not asking for a sealed batch to sit that long behind a
-/// signal that never came. The ceiling also keeps `now + backstop` away from
-/// the `Instant + Duration` overflow an absurd `humantime` value would reach.
-/// The floor never fires above 100ms and does nothing for that.
+/// signal that never came.
 const QUARANTINE_BACKSTOP_MIN: Duration = Duration::from_millis(100);
 /// Ceiling for the quarantine heartbeat. See [`QUARANTINE_BACKSTOP_MIN`].
 const QUARANTINE_BACKSTOP_MAX: Duration = Duration::from_secs(30);
@@ -971,17 +968,16 @@ mod tests {
         assert!(seeds(0).is_disjoint(&seeds(1)));
     }
 
-    /// The heartbeat is driven by an operator-set value on a struct with no
-    /// validator, so both ends have to be defended. A zero would make
-    /// `sleep_until` return instantly and spin the pick loop on the breaker
-    /// mutex; an hour would park a sealed batch for an hour behind a signal
-    /// that never came; `Duration::MAX` would overflow `Instant::add`.
+    /// Pins the clamp across the `open_for` range validation accepts. At 1ns
+    /// the heartbeat would re-read the breaker on every timer tick, and at a
+    /// year it would park a sealed batch for a year behind a signal that never
+    /// came.
     #[test]
     fn the_quarantine_heartbeat_is_clamped_at_both_ends() {
         assert_eq!(
-            quarantine_backstop(Duration::ZERO),
+            quarantine_backstop(Duration::from_nanos(1)),
             QUARANTINE_BACKSTOP_MIN,
-            "a zero heartbeat is a spin, not a wait"
+            "the shortest accepted open_for waits the floor"
         );
         assert_eq!(
             quarantine_backstop(Duration::from_secs(5)),
@@ -992,6 +988,9 @@ mod tests {
             quarantine_backstop(Duration::from_secs(3600)),
             QUARANTINE_BACKSTOP_MAX
         );
-        assert_eq!(quarantine_backstop(Duration::MAX), QUARANTINE_BACKSTOP_MAX);
+        assert_eq!(
+            quarantine_backstop(crate::sink::BreakerSection::MAX_OPEN_FOR),
+            QUARANTINE_BACKSTOP_MAX
+        );
     }
 }

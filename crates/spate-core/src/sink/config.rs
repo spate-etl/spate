@@ -479,8 +479,7 @@ impl BatchSection {
 }
 
 impl InflightSection {
-    /// The `inflight` rule alone, for the spawn guard.
-    pub(crate) fn check(&self) -> Result<(), SinkPoolConfigError> {
+    fn check(&self) -> Result<(), SinkPoolConfigError> {
         if self.max_per_shard == 0 {
             return Err(SinkPoolConfigError::ZeroMaxPerShard);
         }

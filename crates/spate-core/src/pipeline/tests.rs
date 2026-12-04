@@ -155,17 +155,24 @@ fn start_chains(
     let budget_for_test = Arc::clone(&budget);
     let cs = Arc::clone(&chain_shared);
     let log = Arc::clone(&shared);
+    // Captured from the assembly on, so the admin server's bind line is read
+    // as a test reads it from a `from_config` caller.
+    let logs = LogCapture::new();
+    let (_metrics, io, assembled) = logs
+        .during(tracing::Level::INFO, || super::builder::assemble(&config))
+        .expect("the test config assembles");
     let runtime = PipelineRuntime::new(
         config,
         source,
         move |thread| chain_factory(thread, Arc::clone(&cs), Arc::clone(&log)),
         sink,
         budget,
+        io,
+        assembled,
     )
     .with_options(options);
     let runtime = customize(runtime, &shared);
     let shutdown = runtime.shutdown_handle();
-    let logs = LogCapture::new();
     let run_logs = logs.clone();
     let join = std::thread::spawn(move || run_logs.during(tracing::Level::INFO, || runtime.run()));
     Harness {
@@ -180,6 +187,21 @@ fn start_chains(
         sink_budgets,
         join,
     }
+}
+
+/// A runtime over the parts [`assemble`](super::builder::assemble) starts
+/// for `config`, as [`Pipeline::into_runtime`](super::Pipeline::into_runtime)
+/// builds one.
+fn assembled_runtime<S: crate::source::Source + 'static>(
+    config: PipelineConfig,
+    source: S,
+    chains: impl FnMut(usize) -> Box<dyn RunnableChain> + Send + 'static,
+    sink: SinkRuntime,
+    budget: Arc<crate::backpressure::InflightBudget>,
+) -> PipelineRuntime<S> {
+    let (_metrics, io, assembled) =
+        super::builder::assemble(&config).expect("the test config assembles");
+    PipelineRuntime::new(config, source, chains, sink, budget, io, assembled)
 }
 
 fn assign_one_lane(h: &Harness, ranges: &[std::ops::Range<i64>]) {
@@ -2868,17 +2890,12 @@ fn controller_panic_stops_drivers_and_fails_instead_of_hanging() {
     assert_eq!(failure.component, "controller");
 }
 
-/// A caller-owned I/O runtime (`with_io_runtime`) must be the runtime `run()`
-/// uses (tasks land on its worker threads) and must be shut down by `run()`
-/// on exit like an internally built one.
+/// The I/O runtime the builder hands over is the one `run()` uses (tasks
+/// land on its worker threads), and `run()` shuts it down on exit.
 #[test]
-fn caller_owned_io_runtime_is_used_and_shut_down_by_run() {
-    let io = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .thread_name("custom-io")
-        .enable_all()
-        .build()
-        .expect("runtime");
+fn the_given_io_runtime_is_used_and_shut_down_by_run() {
+    let cfg = test_config(1);
+    let (_metrics, io, assembled) = super::builder::assemble(&cfg).expect("assemble");
 
     // A parked task holding a drop guard: only a runtime shutdown drops it.
     struct SetOnDrop(Arc<AtomicBool>);
@@ -2920,7 +2937,7 @@ fn caller_owned_io_runtime_is_used_and_shut_down_by_run() {
     let log = Arc::new(Mutex::new(SourceLog::default()));
     let cs = Arc::clone(&chain_shared);
     let runtime = PipelineRuntime::new(
-        test_config(1),
+        cfg,
         source,
         move |_thread| {
             Box::new(FakeChain {
@@ -2932,9 +2949,10 @@ fn caller_owned_io_runtime_is_used_and_shut_down_by_run() {
         },
         sink,
         Arc::new(crate::backpressure::InflightBudget::new()),
+        io,
+        assembled,
     )
-    .with_options(test_options())
-    .with_io_runtime(io);
+    .with_options(test_options());
     let shutdown = runtime.shutdown_handle();
     let join = std::thread::spawn(move || runtime.run());
     shutdown.trigger();
@@ -2943,84 +2961,12 @@ fn caller_owned_io_runtime_is_used_and_shut_down_by_run() {
     assert_eq!(report.state, ExitState::Completed);
     assert_eq!(
         drain_worker.lock().unwrap().as_deref(),
-        Some("custom-io"),
-        "drain-spawned work must run on the caller's runtime"
+        Some("spate-io"),
+        "drain-spawned work must run on the given runtime"
     );
     assert!(
         runtime_shut_down.load(Ordering::Relaxed),
-        "run() must shut the caller-owned runtime down on exit"
-    );
-}
-
-/// A caller-owned current-thread I/O runtime fails `run` with
-/// `StartError::Config` before any pipeline thread starts. Regression for
-/// #1155.
-#[test]
-fn current_thread_io_runtime_fails_startup() {
-    let io = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("runtime");
-    let (queues, receivers) = shard_queues(1, 8);
-    let drain: super::SinkDrainFn = Box::new(move |_budget| {
-        Box::pin(async move {
-            let _receivers = receivers;
-            DrainReport::default()
-        })
-    });
-    let sink = SinkRuntime {
-        queues: vec![queues],
-        drain,
-        probe: None,
-        failures: SinkFailures::new(),
-    };
-
-    let (source, shared, _script) = FakeSource::new();
-    let chain_shared = Arc::new(ChainShared::default());
-    let log = Arc::new(Mutex::new(SourceLog::default()));
-    let chains_built = Arc::new(AtomicUsize::new(0));
-    let chains_built_in = Arc::clone(&chains_built);
-    let runtime = PipelineRuntime::new(
-        test_config(1),
-        source,
-        move |_thread| {
-            chains_built_in.fetch_add(1, Ordering::Relaxed);
-            Box::new(FakeChain {
-                shared: Arc::clone(&chain_shared),
-                log: Arc::clone(&log),
-                mode: ChainMode::Ok,
-                batches_seen: 0,
-            }) as Box<dyn RunnableChain>
-        },
-        sink,
-        Arc::new(crate::backpressure::InflightBudget::new()),
-    )
-    .with_options(test_options())
-    .with_io_runtime(io);
-    // Without the check, a pre-triggered shutdown lets `run` drain and
-    // return `Ok`, so the assertion below fails instead of hanging.
-    runtime.shutdown_handle().trigger();
-    let (result, rendered) = std::thread::spawn(move || {
-        let mut result = None;
-        let rendered = crate::metrics::render_local(|| result = Some(runtime.run()));
-        (result.expect("run returned"), rendered)
-    })
-    .join()
-    .unwrap();
-
-    let Err(err @ StartError::Config(_)) = result else {
-        panic!("expected StartError::Config, got {result:?}");
-    };
-    assert!(err.to_string().contains("multi-thread"), "{err}");
-    assert!(!shared.lock().unwrap().opened, "the source must not open");
-    assert_eq!(
-        chains_built.load(Ordering::Relaxed),
-        0,
-        "no pipeline thread may start"
-    );
-    assert!(
-        !rendered.contains(names::PIPELINE_STATE),
-        "a refused runtime must register no series:\n{rendered}"
+        "run() must shut the given runtime down on exit"
     );
 }
 
@@ -3064,11 +3010,8 @@ fn the_source_drops_before_the_io_runtime_stops() {
         }
     }
 
-    let io = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .expect("runtime");
+    let cfg = test_config(1);
+    let (_metrics, io, assembled) = super::builder::assemble(&cfg).expect("assemble");
     let ran = Arc::new(AtomicBool::new(false));
     let (inner, _shared, _script) = FakeSource::new();
     let source = NeedsIoOnDrop {
@@ -3092,7 +3035,7 @@ fn the_source_drops_before_the_io_runtime_stops() {
     let chain_shared = Arc::new(ChainShared::default());
     let log = Arc::new(Mutex::new(SourceLog::default()));
     let runtime = PipelineRuntime::new(
-        test_config(1),
+        cfg,
         source,
         move |_thread| {
             Box::new(FakeChain {
@@ -3104,9 +3047,10 @@ fn the_source_drops_before_the_io_runtime_stops() {
         },
         sink,
         Arc::new(crate::backpressure::InflightBudget::new()),
+        io,
+        assembled,
     )
-    .with_options(test_options())
-    .with_io_runtime(io);
+    .with_options(test_options());
     let shutdown = runtime.shutdown_handle();
     let join = std::thread::spawn(move || runtime.run());
     shutdown.trigger();
@@ -3119,38 +3063,30 @@ fn the_source_drops_before_the_io_runtime_stops() {
     );
 }
 
-/// A fallible startup step after the driver threads are spawned (here, the
-/// admin bind, forced to fail by occupying its port) must stop the drivers
-/// and return the error promptly, never leaking the running driver threads.
+/// A startup step that fails after the driver threads spawn (here, the
+/// controller thread's) stops every driver, which flushes its chain, and
+/// returns the error, never leaking the running driver threads.
 #[test]
 fn startup_error_after_driver_spawn_stops_drivers_and_returns_err() {
-    let occupied = std::net::TcpListener::bind("127.0.0.1:0").expect("bind probe port");
-    let addr = occupied.local_addr().unwrap();
-    let mut cfg = test_config(1);
-    cfg.admin.listen = Some(addr);
-    let h = start_with_config(cfg, |shared, log| FakeChain {
-        shared,
-        log,
-        mode: ChainMode::Ok,
-        batches_seen: 0,
-    });
-    // Prompt return proves the driver join completed (threads did not leak).
-    wait_until(
-        Duration::from_secs(10),
-        "run() to return on a bind failure",
-        || h.join.is_finished(),
+    let h = start_with(
+        test_config(2),
+        test_options(),
+        PipelineRuntime::failing_controller_spawn,
+        |shared, log| FakeChain {
+            shared,
+            log,
+            mode: ChainMode::Ok,
+            batches_seen: 0,
+        },
     );
+    joined(&h);
+    let flushes = flush_calls(&h);
     let result = h.join.join().unwrap();
-    let Err(err @ StartError::AdminBind { .. }) = result else {
-        panic!("expected StartError::AdminBind, got {result:?}");
-    };
-    // A bare I/O error leaves the reader guessing which of a config's
-    // addresses the kernel refused.
     assert!(
-        err.to_string().contains(&addr.to_string()),
-        "the error must name the address it could not take: {err}"
+        matches!(result, Err(StartError::Io(_))),
+        "expected StartError::Io, got {result:?}"
     );
-    drop(occupied);
+    assert_eq!(flushes, 2, "each pipeline thread must take its shutdown");
 }
 
 /// The text of the `StartError::Config` a run returns before its source
@@ -3472,88 +3408,6 @@ fn a_memory_feed_passed_in_with_a_settling_window_is_refused() {
     );
 }
 
-/// Pins that `run` refuses a settling window below the floor set on a
-/// section built in code, which skips the load-time check.
-#[test]
-fn a_zero_settling_window_passed_in_is_refused() {
-    let mut cfg = test_config(1);
-    let mut section = feed_section("sqs: {}\nlocation: s3://ops/jobs/backfill-1/").unwrap();
-    section.settling_window = Some(Duration::ZERO);
-    cfg.feed = Some(section);
-    let h = start_with_config(cfg, ok_chain);
-    assert_eq!(
-        config_error_before_open(h),
-        "invalid configuration: feed.settling_window: must be from 20s to 1day; found 0s"
-    );
-}
-
-/// Pins that `run` refuses a settling window above a day set on a section
-/// built in code, which skips the load-time check.
-#[test]
-fn a_settling_window_above_a_day_passed_in_is_refused() {
-    let mut cfg = test_config(1);
-    let mut section = feed_section("sqs: {}\nlocation: s3://ops/jobs/backfill-1/").unwrap();
-    section.settling_window = Some(Duration::MAX);
-    cfg.feed = Some(section);
-    let h = start_with_config(cfg, ok_chain);
-    let err = config_error_before_open(h);
-    assert!(
-        err.starts_with(
-            "invalid configuration: feed.settling_window: must be from 20s to 1day; found "
-        ),
-        "{err}"
-    );
-}
-
-/// Pins that `run` refuses a `checkpoint.interval` or
-/// `checkpoint.drain_timeout` above a day set on a config built in code,
-/// naming the key, and takes each at a day and under its load-time floor.
-/// Regression for #1830.
-#[test]
-fn a_checkpoint_duration_above_a_day_passed_in_is_refused() {
-    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
-    type Set = fn(&mut PipelineConfig, Duration);
-    let keys: [(&str, Set); 2] = [
-        ("checkpoint.interval", |cfg, d| cfg.checkpoint.interval = d),
-        ("checkpoint.drain_timeout", |cfg, d| {
-            cfg.checkpoint.drain_timeout = d;
-        }),
-    ];
-    for (key, set) in keys {
-        for over in [DAY + Duration::from_nanos(1), Duration::MAX] {
-            let mut cfg = test_config(1);
-            set(&mut cfg, over);
-            let err = config_error_before_open(start_with_config(cfg, ok_chain));
-            assert!(err.contains(key) && err.contains("1day"), "{err}");
-        }
-        for within in [DAY, Duration::from_nanos(1)] {
-            let mut cfg = test_config(1);
-            set(&mut cfg, within);
-            cfg.validate_at_start()
-                .unwrap_or_else(|e| panic!("{key} {within:?}: {e}"));
-        }
-    }
-}
-
-/// Pins that `run` refuses each value `validate` refuses, with the same text
-/// and before the source opens, on a config built in code. Regression for
-/// #1522 and #2486.
-#[test]
-fn a_value_refused_at_load_is_refused_by_run() {
-    refusable_config()
-        .validate()
-        .expect("the base config is valid");
-    let cases = refused_at_load();
-    assert!(!cases.is_empty(), "an empty list passes vacuously");
-    for (case, set) in cases {
-        let mut cfg = refusable_config();
-        set(&mut cfg);
-        let want = cfg.validate().expect_err(case).to_string();
-        let err = config_error_before_open(start_with_config(cfg, ok_chain));
-        assert_eq!(err, want, "{case}");
-    }
-}
-
 /// Pins that `Source::configure_feed`'s default refuses the section, naming
 /// the source, so a source that reads no feed fails at startup.
 #[test]
@@ -3604,7 +3458,7 @@ fn the_source_learns_where_its_feed_came_from() {
         let chain_shared = Arc::new(ChainShared::default());
         let (sink, _drained) = test_sink();
         let log = Arc::clone(&shared);
-        let mut runtime = PipelineRuntime::new(
+        let mut runtime = assembled_runtime(
             cfg,
             source,
             move |_thread| {
@@ -4217,7 +4071,7 @@ fn a_refused_feed_section_fails_startup_without_a_warning() {
     let chain_shared = Arc::new(ChainShared::default());
     let (sink, _drained) = test_sink();
     let log = Arc::clone(&shared);
-    let runtime = PipelineRuntime::new(
+    let runtime = assembled_runtime(
         cfg,
         source,
         move |_thread| {
@@ -4268,7 +4122,7 @@ fn a_passed_feed_decides_the_keys_beside_memory() {
     let chain_shared = Arc::new(ChainShared::default());
     let (sink, _drained) = test_sink();
     let log = Arc::clone(&shared);
-    let report = PipelineRuntime::new(
+    let report = assembled_runtime(
         cfg,
         source,
         move |_thread| {
@@ -4297,7 +4151,7 @@ fn an_accepted_in_process_feed_section_starts_without_a_warning() {
     let chain_shared = Arc::new(ChainShared::default());
     let (sink, _drained) = test_sink();
     let log = Arc::clone(&shared);
-    let runtime = PipelineRuntime::new(
+    let runtime = assembled_runtime(
         cfg,
         source,
         move |_thread| {
@@ -4531,11 +4385,7 @@ fn a_busy_io_runtime_reaches_the_exposition() {
     let pipeline_name = cfg.pipeline.name.clone();
     let handle = install_prometheus(&cfg);
 
-    let io = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .expect("runtime");
+    let (_metrics, io, assembled) = super::builder::assemble(&cfg).expect("assemble");
     let stop = Arc::new(AtomicBool::new(false));
     let spin = Arc::clone(&stop);
     io.spawn(async move {
@@ -4554,7 +4404,7 @@ fn a_busy_io_runtime_reaches_the_exposition() {
         test_options(),
         |runtime| {
             runtime
-                .with_io_runtime(io)
+                .with_assembly(io, assembled)
                 .with_io_busy_sampling(Duration::from_millis(50), Duration::from_secs(1))
         },
         |shared, log| FakeChain {
@@ -4584,14 +4434,11 @@ fn one_busy_worker_of_two_reads_half_in_the_exposition() {
 
     let mut cfg = test_config(1);
     cfg.metrics.exporter = crate::config::MetricsExporter::Prometheus;
+    cfg.pipeline.io_threads = 2;
     let pipeline_name = cfg.pipeline.name.clone();
     let handle = install_prometheus(&cfg);
 
-    let io = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()
-        .expect("runtime");
+    let (_metrics, io, assembled) = super::builder::assemble(&cfg).expect("assemble");
     let stop = Arc::new(AtomicBool::new(false));
     let spin = Arc::clone(&stop);
     io.spawn(async move {
@@ -4609,7 +4456,7 @@ fn one_busy_worker_of_two_reads_half_in_the_exposition() {
         test_options(),
         |runtime| {
             runtime
-                .with_io_runtime(io)
+                .with_assembly(io, assembled)
                 .with_io_busy_sampling(Duration::from_millis(50), WINDOW)
         },
         |shared, log| FakeChain {
@@ -5722,7 +5569,7 @@ fn a_source_that_does_not_read_on_drains_at_once() {
     let chain_shared = Arc::new(ChainShared::default());
     let (sink, _drained) = test_sink();
     let log = Arc::clone(&shared);
-    let runtime = PipelineRuntime::new(
+    let runtime = assembled_runtime(
         stop_config(Duration::from_secs(600)),
         Plain(inner),
         move |_thread| {
@@ -5907,7 +5754,7 @@ fn assert_revoked_while_blocked(shared: &SharedLog) {
 #[test]
 fn a_stop_request_reports_its_trigger() {
     let clock = crate::clock::TestClock::frozen();
-    let runtime = PipelineRuntime::new(
+    let runtime = assembled_runtime(
         test_config(1),
         FakeSource::new().0,
         |_thread| unreachable!("the runtime does not run"),
@@ -7400,17 +7247,14 @@ fn idle_flush_fires_once_at_its_lull_on_the_injected_clock() {
 /// drain grace.
 #[test]
 fn a_startup_error_ends_a_blocked_flush_at_the_grace_on_the_stop_clock() {
-    let occupied = std::net::TcpListener::bind("127.0.0.1:0").expect("bind probe port");
     let clock = crate::clock::TestClock::frozen();
     let drain = Duration::from_secs(600);
-    let mut cfg = stop_config(drain);
-    cfg.admin.listen = Some(occupied.local_addr().unwrap());
     let stop_clock = Arc::clone(&clock);
     let h = start_prepared(
-        cfg,
+        stop_config(drain),
         no_idle_flush(),
         |_| {},
-        move |runtime, _| runtime.with_stop_clock(stop_clock),
+        move |runtime, _| runtime.with_stop_clock(stop_clock).failing_controller_spawn(),
         blocked_flush_chain,
     );
     wait_until(Duration::from_secs(5), "the stop's flush retrying", || {
@@ -7421,10 +7265,9 @@ fn a_startup_error_ends_a_blocked_flush_at_the_grace_on_the_stop_clock() {
     joined(&h);
     let result = h.join.join().unwrap();
     assert!(
-        matches!(result, Err(super::runtime::StartError::AdminBind { .. })),
+        matches!(result, Err(super::runtime::StartError::Io(_))),
         "{result:?}"
     );
-    drop(occupied);
 }
 
 /// Start one pipeline thread on the pipeline clock `clock`, with an idle
@@ -7873,11 +7716,7 @@ fn run_held(
     source: HookedSource,
     feed: Option<Arc<dyn crate::feed::Feed>>,
 ) -> HeldRun {
-    let io = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .expect("runtime");
+    let (_metrics, io, assembled) = super::builder::assemble(&cfg).expect("assemble");
     let (stopped_tx, io_stopped) = mpsc::channel();
     let guard = SendOnDrop(stopped_tx);
     io.spawn(async move {
@@ -7922,10 +7761,11 @@ fn run_held(
         },
         sink,
         Arc::new(crate::backpressure::InflightBudget::new()),
+        io,
+        assembled,
     )
     .with_options(test_options())
-    .with_stop_clock(Arc::clone(&clock) as _)
-    .with_io_runtime(io);
+    .with_stop_clock(Arc::clone(&clock) as _);
     if let Some(feed) = feed {
         runtime = runtime.with_feed(feed);
     }
@@ -8307,18 +8147,8 @@ fn a_batch_past_its_poll_size_fails_the_pipeline() {
 fn a_run_arms_the_health_state_the_builder_started() {
     let cfg = test_config(1);
     let clock = crate::clock::TestClock::frozen();
-    let health = crate::admin::HealthState::assembling();
-    let io = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
-    let metrics = super::runtime::install_or_reuse(&metrics_settings(&cfg)).unwrap();
-    let assembled = super::runtime::Assembled {
-        health: Arc::clone(&health),
-        admin: None,
-        upkeep: super::runtime::start_upkeep(&io, &metrics),
-    };
+    let (_metrics, io, assembled) = super::builder::assemble(&cfg).expect("assemble");
+    let health = Arc::clone(&assembled.health);
     let (reached_tx, reached) = mpsc::channel();
     let (release, release_rx) = mpsc::channel::<()>();
     let run_clock = Arc::clone(&clock);
@@ -8331,8 +8161,7 @@ fn a_run_arms_the_health_state_the_builder_started() {
         move |runtime, _| {
             runtime
                 .with_clock(run_clock as _)
-                .with_io_runtime(io)
-                .with_assembled(assembled)
+                .with_assembly(io, assembled)
         },
         ok_chain,
     );

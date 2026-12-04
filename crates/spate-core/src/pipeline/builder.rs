@@ -591,24 +591,11 @@ impl Pipeline {
         }
         config.validate_at_start().map_err(BuildError::Config)?;
         telemetry::init(LogFormat::Json, "info");
-        let metrics = install_or_reuse(&metrics_settings(&config))?;
-        let io = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(config.pipeline.io_threads)
-            .thread_name("spate-io")
-            .enable_all()
-            .build()?;
-        let health = HealthState::assembling();
-        let admin = start_admin(&io, config.admin.listen, &metrics, &health)
-            .map_err(|(addr, source)| BuildError::AdminBind { addr, source })?;
-        let upkeep = start_upkeep(&io, &metrics);
+        let (metrics, io, assembled) = assemble(&config)?;
         Ok(Pipeline {
             config,
             metrics,
-            assembled: Assembled {
-                health,
-                admin,
-                upkeep,
-            },
+            assembled,
             io,
             budget: Arc::new(InflightBudget::new()),
             sink_failures: SinkFailures::new(),
@@ -1025,10 +1012,10 @@ impl Pipeline {
                 failures: self.sink_failures,
             },
             self.budget,
+            self.io,
+            self.assembled,
         )
-        .with_options(self.options)
-        .with_assembled(self.assembled)
-        .with_io_runtime(self.io);
+        .with_options(self.options);
         Ok(match self.feed {
             Some((feed, FeedOrigin::Seeded)) => runtime.with_seeded_feed(feed),
             Some((feed, _)) => runtime.with_feed(feed),
@@ -1054,6 +1041,33 @@ impl Pipeline {
 /// Compose per-sink drain hooks into one. Every sink drains concurrently under
 /// the shared deadline and their reports are summed, so a multi-sink drain
 /// respects one wall-clock budget instead of N sequential ones.
+/// Install the metrics exporter, build the I/O runtime, and start the health
+/// state, the admin server and the metrics upkeep on it, for a config
+/// [`PipelineConfig::validate_at_start`] accepted.
+pub(super) fn assemble(
+    config: &PipelineConfig,
+) -> Result<(MetricsHandle, tokio::runtime::Runtime, Assembled), BuildError> {
+    let metrics = install_or_reuse(&metrics_settings(config))?;
+    let io = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(config.pipeline.io_threads)
+        .thread_name("spate-io")
+        .enable_all()
+        .build()?;
+    let health = HealthState::assembling();
+    let admin = start_admin(&io, config.admin.listen, &metrics, &health)
+        .map_err(|(addr, source)| BuildError::AdminBind { addr, source })?;
+    let upkeep = start_upkeep(&io, &metrics);
+    Ok((
+        metrics,
+        io,
+        Assembled {
+            health,
+            admin,
+            upkeep,
+        },
+    ))
+}
+
 fn combine_drains(drains: Vec<SinkDrainFn>) -> SinkDrainFn {
     Box::new(move |deadline| {
         Box::pin(async move {
@@ -1244,6 +1258,30 @@ mod tests {
                 .starts_with(&format!("admin.listen: cannot bind {addr}: ")),
             "{err}"
         );
+    }
+
+    /// Pins that `from_config` takes a `checkpoint.interval` or
+    /// `checkpoint.drain_timeout` of a day, and one under its load-time
+    /// floor. Regression for #1830.
+    #[test]
+    fn a_checkpoint_duration_at_a_day_or_under_its_floor_builds() {
+        const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+        type Set = fn(&mut PipelineConfig, Duration);
+        let keys: [(&str, Set); 2] = [
+            ("checkpoint.interval", |cfg, d| cfg.checkpoint.interval = d),
+            ("checkpoint.drain_timeout", |cfg, d| {
+                cfg.checkpoint.drain_timeout = d;
+            }),
+        ];
+        for (key, set) in keys {
+            for within in [DAY, Duration::from_nanos(1)] {
+                let mut cfg = test_config(1);
+                set(&mut cfg, within);
+                if let Err(e) = Pipeline::from_config(cfg) {
+                    panic!("{key} {within:?}: {e}");
+                }
+            }
+        }
     }
 
     /// Pins that `from_config` refuses each value `validate` refuses, with the

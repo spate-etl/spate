@@ -170,27 +170,12 @@ pub enum StartError {
     /// Invalid effective configuration.
     #[error(transparent)]
     Config(#[from] ConfigError),
-    /// The metrics exporter could not be installed, or another live owner, a
-    /// handle set or a claimed gauge, already holds a metric series this
-    /// pipeline would publish, including a gauge the source or feed claims in
-    /// its `attach_metrics` hook.
+    /// Another live owner, a handle set or a claimed gauge, already holds a
+    /// metric series this pipeline would publish, including a gauge the
+    /// source or feed claims in its `attach_metrics` hook.
     #[error(transparent)]
     Metrics(#[from] MetricsError),
-    /// The admin server could not take its address. Set `admin.listen` to a
-    /// free address, or to `none` for a pipeline that needs no server.
-    /// [`Pipeline::from_config`](super::Pipeline::from_config) binds the
-    /// address and fails with
-    /// [`BuildError::AdminBind`](super::BuildError::AdminBind) instead, so
-    /// a runtime from the builder does not return this.
-    #[error("admin.listen: cannot bind {addr}: {source}")]
-    AdminBind {
-        /// The address `admin.listen` asked for.
-        addr: SocketAddr,
-        /// Why the kernel refused it.
-        source: std::io::Error,
-    },
-    /// The I/O runtime, a pipeline thread or the controller thread could not
-    /// start.
+    /// A pipeline thread or the controller thread could not start.
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -215,12 +200,15 @@ pub struct PipelineRuntime<S: Source> {
     // is one `checkpoint.interval`.
     chase_window: Option<Duration>,
     options: RuntimeOptions,
-    io: Option<tokio::runtime::Runtime>,
+    io: tokio::runtime::Runtime,
     feed: Option<(Arc<dyn Feed>, FeedOrigin)>,
     io_busy_interval: Duration,
     io_busy_window: Duration,
-    // What the builder started before `run`; `None` binds in `run`.
-    assembled: Option<Assembled>,
+    // What the builder started before `run`.
+    assembled: Assembled,
+    // Fails the controller thread's spawn, to test the stop that follows.
+    #[cfg(test)]
+    fail_controller_spawn: bool,
 }
 
 impl<S: Source> std::fmt::Debug for PipelineRuntime<S> {
@@ -234,13 +222,17 @@ impl<S: Source> std::fmt::Debug for PipelineRuntime<S> {
 
 impl<S: Source + 'static> PipelineRuntime<S> {
     /// Assemble a runtime. `chains` builds one erased chain per pipeline
-    /// thread (thread index in).
+    /// thread (thread index in). `io` and `assembled` are what
+    /// [`assemble`](super::builder::assemble) started: `run` adopts the
+    /// multi-thread I/O runtime, arms the health state and binds nothing.
     pub(crate) fn new(
         config: PipelineConfig,
         source: S,
         chains: impl FnMut(usize) -> Box<dyn RunnableChain> + Send + 'static,
         sink: SinkRuntime,
         budget: Arc<InflightBudget>,
+        io: tokio::runtime::Runtime,
+        assembled: Assembled,
     ) -> Self {
         PipelineRuntime {
             config,
@@ -254,19 +246,36 @@ impl<S: Source + 'static> PipelineRuntime<S> {
             clock: Arc::new(SystemClock),
             chase_window: None,
             options: RuntimeOptions::default(),
-            io: None,
+            io,
             feed: None,
             io_busy_interval: IO_BUSY_INTERVAL,
             io_busy_window: IoBusySampler::WINDOW,
-            assembled: None,
+            assembled,
+            #[cfg(test)]
+            fail_controller_spawn: false,
         }
     }
 
-    /// Take over the health state, admin server and metrics upkeep the
-    /// builder started, so `run` arms that state and binds nothing itself.
+    /// Replace the I/O runtime and the assembled parts, for a test that
+    /// spawns its own work on the runtime or holds the health state.
+    #[cfg(test)]
     #[must_use]
-    pub(crate) fn with_assembled(mut self, assembled: Assembled) -> Self {
-        self.assembled = Some(assembled);
+    pub(crate) fn with_assembly(
+        mut self,
+        io: tokio::runtime::Runtime,
+        assembled: Assembled,
+    ) -> Self {
+        self.io = io;
+        self.assembled = assembled;
+        self
+    }
+
+    /// Fail the controller thread's spawn, so a test reaches the stop of the
+    /// drivers already running.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn failing_controller_spawn(mut self) -> Self {
+        self.fail_controller_spawn = true;
         self
     }
 
@@ -284,24 +293,6 @@ impl<S: Source + 'static> PipelineRuntime<S> {
     #[must_use]
     pub(crate) fn with_options(mut self, options: RuntimeOptions) -> Self {
         self.options = options;
-        self
-    }
-
-    /// Use the builder's tokio runtime as the I/O runtime instead of
-    /// building one inside [`run`](Self::run). `run` shuts it down as it does
-    /// the internally built one, once the source and the feed have closed;
-    /// connector tasks spawned on it earlier keep running until then. A close
-    /// that outlasts `run`'s grace keeps the runtime past `run`'s return.
-    ///
-    /// The runtime must be multi-thread, built with
-    /// [`tokio::runtime::Builder::new_multi_thread`]. `run` waits on the
-    /// controller outside `block_on`, and a current-thread runtime runs no
-    /// spawned task then, so sink workers, the admin server and upkeep would
-    /// stall while records flow. `run` returns [`StartError::Config`] for a
-    /// current-thread runtime.
-    #[must_use]
-    pub(crate) fn with_io_runtime(mut self, io: tokio::runtime::Runtime) -> Self {
-        self.io = Some(io);
         self
     }
 
@@ -401,34 +392,20 @@ impl<S: Source + 'static> PipelineRuntime<S> {
     ///
     /// # Errors
     ///
-    /// [`StartError::Config`] before the source opens for a value
-    /// [`PipelineConfig::validate`] refuses, with the same text, except two.
-    /// A `checkpoint.interval` under 100ms runs. A `feed.location` or an
-    /// in-range `feed.settling_window` beside `memory` is left to the feed
-    /// it is given, and a `feed.settling_window` out of its range gets the
-    /// range text. It also refuses a zero
-    /// [`RuntimeOptions::max_records`], a current-thread I/O runtime, a
-    /// configuration the source or the feed refuses, or a chain whose
-    /// deserializer refuses the source's
-    /// [`framing_contract`](crate::source::Source::framing_contract). Each
-    /// other [`StartError`] variant for the startup step it names.
+    /// [`StartError::Config`] before the source opens for a zero
+    /// [`RuntimeOptions::max_records`], a feed that does not match the
+    /// config's `feed:` section, a configuration the source or the feed
+    /// refuses, or a chain whose deserializer refuses the source's
+    /// [`framing_contract`](crate::source::Source::framing_contract).
+    /// [`Pipeline::from_config`](super::Pipeline::from_config) has already
+    /// refused a value [`PipelineConfig::validate`] refuses. Each other
+    /// [`StartError`] variant for the startup step it names.
     pub fn run(mut self) -> Result<ExitReport, StartError> {
         cpu::log_once();
-        self.config.validate_at_start()?;
         let threads = self.thread_count();
         if self.options.max_records == 0 {
             return Err(ConfigError::Validation(
                 "`RuntimeOptions::max_records` must be at least 1".into(),
-            )
-            .into());
-        }
-        if self.io.as_ref().is_some_and(|io| {
-            io.handle().runtime_flavor() == tokio::runtime::RuntimeFlavor::CurrentThread
-        }) {
-            return Err(ConfigError::Validation(
-                "the I/O runtime must be multi-thread: a current-thread runtime runs no \
-                 spawned task while `run` waits on the controller"
-                    .into(),
             )
             .into());
         }
@@ -493,9 +470,6 @@ impl<S: Source + 'static> PipelineRuntime<S> {
         // labels and the namespace of the custom-metrics Meter it receives in
         // `attach_metrics`.
         let source_ct = self.source.component_type().to_string();
-
-        // Observability first: everything after this records metrics.
-        let handle = install_or_reuse(&metrics_settings(&self.config))?;
 
         let runtime_labels = ComponentLabels::new(pipeline_name.clone(), "runtime", "pipeline");
         // Fallible: a second live pipeline of this name in one process would
@@ -582,40 +556,22 @@ impl<S: Source + 'static> PipelineRuntime<S> {
             chains.push(chain);
         }
 
-        let health = match &self.assembled {
-            Some(assembled) => {
-                assembled.health.arm(
-                    threads,
-                    HealthThresholds::default(),
-                    Arc::clone(&self.clock),
-                );
-                Arc::clone(&assembled.health)
-            }
-            None => HealthState::with_clock(
-                threads,
-                HealthThresholds::default(),
-                Arc::clone(&self.clock),
-            ),
-        };
+        self.assembled.health.arm(
+            threads,
+            HealthThresholds::default(),
+            Arc::clone(&self.clock),
+        );
+        let health = Arc::clone(&self.assembled.health);
 
         // I/O runtime: sink workers (spawned by the builder's SinkPool onto
         // this runtime via its own handle), admin server, upkeep, signals,
-        // the feed's tasks. The builder's runtime (`with_io_runtime`) is
-        // adopted instead of built; either way it shuts
-        // down after the source and the feed drop, on the teardown thread once
-        // the controller has started.
-        let io = match self.io.take() {
-            Some(io) => io,
-            None => tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(self.config.pipeline.io_threads)
-                .thread_name("spate-io")
-                .enable_all()
-                .build()?,
-        };
+        // the feed's tasks. It shuts down after the source and the feed drop,
+        // on the teardown thread once the controller has started.
+        let io = self.io;
 
-        // The controller thread, and without `Assembled` the admin bind and
-        // upkeep, start *after* the driver threads (below) so a failure in any
-        // of them can stop the already-running drivers instead of leaking them.
+        // The controller thread starts *after* the driver threads (below) so
+        // a failure to start it can stop the already-running drivers instead
+        // of leaking them.
 
         // The io tasks' handles live until the teardown and drop just before it
         // starts, since dropping one aborts its task.
@@ -758,25 +714,11 @@ impl<S: Source + 'static> PipelineRuntime<S> {
         // thread dies (the originals are moved into the controller below).
         let control_txs_for_stop = control_txs.clone();
 
-        // Without `Assembled` the admin server binds now that the drivers
-        // are live, so a bind failure stops them instead of leaking them.
-        let (admin, upkeep_task) = match self.assembled.take() {
-            Some(Assembled { admin, upkeep, .. }) => (admin, upkeep),
-            None => match start_admin(&io, self.config.admin.listen, &handle, &health) {
-                Ok(admin) => (admin, start_upkeep(&io, &handle)),
-                Err((addr, source)) => {
-                    stop_drivers(
-                        &self.shutdown,
-                        &control_txs_for_stop,
-                        driver_handles,
-                        drain_timeout,
-                        &*self.stop_clock,
-                        &health,
-                    );
-                    return Err(StartError::AdminBind { addr, source });
-                }
-            },
-        };
+        let Assembled {
+            admin,
+            upkeep: upkeep_task,
+            ..
+        } = self.assembled;
 
         let controller_ctx = ControllerContext {
             source: self.source,
@@ -811,10 +753,23 @@ impl<S: Source + 'static> PipelineRuntime<S> {
             clippy::disallowed_methods,
             reason = "the teardown joins the controller after the driver threads, and `run` waits for it until `CLOSE_GRACE` past the drain deadline"
         )]
-        let controller_handle = match std::thread::Builder::new()
-            .name("spate-controller".into())
-            .spawn(move || run_controller(controller_ctx))
-        {
+        let spawn_controller = move || {
+            std::thread::Builder::new()
+                .name("spate-controller".into())
+                .spawn(move || run_controller(controller_ctx))
+        };
+        // The seam refuses before any thread starts, dropping the context as
+        // a failed spawn does.
+        #[cfg(test)]
+        let spawned = if self.fail_controller_spawn {
+            drop(spawn_controller);
+            Err(std::io::Error::other("test: controller spawn refused"))
+        } else {
+            spawn_controller()
+        };
+        #[cfg(not(test))]
+        let spawned = spawn_controller();
+        let controller_handle = match spawned {
             Ok(handle) => handle,
             Err(e) => {
                 stop_drivers(
@@ -1352,12 +1307,17 @@ mod tests {
             probe: None,
             failures: crate::sink::SinkFailures::new(),
         };
+        let config = test_config(1);
+        let (_metrics, io, assembled) =
+            crate::pipeline::builder::assemble(&config).expect("assemble");
         let runtime = PipelineRuntime::new(
-            test_config(1),
+            config,
             source,
             |_thread| unreachable!("the runtime is never run"),
             sink,
             Arc::new(InflightBudget::new()),
+            io,
+            assembled,
         );
 
         assert_eq!(runtime.io_busy_interval, Duration::from_secs(5));

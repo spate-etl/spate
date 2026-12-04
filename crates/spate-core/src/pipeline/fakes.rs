@@ -863,6 +863,13 @@ pub(crate) fn refused_at_load() -> Vec<Refused> {
     fn fake_sink() -> SinkSection {
         SinkSection::new(ComponentConfig::new("fake", serde_yaml::Value::Null))
     }
+    fn durable_feed(settling_window: Duration) -> crate::config::FeedSection {
+        let mut section: crate::config::FeedSection =
+            serde_yaml::from_str("sqs: {}\nlocation: s3://ops/jobs/backfill-1/").expect("section");
+        section.settling_window = Some(settling_window);
+        section
+    }
+    const ONE_DAY: Duration = Duration::from_secs(24 * 60 * 60);
     fn only_sinks(cfg: &mut PipelineConfig, name: &str) {
         cfg.sink = None;
         cfg.sinks = Some(BTreeMap::from([(name.to_owned(), fake_sink())]));
@@ -911,6 +918,24 @@ pub(crate) fn refused_at_load() -> Vec<Refused> {
                 "fake",
                 serde_yaml::from_str("chunk: { target_bytes: 1KiB }").expect("body"),
             );
+        }),
+        ("commit interval over a day", |cfg| {
+            cfg.checkpoint.interval = ONE_DAY + Duration::from_nanos(1);
+        }),
+        ("commit interval at the largest duration", |cfg| {
+            cfg.checkpoint.interval = Duration::MAX;
+        }),
+        ("drain timeout over a day", |cfg| {
+            cfg.checkpoint.drain_timeout = ONE_DAY + Duration::from_nanos(1);
+        }),
+        ("drain timeout at the largest duration", |cfg| {
+            cfg.checkpoint.drain_timeout = Duration::MAX;
+        }),
+        ("zero settling window", |cfg| {
+            cfg.feed = Some(durable_feed(Duration::ZERO));
+        }),
+        ("settling window at the largest duration", |cfg| {
+            cfg.feed = Some(durable_feed(Duration::MAX));
         }),
         ("malformed block on a declared sink", |cfg| {
             let mut keys: serde_yaml::Mapping =

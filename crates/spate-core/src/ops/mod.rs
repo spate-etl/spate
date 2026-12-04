@@ -78,8 +78,9 @@
 //! a `ChainBuilder<…, MapPart<P, G>>`, and building the chain assembles the
 //! recorded parts into [`Map`], [`Filter`] and the rest around the terminal
 //! stage. These types are public so a builder's type can be written out, in
-//! a helper's return type or a struct field. Only the builder constructs
-//! them, and [`Assemble`] and [`StageLifecycle`] are sealed.
+//! a helper's return type or a struct field. Code outside Spate cannot
+//! assemble a chain from them, and [`Assemble`] and [`StageLifecycle`] are
+//! sealed.
 //!
 //! ```
 //! use spate_core::backpressure::InflightBudget;
@@ -150,7 +151,7 @@ pub use handoff::ChunkConfig;
 pub use split::{SplitBranch, SplitEmitter, SplitTarget};
 pub use stage::{Stage, StageOutput};
 
-// The builder's stage types: its signatures name them, and only it builds them.
+// The builder's stage types, which its signatures name.
 pub use builder::{
     Assemble, FilterPart, FlatMapPart, InspectPart, MapPart, Root, StagePart, TryMapPart,
 };

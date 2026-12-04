@@ -397,7 +397,11 @@ impl<DF: RecFamily, CurF: RecFamily, D, P> ChainBuilder<DF, CurF, D, P> {
     /// the errors it reports through
     /// [`StageOutput::error`](super::StageOutput::error).
     #[must_use]
-    pub fn stage<S>(self, stage: S, policy: ErrorPolicy) -> ChainBuilder<DF, S::Out, D, StagePart<P, S>>
+    pub fn stage<S>(
+        self,
+        stage: S,
+        policy: ErrorPolicy,
+    ) -> ChainBuilder<DF, S::Out, D, StagePart<P, S>>
     where
         S: Stage<In = CurF>,
     {
@@ -419,11 +423,7 @@ impl<DF: RecFamily, CurF: RecFamily, D, P> ChainBuilder<DF, CurF, D, P> {
         NF: RecFamily,
         G: for<'buf> MapFn<CurF::Rec<'buf>, NF::Rec<'buf>>,
     {
-        self.with_part("map", |prev, meter, _| MapPart {
-        prev,
-        f,
-        meter,
-        })
+        self.with_part("map", |prev, meter, _| MapPart { prev, f, meter })
     }
 
     /// Fallibly transform each record into family `NF` with a per-stage
@@ -444,11 +444,11 @@ impl<DF: RecFamily, CurF: RecFamily, D, P> ChainBuilder<DF, CurF, D, P> {
         E: std::fmt::Display,
     {
         self.with_part("try_map", |prev, meter, idx| TryMapPart {
-        prev,
-        f,
-        policy,
-        component: Arc::from(format!("try_map_{idx}")),
-        meter,
+            prev,
+            f,
+            policy,
+            component: Arc::from(format!("try_map_{idx}")),
+            meter,
         })
     }
 
@@ -458,11 +458,7 @@ impl<DF: RecFamily, CurF: RecFamily, D, P> ChainBuilder<DF, CurF, D, P> {
     where
         Pr: for<'buf> FnMut(&CurF::Rec<'buf>) -> bool,
     {
-        self.with_part("filter", |prev, meter, _| FilterPart {
-        prev,
-        p,
-        meter,
-        })
+        self.with_part("filter", |prev, meter, _| FilterPart { prev, p, meter })
     }
 
     /// Observe each record's payload without transforming it.
@@ -498,10 +494,10 @@ impl<DF: RecFamily, CurF: RecFamily, D, P> ChainBuilder<DF, CurF, D, P> {
         G: for<'buf> FnMut(CurF::Rec<'buf>, &mut Emitter<'_, OutF>),
     {
         self.with_part("flat_map", |prev, meter, _| FlatMapPart {
-        prev,
-        g,
-        meter,
-        _out: PhantomData,
+            prev,
+            g,
+            meter,
+            _out: PhantomData,
         })
     }
 
@@ -566,11 +562,7 @@ impl<DF: RecFamily, T: Send + 'static, D, P> ChainBuilder<DF, Owned<T>, D, P> {
         U: Send + 'static,
         G: FnMut(T) -> U,
     {
-        self.with_part("map", |prev, meter, _| MapPart {
-        prev,
-        f,
-        meter,
-        })
+        self.with_part("map", |prev, meter, _| MapPart { prev, f, meter })
     }
 
     /// Fallibly transform each record's payload with a per-stage
@@ -591,11 +583,11 @@ impl<DF: RecFamily, T: Send + 'static, D, P> ChainBuilder<DF, Owned<T>, D, P> {
         E: std::fmt::Display,
     {
         self.with_part("try_map", |prev, meter, idx| TryMapPart {
-        prev,
-        f,
-        policy,
-        component: Arc::from(format!("try_map_{idx}")),
-        meter,
+            prev,
+            f,
+            policy,
+            component: Arc::from(format!("try_map_{idx}")),
+            meter,
         })
     }
 }

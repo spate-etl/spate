@@ -4384,12 +4384,18 @@ impl Stage for Enrich {
             b"!!" => {
                 out.fail("first");
                 out.fail("second");
-                out.emit(Tagged { key, region: "late" });
+                out.emit(Tagged {
+                    key,
+                    region: "late",
+                });
             }
             b"??" => {
                 out.error("unknown region code");
                 out.error("unknown region code again");
-                out.emit(Tagged { key, region: "late" });
+                out.emit(Tagged {
+                    key,
+                    region: "late",
+                });
             }
             b"++" => {
                 out.emit(Tagged { key, region: "one" });
@@ -4510,14 +4516,24 @@ fn a_user_stage_error_under_skip_drops_the_record_and_counts_it() {
     assert_eq!(r.ack, AckStatus::Delivered);
     let dropped = [("reason", "skip_policy")];
     assert_eq!(
-        op_metric(&r, names::OPERATOR_RECORDS_DROPPED_TOTAL, "c.0_enrich", &dropped),
+        op_metric(
+            &r,
+            names::OPERATOR_RECORDS_DROPPED_TOTAL,
+            "c.0_enrich",
+            &dropped
+        ),
         Some(1.0),
         "{}",
         r.rendered
     );
     let record_level = [("error_type", "record_level")];
     assert_eq!(
-        op_metric(&r, names::OPERATOR_ERRORS_TOTAL, "c.0_enrich", &record_level),
+        op_metric(
+            &r,
+            names::OPERATOR_ERRORS_TOTAL,
+            "c.0_enrich",
+            &record_level
+        ),
         Some(1.0),
         "{}",
         r.rendered
@@ -4534,14 +4550,24 @@ fn a_user_stage_error_ends_the_record() {
     assert_eq!(r.rows, ["b@Europe@1"]);
     let dropped = [("reason", "skip_policy")];
     assert_eq!(
-        op_metric(&r, names::OPERATOR_RECORDS_DROPPED_TOTAL, "c.0_enrich", &dropped),
+        op_metric(
+            &r,
+            names::OPERATOR_RECORDS_DROPPED_TOTAL,
+            "c.0_enrich",
+            &dropped
+        ),
         Some(1.0),
         "{}",
         r.rendered
     );
     let record_level = [("error_type", "record_level")];
     assert_eq!(
-        op_metric(&r, names::OPERATOR_ERRORS_TOTAL, "c.0_enrich", &record_level),
+        op_metric(
+            &r,
+            names::OPERATOR_ERRORS_TOTAL,
+            "c.0_enrich",
+            &record_level
+        ),
         Some(1.0),
         "{}",
         r.rendered
@@ -4629,7 +4655,11 @@ fn a_user_stage_that_failed_sees_no_more_records_of_the_payload() {
     let bufs = payloads(&["a:eu|!!|us"]);
     let (mut batch, _rx) = TestBatch::new(&bufs);
     assert!(matches!(c.push_batch(&mut batch, 0), PushOutcome::Fatal(_)));
-    assert_eq!(probe.pushes(), 2, "the record after the fatal reached the stage");
+    assert_eq!(
+        probe.pushes(),
+        2,
+        "the record after the fatal reached the stage"
+    );
     assert!(drain_rows(&mut rxs[0]).is_empty());
 }
 
@@ -4730,7 +4760,10 @@ fn a_user_stage_batch_end_runs_once_per_call_that_reached_the_operators() {
     assert_eq!(probe.batch_ends(), 3, "a flush");
 
     drain_rows(&mut rxs[0]);
-    assert!(matches!(c.push_batch(&mut batch, resume_at), PushOutcome::Done));
+    assert!(matches!(
+        c.push_batch(&mut batch, resume_at),
+        PushOutcome::Done
+    ));
     assert_eq!(probe.batch_ends(), 4);
     drain_rows(&mut rxs[0]);
 
@@ -4865,7 +4898,10 @@ fn chains_from_one_factory_keep_their_own_user_stage_fatal() {
 
     let poison = payloads(&["a:xx"]);
     let (mut batch, _rx) = TestBatch::new(&poison);
-    assert!(matches!(one.push_batch(&mut batch, 0), PushOutcome::Fatal(_)));
+    assert!(matches!(
+        one.push_batch(&mut batch, 0),
+        PushOutcome::Fatal(_)
+    ));
 
     let clean = payloads(&["b:eu"]);
     let (mut batch, _rx) = TestBatch::new(&clean);

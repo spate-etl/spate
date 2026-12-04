@@ -178,7 +178,12 @@ impl FatalSlot {
     /// Counts a fatal on `meter` and records it unless one is already held,
     /// so the first reason wins.
     #[inline]
-    pub(crate) fn latch(&mut self, meter: &OpMeter, component: &str, reason: impl FnOnce() -> String) {
+    pub(crate) fn latch(
+        &mut self,
+        meter: &OpMeter,
+        component: &str,
+        reason: impl FnOnce() -> String,
+    ) {
         meter.fatal_error();
         self.0.get_or_insert_with(|| FatalError {
             component: component.to_owned(),

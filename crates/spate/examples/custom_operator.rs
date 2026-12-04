@@ -447,7 +447,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut batch = lanes[0]
         .poll(64, Duration::from_millis(200))?
         .expect("orders queued");
-    assert!(matches!(tagged.push_batch(&mut batch, 0), PushOutcome::Done));
+    assert!(matches!(
+        tagged.push_batch(&mut batch, 0),
+        PushOutcome::Done
+    ));
     drop(batch);
 
     // A replaced table takes effect at the next batch.
@@ -458,7 +461,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut batch = lanes[0]
         .poll(64, Duration::from_millis(200))?
         .expect("an order queued");
-    assert!(matches!(tagged.push_batch(&mut batch, 0), PushOutcome::Done));
+    assert!(matches!(
+        tagged.push_batch(&mut batch, 0),
+        PushOutcome::Done
+    ));
     drop(batch);
     assert!(matches!(tagged.flush(), PushOutcome::Done));
 

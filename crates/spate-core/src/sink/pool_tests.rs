@@ -3789,7 +3789,9 @@ mod endpoint_drop {
         // The drop is still running when the backstop comes due.
         clock.advance(deadline + Duration::from_secs(1) + Duration::from_nanos(1));
         if dropped_in != Some(drain_id) {
-            wait_until(spate_test::HANG, "the drain returns", || drain.is_finished());
+            wait_until(spate_test::HANG, "the drain returns", || {
+                drain.is_finished()
+            });
         }
         release_tx.send(()).unwrap();
         let report = rt.block_on(drain).unwrap();

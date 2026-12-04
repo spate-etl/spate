@@ -26,40 +26,34 @@ use rdkafka::topic_partition_list::TopicPartitionListElem;
 use rdkafka::types::RDKafkaRespErr;
 use rdkafka::util::IntoOpaque;
 use rdkafka::{ClientConfig, Offset, TopicPartitionList};
+use spate_core::clock::{Clock as _, SystemClock};
 use spate_core::config::{Denylist, DurationBounds, ReservedKeyError, check_duration, redact};
 use spate_core::hash::FastSet;
+use spate_core::task::spawn_thread;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::fmt;
 use std::ops::Deref;
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// How long dropping a client may hold the thread that drops it.
 pub(crate) const CLOSE_WAIT: Duration = Duration::from_secs(10);
 
 /// Drop `clients` on a thread of their own, and wait up to `wait` for the
-/// drop to return. Returns whether it returned in time.
+/// drop to end. Returns whether it ended in time. A drop which panics counts
+/// as ended, and `spawn_thread` logs the panic.
 ///
 /// A consumer's close can wait with no bound, as on a silent group
 /// coordinator, behind an unanswered commit, or after a fatal error leaves
 /// librdkafka's group running. The thread then ends when the close does, or
 /// with the process.
 pub(crate) fn close_in_background<T: Send + 'static>(clients: T, wait: Duration) -> bool {
-    let (closed, done) = mpsc::channel();
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "joining would wait out the close; the thread ends when close does"
-    )]
-    let spawned = std::thread::Builder::new()
-        .name("spate-kafka-close".to_owned())
-        .spawn(move || {
-            drop(clients);
-            let _ = closed.send(());
-        });
-    match spawned {
-        Ok(_) => done.recv_timeout(wait).is_ok(),
+    match spawn_thread("spate-kafka-close", move || drop(clients)) {
+        Ok(thread) => thread
+            .join_by(SystemClock.now() + wait, &SystemClock)
+            .is_some(),
         // The refused closure, and the clients in it, dropped here.
         Err(e) => {
             tracing::warn!(error = %e, "could not start the clients' close");
@@ -1023,6 +1017,7 @@ mod tests {
     use rdkafka::consumer::BaseConsumer;
     use rdkafka::producer::BaseProducer;
     use spate_core::config::ConfigError;
+    use std::sync::mpsc;
 
     /// An assignment passes when each element is a distinct partition,
     /// numbered from zero, of one of the topics, the same partition number on

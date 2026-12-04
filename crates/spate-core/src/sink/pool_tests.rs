@@ -3677,3 +3677,131 @@ mod linger_alloc {
         );
     }
 }
+
+/// A shard whose write succeeds keeps its count in the drain report, however
+/// long its endpoints take to drop.
+mod endpoint_drop {
+    use super::*;
+    use crate::sink::{SealedBatch, SinkFailures, SinkPool, shard_queues};
+    use std::sync::mpsc;
+
+    struct GateWriter {
+        open: watch::Receiver<bool>,
+        started: AtomicBool,
+    }
+
+    impl ShardWriter for GateWriter {
+        type Endpoint = DropGate;
+
+        async fn write_batch(
+            &self,
+            _ep: &DropGate,
+            _batch: &SealedBatch,
+        ) -> Result<(), crate::error::SinkError> {
+            self.started.store(true, Ordering::SeqCst);
+            let mut open = self.open.clone();
+            let _ = open.wait_for(|o| *o).await;
+            Ok(())
+        }
+    }
+
+    /// Blocks its dropping thread until released, as a producer that joins
+    /// its polling thread and flushes does.
+    struct DropGate {
+        entered: Arc<Mutex<Option<Option<tokio::task::Id>>>>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl Drop for DropGate {
+        fn drop(&mut self) {
+            *self.entered.lock().unwrap() = Some(tokio::task::try_id());
+            let _ = self.release.lock().unwrap().recv();
+        }
+    }
+
+    #[test]
+    fn a_slow_endpoint_drop_does_not_cost_a_finished_shard_its_count() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let _enter = rt.enter();
+        let clock = TestClock::frozen();
+        let (open_tx, open_rx) = watch::channel(false);
+        let writer = Arc::new(GateWriter {
+            open: open_rx,
+            started: AtomicBool::new(false),
+        });
+        let entered = Arc::new(Mutex::new(None));
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let endpoint = DropGate {
+            entered: Arc::clone(&entered),
+            release: Mutex::new(release_rx),
+        };
+        let (queues, receivers) = shard_queues(1, 16);
+        let labels = ComponentLabels::new(
+            spate_test::unique_name("test"),
+            spate_test::unique_name("sink"),
+            "fake",
+        );
+        let metrics = vec![SinkShardMetrics::new(
+            &labels,
+            0,
+            &["r0".into()],
+            E2eBasis::Ingest,
+        )];
+        let pool = SinkPool::spawn_on_clock(
+            Arc::clone(&writer),
+            vec![vec![endpoint]],
+            receivers,
+            small_batches(),
+            Arc::new(InflightBudget::new()),
+            metrics,
+            "test",
+            "test",
+            SinkFailures::new(),
+            rt.handle(),
+            Arc::clone(&clock) as _,
+        );
+        let (ack, _ack_rx) = AckRef::test_pair();
+        queues.try_send(0, chunk(1, 8, &ack)).ok().unwrap();
+        drop(ack);
+        wait_until(spate_test::HANG, "the write starts", || {
+            writer.started.load(Ordering::SeqCst)
+        });
+        drop(queues);
+
+        let deadline = Duration::from_millis(200);
+        let hard_at = clock.now() + deadline + Duration::from_secs(1);
+        let drain = rt.spawn(pool.drain(deadline));
+        let drain_id = drain.id();
+        wait_until(spate_test::HANG, "the drain arms its backstop", || {
+            clock.has_slept_until(hard_at)
+        });
+
+        // The write succeeds well inside the deadline.
+        open_tx.send(true).unwrap();
+        wait_until(spate_test::HANG, "the endpoint drops", || {
+            entered.lock().unwrap().is_some()
+        });
+        let dropped_in = entered.lock().unwrap().unwrap();
+        // The drop is still running when the backstop comes due.
+        clock.advance(deadline + Duration::from_secs(1) + Duration::from_nanos(1));
+        if dropped_in != Some(drain_id) {
+            wait_until(spate_test::HANG, "the drain returns", || drain.is_finished());
+        }
+        release_tx.send(()).unwrap();
+        let report = rt.block_on(drain).unwrap();
+        assert_eq!(
+            report,
+            DrainReport {
+                flushed: 1,
+                abandoned: 0
+            },
+            "a shard that wrote its batch lost its count to its endpoint's drop \
+             (dropped in the worker: {})",
+            dropped_in != Some(drain_id)
+        );
+    }
+}

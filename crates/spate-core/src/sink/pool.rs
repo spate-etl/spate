@@ -35,6 +35,10 @@ pub(crate) struct SinkPool {
     metrics: Vec<Arc<SinkShardMetrics>>,
     /// The clock every deadline in the pool and its workers runs on.
     clock: SharedClock,
+    /// The writer and its endpoints, held so they drop after `drain` joins
+    /// every worker, where a slow client shutdown cannot cost a shard its
+    /// count.
+    held: Box<dyn std::any::Any + Send + Sync>,
 }
 
 /// How long past the drain deadline a shard worker gets before `drain` gives
@@ -204,6 +208,7 @@ impl SinkPool {
             drain_tx,
             metrics,
             clock,
+            held: Box::new((writer, endpoints)),
         }
     }
 
@@ -221,6 +226,7 @@ impl SinkPool {
             drain_tx,
             metrics,
             clock,
+            held: Box::new(()),
         }
     }
 
@@ -241,16 +247,23 @@ impl SinkPool {
     /// their drain phase once their queue closes, or once the deadline is
     /// published while a clone is still held.
     pub(crate) async fn drain(self, deadline: Duration) -> DrainReport {
-        let deadline_at = deadline_after(self.clock.now(), deadline);
-        let _ = self.drain_tx.send(Some(deadline_at));
+        let SinkPool {
+            workers,
+            drain_tx,
+            metrics,
+            clock,
+            held,
+        } = self;
+        let deadline_at = deadline_after(clock.now(), deadline);
+        let _ = drain_tx.send(Some(deadline_at));
         // Absolute, so joining the shards in sequence still bounds the whole
         // drain. One wedged shard spends the budget once, and the shards
         // behind it (long since finished) are joined immediately after.
         let hard_at = deadline_at + BACKSTOP_GRACE;
         let mut report = WorkerReport::default();
         let mut forced = 0usize;
-        for (shard, mut handle) in self.workers.into_iter().enumerate() {
-            let joined = before(&*self.clock, hard_at, &mut handle).await;
+        for (shard, mut handle) in workers.into_iter().enumerate() {
+            let joined = before(&*clock, hard_at, &mut handle).await;
             match joined {
                 Some(Ok(r)) => report.absorb(r),
                 Some(Err(join_err)) => {
@@ -258,7 +271,7 @@ impl SinkPool {
                 }
                 None => {
                     handle.abort();
-                    self.metrics[shard].drain_overrun();
+                    metrics[shard].drain_overrun();
                     // `hard_at` is absolute, which bounds the whole sequential
                     // join. It also means the first overrun spends the budget
                     // and every shard behind it times out instantly, however
@@ -287,6 +300,7 @@ impl SinkPool {
                 }
             }
         }
+        drop(held);
         DrainReport {
             flushed: report.flushed,
             abandoned: report.abandoned,

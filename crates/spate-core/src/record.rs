@@ -22,6 +22,11 @@ pub enum Flow {
     Continue,
     /// Downstream is full: stop pushing and resume from the current cursor
     /// once capacity frees. Never block. See the backpressure invariant.
+    ///
+    /// The stop falls between payloads. A deserializer or a `flat_map`
+    /// closure still emits the rest of what it is producing, as
+    /// [`EmitRecord::emit`](crate::deser::EmitRecord::emit) and
+    /// [`Emitter::emit`](crate::ops::Emitter::emit) say.
     Blocked,
 }
 

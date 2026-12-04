@@ -1427,6 +1427,160 @@ fn blocked_resumes_without_rerunning_operators() {
     assert!(pushes > 1, "the scenario must actually exercise Blocked");
 }
 
+/// Emits one record per `,`-separated segment and records every [`Flow`]
+/// its `emit` returned.
+struct RecordingFanout(Arc<std::sync::Mutex<Vec<Flow>>>);
+
+impl Deserializer<Owned<Vec<u8>>> for RecordingFanout {
+    fn component_type(&self) -> &str {
+        "test"
+    }
+
+    fn deserialize<'buf>(
+        &mut self,
+        raw: &RawPayload<'buf>,
+        ack: &AckRef,
+        out: &mut dyn EmitRecord<'buf, Vec<u8>>,
+    ) -> Result<(), DeserError> {
+        for segment in raw.bytes.split(|&b| b == b',') {
+            let flow = out.emit(Record {
+                payload: segment.to_vec(),
+                meta: raw.meta(),
+                ack: ack.clone(),
+            });
+            self.0.lock().unwrap().push(flow);
+        }
+        Ok(())
+    }
+}
+
+/// Chunking that seals every row, so a capacity-1 queue is full from the
+/// second row of a payload on.
+const SEAL_EACH_ROW: ChunkConfig = ChunkConfig {
+    target_bytes: 1,
+    encode_policy: ErrorPolicy::Skip,
+};
+
+/// Pushes `a,b,c` and `d,e` through `c` into a capacity-1 queue. Asserts the
+/// first push reports a full sink after the first payload, and returns the
+/// flows recorded during that push and every row delivered once the batch
+/// completes.
+fn push_through_a_full_queue(
+    c: &mut Box<dyn RunnableChain>,
+    rx: &mut mpsc::Receiver<EncodedChunk>,
+    flows: &std::sync::Mutex<Vec<Flow>>,
+) -> (Vec<Flow>, Vec<Vec<u8>>) {
+    let bufs = payloads(&["a,b,c", "d,e"]);
+    let (mut batch, _ack) = TestBatch::new(&bufs);
+    let first = c.push_batch(&mut batch, 0);
+    assert!(
+        matches!(
+            first,
+            PushOutcome::Blocked {
+                resume_at: 1,
+                reason: BlockReason::Capacity
+            }
+        ),
+        "{first:?}"
+    );
+    let first_flows = flows.lock().unwrap().clone();
+
+    let mut rows = Vec::new();
+    let mut from = 1;
+    let mut pushes = 0;
+    loop {
+        pushes += 1;
+        assert!(pushes < 32, "must converge");
+        rows.extend(drain_rows(rx));
+        match c.push_batch(&mut batch, from) {
+            PushOutcome::Done => break,
+            PushOutcome::Blocked { resume_at, .. } => from = resume_at,
+            PushOutcome::Fatal(f) => panic!("unexpected fatal: {f}"),
+        }
+    }
+    while !matches!(c.flush(), PushOutcome::Done) {
+        rows.extend(drain_rows(rx));
+    }
+    rows.extend(drain_rows(rx));
+    (first_flows, rows)
+}
+
+/// Every `emit` of a payload answers `Continue` while the sink queue is full,
+/// and the full sink is reported after the payload.
+#[test]
+fn emit_answers_continue_into_a_full_sink() {
+    let flows = Arc::default();
+    let (queues, mut rxs) = shard_queues(1, 1);
+    let mut c = chain_owned(RecordingFanout(Arc::clone(&flows)))
+        .sink(
+            VecEncoder,
+            KeyHashRouter,
+            SEAL_EACH_ROW,
+            queues,
+            Arc::new(InflightBudget::new()),
+        )
+        .build();
+
+    let (first, rows) = push_through_a_full_queue(&mut c, &mut rxs[0], &flows);
+    assert_eq!(first, vec![Flow::Continue; 3]);
+    assert_eq!(rows, payloads(&["a", "b", "c", "d", "e"]));
+}
+
+/// Every `Emitter::emit` of a `flat_map` fan-out, and every deserializer
+/// `emit` before it, answers `Continue` while the sink queue is full.
+#[test]
+fn emit_answers_continue_through_flat_map_into_a_full_sink() {
+    let flows: Arc<std::sync::Mutex<Vec<Flow>>> = Arc::default();
+    let fan_out = Arc::clone(&flows);
+    let (queues, mut rxs) = shard_queues(1, 1);
+    let mut c = chain_owned(RecordingFanout(Arc::clone(&flows)))
+        .flat_map::<Owned<Vec<u8>>, _>(move |row: Vec<u8>, out| {
+            let mut twice = row.clone();
+            twice.push(b'2');
+            for copy in [row, twice] {
+                let flow = out.emit(copy);
+                fan_out.lock().unwrap().push(flow);
+            }
+        })
+        .sink(
+            VecEncoder,
+            KeyHashRouter,
+            SEAL_EACH_ROW,
+            queues,
+            Arc::new(InflightBudget::new()),
+        )
+        .build();
+
+    let (first, rows) = push_through_a_full_queue(&mut c, &mut rxs[0], &flows);
+    assert_eq!(first, vec![Flow::Continue; 9]);
+    assert_eq!(
+        rows,
+        payloads(&["a", "a2", "b", "b2", "c", "c2", "d", "d2", "e", "e2"])
+    );
+}
+
+/// Every `emit` of a payload answers `Continue` while a split branch's queue
+/// is full.
+#[test]
+fn emit_answers_continue_through_a_split_into_a_full_branch() {
+    let flows = Arc::default();
+    let (queues, mut rxs) = shard_queues(1, 1);
+    let mut split = chain_owned(RecordingFanout(Arc::clone(&flows))).split(ErrorPolicy::Fail);
+    let only = split.add::<Owned<Vec<u8>>, _, _>(
+        VecEncoder,
+        KeyHashRouter,
+        SplitTarget::new("only".into(), queues, Arc::new(InflightBudget::new()))
+            .with_chunk(SEAL_EACH_ROW),
+    );
+    let mut c = split
+        .route(move |row: Vec<u8>, out| out.emit(only, row))
+        .build();
+
+    let (first, rows) = push_through_a_full_queue(&mut c, &mut rxs[0], &flows);
+    assert_eq!(first, vec![Flow::Continue; 3]);
+    assert_eq!(rows, payloads(&["a", "b", "c", "d", "e"]));
+}
+
 #[test]
 fn flush_blocked_then_done_after_draining() {
     let (queues, mut rxs) = shard_queues(1, 1);

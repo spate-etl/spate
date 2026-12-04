@@ -61,8 +61,8 @@ call. The feed has no queue and no clock behind it, and its backend key is
 - `TestEncoder` writes each row with a length prefix, and `decode_rows` reads a
   captured frame back into rows.
 - `EmitCollector` collects what a deserializer emits. `blocking_after` makes it
-  report the output as blocked after a number of records, to test the blocked
-  path.
+  answer `Flow::Blocked` after a number of records, to test how a deserializer
+  treats that answer.
 - `deserialize_until_ready` replays a payload through a deserializer until it
   answers something other than `NotReady`, as the pipeline does, and returns
   that answer. A closure runs before each replay, for a test that moves a clock

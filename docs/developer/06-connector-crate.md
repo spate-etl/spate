@@ -515,6 +515,8 @@ See [`changelog.d/README.md`](repo:changelog.d/README.md) for how to write a fra
 ## Related
 
 - [Custom sources](../user-guide/06-extending/custom-source.mdx) — the contracts a connector implements, for a user writing one outside this repository.
+- [Custom deserializers](../user-guide/06-extending/custom-deserializer.mdx) — the deserializer contracts, for a format crate.
+- [Custom feed backends](../user-guide/06-extending/custom-feed.mdx) — the feed backend contracts, for a feed crate.
 - [Instrumenting connectors](../user-guide/06-extending/instrumenting-connectors.mdx) — the metric contracts any connector meets, which the metric sections above build on.
 - [Commands and CI](03-commands.md) — the commands that build, test and select the suites named here.
 - [Performance](07-performance.md) — the bench targets a connector adds.

@@ -433,6 +433,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let runtime = pipeline
         .sink(sink)?
+        // ANCHOR: chain
         .chains({
             let currencies = currencies.clone();
             let load = load.clone();
@@ -455,6 +456,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .build()
             }
         })
+        // ANCHOR_END: chain
         .with_options(RuntimeOptions {
             handle_signals: false,
             ..RuntimeOptions::default()

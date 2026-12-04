@@ -42,7 +42,8 @@ use std::time::Duration;
 pub(crate) const CLOSE_WAIT: Duration = Duration::from_secs(10);
 
 /// Drop `clients` on a thread of their own, and wait up to `wait` for the
-/// drop to return. Returns whether it returned in time.
+/// drop to end. Returns whether it ended in time. A drop which panics counts
+/// as ended, and `spawn_thread` logs the panic.
 ///
 /// A consumer's close can wait with no bound, as on a silent group
 /// coordinator, behind an unanswered commit, or after a fatal error leaves

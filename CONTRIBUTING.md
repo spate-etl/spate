@@ -54,10 +54,17 @@ You can comment on the issue to release it earlier, or to ask for more time.
 
 ## Finding something to work on
 
-`good first issue` marks issues scoped for a first contribution, and
-`priority: high` marks the backlog that matters most now. A `good first issue`
-is fixed without AI tools writing the change;
-[`AI_POLICY.md`](AI_POLICY.md#good-first-issues) says why. How an issue gets a
+`help wanted` and `good first issue` mark the issues open to outside
+contributors. Each one is scoped and decided, so a request to work on it is
+usually assigned. A `good first issue` is also small enough for a first
+contribution, and is fixed without AI tools writing the change;
+[`AI_POLICY.md`](AI_POLICY.md#good-first-issues) says why.
+
+An issue with neither label is usually one a maintainer plans to do, or one
+waiting on a decision. You can still ask for it, and the maintainer decides as
+[Before you start](#before-you-start) describes.
+
+`priority: high` marks the backlog that matters most now. How an issue gets a
 milestone or a priority is in
 [`RELEASING.md`](RELEASING.md#milestones-and-priorities).
 

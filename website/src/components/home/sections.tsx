@@ -256,6 +256,14 @@ export function Code(): React.JSX.Element {
             The excerpt shows those two steps.
           </p>
           <p>
+            An operator a closure cannot express is a type that implements <code>Stage</code>.
+            The type compiles into the same loop. See the custom operators guide to{' '}
+            <Link to="/docs/user-guide/extending/custom-operators/#write-an-operator-as-a-stage">
+              write an operator as a <code>Stage</code>
+            </Link>
+            .
+          </p>
+          <p>
             See the{' '}
             <Link href={`${githubUrl}/blob/main/crates/spate/examples/memory_pipeline.rs`}>
               complete program

@@ -233,6 +233,8 @@ where
     }
 }
 
+impl<S, N> super::sealed::Sealed for UserStage<S, N> {}
+
 impl<S: Stage, N: StageLifecycle> StageLifecycle for UserStage<S, N> {
     fn on_batch_end(&mut self, elapsed: Duration) {
         self.stage.on_batch_end();

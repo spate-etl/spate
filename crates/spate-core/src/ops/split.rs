@@ -331,7 +331,8 @@ impl SplitEmitter<'_> {
 // ── The terminal stage ──────────────────────────────────────────────────────
 
 /// The chain's split terminal. Runs the route closure over each record and
-/// aggregates the branches' lifecycle (relieve/flush/fatal). See the
+/// aggregates the branches' lifecycle (relieve/flush/fatal). Assembled from
+/// [`split`](super::ChainBuilder::split) and its branches. See the
 /// [module docs](crate::ops).
 pub struct SplitTerminal<SrcF: RecFamily, G> {
     route: G,
@@ -423,6 +424,8 @@ where
         flow
     }
 }
+
+impl<SrcF: RecFamily, G> super::sealed::Sealed for SplitTerminal<SrcF, G> {}
 
 impl<SrcF: RecFamily, G> StageLifecycle for SplitTerminal<SrcF, G> {
     fn on_batch_end(&mut self, elapsed: Duration) {

@@ -100,7 +100,8 @@ static ENCODE_SKIP_WARN: RateLimit = RateLimit::hot_path();
 /// The chain's terminal stage. Owns one accumulation buffer per shard,
 /// seals [`EncodedChunk`]s at [`ChunkConfig::target_bytes`], and hands
 /// them to the sink workers through the bounded [`ShardQueues`], with a
-/// `try_send` that never blocks the pipeline thread.
+/// `try_send` that never blocks the pipeline thread. Assembled from the
+/// arguments of [`sink`](super::ChainBuilder::sink).
 #[derive(Debug)]
 pub struct SinkHandoff<F: RecFamily, E, R> {
     router: R,
@@ -366,6 +367,8 @@ where
         }
     }
 }
+
+impl<F: RecFamily, E, R> super::sealed::Sealed for SinkHandoff<F, E, R> {}
 
 impl<F: RecFamily, E, R> StageLifecycle for SinkHandoff<F, E, R>
 where

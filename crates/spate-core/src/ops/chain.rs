@@ -34,9 +34,10 @@ use crate::clock::{Stopwatch, SystemClock};
 /// handle their own concern and delegate downstream; the terminal stage
 /// anchors the recursion.
 ///
-/// To write an operator, implement [`Stage`](super::Stage), which the chain
-/// wraps with this cascade.
-pub trait StageLifecycle {
+/// This trait is sealed: only the chain's own stages implement it. To write
+/// an operator, implement [`Stage`](super::Stage), which the chain wraps with
+/// this cascade.
+pub trait StageLifecycle: super::sealed::Sealed {
     /// Flush per-batch metric accumulators. `elapsed` is the chain-level
     /// batch duration: per-stage attribution inside one inlined loop is
     /// not measurable without per-record clocks, so every stage reports
@@ -214,7 +215,8 @@ pub(crate) fn take_fatal_after<N: StageLifecycle>(
     downstream.or(own)
 }
 
-/// `map`: transform the payload.
+/// Transforms each payload. Assembled from [`map`](super::ChainBuilder::map)
+/// and [`map_rec`](super::ChainBuilder::map_rec).
 #[derive(Clone, Debug)]
 pub struct Map<G, N> {
     pub(crate) f: G,
@@ -235,8 +237,9 @@ where
     }
 }
 
-/// `filter`: drop records failing the predicate. A drop releases the
-/// record's ack share, so it counts as success for the batch.
+/// Drops records failing the predicate. Assembled from
+/// [`filter`](super::ChainBuilder::filter). A drop releases the record's ack
+/// share, so it counts as success for the batch.
 #[derive(Clone, Debug)]
 pub struct Filter<P, N> {
     pub(crate) p: P,
@@ -262,7 +265,8 @@ where
     }
 }
 
-/// `inspect`: observe without transforming (no metrics of its own).
+/// Observes each record without transforming it, and has no metrics of its
+/// own. Assembled from [`inspect`](super::ChainBuilder::inspect).
 #[derive(Clone, Debug)]
 pub struct Inspect<G, N> {
     pub(crate) f: G,
@@ -283,7 +287,9 @@ where
 
 static TRY_MAP_SKIP_WARN: RateLimit = RateLimit::hot_path();
 
-/// `try_map`: fallible transform with a per-stage [`ErrorPolicy`].
+/// Transforms each payload fallibly, under a per-stage [`ErrorPolicy`].
+/// Assembled from [`try_map`](super::ChainBuilder::try_map) and
+/// [`try_map_rec`](super::ChainBuilder::try_map_rec).
 /// `Skip` drops the record (releasing its ack share) and counts it;
 /// `Fail` records a fatal error; the batch aborts and the pipeline stops.
 #[derive(Clone, Debug)]
@@ -388,7 +394,8 @@ impl<OutF: RecFamily> Emitter<'_, OutF> {
     }
 }
 
-/// `flat_map`: one record in, 0..N out via a stack-borrowed [`Emitter`].
+/// Turns one record into 0..N through a stack-borrowed [`Emitter`]. Assembled
+/// from [`flat_map`](super::ChainBuilder::flat_map).
 /// Carries the output family as a type parameter so the impl is fully
 /// constrained (closure argument types are not associated bindings).
 #[derive(Clone, Debug)]
@@ -425,6 +432,8 @@ where
 
 // ---- lifecycle cascade ---------------------------------------------------
 
+impl<G, N> super::sealed::Sealed for Map<G, N> {}
+
 impl<G, N: StageLifecycle> StageLifecycle for Map<G, N> {
     fn on_batch_end(&mut self, elapsed: Duration) {
         self.meter.0.flush(elapsed);
@@ -440,6 +449,8 @@ impl<G, N: StageLifecycle> StageLifecycle for Map<G, N> {
         self.next.flush_terminal()
     }
 }
+
+impl<P, N> super::sealed::Sealed for Filter<P, N> {}
 
 impl<P, N: StageLifecycle> StageLifecycle for Filter<P, N> {
     fn on_batch_end(&mut self, elapsed: Duration) {
@@ -457,6 +468,8 @@ impl<P, N: StageLifecycle> StageLifecycle for Filter<P, N> {
     }
 }
 
+impl<G, N> super::sealed::Sealed for Inspect<G, N> {}
+
 impl<G, N: StageLifecycle> StageLifecycle for Inspect<G, N> {
     fn on_batch_end(&mut self, elapsed: Duration) {
         self.next.on_batch_end(elapsed);
@@ -471,6 +484,8 @@ impl<G, N: StageLifecycle> StageLifecycle for Inspect<G, N> {
         self.next.flush_terminal()
     }
 }
+
+impl<G, N> super::sealed::Sealed for TryMap<G, N> {}
 
 impl<G, N: StageLifecycle> StageLifecycle for TryMap<G, N> {
     fn on_batch_end(&mut self, elapsed: Duration) {
@@ -487,6 +502,8 @@ impl<G, N: StageLifecycle> StageLifecycle for TryMap<G, N> {
         self.next.flush_terminal()
     }
 }
+
+impl<OutF: RecFamily, G, N> super::sealed::Sealed for FlatMap<OutF, G, N> {}
 
 impl<OutF: RecFamily, G, N: StageLifecycle> StageLifecycle for FlatMap<OutF, G, N> {
     fn on_batch_end(&mut self, elapsed: Duration) {
@@ -583,7 +600,7 @@ enum Step {
 /// erased behind [`RunnableChain`]. `Ops` must accept the family's record
 /// type at every buffer lifetime; the HRTB is what makes borrowed records
 /// legal behind the erased boundary.
-pub struct TypedChain<F: RecFamily, D, Ops> {
+pub(crate) struct TypedChain<F: RecFamily, D, Ops> {
     deser: D,
     ops: Ops,
     deser_policy: ErrorPolicy,

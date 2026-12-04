@@ -113,6 +113,16 @@
 //!     .build();
 //! # let _ = &mut pipeline_chain;
 //! ```
+//!
+//! # Stage types
+//!
+//! The builder records each stage in its type: [`ChainBuilder::map`] returns
+//! a `ChainBuilder<…, MapPart<P, G>>`, and building the chain assembles the
+//! recorded parts into [`Map`], [`Filter`] and the rest around the terminal
+//! stage. These types are public so a builder's type can be written out, in
+//! a helper's return type or a struct field. Code outside Spate cannot
+//! assemble a chain from them, and [`Assemble`], [`StageLifecycle`] and
+//! [`Collector`] are sealed.
 
 mod builder;
 mod chain;
@@ -122,15 +132,34 @@ mod stage;
 #[cfg(test)]
 pub(crate) mod tests;
 
+mod sealed {
+    /// The private supertrait that keeps [`Assemble`](super::Assemble),
+    /// [`StageLifecycle`](super::StageLifecycle) and
+    /// [`Collector`](super::Collector) closed to other crates.
+    #[expect(
+        unnameable_types,
+        reason = "a sealing supertrait is reachable through the traits it seals, and no other crate may name it"
+    )]
+    pub trait Sealed {}
+}
+
 pub use builder::{
-    Assemble, ChainBuilder, ChainFactory, FilterPart, FlatMapPart, InspectPart, MapFn, MapPart,
-    Root, RoutedSplit, SinkedChain, SplitBuilder, StagePart, TryMapFn, TryMapPart, chain,
+    ChainBuilder, ChainFactory, MapFn, RoutedSplit, SinkedChain, SplitBuilder, TryMapFn, chain,
     chain_owned,
 };
-pub use chain::{Emitter, Filter, FlatMap, Inspect, Map, StageLifecycle, TryMap, TypedChain};
-pub use handoff::{ChunkConfig, SinkHandoff};
-pub use split::{SplitBranch, SplitEmitter, SplitTarget, SplitTerminal};
-pub use stage::{Stage, StageOutput, UserStage};
+pub use chain::Emitter;
+pub use handoff::ChunkConfig;
+pub use split::{SplitBranch, SplitEmitter, SplitTarget};
+pub use stage::{Stage, StageOutput};
+
+// The builder's stage types, which its signatures name.
+pub use builder::{
+    Assemble, FilterPart, FlatMapPart, InspectPart, MapPart, Root, StagePart, TryMapPart,
+};
+pub use chain::{Filter, FlatMap, Inspect, Map, StageLifecycle, TryMap};
+pub use handoff::SinkHandoff;
+pub use split::SplitTerminal;
+pub use stage::UserStage;
 
 use crate::config::ConfigError;
 use crate::deser::RecFamily;
@@ -224,9 +253,13 @@ pub trait RunnableChain: Send {
 
 /// Push-model stage: receives one record, forwards 0..N downstream.
 ///
-/// Composed statically; `Map<F, Filter<P, Term>>` monomorphizes into a
-/// single inlined loop body.
-pub trait Collector<T> {
+/// A [`Stage`] sends its output through [`StageOutput`] to the next stage,
+/// which it bounds by `Collector`. Stages compose statically, so a whole
+/// chain monomorphizes into one inlined loop body.
+///
+/// This trait is sealed: only the chain's own stages implement it. To write
+/// an operator, implement [`Stage`].
+pub trait Collector<T>: sealed::Sealed {
     /// Push one record. [`Flow::Blocked`] propagates up to the boundary.
     fn push(&mut self, rec: Record<T>) -> Flow;
 }
@@ -235,7 +268,7 @@ pub trait Collector<T> {
 /// buffer lifetime through a lifetime-generic method, which keeps it
 /// dyn-compatible. This is what lets `flat_map` closures hold a plain
 /// `&mut Emitter<'_, OutF>` without naming the downstream stack type.
-pub trait CollectorFor<F: RecFamily> {
+pub(crate) trait CollectorFor<F: RecFamily> {
     /// Push one record of the family at any lifetime.
     fn push_rec<'buf>(&mut self, rec: Record<F::Rec<'buf>>) -> Flow;
 }

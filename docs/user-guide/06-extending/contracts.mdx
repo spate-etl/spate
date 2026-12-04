@@ -132,8 +132,10 @@ costs no duplicated work.
 pub trait Collector<T> { fn push(&mut self, rec: Record<T>) -> Flow; }
 ```
 
-`CollectorFor<F>` is the family-erased, dyn-compatible form, used by
-`flat_map`'s stack-borrowed emitter, so fan-out allocates
+`Collector` is sealed. A `Stage` names it as the bound on its output, and only
+Spate's own stages implement it.
+
+`flat_map` hands its closure a stack-borrowed emitter, so fan-out allocates
 nothing. [Writing operators](custom-operators.mdx) covers this, including the
 language limitation that keeps `map` and `try_map` off a borrowing family and
 puts a `map_rec` tier there instead.

@@ -30,11 +30,9 @@ enum Mode {
 ///   [`DeserErrorKind::Malformed`](spate_core::error::DeserErrorKind::Malformed),
 ///   everything else passes through, exercising `Skip`/`Fail` error policies.
 ///
-/// `split_on` stops emitting a payload's segments at the first
-/// [`Flow::Blocked`], for tests that drive it with
-/// [`EmitCollector::blocking_after`]. A deserializer in a chain emits every
-/// record of its payload whatever `emit` returns, as
-/// [`EmitRecord::emit`](spate_core::deser::EmitRecord::emit) says.
+/// Every mode emits each record of its payload whatever `emit` returns, as
+/// [`EmitRecord::emit`](spate_core::deser::EmitRecord::emit) asks of every
+/// deserializer.
 #[derive(Clone, Debug)]
 pub struct TestDeserializer {
     mode: Mode,
@@ -96,9 +94,7 @@ impl Deserializer<Owned<Vec<u8>>> for TestDeserializer {
             }
             Mode::SplitOn(delim) => {
                 for segment in raw.bytes.split(|b| b == delim) {
-                    if emit(segment.to_vec()) == Flow::Blocked {
-                        break;
-                    }
+                    let _ = emit(segment.to_vec());
                 }
             }
             Mode::FailOnPrefix(marker) => {
@@ -129,8 +125,8 @@ impl Deserializer<Owned<Vec<u8>>> for TestDeserializer {
 
 /// An [`EmitRecord`] implementation that collects records into a `Vec`,
 /// optionally reporting [`Flow::Blocked`] once a capacity is reached
-/// (rejected records are counted, not stored), for testing how a
-/// deserializer treats that answer.
+/// (rejected records are counted, not stored), for testing that a
+/// deserializer keeps emitting after that answer.
 #[derive(Debug, Default)]
 pub struct EmitCollector<T> {
     /// Records accepted so far.
@@ -151,8 +147,10 @@ impl<T> EmitCollector<T> {
         }
     }
 
-    /// A collector that accepts `n` records, then rejects with
-    /// [`Flow::Blocked`].
+    /// A collector that accepts `n` records, then answers each later record
+    /// with [`Flow::Blocked`] and counts it in [`rejected`](Self::rejected).
+    /// A test uses it to check that a deserializer keeps emitting after
+    /// `Blocked`.
     #[must_use]
     pub fn blocking_after(n: usize) -> Self {
         EmitCollector {

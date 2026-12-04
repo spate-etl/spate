@@ -550,7 +550,7 @@ fn split_on_refuses_a_source_that_frames_each_record() {
 }
 
 #[test]
-fn blocked_collector_stops_split_emission() {
+fn split_on_emits_past_a_blocked_collector() {
     let ack = ack_ref();
     let raw = raw_payload(b"1|2|3|4");
     let mut out = EmitCollector::blocking_after(2);
@@ -558,7 +558,7 @@ fn blocked_collector_stops_split_emission() {
         .deserialize(&raw, &ack, &mut out)
         .unwrap();
     assert_eq!(out.payloads(), vec![b"1".to_vec(), b"2".to_vec()]);
-    assert_eq!(out.rejected, 1, "emission stopped at the first Blocked");
+    assert_eq!(out.rejected, 2);
 }
 
 #[test]

@@ -100,16 +100,21 @@ impl<G, In, Out, Err> TryMapFn<In, Out, Err> for G where G: FnMut(In) -> Result<
 /// terminal stage. Takes `&self` so one set of parts can assemble many
 /// identical chains. Stage closures must therefore be `Clone` (plain closures
 /// and closures over `Clone`/`Arc` state are).
-pub trait Assemble<Term> {
+///
+/// This trait is sealed: only the builder's stage types implement it. To
+/// write an operator, implement [`Stage`].
+pub trait Assemble<Term>: super::sealed::Sealed {
     /// The assembled collector stack.
     type Out;
     /// Build the stack around `term`.
     fn assemble(&self, term: Term) -> Self::Out;
 }
 
-/// The empty stage list.
+/// The empty stage list, which [`chain`] and [`chain_owned`] start a builder with.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Root;
+
+impl super::sealed::Sealed for Root {}
 
 impl<T> Assemble<T> for Root {
     type Out = T;
@@ -118,13 +123,16 @@ impl<T> Assemble<T> for Root {
     }
 }
 
-/// Recorded `map`/`map_rec` stage.
+/// A recorded [`map`](ChainBuilder::map) or [`map_rec`](ChainBuilder::map_rec)
+/// stage, which the builder assembles into a [`Map`].
 #[derive(Clone, Debug)]
 pub struct MapPart<Prev, G> {
     prev: Prev,
     f: G,
     meter: OpMeterSlot,
 }
+
+impl<Prev, G> super::sealed::Sealed for MapPart<Prev, G> {}
 
 impl<Prev, G: Clone, Term> Assemble<Term> for MapPart<Prev, G>
 where
@@ -140,13 +148,16 @@ where
     }
 }
 
-/// Recorded `filter` stage.
+/// A recorded [`filter`](ChainBuilder::filter) stage, which the builder
+/// assembles into a [`Filter`].
 #[derive(Clone, Debug)]
 pub struct FilterPart<Prev, P> {
     prev: Prev,
     p: P,
     meter: OpMeterSlot,
 }
+
+impl<Prev, P> super::sealed::Sealed for FilterPart<Prev, P> {}
 
 impl<Prev, P: Clone, Term> Assemble<Term> for FilterPart<Prev, P>
 where
@@ -162,12 +173,15 @@ where
     }
 }
 
-/// Recorded `inspect` stage.
+/// A recorded [`inspect`](ChainBuilder::inspect) stage, which the builder
+/// assembles into an [`Inspect`].
 #[derive(Clone, Debug)]
 pub struct InspectPart<Prev, G> {
     prev: Prev,
     f: G,
 }
+
+impl<Prev, G> super::sealed::Sealed for InspectPart<Prev, G> {}
 
 impl<Prev, G: Clone, Term> Assemble<Term> for InspectPart<Prev, G>
 where
@@ -182,7 +196,9 @@ where
     }
 }
 
-/// Recorded `try_map`/`try_map_rec` stage.
+/// A recorded [`try_map`](ChainBuilder::try_map) or
+/// [`try_map_rec`](ChainBuilder::try_map_rec) stage, which the builder
+/// assembles into a [`TryMap`].
 #[derive(Clone, Debug)]
 pub struct TryMapPart<Prev, G> {
     prev: Prev,
@@ -191,6 +207,8 @@ pub struct TryMapPart<Prev, G> {
     component: Arc<str>,
     meter: OpMeterSlot,
 }
+
+impl<Prev, G> super::sealed::Sealed for TryMapPart<Prev, G> {}
 
 impl<Prev, G: Clone, Term> Assemble<Term> for TryMapPart<Prev, G>
 where
@@ -209,7 +227,8 @@ where
     }
 }
 
-/// Recorded `flat_map` stage.
+/// A recorded [`flat_map`](ChainBuilder::flat_map) stage, which the builder
+/// assembles into a [`FlatMap`].
 #[derive(Clone, Debug)]
 pub struct FlatMapPart<OutF: RecFamily, Prev, G> {
     prev: Prev,
@@ -217,6 +236,8 @@ pub struct FlatMapPart<OutF: RecFamily, Prev, G> {
     meter: OpMeterSlot,
     _out: PhantomData<fn() -> OutF>,
 }
+
+impl<OutF: RecFamily, Prev, G> super::sealed::Sealed for FlatMapPart<OutF, Prev, G> {}
 
 impl<OutF: RecFamily, Prev, G: Clone, Term> Assemble<Term> for FlatMapPart<OutF, Prev, G>
 where
@@ -233,7 +254,8 @@ where
     }
 }
 
-/// Recorded user [`Stage`].
+/// A recorded [`stage`](ChainBuilder::stage), which the builder assembles
+/// into a [`UserStage`].
 #[derive(Clone, Debug)]
 pub struct StagePart<Prev, S> {
     prev: Prev,
@@ -242,6 +264,8 @@ pub struct StagePart<Prev, S> {
     component: Arc<str>,
     meter: OpMeterSlot,
 }
+
+impl<Prev, S> super::sealed::Sealed for StagePart<Prev, S> {}
 
 impl<Prev, S: Clone, Term> Assemble<Term> for StagePart<Prev, S>
 where

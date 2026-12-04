@@ -118,16 +118,19 @@ mod builder;
 mod chain;
 mod handoff;
 mod split;
+mod stage;
 #[cfg(test)]
 pub(crate) mod tests;
 
 pub use builder::{
     Assemble, ChainBuilder, ChainFactory, FilterPart, FlatMapPart, InspectPart, MapFn, MapPart,
-    Root, RoutedSplit, SinkedChain, SplitBuilder, TryMapFn, TryMapPart, chain, chain_owned,
+    Root, RoutedSplit, SinkedChain, SplitBuilder, StagePart, TryMapFn, TryMapPart, chain,
+    chain_owned,
 };
 pub use chain::{Emitter, Filter, FlatMap, Inspect, Map, StageLifecycle, TryMap, TypedChain};
 pub use handoff::{ChunkConfig, SinkHandoff};
 pub use split::{SplitBranch, SplitEmitter, SplitTarget, SplitTerminal};
+pub use stage::{Stage, StageOutput, UserStage};
 
 use crate::config::ConfigError;
 use crate::deser::RecFamily;

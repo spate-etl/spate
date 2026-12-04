@@ -194,11 +194,8 @@ where
             // The encoder may have written a partial block; roll it back to
             // the rows `encode` wrote, so the frame stays well-formed.
             shard.buf.truncate(before);
-            self.meter.0.fatal_error();
-            self.fatal.0.get_or_insert_with(|| FatalError {
-                component: self.component.to_string(),
-                reason: crate::error::chain(&e),
-            });
+            self.fatal
+                .latch(&self.meter.0, &self.component, || crate::error::chain(&e));
             return;
         }
         let (frame, raw_len) = match &mut self.codec {
@@ -232,11 +229,8 @@ where
                     // The finished block stays in the buffer, so the rows and
                     // acks stay with the shard as on a failed finalize.
                     shard.finished_rows = NonZeroU32::new(shard.rows);
-                    self.meter.0.fatal_error();
-                    self.fatal.0.get_or_insert_with(|| FatalError {
-                        component: self.component.to_string(),
-                        reason: crate::error::chain(&e),
-                    });
+                    self.fatal
+                        .latch(&self.meter.0, &self.component, || crate::error::chain(&e));
                     return;
                 }
             },
@@ -355,8 +349,7 @@ where
                 let fatal_class = e.class() == ErrorClass::Fatal;
                 match self.cfg.encode_policy {
                     ErrorPolicy::Skip if !fatal_class => {
-                        self.meter.0.skipped();
-                        self.meter.0.record_error();
+                        self.meter.0.skip_record();
                         crate::rate_limited_warn!(
                             ENCODE_SKIP_WARN,
                             component = &*self.component,
@@ -364,13 +357,9 @@ where
                             "record skipped by sink encoder error policy"
                         );
                     }
-                    _ => {
-                        self.meter.0.fatal_error();
-                        self.fatal.0.get_or_insert_with(|| FatalError {
-                            component: self.component.to_string(),
-                            reason: crate::error::chain(&e),
-                        });
-                    }
+                    _ => self
+                        .fatal
+                        .latch(&self.meter.0, &self.component, || crate::error::chain(&e)),
                 }
                 Flow::Continue
             }

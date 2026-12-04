@@ -13,6 +13,7 @@ use super::handoff::{ChunkConfig, SinkHandoff};
 use super::split::{
     ErasedBranch, SplitBranch, SplitEmitter, SplitTarget, SplitTerminal, new_branch,
 };
+use super::stage::{Stage, UserStage};
 use super::{Collector, Emitter, RunnableChain};
 use crate::backpressure::InflightBudget;
 use crate::deser::{DeserMetricsCtx, Deserializer, Owned, RecFamily};
@@ -232,6 +233,33 @@ where
     }
 }
 
+/// Recorded user [`Stage`].
+#[derive(Clone, Debug)]
+pub struct StagePart<Prev, S> {
+    prev: Prev,
+    stage: S,
+    policy: ErrorPolicy,
+    component: Arc<str>,
+    meter: OpMeterSlot,
+}
+
+impl<Prev, S: Clone, Term> Assemble<Term> for StagePart<Prev, S>
+where
+    Prev: Assemble<UserStage<S, Term>>,
+{
+    type Out = Prev::Out;
+    fn assemble(&self, term: Term) -> Self::Out {
+        self.prev.assemble(UserStage {
+            stage: self.stage.clone(),
+            next: term,
+            policy: self.policy,
+            component: Arc::clone(&self.component),
+            meter: self.meter.clone(),
+            fatal: FatalSlot(None),
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 struct MetricsSpec {
     pipeline: String,
@@ -339,6 +367,49 @@ impl<DF: RecFamily, CurF: RecFamily, D, P> ChainBuilder<DF, CurF, D, P> {
         self
     }
 
+    /// Appends one metered stage: `part` gets the parts so far, the stage's
+    /// meter and its index.
+    fn with_part<NF: RecFamily, Q>(
+        self,
+        kind: &'static str,
+        part: impl FnOnce(P, OpMeterSlot, usize) -> Q,
+    ) -> ChainBuilder<DF, NF, D, Q> {
+        let Self {
+            deser,
+            parts,
+            deser_policy,
+            metrics,
+            stage_idx,
+            _fam,
+        } = self;
+        let meter = meter_for(&metrics, stage_idx, kind);
+        ChainBuilder {
+            deser,
+            parts: part(parts, meter, stage_idx),
+            deser_policy,
+            metrics,
+            stage_idx: stage_idx + 1,
+            _fam: PhantomData,
+        }
+    }
+
+    /// Add a user [`Stage`] with its own [`ErrorPolicy`], which applies to
+    /// the errors it reports through
+    /// [`StageOutput::error`](super::StageOutput::error).
+    #[must_use]
+    pub fn stage<S>(self, stage: S, policy: ErrorPolicy) -> ChainBuilder<DF, S::Out, D, StagePart<P, S>>
+    where
+        S: Stage<In = CurF>,
+    {
+        self.with_part(S::COMPONENT_TYPE, |prev, meter, idx| StagePart {
+            prev,
+            stage,
+            policy,
+            component: Arc::from(format!("{}_{idx}", S::COMPONENT_TYPE)),
+            meter,
+        })
+    }
+
     /// Transform each record into family `NF`. For borrowing families pass
     /// a `fn` item (see [the module docs](crate::ops)); for owned payloads
     /// [`ChainBuilder::map`] is more ergonomic.
@@ -348,27 +419,11 @@ impl<DF: RecFamily, CurF: RecFamily, D, P> ChainBuilder<DF, CurF, D, P> {
         NF: RecFamily,
         G: for<'buf> MapFn<CurF::Rec<'buf>, NF::Rec<'buf>>,
     {
-        let Self {
-            deser,
-            parts,
-            deser_policy,
-            metrics,
-            stage_idx,
-            _fam,
-        } = self;
-        let meter = meter_for(&metrics, stage_idx, "map");
-        ChainBuilder {
-            deser,
-            parts: MapPart {
-                prev: parts,
-                f,
-                meter,
-            },
-            deser_policy,
-            metrics,
-            stage_idx: stage_idx + 1,
-            _fam: PhantomData,
-        }
+        self.with_part("map", |prev, meter, _| MapPart {
+        prev,
+        f,
+        meter,
+        })
     }
 
     /// Fallibly transform each record into family `NF` with a per-stage
@@ -388,29 +443,13 @@ impl<DF: RecFamily, CurF: RecFamily, D, P> ChainBuilder<DF, CurF, D, P> {
         G: for<'buf> TryMapFn<CurF::Rec<'buf>, NF::Rec<'buf>, E>,
         E: std::fmt::Display,
     {
-        let Self {
-            deser,
-            parts,
-            deser_policy,
-            metrics,
-            stage_idx,
-            _fam,
-        } = self;
-        let meter = meter_for(&metrics, stage_idx, "try_map");
-        ChainBuilder {
-            deser,
-            parts: TryMapPart {
-                prev: parts,
-                f,
-                policy,
-                component: Arc::from(format!("try_map_{stage_idx}")),
-                meter,
-            },
-            deser_policy,
-            metrics,
-            stage_idx: stage_idx + 1,
-            _fam: PhantomData,
-        }
+        self.with_part("try_map", |prev, meter, idx| TryMapPart {
+        prev,
+        f,
+        policy,
+        component: Arc::from(format!("try_map_{idx}")),
+        meter,
+        })
     }
 
     /// Keep only records whose payload satisfies the predicate.
@@ -419,27 +458,11 @@ impl<DF: RecFamily, CurF: RecFamily, D, P> ChainBuilder<DF, CurF, D, P> {
     where
         Pr: for<'buf> FnMut(&CurF::Rec<'buf>) -> bool,
     {
-        let Self {
-            deser,
-            parts,
-            deser_policy,
-            metrics,
-            stage_idx,
-            _fam,
-        } = self;
-        let meter = meter_for(&metrics, stage_idx, "filter");
-        ChainBuilder {
-            deser,
-            parts: FilterPart {
-                prev: parts,
-                p,
-                meter,
-            },
-            deser_policy,
-            metrics,
-            stage_idx: stage_idx + 1,
-            _fam: PhantomData,
-        }
+        self.with_part("filter", |prev, meter, _| FilterPart {
+        prev,
+        p,
+        meter,
+        })
     }
 
     /// Observe each record's payload without transforming it.
@@ -474,28 +497,12 @@ impl<DF: RecFamily, CurF: RecFamily, D, P> ChainBuilder<DF, CurF, D, P> {
         OutF: RecFamily,
         G: for<'buf> FnMut(CurF::Rec<'buf>, &mut Emitter<'_, OutF>),
     {
-        let Self {
-            deser,
-            parts,
-            deser_policy,
-            metrics,
-            stage_idx,
-            _fam,
-        } = self;
-        let meter = meter_for(&metrics, stage_idx, "flat_map");
-        ChainBuilder {
-            deser,
-            parts: FlatMapPart {
-                prev: parts,
-                g,
-                meter,
-                _out: PhantomData,
-            },
-            deser_policy,
-            metrics,
-            stage_idx: stage_idx + 1,
-            _fam: PhantomData,
-        }
+        self.with_part("flat_map", |prev, meter, _| FlatMapPart {
+        prev,
+        g,
+        meter,
+        _out: PhantomData,
+        })
     }
 
     /// Terminate the chain into a sink. Records are routed by `router`,
@@ -559,27 +566,11 @@ impl<DF: RecFamily, T: Send + 'static, D, P> ChainBuilder<DF, Owned<T>, D, P> {
         U: Send + 'static,
         G: FnMut(T) -> U,
     {
-        let Self {
-            deser,
-            parts,
-            deser_policy,
-            metrics,
-            stage_idx,
-            _fam,
-        } = self;
-        let meter = meter_for(&metrics, stage_idx, "map");
-        ChainBuilder {
-            deser,
-            parts: MapPart {
-                prev: parts,
-                f,
-                meter,
-            },
-            deser_policy,
-            metrics,
-            stage_idx: stage_idx + 1,
-            _fam: PhantomData,
-        }
+        self.with_part("map", |prev, meter, _| MapPart {
+        prev,
+        f,
+        meter,
+        })
     }
 
     /// Fallibly transform each record's payload with a per-stage
@@ -599,29 +590,13 @@ impl<DF: RecFamily, T: Send + 'static, D, P> ChainBuilder<DF, Owned<T>, D, P> {
         G: FnMut(T) -> Result<U, E>,
         E: std::fmt::Display,
     {
-        let Self {
-            deser,
-            parts,
-            deser_policy,
-            metrics,
-            stage_idx,
-            _fam,
-        } = self;
-        let meter = meter_for(&metrics, stage_idx, "try_map");
-        ChainBuilder {
-            deser,
-            parts: TryMapPart {
-                prev: parts,
-                f,
-                policy,
-                component: Arc::from(format!("try_map_{stage_idx}")),
-                meter,
-            },
-            deser_policy,
-            metrics,
-            stage_idx: stage_idx + 1,
-            _fam: PhantomData,
-        }
+        self.with_part("try_map", |prev, meter, idx| TryMapPart {
+        prev,
+        f,
+        policy,
+        component: Arc::from(format!("try_map_{idx}")),
+        meter,
+        })
     }
 }
 

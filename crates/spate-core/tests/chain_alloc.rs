@@ -9,8 +9,10 @@
 use spate_core::backpressure::InflightBudget;
 use spate_core::checkpoint::{AckMsg, AckRef};
 use spate_core::deser::{Deserializer, EmitRecord, RecFamily};
-use spate_core::error::DeserError;
-use spate_core::ops::{ChunkConfig, Emitter, PushOutcome, chain};
+use spate_core::error::{DeserError, ErrorPolicy};
+use spate_core::ops::{
+    ChunkConfig, Collector, Emitter, PushOutcome, RunnableChain, Stage, StageOutput, chain,
+};
 use spate_core::record::{RawPayload, Record, RecordMeta};
 use spate_core::sink::{RowEncoder, ShardRouter, shard_queues};
 use spate_core::source::PayloadBatch;
@@ -95,6 +97,23 @@ fn keep(e: &LogEvent<'_>) -> bool {
     !e.body.is_empty()
 }
 
+/// Forwards every record unchanged.
+#[derive(Clone)]
+struct PassSub;
+
+impl Stage for PassSub {
+    const COMPONENT_TYPE: &'static str = "pass";
+    type In = SubF;
+    type Out = SubF;
+
+    fn push<'buf, N>(&mut self, sub: SubEvent<'buf>, out: &mut StageOutput<'_, N>)
+    where
+        N: for<'b> Collector<SubEvent<'b>>,
+    {
+        out.emit(sub);
+    }
+}
+
 struct TestBatch<'a> {
     payloads: &'a [Vec<u8>],
     idx: usize,
@@ -114,7 +133,7 @@ impl<'a> PayloadBatch<'a> for TestBatch<'a> {
 }
 
 fn run_iters(
-    c: &mut Box<dyn spate_core::ops::RunnableChain>,
+    c: &mut Box<dyn RunnableChain>,
     rx: &mut mpsc::Receiver<spate_core::sink::EncodedChunk>,
     payloads: &[Vec<u8>],
     iters: usize,
@@ -142,16 +161,8 @@ fn run_iters(
 
 #[test]
 fn steady_state_allocations_do_not_scale_with_records() {
-    // ~3 records per payload after flat_map.
-    let small: Vec<Vec<u8>> = (0..512)
-        .map(|i| format!("aa{i}|bb|cc").into_bytes())
-        .collect();
-    let big: Vec<Vec<u8>> = (0..2048)
-        .map(|i| format!("aa{i}|bb|cc").into_bytes())
-        .collect();
-
-    let (queues, mut rxs) = shard_queues(1, 4096);
-    let mut c = chain(LogDeser)
+    let (queues, rxs) = shard_queues(1, 4096);
+    let c = chain(LogDeser)
         .filter(keep)
         .flat_map::<SubF, _>(split3)
         .sink(
@@ -162,6 +173,38 @@ fn steady_state_allocations_do_not_scale_with_records() {
             Arc::new(InflightBudget::new()),
         )
         .build();
+    assert_no_per_record_allocations(c, rxs);
+}
+
+#[test]
+fn a_user_stage_adds_no_per_record_allocations() {
+    let (queues, rxs) = shard_queues(1, 4096);
+    let c = chain(LogDeser)
+        .filter(keep)
+        .flat_map::<SubF, _>(split3)
+        .stage(PassSub, ErrorPolicy::Fail)
+        .sink(
+            SubEncoder,
+            ToZero,
+            ChunkConfig::default(),
+            queues,
+            Arc::new(InflightBudget::new()),
+        )
+        .build();
+    assert_no_per_record_allocations(c, rxs);
+}
+
+fn assert_no_per_record_allocations(
+    mut c: Box<dyn RunnableChain>,
+    mut rxs: Vec<mpsc::Receiver<spate_core::sink::EncodedChunk>>,
+) {
+    // ~3 records per payload after flat_map.
+    let small: Vec<Vec<u8>> = (0..512)
+        .map(|i| format!("aa{i}|bb|cc").into_bytes())
+        .collect();
+    let big: Vec<Vec<u8>> = (0..2048)
+        .map(|i| format!("aa{i}|bb|cc").into_bytes())
+        .collect();
 
     // Warm up buffers and lazy statics outside the counting window.
     for _ in 0..10 {

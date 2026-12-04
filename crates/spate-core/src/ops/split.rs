@@ -28,7 +28,7 @@
 //! derived record has durably written, and any branch's failure stalls it.
 
 use super::Collector;
-use super::chain::{FatalSlot, OpMeterSlot, StageLifecycle};
+use super::chain::{FatalSlot, OpMeterSlot, StageLifecycle, latch_flow};
 use super::handoff::{ChunkConfig, SinkHandoff};
 use crate::backpressure::InflightBudget;
 use crate::checkpoint::AckRef;
@@ -318,9 +318,7 @@ impl SplitEmitter<'_> {
         });
         self.latched = branch.fatal.0.is_some();
         self.emitted += 1;
-        if self.flow != Flow::Blocked {
-            self.flow = flow;
-        }
+        latch_flow(&mut self.flow, flow);
     }
 
     /// The parent record's metadata.
@@ -415,13 +413,9 @@ where
                 // here, exactly like a `filter` drop.
                 ErrorPolicy::Skip => self.meter.0.unrouted(),
                 // The driver fails the batch's ack, stopping the pipeline.
-                _ => {
-                    self.meter.0.fatal_error();
-                    self.fatal.0 = Some(FatalError {
-                        component: self.component.to_string(),
-                        reason: "record matched no split branch".into(),
-                    });
-                }
+                _ => self.fatal.latch(&self.meter.0, &self.component, || {
+                    "record matched no split branch".into()
+                }),
             }
         } else {
             self.meter.0.out_n(u64::from(emitted));

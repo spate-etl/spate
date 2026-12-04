@@ -17,8 +17,9 @@ whose output borrows from state it holds, and a fallible step that emits zero
 or several records. The guide told the author of such an operator to implement
 `Collector` and `StageLifecycle`, but no public API put that type into a chain.
 `ChainBuilder`'s parts, `TypedChain::new` and the operator meter are
-crate-private, and [ADR-0119](0119-the-builder-is-the-only-public-assembly-path.md)
-keeps assembly on the builder. A lookup operator in a crate outside
+crate-private, and
+[ADR-0119](0119-the-builder-is-the-only-public-assembly-path.md) keeps
+assembly on the builder. A lookup operator in a crate outside
 `spate-core` needs this route.
 
 ## Considered options

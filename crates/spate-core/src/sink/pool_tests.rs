@@ -278,7 +278,7 @@ fn fixture_with_basis(
             &runtime,
             clock,
         ),
-        // The public entry point, which runs on `SystemClock`.
+        // `spawn`, which runs on `SystemClock`.
         None => SinkPool::spawn(
             Arc::clone(&writer),
             endpoints,
@@ -2878,8 +2878,8 @@ async fn an_open_breaker_waits_for_the_injected_clock() {
     let mut cfg = small_batches();
     cfg.breaker.failure_threshold = 1;
     cfg.breaker.open_for = open_for;
-    cfg.retry.initial = Duration::ZERO;
-    cfg.retry.max = Duration::ZERO;
+    cfg.retry.initial = Duration::from_nanos(1);
+    cfg.retry.max = Duration::from_nanos(1);
     let clock = TestClock::frozen();
     let f = fixture_on(&clock, 1, 1, cfg, 16);
     f.writer.enqueue_for(
@@ -3430,33 +3430,13 @@ async fn sweep_whose_aborts_land() {
     assert_eq!(ack_rx.try_recv().unwrap().status, AckStatus::Failed);
 }
 
-/// Pins that `SinkPool::spawn` refuses a zero in-flight limit with the
-/// message `SinkPoolConfig::validate` gives for it.
-#[tokio::test]
-#[should_panic(expected = "inflight.max_per_shard: must be at least 1")]
-async fn a_zero_inflight_limit_panics_at_spawn() {
-    let mut cfg = SinkPoolConfig::default();
-    cfg.inflight.max_per_shard = 0;
-    let _f = fixture(1, 1, cfg, 16);
-}
-
-/// Pins that `SinkPool::spawn` refuses an in-flight limit tokio's semaphore
-/// cannot hold, before a worker builds one.
-#[tokio::test]
-#[should_panic(expected = "inflight.max_per_shard: must not exceed")]
-async fn an_inflight_limit_past_the_semaphore_panics_at_spawn() {
-    let mut cfg = SinkPoolConfig::default();
-    cfg.inflight.max_per_shard = tokio::sync::Semaphore::MAX_PERMITS + 1;
-    let _f = fixture(1, 1, cfg, 16);
-}
-
-/// A pool spawned without validation takes any `linger`. Pins that the
-/// worker seals on linger a year after the first chunk, and delivers it.
+/// Pins that at the longest `linger` validation accepts, the worker seals a
+/// year after the first chunk, and delivers it.
 #[tokio::test(start_paused = true)]
-async fn a_linger_past_a_year_seals_at_a_year() {
+async fn the_longest_linger_seals_at_a_year() {
     let cfg = SinkPoolConfig {
         batch: BatchSection {
-            linger: Duration::MAX,
+            linger: crate::clock::LONGEST_DEADLINE,
             ..BatchSection::default()
         },
         ..SinkPoolConfig::default()

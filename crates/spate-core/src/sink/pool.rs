@@ -71,14 +71,13 @@ impl SinkPool {
     /// `receivers[s]` its chunk queue; `metrics[s]` its pre-registered
     /// handles. All three must have equal length, with at least one replica
     /// per shard. A worker that abandons a batch records the reason in
-    /// `failures` under `sink_name`.
+    /// `failures` under `sink_name`. `config` has passed
+    /// [`SinkPoolConfig::validate`].
     ///
     /// # Panics
     ///
-    /// Panics when the lengths disagree, a shard has no replicas, or
-    /// `inflight.max_per_shard` is zero or above tokio's
-    /// [`Semaphore::MAX_PERMITS`](tokio::sync::Semaphore::MAX_PERMITS)
-    /// (construction-time configuration errors).
+    /// Panics when the lengths disagree or a shard has no replicas
+    /// (construction-time wiring errors).
     #[must_use]
     #[expect(
         clippy::too_many_arguments,
@@ -143,14 +142,6 @@ impl SinkPool {
             shard_endpoints.iter().all(|r| !r.is_empty()),
             "every shard needs at least one replica"
         );
-        // The builder rejects this at install through
-        // `SinkPoolConfig::validate`; a pool spawned directly skips that. A
-        // zero-permit semaphore would park every sealed batch forever, and
-        // tokio panics in the worker on one above its limit.
-        if let Err(e) = config.inflight.check() {
-            panic!("{e}");
-        }
-
         // Warn once per pool, from the seam every sink passes through, so no
         // connector has to mirror the check.
         if config.retry.stalls_indefinitely() {

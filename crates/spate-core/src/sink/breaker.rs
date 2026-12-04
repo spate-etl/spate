@@ -92,20 +92,10 @@ pub(crate) struct BreakerSet {
 impl BreakerSet {
     pub(crate) fn new(
         replicas: usize,
-        mut cfg: BreakerSection,
+        cfg: BreakerSection,
         metrics: Arc<SinkShardMetrics>,
     ) -> Self {
         assert!(replicas > 0, "a shard needs at least one replica");
-        // `BreakerSection::validate` rejects this, and the builder runs it when
-        // it installs a sink. A pool spawned directly with `SinkPool::spawn`,
-        // as the crate's tests do, skips it; this clamp covers that path.
-        //
-        // `half_open_probes: 0` wedges the replica shut. The open→half-open
-        // promotion admits its first probe unconditionally, and once that slot
-        // is handed back the replica sits in `HalfOpen { 0 }`, which no budget
-        // of `0` can re-admit and no deadline covers, because half-open
-        // schedules nothing.
-        cfg.half_open_probes = cfg.half_open_probes.max(1);
         for r in 0..replicas {
             metrics.set_replica_healthy(r, true);
         }
@@ -638,26 +628,10 @@ mod tests {
         assert_eq!(pick(&mut b, t2), None, "still exactly one probe");
     }
 
-    /// Pins that a `failure_threshold` of `0`, which reaches the breaker on a
-    /// pool spawned without validation, opens on the first failure as `1`
-    /// does.
+    /// Pins that at the longest `open_for` validation accepts, the first
+    /// failure and a failed probe after it each open the replica for a year.
     #[tokio::test(start_paused = true)]
-    async fn a_zero_failure_threshold_opens_on_the_first_failure() {
-        let mut b = set(1, 0);
-        let now = Instant::now();
-        assert_eq!(pick(&mut b, now), Some(0), "closed before any failure");
-        b.on_failure(0, now);
-        assert!(matches!(b.states[0], State::Open { .. }));
-        assert_eq!(pick(&mut b, now), None);
-    }
-
-    /// `half_open_probes: 0` reaches the breaker on a pool spawned without
-    /// validation, and taken literally it means "never recover". The promotion admits its
-    /// first probe regardless, and once that slot is handed back the replica
-    /// rests in half-open with a budget nothing can satisfy and no deadline to
-    /// wait on, so the shard is unwritable for good.
-    #[tokio::test(start_paused = true)]
-    async fn a_zero_probe_budget_cannot_wedge_a_replica_shut() {
+    async fn the_longest_open_for_reopens_a_year_out() {
         let labels = ComponentLabels::new(
             spate_test::unique_name("test"),
             spate_test::unique_name("breaker"),
@@ -667,45 +641,7 @@ mod tests {
             1,
             BreakerSection {
                 failure_threshold: 1,
-                open_for: Duration::from_secs(5),
-                half_open_probes: 0,
-            },
-            Arc::new(SinkShardMetrics::new(
-                &labels,
-                0,
-                &["r0".to_string()],
-                crate::metrics::E2eBasis::Ingest,
-            )),
-        );
-        let t0 = Instant::now();
-        b.on_failure(0, t0);
-        let t1 = t0 + Duration::from_secs(6);
-        let episode = b.next_replica(t1).expect("probe").probe.expect("budgeted");
-
-        b.release_probe(0, episode);
-        assert_eq!(
-            pick(&mut b, t1),
-            Some(0),
-            "a released slot must be re-takeable, or the replica is shut for \
-             the life of the process"
-        );
-    }
-
-    /// An unbounded `open_for` reaches the breaker on a pool spawned without
-    /// validation. Pins that the first failure, and a failed probe after it,
-    /// open the replica for a year and do not panic the shard worker.
-    #[tokio::test(start_paused = true)]
-    async fn an_absurd_open_for_does_not_panic_the_state_machine() {
-        let labels = ComponentLabels::new(
-            spate_test::unique_name("test"),
-            spate_test::unique_name("breaker"),
-            "fake",
-        );
-        let mut b = BreakerSet::new(
-            1,
-            BreakerSection {
-                failure_threshold: 1,
-                open_for: Duration::MAX,
+                open_for: BreakerSection::MAX_OPEN_FOR,
                 half_open_probes: 1,
             },
             Arc::new(SinkShardMetrics::new(

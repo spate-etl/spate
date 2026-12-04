@@ -1292,7 +1292,9 @@ mod tests {
     fn a_value_refused_at_load_is_refused_at_build() {
         let taken = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
         let addr = taken.local_addr().expect("local addr");
-        for (case, set) in refused_at_load() {
+        let cases = refused_at_load();
+        assert!(!cases.is_empty(), "an empty list passes vacuously");
+        for (case, set) in cases {
             let mut cfg = refusable_config();
             cfg.admin.listen = Some(addr);
             set(&mut cfg);

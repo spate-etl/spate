@@ -698,7 +698,8 @@ impl ClickHouseSinkBuilder {
     ///   missing, the replicas disagree, a declared column does not fit it,
     ///   or, under `format: native`, a declared column has a type the Native
     ///   format does not support ([`SchemaError::Mismatch`]); or the cluster
-    ///   or DDL disagrees with `distributed_check`.
+    ///   or DDL disagrees with `distributed_check`, or the account cannot read
+    ///   the `Distributed` table's definition.
     /// - `Refused` for a request that fails the same way on every attempt: a
     ///   rejected TLS certificate, a server exception whose code the sink
     ///   classes as fatal at insert too, such as an unknown setting name or a

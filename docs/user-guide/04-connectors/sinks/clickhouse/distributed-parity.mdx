@@ -129,14 +129,15 @@ brittle). `endpoint` defaults to the first replica of shard 0; override it when
 the `Distributed` table lives on a front node outside the `shards` list.
 
 The guard reads `system.clusters` and `system.tables` from that endpoint. The
-sink account needs `SELECT ON system.clusters` there, plus a grant on the
-`Distributed` table so its `system.tables` row is visible; see
+sink account needs `SELECT ON system.clusters` there, plus `SHOW COLUMNS` on
+the `Distributed` table so it can read the table's definition; see
 [Permissions](./permissions.mdx#grants-by-feature).
 
 `ClickHouseSinkBuilder::connect` runs the guard after the schema read and the
 settings check whenever the block is present, so a sink that disagrees with
 the cluster is never built. A disagreement fails `connect` with an error of
-kind `Refused`. A query that fails is `Refused` when it would fail the same
+kind `Refused`, and so does a `Distributed` table whose definition the account
+cannot read. A query that fails is `Refused` when it would fail the same
 way again, such as a denied grant, and `Unavailable` when it may pass, such as
 a node that does not answer.
 

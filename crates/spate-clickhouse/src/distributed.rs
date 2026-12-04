@@ -46,7 +46,8 @@ pub enum DistributedCheckError {
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
-    /// Config and cluster/DDL disagree (pre-formatted diff).
+    /// Config and cluster/DDL disagree (pre-formatted diff), or the account
+    /// cannot see the `Distributed` table or read its definition.
     #[error("{0}")]
     Mismatch(String),
 }
@@ -254,6 +255,16 @@ impl DistributedCheck {
                 "table {} exists but its engine is {}, not Distributed",
                 self.display_table(),
                 row.engine
+            )));
+        }
+        // From 26.11, ClickHouse lists the row to any grant on the table but
+        // blanks `engine_full` without `SHOW COLUMNS`.
+        if row.engine_full.is_empty() {
+            return Err(self.mismatch(format!(
+                "table {} is visible but its definition is not: grant SHOW COLUMNS \
+                 on it to this user on {}",
+                self.display_table(),
+                self.endpoint.display_url()
             )));
         }
 

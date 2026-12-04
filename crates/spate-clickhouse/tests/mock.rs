@@ -1174,7 +1174,10 @@ async fn hidden_engine_full_on_another_engine_names_the_engine() {
     mock.add(handlers::provide::<ClusterRow>(vec![cluster_row(
         1, 1, "ch-0",
     )]));
-    mock.add(handlers::provide::<EngineRow>(vec![engine_row("MergeTree", "")]));
+    mock.add(handlers::provide::<EngineRow>(vec![engine_row(
+        "MergeTree",
+        "",
+    )]));
     let err = connect(builder).await.unwrap_err();
     let msg = err.to_string();
     assert!(

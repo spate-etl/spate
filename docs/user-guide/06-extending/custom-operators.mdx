@@ -166,6 +166,9 @@ borrows from that table:
 
 - `out.emit(payload)` forwards one payload downstream. Spate attaches the
   record's metadata and acknowledgment to it, so a stage never handles either.
+  Emit every payload of the record whatever `emit` returns: when the sink is
+  full the chain stops after the current source payload and moves past it, so
+  a payload held back is never replayed.
 - `out.error(e)` reports a record-level error under the stage's policy. Under
   `Skip` the record counts once as skipped, however many errors the stage
   reports for it. Under `Fail` the pipeline stops.

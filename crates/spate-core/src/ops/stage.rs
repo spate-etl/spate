@@ -123,8 +123,11 @@ impl<N> StageOutput<'_, N> {
     ///
     /// Returns the downstream [`Flow`]. The stage may ignore it: the output
     /// keeps the first [`Flow::Blocked`] and the chain acts on it after the
-    /// stage returns. After [`error`](Self::error) or [`fail`](Self::fail)
-    /// for this record, the payload is dropped and `Continue` is returned.
+    /// stage returns. Emit every payload of the record whatever this returns.
+    /// The chain reports a full sink after the payload and moves past it, so a
+    /// payload left unemitted is never replayed. After
+    /// [`error`](Self::error) or [`fail`](Self::fail) for this record, the
+    /// payload is dropped and `Continue` is returned.
     #[inline(always)]
     pub fn emit<T>(&mut self, payload: T) -> Flow
     where

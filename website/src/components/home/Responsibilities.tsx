@@ -7,7 +7,7 @@ const RESPONSIBILITIES = [
     values: [
       'Processor-defined APIs and operators.',
       'Functions and control flow you choose.',
-      'Rust closures composed into an operator chain.',
+      'Rust closures or Stage types composed into an operator chain.',
     ],
   },
   {

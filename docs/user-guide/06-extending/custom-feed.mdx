@@ -42,11 +42,10 @@ and on a feed that code passed in. Refuse the same keys when you build from the
 section, since code can build the backend without a pipeline. The shipped
 backends show the two common cases:
 
-- The SQS feed refuses `attempt_cap`, because SQS counts deliveries through
-  the queue's `maxReceiveCount`.
-  It also refuses a `settling_window` under a minute, because SQS message
-  counts take that long to settle
-  ([`spate-sqs/src/config.rs`](repo:crates/spate-sqs/src/config.rs)).
+- A backend whose service counts deliveries itself refuses `attempt_cap`. A
+  backend whose counts are approximate refuses a `settling_window` shorter
+  than its counts take to settle. The
+  [SQS feed](../04-connectors/feeds/sqs/README.mdx) refuses both.
 - The in-process feed refuses `location`, because it keeps no state outside
   the process. It refuses `settling_window` too, because its counts are exact
   ([`spate-core/src/feed/memory.rs`](repo:crates/spate-core/src/feed/memory.rs)).
@@ -118,8 +117,9 @@ nothing sends no signal, so a reader at capacity can still park.
 
 Settle each publish through the `Confirmer` from `confirmation()`, and confirm
 only once the unit is stored. `DirFeed` writes the unit under `new/` and then
-renames it into `ready/`, so a confirmed unit is on disk and a reader never
-sees half a unit. A confirmer dropped unsettled reads as `Retryable`, because
+renames it into `ready/`, so a reader never sees half a unit. It syncs the
+file before the rename and `ready/` after it, so a confirmed unit survives a
+host crash. A confirmer dropped unsettled reads as `Retryable`, because
 the unit may or may not have been stored.
 
 ## Dead-letter a unit at its delivery cap
@@ -173,8 +173,9 @@ and settles the confirmation:
 
 A unit held when the process stopped must reach a reader again. `DirFeed`
 moves each unit between `ready/`, `held/` and `dead/` with one rename per
-step, so a crash leaves every unit on one side of a step. A new `DirFeed` over
-the same directory moves every file in `held/` back to `ready/`:
+step, so a process that stops leaves every unit on one side of a step. A new
+`DirFeed` over the same directory moves every file in `held/` back to
+`ready/`:
 
 ```rust file=crates/spate/examples/custom_feed.rs region=recover
 ```

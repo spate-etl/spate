@@ -28,8 +28,8 @@ section from `Pipeline::config` and builds its deserializer from it:
 ```
 
 Refuse a section whose key is not yours, and decode the body into a struct
-that refuses an unknown key. Give no default to a key whose absence changes
-what happens to the data, such as `on_error`:
+that refuses an unknown key. Give every key a default, so an empty section is
+complete:
 
 ```rust file=crates/spate/examples/custom_deserializer.rs region=config
 ```
@@ -65,8 +65,9 @@ counts as one error, and the chain applies the policy you set with
 - Under `Fail`, the chain stops the pipeline.
 
 A format that splits a payload into items decides what a bad item does,
-because the chain cannot drop one item and keep the rest. `spate-json` and
-this example offer the same two answers through an `on_error` key:
+because the chain cannot drop one item and keep the rest. The
+[JSON format](../04-connectors/formats/json/README.mdx) and this example offer
+the same two answers through an `on_error` key:
 
 - **`on_error: skip`** drops the bad item, counts it, and returns `Ok`. The
   good items around it still go downstream.
@@ -113,8 +114,9 @@ that finds the table missing asks for the load, and every call returns
 ```rust file=crates/spate/examples/custom_deserializer.rs region=not_ready
 ```
 
-The Avro deserializer is the shipped case: it fetches a schema it has not seen
-from the registry and returns `NotReady` until the fetch completes.
+A deserializer that fetches a schema it has not seen returns `NotReady` until
+the fetch completes. The [Avro format](../04-connectors/formats/avro/README.mdx)
+works this way.
 
 ## Keep the payload out of error text
 
@@ -181,7 +183,8 @@ describes.
 ## Worked references
 
 - [`spate-json/src/deser.rs`](repo:crates/spate-json/src/deser.rs) — line
-  splitting with `on_error: skip` and `fail`, and the drop counters in
+  splitting with `on_error: skip` and `fail`, the refusal of `PerRecord` under
+  `JsonFraming::Lines` and `JsonFraming::Array`, and the drop counters in
   [`spate-json/src/metrics.rs`](repo:crates/spate-json/src/metrics.rs)
 - [`spate-avro/src/registry.rs`](repo:crates/spate-avro/src/registry.rs) —
   a schema fetched in the background, with `NotReady` while it is in flight

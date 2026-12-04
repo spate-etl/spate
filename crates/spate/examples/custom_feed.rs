@@ -41,8 +41,8 @@ use spate::feed::{
 };
 use spate_test::{HANG, wait_for_value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Write as _};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, TrySendError, sync_channel};
@@ -433,13 +433,18 @@ impl Worker {
     }
     // ANCHOR_END: apply
 
-    /// Write the unit under `new/`, then rename it into `ready/`, so a reader
-    /// never sees half a unit and a confirmed unit is on disk.
+    /// Write and sync the unit under `new/`, rename it into `ready/`, then
+    /// sync `ready/`. A reader never sees half a unit, and a confirmed unit
+    /// survives a host crash.
     fn store(&mut self, unit: &Unit) -> io::Result<()> {
         let seq = self.next_seq;
         let name = file_name(seq, 0);
-        fs::write(self.dirs.new.join(&name), encode(unit)?)?;
-        fs::rename(self.dirs.new.join(&name), self.dirs.ready.join(&name))?;
+        let staged = self.dirs.new.join(&name);
+        let mut file = File::create(&staged)?;
+        file.write_all(&encode(unit)?)?;
+        file.sync_all()?;
+        fs::rename(&staged, self.dirs.ready.join(&name))?;
+        File::open(&self.dirs.ready)?.sync_all()?;
         self.next_seq += 1;
         Ok(())
     }

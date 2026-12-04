@@ -85,18 +85,20 @@ struct Payment {
 
 // ANCHOR: config
 /// What a bad line does: `skip` drops and counts it, `fail` fails the payload.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum OnError {
+    #[default]
     Skip,
     Fail,
 }
 
-/// The body of the `kv_payments` section. `on_error` has no default, and an
-/// unknown key is refused.
+/// The body of the `kv_payments` section. Every key has a default, so
+/// `kv_payments: {}` is a complete section, and an unknown key is refused.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct KvPaymentsConfig {
+    #[serde(default)]
     on_error: OnError,
 }
 
@@ -523,11 +525,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .is_ok()
     );
 
-    // An unknown key, a missing `on_error` and another deserializer's section
-    // are each refused.
+    // An empty section takes the defaults. An unknown key and another
+    // deserializer's section are each refused.
+    let empty = KvPaymentsConfig::from_component_config(&component_config(COMPONENT_TYPE, "{}"))
+        .expect("an empty section is complete");
+    assert_eq!(empty.on_error, OnError::Skip);
     for (component, body) in [
         (COMPONENT_TYPE, "{ on_error: skip, retries: 3 }"),
-        (COMPONENT_TYPE, "{}"),
         ("json", "{ on_error: skip }"),
     ] {
         let refused = KvPaymentsConfig::from_component_config(&component_config(component, body));

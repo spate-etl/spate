@@ -917,6 +917,41 @@ fn split_body_owned(e: LogEvent<'_>, em: &mut Emitter<'_, Owned<Vec<u8>>>) {
     }
 }
 
+/// A `flat_map` counts each record it emits, so its fan-out shows as more
+/// records out than in.
+#[test]
+fn a_flat_map_counts_every_record_it_emits() {
+    let rendered = crate::metrics::render_local(|| {
+        let (queues, _rxs) = shard_queues(1, 64);
+        let mut c = chain(LogDeser)
+            .with_metrics("fanout", "main")
+            .flat_map::<Owned<Vec<u8>>, _>(split_body_owned)
+            .sink(
+                VecEncoder,
+                KeyHashRouter,
+                ChunkConfig::default(),
+                queues,
+                Arc::new(InflightBudget::new()),
+            )
+            .build();
+        let bufs = payloads(&["a:x|y|z", "b:w"]);
+        let (mut batch, _rx) = TestBatch::new(&bufs);
+        assert!(matches!(c.push_batch(&mut batch, 0), PushOutcome::Done));
+    });
+    let labels = [("pipeline", "fanout"), ("component", "main.0_flat_map")];
+    let count = |name| spate_test::metric_value(&rendered, name, &labels);
+    assert_eq!(
+        count(names::OPERATOR_RECORDS_IN_TOTAL),
+        Some(2.0),
+        "{rendered}"
+    );
+    assert_eq!(
+        count(names::OPERATOR_RECORDS_OUT_TOTAL),
+        Some(4.0),
+        "{rendered}"
+    );
+}
+
 /// A chain whose `try_map` and sink can each latch within one payload: the
 /// `try_map` fails `boom` under `Fail`, the encoder fails `FATALROW` fatally,
 /// and a `target_bytes` of 1 seals any row that reaches the shard buffer.
@@ -4908,4 +4943,49 @@ fn chains_from_one_factory_keep_their_own_user_stage_fatal() {
     assert!(matches!(two.push_batch(&mut batch, 0), PushOutcome::Done));
     assert!(matches!(two.flush(), PushOutcome::Done));
     assert_eq!(rows_as_strings(drain_rows(&mut rxs[0])), ["b@Europe@0"]);
+}
+
+/// Records `StageOutput`'s `Debug` before and after it reports an error.
+#[derive(Clone, Default)]
+struct ShowOutput(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl Stage for ShowOutput {
+    const COMPONENT_TYPE: &'static str = "show";
+    type In = Owned<Vec<u8>>;
+    type Out = Owned<Vec<u8>>;
+
+    fn push<'buf, N>(&mut self, _payload: Vec<u8>, out: &mut StageOutput<'_, N>)
+    where
+        N: Collector<Vec<u8>>,
+    {
+        let mut shown = self.0.lock().expect("unpoisoned");
+        shown.push(format!("{out:?}"));
+        out.error("unwanted");
+        shown.push(format!("{out:?}"));
+    }
+}
+
+#[test]
+fn a_stage_output_debug_shows_whether_the_record_ended() {
+    let show = ShowOutput::default();
+    let (queues, _rxs) = shard_queues(1, 64);
+    let mut c = chain_owned(OwnedPassthrough)
+        .stage(show.clone(), ErrorPolicy::Skip)
+        .sink(
+            VecEncoder,
+            KeyHashRouter,
+            ChunkConfig::default(),
+            queues,
+            Arc::new(InflightBudget::new()),
+        )
+        .build();
+    let bufs = payloads(&["x"]);
+    let (mut batch, _rx) = TestBatch::new(&bufs);
+    assert!(matches!(c.push_batch(&mut batch, 0), PushOutcome::Done));
+
+    let shown = show.0.lock().expect("unpoisoned");
+    assert_eq!(shown.len(), 2);
+    assert!(shown[0].starts_with("StageOutput {"), "{}", shown[0]);
+    assert!(shown[0].contains("ended: false"), "{}", shown[0]);
+    assert!(shown[1].contains("ended: true"), "{}", shown[1]);
 }

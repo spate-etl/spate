@@ -105,8 +105,8 @@ offset there.
 
 `RawPayload.attributes` carries what the source knows about a payload beyond
 its bytes and position: its headers, the topic it was read from, or the object
-it came from. A source reports them by implementing `AttributeSource` on a
-type the batch lends for `'buf`, and passing
+it came from and that object's bucket. A source reports them by implementing
+`AttributeSource` on a type the batch lends for `'buf`, and passing
 `Attributes::new(&that_value)` to `with_attributes`. Every method defaults to
 none, so a source implements only what it has. Operators read the attributes
 through `WithAttributes`, as

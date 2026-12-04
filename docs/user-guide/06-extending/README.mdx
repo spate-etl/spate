@@ -1,5 +1,5 @@
 ---
-description: "Building custom sources, sinks, and operators against the framework's small, stable trait contracts."
+description: "Building custom sources, sinks, operators, deserializers and feed backends against the framework's small, stable trait contracts."
 ---
 
 # Extending
@@ -35,6 +35,19 @@ Implement `Source` (the control plane: lifecycle, lane assignment events,
 commits, pause/resume) and `SourceLane` (the data plane: poll borrowed
 payload batches, one `AckRef` per batch). Covers the contracts that keep
 sources live under backpressure and correct across rebalances.
+
+## [Custom deserializers](custom-deserializer.mdx)
+
+Implement `Deserializer` to decode one payload into zero or more records.
+Covers emitting every record of a payload, handling a bad item inside a
+payload under `on_error: skip` or `fail`, waiting for a dependency with
+`NotReady`, and refusing a source that already frames its records.
+
+## [Custom feed backends](custom-feed.mdx)
+
+Implement `Feed` to store the work units a feed-reading source receives.
+Covers methods that never wait, a receipt per delivery, waking the reader,
+dead letters, depth readings, and a `close` that returns at once.
 
 ## [Custom sinks](custom-sink.mdx)
 

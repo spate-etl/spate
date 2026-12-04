@@ -30,8 +30,11 @@ enum Mode {
 ///   [`DeserErrorKind::Malformed`](spate_core::error::DeserErrorKind::Malformed),
 ///   everything else passes through, exercising `Skip`/`Fail` error policies.
 ///
-/// Emission honors [`Flow::Blocked`]: the deserializer stops emitting for
-/// the current payload, as the seam contract requires.
+/// `split_on` stops emitting a payload's segments at the first
+/// [`Flow::Blocked`], for tests that drive it with
+/// [`EmitCollector::blocking_after`]. A deserializer in a chain emits every
+/// record of its payload whatever `emit` returns, as
+/// [`EmitRecord::emit`](spate_core::deser::EmitRecord::emit) says.
 #[derive(Clone, Debug)]
 pub struct TestDeserializer {
     mode: Mode,
@@ -126,8 +129,8 @@ impl Deserializer<Owned<Vec<u8>>> for TestDeserializer {
 
 /// An [`EmitRecord`] implementation that collects records into a `Vec`,
 /// optionally reporting [`Flow::Blocked`] once a capacity is reached
-/// (rejected records are counted, not stored), for testing blocked-path
-/// handling.
+/// (rejected records are counted, not stored), for testing how a
+/// deserializer treats that answer.
 #[derive(Debug, Default)]
 pub struct EmitCollector<T> {
     /// Records accepted so far.

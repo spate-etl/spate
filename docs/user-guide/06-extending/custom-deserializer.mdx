@@ -1,0 +1,203 @@
+---
+description: "Writing a deserializer: emitting every record of a payload, handling a bad item, waiting for a dependency with NotReady, and refusing a source that frames."
+---
+
+# Custom deserializers
+
+A deserializer turns one payload a source read into zero or more records. You
+implement `Deserializer<F>`, whose shape and reasons
+[The v1 contracts](contracts.mdx#deserializing-one-payload-in-many-records-out)
+gives, and the chain calls it once per payload on a pipeline thread.
+
+Every Rust block below comes from
+[`custom_deserializer.rs`](repo:crates/spate/examples/custom_deserializer.rs).
+It decodes storefront payments written as `key=value` lines, several to a
+payload, and needs no infrastructure and no facade feature beyond the default:
+
+```sh
+cargo run -p spate --example custom_deserializer
+```
+
+## Read your section from the pipeline file
+
+The pipeline file's `deserializer:` section names your deserializer by a key
+and holds its body. The runtime builds no deserializer, so your code reads the
+section from `Pipeline::config` and builds its deserializer from it:
+
+```yaml file=crates/spate/examples/custom_deserializer.rs region=section
+```
+
+Refuse a section whose key is not yours, and decode the body into a struct
+that refuses an unknown key. Give every key a default, so an empty section is
+complete:
+
+```rust file=crates/spate/examples/custom_deserializer.rs region=config
+```
+
+A chain's factory runs once per pipeline thread, so decode the section once
+before the pipeline is assembled and build one deserializer in each call:
+
+```rust file=crates/spate/examples/custom_deserializer.rs region=chain
+```
+
+## Emit every record of the payload
+
+Call `emit` once per record, with the payload's metadata and a clone of the
+payload's `AckRef`. A payload that yields no record is valid, such as a
+tombstone or an empty envelope.
+
+Emit every record of the payload whatever `emit` returns. The chain parks what
+the sink cannot take yet, and reports a full sink after the payload. It then
+moves past the payload, so a record you hold back is never replayed:
+
+```rust file=crates/spate/examples/custom_deserializer.rs region=deserialize
+```
+
+## Handle a bad item inside a payload yourself
+
+The chain's error policy acts on a whole payload. One `Err` from `deserialize`
+counts as one error, and the chain applies the policy you set with
+`with_deser_error_policy`:
+
+- Under `Skip`, the default, the chain logs a `WARN` line and moves on to the
+  next payload. The records of the payload that you had not yet emitted are
+  lost.
+- Under `Fail`, the chain stops the pipeline.
+
+A format that splits a payload into items decides what a bad item does,
+because the chain cannot drop one item and keep the rest. The
+[JSON format](../04-connectors/formats/json/README.mdx) and this example offer
+the same two answers through an `on_error` key:
+
+- **`on_error: skip`** drops the bad item, counts it, and returns `Ok`. The
+  good items around it still go downstream.
+- **`on_error: fail`** decodes every item before it emits any. A bad item then
+  returns `Malformed` with nothing of the payload emitted, so the chain's
+  policy decides about the whole payload.
+
+Under `on_error: skip`, count the drop on your own `records_dropped_total`
+family with a `reason` label, and warn through `rate_limited_warn!` with the
+partition and offset. The chain sees `Ok`, so this count is the only record of
+the drop:
+
+```rust file=crates/spate/examples/custom_deserializer.rs region=skip
+```
+
+## Return the error kind that says what to do
+
+`DeserErrorKind` tells the chain how to treat an error:
+
+| Kind | Means | What the chain does |
+| --- | --- | --- |
+| `Malformed` | The bytes do not match the format | Applies the error policy |
+| `SchemaUnavailable` | A schema the payload needs is not available | Applies the error policy |
+| `NotReady` | A dependency the payload needs is still loading, and you have started the load | Replays the payload later, without pausing the source |
+| `Fatal` | The deserializer can decode no further payload, such as when a registry refuses its credentials | Stops the pipeline whatever the policy |
+
+Return `NotReady` and `Fatal` before you emit any record of the payload. A
+record emitted ahead of `NotReady` goes downstream twice, once now and once on
+the replay. A debug build asserts this rule for `NotReady`, and nothing checks
+it for `Fatal`.
+
+## Wait for a dependency with `NotReady`
+
+Start the work that makes the dependency available, then return `NotReady`.
+The chain keeps an owned copy of the payload, its attributes included, and
+replays that copy until you answer something else. It does not pause the
+source while it waits, and it counts each replay on
+`spate_deser_not_ready_replays_total`.
+
+The example loads a currency table on a thread of its own. The first call
+that finds the table missing asks for the load, and every call returns
+`NotReady` until the table is there:
+
+```rust file=crates/spate/examples/custom_deserializer.rs region=not_ready
+```
+
+A deserializer that fetches a schema it has not seen returns `NotReady` until
+the fetch completes. The [Avro format](../04-connectors/formats/avro/README.mdx)
+works this way.
+
+## Keep the payload out of error text
+
+Spate logs the text of a `DeserError` and its source chain in the `WARN` line
+for a skipped payload, and uses them as the pipeline's failure reason. Keep
+the payload's content out of that text, and attach no error whose text can
+quote the payload, because logs are often read by people who may not read the
+data. The example names the line number and the field, and never the value.
+
+## Refuse a source that already frames records
+
+`check_source_framing` runs once per chain when the pipeline starts, with the
+source's `FramingContract`. A deserializer that splits one payload into
+several records refuses `PerRecord`, because that source has split them
+already. When a deserializer refuses, the run fails with the refusal before
+the source opens:
+
+```rust file=crates/spate/examples/custom_deserializer.rs region=framing
+```
+
+[Custom sources](custom-source.mdx#framing-turning-bytes-into-records) covers
+the source's side of framing.
+
+## Count what only your format sees
+
+`component_type` returns your section's key. It labels the chain's
+deserializer stage, and it is the namespace of your own metric families,
+`spate_<component_type>_deser_*`.
+
+A chain built with `with_metrics` calls `attach_metrics` once with a `Meter`
+scoped to that namespace. Resolve your handles there and keep them. A chain
+built without `with_metrics` never calls it, and it does not record the
+chain's own `spate_deser_*` families either. Treat your handles as optional,
+and build a chain with `with_metrics` wherever a count matters.
+[Instrumenting connectors](instrumenting-connectors.mdx#receive-a-meter-in-a-source-sink-feed-backend-or-deserializer)
+covers the naming rules.
+
+## Read a payload's attributes
+
+A deserializer sees the payload's attributes as `raw.attributes`, valid for
+`'buf` like its bytes. A deserializer that needs a header to decode, such as a
+schema id, reads it there. Wrapping a deserializer in `WithAttributes` hands
+the attributes to the operators after it, beside each record, as
+[Custom operators](custom-operators.mdx#read-a-payloads-headers-with-withattributes)
+shows.
+
+## Test the deserializer
+
+Drive the deserializer directly with the `spate-test` helpers:
+
+- `EmitCollector` collects what a deserializer emits.
+- `deserialize_until_ready` replays a payload until the deserializer answers
+  something other than `NotReady`, as the chain does, and returns that answer.
+- `component_config` builds a section from a key and a YAML body, for testing
+  what the section refuses.
+
+The end of the example's `main` uses all three. It checks that a payload with
+one bad line under `on_error: fail` returns `Malformed` with nothing emitted,
+and that the error text quotes no value. To test the deserializer inside a
+pipeline, run it over the scripted source and capturing sink, as the start of
+`main` does and [Testing pipelines](../03-guides/testing-pipelines.mdx)
+describes.
+
+## Worked references
+
+- [`spate-json/src/deser.rs`](repo:crates/spate-json/src/deser.rs) — line
+  splitting with `on_error: skip` and `fail`, the refusal of `PerRecord` under
+  `JsonFraming::Lines` and `JsonFraming::Array`, and the drop counters in
+  [`spate-json/src/metrics.rs`](repo:crates/spate-json/src/metrics.rs)
+- [`spate-avro/src/registry.rs`](repo:crates/spate-avro/src/registry.rs) —
+  a schema fetched in the background, with `NotReady` while it is in flight
+
+## Related
+
+- [The v1 contracts](contracts.mdx) — the `Deserializer` trait, and why records
+  go out through an emitter
+- [Custom sources](custom-source.mdx) — the source that hands the deserializer
+  its payloads, and how it declares its framing
+- [Instrumenting connectors](instrumenting-connectors.mdx) — metric naming, and
+  the `Meter` a deserializer receives
+- [Error handling](../02-concepts/04-error-handling.mdx) — how error policies
+  apply across the stages of a chain
+- [JSON](../04-connectors/formats/json/README.mdx) — a shipped deserializer
+  with the same `on_error` choice

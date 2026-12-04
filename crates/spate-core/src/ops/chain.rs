@@ -329,6 +329,10 @@ impl<OutF: RecFamily> std::fmt::Debug for Emitter<'_, OutF> {
 impl<OutF: RecFamily> Emitter<'_, OutF> {
     /// Emit one derived record, inheriting the parent's metadata and ack
     /// handle.
+    ///
+    /// Emit every record of the fan-out whatever this returns. The chain
+    /// reports a full sink after the payload and moves past it, so a record
+    /// left unemitted is never replayed.
     #[inline(always)]
     pub fn emit<'buf>(&mut self, payload: OutF::Rec<'buf>) -> Flow {
         let flow = self.next.push_rec(Record {

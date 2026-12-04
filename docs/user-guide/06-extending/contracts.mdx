@@ -6,8 +6,9 @@ description: "The traits every component implements and the single erasure bound
 
 The traits your component implements, and the one boundary that shapes all of
 them. The other pages in this section show each trait in the context of writing
-a source, a sink or an operator; this page is the seam they all meet at, and the
-types that only make sense once you have seen it.
+a source, a sink, an operator, a deserializer or a feed backend; this page is
+the seam they all meet at, and the types that only make sense once you have
+seen it.
 
 Exact signatures live on [docs.rs](../07-reference/README.mdx). What follows is
 the shape and, where it is not obvious, why it is that shape, since several
@@ -86,32 +87,11 @@ pub trait Deserializer<F: RecFamily>: Send {
 
 Records go out through the emitter rather than back through a return value, so
 a payload that contains a thousand records does not allocate a collection to
-hand them over.
-
-A deserializer sees the payload's attributes as `raw.attributes`, valid for
-`'buf` like its bytes. A deserializer that needs a header to decode, such as a
-schema id, reads it there. Wrapping a deserializer in `WithAttributes` hands
-the attributes to the operators after it, beside each record, as
-[Custom operators](custom-operators.mdx#read-a-payloads-headers-with-withattributes)
-shows. When a deserializer returns `NotReady`, the chain keeps an owned copy of
-the payload, its attributes included, and replays that copy.
-
-Two methods label the deserializer's metrics. A chain built with
-`with_metrics` reads `component_type` for its deserializer stage and passes the
-deserializer a `Meter` through `attach_metrics`.
-[Instrumenting connectors](instrumenting-connectors.mdx#receive-a-meter-in-a-source-sink-feed-backend-or-deserializer)
-covers both.
-
-The third, `check_source_framing`, runs once per chain when the pipeline
-starts, with the source's `FramingContract`. A deserializer that splits one
-payload into several records should refuse `PerRecord`, because that source has
-split them already. When a deserializer refuses, the run fails with the refusal
-before the source opens.
-
-Spate logs the text of a `DeserError` and its source chain in the `WARN` line
-for a skipped payload and uses them as the pipeline's failure reason. Keep the
-payload's content out of that text, and attach no error whose text can quote
-the payload, because logs are often read by people who may not read the data.
+hand them over. A deserializer emits every record of the payload whatever
+`emit` returns, because the chain moves past the payload once `deserialize`
+returns and never replays a record held back.
+[Custom deserializers](custom-deserializer.mdx) covers writing one: handling a
+bad item, waiting with `NotReady`, metrics, and framing.
 
 ## Records and what a batch reports
 
@@ -187,6 +167,10 @@ that comes with holding acknowledgment handles.
   and what a connector owes on teardown
 - [Writing operators](custom-operators.mdx) — composing the chain, and why a
   borrowing family reaches for `map_rec` instead of `map`
+- [Custom deserializers](custom-deserializer.mdx) — a deserializer that splits
+  a payload, handles a bad item and waits for a dependency
+- [Custom feed backends](custom-feed.mdx) — the `Feed` trait from the
+  backend's side
 - [Delivery guarantees](../02-concepts/02-delivery-guarantees.mdx) — what an
   `AckRef` means and when it resolves
 - [ADR-0013](../../adr/0013-zero-copy-seam.md) — why the boundary is shaped this

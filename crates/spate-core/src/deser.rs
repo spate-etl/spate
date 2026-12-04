@@ -36,9 +36,12 @@ impl<T: Send + 'static> RecFamily for Owned<T> {
 
 /// Push-style receiver for deserialized records (0..N per payload).
 pub trait EmitRecord<'buf, T> {
-    /// Hand one record to the chain. A [`Flow::Blocked`] return means
-    /// downstream is full; the deserializer stops emitting and the driver
-    /// retries the batch from the current payload cursor.
+    /// Hand one record to the chain.
+    ///
+    /// Emit every record of the payload whatever this returns. The chain
+    /// parks what the sink cannot take yet, reports a full sink after the
+    /// payload, and moves past the payload, so a record left unemitted is
+    /// never replayed.
     fn emit(&mut self, rec: Record<T>) -> Flow;
 }
 

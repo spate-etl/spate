@@ -56,6 +56,7 @@ before the source opens. A source that emits *whole* payloads (Kafka, or any
 other source that does not frame) instead lets the deserializer frame, so
 `Lines` and `Array` then apply. The rule is: exactly one side frames.
 
-Deserialization is a small trait; the same
-[Extending](../../06-extending/README.mdx) guide covers writing your own
-decoder, and the framing seam (`RecordFramer`) that sits in front of it.
+Writing your own format is one trait (`Deserializer`); see
+[Custom deserializers](../../06-extending/custom-deserializer.mdx). The framing
+seam (`RecordFramer`) that sits in front of it is in
+[Custom sources](../../06-extending/custom-source.mdx#framing-turning-bytes-into-records).

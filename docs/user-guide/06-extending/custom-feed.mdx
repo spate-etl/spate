@@ -1,0 +1,235 @@
+---
+description: "Writing a work-feed backend: methods that never wait, receipts, waker signals, dead letters, depth readings, and a close that returns at once."
+---
+
+# Custom feed backends
+
+A feed backend stores [work units](../07-reference/glossary.mdx#work-unit) and
+hands them to a source that reads a [feed](../07-reference/glossary.mdx#feed).
+You implement the `Feed` trait in
+[`spate-core/src/feed/mod.rs`](repo:crates/spate-core/src/feed/mod.rs).
+[Work feed](../02-concepts/09-work-feed.mdx) explains the model, and
+[Custom sources](custom-source.mdx#feed-reading-sources) gives the rules for
+the source that reads the feed.
+
+Every Rust block below comes from
+[`custom_feed.rs`](repo:crates/spate/examples/custom_feed.rs). Its `DirFeed`
+keeps each unit as a file in a directory, and its `main` drives the backend
+through `Arc<dyn Feed>` as a source would. It needs no infrastructure and no
+facade feature beyond the default:
+
+```sh
+cargo run -p spate --example custom_feed
+```
+
+## Build the backend from its `feed:` section
+
+The pipeline file's [`feed:` section](../07-reference/configuration.mdx#feed)
+names the backend by a key, holds the backend's own keys in its body, and holds
+the keys every backend shares, such as `attempt_cap`. Decode the body with
+`FeedSection::backend_body`, which refuses a section that names another
+backend. Take the delivery cap from `attempt_cap_or_default`:
+
+```rust file=crates/spate/examples/custom_feed.rs region=config
+```
+
+Return the section's key from `component_type`. The runtime refuses a feed
+whose key differs from the one the section names.
+
+Refuse a common key your backend cannot honor in `check_section`, and only
+such a key. The runtime calls it before the source opens, on a feed it built
+and on a feed that code passed in. Refuse the same keys when you build from the
+section, since code can build the backend without a pipeline. The shipped
+backends show the two common cases:
+
+- A backend whose service counts deliveries itself refuses `attempt_cap`. A
+  backend whose counts are approximate refuses a `settling_window` shorter
+  than its counts take to settle. The
+  [SQS feed](../04-connectors/feeds/sqs/README.mdx) refuses both.
+- The in-process feed refuses `location`, because it keeps no state outside
+  the process. It refuses `settling_window` too, because its counts are exact
+  ([`spate-core/src/feed/memory.rs`](repo:crates/spate-core/src/feed/memory.rs)).
+
+`DirFeed` reads none of `units_held`, `location` and `settling_window`, which
+the source reads, so it refuses none of them and keeps the default
+`check_section`.
+
+## Hand the backend to the code that uses it
+
+The runtime builds only the in-process feed itself, for
+`feed: { memory: {} }`. A backend of your own reaches its users in code:
+
+- **A pipeline** takes it through `Pipeline::with_feed`, when code may still
+  publish into it, or through `Pipeline::with_seeded_feed`, when code filled
+  it before the run and publishes nothing after. The section must still name
+  the backend's key.
+- **A lister run**, such as `S3Source::list_once`, takes it as the feed it
+  publishes to, and calls `check_section` on it. A backend with a separate
+  publish-only handle implements `check_section` on that handle too.
+- **A source driven by hand** takes it in `configure_feed`. That feed gets no
+  `Meter`, so treat your metric handles as optional.
+
+## Keep every method free of waits
+
+No `Feed` method waits on I/O, because the source drives the feed from its
+controller thread. Run receives, lease renewals and publishes on a task or
+thread the backend owns:
+
+- `receive` returns what that task has already buffered.
+- Every other method hands its request to the task and returns. `Ok` means the
+  backend accepted the request. A backend that cannot apply an accepted
+  request leaves the unit to be delivered again, which the ack rule allows.
+- Bound the request queue. A method that finds it full answers `Retryable`,
+  and the caller sends the request again.
+
+`DirFeed` hands each request to its thread over a bounded channel with
+`try_send`, and reads ahead at most a fixed number of units:
+
+```rust file=crates/spate/examples/custom_feed.rs region=feed
+```
+
+## Mint a receipt for every delivery
+
+Mint a new `Receipt` for every delivery, and count deliveries in
+`Delivery::deliveries`, starting at 1. A unit delivered again arrives under a
+receipt its reader has not seen.
+
+Answer `Gone` from `renew`, `acknowledge`, `fail` and `hand_back` when the
+receipt no longer names a delivery the reader holds: the unit was
+acknowledged, failed, or delivered again. The caller lets go of that delivery.
+Each `FeedErrorKind` tells the caller what to do:
+
+| Kind | Means | What the caller does |
+| --- | --- | --- |
+| `Gone` | The receipt no longer names a held delivery, and the call changed nothing | Lets go of the delivery, and does not retry |
+| `Refused` | The feed refuses this request, and the same request fails the same way again, such as a unit over its size limit | Does not send it again |
+| `Retryable` | The backend could not take the request now | Sends it again |
+| `Fatal` | The feed cannot go on, such as a queue that no longer exists | Stops the pipeline |
+
+## Wake the reader
+
+Signal the waker that `set_waker` hands you when a unit becomes ready to
+receive, including one that arrived before `set_waker`. Signal it after a
+`receive` that takes some units and leaves others, too. A `receive` that takes
+nothing sends no signal, so a reader at capacity can still park.
+
+## Confirm a publish once the unit is stored
+
+Settle each publish through the `Confirmer` from `confirmation()`, and confirm
+only once the unit is stored. `DirFeed` writes the unit under `new/` and then
+renames it into `ready/`, so a reader never sees half a unit. It syncs the
+file before the rename and `ready/` after it, so a confirmed unit survives a
+host crash. A confirmer dropped unsettled reads as `Retryable`, because
+the unit may or may not have been stored.
+
+## Dead-letter a unit at its delivery cap
+
+On `fail`, deliver the unit again. Once its deliveries reach the cap, move it
+to the backend's dead-letter destination. With `attempt_cap: 2`,
+`DirFeed` delivers a failed unit a second time and dead-letters it when it
+fails again:
+
+```rust file=crates/spate/examples/custom_feed.rs region=apply
+```
+
+## Renew a unit on the backend's own schedule
+
+A source renews every unit it holds on each `poll_events` call. A renewal only
+marks the unit as still in work. A backend that leases units extends the lease
+on its own schedule, and only for units marked since its last extension, so a
+source that stops running stops renewing, and its units return for another
+reader. `DirFeed` holds no lease, because one process reads it, so its `renew`
+only checks the receipt.
+
+## Count what you hold with `read_depth`
+
+Answer `read_depth` if the backend can count what it holds and what it has
+dead-lettered. A bounded job's end check reads both, and the runtime reads the
+dead-lettered count on every job, so the method may be called from any thread.
+Read the counts on your own task and settle the `DepthReporter` from
+`depth_reading()`.
+
+Set `approximate` when the counts are estimates, and count in `unsent` the
+acknowledgments and failures you have accepted and not yet applied. The
+default returns `None`, and a feed that cannot count serves continuous jobs
+only.
+
+## Close without waiting
+
+The runtime calls `close` once, after the pipeline's final commit, with the
+time left before the drain deadline. Send what the backend still has queued,
+give up every unit still held, and settle the `Confirmation` you return when
+you are done. Return at once: the runtime stops waiting for the confirmation
+after the bound it passed.
+
+`DirFeed`'s `close` marks the feed closed and returns. Its thread applies the
+requests queued before the close, then gives every held unit back to `ready/`
+and settles the confirmation:
+
+```rust file=crates/spate/examples/custom_feed.rs region=give_back
+```
+
+## Give held units back after a crash
+
+A unit held when the process stopped must reach a reader again. `DirFeed`
+moves each unit between `ready/`, `held/` and `dead/` with one rename per
+step, so a process that stops leaves every unit on one side of a step. A new
+`DirFeed` over the same directory moves every file in `held/` back to
+`ready/`:
+
+```rust file=crates/spate/examples/custom_feed.rs region=recover
+```
+
+A unit can then be delivered twice, which the ack rule allows. No feed
+deduplicates by unit id.
+
+## Hand back units on a graceful stop
+
+Answer `hands_back` with `true` if a stopping reader should read your units on
+to the stop reserve and then return the ones it has not finished:
+
+- `stop_receiving` stops your receive task.
+- `hand_back` returns one held unit for another reader to take at once,
+  without counting it as a failure.
+- `close` then sends what you still have queued and gives up what you hold.
+
+Startup refuses a `checkpoint.drain_timeout` no longer than `STOP_RESERVE` for
+such a feed. The defaults answer `false` and do nothing, and `DirFeed` keeps
+them.
+
+## Count what only your backend sees
+
+`component_type` is also the namespace of your own metric families,
+`spate_<component_type>_feed_*`. Register them through the `Meter` that
+`attach_metrics` hands you
+([Instrumenting connectors](instrumenting-connectors.mdx#receive-a-meter-in-a-source-sink-feed-backend-or-deserializer)).
+The runtime records the source's calls on the feed under `spate_feed_*` on its
+own.
+
+## Test the backend
+
+Drive the backend through `Arc<dyn Feed>` as a source would, and wait on what
+it signals. A publish and a close settle a `Confirmation`, a depth read
+settles a `DepthReading`, and a receive that leaves units wakes a `FeedPark`.
+The example's `main` checks each rule on this page that way. The scripted feed
+in `spate-test` is for the other side: it plays a feed in a test of a source.
+
+## Worked references
+
+- [`spate-core/src/feed/memory.rs`](repo:crates/spate-core/src/feed/memory.rs)
+  — the in-process feed, the smallest complete backend
+- [`spate-test/src/feed.rs`](repo:crates/spate-test/src/feed.rs) — the scripted
+  feed, which records every call a source makes
+- [`spate-sqs/src/config.rs`](repo:crates/spate-sqs/src/config.rs) — a backend
+  that refuses the common keys it cannot honor
+
+## Related
+
+- [Work feed](../02-concepts/09-work-feed.mdx) — the model the rules on this
+  page serve
+- [Custom sources](custom-source.mdx#feed-reading-sources) — the rules for the
+  source that reads the feed
+- [`feed:` section](../07-reference/configuration.mdx#feed) — the keys every
+  backend shares
+- [Instrumenting connectors](instrumenting-connectors.mdx) — metric naming,
+  and the `Meter` a feed backend receives

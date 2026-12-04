@@ -256,12 +256,10 @@ fn framing_contract(&self) -> FramingContract {
 }
 ```
 
-When the pipeline starts, the runtime asks each chain's deserializer to accept
-the contract through `Deserializer::check_source_framing`. A deserializer that
-splits payloads should refuse `PerRecord`, because the source frames *and* the
-deserializer would frame again. A refusal fails the run before the source opens.
-Worked reference: [`spate-json`](repo:crates/spate-json)'s deserializers, which
-refuse `PerRecord` under `JsonFraming::Lines` or `JsonFraming::Array`.
+When the pipeline starts, the runtime offers this contract to each chain's
+deserializer.
+[Custom deserializers](custom-deserializer.mdx#refuse-a-source-that-already-frames-records)
+covers how a deserializer refuses it.
 
 Not every layout fits this model. Columnar, footer-indexed formats
 (Parquet/ORC/Arrow) have no per-record byte boundary and belong to a future
@@ -431,56 +429,5 @@ hand-back (`handed_back`) and close bound (`closes`), and counts the depth
 reads (`read_depth_calls`) and `stop_receiving` calls (`stop_receiving_calls`),
 for the test to assert on.
 
-To implement a feed backend, keep every method free of waits:
-
-- Run receives, lease renewals and publishes on a task or thread the backend
-  owns. `receive` returns what that task has buffered, and the other methods
-  hand their request to it. `Ok` means the backend accepted the request.
-- Mint a new `Receipt` for every delivery, and count deliveries in
-  `Delivery::deliveries`, starting at 1.
-- Signal the waker when a unit becomes ready to receive, including one that
-  arrived before `set_waker`, and after a `receive` that takes some units and
-  leaves others. A `receive` that takes nothing sends no signal, so a reader at
-  capacity can still park.
-- Settle each publish through the `Confirmer` from `confirmation()`, and
-  confirm only once the unit is stored. A confirmer dropped unsettled reads as
-  `Retryable`, because the unit may or may not have been stored.
-- Answer `read_depth` if your backend can count what it holds and what it has
-  dead-lettered. A bounded job's end check reads both, and the runtime reads
-  the dead-lettered count on every job, so the method may be called from any
-  thread. Read the counts on your own task and settle the
-  `DepthReporter` from `depth_reading()`. Set `approximate` when the counts
-  are estimates, and count in `unsent` the acknowledgments and failures you
-  have accepted and not yet applied. The default returns `None`, and such a
-  feed serves continuous jobs only.
-- Answer `hands_back` with `true` if a stopping reader should read your units on
-  to the stop reserve and then return the ones it has not finished. Then
-  `stop_receiving` stops your receive task, `hand_back` returns one held unit
-  without counting it as a failure, and `close` sends what you still have queued
-  and gives up what you hold, within the bound it is given, settling the
-  `Confirmation` it returns when done. The runtime calls `close` once, after the
-  final commit. Startup refuses a `checkpoint.drain_timeout` no longer than
-  `STOP_RESERVE` for such a feed. The defaults answer `false` and do nothing.
-
-A backend also answers to its name in the `feed:` section:
-
-- Return your `feed:` key from `component_type`. The runtime refuses a feed
-  whose key differs from the one the section names. The scripted test feed
-  returns `"scripted"`.
-- The key is also the namespace of your own metric families,
-  `spate_<key>_feed_*`, which you register through the `Meter` in the context
-  `attach_metrics` hands you
-  ([Instrumenting connectors](instrumenting-connectors.mdx#receive-a-meter-in-a-source-sink-feed-backend-or-deserializer)).
-- Build the backend from a `FeedSection`, and refuse a section whose key is
-  not yours. Decode your own keys from the section's backend body.
-- Refuse a common key your backend cannot honor in `check_section`. The
-  runtime calls it before the source opens, on a feed built from the section
-  and on one that code passed in. A lister run such as `S3Source::list_once`
-  calls it on the feed it publishes to, so implement it on a separate
-  publish-only handle too. Refuse the same keys when you build from the
-  section, since code can build the backend without a pipeline.
-
-The in-process feed,
-[`spate-core/src/feed/memory.rs`](repo:crates/spate-core/src/feed/memory.rs),
-is the smallest complete backend. Worked reference:
-[`spate-test/src/feed.rs`](repo:crates/spate-test/src/feed.rs).
+[Custom feed backends](custom-feed.mdx) covers writing the feed backend
+itself.

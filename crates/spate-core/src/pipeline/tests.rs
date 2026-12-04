@@ -7254,7 +7254,11 @@ fn a_startup_error_ends_a_blocked_flush_at_the_grace_on_the_stop_clock() {
         stop_config(drain),
         no_idle_flush(),
         |_| {},
-        move |runtime, _| runtime.with_stop_clock(stop_clock).failing_controller_spawn(),
+        move |runtime, _| {
+            runtime
+                .with_stop_clock(stop_clock)
+                .failing_controller_spawn()
+        },
         blocked_flush_chain,
     );
     wait_until(Duration::from_secs(5), "the stop's flush retrying", || {

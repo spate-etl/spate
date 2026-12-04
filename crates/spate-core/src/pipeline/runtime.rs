@@ -1283,6 +1283,7 @@ async fn wait_for_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pipeline::builder::assemble;
     use crate::pipeline::fakes::{FakeSource, test_config};
 
     /// `run` waits for the pipeline threads until 500 ms past their deadline.
@@ -1308,8 +1309,7 @@ mod tests {
             failures: crate::sink::SinkFailures::new(),
         };
         let config = test_config(1);
-        let (_metrics, io, assembled) =
-            crate::pipeline::builder::assemble(&config).expect("assemble");
+        let (_metrics, io, assembled) = assemble(&config).expect("assemble");
         let runtime = PipelineRuntime::new(
             config,
             source,

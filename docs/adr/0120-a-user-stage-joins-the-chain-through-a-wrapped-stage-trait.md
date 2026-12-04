@@ -54,8 +54,9 @@ guide alone leaves the lookup operator with no way into a chain.
 The handle attaches the record's metadata and a clone of its acknowledgment to
 each emitted payload, as `Emitter` does. `error` applies the stage's
 `ErrorPolicy` and counts a skipped record once. `fail` stops the pipeline under
-either policy. After either, later emits for the record are dropped. The stage
-names its metric type with an associated `COMPONENT_TYPE` constant, as a
+either policy. After either, later emits for the record are dropped. Payloads
+emitted before it have already gone downstream, since emits push inline. The
+stage names its metric type with an associated `COMPONENT_TYPE` constant, as a
 connector names its own, and `ChainBuilder::stage` takes the policy last, as
 `try_map` does.
 
@@ -96,10 +97,10 @@ as a test.
 
 `borrowed_stage` against `borrowed` in
 `crates/spate-core/benches/chain_gungraun.rs`, a `filter` written as a stage
-against the closure: 10.9% more instructions per batch with the default codegen
-units and 5.1% more with one, and no added allocation. Measured on aarch64
-under valgrind 3.24 in a container. The x86_64 counts CI reports are the
-reference figures.
+against the closure: 12.8% more instructions per batch on CI's x86_64
+instruction counts, and 10.9% more on its aarch64 counts, with no added
+allocation. With one codegen unit, on aarch64 under valgrind 3.24 in a
+container, the difference is 5.1%.
 
 ## More information
 

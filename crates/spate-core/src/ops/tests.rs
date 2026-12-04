@@ -4436,6 +4436,17 @@ impl Stage for Enrich {
                 out.emit(Tagged { key, region: "one" });
                 out.emit(Tagged { key, region: "two" });
             }
+            b"+?" => {
+                out.emit(Tagged {
+                    key,
+                    region: "kept",
+                });
+                out.error("second half unknown");
+                out.emit(Tagged {
+                    key,
+                    region: "late",
+                });
+            }
             body => match std::str::from_utf8(body).ok().and_then(|b| table.get(b)) {
                 Some(region) => {
                     out.emit(Tagged { key, region });
@@ -4610,6 +4621,35 @@ fn a_user_stage_error_ends_the_record() {
     assert_eq!(
         op_metric(&r, names::OPERATOR_RECORDS_OUT_TOTAL, "c.0_enrich", &[]),
         Some(1.0),
+        "{}",
+        r.rendered
+    );
+}
+
+/// A payload emitted before `error` has already gone downstream, so under
+/// Skip it is delivered while the record still counts once as skipped.
+#[test]
+fn a_user_stage_error_after_an_emit_keeps_what_was_emitted() {
+    let probe = EnrichProbe::default();
+    let r = run_enrich(&probe, ErrorPolicy::Skip, &["a:+?", "b:eu"]);
+    assert!(matches!(r.outcome, PushOutcome::Done), "{:?}", r.outcome);
+    assert_eq!(r.rows, ["a@kept@0", "b@Europe@1"]);
+    assert_eq!(r.ack, AckStatus::Delivered);
+    let dropped = [("reason", "skip_policy")];
+    assert_eq!(
+        op_metric(
+            &r,
+            names::OPERATOR_RECORDS_DROPPED_TOTAL,
+            "c.0_enrich",
+            &dropped
+        ),
+        Some(1.0),
+        "{}",
+        r.rendered
+    );
+    assert_eq!(
+        op_metric(&r, names::OPERATOR_RECORDS_OUT_TOTAL, "c.0_enrich", &[]),
+        Some(2.0),
         "{}",
         r.rendered
     );

@@ -167,13 +167,15 @@ borrows from that table:
 - `out.emit(payload)` forwards one payload downstream. Spate attaches the
   record's metadata and acknowledgment to it, so a stage never handles either.
 - `out.error(e)` reports a record-level error under the stage's policy. Under
-  `Skip` the record is dropped and counted once, however many errors the stage
+  `Skip` the record counts once as skipped, however many errors the stage
   reports for it. Under `Fail` the pipeline stops.
 - `out.fail(e)` stops the pipeline under either policy.
 
 After `error` or `fail`, the record ends, and Spate drops any later `emit` for
-it. When a stage reports more than one failure, the pipeline fails with the
-first reason.
+it. A payload emitted before then has already gone downstream and is delivered.
+To drop a record whole under `Skip`, call `error` before its first `emit`. When
+a stage reports more than one failure, the pipeline fails with the first
+reason.
 
 Add the stage with `stage`, which takes the policy for its errors as `try_map`
 does:

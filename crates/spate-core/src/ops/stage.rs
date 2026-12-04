@@ -151,10 +151,11 @@ impl<N> StageOutput<'_, N> {
 
     /// Report an error for this record under the stage's [`ErrorPolicy`].
     ///
-    /// Under `Skip` the record is dropped and counted once, however often the
-    /// stage reports an error for it, and a warning with the error's text is
-    /// logged at a limited rate. Under `Fail` this is [`fail`](Self::fail).
-    /// Either way the record ends: later emits for it are dropped.
+    /// Under `Skip` the record counts once as skipped, however often the stage
+    /// reports an error for it, and a warning with the error's text is logged
+    /// at a limited rate. Under `Fail` this is [`fail`](Self::fail). Either
+    /// way the record ends: later emits for it are dropped, and payloads
+    /// already emitted for it stay downstream.
     ///
     /// The text is logged and becomes the pipeline's failure reason, so keep
     /// record content out of it and include the cause.

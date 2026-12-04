@@ -33,6 +33,9 @@ use crate::clock::{Stopwatch, SystemClock};
 /// Per-batch lifecycle cascade implemented by every stage. Combinators
 /// handle their own concern and delegate downstream; the terminal stage
 /// anchors the recursion.
+///
+/// To write an operator, implement [`Stage`](super::Stage), which the chain
+/// wraps with this cascade.
 pub trait StageLifecycle {
     /// Flush per-batch metric accumulators. `elapsed` is the chain-level
     /// batch duration: per-stage attribution inside one inlined loop is

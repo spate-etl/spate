@@ -13,8 +13,11 @@
 use spate_core::backpressure::InflightBudget;
 use spate_core::checkpoint::AckRef;
 use spate_core::deser::{Deserializer, EmitRecord, Owned, RecFamily};
-use spate_core::error::DeserError;
-use spate_core::ops::{ChunkConfig, Emitter, PushOutcome, RunnableChain, chain, chain_owned};
+use spate_core::error::{DeserError, ErrorPolicy};
+use spate_core::ops::{
+    ChunkConfig, Collector, Emitter, PushOutcome, RunnableChain, Stage, StageOutput, chain,
+    chain_owned,
+};
 use spate_core::record::{RawPayload, Record, RecordMeta};
 use spate_core::sink::{
     EncodedChunk, FrameCodec, FrameCodecFactory, KeyHashRouter, RowEncoder, ShardRouter,
@@ -250,6 +253,25 @@ fn keep(e: &LogEvent<'_>) -> bool {
     !e.body.is_empty()
 }
 
+/// [`keep`] written as a user stage.
+#[derive(Clone)]
+struct Keep;
+
+impl Stage for Keep {
+    const COMPONENT_TYPE: &'static str = "keep";
+    type In = LogF;
+    type Out = LogF;
+
+    fn push<'buf, N>(&mut self, e: LogEvent<'buf>, out: &mut StageOutput<'_, N>)
+    where
+        N: for<'b> Collector<LogEvent<'b>>,
+    {
+        if keep(&e) {
+            out.emit(e);
+        }
+    }
+}
+
 pub(crate) struct Rig {
     chain: Box<dyn RunnableChain>,
     rxs: Vec<mpsc::Receiver<EncodedChunk>>,
@@ -449,6 +471,26 @@ fn build_borrowed(
             .sink(SubEncoder, KeyHashRouter, cfg, queues, budget)
             .build(),
     };
+    Rig { chain, rxs, corpus }
+}
+
+/// [`borrowed_rig`] with its `filter` written as a user [`Stage`], so the pair
+/// prices the stage wrapper against the closure combinator it stands in for.
+pub(crate) fn stage_rig() -> Rig {
+    let corpus = corpus(Routing::Fixed);
+    assert_encodes_to(&corpus);
+    let (queues, rxs) = shard_queues(1, 4096);
+    let chain = chain(BorrowDeser)
+        .stage(Keep, ErrorPolicy::Fail)
+        .flat_map::<SubF, _>(split3)
+        .sink(
+            SubEncoder,
+            ToZero,
+            ChunkConfig::default(),
+            queues,
+            Arc::new(InflightBudget::new()),
+        )
+        .build();
     Rig { chain, rxs, corpus }
 }
 

@@ -68,9 +68,9 @@
 //! # let _ = stage;
 //! ```
 //!
-//! [`ChainBuilder::filter`], [`ChainBuilder::inspect`], and
-//! [`ChainBuilder::flat_map`] have no output binding, so a single generic
-//! method serves both kinds of family.
+//! [`ChainBuilder::filter`], [`ChainBuilder::inspect`],
+//! [`ChainBuilder::flat_map`] and [`ChainBuilder::stage`] have no output
+//! binding, so a single generic method serves both kinds of family.
 //!
 //! ```
 //! use spate_core::backpressure::InflightBudget;

@@ -58,7 +58,8 @@ client's buffer, with no copy. A thread that cannot keep up has its lanes paused
 while the controller keeps polling the source; it never blocks on a channel
 send, because a blocked poll loop is how a consumer gets evicted from its group.
 
-**Transform** — operators are stateful closures chained in Rust. A chain
+**Transform** — operators are stateful closures or `Stage` types chained in
+Rust. A chain
 compiles to a single loop over borrowed records with no per-record
 allocation. Record-level failure is `Skip` or `Fail`, never a silent drop:
 both are surfaced through metrics.
@@ -86,7 +87,8 @@ compiles the Kafka tree and never resolves `rdkafka` into its lockfile.
 
 ## A taste
 
-Operators are stateful closures composed into one monomorphized loop; YAML
+Operators are stateful closures or `Stage` types composed into one
+monomorphized loop; YAML
 carries the tuning and connector configuration. This is a whole program,
 against in-memory mocks, so it needs no infrastructure to build or run:
 

@@ -57,7 +57,8 @@
 //!
 //! # A minimal pipeline
 //!
-//! Operators are stateful closures chained into a graph; the YAML
+//! Operators are stateful closures or [`ops::Stage`] types chained into a
+//! graph; the YAML
 //! carries tuning and connector configuration; [`pipeline::Pipeline`]
 //! assembles and runs the process. This compiles and runs against the
 //! `spate-test` mocks; swap in `KafkaSource::from_component_config` and a

@@ -49,7 +49,7 @@ usage is `spate_backpressure_inflight_bytes`.
 ### Chain
 
 The operator pipeline one pipeline thread runs: deserializer →
-`map`/`filter`/`try_map`/`flat_map` stages → the terminal sink stage
+`map`/`filter`/`try_map`/`flat_map` and user stages → the terminal sink stage
 (route, encode, chunk). Statically composed and monomorphized into one
 loop; type erasure happens exactly once, at the chain boundary, with one
 virtual call per batch. Built by the chain factory you pass to
@@ -71,8 +71,8 @@ most ~one checkpoint period. Workers merge chunks into
 Two of the three standard labels on every framework metric (with
 `pipeline`): `component` identifies the framework component (for example,
 `source` for source metrics or `main.deserializer` for a deserializer stage);
-`component_type` identifies the implementation, such as a connector type or an
-operator kind (`map`, `filter`). See
+`component_type` identifies the implementation, such as a connector type, an
+operator kind (`map`, `filter`) or a user stage's `COMPONENT_TYPE`. See
 [Monitoring](../05-deployment/monitoring.mdx) and
 [Metrics](../../METRICS.md).
 

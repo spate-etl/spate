@@ -168,6 +168,9 @@ shows.
 Drive the deserializer directly with the `spate-test` helpers:
 
 - `EmitCollector` collects what a deserializer emits.
+  `EmitCollector::blocking_after(n)` answers `Blocked` after `n` records and
+  counts each later record in `rejected`. Use it to check that your
+  deserializer keeps emitting after that answer.
 - `deserialize_until_ready` replays a payload until the deserializer answers
   something other than `NotReady`, as the chain does, and returns that answer.
 - `component_config` builds a section from a key and a YAML body, for testing

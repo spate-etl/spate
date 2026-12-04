@@ -1,0 +1,5 @@
+**Breaking:** **A deserializer emits every record of a payload after `Flow::Blocked`** (`spate-core`, `spate-test`)
+
+The `EmitRecord::emit` documentation asks a deserializer to emit every record of its payload, whatever `emit` returns. The chain parks what the sink cannot take yet and moves past the payload, so a record the deserializer holds back is never replayed. In previous versions the documentation said the opposite: stop emitting at `Flow::Blocked`, and the driver retries from the payload. The built-in chain never returns `Flow::Blocked` to a deserializer, in this version or previous ones, so no pipeline lost or replayed records under either rule. A custom deserializer written to the old rule should keep emitting after `Flow::Blocked`.
+
+`TestDeserializer::split_on` now emits every segment of a payload whatever `emit` returns. In previous versions it stopped at the first `Flow::Blocked`. A test that drives it with `EmitCollector::blocking_after` now sees every segment past the limit counted in `rejected`.

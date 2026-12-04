@@ -68,9 +68,9 @@
 //! # let _ = stage;
 //! ```
 //!
-//! [`ChainBuilder::filter`], [`ChainBuilder::inspect`], and
-//! [`ChainBuilder::flat_map`] have no output binding, so a single generic
-//! method serves both kinds of family.
+//! [`ChainBuilder::filter`], [`ChainBuilder::inspect`],
+//! [`ChainBuilder::flat_map`] and [`ChainBuilder::stage`] have no output
+//! binding, so a single generic method serves both kinds of family.
 //!
 //! ```
 //! use spate_core::backpressure::InflightBudget;
@@ -118,16 +118,19 @@ mod builder;
 mod chain;
 mod handoff;
 mod split;
+mod stage;
 #[cfg(test)]
 pub(crate) mod tests;
 
 pub use builder::{
     Assemble, ChainBuilder, ChainFactory, FilterPart, FlatMapPart, InspectPart, MapFn, MapPart,
-    Root, RoutedSplit, SinkedChain, SplitBuilder, TryMapFn, TryMapPart, chain, chain_owned,
+    Root, RoutedSplit, SinkedChain, SplitBuilder, StagePart, TryMapFn, TryMapPart, chain,
+    chain_owned,
 };
 pub use chain::{Emitter, Filter, FlatMap, Inspect, Map, StageLifecycle, TryMap, TypedChain};
 pub use handoff::{ChunkConfig, SinkHandoff};
 pub use split::{SplitBranch, SplitEmitter, SplitTarget, SplitTerminal};
+pub use stage::{Stage, StageOutput, UserStage};
 
 use crate::config::ConfigError;
 use crate::deser::RecFamily;

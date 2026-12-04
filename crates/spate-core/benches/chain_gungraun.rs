@@ -4,7 +4,7 @@
 //! flat_map → encode → handoff, drained to encoded chunks. It is
 //! parameterized by the three things the terminal stage varies in production,
 //! plus the borrowed-versus-owned payload contrast `benches/chain_wall.rs`
-//! times:
+//! times and the wrapper around a user stage:
 //!
 //! - **The router.** `borrowed` pins a constant router over a keyless
 //!   corpus: no key is hashed and every record lands on shard 0.
@@ -28,6 +28,9 @@
 //!   exactly, so every one of those seals fires inside `push` and `flush`
 //!   finds the shard empty. The pair prices the steady-state seal, not the
 //!   flush-time partial one the baselines carry.
+//! - **The stage wrapper.** `borrowed_stage` is `borrowed` with its `filter`
+//!   written as a user [`Stage`](spate_core::ops::Stage), so the gap between
+//!   them prices the wrapper against the closure combinator.
 //! - **The frame codec.** `chunk_sixteenth_batch_coded` is
 //!   `chunk_sixteenth_batch` with a codec on the queues that copies each
 //!   chunk unchanged, so the gap between them, divided by 16, prices the codec
@@ -64,6 +67,7 @@ mod chain_rig;
 
 use chain_rig::{
     BORROWED_BATCH_BYTES, Rig, Routing, borrowed_rig, borrowed_rig_with, coded_rig_with, owned_rig,
+    stage_rig,
 };
 
 /// Build the rig and drive one batch through it, so the measured batch sees
@@ -115,6 +119,7 @@ fn coded_sealing(divisor: usize) -> Rig {
 // side effects the compiler must keep, and `black_box` holds the row count.
 #[library_benchmark]
 #[bench::borrowed(warmed(borrowed_rig()))]
+#[bench::borrowed_stage(warmed(stage_rig()))]
 #[bench::owned(warmed(owned_rig()))]
 #[bench::keyed_one_shard(keyed(1))]
 #[bench::keyed_sixteen_shards(keyed(16))]

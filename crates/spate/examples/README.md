@@ -115,7 +115,7 @@ Writing your own components against the v1 contracts.
 |---|---|---|---|
 | [`custom_deserializer`](custom_deserializer.rs) | How to write a deserializer that splits a payload, handles a bad line and waits for a lookup table with **no infrastructure** | — | nothing |
 | [`custom_feed`](custom_feed.rs) | How to write a work-feed backend that keeps its units in a directory with **no infrastructure** | — | nothing |
-| [`custom_operator`](custom_operator.rs) | How to drive a chain of stateful operators over owned and borrowed records by hand with **no infrastructure** | — | nothing |
+| [`custom_operator`](custom_operator.rs) | How to drive a chain of stateful operators and a user stage over owned and borrowed records by hand with **no infrastructure** | — | nothing |
 | [`custom_source_sink`](custom_source_sink.rs) | How to write a source, a payload-aware router and a sink from scratch with **no infrastructure** | — | nothing |
 
 ## Deployment

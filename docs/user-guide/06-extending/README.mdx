@@ -58,10 +58,10 @@ impl is required for hand-rolled sinks.
 
 ## [Custom operators](custom-operators.mdx)
 
-Operators are stateful closures over `map`/`filter`/`try_map`/`flat_map`, with
-no trait to implement, and the whole chain still compiles to one
-monomorphized loop. Covers per-stage error policies, zero-allocation
-fan-out, and when to drop down to the `Collector`/`StageLifecycle` traits.
+Operators are stateful closures over `map`/`filter`/`try_map`/`flat_map`, and
+the whole chain still compiles to one monomorphized loop. Covers per-stage
+error policies, zero-allocation fan-out, and the `Stage` trait for an operator
+a closure cannot express.
 
 ## [Instrumenting connectors](instrumenting-connectors.mdx)
 

@@ -1,13 +1,15 @@
 ---
-description: "Writing operators as stateful closures over map, filter, flat_map, and try_map, whose per-stage Skip or Fail error policy is the only fallible one."
+description: "Writing operators as stateful closures over map, filter, flat_map and try_map, or as a Stage that Spate wraps with metrics and an error policy."
 ---
 
 # Custom operators
 
-There is no `Operator` trait to implement. Operators in Spate are
-**stateful closures** over the chain builder's combinators (`map`,
-`filter`, `try_map`, `flat_map`), and a closure capturing its own state is
-a custom operator. The combinators compose **statically**: the
+Most operators in Spate are **stateful closures** over the chain builder's
+combinators (`map`, `filter`, `try_map`, `flat_map`), and a closure capturing
+its own state is a custom operator. An operator a closure cannot express
+implements the `Stage` trait, as
+[Write an operator as a `Stage`](#write-an-operator-as-a-stage) describes.
+Both compose **statically**: the
 whole chain monomorphizes into one loop, with a single virtual call per
 *batch* at the chain boundary (never per record), so adding a stage costs
 an inlined function call, not a dispatch. Rationale in
@@ -43,7 +45,8 @@ trade you accept by keeping the hot path share-nothing.
 
 When the dedup closure emits nothing, the duplicate's ack share is released
 as **success**. Intentional drops (`filter` returning false, `flat_map`
-emitting zero, a `Skip` policy) count as delivered, so the source
+emitting zero, a stage emitting nothing, a `Skip` policy) count as delivered,
+so the source
 watermark still advances past them. The checkpointer only stalls on
 *failures*. See
 [Delivery guarantees](../02-concepts/02-delivery-guarantees.mdx).
@@ -141,18 +144,85 @@ report attributes, and the others report none. A custom source reports them as
 [Custom sources](custom-source.mdx#report-what-the-source-knows-about-a-payload)
 describes.
 
-## `Collector` and `StageLifecycle`
+## Write an operator as a `Stage`
 
-The traits underneath the combinators are public in `spate::ops` for advanced
-stages. An operator that must observe batch flush/drain boundaries, park
-state across pushes, or integrate with the chain's lifecycle implements
-`Collector` (the push interface, `push(Record<T>) -> Flow`) and
-`StageLifecycle` directly. Reach for them only when a closure
-cannot express the behavior. The closures are the intended API, and the
-terminal stage's lifecycle contracts (fail-on-teardown for parked data) are
-easy to get wrong. Read the trait docs on
-[docs.rs](../07-reference/README.mdx) and the framework's own stages in
-[`spate-core/src/ops`](repo:crates/spate-core/src/ops) before going there.
+A closure covers most operators. Implement `Stage` when the operator needs one
+of these:
+
+- a hook at the end of each batch, such as releasing state it read once for
+  the batch;
+- output that borrows from state the operator holds;
+- a fallible step that emits zero or several records, with its errors under an
+  `ErrorPolicy`.
+
+The example's `TagRegion` stage tags each order with its customer's region. It
+reads the shared region table once per batch, and the region in its output
+borrows from that table:
+
+```rust file=crates/spate/examples/custom_operator.rs region=stage
+```
+
+`push` receives each record's payload and sends output through `out`:
+
+- `out.emit(payload)` forwards one payload downstream. Spate attaches the
+  record's metadata and acknowledgment to it, so a stage never handles either.
+  Emit every payload of the record whatever `emit` returns: when the sink is
+  full the chain stops after the current source payload and moves past it, so
+  a payload held back is never replayed.
+- `out.error(e)` reports a record-level error under the stage's policy. Under
+  `Skip` the record counts once as skipped, however many errors the stage
+  reports for it. Under `Fail` the pipeline stops.
+- `out.fail(e)` stops the pipeline under either policy.
+
+After `error` or `fail`, the record ends, and Spate drops any later `emit` for
+it. A payload emitted before then has already gone downstream and is delivered.
+To drop a record whole under `Skip`, call `error` before its first `emit`. When
+a stage reports more than one failure, the pipeline fails with the first
+reason.
+
+Add the stage with `stage`, which takes the policy for its errors as `try_map`
+does:
+
+```rust file=crates/spate/examples/custom_operator.rs region=stage_chain
+```
+
+Spate counts the stage's records in, records out, drops and errors as it does
+for a combinator. The series carry `component="<component>.<idx>_<type>"` and
+`component_type="<type>"`, where `<type>` is the stage's `COMPONENT_TYPE` and
+`<idx>` is its position in the chain. A failure the stage reports names the
+component `<type>_<idx>`.
+
+Spate logs the text passed to `error` in the `WARN` line for a skipped record,
+and the text passed to `error` or `fail` becomes the pipeline's failure reason.
+Keep the record's content out of that text. Spate formats only the value's
+`Display`, so put the underlying cause in the text too.
+
+### Release per-batch state in `on_batch_end`
+
+`on_batch_end` runs after each pass of a batch through the chain. When the sink
+blocks a batch partway, the batch is pushed again from where it stopped, and
+each pass runs the hook. A pass that pushed no payload runs it, and so does a
+pass that stopped the pipeline. A pass the sink refused before any payload does
+not run it, and neither does a flush.
+
+### Share state between threads through an `Arc`
+
+The chain factory clones the stage once per pipeline thread, as it does a
+closure, so each thread works on its own copy. A field the copies must share,
+such as `TagRegion`'s region table, sits behind an `Arc`.
+
+### Emit each record before `push` returns
+
+A stage holds no acknowledgment, so a payload it keeps past `push` is outside
+what the checkpoint tracks.
+
+:::danger
+A payload the stage does not emit before `push` returns counts as delivered,
+as a `filter` drop does. If the stage keeps the payload to emit in a later
+call, a stop or crash in between loses it, because the source watermark can
+already have advanced past it. Keep only state derived from records, such as a
+lookup table or a counter.
+:::
 
 ## Wiring it in
 

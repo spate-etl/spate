@@ -1,15 +1,16 @@
 //! Writing custom operators.
 //!
-//! Operators in `spate` are **stateful closures** over the push model: `map`,
-//! `filter`, `flat_map`, and `try_map` compose statically into one loop, and
-//! a closure capturing its own state (here a dedup set) is a full custom
-//! operator, with no trait to implement. (The underlying `Collector` /
-//! `StageLifecycle` traits in [`spate::ops`] are public for advanced stages,
-//! but closures are the intended API.)
+//! Operators in `spate` are mostly **stateful closures** over the push model:
+//! `map`, `filter`, `flat_map`, and `try_map` compose statically into one
+//! loop, and a closure capturing its own state (here a dedup set) is a full
+//! custom operator. An operator that needs a hook at the end of each batch, or
+//! output that borrows from state it holds, implements [`spate::ops::Stage`]
+//! and joins the chain through `ChainBuilder::stage`.
 //!
-//! Three chains are driven here: one over owned records, where bare closures
+//! Four chains are driven here: one over owned records, where bare closures
 //! infer everywhere, one over records that borrow the source buffer, which
-//! the `map_rec` tier handles, and one that filters on a payload's headers.
+//! the `map_rec` tier handles, one that filters on a payload's headers, and
+//! one with a user stage that tags each order with a region.
 //!
 //! This example drives a chain by hand (poll a batch, push it through,
 //! flush), which is what a pipeline thread does in production. It bypasses
@@ -22,7 +23,7 @@
 
 // The examples index renders these fields; see crates/spate/tests/examples_index.rs.
 // INDEX-TIER:  extending
-// INDEX-GOAL:  drive a chain of stateful operators over owned and borrowed records by hand
+// INDEX-GOAL:  drive a chain of stateful operators and a user stage over owned and borrowed records by hand
 // INDEX-TECH:  no infrastructure
 // INDEX-NEEDS: nothing
 
@@ -33,13 +34,13 @@ use spate::backpressure::InflightBudget;
 use spate::checkpoint::{AckRef, Checkpointer};
 use spate::deser::{Attributed, Deserializer, EmitRecord, Owned, RecFamily, WithAttributes};
 use spate::error::{DeserError, ErrorPolicy};
-use spate::hash::QualitySet;
-use spate::ops::{ChunkConfig, PushOutcome, chain_owned};
+use spate::hash::{QualityMap, QualitySet};
+use spate::ops::{ChunkConfig, Collector, PushOutcome, Stage, StageOutput, chain_owned};
 use spate::record::{OwnedAttributes, PartitionId, RawPayload, Record};
 use spate::sink::{KeyHashRouter, shard_queues};
 use spate::source::{LaneId, PayloadBatch, Source, SourceCtx, SourceEvent, SourceLane};
 use spate_test::{TestDeserializer, TestEncoder, scripted_source};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 // ─── A borrowing record family ──────────────────────────────────────────
@@ -136,6 +137,71 @@ fn value_of(rec: Attributed<'_, Vec<u8>>) -> Vec<u8> {
     rec.value
 }
 // ANCHOR_END: attributes_fns
+
+// ─── A user stage ───────────────────────────────────────────────────────
+
+/// An order tagged with the region of the customer who placed it. The order id
+/// borrows from the payload and the region from the stage's region table.
+struct RegionalOrder<'a> {
+    order_id: &'a str,
+    region: &'a str,
+}
+
+struct RegionalOrderF;
+
+impl RecFamily for RegionalOrderF {
+    type Rec<'a> = RegionalOrder<'a>;
+}
+
+/// The customer-to-region table, which another thread may replace while the
+/// pipeline runs.
+type Regions = Arc<Mutex<Arc<QualityMap<String, String>>>>;
+
+// ANCHOR: stage
+/// Tags each order with its customer's region. The stage reads the current
+/// table once per batch and releases it at the end of the batch, so a table
+/// replaced in between takes effect at the next batch.
+#[derive(Clone)]
+struct TagRegion {
+    regions: Regions,
+    current: Option<Arc<QualityMap<String, String>>>,
+}
+
+impl Stage for TagRegion {
+    const COMPONENT_TYPE: &'static str = "tag_region";
+    type In = OrderHeaderF;
+    type Out = RegionalOrderF;
+
+    fn push<'buf, N>(&mut self, order: OrderHeader<'buf>, out: &mut StageOutput<'_, N>)
+    where
+        N: for<'b> Collector<RegionalOrder<'b>>,
+    {
+        let regions = self.current.get_or_insert_with(|| {
+            let table = self.regions.lock().unwrap_or_else(PoisonError::into_inner);
+            Arc::clone(&*table)
+        });
+        match regions.get(order.customer_id) {
+            Some(region) => {
+                out.emit(RegionalOrder {
+                    order_id: order.order_id,
+                    region,
+                });
+            }
+            // The text is logged, so it names no customer.
+            None => out.error("customer has no region"),
+        }
+    }
+
+    fn on_batch_end(&mut self) {
+        self.current = None;
+    }
+}
+// ANCHOR_END: stage
+
+/// The row the region chain's sink stores.
+fn region_key(order: RegionalOrder<'_>) -> Vec<u8> {
+    format!("{}/{}", order.region, order.order_id).into_bytes()
+}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     spate::telemetry::init(spate::telemetry::LogFormat::Pretty, "info");
@@ -345,10 +411,79 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("orders with the acme tenant header: {acme:?}");
     assert_eq!(acme, ["O-19"]);
 
+    // ─── A user stage ───────────────────────────────────────────────────
+    //
+    // `TagRegion` holds the table its output borrows from, and releases it at
+    // the end of each batch. Under `Skip`, an order whose customer has no
+    // region is dropped and counted.
+    let (region_queues, mut region_receivers) = shard_queues(1, 16);
+    let region_budget = Arc::new(InflightBudget::new());
+    let table: QualityMap<String, String> = [("cust-2", "eu-west"), ("cust-3", "us-east")]
+        .into_iter()
+        .map(|(customer, region)| (customer.to_owned(), region.to_owned()))
+        .collect();
+    let regions: Regions = Arc::new(Mutex::new(Arc::new(table)));
+    // ANCHOR: stage_chain
+    let tag_region = TagRegion {
+        regions: Arc::clone(&regions),
+        current: None,
+    };
+    let mut tagged = spate::ops::chain::<OrderHeaderF, _>(OrderHeaderDeser)
+        .stage(tag_region, ErrorPolicy::Skip)
+        .map_rec::<Owned<Vec<u8>>, _>(region_key)
+        .sink(
+            TestEncoder,
+            KeyHashRouter,
+            ChunkConfig::default(),
+            region_queues,
+            region_budget,
+        )
+        .build();
+    // ANCHOR_END: stage_chain
+
+    for payload in ["o-22|cust-2", "o-23|cust-9", "o-24|cust-3"] {
+        handle.push(p0, None, payload.as_bytes());
+    }
+    let mut batch = lanes[0]
+        .poll(64, Duration::from_millis(200))?
+        .expect("orders queued");
+    assert!(matches!(
+        tagged.push_batch(&mut batch, 0),
+        PushOutcome::Done
+    ));
+    drop(batch);
+
+    // A replaced table takes effect at the next batch.
+    let mut next: QualityMap<String, String> = QualityMap::default();
+    next.insert("cust-9".to_owned(), "ap-south".to_owned());
+    *regions.lock().unwrap_or_else(PoisonError::into_inner) = Arc::new(next);
+    handle.push(p0, None, b"o-25|cust-9");
+    let mut batch = lanes[0]
+        .poll(64, Duration::from_millis(200))?
+        .expect("an order queued");
+    assert!(matches!(
+        tagged.push_batch(&mut batch, 0),
+        PushOutcome::Done
+    ));
+    drop(batch);
+    assert!(matches!(tagged.flush(), PushOutcome::Done));
+
+    let mut by_region = Vec::new();
+    while let Ok(chunk) = region_receivers[0].try_recv() {
+        by_region.extend(
+            spate_test::decode_rows(&chunk.frame)
+                .into_iter()
+                .map(|r| String::from_utf8_lossy(&r).into_owned()),
+        );
+    }
+    println!("orders by region: {by_region:?}");
+    assert_eq!(by_region, ["eu-west/o-22", "us-east/o-24", "ap-south/o-25"]);
+
     // The checkpoint side saw everything resolve (drops included).
     drop(chain); // releases the acks parked in received-but-undropped chunks
     drop(orders);
     drop(tenants);
+    drop(tagged);
     cp.drain();
     println!("committable watermarks: {:?}", cp.take_watermarks());
     Ok(())

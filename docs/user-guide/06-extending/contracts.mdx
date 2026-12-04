@@ -138,6 +138,11 @@ nothing. [Writing operators](custom-operators.mdx) covers this, including the
 language limitation that keeps `map` and `try_map` off a borrowing family and
 puts a `map_rec` tier there instead.
 
+An operator you write is a closure over the combinators, or a type
+implementing `Stage`, which `ChainBuilder::stage` adds to the chain. Spate
+wraps a stage in a `Collector` that counts its records, applies its error
+policy and attaches each record's acknowledgment to its output.
+
 ## Sinks
 
 The sink half is split so the framework keeps everything generic and your

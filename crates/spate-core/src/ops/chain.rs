@@ -33,6 +33,9 @@ use crate::clock::{Stopwatch, SystemClock};
 /// Per-batch lifecycle cascade implemented by every stage. Combinators
 /// handle their own concern and delegate downstream; the terminal stage
 /// anchors the recursion.
+///
+/// To write an operator, implement [`Stage`](super::Stage), which the chain
+/// wraps with this cascade.
 pub trait StageLifecycle {
     /// Flush per-batch metric accumulators. `elapsed` is the chain-level
     /// batch duration: per-stage attribution inside one inlined loop is
@@ -100,19 +103,17 @@ impl OpMeter {
         self.filtered += 1;
     }
 
+    /// Counts one record a Skip policy dropped: once as dropped and once as
+    /// a record-level error.
     #[inline(always)]
-    pub(crate) fn skipped(&mut self) {
+    pub(crate) fn skip_record(&mut self) {
         self.skipped += 1;
+        self.record_errors += 1;
     }
 
     #[inline(always)]
     pub(crate) fn unrouted(&mut self) {
         self.unrouted += 1;
-    }
-
-    #[inline(always)]
-    pub(crate) fn record_error(&mut self) {
-        self.record_errors += 1;
     }
 
     /// Counts the stage's first fatal and nothing after it. Writes straight to
@@ -171,6 +172,46 @@ impl Clone for FatalSlot {
     fn clone(&self) -> Self {
         FatalSlot(None)
     }
+}
+
+impl FatalSlot {
+    /// Counts a fatal on `meter` and records it unless one is already held,
+    /// so the first reason wins.
+    #[inline]
+    pub(crate) fn latch(
+        &mut self,
+        meter: &OpMeter,
+        component: &str,
+        reason: impl FnOnce() -> String,
+    ) {
+        meter.fatal_error();
+        self.0.get_or_insert_with(|| FatalError {
+            component: component.to_owned(),
+            reason: reason(),
+        });
+    }
+}
+
+/// Keeps the first [`Flow::Blocked`] a stage saw across several pushes.
+#[inline(always)]
+pub(crate) fn latch_flow(slot: &mut Flow, flow: Flow) {
+    if *slot != Flow::Blocked {
+        *slot = flow;
+    }
+}
+
+/// Drains `next` and then `own`, preferring the downstream fatal. A stage that
+/// holds a fatal swallows the rest of the payload, so a fatal still held
+/// downstream was recorded first. Both drain, since a stage left latched would
+/// swallow a later batch's records too.
+#[inline]
+pub(crate) fn take_fatal_after<N: StageLifecycle>(
+    next: &mut N,
+    own: &mut FatalSlot,
+) -> Option<FatalError> {
+    let downstream = next.take_fatal();
+    let own = own.0.take();
+    downstream.or(own)
 }
 
 /// `map`: transform the payload.
@@ -282,8 +323,7 @@ where
             Err(e) => {
                 match self.policy {
                     ErrorPolicy::Skip => {
-                        self.meter.0.skipped();
-                        self.meter.0.record_error();
+                        self.meter.0.skip_record();
                         crate::rate_limited_warn!(
                             TRY_MAP_SKIP_WARN,
                             component = &*self.component,
@@ -291,13 +331,9 @@ where
                             "record skipped by error policy"
                         );
                     }
-                    _ => {
-                        self.meter.0.fatal_error();
-                        self.fatal.0 = Some(FatalError {
-                            component: self.component.to_string(),
-                            reason: e.to_string(),
-                        });
-                    }
+                    _ => self
+                        .fatal
+                        .latch(&self.meter.0, &self.component, || e.to_string()),
                 }
                 Flow::Continue
             }
@@ -341,9 +377,7 @@ impl<OutF: RecFamily> Emitter<'_, OutF> {
             ack: self.ack.clone(),
         });
         self.emitted += 1;
-        if self.flow != Flow::Blocked {
-            self.flow = flow;
-        }
+        latch_flow(&mut self.flow, flow);
         flow
     }
 
@@ -444,13 +478,7 @@ impl<G, N: StageLifecycle> StageLifecycle for TryMap<G, N> {
         self.next.on_batch_end(elapsed);
     }
     fn take_fatal(&mut self) -> Option<FatalError> {
-        // Downstream first: this stage swallows the rest of the payload once
-        // its own slot is occupied, so a slot still occupied downstream was
-        // filled before it. Both drain, since a stage left latched swallows a
-        // later batch's records too.
-        let downstream = self.next.take_fatal();
-        let own = self.fatal.0.take();
-        downstream.or(own)
+        take_fatal_after(&mut self.next, &mut self.fatal)
     }
     fn relieve(&mut self) -> Flow {
         self.next.relieve()
@@ -494,9 +522,7 @@ where
     fn emit(&mut self, rec: Record<T>) -> Flow {
         *self.emitted += 1;
         let flow = self.ops.push(rec);
-        if *self.flow != Flow::Blocked {
-            *self.flow = flow;
-        }
+        latch_flow(self.flow, flow);
         flow
     }
 }

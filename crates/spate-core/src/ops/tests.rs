@@ -917,6 +917,41 @@ fn split_body_owned(e: LogEvent<'_>, em: &mut Emitter<'_, Owned<Vec<u8>>>) {
     }
 }
 
+/// A `flat_map` counts each record it emits, so its fan-out shows as more
+/// records out than in.
+#[test]
+fn a_flat_map_counts_every_record_it_emits() {
+    let rendered = crate::metrics::render_local(|| {
+        let (queues, _rxs) = shard_queues(1, 64);
+        let mut c = chain(LogDeser)
+            .with_metrics("fanout", "main")
+            .flat_map::<Owned<Vec<u8>>, _>(split_body_owned)
+            .sink(
+                VecEncoder,
+                KeyHashRouter,
+                ChunkConfig::default(),
+                queues,
+                Arc::new(InflightBudget::new()),
+            )
+            .build();
+        let bufs = payloads(&["a:x|y|z", "b:w"]);
+        let (mut batch, _rx) = TestBatch::new(&bufs);
+        assert!(matches!(c.push_batch(&mut batch, 0), PushOutcome::Done));
+    });
+    let labels = [("pipeline", "fanout"), ("component", "main.0_flat_map")];
+    let count = |name| spate_test::metric_value(&rendered, name, &labels);
+    assert_eq!(
+        count(names::OPERATOR_RECORDS_IN_TOTAL),
+        Some(2.0),
+        "{rendered}"
+    );
+    assert_eq!(
+        count(names::OPERATOR_RECORDS_OUT_TOTAL),
+        Some(4.0),
+        "{rendered}"
+    );
+}
+
 /// A chain whose `try_map` and sink can each latch within one payload: the
 /// `try_map` fails `boom` under `Fail`, the encoder fails `FATALROW` fatally,
 /// and a `target_bytes` of 1 seals any row that reaches the shard buffer.
@@ -4282,4 +4317,715 @@ fn attributes_reach_split_route() {
     drop(batch);
     drop(c);
     assert_eq!(ack_rx.try_recv().unwrap().status, AckStatus::Delivered);
+}
+
+// ---- user stages -------------------------------------------------------------
+
+/// Output of [`Enrich`]: the key borrows from the record, the region from the
+/// table the stage pins for the batch.
+struct Tagged<'a> {
+    key: &'a str,
+    region: &'a str,
+}
+
+struct TaggedF;
+impl RecFamily for TaggedF {
+    type Rec<'a> = Tagged<'a>;
+}
+
+fn same_tag(t: Tagged<'_>) -> Tagged<'_> {
+    t
+}
+
+/// Writes `key@region@offset` rows, so a test sees the metadata the stage's
+/// output attached. Fails fatally on the key `FATALROW`.
+#[derive(Clone, Default)]
+struct TaggedEncoder;
+
+impl RowEncoder<TaggedF> for TaggedEncoder {
+    fn encode<'buf>(
+        &mut self,
+        rec: &Record<Tagged<'buf>>,
+        buf: &mut BytesMut,
+    ) -> Result<(), SinkError> {
+        if rec.payload.key == "FATALROW" {
+            return Err(SinkError::fatal("encoder broken"));
+        }
+        let row = format!(
+            "{}@{}@{}",
+            rec.payload.key, rec.payload.region, rec.meta.offset
+        );
+        buf.extend_from_slice(&(u32::try_from(row.len()).unwrap()).to_le_bytes());
+        buf.extend_from_slice(row.as_bytes());
+        Ok(())
+    }
+}
+
+/// What a test reads back from every clone of one [`Enrich`].
+#[derive(Clone, Default)]
+struct EnrichProbe {
+    live_pins: Arc<AtomicUsize>,
+    batch_ends: Arc<AtomicUsize>,
+    pushes: Arc<AtomicUsize>,
+}
+
+impl EnrichProbe {
+    fn live_pins(&self) -> usize {
+        self.live_pins.load(Ordering::SeqCst)
+    }
+    fn batch_ends(&self) -> usize {
+        self.batch_ends.load(Ordering::SeqCst)
+    }
+    fn pushes(&self) -> usize {
+        self.pushes.load(Ordering::SeqCst)
+    }
+}
+
+/// Looks up each record's body in a region table pinned until the batch ends.
+/// Bodies `!!`, `??` and `++` script the error paths and a double emit.
+#[derive(Clone)]
+struct Enrich {
+    table: Arc<crate::hash::FastMap<&'static str, &'static str>>,
+    pinned: Option<Arc<crate::hash::FastMap<&'static str, &'static str>>>,
+    probe: EnrichProbe,
+}
+
+impl Enrich {
+    fn new(probe: &EnrichProbe) -> Self {
+        Enrich {
+            table: Arc::new([("eu", "Europe"), ("us", "Americas")].into_iter().collect()),
+            pinned: None,
+            probe: probe.clone(),
+        }
+    }
+}
+
+impl Stage for Enrich {
+    const COMPONENT_TYPE: &'static str = "enrich";
+    type In = LogF;
+    type Out = TaggedF;
+
+    fn push<'buf, N>(&mut self, ev: LogEvent<'buf>, out: &mut StageOutput<'_, N>)
+    where
+        N: for<'b> Collector<Tagged<'b>>,
+    {
+        self.probe.pushes.fetch_add(1, Ordering::SeqCst);
+        if self.pinned.is_none() {
+            self.probe.live_pins.fetch_add(1, Ordering::SeqCst);
+        }
+        let table = self.pinned.get_or_insert_with(|| Arc::clone(&self.table));
+        let key = ev.key;
+        match ev.body {
+            b"!!" => {
+                out.fail("first");
+                out.fail("second");
+                out.emit(Tagged {
+                    key,
+                    region: "late",
+                });
+            }
+            b"??" => {
+                out.error("unknown region code");
+                out.error("unknown region code again");
+                out.emit(Tagged {
+                    key,
+                    region: "late",
+                });
+            }
+            b"++" => {
+                out.emit(Tagged { key, region: "one" });
+                out.emit(Tagged { key, region: "two" });
+            }
+            b"+?" => {
+                out.emit(Tagged {
+                    key,
+                    region: "kept",
+                });
+                out.error("second half unknown");
+                out.emit(Tagged {
+                    key,
+                    region: "late",
+                });
+            }
+            body => match std::str::from_utf8(body).ok().and_then(|b| table.get(b)) {
+                Some(region) => {
+                    out.emit(Tagged { key, region });
+                }
+                None => out.error("unknown region code"),
+            },
+        }
+    }
+
+    fn on_batch_end(&mut self) {
+        if self.pinned.take().is_some() {
+            self.probe.live_pins.fetch_sub(1, Ordering::SeqCst);
+        }
+        self.probe.batch_ends.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// `LogDeser → Enrich → map → TaggedEncoder`, metered as pipeline `p`,
+/// component `c`.
+fn enrich_chain(
+    probe: &EnrichProbe,
+    policy: ErrorPolicy,
+    queues: ShardQueues,
+    cfg: ChunkConfig,
+) -> Box<dyn RunnableChain> {
+    chain(LogDeser)
+        .with_metrics("p", "c")
+        .stage(Enrich::new(probe), policy)
+        .map_rec::<TaggedF, _>(same_tag)
+        .sink(
+            TaggedEncoder,
+            ToZero,
+            cfg,
+            queues,
+            Arc::new(InflightBudget::new()),
+        )
+        .build()
+}
+
+fn rows_as_strings(rows: Vec<Vec<u8>>) -> Vec<String> {
+    rows.into_iter()
+        .map(|r| String::from_utf8(r).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_borrowing_user_stage_runs_end_to_end() {
+    let (queues, mut rxs) = shard_queues(1, 64);
+    let probe = EnrichProbe::default();
+    let mut c = enrich_chain(&probe, ErrorPolicy::Fail, queues, ChunkConfig::default());
+
+    let bufs = payloads(&["a:eu", "b:us"]);
+    let (mut batch, ack_rx) = TestBatch::new(&bufs);
+    assert!(matches!(c.push_batch(&mut batch, 0), PushOutcome::Done));
+    assert_eq!(probe.live_pins(), 0, "the pin outlived the batch");
+    assert!(matches!(c.flush(), PushOutcome::Done));
+    assert_eq!(
+        rows_as_strings(drain_rows(&mut rxs[0])),
+        ["a@Europe@0", "b@Americas@1"]
+    );
+    drop(batch);
+    assert_eq!(ack_rx.try_recv().unwrap().status, AckStatus::Delivered);
+}
+
+/// One push of `specs` through [`enrich_chain`] and a flush, with the
+/// operator metrics it rendered.
+struct EnrichRun {
+    outcome: PushOutcome,
+    rows: Vec<String>,
+    rendered: String,
+    ack: AckStatus,
+}
+
+fn run_enrich(probe: &EnrichProbe, policy: ErrorPolicy, specs: &[&str]) -> EnrichRun {
+    let mut run = None;
+    let rendered = spate_test::render_metrics(|| {
+        let (queues, mut rxs) = shard_queues(1, 64);
+        let mut c = enrich_chain(probe, policy, queues, ChunkConfig::default());
+        let bufs = payloads(specs);
+        let (mut batch, ack_rx) = TestBatch::new(&bufs);
+        let outcome = c.push_batch(&mut batch, 0);
+        if matches!(outcome, PushOutcome::Done) {
+            assert!(matches!(c.flush(), PushOutcome::Done));
+        }
+        let rows = rows_as_strings(drain_rows(&mut rxs[0]));
+        drop(batch);
+        drop(c);
+        let ack = ack_rx.try_recv().expect("batch resolved").status;
+        run = Some((outcome, rows, ack));
+    });
+    let (outcome, rows, ack) = run.unwrap();
+    EnrichRun {
+        outcome,
+        rows,
+        rendered,
+        ack,
+    }
+}
+
+/// The value of an operator family on `component` under pipeline `p`.
+fn op_metric(r: &EnrichRun, name: &str, component: &str, extra: &[(&str, &str)]) -> Option<f64> {
+    let mut labels = vec![("pipeline", "p"), ("component", component)];
+    labels.extend_from_slice(extra);
+    spate_test::metric_value(&r.rendered, name, &labels)
+}
+
+#[test]
+fn a_user_stage_error_under_skip_drops_the_record_and_counts_it() {
+    let probe = EnrichProbe::default();
+    let r = run_enrich(&probe, ErrorPolicy::Skip, &["a:eu", "b:xx", "c:us"]);
+    assert!(matches!(r.outcome, PushOutcome::Done), "{:?}", r.outcome);
+    assert_eq!(r.rows, ["a@Europe@0", "c@Americas@2"]);
+    assert_eq!(r.ack, AckStatus::Delivered);
+    let dropped = [("reason", "skip_policy")];
+    assert_eq!(
+        op_metric(
+            &r,
+            names::OPERATOR_RECORDS_DROPPED_TOTAL,
+            "c.0_enrich",
+            &dropped
+        ),
+        Some(1.0),
+        "{}",
+        r.rendered
+    );
+    let record_level = [("error_type", "record_level")];
+    assert_eq!(
+        op_metric(
+            &r,
+            names::OPERATOR_ERRORS_TOTAL,
+            "c.0_enrich",
+            &record_level
+        ),
+        Some(1.0),
+        "{}",
+        r.rendered
+    );
+}
+
+/// Two errors and an emit for one record count one dropped record and forward
+/// nothing.
+#[test]
+fn a_user_stage_error_ends_the_record() {
+    let probe = EnrichProbe::default();
+    let r = run_enrich(&probe, ErrorPolicy::Skip, &["a:??", "b:eu"]);
+    assert!(matches!(r.outcome, PushOutcome::Done), "{:?}", r.outcome);
+    assert_eq!(r.rows, ["b@Europe@1"]);
+    let dropped = [("reason", "skip_policy")];
+    assert_eq!(
+        op_metric(
+            &r,
+            names::OPERATOR_RECORDS_DROPPED_TOTAL,
+            "c.0_enrich",
+            &dropped
+        ),
+        Some(1.0),
+        "{}",
+        r.rendered
+    );
+    let record_level = [("error_type", "record_level")];
+    assert_eq!(
+        op_metric(
+            &r,
+            names::OPERATOR_ERRORS_TOTAL,
+            "c.0_enrich",
+            &record_level
+        ),
+        Some(1.0),
+        "{}",
+        r.rendered
+    );
+    assert_eq!(
+        op_metric(&r, names::OPERATOR_RECORDS_OUT_TOTAL, "c.0_enrich", &[]),
+        Some(1.0),
+        "{}",
+        r.rendered
+    );
+}
+
+/// A payload emitted before `error` has already gone downstream, so under
+/// Skip it is delivered while the record still counts once as skipped.
+#[test]
+fn a_user_stage_error_after_an_emit_keeps_what_was_emitted() {
+    let probe = EnrichProbe::default();
+    let r = run_enrich(&probe, ErrorPolicy::Skip, &["a:+?", "b:eu"]);
+    assert!(matches!(r.outcome, PushOutcome::Done), "{:?}", r.outcome);
+    assert_eq!(r.rows, ["a@kept@0", "b@Europe@1"]);
+    assert_eq!(r.ack, AckStatus::Delivered);
+    let dropped = [("reason", "skip_policy")];
+    assert_eq!(
+        op_metric(
+            &r,
+            names::OPERATOR_RECORDS_DROPPED_TOTAL,
+            "c.0_enrich",
+            &dropped
+        ),
+        Some(1.0),
+        "{}",
+        r.rendered
+    );
+    assert_eq!(
+        op_metric(&r, names::OPERATOR_RECORDS_OUT_TOTAL, "c.0_enrich", &[]),
+        Some(2.0),
+        "{}",
+        r.rendered
+    );
+}
+
+#[test]
+fn a_user_stage_error_under_fail_stops_the_pipeline() {
+    let probe = EnrichProbe::default();
+    let r = run_enrich(&probe, ErrorPolicy::Fail, &["a:eu", "b:xx", "c:us"]);
+    let PushOutcome::Fatal(f) = &r.outcome else {
+        panic!("expected fatal, got {:?}", r.outcome);
+    };
+    assert_eq!(f.component, "enrich_0");
+    assert_eq!(f.reason, "unknown region code");
+    assert_eq!(r.ack, AckStatus::Failed);
+    let fatal = [("error_type", "fatal")];
+    assert_eq!(
+        op_metric(&r, names::OPERATOR_ERRORS_TOTAL, "c.0_enrich", &fatal),
+        Some(1.0),
+        "{}",
+        r.rendered
+    );
+}
+
+/// `fail` ignores a Skip policy, keeps the first of two reasons, and drops an
+/// emit that follows it.
+#[test]
+fn a_user_stage_fail_is_fatal_under_skip_and_keeps_the_first_reason() {
+    let probe = EnrichProbe::default();
+    let r = run_enrich(&probe, ErrorPolicy::Skip, &["a:eu", "b:!!"]);
+    let PushOutcome::Fatal(f) = &r.outcome else {
+        panic!("expected fatal, got {:?}", r.outcome);
+    };
+    assert_eq!(f.reason, "first");
+    assert_eq!(r.ack, AckStatus::Failed);
+    assert!(
+        !r.rows.iter().any(|row| row.contains("late")),
+        "an emit after fail was forwarded: {:?}",
+        r.rows
+    );
+    let fatal = [("error_type", "fatal")];
+    assert_eq!(
+        op_metric(&r, names::OPERATOR_ERRORS_TOTAL, "c.0_enrich", &fatal),
+        Some(1.0),
+        "{}",
+        r.rendered
+    );
+}
+
+/// Splits each body at `|` into records that keep the payload's key.
+fn split_events<'buf>(e: LogEvent<'buf>, em: &mut Emitter<'_, LogF>) {
+    for body in e.body.split(|&b| b == b'|') {
+        em.emit(LogEvent { key: e.key, body });
+    }
+}
+
+/// `LogDeser → flat_map → Enrich → TaggedEncoder`: one payload carries several
+/// records into the stage.
+fn split_enrich_chain(probe: &EnrichProbe, queues: ShardQueues) -> Box<dyn RunnableChain> {
+    chain(LogDeser)
+        .flat_map::<LogF, _>(split_events)
+        .stage(Enrich::new(probe), ErrorPolicy::Fail)
+        .sink(
+            TaggedEncoder,
+            ToZero,
+            ChunkConfig::default(),
+            queues,
+            Arc::new(InflightBudget::new()),
+        )
+        .build()
+}
+
+#[test]
+fn a_user_stage_that_failed_sees_no_more_records_of_the_payload() {
+    let (queues, mut rxs) = shard_queues(1, 64);
+    let probe = EnrichProbe::default();
+    let mut c = split_enrich_chain(&probe, queues);
+    let bufs = payloads(&["a:eu|!!|us"]);
+    let (mut batch, _rx) = TestBatch::new(&bufs);
+    assert!(matches!(c.push_batch(&mut batch, 0), PushOutcome::Fatal(_)));
+    assert_eq!(
+        probe.pushes(),
+        2,
+        "the record after the fatal reached the stage"
+    );
+    assert!(drain_rows(&mut rxs[0]).is_empty());
+}
+
+/// A user stage and the sink each latch within one payload: the chain reports
+/// the one recorded first and drains both, as for a `try_map`.
+#[test]
+fn a_chain_reports_the_first_fatal_of_a_user_stage_and_the_sink() {
+    fn run(payload: &str) -> String {
+        let (queues, _rxs) = shard_queues(1, 64);
+        let probe = EnrichProbe::default();
+        let mut c = split_enrich_chain(&probe, queues);
+        let bufs = payloads(&[payload]);
+        let (mut batch, _rx) = TestBatch::new(&bufs);
+        let PushOutcome::Fatal(f) = c.push_batch(&mut batch, 0) else {
+            panic!("expected fatal");
+        };
+        drop(batch);
+        // Both slots drained: a clean batch flows.
+        let clean = payloads(&["b:eu"]);
+        let (mut batch, _rx) = TestBatch::new(&clean);
+        assert!(matches!(c.push_batch(&mut batch, 0), PushOutcome::Done));
+        f.reason
+    }
+
+    // The sink latches on the first record, the stage on the second.
+    let sink_first = run("FATALROW:eu|!!");
+    assert!(sink_first.contains("encoder broken"), "{sink_first}");
+    // The stage latches first and swallows the record the sink would refuse.
+    assert_eq!(run("FATALROW:!!|eu"), "first");
+}
+
+/// The stage counts what it saw and emitted, and the stage after it takes the
+/// next index and flushes its own counters.
+#[test]
+fn a_user_stage_counts_records_and_the_next_stage_takes_the_next_index() {
+    let probe = EnrichProbe::default();
+    let r = run_enrich(&probe, ErrorPolicy::Skip, &["a:eu", "b:xx", "c:++"]);
+    assert!(matches!(r.outcome, PushOutcome::Done), "{:?}", r.outcome);
+    assert_eq!(r.rows, ["a@Europe@0", "c@one@2", "c@two@2"]);
+    let typed = [("component_type", "enrich")];
+    assert_eq!(
+        op_metric(&r, names::OPERATOR_RECORDS_IN_TOTAL, "c.0_enrich", &typed),
+        Some(3.0),
+        "{}",
+        r.rendered
+    );
+    assert_eq!(
+        op_metric(&r, names::OPERATOR_RECORDS_OUT_TOTAL, "c.0_enrich", &[]),
+        Some(3.0),
+        "{}",
+        r.rendered
+    );
+    assert_eq!(
+        op_metric(&r, names::OPERATOR_RECORDS_IN_TOTAL, "c.1_map", &[]),
+        Some(3.0),
+        "{}",
+        r.rendered
+    );
+}
+
+/// `on_batch_end` runs for each call that reached the operators: one that
+/// pushed, one with no payload, and one that ended the pipeline. A call the
+/// terminal refused before any payload, and a flush, do not run it.
+#[test]
+fn a_user_stage_batch_end_runs_once_per_call_that_reached_the_operators() {
+    let (queues, mut rxs) = shard_queues(1, 1);
+    let probe = EnrichProbe::default();
+    // Every row seals a chunk, so a second sealed chunk parks.
+    let cfg = ChunkConfig {
+        target_bytes: 1,
+        ..ChunkConfig::default()
+    };
+    let mut c = enrich_chain(&probe, ErrorPolicy::Fail, queues, cfg);
+
+    let first = payloads(&["a:eu"]);
+    let (mut batch, _rx) = TestBatch::new(&first);
+    assert!(matches!(c.push_batch(&mut batch, 0), PushOutcome::Done));
+    assert_eq!(probe.batch_ends(), 1, "a call that pushed");
+
+    let none = payloads(&[]);
+    let (mut batch, _rx) = TestBatch::new(&none);
+    assert!(matches!(c.push_batch(&mut batch, 0), PushOutcome::Done));
+    assert_eq!(probe.batch_ends(), 2, "a call with no payload");
+
+    // The queue still holds the first chunk, so this one parks.
+    let second = payloads(&["b:eu"]);
+    let (mut batch, _rx) = TestBatch::new(&second);
+    let PushOutcome::Blocked { resume_at, .. } = c.push_batch(&mut batch, 0) else {
+        panic!("expected the parked chunk to block");
+    };
+    assert_eq!(probe.batch_ends(), 3, "a call that blocked after a payload");
+    assert!(matches!(
+        c.push_batch(&mut batch, resume_at),
+        PushOutcome::Blocked { .. }
+    ));
+    assert_eq!(probe.batch_ends(), 3, "a call refused before any payload");
+    assert!(matches!(c.flush(), PushOutcome::Blocked { .. }));
+    assert_eq!(probe.batch_ends(), 3, "a flush");
+
+    drain_rows(&mut rxs[0]);
+    assert!(matches!(
+        c.push_batch(&mut batch, resume_at),
+        PushOutcome::Done
+    ));
+    assert_eq!(probe.batch_ends(), 4);
+    drain_rows(&mut rxs[0]);
+
+    let poison = payloads(&["c:xx"]);
+    let (mut batch, _rx) = TestBatch::new(&poison);
+    assert!(matches!(c.push_batch(&mut batch, 0), PushOutcome::Fatal(_)));
+    assert_eq!(probe.batch_ends(), 5, "a call that ended the pipeline");
+}
+
+#[test]
+fn a_user_stage_before_a_blocked_terminal_resumes_without_rerunning() {
+    let (queues, mut rxs) = shard_queues(1, 1);
+    let probe = EnrichProbe::default();
+    let cfg = ChunkConfig {
+        target_bytes: 1,
+        ..ChunkConfig::default()
+    };
+    let mut c = enrich_chain(&probe, ErrorPolicy::Fail, queues, cfg);
+    let bufs = payloads(&["a:eu", "b:us", "c:eu", "d:us"]);
+    let (mut batch, _ack) = TestBatch::new(&bufs);
+
+    let mut rows = Vec::new();
+    let mut from = 0;
+    let mut pushes = 0;
+    loop {
+        pushes += 1;
+        assert!(pushes < 32, "must converge");
+        match c.push_batch(&mut batch, from) {
+            PushOutcome::Done => break,
+            PushOutcome::Blocked { resume_at, .. } => {
+                from = resume_at;
+                rows.extend(drain_rows(&mut rxs[0]));
+            }
+            PushOutcome::Fatal(f) => panic!("unexpected fatal: {f}"),
+        }
+    }
+    while !matches!(c.flush(), PushOutcome::Done) {
+        rows.extend(drain_rows(&mut rxs[0]));
+    }
+    rows.extend(drain_rows(&mut rxs[0]));
+
+    assert_eq!(
+        rows_as_strings(rows),
+        ["a@Europe@0", "b@Americas@1", "c@Europe@2", "d@Americas@3"]
+    );
+    assert_eq!(probe.pushes(), 4, "the stage ran once per record");
+    assert!(pushes > 1, "the scenario must exercise Blocked");
+}
+
+#[test]
+fn a_flush_delivers_rows_parked_behind_a_user_stage() {
+    let (queues, mut rxs) = shard_queues(1, 1);
+    let probe = EnrichProbe::default();
+    let mut c = enrich_chain(&probe, ErrorPolicy::Fail, queues, ChunkConfig::default());
+
+    let bufs = payloads(&["a:eu", "b:us"]);
+    let (mut batch, _rx) = TestBatch::new(&bufs);
+    assert!(matches!(c.push_batch(&mut batch, 0), PushOutcome::Done));
+    assert!(matches!(c.flush(), PushOutcome::Done));
+    let more = payloads(&["c:eu"]);
+    let (mut batch2, _rx2) = TestBatch::new(&more);
+    assert!(matches!(c.push_batch(&mut batch2, 0), PushOutcome::Done));
+    assert!(matches!(c.flush(), PushOutcome::Blocked { .. }));
+    assert_eq!(
+        rows_as_strings(drain_rows(&mut rxs[0])),
+        ["a@Europe@0", "b@Americas@1"]
+    );
+    assert!(matches!(c.flush(), PushOutcome::Done));
+    assert_eq!(rows_as_strings(drain_rows(&mut rxs[0])), ["c@Europe@0"]);
+}
+
+/// A terminal returning the scripted flows in order, then `Continue`.
+struct ScriptedTerm {
+    flows: std::collections::VecDeque<Flow>,
+    rows: usize,
+}
+
+impl<'b> Collector<Tagged<'b>> for ScriptedTerm {
+    fn push(&mut self, _rec: Record<Tagged<'b>>) -> Flow {
+        self.rows += 1;
+        self.flows.pop_front().unwrap_or(Flow::Continue)
+    }
+}
+
+/// A stage that ignores what its emits return still reports the first
+/// `Blocked` of the record.
+#[test]
+fn a_user_stage_reports_the_first_blocked_of_a_record() {
+    let probe = EnrichProbe::default();
+    let mut stage = UserStage {
+        stage: Enrich::new(&probe),
+        next: ScriptedTerm {
+            flows: [Flow::Blocked, Flow::Continue].into(),
+            rows: 0,
+        },
+        policy: ErrorPolicy::Fail,
+        component: Arc::from("enrich_0"),
+        meter: super::chain::OpMeterSlot::default(),
+        fatal: super::chain::FatalSlot::default(),
+    };
+    let (ack, _rx) = AckRef::test_pair();
+    let flow = stage.push(Record {
+        payload: LogEvent {
+            key: "a",
+            body: b"++",
+        },
+        meta: RawPayload::new(b"", PartitionId(0), 0, 0).meta(),
+        ack,
+    });
+    assert_eq!(stage.next.rows, 2);
+    assert_eq!(flow, Flow::Blocked);
+}
+
+/// Each chain a factory makes has its own fatal slot: one stopping leaves the
+/// other running.
+#[test]
+fn chains_from_one_factory_keep_their_own_user_stage_fatal() {
+    let (queues, mut rxs) = shard_queues(1, 64);
+    let probe = EnrichProbe::default();
+    let factory = chain(LogDeser)
+        .stage(Enrich::new(&probe), ErrorPolicy::Fail)
+        .sink(
+            TaggedEncoder,
+            ToZero,
+            ChunkConfig::default(),
+            queues,
+            Arc::new(InflightBudget::new()),
+        )
+        .build_factory();
+    let mut one = factory.make();
+    let mut two = factory.make();
+
+    let poison = payloads(&["a:xx"]);
+    let (mut batch, _rx) = TestBatch::new(&poison);
+    assert!(matches!(
+        one.push_batch(&mut batch, 0),
+        PushOutcome::Fatal(_)
+    ));
+
+    let clean = payloads(&["b:eu"]);
+    let (mut batch, _rx) = TestBatch::new(&clean);
+    assert!(matches!(two.push_batch(&mut batch, 0), PushOutcome::Done));
+    assert!(matches!(two.flush(), PushOutcome::Done));
+    assert_eq!(rows_as_strings(drain_rows(&mut rxs[0])), ["b@Europe@0"]);
+}
+
+/// Records `StageOutput`'s `Debug` before and after it reports an error.
+#[derive(Clone, Default)]
+struct ShowOutput(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl Stage for ShowOutput {
+    const COMPONENT_TYPE: &'static str = "show";
+    type In = Owned<Vec<u8>>;
+    type Out = Owned<Vec<u8>>;
+
+    fn push<'buf, N>(&mut self, _payload: Vec<u8>, out: &mut StageOutput<'_, N>)
+    where
+        N: Collector<Vec<u8>>,
+    {
+        let mut shown = self.0.lock().expect("unpoisoned");
+        shown.push(format!("{out:?}"));
+        out.error("unwanted");
+        shown.push(format!("{out:?}"));
+    }
+}
+
+#[test]
+fn a_stage_output_debug_shows_whether_the_record_ended() {
+    let show = ShowOutput::default();
+    let (queues, _rxs) = shard_queues(1, 64);
+    let mut c = chain_owned(OwnedPassthrough)
+        .stage(show.clone(), ErrorPolicy::Skip)
+        .sink(
+            VecEncoder,
+            KeyHashRouter,
+            ChunkConfig::default(),
+            queues,
+            Arc::new(InflightBudget::new()),
+        )
+        .build();
+    let bufs = payloads(&["x"]);
+    let (mut batch, _rx) = TestBatch::new(&bufs);
+    assert!(matches!(c.push_batch(&mut batch, 0), PushOutcome::Done));
+
+    let shown = show.0.lock().expect("unpoisoned");
+    assert_eq!(shown.len(), 2);
+    assert!(shown[0].starts_with("StageOutput {"), "{}", shown[0]);
+    assert!(shown[0].contains("ended: false"), "{}", shown[0]);
+    assert!(shown[1].contains("ended: true"), "{}", shown[1]);
 }

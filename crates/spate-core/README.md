@@ -12,8 +12,8 @@ crate at its root.
   borrow the source's buffers, its metadata, and a clone of its source batch's
   `AckRef`. The batch resolves when the last clone drops.
 - **Operator chains.** `ChainBuilder` composes `map`, `filter`, `try_map` and
-  `flat_map` stages that compile to one loop per chain. A fallible stage takes a
-  Skip or Fail `ErrorPolicy`.
+  `flat_map` stages, and `Stage` types added with `stage`, into one loop per
+  chain. A fallible stage takes a Skip or Fail `ErrorPolicy`.
 - **Source, sink and format contracts.** The traits a connector implements,
   listed under [Writing a connector](#writing-a-connector).
 - **Work feed.** `Feed` carries work units to a source that reads its work from

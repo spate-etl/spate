@@ -4,4 +4,4 @@
 
 A source, sink, feed or deserializer whose `component_type` begins with a reserved root, such as `queue_reader`, receives no `Meter` from the runtime and logs a warning that names the root. Its framework stage metrics are unaffected. In previous versions it received a `Meter`, and its families rendered under the framework's `spate_<root>_*` names.
 
-A `Meter` the runtime hands a component needs no change. A namespace built by hand drops its role segment, and its families render under that namespace: `with_namespace("kafka_feed")` becomes `with_namespace("kafka")`, and a family renders as `spate_kafka_*`. A test or a manually assembled sink writer therefore no longer reproduces the runtime's role-scoped names.
+A `Meter` the runtime hands a component needs no change. A namespace built by hand drops its role segment, and its families render under that namespace: `with_namespace("kafka_feed")` becomes `with_namespace("kafka")`, and a family renders as `spate_kafka_*`. A test therefore no longer reproduces the runtime's role-scoped names.

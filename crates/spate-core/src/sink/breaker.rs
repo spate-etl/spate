@@ -97,8 +97,8 @@ impl BreakerSet {
     ) -> Self {
         assert!(replicas > 0, "a shard needs at least one replica");
         // `BreakerSection::validate` rejects this, and the builder runs it when
-        // it installs a sink. A pool spawned directly with `SinkPool::spawn`
-        // skips it; this clamp covers that path.
+        // it installs a sink. A pool spawned directly with `SinkPool::spawn`,
+        // as the crate's tests do, skips it; this clamp covers that path.
         //
         // `half_open_probes: 0` wedges the replica shut. The open→half-open
         // promotion admits its first probe unconditionally, and once that slot

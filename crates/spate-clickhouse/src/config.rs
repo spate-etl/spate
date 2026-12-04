@@ -884,9 +884,7 @@ impl ClickHouseSink {
     /// Under `lz4` or `zstd` the writer sends only blocks this codec made, and
     /// fails `Fatal` on any other frame. [`SinkBundle::into_parts`] attaches
     /// it as `SinkParts::frame_codec`, and the pipeline builder hands it to
-    /// every chain. A manually assembled pipeline passes it to
-    /// `ShardQueues::with_frame_codec` before the queues reach any chain. A
-    /// caller of [`ClickHouseWriter`]'s `write_batch` outside a pipeline codes
+    /// every chain. A caller of [`ClickHouseWriter`]'s `write_batch` outside a pipeline codes
     /// each frame with it first. Take it before `into_parts` consumes the
     /// sink.
     #[must_use]
@@ -896,8 +894,7 @@ impl ClickHouseSink {
 
     /// A readiness probe over every replica of every shard, using the
     /// sink's independent probe client set (never the insert clients).
-    /// This is the probe [`SinkBundle::into_parts`] attaches; manual
-    /// assemblies hand it to `SinkRuntime.probe` directly.
+    /// This is the probe [`SinkBundle::into_parts`] attaches.
     pub fn probe_fn(&self) -> SinkProbeFn {
         endpoint_probe(self.writer.clone(), Arc::clone(&self.probe_endpoints))
     }

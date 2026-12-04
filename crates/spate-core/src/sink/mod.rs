@@ -38,8 +38,9 @@ pub use config::{
     BatchSection, BreakerSection, BreakerSectionError, InflightSection, QueueSection, RetrySection,
     RetrySectionError, SinkPoolConfig, SinkPoolConfigError,
 };
-pub use failures::SinkFailures;
-pub use pool::{DrainReport, SinkPool};
+pub(crate) use failures::SinkFailures;
+pub use pool::DrainReport;
+pub(crate) use pool::SinkPool;
 #[cfg(all(test, not(loom)))]
 pub(crate) use queue::test_chunk;
 pub use queue::{ChunkSendError, ShardQueues, shard_queues};
@@ -47,7 +48,7 @@ pub use queue::{ChunkSendError, ShardQueues, shard_queues};
 /// Boxed sink drain hook: budget in, report out. Produced by sink
 /// assemblies (wrapping [`SinkPool::drain`]), consumed once at shutdown by
 /// the pipeline runtime.
-pub type SinkDrainFn = Box<
+pub(crate) type SinkDrainFn = Box<
     dyn FnOnce(std::time::Duration) -> std::pin::Pin<Box<dyn Future<Output = DrainReport> + Send>>
         + Send,
 >;

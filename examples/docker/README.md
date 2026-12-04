@@ -45,9 +45,7 @@ The admin server (`admin.listen`, default `:9090`) serves:
   `Pipeline::readiness_input` is met. A 503 names each condition it waits
   on. Wire this to `readinessProbe`.
 - `GET /healthz` — 200 while the pipeline is being built, when the builder
-  binds the server. A pipeline assembled by hand binds it inside `run`
-  instead. Once the pipeline
-  threads start, 200 while every thread's poll loop beats and no checkpoint
+  binds the server. Once the pipeline threads start, 200 while every thread's poll loop beats and no checkpoint
   watermark has stalled behind a failed batch for over 5 minutes while data
   flows. Wire this to `livenessProbe`; a wedged pipeline restarts instead of
   idling.

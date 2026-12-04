@@ -73,12 +73,7 @@ config edits trigger a rollout.
 ## Probes and the admin server
 
 The admin server binds `admin.listen` (default `0.0.0.0:9090`) when the pipeline
-is built, before any connector is built. A pipeline assembled by hand with
-`PipelineRuntime::new` is the exception: its server binds inside `run`, once the
-pipeline threads start, so nothing answers the probes during work done before
-`run`
-([Manual assembly](../03-guides/manual-assembly.mdx#what-only-the-builder-does)).
-The server serves:
+is built, before any connector is built. The server serves:
 
 - `GET /readyz` — 200 once the source has received an assignment (lanes are
   live), the sink's replicas answer connectivity probes, and every condition the

@@ -123,7 +123,7 @@ When a required part reads what an earlier step installed, a staged builder take
 
 **Why:** a reader then knows from the name what comes back, and a role cannot be built without a part it needs.
 
-**Follow:** `PipelineRuntime::with_feed` in [`crates/spate-core/src/pipeline/runtime.rs`](repo:crates/spate-core/src/pipeline/runtime.rs).
+**Follow:** `Pipeline::with_feed` in [`crates/spate-core/src/pipeline/builder.rs`](repo:crates/spate-core/src/pipeline/builder.rs).
 
 **Checked by:** review.
 

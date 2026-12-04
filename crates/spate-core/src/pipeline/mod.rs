@@ -37,8 +37,8 @@ mod controller;
 pub(crate) mod driver;
 mod runtime;
 
-pub use builder::{BuildError, ChainCtx, Pipeline, PipelineError, ResolvedSink, SinkOptions};
-pub use runtime::{PipelineRuntime, RuntimeOptions, ShutdownHandle, StartError, metrics_settings};
+pub use builder::{BuildError, ChainCtx, Pipeline, PipelineError, SinkOptions};
+pub use runtime::{PipelineRuntime, RuntimeOptions, ShutdownHandle, StartError};
 
 use crate::error::FatalError;
 use crate::record::PartitionId;
@@ -118,17 +118,17 @@ pub(crate) enum DriverEvent {
     Fatal { thread: usize, error: FatalError },
 }
 
-/// What the sink reported when draining at shutdown. This is the sink
-/// layer's [`DrainReport`], re-exported so
-/// assemblies hand `SinkPool::drain`'s result straight through.
+/// What the sink reported when draining at shutdown, as
+/// [`ExitReport::sink_drain`] carries it. This is the sink layer's
+/// [`DrainReport`], re-exported here.
 pub use crate::sink::DrainReport;
 
 /// The sink half the runtime drives: the shared shard-queue handle plus a
 /// drain hook invoked once at shutdown with the remaining drain budget.
 ///
-/// Built by the sink layer (`SinkPool`) or by tests; the runtime does not
-/// see worker internals.
-pub struct SinkRuntime {
+/// Built by the builder or by tests; the runtime does not see worker
+/// internals.
+pub(crate) struct SinkRuntime {
     /// Sending side of the per-shard chunk queues, one entry per installed
     /// sink (the runtime only uses capacity introspection for the
     /// backpressure resume gate; the chain's terminal stage holds clones).
@@ -138,8 +138,7 @@ pub struct SinkRuntime {
     /// acknowledgments of anything abandoned, and report. For multi-sink
     /// pipelines this is the composed hook that drains every sink.
     pub drain: SinkDrainFn,
-    /// Optional connectivity probe (e.g. `SinkPool::probe_all`). The
-    /// runtime probes at startup and then periodically, driving the
+    /// Optional connectivity probe. The runtime probes at startup and then periodically, driving the
     /// sinks-connected half of `/readyz`. Without a probe the flag is set
     /// unconditionally.
     pub probe: Option<SinkProbeFn>,
@@ -157,9 +156,8 @@ impl std::fmt::Debug for SinkRuntime {
     }
 }
 
-/// Boxed sink drain hook, defined next to the sink layer that produces it
-/// and re-exported here where the runtime consumes it.
-pub use crate::sink::{SinkDrainFn, SinkProbeFn};
+pub(crate) use crate::sink::SinkDrainFn;
+pub use crate::sink::SinkProbeFn;
 
 /// Terminal state of a pipeline run.
 #[derive(Clone, Debug, PartialEq, Eq)]

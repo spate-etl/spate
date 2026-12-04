@@ -75,8 +75,8 @@ impl SplitTarget {
         }
     }
 
-    /// Set this branch's terminal-stage chunking, the manual-assembly
-    /// counterpart to the per-sink YAML `chunk:` block.
+    /// Set this branch's terminal-stage chunking, the counterpart in code to
+    /// the per-sink YAML `chunk:` block.
     #[must_use]
     pub fn with_chunk(mut self, chunk: ChunkConfig) -> Self {
         self.chunk = chunk;

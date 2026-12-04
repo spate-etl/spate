@@ -8,26 +8,6 @@
 //! (`kafka_avro_to_clickhouse.yaml`) carries all tuning; point `SPATE_CONFIG`
 //! elsewhere to reconfigure without recompiling.
 //!
-//! # What the builder desugars to
-//!
-//! Every step is a thin composition of public primitives, and an assembly can
-//! drop down to them at any point, apart from the admin server answering
-//! before `run` (see the `spate::pipeline::Pipeline` module docs for the full
-//! mapping):
-//!
-//! - `Pipeline::from_path` — `telemetry::init` → `metrics::install`
-//!   (the exporter is installed before any handle exists) →
-//!   the `spate-io` tokio runtime → `InflightBudget::new`.
-//! - `.sink(sink)` — `SinkBundle::into_parts` → `SinkPoolConfig::validate`
-//!   → `shard_queues` → `ShardQueues::with_frame_codec` when the parts carry
-//!   a codec →
-//!   per-shard `SinkShardMetrics` → `SinkPool::spawn` → drain + probe
-//!   wiring (the probe uses its own client set).
-//! - `.chains(..)` — the per-thread chain factory, with queues/budget/name
-//!   delivered through [`ChainCtx`].
-//! - `.run(source)` — `PipelineRuntime::new(...).run()`, reusing the
-//!   builder's I/O runtime.
-//!
 //! # Run it
 //!
 //! Needs Kafka, a Confluent-compatible schema registry, and ClickHouse

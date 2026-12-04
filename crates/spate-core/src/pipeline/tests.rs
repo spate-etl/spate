@@ -17,7 +17,7 @@ use crate::framing::FramingContract;
 use crate::metrics::names;
 use crate::ops::tests::VecEncoder;
 use crate::ops::{PushOutcome, RunnableChain};
-use crate::pipeline::runtime::{PipelineRuntime, default_thread_count};
+use crate::pipeline::runtime::{PipelineRuntime, default_thread_count, metrics_settings};
 use crate::record::PartitionId;
 use crate::sink::shard_queues;
 use crate::source::{LaneId, Source, SourceCtx, SourceEvent};
@@ -3300,7 +3300,7 @@ fn each_chain_is_asked_about_the_source_contract() {
 fn a_chain_built_by_run_records_through_the_recorder_run_installs() {
     let mut cfg = test_config(1);
     cfg.metrics.exporter = crate::config::MetricsExporter::Prometheus;
-    let settings = super::runtime::metrics_settings(&cfg);
+    let settings = metrics_settings(&cfg);
     let pipeline_name = cfg.pipeline.name.clone();
     let chain_name = pipeline_name.clone();
     let h = start_chains(
@@ -3636,7 +3636,7 @@ fn the_runtime_counts_the_calls_its_source_makes_through_the_feed() {
     cfg.metrics.exporter = crate::config::MetricsExporter::Prometheus;
     cfg.feed = feed_section("memory: {}");
     let pipeline_name = cfg.pipeline.name.clone();
-    let settings = crate::pipeline::metrics_settings(&cfg);
+    let settings = metrics_settings(&cfg);
 
     // One unit dead-lettered and one waiting, through calls the runtime does
     // not see.
@@ -3899,7 +3899,7 @@ fn a_feed_backend_receives_a_meter_scoped_to_the_feed_role() {
     cfg.metrics.exporter = crate::config::MetricsExporter::Prometheus;
     cfg.feed = feed_section("probe: {}");
     let pipeline_name = cfg.pipeline.name.clone();
-    let settings = crate::pipeline::metrics_settings(&cfg);
+    let settings = metrics_settings(&cfg);
 
     let source_had_feed = Arc::new(Mutex::new(None));
     let noted = Arc::clone(&source_had_feed);
@@ -4071,7 +4071,7 @@ fn a_source_receives_a_meter_scoped_to_the_source_role() {
     let mut cfg = test_config(1);
     cfg.metrics.exporter = crate::config::MetricsExporter::Prometheus;
     let pipeline_name = cfg.pipeline.name.clone();
-    let settings = crate::pipeline::metrics_settings(&cfg);
+    let settings = metrics_settings(&cfg);
     let h = start_prepared(
         cfg,
         test_options(),
@@ -8313,7 +8313,7 @@ fn a_run_arms_the_health_state_the_builder_started() {
         .enable_all()
         .build()
         .unwrap();
-    let metrics = super::runtime::install_or_reuse(&super::metrics_settings(&cfg)).unwrap();
+    let metrics = super::runtime::install_or_reuse(&metrics_settings(&cfg)).unwrap();
     let assembled = super::runtime::Assembled {
         health: Arc::clone(&health),
         admin: None,

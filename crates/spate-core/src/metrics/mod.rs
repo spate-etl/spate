@@ -44,7 +44,7 @@
 //! # Hot-path discipline
 //!
 //! All handles are pre-registered at pipeline build time via the structs in
-//! this module ([`SourceMetrics`], [`SinkShardMetrics`], ...). The record
+//! this module ([`SourceMetrics`], [`CheckpointMetrics`], ...). The record
 //! loop only ever touches resolved `Counter`/`Gauge`/`Histogram` handles,
 //! and methods take per-batch aggregates.
 //!
@@ -90,7 +90,7 @@ pub use pipeline::{PipelineMetrics, PipelineState};
 // The runtime owns the only instance and the sampler that feeds it.
 pub(crate) use pipeline::{IoBusySampler, IoRuntimeMetrics, busy_reading as io_busy_reading};
 pub use queue::QueueMetrics;
-pub use sink::{BackoffGuard, FlushReason, SinkShardMetrics};
+pub(crate) use sink::{FlushReason, SinkShardMetrics};
 // Labels a family the sink worker alone observes; no connector can produce a
 // write attempt of its own, so this stays crate-internal like `MetricRole`.
 pub(crate) use sink::AttemptOutcome;
@@ -333,7 +333,7 @@ static INSTALLED_SETTINGS: std::sync::OnceLock<MetricsSettings> = std::sync::Onc
 /// return the handle the admin server renders from.
 ///
 /// **Call this before constructing any metric handle structs**
-/// ([`SinkShardMetrics`] and friends).
+/// ([`SourceMetrics`] and friends).
 /// Handles bind to the recorder present at construction, and handles built
 /// earlier record into the void. A later [`Exporter::Prometheus`] call
 /// returns the handle from the first one, with a warning when the requested

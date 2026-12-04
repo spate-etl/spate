@@ -484,8 +484,8 @@ Configured on the exporter, by name suffix or full name:
   retry.max`, **not** at `retry.max`: jitter only ever shortens a delay, so at
   the ceiling the published step is spread over `[(1 - jitter) * max, max]`
   and an `== retry.max` rule never fires. With a patient policy
-  (`max_attempts: 0` and a `retry.max` over 5m, the combination
-  `SinkPool::spawn` warns about at startup) this is the *only* live signal:
+  (`max_attempts: 0` and a `retry.max` over 5m, the combination the sink
+  warns about at startup) this is the *only* live signal:
   `spate_sink_retries_total` goes flat because it moves on attempts,
   `spate_sink_inflight_batches` stays pinned, and `spate_sink_shard_healthy` can
   read `1` throughout *as long as no replica's breaker opens*, because a batch

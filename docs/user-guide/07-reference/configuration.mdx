@@ -197,15 +197,6 @@ runs, naming the sink and the key. A bound that compares two fields, such as
 file block alone does not hold the base's other fields.
 They rule out the nonsensical, not the aggressive; `initial: 1ns` passes.
 
-A pool spawned directly with `SinkPool::spawn` skips the check. On that path
-the breaker still floors `half_open_probes` at 1 and caps `open_for` at a year,
-a `batch.linger` over a year seals at a year, a zero `batch.max_rows` or
-`batch.max_bytes` seals every chunk as its own batch, a
-`breaker.failure_threshold` of `0` opens on the first failure, an
-`inflight.max_per_shard` out of range panics at spawn, and a zero retry delay
-retries without sleeping. A zero `breaker.open_for` ends a failed replica's
-quarantine at once, and the replica takes a probe write on its next turn.
-
 There is **no upper bound on `retry.max`**, because a sink fronting an
 expensive or rate-limited destination may want a very patient
 policy. But `max_attempts: 0` (unbounded) together with a `retry.max` over five

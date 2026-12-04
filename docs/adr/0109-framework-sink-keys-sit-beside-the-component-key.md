@@ -1,5 +1,5 @@
 ---
-description: "The framework's sink keys sit beside the component key in a sink section, and a connector's base pool is overlaid by YAML or replaced from code."
+description: "Framework sink keys sit beside the component key, and a connector's base pool is overlaid by YAML or replaced from code. ADR-0119 narrows it."
 ---
 
 # ADR-0109 — The framework's sink keys sit beside the component key, over a connector's base pool
@@ -7,7 +7,9 @@ description: "The framework's sink keys sit beside the component key in a sink s
 - **Status:** accepted
 - **Date:** 2026-11-23
 - **Supersedes:** —
-- **Superseded by:** —
+- **Superseded by:**
+  [ADR-0119](0119-the-builder-is-the-only-public-assembly-path.md), for
+  `SinkOptions::resolve` being public
 
 ## Context and problem statement
 

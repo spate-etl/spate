@@ -113,7 +113,7 @@ pub struct BatchSection {
     /// bounding latency at low throughput.
     ///
     /// At most a year ([`LONGEST_DEADLINE`]); [`SinkPoolConfig::validate`]
-    /// rejects more, and a pool spawned without it seals at a year.
+    /// rejects more.
     #[serde(with = "humantime_serde")]
     pub linger: Duration,
 }
@@ -138,8 +138,7 @@ pub struct InflightSection {
     /// consuming its queue, which fills and surfaces as backpressure.
     ///
     /// Must be at least 1 and at most tokio's [`Semaphore::MAX_PERMITS`];
-    /// [`SinkPoolConfig::validate`] rejects anything else, and
-    /// [`SinkPool::spawn`](super::SinkPool::spawn) panics on it.
+    /// [`SinkPoolConfig::validate`] rejects anything else.
     pub max_per_shard: usize,
 }
 
@@ -305,24 +304,20 @@ impl RetrySection {
 pub struct BreakerSection {
     /// Consecutive failures that open the breaker, quarantining that endpoint.
     ///
-    /// Must be at least 1; [`validate`](Self::validate) rejects `0`. At the
-    /// point of use `0` opens on the first failure, the same as `1`, so the
-    /// rule catches a value no operator means.
+    /// Must be at least 1; [`validate`](Self::validate) rejects `0`.
     pub failure_threshold: u32,
     /// How long an open breaker rejects a replica before probing again.
     ///
     /// Also bounds how long a batch parked behind a fully-probing shard waits
     /// before re-checking of its own accord (clamped to `[100ms, 30s]`).
-    /// At most [`MAX_OPEN_FOR`](Self::MAX_OPEN_FOR); a breaker built without
-    /// [`validate`](Self::validate) re-probes after a year.
+    /// At most [`MAX_OPEN_FOR`](Self::MAX_OPEN_FOR);
+    /// [`validate`](Self::validate) rejects more.
     #[serde(with = "humantime_serde")]
     pub open_for: Duration,
     /// Concurrent probe writes allowed while half-open.
     ///
     /// Must be at least 1; [`validate`](Self::validate) rejects `0`, which
-    /// taken literally would mean the replica never recovers. The breaker also
-    /// floors it at 1 at the point of use, so a config built programmatically
-    /// rather than loaded cannot wedge a replica either.
+    /// taken literally would mean the replica never recovers.
     pub half_open_probes: u32,
 }
 

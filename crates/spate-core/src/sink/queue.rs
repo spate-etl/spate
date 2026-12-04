@@ -34,8 +34,7 @@ impl ShardQueues {
     /// queues, or on a clone made afterwards, codes each chunk it seals with
     /// its own instance from `codec`. Call it before handing the queues to
     /// chains. The builder does this from
-    /// [`SinkParts::frame_codec`](crate::sink::SinkParts::frame_codec); a
-    /// manual assembly does it itself.
+    /// [`SinkParts::frame_codec`](crate::sink::SinkParts::frame_codec).
     #[must_use]
     pub fn with_frame_codec(mut self, codec: FrameCodecFactory) -> Self {
         self.codec = Some(codec);

@@ -177,10 +177,11 @@ pub enum StartError {
     #[error(transparent)]
     Metrics(#[from] MetricsError),
     /// The admin server could not take its address. Set `admin.listen` to a
-    /// free address, or to `none` for a pipeline that needs no server. Only
-    /// a manually assembled runtime binds in `run`; the builder binds in
-    /// [`Pipeline::from_config`](super::Pipeline::from_config) and fails
-    /// with [`BuildError::AdminBind`](super::BuildError::AdminBind) there.
+    /// free address, or to `none` for a pipeline that needs no server.
+    /// [`Pipeline::from_config`](super::Pipeline::from_config) binds the
+    /// address and fails with
+    /// [`BuildError::AdminBind`](super::BuildError::AdminBind) instead, so
+    /// a runtime from the builder does not return this.
     #[error("admin.listen: cannot bind {addr}: {source}")]
     AdminBind {
         /// The address `admin.listen` asked for.
@@ -194,11 +195,8 @@ pub enum StartError {
     Io(#[from] std::io::Error),
 }
 
-/// One pipeline process: source, per-thread chains, and a sink.
-///
-/// The caller creates the shared [`InflightBudget`] first and wires it into
-/// the chain terminals (which `add` on enqueue) and the sink workers (which
-/// `sub` on durable write or abandonment) before handing everything here.
+/// One pipeline process: source, per-thread chains, and a sink, built by
+/// [`Pipeline::into_runtime`](super::Pipeline::into_runtime).
 pub struct PipelineRuntime<S: Source> {
     config: PipelineConfig,
     source: S,
@@ -237,7 +235,7 @@ impl<S: Source> std::fmt::Debug for PipelineRuntime<S> {
 impl<S: Source + 'static> PipelineRuntime<S> {
     /// Assemble a runtime. `chains` builds one erased chain per pipeline
     /// thread (thread index in).
-    pub fn new(
+    pub(crate) fn new(
         config: PipelineConfig,
         source: S,
         chains: impl FnMut(usize) -> Box<dyn RunnableChain> + Send + 'static,
@@ -284,20 +282,16 @@ impl<S: Source + 'static> PipelineRuntime<S> {
 
     /// Override runtime options (returns `self` for chaining).
     #[must_use]
-    pub fn with_options(mut self, options: RuntimeOptions) -> Self {
+    pub(crate) fn with_options(mut self, options: RuntimeOptions) -> Self {
         self.options = options;
         self
     }
 
-    /// Use a caller-owned tokio runtime as the I/O runtime instead of
-    /// building one inside [`run`](Self::run). For assemblies whose
-    /// connectors needed a handle before the runtime existed (sink workers
-    /// spawned at construction, schema-registry fetchers, async pre-flight
-    /// validation). `run` shuts it down as it does the internally built one,
-    /// once the source and the feed have closed; connector tasks spawned on it
-    /// earlier keep running until then. A close that outlasts `run`'s grace
-    /// keeps the runtime past `run`'s return. Without this, assemblies end up running a second runtime,
-    /// doubling `pipeline.io_threads`.
+    /// Use the builder's tokio runtime as the I/O runtime instead of
+    /// building one inside [`run`](Self::run). `run` shuts it down as it does
+    /// the internally built one, once the source and the feed have closed;
+    /// connector tasks spawned on it earlier keep running until then. A close
+    /// that outlasts `run`'s grace keeps the runtime past `run`'s return.
     ///
     /// The runtime must be multi-thread, built with
     /// [`tokio::runtime::Builder::new_multi_thread`]. `run` waits on the
@@ -306,7 +300,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
     /// stall while records flow. `run` returns [`StartError::Config`] for a
     /// current-thread runtime.
     #[must_use]
-    pub fn with_io_runtime(mut self, io: tokio::runtime::Runtime) -> Self {
+    pub(crate) fn with_io_runtime(mut self, io: tokio::runtime::Runtime) -> Self {
         self.io = Some(io);
         self
     }
@@ -315,7 +309,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
     /// section to name; see [`Pipeline::with_feed`](super::Pipeline::with_feed) for
     /// the rules `run` checks.
     #[must_use]
-    pub fn with_feed(mut self, feed: Arc<dyn Feed>) -> Self {
+    pub(crate) fn with_feed(mut self, feed: Arc<dyn Feed>) -> Self {
         self.feed = Some((feed, FeedOrigin::Given));
         self
     }
@@ -325,7 +319,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
     /// [`Pipeline::with_seeded_feed`](super::Pipeline::with_seeded_feed) for what the
     /// source may then assume.
     #[must_use]
-    pub fn with_seeded_feed(mut self, feed: Arc<dyn Feed>) -> Self {
+    pub(crate) fn with_seeded_feed(mut self, feed: Arc<dyn Feed>) -> Self {
         self.feed = Some((feed, FeedOrigin::Seeded));
         self
     }
@@ -604,10 +598,10 @@ impl<S: Source + 'static> PipelineRuntime<S> {
             ),
         };
 
-        // I/O runtime: sink workers (spawned by the caller-built SinkPool
-        // onto this runtime via its own handle), admin server, upkeep,
-        // signals, the feed's tasks. A caller-owned runtime
-        // (`with_io_runtime`) is adopted instead of built; either way it shuts
+        // I/O runtime: sink workers (spawned by the builder's SinkPool onto
+        // this runtime via its own handle), admin server, upkeep, signals,
+        // the feed's tasks. The builder's runtime (`with_io_runtime`) is
+        // adopted instead of built; either way it shuts
         // down after the source and the feed drop, on the teardown thread once
         // the controller has started.
         let io = match self.io.take() {
@@ -619,7 +613,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                 .build()?,
         };
 
-        // The controller thread, and under manual assembly the admin bind and
+        // The controller thread, and without `Assembled` the admin bind and
         // upkeep, start *after* the driver threads (below) so a failure in any
         // of them can stop the already-running drivers instead of leaking them.
 
@@ -764,7 +758,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
         // thread dies (the originals are moved into the controller below).
         let control_txs_for_stop = control_txs.clone();
 
-        // Under manual assembly the admin server binds now that the drivers
+        // Without `Assembled` the admin server binds now that the drivers
         // are live, so a bind failure stops them instead of leaking them.
         let (admin, upkeep_task) = match self.assembled.take() {
             Some(Assembled { admin, upkeep, .. }) => (admin, upkeep),
@@ -1253,15 +1247,8 @@ pub(crate) fn start_upkeep(
 }
 
 /// The [`MetricsSettings`] a pipeline configuration maps to.
-///
-/// Assemblies that pre-register metric handles (sink shard metrics, custom
-/// metrics) should call
-/// [`metrics::install`](crate::metrics::install)`(&metrics_settings(&config))`
-/// **before** constructing them; the runtime's own install then reuses the
-/// exporter. Handles built before any install bind to the no-op recorder
-/// and render nothing.
 #[must_use]
-pub fn metrics_settings(config: &PipelineConfig) -> MetricsSettings {
+pub(crate) fn metrics_settings(config: &PipelineConfig) -> MetricsSettings {
     MetricsSettings {
         exporter: match config.metrics.exporter {
             MetricsExporter::Prometheus => Exporter::Prometheus,

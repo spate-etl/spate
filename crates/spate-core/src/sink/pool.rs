@@ -6,7 +6,6 @@ use super::{EncodedChunk, ShardWriter, SinkFailures};
 use crate::backpressure::InflightBudget;
 use crate::clock::deadline_after;
 use crate::clock::tokio::{SharedClock, SystemClock, before};
-use crate::error::SinkError;
 use crate::metrics::SinkShardMetrics;
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,21 +22,23 @@ pub struct DrainReport {
     pub abandoned: u64,
 }
 
-/// Shard workers plus the handles to probe and drain them.
+/// Shard workers plus the handles to drain them.
 ///
 /// Construction wiring: build the queues with
 /// [`shard_queues`](super::shard_queues), hand the
 /// [`ShardQueues`](super::ShardQueues) (senders) to the pipeline threads'
 /// terminal stages, and the receivers to [`SinkPool::spawn`].
 #[derive(Debug)]
-pub struct SinkPool<W: ShardWriter> {
-    writer: Arc<W>,
-    endpoints: Vec<Arc<Vec<W::Endpoint>>>,
+pub(crate) struct SinkPool {
     workers: Vec<JoinHandle<WorkerReport>>,
     drain_tx: watch::Sender<Option<Instant>>,
     metrics: Vec<Arc<SinkShardMetrics>>,
     /// The clock every deadline in the pool and its workers runs on.
     clock: SharedClock,
+    /// The writer and its endpoints, held so they drop after `drain` joins
+    /// every worker, where a slow client shutdown cannot cost a shard its
+    /// count.
+    held: Box<dyn std::any::Any + Send + Sync>,
 }
 
 /// How long past the drain deadline a shard worker gets before `drain` gives
@@ -63,7 +64,7 @@ pub struct SinkPool<W: ShardWriter> {
 /// `SystemClock` agree.
 const BACKSTOP_GRACE: Duration = Duration::from_secs(1);
 
-impl<W: ShardWriter> SinkPool<W> {
+impl SinkPool {
     /// Spawn one worker per shard onto `io`.
     ///
     /// `shard_endpoints[s]` are shard `s`'s replica endpoints;
@@ -83,7 +84,7 @@ impl<W: ShardWriter> SinkPool<W> {
         clippy::too_many_arguments,
         reason = "construction-time wiring call, used once by the pipeline runtime"
     )]
-    pub fn spawn(
+    pub(crate) fn spawn<W: ShardWriter>(
         writer: Arc<W>,
         shard_endpoints: Vec<Vec<W::Endpoint>>,
         receivers: Vec<mpsc::Receiver<EncodedChunk>>,
@@ -115,7 +116,7 @@ impl<W: ShardWriter> SinkPool<W> {
         clippy::too_many_arguments,
         reason = "construction-time wiring call: `spawn`'s parameters plus the clock"
     )]
-    pub(crate) fn spawn_on_clock(
+    pub(crate) fn spawn_on_clock<W: ShardWriter>(
         writer: Arc<W>,
         shard_endpoints: Vec<Vec<W::Endpoint>>,
         receivers: Vec<mpsc::Receiver<EncodedChunk>>,
@@ -203,12 +204,11 @@ impl<W: ShardWriter> SinkPool<W> {
             .collect();
 
         SinkPool {
-            writer,
-            endpoints,
             workers,
             drain_tx,
             metrics,
             clock,
+            held: Box::new((writer, endpoints)),
         }
     }
 
@@ -216,35 +216,18 @@ impl<W: ShardWriter> SinkPool<W> {
     /// tested against a worker that ignores its deadline.
     #[cfg(test)]
     pub(crate) fn from_workers(
-        writer: Arc<W>,
         workers: Vec<JoinHandle<WorkerReport>>,
         drain_tx: watch::Sender<Option<Instant>>,
         metrics: Vec<Arc<SinkShardMetrics>>,
         clock: SharedClock,
     ) -> Self {
         SinkPool {
-            writer,
-            endpoints: Vec::new(),
             workers,
             drain_tx,
             metrics,
             clock,
+            held: Box::new(()),
         }
-    }
-
-    /// Probe every replica of every shard (readiness). Fails on the first
-    /// unhealthy endpoint.
-    ///
-    /// # Errors
-    ///
-    /// The first [`SinkError`] a replica's probe returns.
-    pub async fn probe_all(&self) -> Result<(), SinkError> {
-        for shard in &self.endpoints {
-            for endpoint in shard.iter() {
-                self.writer.probe(endpoint).await?;
-            }
-        }
-        Ok(())
     }
 
     /// Drain the pool. Workers force-seal partial batches, then in-flight
@@ -254,8 +237,10 @@ impl<W: ShardWriter> SinkPool<W> {
     /// A worker that does not stop by `deadline` is force-aborted
     /// `BACKSTOP_GRACE` later; its acknowledgments fail with it (so
     /// at-least-once holds and the data replays), but its counts are missing
-    /// from the returned report. So the drain returns as long as the I/O
-    /// runtime can fire that deadline. Writers that block their thread on
+    /// from the returned report. So the joins end as long as the I/O
+    /// runtime can fire that deadline. The writer and its endpoints drop
+    /// after the joins, outside that bound, so a client whose drop blocks
+    /// holds the drain until it returns. Writers that block their thread on
     /// every I/O worker leave nothing to fire it, and the drain then does not
     /// return.
     ///
@@ -263,17 +248,24 @@ impl<W: ShardWriter> SinkPool<W> {
     /// [`ShardQueues`](super::ShardQueues) clone first. Workers only enter
     /// their drain phase once their queue closes, or once the deadline is
     /// published while a clone is still held.
-    pub async fn drain(self, deadline: Duration) -> DrainReport {
-        let deadline_at = deadline_after(self.clock.now(), deadline);
-        let _ = self.drain_tx.send(Some(deadline_at));
+    pub(crate) async fn drain(self, deadline: Duration) -> DrainReport {
+        let SinkPool {
+            workers,
+            drain_tx,
+            metrics,
+            clock,
+            held,
+        } = self;
+        let deadline_at = deadline_after(clock.now(), deadline);
+        let _ = drain_tx.send(Some(deadline_at));
         // Absolute, so joining the shards in sequence still bounds the whole
         // drain. One wedged shard spends the budget once, and the shards
         // behind it (long since finished) are joined immediately after.
         let hard_at = deadline_at + BACKSTOP_GRACE;
         let mut report = WorkerReport::default();
         let mut forced = 0usize;
-        for (shard, mut handle) in self.workers.into_iter().enumerate() {
-            let joined = before(&*self.clock, hard_at, &mut handle).await;
+        for (shard, mut handle) in workers.into_iter().enumerate() {
+            let joined = before(&*clock, hard_at, &mut handle).await;
             match joined {
                 Some(Ok(r)) => report.absorb(r),
                 Some(Err(join_err)) => {
@@ -281,7 +273,7 @@ impl<W: ShardWriter> SinkPool<W> {
                 }
                 None => {
                     handle.abort();
-                    self.metrics[shard].drain_overrun();
+                    metrics[shard].drain_overrun();
                     // `hard_at` is absolute, which bounds the whole sequential
                     // join. It also means the first overrun spends the budget
                     // and every shard behind it times out instantly, however
@@ -310,6 +302,7 @@ impl<W: ShardWriter> SinkPool<W> {
                 }
             }
         }
+        drop(held);
         DrainReport {
             flushed: report.flushed,
             abandoned: report.abandoned,

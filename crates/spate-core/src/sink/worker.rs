@@ -43,7 +43,8 @@ pub(crate) const ABORT_GRACE: Duration = Duration::from_millis(500);
 /// `breaker.open_for`.
 ///
 /// The floor covers `open_for: 0s` on a pool spawned directly with
-/// [`SinkPool::spawn`](super::SinkPool::spawn), which skips
+/// [`SinkPool::spawn`](super::SinkPool::spawn), as the crate's tests do,
+/// which skips
 /// [`SinkPoolConfig::validate`](super::config::SinkPoolConfig::validate).
 /// The wait is driven from
 /// `open_for`, and `sleep_until(now)` returns instantly, so a zero would spin

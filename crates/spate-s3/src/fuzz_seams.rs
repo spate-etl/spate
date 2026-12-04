@@ -157,7 +157,7 @@ pub enum DecodedUnit {
 #[must_use]
 pub fn decode_unit(body: &[u8], bucket: &str, prefix: &str) -> DecodedUnit {
     let scope = crate::unit::Scope {
-        bucket: Some(bucket.to_owned()),
+        bucket: Some(bucket.into()),
         prefix: object_store::path::Path::from(prefix),
     };
     let packing = crate::split::Packing {

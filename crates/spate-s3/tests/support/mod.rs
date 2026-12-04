@@ -312,12 +312,12 @@ pub(crate) fn launch_with_feed_on_clock(
 pub(crate) enum Records {
     /// The record's bytes.
     Bytes,
-    /// The record's object key, a tab, then its bytes.
+    /// The record's bucket, a tab, its object key, a tab, then its bytes.
     Keyed,
 }
 
-/// A runtime whose chain writes each record as its object key, a tab and its
-/// bytes, read through `WithAttributes`.
+/// A runtime whose chain writes each record as its bucket, its object key and
+/// its bytes, joined by tabs, read through `WithAttributes`.
 fn keyed_runtime(
     pipeline: Pipeline,
     source: S3Source,
@@ -342,8 +342,19 @@ fn keyed_runtime(
         .expect("build the runtime")
 }
 
+/// What a keyed row holds in place of a bucket when the record reports none.
+/// A bucket name cannot contain `<` or a space, so no real bucket matches it.
+pub(crate) const NO_BUCKET: &str = "<no bucket>";
+
 fn key_then_bytes(rec: Attributed<'_, Vec<u8>>) -> Vec<u8> {
-    let mut row = rec.attributes.object().unwrap_or("").as_bytes().to_vec();
+    let mut row = rec
+        .attributes
+        .bucket()
+        .unwrap_or(NO_BUCKET)
+        .as_bytes()
+        .to_vec();
+    row.push(b'\t');
+    row.extend_from_slice(rec.attributes.object().unwrap_or("").as_bytes());
     row.push(b'\t');
     row.extend_from_slice(&rec.value);
     row
@@ -473,8 +484,8 @@ pub(crate) fn launch_on_notifications(
     notifications_launch(scheme, root, feed, pre, Records::Bytes)
 }
 
-/// [`launch_on_notifications`] with each captured row the record's object
-/// key, a tab and its bytes.
+/// [`launch_on_notifications`] with each captured row the record's bucket,
+/// its object key and its bytes, joined by tabs.
 pub(crate) fn launch_keyed_on_notifications(
     scheme: &str,
     root: &Path,
@@ -567,14 +578,14 @@ pub(crate) fn two_range_unit(data: &Path) -> (Unit, Vec<String>) {
     (unit, rows)
 }
 
-/// [`launch`] with each captured row the record's object key, a tab and its
-/// bytes.
+/// [`launch`] with each captured row the record's bucket, its object key and
+/// its bytes, joined by tabs.
 pub(crate) fn launch_keyed(yaml: &str, options: RuntimeOptions) -> Launched {
     launch_keyed_customized(yaml, options, |source, _io| source)
 }
 
-/// [`launch_customized`] with each captured row the record's object key, a
-/// tab and its bytes.
+/// [`launch_customized`] with each captured row the record's bucket, its
+/// object key and its bytes, joined by tabs.
 pub(crate) fn launch_keyed_customized(
     yaml: &str,
     options: RuntimeOptions,

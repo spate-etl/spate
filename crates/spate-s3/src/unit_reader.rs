@@ -1008,6 +1008,7 @@ impl UnitReader {
             self.poison_tx.clone(),
             self.waker.clone(),
             parts.metrics.clone(),
+            self.scope.bucket.clone(),
         );
         self.lanes.insert(
             partition,
@@ -1109,7 +1110,7 @@ mod tests {
     /// The scope of a source over `s3://bucket/data/`.
     fn scope() -> Scope {
         Scope {
-            bucket: Some("bucket".to_owned()),
+            bucket: Some("bucket".into()),
             prefix: object_store::path::Path::from("data"),
         }
     }

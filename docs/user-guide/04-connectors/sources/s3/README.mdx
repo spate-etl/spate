@@ -1132,7 +1132,7 @@ does with `\n`. A format with a header, a byte-order mark, magic bytes or a
 quoted delimiter, as CSV has, returns `None`, which is the default. The source
 then reads every object whole, and logs that at `INFO` when it opens.
 
-### Each record's object key
+### Each record's bucket and object key
 
 Each record reports the key of the object it was read from as its attributes'
 `object()`. A chain reads it by wrapping its deserializer in `WithAttributes`,
@@ -1147,7 +1147,14 @@ describes. The key is the one the source read the object under:
 - for a `file://` URL, the file's path from the filesystem root, with no
   leading `/`.
 
-The bucket is not reported. A record reports no headers and no topic.
+Each record also reports its bucket as its attributes' `bucket()`. It is the
+bucket the source's `url` names, the same for every record the source reads,
+and a storage notification names it too, since the source refuses one from
+another bucket. When `store` sends virtual-hosted requests to a set endpoint,
+the endpoint picks the bucket the source reads, and each record still reports
+the name in `url`. A source over a `file://` URL reports no bucket.
+
+A record reports no headers and no topic.
 
 ## Object errors fail the unit
 

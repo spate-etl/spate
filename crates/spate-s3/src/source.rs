@@ -768,7 +768,7 @@ impl Source for S3Source {
             );
         }
         let scope = Scope {
-            bucket,
+            bucket: bucket.map(Arc::from),
             prefix: prefix.clone(),
         };
         self.state = State::Feed(Box::new(UnitReader::new(

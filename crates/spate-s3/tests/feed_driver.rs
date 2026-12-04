@@ -30,8 +30,8 @@ use std::time::Duration;
 use support::scripted_store::{HeadAnswer, ScriptedStore};
 use support::spy::{SpyOptions, spying_local_store};
 use support::{
-    DEADLINE, DRAIN_TIMEOUT, Launched, PipelineYaml, captured_rows, data_dir, etag_of, exit,
-    key_of, launch_customized, launch_customized_on_clock, launch_keyed_customized,
+    DEADLINE, DRAIN_TIMEOUT, Launched, NO_BUCKET, PipelineYaml, captured_rows, data_dir, etag_of,
+    exit, key_of, launch_customized, launch_customized_on_clock, launch_keyed_customized,
     launch_keyed_on_notifications, launch_on_notifications, launch_with_feed,
     launch_with_feed_on_clock, line_framer, lines_bytes, notification, recs, sorted, stop,
     test_options, two_range_unit, unit_over,
@@ -1998,9 +1998,12 @@ fn a_seeded_run_reads_its_re_enqueue_before_it_ends() {
     assert_eq!(sorted(written_rows(&l.script)), sorted(current));
 }
 
-/// `rows` with each prefixed by `key` and a tab, as a keyed launch writes them.
-fn keyed_rows(key: &str, rows: &[String]) -> Vec<String> {
-    rows.iter().map(|row| format!("{key}\t{row}")).collect()
+/// `rows` with each prefixed by `bucket` and `key`, joined by tabs, as a keyed
+/// launch writes them.
+fn keyed_rows(bucket: &str, key: &str, rows: &[String]) -> Vec<String> {
+    rows.iter()
+        .map(|row| format!("{bucket}\t{key}\t{row}"))
+        .collect()
 }
 
 /// A notification's records report the form-decoded key the object was read
@@ -2023,7 +2026,7 @@ fn a_notification_record_reports_its_decoded_key() {
     assert_eq!(script.acknowledged(), vec![receipt]);
     assert_eq!(
         sorted(written_rows(&l.script)),
-        sorted(keyed_rows("data/café +.ndjson", &rows))
+        sorted(keyed_rows("b", "data/café +.ndjson", &rows))
     );
     stop(&l);
 }
@@ -2057,7 +2060,7 @@ fn a_ceph_notification_reports_its_key_as_written() {
     assert_eq!(script.acknowledged(), vec![receipt]);
     assert_eq!(
         sorted(written_rows(&l.script)),
-        sorted(keyed_rows("data/a+b.ndjson", &rows))
+        sorted(keyed_rows("b", "data/a+b.ndjson", &rows))
     );
     stop(&l);
 }
@@ -2086,7 +2089,7 @@ fn a_unit_record_reports_its_named_key() {
     assert_eq!(script.acknowledged(), vec![receipt]);
     assert_eq!(
         sorted(written_rows(&l.script)),
-        sorted(keyed_rows(&key_of(&data, "u.ndjson"), &rows))
+        sorted(keyed_rows(NO_BUCKET, &key_of(&data, "u.ndjson"), &rows))
     );
     stop(&l);
 }

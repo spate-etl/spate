@@ -130,6 +130,10 @@ fn a_record_reports_its_key_as_listed() {
         .expect("bounded job exits on its own")
         .expect("no start error");
     assert_eq!(report.state, ExitState::Completed);
-    let expected: Vec<String> = rows.iter().map(|row| format!("{key}\t{row}")).collect();
+    let bucket = &gw.bucket;
+    let expected: Vec<String> = rows
+        .iter()
+        .map(|row| format!("{bucket}\t{key}\t{row}"))
+        .collect();
     assert_eq!(sorted(captured_rows(&l.script)), sorted(expected));
 }

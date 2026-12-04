@@ -1,0 +1,3 @@
+**The `distributed_check` guard names the `SHOW COLUMNS` grant it needs** (`spate-clickhouse`)
+
+The sink account needs `SHOW COLUMNS` on the `Distributed` table that `distributed_check.table` names. From ClickHouse 26.11, an account without it sees the table's row in `system.tables` with an empty definition. The guard then refuses to start with an error that names the missing grant. In previous versions the permissions page named `SHOW TABLES`, which is not enough on ClickHouse 26.11, and the guard reported a definition it could not parse. Replace `SHOW TABLES` with `SHOW COLUMNS` on the `Distributed` table; it works on every supported ClickHouse version.

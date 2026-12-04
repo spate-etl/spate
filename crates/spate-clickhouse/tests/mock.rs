@@ -1143,6 +1143,46 @@ async fn non_distributed_engine_fails_with_the_engine_name() {
     );
 }
 
+/// ClickHouse 26.11 lists a `Distributed` row to an account without
+/// `SHOW COLUMNS` on it and returns its `engine_full` empty.
+#[tokio::test]
+async fn empty_engine_full_names_the_show_columns_grant() {
+    let mock = Mock::new();
+    let builder = checked_builder(&mock, &[1], CHECK_ON_ID);
+    mock.add(handlers::provide::<ClusterRow>(vec![cluster_row(
+        1, 1, "ch-0",
+    )]));
+    mock.add(handlers::provide::<EngineRow>(vec![engine_row(
+        "Distributed",
+        "",
+    )]));
+    let err = connect(builder).await.unwrap_err();
+    assert_eq!(err.kind(), ConnectErrorKind::Refused, "{err}");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("SHOW COLUMNS") && msg.contains("`orders_dist`"),
+        "names the missing grant and the table: {msg}"
+    );
+}
+
+/// The engine is readable without `SHOW COLUMNS`, so a wrong table is
+/// reported by its engine even when `engine_full` is hidden.
+#[tokio::test]
+async fn hidden_engine_full_on_another_engine_names_the_engine() {
+    let mock = Mock::new();
+    let builder = checked_builder(&mock, &[1], CHECK_ON_ID);
+    mock.add(handlers::provide::<ClusterRow>(vec![cluster_row(
+        1, 1, "ch-0",
+    )]));
+    mock.add(handlers::provide::<EngineRow>(vec![engine_row("MergeTree", "")]));
+    let err = connect(builder).await.unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("MergeTree") && !msg.contains("SHOW COLUMNS"),
+        "names the actual engine: {msg}"
+    );
+}
+
 /// A credential in the `distributed_check` endpoint URL never reaches the
 /// check's mismatch or fetch errors. Regression for #754.
 #[tokio::test]
@@ -1171,6 +1211,22 @@ async fn distributed_check_errors_never_print_endpoint_credentials() {
     assert!(!err.contains("hunter2"), "{err}");
     assert!(
         err.contains(&format!("{}/?<redacted>", failing.url())),
+        "{err}"
+    );
+
+    let hidden = Mock::new();
+    let builder = checked_builder(&hidden, &[1], &check(hidden.url()));
+    hidden.add(handlers::provide::<ClusterRow>(vec![cluster_row(
+        1, 1, "ch-0",
+    )]));
+    hidden.add(handlers::provide::<EngineRow>(vec![engine_row(
+        "Distributed",
+        "",
+    )]));
+    let err = connect(builder).await.unwrap_err().to_string();
+    assert!(!err.contains("hunter2"), "{err}");
+    assert!(
+        err.contains(&format!("{}/?<redacted>", hidden.url())),
         "{err}"
     );
 }

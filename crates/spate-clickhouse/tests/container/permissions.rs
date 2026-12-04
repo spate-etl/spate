@@ -4,8 +4,8 @@
 // a claim there that is too generous costs a real deployment a grant it did
 // not need. `system.columns` is row-filtered by what the user can already see,
 // so `INSERT` on the target table is enough to introspect it. `system.tables`
-// is filtered the same way, so the `distributed_check` guard reaches a
-// `Distributed` table through a grant on that table. This holds that page to a
+// is filtered the same way, and `SHOW COLUMNS` on a `Distributed` table lets
+// the `distributed_check` guard read its definition. This holds that page to a
 // server rather than to reasoning.
 
 use super::*;
@@ -80,8 +80,9 @@ async fn insert_alone_reaches_system_columns() {
 }
 
 /// Three accounts against one `Distributed` table. `SELECT ON system.tables`
-/// leaves its row filtered out, `SHOW TABLES` on the table makes it visible,
-/// and the topology read needs `SELECT ON system.clusters`.
+/// leaves its row filtered out, `SHOW COLUMNS` on the table makes its
+/// definition readable, and the topology read needs
+/// `SELECT ON system.clusters`.
 ///
 /// Regression for #415.
 #[tokio::test]
@@ -108,13 +109,13 @@ async fn distributed_check_sees_the_table_through_a_grant_on_it() {
             "obj_reader",
             [
                 "SELECT ON system.clusters",
-                "SHOW TABLES ON default.orders_dist",
+                "SHOW COLUMNS ON default.orders_dist",
             ]
             .as_slice(),
         ),
         (
             "no_clusters",
-            ["SHOW TABLES ON default.orders_dist"].as_slice(),
+            ["SHOW COLUMNS ON default.orders_dist"].as_slice(),
         ),
     ] {
         ddl.push(format!("CREATE USER {user} IDENTIFIED BY '{user}-secret'"));
@@ -163,7 +164,7 @@ distributed_check:
     // The grant the page names, holding nothing on `system.tables`.
     guard("obj_reader")
         .await
-        .expect("SHOW TABLES on the Distributed table must make its DDL readable");
+        .expect("SHOW COLUMNS on the Distributed table must make its DDL readable");
 
     // `system.clusters` is not reached by any object grant.
     let err = guard("no_clusters")

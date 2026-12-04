@@ -1038,9 +1038,6 @@ impl Pipeline {
     }
 }
 
-/// Compose per-sink drain hooks into one. Every sink drains concurrently under
-/// the shared deadline and their reports are summed, so a multi-sink drain
-/// respects one wall-clock budget instead of N sequential ones.
 /// Install the metrics exporter, build the I/O runtime, and start the health
 /// state, the admin server and the metrics upkeep on it, for a config
 /// [`PipelineConfig::validate_at_start`] accepted.
@@ -1068,6 +1065,9 @@ pub(super) fn assemble(
     ))
 }
 
+/// Compose per-sink drain hooks into one. Every sink drains concurrently under
+/// the shared deadline and their reports are summed, so a multi-sink drain
+/// respects one wall-clock budget instead of N sequential ones.
 fn combine_drains(drains: Vec<SinkDrainFn>) -> SinkDrainFn {
     Box::new(move |deadline| {
         Box::pin(async move {
@@ -1262,7 +1262,7 @@ mod tests {
 
     /// Pins that `from_config` takes a `checkpoint.interval` or
     /// `checkpoint.drain_timeout` of a day, and one under its load-time
-    /// floor. Regression for #1830.
+    /// floor.
     #[test]
     fn a_checkpoint_duration_at_a_day_or_under_its_floor_builds() {
         const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -1287,7 +1287,7 @@ mod tests {
     /// Pins that `from_config` refuses each value `validate` refuses, with the
     /// same text, before it binds the admin server. The address is taken, so
     /// a refusal after the bind would read as the bind failing. Regression
-    /// for #2486.
+    /// for #1522, #1830 and #2486.
     #[test]
     fn a_value_refused_at_load_is_refused_at_build() {
         let taken = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");

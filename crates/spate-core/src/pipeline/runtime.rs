@@ -397,8 +397,8 @@ impl<S: Source + 'static> PipelineRuntime<S> {
     /// config's `feed:` section, a configuration the source or the feed
     /// refuses, or a chain whose deserializer refuses the source's
     /// [`framing_contract`](crate::source::Source::framing_contract).
-    /// [`Pipeline::from_config`](super::Pipeline::from_config) has already
-    /// refused a value [`PipelineConfig::validate`] refuses. Each other
+    /// A value [`Pipeline::from_config`](super::Pipeline::from_config)
+    /// refuses never reaches `run`. Each other
     /// [`StartError`] variant for the startup step it names.
     pub fn run(mut self) -> Result<ExitReport, StartError> {
         cpu::log_once();
@@ -501,8 +501,8 @@ impl<S: Source + 'static> PipelineRuntime<S> {
             "source",
             source_ct.clone(),
         ))?);
-        // The source resolves its handles in `attach_metrics`, so the call
-        // follows the recorder install above. It precedes `configure_feed` and
+        // The source resolves its handles in `attach_metrics`, against the
+        // recorder the build installed. The call precedes `configure_feed` and
         // `open`. A gauge it claims on a live series refuses the start.
         crate::metrics::refusing_shadows(|| {
             self.source.attach_metrics(
@@ -518,8 +518,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
         })?;
 
         // The feed's handles, and those its backend resolves from its `Meter`,
-        // bind to the recorder installed above, so the feed is wrapped and
-        // attached after it.
+        // bind to the recorder the build installed.
         let kept_feed = match resolved_feed {
             Some((section, feed, origin)) => {
                 let metrics = FeedMetrics::try_new(&ComponentLabels::new(

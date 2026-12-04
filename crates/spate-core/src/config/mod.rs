@@ -252,8 +252,8 @@ pub enum PinningMode {
 pub struct CheckpointSection {
     /// How often committable watermarks are flushed to the source. From
     /// 100ms to one day, as [`PipelineConfig::validate`] checks. A config
-    /// built in code is refused above one day when it is built or run, and
-    /// a value under 100ms runs.
+    /// built in code is refused above one day when it is built, and a value
+    /// under 100ms runs.
     #[serde(with = "humantime_serde")]
     pub interval: Duration,
     /// Hard per-partition ceiling on unacknowledged batches. A partition at
@@ -682,11 +682,10 @@ impl PipelineConfig {
 
     /// Cross-field validation, run automatically by the loaders. Public so
     /// programmatically built configs (tests, `spate-test`) get the same
-    /// checks. `Pipeline::from_config` and `PipelineRuntime::run` refuse a
-    /// config built in code on every rule here except two: a
-    /// `checkpoint.interval` under 100ms, and a `feed.location` or an
-    /// in-range `feed.settling_window` on a `memory` feed, which the runtime
-    /// leaves to the feed it was given. A `feed.settling_window` out of its
+    /// checks. `Pipeline::from_config` refuses a config built in code on
+    /// every rule here except two: a `checkpoint.interval` under 100ms, and a
+    /// `feed.location` or an in-range `feed.settling_window` on a `memory`
+    /// feed, which the runtime leaves to the feed it was given. A `feed.settling_window` out of its
     /// range gets the range text there.
     ///
     /// # Errors

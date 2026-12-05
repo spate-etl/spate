@@ -50,8 +50,9 @@ runs all of these checks without reading a file or the network.
 Building the deserializer runs `validate` first, then reads the schema files
 and builds the registry client. On Linux and other Unix systems other than
 macOS it fails on an `https://` registry when neither the system trust store
-nor `tls.root_ca` holds a usable certificate. A fixed `schema` is parsed there,
-and one that does not parse fails the build.
+nor `tls.root_ca` holds a usable certificate. A fixed `schema` is parsed there.
+One that does not parse fails the build, and so does one whose named types do
+not resolve, such as a schema that defines a name twice.
 
 A non-empty `password` with an `http://` registry URL loads, and logs one
 warning that the credential is sent without TLS.
@@ -99,8 +100,9 @@ payload.
 - `prewarm_subjects` fetches the latest schema of each listed subject at
   startup. Payloads that arrive after the fetch finds a schema need no fetch of
   their own.
-- A `404`, a schema that is not Avro or uses schema references, and a schema the
-  parser rejects are permanent answers. The id is negatively cached for
+- A `404`, a schema that is not Avro or uses schema references, a schema the
+  parser rejects, and a schema whose named types do not resolve are permanent
+  answers. The id is negatively cached for
   `negative_cache_ttl`, and its payloads take the error policy. The negative
   cache holds at most 1,024 ids and drops the oldest for a new one. A dropped id
   is fetched again on its next payload.

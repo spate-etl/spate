@@ -54,8 +54,8 @@
 //!   global (`set_serde_human_readable`) cannot be read from outside the
 //!   crate, and this workspace never sets it.
 //!
-//! `Duration` and `BigDecimal` schemas are rejected when the decode spec is
-//! compiled (see [`compile_spec`]), so the dispatch here treats them as
+//! `Duration` and `BigDecimal` schemas are rejected when the schema is
+//! compiled (see [`check_supported`]), so the dispatch here treats them as
 //! unreachable-but-fallible.
 //!
 //! # Malformed-input safety
@@ -397,20 +397,19 @@ fn str_from_utf8(bytes: &[u8]) -> Result<&str, std::str::Utf8Error> {
     simdutf8::basic::from_utf8(bytes).or_else(|_| std::str::from_utf8(bytes))
 }
 
-/// Compile the datum-decode spec for a schema: the named-type index the
-/// walk needs, or the pre-rendered reason this schema cannot datum-decode.
+/// `Ok` when the datum path can decode `schema`, whose named types are
+/// `names`; otherwise the pre-rendered reason it cannot.
 ///
 /// `Duration` and `BigDecimal` are rejected here, because `from_value` cannot
 /// deserialize either (no `deserialize_any` arm), so instead of a confusing
 /// per-record type error the schema is refused up front: a build error for
 /// fixed schemas, `SchemaUnavailable` per record for registry ids.
-pub(crate) fn compile_spec(schema: &Schema) -> Result<Names, String> {
-    let names = compile_names(schema)?;
+pub(crate) fn check_supported(schema: &Schema, names: &Names) -> Result<(), String> {
     scan_supported(schema)?;
     for named in names.values().flat_map(|types| types.values()) {
         scan_supported(named)?;
     }
-    Ok(names)
+    Ok(())
 }
 
 /// The named-type index of a schema, or the pre-rendered reason its
@@ -907,7 +906,7 @@ fn scan_supported(schema: &Schema) -> Result<(), String> {
 }
 
 /// Decode one datum into `T`, driven by `schema`. The caller guarantees the
-/// schema passed [`compile_spec`] (no `Duration`/`BigDecimal`).
+/// schema passed [`check_supported`] (no `Duration`/`BigDecimal`).
 /// Trailing bytes after the datum are ignored, as `from_avro_datum` does.
 pub(crate) fn decode_datum<'de, T>(
     schema: &Schema,
@@ -2092,7 +2091,8 @@ mod tests {
     }
 
     fn decode<'de, T: Deserialize<'de>>(sch: &Schema, datum: &'de [u8]) -> Result<T, DatumError> {
-        let names = compile_spec(sch).map_err(DatumError)?;
+        let names = compile_names(sch).map_err(DatumError)?;
+        check_supported(sch, &names).map_err(DatumError)?;
         // The borrow of `names` must outlive the call, so leak per test.
         // Tests only.
         let names: &'static Names = Box::leak(Box::new(names));
@@ -2537,13 +2537,13 @@ mod tests {
             r#"{"type":"record","name":"R","fields":[
                 {"name":"d","type":{"type":"fixed","name":"F","size":12,"logicalType":"duration"}}]}"#,
         );
-        let err = compile_spec(&dur).unwrap_err();
+        let err = check_supported(&dur, &compile_names(&dur).unwrap()).unwrap_err();
         assert!(err.contains("does not support"), "{err}");
         let big = schema(
             r#"{"type":"record","name":"R","fields":[
                 {"name":"d","type":{"type":"bytes","logicalType":"big-decimal"}}]}"#,
         );
-        let err = compile_spec(&big).unwrap_err();
+        let err = check_supported(&big, &compile_names(&big).unwrap()).unwrap_err();
         assert!(err.contains("does not support"), "{err}");
     }
 

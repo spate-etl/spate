@@ -10,10 +10,11 @@
 //!
 //! Only a *permanent* verdict about an id is negatively cached: the registry
 //! answering `404` (unknown id/subject/version), a schema that is not Avro or
-//! uses unsupported references, or a schema the parser rejects
-//! (`CompiledSchema` pre-renders the reason). A *transient* outage
-//! (any other 5xx, `429`, a timeout, a refused/black-holed connection)
-//! leaves the id **absent** so the deserializer's next replay refetches it:
+//! uses unsupported references, or a schema the parser rejects or whose named
+//! types do not resolve (`CompiledSchema` pre-renders the reason). A
+//! *transient* outage (any other 5xx, `429`, a timeout, a refused/black-holed
+//! connection) leaves the id **absent** so the deserializer's next replay
+//! refetches it:
 //! poisoning a transient blip would drop (and ack) perfectly decodable
 //! records for the whole negative-cache TTL. Per-id backoff, held here in
 //! the fetcher, keeps those replays from hot-looping the registry.
@@ -737,7 +738,7 @@ pub(crate) async fn prewarm(
                         cache.publish(compiled);
                     }
                     Some(reason) => {
-                        tracing::warn!(subject, %reason, "pre-warm parse failed; skipping subject");
+                        tracing::warn!(subject, %reason, "pre-warm skipped");
                     }
                 }
             }

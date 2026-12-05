@@ -2322,9 +2322,11 @@ mod cluster {
         (config, core, producer, d)
     }
 
-    /// Run one pass of `gate` with its warnings going to `capture`, and
-    /// advance `clock` by `by` once `at` holds or the pass has ended.
+    /// Run one pass of `gate`, on `core`, with its warnings going to
+    /// `capture`, and advance `clock` by `by` once `at` holds or the pass
+    /// has ended.
     fn pass_advancing(
+        core: &Core,
         gate: &Gate,
         capture: &spate_test::LogCapture,
         clock: &TestClock,
@@ -2333,12 +2335,33 @@ mod cluster {
     ) {
         std::thread::scope(|scope| {
             let pass = scope.spawn(|| capture.during(tracing::Level::WARN, || gate.pass()));
+            let _stop = StopOnPanic(core);
             wait_until(HANG, "the pass reaches the advance", || {
                 at() || pass.is_finished()
             });
             clock.advance(by);
-            pass.join().expect("the pass returns");
+            join_pass(core, pass);
         });
+    }
+
+    /// Stops the feed when dropped during a panic, so a pass that a failed
+    /// wait left running ends, and its scope can join it.
+    struct StopOnPanic<'a>(&'a Core);
+
+    impl Drop for StopOnPanic<'_> {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                super::super::stop(self.0);
+            }
+        }
+    }
+
+    /// Join a pass on `core`, failing the test when it has not returned
+    /// within `HANG`.
+    fn join_pass(core: &Core, pass: std::thread::ScopedJoinHandle<'_, ()>) {
+        let _stop = StopOnPanic(core);
+        wait_until(HANG, "the pass returns", || pass.is_finished());
+        pass.join().expect("the pass returns");
     }
 
     /// The feed's follower and gate, each on its own thread as `connect`
@@ -3675,7 +3698,7 @@ mod cluster {
                 ],
             );
             let waited = attempt::lock(&core.ledger).gate_waits;
-            pass_advancing(&gate, &capture, &clock, bound, || {
+            pass_advancing(&core, &gate, &capture, &clock, bound, || {
                 attempt::lock(&core.ledger).gate_waits > waited
             });
             assert_eq!(core.lock().gating.len(), 1, "admitted with an empty ledger");
@@ -3819,7 +3842,7 @@ mod cluster {
         .with_step(Duration::from_secs(1));
         // Three requests read empty partition 0; the fourth is partition 1's,
         // which its broker holds past the read's one-second step.
-        pass_advancing(&gate, &capture, &clock, bound, || {
+        pass_advancing(&core, &gate, &capture, &clock, bound, || {
             core.gate_reads.load(Ordering::SeqCst) == 4
         });
         let waiting: Vec<String> = core
@@ -3906,7 +3929,7 @@ mod cluster {
         .with_step(Duration::from_secs(1))
         .with_request_bound(HANG);
         // Advanced while the round trip holds the watermark read.
-        pass_advancing(&gate, &capture, &clock, bound, || {
+        pass_advancing(&core, &gate, &capture, &clock, bound, || {
             core.gate_reads.load(Ordering::SeqCst) == 1
         });
         assert_eq!(core.gate_reads.load(Ordering::SeqCst), 1, "read again");
@@ -6555,7 +6578,7 @@ mod cluster {
             rig.advance(STEP);
             assert_eq!(rig.fences(0), vec![2]);
             rig.read(0, 2, attempt::FENCE_KEY.as_bytes());
-            pass.join().expect("the pass returns");
+            join_pass(&rig.core, pass);
         });
         wait_until(HANG, "the unit is admitted", || {
             rig.core.lock().ready.len() == 1
@@ -6577,7 +6600,7 @@ mod cluster {
             }
             assert_eq!((rig.fences(0), rig.fences(1)), (vec![2], vec![2]));
             rig.clock.advance(PASS_BOUND);
-            pass.join().expect("the pass returns");
+            join_pass(&rig.core, pass);
         });
         assert_eq!(
             rig.core.lock().gating.len(),
@@ -6606,7 +6629,7 @@ mod cluster {
             rig.advance(STEP / 2);
             assert_eq!((rig.fences(0), rig.fences(1)), (vec![], vec![]));
             rig.read(0, 1, b"other");
-            pass.join().expect("the pass returns");
+            join_pass(&rig.core, pass);
         });
         wait_until(HANG, "both units are admitted", || {
             rig.core.lock().ready.len() == 2
@@ -6646,7 +6669,7 @@ mod cluster {
                     read_caught();
                 }
                 rig.clock.advance(PASS_BOUND);
-                pass.join().expect("the pass returns");
+                join_pass(&rig.core, pass);
             });
             let case = format!("lagging on {lagging}, caught up mid-pass: {mid_pass}");
             let back: Vec<i32> = rig
@@ -6688,8 +6711,7 @@ mod cluster {
             let pass = scope.spawn(|| rig.gate.pass());
             rig.waits(1);
             drop(rig.core.latch("a test latch"));
-            wait_until(HANG, "the pass ends on the latch", || pass.is_finished());
-            pass.join().expect("the pass returns");
+            join_pass(&rig.core, pass);
         });
         assert_eq!(rig.core.lock().gating.len(), 1);
     }
@@ -6713,7 +6735,7 @@ mod cluster {
             rig.advance(STEP / 2);
             assert_eq!(rig.fences(0), vec![2]);
             rig.read(0, 1, b"other");
-            pass.join().expect("the pass returns");
+            join_pass(&rig.core, pass);
         });
         wait_until(HANG, "the unit is admitted", || {
             rig.core.lock().ready.len() == 1
@@ -6734,7 +6756,7 @@ mod cluster {
             rig.advance(STEP);
             assert_eq!(rig.fences(0), Vec::<i64>::new());
             rig.clock.advance(PASS_BOUND);
-            pass.join().expect("the pass returns");
+            join_pass(&rig.core, pass);
         });
     }
 

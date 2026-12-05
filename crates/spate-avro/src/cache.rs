@@ -248,10 +248,7 @@ impl CompiledSchema {
             },
             Err(e) => unusable(&e),
         });
-        let (schema, datum) = compiled.unwrap_or_else(|_panic| {
-            let reason = format!("schema {id} is not usable: the parser panicked");
-            (Err(reason.clone()), Err(reason))
-        });
+        let (schema, datum) = compiled.unwrap_or_else(|_panic| unusable(&"the parser panicked"));
         let weight = if schema.is_ok() { weight } else { 0 };
         CompiledSchema {
             id,

@@ -207,11 +207,11 @@ The framework never uses librdkafka's position-based auto-commit. Instead:
   log start itself, and the lane's first batch logs it at `INFO`, as described
   below. Under `earliest` the partition starts at its beginning.
   Under `error` librdkafka applies the policy, and the source fails with a fatal
-  error. That covers a partition with no committed offset, such as one added to
-  the topic or one whose group offsets expired, and a partition whose fetch
-  offset is out of range, such as a committed offset below the log start or past
-  the log end. A run stopped this way stops again on each restart until the
-  group has a valid offset for the partition.
+  error that names the partition. That covers a partition with no committed
+  offset, such as one added to the topic or one whose group offsets expired, and
+  a partition whose fetch offset is out of range, such as a committed offset
+  below the log start or past the log end. A run stopped this way stops again on
+  each restart until the group has a valid offset for the partition.
 - A failed read of the committed offsets under `earliest` or `error` leaves the
   start to librdkafka.
 - Each commit carries the leader epoch of the record before the committed
@@ -351,8 +351,9 @@ that sets it.
 
 Each assigned partition becomes one lane, mapped m:n onto pipeline threads
 under local control. The assignment choreography guarantees no message
-leaks past the split: newly accepted partitions are paused immediately,
-before any fetch can complete, then split into queues and resumed. Kafka
+leaks past the split: newly accepted partitions are split into queues and
+paused before they are assigned, so no fetch can complete first, then resumed
+once their lanes exist. Kafka
 tombstones
 (null payloads) surface as empty payload slices. Splitting means group
 liveness never depends on the controller, because every lane poll resets

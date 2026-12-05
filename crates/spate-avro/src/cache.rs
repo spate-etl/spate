@@ -787,6 +787,28 @@ mod tests {
         assert!(reason.contains("schema 8 is not usable"), "{reason}");
     }
 
+    /// A registry schema that parses but that the datum path refuses keeps
+    /// a datum reason cut to the bound.
+    #[test]
+    fn a_registry_schema_refused_on_the_datum_path_quotes_at_most_the_bound() {
+        let name = format!("d{}", "x".repeat(1000));
+        let json =
+            format!(r#"{{"type":"fixed","name":"{name}","size":12,"logicalType":"duration"}}"#);
+        let compiled = CompiledSchema::compile_for_cache(9, &json);
+        assert!(compiled.unusable_reason().is_none(), "the schema parses");
+        let reason = compiled
+            .datum
+            .as_ref()
+            .expect_err("the datum path refuses a duration");
+        assert!(
+            reason.starts_with("schema 9 is not usable on the datum path: "),
+            "{reason}"
+        );
+        assert!(reason.contains("dxxx"), "{reason}");
+        assert!(reason.ends_with('…'), "{reason}");
+        assert_eq!(reason.chars().count(), REPLY_TEXT_MAX_CHARS + 1, "{reason}");
+    }
+
     /// A registry schema whose parser error quotes it is refused with a
     /// reason cut to the bound, which the negative cache holds. A fixed
     /// schema from the config keeps the parser's text whole.

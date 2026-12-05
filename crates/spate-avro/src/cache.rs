@@ -4,6 +4,7 @@
 use apache_avro::Schema;
 use spate_core::clock::Clock;
 use spate_core::clock::SyncClock;
+use spate_core::error::{REPLY_TEXT_MAX_CHARS, cut_text};
 use spate_core::hash::QualityMap;
 use spate_core::telemetry::RateLimit;
 use std::collections::VecDeque;
@@ -188,8 +189,19 @@ impl CompiledSchema {
     /// weight is above [`MAX_READY_BYTES`] is unusable, and the reason says
     /// so. The check runs before the parser, which clones a nested named type
     /// once per level, so a refused schema costs its JSON and no more.
+    ///
+    /// Each reason is cut to [`REPLY_TEXT_MAX_CHARS`] characters: the
+    /// parser's text can quote the schema the registry served whole.
     pub(crate) fn compile_for_cache(id: u32, json: &str) -> Self {
-        Self::compile_within(id, json, MAX_READY_BYTES)
+        let mut compiled = Self::compile_within(id, json, MAX_READY_BYTES);
+        let reasons = [
+            compiled.schema.as_mut().err(),
+            compiled.datum.as_mut().err(),
+        ];
+        for reason in reasons.into_iter().flatten() {
+            cut_text(reason, 0, REPLY_TEXT_MAX_CHARS);
+        }
+        compiled
     }
 
     fn compile_within(id: u32, json: &str, limit: usize) -> Self {
@@ -773,6 +785,48 @@ mod tests {
         let entry = CompiledSchema::compile(8, "not a schema");
         let reason = entry.unusable_reason().expect("junk JSON is not a schema");
         assert!(reason.contains("schema 8 is not usable"), "{reason}");
+    }
+
+    /// A registry schema that parses but that the datum path refuses keeps
+    /// a datum reason cut to the bound.
+    #[test]
+    fn a_registry_schema_refused_on_the_datum_path_quotes_at_most_the_bound() {
+        let name = format!("d{}", "x".repeat(1000));
+        let json =
+            format!(r#"{{"type":"fixed","name":"{name}","size":12,"logicalType":"duration"}}"#);
+        let compiled = CompiledSchema::compile_for_cache(9, &json);
+        assert!(compiled.unusable_reason().is_none(), "the schema parses");
+        let reason = compiled
+            .datum
+            .as_ref()
+            .expect_err("the datum path refuses a duration");
+        assert!(
+            reason.starts_with("schema 9 is not usable on the datum path: "),
+            "{reason}"
+        );
+        assert!(reason.contains("dxxx"), "{reason}");
+        assert!(reason.ends_with('…'), "{reason}");
+        assert_eq!(reason.chars().count(), REPLY_TEXT_MAX_CHARS + 1, "{reason}");
+    }
+
+    /// A registry schema whose parser error quotes it is refused with a
+    /// reason cut to the bound, which the negative cache holds. A fixed
+    /// schema from the config keeps the parser's text whole.
+    #[test]
+    fn an_unusable_registry_schema_quotes_at_most_the_bound() {
+        let name = format!("my-record{}", "x".repeat(1000));
+        let json = format!(r#"{{"type":"record","name":"{name}","fields":[]}}"#);
+        let reason = CompiledSchema::compile_for_cache(9, &json)
+            .unusable_reason()
+            .expect("an invalid name");
+        assert!(reason.starts_with("schema 9 is not usable: "), "{reason}");
+        assert!(reason.contains("my-recordxxx"), "{reason}");
+        assert!(reason.ends_with('…'), "{reason}");
+        assert_eq!(reason.chars().count(), REPLY_TEXT_MAX_CHARS + 1, "{reason}");
+        let whole = CompiledSchema::compile(9, &json)
+            .unusable_reason()
+            .expect("an invalid name");
+        assert!(whole.contains(&name), "{whole}");
     }
 
     #[test]

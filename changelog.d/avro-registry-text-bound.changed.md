@@ -1,0 +1,3 @@
+**Avro registry errors carry at most 512 characters of the registry's text** (`spate-avro`)
+
+When the schema registry answers with an error status, the deserializer's error and log lines show at most 512 characters of the response body, with `…` where it was cut or where the body was not read to its end. In previous versions they showed at most 256 bytes of it, with no mark of the cut. The same bound now applies to the text the registry's reply puts in three other errors: a success response that does not parse, a `schemaType` that is not Avro, and a schema that does not compile or resolve. In previous versions those errors quoted the text whole, so a long reply reached every log line that reported them and every negative-cache entry that held them.

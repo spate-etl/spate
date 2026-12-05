@@ -43,21 +43,23 @@
 //!    lookup, list, commit, `assign`, resume, lane. Consumers of a process have
 //!    no order among them, and the broker's generation check orders them across
 //!    generations;
-//! 2. `pause(tpl)` — before `assign`, so no partition fetches before its
-//!    queue is split and no fetch is discarded and made again. `pause` skips
-//!    a partition the client has not seen, so each partition's client object
-//!    is created first;
-//! 3. `assign(tpl)` — accept the partitions. With concrete offsets the
+//! 2. `split_partition_queue` per partition — before `assign`, because
+//!    librdkafka files a partition's offset reset under `auto.offset.reset:
+//!    error` on its fetch queue, and until the split that queue forwards to the
+//!    main queue, where the error loses its partition. The split also creates
+//!    the partition's client object, which `pause` needs;
+//! 3. `pause(tpl)` — before `assign`, so no partition fetches before its lane
+//!    exists and no fetch is discarded and made again;
+//! 4. `assign(tpl)` — accept the partitions. With concrete offsets the
 //!    fetchers start before `assign` returns. The fetcher of a partition
 //!    left for librdkafka does not start before `assign` returns, and a
 //!    fetcher librdkafka starts later can lose its start to a concurrent
 //!    `pause`/`resume`, which leaves the partition unfetched until the next
 //!    rebalance
 //!    ([librdkafka#5591](https://github.com/confluentinc/librdkafka/issues/5591));
-//! 4. `pause(tpl)` again — it waits for the stop of an earlier assignment on
-//!    this client, which resets the position a lane reads;
-//! 5. `split_partition_queue` per partition (must be redone after *every*
-//!    assign, since assign deactivates existing queues) and build lanes;
+//! 5. `pause(tpl)` again — it waits for the stop of an earlier assignment on
+//!    this client, which resets the position a lane reads. Then the seek to
+//!    each commit, and the lanes over the split queues;
 //! 6. `resume(tpl)` — messages start flowing into the split queues, which
 //!    buffer until pipeline threads take the lanes over;
 //! 7. return [`SourceEvent::LanesAssigned`].
@@ -111,8 +113,8 @@
 //! the contract.
 
 use crate::client::{
-    CLOSE_WAIT, PendingCommit, check_assignment, close_in_background, create_partitions, epoch_of,
-    list_offsets, listed_offset, send_commit, set_epoch,
+    CLOSE_WAIT, PendingCommit, check_assignment, close_in_background, epoch_of, list_offsets,
+    listed_offset, send_commit, set_epoch,
 };
 use crate::config::KafkaSourceConfig;
 use crate::context::{Intent, SourceContext, SourceHooks};
@@ -671,7 +673,7 @@ impl KafkaSource {
     }
 
     /// Accept one consumer's assignment from its settled `start` offsets:
-    /// pause → assign → pause → seek → split → resume → lanes. An empty `tpl`
+    /// split → pause → assign → pause → seek → lanes → resume. An empty `tpl`
     /// acknowledges an empty assignment, which the rebalance protocol still
     /// requires. A partition whose seek is refused stays paused until a later
     /// seek is accepted.
@@ -697,9 +699,22 @@ impl KafkaSource {
             .clone()
             .ok_or_else(|| SourceError::fatal("assignment before open()"))?;
 
-        // Paused before `assign`, no partition fetches before its queue is
-        // split, so none fetches a batch that a later pause discards.
-        create_partitions(&consumer, tpl);
+        // Split before `assign`: librdkafka files a partition's offset reset
+        // on its fetch queue, which forwards to the main queue until the split,
+        // and the main queue's error does not name the partition. Getting the
+        // queue creates the partition's client object, so the pause reaches it.
+        let mut queues = Vec::with_capacity(tpl.count());
+        for elem in tpl.elements() {
+            let partition = elem.partition();
+            let queue = consumer
+                .split_partition_queue(&self.config.topic, partition)
+                .ok_or_else(|| {
+                    SourceError::fatal(format!("no queue for assigned partition {partition}"))
+                })?;
+            queues.push(queue);
+        }
+        // Paused before `assign`, no partition fetches before its lane exists,
+        // so none fetches a batch that a later pause discards.
         consumer.pause(tpl).map_err(fatal("pause before assign"))?;
         consumer.assign(start).map_err(fatal("assign"))?;
         // Waits for the stop of an earlier assignment on this client.
@@ -730,13 +745,8 @@ impl KafkaSource {
         }
 
         let mut lanes = Vec::new();
-        for elem in tpl.elements() {
+        for (elem, queue) in tpl.elements().into_iter().zip(queues) {
             let partition = elem.partition();
-            let queue = consumer
-                .split_partition_queue(&self.config.topic, partition)
-                .ok_or_else(|| {
-                    SourceError::fatal(format!("no queue for assigned partition {partition}"))
-                })?;
             let lane_id = LaneId(self.next_lane);
             self.next_lane += 1;
             self.members[k].assignment.insert(lane_id, partition);
@@ -4710,6 +4720,56 @@ mod tests {
             commit_positions(&cluster, 100);
 
             let (mut source, mut lanes) = assigned_on(&cluster, "error");
+            let mut failed = None;
+            spate_test::wait_until(HANG, "the lane's error", || {
+                source
+                    .poll_events(Duration::from_millis(10))
+                    .expect("poll_events");
+                match lanes[0].poll(1, Duration::from_millis(100)) {
+                    Err(e) => failed = Some(e),
+                    Ok(batch) => assert!(batch.is_none(), "no record lies past the end"),
+                }
+                failed.is_some()
+            });
+            let e = failed.expect("wait_until returned");
+            assert_eq!(e.class(), ErrorClass::Fatal, "{e}");
+            assert!(e.reason().contains("partition 0"), "{e}");
+        }
+
+        /// Under `auto.offset.reset: error`, a reset librdkafka queues before
+        /// the accept builds its lanes fails the lane, naming the partition,
+        /// and never `poll_events`. The seek holds the accept until the leader's
+        /// answer is queued. Regression for #2567.
+        #[test]
+        fn a_reset_answered_before_the_lanes_fails_the_lane() {
+            type Slot = Arc<std::sync::Mutex<Option<Arc<BaseConsumer<SourceContext>>>>>;
+            let cluster = mock_holding(3);
+            commit_positions(&cluster, 100);
+
+            let slot: Slot = Arc::default();
+            let held = Arc::clone(&slot);
+            let seek: crate::epoch::SeekWith = Box::new(move |list, budget| {
+                let consumer = held.lock().expect("slot").clone().expect("opened");
+                // The length follows the fetch queue's forward, so it counts the
+                // answer wherever librdkafka files it. Read before the seek sends
+                // its request, it holds neither the seek's barrier nor the answer.
+                let queued =
+                    || crate::client::queued_on_partition(&consumer, "t", 0).expect("partition");
+                let before = queued();
+                let sought = consumer.seek_partitions(list, budget);
+                spate_test::wait_until(HANG, "the leader's answer", || queued() >= before + 2);
+                sought
+            });
+            let cp = spate_core::checkpoint::Checkpointer::new();
+            let mut source = KafkaSource::new(mock_config(&cluster, "error", &[]))
+                .expect("the config validates");
+            source.seek_with = Some(seek);
+            source
+                .open(SourceCtx::new(cp.handle()))
+                .expect("open the source");
+            *slot.lock().expect("slot") = Some(Arc::clone(&source.members[0].consumer));
+            let mut lanes = super::queued_rebalance::live_lanes(&mut source);
+
             let mut failed = None;
             spate_test::wait_until(HANG, "the lane's error", || {
                 source

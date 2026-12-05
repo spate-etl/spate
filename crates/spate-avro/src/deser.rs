@@ -22,7 +22,7 @@ use apache_avro::reader::datum::GenericDatumReader;
 use apache_avro::schema::ResolvedSchema;
 use spate_core::checkpoint::AckRef;
 use spate_core::deser::{Deserializer, EmitRecord, Owned};
-use spate_core::error::DeserError;
+use spate_core::error::{DeserError, REPLY_TEXT_MAX_CHARS, cut_text};
 use spate_core::hash::QualityMap;
 use spate_core::record::{RawPayload, Record};
 use std::borrow::Cow;
@@ -95,13 +95,22 @@ struct HeldReader {
     resolution: Option<(&'this Schema, ResolvedSchema<'this>)>,
 }
 
-/// The parsed writer schema, or the pre-rendered reason it did not parse.
+/// The parsed writer schema, or the pre-rendered reason it is unusable.
 fn writer_schema(writer: &CompiledSchema) -> Result<&Schema, DeserError> {
     writer
         .schema
         .as_ref()
         // Pre-rendered in `CompiledSchema::compile`: clone, never format.
         .map_err(|reason| DeserError::schema_unavailable(reason.clone()))
+}
+
+/// A writer schema's resolution error, cut to [`REPLY_TEXT_MAX_CHARS`]
+/// characters. apache-avro's text can quote the writer schema's names, a
+/// registry schema's or a fixed one's alike, and a build that fails runs
+/// again on each record.
+fn unresolved(mut reason: String) -> DeserError {
+    cut_text(&mut reason, 0, REPLY_TEXT_MAX_CHARS);
+    DeserError::schema_unavailable(reason)
 }
 
 impl HeldReader {
@@ -123,19 +132,14 @@ impl HeldReader {
                 // `big-decimal`), so its index was not kept.
                 Err(_) => compile_names(writer_schema(writer)?)
                     .map(Cow::Owned)
-                    .map_err(|reason| {
-                        DeserError::schema_unavailable(format!("schema {}: {reason}", writer.id))
-                    }),
+                    .map_err(|reason| unresolved(format!("schema {}: {reason}", writer.id))),
             },
             schema_builder: |writer| writer_schema(writer),
             reader_builder: |writer| {
                 GenericDatumReader::builder(writer_schema(writer)?)
                     .build()
                     .map_err(|e| {
-                        DeserError::schema_unavailable(format!(
-                            "schema {} cannot be resolved: {e}",
-                            writer.id
-                        ))
+                        unresolved(format!("schema {} cannot be resolved: {e}", writer.id))
                     })
             },
             resolution_builder: |reader_schema| {

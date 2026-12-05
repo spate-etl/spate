@@ -40,9 +40,10 @@ pub enum DistributedCheckError {
         what: &'static str,
         /// The endpoint URL queried.
         url: String,
-        /// The client's error, or the `startup_timeout` bound when it passes
-        /// or its timing thread does not start. Its type can change when
-        /// Spate updates its ClickHouse client.
+        /// The client's error, held with its text cut to 512 characters, or
+        /// the `startup_timeout` bound when it passes or its timing thread
+        /// does not start. Its type can change when Spate updates its
+        /// ClickHouse client.
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },

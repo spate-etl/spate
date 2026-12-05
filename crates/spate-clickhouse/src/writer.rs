@@ -4,7 +4,7 @@ use crate::codec::BlockMethod;
 use crate::error::{CANNOT_DECOMPRESS, classify_client_error, exception_code};
 use bytes::Bytes;
 use spate_core::config::{Denylist, redact};
-use spate_core::error::{ErrorClass, SinkError};
+use spate_core::error::{ClientError, ErrorClass, SinkError};
 use spate_core::sink::{SealedBatch, ShardWriter};
 use std::fmt;
 use std::time::Duration;
@@ -323,14 +323,15 @@ fn insert_error(err: clickhouse::error::Error, coded: bool) -> SinkError {
 
 /// Map an insert's client error onto the framework's retryable/fatal
 /// taxonomy, by [`classify_client_error`] with `Retryable` for a variant it does not name.
-/// The reason is `doing` and any trust hint, and `err` is the source.
+/// The reason is `doing` and any trust hint. The source is `err` in a
+/// [`ClientError`], which cuts the server's reply.
 ///
 /// An insert retries an unanticipated error: the retry is idempotent under
 /// dedup tokens and shows in the breaker metrics if it persists.
 fn client_error(doing: &str, err: clickhouse::error::Error) -> SinkError {
     let reason = spate_core::error::with_hint(doing.to_owned(), crate::http::tls_hint(&err));
     SinkError::from_class(classify_client_error(&err, ErrorClass::Retryable), reason)
-        .with_source(err)
+        .with_source(ClientError::new(err))
 }
 
 #[cfg(test)]
@@ -410,7 +411,8 @@ mod tests {
         );
         assert_eq!(err.reason(), "inserting a batch");
         assert!(
-            spate_core::error::find_source::<clickhouse::error::Error>(&err).is_some(),
+            spate_core::error::find_source::<ClientError>(&err)
+                .is_some_and(|client| client.inner().is::<clickhouse::error::Error>()),
             "{err}"
         );
         assert_eq!(
@@ -562,7 +564,8 @@ mod tests {
                 format!("{doing}; add the issuing CA to the system trust store or `tls.root_ca`")
             );
             assert!(
-                spate_core::error::find_source::<clickhouse::error::Error>(&err).is_some(),
+                spate_core::error::find_source::<ClientError>(&err)
+                    .is_some_and(|client| client.inner().is::<clickhouse::error::Error>()),
                 "{err}"
             );
             let shown = spate_core::error::chain(&err);
@@ -629,5 +632,39 @@ mod tests {
         let shown = spate_core::error::chain(&err);
         assert_eq!(err.class(), ErrorClass::Fatal, "{shown}");
         assert!(shown.contains("CertificateRequired"), "{shown}");
+    }
+
+    /// A replica's error reply of any size reaches a probe's error cut to the
+    /// shared bound. A probe is a query, so the reply is read whole before
+    /// the cut.
+    #[tokio::test]
+    async fn a_large_error_reply_is_cut_in_a_probe_error() {
+        use spate_core::error::{REPLY_TEXT_MAX_CHARS, chain, find_source};
+
+        let url =
+            spate_test_support::reply_server("500 Internal Server Error", "x".repeat(1 << 20));
+        let client =
+            crate::http::client(&crate::http::client_config(rustls::RootCertStore::empty()))
+                .with_url(&url);
+        let endpoint = ClickHouseEndpoint::new(client, url);
+        let writer = ClickHouseWriter::new(
+            "INSERT INTO t FORMAT RowBinaryWithNamesAndTypes".into(),
+            None,
+            None,
+            Vec::new(),
+            None,
+            None,
+        );
+        let err = writer.probe(&endpoint).await.unwrap_err();
+        assert_eq!(err.reason(), "probing the replica");
+        let held = find_source::<ClientError>(&err)
+            .expect("the client's error is held")
+            .to_string();
+        assert_eq!(held.chars().count(), REPLY_TEXT_MAX_CHARS + 1, "{held}");
+        assert!(held.ends_with("x…"), "{held}");
+        let uncut = "x".repeat(REPLY_TEXT_MAX_CHARS);
+        for text in [chain(&err), format!("{err:?}")] {
+            assert!(!text.contains(&uncut), "{} bytes", text.len());
+        }
     }
 }

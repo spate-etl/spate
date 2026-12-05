@@ -36,7 +36,7 @@ use std::thread::{self, ThreadId};
 #[derive(Debug)]
 pub(crate) enum Intent {
     /// Partitions offered to this member. Not yet accepted: `poll_events`
-    /// pauses them, calls `assign`, then pause → split → resume.
+    /// splits their queues, pauses them, calls `assign`, then pause → resume.
     Assign(TopicPartitionList),
     /// Partitions being taken away. Not yet released: `poll_events`
     /// surfaces `LanesRevoked`, the runtime drains and commits, and the

@@ -472,10 +472,42 @@ pub(crate) fn queued_events<C: ConsumerContext>(consumer: &BaseConsumer<C>) -> u
     let rk = consumer.client().native_ptr();
     // SAFETY: `consumer` keeps `rk` live for the call. `BaseConsumer::new`
     // refuses a client with no consumer queue when `group.id` is set, and
-    // every consumer this crate builds sets it, so the handle is not null. The
-    // handle is released before return.
+    // every consumer this crate builds sets it, so the handle is not null.
+    unsafe { take_queue_length(rdkafka::bindings::rd_kafka_queue_get_consumer(rk)) }
+}
+
+/// The events waiting on `consumer`'s fetch queue for `partition` of `topic`,
+/// counted on the queue it forwards to while it forwards, or `None` when the
+/// client cannot get that partition.
+#[cfg(test)]
+pub(crate) fn queued_on_partition<C: ConsumerContext>(
+    consumer: &BaseConsumer<C>,
+    topic: &str,
+    partition: i32,
+) -> Option<usize> {
+    let topic = CString::new(topic).ok()?;
+    let rk = consumer.client().native_ptr();
+    // SAFETY: `consumer` keeps `rk` live for the call, and `topic` is a
+    // NUL-terminated string that outlives it.
+    let q =
+        unsafe { rdkafka::bindings::rd_kafka_queue_get_partition(rk, topic.as_ptr(), partition) };
+    if q.is_null() {
+        return None;
+    }
+    // SAFETY: `q` is the non-null handle from the call above, used nowhere
+    // after this one, and `consumer` keeps its client live.
+    Some(unsafe { take_queue_length(q) })
+}
+
+/// The events waiting on `q`, which the call then releases.
+///
+/// # Safety
+///
+/// `q` is a non-null handle from an `rd_kafka_queue_get_*` call whose client
+/// is live for the call, and the caller does not use it afterwards.
+unsafe fn take_queue_length(q: *mut rdkafka::bindings::rd_kafka_queue_t) -> usize {
+    // SAFETY: the caller's contract.
     unsafe {
-        let q = rdkafka::bindings::rd_kafka_queue_get_consumer(rk);
         let n = rdkafka::bindings::rd_kafka_queue_length(q);
         rdkafka::bindings::rd_kafka_queue_destroy(q);
         n

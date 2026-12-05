@@ -8,16 +8,19 @@
 //! follower has read those partitions up to it. The ledger then holds every
 //! attempt recorded before the pass began, and each delivery is written
 //! with its recorded count plus one, or moved at the cap. A delivery whose
-//! attempt partition's watermark read fails, or that the pass reaches its
-//! bound before reading, goes back to the gate, and the rest of the pass
-//! goes on without it; the gate then waits one step before its next pass.
-//! A delivery put back counts against the reader's buffer. Once that buffer
-//! is full, the gate parks the deliveries of each partition whose read
-//! failed: it drops their bodies and keeps their receipts, so their offsets
-//! stay unfinished, up to [`PARKED_CAPACITY`](super::park::PARKED_CAPACITY).
-//! Every later pass reads each partition with parked units after its own
-//! work, and a read that succeeds makes those units due for the refetch
-//! thread. The gate never runs on the consumer's poll
+//! attempt partition's watermark read fails, that the pass reaches its
+//! bound before reading, or that the follower has not caught up on by the
+//! bound, goes back to the gate, and the rest of the pass goes on without
+//! it; the gate then waits one step before its next pass. A delivery put
+//! back counts against the reader's buffer, so an attempt partition the
+//! follower stays behind on pauses every work partition once its
+//! deliveries fill that buffer. Once that buffer is full, the gate parks
+//! the deliveries of each partition whose read failed: it drops their
+//! bodies and keeps their receipts, so their offsets stay unfinished, up to
+//! [`PARKED_CAPACITY`](super::park::PARKED_CAPACITY). Every later pass
+//! reads each partition with parked units after its own work, and a read
+//! that succeeds makes those units due for the refetch thread. The gate
+//! never runs on the consumer's poll
 //! thread (INV-2), and it sends nothing under the state lock: a refused
 //! enqueue settles inline, and settling takes that lock.
 //!
@@ -72,8 +75,8 @@ struct Stall {
 enum Halt {
     /// The feed stopped or latched.
     Ended,
-    /// A watermark read failed, or the follower did not catch up within
-    /// the pass's bound; the text says which.
+    /// Attempt partitions the pass could not read, or that the follower had
+    /// not caught up on within the pass's bound; the text says which.
     Behind(String),
 }
 
@@ -87,13 +90,15 @@ enum Read {
     Late,
 }
 
-/// The attempt partitions a pass did not read, and why, and those it read.
+/// The attempt partitions a pass did not read, or that the follower had not
+/// caught up on by the pass's bound, and why, and those it read.
 #[derive(Default)]
 struct Unread {
     partitions: Vec<i32>,
     reasons: Vec<String>,
     /// The partitions of `partitions` whose watermark read failed, as
-    /// opposed to the pass reaching its bound before it read them.
+    /// opposed to the pass reaching its bound before it read them or the
+    /// follower not catching up on them.
     failed: Vec<i32>,
     /// The partitions whose watermarks the pass read.
     read: Vec<i32>,
@@ -154,14 +159,13 @@ impl Gate {
 
     /// Run one pass: take the deliveries waiting, wait for the follower to
     /// catch up on their attempt partitions, and admit them. The deliveries
-    /// of a partition whose watermark read failed, or that the pass reached
-    /// its bound before reading, go back for the next pass, which starts
-    /// after one step, and count against the reader's buffer while they
-    /// wait, unless the buffer is full and their read failed, which parks
-    /// them. A pass whose follower does not catch up within its bound puts
-    /// all its deliveries back. Then the pass reads each attempt partition
-    /// with parked units that are not due yet, outside the bound on its own
-    /// deliveries.
+    /// of a partition whose watermark read failed, that the pass reached its
+    /// bound before reading, or that the follower had not caught up on by
+    /// the bound, go back for the next pass, which starts after one step,
+    /// and count against the reader's buffer while they wait, unless the
+    /// buffer is full and their read failed, which parks them. Then the pass
+    /// reads each attempt partition with parked units that are not due yet,
+    /// outside the bound on its own deliveries.
     pub(crate) fn pass(&self) {
         // The lister carries a `group.id`, so librdkafka queues its log lines
         // and errors where only a poll drains them. It is never assigned, so
@@ -303,8 +307,8 @@ impl Gate {
         partition_of(entry.identity.as_bytes(), self.core.attempt_partitions)
     }
 
-    /// Wait one step before the next pass, so a watermark read that fails
-    /// at once is not repeated in a busy loop. When `refresh` is set, the
+    /// Wait one step before the pass after one that put deliveries back, so
+    /// a watermark read that fails at once is not repeated in a busy loop. When `refresh` is set, the
     /// step begins with a metadata request for the attempt topic on the
     /// lister, bounded by the step, and the wait takes what is left of it. A
     /// feed that stopped or latched skips both, and a stop or a delivery that
@@ -376,10 +380,12 @@ impl Gate {
     }
 
     /// Wait until the ledger holds every record written to the attempt
-    /// partitions of `entries` before the pass's watermark reads. Returns
-    /// each partition whose watermark read failed in a way retrying can
-    /// fix, or that the pass reached its bound before reading, with the
-    /// reasons; the others are caught up.
+    /// partitions of `entries` before the pass's watermark reads, waiting on
+    /// every partition against the one bound. Returns each partition whose
+    /// watermark read failed in a way retrying can fix, that the pass
+    /// reached its bound before reading, or that the follower had not
+    /// caught up on by the bound, with the reasons; the others are caught
+    /// up.
     fn catch_up(&self, entries: &[Gating], started: Instant) -> Result<Unread, Halt> {
         let partitions: BTreeSet<i32> = entries.iter().map(|e| self.partition(e)).collect();
         let mut marks = Vec::with_capacity(partitions.len());
@@ -430,35 +436,61 @@ impl Gate {
                 })
                 .collect()
         };
-        for &(partition, lwm, hwm) in &marks {
-            loop {
-                {
-                    let ledger = attempt::lock(&self.core.ledger);
-                    // Checked under the ledger's lock, which `Drop` takes
-                    // after the stop flag is stored and before it notifies.
-                    if self.core.stopped() {
-                        return Err(Halt::Ended);
-                    }
-                    if ledger.caught_up(partition, lwm, hwm) {
-                        break;
-                    }
-                    #[cfg(test)]
-                    let ledger = {
-                        let mut ledger = ledger;
-                        ledger.gate_waits += 1;
-                        ledger
-                    };
-                    drop(
-                        self.core
-                            .ledger
-                            .1
-                            .wait_timeout(ledger, self.step)
-                            .unwrap_or_else(PoisonError::into_inner),
-                    );
+        let mut waiting = marks.clone();
+        loop {
+            {
+                let ledger = attempt::lock(&self.core.ledger);
+                // Checked under the ledger's lock, which `Drop` takes
+                // after the stop flag is stored and before it notifies.
+                if self.core.stopped() {
+                    return Err(Halt::Ended);
                 }
-                // With the ledger's lock released: `latched` takes the
-                // state lock, which is never taken under it.
-                self.check(started, partition)?;
+                waiting.retain(|&(p, lwm, hwm)| !ledger.caught_up(p, lwm, hwm));
+                if waiting.is_empty() {
+                    break;
+                }
+                // The clock alone: `late` reads the latch, under the state
+                // lock, which is never taken under the ledger's.
+                if self.past_bound(started) {
+                    let partitions: Vec<i32> = waiting.iter().map(|&(p, _, _)| p).collect();
+                    let read_to: Vec<String> = partitions
+                        .iter()
+                        .map(|&p| {
+                            ledger
+                                .read_to(p)
+                                .map_or_else(|| "none".to_owned(), |o| o.to_string())
+                        })
+                        .collect();
+                    unread.reasons.push(format!(
+                        "the attempt follower did not catch up on `{}` partitions {partitions:?} \
+                         within {:?}; it has read them up to offsets [{}]",
+                        self.core.topics.attempt,
+                        self.delivery_timeout,
+                        read_to.join(", ")
+                    ));
+                    unread.partitions.extend(partitions);
+                    break;
+                }
+                #[cfg(test)]
+                let ledger = {
+                    let mut ledger = ledger;
+                    ledger.gate_waits += 1;
+                    ledger
+                };
+                drop(
+                    self.core
+                        .ledger
+                        .1
+                        .wait_timeout(ledger, self.step)
+                        .unwrap_or_else(PoisonError::into_inner),
+                );
+            }
+            // With the ledger's lock released: `latched` takes the state
+            // lock, which is never taken under it.
+            self.ended()?;
+            // A pass at its bound puts back what it still waits for, so it
+            // fences none of it.
+            if !self.past_bound(started) {
                 self.fence(&marks, &mut stalls);
             }
         }
@@ -565,7 +597,13 @@ impl Gate {
     /// once the feed stopped or latched.
     fn late(&self, started: Instant) -> Result<bool, Halt> {
         self.ended()?;
-        Ok(self.core.clock().now().saturating_duration_since(started) >= self.delivery_timeout)
+        Ok(self.past_bound(started))
+    }
+
+    /// Whether the pass begun at `started` has reached its bound on the
+    /// feed's clock.
+    fn past_bound(&self, started: Instant) -> bool {
+        self.core.clock().now().saturating_duration_since(started) >= self.delivery_timeout
     }
 
     /// `Err` once the feed stopped or latched.
@@ -596,24 +634,6 @@ impl Gate {
             at,
             self.request,
         )
-    }
-
-    /// `Err` when the feed stopped or latched, or the pass begun at
-    /// `started` has run past the delivery timeout waiting for the follower
-    /// on `partition`.
-    fn check(&self, started: Instant, partition: i32) -> Result<(), Halt> {
-        self.ended()?;
-        if self.core.clock().now().saturating_duration_since(started) >= self.delivery_timeout {
-            let read_to = attempt::lock(&self.core.ledger).read_to(partition);
-            return Err(Halt::Behind(format!(
-                "the attempt follower did not catch up on `{}` partition {partition} within \
-                 {:?}; it has read up to offset {}",
-                self.core.topics.attempt,
-                self.delivery_timeout,
-                read_to.map_or_else(|| "none".to_owned(), |o| o.to_string())
-            )));
-        }
-        Ok(())
     }
 
     /// The halt for a failed watermark read of `partition`, latching the

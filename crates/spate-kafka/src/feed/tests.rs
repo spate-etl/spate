@@ -2410,9 +2410,11 @@ mod cluster {
         (config, core, producer, d)
     }
 
-    /// Run one pass of `gate` with its warnings going to `capture`, and
-    /// advance `clock` by `by` once `at` holds or the pass has ended.
+    /// Run one pass of `gate`, on `core`, with its warnings going to
+    /// `capture`, and advance `clock` by `by` once `at` holds or the pass
+    /// has ended.
     fn pass_advancing(
+        core: &Core,
         gate: &Gate,
         capture: &spate_test::LogCapture,
         clock: &TestClock,
@@ -2421,12 +2423,33 @@ mod cluster {
     ) {
         std::thread::scope(|scope| {
             let pass = scope.spawn(|| capture.during(tracing::Level::WARN, || gate.pass()));
+            let _stop = StopOnPanic(core);
             wait_until(HANG, "the pass reaches the advance", || {
                 at() || pass.is_finished()
             });
             clock.advance(by);
-            pass.join().expect("the pass returns");
+            join_pass(core, pass);
         });
+    }
+
+    /// Stops the feed when dropped during a panic, so a pass that a failed
+    /// wait left running ends, and its scope can join it.
+    struct StopOnPanic<'a>(&'a Core);
+
+    impl Drop for StopOnPanic<'_> {
+        fn drop(&mut self) {
+            if std::thread::panicking() {
+                super::super::stop(self.0);
+            }
+        }
+    }
+
+    /// Join a pass on `core`, failing the test when it has not returned
+    /// within `HANG`.
+    fn join_pass(core: &Core, pass: std::thread::ScopedJoinHandle<'_, ()>) {
+        let _stop = StopOnPanic(core);
+        wait_until(HANG, "the pass returns", || pass.is_finished());
+        pass.join().expect("the pass returns");
     }
 
     /// The feed's follower and gate, each on its own thread as `connect`
@@ -4544,7 +4567,7 @@ mod cluster {
                 ],
             );
             let waited = attempt::lock(&core.ledger).gate_waits;
-            pass_advancing(&gate, &capture, &clock, bound, || {
+            pass_advancing(&core, &gate, &capture, &clock, bound, || {
                 attempt::lock(&core.ledger).gate_waits > waited
             });
             assert_eq!(core.lock().gating.len(), 1, "admitted with an empty ledger");
@@ -4688,7 +4711,7 @@ mod cluster {
         .with_step(Duration::from_secs(1));
         // Three requests read empty partition 0; the fourth is partition 1's,
         // which its broker holds past the read's one-second step.
-        pass_advancing(&gate, &capture, &clock, bound, || {
+        pass_advancing(&core, &gate, &capture, &clock, bound, || {
             core.gate_reads.load(Ordering::SeqCst) == 4
         });
         let waiting: Vec<String> = core
@@ -4775,7 +4798,7 @@ mod cluster {
         .with_step(Duration::from_secs(1))
         .with_request_bound(HANG);
         // Advanced while the round trip holds the watermark read.
-        pass_advancing(&gate, &capture, &clock, bound, || {
+        pass_advancing(&core, &gate, &capture, &clock, bound, || {
             core.gate_reads.load(Ordering::SeqCst) == 1
         });
         assert_eq!(core.gate_reads.load(Ordering::SeqCst), 1, "read again");
@@ -7429,7 +7452,7 @@ mod cluster {
             rig.advance(STEP);
             assert_eq!(rig.fences(0), vec![2]);
             rig.read(0, 2, attempt::FENCE_KEY.as_bytes());
-            pass.join().expect("the pass returns");
+            join_pass(&rig.core, pass);
         });
         wait_until(HANG, "the unit is admitted", || {
             rig.core.lock().ready.len() == 1
@@ -7451,7 +7474,7 @@ mod cluster {
             }
             assert_eq!((rig.fences(0), rig.fences(1)), (vec![2], vec![2]));
             rig.clock.advance(PASS_BOUND);
-            pass.join().expect("the pass returns");
+            join_pass(&rig.core, pass);
         });
         assert_eq!(
             rig.core.lock().gating.len(),
@@ -7480,11 +7503,170 @@ mod cluster {
             rig.advance(STEP / 2);
             assert_eq!((rig.fences(0), rig.fences(1)), (vec![], vec![]));
             rig.read(0, 1, b"other");
-            pass.join().expect("the pass returns");
+            join_pass(&rig.core, pass);
         });
         wait_until(HANG, "both units are admitted", || {
             rig.core.lock().ready.len() == 2
         });
+    }
+
+    /// Pins that a pass reaching its bound while the follower lags on one
+    /// attempt partition admits the unit of the partition it caught up on
+    /// and puts back only the lagging partition's unit, whichever partition
+    /// comes first and whether the other caught up before or during the
+    /// pass. The warning names only the lagging partition, the pass writes
+    /// it no fence, and the gate rests a step without asking for the
+    /// attempt topic's metadata.
+    #[test]
+    fn a_pass_admits_the_partitions_caught_up_when_one_lags() {
+        for (lagging, mid_pass) in [(0, false), (1, false), (0, true)] {
+            let rig = fencing(&[0, 1]);
+            let caught = 1 - lagging;
+            let read_caught = || {
+                rig.read(caught, 0, b"other");
+                rig.read(caught, 1, b"other");
+            };
+            if !mid_pass {
+                read_caught();
+            }
+            let capture = spate_test::LogCapture::new();
+            let rested = rig.core.lock().step_waits;
+            std::thread::scope(|scope| {
+                // Ends the pass if an assertion fails, so the scope can join it.
+                let _stop = super::StopOnDrop(Arc::clone(&rig.core));
+                let pass = scope.spawn(|| capture.during(tracing::Level::WARN, || rig.gate.pass()));
+                rig.waits(1);
+                // The watermark reads are done, so a metadata request from
+                // here on is the gate's refresh.
+                rig.cluster.track_requests();
+                if mid_pass {
+                    read_caught();
+                }
+                rig.clock.advance(PASS_BOUND);
+                join_pass(&rig.core, pass);
+            });
+            let case = format!("lagging on {lagging}, caught up mid-pass: {mid_pass}");
+            let back: Vec<i32> = rig
+                .core
+                .lock()
+                .gating
+                .iter()
+                .map(|e| super::attempt_partition(&rig.core, &e.identity))
+                .collect();
+            assert_eq!(back, vec![lagging], "put back, {case}");
+            wait_until(HANG, "the caught-up unit is admitted", || {
+                rig.core.lock().ready.len() == 1
+            });
+            let warning = capture.lines().join("\n");
+            assert!(
+                warning.contains("did not catch up")
+                    && warning.contains(&format!("partitions [{lagging}]"))
+                    && warning.contains("units=1")
+                    && warning.contains("offsets [none]"),
+                "{case}: {warning}"
+            );
+            assert!(rig.core.lock().step_waits > rested, "no rest, {case}");
+            assert_eq!(
+                rig.cluster.received(RDKafkaApiKey::Metadata),
+                0,
+                "a refresh, {case}"
+            );
+            assert_eq!(rig.fences(lagging), Vec::<i64>::new(), "a fence, {case}");
+        }
+    }
+
+    /// Pins that a pass which both fails a watermark read and reaches its
+    /// bound waiting for the follower puts back both units and asks for the
+    /// attempt topic's metadata in its rest. Attempt partition 1 has no
+    /// leader, and partition 0 holds two records no follower reads.
+    #[test]
+    fn a_pass_that_fails_a_read_and_reaches_its_bound_refreshes() {
+        let cluster = cluster_with(0);
+        let brokers = cluster.bootstrap_servers();
+        let records: BaseProducer = raw_config()
+            .set("bootstrap.servers", &brokers)
+            .build()
+            .unwrap();
+        for _ in 0..2 {
+            records
+                .send(
+                    BaseRecord::to(ATTEMPTS)
+                        .partition(0)
+                        .key("other")
+                        .payload(&attempt::encode(1)),
+                )
+                .map_err(|(e, _)| e)
+                .unwrap();
+        }
+        records.flush(Duration::from_secs(30)).unwrap();
+        cluster.partition_leader(ATTEMPTS, 1, None).unwrap();
+        let group = spate_test::unique_name("fail-and-lag");
+        let config = Trusted::from_section(&section(&brokers, &group)).unwrap();
+        let clock = TestClock::frozen();
+        let core = Arc::new(Core::new(&config, TWO, SyncClock::new(clock.clone())));
+        let producer: Producer = feed_producer(&config, &core);
+        core.lock().tracker.assign([super::tp(0)]);
+        gate_units(&core, &[offset_on(&core, 0), offset_on(&core, 1)]);
+        meet_a_broker(producer.client());
+        let gate = Gate::new(
+            Arc::clone(&core),
+            producer,
+            attempt::test_lister(&config),
+            PASS_BOUND,
+        )
+        .with_step(STEP)
+        .with_request_bound(Duration::from_secs(5));
+        // A pass whose read of partition 0 also fails waits for nothing, so
+        // passes run until one fails partition 1's read and waits on
+        // partition 0 to its bound.
+        wait_until(
+            HANG,
+            "a pass that fails a read and reaches its bound",
+            || {
+                let capture = spate_test::LogCapture::new();
+                let rested = core.lock().step_waits;
+                std::thread::scope(|scope| {
+                    let pass = scope.spawn(|| capture.during(tracing::Level::WARN, || gate.pass()));
+                    let begun = attempt::lock(&core.ledger).gate_waits;
+                    wait_until(HANG, "the pass waits or ends", || {
+                        attempt::lock(&core.ledger).gate_waits > begun || pass.is_finished()
+                    });
+                    cluster.track_requests();
+                    clock.advance(PASS_BOUND);
+                    join_pass(&core, pass);
+                });
+                let warning = capture.lines().join("\n");
+                assert_eq!(core.lock().gating.len(), 2, "{warning}");
+                assert!(core.lock().ready.is_empty(), "{warning}");
+                if !(warning.contains("did not catch up")
+                    && warning.contains("reading the watermarks"))
+                {
+                    return false;
+                }
+                assert!(core.lock().step_waits > rested, "no rest: {warning}");
+                assert!(
+                    cluster.received(RDKafkaApiKey::Metadata) >= 1,
+                    "no refresh: {warning}"
+                );
+                true
+            },
+        );
+    }
+
+    /// Pins that a pass waiting for the follower hears the feed latch, and
+    /// ends with its unit back at the gate long before its bound.
+    #[test]
+    fn a_latched_feed_ends_a_pass_waiting_for_the_follower() {
+        let rig = fencing(&[0]);
+        std::thread::scope(|scope| {
+            // Ends the pass if an assertion fails, so the scope can join it.
+            let _stop = super::StopOnDrop(Arc::clone(&rig.core));
+            let pass = scope.spawn(|| rig.gate.pass());
+            rig.waits(1);
+            drop(rig.core.latch("a test latch"));
+            join_pass(&rig.core, pass);
+        });
+        assert_eq!(rig.core.lock().gating.len(), 1);
     }
 
     /// Pins that a pass fences a partition its follower stops on after
@@ -7506,7 +7688,7 @@ mod cluster {
             rig.advance(STEP / 2);
             assert_eq!(rig.fences(0), vec![2]);
             rig.read(0, 1, b"other");
-            pass.join().expect("the pass returns");
+            join_pass(&rig.core, pass);
         });
         wait_until(HANG, "the unit is admitted", || {
             rig.core.lock().ready.len() == 1
@@ -7527,7 +7709,7 @@ mod cluster {
             rig.advance(STEP);
             assert_eq!(rig.fences(0), Vec::<i64>::new());
             rig.clock.advance(PASS_BOUND);
-            pass.join().expect("the pass returns");
+            join_pass(&rig.core, pass);
         });
     }
 

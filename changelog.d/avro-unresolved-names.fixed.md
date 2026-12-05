@@ -1,0 +1,3 @@
+**The Avro deserializer refuses a schema whose named types do not resolve** (`spate-avro`)
+
+A `raw` or `single_object` schema that parses but whose named types do not resolve, such as one that defines a name twice, fails the build for every deserializer. In previous versions `build_value` and `build_serde` accepted it, and every record then failed as `SchemaUnavailable`: dropped under Skip, or stopping the run on the first record under Fail. Such a schema from the registry is negatively cached for `negative_cache_ttl`, as a schema the parser rejects is, and its records follow the error policy.

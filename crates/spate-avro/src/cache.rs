@@ -4,6 +4,7 @@
 use apache_avro::Schema;
 use spate_core::clock::Clock;
 use spate_core::clock::SyncClock;
+use spate_core::error::{REPLY_TEXT_MAX_CHARS, cut_text};
 use spate_core::hash::QualityMap;
 use spate_core::telemetry::RateLimit;
 use std::collections::VecDeque;
@@ -13,16 +14,18 @@ use std::time::{Duration, Instant};
 
 /// A registry schema parsed once, shared by every pipeline thread.
 ///
-/// The compiled form is a `Result` rather than a hard failure so that a
-/// schema the parser rejects can be *negatively cached* instead of retried
-/// per record: the stored reason is surfaced per record as
+/// The compiled form is a `Result` rather than a hard failure so that an
+/// unusable schema, one the parser rejects or whose named types do not
+/// resolve, can be *negatively cached* instead of retried per record: the
+/// stored reason is surfaced per record as
 /// `SchemaUnavailable`. That reason string is fully rendered here, once, so
 /// the per-record path only clones it (never re-formats).
 #[derive(Debug)]
 pub(crate) struct CompiledSchema {
     /// Registry id this schema was fetched under (0 for fixed schemas).
     pub(crate) id: u32,
-    /// The parsed writer schema, or why the parser rejected it.
+    /// The parsed writer schema, or why it is unusable: the parser rejected
+    /// it, or its named types do not resolve.
     pub(crate) schema: Result<Schema, String>,
     /// The single-pass datum path's decode spec: the named-type index its
     /// walk resolves `Schema::Ref` through, or the pre-rendered reason the
@@ -34,7 +37,7 @@ pub(crate) struct CompiledSchema {
     /// ([`Self::unusable_reason`] stays schema-based).
     pub(crate) datum: Result<crate::de::Names, String>,
     /// An estimate of the most bytes this schema holds, while it is parsed or
-    /// after, from [`weigh`]. Zero for a schema the parser rejected.
+    /// after, from [`weigh`]. Zero for an unusable schema.
     pub(crate) weight: usize,
     /// Whether a lookup has served this schema since the cache last
     /// considered evicting it.
@@ -170,12 +173,19 @@ pub fn nested_schema(depth: usize, width: usize) -> String {
     inner
 }
 
+/// A record schema that defines the fixed type `F` twice. It parses, and its
+/// named types do not resolve.
+#[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
+pub const DUPLICATE_NAME_SCHEMA: &str = r#"{"type":"record","name":"R","fields":[{"name":"a","type":{"type":"fixed","name":"F","size":1}},{"name":"b","type":{"type":"fixed","name":"F","size":2}}]}"#;
+
 impl CompiledSchema {
     /// Compile a schema. `json` must be the schema's *original* JSON source,
     /// never a canonical form, which strips logical types and defaults.
     ///
-    /// A schema the parser rejects becomes an ordinary failure whether it
-    /// errors or panics: a poison schema arriving from the registry must
+    /// A schema the parser rejects, or whose named types do not resolve,
+    /// becomes an ordinary failure whether it errors or panics: a poison
+    /// schema arriving from the registry must
     /// negatively cache, not unwind the pipeline thread that happened to
     /// touch it first. The `catch_unwind` covers the panicking half; do not
     /// remove it. (A caught panic prints a backtrace to stderr; that is
@@ -188,8 +198,19 @@ impl CompiledSchema {
     /// weight is above [`MAX_READY_BYTES`] is unusable, and the reason says
     /// so. The check runs before the parser, which clones a nested named type
     /// once per level, so a refused schema costs its JSON and no more.
+    ///
+    /// Each reason is cut to [`REPLY_TEXT_MAX_CHARS`] characters: the
+    /// parser's text can quote the schema the registry served whole.
     pub(crate) fn compile_for_cache(id: u32, json: &str) -> Self {
-        Self::compile_within(id, json, MAX_READY_BYTES)
+        let mut compiled = Self::compile_within(id, json, MAX_READY_BYTES);
+        let reasons = [
+            compiled.schema.as_mut().err(),
+            compiled.datum.as_mut().err(),
+        ];
+        for reason in reasons.into_iter().flatten() {
+            cut_text(reason, 0, REPLY_TEXT_MAX_CHARS);
+        }
+        compiled
     }
 
     fn compile_within(id: u32, json: &str, limit: usize) -> Self {
@@ -209,22 +230,25 @@ impl CompiledSchema {
                 used: AtomicBool::new(false),
             };
         }
-        let compiled = std::panic::catch_unwind(|| match Schema::parse_str(json) {
-            Ok(parsed) => {
-                let datum = crate::de::compile_spec(&parsed).map_err(|reason| {
-                    format!("schema {id} is not usable on the datum path: {reason}")
-                });
-                (Ok(parsed), datum)
-            }
-            Err(e) => {
-                let reason = format!("schema {id} is not usable: {e}");
-                (Err(reason.clone()), Err(reason))
-            }
-        });
-        let (schema, datum) = compiled.unwrap_or_else(|_panic| {
-            let reason = format!("schema {id} is not usable: the parser panicked");
+        let unusable = |e: &dyn std::fmt::Display| {
+            let reason = format!("schema {id} is not usable: {e}");
             (Err(reason.clone()), Err(reason))
+        };
+        let compiled = std::panic::catch_unwind(|| match Schema::parse_str(json) {
+            Ok(parsed) => match crate::de::compile_names(&parsed) {
+                Ok(names) => {
+                    let datum = crate::de::check_supported(&parsed, &names)
+                        .map(|()| names)
+                        .map_err(|reason| {
+                            format!("schema {id} is not usable on the datum path: {reason}")
+                        });
+                    (Ok(parsed), datum)
+                }
+                Err(e) => unusable(&e),
+            },
+            Err(e) => unusable(&e),
         });
+        let (schema, datum) = compiled.unwrap_or_else(|_panic| unusable(&"the parser panicked"));
         let weight = if schema.is_ok() { weight } else { 0 };
         CompiledSchema {
             id,
@@ -262,7 +286,7 @@ pub(crate) enum Lookup {
     /// Schema available.
     Ready(Arc<CompiledSchema>),
     /// The registry gave a *permanent* verdict about this id (unknown id,
-    /// unsupported schema, references, unparseable schema), which is a poison
+    /// unsupported schema, references, unusable schema), which is a poison
     /// payload rather than a transient state. Transient outages never land here.
     Failed(String),
     /// Not cached: a fetch needs to happen (or is in flight).
@@ -775,6 +799,82 @@ mod tests {
         assert!(reason.contains("schema 8 is not usable"), "{reason}");
     }
 
+    /// A registry schema that parses but that the datum path refuses keeps
+    /// a datum reason cut to the bound.
+    #[test]
+    fn a_registry_schema_refused_on_the_datum_path_quotes_at_most_the_bound() {
+        let name = format!("d{}", "x".repeat(1000));
+        let json =
+            format!(r#"{{"type":"fixed","name":"{name}","size":12,"logicalType":"duration"}}"#);
+        let compiled = CompiledSchema::compile_for_cache(9, &json);
+        assert!(compiled.unusable_reason().is_none(), "the schema parses");
+        let reason = compiled
+            .datum
+            .as_ref()
+            .expect_err("the datum path refuses a duration");
+        assert!(
+            reason.starts_with("schema 9 is not usable on the datum path: "),
+            "{reason}"
+        );
+        assert!(reason.contains("dxxx"), "{reason}");
+        assert!(reason.ends_with('…'), "{reason}");
+        assert_eq!(reason.chars().count(), REPLY_TEXT_MAX_CHARS + 1, "{reason}");
+    }
+
+    /// A registry schema whose parser error quotes it is refused with a
+    /// reason cut to the bound, which the negative cache holds. A fixed
+    /// schema from the config keeps the parser's text whole.
+    #[test]
+    fn an_unusable_registry_schema_quotes_at_most_the_bound() {
+        let name = format!("my-record{}", "x".repeat(1000));
+        let json = format!(r#"{{"type":"record","name":"{name}","fields":[]}}"#);
+        let reason = CompiledSchema::compile_for_cache(9, &json)
+            .unusable_reason()
+            .expect("an invalid name");
+        assert!(reason.starts_with("schema 9 is not usable: "), "{reason}");
+        assert!(reason.contains("my-recordxxx"), "{reason}");
+        assert!(reason.ends_with('…'), "{reason}");
+        assert_eq!(reason.chars().count(), REPLY_TEXT_MAX_CHARS + 1, "{reason}");
+        let whole = CompiledSchema::compile(9, &json)
+            .unusable_reason()
+            .expect("an invalid name");
+        assert!(whole.contains(&name), "{whole}");
+    }
+
+    /// A schema whose named types do not resolve is unusable on every path,
+    /// so the registry negatively caches it.
+    #[test]
+    fn a_schema_whose_names_do_not_resolve_is_unusable() {
+        let entry = CompiledSchema::compile_for_cache(7, DUPLICATE_NAME_SCHEMA);
+        let reason = "schema 7 is not usable: schema references cannot be resolved: Two named \
+                      schema defined for same fullname: F.";
+        assert_eq!(entry.unusable_reason().as_deref(), Some(reason));
+        assert_eq!(entry.datum.as_ref().err().map(String::as_str), Some(reason));
+        assert_eq!(entry.weight, 0);
+    }
+
+    /// A registry schema that defines a long name twice is refused with a
+    /// reason cut to the bound, which the negative cache holds.
+    #[test]
+    fn an_unresolved_registry_schema_quotes_at_most_the_bound() {
+        let name = format!("d{}", "x".repeat(1000));
+        let json = format!(
+            r#"{{"type":"record","name":"R","fields":[
+                {{"name":"a","type":{{"type":"fixed","name":"{name}","size":1}}}},
+                {{"name":"b","type":{{"type":"fixed","name":"{name}","size":2}}}}]}}"#
+        );
+        let reason = CompiledSchema::compile_for_cache(9, &json)
+            .unusable_reason()
+            .expect("a name defined twice does not resolve");
+        assert!(
+            reason.starts_with("schema 9 is not usable: schema references cannot be resolved: "),
+            "{reason}"
+        );
+        assert!(reason.contains("dxxx"), "{reason}");
+        assert!(reason.ends_with('…'), "{reason}");
+        assert_eq!(reason.chars().count(), REPLY_TEXT_MAX_CHARS + 1, "{reason}");
+    }
+
     #[test]
     fn ready_and_missing() {
         let cache = SchemaCache::new(Duration::from_secs(30), SyncClock::system());
@@ -1018,7 +1118,8 @@ mod tests {
     /// nests every field.
     #[test]
     fn one_deep_branch_does_not_multiply_a_wide_record() {
-        let branch = nested_schema(6, 1);
+        // Renamed so its records do not share the wide record's name `L0`.
+        let branch = nested_schema(6, 1).replace(r#""name":"L"#, r#""name":"B"#);
         let wide = nested_schema(1, 1500).replacen(r#""long"}]}"#, &format!("{branch}}}]}}"), 1);
         assert!(Schema::parse_str(&wide).is_ok());
         let weight = weight_of(&wide).unwrap();

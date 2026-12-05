@@ -139,10 +139,6 @@ One that does I/O, such as a feed's `connect`, returns core's `ConnectError`.
 **Why:** a caller then asks "retry or stop?" the same way of every role, and the client's error survives for logging.
 A meaning that belongs to one role, such as `NotReady` on a deserializer, stays on that role.
 
-**Departs:**
-
-- The ClickHouse sink attaches the client's error with the server's reply unbounded in its `Display` and `Debug` ([#2463](https://github.com/spate-etl/spate/issues/2463)).
-
 **Checked by:** review.
 
 ### Put the client's error in `source()` and the context in the reason
@@ -166,8 +162,6 @@ It prints each link once, though many clients print their source in their own te
 The source is for logging, and its type can change when Spate updates a client crate.
 
 **Follow:** `chain`, `tls_hint!` and `ClientError` in [`crates/spate-core/src/error.rs`](repo:crates/spate-core/src/error.rs).
-
-**Departs:** the ClickHouse sink attaches the server's reply unbounded ([#2463](https://github.com/spate-etl/spate/issues/2463)).
 
 **Checked by:** review.
 

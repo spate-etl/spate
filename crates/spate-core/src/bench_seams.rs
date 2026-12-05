@@ -23,7 +23,7 @@ use crate::clock::{Clock, TestClock};
 use crate::config::{BackpressureSection, CheckpointSection};
 use crate::error::SourceError;
 use crate::metrics::ComponentLabels;
-use crate::ops::{PushOutcome, RunnableChain};
+use crate::ops::{PushOutcome, RunnableChain, sealed::Sealed};
 use crate::pipeline::driver::{Detached, DriverContext, DriverExit, run_driver};
 use crate::pipeline::{DriverEvent, RuntimeOptions, ThreadControl};
 use crate::record::{PartitionId, RawPayload};
@@ -296,6 +296,8 @@ struct DrainingChain {
     batches: Arc<AtomicU64>,
     payloads: Arc<AtomicU64>,
 }
+
+impl Sealed for DrainingChain {}
 
 impl RunnableChain for DrainingChain {
     fn push_batch<'buf>(

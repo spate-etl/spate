@@ -121,8 +121,8 @@
 //! recorded parts into [`Map`], [`Filter`] and the rest around the terminal
 //! stage. These types are public so a builder's type can be written out, in
 //! a helper's return type or a struct field. Code outside Spate cannot
-//! assemble a chain from them, and [`Assemble`], [`StageLifecycle`] and
-//! [`Collector`] are sealed.
+//! assemble a chain from them, and [`Assemble`], [`StageLifecycle`],
+//! [`Collector`] and [`RunnableChain`] are sealed.
 
 mod builder;
 mod chain;
@@ -132,10 +132,11 @@ mod stage;
 #[cfg(test)]
 pub(crate) mod tests;
 
-mod sealed {
+pub(crate) mod sealed {
     /// The private supertrait that keeps [`Assemble`](super::Assemble),
-    /// [`StageLifecycle`](super::StageLifecycle) and
-    /// [`Collector`](super::Collector) closed to other crates.
+    /// [`StageLifecycle`](super::StageLifecycle),
+    /// [`Collector`](super::Collector) and
+    /// [`RunnableChain`](super::RunnableChain) closed to other crates.
     #[expect(
         unnameable_types,
         reason = "a sealing supertrait is reachable through the traits it seals, and no other crate may name it"
@@ -217,7 +218,27 @@ pub enum PushOutcome {
 /// The one erasure boundary between a pipeline thread's driver loop and a
 /// typed chain. The methods are generic over the buffer lifetime
 /// only, so `Box<dyn RunnableChain>` is legal.
-pub trait RunnableChain: Send {
+///
+/// This trait is sealed: every chain comes from the builder, through
+/// [`SinkedChain::build`], [`ChainFactory::make`] or [`RoutedSplit::build`].
+/// Code outside Spate can hold a built chain and call its methods, such as
+/// driving one in a test, but cannot implement the trait:
+///
+/// ```compile_fail,E0277
+/// use spate_core::ops::{PushOutcome, RunnableChain};
+/// use spate_core::source::PayloadBatch;
+///
+/// struct HandWritten;
+/// impl RunnableChain for HandWritten {
+///     fn push_batch<'buf>(&mut self, _: &mut dyn PayloadBatch<'buf>, _: usize) -> PushOutcome {
+///         PushOutcome::Done
+///     }
+///     fn flush(&mut self) -> PushOutcome {
+///         PushOutcome::Done
+///     }
+/// }
+/// ```
+pub trait RunnableChain: Send + sealed::Sealed {
     /// Push payloads `from..` of `batch` through the chain.
     fn push_batch<'buf>(&mut self, batch: &mut dyn PayloadBatch<'buf>, from: usize) -> PushOutcome;
 

@@ -1,5 +1,5 @@
 ---
-description: "A Kafka feed parks the units of an attempt partition it cannot read once its buffer fills, and reads them back later on a client of its own. A parked unit can be lost to retention."
+description: "A Kafka feed parks the units of an attempt partition it cannot read once its buffer fills, and reads them back on a client of its own."
 ---
 
 # ADR-0121 — A Kafka feed parks the units of an unreadable attempt partition and reads them back on a client of its own

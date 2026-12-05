@@ -1,6 +1,7 @@
 //! The compiled-schema cache shared between pipeline threads (readers) and
 //! the registry fetcher task (writer).
 
+use crate::registry::quoting;
 use apache_avro::Schema;
 use spate_core::clock::Clock;
 use spate_core::clock::SyncClock;
@@ -212,12 +213,12 @@ impl CompiledSchema {
         let compiled = std::panic::catch_unwind(|| match Schema::parse_str(json) {
             Ok(parsed) => {
                 let datum = crate::de::compile_spec(&parsed).map_err(|reason| {
-                    format!("schema {id} is not usable on the datum path: {reason}")
+                    quoting(&format!("schema {id} is not usable on the datum path: "), reason)
                 });
                 (Ok(parsed), datum)
             }
             Err(e) => {
-                let reason = format!("schema {id} is not usable: {e}");
+                let reason = quoting(&format!("schema {id} is not usable: "), e);
                 (Err(reason.clone()), Err(reason))
             }
         });
@@ -773,6 +774,27 @@ mod tests {
         let entry = CompiledSchema::compile(8, "not a schema");
         let reason = entry.unusable_reason().expect("junk JSON is not a schema");
         assert!(reason.contains("schema 8 is not usable"), "{reason}");
+    }
+
+    /// A parser error that quotes the schema is cut to the bound in the
+    /// reason, which the negative cache holds.
+    #[test]
+    fn an_unusable_schema_quotes_at_most_the_bound() {
+        let name = format!("my-record{}", "x".repeat(1000));
+        let json = format!(r#"{{"type":"record","name":"{name}","fields":[]}}"#);
+        let reason = CompiledSchema::compile(9, &json)
+            .unusable_reason()
+            .expect("an invalid name");
+        let detail = reason
+            .strip_prefix("schema 9 is not usable: ")
+            .unwrap_or_else(|| panic!("{reason}"));
+        assert!(detail.contains("my-recordxxx"), "{reason}");
+        assert!(detail.ends_with('…'), "{reason}");
+        assert_eq!(
+            detail.chars().count(),
+            spate_core::error::REPLY_TEXT_MAX_CHARS + 1,
+            "{reason}"
+        );
     }
 
     #[test]

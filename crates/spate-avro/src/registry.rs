@@ -39,7 +39,7 @@ use serde::Deserialize;
 use spate_core::backoff::{Backoff, DEFAULT_JITTER};
 use spate_core::clock::SyncClock;
 use spate_core::config::{ConfigError, UrlRule};
-use spate_core::error::{DeserError, chain};
+use spate_core::error::{DeserError, REPLY_TEXT_MAX_CHARS, chain, cut_text};
 use spate_core::hash::{QualityMap, QualitySet};
 use spate_core::telemetry::{Decision, RateLimit};
 use spate_core::tls::{CertificateDer, ClientRoots, SystemRoots, TrustError, client_roots};
@@ -60,8 +60,10 @@ const FETCH_BACKOFF: Backoff = Backoff::new(Duration::from_millis(200), Duration
 /// blocking (a slow id no longer stalls the rest) while keeping registry
 /// load and open-socket count modest.
 const MAX_CONCURRENT_FETCHES: usize = 4;
-/// Bound on the part of an error response's body a [`Failure::Status`] keeps.
-const ERROR_BODY_LIMIT: usize = 256;
+/// The most bytes of an error response's body the client reads: enough for
+/// [`REPLY_TEXT_MAX_CHARS`] characters of any width, so a [`Failure::Status`]
+/// shows the full bound.
+const ERROR_BODY_READ: usize = REPLY_TEXT_MAX_CHARS * char::MAX_LEN_UTF8;
 /// Bound on one registry request, from connect to the end of the body. A
 /// fetch holds a slot in [`MAX_CONCURRENT_FETCHES`] until it ends.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -186,9 +188,12 @@ struct RegistrySchema {
 }
 
 impl RegistrySchema {
-    /// Why spate-avro cannot decode with schema `id`, if it cannot.
+    /// Why spate-avro cannot decode with schema `id`, if it cannot. The
+    /// registry's `schemaType` is quoted cut to [`REPLY_TEXT_MAX_CHARS`].
     fn unsupported(&self, id: u32) -> Option<String> {
         if let Some(kind) = self.schema_type.as_deref().filter(|kind| *kind != "AVRO") {
+            let mut kind = kind.to_owned();
+            cut_text(&mut kind, 0, REPLY_TEXT_MAX_CHARS);
             return Some(format!(
                 "schema {id} is a {kind} schema, which spate-avro does not decode"
             ));
@@ -207,7 +212,8 @@ impl RegistrySchema {
 #[derive(Debug)]
 enum Failure {
     /// The registry answered with a status other than success. `body` is the
-    /// start of the response body, at most [`ERROR_BODY_LIMIT`] bytes.
+    /// start of the response body, trimmed and cut to [`REPLY_TEXT_MAX_CHARS`]
+    /// characters, and it ends with `…` where it was cut or not read whole.
     Status { status: StatusCode, body: String },
     /// A [`tls_rejection!`](spate_core::tls_rejection): the fatal error,
     /// whose reason names the registry and whose source is the client's error.
@@ -283,21 +289,31 @@ impl Endpoint {
         let mut response = request.send().await.map_err(|e| self.client_error(e))?;
         let status = response.status();
         if !status.is_success() {
+            // One byte past the read bound tells a body that ends there from
+            // one that goes on.
             let mut body = Vec::new();
-            while body.len() < ERROR_BODY_LIMIT {
+            let mut complete = false;
+            while body.len() <= ERROR_BODY_READ {
                 match response.chunk().await {
-                    Ok(Some(chunk)) => body.extend_from_slice(&chunk),
-                    _ => break,
+                    Ok(Some(chunk)) => {
+                        let room = ERROR_BODY_READ + 1 - body.len();
+                        body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+                    }
+                    Ok(None) => {
+                        complete = true;
+                        break;
+                    }
+                    Err(_) => break,
                 }
             }
             return Err(Failure::Status {
                 status,
-                body: excerpt(&body),
+                body: body_text(&body, complete),
             });
         }
         let body = response.bytes().await.map_err(|e| self.client_error(e))?;
         serde_json::from_slice(&body)
-            .map_err(|e| Failure::Transient(format!("unreadable registry response: {e}")))
+            .map_err(|e| Failure::Transient(quoting("unreadable registry response: ", e)))
     }
 
     /// The failure for a client error: `Rejected` when the TLS handshake was
@@ -333,15 +349,24 @@ fn tls_reason(registry: &str, scheme: &str, tls: &rustls::Error) -> String {
     }
 }
 
-/// `body` as trimmed text, cut to at most [`ERROR_BODY_LIMIT`] bytes.
-fn excerpt(body: &[u8]) -> String {
-    let text = String::from_utf8_lossy(body);
-    let text = text.trim();
-    let mut end = text.len().min(ERROR_BODY_LIMIT);
-    while !text.is_char_boundary(end) {
-        end -= 1;
+/// `body` as trimmed text cut to [`REPLY_TEXT_MAX_CHARS`] characters, with
+/// `…` where it was cut. A body that is not `complete` was not read to its
+/// end, so it ends with `…` too, unless nothing of it arrived.
+fn body_text(body: &[u8], complete: bool) -> String {
+    let mut text = String::from_utf8_lossy(body).trim().to_owned();
+    cut_text(&mut text, 0, REPLY_TEXT_MAX_CHARS);
+    if !complete && !text.is_empty() && text.chars().count() <= REPLY_TEXT_MAX_CHARS {
+        text.push('…');
     }
-    text[..end].trim_end().to_owned()
+    text
+}
+
+/// `prefix`, then `detail` cut to [`REPLY_TEXT_MAX_CHARS`] characters.
+/// `detail` is a parser's text, which can quote what the registry sent whole.
+pub(crate) fn quoting(prefix: &str, detail: impl std::fmt::Display) -> String {
+    let mut text = format!("{prefix}{detail}");
+    cut_text(&mut text, prefix.len(), REPLY_TEXT_MAX_CHARS);
+    text
 }
 
 /// The HTTP client for the registry at a URL with `scheme`, verifying TLS
@@ -932,11 +957,22 @@ mod tests {
         assert_eq!(start.elapsed(), REQUEST_TIMEOUT);
     }
 
+    /// What [`serve_raw`] does once it has written its bytes.
+    #[derive(Clone, Copy)]
+    enum Then {
+        /// Holds the connection open.
+        Hold,
+        /// Writes a one-byte chunk at each interval.
+        Drip(Duration),
+        /// Closes the connection.
+        Close,
+    }
+
     /// Answers every request with `head` and then `chunks` written in one
-    /// write, and holds the connection open; returns the `http://` URL. It is
-    /// its own server because `spate_test_support::RegistryStub` frames each
+    /// write, then does as `then` says; returns the `http://` URL. It is its
+    /// own server because `spate_test_support::RegistryStub` frames each
     /// response itself and closes the connection.
-    async fn serve_raw(head: &'static str, chunks: Vec<u8>, drip: Option<Duration>) -> String {
+    async fn serve_raw(head: &'static str, chunks: Vec<u8>, then: Then) -> String {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -949,14 +985,15 @@ mod tests {
                     let mut out = head.as_bytes().to_vec();
                     out.extend_from_slice(&chunks);
                     let _ = tcp.write_all(&out).await;
-                    match drip {
-                        Some(every) => loop {
+                    match then {
+                        Then::Hold => std::future::pending::<()>().await,
+                        Then::Drip(every) => loop {
                             tokio::time::sleep(every).await;
                             if tcp.write_all(b"1\r\n \r\n").await.is_err() {
                                 break;
                             }
                         },
-                        None => std::future::pending::<()>().await,
+                        Then::Close => {}
                     }
                 });
             }
@@ -971,6 +1008,45 @@ mod tests {
         out
     }
 
+    /// The last chunk of a chunked body.
+    const LAST_CHUNK: &[u8] = b"0\r\n\r\n";
+
+    /// Ticks every millisecond, so each auto-advance of a paused clock is
+    /// bounded and I/O completes before a request timer can fire.
+    fn tick_paused_clock() {
+        tokio::spawn(async {
+            let mut tick = tokio::time::interval(Duration::from_millis(1));
+            loop {
+                tick.tick().await;
+            }
+        });
+    }
+
+    /// The body of the [`Failure::Status`] a chunked `500` of `chunks` gives,
+    /// with the server doing as `then` says after it.
+    ///
+    /// # Panics
+    ///
+    /// Panics on any other outcome.
+    async fn error_body(chunks: Vec<u8>, then: Then) -> String {
+        let url = serve_raw(
+            "HTTP/1.1 500 Internal Server Error\r\nTransfer-Encoding: chunked\r\n\r\n",
+            chunks,
+            then,
+        )
+        .await;
+        let fetched = tokio::time::timeout(spate_test::HANG, fetch(&url, None, vec![]))
+            .await
+            .expect("the fetch ends");
+        match fetched {
+            Err(Failure::Status { status, body }) => {
+                assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+                body
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
     /// A registry that sends the headers and then drips the body fails the
     /// fetch once the request timeout elapses.
     #[tokio::test(start_paused = true)]
@@ -978,17 +1054,10 @@ mod tests {
         let url = serve_raw(
             "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n",
             chunk(b"{"),
-            Some(REQUEST_TIMEOUT / 3),
+            Then::Drip(REQUEST_TIMEOUT / 3),
         )
         .await;
-        // A 1 ms ticker bounds each auto-advance of the paused clock, so I/O
-        // completes before a request timer can fire.
-        tokio::spawn(async {
-            let mut tick = tokio::time::interval(Duration::from_millis(1));
-            loop {
-                tick.tick().await;
-            }
-        });
+        tick_paused_clock();
         let start = tokio::time::Instant::now();
         let fetched = tokio::time::timeout(REQUEST_TIMEOUT * 2, fetch(&url, None, vec![]))
             .await
@@ -1005,29 +1074,114 @@ mod tests {
     }
 
     /// An error body that arrives in several chunks and never ends is read
-    /// until [`ERROR_BODY_LIMIT`] bytes have arrived, and no further chunk is
-    /// awaited.
-    #[tokio::test]
+    /// until [`ERROR_BODY_READ`] bytes have passed, without waiting for the
+    /// request timeout, and is cut to the bound with `…`.
+    #[tokio::test(start_paused = true)]
     async fn a_chunked_error_body_is_read_to_the_limit() {
         let mut chunks = chunk(&[b'a'; 10]);
-        chunks.extend(chunk(&[b'b'; 300]));
+        chunks.extend(chunk(&[b'b'; ERROR_BODY_READ]));
+        tick_paused_clock();
+        let start = tokio::time::Instant::now();
+        let body = error_body(chunks, Then::Hold).await;
+        assert!(start.elapsed() < REQUEST_TIMEOUT, "{:?}", start.elapsed());
+        let want = format!("{}{}…", "a".repeat(10), "b".repeat(REPLY_TEXT_MAX_CHARS - 10));
+        assert_eq!(body, want);
+    }
+
+    /// A body of two-byte characters past the bound is read far enough to
+    /// show the bound's worth of characters, and ends with `…`.
+    #[tokio::test]
+    async fn a_multibyte_error_body_shows_the_full_bound() {
+        let mut chunks = chunk("é".repeat(600).as_bytes());
+        chunks.extend_from_slice(LAST_CHUNK);
+        let body = error_body(chunks, Then::Hold).await;
+        assert_eq!(body, format!("{}…", "é".repeat(REPLY_TEXT_MAX_CHARS)));
+    }
+
+    /// A complete body of exactly [`ERROR_BODY_READ`] bytes is read to its
+    /// end and shown whole, without `…`.
+    #[tokio::test]
+    async fn an_error_body_of_exactly_the_read_bound_is_whole() {
+        let text = "😀".repeat(REPLY_TEXT_MAX_CHARS);
+        assert_eq!(text.len(), ERROR_BODY_READ);
+        let mut chunks = chunk(text.as_bytes());
+        chunks.extend_from_slice(LAST_CHUNK);
+        assert_eq!(error_body(chunks, Then::Hold).await, text);
+    }
+
+    /// A body whose connection closes part-way through a chunk keeps what
+    /// arrived and ends with `…`.
+    #[tokio::test]
+    async fn an_error_body_cut_off_by_a_close_is_marked() {
+        let mut chunks = b"64\r\n".to_vec();
+        chunks.extend_from_slice(b"{\"error_code\":50001");
+        assert_eq!(
+            error_body(chunks, Then::Close).await,
+            "{\"error_code\":50001…"
+        );
+    }
+
+    /// A body not read to its end whose trimmed text is exactly the bound
+    /// still ends with `…`, though nothing was cut from it.
+    #[tokio::test(start_paused = true)]
+    async fn an_unfinished_error_body_at_the_bound_is_marked() {
+        let spaces = ERROR_BODY_READ + 1 - REPLY_TEXT_MAX_CHARS;
+        let mut text = " ".repeat(spaces);
+        text.push_str(&"a".repeat(REPLY_TEXT_MAX_CHARS + 100));
+        tick_paused_clock();
+        let body = error_body(chunk(text.as_bytes()), Then::Hold).await;
+        assert_eq!(body, format!("{}…", "a".repeat(REPLY_TEXT_MAX_CHARS)));
+    }
+
+    /// A body that fails before its first byte prints as no body at all.
+    #[tokio::test]
+    async fn an_error_body_closed_before_any_byte_is_empty() {
+        let body = error_body(Vec::new(), Then::Close).await;
+        assert_eq!(body, "");
+        let failure = Failure::Status {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            body,
+        };
+        assert_eq!(
+            failure.to_string(),
+            "the registry answered 500 Internal Server Error"
+        );
+    }
+
+    /// A body cut off inside a character keeps the replacement character for
+    /// the bytes that arrived, then `…`.
+    #[tokio::test]
+    async fn an_error_body_cut_inside_a_character_is_marked() {
+        let mut chunks = b"64\r\n".to_vec();
+        chunks.extend_from_slice(&"aé".as_bytes()[..2]);
+        assert_eq!(error_body(chunks, Then::Close).await, "a\u{FFFD}…");
+    }
+
+    /// A success response that does not parse names the parser's text cut to
+    /// the bound: serde quotes a wrong-typed string whole.
+    #[tokio::test]
+    async fn an_unreadable_response_quotes_at_most_the_bound() {
+        let reply = format!(r#"{{"id":"{}","schema":"{{}}"}}"#, "x".repeat(1000));
+        let mut chunks = chunk(reply.as_bytes());
+        chunks.extend_from_slice(LAST_CHUNK);
         let url = serve_raw(
-            "HTTP/1.1 500 Internal Server Error\r\nTransfer-Encoding: chunked\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n",
             chunks,
-            None,
+            Then::Hold,
         )
         .await;
         let fetched = tokio::time::timeout(spate_test::HANG, fetch(&url, None, vec![]))
             .await
-            .expect("the fetch ends once the limit is read");
-        match fetched {
-            Err(Failure::Status { status, body }) => {
-                assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-                assert_eq!(body.len(), ERROR_BODY_LIMIT, "{body}");
-                assert!(body.starts_with(&"a".repeat(10)), "{body}");
-            }
-            other => panic!("{other:?}"),
-        }
+            .expect("the fetch ends");
+        let Err(Failure::Transient(reason)) = fetched else {
+            panic!("{fetched:?}");
+        };
+        let detail = reason
+            .strip_prefix("unreadable registry response: invalid type: string \"xxx")
+            .unwrap_or_else(|| panic!("{reason}"));
+        assert!(detail.ends_with('…'), "{reason}");
+        let prefix = "unreadable registry response: ".chars().count();
+        assert_eq!(reason.chars().count(), prefix + REPLY_TEXT_MAX_CHARS + 1, "{reason}");
     }
 
     /// A clock whose every read panics.
@@ -1074,7 +1228,7 @@ mod tests {
                     let url = serve_raw(
                         "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n",
                         Vec::new(),
-                        None,
+                        Then::Hold,
                     )
                     .await;
                     let handle = spawn_fetcher(
@@ -1318,7 +1472,7 @@ mod tests {
                 let url = serve_raw(
                     "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
                     Vec::new(),
-                    None,
+                    Then::Hold,
                 )
                 .await;
                 spawn_fetcher(
@@ -1356,18 +1510,40 @@ mod tests {
         );
     }
 
-    /// An error body is kept trimmed and cut to [`ERROR_BODY_LIMIT`] bytes on
-    /// a character boundary.
+    /// A whole error body is kept trimmed, and is cut to the bound with `…`
+    /// only past it.
     #[test]
-    fn an_error_body_excerpt_is_bounded() {
+    fn an_error_body_is_trimmed_and_cut_past_the_bound() {
         assert_eq!(
-            excerpt(b"  {\"error_code\":40403}\n"),
+            body_text(b"  {\"error_code\":40403}\n", true),
             r#"{"error_code":40403}"#
         );
-        let long = format!("a{}", "é".repeat(ERROR_BODY_LIMIT));
-        let cut = excerpt(long.as_bytes());
-        assert_eq!(cut.len(), ERROR_BODY_LIMIT - 1);
-        assert!(cut.chars().skip(1).all(|c| c == 'é'));
+        let long = format!("a{}", "é".repeat(REPLY_TEXT_MAX_CHARS));
+        assert_eq!(
+            body_text(long.as_bytes(), true),
+            format!("a{}…", "é".repeat(REPLY_TEXT_MAX_CHARS - 1))
+        );
+    }
+
+    /// An unsupported `schemaType` is quoted cut to the bound.
+    #[test]
+    fn an_unsupported_schema_type_is_quoted_to_the_bound() {
+        let schema = RegistrySchema {
+            id: None,
+            schema: String::new(),
+            schema_type: Some("P".repeat(1000)),
+            references: None,
+        };
+        assert_eq!(
+            schema.unsupported(7).as_deref(),
+            Some(
+                format!(
+                    "schema 7 is a {}… schema, which spate-avro does not decode",
+                    "P".repeat(REPLY_TEXT_MAX_CHARS)
+                )
+                .as_str()
+            )
+        );
     }
 
     /// Request paths extend the configured path, a trailing slash included,

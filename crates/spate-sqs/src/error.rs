@@ -14,7 +14,7 @@ use aws_sdk_sqs::operation::delete_message_batch::DeleteMessageBatchError;
 use aws_sdk_sqs::operation::get_queue_attributes::GetQueueAttributesError;
 use aws_sdk_sqs::operation::receive_message::ReceiveMessageError;
 use aws_sdk_sqs::operation::send_message_batch::SendMessageBatchError;
-use spate_core::error::{ErrorClass, chain};
+use spate_core::error::{ClientError, ErrorClass};
 use spate_core::feed::{FeedError, FeedErrorKind};
 use std::error::Error;
 use std::fmt;
@@ -104,7 +104,8 @@ pub(crate) struct CallError {
     /// What the feed was doing, such as the call, and the trust hint for a
     /// certificate from an unknown issuer.
     pub(crate) message: String,
-    /// The client's error.
+    /// The SDK's error, held with its text cut to the bound and without the
+    /// raw HTTP response its own `Debug` prints.
     pub(crate) source: Option<Arc<ClientError>>,
 }
 
@@ -125,37 +126,6 @@ impl CallError {
     /// its source.
     pub(crate) fn feed_error(&self, kind: FeedErrorKind) -> FeedError {
         FeedError::new(kind, self.message.clone()).with_source(self.clone())
-    }
-}
-
-/// The SDK's error behind a [`CallError`]. Its `Debug` prints the error's
-/// text alone: the SDK's own `Debug` prints the raw HTTP response, whose
-/// headers and body can hold a received message.
-pub(crate) struct ClientError(Box<dyn Error + Send + Sync>);
-
-impl ClientError {
-    pub(crate) fn new(error: impl Error + Send + Sync + 'static) -> ClientError {
-        ClientError(Box::new(error))
-    }
-}
-
-impl fmt::Display for ClientError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
-    }
-}
-
-impl fmt::Debug for ClientError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("ClientError")
-            .field(&chain(&*self.0))
-            .finish()
-    }
-}
-
-impl Error for ClientError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        Some(&*self.0)
     }
 }
 
@@ -366,6 +336,7 @@ where
 mod tests {
     use super::*;
     use aws_sdk_sqs::error::ErrorMetadata;
+    use spate_core::error::chain;
 
     fn service<E>(err: E, status: u16) -> SdkError<E, HttpResponse> {
         let raw = HttpResponse::new(status.try_into().unwrap(), "".into());
@@ -388,7 +359,11 @@ mod tests {
         let e = call_error("ReceiveMessage", denied_with("x"), None);
         assert_eq!(e.message, "SQS ReceiveMessage");
         let client = spate_core::error::find_source::<ClientError>(&e).expect("attached");
-        assert_eq!(client.to_string(), "service error");
+        assert_eq!(
+            client.to_string(),
+            "service error: unhandled error (AccessDenied): Error { code: \"AccessDenied\", \
+             message: \"not authorized\" }"
+        );
         assert_eq!(
             format!("{client:?}"),
             "ClientError(\"service error: unhandled error (AccessDenied): Error { code: \\\"AccessDenied\\\", \
@@ -399,6 +374,35 @@ mod tests {
             "SQS ReceiveMessage: service error: unhandled error (AccessDenied): Error { code: \
              \"AccessDenied\", message: \"not authorized\" }"
         );
+    }
+
+    /// A server message of any length reaches the chain and `Debug` cut to
+    /// the bound, with `…`.
+    #[test]
+    fn a_long_server_message_is_cut() {
+        let meta = ErrorMetadata::builder()
+            .code("AccessDenied")
+            .message("m".repeat(1 << 20))
+            .build();
+        let e = call_error(
+            "ReceiveMessage",
+            service(ReceiveMessageError::generic(meta), 403),
+            None,
+        );
+        let client = spate_core::error::find_source::<ClientError>(&e).expect("attached");
+        let shown = client.to_string();
+        assert!(
+            shown.starts_with("service error: unhandled error (AccessDenied)"),
+            "{shown}"
+        );
+        assert!(shown.ends_with("mm…"), "{shown}");
+        assert_eq!(
+            shown.chars().count(),
+            spate_core::error::REPLY_TEXT_MAX_CHARS + 1
+        );
+        assert_eq!(chain(&e), format!("SQS ReceiveMessage: {shown}"));
+        let debug = format!("{e:?}");
+        assert!(debug.len() < 4096, "Debug is {} bytes", debug.len());
     }
 
     /// Pins that neither the chain nor `Debug` of a call error shows the raw

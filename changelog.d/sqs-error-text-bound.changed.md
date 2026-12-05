@@ -1,0 +1,3 @@
+**SQS call errors carry at most 512 characters of the AWS SDK's text** (`spate-sqs`)
+
+When an SQS call fails, its error carries at most 512 characters of the AWS SDK's error text, with `…` where the text was cut. Logs and the pipeline's failure reason show the same bounded text. In previous versions the error carried the whole text, so a long error message from the service reached every log line that reported the call. When a message is that long, the text after the cut is lost, including the AWS request ID. A queue count that is not a number is quoted to 32 characters with `…` where it is cut, where previous versions cut it with no marker.

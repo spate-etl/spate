@@ -2,7 +2,7 @@
 
 use crate::listing::{Hinted, TrustHint};
 use crate::unit::Origin;
-use spate_core::error::{ErrorClass, SourceError, find_source};
+use spate_core::error::{ErrorClass, REPLY_TEXT_MAX_CHARS, SourceError, cut_text, find_source};
 use std::fmt;
 
 /// Classify an `object_store` error for a **data** operation (list / GET).
@@ -134,9 +134,13 @@ pub(crate) fn store_failure(
 }
 
 /// An `object_store` error's text, with the store's response body cut to
-/// [`ERROR_TEXT_MAX_CHARS`] characters and the TLS rejection behind it
+/// [`REPLY_TEXT_MAX_CHARS`] characters and the TLS rejection behind it
 /// appended. It has no source and its `Debug` shows the same text, so neither
 /// prints more of the store's answer.
+///
+/// A store can answer an error with a body of any size, and `object_store`
+/// quotes what it is handed: up to 64 KiB of a failure answer behind the
+/// source's connector, and the whole of a `200` answer that names an error.
 #[derive(Debug)]
 pub(crate) struct StoreError(String);
 
@@ -154,10 +158,7 @@ impl StoreError {
                 .find(": ")
                 .map_or(text.len(), |end| status + end + 2)
         });
-        if let Some((cut, _)) = text[body..].char_indices().nth(ERROR_TEXT_MAX_CHARS) {
-            text.truncate(body + cut);
-            text.push('…');
-        }
+        cut_text(&mut text, body, REPLY_TEXT_MAX_CHARS);
         if let Some(tls) = spate_core::tls_rejection!(rustls, e) {
             text = format!("{text}: {tls}");
         }
@@ -172,12 +173,6 @@ impl fmt::Display for StoreError {
 }
 
 impl std::error::Error for StoreError {}
-
-/// The most of a store's response body an S3 source error carries. A store
-/// can answer an error with a body of any size, and `object_store` quotes
-/// what it is handed: up to 64 KiB of a failure answer behind the source's
-/// connector, and the whole of a `200` answer that names an error.
-const ERROR_TEXT_MAX_CHARS: usize = 512;
 
 /// The text `object_store` writes between the request it sent and the status
 /// and response body the store answered.
@@ -582,11 +577,11 @@ mod tests {
         let shown = bounded_reason(&e);
         let (request, text) = shown.split_once(&status).expect("the status is kept");
         assert!(
-            request.chars().count() > ERROR_TEXT_MAX_CHARS,
+            request.chars().count() > REPLY_TEXT_MAX_CHARS,
             "the request is kept whole: {request}"
         );
         assert!(text.starts_with("<Error><Code>SlowDown</Code>"), "{text}");
-        assert_eq!(text.chars().count(), 512 + 1, "{text}");
+        assert_eq!(text.chars().count(), REPLY_TEXT_MAX_CHARS + 1, "{text}");
         assert!(text.ends_with('…'), "{text}");
     }
 
@@ -722,25 +717,6 @@ mod tests {
         for shown in [wrapped.to_string(), format!("{wrapped:?}")] {
             assert!(shown.len() < 1024, "{} bytes", shown.len());
             assert!(shown.contains('…'), "{shown}");
-        }
-    }
-
-    /// Pins the bound's edge: an error of exactly 512 characters is kept
-    /// whole, and one of 513 is cut to 512 and `…`, on ASCII and multibyte
-    /// text alike.
-    #[test]
-    fn the_bound_keeps_512_characters_whole_and_cuts_513() {
-        let generic = |text: String| object_store::Error::Generic {
-            store: "S3",
-            source: text.into(),
-        };
-        let head = generic(String::new()).to_string().chars().count();
-        let exact = generic("x".repeat(512 - head));
-        assert_eq!(bounded_reason(&exact), exact.to_string());
-        for tail in ["x", "é"] {
-            let over = generic(format!("{}{tail}", "x".repeat(512 - head)));
-            let want = over.to_string().chars().take(512).collect::<String>() + "…";
-            assert_eq!(bounded_reason(&over), want);
         }
     }
 

@@ -607,6 +607,72 @@ pub fn with_hint(mut text: String, hint: Option<String>) -> String {
     text
 }
 
+/// The most characters of a client's error text that [`ClientError`] prints.
+/// A server can answer with an error body of any size, and a client quotes
+/// it.
+#[doc(hidden)]
+pub const REPLY_TEXT_MAX_CHARS: usize = 512;
+
+/// Cuts `text` to its first `from` bytes and at most `max_chars` characters
+/// after them, and ends it with `…` where it was cut.
+///
+/// # Panics
+///
+/// Panics when `from` is past the end of `text` or not on a character
+/// boundary.
+#[doc(hidden)]
+pub fn cut_text(text: &mut String, from: usize, max_chars: usize) {
+    if let Some((cut, _)) = text[from..].char_indices().nth(max_chars) {
+        text.truncate(from + cut);
+        text.push('…');
+    }
+}
+
+/// A client's error, for a role error's source, that prints the error's
+/// [`chain`] cut to [`REPLY_TEXT_MAX_CHARS`] characters.
+///
+/// `Display` and `Debug` print the same text, so neither shows more of a
+/// server's reply, or a client's own `Debug`, which can hold the raw
+/// response. It has no source: the chain is already in its text.
+#[doc(hidden)]
+pub struct ClientError {
+    text: String,
+    inner: Box<dyn std::error::Error + Send + Sync>,
+}
+
+impl ClientError {
+    /// `error`, with its text cut to the bound.
+    #[must_use]
+    pub fn new(error: impl std::error::Error + Send + Sync + 'static) -> ClientError {
+        let mut text = chain(&error);
+        cut_text(&mut text, 0, REPLY_TEXT_MAX_CHARS);
+        ClientError {
+            text,
+            inner: Box::new(error),
+        }
+    }
+
+    /// The error this holds, for the crate that attached it.
+    #[must_use]
+    pub fn inner(&self) -> &(dyn std::error::Error + 'static) {
+        &*self.inner
+    }
+}
+
+impl std::fmt::Display for ClientError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl std::fmt::Debug for ClientError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ClientError").field(&self.text).finish()
+    }
+}
+
+impl std::error::Error for ClientError {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1003,5 +1069,57 @@ mod tests {
     fn chain_renders_the_error_an_io_error_wraps_once() {
         let err = Wrapper(std::io::Error::other(Middle(Target(9))));
         assert_eq!(chain(&err), "wrapper: middle: target 9");
+    }
+
+    /// Long text in a source link is cut with the rest of the chain, and
+    /// `Display` and `Debug` print the same bounded text.
+    #[test]
+    fn a_client_error_cuts_its_whole_chain() {
+        let long = Wrapper(std::io::Error::other("x".repeat(1 << 20)));
+        let want: String = chain(&long)
+            .chars()
+            .take(REPLY_TEXT_MAX_CHARS)
+            .collect::<String>()
+            + "…";
+        assert!(want.starts_with("wrapper: x"), "{want}");
+        let client = ClientError::new(long);
+        assert_eq!(client.to_string(), want);
+        assert_eq!(format!("{client:?}"), format!("ClientError({want:?})"));
+        assert!(std::error::Error::source(&client).is_none());
+    }
+
+    /// Pins the bound's edge: text of exactly the bound is kept whole, and
+    /// one character more is cut to the bound and `…`, on ASCII and
+    /// multibyte text alike.
+    #[test]
+    fn a_client_error_keeps_the_bound_whole_and_cuts_one_more() {
+        for unit in ["x", "é"] {
+            let exact = unit.repeat(REPLY_TEXT_MAX_CHARS);
+            let kept = ClientError::new(std::io::Error::other(exact.clone()));
+            assert_eq!(kept.to_string(), exact);
+            let over = ClientError::new(std::io::Error::other(format!("{exact}{unit}")));
+            assert_eq!(over.to_string(), format!("{exact}…"));
+        }
+    }
+
+    /// The first `from` bytes are kept whole, however many characters they
+    /// hold, and the bound counts the characters after them.
+    #[test]
+    fn cut_text_keeps_its_first_bytes_whole() {
+        let head = "数".repeat(10);
+        let mut text = format!("{head}abcdef");
+        cut_text(&mut text, head.len(), 3);
+        assert_eq!(text, format!("{head}abc…"));
+    }
+
+    /// The held error is reachable by its type through `inner`.
+    #[test]
+    fn a_client_error_hands_back_the_error_it_holds() {
+        let client = ClientError::new(Target(4));
+        assert_eq!(
+            client.inner().downcast_ref::<Target>().map(|t| t.0),
+            Some(4)
+        );
+        assert_eq!(client.to_string(), "target 4");
     }
 }

@@ -155,7 +155,9 @@ A feed backend passes the error it built, source attached, to `ReaderSignal::lat
 
 Attach no error whose text or `Debug` quotes a config value or a credential; keep its redacted text in the reason.
 A deserializer attaches no error whose text can quote the payload.
-When a client's text has no bound, such as a server's reply body, attach a crate type whose `Display` and `Debug` bound it.
+When a client's text has no bound, such as a server's reply body, attach the client's error in a `spate_core::error::ClientError`.
+The holder prints the error's chain cut to 512 characters, the same in `Display` and `Debug`.
+When part of the text has to stay whole, such as the request and status the S3 source prints ahead of a reply, the crate keeps its own type and cuts the rest with `cut_text` to `REPLY_TEXT_MAX_CHARS`.
 
 Render an error for a log line or a failure reason with `spate::error::chain`.
 It prints each link once, though many clients print their source in their own text as well as return it.
@@ -163,7 +165,7 @@ It prints each link once, though many clients print their source in their own te
 **Why:** the cause then appears once, in the same place for every connector, and a caller decides by `kind()` or `class()` without parsing text.
 The source is for logging, and its type can change when Spate updates a client crate.
 
-**Follow:** `chain` and `tls_hint!` in [`crates/spate-core/src/error.rs`](repo:crates/spate-core/src/error.rs).
+**Follow:** `chain`, `tls_hint!` and `ClientError` in [`crates/spate-core/src/error.rs`](repo:crates/spate-core/src/error.rs).
 
 **Departs:** the ClickHouse sink attaches the server's reply unbounded ([#2463](https://github.com/spate-etl/spate/issues/2463)).
 

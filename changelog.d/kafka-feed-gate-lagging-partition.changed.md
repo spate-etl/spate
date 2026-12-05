@@ -1,0 +1,3 @@
+**A Kafka feed admits the units of the attempt partitions its follower has caught up on** (`spate-kafka`)
+
+When a gate pass reaches `delivery_timeout` while the attempt follower is still behind on some attempt partitions, the Kafka feed now keeps only the units of those partitions at the gate and admits the rest. The warning names each partition the follower is behind on and the offset it has read up to. In previous versions the pass put every unit it had taken back at the gate. Those units counted against the feed's 128-unit buffer, so a follower that stayed behind on one attempt partition could pause every work partition. While the follower stays behind on one partition, each pass still waits the full `delivery_timeout` before it admits the other units.

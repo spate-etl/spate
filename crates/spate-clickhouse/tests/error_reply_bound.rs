@@ -30,9 +30,12 @@ sink:
       - replicas: ["{url}"]
 "#
     );
-    let pipeline = Pipeline::from_config(PipelineConfig::from_str(&config).expect("config"))
-        .expect("builder");
-    let section = pipeline.config().sink_config("default").expect("sink config");
+    let pipeline =
+        Pipeline::from_config(PipelineConfig::from_str(&config).expect("config")).expect("builder");
+    let section = pipeline
+        .config()
+        .sink_config("default")
+        .expect("sink config");
     let builder = ClickHouseSinkBuilder::from_component_config(section).expect("sink");
     match pipeline.block_on(builder.connect::<Owned<Row>>()) {
         Ok(_) => panic!("a 500 on the schema read must fail startup"),

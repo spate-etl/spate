@@ -643,10 +643,9 @@ mod tests {
 
         let url =
             spate_test_support::reply_server("500 Internal Server Error", "x".repeat(1 << 20));
-        let client = crate::http::client(&crate::http::client_config(
-            rustls::RootCertStore::empty(),
-        ))
-        .with_url(&url);
+        let client =
+            crate::http::client(&crate::http::client_config(rustls::RootCertStore::empty()))
+                .with_url(&url);
         let endpoint = ClickHouseEndpoint::new(client, url);
         let writer = ClickHouseWriter::new(
             "INSERT INTO t FORMAT RowBinaryWithNamesAndTypes".into(),

@@ -6613,6 +6613,87 @@ mod cluster {
         });
     }
 
+    /// Pins that a pass reaching its bound while the follower lags on one
+    /// attempt partition admits the unit of the partition it caught up on
+    /// and puts back only the lagging partition's unit, whichever partition
+    /// comes first and whether the other caught up before or during the
+    /// pass. The warning names only the lagging partition, the pass writes
+    /// it no fence, and the gate rests a step without asking for the
+    /// attempt topic's metadata.
+    #[test]
+    fn a_pass_admits_the_partitions_caught_up_when_one_lags() {
+        for (lagging, mid_pass) in [(0, false), (1, false), (0, true)] {
+            let rig = fencing(&[0, 1]);
+            let caught = 1 - lagging;
+            let read_caught = || {
+                rig.read(caught, 0, b"other");
+                rig.read(caught, 1, b"other");
+            };
+            if !mid_pass {
+                read_caught();
+            }
+            let capture = spate_test::LogCapture::new();
+            let rested = rig.core.lock().step_waits;
+            std::thread::scope(|scope| {
+                // Ends the pass if an assertion fails, so the scope can join it.
+                let _stop = super::StopOnDrop(Arc::clone(&rig.core));
+                let pass = scope.spawn(|| capture.during(tracing::Level::WARN, || rig.gate.pass()));
+                rig.waits(1);
+                // The watermark reads are done, so a metadata request from
+                // here on is the gate's refresh.
+                rig.cluster.track_requests();
+                if mid_pass {
+                    read_caught();
+                }
+                rig.clock.advance(PASS_BOUND);
+                pass.join().expect("the pass returns");
+            });
+            let case = format!("lagging on {lagging}, caught up mid-pass: {mid_pass}");
+            let back: Vec<i32> = rig
+                .core
+                .lock()
+                .gating
+                .iter()
+                .map(|e| super::attempt_partition(&rig.core, &e.identity))
+                .collect();
+            assert_eq!(back, vec![lagging], "put back, {case}");
+            wait_until(HANG, "the caught-up unit is admitted", || {
+                rig.core.lock().ready.len() == 1
+            });
+            let warning = capture.lines().join("\n");
+            assert!(
+                warning.contains("did not catch up")
+                    && warning.contains(&format!("partitions [{lagging}]"))
+                    && warning.contains("units=1"),
+                "{case}: {warning}"
+            );
+            assert!(rig.core.lock().step_waits > rested, "no rest, {case}");
+            assert_eq!(
+                rig.cluster.received(RDKafkaApiKey::Metadata),
+                0,
+                "a refresh, {case}"
+            );
+            assert_eq!(rig.fences(lagging), Vec::<i64>::new(), "a fence, {case}");
+        }
+    }
+
+    /// Pins that a pass waiting for the follower hears the feed latch, and
+    /// ends with its unit back at the gate long before its bound.
+    #[test]
+    fn a_latched_feed_ends_a_pass_waiting_for_the_follower() {
+        let rig = fencing(&[0]);
+        std::thread::scope(|scope| {
+            // Ends the pass if an assertion fails, so the scope can join it.
+            let _stop = super::StopOnDrop(Arc::clone(&rig.core));
+            let pass = scope.spawn(|| rig.gate.pass());
+            rig.waits(1);
+            drop(rig.core.latch("a test latch"));
+            wait_until(HANG, "the pass ends on the latch", || pass.is_finished());
+            pass.join().expect("the pass returns");
+        });
+        assert_eq!(rig.core.lock().gating.len(), 1);
+    }
+
     /// Pins that a pass fences a partition its follower stops on after
     /// moving within the pass, a step after the move, and the unit is
     /// admitted once the follower reads to the watermark.

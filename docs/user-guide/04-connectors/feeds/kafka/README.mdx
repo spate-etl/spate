@@ -659,11 +659,17 @@ The consumer pauses its partitions once the feed holds 128 units for the
 reader, counting the units waiting at the gate and those whose attempt write
 is in flight, and resumes them once that count is down to 64. A stalled
 attempt topic therefore pauses the partitions. So does one attempt partition
-that cannot be read: the units of the other attempt partitions get through
-until its units waiting at the gate fill the 128, and then every work
-partition stays paused until that partition can be read. The consumer keeps
-polling while paused, so a slow reader does not cost the member its
-partitions through `max.poll.interval.ms`.
+that cannot be read, or that the attempt follower stays behind on: the units
+of the other attempt partitions get through until its units waiting at the
+gate fill the 128, and then every work partition stays paused until the
+follower has caught up on that partition. The consumer keeps polling while
+paused, so a slow reader does not cost the member its partitions through
+`max.poll.interval.ms`.
+
+While the follower stays behind on one attempt partition, each gate pass
+waits the full `delivery_timeout` for it before admitting the units of the
+other partitions. Those units reach the reader once per pass, and a unit that
+arrives during a pass waits for the next one.
 
 ## No lease
 
@@ -743,8 +749,9 @@ the buffer described under [Backpressure](#backpressure). The next pass starts
 up to 1 s later. A pass that reaches `delivery_timeout` before it has read
 every partition it needs does the same with the partitions it has not read,
 and its warning names them and the partition whose read took longest. A pass
-whose follower has not caught up within `delivery_timeout` logs a warning
-naming the partition and tries all its units again. A watermark read refused
+whose follower has not caught up on some partitions within `delivery_timeout`
+does the same with those partitions, and its warning names each one and the
+offset the follower has read it up to. A watermark read refused
 in a way retrying cannot fix, and an attempt record the worker cannot read,
 stop the feed.
 

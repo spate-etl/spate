@@ -41,7 +41,8 @@ zstd = { workspace = true, features = ["arrays", "legacy", "zdict_builder"] }
 [dev-dependencies]
 spate-s3 = { path = ".", features = ["testing"] }
 # `clock::tokio::TestClock`, which the job location tests and the lane tests
-# advance.
+# advance, and `Meter::runtime_scope` for the source's families under their
+# production names.
 spate-core = { workspace = true, features = ["testing", "tls-roots"] }
 spate-test = { workspace = true }
 spate-test-support = { workspace = true, features = ["s3", "tls"] }

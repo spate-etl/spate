@@ -280,6 +280,7 @@ fn set_paused(state: Option<&OpenState>, lanes: &[LaneId], paused: bool) {
 mod tests {
     use super::*;
     use crate::events::StorefrontEvent;
+    use crate::metrics::tests::meter;
     use spate_core::checkpoint::Checkpointer;
     use spate_core::clock::{SharedClock, TestClock};
     use spate_core::error::ErrorClass;
@@ -597,7 +598,7 @@ mod tests {
         let nano = Duration::from_nanos(1);
         let clock = TestClock::frozen();
         let rendered = render_metrics(|| {
-            let meter = Meter::new("orders", "overrun", "datagen").with_namespace("datagen");
+            let meter = meter("overrun");
             let (_source, _cp, mut lanes) = throttled(&clock, interval, 3, Some(meter));
             let lane = &mut lanes[0];
 
@@ -617,8 +618,8 @@ mod tests {
             );
         });
         for want in [
-            r#"spate_datagen_ticks_total{pipeline="orders",component="overrun",component_type="datagen"} 3"#,
-            r#"spate_datagen_tick_overruns_total{pipeline="orders",component="overrun",component_type="datagen"} 1"#,
+            r#"spate_datagen_source_ticks_total{pipeline="orders",component="overrun",component_type="datagen"} 3"#,
+            r#"spate_datagen_source_tick_overruns_total{pipeline="orders",component="overrun",component_type="datagen"} 1"#,
         ] {
             assert!(
                 rendered.lines().any(|line| line == want),
@@ -633,7 +634,7 @@ mod tests {
     fn an_interval_past_the_clock_range_never_releases() {
         let clock = TestClock::frozen();
         let rendered = render_metrics(|| {
-            let meter = Meter::new("orders", "past-range", "datagen").with_namespace("datagen");
+            let meter = meter("past-range");
             let (_source, _cp, mut lanes) = throttled(&clock, Duration::MAX, 3, Some(meter));
             let lane = &mut lanes[0];
 
@@ -643,7 +644,7 @@ mod tests {
                 assert_eq!(released(lane, 64), None);
             }
         });
-        let want = r#"spate_datagen_ticks_total{pipeline="orders",component="past-range",component_type="datagen"} 0"#;
+        let want = r#"spate_datagen_source_ticks_total{pipeline="orders",component="past-range",component_type="datagen"} 0"#;
         assert!(
             rendered.lines().any(|line| line == want),
             "missing {want} in:\n{rendered}"

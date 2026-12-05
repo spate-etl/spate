@@ -24,7 +24,8 @@ serde_json = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
-# `testing`: `clock::TestClock`.
+# `testing`: `clock::TestClock`, and `Meter::runtime_scope` for the source's
+# families under their production names.
 spate-core = { workspace = true, features = ["testing"] }
 spate-test = { workspace = true }
 

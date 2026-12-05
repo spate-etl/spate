@@ -1,6 +1,10 @@
-//! Test-only framer and store wrapper shared across the crate's unit tests.
+//! Test-only framer, store wrapper and source metrics shared across the
+//! crate's unit tests.
 
+use crate::config::COMPONENT_TYPE;
+use crate::metrics::S3SourceMetrics;
 use spate_core::framing::RecordFramer;
+use spate_core::metrics::{Meter, MetricRole, SharedString};
 use spate_json::JsonLinesFramer;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -8,6 +12,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// reaches.
 pub(crate) fn ndjson_framer() -> Box<dyn RecordFramer> {
     Box::new(JsonLinesFramer::new(1 << 20))
+}
+
+/// The source's metrics over the `Meter` the runtime hands the source,
+/// labelled with `pipeline` and `component`. Its families render under the
+/// names production emits, `spate_s3_source_*`.
+pub(crate) fn source_metrics(
+    pipeline: impl Into<SharedString>,
+    component: impl Into<SharedString>,
+) -> S3SourceMetrics {
+    let meter = Meter::runtime_scope(COMPONENT_TYPE, MetricRole::Source, pipeline, component)
+        .expect("`s3` scopes a family");
+    S3SourceMetrics::new(&meter)
 }
 
 /// Answers a GET for the path, or `None` to read the inner store.

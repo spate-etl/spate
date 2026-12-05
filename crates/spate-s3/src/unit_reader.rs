@@ -1063,13 +1063,20 @@ mod tests {
     use crate::config::S3Compression;
     use crate::lane_ctx::PoisonKind;
     use crate::split::{DescriptorObject, SplitDescriptor};
+    use crate::testutil::source_metrics;
     use spate_core::checkpoint::Checkpointer;
     use spate_core::clock::tokio::{SystemClock, TestClock};
     use spate_core::feed::{Confirmation, Unit};
-    use spate_core::metrics::{Meter, render_local};
+    use spate_core::metrics::render_local;
     use spate_core::source::SourceLane as _;
     use spate_test::{FeedScript, ScriptedFeed, metric_value, scripted_feed, unique_name};
     use std::sync::Mutex;
+
+    const OBJECTS_FAILED: &str = "spate_s3_source_objects_failed_total";
+    const OBJECTS_OVERWRITTEN: &str = "spate_s3_source_objects_overwritten_total";
+    const OVERWRITES_DROPPED: &str = "spate_s3_source_overwrites_dropped_total";
+    const GET_RETRIES: &str = "spate_s3_source_get_retries_total";
+    const REMAINING_OBJECTS: &str = "spate_s3_source_remaining_objects";
 
     /// The range target of every reader here: an object of `n * TARGET`
     /// bytes with an ETag is read in `n` ranges.
@@ -2018,9 +2025,7 @@ mod tests {
                 .build()
                 .unwrap();
             let (mut reader, script, _idle_rt) = reader();
-            reader.parts.metrics = Some(S3SourceMetrics::new(
-                &Meter::new(pipeline.clone(), "src", "s3").with_namespace("s3"),
-            ));
+            reader.parts.metrics = Some(source_metrics(pipeline.clone(), "src"));
             reader.parts.store = Arc::new(crate::testutil::HookStore {
                 get: Some(failing_get),
                 ..crate::testutil::HookStore::default()
@@ -2046,12 +2051,8 @@ mod tests {
             });
         });
         assert_eq!(gets(), 1, "one GET was made");
-        let retries = metric_value(
-            &rendered,
-            "spate_s3_get_retries_total",
-            &[("pipeline", pipeline.as_str())],
-        )
-        .expect("the counter is registered");
+        let retries = metric_value(&rendered, GET_RETRIES, &[("pipeline", pipeline.as_str())])
+            .expect("the counter is registered");
         assert_eq!(
             retries,
             f64::from(gets() - 1),
@@ -2287,15 +2288,11 @@ mod tests {
         assert_eq!(script.acknowledged(), vec![receipt]);
     }
 
-    /// Reads `spate_s3_remaining_objects` for the pipeline `pipeline` from
+    /// Reads `spate_s3_source_remaining_objects` for the pipeline `pipeline` from
     /// `rendered`.
     fn remaining_objects(rendered: &str, pipeline: &str) -> f64 {
-        metric_value(
-            rendered,
-            "spate_s3_remaining_objects",
-            &[("pipeline", pipeline)],
-        )
-        .expect("the gauge is registered")
+        metric_value(rendered, REMAINING_OBJECTS, &[("pipeline", pipeline)])
+            .expect("the gauge is registered")
     }
 
     /// Pins that a poisoned range fails its whole unit, stops the unit's
@@ -2307,9 +2304,7 @@ mod tests {
         let run = |poison: bool| {
             let pipeline = unique_name("reader");
             let rendered = render_local(|| {
-                let metrics = S3SourceMetrics::new(
-                    &Meter::new(pipeline.clone(), "src", "s3").with_namespace("s3"),
-                );
+                let metrics = source_metrics(pipeline.clone(), "src");
                 let (feed, script) = scripted_feed();
                 let (mut reader, _rt) = reader_over(Arc::new(feed), Some(2), Some(metrics));
                 let receipt = script.deliver(ranged_unit("a", 4));
@@ -2352,9 +2347,7 @@ mod tests {
         let run = |poison_sibling: bool| {
             let pipeline = unique_name("reader");
             let rendered = render_local(|| {
-                let metrics = S3SourceMetrics::new(
-                    &Meter::new(pipeline.clone(), "src", "s3").with_namespace("s3"),
-                );
+                let metrics = source_metrics(pipeline.clone(), "src");
                 // The lane's fetcher has to run while the test polls the lane.
                 let rt = tokio::runtime::Builder::new_multi_thread()
                     .worker_threads(1)
@@ -2982,9 +2975,7 @@ mod tests {
         let run = |hand_back: bool| {
             let pipeline = unique_name("reader");
             let rendered = render_local(|| {
-                let metrics = S3SourceMetrics::new(
-                    &Meter::new(pipeline.clone(), "src", "s3").with_namespace("s3"),
-                );
+                let metrics = source_metrics(pipeline.clone(), "src");
                 let (feed, script) = scripted_feed();
                 script.hand_back_on_stop();
                 let (mut reader, _rt) = reader_over(Arc::new(feed), Some(2), Some(metrics));
@@ -3020,7 +3011,7 @@ mod tests {
                     assert_eq!(
                         metric_value(
                             &rendered,
-                            "spate_s3_objects_failed_total",
+                            OBJECTS_FAILED,
                             &[("pipeline", &pipeline), ("reason", kind.reason_label())],
                         ),
                         Some(0.0),
@@ -3040,9 +3031,7 @@ mod tests {
     fn a_poisoned_range_counts_once_per_report() {
         let pipeline = unique_name("reader");
         let rendered = render_local(|| {
-            let metrics = S3SourceMetrics::new(
-                &Meter::new(pipeline.clone(), "src", "s3").with_namespace("s3"),
-            );
+            let metrics = source_metrics(pipeline.clone(), "src");
             let (feed, script) = scripted_feed();
             let (mut reader, _rt) = reader_over(Arc::new(feed), Some(2), Some(metrics));
             script.deliver(ranged_unit("a", 2));
@@ -3058,7 +3047,7 @@ mod tests {
         assert_eq!(
             metric_value(
                 &rendered,
-                "spate_s3_objects_failed_total",
+                OBJECTS_FAILED,
                 &[("pipeline", &pipeline), ("reason", "not_found")],
             ),
             Some(2.0),
@@ -3079,9 +3068,7 @@ mod tests {
         ];
         let pipeline = unique_name("reader");
         let rendered = render_local(|| {
-            let metrics = S3SourceMetrics::new(
-                &Meter::new(pipeline.clone(), "src", "s3").with_namespace("s3"),
-            );
+            let metrics = source_metrics(pipeline.clone(), "src");
             let (feed, script) = scripted_feed();
             let (mut reader, _rt) = reader_over(Arc::new(feed), Some(1), Some(metrics));
             script.deliver(ranged_unit("a", 1));
@@ -3100,7 +3087,7 @@ mod tests {
             assert_eq!(
                 metric_value(
                     &rendered,
-                    "spate_s3_objects_failed_total",
+                    OBJECTS_FAILED,
                     &[("pipeline", &pipeline), ("reason", reason)],
                 ),
                 Some(f64::from(n)),
@@ -3116,9 +3103,7 @@ mod tests {
     fn an_unaddressable_notification_key_fails_uncounted() {
         let pipeline = unique_name("reader");
         let rendered = render_local(|| {
-            let metrics = S3SourceMetrics::new(
-                &Meter::new(pipeline.clone(), "src", "s3").with_namespace("s3"),
-            );
+            let metrics = source_metrics(pipeline.clone(), "src");
             let (feed, script) = scripted_feed();
             let (mut reader, _rt) = reader_over(Arc::new(feed), None, Some(metrics));
             let receipt = script.deliver(Unit::new(
@@ -3139,7 +3124,7 @@ mod tests {
             assert_eq!(
                 metric_value(
                     &rendered,
-                    "spate_s3_objects_failed_total",
+                    OBJECTS_FAILED,
                     &[("pipeline", &pipeline), ("reason", reason)],
                 ),
                 Some(0.0),
@@ -3155,9 +3140,7 @@ mod tests {
         let run = |commit: bool| {
             let pipeline = unique_name("reader");
             let rendered = render_local(|| {
-                let metrics = S3SourceMetrics::new(
-                    &Meter::new(pipeline.clone(), "src", "s3").with_namespace("s3"),
-                );
+                let metrics = source_metrics(pipeline.clone(), "src");
                 let (feed, script) = scripted_feed();
                 script.hand_back_on_stop();
                 let (mut reader, _rt) = reader_over(Arc::new(feed), Some(2), Some(metrics));
@@ -3218,9 +3201,7 @@ mod tests {
         let run = |done: usize, stop: bool| {
             let pipeline = unique_name("reader");
             let rendered = render_local(|| {
-                let metrics = S3SourceMetrics::new(
-                    &Meter::new(pipeline.clone(), "src", "s3").with_namespace("s3"),
-                );
+                let metrics = source_metrics(pipeline.clone(), "src");
                 let lane_metrics = metrics.clone();
                 let (feed, script) = scripted_feed();
                 script.hand_back_on_stop();
@@ -3406,9 +3387,7 @@ mod tests {
 
         let pipeline = unique_name("reader");
         let rendered = render_local(|| {
-            let metrics = S3SourceMetrics::new(
-                &Meter::new(pipeline.clone(), "src", "s3").with_namespace("s3"),
-            );
+            let metrics = source_metrics(pipeline.clone(), "src");
             let (feed, script) = scripted_feed();
             script.hand_back_on_stop();
             let (mut reader, _rt) = reader_over(Arc::new(feed), Some(1), Some(metrics));
@@ -3814,9 +3793,7 @@ mod tests {
             let pipeline = unique_name("reader");
             let mut lines = Vec::new();
             let rendered = render_local(|| {
-                let metrics = S3SourceMetrics::new(
-                    &Meter::new(pipeline.clone(), "src", "s3").with_namespace("s3"),
-                );
+                let metrics = source_metrics(pipeline.clone(), "src");
                 let (feed, script) = scripted_feed();
                 let (mut reader, _rt) = reader_over(Arc::new(feed), None, Some(metrics));
                 let (receipt, lanes) =
@@ -3833,8 +3810,8 @@ mod tests {
                 metric_value(&rendered, name, &[("pipeline", pipeline.as_str())])
                     .expect("the counter is registered")
             };
-            assert_eq!(value("spate_s3_overwrites_dropped_total"), 1.0, "{count}");
-            assert_eq!(value("spate_s3_objects_overwritten_total"), 1.0, "{count}");
+            assert_eq!(value(OVERWRITES_DROPPED), 1.0, "{count}");
+            assert_eq!(value(OBJECTS_OVERWRITTEN), 1.0, "{count}");
             assert!(
                 lines
                     .iter()
@@ -3853,9 +3830,7 @@ mod tests {
         let pipeline = unique_name("reader");
         let mut held = 0;
         let rendered = render_local(|| {
-            let metrics = S3SourceMetrics::new(
-                &Meter::new(pipeline.clone(), "src", "s3").with_namespace("s3"),
-            );
+            let metrics = source_metrics(pipeline.clone(), "src");
             let (feed, script) = scripted_feed();
             let (mut reader, _rt) = reader_over(Arc::new(feed), None, Some(metrics));
             let (receipt, lanes) =
@@ -3870,17 +3845,17 @@ mod tests {
         });
         let labels = [("pipeline", pipeline.as_str())];
         assert_eq!(
-            metric_value(&rendered, "spate_s3_objects_overwritten_total", &labels),
+            metric_value(&rendered, OBJECTS_OVERWRITTEN, &labels),
             Some(1.0)
         );
         assert_eq!(
-            metric_value(&rendered, "spate_s3_overwrites_dropped_total", &labels),
+            metric_value(&rendered, OVERWRITES_DROPPED, &labels),
             Some(0.0)
         );
         assert_eq!(
             metric_value(
                 &rendered,
-                "spate_s3_objects_failed_total",
+                OBJECTS_FAILED,
                 &[("pipeline", pipeline.as_str()), ("reason", "etag_drift")]
             ),
             Some(0.0)
@@ -3948,9 +3923,7 @@ mod tests {
     fn an_overwrite_on_a_failing_unit_is_counted_and_not_re_enqueued() {
         let pipeline = unique_name("reader");
         let rendered = render_local(|| {
-            let metrics = S3SourceMetrics::new(
-                &Meter::new(pipeline.clone(), "src", "s3").with_namespace("s3"),
-            );
+            let metrics = source_metrics(pipeline.clone(), "src");
             let (feed, script) = scripted_feed();
             let (mut reader, _rt) = reader_over(Arc::new(feed), None, Some(metrics));
             let (receipt, lanes) = open_notification(
@@ -3977,7 +3950,7 @@ mod tests {
         assert_eq!(
             metric_value(
                 &rendered,
-                "spate_s3_objects_overwritten_total",
+                OBJECTS_OVERWRITTEN,
                 &[("pipeline", pipeline.as_str())]
             ),
             Some(1.0)

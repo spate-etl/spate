@@ -391,18 +391,23 @@ mod tests {
     use proptest::prelude::*;
     use serde::Deserialize;
     use spate_core::error::DeserErrorKind;
-    use spate_core::metrics::Meter;
+    use spate_core::metrics::{Meter, MetricRole};
     use spate_core::record::{PartitionId, stable_key_hash};
     use spate_test::{EmitCollector, render_metrics};
 
-    /// The namespace of the `Meter` these tests hand a deserializer in place of
-    /// a chain's.
-    const TEST_NS: &str = "json_probe";
+    const DROPPED: &str = "spate_json_deser_records_dropped_total";
 
-    /// A `Meter` like the one a chain hands its deserializer, under [`TEST_NS`].
+    /// The `Meter` a chain hands its deserializer for the component `main`, so
+    /// its families render under their production names
+    /// (`spate_json_deser_*`).
     fn test_metrics(pipeline: &str) -> DeserMetricsCtx {
-        let meter = Meter::new(pipeline.to_owned(), "main.deserializer", COMPONENT_TYPE)
-            .with_namespace(TEST_NS);
+        let meter = Meter::runtime_scope(
+            COMPONENT_TYPE,
+            MetricRole::Deser,
+            pipeline.to_owned(),
+            "main.deserializer",
+        )
+        .expect("`json` scopes a family");
         DeserMetricsCtx::new(Some(meter))
     }
 
@@ -590,17 +595,15 @@ mod tests {
                 }
             }
         });
-        let family = format!("spate_{TEST_NS}_records_dropped_total");
-        let dropped: Vec<&str> = rendered
-            .lines()
-            .filter(|l| l.contains(&family))
-            .filter(|l| l.contains(PIPELINE))
-            .filter(|l| !l.ends_with(" 0"))
-            .collect();
-        assert!(
-            dropped.is_empty(),
-            "a blank payload was counted: {dropped:?}"
-        );
+        for reason in ["malformed", "duplicate_key"] {
+            let want = format!(
+                r#"{DROPPED}{{pipeline="{PIPELINE}",component="main.deserializer",component_type="json",reason="{reason}"}} 0"#
+            );
+            assert!(
+                rendered.lines().any(|line| line == want),
+                "missing `{want}`:\n{rendered}"
+            );
+        }
     }
 
     #[test]
@@ -780,8 +783,7 @@ mod tests {
                 .unwrap();
             assert_eq!(out.records.len(), 2);
         });
-        let needle =
-            format!(r#"spate_{TEST_NS}_records_dropped_total{{{STD},reason="malformed"}} 2"#);
+        let needle = format!(r#"{DROPPED}{{{STD},reason="malformed"}} 2"#);
         assert!(
             rendered.contains(&needle),
             "missing `{needle}`:\n{rendered}"

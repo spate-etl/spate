@@ -22,7 +22,7 @@ use apache_avro::reader::datum::GenericDatumReader;
 use apache_avro::schema::ResolvedSchema;
 use spate_core::checkpoint::AckRef;
 use spate_core::deser::{Deserializer, EmitRecord, Owned};
-use spate_core::error::DeserError;
+use spate_core::error::{DeserError, REPLY_TEXT_MAX_CHARS, cut_text};
 use spate_core::hash::QualityMap;
 use spate_core::record::{RawPayload, Record};
 use std::borrow::Cow;
@@ -104,6 +104,14 @@ fn writer_schema(writer: &CompiledSchema) -> Result<&Schema, DeserError> {
         .map_err(|reason| DeserError::schema_unavailable(reason.clone()))
 }
 
+/// A writer schema's resolution error, cut to [`REPLY_TEXT_MAX_CHARS`]
+/// characters: apache-avro's text can quote names from a schema the registry
+/// served, and a build that fails runs again on each record.
+fn unresolved(mut reason: String) -> DeserError {
+    cut_text(&mut reason, 0, REPLY_TEXT_MAX_CHARS);
+    DeserError::schema_unavailable(reason)
+}
+
 impl HeldReader {
     /// Build a reader over a compiled schema, or the pre-rendered reason that
     /// schema is unusable.
@@ -123,19 +131,14 @@ impl HeldReader {
                 // `big-decimal`), so its index was not kept.
                 Err(_) => compile_names(writer_schema(writer)?)
                     .map(Cow::Owned)
-                    .map_err(|reason| {
-                        DeserError::schema_unavailable(format!("schema {}: {reason}", writer.id))
-                    }),
+                    .map_err(|reason| unresolved(format!("schema {}: {reason}", writer.id))),
             },
             schema_builder: |writer| writer_schema(writer),
             reader_builder: |writer| {
                 GenericDatumReader::builder(writer_schema(writer)?)
                     .build()
                     .map_err(|e| {
-                        DeserError::schema_unavailable(format!(
-                            "schema {} cannot be resolved: {e}",
-                            writer.id
-                        ))
+                        unresolved(format!("schema {} cannot be resolved: {e}", writer.id))
                     })
             },
             resolution_builder: |reader_schema| {
@@ -541,6 +544,29 @@ mod tests {
         rec.put("id", id);
         rec.put("name", name);
         to_avro_datum(&schema, rec).unwrap()
+    }
+
+    /// A registry schema that parses but does not resolve fails each record's
+    /// reader build with a reason cut to the bound. apache-avro's parser keeps
+    /// the second of two definitions of one name, and resolution refuses them.
+    #[test]
+    fn an_unresolved_writer_schema_quotes_at_most_the_bound() {
+        let name = format!("d{}", "x".repeat(1000));
+        let json = format!(
+            r#"{{"type":"record","name":"R","fields":[
+                {{"name":"a","type":{{"type":"fixed","name":"{name}","size":1}}}},
+                {{"name":"b","type":{{"type":"fixed","name":"{name}","size":2}}}}]}}"#
+        );
+        let writer = Arc::new(CompiledSchema::compile_for_cache(9, &json));
+        assert!(writer.unusable_reason().is_none(), "the schema parses");
+        let Err(e) = HeldReader::compile(writer, None, None) else {
+            panic!("a name defined twice does not resolve");
+        };
+        let reason = e.reason();
+        assert!(reason.starts_with("schema 9: "), "{reason}");
+        assert!(reason.contains("dxxx"), "{reason}");
+        assert!(reason.ends_with('…'), "{reason}");
+        assert_eq!(reason.chars().count(), REPLY_TEXT_MAX_CHARS + 1, "{reason}");
     }
 
     /// A held reader borrows into an `Arc` a clone does not share, so a clone

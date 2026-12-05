@@ -1088,6 +1088,17 @@ mod tests {
         assert_eq!(body, want);
     }
 
+    /// Bytes past the read bound are dropped even when the chunk that brings
+    /// them also brings bytes within it, after earlier chunks.
+    #[tokio::test]
+    async fn an_error_body_keeps_no_byte_past_the_read_bound() {
+        let mut chunks = chunk(&[b' '; 10]);
+        let mut text = " ".repeat(ERROR_BODY_READ - 13);
+        text.push_str("abcdefgh");
+        chunks.extend(chunk(text.as_bytes()));
+        assert_eq!(error_body(chunks, Then::Hold).await, "abcd…");
+    }
+
     /// A body of two-byte characters past the bound is read far enough to
     /// show the bound's worth of characters, and ends with `…`.
     #[tokio::test]

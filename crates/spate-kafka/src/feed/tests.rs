@@ -4228,13 +4228,40 @@ mod cluster {
         let mut refetch = refetching(&config, &core, &[2]);
         let job = refetch.next_job().expect("a job");
         core.lock().tracker.revoke(&[super::tp(0)]);
-        refetch.run_job(job);
+        let lines = spate_test::capture_logs(tracing::Level::INFO, || refetch.run_job(job));
         let st = core.lock();
         assert!(
             st.gating.is_empty(),
             "a unit came back under a released receipt"
         );
         assert!(st.parked.is_empty());
+        assert!(!lines.iter().any(|l| l.contains("read back")), "{lines:?}");
+    }
+
+    /// Pins that a unit below the log start whose receipt is no longer held
+    /// is neither counted nor logged as skipped: its partition was given up,
+    /// and its next owner reads it.
+    #[test]
+    fn a_released_unit_below_the_log_start_is_not_counted_as_skipped() {
+        let cluster = cluster_with(10);
+        let (config, core) = gate_parts(&cluster, "refetch-released-skip", SyncClock::system());
+        let core = Arc::new(core);
+        let mut refetch = refetching(&config, &core, &[2]);
+        core.lock().log_starts.insert(super::tp(0), 4);
+        let job = refetch.next_job().expect("a job");
+        core.lock().tracker.revoke(&[super::tp(0)]);
+        let mut lines = Vec::new();
+        let rendered = spate_test::render_metrics(|| {
+            core.attach_metrics(super::feed_metrics::attached(false));
+            lines = spate_test::capture_logs(tracing::Level::WARN, || refetch.run_job(job));
+        });
+        assert!(!lines.iter().any(|l| l.contains("deleted")), "{lines:?}");
+        assert_eq!(
+            super::feed_metrics::value(&rendered, "offsets_skipped_total", &[("topic", "units")])
+                .unwrap_or(0.0),
+            0.0
+        );
+        assert!(core.lock().parked.is_empty());
     }
 
     /// Pins that the gate reads an attempt partition again once its leader

@@ -1641,7 +1641,8 @@ async fn a_schema_above_the_byte_bound_poisons_the_id() {
 
 /// A schema whose named types do not resolve poisons its id: records fail as
 /// schema-unavailable with the resolution error in the reason, and the id is
-/// fetched once.
+/// fetched once. The negative cache reads a frozen clock, so the second
+/// record meets the cached refusal however long the first took.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_schema_whose_names_do_not_resolve_poisons_the_id() {
     let stub = RegistryStub::start();
@@ -1651,7 +1652,8 @@ async fn a_schema_whose_names_do_not_resolve_poisons_the_id() {
         schema_body(spate_avro::DUPLICATE_NAME_SCHEMA),
         0,
     );
-    let mut deser = value_deserializer(&stub);
+    let clock = TestClock::frozen();
+    let mut deser = builder_on(stub.addr(), Duration::from_secs(30), &clock).build_value();
     let payload = confluent_payload(6, 1);
 
     let errors = tokio::task::spawn_blocking(move || {

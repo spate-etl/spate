@@ -1147,12 +1147,13 @@ describes. The key is the one the source read the object under:
 - for a `file://` URL, the file's path from the filesystem root, with no
   leading `/`.
 
-Each record also reports its bucket as its attributes' `bucket()`. It is the
-bucket the source's `url` names, the same for every record the source reads,
-and a storage notification names it too, since the source refuses one from
-another bucket. When `store` sends virtual-hosted requests to a set endpoint,
-the endpoint picks the bucket the source reads, and each record still reports
-the name in `url`. A source over a `file://` URL reports no bucket.
+Each record also reports its bucket as its attributes' `bucket()`. This is the
+bucket the source's `url` names, so it is the same for every record the source
+reads. A storage notification names the same bucket, because the source refuses
+one from another bucket. When the source sends virtual-hosted requests to an
+endpoint that `store` or the environment sets, the endpoint picks the bucket
+the source reads. Each record still reports the name in `url`. A source over a
+`file://` URL reports no bucket.
 
 A record reports no headers and no topic.
 

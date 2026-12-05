@@ -37,6 +37,9 @@ all-features = true
 
 [dev-dependencies]
 gungraun = { workspace = true }
+# `testing`: `Meter::runtime_scope`, for the deserializer's families under
+# their production names.
+spate-core = { workspace = true, features = ["testing"] }
 spate-test = { workspace = true }
 metrics = { workspace = true }
 metrics-exporter-prometheus = { workspace = true }

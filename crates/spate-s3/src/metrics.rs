@@ -161,16 +161,15 @@ impl FetchCounters {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::source_metrics;
     use spate_test::render_metrics;
 
     /// Each family renders under its exported name with what was counted
-    /// through its method. The test `Meter` renders `spate_s3_<local>`; the
-    /// runtime's role-scoped name is `spate_s3_source_<local>`.
+    /// through its method.
     #[test]
     fn every_family_renders_under_its_exported_name() {
         let rendered = render_metrics(|| {
-            let metrics =
-                S3SourceMetrics::new(&Meter::new("metrics", "families", "s3").with_namespace("s3"));
+            let metrics = source_metrics("metrics", "families");
             metrics.object_completed();
             metrics.remaining_objects_added(7);
             metrics.remaining_objects_settled(2);
@@ -206,7 +205,7 @@ mod tests {
             ("get_retries_total", 3),
         ]
         .iter()
-        .map(|(name, value)| format!("spate_s3_{name}{{{labels}}} {value}"))
+        .map(|(name, value)| format!("spate_s3_source_{name}{{{labels}}} {value}"))
         .collect();
         for (kind, value) in [
             (PoisonKind::NotFound, 1),
@@ -215,7 +214,7 @@ mod tests {
             (PoisonKind::RetriesExhausted, 4),
         ] {
             want.push(format!(
-                r#"spate_s3_objects_failed_total{{{labels},reason="{}"}} {value}"#,
+                r#"spate_s3_source_objects_failed_total{{{labels},reason="{}"}} {value}"#,
                 kind.reason_label()
             ));
         }

@@ -151,21 +151,24 @@ impl DatagenSourceMetrics {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::config::COMPONENT_TYPE;
     use crate::events::{OrderPlaced, PaymentCaptured, RefundIssued};
+    use spate_core::metrics::MetricRole;
     use spate_test::render_metrics;
     use std::borrow::Cow;
 
-    /// A test `Meter` under the `datagen` namespace. Names render as
-    /// `spate_datagen_<local>`; the runtime's role-scoped variant is
-    /// `spate_datagen_source_<local>` and the translation is identical.
+    /// The `Meter` the runtime hands the source of the pipeline `orders`, so
+    /// its families render under their production names
+    /// (`spate_datagen_source_*`).
     ///
     /// The component label is per-test: `cargo test` runs a binary's tests in
     /// one process, so a shared label would let one test read another's
     /// series.
-    fn meter(component: &'static str) -> Meter {
-        Meter::new("orders", component, "datagen").with_namespace("datagen")
+    pub(crate) fn meter(component: &'static str) -> Meter {
+        Meter::runtime_scope(COMPONENT_TYPE, MetricRole::Source, "orders", component)
+            .expect("`datagen` scopes a family")
     }
 
     fn one_of_each() -> [StorefrontEvent; 3] {
@@ -214,7 +217,7 @@ mod tests {
             ("refund_issued", 3),
         ] {
             let want = format!(
-                r#"spate_datagen_events_generated_total{{pipeline="orders",component="events",component_type="datagen",event_type="{event}"}} {count}"#
+                r#"spate_datagen_source_events_generated_total{{pipeline="orders",component="events",component_type="datagen",event_type="{event}"}} {count}"#
             );
             assert!(
                 rendered.lines().any(|line| line == want),
@@ -223,7 +226,7 @@ mod tests {
         }
         for (name, count) in [("ticks_total", 4), ("tick_overruns_total", 1)] {
             let want = format!(
-                r#"spate_datagen_{name}{{pipeline="orders",component="events",component_type="datagen"}} {count}"#
+                r#"spate_datagen_source_{name}{{pipeline="orders",component="events",component_type="datagen"}} {count}"#
             );
             assert!(
                 rendered.lines().any(|line| line == want),
@@ -239,7 +242,7 @@ mod tests {
         });
         for (name, value) in [("remaining_events", 97), ("open_orders", 12)] {
             let want = format!(
-                r#"spate_datagen_{name}{{pipeline="orders",component="gauges",component_type="datagen"}} {value}"#
+                r#"spate_datagen_source_{name}{{pipeline="orders",component="gauges",component_type="datagen"}} {value}"#
             );
             assert!(
                 rendered.lines().any(|line| line == want),
@@ -268,7 +271,7 @@ mod tests {
         });
         for (partition, offset) in [(0, 5), (1, 9)] {
             let want = format!(
-                r#"spate_datagen_committed_offset{{pipeline="orders",component="detail-on",component_type="datagen",partition="{partition}"}} {offset}"#
+                r#"spate_datagen_source_committed_offset{{pipeline="orders",component="detail-on",component_type="datagen",partition="{partition}"}} {offset}"#
             );
             assert!(on.contains(&want), "missing {want} in:\n{on}");
         }

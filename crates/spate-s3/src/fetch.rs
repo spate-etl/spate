@@ -3032,7 +3032,11 @@ mod tests {
             .split_once("403 Forbidden: ")
             .map(|(_, text)| text)
             .expect("the store's body follows the status");
-        assert_eq!(text.chars().count(), 512 + 1, "{text}");
+        assert_eq!(
+            text.chars().count(),
+            spate_core::error::REPLY_TEXT_MAX_CHARS + 1,
+            "{text}"
+        );
         assert!(text.ends_with("é…"), "{text}");
     }
 

@@ -64,14 +64,15 @@ const SHOWN_VALUE_CHARS: usize = 32;
 /// # Errors
 ///
 /// A message naming the first count that is absent or is not a `u64`, with
-/// the value cut to 32 characters.
+/// the value cut to [`SHOWN_VALUE_CHARS`] characters and `…`.
 pub(crate) fn counts(attributes: &FastMap<String, String>) -> Result<Counts, String> {
     let read = |name: &str| -> Result<u64, String> {
         let value = attributes
             .get(name)
             .ok_or_else(|| format!("the queue reported no `{name}`"))?;
         value.parse().map_err(|_| {
-            let shown: String = value.chars().take(SHOWN_VALUE_CHARS).collect();
+            let mut shown = value.clone();
+            spate_core::error::cut_text(&mut shown, 0, SHOWN_VALUE_CHARS);
             format!("the queue reported `{name}` as {shown:?}, which is not a count")
         })
     };
@@ -787,8 +788,9 @@ mod tests {
     }
 
     /// Pins how [`counts`] reads each count: a `u64` passes, and an absent
-    /// one, a negative, a float, one past `u64::MAX` and a long value fail,
-    /// the last quoted at most 32 characters long.
+    /// one, a negative, a float, one past `u64::MAX` and a long value fail.
+    /// A value past [`SHOWN_VALUE_CHARS`] is quoted cut, with `…`, and a
+    /// shorter one whole.
     #[test]
     fn a_count_that_is_not_a_u64_fails_the_read() {
         let attributes = |visible: &str| -> FastMap<String, String> {
@@ -816,12 +818,15 @@ mod tests {
                 "{bad}: {e}"
             );
         }
+        let quoted = |value: &str| {
+            format!(
+                "the queue reported `ApproximateNumberOfMessages` as {value:?}, which is not a count"
+            )
+        };
         let long = "9".repeat(100);
-        let e = counts(&attributes(&long)).unwrap_err();
-        assert!(
-            e.contains(&"9".repeat(32)) && !e.contains(&"9".repeat(33)),
-            "{e}"
-        );
+        let cut = format!("{}…", "9".repeat(SHOWN_VALUE_CHARS));
+        assert_eq!(counts(&attributes(&long)).unwrap_err(), quoted(&cut));
+        assert_eq!(counts(&attributes("-1")).unwrap_err(), quoted("-1"));
         let mut missing = attributes("1");
         missing.remove("ApproximateNumberOfMessagesDelayed");
         let e = counts(&missing).unwrap_err();

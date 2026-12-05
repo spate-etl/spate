@@ -5,7 +5,7 @@
 //! stands in for SQS.
 
 use crate::client;
-use crate::error::{CallError, ClientError, call_error};
+use crate::error::{CallError, call_error};
 use crate::startup::QueueAttributes;
 use aws_sdk_sqs::Client;
 use aws_sdk_sqs::config::retry::RetryConfig;
@@ -14,7 +14,7 @@ use aws_sdk_sqs::types::{
     MessageAttributeValue, MessageSystemAttributeName, QueueAttributeName,
     SendMessageBatchRequestEntry,
 };
-use spate_core::error::ErrorClass;
+use spate_core::error::{ClientError, ErrorClass};
 use spate_core::hash::FastMap;
 use std::future::Future;
 use std::pin::Pin;

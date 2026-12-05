@@ -918,7 +918,11 @@ mod tests {
             .split_once("s3://ops/jobs/a/: ")
             .map(|(_, text)| text)
             .expect("the store's text follows the location");
-        assert_eq!(text.chars().count(), 512 + 1, "{text}");
+        assert_eq!(
+            text.chars().count(),
+            spate_core::error::REPLY_TEXT_MAX_CHARS + 1,
+            "{text}"
+        );
         assert!(text.ends_with("é…"), "{text}");
     }
 

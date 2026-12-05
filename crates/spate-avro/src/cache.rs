@@ -194,7 +194,10 @@ impl CompiledSchema {
     /// parser's text can quote the schema the registry served whole.
     pub(crate) fn compile_for_cache(id: u32, json: &str) -> Self {
         let mut compiled = Self::compile_within(id, json, MAX_READY_BYTES);
-        let reasons = [compiled.schema.as_mut().err(), compiled.datum.as_mut().err()];
+        let reasons = [
+            compiled.schema.as_mut().err(),
+            compiled.datum.as_mut().err(),
+        ];
         for reason in reasons.into_iter().flatten() {
             cut_text(reason, 0, REPLY_TEXT_MAX_CHARS);
         }

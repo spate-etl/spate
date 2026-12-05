@@ -1081,7 +1081,11 @@ mod tests {
         let start = tokio::time::Instant::now();
         let body = error_body(chunks, Then::Hold).await;
         assert!(start.elapsed() < REQUEST_TIMEOUT, "{:?}", start.elapsed());
-        let want = format!("{}{}…", "a".repeat(10), "b".repeat(REPLY_TEXT_MAX_CHARS - 10));
+        let want = format!(
+            "{}{}…",
+            "a".repeat(10),
+            "b".repeat(REPLY_TEXT_MAX_CHARS - 10)
+        );
         assert_eq!(body, want);
     }
 
@@ -1189,7 +1193,11 @@ mod tests {
             .unwrap_or_else(|| panic!("{reason}"));
         assert!(detail.ends_with('…'), "{reason}");
         let prefix = "unreadable registry response: ".chars().count();
-        assert_eq!(reason.chars().count(), prefix + REPLY_TEXT_MAX_CHARS + 1, "{reason}");
+        assert_eq!(
+            reason.chars().count(),
+            prefix + REPLY_TEXT_MAX_CHARS + 1,
+            "{reason}"
+        );
     }
 
     /// A clock whose every read panics.

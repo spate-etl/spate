@@ -547,29 +547,6 @@ mod tests {
         to_avro_datum(&schema, rec).unwrap()
     }
 
-    /// A registry schema that parses but does not resolve fails each record's
-    /// reader build with a reason cut to the bound. apache-avro's parser keeps
-    /// the second of two definitions of one name, and resolution refuses them.
-    #[test]
-    fn an_unresolved_writer_schema_quotes_at_most_the_bound() {
-        let name = format!("d{}", "x".repeat(1000));
-        let json = format!(
-            r#"{{"type":"record","name":"R","fields":[
-                {{"name":"a","type":{{"type":"fixed","name":"{name}","size":1}}}},
-                {{"name":"b","type":{{"type":"fixed","name":"{name}","size":2}}}}]}}"#
-        );
-        let writer = Arc::new(CompiledSchema::compile_for_cache(9, &json));
-        assert!(writer.unusable_reason().is_none(), "the schema parses");
-        let Err(e) = HeldReader::compile(writer, None, None) else {
-            panic!("a name defined twice does not resolve");
-        };
-        let reason = e.reason();
-        assert!(reason.starts_with("schema 9: "), "{reason}");
-        assert!(reason.contains("dxxx"), "{reason}");
-        assert!(reason.ends_with('…'), "{reason}");
-        assert_eq!(reason.chars().count(), REPLY_TEXT_MAX_CHARS + 1, "{reason}");
-    }
-
     /// A held reader borrows into an `Arc` a clone does not share, so a clone
     /// starts empty and each chain lane builds its own on first payload.
     #[test]

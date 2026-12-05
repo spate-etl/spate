@@ -853,6 +853,28 @@ mod tests {
         assert_eq!(entry.weight, 0);
     }
 
+    /// A registry schema that defines a long name twice is refused with a
+    /// reason cut to the bound, which the negative cache holds.
+    #[test]
+    fn an_unresolved_registry_schema_quotes_at_most_the_bound() {
+        let name = format!("d{}", "x".repeat(1000));
+        let json = format!(
+            r#"{{"type":"record","name":"R","fields":[
+                {{"name":"a","type":{{"type":"fixed","name":"{name}","size":1}}}},
+                {{"name":"b","type":{{"type":"fixed","name":"{name}","size":2}}}}]}}"#
+        );
+        let reason = CompiledSchema::compile_for_cache(9, &json)
+            .unusable_reason()
+            .expect("a name defined twice does not resolve");
+        assert!(
+            reason.starts_with("schema 9 is not usable: schema references cannot be resolved: "),
+            "{reason}"
+        );
+        assert!(reason.contains("dxxx"), "{reason}");
+        assert!(reason.ends_with('…'), "{reason}");
+        assert_eq!(reason.chars().count(), REPLY_TEXT_MAX_CHARS + 1, "{reason}");
+    }
+
     #[test]
     fn ready_and_missing() {
         let cache = SchemaCache::new(Duration::from_secs(30), SyncClock::system());

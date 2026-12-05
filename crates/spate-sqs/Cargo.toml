@@ -42,7 +42,8 @@ spate-json = { workspace = true }
 # `testing`: `S3Source::with_io_clock`, so a bounded job's end check and the
 # lanes' receive deadline run on a test clock.
 spate-s3 = { workspace = true, features = ["testing"] }
-# `testing`: `TestClock` and `SystemRoots::from_certs`.
+# `testing`: `TestClock`, `SystemRoots::from_certs`, and `Meter::runtime_scope`
+# for the feed's families under their production names.
 spate-core = { workspace = true, features = ["testing", "tls-roots"] }
 spate-test = { workspace = true }
 spate-test-support = { workspace = true, features = ["elasticmq", "tls"] }

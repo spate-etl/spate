@@ -12,7 +12,7 @@ use spate_core::clock::TestClock;
 use spate_core::clock::tokio::TestClock as IoTestClock;
 use spate_core::error::{ConnectErrorKind, chain, find_source};
 use spate_core::feed::{FeedPark, wake_channel};
-use spate_core::metrics::{FeedOp, Meter};
+use spate_core::metrics::{FeedOp, Meter, MetricRole};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use tokio::sync::oneshot;
@@ -4793,17 +4793,16 @@ async fn close_drops_a_delete_past_its_bound_by_the_injected_clock() {
     assert_eq!(feed.lock().close.as_ref().unwrap().dropped, 1);
 }
 
-const REFUSED: &str = "spate_sqs_extensions_refused_total";
-const DROPPED: &str = "spate_sqs_fails_dropped_total";
-const RETRIES: &str = "spate_sqs_retries_total";
+const REFUSED: &str = "spate_sqs_feed_extensions_refused_total";
+const DROPPED: &str = "spate_sqs_feed_fails_dropped_total";
+const RETRIES: &str = "spate_sqs_feed_retries_total";
 const CODES: [&str; 3] = ["ReceiptHandleIsInvalid", "MessageNotInflight", "other"];
 
-/// The feed's `Meter` for `pipeline`, under the backend's namespace alone
-/// (`spate_sqs_*`). The runtime's adds the `feed` role segment
-/// (`spate_sqs_feed_*`) through `Meter::for_component`, which a test outside
-/// `spate-core` cannot call.
+/// The `Meter` the runtime hands the SQS feed of `pipeline`, so its families
+/// render under their production names (`spate_sqs_feed_*`).
 fn meter(pipeline: &str) -> Meter {
-    Meter::new(pipeline.to_owned(), "feed", "sqs").with_namespace("sqs")
+    Meter::runtime_scope("sqs", MetricRole::Feed, pipeline.to_owned(), "feed")
+        .expect("`sqs` scopes a family")
 }
 
 fn on_paused_runtime(f: impl Future<Output = ()>) {

@@ -7,7 +7,9 @@
 
 mod support;
 
+use spate_core::metrics::MetricRole;
 use support::Raw as _;
+use support::meter::runtime_meter;
 
 use rdkafka::consumer::{BaseConsumer, Consumer};
 use rdkafka::producer::{BaseProducer, BaseRecord, Producer as _};
@@ -300,8 +302,7 @@ fn real_broker_revocation_commits_every_consumers_offsets() {
     let mut source = KafkaSource::new(cfg).expect("the config validates");
     let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
     let statistics = recorder.handle();
-    let meter =
-        spate_core::metrics::Meter::new("rev-each", "source", "kafka").with_namespace("kafka");
+    let meter = runtime_meter(MetricRole::Source, "rev-each", "source");
     metrics::with_local_recorder(&recorder, || {
         source.attach_metrics(SourceMetricsCtx::new(Some(meter)));
         source.open(SourceCtx::new(cp.handle())).expect("open");
@@ -325,8 +326,11 @@ fn real_broker_revocation_commits_every_consumers_offsets() {
             }
             _ => {}
         }
-        let healthy =
-            spate_test::metric_series(&statistics.render(), "spate_kafka_group_healthy", &[]);
+        let healthy = spate_test::metric_series(
+            &statistics.render(),
+            "spate_kafka_source_group_healthy",
+            &[],
+        );
         lanes.len() == 2 && healthy.len() == 2 && healthy.iter().all(|s| s.value == 1.0)
     });
     let partitions: Vec<_> = lanes.iter().map(SourceLane::partition).collect();

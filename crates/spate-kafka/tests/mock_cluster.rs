@@ -2,7 +2,9 @@
 
 mod support;
 
+use spate_core::metrics::MetricRole;
 use support::Raw as _;
+use support::meter::runtime_meter;
 
 use rdkafka::consumer::{BaseConsumer, Consumer};
 use rdkafka::types::{RDKafkaApiKey, RDKafkaRespErr};
@@ -178,7 +180,7 @@ fn pause_stops_delivery_and_resume_recovers_gapless() {
     let mut source = KafkaSource::new(cfg)
         .expect("the config validates")
         .with_clock(Arc::clone(&clock) as _);
-    let meter = spate_core::metrics::Meter::new("pause", "source", "kafka").with_namespace("kafka");
+    let meter = runtime_meter(MetricRole::Source, "pause", "source");
     source.attach_metrics(SourceMetricsCtx::new(Some(meter)));
     source.open(SourceCtx::new(cp.handle())).expect("open");
     let mut lanes = await_assignment(&mut source, HANG);
@@ -688,11 +690,7 @@ fn statistics_populate_kafka_source_metrics() {
     metrics::with_local_recorder(&recorder, || {
         let cp = Checkpointer::new();
         let mut source = KafkaSource::new(cfg).expect("the config validates");
-        // The runtime would mint this Meter from `component_type()` via
-        // `Meter::for_component`; tests use the public constructor (prefix
-        // `spate_kafka_` instead of the role-scoped `spate_kafka_source_`).
-        let meter =
-            spate_core::metrics::Meter::new("stats", "source", "kafka").with_namespace("kafka");
+        let meter = runtime_meter(MetricRole::Source, "stats", "source");
         source.attach_metrics(SourceMetricsCtx::new(Some(meter)).with_partition_detail(true));
         source.open(SourceCtx::new(cp.handle())).expect("open");
         // A failure carries the source's warnings: a partition that is not
@@ -705,9 +703,9 @@ fn statistics_populate_kafka_source_metrics() {
             // rather than by presence, because the first snapshot after an
             // assignment legitimately catches a partition at `offset-query`.
             let families = [
-                "spate_kafka_group_assignment_size",
-                "spate_kafka_rx_responses_total",
-                "spate_kafka_broker_up",
+                "spate_kafka_source_group_assignment_size",
+                "spate_kafka_source_rx_responses_total",
+                "spate_kafka_source_broker_up",
             ];
             let fetching = [not_fetching(0), not_fetching(1)];
             spate_test::wait_for_value(
@@ -729,7 +727,7 @@ fn statistics_populate_kafka_source_metrics() {
                         )
                         .collect();
                     let series =
-                        metric_series(&rendered, "spate_kafka_partition_not_fetching", &[]);
+                        metric_series(&rendered, "spate_kafka_source_partition_not_fetching", &[]);
                     (missing, series)
                 },
                 |(missing, _)| missing.is_empty(),
@@ -746,19 +744,19 @@ fn statistics_populate_kafka_source_metrics() {
     ]
     .map(|(k, v)| (k.to_owned(), v.to_owned()))
     .into();
-    let rx = metric_series(&rendered, "spate_kafka_rx_responses_total", &[]);
+    let rx = metric_series(&rendered, "spate_kafka_source_rx_responses_total", &[]);
     assert!(
         rx.iter().any(|s| s.labels == labels),
-        "no `spate_kafka_rx_responses_total` series with exactly {labels:?}: {rx:?}"
+        "no `spate_kafka_source_rx_responses_total` series with exactly {labels:?}: {rx:?}"
     );
     for family in [
         // Fixed families (registered at open).
-        "spate_kafka_reply_queue_depth",
-        "spate_kafka_fetch_queue_messages",
-        "spate_kafka_group_assignment_size",
-        "spate_kafka_group_healthy",
+        "spate_kafka_source_reply_queue_depth",
+        "spate_kafka_source_fetch_queue_messages",
+        "spate_kafka_source_group_assignment_size",
+        "spate_kafka_source_group_healthy",
         // Lazily-registered per-broker series (the MockCluster broker).
-        "spate_kafka_broker_up",
+        "spate_kafka_source_broker_up",
     ] {
         assert!(
             !metric_series(&rendered, family, &[]).is_empty(),
@@ -772,7 +770,7 @@ fn statistics_populate_kafka_source_metrics() {
 /// as well as the value a healthy assignment produces.
 fn not_fetching(partition: i32) -> String {
     format!(
-        r#"spate_kafka_partition_not_fetching{{pipeline="stats",component="source",component_type="kafka",partition="{partition}"}} 0"#
+        r#"spate_kafka_source_partition_not_fetching{{pipeline="stats",component="source",component_type="kafka",partition="{partition}"}} 0"#
     )
 }
 
@@ -798,8 +796,7 @@ fn statistics_disabled_registers_no_families() {
         // A Meter is present (the runtime always mints one from a declared
         // `component_type`); only the disabled interval should suppress the
         // families.
-        let meter =
-            spate_core::metrics::Meter::new("stats", "source", "kafka").with_namespace("kafka");
+        let meter = runtime_meter(MetricRole::Source, "stats", "source");
         source.attach_metrics(SourceMetricsCtx::new(Some(meter)).with_partition_detail(true));
         source.open(SourceCtx::new(cp.handle())).expect("open");
         // Drive the control plane a few times; with stats off no snapshot
@@ -1079,8 +1076,7 @@ fn a_corrupt_batch_fails_the_lane() {
     metrics::with_local_recorder(&recorder, || {
         let mut cp = Checkpointer::new();
         let mut source = KafkaSource::new(cfg).expect("the config validates");
-        let meter = spate_core::metrics::Meter::new("corrupt-batch", "source", "kafka")
-            .with_namespace("kafka");
+        let meter = runtime_meter(MetricRole::Source, "corrupt-batch", "source");
         source.attach_metrics(SourceMetricsCtx::new(Some(meter)).with_partition_detail(true));
         source.open(SourceCtx::new(cp.handle())).expect("open");
         let mut lanes = await_assignment(&mut source, HANG);
@@ -1197,8 +1193,7 @@ fn a_mid_batch_authorization_failure_fails_the_lane() {
     metrics::with_local_recorder(&recorder, || {
         let mut cp = Checkpointer::new();
         let mut source = KafkaSource::new(cfg).expect("the config validates");
-        let meter = spate_core::metrics::Meter::new("mid-batch-auth", "source", "kafka")
-            .with_namespace("kafka");
+        let meter = runtime_meter(MetricRole::Source, "mid-batch-auth", "source");
         source.attach_metrics(SourceMetricsCtx::new(Some(meter)).with_partition_detail(true));
         source.open(SourceCtx::new(cp.handle())).expect("open");
         let mut lanes = await_assignment(&mut source, HANG);
@@ -1387,7 +1382,7 @@ impl Driver {
                 .expect("a driver from open_watched")
                 .render();
             // Read directly: a lone consumer's series has no `client` label.
-            let healthy = metric_series(&rendered, "spate_kafka_group_healthy", &[]);
+            let healthy = metric_series(&rendered, "spate_kafka_source_group_healthy", &[]);
             self.partitions() == want
                 && healthy.len() == consumers
                 && healthy.iter().all(|s| s.value == 1.0)
@@ -1402,7 +1397,7 @@ impl Driver {
             .as_ref()
             .expect("a driver from open_watched")
             .render();
-        let healthy = metric_series(&rendered, "spate_kafka_group_healthy", &[]);
+        let healthy = metric_series(&rendered, "spate_kafka_source_group_healthy", &[]);
         matches!(healthy.as_slice(), [series] if series.value == 1.0)
     }
 
@@ -1808,7 +1803,7 @@ fn a_late_consumer_ends_up_sharing_every_partition() {
         wait_until(HANG, "two partitions each", || {
             driver.step(Duration::from_millis(100));
             let rendered = driver.statistics.as_ref().expect("watched").render();
-            let sizes = client_values(&rendered, "spate_kafka_group_assignment_size");
+            let sizes = client_values(&rendered, "spate_kafka_source_group_assignment_size");
             driver.partitions() == [0, 1, 2, 3]
                 && sizes.len() == 2
                 && sizes.iter().all(|(_, size)| *size == 2.0)
@@ -2057,8 +2052,8 @@ fn two_consumers_publish_their_own_statistics() {
             wait_until(HANG, "both consumers' statistics", || {
                 driver.step(Duration::from_millis(100));
                 let rendered = handle.render();
-                let sizes = client_values(&rendered, "spate_kafka_group_assignment_size");
-                let rx: f64 = client_values(&rendered, "spate_kafka_rx_messages_total")
+                let sizes = client_values(&rendered, "spate_kafka_source_group_assignment_size");
+                let rx: f64 = client_values(&rendered, "spate_kafka_source_rx_messages_total")
                     .iter()
                     .map(|(_, v)| v)
                     .sum();
@@ -2069,14 +2064,15 @@ fn two_consumers_publish_their_own_statistics() {
     };
 
     let rendered = run(Duration::from_millis(100), "stats-each");
-    let mut clients: Vec<String> = client_values(&rendered, "spate_kafka_group_assignment_size")
-        .into_iter()
-        .map(|(c, _)| c)
-        .collect();
+    let mut clients: Vec<String> =
+        client_values(&rendered, "spate_kafka_source_group_assignment_size")
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect();
     clients.sort();
     assert_eq!(clients, ["consumer-0", "consumer-1"], "{rendered}");
     assert!(
-        metric_series(&rendered, "spate_kafka_group_assignment_size", &[])
+        metric_series(&rendered, "spate_kafka_source_group_assignment_size", &[])
             .iter()
             .all(|s| s.label("client").is_some()),
         "no unlabelled series above one consumer:\n{rendered}"
@@ -2111,7 +2107,8 @@ fn consumer_series_carry_no_passthrough_value() {
             driver.settle(2);
             wait_until(HANG, "statistics", || {
                 driver.step(Duration::from_millis(100));
-                client_values(&handle.render(), "spate_kafka_group_assignment_size").len() == 2
+                client_values(&handle.render(), "spate_kafka_source_group_assignment_size").len()
+                    == 2
             });
         });
     });
@@ -2383,7 +2380,7 @@ fn a_marker_at_the_tail_leaves_no_lag() {
             watched.serve();
             stored = spate_test::metric_value(
                 &watched.rendered(),
-                "spate_kafka_partition_lag_stored_records",
+                "spate_kafka_source_partition_lag_stored_records",
                 &[("pipeline", &pipeline), ("partition", "0")],
             );
             stored == Some(0.0)
@@ -4052,12 +4049,12 @@ fn a_poll_between_short_pauses_keeps_the_prefetch() {
     // Reads the messages received from a statistics snapshot taken after this
     // call.
     let received = |w: &mut Watched| {
-        let before = metric(&w.rendered(), "spate_kafka_rx_responses_total");
+        let before = metric(&w.rendered(), "spate_kafka_source_rx_responses_total");
         wait_until(HANG, "a newer statistics snapshot", || {
             w.serve();
-            metric(&w.rendered(), "spate_kafka_rx_responses_total") > before
+            metric(&w.rendered(), "spate_kafka_source_rx_responses_total") > before
         });
-        metric(&w.rendered(), "spate_kafka_rx_messages_total")
+        metric(&w.rendered(), "spate_kafka_source_rx_messages_total")
     };
     wait_until(HANG, "the rest is prefetched", || {
         w.serve();
@@ -4105,12 +4102,12 @@ fn a_short_pause_keeps_the_prefetch() {
     // Reads the messages received from a statistics snapshot taken after this
     // call.
     let received = |w: &mut Watched| {
-        let before = metric(&w.rendered(), "spate_kafka_rx_responses_total");
+        let before = metric(&w.rendered(), "spate_kafka_source_rx_responses_total");
         wait_until(HANG, "a newer statistics snapshot", || {
             w.serve();
-            metric(&w.rendered(), "spate_kafka_rx_responses_total") > before
+            metric(&w.rendered(), "spate_kafka_source_rx_responses_total") > before
         });
-        metric(&w.rendered(), "spate_kafka_rx_messages_total")
+        metric(&w.rendered(), "spate_kafka_source_rx_messages_total")
     };
     // Everything not yet delivered sits in the partition's fetch queue.
     wait_until(HANG, "the rest is prefetched", || {

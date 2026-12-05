@@ -2607,10 +2607,12 @@ impl Drop for KafkaSource {
 )]
 mod tests {
     use super::*;
+    use crate::testutil::meter::runtime_meter;
     use crate::testutil::mock::MockKafka;
     use rdkafka::error::RDKafkaErrorCode;
     use spate_core::checkpoint::Checkpointer;
     use spate_core::clock::TestClock;
+    use spate_core::metrics::MetricRole;
     use spate_test::HANG;
 
     /// Put `source` on a frozen clock, and return the clock.
@@ -4039,10 +4041,11 @@ mod tests {
             let mut source = KafkaSource::new(config).expect("the config validates");
             // `attach_metrics` resolves one statistics set per consumer, and
             // leaves a count it cannot allocate for `open` to refuse.
-            source.attach_metrics(SourceMetricsCtx::new(Some(
-                spate_core::metrics::Meter::new("orders", "source", "kafka")
-                    .with_namespace("kafka"),
-            )));
+            source.attach_metrics(SourceMetricsCtx::new(Some(runtime_meter(
+                MetricRole::Source,
+                "orders",
+                "source",
+            ))));
             let cp = Checkpointer::new();
             match source.open(SourceCtx::new(cp.handle())) {
                 Err(e) => {
@@ -5462,8 +5465,7 @@ mod tests {
             metrics::with_local_recorder(&recorder, || {
                 let mut source = opened_consumers(test_config(), &[&[(0, 0)], &[]]);
                 for (k, member) in source.members.iter_mut().enumerate() {
-                    let meter = spate_core::metrics::Meter::new("moved", "source", "kafka")
-                        .with_namespace("kafka");
+                    let meter = runtime_meter(MetricRole::Source, "moved", "source");
                     member.stats = Some(
                         crate::metrics::KafkaConsumerStatsMetrics::for_source_consumer(
                             meter,
@@ -5494,7 +5496,7 @@ mod tests {
             let std = r#"pipeline="moved",component="source",component_type="kafka""#;
             for (client, value) in [("consumer-0", 0), ("consumer-1", 1)] {
                 let series = format!(
-                    r#"spate_kafka_partition_not_fetching{{{std},client="{client}",partition="0"}} {value}"#
+                    r#"spate_kafka_source_partition_not_fetching{{{std},client="{client}",partition="0"}} {value}"#
                 );
                 assert!(rendered.contains(&series), "{series}:\n{rendered}");
             }
@@ -7836,8 +7838,7 @@ mod tests {
         let handle = recorder.handle();
         metrics::with_local_recorder(&recorder, || {
             let mut source = opened_source(&[(0, 0), (1, 1)]);
-            let meter =
-                spate_core::metrics::Meter::new("prune", "source", "kafka").with_namespace("kafka");
+            let meter = runtime_meter(MetricRole::Source, "prune", "source");
             source.members[0].stats =
                 Some(crate::metrics::KafkaConsumerStatsMetrics::new(meter, true));
             let stats = parked(&[0, 1]);
@@ -7855,13 +7856,13 @@ mod tests {
         let std = r#"pipeline="prune",component="source",component_type="kafka""#;
         assert!(
             rendered.contains(&format!(
-                r#"spate_kafka_partition_not_fetching{{{std},partition="1"}} 0"#
+                r#"spate_kafka_source_partition_not_fetching{{{std},partition="1"}} 0"#
             )),
             "the lost partition was not released:\n{rendered}"
         );
         assert!(
             rendered.contains(&format!(
-                r#"spate_kafka_partition_not_fetching{{{std},partition="0"}} 1"#
+                r#"spate_kafka_source_partition_not_fetching{{{std},partition="0"}} 1"#
             )),
             "the retained partition lost its value:\n{rendered}"
         );

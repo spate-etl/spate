@@ -46,7 +46,7 @@ The Kafka mock's group timers run on real time, so a test in [`mock_cluster.rs`]
 ```rust
 wait_until(HANG, "every consumer in a stable group", || {
     driver.step(Duration::from_millis(100));
-    let healthy = metric_series(&driver.statistics(), "spate_kafka_group_healthy", &[]);
+    let healthy = metric_series(&driver.statistics(), "spate_kafka_source_group_healthy", &[]);
     driver.partitions() == want
         && healthy.len() == consumers
         && healthy.iter().all(|s| s.value == 1.0)

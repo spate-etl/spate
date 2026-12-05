@@ -16,7 +16,9 @@
 
 mod support;
 
+use spate_core::metrics::MetricRole;
 use support::Raw as _;
+use support::meter::runtime_meter;
 
 use rdkafka::types::RDKafkaRespErr;
 use spate_core::clock::SystemClock;
@@ -462,10 +464,12 @@ fn statistics_populate_kafka_sink_fixed_families() {
     let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
     let prom = recorder.handle();
     metrics::with_local_recorder(&recorder, || {
-        sink.writer.attach_metrics(SinkMetricsCtx::new(Some(
-            spate_core::metrics::Meter::new("orders", "orders_out", "kafka")
-                .with_namespace("kafka"),
-        )));
+        sink.writer
+            .attach_metrics(SinkMetricsCtx::new(Some(runtime_meter(
+                MetricRole::Sink,
+                "orders",
+                "orders_out",
+            ))));
     });
 
     // The poll thread publishes into the handles resolved above once per
@@ -473,8 +477,8 @@ fn statistics_populate_kafka_sink_fixed_families() {
     wait_until(HANG, "fixed families rendered", || {
         prom.run_upkeep();
         let rendered = prom.render();
-        !metric_series(&rendered, "spate_kafka_tx_requests_total", &[]).is_empty()
-            && !metric_series(&rendered, "spate_kafka_produce_queue_messages", &[]).is_empty()
+        !metric_series(&rendered, "spate_kafka_sink_tx_requests_total", &[]).is_empty()
+            && !metric_series(&rendered, "spate_kafka_sink_produce_queue_messages", &[]).is_empty()
     });
 }
 

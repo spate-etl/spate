@@ -14,7 +14,7 @@ use rdkafka::types::RDKafkaRespErr;
 use rdkafka::{Offset, TopicPartitionList};
 use spate_core::checkpoint::Checkpointer;
 use spate_core::error::{ErrorClass, SourceError};
-use spate_core::metrics::names;
+use spate_core::metrics::{MetricRole, names};
 use spate_core::record::{PartitionId, RawPayload};
 use spate_core::source::{
     DrainBarrier, LaneId, Source, SourceCtx, SourceEvent, SourceLane, SourceMetricsCtx,
@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 pub(crate) mod feed;
 pub(crate) mod group;
 pub(crate) mod latest;
+pub(crate) mod meter;
 pub(crate) mod mock;
 pub(crate) mod raw;
 pub(crate) mod sink;
@@ -667,14 +668,14 @@ pub(crate) fn lag_of(rendered: &str, pipeline: &str, partition: i32) -> Option<f
 pub(crate) fn fetch_queue_entries(rendered: &str, pipeline: &str) -> f64 {
     spate_test::metric_value(
         rendered,
-        "spate_kafka_partition_fetch_queue_messages",
+        "spate_kafka_source_partition_fetch_queue_messages",
         &[("pipeline", pipeline), ("partition", "0")],
     )
     .unwrap_or(0.0)
 }
 
-/// A recorder of the test's own, its handle, and a meter labelling series with
-/// `pipeline`.
+/// A recorder of the test's own, its handle, and the `Meter` the runtime hands
+/// a Kafka source, labelling series with `pipeline`.
 pub(crate) fn recorded_meter(
     pipeline: impl Into<metrics::SharedString>,
 ) -> (
@@ -684,8 +685,7 @@ pub(crate) fn recorded_meter(
 ) {
     let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
     let handle = recorder.handle();
-    let meter =
-        spate_core::metrics::Meter::new(pipeline, "source", "kafka").with_namespace("kafka");
+    let meter = meter::runtime_meter(MetricRole::Source, pipeline, "source");
     (recorder, handle, meter)
 }
 

@@ -6,12 +6,14 @@ mod support;
 
 use spate_core::checkpoint::Checkpointer;
 use spate_core::error::ErrorClass;
+use spate_core::metrics::MetricRole;
 use spate_core::source::{Source, SourceCtx, SourceLane, SourceMetricsCtx};
 use spate_kafka::{KafkaSource, KafkaSourceConfig};
 use spate_test::HANG;
 use std::collections::BTreeMap;
 use std::time::Duration;
 use support::MockKafka;
+use support::meter::runtime_meter;
 use support::{
     BatchCrc, Marker, RawBatch, await_assignment, control_batch, corrupt_batch, offsets_of,
     produce_batch,
@@ -96,8 +98,7 @@ fn an_unreadable_batch_behind_the_fetcher_fails_the_lane() {
         let mut cp = Checkpointer::new();
         let mut source =
             KafkaSource::new(source_cfg(&brokers, "unreadable")).expect("the config validates");
-        let meter = spate_core::metrics::Meter::new("unreadable", "source", "kafka")
-            .with_namespace("kafka");
+        let meter = runtime_meter(MetricRole::Source, "unreadable", "source");
         source.attach_metrics(SourceMetricsCtx::new(Some(meter)).with_partition_detail(true));
         source.open(SourceCtx::new(cp.handle())).expect("open");
         let mut lanes = await_assignment(&mut source, HANG);
@@ -160,8 +161,7 @@ fn an_unreadable_batch_at_the_tail_fails_the_next_poll() {
         let mut cp = Checkpointer::new();
         let mut source =
             KafkaSource::new(source_cfg(&brokers, "tail")).expect("the config validates");
-        let meter =
-            spate_core::metrics::Meter::new("tail", "source", "kafka").with_namespace("kafka");
+        let meter = runtime_meter(MetricRole::Source, "tail", "source");
         source.attach_metrics(SourceMetricsCtx::new(Some(meter)).with_partition_detail(true));
         source.open(SourceCtx::new(cp.handle())).expect("open");
         let mut lanes = await_assignment(&mut source, HANG);
@@ -255,10 +255,8 @@ fn a_record_at_the_top_of_the_offset_range_fails_the_lane() {
         let mut source =
             KafkaSource::new(source_cfg(&brokers, name)).expect("the config validates");
         source.attach_metrics(
-            SourceMetricsCtx::new(Some(
-                spate_core::metrics::Meter::new(name, "source", "kafka").with_namespace("kafka"),
-            ))
-            .with_partition_detail(true),
+            SourceMetricsCtx::new(Some(runtime_meter(MetricRole::Source, name, "source")))
+                .with_partition_detail(true),
         );
         source.open(SourceCtx::new(cp.handle())).expect("open");
         let mut lanes = await_assignment(&mut source, HANG);
@@ -372,10 +370,8 @@ fn a_marker_behind_an_unreadable_batch_leaves_the_commit_alone() {
         let mut cp = Checkpointer::new();
         let mut source = KafkaSource::new(cfg).expect("the config validates");
         source.attach_metrics(
-            SourceMetricsCtx::new(Some(
-                spate_core::metrics::Meter::new(name, "source", "kafka").with_namespace("kafka"),
-            ))
-            .with_partition_detail(true),
+            SourceMetricsCtx::new(Some(runtime_meter(MetricRole::Source, name, "source")))
+                .with_partition_detail(true),
         );
         source.open(SourceCtx::new(cp.handle())).expect("open");
         let mut lanes = await_assignment(&mut source, HANG);
@@ -451,8 +447,7 @@ fn an_error_bars_the_marker_advance() {
             let mut cp = Checkpointer::new();
             let mut source =
                 KafkaSource::new(source_cfg(&brokers, "barred")).expect("the config validates");
-            let meter = spate_core::metrics::Meter::new("barred", "source", "kafka")
-                .with_namespace("kafka");
+            let meter = runtime_meter(MetricRole::Source, "barred", "source");
             source.attach_metrics(SourceMetricsCtx::new(Some(meter)).with_partition_detail(true));
             source.open(SourceCtx::new(cp.handle())).expect("open");
             let mut lanes = await_assignment(&mut source, HANG);

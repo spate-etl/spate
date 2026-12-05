@@ -398,9 +398,10 @@ mod tests {
     use super::*;
     use crate::sink::context::tests::on_test_clock;
     use crate::sink::frame::write_message;
+    use crate::testutil::meter::runtime_meter;
     use spate_core::clock::tokio::SystemClock as IoSystemClock;
     use spate_core::error::ErrorClass;
-    use spate_core::metrics::Meter;
+    use spate_core::metrics::MetricRole;
 
     fn test_writer(statistics_enabled: bool) -> KafkaWriter {
         KafkaWriter::new(
@@ -614,9 +615,11 @@ mod tests {
     #[test]
     fn attach_metrics_gates_on_statistics_and_meter() {
         let mut disabled = test_writer(false);
-        disabled.attach_metrics(SinkMetricsCtx::new(Some(
-            Meter::new("orders", "out", "kafka").with_namespace("kafka"),
-        )));
+        disabled.attach_metrics(SinkMetricsCtx::new(Some(runtime_meter(
+            MetricRole::Sink,
+            "orders",
+            "out",
+        ))));
         assert!(disabled.stats_slot.lock().unwrap().is_none());
 
         let mut no_meter = test_writer(true);
@@ -624,9 +627,11 @@ mod tests {
         assert!(no_meter.stats_slot.lock().unwrap().is_none());
 
         let mut enabled = test_writer(true);
-        enabled.attach_metrics(SinkMetricsCtx::new(Some(
-            Meter::new("orders", "out", "kafka").with_namespace("kafka"),
-        )));
+        enabled.attach_metrics(SinkMetricsCtx::new(Some(runtime_meter(
+            MetricRole::Sink,
+            "orders",
+            "out",
+        ))));
         assert!(enabled.stats_slot.lock().unwrap().is_some());
     }
 

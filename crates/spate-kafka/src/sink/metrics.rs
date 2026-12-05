@@ -242,15 +242,16 @@ impl KafkaProducerStatsMetrics {
 )]
 mod tests {
     use super::*;
+    use crate::testutil::meter::runtime_meter;
     use crate::testutil::{broker_stats, window};
+    use spate_core::metrics::MetricRole;
     use spate_test::render_metrics;
     use std::collections::HashMap;
 
-    /// A test Meter under the `kafka` namespace: names render as
-    /// `spate_kafka_<local>` (the runtime's role-scoped variant would be
-    /// `spate_kafka_sink_<local>`; the translation is identical).
+    /// The `Meter` the runtime hands a Kafka sink: names render as
+    /// `spate_kafka_sink_<local>`.
     fn meter() -> Meter {
-        Meter::new("orders", "orders_out", "kafka").with_namespace("kafka")
+        runtime_meter(MetricRole::Sink, "orders", "orders_out")
     }
 
     const STD: &str = r#"pipeline="orders",component="orders_out",component_type="kafka""#;
@@ -275,14 +276,14 @@ mod tests {
             m.update(&stats);
         });
         for needle in [
-            &format!("spate_kafka_tx_requests_total{{{STD}}} 42") as &str,
-            &format!("spate_kafka_tx_bytes_total{{{STD}}} 8192"),
-            &format!("spate_kafka_rx_responses_total{{{STD}}} 41"),
-            &format!("spate_kafka_rx_bytes_total{{{STD}}} 1024"),
-            &format!("spate_kafka_tx_messages_total{{{STD}}} 900"),
-            &format!("spate_kafka_tx_message_bytes_total{{{STD}}} 131072"),
-            &format!("spate_kafka_produce_queue_messages{{{STD}}} 17"),
-            &format!("spate_kafka_produce_queue_bytes{{{STD}}} 4096"),
+            &format!("spate_kafka_sink_tx_requests_total{{{STD}}} 42") as &str,
+            &format!("spate_kafka_sink_tx_bytes_total{{{STD}}} 8192"),
+            &format!("spate_kafka_sink_rx_responses_total{{{STD}}} 41"),
+            &format!("spate_kafka_sink_rx_bytes_total{{{STD}}} 1024"),
+            &format!("spate_kafka_sink_tx_messages_total{{{STD}}} 900"),
+            &format!("spate_kafka_sink_tx_message_bytes_total{{{STD}}} 131072"),
+            &format!("spate_kafka_sink_produce_queue_messages{{{STD}}} 17"),
+            &format!("spate_kafka_sink_produce_queue_bytes{{{STD}}} 4096"),
         ] {
             assert!(rendered.contains(needle), "missing `{needle}`:\n{rendered}");
         }
@@ -319,13 +320,13 @@ mod tests {
             }
         });
         for needle in [
-            format!("spate_kafka_tx_requests_total{{{STD}}} 12\n"),
-            format!("spate_kafka_tx_bytes_total{{{STD}}} 12\n"),
-            format!("spate_kafka_rx_responses_total{{{STD}}} 12\n"),
-            format!("spate_kafka_rx_bytes_total{{{STD}}} 12\n"),
-            format!("spate_kafka_broker_tx_retries_total{{{STD}}} 12\n"),
-            format!("spate_kafka_broker_req_timeouts_total{{{STD}}} 12\n"),
-            format!("spate_kafka_broker_tx_errors_total{{{STD},broker=\"k2:9092/2\"}} 7\n"),
+            format!("spate_kafka_sink_tx_requests_total{{{STD}}} 12\n"),
+            format!("spate_kafka_sink_tx_bytes_total{{{STD}}} 12\n"),
+            format!("spate_kafka_sink_rx_responses_total{{{STD}}} 12\n"),
+            format!("spate_kafka_sink_rx_bytes_total{{{STD}}} 12\n"),
+            format!("spate_kafka_sink_broker_tx_retries_total{{{STD}}} 12\n"),
+            format!("spate_kafka_sink_broker_req_timeouts_total{{{STD}}} 12\n"),
+            format!("spate_kafka_sink_broker_tx_errors_total{{{STD},broker=\"k2:9092/2\"}} 7\n"),
         ] {
             assert!(
                 rendered.contains(&needle),
@@ -350,11 +351,11 @@ mod tests {
         });
         let label = format!(r#"{STD},broker="k1:9092/1""#);
         for needle in [
-            &format!("spate_kafka_broker_rtt_avg_seconds{{{label}}} 0.0015") as &str,
-            &format!("spate_kafka_broker_rtt_p99_seconds{{{label}}} 0.003"),
-            &format!("spate_kafka_broker_int_latency_avg_seconds{{{label}}} 0.002"),
-            &format!("spate_kafka_broker_int_latency_p99_seconds{{{label}}} 0.009"),
-            &format!("spate_kafka_broker_up{{{label}}} 1"),
+            &format!("spate_kafka_sink_broker_rtt_avg_seconds{{{label}}} 0.0015") as &str,
+            &format!("spate_kafka_sink_broker_rtt_p99_seconds{{{label}}} 0.003"),
+            &format!("spate_kafka_sink_broker_int_latency_avg_seconds{{{label}}} 0.002"),
+            &format!("spate_kafka_sink_broker_int_latency_p99_seconds{{{label}}} 0.009"),
+            &format!("spate_kafka_sink_broker_up{{{label}}} 1"),
         ] {
             assert!(rendered.contains(needle), "missing `{needle}`:\n{rendered}");
         }
@@ -389,7 +390,9 @@ mod tests {
             m.update(&stats);
         });
         assert!(
-            rendered.contains(&format!("spate_kafka_broker_tx_retries_total{{{STD}}} 12")),
+            rendered.contains(&format!(
+                "spate_kafka_sink_broker_tx_retries_total{{{STD}}} 12"
+            )),
             "sum should be learned(5) + configured(7):\n{rendered}"
         );
         assert!(rendered.contains(r#"broker="k1:9092/1""#));
@@ -438,13 +441,13 @@ mod tests {
         });
         assert!(
             rendered.contains(&format!(
-                r#"spate_kafka_broker_up{{{STD},broker="k1:9092/1"}} 1"#
+                r#"spate_kafka_sink_broker_up{{{STD},broker="k1:9092/1"}} 1"#
             )),
             "coordinator-only broker must read as up:\n{rendered}"
         );
         assert!(
             rendered.contains(&format!(
-                r#"spate_kafka_broker_up{{{STD},broker="k2:9092/2"}} 0"#
+                r#"spate_kafka_sink_broker_up{{{STD},broker="k2:9092/2"}} 0"#
             )),
             "a broker with every link down stays down:\n{rendered}"
         );
@@ -453,7 +456,9 @@ mod tests {
             "logical entries must mint no series of their own:\n{rendered}"
         );
         assert!(
-            rendered.contains(&format!("spate_kafka_broker_tx_retries_total{{{STD}}} 5")),
+            rendered.contains(&format!(
+                "spate_kafka_sink_broker_tx_retries_total{{{STD}}} 5"
+            )),
             "logical entries stay out of the transport sums:\n{rendered}"
         );
     }
@@ -523,13 +528,13 @@ mod tests {
         });
         let label = format!(r#"{STD},broker="k2:9092/2""#);
         let mut needles = vec![
-            format!("spate_kafka_broker_up{{{STD},broker=\"k1:9092/1\"}} 1"),
-            format!("spate_kafka_broker_up{{{label}}} 0"),
+            format!("spate_kafka_sink_broker_up{{{STD},broker=\"k1:9092/1\"}} 1"),
+            format!("spate_kafka_sink_broker_up{{{label}}} 0"),
         ];
         for window in ["rtt", "int_latency", "outbuf_latency"] {
             for stat in ["avg", "p99"] {
                 needles.push(format!(
-                    "spate_kafka_broker_{window}_{stat}_seconds{{{label}}} 0\n"
+                    "spate_kafka_sink_broker_{window}_{stat}_seconds{{{label}}} 0\n"
                 ));
             }
         }
@@ -556,6 +561,6 @@ mod tests {
                 ..Default::default()
             });
         });
-        assert!(rendered.contains(&format!("spate_kafka_tx_messages_total{{{STD}}} 100")));
+        assert!(rendered.contains(&format!("spate_kafka_sink_tx_messages_total{{{STD}}} 100")));
     }
 }

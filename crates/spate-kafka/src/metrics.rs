@@ -852,16 +852,17 @@ fn ms_to_secs(v: i64) -> f64 {
 )]
 mod tests {
     use super::*;
+    use crate::testutil::meter::runtime_meter;
     use crate::testutil::{broker_stats, window};
     use rdkafka::statistics::{ConsumerGroup, Topic};
+    use spate_core::metrics::MetricRole;
     use spate_test::render_metrics;
     use std::collections::HashMap;
 
-    /// A test Meter under the `kafka` namespace: names render as
-    /// `spate_kafka_<local>` (the runtime's role-scoped variant would be
-    /// `spate_kafka_source_<local>`; the translation is identical).
+    /// The `Meter` the runtime hands a Kafka source: names render as
+    /// `spate_kafka_source_<local>`.
     fn meter() -> Meter {
-        Meter::new("orders", "orders_in", "kafka").with_namespace("kafka")
+        runtime_meter(MetricRole::Source, "orders", "orders_in")
     }
 
     const STD: &str = r#"pipeline="orders",component="orders_in",component_type="kafka""#;
@@ -953,13 +954,13 @@ mod tests {
             m.update(&stats, "orders", &owned(&[0, 1]));
         });
         for needle in [
-            &format!("spate_kafka_tx_requests_total{{{STD}}} 31") as &str,
-            &format!("spate_kafka_tx_bytes_total{{{STD}}} 4096"),
-            &format!("spate_kafka_rx_responses_total{{{STD}}} 30"),
-            &format!("spate_kafka_rx_bytes_total{{{STD}}} 2048"),
-            &format!("spate_kafka_rx_messages_total{{{STD}}} 500"),
-            &format!("spate_kafka_rx_message_bytes_total{{{STD}}} 65536"),
-            &format!("spate_kafka_reply_queue_depth{{{STD}}} 3"),
+            &format!("spate_kafka_source_tx_requests_total{{{STD}}} 31") as &str,
+            &format!("spate_kafka_source_tx_bytes_total{{{STD}}} 4096"),
+            &format!("spate_kafka_source_rx_responses_total{{{STD}}} 30"),
+            &format!("spate_kafka_source_rx_bytes_total{{{STD}}} 2048"),
+            &format!("spate_kafka_source_rx_messages_total{{{STD}}} 500"),
+            &format!("spate_kafka_source_rx_message_bytes_total{{{STD}}} 65536"),
+            &format!("spate_kafka_source_reply_queue_depth{{{STD}}} 3"),
         ] {
             assert!(rendered.contains(needle), "missing `{needle}`:\n{rendered}");
         }
@@ -980,10 +981,10 @@ mod tests {
         });
         let label = format!(r#"{STD},broker="k1:9092/1""#);
         for needle in [
-            &format!("spate_kafka_broker_rtt_avg_seconds{{{label}}} 0.0015") as &str,
-            &format!("spate_kafka_broker_rtt_p99_seconds{{{label}}} 0.003"),
-            &format!("spate_kafka_broker_throttle_avg_seconds{{{label}}} 0.25"),
-            &format!("spate_kafka_broker_throttle_p99_seconds{{{label}}} 0.5"),
+            &format!("spate_kafka_source_broker_rtt_avg_seconds{{{label}}} 0.0015") as &str,
+            &format!("spate_kafka_source_broker_rtt_p99_seconds{{{label}}} 0.003"),
+            &format!("spate_kafka_source_broker_throttle_avg_seconds{{{label}}} 0.25"),
+            &format!("spate_kafka_source_broker_throttle_p99_seconds{{{label}}} 0.5"),
         ] {
             assert!(rendered.contains(needle), "missing `{needle}`:\n{rendered}");
         }
@@ -1016,12 +1017,12 @@ mod tests {
         });
         let label = format!(r#"{STD},broker="k2:9092/2""#);
         for needle in [
-            &format!("spate_kafka_broker_up{{{STD},broker=\"k1:9092/1\"}} 1") as &str,
-            &format!("spate_kafka_broker_up{{{label}}} 0"),
-            &format!("spate_kafka_broker_rtt_avg_seconds{{{label}}} 0\n"),
-            &format!("spate_kafka_broker_rtt_p99_seconds{{{label}}} 0\n"),
-            &format!("spate_kafka_broker_throttle_avg_seconds{{{label}}} 0\n"),
-            &format!("spate_kafka_broker_throttle_p99_seconds{{{label}}} 0\n"),
+            &format!("spate_kafka_source_broker_up{{{STD},broker=\"k1:9092/1\"}} 1") as &str,
+            &format!("spate_kafka_source_broker_up{{{label}}} 0"),
+            &format!("spate_kafka_source_broker_rtt_avg_seconds{{{label}}} 0\n"),
+            &format!("spate_kafka_source_broker_rtt_p99_seconds{{{label}}} 0\n"),
+            &format!("spate_kafka_source_broker_throttle_avg_seconds{{{label}}} 0\n"),
+            &format!("spate_kafka_source_broker_throttle_p99_seconds{{{label}}} 0\n"),
         ] {
             assert!(rendered.contains(needle), "missing `{needle}`:\n{rendered}");
         }
@@ -1051,7 +1052,7 @@ mod tests {
         // The `group_*` handles are fixed (registered in `new`), so with no
         // cgrp they render at their unset default of 0; assert only that
         // health was never set to 1.
-        assert!(!rendered.contains(&format!("spate_kafka_group_healthy{{{STD}}} 1")));
+        assert!(!rendered.contains(&format!("spate_kafka_source_group_healthy{{{STD}}} 1")));
     }
 
     /// One broker entry with every total at `n`.
@@ -1088,7 +1089,7 @@ mod tests {
             "broker_connects_total",
             "broker_disconnects_total",
         ] {
-            let needle = format!("spate_kafka_{name}{{{STD}}} {total}\n");
+            let needle = format!("spate_kafka_source_{name}{{{STD}}} {total}\n");
             assert!(
                 rendered.contains(&needle),
                 "missing `{needle}`:\n{rendered}"
@@ -1131,7 +1132,7 @@ mod tests {
         });
         assert_summed(&rendered, 9);
         let needle =
-            format!("spate_kafka_broker_tx_errors_total{{{STD},broker=\"k1:9092/1\"}} 9\n");
+            format!("spate_kafka_source_broker_tx_errors_total{{{STD},broker=\"k1:9092/1\"}} 9\n");
         assert!(
             rendered.contains(&needle),
             "missing `{needle}`:\n{rendered}"
@@ -1180,7 +1181,7 @@ mod tests {
         });
         assert_summed(&rendered, 12);
         let needle =
-            format!("spate_kafka_broker_tx_errors_total{{{STD},broker=\"k1:9092/1\"}} 12\n");
+            format!("spate_kafka_source_broker_tx_errors_total{{{STD},broker=\"k1:9092/1\"}} 12\n");
         assert!(
             rendered.contains(&needle),
             "missing `{needle}`:\n{rendered}"
@@ -1245,7 +1246,7 @@ mod tests {
                     m.update(&snapshot(brokers), "orders", &owned(&[0]));
                 }
             });
-            let needle = format!("spate_kafka_tx_requests_total{{{STD}}} 11\n");
+            let needle = format!("spate_kafka_source_tx_requests_total{{{STD}}} 11\n");
             assert!(
                 rendered.contains(&needle),
                 "{case}: missing `{needle}`:\n{rendered}"
@@ -1288,13 +1289,13 @@ mod tests {
             }
         });
         // Retries leave the logical entry out: 6 + 6 + 40.
-        let needle = format!("spate_kafka_broker_tx_retries_total{{{STD}}} 52\n");
+        let needle = format!("spate_kafka_source_broker_tx_retries_total{{{STD}}} 52\n");
         assert!(
             rendered.contains(&needle),
             "missing `{needle}`:\n{rendered}"
         );
         // Requests count every entry: 6 + 50 + 6 + 40.
-        let needle = format!("spate_kafka_tx_requests_total{{{STD}}} 102\n");
+        let needle = format!("spate_kafka_source_tx_requests_total{{{STD}}} 102\n");
         assert!(
             rendered.contains(&needle),
             "missing `{needle}`:\n{rendered}"
@@ -1326,7 +1327,9 @@ mod tests {
             m.update(&stats, "orders", &owned(&[0, 1]));
         });
         assert!(
-            rendered.contains(&format!("spate_kafka_broker_tx_retries_total{{{STD}}} 12")),
+            rendered.contains(&format!(
+                "spate_kafka_source_broker_tx_retries_total{{{STD}}} 12"
+            )),
             "sum should be learned(5) + configured(7):\n{rendered}"
         );
         assert!(rendered.contains(r#"broker="k1:9092/1""#));
@@ -1381,13 +1384,13 @@ mod tests {
         });
         assert!(
             rendered.contains(&format!(
-                r#"spate_kafka_broker_up{{{STD},broker="k1:9092/1"}} 1"#
+                r#"spate_kafka_source_broker_up{{{STD},broker="k1:9092/1"}} 1"#
             )),
             "coordinator-only broker must read as up:\n{rendered}"
         );
         assert!(
             rendered.contains(&format!(
-                r#"spate_kafka_broker_up{{{STD},broker="k2:9092/2"}} 0"#
+                r#"spate_kafka_source_broker_up{{{STD},broker="k2:9092/2"}} 0"#
             )),
             "a broker with every link down stays down:\n{rendered}"
         );
@@ -1396,7 +1399,9 @@ mod tests {
             "logical entries must mint no series of their own:\n{rendered}"
         );
         assert!(
-            rendered.contains(&format!("spate_kafka_broker_tx_retries_total{{{STD}}} 5")),
+            rendered.contains(&format!(
+                "spate_kafka_source_broker_tx_retries_total{{{STD}}} 5"
+            )),
             "logical entries stay out of the transport sums:\n{rendered}"
         );
     }
@@ -1423,13 +1428,17 @@ mod tests {
                 };
                 m.update(&stats, "orders", &owned(&[0, 1]));
             });
-            let needle = format!("spate_kafka_group_healthy{{{STD}}}{expect}");
+            let needle = format!("spate_kafka_source_group_healthy{{{STD}}}{expect}");
             assert!(
                 rendered.contains(&needle),
                 "({state},{join_state}): missing `{needle}`:\n{rendered}"
             );
-            assert!(rendered.contains(&format!("spate_kafka_group_rebalances_total{{{STD}}} 4")));
-            assert!(rendered.contains(&format!("spate_kafka_group_assignment_size{{{STD}}} 8")));
+            assert!(rendered.contains(&format!(
+                "spate_kafka_source_group_rebalances_total{{{STD}}} 4"
+            )));
+            assert!(rendered.contains(&format!(
+                "spate_kafka_source_group_assignment_size{{{STD}}} 8"
+            )));
         }
     }
 
@@ -1473,8 +1482,12 @@ mod tests {
             };
             m.update(&stats, "orders", &owned(&[0, 1]));
         });
-        assert!(rendered.contains(&format!("spate_kafka_fetch_queue_messages{{{STD}}} 30")));
-        assert!(rendered.contains(&format!("spate_kafka_fetch_queue_bytes{{{STD}}} 3000")));
+        assert!(rendered.contains(&format!(
+            "spate_kafka_source_fetch_queue_messages{{{STD}}} 30"
+        )));
+        assert!(rendered.contains(&format!(
+            "spate_kafka_source_fetch_queue_bytes{{{STD}}} 3000"
+        )));
         assert!(
             !rendered.contains("partition="),
             "detail off must not mint partition series:\n{rendered}"
@@ -1496,20 +1509,20 @@ mod tests {
             m.update(&stats, "orders", &owned(&[0, 1]));
         });
         assert!(rendered.contains(&format!(
-            r#"spate_kafka_partition_fetch_queue_messages{{{STD},partition="0"}} 10"#
+            r#"spate_kafka_source_partition_fetch_queue_messages{{{STD},partition="0"}} 10"#
         )));
         assert!(rendered.contains(&format!(
-            r#"spate_kafka_partition_lag_stored_records{{{STD},partition="0"}} 5"#
+            r#"spate_kafka_source_partition_lag_stored_records{{{STD},partition="0"}} 5"#
         )));
         assert!(rendered.contains(&format!(
-            r#"spate_kafka_partition_fetch_queue_messages{{{STD},partition="1"}} 20"#
+            r#"spate_kafka_source_partition_fetch_queue_messages{{{STD},partition="1"}} 20"#
         )));
         assert!(!rendered.contains(r#"partition="-1""#));
         // Partition 1's lag was -1 (unknown): the lag gauge registers lazily
         // on the first known value, so no series exists. An unknown lag must
         // not render as `0`.
         assert!(!rendered.contains(&format!(
-            r#"spate_kafka_partition_lag_stored_records{{{STD},partition="1"}}"#
+            r#"spate_kafka_source_partition_lag_stored_records{{{STD},partition="1"}}"#
         )));
     }
 
@@ -1530,15 +1543,15 @@ mod tests {
             m.update(&stats, "orders", &owned(&[0]));
         });
         assert!(rendered.contains(&format!(
-            r#"spate_kafka_partition_fetch_queue_messages{{{STD},partition="0"}} 10"#
+            r#"spate_kafka_source_partition_fetch_queue_messages{{{STD},partition="0"}} 10"#
         )));
         assert!(rendered.contains(&format!(
-            r#"spate_kafka_partition_lag_stored_records{{{STD},partition="0"}} 5"#
+            r#"spate_kafka_source_partition_lag_stored_records{{{STD},partition="0"}} 5"#
         )));
         for family in [
-            "spate_kafka_partition_fetch_queue_messages",
-            "spate_kafka_partition_lag_stored_records",
-            "spate_kafka_partition_not_fetching",
+            "spate_kafka_source_partition_fetch_queue_messages",
+            "spate_kafka_source_partition_lag_stored_records",
+            "spate_kafka_source_partition_not_fetching",
         ] {
             assert!(
                 !rendered.contains(&format!(r#"{family}{{{STD},partition="2"}}"#)),
@@ -1547,7 +1560,9 @@ mod tests {
         }
         // The aggregate sums every partition in the snapshot regardless of
         // ownership: 10 (partition 0, held) + 20 (partition 2, not held).
-        assert!(rendered.contains(&format!("spate_kafka_fetch_queue_messages{{{STD}}} 30")));
+        assert!(rendered.contains(&format!(
+            "spate_kafka_source_fetch_queue_messages{{{STD}}} 30"
+        )));
     }
 
     #[test]
@@ -1582,7 +1597,7 @@ mod tests {
         // The exporter still renders partition 1's last value until its idle
         // timeout; only the handle is dropped.
         assert!(rendered.contains(&format!(
-            r#"spate_kafka_partition_fetch_queue_messages{{{STD},partition="0"}} 11"#
+            r#"spate_kafka_source_partition_fetch_queue_messages{{{STD},partition="0"}} 11"#
         )));
     }
 
@@ -1599,19 +1614,19 @@ mod tests {
             m.update(&stats, "orders", &owned(&[0, 1]));
         });
         assert!(rendered.contains(&format!(
-            r#"spate_kafka_partition_not_fetching{{{STD},partition="0"}} 0"#
+            r#"spate_kafka_source_partition_not_fetching{{{STD},partition="0"}} 0"#
         )));
         assert!(rendered.contains(&format!(
-            r#"spate_kafka_partition_not_fetching{{{STD},partition="1"}} 1"#
+            r#"spate_kafka_source_partition_not_fetching{{{STD},partition="1"}} 1"#
         )));
         // Partition 2 is in the snapshot because librdkafka emits every
         // partition in the topic's metadata, and it is another member's. A
         // series for it would read as a stall in a healthy group, so every
         // per-partition series stays scoped to the live assignment.
         for family in [
-            "spate_kafka_partition_not_fetching",
-            "spate_kafka_partition_fetch_queue_messages",
-            "spate_kafka_partition_lag_stored_records",
+            "spate_kafka_source_partition_not_fetching",
+            "spate_kafka_source_partition_fetch_queue_messages",
+            "spate_kafka_source_partition_lag_stored_records",
         ] {
             assert!(
                 !rendered.contains(&format!(r#"{family}{{{STD},partition="2"}}"#)),
@@ -1637,7 +1652,7 @@ mod tests {
         });
         assert!(
             rendered.contains(&format!(
-                r#"spate_kafka_partition_not_fetching{{{STD},partition="0"}} 0"#
+                r#"spate_kafka_source_partition_not_fetching{{{STD},partition="0"}} 0"#
             )),
             "a revoked partition kept reading as parked:\n{rendered}"
         );
@@ -1665,13 +1680,13 @@ mod tests {
         });
         assert!(
             rendered.contains(&format!(
-                r#"spate_kafka_partition_fetch_queue_messages{{{STD},partition="0"}} 0"#
+                r#"spate_kafka_source_partition_fetch_queue_messages{{{STD},partition="0"}} 0"#
             )),
             "a revoked partition kept reading its last prefetch depth:\n{rendered}"
         );
         assert!(
             rendered.contains(&format!(
-                r#"spate_kafka_partition_lag_stored_records{{{STD},partition="0"}} 0"#
+                r#"spate_kafka_source_partition_lag_stored_records{{{STD},partition="0"}} 0"#
             )),
             "a revoked partition kept reading its last stored lag:\n{rendered}"
         );
@@ -1696,7 +1711,7 @@ mod tests {
         });
         assert!(
             rendered.contains(&format!(
-                r#"spate_kafka_partition_not_fetching{{{STD},partition="0"}} 1"#
+                r#"spate_kafka_source_partition_not_fetching{{{STD},partition="0"}} 1"#
             )),
             "a rebalance in flight cleared the gauge:\n{rendered}"
         );
@@ -2005,6 +2020,8 @@ mod tests {
             };
             m.update(&regressed, "orders", &[]);
         });
-        assert!(rendered.contains(&format!("spate_kafka_rx_messages_total{{{STD}}} 100")));
+        assert!(rendered.contains(&format!(
+            "spate_kafka_source_rx_messages_total{{{STD}}} 100"
+        )));
     }
 }

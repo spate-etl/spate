@@ -11,6 +11,9 @@ use spate_test::HANG;
 use std::ffi::CStr;
 use std::time::Duration;
 
+#[path = "../tests/support/meter.rs"]
+pub(crate) mod meter;
+
 #[path = "../tests/support/mock.rs"]
 pub(crate) mod mock;
 

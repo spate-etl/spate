@@ -8,7 +8,9 @@
 
 mod support;
 
+use spate_core::metrics::MetricRole;
 use support::Raw as _;
+use support::meter::runtime_meter;
 
 use rdkafka::mocking::MockCoordinator;
 use rdkafka::types::RDKafkaRespErr;
@@ -16,7 +18,6 @@ use spate_core::clock::TestClock;
 use spate_core::clock::tokio::TestClock as IoTestClock;
 use spate_core::error::{ConnectError, ConnectErrorKind};
 use spate_core::feed::{DepthOf, Feed, FeedError, FeedErrorKind, FeedMetricsCtx, Receipt, Unit};
-use spate_core::metrics::Meter;
 use spate_core::pipeline::ExitState;
 use spate_core::task::spawn_thread;
 use spate_test::{HANG, WriteOutcome, wait_for_value, wait_until};
@@ -508,9 +509,13 @@ fn the_feed_counts_its_writes_and_publishes_its_clients_statistics() {
     let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
     let prom = recorder.handle();
     metrics::with_local_recorder(&recorder, || {
-        worker.feed.attach_metrics(FeedMetricsCtx::new(Some(
-            Meter::new(group.clone(), "feed", "kafka").with_namespace("kafka"),
-        )));
+        worker
+            .feed
+            .attach_metrics(FeedMetricsCtx::new(Some(runtime_meter(
+                MetricRole::Feed,
+                group.clone(),
+                "feed",
+            ))));
     });
 
     publish(&worker.feed, Unit::new("poison", b"body".to_vec()));
@@ -520,7 +525,7 @@ fn the_feed_counts_its_writes_and_publishes_its_clients_statistics() {
     }
 
     let value = |rendered: &str, name: &str, labels: &[(&str, &str)]| {
-        spate_test::metric_value(rendered, &format!("spate_kafka_{name}"), labels)
+        spate_test::metric_value(rendered, &format!("spate_kafka_feed_{name}"), labels)
     };
     wait_until(HANG, "the writes and statistics render", || {
         let r = prom.render();

@@ -409,10 +409,10 @@ impl AvroDeserializerBuilder {
     ///
     /// [`ConfigError::Component`] at `deserializer.avro` for every refusal of
     /// [`AvroDeserializerConfig::validate`], a `schema` or `reader_schema`
-    /// that cannot be read or parsed, and a registry client that cannot be
-    /// built, which on Linux and other non-Apple Unix includes an `https://`
-    /// registry when neither the system trust store nor
-    /// `registry.tls.root_ca` holds a usable certificate.
+    /// that cannot be read or parsed or whose named types do not resolve, and
+    /// a registry client that cannot be built, which on Linux and other
+    /// non-Apple Unix includes an `https://` registry when neither the system
+    /// trust store nor `registry.tls.root_ca` holds a usable certificate.
     pub fn new(
         config: AvroDeserializerConfig,
         io: &tokio::runtime::Handle,
@@ -1423,6 +1423,24 @@ mod tests {
             assert_eq!(
                 refusal(build(&config, &rt)),
                 "deserializer.avro.schema: schema 0 is not usable: Failed to parse schema from JSON"
+            );
+        }
+    }
+
+    /// A fixed schema that parses but whose named types do not resolve fails
+    /// the build in both fixed modes, whichever deserializer is built from it.
+    #[test]
+    fn a_fixed_schema_whose_names_do_not_resolve_fails_the_build() {
+        let rt = runtime();
+        let schema = || AvroSchemaSection::inline(crate::cache::DUPLICATE_NAME_SCHEMA);
+        for config in [
+            AvroDeserializerConfig::raw(schema()),
+            AvroDeserializerConfig::single_object(schema()),
+        ] {
+            assert_eq!(
+                refusal(build(&config, &rt)),
+                "deserializer.avro.schema: schema 0 is not usable: schema references cannot be \
+                 resolved: Two named schema defined for same fullname: F."
             );
         }
     }

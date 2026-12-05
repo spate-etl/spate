@@ -78,6 +78,10 @@ reads the schema files and builds the registry client, so a config built in
 code meets the same rules as one loaded from YAML. A config built in code
 starts from `AvroDeserializerConfig::confluent`, `raw` or `single_object`.
 
+The builder parses a fixed `schema` in `raw` or `single_object` mode once it
+has read it. A schema that does not parse fails at startup. So does a schema
+whose named types do not resolve, such as one that defines a name twice.
+
 ## Security (TLS and registry credentials)
 
 An `https://` registry is verified against the system trust store. On macOS
@@ -223,6 +227,9 @@ edge cases:
   each thread that receives no records can hold up to the bounds again.
 - `prewarm_subjects` above either bound keeps the subjects listed last, and
   the rest are fetched by id when a record needs them.
+- A schema that does not parse, or whose named types do not resolve, is
+  refused. Its id is negatively cached and its records follow the
+  `ErrorPolicy`.
 - A schema estimated to hold more than 64 MiB compiled is refused. Its id is
   negatively cached and its records follow the `ErrorPolicy`. The estimate is
   20 bytes for each byte of the schema's JSON, and 20 more for each byte of a

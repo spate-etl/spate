@@ -3308,6 +3308,7 @@ mod tests {
             poison_tx,
             spate_core::feed::wake_channel().0,
             None,
+            None,
         );
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
         let mut out = Vec::new();
@@ -3793,7 +3794,7 @@ mod tests {
     async fn a_null_or_absent_version_id_reads_by_key() {
         let (inner, entry) = thirty_bytes().await;
         let scope = crate::unit::Scope {
-            bucket: Some("bucket".to_owned()),
+            bucket: Some("bucket".into()),
             prefix: Path::from(""),
         };
         let packing = crate::split::Packing {

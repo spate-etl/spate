@@ -27,8 +27,8 @@
 //! is acknowledged or dead-lettered, and its dead letters do not fail it. Any
 //! other job on a feed ends at a shutdown.
 //!
-//! Each record reports the key of the object it was read from through its
-//! attributes.
+//! Each record reports the key of the object it was read from, and the bucket
+//! the source's URL names, through its attributes.
 //!
 //! # Shape
 //!

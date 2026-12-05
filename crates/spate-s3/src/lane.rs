@@ -91,9 +91,14 @@ struct HeldRecord {
 struct HeldObject {
     ordinal: u32,
     key: Arc<str>,
+    bucket: Option<Arc<str>>,
 }
 
 impl AttributeSource for HeldObject {
+    fn bucket(&self) -> Option<&str> {
+        self.bucket.as_deref()
+    }
+
     fn object(&self) -> Option<&str> {
         Some(&self.key)
     }
@@ -128,6 +133,8 @@ pub struct S3Lane {
     held: Vec<HeldRecord>,
     /// The objects `held` has records of, in order. Cleared with `held`.
     objects: Vec<HeldObject>,
+    /// The source's bucket, which each held object reports.
+    bucket: Option<Arc<str>>,
     /// Carries the terminal watermark to the control plane at the
     /// end-of-input decision.
     tracker: Arc<SplitTracker>,
@@ -184,6 +191,7 @@ impl S3Lane {
         poison_tx: std_mpsc::Sender<PoisonReport>,
         waker: FeedWaker,
         metrics: Option<S3SourceMetrics>,
+        bucket: Option<Arc<str>>,
     ) -> S3Lane {
         let watermark_candidate = resume.map_or(0, |p| {
             p.encode()
@@ -214,6 +222,7 @@ impl S3Lane {
             failed: None,
             metrics,
             decoded_reported: 0,
+            bucket,
         }
     }
 
@@ -312,6 +321,7 @@ impl S3Lane {
                 self.objects.push(HeldObject {
                     ordinal: cur.ordinal,
                     key: Arc::clone(&cur.key),
+                    bucket: self.bucket.clone(),
                 });
             }
             self.held.push(HeldRecord {
@@ -691,6 +701,7 @@ pub(crate) fn detached(
     resume: Option<Position>,
     waker: FeedWaker,
     make_clock: impl FnOnce() -> SharedClock,
+    bucket: Option<Arc<str>>,
 ) -> DetachedLane {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -722,6 +733,7 @@ pub(crate) fn detached(
         poison_tx,
         waker,
         None,
+        bucket,
     );
     DetachedLane {
         lane,
@@ -749,8 +761,16 @@ mod tests {
         _rt: tokio::runtime::Runtime,
     }
 
+    /// The bucket a rig's lane reports.
+    const BUCKET: &str = "b";
+
     fn rig(resume: Option<Position>) -> LaneRig {
         rig_with(resume, wake_channel().0, || Arc::new(SystemClock))
+    }
+
+    /// A rig whose lane, like a source over a `file://` URL, has no bucket.
+    fn bucketless_rig() -> LaneRig {
+        rig_in(None, wake_channel().0, || Arc::new(SystemClock), None)
     }
 
     /// A rig whose lane times its receive deadline on a frozen clock.
@@ -772,6 +792,16 @@ mod tests {
         waker: FeedWaker,
         make_clock: impl FnOnce() -> SharedClock,
     ) -> LaneRig {
+        rig_in(resume, waker, make_clock, Some(BUCKET.into()))
+    }
+
+    /// [`rig_with`] over a lane that reports `bucket`.
+    fn rig_in(
+        resume: Option<Position>,
+        waker: FeedWaker,
+        make_clock: impl FnOnce() -> SharedClock,
+        bucket: Option<Arc<str>>,
+    ) -> LaneRig {
         let DetachedLane {
             lane,
             tx,
@@ -786,6 +816,7 @@ mod tests {
             resume,
             waker,
             make_clock,
+            bucket,
         );
         LaneRig {
             lane,
@@ -825,7 +856,7 @@ mod tests {
     }
 
     /// Poll and collect each record's bytes and the object key it reports,
-    /// checking it reports no headers and no topic.
+    /// checking it reports the rig's bucket, no headers and no topic.
     fn poll_keys(lane: &mut S3Lane, max: usize) -> Option<Vec<(Vec<u8>, String)>> {
         let batch = lane
             .poll(max, Duration::from_millis(50))
@@ -836,6 +867,7 @@ mod tests {
                 .map(|p| {
                     assert_eq!(p.attributes.headers().count(), 0);
                     assert_eq!(p.attributes.topic(), None);
+                    assert_eq!(p.attributes.bucket(), Some(BUCKET));
                     let key = p.attributes.object().expect("an object key");
                     (p.bytes.to_vec(), key.to_owned())
                 })
@@ -870,6 +902,34 @@ mod tests {
                 ("b1", "p/b.ndjson"),
             ]))
         );
+    }
+
+    /// A lane with no bucket, as under a `file://` URL, reports none and
+    /// still reports each record's key.
+    #[test]
+    fn a_lane_without_a_bucket_reports_none() {
+        let mut r = bucketless_rig();
+        start(&r, 0, "p/a.ndjson");
+        send(&r, ChunkMsg::Chunk(bytes::Bytes::from_static(b"a1\n")));
+        send(&r, ChunkMsg::ObjectEnd);
+        let batch = r
+            .lane
+            .poll(512, Duration::from_millis(50))
+            .expect("poll must succeed");
+        let reported: Vec<(Option<String>, Option<String>)> = batch
+            .map(|mut b| {
+                spate_test::drain_batch(&mut b, 512)
+                    .into_iter()
+                    .map(|p| {
+                        (
+                            p.attributes.bucket().map(str::to_owned),
+                            p.attributes.object().map(str::to_owned),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(reported, vec![(None, Some("p/a.ndjson".to_owned()))]);
     }
 
     /// An object resumed past its first record and read two records a poll

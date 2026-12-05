@@ -108,11 +108,12 @@ at the defaults. Framing and decoded records take memory on top.
 [Read parallelism](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3#read-parallelism)
 has the sizing.
 
-## Object keys
+## Buckets and object keys
 
-Each record reports the key of the object it was read from as an attribute,
-which a chain reads through `WithAttributes`. The
-[S3 source page](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3#each-records-object-key)
+Each record reports the key of the object it was read from, and the bucket the
+source's `url` names, as attributes, which a chain reads through
+`WithAttributes`. The
+[S3 source page](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3#each-records-bucket-and-object-key)
 lists the key each read path reports.
 
 ## Delivery

@@ -208,7 +208,8 @@ pub fn pack_members(objects: &[(&str, u64)], target_bytes: u64) -> Vec<usize> {
 }
 
 /// A lane over one split whose fetcher has already delivered `objects`, each
-/// `(key, chunks)`, and the state that keeps it running.
+/// `(key, chunks)`, and the state that keeps it running. Its records report
+/// the bucket `bench`.
 ///
 /// The lane polls the way a source's does, on a one-worker runtime and the
 /// system clock, and each batch's ack reaches a checkpointer in the kept
@@ -236,6 +237,7 @@ pub fn fed_lane(
         None,
         wake_channel().0,
         || Arc::new(SystemClock),
+        Some("bench".into()),
     );
     let send = |msg| {
         built

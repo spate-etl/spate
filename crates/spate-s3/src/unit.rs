@@ -345,9 +345,9 @@ fn packed_unit(members: &[ObjectEntry]) -> Result<Minted, SplitError> {
 /// Where the objects a unit names must be for the source to read them.
 #[derive(Clone, Debug)]
 pub(crate) struct Scope {
-    /// The source's bucket, which a notification names. `None` matches no
-    /// record.
-    pub(crate) bucket: Option<String>,
+    /// The source's bucket, which a notification names and each record
+    /// reports. `None` matches no record.
+    pub(crate) bucket: Option<Arc<str>>,
     /// The source's prefix within the bucket; empty for the whole bucket.
     pub(crate) prefix: Path,
 }
@@ -1016,7 +1016,7 @@ mod tests {
     /// The scope of a source over `s3://bucket/data/`.
     fn scope() -> Scope {
         Scope {
-            bucket: Some("bucket".to_owned()),
+            bucket: Some("bucket".into()),
             prefix: Path::from("data"),
         }
     }
@@ -1024,7 +1024,7 @@ mod tests {
     /// The scope of a source over the whole of `s3://bucket/`.
     fn whole_bucket() -> Scope {
         Scope {
-            bucket: Some("bucket".to_owned()),
+            bucket: Some("bucket".into()),
             prefix: Path::from(""),
         }
     }

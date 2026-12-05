@@ -312,8 +312,13 @@ impl Endpoint {
             });
         }
         let body = response.bytes().await.map_err(|e| self.client_error(e))?;
-        serde_json::from_slice(&body)
-            .map_err(|e| Failure::Transient(quoting("unreadable registry response: ", e)))
+        serde_json::from_slice(&body).map_err(|e| {
+            // serde quotes a value of the wrong type whole.
+            const PREFIX: &str = "unreadable registry response: ";
+            let mut reason = format!("{PREFIX}{e}");
+            cut_text(&mut reason, PREFIX.len(), REPLY_TEXT_MAX_CHARS);
+            Failure::Transient(reason)
+        })
     }
 
     /// The failure for a client error: `Rejected` when the TLS handshake was
@@ -358,14 +363,6 @@ fn body_text(body: &[u8], complete: bool) -> String {
     if !complete && !text.is_empty() && text.chars().count() <= REPLY_TEXT_MAX_CHARS {
         text.push('…');
     }
-    text
-}
-
-/// `prefix`, then `detail` cut to [`REPLY_TEXT_MAX_CHARS`] characters.
-/// `detail` is a parser's text, which can quote what the registry sent whole.
-pub(crate) fn quoting(prefix: &str, detail: impl std::fmt::Display) -> String {
-    let mut text = format!("{prefix}{detail}");
-    cut_text(&mut text, prefix.len(), REPLY_TEXT_MAX_CHARS);
     text
 }
 

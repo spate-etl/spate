@@ -167,6 +167,18 @@ pub(crate) struct Attempt {
     pub(crate) attempt_partition: i32,
     pub(crate) started: Stopwatch,
     pub(crate) backoff: Backoff,
+    /// The count that holds this write's slot until it settles.
+    pub(crate) slot: Slot,
+}
+
+/// The count that holds an attempt write's slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Slot {
+    /// `admitting`, which counts against the reader's buffer.
+    Buffer,
+    /// `resending`, which holds writes queued to send again after a
+    /// retryable failure, up to its own bound.
+    Resend,
 }
 
 impl Attempt {
@@ -195,6 +207,7 @@ impl Attempt {
             attempt_partition: partition,
             started: Stopwatch::start(clock),
             backoff: RESEND_BACKOFF,
+            slot: Slot::Buffer,
         }
     }
 }

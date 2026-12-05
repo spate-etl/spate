@@ -863,7 +863,10 @@ impl Driver {
     /// stopping.
     pub(crate) fn backpressure(&mut self) {
         let (len, stopping, owned): (usize, bool, Vec<Tp>) = {
-            let st = self.core.lock();
+            let mut st = self.core.lock();
+            // Recorded for the gate, which parks units only while the
+            // buffer is full, and for the refetch thread.
+            st.buffer_full();
             (
                 st.held_for_reader(),
                 st.stopping,
@@ -1161,8 +1164,7 @@ impl Drop for Member {
 /// tombstone whose partition was given up since is dropped: its offset was
 /// not committed past, so the next owner reads the unit again and a resend
 /// would only add a copy. An attempt write whose receipt is no longer held
-/// is dropped for the same reason, and gives back its share of
-/// `admitting`.
+/// is dropped for the same reason, and gives back its slot.
 pub(crate) fn take_due(st: &mut State, now: Instant) -> Vec<Write> {
     if st.resends.is_empty() {
         return Vec::new();
@@ -1180,7 +1182,7 @@ pub(crate) fn take_due(st: &mut State, now: Instant) -> Vec<Write> {
             Write::Attempt(attempt) => {
                 let held = st.tracker.held(attempt.receipt).is_some();
                 if !held {
-                    st.admitting = st.admitting.saturating_sub(1);
+                    st.release(attempt.slot);
                 }
                 held
             }
@@ -1309,7 +1311,7 @@ pub(crate) enum Read {
     NoUnit(Outgoing),
 }
 
-fn read_message(message: &BorrowedMessage<'_>, topics: &Topics) -> Read {
+pub(crate) fn read_message(message: &BorrowedMessage<'_>, topics: &Topics) -> Read {
     let headers: Vec<(String, Option<Vec<u8>>)> = message
         .headers()
         .map(|hs| {

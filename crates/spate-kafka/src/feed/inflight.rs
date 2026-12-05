@@ -233,7 +233,6 @@ impl Tracker {
     /// Finish the offset a held receipt names. `false`, completing nothing,
     /// when the receipt is not held under its partition's current
     /// assignment.
-    #[cfg(test)]
     pub(crate) fn acknowledge(&mut self, receipt: Receipt) -> bool {
         match self.release(receipt) {
             Some(position) => self.complete(&position),

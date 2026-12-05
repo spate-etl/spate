@@ -78,12 +78,12 @@ impl Parked {
             .collect()
     }
 
-    /// Mark every unit of `attempt_partition` due. Returns how many were not
-    /// due before.
-    pub(crate) fn mark_due(&mut self, attempt_partition: i32) -> usize {
+    /// Mark due every unit whose attempt partition is one of `read`, in one
+    /// pass over the parked units. Returns how many were not due before.
+    pub(crate) fn mark_due(&mut self, read: &BTreeSet<i32>) -> usize {
         let mut marked = 0;
         for unit in self.units.values_mut().flat_map(BTreeMap::values_mut) {
-            if unit.attempt_partition == attempt_partition && !unit.due {
+            if !unit.due && read.contains(&unit.attempt_partition) {
                 unit.due = true;
                 marked += 1;
             }
@@ -185,7 +185,7 @@ mod tests {
         parked.park(tp(1), 0, Receipt(10), 1);
         let now = Instant::now();
         assert_eq!(parked.job(now, 8), None, "nothing is due");
-        assert_eq!(parked.mark_due(1), 3);
+        assert_eq!(parked.mark_due(&BTreeSet::from([1])), 3);
         assert_eq!(parked.waiting(), BTreeSet::from([0]));
         let job = parked.job(now, 1).expect("a job");
         assert_eq!(job.tp, tp(0));
@@ -206,7 +206,7 @@ mod tests {
         let mut parked = Parked::default();
         parked.park(tp(0), 7, Receipt(1), 0);
         assert!(!parked.take(&tp(0), 7, Receipt(1)), "taken before due");
-        parked.mark_due(0);
+        parked.mark_due(&BTreeSet::from([0]));
         assert!(
             !parked.take(&tp(0), 7, Receipt(2)),
             "taken under another receipt"

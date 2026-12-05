@@ -1445,6 +1445,27 @@ fn a_resent_attempt_write_moves_its_slot_up_to_the_resend_bound() {
     assert_eq!(st.held_for_reader(), 1);
 }
 
+/// Pins that a resent attempt write that fails again keeps the one
+/// `resending` slot it holds and takes no second one out of `admitting`, as
+/// each resend does through a broker outage.
+#[test]
+fn a_resent_attempt_write_that_fails_again_keeps_its_one_resend_slot() {
+    let core = core(10);
+    core.lock().tracker.assign([tp(0)]);
+    let writes: Vec<_> = (0..2)
+        .map(|offset| admission(&core, gated(&core, offset)).expect("admitted below the cap"))
+        .collect();
+    let mut writes = writes.into_iter();
+    core.settle(writes.next().unwrap(), Err(failure(C::MessageTimedOut)));
+    let now = core.clock().now() + Duration::from_secs(1);
+    let mut due = take_due(&mut core.lock(), now);
+    assert_eq!(due.len(), 1);
+    core.settle(due.remove(0), Err(failure(C::MessageTimedOut)));
+    let st = core.lock();
+    assert_eq!((st.resending, st.admitting), (1, 1));
+    assert_eq!(st.held_for_reader(), 1);
+}
+
 /// Pins that a resent attempt write gives back its `resending` slot when it
 /// is confirmed, and when `take_due` drops it for a partition given up.
 #[test]
@@ -1486,7 +1507,7 @@ fn a_parked_unit_delivered_again_is_no_longer_parked() {
     assert_eq!(replaced, vec![receipt]);
     st.forget(&replaced);
     assert_eq!(st.parked.len(), 1);
-    st.parked.mark_due(1);
+    st.parked.mark_due(&std::collections::BTreeSet::from([1]));
     assert!(!st.parked.take(&tp(0), 5, receipt));
     assert!(st.parked.take(&tp(0), 6, kept));
 }
@@ -3963,8 +3984,7 @@ mod cluster {
             let partition = super::attempt_partition(core, &super::identity(core, offset));
             st.parked.park(super::tp(0), offset, receipt, partition);
         }
-        st.parked.mark_due(0);
-        st.parked.mark_due(1);
+        st.parked.mark_due(&BTreeSet::from([0, 1]));
         drop(st);
         Refetch::new(config, Arc::clone(core))
             .unwrap()
@@ -4090,7 +4110,7 @@ mod cluster {
         assert!(
             lines
                 .iter()
-                .any(|l| l.contains("reading a partition's log start")),
+                .any(|l| l.contains("failed while reading the log start of `units` partition 0")),
             "the read was refused: {lines:?}"
         );
         assert!(!lines.iter().any(|l| l.contains("deleted")), "{lines:?}");
@@ -4102,6 +4122,46 @@ mod cluster {
                 .collect::<Vec<_>>(),
             ["u2"]
         );
+    }
+
+    /// Pins that the parked units of an attempt partition that keeps
+    /// receiving units fall due once it can be read: each pass reads it for
+    /// its own units, so the probe passes it over.
+    #[test]
+    fn parked_units_fall_due_while_their_attempt_partition_has_new_units() {
+        let cluster = cluster_with(0);
+        let (config, core) = gate_parts(&cluster, "due-busy", SyncClock::system());
+        let core = Arc::new(core);
+        let gate = gate_over(&cluster, &config, &core, Duration::from_secs(3600));
+        let offsets = offsets_on(&core, 1, READY_CAPACITY + 2000);
+        gate_units(&core, &offsets[..READY_CAPACITY]);
+        gate.pass();
+        assert_eq!(core.lock().parked.waiting(), BTreeSet::from([1]));
+        cluster.partition_leader(ATTEMPTS, 1, Some(1)).unwrap();
+        let mut next = offsets[READY_CAPACITY..].iter();
+        wait_until(HANG, "the parked units fall due", || {
+            gate_units(&core, &[*next.next().expect("offsets left")]);
+            gate.pass();
+            core.lock().parked.waiting().is_empty()
+        });
+    }
+
+    /// Pins that the refetch thread serves its client between jobs, so the
+    /// errors librdkafka queues on it are logged with no job to run.
+    #[test]
+    fn the_refetch_thread_serves_its_client_between_jobs() {
+        let cluster = cluster_with(0);
+        let (config, core) = gate_parts(&cluster, "refetch-serve", SyncClock::system());
+        let core = Arc::new(core);
+        let refetch = refetching(&config, &core, &[]);
+        cluster.broker_down(1).unwrap();
+        let capture = spate_test::LogCapture::new();
+        capture.during(tracing::Level::WARN, || {
+            wait_until(HANG, "the client's error is logged", || {
+                assert!(refetch.next_job().is_none());
+                capture.lines().iter().any(|l| l.contains("librdkafka"))
+            });
+        });
     }
 
     /// Pins that a job whose partition is revoked returns nothing to the
@@ -4118,6 +4178,7 @@ mod cluster {
             let mut st = core.lock();
             let points = st.tracker.revoke(&[super::tp(0)]);
             st.drop_unowned();
+            assert!(st.parked.is_empty(), "the revocation kept parked units");
             points
         };
         assert!(points.iter().all(|(_, p)| p.offset <= 2), "{points:?}");
@@ -7815,7 +7876,7 @@ mod docker {
                     st.parked.park(tp(partition), offset, receipt, 0);
                 }
             }
-            st.parked.mark_due(0);
+            st.parked.mark_due(&std::collections::BTreeSet::from([0]));
         }
         let mut refetch = Refetch::new(&config, Arc::clone(&core)).unwrap();
         let rendered = spate_test::render_metrics(|| {

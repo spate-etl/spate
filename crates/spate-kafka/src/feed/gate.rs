@@ -249,10 +249,8 @@ impl Gate {
         if partitions.is_empty() {
             return;
         }
-        let mut st = self.core.lock();
-        for &partition in partitions {
-            st.parked.mark_due(partition);
-        }
+        let read: BTreeSet<i32> = partitions.iter().copied().collect();
+        self.core.lock().parked.mark_due(&read);
         self.core.refetch_wake.notify_all();
     }
 

@@ -81,7 +81,7 @@ use super::events::{self, Cause};
 use super::inflight::Point;
 use super::inflight::{Position, Tp};
 use super::write::{self, Destination, Finish, Move, Outgoing, Producer, Tombstone, Write};
-use super::{Closing, Core, Gating, LatchOnPanic, READY_CAPACITY, State, Topics};
+use super::{Closing, Core, Gating, LatchOnPanic, State, Topics};
 use crate::client::{
     CLOSE_WAIT, PendingCommit, check_assignment, close_in_background, create_partitions, epoch_of,
     message_epoch, read_position, send_commit, set_epoch,
@@ -565,8 +565,8 @@ impl Driver {
             self.start_positions(tpl, until)
         };
         let held = {
-            let st = self.core.lock();
-            st.stopping || st.held_for_reader() >= READY_CAPACITY
+            let mut st = self.core.lock();
+            st.stopping || st.buffer_full()
         };
         // Paused before `assign`, a partition fetches nothing that a later
         // pause or seek discards. A held feed pauses every partition, as
@@ -781,8 +781,8 @@ impl Driver {
             return;
         }
         let hold = {
-            let st = self.core.lock();
-            st.stopping || st.held_for_reader() >= READY_CAPACITY
+            let mut st = self.core.lock();
+            st.stopping || st.buffer_full()
         };
         if hold {
             self.paused.extend(accepted);
@@ -862,18 +862,15 @@ impl Driver {
     /// thread paused once that count is down to half, unless it is
     /// stopping.
     pub(crate) fn backpressure(&mut self) {
-        let (len, stopping, owned): (usize, bool, Vec<Tp>) = {
+        let (full, stopping, owned): (bool, bool, Vec<Tp>) = {
             let mut st = self.core.lock();
-            // Recorded for the gate, which parks units only while the
-            // buffer is full, and for the refetch thread.
-            st.buffer_full();
             (
-                st.held_for_reader(),
+                st.buffer_full(),
                 st.stopping,
                 st.tracker.owned().cloned().collect(),
             )
         };
-        if stopping || len >= READY_CAPACITY {
+        if stopping || full {
             let more: Vec<Tp> = owned
                 .into_iter()
                 .filter(|tp| !self.paused.contains(tp))
@@ -881,7 +878,7 @@ impl Driver {
             if !more.is_empty() {
                 self.pause(more);
             }
-        } else if len <= READY_CAPACITY / 2 && !self.paused.is_empty() {
+        } else if !self.paused.is_empty() {
             // A partition still waiting for its seek stays paused.
             let paused: Vec<Tp> = std::mem::take(&mut self.paused)
                 .into_iter()

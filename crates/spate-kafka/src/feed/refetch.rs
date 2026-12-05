@@ -115,6 +115,7 @@ impl Refetch {
     /// The next job, or `None` after waiting up to one step for one. No job
     /// starts while the reader's buffer is full or the feed is stopping.
     pub(super) fn next_job(&self) -> Option<Job> {
+        self.serve();
         let mut st = self.core.lock();
         // Checked under the state lock that the gate marks units due under
         // and `stop` stores the stop flag under, so neither wake is missed.
@@ -139,6 +140,23 @@ impl Refetch {
                 .unwrap_or_else(PoisonError::into_inner),
         );
         None
+    }
+
+    /// Serve the events queued on the client between jobs. It carries a
+    /// `group.id`, so librdkafka queues its log lines and errors where only a
+    /// poll drains them, and it has no assignment, so a poll returns no
+    /// message.
+    fn serve(&self) {
+        for _ in 0..crate::client::queued_events(&self.consumer) {
+            if let Some(Err(error)) = self.consumer.poll(Duration::ZERO) {
+                super::attempt::poll_failed(
+                    &self.core,
+                    &self.consumer,
+                    "the refetch reader's poll",
+                    &error,
+                );
+            }
+        }
     }
 
     /// Run `job`: finish as skipped its units below the partition's log
@@ -189,7 +207,13 @@ impl Refetch {
         let listed = match self.list_start(tp) {
             Ok(offset) => Some(offset),
             Err(error) => {
-                self.on_error("reading a partition's log start", &error);
+                self.on_error(
+                    &format!(
+                        "reading the log start of `{}` partition {}",
+                        tp.topic, tp.partition
+                    ),
+                    &error,
+                );
                 None
             }
         };
@@ -250,7 +274,13 @@ impl Refetch {
             .add_partition_offset(&tp.topic, tp.partition, Offset::Offset(first))
             .and_then(|()| self.consumer.assign(&tpl));
         if let Err(error) = assigned {
-            self.on_error("assigning a partition to read back parked units", &error);
+            self.on_error(
+                &format!(
+                    "assigning `{}` partition {} to read back parked units",
+                    tp.topic, tp.partition
+                ),
+                &error,
+            );
             return (End::Read, 0);
         }
         let mut returned = 0;
@@ -288,7 +318,10 @@ impl Refetch {
             }
         };
         if let Err(error) = self.consumer.unassign() {
-            self.on_error("unassigning a partition read back", &error);
+            self.on_error(
+                &format!("unassigning `{}` partition {}", tp.topic, tp.partition),
+                &error,
+            );
         }
         (end, returned)
     }
@@ -312,18 +345,16 @@ impl Refetch {
         true
     }
 
-    /// Latch the feed on a Fatal `error`, and log any other, while `doing`.
+    /// Latch the feed on a Fatal `error`, and log any other, met while
+    /// `doing`, as in "reading the log start of `units` partition 0".
     fn on_error(&self, doing: &str, error: &KafkaError) {
+        let failed = format!("the refetch reader failed while {doing}");
         if crate::error::classify_kafka_error(error, true) == ErrorClass::Fatal {
             self.core.latch_error(
-                FeedError::new(FeedErrorKind::Fatal, format!("the refetch reader {doing}"))
-                    .with_source(error.clone()),
+                FeedError::new(FeedErrorKind::Fatal, failed).with_source(error.clone()),
             );
         } else {
-            tracing::warn!(
-                error = %spate_core::error::chain(error),
-                "the refetch reader failed {doing}"
-            );
+            tracing::warn!(error = %spate_core::error::chain(error), "{failed}");
         }
     }
 }

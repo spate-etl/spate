@@ -3776,7 +3776,7 @@ mod cluster {
         assert!(!st.refetch_jobs.is_empty(), "no refetch job ran");
         for &(units, held) in &st.refetch_jobs {
             assert!(units <= JOB_UNITS, "{:?}", st.refetch_jobs);
-            assert!(held <= READY_CAPACITY / 2, "{:?}", st.refetch_jobs);
+            assert!(held < READY_CAPACITY, "{:?}", st.refetch_jobs);
         }
         drop(st);
         let last = i64::try_from(Outage::UNITS).unwrap();

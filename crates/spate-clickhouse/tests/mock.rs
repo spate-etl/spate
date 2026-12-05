@@ -1348,7 +1348,8 @@ shards:
         .await
         .expect_err("a refused schema read must fail startup");
     assert!(
-        find_source::<clickhouse::error::Error>(&err).is_some(),
+        find_source::<spate_core::error::ClientError>(&err)
+            .is_some_and(|client| client.inner().is::<clickhouse::error::Error>()),
         "{err:?}"
     );
     let shown = spate_core::error::chain(&err);

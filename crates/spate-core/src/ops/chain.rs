@@ -728,6 +728,8 @@ impl<F: RecFamily, D, Ops> std::fmt::Debug for TypedChain<F, D, Ops> {
     }
 }
 
+impl<F: RecFamily, D, Ops> super::sealed::Sealed for TypedChain<F, D, Ops> {}
+
 impl<F, D, Ops> RunnableChain for TypedChain<F, D, Ops>
 where
     F: RecFamily,

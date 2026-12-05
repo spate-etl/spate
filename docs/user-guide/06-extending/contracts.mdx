@@ -33,6 +33,9 @@ pub trait RunnableChain: Send {
 }
 ```
 
+`RunnableChain` is sealed. The chain builder produces every chain, and code
+outside Spate can call a built chain's methods but cannot implement the trait.
+
 The constraint that produced it: a trait object cannot be parameterized by a
 lifetime that varies per call, and records here *borrow* from the source's
 buffers, so their type is lifetime-parameterized. `Box<dyn RunnableChain>` is

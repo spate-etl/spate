@@ -16,7 +16,7 @@ use crate::feed::memory::MemoryFeed;
 use crate::framing::FramingContract;
 use crate::metrics::names;
 use crate::ops::tests::VecEncoder;
-use crate::ops::{PushOutcome, RunnableChain};
+use crate::ops::{PushOutcome, RunnableChain, sealed::Sealed};
 use crate::pipeline::runtime::{PipelineRuntime, default_thread_count, metrics_settings};
 use crate::record::PartitionId;
 use crate::sink::shard_queues;
@@ -3140,6 +3140,8 @@ struct FramingChain {
     asked: Arc<Mutex<Vec<FramingContract>>>,
     dropped: Arc<AtomicBool>,
 }
+
+impl Sealed for FramingChain {}
 
 impl RunnableChain for FramingChain {
     fn push_batch<'buf>(

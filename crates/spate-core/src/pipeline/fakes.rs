@@ -10,7 +10,7 @@ use crate::config::{
 };
 use crate::error::{FatalError, SourceError};
 use crate::feed::memory::MemoryFeed;
-use crate::ops::{BlockReason, PushOutcome, RunnableChain};
+use crate::ops::{BlockReason, PushOutcome, RunnableChain, sealed::Sealed};
 use crate::pipeline::runtime::{RuntimeOptions, ShutdownHandle};
 use crate::record::{PartitionId, RawPayload};
 use crate::source::{
@@ -730,6 +730,8 @@ pub(crate) struct FakeChain {
     pub(crate) mode: ChainMode,
     pub(crate) batches_seen: usize,
 }
+
+impl Sealed for FakeChain {}
 
 impl RunnableChain for FakeChain {
     fn push_batch<'buf>(&mut self, batch: &mut dyn PayloadBatch<'buf>, from: usize) -> PushOutcome {

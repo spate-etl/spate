@@ -738,7 +738,7 @@ pub(crate) async fn prewarm(
                         cache.publish(compiled);
                     }
                     Some(reason) => {
-                        tracing::warn!(subject, %reason, "pre-warm parse failed; skipping subject");
+                        tracing::warn!(subject, %reason, "pre-warm skipped");
                     }
                 }
             }

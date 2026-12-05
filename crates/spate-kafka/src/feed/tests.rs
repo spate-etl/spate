@@ -6687,7 +6687,8 @@ mod cluster {
             assert!(
                 warning.contains("did not catch up")
                     && warning.contains(&format!("partitions [{lagging}]"))
-                    && warning.contains("units=1"),
+                    && warning.contains("units=1")
+                    && warning.contains("offsets [none]"),
                 "{case}: {warning}"
             );
             assert!(rig.core.lock().step_waits > rested, "no rest, {case}");
@@ -6698,6 +6699,84 @@ mod cluster {
             );
             assert_eq!(rig.fences(lagging), Vec::<i64>::new(), "a fence, {case}");
         }
+    }
+
+    /// Pins that a pass which both fails a watermark read and reaches its
+    /// bound waiting for the follower puts back both units and asks for the
+    /// attempt topic's metadata in its rest. Attempt partition 1 has no
+    /// leader, and partition 0 holds two records no follower reads.
+    #[test]
+    fn a_pass_that_fails_a_read_and_reaches_its_bound_refreshes() {
+        let cluster = cluster_with(0);
+        let brokers = cluster.bootstrap_servers();
+        let records: BaseProducer = raw_config()
+            .set("bootstrap.servers", &brokers)
+            .build()
+            .unwrap();
+        for _ in 0..2 {
+            records
+                .send(
+                    BaseRecord::to(ATTEMPTS)
+                        .partition(0)
+                        .key("other")
+                        .payload(&attempt::encode(1)),
+                )
+                .map_err(|(e, _)| e)
+                .unwrap();
+        }
+        records.flush(Duration::from_secs(30)).unwrap();
+        cluster.partition_leader(ATTEMPTS, 1, None).unwrap();
+        let group = spate_test::unique_name("fail-and-lag");
+        let config = Trusted::from_section(&section(&brokers, &group)).unwrap();
+        let clock = TestClock::frozen();
+        let core = Arc::new(Core::new(&config, TWO, SyncClock::new(clock.clone())));
+        let producer: Producer = feed_producer(&config, &core);
+        core.lock().tracker.assign([super::tp(0)]);
+        gate_units(&core, &[offset_on(&core, 0), offset_on(&core, 1)]);
+        meet_a_broker(producer.client());
+        let gate = Gate::new(
+            Arc::clone(&core),
+            producer,
+            attempt::test_lister(&config),
+            PASS_BOUND,
+        )
+        .with_step(STEP)
+        .with_request_bound(Duration::from_secs(5));
+        // A pass whose read of partition 0 also fails waits for nothing, so
+        // passes run until one fails partition 1's read and waits on
+        // partition 0 to its bound.
+        wait_until(
+            HANG,
+            "a pass that fails a read and reaches its bound",
+            || {
+                let capture = spate_test::LogCapture::new();
+                let rested = core.lock().step_waits;
+                std::thread::scope(|scope| {
+                    let pass = scope.spawn(|| capture.during(tracing::Level::WARN, || gate.pass()));
+                    let begun = attempt::lock(&core.ledger).gate_waits;
+                    wait_until(HANG, "the pass waits or ends", || {
+                        attempt::lock(&core.ledger).gate_waits > begun || pass.is_finished()
+                    });
+                    cluster.track_requests();
+                    clock.advance(PASS_BOUND);
+                    join_pass(&core, pass);
+                });
+                let warning = capture.lines().join("\n");
+                assert_eq!(core.lock().gating.len(), 2, "{warning}");
+                assert!(core.lock().ready.is_empty(), "{warning}");
+                if !(warning.contains("did not catch up")
+                    && warning.contains("reading the watermarks"))
+                {
+                    return false;
+                }
+                assert!(core.lock().step_waits > rested, "no rest: {warning}");
+                assert!(
+                    cluster.received(RDKafkaApiKey::Metadata) >= 1,
+                    "no refresh: {warning}"
+                );
+                true
+            },
+        );
     }
 
     /// Pins that a pass waiting for the follower hears the feed latch, and

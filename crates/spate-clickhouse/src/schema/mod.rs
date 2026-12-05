@@ -263,12 +263,13 @@ fn aggregate_function_remedy(col: &str, type_: &str) -> Option<String> {
         return None;
     }
     Some(format!(
-        "declared column `{col}` has type `{type_}`: the sink cannot write \
+        "declared column `{col}` has type `{}`: the sink cannot write \
          aggregate states directly (their wire format is opaque and \
          version-dependent). Insert raw rows into an `ENGINE = Null` landing \
          table and let a `MATERIALIZED VIEW` compute the states \
          (minState/maxState/sumMapState/...) into this table. Client-side \
-         aggregate-state serialization is not supported."
+         aggregate-state serialization is not supported.",
+        shown_type(type_)
     ))
 }
 
@@ -605,6 +606,16 @@ mod tests {
             assert!(msg.contains("Null"), "{msg}");
             assert!(msg.contains("MATERIALIZED VIEW"), "{msg}");
         }
+    }
+
+    /// The flagged type is shown cut to [`SHOWN_TYPE`] characters, since the
+    /// server sent it.
+    #[test]
+    fn a_long_aggregate_function_type_is_shown_cut() {
+        let ty = format!("AggregateFunction(sum, {})", "X".repeat(400));
+        let msg = aggregate_function_remedy("agg", &ty).expect("flagged");
+        assert!(msg.contains("X…`"), "{msg}");
+        assert!(!msg.contains(&"X".repeat(SHOWN_TYPE)), "{msg}");
     }
 
     #[test]

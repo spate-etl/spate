@@ -52,6 +52,9 @@
 //!   [`with_metrics`](crate::ops::ChainBuilder::with_metrics).
 //! - **Standalone** (a tool, a test, an example) constructs one with
 //!   [`Meter::new`], then [`Meter::with_namespace`] for a connector segment.
+//! - **A test outside this crate** that asserts a component's families takes
+//!   the runtime's role-scoped `Meter` from `Meter::runtime_scope`, behind the
+//!   `testing` feature.
 //!
 //! # Hot-path discipline
 //!
@@ -74,11 +77,17 @@ use metrics::{Counter, Gauge, Histogram, SharedString};
 // Declares each role with its segment once, and builds `MetricRole::SEGMENTS`
 // from the same entries.
 macro_rules! metric_roles {
-    ($(#[$enum_doc:meta])* $( $role:ident => $segment:literal, )+) => {
+    (
+        $(#[$enum_doc:meta])*
+        roles { $( $(#[$role_doc:meta])* $role:ident => $segment:literal, )+ }
+    ) => {
         $(#[$enum_doc])*
+        // `pub` for the `testing` re-export, and unreachable from outside the
+        // crate without it.
+        #[cfg_attr(not(feature = "testing"), allow(unreachable_pub))]
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub(crate) enum MetricRole {
-            $( $role, )+
+        pub enum MetricRole {
+            $( $(#[$role_doc])* $role, )+
         }
 
         impl MetricRole {
@@ -99,12 +108,18 @@ metric_roles! {
     /// a connector that plays several roles keeps its families apart
     /// (`spate_kafka_source_*`, `spate_kafka_sink_*`, `spate_kafka_feed_*`).
     /// The framework derives it from the wiring position when it builds a
-    /// component's [`Meter`](Meter::for_component), so connector code never
-    /// names a role.
-    Source => "source",
-    Sink => "sink",
-    Feed => "feed",
-    Deser => "deser",
+    /// component's [`Meter`], so shipped connector code never names a role. A
+    /// test names one to build that `Meter` with `Meter::runtime_scope`.
+    roles {
+        /// A source.
+        Source => "source",
+        /// A sink's shard writer.
+        Sink => "sink",
+        /// A feed backend.
+        Feed => "feed",
+        /// A chain's deserializer.
+        Deser => "deser",
+    }
 }
 
 /// An instrumentation scope: one component's three standard labels plus an
@@ -271,6 +286,20 @@ impl Meter {
                 None
             }
         }
+    }
+
+    /// The scope the runtime hands a component, for a test outside this crate
+    /// that asserts the component's families under the names production
+    /// emits. It returns what `for_component` returns, `None` included.
+    #[cfg(feature = "testing")]
+    #[doc(hidden)]
+    pub fn runtime_scope(
+        component_type: &str,
+        role: MetricRole,
+        pipeline: impl Into<SharedString>,
+        component: impl Into<SharedString>,
+    ) -> Option<Meter> {
+        Self::for_component(component_type, role, pipeline, component)
     }
 
     /// Fully-qualify a local metric name under this scope's `spate_<namespace>_`

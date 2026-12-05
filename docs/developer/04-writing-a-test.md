@@ -52,6 +52,7 @@ The crate also has these helpers:
 - The `scripted_feed` helper plays a feed backend with no queue and no clock.
 - The `LogCapture` type returns a log line once the code writes it.
 - The `render_metrics` helper renders a metrics exposition under a recorder of the test's own.
+  A connector test that asserts its families builds its `Meter` with `Meter::runtime_scope` and the component's role, behind `spate-core`'s `testing` feature, so it asserts the names production emits.
 - The `drain_batch` helper collects a polled batch and panics once it yields more than the poll asked for.
   A test that drains a lane's batch goes through it, so a batch that never ends fails the test before it fills memory.
 

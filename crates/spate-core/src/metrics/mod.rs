@@ -82,7 +82,12 @@ pub use feed::FeedOp;
 pub use labels::ComponentLabels;
 pub use meter::{ClaimedGauge, Meter};
 // Role is derived by the runtime/builder from wiring position, never named by
-// connectors. Crate-internal only (see `Meter::for_component`).
+// connectors. Crate-internal except under `testing`, where a connector's test
+// names one for `Meter::runtime_scope`.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub use meter::MetricRole;
+#[cfg(not(feature = "testing"))]
 pub(crate) use meter::MetricRole;
 pub use operator::OperatorMetrics;
 pub(crate) use ownership::refusing_shadows;
@@ -92,7 +97,7 @@ pub(crate) use pipeline::{IoBusySampler, IoRuntimeMetrics, busy_reading as io_bu
 pub use queue::QueueMetrics;
 pub(crate) use sink::{FlushReason, SinkShardMetrics};
 // Labels a family the sink worker alone observes; no connector can produce a
-// write attempt of its own, so this stays crate-internal like `MetricRole`.
+// write attempt of its own, so this stays crate-internal.
 pub(crate) use sink::AttemptOutcome;
 pub use source::SourceMetrics;
 
@@ -934,6 +939,26 @@ mod tests {
         assert!(rendered.contains(
             r#"spate_clickhouse_sink_bytes_total{pipeline="orders",component="orders_out",component_type="clickhouse"} 20"#
         ));
+    }
+
+    /// A test outside the crate gets the `Meter` the runtime would hand the
+    /// component: its families carry the role segment, and a component type
+    /// the runtime opts out of yields none.
+    #[test]
+    fn runtime_scope_is_the_runtime_scope() {
+        let rendered = render_local(|| {
+            Meter::runtime_scope("kafka", MetricRole::Feed, "orders", "feed")
+                .expect("kafka scopes a family")
+                .counter("writes_total", &[])
+                .increment(3);
+        });
+        assert!(
+            rendered.contains(
+                r#"spate_kafka_feed_writes_total{pipeline="orders",component="feed",component_type="kafka"} 3"#
+            ),
+            "{rendered}"
+        );
+        assert!(Meter::runtime_scope("source", MetricRole::Source, "p", "c").is_none());
     }
 
     /// `feed_` is reserved to the feed role's scoping in the pipeline-author

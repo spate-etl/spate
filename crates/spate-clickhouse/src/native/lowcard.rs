@@ -61,8 +61,9 @@ impl LowCard {
             ChType::Nullable(b) if matches!(&**b, ChType::Named(n) if n == "String") => true,
             other => {
                 return Err(format!(
-                    "LowCardinality({other:?}) — only LowCardinality(String) \
-                     and LowCardinality(Nullable(String)) are supported"
+                    "LowCardinality({}) — only LowCardinality(String) \
+                     and LowCardinality(Nullable(String)) are supported",
+                    crate::schema::shown_type(&format!("{other:?}"))
                 ));
             }
         };

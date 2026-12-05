@@ -8,7 +8,7 @@ use hyper_util::rt::TokioExecutor;
 use rustls::crypto::aws_lc_rs;
 use rustls::{ClientConfig, RootCertStore};
 use spate_core::clock::SyncClock;
-use spate_core::error::ErrorClass;
+use spate_core::error::{ClientError, ErrorClass};
 use spate_core::task::{BoundError, ThreadBound};
 use spate_core::tls::{SystemRoots, TlsSection, TrustError, TrustRoots};
 use std::sync::Arc;
@@ -99,7 +99,7 @@ impl StartupBound {
     ) -> Result<T, Classed<StartupFailure>> {
         let classed = |e: clickhouse::error::Error| Classed {
             class: classify_client_error(&e, ErrorClass::Fatal),
-            error: Box::new(e) as StartupFailure,
+            error: Box::new(ClientError::new(e)) as StartupFailure,
         };
         let Some(limit) = self.limit else {
             return request.await.map_err(classed);
@@ -149,8 +149,9 @@ impl<E: std::error::Error> From<E> for Classed<E> {
     }
 }
 
-/// Why a startup request has no answer: the client's error, or the bound
-/// that passed without one.
+/// Why a startup request has no answer: the client's error in a
+/// [`ClientError`], which cuts the server's reply, or the bound that passed
+/// without one.
 pub(crate) type StartupFailure = Box<dyn std::error::Error + Send + Sync>;
 
 /// A startup request that gave no answer within `startup_timeout`.
@@ -170,7 +171,8 @@ pub(crate) fn tls_hint(err: &clickhouse::error::Error) -> Option<String> {
 /// or nothing.
 pub(crate) fn hint_suffix(failure: &StartupFailure) -> String {
     failure
-        .downcast_ref::<clickhouse::error::Error>()
+        .downcast_ref::<ClientError>()
+        .and_then(|client| client.inner().downcast_ref::<clickhouse::error::Error>())
         .and_then(tls_hint)
         .map_or_else(String::new, |hint| format!("; {hint}"))
 }
@@ -235,8 +237,8 @@ mod tests {
             assert!(
                 failed
                     .error
-                    .downcast_ref::<clickhouse::error::Error>()
-                    .is_some(),
+                    .downcast_ref::<ClientError>()
+                    .is_some_and(|client| client.inner().is::<clickhouse::error::Error>()),
                 "{}",
                 failed.error
             );

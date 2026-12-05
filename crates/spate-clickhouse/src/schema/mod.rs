@@ -62,9 +62,10 @@ pub enum SchemaError {
         table: String,
         /// The replica URL.
         url: String,
-        /// The client's error, or the `startup_timeout` bound when it passes
-        /// or its timing thread does not start. Its type can change when
-        /// Spate updates its ClickHouse client.
+        /// The client's error, held with its text cut to 512 characters, or
+        /// the `startup_timeout` bound when it passes or its timing thread
+        /// does not start. Its type can change when Spate updates its
+        /// ClickHouse client.
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
     },
@@ -83,9 +84,9 @@ pub enum SchemaError {
     Settings {
         /// The replica URL, redacted.
         url: String,
-        /// The client's error, such as the server's answer, or the
-        /// `startup_timeout` bound when it passes or its timing thread does
-        /// not start. Its type can change when Spate updates its ClickHouse
+        /// The client's error, such as the server's answer, held with its
+        /// text cut to 512 characters, or the `startup_timeout` bound when it
+        /// passes or its timing thread does not start. Its type can change when Spate updates its ClickHouse
         /// client.
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
@@ -232,15 +233,15 @@ fn table_column_list(cols: &[ColumnRow]) -> String {
 }
 
 /// The characters of a column type an error shows before it is cut.
-const SHOWN_TYPE: usize = 256;
+pub(crate) const SHOWN_TYPE: usize = 256;
 
-/// A column type as an error shows it, cut after [`SHOWN_TYPE`] characters,
-/// since a type the server sent has no length limit of its own.
-pub(crate) fn shown_type(ty: &str) -> std::borrow::Cow<'_, str> {
-    match ty.char_indices().nth(SHOWN_TYPE) {
-        Some((at, _)) => format!("{}…", &ty[..at]).into(),
-        None => ty.into(),
-    }
+/// A column type as an error shows it, cut after [`SHOWN_TYPE`] characters
+/// and ending in `…` where cut, since a type the server sent has no length
+/// limit of its own.
+pub(crate) fn shown_type(ty: &str) -> String {
+    let mut shown = ty.to_owned();
+    spate_core::error::cut_text(&mut shown, 0, SHOWN_TYPE);
+    shown
 }
 
 /// If a declared column's type is an `AggregateFunction(...)`, return an
@@ -262,12 +263,13 @@ fn aggregate_function_remedy(col: &str, type_: &str) -> Option<String> {
         return None;
     }
     Some(format!(
-        "declared column `{col}` has type `{type_}`: the sink cannot write \
+        "declared column `{col}` has type `{}`: the sink cannot write \
          aggregate states directly (their wire format is opaque and \
          version-dependent). Insert raw rows into an `ENGINE = Null` landing \
          table and let a `MATERIALIZED VIEW` compute the states \
          (minState/maxState/sumMapState/...) into this table. Client-side \
-         aggregate-state serialization is not supported."
+         aggregate-state serialization is not supported.",
+        shown_type(type_)
     ))
 }
 
@@ -604,6 +606,16 @@ mod tests {
             assert!(msg.contains("Null"), "{msg}");
             assert!(msg.contains("MATERIALIZED VIEW"), "{msg}");
         }
+    }
+
+    /// The flagged type is shown cut to [`SHOWN_TYPE`] characters, since the
+    /// server sent it.
+    #[test]
+    fn a_long_aggregate_function_type_is_shown_cut() {
+        let ty = format!("AggregateFunction(sum, {})", "X".repeat(400));
+        let msg = aggregate_function_remedy("agg", &ty).expect("flagged");
+        assert!(msg.contains("X…`"), "{msg}");
+        assert!(!msg.contains(&"X".repeat(SHOWN_TYPE)), "{msg}");
     }
 
     #[test]

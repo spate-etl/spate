@@ -95,7 +95,7 @@ struct HeldReader {
     resolution: Option<(&'this Schema, ResolvedSchema<'this>)>,
 }
 
-/// The parsed writer schema, or the pre-rendered reason it did not parse.
+/// The parsed writer schema, or the pre-rendered reason it is unusable.
 fn writer_schema(writer: &CompiledSchema) -> Result<&Schema, DeserError> {
     writer
         .schema

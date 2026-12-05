@@ -1639,6 +1639,38 @@ async fn a_schema_above_the_byte_bound_poisons_the_id() {
     assert_eq!(stub.request_calls_to(&by_id(5)), 1, "the refusal is cached");
 }
 
+/// A schema whose named types do not resolve poisons its id: records fail as
+/// schema-unavailable with the resolution error in the reason, and the id is
+/// fetched once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_schema_whose_names_do_not_resolve_poisons_the_id() {
+    let stub = RegistryStub::start();
+    stub.script(
+        &by_id(6),
+        200,
+        schema_body(spate_avro::DUPLICATE_NAME_SCHEMA),
+        0,
+    );
+    let mut deser = value_deserializer(&stub);
+    let payload = confluent_payload(6, 1);
+
+    let errors = tokio::task::spawn_blocking(move || {
+        let mut out = EmitCollector::new();
+        [(); 2].map(|()| drive_until_ready(&mut deser, &payload, &mut out).unwrap_err())
+    })
+    .await
+    .unwrap();
+    for err in errors {
+        assert_eq!(err.kind(), DeserErrorKind::SchemaUnavailable, "{err}");
+        assert_eq!(
+            err.reason(),
+            "schema 6 is not usable: schema references cannot be resolved: Two named schema \
+             defined for same fullname: F."
+        );
+    }
+    assert_eq!(stub.request_calls_to(&by_id(6)), 1, "the refusal is cached");
+}
+
 /// The lines in `lines` holding `message`, as the text after it.
 fn fields_after<'a>(lines: &'a [String], message: &str) -> Vec<&'a str> {
     lines

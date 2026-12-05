@@ -1426,4 +1426,22 @@ mod tests {
             );
         }
     }
+
+    /// A fixed schema that parses but whose named types do not resolve fails
+    /// the build in both fixed modes, whichever deserializer is built from it.
+    #[test]
+    fn a_fixed_schema_whose_names_do_not_resolve_fails_the_build() {
+        let rt = runtime();
+        let schema = || AvroSchemaSection::inline(crate::cache::DUPLICATE_NAME_SCHEMA);
+        for config in [
+            AvroDeserializerConfig::raw(schema()),
+            AvroDeserializerConfig::single_object(schema()),
+        ] {
+            assert_eq!(
+                refusal(build(&config, &rt)),
+                "deserializer.avro.schema: schema 0 is not usable: schema references cannot be \
+                 resolved: Two named schema defined for same fullname: F."
+            );
+        }
+    }
 }

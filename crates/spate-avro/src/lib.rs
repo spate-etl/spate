@@ -53,7 +53,7 @@ mod wire;
 
 #[cfg(feature = "testing")]
 #[doc(hidden)]
-pub use cache::{InsertRig, nested_schema, schema_weight};
+pub use cache::{DUPLICATE_NAME_SCHEMA, InsertRig, nested_schema, schema_weight};
 /// The schema cache's bounds, for tests that derive their counts.
 #[cfg(feature = "testing")]
 #[doc(hidden)]

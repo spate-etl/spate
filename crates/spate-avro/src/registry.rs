@@ -63,7 +63,7 @@ const MAX_CONCURRENT_FETCHES: usize = 4;
 /// The most bytes of an error response's body the client reads: enough for
 /// [`REPLY_TEXT_MAX_CHARS`] characters of any width, so a [`Failure::Status`]
 /// shows the full bound.
-const ERROR_BODY_READ: usize = REPLY_TEXT_MAX_CHARS * char::MAX_LEN_UTF8;
+const ERROR_BODY_MAX_BYTES: usize = REPLY_TEXT_MAX_CHARS * char::MAX_LEN_UTF8;
 /// Bound on one registry request, from connect to the end of the body. A
 /// fetch holds a slot in [`MAX_CONCURRENT_FETCHES`] until it ends.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -293,10 +293,10 @@ impl Endpoint {
             // one that goes on.
             let mut body = Vec::new();
             let mut complete = false;
-            while body.len() <= ERROR_BODY_READ {
+            while body.len() <= ERROR_BODY_MAX_BYTES {
                 match response.chunk().await {
                     Ok(Some(chunk)) => {
-                        let room = ERROR_BODY_READ + 1 - body.len();
+                        let room = ERROR_BODY_MAX_BYTES + 1 - body.len();
                         body.extend_from_slice(&chunk[..chunk.len().min(room)]);
                     }
                     Ok(None) => {
@@ -1071,12 +1071,12 @@ mod tests {
     }
 
     /// An error body that arrives in several chunks and never ends is read
-    /// until [`ERROR_BODY_READ`] bytes have passed, without waiting for the
+    /// until [`ERROR_BODY_MAX_BYTES`] bytes have passed, without waiting for the
     /// request timeout, and is cut to the bound with `…`.
     #[tokio::test(start_paused = true)]
     async fn a_chunked_error_body_is_read_to_the_limit() {
         let mut chunks = chunk(&[b'a'; 10]);
-        chunks.extend(chunk(&[b'b'; ERROR_BODY_READ]));
+        chunks.extend(chunk(&[b'b'; ERROR_BODY_MAX_BYTES]));
         tick_paused_clock();
         let start = tokio::time::Instant::now();
         let body = error_body(chunks, Then::Hold).await;
@@ -1094,7 +1094,7 @@ mod tests {
     #[tokio::test]
     async fn an_error_body_keeps_no_byte_past_the_read_bound() {
         let mut chunks = chunk(&[b' '; 10]);
-        let mut text = " ".repeat(ERROR_BODY_READ - 13);
+        let mut text = " ".repeat(ERROR_BODY_MAX_BYTES - 13);
         text.push_str("abcdefgh");
         chunks.extend(chunk(text.as_bytes()));
         assert_eq!(error_body(chunks, Then::Hold).await, "abcd…");
@@ -1110,12 +1110,12 @@ mod tests {
         assert_eq!(body, format!("{}…", "é".repeat(REPLY_TEXT_MAX_CHARS)));
     }
 
-    /// A complete body of exactly [`ERROR_BODY_READ`] bytes is read to its
+    /// A complete body of exactly [`ERROR_BODY_MAX_BYTES`] bytes is read to its
     /// end and shown whole, without `…`.
     #[tokio::test]
     async fn an_error_body_of_exactly_the_read_bound_is_whole() {
         let text = "😀".repeat(REPLY_TEXT_MAX_CHARS);
-        assert_eq!(text.len(), ERROR_BODY_READ);
+        assert_eq!(text.len(), ERROR_BODY_MAX_BYTES);
         let mut chunks = chunk(text.as_bytes());
         chunks.extend_from_slice(LAST_CHUNK);
         assert_eq!(error_body(chunks, Then::Hold).await, text);
@@ -1137,7 +1137,7 @@ mod tests {
     /// still ends with `…`, though nothing was cut from it.
     #[tokio::test(start_paused = true)]
     async fn an_unfinished_error_body_at_the_bound_is_marked() {
-        let spaces = ERROR_BODY_READ + 1 - REPLY_TEXT_MAX_CHARS;
+        let spaces = ERROR_BODY_MAX_BYTES + 1 - REPLY_TEXT_MAX_CHARS;
         let mut text = " ".repeat(spaces);
         text.push_str(&"a".repeat(REPLY_TEXT_MAX_CHARS + 100));
         tick_paused_clock();

@@ -11,9 +11,13 @@
 //! attempt partition's watermark read fails, or that the pass reaches its
 //! bound before reading, goes back to the gate, and the rest of the pass
 //! goes on without it; the gate then waits one step before its next pass.
-//! A delivery put back counts against the reader's buffer, so an attempt
-//! partition that stays unreadable pauses every work partition once its
-//! deliveries fill that buffer. The gate never runs on the consumer's poll
+//! A delivery put back counts against the reader's buffer. Once that buffer
+//! is full, the gate parks the deliveries of each partition whose read
+//! failed: it drops their bodies and keeps their receipts, so their offsets
+//! stay unfinished, up to [`PARKED_CAPACITY`](super::park::PARKED_CAPACITY).
+//! Every later pass reads each partition with parked units after its own
+//! work, and a read that succeeds makes those units due for the refetch
+//! thread. The gate never runs on the consumer's poll
 //! thread (INV-2), and it sends nothing under the state lock: a refused
 //! enqueue settles inline, and settling takes that lock.
 //!
@@ -27,15 +31,14 @@ use super::attempt::{self, Lister, partition_of};
 use super::events::Cause;
 use super::write::{self, Attempt, Destination, Finish, Move, Outgoing, Producer, Write};
 use super::{Core, Gating, LatchOnPanic};
-use crate::client::{list_offsets, listed_offset};
+use rdkafka::Offset;
 use rdkafka::consumer::Consumer as _;
-use rdkafka::error::{KafkaError, KafkaResult, RDKafkaErrorCode};
-use rdkafka::{Offset, TopicPartitionList};
+use rdkafka::error::{KafkaError, KafkaResult};
 use spate_core::clock::Stopwatch;
 use spate_core::error::ErrorClass;
 use spate_core::feed::{FeedError, FeedErrorKind};
 use spate_core::task::{ThreadHandle, spawn_thread};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
@@ -84,14 +87,16 @@ enum Read {
     Late,
 }
 
-/// The attempt partitions a pass did not read, and why.
+/// The attempt partitions a pass did not read, and why, and those it read.
 #[derive(Default)]
 struct Unread {
     partitions: Vec<i32>,
     reasons: Vec<String>,
-    /// Whether a watermark read failed, as opposed to the pass reaching its
-    /// bound before it read.
-    failed: bool,
+    /// The partitions of `partitions` whose watermark read failed, as
+    /// opposed to the pass reaching its bound before it read them.
+    failed: Vec<i32>,
+    /// The partitions whose watermarks the pass read.
+    read: Vec<i32>,
 }
 
 impl Gate {
@@ -152,8 +157,11 @@ impl Gate {
     /// of a partition whose watermark read failed, or that the pass reached
     /// its bound before reading, go back for the next pass, which starts
     /// after one step, and count against the reader's buffer while they
-    /// wait. A pass whose follower does not catch up within its bound puts
-    /// all its deliveries back.
+    /// wait, unless the buffer is full and their read failed, which parks
+    /// them. A pass whose follower does not catch up within its bound puts
+    /// all its deliveries back. Then the pass reads each attempt partition
+    /// with parked units that are not due yet, outside the bound on its own
+    /// deliveries.
     pub(crate) fn pass(&self) {
         // The lister carries a `group.id`, so librdkafka queues its log lines
         // and errors where only a poll drains them. It is never assigned, so
@@ -161,21 +169,134 @@ impl Gate {
         // enough.
         crate::client::serve_passes(&self.lister, 1, || {});
         let entries = self.take();
-        if entries.is_empty() {
+        let tried: BTreeSet<i32> = entries.iter().map(|e| self.partition(e)).collect();
+        let mut rest = None;
+        let mut read = Vec::new();
+        if !entries.is_empty() {
+            let started = self.core.clock().now();
+            match self.catch_up(&entries, started) {
+                Ok(unread) if unread.partitions.is_empty() => {
+                    self.admit(entries);
+                    read = unread.read;
+                }
+                Ok(unread) => {
+                    let (back, taken): (Vec<Gating>, Vec<Gating>) = entries
+                        .into_iter()
+                        .partition(|e| unread.partitions.contains(&self.partition(e)));
+                    self.put_back(back, Halt::Behind(unread.reasons.join("; ")));
+                    self.park(&unread.failed);
+                    self.admit(taken);
+                    rest = Some(!unread.failed.is_empty());
+                    read = unread.read;
+                }
+                Err(halt) => {
+                    self.put_back(entries, halt);
+                    return;
+                }
+            }
+        }
+        self.due(&read);
+        match self.probe(&tried) {
+            Ok(false) => {}
+            Ok(true) => rest = Some(true),
+            Err(Halt::Ended | Halt::Behind(_)) => return,
+        }
+        if let Some(refresh) = rest {
+            self.rest(refresh);
+        }
+    }
+
+    /// The attempt partitions with parked units that are not due, none
+    /// once the feed stops receiving.
+    fn waiting(&self) -> BTreeSet<i32> {
+        let st = self.core.lock();
+        if st.stopping {
+            return BTreeSet::new();
+        }
+        st.parked.waiting()
+    }
+
+    /// Read each attempt partition with parked units that are not due and
+    /// that the pass did not try for its own deliveries, `tried`, and make
+    /// the units of each one read due. Each read is bounded by the request
+    /// bound and begun outside the bound on a pass's own deliveries. Returns
+    /// whether a read failed.
+    fn probe(&self, tried: &BTreeSet<i32>) -> Result<bool, Halt> {
+        let mut failed = false;
+        for partition in self.waiting() {
+            if tried.contains(&partition) {
+                continue;
+            }
+            match self.read(self.core.clock().now(), partition)? {
+                Read::Marks(..) => self.due(&[partition]),
+                Read::Failed(reason) => {
+                    tracing::debug!(
+                        partition,
+                        reason,
+                        "an attempt partition with parked units still cannot be read"
+                    );
+                    failed = true;
+                }
+                Read::Late => {}
+            }
+        }
+        Ok(failed)
+    }
+
+    /// Make the parked units of each of `partitions` due, and wake the
+    /// refetch thread.
+    fn due(&self, partitions: &[i32]) {
+        if partitions.is_empty() {
             return;
         }
-        let started = self.core.clock().now();
-        match self.catch_up(&entries, started) {
-            Ok(unread) if unread.partitions.is_empty() => self.admit(entries),
-            Ok(unread) => {
-                let (back, read): (Vec<Gating>, Vec<Gating>) = entries
-                    .into_iter()
-                    .partition(|e| unread.partitions.contains(&self.partition(e)));
-                self.put_back(back, Halt::Behind(unread.reasons.join("; ")));
-                self.admit(read);
-                self.rest(unread.failed);
+        let mut st = self.core.lock();
+        for &partition in partitions {
+            st.parked.mark_due(partition);
+        }
+        self.core.refetch_wake.notify_all();
+    }
+
+    /// Park the deliveries at the gate whose attempt partition is in
+    /// `failed` while the reader's buffer is full, up to the core's parked
+    /// capacity. A parked delivery keeps its receipt, so its offset stays
+    /// unfinished, and drops its body. One whose receipt is no longer held
+    /// is dropped, as `put_back` drops it.
+    fn park(&self, failed: &[i32]) {
+        if failed.is_empty() {
+            return;
+        }
+        let (counts, total) = {
+            let mut guard = self.core.lock();
+            let st = &mut *guard;
+            if !st.buffer_full() {
+                return;
             }
-            Err(halt) => self.put_back(entries, halt),
+            let mut room = self.core.parked_capacity.saturating_sub(st.parked.len());
+            let mut counts: BTreeMap<i32, usize> = BTreeMap::new();
+            for entry in std::mem::take(&mut st.gating) {
+                let partition = self.partition(&entry);
+                if room == 0 || !failed.contains(&partition) {
+                    st.gating.push_back(entry);
+                    continue;
+                }
+                if let Some(position) = st.tracker.held(entry.receipt) {
+                    st.parked
+                        .park(position.tp, position.offset, entry.receipt, partition);
+                    room -= 1;
+                    *counts.entry(partition).or_default() += 1;
+                }
+            }
+            (counts, st.parked.len())
+        };
+        for (partition, units) in counts {
+            tracing::warn!(
+                partition,
+                units,
+                parked = total,
+                "the reader's buffer is full of units whose `{}` partition cannot be read; \
+                 parked them without their bodies until it can be read",
+                self.core.topics.attempt
+            );
         }
     }
 
@@ -270,11 +391,14 @@ impl Gate {
         for partition in partitions {
             let begun = Stopwatch::start(&**self.core.clock());
             match self.read(started, partition)? {
-                Read::Marks(lwm, hwm) => marks.push((partition, lwm, hwm)),
+                Read::Marks(lwm, hwm) => {
+                    marks.push((partition, lwm, hwm));
+                    unread.read.push(partition);
+                }
                 Read::Failed(reason) => {
                     unread.partitions.push(partition);
                     unread.reasons.push(reason);
-                    unread.failed = true;
+                    unread.failed.push(partition);
                 }
                 Read::Late => late.push(partition),
             }
@@ -467,14 +591,13 @@ impl Gate {
     /// low watermark and `End` for the high, read with one ListOffsets
     /// request, so a refusal is reported as an error.
     fn list_offset(&self, partition: i32, at: Offset) -> KafkaResult<i64> {
-        let topic = &*self.core.topics.attempt;
-        let mut tpl = TopicPartitionList::new();
-        tpl.add_partition_offset(topic, partition, at)?;
-        list_offsets(self.lister.client(), &mut tpl, self.request)?;
-        let read = tpl
-            .find_partition(topic, partition)
-            .ok_or(KafkaError::MetadataFetch(RDKafkaErrorCode::BadMessage))?;
-        listed_offset(&read)
+        crate::client::list_offset(
+            self.lister.client(),
+            &self.core.topics.attempt,
+            partition,
+            at,
+            self.request,
+        )
     }
 
     /// `Err` when the feed stopped or latched, or the pass begun at

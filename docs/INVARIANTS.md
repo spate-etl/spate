@@ -41,6 +41,12 @@ year ago still means what it said.
   and a bounded job counts the offsets it starts past in
   `spate_kafka_feed_offsets_skipped_total`
   ([ADR-0102](adr/0102-a-kafka-feed-counts-a-commit-below-the-log-start-as-lag.md)).
+  A unit a Kafka feed worker
+  [parked](user-guide/04-connectors/feeds/kafka/README.mdx#backpressure) while
+  its attempt partition could not be read is an exception when retention
+  deletes its message before the worker reads it back: the worker finishes its
+  offset unread and counts it in `spate_kafka_feed_offsets_skipped_total`
+  ([ADR-0121](adr/0121-a-kafka-feed-parks-the-units-of-an-unreadable-attempt-partition.md)).
   A Kafka partition that an unclean leader election truncated below the group's
   commit is an exception when a
   [source](user-guide/04-connectors/sources/kafka/README.mdx#how-offsets-are-committed)

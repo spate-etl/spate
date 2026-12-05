@@ -105,8 +105,9 @@ fn writer_schema(writer: &CompiledSchema) -> Result<&Schema, DeserError> {
 }
 
 /// A writer schema's resolution error, cut to [`REPLY_TEXT_MAX_CHARS`]
-/// characters: apache-avro's text can quote names from a schema the registry
-/// served, and a build that fails runs again on each record.
+/// characters. apache-avro's text can quote the writer schema's names, a
+/// registry schema's or a fixed one's alike, and a build that fails runs
+/// again on each record.
 fn unresolved(mut reason: String) -> DeserError {
     cut_text(&mut reason, 0, REPLY_TEXT_MAX_CHARS);
     DeserError::schema_unavailable(reason)

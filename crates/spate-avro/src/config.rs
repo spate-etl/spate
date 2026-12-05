@@ -409,10 +409,10 @@ impl AvroDeserializerBuilder {
     ///
     /// [`ConfigError::Component`] at `deserializer.avro` for every refusal of
     /// [`AvroDeserializerConfig::validate`], a `schema` or `reader_schema`
-    /// that cannot be read or parsed, and a registry client that cannot be
-    /// built, which on Linux and other non-Apple Unix includes an `https://`
-    /// registry when neither the system trust store nor
-    /// `registry.tls.root_ca` holds a usable certificate.
+    /// that cannot be read or parsed or whose named types do not resolve, and
+    /// a registry client that cannot be built, which on Linux and other
+    /// non-Apple Unix includes an `https://` registry when neither the system
+    /// trust store nor `registry.tls.root_ca` holds a usable certificate.
     pub fn new(
         config: AvroDeserializerConfig,
         io: &tokio::runtime::Handle,

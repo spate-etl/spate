@@ -500,6 +500,29 @@ fn documented_unsupported_column_types_are_rejected_at_build() {
     }
 }
 
+/// A type the Native encoder refuses is shown cut to
+/// [`SHOWN_TYPE`](crate::schema::SHOWN_TYPE) characters with `…`, since the
+/// server sent it and it has no length limit of its own: one it cannot parse,
+/// a name it does not know, and an inner type `LowCardinality` cannot hold.
+#[test]
+fn a_long_refused_type_is_shown_cut() {
+    let long = "X".repeat(400);
+    let uncut = "X".repeat(crate::schema::SHOWN_TYPE + 1);
+    for ty in [
+        format!("Array({long}"),
+        long.clone(),
+        format!("LowCardinality({long})"),
+    ] {
+        let err =
+            NativeSchema::from_columns(&[("c", ty.as_str())]).expect_err("the type is refused");
+        let super::NativeError::UnsupportedColumn { ch_type, .. } = err else {
+            panic!("expected UnsupportedColumn, got {err:?}");
+        };
+        assert!(ch_type.contains("X…"), "{ty}: {ch_type}");
+        assert!(!ch_type.contains(&uncut), "{ty}: {ch_type}");
+    }
+}
+
 /// A row that serializes as anything but a struct, tuple or sequence, a
 /// flattened struct's map included, is refused as `NotARow`.
 #[test]

@@ -233,7 +233,7 @@ fn table_column_list(cols: &[ColumnRow]) -> String {
 }
 
 /// The characters of a column type an error shows before it is cut.
-const SHOWN_TYPE: usize = 256;
+pub(crate) const SHOWN_TYPE: usize = 256;
 
 /// A column type as an error shows it, cut after [`SHOWN_TYPE`] characters
 /// and ending in `…` where cut, since a type the server sent has no length

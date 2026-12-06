@@ -376,6 +376,7 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testutil::{list_page, listed};
 
     /// The roots replace the system trust store only when they say so, and
     /// otherwise leave the options' own setting.
@@ -402,129 +403,10 @@ mod tests {
     }
     use proptest::prelude::*;
 
-    /// A store behind the connector, with the client's own request timeout
-    /// off so a read that waits on a held connection hangs.
-    fn store_behind_the_connector(url: &str) -> object_store::aws::AmazonS3 {
-        spate_test_support::stub_store_builder(url)
-            .with_client_options(
-                object_store::ClientOptions::new()
-                    .with_allow_http(true)
-                    .with_timeout_disabled(),
-            )
-            .with_access_key_id("AKIDTEST")
-            .with_secret_access_key("secret")
-            .with_http_connector(StoreConnector::new(UnaddressableKeys::default()))
-            .build()
-            .expect("build the S3 store")
-    }
-
-    /// A failure answer that declares a body past any allocation is read up
-    /// to the cap, and the read fails with the store's status. Unbounded, the
-    /// client sizes a buffer from the declared length and the process panics
-    /// or aborts. Regression for #1775.
-    #[test]
-    fn a_failure_body_is_cut_to_the_cap() {
-        use object_store::ObjectStoreExt as _;
-        const SENT: usize = 4 * FAILURE_BODY_MAX_BYTES;
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        for declared in [1_u64 << 63, SENT as u64] {
-            let url = spate_test_support::oversized_failure_server(declared, SENT);
-            let store = store_behind_the_connector(&url);
-            // The server holds the connection, so a read past the cap hangs.
-            let err = rt
-                .block_on(async {
-                    tokio::time::timeout(spate_test::HANG, store.get(&Path::from("data/a"))).await
-                })
-                .expect("the read stops at the cap")
-                .expect_err("the store answers 403");
-            let text = err.to_string();
-            assert!(text.contains("403 Forbidden"), "{declared}: {text:.300}");
-            let body = text.matches('~').count();
-            assert_eq!(body, 65_536, "{declared}: body bytes kept");
-        }
-    }
-
-    /// A failure body cut inside a multibyte character keeps the store's
-    /// status and class: the cut moves back to the character's start.
-    #[test]
-    fn a_cut_inside_a_character_keeps_the_status() {
-        use object_store::ObjectStoreExt as _;
-        // A 41-byte prefix, then a 3-byte character: byte 65,536 is inside one.
-        let body = format!(
-            "<Error><Code>AccessDenied</Code><Message>{}</Message></Error>",
-            "\u{20ac}".repeat(30_000)
-        );
-        let url = spate_test_support::reply_server("403 Forbidden", body);
-        let store = store_behind_the_connector(&url);
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let err = rt
-            .block_on(store.get(&Path::from("data/a")))
-            .expect_err("the store answers 403");
-        let text = err.to_string();
-        assert!(
-            matches!(err, object_store::Error::PermissionDenied { .. }),
-            "{text}"
-        );
-        assert!(text.contains("403 Forbidden"), "{text:.300}");
-        assert_eq!(text.matches('\u{20ac}').count(), 21_831);
-    }
-
-    /// A listing page that names the token of the request that fetched it
-    /// fails the listing, where following the token would ask for the same
-    /// page without end. Regression for #1778.
-    #[test]
-    fn a_listing_page_that_repeats_its_token_fails() {
-        use futures_util::TryStreamExt as _;
-        use object_store::ObjectStore as _;
-        let url = spate_test_support::listing_server(vec![
-            page(&["data/a"], Some("1")),
-            page(&["data/b"], Some("1")),
-        ]);
-        let store = store_behind_the_connector(&url);
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let err = rt
-            .block_on(async {
-                tokio::time::timeout(spate_test::HANG, store.list(None).try_collect::<Vec<_>>())
-                    .await
-            })
-            .expect("the listing ends")
-            .expect_err("the token does not advance");
-        assert!(
-            spate_core::error::find_source::<ListingStalled>(&err).is_some(),
-            "{err}"
-        );
-    }
-
-    fn contents(key: &str) -> String {
-        format!(
-            "<Contents><Key>{key}</Key><LastModified>2026-10-11T13:38:17.000Z</LastModified>\
-             <ETag>&quot;e-{key}&quot;</ETag><Size>7</Size><StorageClass>STANDARD</StorageClass>\
-             </Contents>"
-        )
-    }
-
+    /// A listing page of `keys`, each a 7-byte object.
     fn page(keys: &[&str], token: Option<&str>) -> String {
-        let body: String = keys.iter().map(|k| contents(k)).collect();
-        let token = token.map_or_else(String::new, |t| {
-            format!("<NextContinuationToken>{t}</NextContinuationToken>")
-        });
-        format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ListBucketResult \
-             xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Name>probe</Name>\
-             <Prefix></Prefix><KeyCount>{}</KeyCount><MaxKeys>1000</MaxKeys>\
-             <IsTruncated>{}</IsTruncated>{body}{token}</ListBucketResult>",
-            keys.len(),
-            !token.is_empty(),
-        )
+        let objects: Vec<(&str, u64)> = keys.iter().map(|key| (*key, 7)).collect();
+        list_page(&objects, token)
     }
 
     /// The keys `object_store` rejects or rewrites are unaddressable; keys it
@@ -562,8 +444,8 @@ mod tests {
         assert_eq!(
             String::from_utf8(filtered).unwrap(),
             input
-                .replace(&contents("d//dbl.ndjson"), "")
-                .replace(&contents("/lead.ndjson"), "")
+                .replace(&listed("d//dbl.ndjson", 7), "")
+                .replace(&listed("/lead.ndjson", 7), "")
         );
         assert_eq!(
             removed,

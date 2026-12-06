@@ -29,14 +29,12 @@ pub(crate) fn tls_store_at(endpoint: &str, ca: &TestCa) -> object_store::aws::Am
 /// [`store_at`] sending through the client connector the source's stores
 /// use, which cuts a failure answer's body.
 pub(crate) fn connected_store_at(endpoint: &str) -> object_store::aws::AmazonS3 {
-    stub_store_builder(endpoint)
-        .with_http_connector(crate::connector::StoreConnector::new(
-            crate::UnaddressableKeys::default(),
-        ))
-        .with_access_key_id("AKIDTEST")
-        .with_secret_access_key("secret")
-        .build()
-        .expect("build the S3 store")
+    crate::testutil::stub_store_through(
+        endpoint,
+        crate::connector::StoreConnector::new(crate::UnaddressableKeys::default()),
+    )
+    .build()
+    .expect("build the S3 store")
 }
 
 /// Client options that trust `ca` and no system root.

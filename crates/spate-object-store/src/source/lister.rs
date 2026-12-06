@@ -786,6 +786,7 @@ mod tests {
     use crate::connector::StoreConnector;
     use crate::source::split::SplitRange;
     use crate::source::testutil::{Event, EventLog, PutAnswer};
+    use crate::testutil::{list_page, stub_store_through};
     use spate_core::feed::FeedErrorKind;
     use spate_core::hash::{FastMap, FastSet};
 
@@ -1637,25 +1638,6 @@ mod tests {
         assert_eq!(rt.block_on(job.checkpoint()).as_deref(), Some("data/c"));
     }
 
-    fn list_page(objects: &[(&str, u64)], token: Option<&str>) -> String {
-        let contents: String = objects
-            .iter()
-            .map(|(key, size)| {
-                format!(
-                    "<Contents><Key>{key}</Key><LastModified>2026-10-11T13:38:17.000Z\
-                     </LastModified><ETag>&quot;e&quot;</ETag><Size>{size}</Size></Contents>"
-                )
-            })
-            .collect();
-        let next = token.map_or_else(String::new, |t| {
-            format!("<NextContinuationToken>{t}</NextContinuationToken>")
-        });
-        format!(
-            "<ListBucketResult><IsTruncated>{}</IsTruncated>{contents}{next}</ListBucketResult>",
-            token.is_some()
-        )
-    }
-
     /// Pins that each object the S3 client cannot address and that has bytes
     /// is published once as one whole unit, though keys that decode alike
     /// span two pages, before the checkpoint after it is written and ahead
@@ -1679,10 +1661,7 @@ mod tests {
             list_page(&[("data/a\rb", 3), ("data/q//r", 5)], None),
         ]);
         let keys = UnaddressableKeys::default();
-        let store = test_servers::stub_store_builder(&url)
-            .with_access_key_id("AKIDTEST")
-            .with_secret_access_key("secret")
-            .with_http_connector(StoreConnector::new(keys.clone()))
+        let store = stub_store_through(&url, StoreConnector::new(keys.clone()))
             .build()
             .unwrap();
         let job = Job::new();
@@ -2350,10 +2329,7 @@ mod tests {
             list_page(&[("data/e\r\nf", 4), ("data/z", 7)], None),
         ]);
         let keys = UnaddressableKeys::default();
-        let store = test_servers::stub_store_builder(&url)
-            .with_access_key_id("AKIDTEST")
-            .with_secret_access_key("secret")
-            .with_http_connector(StoreConnector::new(keys.clone()))
+        let store = stub_store_through(&url, StoreConnector::new(keys.clone()))
             .build()
             .unwrap();
         let job = Job::new();
@@ -3040,10 +3016,7 @@ mod tests {
     fn served_lister(pages: Vec<String>, feed: Arc<dyn Feed>) -> Lister {
         let url = test_servers::listing_server(pages);
         let keys = UnaddressableKeys::default();
-        let store = test_servers::stub_store_builder(&url)
-            .with_access_key_id("AKIDTEST")
-            .with_secret_access_key("secret")
-            .with_http_connector(StoreConnector::new(keys.clone()))
+        let store = stub_store_through(&url, StoreConnector::new(keys.clone()))
             .build()
             .unwrap();
         let mut lister = lister(Arc::new(store), feed);

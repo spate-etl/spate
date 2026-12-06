@@ -586,28 +586,64 @@ mod tests {
         assert!(text.ends_with('…'), "{text}");
     }
 
-    /// A failure answer the client connector cut, at a declared length past
-    /// any allocation or inside a character, keeps the store's status in the
-    /// reason.
+    /// A failure answer that declares a body past any allocation is read up
+    /// to the cap, and the read fails with the store's status, which the
+    /// reason keeps. Unbounded, the client sizes a buffer from the declared
+    /// length and the process panics or aborts. Regression for #1775.
     #[tokio::test]
-    async fn a_cut_failure_answer_keeps_its_status_in_the_reason() {
-        let oversized = test_servers::oversized_failure_server(1 << 63, 256 * 1024);
-        // A 41-byte prefix, then 3-byte characters: the cut lands inside one.
-        let euro = test_servers::reply_server(
+    async fn a_failure_body_is_cut_to_the_cap() {
+        const SENT: usize = 256 * 1024;
+        for declared in [1_u64 << 63, SENT as u64] {
+            let url = test_servers::oversized_failure_server(declared, SENT);
+            let store = test_servers::connected_store_at(&url);
+            // The server holds the connection, so a read past the cap hangs.
+            let e = tokio::time::timeout(spate_test::HANG, get_error(&store))
+                .await
+                .expect("the read stops at the cap");
+            let text = e.to_string();
+            assert!(
+                text.contains("403 Forbidden"),
+                "declared {declared}: the error drops the store's status"
+            );
+            assert_eq!(
+                text.matches('~').count(),
+                65_536,
+                "declared {declared}: body bytes kept"
+            );
+            assert!(
+                bounded_reason(&e).contains("403 Forbidden"),
+                "declared {declared}: the reason drops the store's status"
+            );
+        }
+    }
+
+    /// A failure body cut inside a multibyte character keeps the store's
+    /// status and class: the cut moves back to the character's start.
+    #[tokio::test]
+    async fn a_cut_inside_a_character_keeps_the_status() {
+        // A 41-byte prefix, then 3-byte characters: byte 65,536 is inside one.
+        let url = test_servers::reply_server(
             "403 Forbidden",
             format!(
                 "<Error><Code>AccessDenied</Code><Message>{}</Message></Error>",
                 "\u{20ac}".repeat(30_000)
             ),
         );
-        for url in [oversized, euro] {
-            let store = test_servers::connected_store_at(&url);
-            let e = tokio::time::timeout(spate_test::HANG, get_error(&store))
-                .await
-                .expect("the read stops at the cap");
-            let reason = bounded_reason(&e);
-            assert!(reason.contains("403 Forbidden"), "{reason}");
-        }
+        let e = get_error(&test_servers::connected_store_at(&url)).await;
+        assert!(
+            matches!(e, object_store::Error::PermissionDenied { .. }),
+            "the store's 403 is not PermissionDenied"
+        );
+        let text = e.to_string();
+        assert!(
+            text.contains("403 Forbidden"),
+            "the error drops the store's status"
+        );
+        assert_eq!(text.matches('\u{20ac}').count(), 21_831);
+        assert!(
+            bounded_reason(&e).contains("403 Forbidden"),
+            "the reason drops the store's status"
+        );
     }
 
     /// A TLS alert that rejects the handshake is `Fatal` and pipeline-fatal on

@@ -1,7 +1,10 @@
 //! What the crate's unit tests share: a spec over fixed config keys and
-//! agent, and the trust stores they build over.
+//! agent, the trust stores they build over, a stub store behind the client
+//! connector, and the listing pages a stub serves.
 
 use crate::build::{BuiltStore, StoreSpec, build};
+use crate::connector::StoreConnector;
+use object_store::aws::AmazonS3Builder;
 use spate_core::tls::SystemRoots;
 use spate_test_support::TestCa;
 use std::collections::BTreeMap;
@@ -46,6 +49,7 @@ pub(crate) fn unread() -> SystemRoots {
     panic!("this client reads no system root")
 }
 
+/// `pairs` as a map of options.
 pub(crate) fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs
         .iter()
@@ -62,4 +66,43 @@ pub(crate) fn stock_prefix(url: &Url) -> object_store::path::Path {
     let (_, prefix) =
         object_store::parse_url_opts(url, std::iter::empty::<(String, String)>()).unwrap();
     prefix
+}
+
+/// A builder for the S3 stub at `endpoint`, signing with static credentials
+/// and sending through `connector`.
+pub(crate) fn stub_store_through(endpoint: &str, connector: StoreConnector) -> AmazonS3Builder {
+    spate_test_support::stub_store_builder(endpoint)
+        .with_access_key_id("AKIDTEST")
+        .with_secret_access_key("secret")
+        .with_http_connector(connector)
+}
+
+/// The `<Contents>` element of a listing page for the object `key` of
+/// `size` bytes, its ETag naming the key. `key` is written as given.
+pub(crate) fn listed(key: &str, size: u64) -> String {
+    format!(
+        "<Contents><Key>{key}</Key><LastModified>2026-10-11T13:38:17.000Z</LastModified>\
+         <ETag>&quot;e-{key}&quot;</ETag><Size>{size}</Size><StorageClass>STANDARD</StorageClass>\
+         </Contents>"
+    )
+}
+
+/// A ListObjectsV2 page of `objects`, each a key and a size, truncated with
+/// `token` when it has one.
+pub(crate) fn list_page(objects: &[(&str, u64)], token: Option<&str>) -> String {
+    let body: String = objects
+        .iter()
+        .map(|(key, size)| listed(key, *size))
+        .collect();
+    let token = token.map_or_else(String::new, |t| {
+        format!("<NextContinuationToken>{t}</NextContinuationToken>")
+    });
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ListBucketResult \
+         xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Name>probe</Name>\
+         <Prefix></Prefix><KeyCount>{}</KeyCount><MaxKeys>1000</MaxKeys>\
+         <IsTruncated>{}</IsTruncated>{body}{token}</ListBucketResult>",
+        objects.len(),
+        !token.is_empty(),
+    )
 }

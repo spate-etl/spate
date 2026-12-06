@@ -969,13 +969,8 @@ type DataStore = (
 mod tests {
     use super::*;
     use crate::source::{error, location, test_servers, testutil};
+    use crate::testutil::{map, unread};
     use spate_core::error::ErrorClass;
-    use std::collections::BTreeMap;
-
-    /// A system trust store the client must leave unread.
-    fn unread() -> SystemRoots {
-        panic!("this client reads no system root")
-    }
 
     /// A config for `s3://b/data/` whose store at `endpoint` signs with
     /// static credentials, with `extra` options on top.
@@ -1045,40 +1040,66 @@ mod tests {
 
     /// A certificate from an unknown issuer fails with a hint to add its CA
     /// where the client trusts one: the system trust store and `tls.root_ca`.
-    /// A client built elsewhere carries no hint, and names the system trust
-    /// store alone.
+    /// The hint rides on the failure and leaves the request's own text
+    /// whole. A client with no hint names the system trust store alone.
     #[tokio::test]
     async fn an_unknown_issuer_names_where_the_client_trusts_a_ca() {
+        use crate::connector::StoreConnector;
         use crate::source::test_servers::TestCa;
+        use crate::{Hinted, TrustHint};
+        use futures_util::StreamExt as _;
         let (server, other) = (TestCa::new("server"), TestCa::new("other"));
         let endpoint = test_servers::closing_https_server(&server, None).await;
         let system = "add the issuing CA to the system trust store";
         let config = config_at(&endpoint, &[]);
         let named =
             first_listing_error(&config, || SystemRoots::from_certs(vec![other.der()])).await;
-        let reason = error::bounded_reason(&named);
-        assert!(
-            reason.ends_with(&format!("{system} or `tls.root_ca`")),
-            "{reason}"
+        let plain = crate::testutil::stub_store_through(
+            &endpoint,
+            StoreConnector::new(UnaddressableKeys::default()),
+        )
+        .with_client_options(test_servers::tls_trusting(&other))
+        .build()
+        .expect("build the S3 store")
+        .list(None)
+        .next()
+        .await
+        .expect("an entry or an error")
+        .expect_err("the server's CA is not trusted");
+        assert_eq!(
+            spate_core::error::find_source::<Hinted>(&named).map(|h| h.hint),
+            Some(TrustHint {
+                root_ca_key: Some("tls.root_ca"),
+                system_roots: true,
+            })
         );
-        let plain = {
-            use futures_util::StreamExt as _;
-            test_servers::tls_store_at(&endpoint, &other)
-                .list(None)
-                .next()
-                .await
-                .expect("an entry or an error")
-                .expect_err("the server's CA is not trusted")
+        assert!(
+            spate_core::error::find_source::<Hinted>(&plain).is_none(),
+            "a client with no hint carries one"
+        );
+        // The request's own failure text, which the hint leaves whole.
+        let request = |e: &object_store::Error| {
+            let text = e.to_string();
+            let (_, rest) = text.split_once("HTTP error: ")?;
+            Some(rest.split(": ").next().unwrap_or_default().to_owned())
         };
-        let reason = error::bounded_reason(&plain);
-        assert!(reason.ends_with(system), "{reason}");
-    }
-
-    fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-        pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
+        let shown = request(&plain);
+        assert!(
+            shown.as_ref().is_some_and(|s| !s.is_empty()),
+            "the failure names no request"
+        );
+        assert!(
+            request(&named) == shown,
+            "the hint changes the request's text"
+        );
+        assert!(
+            error::bounded_reason(&named).ends_with(&format!("{system} or `tls.root_ca`")),
+            "the reason does not name both places the client trusts a CA"
+        );
+        assert!(
+            error::bounded_reason(&plain).ends_with(system),
+            "the reason does not name the system trust store alone"
+        );
     }
 
     /// Pins that the `feed:` section's `attempt_cap` caps re-enqueues, and

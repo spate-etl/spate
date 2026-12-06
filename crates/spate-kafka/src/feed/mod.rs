@@ -328,6 +328,11 @@ pub(crate) struct Core {
     /// each `fetch_watermarks` and each `list_offset`.
     #[cfg(test)]
     gate_reads: AtomicUsize,
+    /// How many metadata requests the gate has begun in its rests, counted
+    /// just before each. The mock cluster counts every client's requests, so
+    /// a test reads the gate's own here.
+    #[cfg(test)]
+    gate_refreshes: AtomicUsize,
 }
 
 impl Core {
@@ -350,6 +355,8 @@ impl Core {
             producer_stats: Mutex::new(None),
             #[cfg(test)]
             gate_reads: AtomicUsize::new(0),
+            #[cfg(test)]
+            gate_refreshes: AtomicUsize::new(0),
         }
     }
 

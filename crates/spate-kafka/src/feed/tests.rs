@@ -4391,7 +4391,7 @@ mod cluster {
     /// and can fail. The pass counted reads partition 1, which is empty, so it
     /// needs no follower.
     #[test]
-    fn a_pass_that_reads_every_watermark_sends_no_metadata_request() {
+    fn a_pass_that_reads_every_watermark_begins_no_refresh() {
         let cluster = cluster_with(0);
         let brokers = cluster.bootstrap_servers();
         let group = spate_test::unique_name("gate-no-metadata");

@@ -929,7 +929,9 @@ fn store_named(
 
 /// The store `url` names, built from `config`'s `store` options and
 /// `tls.root_ca` with this crate's `User-Agent` and the trust store `system`
-/// reads, with a failure saying which store it was building.
+/// reads, with a failure saying which store it was building. A `file://` job
+/// location beside an S3 source makes no TLS connection, so it gets no
+/// `root_ca`.
 fn store_named_with(
     url: &Url,
     config: &S3SourceConfig,
@@ -939,7 +941,11 @@ fn store_named_with(
     let spec = StoreSpec {
         url,
         options: &config.store,
-        root_ca: config.tls.root_ca.as_deref(),
+        root_ca: config
+            .tls
+            .root_ca
+            .as_deref()
+            .filter(|_| url.scheme() != "file"),
         root_ca_at: "source.s3.tls.root_ca",
         root_ca_hint: "tls.root_ca",
         user_agent: USER_AGENT,
@@ -1223,6 +1229,26 @@ mod tests {
             err.contains("403") && err.contains("s3:ListBucket"),
             "{err}"
         );
+    }
+
+    /// A `file://` job location beside an S3 source that sets `tls.root_ca`
+    /// builds its store: the CA is for the S3 endpoint.
+    #[test]
+    fn a_file_location_beside_a_root_ca_builds_its_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let ca = crate::test_servers::TestCa::new("ca").write(dir.path());
+        let (source, _rt) = source_over(&format!(
+            "url: \"s3://b/data/\"\nstore:\n  region: \"us-east-1\"\ntls:\n  root_ca: \"{}\"\n",
+            ca.display()
+        ));
+        let jobs = dir.path().join("jobs");
+        std::fs::create_dir_all(&jobs).unwrap();
+        let location = source
+            .parse_location(&format!("file://{}/a/", jobs.display()))
+            .unwrap();
+        if let Err(err) = source.location_store(&location) {
+            panic!("{err}");
+        }
     }
 
     /// Pins that `Debug` redacts the source URL's fragment, which validation

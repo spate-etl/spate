@@ -1186,6 +1186,116 @@ async fn hidden_engine_full_on_another_engine_names_the_engine() {
     );
 }
 
+/// The refusal of a one-shard check on `prod` against a table whose engine
+/// and definition are `engine` and `engine_full`.
+async fn check_refusal(engine: &str, engine_full: &str) -> String {
+    let mock = Mock::new();
+    let builder = checked_builder(&mock, &[1], CHECK_ON_ID);
+    mock.add(handlers::provide::<ClusterRow>(vec![cluster_row(
+        1, 1, "ch-0",
+    )]));
+    mock.add(handlers::provide::<EngineRow>(vec![engine_row(
+        engine,
+        engine_full,
+    )]));
+    let err = connect(builder).await.unwrap_err();
+    assert_eq!(err.kind(), ConnectErrorKind::Refused, "{err}");
+    err.to_string()
+}
+
+/// Pins that each refusal of the distributed check quotes the table's
+/// engine, its definition and what is parsed from it cut to
+/// `REPLY_TEXT_MAX_CHARS` characters, since the server sent them.
+#[tokio::test]
+async fn distributed_check_refusals_cut_long_server_text() {
+    use spate_core::error::{REPLY_TEXT_MAX_CHARS, cut_to};
+    let cut = |v: &str| cut_to(v, REPLY_TEXT_MAX_CHARS);
+    let long = |c: &str| c.repeat(600);
+
+    let engine = long("E");
+    let msg = check_refusal(&engine, "x").await;
+    assert!(
+        msg.contains(&format!("its engine is {}, not Distributed", cut(&engine))),
+        "{msg}"
+    );
+
+    let unparsed = format!("Distributed({}", long("u"));
+    let msg = check_refusal("Distributed", &unparsed).await;
+    assert!(
+        msg.ends_with(&format!("raw engine_full: {}", cut(&unparsed))),
+        "{msg}"
+    );
+
+    let unsharded = format!(
+        "Distributed('prod', 'db', 'orders') SETTINGS note = '{}'",
+        long("s")
+    );
+    let msg = check_refusal("Distributed", &unsharded).await;
+    assert!(
+        msg.ends_with(&format!("Raw engine_full: {}", cut(&unsharded))),
+        "{msg}"
+    );
+
+    let cluster = long("c");
+    let msg = check_refusal(
+        "Distributed",
+        &format!("Distributed('{cluster}', 'db', 'orders', xxHash64(id))"),
+    )
+    .await;
+    assert!(
+        msg.contains(&format!("defined over cluster `{}`", cut(&cluster))),
+        "{msg}"
+    );
+
+    let expr = format!("concat(id,'{}')", long("z"));
+    let full = format!("Distributed('prod', 'db', 'orders', {expr})");
+    let msg = check_refusal("Distributed", &full).await;
+    assert!(
+        msg.contains(&format!("DDL (normalized):      {}\n", cut(&expr))),
+        "{msg}"
+    );
+    assert!(
+        msg.ends_with(&format!("raw engine_full:       {}", cut(&full))),
+        "{msg}"
+    );
+}
+
+/// Pins that the check compares the whole sharding expression and cluster:
+/// each past `REPLY_TEXT_MAX_CHARS` characters, matching the config, passes.
+#[tokio::test]
+async fn distributed_check_compares_long_values_whole() {
+    let long = "z".repeat(600);
+    let expr = format!("concat(id,'{long}')");
+    let cluster = "c".repeat(600);
+    for (check, full) in [
+        (
+            format!(
+                "distributed_check: {{ cluster: prod, table: orders_dist, sharding_expr: \"{expr}\" }}"
+            ),
+            format!("Distributed('prod', 'db', 'orders', {expr})"),
+        ),
+        (
+            format!(
+                "distributed_check: {{ cluster: {cluster}, table: orders_dist, sharding_key: id }}"
+            ),
+            format!("Distributed('{cluster}', 'db', 'orders', xxHash64(id))"),
+        ),
+    ] {
+        let mock = Mock::new();
+        let builder = checked_builder(&mock, &[1], &check);
+        mock.add(handlers::provide::<ClusterRow>(vec![cluster_row(
+            1, 1, "ch-0",
+        )]));
+        mock.add(handlers::provide::<EngineRow>(vec![engine_row(
+            "Distributed",
+            &full,
+        )]));
+        connect(builder)
+            .await
+            .unwrap_or_else(|e| panic!("{check}: {e}"));
+    }
+}
+
 /// A credential in the `distributed_check` endpoint URL never reaches the
 /// check's mismatch or fetch errors. Regression for #754.
 #[tokio::test]

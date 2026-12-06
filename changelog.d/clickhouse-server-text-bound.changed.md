@@ -1,0 +1,3 @@
+**ClickHouse sink startup messages cut the names and definitions the server reports** (`spate-clickhouse`)
+
+The schema refusals show each column's name and default kind from `system.columns` cut to 256 characters, with `…` where they were cut. The startup warning for a table column the row does not declare shows its name the same way. The `distributed_check` refusals show the table's engine, its definition, and the cluster and sharding expression read from it cut to 512 characters. The checks still compare the whole values. In previous versions these messages quoted the values whole, however long the server reported them.

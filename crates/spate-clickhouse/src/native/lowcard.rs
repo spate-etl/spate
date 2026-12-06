@@ -63,7 +63,7 @@ impl LowCard {
                 return Err(format!(
                     "LowCardinality({}) — only LowCardinality(String) \
                      and LowCardinality(Nullable(String)) are supported",
-                    crate::schema::shown_type(&format!("{other:?}"))
+                    spate_core::error::cut_to(&format!("{other:?}"), crate::schema::SHOWN_TYPE)
                 ));
             }
         };

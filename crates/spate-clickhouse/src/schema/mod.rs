@@ -36,7 +36,7 @@ use bytes::{Bytes, BytesMut};
 pub(crate) use probe::Wire;
 use probe::{FieldShape, Shape, compatible};
 use serde::{Deserialize, Serialize};
-use spate_core::error::SinkError;
+use spate_core::error::{SinkError, cut_to};
 use std::fmt::Write as _;
 use std::sync::Arc;
 use typeparse::ChType;
@@ -221,28 +221,22 @@ async fn fetch_columns(
 fn table_column_list(cols: &[ColumnRow]) -> String {
     cols.iter()
         .map(|c| {
-            let ty = shown_type(&c.type_);
+            let name = cut_to(&c.name, SHOWN_TYPE);
+            let ty = cut_to(&c.type_, SHOWN_TYPE);
             if c.default_kind.is_empty() {
-                format!("{} {ty}", c.name)
+                format!("{name} {ty}")
             } else {
-                format!("{} {ty} {}", c.name, c.default_kind)
+                format!("{name} {ty} {}", cut_to(&c.default_kind, SHOWN_TYPE))
             }
         })
         .collect::<Vec<_>>()
         .join(", ")
 }
 
-/// The characters of a column type an error shows before it is cut.
+/// The characters of a column's name, type or default kind from
+/// `system.columns` that a message shows before it cuts the value with `…`.
+/// The server sets no limit on their length.
 pub(crate) const SHOWN_TYPE: usize = 256;
-
-/// A column type as an error shows it, cut after [`SHOWN_TYPE`] characters
-/// and ending in `…` where cut, since a type the server sent has no length
-/// limit of its own.
-pub(crate) fn shown_type(ty: &str) -> String {
-    let mut shown = ty.to_owned();
-    spate_core::error::cut_text(&mut shown, 0, SHOWN_TYPE);
-    shown
-}
 
 /// If a declared column's type is an `AggregateFunction(...)`, return an
 /// actionable error explaining the correct ingestion path.
@@ -269,7 +263,7 @@ fn aggregate_function_remedy(col: &str, type_: &str) -> Option<String> {
          table and let a `MATERIALIZED VIEW` compute the states \
          (minState/maxState/sumMapState/...) into this table. Client-side \
          aggregate-state serialization is not supported.",
-        shown_type(type_)
+        cut_to(type_, SHOWN_TYPE)
     ))
 }
 
@@ -341,7 +335,7 @@ pub(crate) async fn validate(
                     findings.push(format!(
                         "declared column `{col}` has type `{}`, which the Native format \
                          does not support",
-                        shown_type(&c.type_)
+                        cut_to(&c.type_, SHOWN_TYPE)
                     ));
                 }
             }
@@ -351,8 +345,8 @@ pub(crate) async fn validate(
         if !check.columns.contains(&c.name.as_str()) && c.default_kind.is_empty() {
             tracing::warn!(
                 table = %check.display_table(),
-                column = %c.name,
-                r#type = %shown_type(&c.type_),
+                column = %cut_to(&c.name, SHOWN_TYPE),
+                r#type = %cut_to(&c.type_, SHOWN_TYPE),
                 "table column is not in the declared insert columns and has no DEFAULT; \
                  the server will fill type-default values"
             );
@@ -433,7 +427,7 @@ pub(crate) fn check_first_record(
                 "position {i}: struct field `{}` ({}) is not compatible with `{col}` {}",
                 field.name,
                 shape_desc(&field.shape),
-                shown_type(ty_str),
+                cut_to(ty_str, SHOWN_TYPE),
             ));
         }
     }
@@ -572,6 +566,136 @@ mod tests {
             err.contains("struct field `amount` (i64) is not compatible with `amount` DateTime"),
             "{err}"
         );
+    }
+
+    /// Pins that a type mismatch quotes the column's type cut to
+    /// [`SHOWN_TYPE`] characters, since the server sent it.
+    #[test]
+    fn a_type_mismatch_quotes_a_long_type_cut() {
+        // An i64 field is not a DateTime, whatever its zone.
+        let long = format!("DateTime('{}')", "T".repeat(400));
+        let s = schema(&[("id", "UInt64"), ("amount", &long), ("name", "String")]);
+        let err = mismatch(&s);
+        assert!(
+            err.contains(&format!(
+                "is not compatible with `amount` {}\n",
+                cut_to(&long, SHOWN_TYPE)
+            )),
+            "{err}"
+        );
+    }
+
+    /// Pins the column list a refusal prints: each name, type and default
+    /// kind is cut to [`SHOWN_TYPE`] characters, counted as characters, and a
+    /// value of exactly that length is whole.
+    #[test]
+    fn the_column_list_cuts_each_value_past_the_bound() {
+        let exact = "N".repeat(SHOWN_TYPE);
+        let wide = "é".repeat(SHOWN_TYPE + 1);
+        let (name, ty, kind) = ("M".repeat(400), "T".repeat(400), "K".repeat(400));
+        let row = |name: &str, type_: &str, default_kind: &str| ColumnRow {
+            name: name.to_owned(),
+            type_: type_.to_owned(),
+            default_kind: default_kind.to_owned(),
+        };
+        let cols = [
+            row(&exact, "UInt64", ""),
+            row(&wide, "UInt64", ""),
+            row(&name, &ty, &kind),
+        ];
+        let cut = |v: &str| cut_to(v, SHOWN_TYPE);
+        assert_eq!(
+            table_column_list(&cols),
+            format!(
+                "{exact} UInt64, {} UInt64, {} {} {}",
+                cut(&wide),
+                cut(&name),
+                cut(&ty),
+                cut(&kind)
+            )
+        );
+        assert_eq!(cut(&wide), format!("{}…", "é".repeat(SHOWN_TYPE)));
+    }
+
+    /// Runs `validate` for `columns` against a mock replica that answers
+    /// `system.columns` with `rows`, and returns its outcome and the WARN
+    /// lines it logged.
+    fn validate_against(
+        columns: &'static [&'static str],
+        rows: Vec<ColumnRow>,
+    ) -> (Result<(), String>, Vec<String>) {
+        use clickhouse::test::{Mock, handlers};
+        let io = crate::test_startup::runtime();
+        let _in = io.enter();
+        let mock = Mock::new();
+        mock.add(handlers::provide(rows));
+        let endpoint = ClickHouseEndpoint::new(
+            clickhouse::Client::default().with_url(mock.url()),
+            mock.url().to_owned(),
+        );
+        let check = SchemaCheck {
+            wire: Wire::RowBinary,
+            database: None,
+            table: "t".into(),
+            columns,
+        };
+        let mut outcome = None;
+        let lines = spate_test::capture_logs(tracing::Level::WARN, || {
+            let validated = io.block_on(validate(
+                &check,
+                &[vec![endpoint]],
+                &StartupBound::new(None),
+            ));
+            outcome = Some(validated.map(drop).map_err(|e| e.error.to_string()));
+        });
+        (outcome.expect("validate ran"), lines)
+    }
+
+    /// The value of `field` in a logged line, up to the next space.
+    fn field_of<'l>(line: &'l str, field: &str) -> &'l str {
+        let marker = format!(" {field}=");
+        let start = line.find(&marker).unwrap_or_else(|| panic!("{line}")) + marker.len();
+        let len = line[start..].find(' ').unwrap_or(line.len() - start);
+        &line[start..start + len]
+    }
+
+    fn column(name: &str, type_: &str) -> ColumnRow {
+        ColumnRow {
+            name: name.to_owned(),
+            type_: type_.to_owned(),
+            default_kind: String::new(),
+        }
+    }
+
+    /// Pins the warning for a table column the row does not declare: its
+    /// name and type are cut to [`SHOWN_TYPE`] characters, since the server
+    /// sent them.
+    #[test]
+    fn the_undeclared_column_warning_cuts_a_long_name_and_type() {
+        let (name, ty) = ("N".repeat(400), "T".repeat(400));
+        let (outcome, lines) =
+            validate_against(&["id"], vec![column("id", "UInt64"), column(&name, &ty)]);
+        outcome.unwrap();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        for (field, value) in [("column", &name), ("type", &ty)] {
+            assert_eq!(
+                field_of(&lines[0], field),
+                cut_to(value, SHOWN_TYPE),
+                "{field}"
+            );
+        }
+    }
+
+    /// Pins that the checks compare a column's whole name: a declared name
+    /// past [`SHOWN_TYPE`] characters that the table has passes, with no
+    /// finding and no warning.
+    #[test]
+    fn a_long_declared_name_the_table_has_passes() {
+        let name: &'static str = Box::leak("N".repeat(400).into_boxed_str());
+        let columns: &'static [&'static str] = Box::leak(vec![name].into_boxed_slice());
+        let (outcome, lines) = validate_against(columns, vec![column(name, "UInt64")]);
+        outcome.unwrap();
+        assert!(lines.is_empty(), "{lines:?}");
     }
 
     /// The header names each column and its type, in struct order, each

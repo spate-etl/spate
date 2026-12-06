@@ -197,7 +197,7 @@ impl ColumnWriter {
             "Ring" | "LineString" => Self::array(Self::point()),
             "Polygon" | "MultiLineString" => Self::array(Self::array(Self::point())),
             "MultiPolygon" => Self::array(Self::array(Self::array(Self::point()))),
-            other => return Err(crate::schema::shown_type(other)),
+            other => return Err(spate_core::error::cut_to(other, crate::schema::SHOWN_TYPE)),
         })
     }
 
@@ -224,7 +224,7 @@ impl ColumnWriter {
     }
 
     fn unsupported(ty: &ChType) -> String {
-        crate::schema::shown_type(&format!("{ty:?}"))
+        spate_core::error::cut_to(&format!("{ty:?}"), crate::schema::SHOWN_TYPE)
     }
 
     /// Fold one record's value into this column's buffers.

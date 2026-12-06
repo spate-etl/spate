@@ -17,6 +17,7 @@
 use crate::http::{Classed, StartupBound};
 use crate::writer::ClickHouseEndpoint;
 use serde::Deserialize;
+use spate_core::error::{REPLY_TEXT_MAX_CHARS, cut_to};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -255,7 +256,7 @@ impl DistributedCheck {
             return Err(self.mismatch(format!(
                 "table {} exists but its engine is {}, not Distributed",
                 self.display_table(),
-                row.engine
+                cut_to(&row.engine, REPLY_TEXT_MAX_CHARS)
             )));
         }
         // From 26.11, ClickHouse lists the row to any grant on the table but
@@ -274,7 +275,7 @@ impl DistributedCheck {
                 "could not parse the Distributed engine arguments of {}; raw \
                  engine_full: {}",
                 self.display_table(),
-                row.engine_full
+                cut_to(&row.engine_full, REPLY_TEXT_MAX_CHARS)
             )));
         };
         if args.len() < 4 {
@@ -282,15 +283,16 @@ impl DistributedCheck {
                 "the Distributed table {} declares no sharding key (inserts through it \
                  spray randomly); shard pruning requires one. Raw engine_full: {}",
                 self.display_table(),
-                row.engine_full
+                cut_to(&row.engine_full, REPLY_TEXT_MAX_CHARS)
             )));
         }
         let ddl_cluster = unquote(&args[0]);
         if ddl_cluster != self.cluster {
             return Err(self.mismatch(format!(
-                "the Distributed table {} is defined over cluster `{ddl_cluster}`, but \
-                 the check is configured for cluster `{}`",
+                "the Distributed table {} is defined over cluster `{}`, but the check is \
+                 configured for cluster `{}`",
                 self.display_table(),
+                cut_to(&ddl_cluster, REPLY_TEXT_MAX_CHARS),
                 self.cluster
             )));
         }
@@ -300,12 +302,13 @@ impl DistributedCheck {
             let _ = write!(
                 msg,
                 "the sharding expression of {} does not match the sink config:\n  \
-                 DDL (normalized):      {ddl_expr}\n  \
+                 DDL (normalized):      {}\n  \
                  expected (normalized): {}\n  \
                  raw engine_full:       {}",
                 self.display_table(),
+                cut_to(&ddl_expr, REPLY_TEXT_MAX_CHARS),
                 self.expected_expr,
-                row.engine_full
+                cut_to(&row.engine_full, REPLY_TEXT_MAX_CHARS)
             );
             return Err(self.mismatch(msg));
         }

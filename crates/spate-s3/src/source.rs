@@ -32,7 +32,7 @@ use spate_core::record::PartitionId;
 use spate_core::source::{LaneId, Source, SourceCtx, SourceEvent, SourceMetricsCtx};
 use spate_core::task::{self, TaskHandle};
 use spate_core::tls::SystemRoots;
-use spate_object_store::s3::{flag_set, layered, option_key};
+use spate_object_store::s3::{ENDPOINT_KEYS, flag_set, layered, option_key};
 use spate_object_store::{BuiltStore, StoreSpec, UnaddressableKeys};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -516,7 +516,7 @@ impl S3Source {
         }
         let options = layered(&self.config.store, USER_AGENT);
         let virtual_hosted = flag_set(&options, AmazonS3ConfigKey::VirtualHostedStyleRequest);
-        let endpoint = [AmazonS3ConfigKey::Endpoint, AmazonS3ConfigKey::S3Endpoint]
+        let endpoint = ENDPOINT_KEYS
             .iter()
             .any(|key| options.get_config_value(key).is_some());
         // An `https://` source URL names its store by host, and an `s3://`

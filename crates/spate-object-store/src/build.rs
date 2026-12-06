@@ -55,7 +55,6 @@ impl std::fmt::Debug for StoreSpec<'_> {
 }
 
 /// What [`build`] returns.
-#[derive(Debug)]
 pub struct BuiltStore {
     /// The store.
     pub store: Box<dyn ObjectStore>,
@@ -69,6 +68,20 @@ pub struct BuiltStore {
     /// Whether `object_store` lists after an offset with `start-after`,
     /// which a lister needs to resume from its checkpoint.
     pub resumable: bool,
+}
+
+// The client's own `Debug` prints its options whole, a `proxy_url` password
+// included, so the store shows as its `Display`.
+impl std::fmt::Debug for BuiltStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BuiltStore")
+            .field("store", &format_args!("{}", self.store))
+            .field("prefix", &self.prefix)
+            .field("unaddressable", &self.unaddressable)
+            .field("bucket", &self.bucket)
+            .field("resumable", &self.resumable)
+            .finish()
+    }
 }
 
 /// Build the store `spec` names, with its client verifying TLS against the

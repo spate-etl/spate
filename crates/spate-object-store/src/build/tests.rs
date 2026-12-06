@@ -214,3 +214,28 @@ fn a_spec_debug_shows_no_secret() {
     assert!(!shown.contains("hunter2"), "{shown}");
     assert!(shown.contains("secret_access_key"), "{shown}");
 }
+
+/// A built store's `Debug` shows no credential, the password in a
+/// `proxy_url` included.
+#[test]
+fn a_built_store_debug_shows_no_secret() {
+    let url = Url::parse("s3://b/data/").unwrap();
+    let options = map(&[
+        ("proxy_url", "http://user:hunter2@127.0.0.1:3128"),
+        ("access_key_id", "AKIDTEST"),
+        ("secret_access_key", "hunter3"),
+        ("token", "hunter4"),
+    ]);
+    let shown = format!("{:?}", build_at(&url, &options).unwrap());
+    for secret in ["hunter2", "hunter3", "hunter4"] {
+        assert!(
+            !shown.contains(secret),
+            "a credential is in the Debug output"
+        );
+    }
+    assert!(
+        shown.contains("BuiltStore { store: AmazonS3(b)"),
+        "{}",
+        shown.len()
+    );
+}

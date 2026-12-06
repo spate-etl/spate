@@ -8,7 +8,6 @@
 
 use bytesize::ByteSize;
 use object_store::ObjectStoreScheme;
-use object_store::aws::AmazonS3ConfigKey;
 use object_store::path::Path;
 use serde::{Deserialize, Serialize};
 use spate_core::config::{ComponentConfig, ConfigError, Denylist, SectionPath, redact};
@@ -18,7 +17,7 @@ use std::collections::BTreeMap;
 use url::Url;
 
 use crate::location::{BAD_PREFIX, STORE_URL, offline_store};
-use spate_object_store::s3::{endpoint, option_key};
+use spate_object_store::s3::{ENDPOINT_KEYS, endpoint, option_key};
 
 /// The source's component type, and the key its section sits under.
 pub(crate) const COMPONENT_TYPE: &str = "s3";
@@ -220,10 +219,7 @@ impl S3SourceConfig {
         // The request URIs `object_store` quotes in its errors start with the
         // endpoint.
         for (key, value) in &self.store {
-            if matches!(
-                option_key(key),
-                Some(AmazonS3ConfigKey::Endpoint | AmazonS3ConfigKey::S3Endpoint)
-            ) {
+            if option_key(key).is_some_and(|k| ENDPOINT_KEYS.contains(&k)) {
                 STORE_URL
                     .check(value)
                     .map_err(|e| at.invalid(&format!("store.\"{key}\""), e.to_string()))?;

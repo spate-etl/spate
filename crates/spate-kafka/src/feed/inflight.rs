@@ -211,6 +211,12 @@ impl Tracker {
         Some(Receipt(receipt))
     }
 
+    /// The last receipt minted. Every delivery that holds a receipt at or
+    /// below it was delivered before this call.
+    pub(crate) fn last_receipt(&self) -> Receipt {
+        Receipt(self.next_receipt)
+    }
+
     /// Whether `position` was delivered under its partition's current
     /// assignment.
     pub(crate) fn current(&self, position: &Position) -> bool {

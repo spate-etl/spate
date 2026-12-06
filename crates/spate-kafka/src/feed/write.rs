@@ -277,7 +277,7 @@ impl Write {
 
     /// The resend schedule of a write the feed sends again; `None` for a
     /// publish, whose failure goes to its publisher, and for a fence, which
-    /// the gate's next stalled pass writes again.
+    /// the gate writes again while the follower stays stalled.
     pub(crate) fn backoff_mut(&mut self) -> Option<&mut Backoff> {
         match self {
             Write::Publish { .. } | Write::Fence { .. } => None,

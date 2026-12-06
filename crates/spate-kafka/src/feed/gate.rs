@@ -11,10 +11,23 @@
 //! attempt partition's watermark read fails, that the pass reaches its
 //! bound before reading, or that the follower has not caught up on by the
 //! bound, goes back to the gate, and the rest of the pass goes on without
-//! it; the gate then waits one step before its next pass. A delivery put
-//! back counts against the reader's buffer, so an attempt partition the
-//! follower stays behind on pauses every work partition once its
-//! deliveries fill that buffer. Once that buffer is full, the gate parks
+//! it; the gate then waits one step before its next pass.
+//!
+//! A partition the follower has not caught up on by the bound keeps the
+//! watermarks that pass read, and the receipt of the last delivery before
+//! the read. Later passes do not wait for it: they admit its deliveries up
+//! to that receipt once the follower reaches the kept mark, and the other
+//! partitions' deliveries in the meantime. A mark does not
+//! move while the follower chases it, so a follower behind on a busy
+//! partition still reaches it. Once it does, or once no delivery it covers
+//! is left, the pass reads the partition again for the newer deliveries.
+//! Every `delivery_timeout` the gate reads a lagging partition again: it
+//! warns, writes another fence if the follower is stalled, and reads the
+//! partition fresh if its high watermark fell below the kept one.
+//!
+//! A delivery put back counts against the reader's buffer, so an attempt
+//! partition the follower stays behind on pauses every work partition once
+//! its deliveries fill that buffer. Once that buffer is full, the gate parks
 //! the deliveries of each partition whose read failed: it drops their
 //! bodies and keeps their receipts, so their offsets stay unfinished, up to
 //! [`PARKED_CAPACITY`](super::park::PARKED_CAPACITY). Every later pass
@@ -27,8 +40,12 @@
 //! When the follower stays on the same offset below a partition's high
 //! watermark for a step at any point in the wait, the pass writes a fence to
 //! that partition, once, and keeps waiting for the watermark it read. A
-//! broker can remove a partition's last records and keep its watermark, and
-//! the follower reads past the end only once the fence lands there.
+//! lagging partition is fenced the same way across passes: once more after
+//! it starts lagging, after each read every `delivery_timeout`, and after
+//! each move to a newer mark, so a fence whose write failed is written
+//! again. A broker can remove a
+//! partition's last records and keep its watermark, and the follower reads
+//! past the end only once the fence lands there.
 
 use super::attempt::{self, Lister, partition_of};
 use super::events::Cause;
@@ -39,11 +56,11 @@ use rdkafka::consumer::Consumer as _;
 use rdkafka::error::{KafkaError, KafkaResult};
 use spate_core::clock::Stopwatch;
 use spate_core::error::ErrorClass;
-use spate_core::feed::{FeedError, FeedErrorKind};
+use spate_core::feed::{FeedError, FeedErrorKind, Receipt};
 use spate_core::task::{ThreadHandle, spawn_thread};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// The bound on each of the gate's waits and watermark requests.
@@ -59,16 +76,47 @@ pub(crate) struct Gate {
     step: Duration,
     /// The bound on each watermark request.
     request: Duration,
-    /// The bound on a pass, from the moment it takes its deliveries. A pass
-    /// can run up to two steps past it.
+    /// The bound on a pass's wait for the follower, from the moment it takes
+    /// its deliveries. The wait can run up to two steps past it. The reads
+    /// of lagging partitions, up to three requests each, run outside it.
     delivery_timeout: Duration,
+    /// The attempt partitions the follower is behind on, with the marks
+    /// their deliveries wait for. Only the gate thread takes it, and a pass
+    /// holds it out of the lock while it runs.
+    lags: Mutex<BTreeMap<i32, Lag>>,
 }
 
-/// Where the follower stood on a partition a pass waits for, and since when.
+/// Where the follower stood on a partition the gate waits for, and since
+/// when.
+#[derive(Clone, Copy)]
 struct Stall {
     at: Option<i64>,
     since: Instant,
     fenced: bool,
+}
+
+/// An attempt partition the follower had not caught up on by a pass's
+/// bound, and the mark its deliveries wait for.
+struct Lag {
+    lwm: i64,
+    hwm: i64,
+    /// The last receipt minted before the mark was read: a delivery at or
+    /// below it was delivered before the read.
+    covers: Receipt,
+    stall: Stall,
+    /// When the partition was last read every `delivery_timeout`, or began
+    /// to lag.
+    checked: Instant,
+}
+
+/// How a pass holds back the deliveries of a lagging partition, which go
+/// back to the gate with no warning.
+#[derive(Clone, Copy)]
+enum Hold {
+    /// Every delivery of the partition.
+    All,
+    /// Each delivery with a receipt above this one.
+    Above(Receipt),
 }
 
 /// Why a pass ended without admitting what it took.
@@ -96,12 +144,27 @@ enum Read {
 struct Unread {
     partitions: Vec<i32>,
     reasons: Vec<String>,
-    /// The partitions of `partitions` whose watermark read failed, as
-    /// opposed to the pass reaching its bound before it read them or the
-    /// follower not catching up on them.
+    /// The partitions whose watermark read failed, as opposed to the pass
+    /// reaching its bound before it read them or the follower not catching
+    /// up on them. A lagging partition read again for its newer deliveries
+    /// can be here and not in `partitions`.
     failed: Vec<i32>,
     /// The partitions whose watermarks the pass read.
     read: Vec<i32>,
+    /// The lagging partitions whose deliveries go back with no warning.
+    hold: BTreeMap<i32, Hold>,
+}
+
+impl Unread {
+    /// Whether the pass holds back the delivery of `partition` with
+    /// `receipt` for a lag.
+    fn holds(&self, partition: i32, receipt: Receipt) -> bool {
+        match self.hold.get(&partition) {
+            Some(Hold::All) => true,
+            Some(Hold::Above(covers)) => receipt > *covers,
+            None => false,
+        }
+    }
 }
 
 impl Gate {
@@ -118,7 +181,43 @@ impl Gate {
             step: GATE_STEP,
             request: GATE_STEP,
             delivery_timeout,
+            lags: Mutex::default(),
         }
+    }
+
+    /// The lagging partitions, for a pass to take out and put back.
+    fn lags(&self) -> MutexGuard<'_, BTreeMap<i32, Lag>> {
+        self.lags.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Keep `(lwm, hwm)` as the mark attempt `partition` waits for, as a
+    /// pass does when the follower is behind it, covering every delivery so
+    /// far.
+    #[cfg(test)]
+    pub(crate) fn keep_mark(&self, partition: i32, lwm: i64, hwm: i64) {
+        let covers = self.core.lock().tracker.last_receipt();
+        let now = self.core.clock().now();
+        let at = attempt::lock(&self.core.ledger).read_to(partition);
+        self.lags().insert(
+            partition,
+            Lag {
+                lwm,
+                hwm,
+                covers,
+                stall: Stall {
+                    at,
+                    since: now,
+                    fenced: false,
+                },
+                checked: now,
+            },
+        );
+    }
+
+    /// The attempt partitions the gate keeps a mark for.
+    #[cfg(test)]
+    pub(crate) fn lagging(&self) -> Vec<i32> {
+        self.lags().keys().copied().collect()
     }
 
     /// The gate with `step` as the bound on each wait and watermark request.
@@ -163,9 +262,11 @@ impl Gate {
     /// bound before reading, or that the follower had not caught up on by
     /// the bound, go back for the next pass, which starts after one step,
     /// and count against the reader's buffer while they wait, unless the
-    /// buffer is full and their read failed, which parks them. Then the pass
-    /// reads each attempt partition with parked units that are not due yet,
-    /// outside the bound on its own deliveries.
+    /// buffer is full and their read failed, which parks them. The
+    /// deliveries of a lagging partition that its kept mark does not yet
+    /// admit go back the same way, with no warning. Then the pass reads each
+    /// attempt partition with parked units that are not due yet, outside
+    /// the bound on its own deliveries.
     pub(crate) fn pass(&self) {
         // The lister carries a `group.id`, so librdkafka queues its log lines
         // and errors where only a poll drains them. It is never assigned, so
@@ -178,22 +279,34 @@ impl Gate {
         let mut read = Vec::new();
         if !entries.is_empty() {
             let started = self.core.clock().now();
-            match self.catch_up(&entries, started) {
-                Ok(unread) if unread.partitions.is_empty() => {
-                    self.admit(entries);
-                    read = unread.read;
-                }
+            // Taken before any watermark read of the pass.
+            let covers = self.core.lock().tracker.last_receipt();
+            let mut lags = std::mem::take(&mut *self.lags());
+            let caught = self.catch_up(&entries, started, covers, &mut lags);
+            *self.lags() = lags;
+            match caught {
                 Ok(unread) => {
-                    let (back, taken): (Vec<Gating>, Vec<Gating>) = entries
+                    let (back, kept): (Vec<Gating>, Vec<Gating>) = entries
                         .into_iter()
                         .partition(|e| unread.partitions.contains(&self.partition(e)));
-                    self.put_back(back, Halt::Behind(unread.reasons.join("; ")));
+                    let (held, taken): (Vec<Gating>, Vec<Gating>) = kept
+                        .into_iter()
+                        .partition(|e| unread.holds(self.partition(e), e.receipt));
+                    if !back.is_empty() || !held.is_empty() {
+                        rest = Some(!unread.failed.is_empty());
+                    }
+                    if !back.is_empty() {
+                        self.put_back(back, Halt::Behind(unread.reasons.join("; ")));
+                    }
+                    if !held.is_empty() {
+                        self.restore(held);
+                    }
                     self.park(&unread.failed);
                     self.admit(taken);
-                    rest = Some(!unread.failed.is_empty());
                     read = unread.read;
                 }
                 Err(halt) => {
+                    self.lags().clear();
                     self.put_back(entries, halt);
                     return;
                 }
@@ -381,18 +494,34 @@ impl Gate {
 
     /// Wait until the ledger holds every record written to the attempt
     /// partitions of `entries` before the pass's watermark reads, waiting on
-    /// every partition against the one bound. Returns each partition whose
-    /// watermark read failed in a way retrying can fix, that the pass
-    /// reached its bound before reading, or that the follower had not
-    /// caught up on by the bound, with the reasons; the others are caught
-    /// up.
-    fn catch_up(&self, entries: &[Gating], started: Instant) -> Result<Unread, Halt> {
+    /// every partition against the one bound. A partition in `lags` is
+    /// neither read nor waited for: the pass judges its deliveries against
+    /// its kept mark once the wait ends. A partition the follower has not
+    /// caught up on by the bound joins `lags`, with a mark that covers the
+    /// deliveries up to `covers`. Returns each partition whose watermark read
+    /// failed in a way retrying can fix, that the pass reached its bound
+    /// before reading, or that the follower had not caught up on by the
+    /// bound, with the reasons, and the deliveries the lags hold back; the
+    /// others are caught up.
+    fn catch_up(
+        &self,
+        entries: &[Gating],
+        started: Instant,
+        covers: Receipt,
+        lags: &mut BTreeMap<i32, Lag>,
+    ) -> Result<Unread, Halt> {
         let partitions: BTreeSet<i32> = entries.iter().map(|e| self.partition(e)).collect();
+        // A lag with no delivery at the gate holds nothing back.
+        lags.retain(|p, _| partitions.contains(p));
         let mut marks = Vec::with_capacity(partitions.len());
         let mut unread = Unread::default();
         let mut late = Vec::new();
+        let left = self.recheck(lags, &mut marks, &mut unread, &mut late)?;
         let mut slowest: Option<(i32, Duration)> = None;
-        for partition in partitions {
+        for &partition in &partitions {
+            if lags.contains_key(&partition) || left.contains(&partition) {
+                continue;
+            }
             let begun = Stopwatch::start(&**self.core.clock());
             match self.read(started, partition)? {
                 Read::Marks(lwm, hwm) => {
@@ -424,19 +553,25 @@ impl Gate {
             unread.partitions.extend(late);
             unread.reasons.push(reason);
         }
+        // The partitions read fresh come first in `marks`, then the kept
+        // marks in the order of `lags`.
+        let fresh = marks.len();
+        marks.extend(lags.iter().map(|(&p, lag)| (p, lag.lwm, lag.hwm)));
         let waited_from = self.core.clock().now();
         let mut stalls: Vec<Stall> = {
             let ledger = attempt::lock(&self.core.ledger);
-            marks
+            marks[..fresh]
                 .iter()
                 .map(|&(p, _, _)| Stall {
                     at: ledger.read_to(p),
                     since: waited_from,
                     fenced: false,
                 })
+                .chain(lags.values().map(|lag| lag.stall))
                 .collect()
         };
-        let mut waiting = marks.clone();
+        let mut waiting = marks[..fresh].to_vec();
+        let mut behind = Vec::new();
         loop {
             {
                 let ledger = attempt::lock(&self.core.ledger);
@@ -469,6 +604,7 @@ impl Gate {
                         read_to.join(", ")
                     ));
                     unread.partitions.extend(partitions);
+                    behind = waiting;
                     break;
                 }
                 #[cfg(test)]
@@ -494,12 +630,209 @@ impl Gate {
                 self.fence(&marks, &mut stalls);
             }
         }
+        // A pass that waited on no fresh partition still watches the lags.
+        self.fence(&marks[fresh..], &mut stalls[fresh..]);
+        for (lag, stall) in lags.values_mut().zip(&stalls[fresh..]) {
+            lag.stall = *stall;
+        }
+        self.judge(entries, lags, &mut unread)?;
+        self.start_lags(&behind, covers, lags);
         Ok(unread)
+    }
+
+    /// Read again each partition of `lags` last read `delivery_timeout` ago
+    /// that the follower has not caught up on, outside the pass's bound. One whose high watermark is at or past its
+    /// kept mark keeps that mark and the larger low watermark, may be fenced
+    /// once more, and is warned about. One whose high watermark fell below it
+    /// leaves `lags` and is read fresh with the marks just read, into
+    /// `marks`. A failed or late read ends the lag the way a fresh one would
+    /// end a pass, into `unread` or `late`. Returns the partitions that left
+    /// `lags`.
+    fn recheck(
+        &self,
+        lags: &mut BTreeMap<i32, Lag>,
+        marks: &mut Vec<(i32, i64, i64)>,
+        unread: &mut Unread,
+        late: &mut Vec<i32>,
+    ) -> Result<BTreeSet<i32>, Halt> {
+        let now = self.core.clock().now();
+        let due: Vec<i32> = {
+            let ledger = attempt::lock(&self.core.ledger);
+            lags.iter()
+                .filter(|&(&p, lag)| {
+                    now.saturating_duration_since(lag.checked) >= self.delivery_timeout
+                        && !ledger.caught_up(p, lag.lwm, lag.hwm)
+                })
+                .map(|(&p, _)| p)
+                .collect()
+        };
+        let mut left = BTreeSet::new();
+        for partition in due {
+            let read = self.read(self.core.clock().now(), partition)?;
+            let Some(lag) = lags.get_mut(&partition) else {
+                continue;
+            };
+            match read {
+                Read::Marks(lwm, hwm) if hwm >= lag.hwm => {
+                    lag.lwm = lag.lwm.max(lwm);
+                    lag.stall.fenced = false;
+                    lag.checked = self.core.clock().now();
+                    unread.read.push(partition);
+                    let read_to = attempt::lock(&self.core.ledger).read_to(partition);
+                    tracing::warn!(
+                        partition,
+                        ?read_to,
+                        hwm = lag.hwm,
+                        "the attempt follower is still behind on `{}` partition {partition}; \
+                         its units wait at the gate until it reaches the high watermark",
+                        self.core.topics.attempt
+                    );
+                    continue;
+                }
+                Read::Marks(lwm, hwm) => {
+                    tracing::debug!(
+                        partition,
+                        hwm,
+                        kept = lag.hwm,
+                        "an attempt partition's high watermark fell below the one the gate \
+                         waits for; reading it fresh"
+                    );
+                    marks.push((partition, lwm, hwm));
+                    unread.read.push(partition);
+                }
+                Read::Failed(reason) => {
+                    unread.partitions.push(partition);
+                    unread.reasons.push(reason);
+                    unread.failed.push(partition);
+                }
+                Read::Late => late.push(partition),
+            }
+            lags.remove(&partition);
+            left.insert(partition);
+        }
+        Ok(left)
+    }
+
+    /// Judge each partition of `lags` against its kept mark, into `unread`.
+    /// While the follower is behind it, every delivery of the partition is
+    /// held back. Once the follower reaches it, or no delivery it covers is
+    /// left, the deliveries it covers are admitted, and the partition is
+    /// read again for the newer ones: they are admitted at once if the
+    /// follower has caught up on the new mark, wait on it if not, and wait
+    /// for a fresh read if the read fails.
+    fn judge(
+        &self,
+        entries: &[Gating],
+        lags: &mut BTreeMap<i32, Lag>,
+        unread: &mut Unread,
+    ) -> Result<(), Halt> {
+        let partitions: Vec<i32> = lags.keys().copied().collect();
+        for partition in partitions {
+            let Some(&Lag {
+                lwm, hwm, covers, ..
+            }) = lags.get(&partition)
+            else {
+                continue;
+            };
+            let mut covered = false;
+            let mut newer = 0;
+            for entry in entries.iter().filter(|e| self.partition(e) == partition) {
+                if entry.receipt <= covers {
+                    covered = true;
+                } else {
+                    newer += 1;
+                }
+            }
+            let caught = attempt::lock(&self.core.ledger).caught_up(partition, lwm, hwm);
+            if covered && !caught {
+                unread.hold.insert(partition, Hold::All);
+                continue;
+            }
+            if newer == 0 {
+                lags.remove(&partition);
+                continue;
+            }
+            // Taken before the read, as in `pass`.
+            let next = self.core.lock().tracker.last_receipt();
+            match self.read(self.core.clock().now(), partition)? {
+                Read::Marks(lwm, hwm) => {
+                    unread.read.push(partition);
+                    let (caught, at) = {
+                        let ledger = attempt::lock(&self.core.ledger);
+                        (
+                            ledger.caught_up(partition, lwm, hwm),
+                            ledger.read_to(partition),
+                        )
+                    };
+                    if caught {
+                        lags.remove(&partition);
+                        continue;
+                    }
+                    if let Some(lag) = lags.get_mut(&partition) {
+                        lag.lwm = lwm;
+                        lag.hwm = hwm;
+                        lag.covers = next;
+                        // Watched from here, as a pass that read the
+                        // partition fresh would.
+                        lag.stall = Stall {
+                            at,
+                            since: self.core.clock().now(),
+                            fenced: false,
+                        };
+                    }
+                }
+                Read::Failed(reason) => {
+                    warn_back(newer, &reason);
+                    unread.failed.push(partition);
+                    lags.remove(&partition);
+                }
+                Read::Late => {
+                    lags.remove(&partition);
+                }
+            }
+            unread.hold.insert(partition, Hold::Above(covers));
+        }
+        Ok(())
+    }
+
+    /// Keep the marks of `behind`, which the follower had not caught up on by
+    /// the pass's bound, in `lags`, each covering the deliveries up to
+    /// `covers`.
+    fn start_lags(
+        &self,
+        behind: &[(i32, i64, i64)],
+        covers: Receipt,
+        lags: &mut BTreeMap<i32, Lag>,
+    ) {
+        if behind.is_empty() {
+            return;
+        }
+        let now = self.core.clock().now();
+        let ledger = attempt::lock(&self.core.ledger);
+        for &(partition, lwm, hwm) in behind {
+            lags.insert(
+                partition,
+                Lag {
+                    lwm,
+                    hwm,
+                    covers,
+                    // A fence this pass wrote and lost is written again
+                    // after another step without moving.
+                    stall: Stall {
+                        at: ledger.read_to(partition),
+                        since: now,
+                        fenced: false,
+                    },
+                    checked: now,
+                },
+            );
+        }
     }
 
     /// Note where the follower stands on each partition of `marks`, and write
     /// a fence to each one it has stood on, below the high watermark, for a
-    /// step. A pass fences a partition once, and a stopping feed writes none.
+    /// step. A partition is fenced once until its stall's `fenced` is
+    /// cleared, and a stopping feed writes none.
     fn fence(&self, marks: &[(i32, i64, i64)], stalls: &mut [Stall]) {
         let now = self.core.clock().now();
         let stalled: Vec<(i32, Option<i64>, i64)> = {
@@ -657,11 +990,14 @@ impl Gate {
     /// was given up during the pass is dropped.
     fn put_back(&self, entries: Vec<Gating>, halt: Halt) {
         if let Halt::Behind(reason) = &halt {
-            tracing::warn!(
-                units = entries.len(),
-                "{reason}; the units wait at the gate and are tried again"
-            );
+            warn_back(entries.len(), reason);
         }
+        self.restore(entries);
+    }
+
+    /// [`put_back`](Self::put_back) with no warning, for the deliveries a
+    /// lag holds back.
+    fn restore(&self, entries: Vec<Gating>) {
         let mut st = self.core.lock();
         st.admitting = st.admitting.saturating_sub(entries.len());
         for entry in entries.into_iter().rev() {
@@ -679,6 +1015,14 @@ impl Gate {
             }
         }
     }
+}
+
+/// Warn that `units` deliveries go back to the gate, for `reason`.
+fn warn_back(units: usize, reason: &str) {
+    tracing::warn!(
+        units,
+        "{reason}; the units wait at the gate and are tried again"
+    );
 }
 
 /// The write that admits `entry`, taken by the gate: its attempt record

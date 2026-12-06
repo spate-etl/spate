@@ -78,7 +78,7 @@ key.
 | `retry_topic` | string | `required` | Where a unit failed below the attempt cap is written again. The group reads it beside the work topic. Must differ from `topic`. |
 | `dead_letter_topic` | string | `required` | Where a unit goes at the attempt cap, failed by its reader or moved unread, and a message that names no unit. A bounded job reads its end offsets, as [Ending a bounded job](#ending-a-bounded-job) describes. Must differ from `topic` and `retry_topic`. |
 | `attempt_topic` | string | `required` | The compacted topic each unit's attempt is recorded on before the unit is read (see [Topics](#topics)). Must differ from `topic`, `retry_topic` and `dead_letter_topic`. |
-| `delivery_timeout` | duration | `30s` | How long one write waits for its delivery report (librdkafka `message.timeout.ms`), and the bound on one pass of the gate, which can run up to 2 s past it. An attempt, tombstone, retry or dead-letter write that times out is sent again, and a publish that times out is reported to its caller as retryable. From `1ms` to about 24.8 days. |
+| `delivery_timeout` | duration | `30s` | How long one write waits for its delivery report (librdkafka `message.timeout.ms`), and the bound on how long one gate pass waits for the attempt follower, which can run up to 2 s past it. A pass reads a lagging attempt partition outside that bound. An attempt, tombstone, retry or dead-letter write that times out is sent again, and a publish that times out is reported to its caller as retryable. From `1ms` to about 24.8 days. |
 | `statistics_interval` | duration | `5s` | librdkafka's statistics interval for the feed's consumer and producer, feeding the feed's [client statistics](#client-statistics). The attempt follower and the refetch reader send no statistics. `0s` disables statistics and those families with it; the feed's other families stay. A non-zero value under `1ms` or above `24h` is refused. |
 | `rdkafka` | string map | `{}` | Raw librdkafka properties for every client of the feed, applied after validation — see below. |
 | `tls.root_ca` | path | unset | A PEM file of CA certificates trusted in addition to the system roots. Needs the `kafka-tls` feature and `security.protocol` set to `ssl` or `sasl_ssl`. See [Security](#security-tls-mtls-sasl). |
@@ -285,8 +285,13 @@ follower has read up to it. When the follower stays on the same offset below
 that watermark for one second, the pass writes a fence to the partition: a
 tombstone keyed `spate.fence`. The follower reads the fence, so it reaches the
 watermark even when no record below it is left to read. Each pass writes at
-most one fence to a partition. A fence whose write fails is not sent again,
-and the next pass writes another if the follower is still behind.
+most one fence to a partition. A fence whose write fails is not sent again.
+If the follower is still behind, the next pass that reads the partition writes
+another. A partition the follower is still behind on at the end of a pass
+keeps the watermark that pass read, as [Backpressure](#backpressure)
+describes. The gate fences it the same way while it lags: once more after a
+second without the follower moving, once more after each `delivery_timeout`,
+and once more after each newer watermark it moves to.
 
 Redpanda can remove every record at the end of a compacted partition and keep
 its high watermark. This happens to a tombstone at the end of the attempt
@@ -679,10 +684,19 @@ then every work partition stays paused until the follower has caught up on that
 partition. The consumer keeps polling while paused, so a slow reader does not
 cost the member its partitions through `max.poll.interval.ms`.
 
-While the follower stays behind on one attempt partition, each gate pass
-waits the full `delivery_timeout` for it before admitting the units of the
-other partitions. Those units reach the reader once per pass, and a unit that
-arrives during a pass waits for the next one.
+While the follower stays behind on one attempt partition, the gate pass that
+finds it behind waits the full `delivery_timeout` for it. The partition then
+keeps the high watermark that pass read. Later passes do not wait for it, so
+the units of the other attempt partitions reach the reader without
+waiting. The lagging partition's units reach the reader once the follower has
+read up to the kept watermark. A unit delivered after that watermark was read
+waits for a newer one: once the follower reaches the kept watermark, the gate
+reads the partition again, and the unit waits on the new watermark without
+holding a pass. A pass waits the full `delivery_timeout` for the partition
+again only once it stops lagging: when no unit of the partition is left at the
+gate, or when a read of the partition fails or finds a lower high watermark.
+Units parked on the partition
+come back to the gate while it lags, and go through with the kept watermark.
 
 One attempt partition that cannot be read leaves the others reading. While the
 partitions are paused on a full buffer, the gate parks the units whose attempt
@@ -795,9 +809,14 @@ before it has read every partition it needs does the same with the partitions it
 has not read, and its warning names them and the partition whose read took
 longest. A pass whose follower has not caught up on some partitions within
 `delivery_timeout` does the same with those partitions, and its warning names
-each one and the offset the follower has read it up to. A watermark read refused
-in a way retrying cannot fix, and an attempt record the worker cannot read,
-stop the feed.
+each one and the offset the follower has read it up to. While the follower
+stays behind on a partition, the gate reads that partition's watermark again
+once each `delivery_timeout` and logs a warning naming the partition and the
+offset the follower has read it up to. A high watermark below the kept one, or
+a read that fails, ends the wait on the kept watermark, and the pass handles
+the partition as it would any other. A watermark read refused in a way
+retrying cannot fix, and an attempt record the worker cannot read, stop the
+feed.
 
 A message with no key is a unit named by its position,
 `<topic>/<partition>/<offset>` of the message as read, and is counted, read and
@@ -831,7 +850,9 @@ as it is for the
 Before its read starts, each unit costs a watermark read of its attempt
 partition, the follower's catch-up to that watermark, and one confirmed
 produce. The gate takes every unit waiting at once, and one watermark read
-serves every unit of a partition in that pass. A partition whose two
+serves every unit of a partition in that pass. A watermark the follower has
+not reached by the end of a pass also serves, in later passes, the units
+delivered before it was read. A partition whose two
 watermarks are equal, as an empty one's are, has them read again with one
 request each, because librdkafka reports a refused low-watermark request that
 way too. Every worker holds in memory

@@ -1,0 +1,3 @@
+**A Kafka feed no longer waits out a lagging attempt partition on every gate pass** (`spate-kafka`)
+
+When the attempt follower stays behind on one attempt partition, only the gate pass that finds it behind now waits the full `delivery_timeout`. That partition keeps the high watermark the pass read, and its units are admitted once the follower reaches it. Later passes do not wait for the partition, so units on the other attempt partitions reach the reader without delay. In previous versions every pass read the lagging partition again and waited the full `delivery_timeout` for it. While the follower stays behind, the warning that names the partition repeats once each `delivery_timeout`.

@@ -34,10 +34,13 @@ pub(crate) enum FeedRole {
     Follower,
     /// The gate's reader of the attempt topic's ends, never assigned.
     Gate,
+    /// The refetch reader of the work and retry topics, which assigns one
+    /// partition at a time to read back the units the gate parked.
+    Refetch,
 }
 
 impl FeedRole {
-    pub(crate) const ALL: [FeedRole; 7] = [
+    pub(crate) const ALL: [FeedRole; 8] = [
         FeedRole::Consumer,
         FeedRole::Producer,
         FeedRole::Depth,
@@ -45,6 +48,7 @@ impl FeedRole {
         FeedRole::Reader,
         FeedRole::Follower,
         FeedRole::Gate,
+        FeedRole::Refetch,
     ];
 }
 
@@ -75,6 +79,7 @@ impl Role for Client<'_> {
             FeedRole::Reader => "reader",
             FeedRole::Follower => "follower",
             FeedRole::Gate => "gate",
+            FeedRole::Refetch => "refetch",
         }
     }
 
@@ -117,6 +122,10 @@ impl Role for Client<'_> {
                 group(keys, cfg);
                 keys.own("isolation.level", "read_uncommitted", ISOLATION_LEVEL);
             }
+            // The refetch reader joins by `group.id` only, as the follower
+            // does, and keeps librdkafka's isolation level, as the group
+            // member does, so it reads back the records the member read.
+            FeedRole::Refetch => group(keys, cfg),
             FeedRole::Producer => {
                 keys.own(
                     "acks",

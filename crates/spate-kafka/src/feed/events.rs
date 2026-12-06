@@ -118,10 +118,12 @@ pub(crate) fn offsets_skipped(
     from: i64,
     to: i64,
 ) {
-    if let Some(m) = metrics {
-        m.offsets_skipped(tp, topics)
-            .increment(u64::try_from(to.saturating_sub(from)).unwrap_or(0));
-    }
+    count_skipped(
+        metrics,
+        topics,
+        tp,
+        u64::try_from(to.saturating_sub(from)).unwrap_or(0),
+    );
     tracing::warn!(
         topic = &*tp.topic,
         partition = tp.partition,
@@ -130,6 +132,35 @@ pub(crate) fn offsets_skipped(
         "offsets the feed's group had not finished were deleted before this worker could read \
          them; a unit there was either never read or lost when a rebalance moved it"
     );
+}
+
+/// `units` parked units of `tp`, from offset `first` to `last`, were below
+/// its log start `log_start` when the refetch thread came to read them back:
+/// retention deleted them while they were parked, and they were never read.
+pub(crate) fn parked_skipped(
+    metrics: Option<&KafkaFeedMetrics>,
+    topics: &Topics,
+    tp: &Tp,
+    units: u64,
+    (first, last): (i64, i64),
+    log_start: i64,
+) {
+    count_skipped(metrics, topics, tp, units);
+    tracing::warn!(
+        topic = &*tp.topic,
+        partition = tp.partition,
+        units,
+        first,
+        last,
+        log_start,
+        "parked units were deleted before the feed could read them back; they were never read"
+    );
+}
+
+fn count_skipped(metrics: Option<&KafkaFeedMetrics>, topics: &Topics, tp: &Tp, offsets: u64) {
+    if let Some(m) = metrics {
+        m.offsets_skipped(tp, topics).increment(offsets);
+    }
 }
 
 /// A move to the retry or dead-letter topic was confirmed.

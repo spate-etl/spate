@@ -371,8 +371,8 @@ pub(crate) fn lister(config: &Trusted) -> Result<Lister, ConnectError> {
     reader(config, FeedRole::Gate, "the gate's attempt reader")
 }
 
-/// A consumer of the attempt topic in `role`, `what` naming it in an error.
-fn reader(
+/// A consumer in `role`, `what` naming it in an error.
+pub(crate) fn reader(
     config: &Trusted,
     role: FeedRole,
     what: &str,
@@ -499,22 +499,34 @@ impl Follower {
     }
 
     fn on_error(&self, error: &KafkaError) {
-        let code = error.rdkafka_error_code();
-        let text = code.and_then(|code| self.consumer.context().take_error(code));
-        let (class, failed) = crate::error::poll_feed_error(
+        poll_failed(
+            &self.core,
+            &self.consumer,
             "the attempt follower's poll",
             error,
-            true,
-            text.as_deref(),
         );
-        if class == ErrorClass::Fatal {
-            self.core.latch_error(failed);
-        } else {
-            tracing::warn!(
-                error = %format_args!("{}: {}", failed.reason(), spate_core::error::chain(error)),
-                "the attempt follower's poll failed"
-            );
-        }
+    }
+}
+
+/// Latch `core` on a Fatal poll `error` from `consumer`, an assign-only
+/// reader the feed runs beside its group member, and log any other. `poll`
+/// names the call, as in "the attempt follower's poll".
+pub(crate) fn poll_failed(
+    core: &Core,
+    consumer: &BaseConsumer<SourceContext>,
+    poll: &str,
+    error: &KafkaError,
+) {
+    let code = error.rdkafka_error_code();
+    let text = code.and_then(|code| consumer.context().take_error(code));
+    let (class, failed) = crate::error::poll_feed_error(poll, error, true, text.as_deref());
+    if class == ErrorClass::Fatal {
+        core.latch_error(failed);
+    } else {
+        tracing::warn!(
+            error = %format_args!("{}: {}", failed.reason(), spate_core::error::chain(error)),
+            "{poll} failed"
+        );
     }
 }
 

@@ -1,11 +1,12 @@
 //! [`KafkaFeed`]: the work feed over a work topic, a retry topic, a
 //! dead-letter topic and a compacted attempt topic.
 //!
-//! The feed runs four threads. The consumer thread reads the work and
+//! The feed runs five threads. The consumer thread reads the work and
 //! retry topics as a member of the feed's group and translates its
 //! statistics. The follower thread reads
 //! the attempt topic into memory. The gate thread records each delivered
-//! unit's attempt before the unit reaches the reader. The depth thread
+//! unit's attempt before the unit reaches the reader. The refetch thread
+//! reads back the units the gate parked. The depth thread
 //! answers a bounded job's end check and the runtime's dead-letter reads.
 //! One producer writes publishes, attempt records and their tombstones, the
 //! gate's fences, retries and dead letters. The [`Feed`] methods lock the
@@ -49,8 +50,10 @@ mod depth;
 mod events;
 mod gate;
 mod inflight;
+mod park;
 mod producer;
 mod publisher;
+mod refetch;
 mod startup;
 #[cfg(test)]
 mod tests;
@@ -68,6 +71,7 @@ use config::COMPONENT;
 use consumer::Driver;
 use events::KafkaFeedMetrics;
 use inflight::{Tp, Tracker};
+use park::{PARKED_CAPACITY, Parked};
 use producer::FeedProducerHooks;
 use rdkafka::consumer::{BaseConsumer, Consumer};
 use rdkafka::statistics::Statistics;
@@ -86,11 +90,15 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
-use write::{Destination, Failure, Finish, Move, Outgoing, Producer, Tombstone, Write, WriteClass};
+use write::{
+    Destination, Failure, Finish, Move, Outgoing, Producer, Slot, Tombstone, Write, WriteClass,
+};
 
 /// Units the feed holds for the reader, those waiting at the gate and those
 /// with their attempt write in flight included, before the consumer pauses
-/// its partitions. It resumes them once the count is down to half.
+/// its partitions. It resumes them once the count is down to half. Parked
+/// units are not counted, and an attempt write queued to send again counts
+/// in `resending`, up to this bound, in place of `admitting`.
 const READY_CAPACITY: usize = 128;
 
 /// The topics the feed reads and writes.
@@ -147,8 +155,22 @@ pub(crate) struct State {
     pub(crate) tracker: Tracker,
     /// Deliveries the gate has not taken yet, oldest first.
     pub(crate) gating: VecDeque<Gating>,
-    /// Deliveries the gate took whose attempt write has not settled.
+    /// Deliveries the gate took whose attempt write has not settled, less
+    /// those counted in `resending`.
     pub(crate) admitting: usize,
+    /// Attempt writes queued to send again after a retryable failure, which
+    /// count here in place of `admitting`, up to [`READY_CAPACITY`].
+    pub(crate) resending: usize,
+    /// Units held for an attempt partition the gate could not read, parked
+    /// without their bodies once the reader's buffer filled.
+    pub(crate) parked: Parked,
+    /// Whether the reader's buffer is full, as [`State::buffer_full`] last
+    /// found it.
+    full: bool,
+    /// Each refetch job the refetch thread took: its units, and the units
+    /// held for the reader when it took it.
+    #[cfg(test)]
+    pub(crate) refetch_jobs: Vec<(usize, usize)>,
     /// Deliveries not yet handed to the reader, oldest first.
     pub(crate) ready: VecDeque<Ready>,
     /// Deliveries handed to the reader, by receipt.
@@ -196,37 +218,65 @@ impl Closing {
 }
 
 impl State {
-    /// Forget the deliveries `receipts` name, at the gate, buffered or
-    /// handed out.
+    /// Forget the deliveries `receipts` name, at the gate, parked, buffered
+    /// or handed out.
     pub(crate) fn forget(&mut self, receipts: &[Receipt]) {
         if receipts.is_empty() {
             return;
         }
         self.gating.retain(|g| !receipts.contains(&g.receipt));
+        if !self.parked.is_empty() {
+            self.parked.retain(|_, r| !receipts.contains(&r));
+        }
         self.ready.retain(|r| !receipts.contains(&r.receipt));
         for receipt in receipts {
             self.handed.remove(receipt);
         }
     }
 
-    /// Drop the deliveries at the gate and the buffered ones of partitions
-    /// the tracker no longer owns, and their receipts with them.
+    /// Drop the deliveries at the gate, the parked ones and the buffered
+    /// ones of partitions the tracker no longer owns, and their receipts with
+    /// them.
     pub(crate) fn drop_unowned(&mut self) {
         let State {
             tracker,
             gating,
+            parked,
             ready,
             ..
         } = self;
         // `held` also drops the stale receipt from the tracker, which no
         // reader will ever touch.
         gating.retain(|g| tracker.held(g.receipt).is_some());
+        parked.retain(|_, r| tracker.held(r).is_some());
         ready.retain(|r| tracker.held(r.receipt).is_some());
+    }
+
+    /// Whether the reader's buffer is full: from the moment the units held
+    /// for it reach [`READY_CAPACITY`] until they are down to half of it,
+    /// the span over which the consumer keeps its partitions paused.
+    pub(crate) fn buffer_full(&mut self) -> bool {
+        let held = self.held_for_reader();
+        if held >= READY_CAPACITY {
+            self.full = true;
+        } else if held <= READY_CAPACITY / 2 {
+            self.full = false;
+        }
+        self.full
+    }
+
+    /// Give back the slot an attempt write held in `slot`'s count.
+    pub(crate) fn release(&mut self, slot: Slot) {
+        match slot {
+            Slot::Buffer => self.admitting = self.admitting.saturating_sub(1),
+            Slot::Resend => self.resending = self.resending.saturating_sub(1),
+        }
     }
 
     /// The deliveries the feed holds for the reader, as counted against
     /// [`READY_CAPACITY`]: at the gate, with their attempt write in flight,
-    /// and buffered.
+    /// and buffered. Parked units and attempt writes counted in `resending`
+    /// are not counted.
     pub(crate) fn held_for_reader(&self) -> usize {
         self.ready.len() + self.gating.len() + self.admitting
     }
@@ -244,6 +294,10 @@ pub(crate) struct Core {
     state: Mutex<State>,
     /// Paired with `state`: the gate waits on it for deliveries.
     gate_wake: Condvar,
+    /// Paired with `state`: the refetch thread waits on it for due units.
+    refetch_wake: Condvar,
+    /// How many units the gate parks, [`PARKED_CAPACITY`] outside a test.
+    parked_capacity: usize,
     /// Set when the feed is closed or dropped; the consumer, gate and
     /// follower threads exit on it.
     stop: AtomicBool,
@@ -281,6 +335,8 @@ impl Core {
         Core {
             state: Mutex::new(State::default()),
             gate_wake: Condvar::new(),
+            refetch_wake: Condvar::new(),
+            parked_capacity: PARKED_CAPACITY,
             stop: AtomicBool::new(false),
             topics: Topics::new(config),
             attempt_cap: config.attempt_cap,
@@ -299,6 +355,13 @@ impl Core {
 
     pub(crate) fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The core with the gate parking at most `capacity` units.
+    #[cfg(test)]
+    pub(crate) fn with_parked_capacity(mut self, capacity: usize) -> Core {
+        self.parked_capacity = capacity;
+        self
     }
 
     /// Resolve the feed's metric handles from `cx`, replacing any earlier
@@ -442,7 +505,7 @@ impl Core {
                     attempt.started.elapsed(&*self.clock),
                 );
                 let mut st = self.lock();
-                st.admitting = st.admitting.saturating_sub(1);
+                st.release(attempt.slot);
                 // `None` when the partition was given up or the copy was
                 // replaced since; the read stays recorded.
                 if st.tracker.held(attempt.receipt).is_some() {
@@ -466,10 +529,23 @@ impl Core {
 
     /// Queues `write` for the consumer thread to send at `due`, unless the
     /// feed has stopped or latched. Returns whether it queued the write.
-    fn queue_resend(&self, due: Instant, write: Write) -> bool {
+    ///
+    /// An attempt write queued again moves its slot from `admitting` to
+    /// `resending` while that count is below [`READY_CAPACITY`], so writes
+    /// to an attempt partition that cannot be written do not hold the
+    /// reader's buffer.
+    fn queue_resend(&self, due: Instant, mut write: Write) -> bool {
         let mut st = self.lock();
         let queued = st.signal.latched().is_none() && !self.stopped();
         if queued {
+            if let Write::Attempt(attempt) = &mut write
+                && attempt.slot == Slot::Buffer
+                && st.resending < READY_CAPACITY
+            {
+                attempt.slot = Slot::Resend;
+                st.admitting = st.admitting.saturating_sub(1);
+                st.resending += 1;
+            }
             st.resends.push((due, write));
         }
         queued
@@ -523,8 +599,8 @@ impl Core {
                 // A deadline past the `Instant` range is due at once. The
                 // overflow panic would end the thread that settled the write.
                 let due = now.checked_add(retry_in).unwrap_or(now);
-                // A resent attempt write keeps its share of `admitting`
-                // until it settles or `take_due` drops it.
+                // A resent attempt write keeps its slot until it settles or
+                // `take_due` drops it.
                 if !self.queue_resend(due, write) {
                     return;
                 }
@@ -591,6 +667,7 @@ pub struct KafkaFeed {
     thread: Option<ThreadHandle<()>>,
     gate: Option<ThreadHandle<()>>,
     follower: Option<ThreadHandle<()>>,
+    refetch: Option<ThreadHandle<()>>,
     depth: Option<DepthThread>,
 }
 
@@ -777,8 +854,17 @@ impl KafkaFeed {
             thread: None,
             gate: None,
             follower: Some(follower),
+            refetch: None,
             depth: None,
         };
+        feed.refetch = Some(
+            refetch::Refetch::new(&config, Arc::clone(&feed.core))?
+                .spawn()
+                .map_err(|e| {
+                    ConnectError::unavailable(COMPONENT, "starting the feed's refetch thread")
+                        .with_source(e)
+                })?,
+        );
         let gate = gate::Gate::new(
             Arc::clone(&feed.core),
             feed.producer.clone(),
@@ -943,6 +1029,7 @@ impl Drop for KafkaFeed {
         // Each drop joins its thread; a panic in one was logged as it ended.
         drop(self.gate.take());
         drop(self.follower.take());
+        drop(self.refetch.take());
         drop(self.thread.take());
         drop(depth);
     }
@@ -962,6 +1049,7 @@ pub(crate) fn stop(core: &Core) {
     }
     drop(attempt::lock(&core.ledger));
     core.gate_wake.notify_all();
+    core.refetch_wake.notify_all();
     core.ledger.1.notify_all();
 }
 

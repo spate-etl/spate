@@ -749,6 +749,7 @@ fn idle_feed() -> KafkaFeed {
         thread: None,
         gate: None,
         follower: None,
+        refetch: None,
         depth: None,
     }
 }
@@ -1423,6 +1424,92 @@ fn a_resent_attempt_for_a_revoked_partition_is_dropped() {
     st.tracker.revoke(&[tp(0)]);
     assert!(take_due(&mut st, core.clock().now() + Duration::from_secs(1)).is_empty());
     assert_eq!(st.admitting, 0);
+}
+
+/// Pins that an attempt write queued to send again moves its slot from
+/// `admitting` to `resending`, so it no longer counts against the reader's
+/// buffer, and that `resending` stops at the buffer's size: the write past
+/// it keeps its slot in `admitting`.
+#[test]
+fn a_resent_attempt_write_moves_its_slot_up_to_the_resend_bound() {
+    let core = core(10);
+    core.lock().tracker.assign([tp(0)]);
+    for offset in 0..=i64::try_from(super::READY_CAPACITY).unwrap() {
+        let write = admission(&core, gated(&core, offset)).expect("admitted below the cap");
+        core.settle(write, Err(failure(C::MessageTimedOut)));
+    }
+    let st = core.lock();
+    assert_eq!(st.resends.len(), super::READY_CAPACITY + 1);
+    assert_eq!(st.resending, super::READY_CAPACITY);
+    assert_eq!(st.admitting, 1);
+    assert_eq!(st.held_for_reader(), 1);
+}
+
+/// Pins that a resent attempt write that fails again keeps the one
+/// `resending` slot it holds and takes no second one out of `admitting`, as
+/// each resend does through a broker outage.
+#[test]
+fn a_resent_attempt_write_that_fails_again_keeps_its_one_resend_slot() {
+    let core = core(10);
+    core.lock().tracker.assign([tp(0)]);
+    let writes: Vec<_> = (0..2)
+        .map(|offset| admission(&core, gated(&core, offset)).expect("admitted below the cap"))
+        .collect();
+    let mut writes = writes.into_iter();
+    core.settle(writes.next().unwrap(), Err(failure(C::MessageTimedOut)));
+    let now = core.clock().now() + Duration::from_secs(1);
+    let mut due = take_due(&mut core.lock(), now);
+    assert_eq!(due.len(), 1);
+    core.settle(due.remove(0), Err(failure(C::MessageTimedOut)));
+    let st = core.lock();
+    assert_eq!((st.resending, st.admitting), (1, 1));
+    assert_eq!(st.held_for_reader(), 1);
+}
+
+/// Pins that a resent attempt write gives back its `resending` slot when it
+/// is confirmed, and when `take_due` drops it for a partition given up.
+#[test]
+fn a_resent_attempt_write_gives_back_its_resend_slot() {
+    let core = core(10);
+    core.lock().tracker.assign([tp(0)]);
+    for offset in 0..2 {
+        let write = admission(&core, gated(&core, offset)).expect("admitted below the cap");
+        core.settle(write, Err(failure(C::MessageTimedOut)));
+    }
+    let now = core.clock().now() + Duration::from_secs(1);
+    let mut due = take_due(&mut core.lock(), now);
+    assert_eq!(due.len(), 2);
+    assert_eq!(core.lock().resending, 2);
+    core.settle(due.remove(0), Ok(()));
+    {
+        let mut st = core.lock();
+        assert_eq!((st.resending, st.admitting, st.ready.len()), (1, 0, 1));
+        st.resends.push((now, due.remove(0)));
+        st.tracker.revoke(&[tp(0)]);
+        assert!(take_due(&mut st, now).is_empty());
+        assert_eq!((st.resending, st.admitting), (0, 0));
+    }
+}
+
+/// Pins that a parked unit whose offset the group member delivers again is
+/// no longer parked: the redelivery replaces its copy, and `forget` drops
+/// the parked entry with the copy's receipt, as `on_message` calls them.
+#[test]
+fn a_parked_unit_delivered_again_is_no_longer_parked() {
+    let core = core(10);
+    let mut st = core.lock();
+    st.tracker.assign([tp(0)]);
+    let receipt = st.tracker.deliver(&tp(0), 5).unwrap();
+    st.parked.park(tp(0), 5, receipt, 1);
+    let kept = st.tracker.deliver(&tp(0), 6).unwrap();
+    st.parked.park(tp(0), 6, kept, 1);
+    let replaced = st.tracker.replace_copies(&tp(0), 5);
+    assert_eq!(replaced, vec![receipt]);
+    st.forget(&replaced);
+    assert_eq!(st.parked.len(), 1);
+    st.parked.mark_due(&std::collections::BTreeSet::from([1]));
+    assert!(!st.parked.take(&tp(0), 5, receipt));
+    assert!(st.parked.take(&tp(0), 6, kept));
 }
 
 /// Pins that an attempt write that fails transiently is sent again while
@@ -2111,6 +2198,7 @@ mod cluster {
     use super::super::consumer::{self, COMMIT_INTERVAL, Driver, POLL_BATCH, Wait, tpl_of};
     use super::super::gate::Gate;
     use super::super::inflight::Tp;
+    use super::super::refetch::{JOB_UNITS, Refetch};
     use super::super::startup::{CONNECT_BOUND, Scope};
     use super::super::write::Producer;
     use super::super::{Core, Gating, KafkaFeed, READY_CAPACITY};
@@ -2131,7 +2219,7 @@ mod cluster {
     use spate_core::feed::{Feed, FeedErrorKind, Unit};
     use spate_core::task::{ThreadHandle, spawn_thread};
     use spate_test::{HANG, wait_until};
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
@@ -2606,6 +2694,7 @@ mod cluster {
                 thread: Some(thread),
                 gate: None,
                 follower: None,
+                refetch: None,
                 depth: None,
             };
             wait_until(HANG, "the feed stops", || match feed.receive(1) {
@@ -2654,6 +2743,7 @@ mod cluster {
             thread: None,
             gate: None,
             follower: None,
+            refetch: None,
             depth: None,
         };
         let admission = admission(&config, &core, &producer, STEP);
@@ -2696,6 +2786,7 @@ mod cluster {
             thread: Some(spawn_thread("spate-kafka-feed", move || consumer::run(d)).unwrap()),
             gate: None,
             follower: None,
+            refetch: None,
             depth: None,
         };
         wait_until(HANG, "the queued write is sent", || {
@@ -3227,6 +3318,7 @@ mod cluster {
             thread: Some(spawn_thread("spate-kafka-feed", move || consumer::run(d)).unwrap()),
             gate: Some(gate),
             follower: Some(follower),
+            refetch: None,
             depth: None,
         };
         wait_until(HANG, "the consumer owns its partitions", || {
@@ -3477,6 +3569,783 @@ mod cluster {
         assert_eq!(waiting, [format!("u{on1}")]);
         assert_eq!(st.admitting, 0);
         assert!(st.signal.latched().is_none());
+    }
+
+    /// A feed over work partition 0, holding [`Outage::UNITS`] units keyed
+    /// `u0`, `u1`, …, whose attempt partition 1 leads on broker 2, down since
+    /// before the feed connected. Everything else leads on broker 1.
+    ///
+    /// [`Outage::with`] builds others, attempt partition `k` leading on
+    /// broker `k + 1`.
+    struct Outage {
+        feed: KafkaFeed,
+        cluster: MockKafka,
+        brokers: String,
+        group: String,
+        /// The ids of the units whose attempt records go to each attempt
+        /// partition.
+        on: Vec<BTreeSet<String>>,
+        _io: tokio::runtime::Runtime,
+    }
+
+    impl Outage {
+        const UNITS: usize = 4 * READY_CAPACITY;
+
+        fn new(name: &str) -> Outage {
+            Outage::with(name, 2, |cluster| cluster.broker_down(2).unwrap(), |_| {})
+        }
+
+        /// The outage's cluster and units over `partitions` attempt
+        /// partitions, with `before` run on the cluster in place of downing
+        /// broker 2, and `config` on the feed's config.
+        fn with(
+            name: &str,
+            partitions: i32,
+            before: impl FnOnce(&MockKafka),
+            config: impl FnOnce(&mut crate::KafkaFeedConfig),
+        ) -> Outage {
+            let cluster = MockKafka::with_brokers(partitions);
+            for topic in ["units", "units-retry", "units-dead"] {
+                cluster.create_topic(topic, 1, 1).unwrap();
+                cluster.partition_leader(topic, 0, Some(1)).unwrap();
+            }
+            cluster.create_topic(ATTEMPTS, partitions, 1).unwrap();
+            for partition in 0..partitions {
+                cluster
+                    .partition_leader(ATTEMPTS, partition, Some(partition + 1))
+                    .unwrap();
+            }
+            let brokers = cluster.bootstrap_servers();
+            let group = spate_test::unique_name(name);
+            cluster
+                .coordinator(rdkafka::mocking::MockCoordinator::Group(group.clone()), 1)
+                .unwrap();
+            let producer: BaseProducer = raw_config()
+                .set("bootstrap.servers", &brokers)
+                .build()
+                .unwrap();
+            for i in 0..Self::UNITS {
+                let key = format!("u{i}");
+                producer
+                    .send(
+                        BaseRecord::to("units")
+                            .partition(0)
+                            .key(key.as_bytes())
+                            .payload(b"body"),
+                    )
+                    .map_err(|(e, _)| e)
+                    .unwrap();
+            }
+            producer.flush(Duration::from_secs(30)).unwrap();
+            before(&cluster);
+            let io = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let mut feed_config =
+                crate::KafkaFeedConfig::from_section(&section(&brokers, &group)).unwrap();
+            config(&mut feed_config);
+            let feed = KafkaFeed::connect_with(
+                feed_config,
+                io.handle(),
+                Scope::Existence,
+                CONNECT_BOUND,
+                SyncClock::system(),
+            )
+            .unwrap();
+            let mut on = vec![BTreeSet::new(); usize::try_from(partitions).unwrap()];
+            for offset in 0..i64::try_from(Self::UNITS).unwrap() {
+                let partition =
+                    super::attempt_partition(&feed.core, &super::identity(&feed.core, offset));
+                on[usize::try_from(partition).unwrap()].insert(format!("u{offset}"));
+            }
+            Outage {
+                feed,
+                cluster,
+                brokers,
+                group,
+                on,
+                _io: io,
+            }
+        }
+
+        /// Receive and acknowledge until every unit of `want` was read, each
+        /// delivery's count recorded under its unit's id in `read`. Prints,
+        /// on a hang, the units of `want` read, out of how many, and what the
+        /// feed holds for the reader.
+        fn read_until(
+            &self,
+            what: &str,
+            want: &BTreeSet<String>,
+            read: &mut BTreeMap<String, Vec<u32>>,
+        ) {
+            spate_test::wait_for_value(
+                HANG,
+                what,
+                || {
+                    for delivery in self.feed.receive(64).unwrap_or_default() {
+                        read.entry(delivery.unit.id)
+                            .or_default()
+                            .push(delivery.deliveries);
+                        self.feed.acknowledge(delivery.receipt).unwrap();
+                    }
+                    (
+                        want.iter().filter(|id| read.contains_key(*id)).count(),
+                        want.len(),
+                        self.feed.core.lock().held_for_reader(),
+                    )
+                },
+                |&(n, of, _)| n == of,
+            );
+        }
+    }
+
+    /// Units whose attempt partition answers keep reaching the reader while
+    /// another attempt partition cannot be read, past the buffer's 128.
+    /// Repro for #1258.
+    #[test]
+    fn an_unreadable_attempt_partition_leaves_the_others_reading() {
+        let outage = Outage::new("unreadable-attempt");
+        outage.read_until(
+            "every unit on attempt partition 0 reaches the reader",
+            &outage.on[0],
+            &mut BTreeMap::new(),
+        );
+    }
+
+    /// Pins that units parked for two attempt partitions return as each
+    /// partition does: those of the partition that returns first reach the
+    /// reader while the other is still down, and none is lost or counted
+    /// twice.
+    #[test]
+    fn parked_units_return_as_each_attempt_partition_does() {
+        let outage = Outage::with(
+            "parked-two-partitions",
+            3,
+            |cluster| {
+                cluster.broker_down(2).unwrap();
+                cluster.broker_down(3).unwrap();
+            },
+            |_| {},
+        );
+        let mut read = BTreeMap::new();
+        outage.read_until("the units on attempt partition 0", &outage.on[0], &mut read);
+        outage.cluster.broker_up(2).unwrap();
+        outage.read_until("the units on attempt partition 1", &outage.on[1], &mut read);
+        let early: Vec<&String> = outage.on[2]
+            .iter()
+            .filter(|id| read.contains_key(*id))
+            .collect();
+        assert!(
+            early.is_empty(),
+            "read with their partition down: {early:?}"
+        );
+        outage.cluster.broker_up(3).unwrap();
+        let all: BTreeSet<String> = outage.on.iter().flatten().cloned().collect();
+        outage.read_until("every unit", &all, &mut read);
+        let again: Vec<_> = read.iter().filter(|(_, counts)| **counts != [1]).collect();
+        assert!(again.is_empty(), "read again or counted twice: {again:?}");
+    }
+
+    /// Pins that attempt writes in flight when their partition's broker goes
+    /// down stop counting against the reader's buffer once they fail and are
+    /// queued to send again, so units on the other attempt partition keep
+    /// reaching the reader. Broker 2 holds its Produce replies until more
+    /// than half the buffer of writes to attempt partition 1 are in flight,
+    /// then goes down.
+    #[test]
+    fn attempt_writes_stuck_in_an_outage_leave_the_others_reading() {
+        let outage = Outage::with(
+            "stuck-attempt-writes",
+            2,
+            |cluster| {
+                // The idempotent producer keeps up to five requests in flight
+                // to a broker.
+                for _ in 0..5 {
+                    cluster.hold_next_reply(2, RDKafkaApiKey::Produce, HANG);
+                }
+            },
+            |config| config.delivery_timeout = Duration::from_secs(3),
+        );
+        let mut read = BTreeMap::new();
+        wait_until(
+            HANG,
+            "more than half the buffer of writes are in flight",
+            || {
+                for delivery in outage.feed.receive(64).unwrap_or_default() {
+                    read.insert(delivery.unit.id, vec![delivery.deliveries]);
+                    outage.feed.acknowledge(delivery.receipt).unwrap();
+                }
+                // Writes to attempt partition 0 confirm at once, so past the
+                // first buffer's worth of reads almost every write in flight is
+                // to partition 1. The margin covers the rest.
+                let in_flight = usize::try_from(outage.feed.producer.in_flight_count()).unwrap();
+                let past_first = outage.on[0]
+                    .iter()
+                    .filter(|id| read.contains_key(*id))
+                    .count()
+                    > READY_CAPACITY * 3 / 4;
+                past_first && in_flight > READY_CAPACITY / 2 + 8
+            },
+        );
+        outage.cluster.broker_down(2).unwrap();
+        outage.read_until(
+            "every unit on attempt partition 0",
+            &outage.on[0],
+            &mut read,
+        );
+    }
+
+    /// Pins that every unit parked while its attempt partition could not be
+    /// read reaches the reader once that partition returns, exactly once and
+    /// counted as its first delivery, that no refetch job took more than half
+    /// the buffer or started with the buffer full, and that the group's
+    /// commit then passes the last unit.
+    #[test]
+    fn parked_units_reach_the_reader_once_their_attempt_partition_returns() {
+        let outage = Outage::new("parked-returns");
+        let mut read = BTreeMap::new();
+        outage.read_until("the units on attempt partition 0", &outage.on[0], &mut read);
+        assert!(
+            !outage.feed.core.lock().parked.is_empty(),
+            "nothing was parked"
+        );
+        outage.cluster.broker_up(2).unwrap();
+        let all: BTreeSet<String> = outage.on.iter().flatten().cloned().collect();
+        outage.read_until("every unit", &all, &mut read);
+        let again: Vec<_> = read.iter().filter(|(_, counts)| **counts != [1]).collect();
+        assert!(again.is_empty(), "read again or counted twice: {again:?}");
+        let st = outage.feed.core.lock();
+        assert!(st.parked.is_empty());
+        assert!(!st.refetch_jobs.is_empty(), "no refetch job ran");
+        for &(units, held) in &st.refetch_jobs {
+            assert!(units <= JOB_UNITS, "{:?}", st.refetch_jobs);
+            assert!(held < READY_CAPACITY, "{:?}", st.refetch_jobs);
+        }
+        drop(st);
+        let last = i64::try_from(Outage::UNITS).unwrap();
+        wait_until(HANG, "the group commits past the last unit", || {
+            committed(&outage.brokers, &outage.group) == Some(last)
+        });
+    }
+
+    /// The first `n` work offsets whose units' attempt records go to attempt
+    /// `partition`.
+    fn offsets_on(core: &Core, partition: i32, n: usize) -> Vec<i64> {
+        (0..)
+            .filter(|&o| super::attempt_partition(core, &super::identity(core, o)) == partition)
+            .take(n)
+            .collect()
+    }
+
+    /// A gate over `core` whose attempt partition 1 has no leader, so every
+    /// read of it fails, with its pass bound at `bound`.
+    fn gate_over(cluster: &MockKafka, config: &Trusted, core: &Arc<Core>, bound: Duration) -> Gate {
+        cluster.partition_leader(ATTEMPTS, 1, None).unwrap();
+        Gate::new(
+            Arc::clone(core),
+            feed_producer(config, core),
+            attempt::test_lister(config),
+            bound,
+        )
+        .with_step(Duration::from_millis(100))
+    }
+
+    /// The config, and a core on `clock` owning work partition 0, for a
+    /// gate or refetch test on `cluster`.
+    fn gate_parts(cluster: &MockKafka, name: &str, clock: SyncClock) -> (Trusted, Core) {
+        let group = spate_test::unique_name(name);
+        let config = Trusted::from_section(&section(&cluster.bootstrap_servers(), &group)).unwrap();
+        let core = Core::new(&config, TWO, clock);
+        core.lock().tracker.assign([super::tp(0)]);
+        (config, core)
+    }
+
+    /// Pins that the gate parks the units of an attempt partition it cannot
+    /// read only once they fill the reader's buffer, that a parked unit keeps
+    /// its offset unfinished, and that parking is logged with the partition
+    /// and the count.
+    #[test]
+    fn the_gate_parks_unread_units_only_once_the_buffer_is_full() {
+        let cluster = cluster_with(0);
+        let (config, core) = gate_parts(&cluster, "park-when-full", SyncClock::system());
+        let core = Arc::new(core);
+        let gate = gate_over(&cluster, &config, &core, Duration::from_secs(3600));
+        let offsets = offsets_on(&core, 1, READY_CAPACITY);
+        gate_units(&core, &offsets[..READY_CAPACITY - 1]);
+        gate.pass();
+        {
+            let st = core.lock();
+            assert_eq!((st.gating.len(), st.parked.len()), (READY_CAPACITY - 1, 0));
+        }
+        gate_units(&core, &offsets[READY_CAPACITY - 1..]);
+        let lines = spate_test::capture_logs(tracing::Level::WARN, || gate.pass());
+        {
+            let st = core.lock();
+            assert_eq!((st.gating.len(), st.parked.len()), (0, READY_CAPACITY));
+            assert_eq!(st.held_for_reader(), 0);
+            assert_eq!(st.tracker.commit_point(&super::tp(0)), Some(offsets[0]));
+        }
+        let parked: Vec<&String> = lines.iter().filter(|l| l.contains("parked them")).collect();
+        assert_eq!(parked.len(), 1, "{lines:?}");
+        for field in ["partition=1", &format!("units={READY_CAPACITY}")] {
+            assert!(parked[0].contains(field), "{field} in {}", parked[0]);
+        }
+    }
+
+    /// Pins that the buffer stays full from the moment it reaches its size
+    /// until it is down to half, as the consumer stays paused: units of an
+    /// unreadable attempt partition that hold it above half park, though
+    /// they are fewer than the buffer's size.
+    #[test]
+    fn the_gate_parks_while_the_buffer_has_not_drained_to_half() {
+        let cluster = cluster_with(0);
+        let (config, core) = gate_parts(&cluster, "park-until-half", SyncClock::system());
+        let core = Arc::new(core);
+        let gate = gate_over(&cluster, &config, &core, Duration::from_secs(3600));
+        let above_half = READY_CAPACITY / 2 + 1;
+        {
+            let mut st = core.lock();
+            st.admitting = READY_CAPACITY;
+            assert!(st.buffer_full());
+            st.admitting = above_half;
+            assert!(st.buffer_full(), "the buffer emptied before half");
+            st.admitting = 0;
+        }
+        gate_units(&core, &offsets_on(&core, 1, above_half));
+        gate.pass();
+        {
+            let st = core.lock();
+            assert_eq!((st.gating.len(), st.parked.len()), (0, above_half));
+        }
+        let mut st = core.lock();
+        st.admitting = READY_CAPACITY / 2;
+        assert!(!st.buffer_full());
+        st.admitting = READY_CAPACITY - 1;
+        assert!(!st.buffer_full(), "the buffer filled before its size");
+    }
+
+    /// Pins that units the pass reached its bound before reading stay at the
+    /// gate with a full buffer: only a failed read parks.
+    #[test]
+    fn units_a_pass_did_not_reach_are_not_parked() {
+        let cluster = cluster_with(0);
+        let (config, core) = gate_parts(&cluster, "late-not-parked", SyncClock::system());
+        let core = Arc::new(core);
+        let gate = gate_over(&cluster, &config, &core, Duration::ZERO);
+        gate_units(&core, &offsets_on(&core, 1, READY_CAPACITY));
+        gate.pass();
+        let st = core.lock();
+        assert_eq!((st.gating.len(), st.parked.len()), (READY_CAPACITY, 0));
+    }
+
+    /// Pins that the gate parks no more than its capacity: past it, the
+    /// units of an unreadable attempt partition count against the buffer
+    /// again, so the consumer pauses as it did before parking (CWE-770).
+    #[test]
+    fn the_gate_parks_no_more_than_its_capacity() {
+        const CAPACITY: usize = 100;
+        let cluster = cluster_with(0);
+        let (config, core) = gate_parts(&cluster, "park-capacity", SyncClock::system());
+        let core = Arc::new(core.with_parked_capacity(CAPACITY));
+        let gate = gate_over(&cluster, &config, &core, Duration::from_secs(3600));
+        let offsets = offsets_on(&core, 1, CAPACITY + READY_CAPACITY);
+        gate_units(&core, &offsets[..READY_CAPACITY]);
+        gate.pass();
+        {
+            let st = core.lock();
+            assert_eq!(st.parked.len(), CAPACITY);
+            assert_eq!(st.gating.len(), READY_CAPACITY - CAPACITY);
+        }
+        gate_units(&core, &offsets[READY_CAPACITY..]);
+        gate.pass();
+        let st = core.lock();
+        assert_eq!(st.parked.len(), CAPACITY);
+        assert_eq!(st.held_for_reader(), READY_CAPACITY);
+    }
+
+    /// Pins that a pass with parked units admits the units it can read, and
+    /// then reads the parked units' attempt partition: a failed read leaves
+    /// them waiting, and a read once the leader returns makes them due, with
+    /// no unit at the gate.
+    #[test]
+    fn a_pass_admits_what_it_reads_then_probes_the_parked_partition() {
+        let cluster = cluster_with(0);
+        let (config, core) = gate_parts(&cluster, "probe", SyncClock::system());
+        let core = Arc::new(core);
+        let gate = gate_over(&cluster, &config, &core, Duration::from_secs(3600));
+        gate_units(&core, &offsets_on(&core, 1, READY_CAPACITY));
+        gate.pass();
+        assert_eq!(core.lock().parked.waiting(), BTreeSet::from([1]));
+        gate_units(&core, &[offset_on(&core, 0)]);
+        let reads = core.gate_reads.load(Ordering::SeqCst);
+        wait_until(HANG, "the unit on partition 0 is buffered", || {
+            gate.pass();
+            core.lock().ready.len() == 1
+        });
+        assert!(
+            core.gate_reads.load(Ordering::SeqCst) > reads + 1,
+            "partition 1 was probed"
+        );
+        assert_eq!(core.lock().parked.waiting(), BTreeSet::from([1]));
+        cluster.partition_leader(ATTEMPTS, 1, Some(1)).unwrap();
+        wait_until(HANG, "the parked units are due", || {
+            gate.pass();
+            core.lock().parked.waiting().is_empty()
+        });
+        let st = core.lock();
+        assert_eq!(st.parked.len(), READY_CAPACITY);
+        assert!(st.parked.job(core.clock().now(), usize::MAX).is_some());
+    }
+
+    /// The refetch thread of `core`, not started, with each of `offsets` of
+    /// work partition 0 parked and due under a receipt of its own.
+    fn refetching(config: &Trusted, core: &Arc<Core>, offsets: &[i64]) -> Refetch {
+        let mut st = core.lock();
+        for &offset in offsets {
+            let receipt = st.tracker.deliver(&super::tp(0), offset).unwrap();
+            let partition = super::attempt_partition(core, &super::identity(core, offset));
+            st.parked.park(super::tp(0), offset, receipt, partition);
+        }
+        st.parked.mark_due(&BTreeSet::from([0, 1]));
+        drop(st);
+        Refetch::new(config, Arc::clone(core))
+            .unwrap()
+            .with_step(Duration::from_millis(100))
+    }
+
+    /// Pins that a job reads its partition from its lowest due offset and
+    /// returns each due unit to the gate under the receipt it parked with,
+    /// and logs the count.
+    #[test]
+    fn a_refetch_job_returns_its_units_to_the_gate() {
+        let cluster = cluster_with(10);
+        let (config, core) = gate_parts(&cluster, "refetch", SyncClock::system());
+        let core = Arc::new(core);
+        let mut refetch = refetching(&config, &core, &[2, 5]);
+        let receipts: Vec<_> = core
+            .lock()
+            .parked
+            .job(core.clock().now(), usize::MAX)
+            .unwrap()
+            .due
+            .into_values()
+            .collect();
+        let job = refetch.next_job().expect("a job");
+        let lines = spate_test::capture_logs(tracing::Level::INFO, || refetch.run_job(job));
+        let st = core.lock();
+        assert!(st.parked.is_empty());
+        let returned: Vec<_> = st
+            .gating
+            .iter()
+            .map(|g| (g.receipt, g.unit.id.clone(), g.identity.clone()))
+            .collect();
+        assert_eq!(
+            returned,
+            vec![
+                (receipts[0], "u2".to_owned(), super::identity(&core, 2)),
+                (receipts[1], "u5".to_owned(), super::identity(&core, 5)),
+            ]
+        );
+        assert_eq!(st.refetch_jobs, vec![(2, 0)]);
+        let read: Vec<&String> = lines.iter().filter(|l| l.contains("read back")).collect();
+        assert_eq!(read.len(), 1, "{lines:?}");
+        assert!(read[0].contains("units=2"), "{}", read[0]);
+    }
+
+    /// Pins that no job starts while the reader's buffer is full, and that
+    /// a job takes at most half the buffer of the lowest due units.
+    #[test]
+    fn a_refetch_job_waits_for_room_and_takes_half_the_buffer() {
+        let cluster = cluster_with(0);
+        let (config, core) = gate_parts(&cluster, "refetch-size", SyncClock::system());
+        let core = Arc::new(core);
+        let offsets: Vec<i64> = (0..i64::try_from(READY_CAPACITY).unwrap()).collect();
+        let refetch = refetching(&config, &core, &offsets);
+        core.lock().admitting = READY_CAPACITY;
+        assert!(
+            refetch.next_job().is_none(),
+            "a job started with the buffer full"
+        );
+        core.lock().admitting = READY_CAPACITY / 2 + 1;
+        assert!(refetch.next_job().is_none(), "a job started above half");
+        core.lock().admitting = READY_CAPACITY / 2;
+        let job = refetch.next_job().expect("a job");
+        assert_eq!(job.due.len(), JOB_UNITS);
+        assert_eq!(
+            job.due.keys().copied().collect::<Vec<_>>(),
+            offsets[..JOB_UNITS]
+        );
+    }
+
+    /// Pins that a job finishes as skipped the due units below the log start
+    /// the depth thread read, counts and logs them once, lets the commit pass
+    /// them, and returns the rest.
+    #[test]
+    fn a_refetch_job_skips_units_below_the_recorded_log_start() {
+        let cluster = cluster_with(10);
+        let (config, core) = gate_parts(&cluster, "refetch-skip", SyncClock::system());
+        let core = Arc::new(core);
+        let mut refetch = refetching(&config, &core, &[2, 3, 6]);
+        core.lock().log_starts.insert(super::tp(0), 4);
+        let job = refetch.next_job().expect("a job");
+        let mut lines = Vec::new();
+        let rendered = spate_test::render_metrics(|| {
+            core.attach_metrics(super::feed_metrics::attached(false));
+            lines = spate_test::capture_logs(tracing::Level::WARN, || refetch.run_job(job));
+        });
+        let st = core.lock();
+        assert!(st.parked.is_empty());
+        assert_eq!(
+            st.gating
+                .iter()
+                .map(|g| g.unit.id.as_str())
+                .collect::<Vec<_>>(),
+            ["u6"]
+        );
+        assert_eq!(st.tracker.commit_point(&super::tp(0)), Some(6));
+        let skipped: Vec<&String> = lines.iter().filter(|l| l.contains("deleted")).collect();
+        assert_eq!(skipped.len(), 1, "{lines:?}");
+        for field in ["partition=0", "units=2", "first=2", "last=3", "log_start=4"] {
+            assert!(skipped[0].contains(field), "{field} in {}", skipped[0]);
+        }
+        assert_eq!(
+            super::feed_metrics::value(&rendered, "offsets_skipped_total", &[("topic", "units")]),
+            Some(2.0)
+        );
+    }
+
+    /// Pins that a log-start read the broker refuses finishes nothing: with
+    /// no log start recorded either, the job reads its units back.
+    #[test]
+    fn a_refused_log_start_read_skips_nothing() {
+        let cluster = cluster_with(10);
+        let (config, core) = gate_parts(&cluster, "refetch-refused", SyncClock::system());
+        let core = Arc::new(core);
+        let mut refetch = refetching(&config, &core, &[2]);
+        cluster.request_errors(
+            RDKafkaApiKey::ListOffsets,
+            &[RDKafkaRespErr::RD_KAFKA_RESP_ERR_NOT_LEADER_FOR_PARTITION; 64],
+        );
+        let job = refetch.next_job().expect("a job");
+        let lines = spate_test::capture_logs(tracing::Level::WARN, || refetch.run_job(job));
+        cluster.clear_request_errors(RDKafkaApiKey::ListOffsets);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("failed while reading the log start of `units` partition 0")),
+            "the read was refused: {lines:?}"
+        );
+        assert!(!lines.iter().any(|l| l.contains("deleted")), "{lines:?}");
+        let st = core.lock();
+        assert_eq!(
+            st.gating
+                .iter()
+                .map(|g| g.unit.id.as_str())
+                .collect::<Vec<_>>(),
+            ["u2"]
+        );
+    }
+
+    /// Pins that the parked units of an attempt partition that keeps
+    /// receiving units fall due once it can be read: each pass reads it for
+    /// its own units, so the probe passes it over.
+    #[test]
+    fn parked_units_fall_due_while_their_attempt_partition_has_new_units() {
+        let cluster = cluster_with(0);
+        let (config, core) = gate_parts(&cluster, "due-busy", SyncClock::system());
+        let core = Arc::new(core);
+        let gate = gate_over(&cluster, &config, &core, Duration::from_secs(3600));
+        let offsets = offsets_on(&core, 1, READY_CAPACITY + 2000);
+        gate_units(&core, &offsets[..READY_CAPACITY]);
+        gate.pass();
+        assert_eq!(core.lock().parked.waiting(), BTreeSet::from([1]));
+        cluster.partition_leader(ATTEMPTS, 1, Some(1)).unwrap();
+        let mut next = offsets[READY_CAPACITY..].iter();
+        wait_until(HANG, "the parked units fall due", || {
+            gate_units(&core, &[*next.next().expect("offsets left")]);
+            gate.pass();
+            core.lock().parked.waiting().is_empty()
+        });
+    }
+
+    /// Pins that the refetch thread serves its client between jobs, so the
+    /// errors librdkafka queues on it are logged with no job to run.
+    #[test]
+    fn the_refetch_thread_serves_its_client_between_jobs() {
+        let cluster = cluster_with(0);
+        let (config, core) = gate_parts(&cluster, "refetch-serve", SyncClock::system());
+        let core = Arc::new(core);
+        let refetch = refetching(&config, &core, &[]);
+        cluster.broker_down(1).unwrap();
+        let capture = spate_test::LogCapture::new();
+        capture.during(tracing::Level::WARN, || {
+            wait_until(HANG, "the client's error is logged", || {
+                assert!(refetch.next_job().is_none());
+                capture.lines().iter().any(|l| l.contains("librdkafka"))
+            });
+        });
+    }
+
+    /// Pins that a job whose partition is revoked returns nothing to the
+    /// gate: the revocation drops the parked units, and the revocation's
+    /// commit stays at the first of them (CWE-401, INV-1).
+    #[test]
+    fn a_refetch_job_for_a_revoked_partition_returns_nothing() {
+        let cluster = cluster_with(10);
+        let (config, core) = gate_parts(&cluster, "refetch-revoked", SyncClock::system());
+        let core = Arc::new(core);
+        let mut refetch = refetching(&config, &core, &[2, 5]);
+        let job = refetch.next_job().expect("a job");
+        let points = {
+            let mut st = core.lock();
+            let points = st.tracker.revoke(&[super::tp(0)]);
+            st.drop_unowned();
+            assert!(st.parked.is_empty(), "the revocation kept parked units");
+            points
+        };
+        assert!(points.iter().all(|(_, p)| p.offset <= 2), "{points:?}");
+        refetch.run_job(job);
+        let st = core.lock();
+        assert!(st.parked.is_empty());
+        assert!(st.gating.is_empty());
+    }
+
+    /// Pins that a job that cannot read to its last unit stops at the
+    /// delivery timeout, leaves the unit parked and due, holds the
+    /// partition's next job back one commit interval, and warns once until a
+    /// job of that partition reads to its end.
+    #[test]
+    fn a_refetch_job_stops_at_the_delivery_timeout() {
+        let cluster = cluster_with(10);
+        let clock = TestClock::frozen();
+        let (config, core) = gate_parts(&cluster, "refetch-timeout", SyncClock::new(clock.clone()));
+        let core = Arc::new(core);
+        let mut refetch = refetching(&config, &core, &[100]);
+        let capture = spate_test::LogCapture::new();
+        for _ in 0..2 {
+            let job = core
+                .lock()
+                .parked
+                .job(core.clock().now(), JOB_UNITS)
+                .expect("a job");
+            std::thread::scope(|scope| {
+                let run = scope.spawn(|| {
+                    capture.during(tracing::Level::WARN, || refetch.run_job(job));
+                });
+                wait_until(HANG, "the job ends", || {
+                    clock.advance(Duration::from_millis(100));
+                    run.is_finished()
+                });
+            });
+            let now = core.clock().now();
+            let st = core.lock();
+            assert_eq!(st.parked.len(), 1);
+            assert!(
+                st.parked.job(now, JOB_UNITS).is_none(),
+                "the next job is not held back"
+            );
+            assert!(st.parked.job(now + COMMIT_INTERVAL, JOB_UNITS).is_some());
+            drop(st);
+            clock.advance(COMMIT_INTERVAL);
+        }
+        let lines = capture.lines();
+        let warned = lines
+            .iter()
+            .filter(|l| l.contains("did not finish"))
+            .count();
+        assert_eq!(warned, 1, "{lines:?}");
+    }
+
+    /// Pins that the refetch thread hears a stop, and a latch, during a job
+    /// whose bound is far off, and ends, and that the commit stays at the
+    /// parked unit (INV-1).
+    #[test]
+    fn the_refetch_thread_ends_on_a_stop_during_a_job() {
+        let cluster = cluster_with(10);
+        for latch in [false, true] {
+            let (config, core) = gate_parts(&cluster, "refetch-stop", SyncClock::system());
+            let core = Arc::new(core);
+            let thread = refetching(&config, &core, &[100])
+                .with_delivery_timeout(Duration::from_secs(3600))
+                .spawn()
+                .unwrap();
+            wait_until(HANG, "a job starts", || {
+                !core.lock().refetch_jobs.is_empty()
+            });
+            if latch {
+                core.latch("a test latched the feed");
+            } else {
+                super::super::stop(&core);
+            }
+            assert!(
+                returns_within(HANG, move || thread.join().unwrap()),
+                "the refetch thread did not end (latch: {latch})"
+            );
+            let st = core.lock();
+            assert_eq!(st.parked.len(), 1);
+            assert_eq!(st.tracker.commit_point(&super::tp(0)), Some(100));
+        }
+    }
+
+    /// Pins that a latched feed takes no refetch job, though units are due
+    /// and the buffer has room.
+    #[test]
+    fn a_latched_feed_takes_no_refetch_job() {
+        let cluster = cluster_with(0);
+        let (config, core) = gate_parts(&cluster, "refetch-latched", SyncClock::system());
+        let core = Arc::new(core);
+        let refetch = refetching(&config, &core, &[2]);
+        core.latch("a test latched the feed");
+        assert!(refetch.next_job().is_none());
+        assert!(core.lock().refetch_jobs.is_empty());
+    }
+
+    /// Pins that a job returns no unit whose receipt is no longer held,
+    /// though it is still parked: its partition was given up and the parked
+    /// set not yet cleaned.
+    #[test]
+    fn a_refetch_job_returns_no_unit_whose_receipt_was_released() {
+        let cluster = cluster_with(10);
+        let (config, core) = gate_parts(&cluster, "refetch-released", SyncClock::system());
+        let core = Arc::new(core);
+        let mut refetch = refetching(&config, &core, &[2]);
+        let job = refetch.next_job().expect("a job");
+        core.lock().tracker.revoke(&[super::tp(0)]);
+        let lines = spate_test::capture_logs(tracing::Level::INFO, || refetch.run_job(job));
+        let st = core.lock();
+        assert!(
+            st.gating.is_empty(),
+            "a unit came back under a released receipt"
+        );
+        assert!(st.parked.is_empty());
+        assert!(!lines.iter().any(|l| l.contains("read back")), "{lines:?}");
+    }
+
+    /// Pins that a unit below the log start whose receipt is no longer held
+    /// is neither counted nor logged as skipped: its partition was given up,
+    /// and its next owner reads it.
+    #[test]
+    fn a_released_unit_below_the_log_start_is_not_counted_as_skipped() {
+        let cluster = cluster_with(10);
+        let (config, core) = gate_parts(&cluster, "refetch-released-skip", SyncClock::system());
+        let core = Arc::new(core);
+        let mut refetch = refetching(&config, &core, &[2]);
+        core.lock().log_starts.insert(super::tp(0), 4);
+        let job = refetch.next_job().expect("a job");
+        core.lock().tracker.revoke(&[super::tp(0)]);
+        let mut lines = Vec::new();
+        let rendered = spate_test::render_metrics(|| {
+            core.attach_metrics(super::feed_metrics::attached(false));
+            lines = spate_test::capture_logs(tracing::Level::WARN, || refetch.run_job(job));
+        });
+        assert!(!lines.iter().any(|l| l.contains("deleted")), "{lines:?}");
+        assert_eq!(
+            super::feed_metrics::value(&rendered, "offsets_skipped_total", &[("topic", "units")])
+                .unwrap_or(0.0),
+            0.0
+        );
+        assert!(core.lock().parked.is_empty());
     }
 
     /// Pins that the gate reads an attempt partition again once its leader
@@ -4052,6 +4921,7 @@ mod cluster {
             thread: None,
             gate: Some(gate),
             follower: Some(follower),
+            refetch: None,
             depth: None,
         };
         wait_until(HANG, "the unit is buffered", || buffered(&feed) == 1);
@@ -4121,6 +4991,7 @@ mod cluster {
             thread: None,
             gate: Some(gate),
             follower: None,
+            refetch: None,
             depth: None,
         };
         assert_returns(cluster, HANG, "dropping the feed", move || drop(feed));
@@ -4149,6 +5020,7 @@ mod cluster {
             thread: None,
             gate: None,
             follower: Some(follower),
+            refetch: None,
             depth: None,
         };
         assert_returns(cluster, HANG, "dropping the feed", move || drop(feed));
@@ -4185,6 +5057,7 @@ mod cluster {
             thread: None,
             gate: None,
             follower: None,
+            refetch: None,
             depth: None,
         });
         let delivery = feed.receive(1).unwrap().pop().unwrap();
@@ -4261,6 +5134,7 @@ mod cluster {
             thread,
             gate: None,
             follower: None,
+            refetch: None,
             depth: None,
         }
     }
@@ -6885,11 +7759,13 @@ mod docker {
     use super::super::config::Trusted;
     use super::super::gate::Gate;
     use super::super::producer::FeedProducerHooks;
+    use super::super::refetch::Refetch;
     use super::super::{Core, Gating};
     use super::cluster::{
         acknowledge_first, admission, committed, drive, owns, parts_for, section,
     };
     use super::feed_producer;
+    use super::tp;
     use crate::feed::FeedRole;
     use crate::feed::KafkaFeed;
     use crate::testutil::raw::{Raw as _, raw_config};
@@ -7121,6 +7997,93 @@ mod docker {
             SyncClock::system(),
         ));
         gate_admits(&config, &core);
+    }
+
+    /// Pins that a refetch job finishes as skipped the parked units below
+    /// the log start a ListOffsets request reads, counts them, and lets the
+    /// commit pass them: on work partition 0 with records left after them,
+    /// whose parked unit the job returns, and on partition 1 with none left.
+    #[test]
+    #[ignore = "requires Docker"]
+    fn a_refetch_job_skips_parked_units_deleted_below_the_log_start() {
+        let kafka = start_broker();
+        let brokers = kafka.bootstrap().to_owned();
+        let io = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let topic = NewTopic::new(WORK, 2, TopicReplication::Fixed(1));
+        create_topics(&brokers, &[topic], HANG).unwrap_or_else(|e| panic!("{e}"));
+        let producer = producer(&brokers).unwrap();
+        let deadline = Instant::now() + HANG;
+        for partition in 0..2 {
+            for i in 0..8 {
+                let key = format!("u{i}");
+                let record = BaseRecord::to(WORK)
+                    .partition(partition)
+                    .key(&key)
+                    .payload("body");
+                send(&producer, record, deadline).unwrap();
+            }
+        }
+        producer.flush(Duration::from_secs(30)).unwrap();
+        let admin: AdminClient<DefaultClientContext> = raw_config()
+            .set("bootstrap.servers", &brokers)
+            .build()
+            .unwrap();
+        let mut upto = TopicPartitionList::new();
+        upto.add_partition_offset(WORK, 0, Offset::Offset(5))
+            .unwrap();
+        upto.add_partition_offset(WORK, 1, Offset::Offset(8))
+            .unwrap();
+        for deleted in io
+            .block_on(admin.delete_records(&upto, &AdminOptions::new()))
+            .unwrap()
+            .elements()
+        {
+            deleted.error().unwrap();
+        }
+        let config = Trusted::from_section(&section(&brokers, "refetch-deleted")).unwrap();
+        let core = Arc::new(Core::new(
+            &config,
+            NonZeroU32::new(2).unwrap(),
+            SyncClock::system(),
+        ));
+        {
+            let mut st = core.lock();
+            st.tracker.assign([tp(0), tp(1)]);
+            for (partition, offsets) in [(0, &[2, 3, 6][..]), (1, &[2, 3][..])] {
+                for &offset in offsets {
+                    let receipt = st.tracker.deliver(&tp(partition), offset).unwrap();
+                    st.parked.park(tp(partition), offset, receipt, 0);
+                }
+            }
+            st.parked.mark_due(&std::collections::BTreeSet::from([0]));
+        }
+        let mut refetch = Refetch::new(&config, Arc::clone(&core)).unwrap();
+        let rendered = spate_test::render_metrics(|| {
+            core.attach_metrics(super::feed_metrics::attached(false));
+            wait_until(HANG, "every parked unit is settled", || {
+                if let Some(job) = refetch.next_job() {
+                    refetch.run_job(job);
+                }
+                core.lock().parked.is_empty()
+            });
+        });
+        let st = core.lock();
+        assert_eq!(
+            st.gating
+                .iter()
+                .map(|g| g.unit.id.as_str())
+                .collect::<Vec<_>>(),
+            ["u6"]
+        );
+        assert_eq!(st.tracker.commit_point(&tp(0)), Some(6));
+        assert_eq!(st.tracker.commit_point(&tp(1)), Some(4));
+        assert_eq!(
+            super::feed_metrics::value(&rendered, "offsets_skipped_total", &[("topic", WORK)]),
+            Some(4.0)
+        );
     }
 
     /// Pins that the gate reads an attempt partition's end past another
@@ -7409,11 +8372,11 @@ mod feed_metrics {
         runtime_meter(MetricRole::Feed, unique_name("feed-metrics"), "feed")
     }
 
-    fn attached(detail: bool) -> FeedMetricsCtx {
+    pub(super) fn attached(detail: bool) -> FeedMetricsCtx {
         FeedMetricsCtx::new(Some(feed_meter())).with_partition_detail(detail)
     }
 
-    fn value(rendered: &str, name: &str, labels: &[(&str, &str)]) -> Option<f64> {
+    pub(super) fn value(rendered: &str, name: &str, labels: &[(&str, &str)]) -> Option<f64> {
         metric_value(rendered, &format!("spate_kafka_feed_{name}"), labels)
     }
 

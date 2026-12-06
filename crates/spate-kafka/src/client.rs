@@ -768,6 +768,29 @@ pub(crate) fn list_offsets<C: ClientContext>(
     Ok(())
 }
 
+/// The offset `at` names on `partition` of `topic`, read with one ListOffsets
+/// request as [`list_offsets`] reads it: the log start for
+/// `Offset::Beginning`, the end for `Offset::End`. Blocks for up to `timeout`.
+///
+/// # Errors
+///
+/// When the answer is a refusal or names no offset.
+pub(crate) fn list_offset<C: ClientContext>(
+    client: &Client<C>,
+    topic: &str,
+    partition: i32,
+    at: Offset,
+    timeout: Duration,
+) -> KafkaResult<i64> {
+    let mut tpl = TopicPartitionList::new();
+    tpl.add_partition_offset(topic, partition, at)?;
+    list_offsets(client, &mut tpl, timeout)?;
+    let read = tpl
+        .find_partition(topic, partition)
+        .ok_or(KafkaError::MetadataFetch(RDKafkaErrorCode::BadMessage))?;
+    listed_offset(&read)
+}
+
 /// A commit sent by [`send_commit`], waiting for the group's answer on a queue of
 /// its own. Dropping it abandons the wait, and a commit left unanswered may still
 /// reach the broker, which checks its generation.
@@ -1687,6 +1710,7 @@ mod tests {
             "spate-feed-reader",
             "spate-feed-follower",
             "spate-feed-gate",
+            "spate-feed-refetch",
         ];
         assert_eq!(
             ids.iter().map(|(_, id)| id.as_deref()).collect::<Vec<_>>(),
@@ -1754,7 +1778,7 @@ mod tests {
         let sections = Sections::over(&map(&[("debug", "all,hunter2")]));
         for (_, base, role) in sections.roles(false) {
             let err = match role.name() {
-                "consumer" | "depth" | "follower" => base
+                "consumer" | "depth" | "follower" | "refetch" => base
                     .create::<BaseConsumer<SpateContext<SourceHooks>>, _>(
                         &*role,
                         SourceHooks::default(),

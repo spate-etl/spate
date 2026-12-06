@@ -47,11 +47,13 @@ the table under [Configuration](#configuration), and an `attempt_cap` field.
 `KafkaFeed::connect` first checks the config, and fails as a configuration
 error on a value the table refuses. It then checks the feed's topics (see
 [Startup checks](#startup-checks)), then builds the feed's clients and starts
-its four threads: the consumer thread, which polls the group member and
+its threads: the consumer thread, which polls the group member and
 translates its statistics; the
 follower thread, which reads the attempt topic; the gate thread, which
 records each unit's attempt before the unit is read (see
-[Counting deliveries](#counting-deliveries)); and the depth thread, which
+[Counting deliveries](#counting-deliveries)); the refetch thread, which reads
+back the units the gate parked (see [Backpressure](#backpressure)); and the
+depth thread, which
 answers a bounded job's end check (see
 [Ending a bounded job](#ending-a-bounded-job)) and the runtime's dead-letter
 reads (see [Metrics](#metrics)). The checks read from the brokers, so an
@@ -77,7 +79,7 @@ key.
 | `dead_letter_topic` | string | `required` | Where a unit goes at the attempt cap, failed by its reader or moved unread, and a message that names no unit. A bounded job reads its end offsets, as [Ending a bounded job](#ending-a-bounded-job) describes. Must differ from `topic` and `retry_topic`. |
 | `attempt_topic` | string | `required` | The compacted topic each unit's attempt is recorded on before the unit is read (see [Topics](#topics)). Must differ from `topic`, `retry_topic` and `dead_letter_topic`. |
 | `delivery_timeout` | duration | `30s` | How long one write waits for its delivery report (librdkafka `message.timeout.ms`), and the bound on one pass of the gate, which can run up to 2 s past it. An attempt, tombstone, retry or dead-letter write that times out is sent again, and a publish that times out is reported to its caller as retryable. From `1ms` to about 24.8 days. |
-| `statistics_interval` | duration | `5s` | librdkafka's statistics interval for the feed's consumer and producer, feeding the feed's [client statistics](#client-statistics). The attempt follower sends no statistics. `0s` disables statistics and those families with it; the feed's other families stay. A non-zero value under `1ms` or above `24h` is refused. |
+| `statistics_interval` | duration | `5s` | librdkafka's statistics interval for the feed's consumer and producer, feeding the feed's [client statistics](#client-statistics). The attempt follower and the refetch reader send no statistics. `0s` disables statistics and those families with it; the feed's other families stay. A non-zero value under `1ms` or above `24h` is refused. |
 | `rdkafka` | string map | `{}` | Raw librdkafka properties for every client of the feed, applied after validation — see below. |
 | `tls.root_ca` | path | unset | A PEM file of CA certificates trusted in addition to the system roots. Needs the `kafka-tls` feature and `security.protocol` set to `ssl` or `sasl_ssl`. See [Security](#security-tls-mtls-sasl). |
 
@@ -92,11 +94,11 @@ attempts have reached it, which moves without being read (see
 ## The `rdkafka` passthrough and the denylist
 
 One map configures the feed's consumer, its attempt follower, the gate's reader
-of the attempt topic's ends, its depth reader, its producer, and the two clients
-its startup checks read the topics with. A property that
-applies to one client only draws a warning from librdkafka in the others. A
-`client.id` in the map puts all seven clients under one identity, and so in one
-broker quota.
+of the attempt topic's ends, its refetch reader, its depth reader, its
+producer, and the two clients its startup checks read the topics with. A
+property that applies to one client only draws a warning from librdkafka in the
+others. A `client.id` in the map puts every one of these clients under one
+identity, and so in one broker quota.
 Properties the feed owns are **rejected at load time with an explanation**,
 under their own name and under `topic.<name>`. librdkafka reads
 `topic.<name>` as `<name>` when `<name>` is a topic-level property, as `acks`
@@ -126,8 +128,8 @@ is denied, because passthrough and feed values apply in unspecified order.
 | `enable.gapless.guarantee` | Raises a fatal producer error on any gap, which stops the feed. |
 | `ssl.ca.location`, `ssl.ca.pem`, `ssl.ca.certificate.stores`, `enable.ssl.certificate.verification` | Refused only while `tls.root_ca` is set, which then sets the CA. |
 
-The attempt follower sets the same group, offset and commit properties the
-consumer does, so the denylist covers it too.
+The attempt follower and the refetch reader set the same group, offset and
+commit properties the consumer does, so the denylist covers them too.
 `session.timeout.ms`, `heartbeat.interval.ms` and `max.poll.interval.ms` pass
 through, and set how long a member that dies keeps its partitions (see
 [No lease](#no-lease)).
@@ -153,11 +155,11 @@ A refused or reset connection stays retryable: the checks wait for a broker the
 client can use, and fail with kind `Unavailable` once their bound
 passes.
 
-Once the feed has connected, its consumer, its attempt follower, its producer
-and its depth reader treat a SASL authentication failure and a rejected
-handshake as the source does, and the feed stops with the reason. A publish-only
-handle stops the same way through its producer. An attempt, tombstone, retry or
-dead-letter write that times out is sent again.
+Once the feed has connected, its consumer, its attempt follower, its refetch
+reader, its producer and its depth reader treat a SASL authentication failure
+and a rejected handshake as the source does, and the feed stops with the reason.
+A publish-only handle stops the same way through its producer. An attempt,
+tombstone, retry or dead-letter write that times out is sent again.
 
 <LoggingKafka />
 
@@ -174,7 +176,7 @@ refuses, so every key stays required. Its writes use `brokers`,
 passthrough, and the other three topic names serve its checks. Connecting runs
 the [startup checks](#startup-checks) a worker runs, then builds one producer
 with the settings the feed owns. The handle joins no group, starts none of the
-feed's four threads and writes no attempt record, so it takes no partition
+feed's threads and writes no attempt record, so it takes no partition
 from the workers and charges no unit an attempt. It registers no metric
 families of its own.
 
@@ -367,8 +369,9 @@ member starts that partition at its earliest offset too.
 An acknowledged unit's offset finishes once the tombstone of its attempt
 record is confirmed. A failed unit's offset finishes once its write to the
 retry topic is confirmed, or, for a write to the dead-letter topic, once the
-tombstone sent after that write is. A unit waiting at the gate, or with its
-attempt write in flight, holds its offset unfinished. Each partition commits
+tombstone sent after that write is. A unit waiting at the gate, parked (see
+[Backpressure](#backpressure)), or with its attempt write in flight, holds its
+offset unfinished. Each partition commits
 up to its first unfinished offset, every second and when the partition is
 revoked, and past offsets that hold no record
 ([Transaction markers](#transaction-markers)) or, in a bounded job, that
@@ -583,6 +586,17 @@ partition and the offsets from its start up to the log start, or up to the
 first offset it read where that is lower. It adds their count to
 `spate_kafka_feed_offsets_skipped_total`.
 
+A unit the gate parked (see [Backpressure](#backpressure)) can lose its message
+to retention with no rebalance. Before the refetch thread reads parked units
+back, it reads the partition's log start with a `ListOffsets` request and takes
+the higher of that answer and the log start the depth thread last recorded.
+Each parked unit below that log start is never read. The worker finishes its
+offset, logs a `warn` line naming the topic, the partition, the number of units,
+the first and last of their offsets and the log start, and adds the number to
+`spate_kafka_feed_offsets_skipped_total`. A `ListOffsets` request the broker
+refuses gives no log start, so the worker finishes nothing on it alone. INV-1
+states this loss as an exception.
+
 The report and the commit past the log start run only while a bounded job reads
 its depth, over the settling window. A worker reports its range once per
 assignment, so a later assignment that starts at the same commit counts the
@@ -659,18 +673,48 @@ The consumer pauses its partitions once the feed holds 128 units for the
 reader, counting the units waiting at the gate and those whose attempt write
 is in flight, and resumes them once that count is down to 64. A stalled
 attempt topic therefore pauses the partitions. So does one attempt partition
-that cannot be read, or that the attempt follower stays behind on: the units
-of the other attempt partitions get through until its units waiting at the
-gate fill the 128, and then every work partition stays paused until the
-follower has caught up on that partition. The consumer keeps polling while
-paused, so a slow reader does not cost the member its partitions through
-`max.poll.interval.ms`.
+that the attempt follower stays behind on: the units of the other attempt
+partitions get through until its units waiting at the gate fill the 128, and
+then every work partition stays paused until the follower has caught up on that
+partition. The consumer keeps polling while paused, so a slow reader does not
+cost the member its partitions through `max.poll.interval.ms`.
 
 While the follower stays behind on one attempt partition, each gate pass
 waits the full `delivery_timeout` for it before admitting the units of the
 other partitions. Those units reach the reader once per pass, and a unit that
 arrives during a pass waits for the next one.
 
+One attempt partition that cannot be read leaves the others reading. While the
+partitions are paused on a full buffer, the gate parks the units whose attempt
+partition's watermark read failed. A parked unit keeps its offset unfinished
+and drops its body, so it does not count against the 128, and the units of
+the other attempt partitions keep reaching the reader. Each gate pass that
+parks units logs a `warn` line naming the attempt partition, the units it
+parked and the total parked.
+
+The gate parks at most 65,536 units. Past that, the units of an attempt
+partition that cannot be read wait at the gate and count against the 128, so
+every work partition stays paused until that partition can be read.
+
+A parked unit holds its partition's commit at its offset until it finishes.
+This means that a rebalance during an outage reads every unit after that
+offset again.
+
+Each gate pass reads each attempt partition that has parked units after it has
+admitted its own units. Once a read succeeds, the refetch thread reads those
+units back from the work or retry topic through a client of its own, and
+returns each one to the gate, which records its attempt as it does for any
+unit. A refetch reads one partition at a time, returns at most 64 units, and
+starts only while the buffer is not full. It logs an `info` line with the
+number of units it returned. A refetch that does not reach its last unit within
+`delivery_timeout` stops, and logs a `warn` line once until a refetch of that
+partition reaches its end. The next refetch of that partition starts at least
+a second later.
+
+An attempt write that fails and waits to be sent again counts against a bound
+of its own, 128 writes, in place of the buffer. So writes in flight
+to an attempt partition whose broker goes down mid-run do not pause the work
+partitions. Past that bound, a failed write keeps its place in the buffer.
 ## No lease
 
 A unit has no lease. A member keeps its partitions while the feed's consumer
@@ -743,15 +787,15 @@ covers a write to a missing topic. A unit written to the retry topic is a new
 message, so it is read after the units already there.
 
 A gate pass that cannot read an attempt partition's watermark logs a warning
-naming the partition, admits the units whose attempt partitions it could
-read, and keeps that partition's units at the gate, where they count against
-the buffer described under [Backpressure](#backpressure). The next pass starts
-up to 1 s later. A pass that reaches `delivery_timeout` before it has read
-every partition it needs does the same with the partitions it has not read,
-and its warning names them and the partition whose read took longest. A pass
-whose follower has not caught up on some partitions within `delivery_timeout`
-does the same with those partitions, and its warning names each one and the
-offset the follower has read it up to. A watermark read refused
+naming the partition, admits the units whose attempt partitions it could read,
+and keeps that partition's units at the gate, where they count against the
+buffer described under [Backpressure](#backpressure) until the gate parks them.
+The next pass starts up to 1 s later. A pass that reaches `delivery_timeout`
+before it has read every partition it needs does the same with the partitions it
+has not read, and its warning names them and the partition whose read took
+longest. A pass whose follower has not caught up on some partitions within
+`delivery_timeout` does the same with those partitions, and its warning names
+each one and the offset the follower has read it up to. A watermark read refused
 in a way retrying cannot fix, and an attempt record the worker cannot read,
 stop the feed.
 
@@ -801,9 +845,9 @@ gives the measured gate latency and memory per record.
 A stop follows
 [the drain choreography](../../../03-guides/graceful-shutdown.mdx#the-drain-choreography).
 Once it begins, the feed pauses every partition it owns, and every partition a
-rebalance assigns it from then on. A unit still waiting at the gate gets no
-attempt record. The consumer keeps polling, so the worker stays in the group
-while its reader finishes what it holds.
+rebalance assigns it from then on. A unit still waiting at the gate, or parked,
+gets no attempt record. The consumer keeps polling, so the worker stays in the
+group while its reader finishes what it holds.
 
 A unit the reader hands back stays held. Its offset never finishes, so the
 partition's commit stays below it, and the next owner of the partition reads it
@@ -905,7 +949,7 @@ framework's `spate_feed_*` families, with `component_type="kafka"`; see
 | `spate_kafka_feed_attempt_write_duration_seconds` | histogram | | Time from an attempt record's first send to its confirmation, resends and their backoff included. Its `_count` is the attempt records written. |
 | `spate_kafka_feed_retry_writes_total` | counter | | Writes to the retry topic the brokers confirmed. |
 | `spate_kafka_feed_dead_letter_writes_total` | counter | `reason` (`attempt_cap`\|`no_unit`) | Writes to the dead-letter topic the brokers confirmed. `attempt_cap` is a unit failed at or past the attempt cap, or moved unread because its recorded attempts reached it; `no_unit` is a message whose key is not UTF-8. |
-| `spate_kafka_feed_offsets_skipped_total` | counter | `topic` | Offsets of the work or retry topic that a worker's assignment started at and could not read, because retention deleted them before the group finished them. A count above zero on a bounded job means a unit may be missing from its output ([When retention deletes a unit's message](#when-retention-deletes-a-units-message)). |
+| `spate_kafka_feed_offsets_skipped_total` | counter | `topic` | Offsets of the work or retry topic that a worker could not read because retention deleted them before the group finished them: offsets a worker's assignment started at, and parked units whose messages were deleted before the refetch thread read them back. A count above zero on a bounded job means a unit may be missing from its output ([When retention deletes a unit's message](#when-retention-deletes-a-units-message)). |
 
 The write counters count each write the brokers confirmed, on this instance. A
 unit written again after a rebalance or a stop counts again, so sum them across

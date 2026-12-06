@@ -884,7 +884,7 @@ async fn head_after_overwrite(
 ///
 /// `Path::from` would read the key as unencoded parts and percent-encode `%`,
 /// `#`, `[`, non-ASCII and other reserved bytes, addressing a different
-/// object. A key that is not [`addressable`](crate::addressable)
+/// object. A key that is not [`addressable`](crate::connector::addressable)
 /// cannot be read, or would be read under another key, and poisons the unit.
 fn object_path(split: &LaneLabel, entry: &ObjectEntry) -> Result<Path, SplitFailure> {
     match Path::parse(&entry.key) {

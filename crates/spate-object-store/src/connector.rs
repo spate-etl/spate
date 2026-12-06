@@ -47,7 +47,7 @@ pub struct ListedObject {
     pub last_modified: String,
 }
 
-/// The objects [`StoreConnector`] took out of listing pages, in page
+/// The objects the HTTP connector took out of listing pages, in page
 /// order. Shared between the connector and the caller that drains it.
 #[derive(Clone, Debug, Default)]
 pub struct UnaddressableKeys(Arc<Mutex<Vec<ListedObject>>>);

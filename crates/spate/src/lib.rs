@@ -194,3 +194,31 @@ pub use spate_datagen as datagen;
 #[cfg(doctest)]
 #[doc = include_str!("../../../README.md")]
 pub struct ReadmeDoctests;
+
+#[cfg(all(test, feature = "s3"))]
+mod tests {
+    /// Each S3 source item an application names is reachable at `spate::s3`.
+    /// It fails to build when the `s3` feature leaves out the source, which a
+    /// run of this package alone shows: in a workspace run another member's
+    /// dev-dependency can turn the source on.
+    #[test]
+    fn the_s3_source_items_are_at_the_facade_path() {
+        use crate::s3::{
+            DESCRIPTOR_VERSION, DescriptorObject, MAX_UNIT_MEMBERS, S3Batch, S3Compression, S3Lane,
+            S3Source, S3SourceConfig, SplitDescriptor, SplitError, SplitRange, split_id_for,
+            split_id_for_range,
+        };
+        fn named<T: ?Sized>() {}
+        named::<DescriptorObject>();
+        named::<S3Batch<'_>>();
+        named::<S3Compression>();
+        named::<S3Lane>();
+        named::<S3Source>();
+        named::<S3SourceConfig>();
+        named::<SplitDescriptor>();
+        named::<SplitError>();
+        named::<SplitRange>();
+        let _ = (DESCRIPTOR_VERSION, MAX_UNIT_MEMBERS, split_id_for_range);
+        let _ = split_id_for::<[(&str, Option<&str>); 1]>;
+    }
+}

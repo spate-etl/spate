@@ -26,7 +26,7 @@ use rdkafka::admin::{AdminClient, AdminOptions, ResourceSpecifier};
 use rdkafka::error::{KafkaError, RDKafkaErrorCode};
 use rdkafka::producer::{Producer, ThreadedProducer};
 use spate_core::clock::SyncClock;
-use spate_core::error::ConnectError;
+use spate_core::error::{ConnectError, REPLY_TEXT_MAX_CHARS, cut_to};
 use spate_core::hash::FastMap;
 use spate_core::task::{BoundError, ThreadBound, ThreadHandle, spawn_thread};
 use std::future::Future;
@@ -318,6 +318,16 @@ pub(crate) struct Checked {
     pub(crate) attempt_partitions: NonZeroU32,
 }
 
+/// A checked value as the line logged at connect prints it: cut to
+/// [`REPLY_TEXT_MAX_CHARS`], since a broker reports a value of any length, or
+/// `unreported` where it gave none.
+pub(super) fn reported(value: Option<&str>) -> String {
+    value.map_or_else(
+        || "unreported".to_owned(),
+        |v| cut_to(v, REPLY_TEXT_MAX_CHARS),
+    )
+}
+
 /// The refusal for a rejection recorded while `step` was under way.
 fn rejected(step: &str, text: &str) -> ConnectError {
     ConnectError::refused(
@@ -489,7 +499,8 @@ pub(crate) async fn check(
                     "the {role} topic `{topic}` is compacted (`{CLEANUP_POLICY}` is `{policy}`). \
                  Compaction keeps only the latest message for each key, and a unit's id is \
                  its key, so it can delete a unit nobody has read; set `{CLEANUP_POLICY}` \
-                 to `delete`"
+                 to `delete`",
+                    policy = cut_to(policy, REPLY_TEXT_MAX_CHARS)
                 ),
             ));
         }
@@ -508,7 +519,8 @@ pub(crate) async fn check(
                     "the attempt topic `{}` must be compacted only (`{CLEANUP_POLICY}` is \
                  `{policy}`). Time or size retention would delete the attempt counts of units \
                  still in flight; create it with `{CLEANUP_POLICY}=compact`",
-                    topics.attempt
+                    topics.attempt,
+                    policy = cut_to(policy, REPLY_TEXT_MAX_CHARS)
                 ),
             ));
         }
@@ -527,7 +539,8 @@ pub(crate) async fn check(
                  `{kind}`). A store can write storage notifications to it with timestamp 0, \
                  as RustFS does, and time retention deletes such messages at its next check, \
                  read or not; create it with `{TIMESTAMP_TYPE}={LOG_APPEND_TIME}`",
-                    topics.work
+                    topics.work,
+                    kind = cut_to(kind, REPLY_TEXT_MAX_CHARS)
                 ),
             ));
         }
@@ -765,6 +778,124 @@ mod tests {
         match result {
             Err(e) if e.kind() == ConnectErrorKind::Refused => e.reason().to_owned(),
             other => panic!("expected a refusal, got {other:?}"),
+        }
+    }
+
+    /// `value`'s first [`REPLY_TEXT_MAX_CHARS`] characters and `…`.
+    fn cut(value: &str) -> String {
+        let head: String = value.chars().take(REPLY_TEXT_MAX_CHARS).collect();
+        format!("{head}…")
+    }
+
+    /// The text between `` `{setting}` is ` `` and the next backtick.
+    fn quoted<'m>(message: &'m str, setting: &str) -> &'m str {
+        let marker = format!("`{setting}` is `");
+        let start = message.find(&marker).unwrap_or_else(|| panic!("{message}")) + marker.len();
+        let len = message[start..].find('`').unwrap();
+        &message[start..start + len]
+    }
+
+    /// The value of `field` in a logged line, up to the next space.
+    fn field<'l>(line: &'l str, field: &str) -> &'l str {
+        let marker = format!(" {field}=");
+        let start = line.find(&marker).unwrap_or_else(|| panic!("{line}")) + marker.len();
+        let len = line[start..].find(' ').unwrap_or(line.len() - start);
+        &line[start..start + len]
+    }
+
+    /// Pins the bound on what each refusal quotes: a value past
+    /// [`REPLY_TEXT_MAX_CHARS`] characters is quoted as its first
+    /// `REPLY_TEXT_MAX_CHARS` and `…`.
+    #[test]
+    fn a_refusal_quotes_a_long_value_cut_to_the_bound() {
+        let policy = format!("compact,{}", "x".repeat(1000));
+        let kind = "x".repeat(1000);
+        for (topic, setting, value) in [
+            (WORK, CLEANUP_POLICY, &policy),
+            (ATTEMPTS, CLEANUP_POLICY, &policy),
+            (WORK, TIMESTAMP_TYPE, &kind),
+        ] {
+            let admin = Scripted::all().entry(topic, setting, Some(Some(value)));
+            let message = refusal(run(&admin));
+            assert_eq!(quoted(&message, setting), cut(value), "{topic} {setting}");
+        }
+    }
+
+    /// Pins that the compaction check reads the whole policy: a `compact`
+    /// piece past the bound is still refused.
+    #[test]
+    fn a_compact_piece_past_the_bound_is_refused() {
+        let policy = format!("delete,{},compact", "x".repeat(600));
+        let admin = Scripted::all().entry(WORK, CLEANUP_POLICY, Some(Some(&policy)));
+        let message = refusal(run(&admin));
+        assert!(message.contains("is compacted"), "{message}");
+    }
+
+    /// Pins that the attempt topic's check reads the whole policy: `compact`
+    /// with padding past the bound passes.
+    #[test]
+    fn an_attempt_policy_padded_past_the_bound_passes() {
+        let policy = format!("compact{}", " ".repeat(600));
+        let admin = Scripted::all().entry(ATTEMPTS, CLEANUP_POLICY, Some(Some(&policy)));
+        run(&admin).unwrap();
+    }
+
+    /// A `Checked` with `value` in every policy and the timestamp type.
+    fn checked_with(value: Option<&str>) -> Checked {
+        let value = value.map(str::to_owned);
+        Checked {
+            cleanup_policy: value.clone(),
+            retry_cleanup_policy: value.clone(),
+            dead_letter_cleanup_policy: value.clone(),
+            attempt_cleanup_policy: value.clone(),
+            timestamp_type: value,
+            attempt_partitions: NonZeroU32::MIN,
+        }
+    }
+
+    /// Pins the bound on the feed's connect line: each checked value past
+    /// [`REPLY_TEXT_MAX_CHARS`] characters is logged as its first
+    /// `REPLY_TEXT_MAX_CHARS` and `…`, and a missing one as `unreported`.
+    #[test]
+    fn the_connect_line_logs_a_long_value_cut_to_the_bound() {
+        let long = format!("delete,{}", "x".repeat(1000));
+        let fields = [
+            "cleanup_policy",
+            "retry_cleanup_policy",
+            "dead_letter_cleanup_policy",
+            "attempt_cleanup_policy",
+            "timestamp_type",
+        ];
+        for (value, shown) in [
+            (Some(long.as_str()), cut(&long)),
+            (None, "unreported".to_owned()),
+        ] {
+            let checked = checked_with(value);
+            let lines = spate_test::capture_logs(tracing::Level::INFO, || {
+                crate::feed::log_started(&config(), &checked);
+            });
+            for name in fields {
+                assert_eq!(field(&lines[0], name), shown, "{name}");
+            }
+        }
+    }
+
+    /// Pins the bound on the publisher's connect line, as for the feed's.
+    #[test]
+    fn the_publishers_connect_line_logs_a_long_value_cut_to_the_bound() {
+        use crate::feed::publisher;
+        let long = format!("delete,{}", "x".repeat(1000));
+        let checked = checked_with(Some(&long));
+        let lines = spate_test::capture_logs(tracing::Level::INFO, || {
+            publisher::log_started(&config(), &checked);
+        });
+        assert!(
+            lines[0].contains("the Kafka feed's publisher started"),
+            "{}",
+            lines[0]
+        );
+        for name in ["cleanup_policy", "timestamp_type"] {
+            assert_eq!(field(&lines[0], name), cut(&long), "{name}");
         }
     }
 

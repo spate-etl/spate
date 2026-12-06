@@ -831,9 +831,9 @@ fn start_depth(config: &Trusted, core: &Arc<Core>) -> Result<DepthThread, Connec
 }
 
 /// Log the INFO line a feed that connected writes: its config and what the
-/// startup checks read, `unreported` where the broker gave no value.
+/// startup checks read, each value as [`startup::reported`] prints it.
 fn log_started(config: &KafkaFeedConfig, checked: &startup::Checked) {
-    let reported = |v: &Option<String>| v.clone().unwrap_or_else(|| "unreported".to_owned());
+    use startup::reported;
     tracing::info!(
         group_id = %config.group_id,
         topic = %config.topic,
@@ -841,11 +841,11 @@ fn log_started(config: &KafkaFeedConfig, checked: &startup::Checked) {
         dead_letter_topic = %config.dead_letter_topic,
         attempt_topic = %config.attempt_topic,
         attempt_cap = config.attempt_cap,
-        cleanup_policy = %reported(&checked.cleanup_policy),
-        retry_cleanup_policy = %reported(&checked.retry_cleanup_policy),
-        dead_letter_cleanup_policy = %reported(&checked.dead_letter_cleanup_policy),
-        attempt_cleanup_policy = %reported(&checked.attempt_cleanup_policy),
-        timestamp_type = %reported(&checked.timestamp_type),
+        cleanup_policy = %reported(checked.cleanup_policy.as_deref()),
+        retry_cleanup_policy = %reported(checked.retry_cleanup_policy.as_deref()),
+        dead_letter_cleanup_policy = %reported(checked.dead_letter_cleanup_policy.as_deref()),
+        attempt_cleanup_policy = %reported(checked.attempt_cleanup_policy.as_deref()),
+        timestamp_type = %reported(checked.timestamp_type.as_deref()),
         attempt_partitions = checked.attempt_partitions,
         "the Kafka feed started"
     );

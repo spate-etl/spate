@@ -155,14 +155,14 @@ impl KafkaFeedPublisher {
 }
 
 /// Log the INFO line a publisher that connected writes: its work topic and
-/// what the startup checks read of it, `unreported` where the broker gave no
-/// value. It names no group, since the publisher joins none.
-fn log_started(config: &KafkaFeedConfig, checked: &startup::Checked) {
-    let reported = |v: &Option<String>| v.clone().unwrap_or_else(|| "unreported".to_owned());
+/// what the startup checks read of it, each value as [`startup::reported`]
+/// prints it. It names no group, since the publisher joins none.
+pub(super) fn log_started(config: &KafkaFeedConfig, checked: &startup::Checked) {
+    use startup::reported;
     tracing::info!(
         topic = %config.topic,
-        cleanup_policy = %reported(&checked.cleanup_policy),
-        timestamp_type = %reported(&checked.timestamp_type),
+        cleanup_policy = %reported(checked.cleanup_policy.as_deref()),
+        timestamp_type = %reported(checked.timestamp_type.as_deref()),
         "the Kafka feed's publisher started"
     );
 }

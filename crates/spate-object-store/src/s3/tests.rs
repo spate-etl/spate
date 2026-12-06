@@ -391,15 +391,16 @@ async fn a_built_client_trusts_its_root_ca_and_carries_the_specs_hint() {
     let endpoint = spate_test_support::closing_https_server(&server, None).await;
     let dir = tempfile::tempdir().unwrap();
     let trusted = first_listing_error(&endpoint, &server.write(dir.path())).await;
+    // The errors carry the store's credentials, so no message prints them.
     assert!(
         spate_core::tls_rejection!(rustls, &trusted).is_none(),
-        "{trusted}"
+        "a client trusting the server's CA was rejected"
     );
     let other_dir = tempfile::tempdir().unwrap();
     let rejected = first_listing_error(&endpoint, &other.write(other_dir.path())).await;
     assert!(
         spate_core::tls_rejection!(rustls, &rejected).is_some(),
-        "{rejected}"
+        "a client trusting another CA was not rejected"
     );
     assert_eq!(
         spate_core::error::find_source::<crate::connector::Hinted>(&rejected).map(|h| h.hint),

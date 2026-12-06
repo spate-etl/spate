@@ -40,9 +40,10 @@
 //! When the follower stays on the same offset below a partition's high
 //! watermark for a step at any point in the wait, the pass writes a fence to
 //! that partition, once, and keeps waiting for the watermark it read. A
-//! lagging partition is fenced the same way across passes, once more after
-//! it starts lagging and once more after each read every `delivery_timeout`,
-//! so a fence whose write failed is written again. A broker can remove a
+//! lagging partition is fenced the same way across passes: once more after
+//! it starts lagging, after each read every `delivery_timeout`, and after
+//! each move to a newer mark, so a fence whose write failed is written
+//! again. A broker can remove a
 //! partition's last records and keep its watermark, and the follower reads
 //! past the end only once the fence lands there.
 
@@ -755,7 +756,14 @@ impl Gate {
             match self.read(self.core.clock().now(), partition)? {
                 Read::Marks(lwm, hwm) => {
                     unread.read.push(partition);
-                    if attempt::lock(&self.core.ledger).caught_up(partition, lwm, hwm) {
+                    let (caught, at) = {
+                        let ledger = attempt::lock(&self.core.ledger);
+                        (
+                            ledger.caught_up(partition, lwm, hwm),
+                            ledger.read_to(partition),
+                        )
+                    };
+                    if caught {
                         lags.remove(&partition);
                         continue;
                     }
@@ -763,7 +771,13 @@ impl Gate {
                         lag.lwm = lwm;
                         lag.hwm = hwm;
                         lag.covers = next;
-                        lag.stall.fenced = false;
+                        // Watched from here, as a pass that read the
+                        // partition fresh would.
+                        lag.stall = Stall {
+                            at,
+                            since: self.core.clock().now(),
+                            fenced: false,
+                        };
                     }
                 }
                 Read::Failed(reason) => {

@@ -7713,10 +7713,14 @@ mod cluster {
         rig.admitted(1);
         assert_eq!(rig.at_gate(), vec![newer]);
         assert_eq!(rig.gate.lagging(), vec![0]);
+        rig.pass_now();
+        assert_eq!(rig.at_gate(), vec![newer], "admitted behind the new mark");
         rig.read(0, 2, b"other");
         rig.read(0, 3, b"other");
+        let reads = rig.core.gate_reads.load(Ordering::SeqCst);
         rig.pass_now();
         rig.admitted(2);
+        assert_eq!(rig.core.gate_reads.load(Ordering::SeqCst) - reads, 0);
         assert_eq!(rig.gate.lagging(), Vec::<i32>::new());
     }
 
@@ -7816,6 +7820,37 @@ mod cluster {
         assert_eq!(rig.fences(0), vec![2, 3, 4]);
     }
 
+    /// Pins that a lag moved onto a new mark is fenced again: once the
+    /// follower reaches the old mark and stops below the new one, a fence
+    /// lands a step later, as it would in a pass that read the partition
+    /// fresh.
+    #[test]
+    fn a_chained_mark_fences_a_stalled_follower() {
+        let rig = fencing(&[0]);
+        std::thread::scope(|scope| {
+            let _stop = StopOnPanic(&rig.core);
+            let pass = scope.spawn(|| rig.gate.pass());
+            rig.waits(3);
+            rig.advance(STEP);
+            rig.clock.advance(PASS_BOUND);
+            join_pass(&rig.core, pass);
+        });
+        rig.pass_now();
+        rig.clock.advance(STEP);
+        rig.pass_now();
+        assert_eq!(rig.fences(0), vec![2, 3]);
+        gate_units(&rig.core, &[rig.offset(0, 1)]);
+        rig.read(0, 0, b"other");
+        rig.read(0, 1, b"other");
+        rig.pass_now();
+        rig.admitted(1);
+        rig.clock.advance(STEP);
+        rig.pass_now();
+        // The admitted unit's attempt record is confirmed at offset 4, so
+        // the fence lands after it.
+        assert_eq!(rig.fences(0), vec![2, 3, 5]);
+    }
+
     /// Pins that passes over a lagging partition warn only once per
     /// `delivery_timeout`, naming the partition and how far the follower
     /// has read it, and not once the follower has reached the kept mark.
@@ -7854,6 +7889,41 @@ mod cluster {
         rig.clock.advance(PASS_BOUND);
         rig.pass_now();
         rig.admitted(1);
+        assert_eq!(rig.gate.lagging(), Vec::<i32>::new());
+    }
+
+    /// Pins that the read every `delivery_timeout` takes the larger low
+    /// watermark: a kept mark that the low watermark has reached admits the
+    /// unit with nothing read.
+    #[test]
+    fn a_lag_takes_the_low_watermark_its_timed_read_finds() {
+        let rig = fencing(&[0]);
+        rig.gate.keep_mark(0, -1, 0);
+        rig.pass_now();
+        assert_eq!(rig.at_gate(), vec![rig.offset(0, 0)]);
+        rig.clock.advance(PASS_BOUND);
+        rig.pass_now();
+        rig.admitted(1);
+    }
+
+    /// Pins that a lag whose partition has no unit at the gate ends: a pass
+    /// past `delivery_timeout` over another partition reads only that one.
+    #[test]
+    fn a_lag_with_no_unit_at_the_gate_ends() {
+        let rig = fencing(&[0]);
+        rig.start_lag();
+        {
+            let mut st = rig.core.lock();
+            st.tracker.assign([super::tp(0)]);
+            st.drop_unowned();
+        }
+        gate_units(&rig.core, &[rig.offset(1, 0)]);
+        rig.clock.advance(PASS_BOUND);
+        let reads = rig.core.gate_reads.load(Ordering::SeqCst);
+        rig.pass_now();
+        rig.admitted(1);
+        // Partition 1 is empty, so its read is three requests.
+        assert_eq!(rig.core.gate_reads.load(Ordering::SeqCst) - reads, 3);
         assert_eq!(rig.gate.lagging(), Vec::<i32>::new());
     }
 

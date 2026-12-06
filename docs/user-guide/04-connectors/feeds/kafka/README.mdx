@@ -290,7 +290,8 @@ and the next pass writes another if the follower is still behind. A partition
 the follower is still behind on at the end of a pass keeps the watermark that
 pass read, as [Backpressure](#backpressure) describes. The gate fences it the
 same way while it lags: once more after a second without the follower moving,
-and once more after each `delivery_timeout`.
+once more after each `delivery_timeout`, and once more after each newer
+watermark it moves to.
 
 Redpanda can remove every record at the end of a compacted partition and keep
 its high watermark. This happens to a tombstone at the end of the attempt

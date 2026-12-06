@@ -433,6 +433,8 @@ impl Gate {
         }
         let begun = Instant::now();
         if refresh {
+            #[cfg(test)]
+            self.core.gate_refreshes.fetch_add(1, Ordering::SeqCst);
             // librdkafka answers a partition its cache holds with no leader
             // from that cache, without asking the broker again.
             let _ = self

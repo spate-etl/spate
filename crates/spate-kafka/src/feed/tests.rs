@@ -4384,13 +4384,14 @@ mod cluster {
         });
     }
 
-    /// Pins that a pass which reads every watermark it needs sends no
+    /// Pins that a pass which reads every watermark it needs begins no
     /// metadata request: the gate asks for the attempt topic's metadata only
-    /// after a failed read. A first pass on attempt partition 0 settles each
-    /// client's own startup requests, and the pass counted reads partition 1,
-    /// which is empty, so it needs no follower.
+    /// after a failed read. The count starts after a first pass on attempt
+    /// partition 0, whose read on a new lister is bounded by the 100 ms step
+    /// and can fail. The pass counted reads partition 1, which is empty, so it
+    /// needs no follower.
     #[test]
-    fn a_pass_that_reads_every_watermark_sends_no_metadata_request() {
+    fn a_pass_that_reads_every_watermark_begins_no_refresh() {
         let cluster = cluster_with(0);
         let brokers = cluster.bootstrap_servers();
         let group = spate_test::unique_name("gate-no-metadata");
@@ -4410,13 +4411,13 @@ mod cluster {
             gate.pass();
             core.lock().ready.len() == 1
         });
-        cluster.track_requests();
+        let refreshed = core.gate_refreshes.load(Ordering::SeqCst);
         gate_units(&core, &[offset_on(&core, 1)]);
         wait_until(HANG, "the unit on partition 1 is buffered", || {
             gate.pass();
             core.lock().ready.len() == 2
         });
-        assert_eq!(cluster.received(RDKafkaApiKey::Metadata), 0);
+        assert_eq!(core.gate_refreshes.load(Ordering::SeqCst), refreshed);
     }
 
     /// Pins that the metadata request after a failed read is bounded by the
@@ -7628,9 +7629,6 @@ mod cluster {
                 let _stop = StopOnPanic(&rig.core);
                 let pass = scope.spawn(|| capture.during(tracing::Level::WARN, || rig.gate.pass()));
                 rig.waits(1);
-                // The watermark reads are done, so a metadata request from
-                // here on is the gate's refresh.
-                rig.cluster.track_requests();
                 if mid_pass {
                     read_caught();
                 }
@@ -7659,7 +7657,7 @@ mod cluster {
             );
             assert!(rig.core.lock().step_waits > rested, "no rest, {case}");
             assert_eq!(
-                rig.cluster.received(RDKafkaApiKey::Metadata),
+                rig.core.gate_refreshes.load(Ordering::SeqCst),
                 0,
                 "a refresh, {case}"
             );
@@ -8088,6 +8086,7 @@ mod cluster {
             || {
                 let capture = spate_test::LogCapture::new();
                 let rested = core.lock().step_waits;
+                let refreshed = core.gate_refreshes.load(Ordering::SeqCst);
                 std::thread::scope(|scope| {
                     let pass = scope.spawn(|| capture.during(tracing::Level::WARN, || gate.pass()));
                     let begun = attempt::lock(&core.ledger).gate_waits;
@@ -8110,6 +8109,10 @@ mod cluster {
                 assert!(
                     cluster.received(RDKafkaApiKey::Metadata) >= 1,
                     "no refresh: {warning}"
+                );
+                assert!(
+                    core.gate_refreshes.load(Ordering::SeqCst) > refreshed,
+                    "no refresh begun: {warning}"
                 );
                 true
             },

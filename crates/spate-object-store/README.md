@@ -1,18 +1,21 @@
 # spate-object-store
 
-Spate's object-storage sources. The S3 source (feature `s3` on the `spate`
-facade) reads the objects and byte ranges that work units name, and the objects
-that storage notifications announce, from a feed. It reads S3 and
-S3-compatible stores, and `file://` for runs with no infrastructure. A pipeline
-with an S3 source and no `feed:` section fails to start.
+The S3 source (`spate-object-store`, feature `s3` on the `spate` facade) reads
+the objects and byte ranges that work units name, and the objects that storage
+notifications announce, from a feed. It reads S3 and S3-compatible stores, and
+`file://` for runs with no infrastructure. A pipeline with an S3 source and no
+`feed:` section fails to start.
+
+The crate holds Spate's object-storage sources. Each store is a module and a
+feature named for it, and `s3` is the one today.
 
 ## Enable
 
 Turn on feature `s3` on the [`spate`](https://crates.io/crates/spate) facade.
-The facade README has the Cargo snippet. A crate that depends on
-`spate-object-store` directly turns on features `s3` and `source`: `s3` builds
-the S3 client, and `source` adds the pipeline source. The S3 source's types are
-in the `s3` module.
+The facade README has the Cargo snippet. The facade's `s3` feature turns on
+this crate's `s3` and `source` features, and `spate::s3` is this crate's `s3`
+module. A crate that depends on `spate-object-store` directly turns on the
+same two features.
 
 The source also needs a record framer from a format crate, such as
 `JsonLinesFramer` behind the `json` feature. A fleet of workers shares a durable
@@ -209,17 +212,17 @@ The source's own families, all prefixed `spate_s3_source_`, are listed with
 their labels in the
 [Metrics section of the S3 source page](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3#metrics).
 
-## The shared client
+## Dependencies
 
-Every source in the crate builds its store through one client builder, and
-another crate can build a client through it with a backend's feature alone. Its
-items are hidden and outside semver. The URL's scheme picks the client, and an
-S3 client takes its settings in three layers, each replacing the one before:
-the `AWS_` environment, then the client defaults with the source's
-`User-Agent`, then the connector's options. Every request goes through one
-HTTP connector. It verifies TLS against the system trust store and
-`tls.root_ca`, reads at most 64 KiB of a failure answer's body, and fails a
-listing page that repeats its continuation token.
+The S3 client is `object_store`'s, built with its `aws` feature. Every request
+goes through one HTTP connector, which verifies TLS against the system trust
+store and `tls.root_ca`, reads at most 64 KiB of a failure answer's body, and
+fails a listing page that repeats its continuation token.
+
+No `object_store` type appears in a documented signature, so an `object_store`
+release that breaks its own API is not a breaking change here. Other Spate
+crates build their clients through this crate's hidden items, with feature
+`s3` alone. Those items are outside semver.
 
 ## Related
 

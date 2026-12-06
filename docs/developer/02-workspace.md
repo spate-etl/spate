@@ -35,7 +35,7 @@ These members set `publish = false`:
 
 When two crates need the same mechanism, it lives in `spate-core`, within the limits [INV-6](../INVARIANTS.md) sets on its public API.
 A mechanism whose API names a vendor client's types is shared through `#[doc(hidden)]` items, outside the semver promise.
-`spate-object-store` holds those items for `object_store` clients beside its object-storage sources, and other crates call them from there.
+`spate-object-store` holds those items for `object_store` clients beside its object-storage sources.
 A helper that only this repository's tests and benches need goes in `test-support/`.
 
 **Why:** `spate-core`'s public API is part of Spate's semver promise.

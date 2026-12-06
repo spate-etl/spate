@@ -152,8 +152,9 @@ The solo run: `a_solo_bounded_job_ends_with_no_settling_window`,
 `crates/spate-object-store/src/source/lister.rs`.
 
 The reader's wake rule: `every_lane_wakes_the_readers_park` in
-`crates/spate-object-store/src/source/unit_reader.rs`, and `end_of_input_wakes_the_control_plane`
-and `poison_wakes_the_control_plane` in `crates/spate-object-store/src/source/lane.rs`.
+`crates/spate-object-store/src/source/unit_reader.rs`, and
+`end_of_input_wakes_the_control_plane` and `poison_wakes_the_control_plane` in
+`crates/spate-object-store/src/source/lane.rs`.
 `the_runtime_closes_its_feed_after_the_final_commit` in
 `crates/spate-core/src/pipeline/tests.rs` pins the order of the final commit and
 the feed's close.

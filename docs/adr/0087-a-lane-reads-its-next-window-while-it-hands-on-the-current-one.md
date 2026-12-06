@@ -15,10 +15,10 @@ The S3 source reads an ETag-pinned object as bounded GET windows of
 `prefetch_bytes`, drains each window into memory, and hands it to the lane in
 `chunk_bytes` chunks through a channel four messages deep
 (`crates/spate-object-store/src/source/fetch.rs`, `LANE_HANDOFF_CHUNKS` in
-`crates/spate-object-store/src/source/lane_ctx.rs`). The fetcher started the next window's GET
-only once the current window's last chunk was accepted. The lane then had at
-most four chunks left to decode while that GET ran: 2 MiB at the default
-`chunk_bytes` of 512 KiB. At a member boundary of a packed unit
+`crates/spate-object-store/src/source/lane_ctx.rs`). The fetcher started the
+next window's GET only once the current window's last chunk was accepted. The
+lane then had at most four chunks left to decode while that GET ran: 2 MiB at
+the default `chunk_bytes` of 512 KiB. At a member boundary of a packed unit
 ([ADR-0085](0085-the-lister-packs-small-objects-into-shared-work-units.md)),
 `ObjectEnd` and `ObjectStart` took two of the four slots. A GET slower than
 decoding that queue left the lane's pipeline thread idle, so throughput

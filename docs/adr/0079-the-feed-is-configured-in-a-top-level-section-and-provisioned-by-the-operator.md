@@ -114,7 +114,8 @@ pins the attempt cap.
 
 `crates/spate-object-store/tests/request_shape.rs`:
 `the_feed_section_sets_read_parallelism`. `the_reader_holds_at_most_96_units` in
-`crates/spate-object-store/src/source/unit_reader.rs` pins the default units held.
+`crates/spate-object-store/src/source/unit_reader.rs` pins the default units
+held.
 
 ## Evidence
 

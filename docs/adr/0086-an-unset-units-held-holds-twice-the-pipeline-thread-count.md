@@ -16,11 +16,11 @@ description: "An unset units_held holds twice the pipeline thread count, measure
 [ADR-0079](0079-the-feed-is-configured-in-a-top-level-section-and-provisioned-by-the-operator.md)
 leaves `units_held` unset to the source's own default, a fixed 96, and names a
 derived default as a separate change. The S3 source in
-`crates/spate-object-store/src/source/s3_source.rs` reads one lane per unit or range it holds, and
-pins each lane to one pipeline thread. A fixed count fits one host shape: on a
-host with more pipeline threads the extra threads do no source work, and on a
-smaller one each extra lane costs read-ahead memory and feed traffic. The
-question is what an unset `units_held` holds
+`crates/spate-object-store/src/source/s3_source.rs` reads one lane per unit or
+range it holds, and pins each lane to one pipeline thread. A fixed count fits
+one host shape: on a host with more pipeline threads the extra threads do no
+source work, and on a smaller one each extra lane costs read-ahead memory and
+feed traffic. The question is what an unset `units_held` holds
 ([#867](https://github.com/spate-etl/spate/issues/867)).
 
 ## Considered options
@@ -65,8 +65,8 @@ its origin (`explicit`, `derived` or `fallback`) at `INFO` when it opens.
 `crates/spate-object-store/tests/feed_driver.rs`:
 `an_unset_units_held_holds_twice_the_pipeline_threads` and
 `an_explicit_units_held_wins_over_the_thread_count`.
-`crates/spate-object-store/src/source/unit_reader.rs`: `the_reader_holds_at_most_96_units` pins
-the fallback.
+`crates/spate-object-store/src/source/unit_reader.rs`:
+`the_reader_holds_at_most_96_units` pins the fallback.
 
 ## Evidence
 

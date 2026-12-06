@@ -220,9 +220,9 @@ store and `tls.root_ca`, reads at most 64 KiB of a failure answer's body, and
 fails a listing page that repeats its continuation token.
 
 No `object_store` type appears in a documented signature, so an `object_store`
-release that breaks its own API is not a breaking change here. Other Spate
-crates build their clients through this crate's hidden items, with feature
-`s3` alone. Those items are outside semver.
+release that breaks its own API is not a breaking change here. A crate that
+needs only the client turns on feature `s3` alone and builds it through this
+crate's hidden items, which are outside semver.
 
 ## Related
 

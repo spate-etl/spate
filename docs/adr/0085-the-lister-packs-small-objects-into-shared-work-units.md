@@ -107,10 +107,12 @@ lanes than `units_held` allows.
 `a_checkpoint_never_passes_a_key_in_an_unconfirmed_bin`,
 `a_resumed_run_mints_the_ids_the_first_run_minted_after_its_checkpoint` and
 `a_bin_of_long_keys_stays_under_the_body_cap`.
-`crates/spate-object-store/src/source/unit.rs`: `prop_packed_units_tile_the_listing`.
-`crates/spate-object-store/tests/lister.rs`: `a_solo_run_reads_small_objects_as_one_unit`,
-and `a_resumed_lister_run_publishes_the_ids_of_an_uninterrupted_one` against
-RustFS, Ceph RGW and Garage in the Docker job.
+`crates/spate-object-store/src/source/unit.rs`:
+`prop_packed_units_tile_the_listing`.
+`crates/spate-object-store/tests/lister.rs`:
+`a_solo_run_reads_small_objects_as_one_unit`, and
+`a_resumed_lister_run_publishes_the_ids_of_an_uninterrupted_one` against RustFS,
+Ceph RGW and Garage in the Docker job.
 
 ## Evidence
 

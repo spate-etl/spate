@@ -85,7 +85,7 @@
 //!
 //! No `object_store` type appears in a documented signature (the same
 //! dependency policy that keeps rdkafka out of `spate-kafka`'s). The client
-//! builder other crates call names them in hidden items alone, and the one
+//! builder names them in hidden items alone, and the one
 //! seam on the source that would name one, `S3Source::with_store`, is gated
 //! behind the off-by-default `testing` feature so tests can inject wrapped or
 //! fault-injecting stores without that type reaching a real consumer.

@@ -58,7 +58,8 @@ impl Message {
 #[derive(Clone, Debug)]
 pub(crate) struct Failure {
     pub(crate) index: usize,
-    pub(crate) code: &'static str,
+    pub(crate) code: String,
+    pub(crate) message: String,
     pub(crate) sender_fault: bool,
 }
 
@@ -255,8 +256,8 @@ fn outcome(ids: impl Iterator<Item = String>, failures: Vec<Failure>) -> BatchOu
             Some(f) => out.failed.push(EntryFailure {
                 id,
                 sender_fault: f.sender_fault,
-                code: f.code.to_owned(),
-                message: "scripted".to_owned(),
+                code: f.code.clone(),
+                message: f.message.clone(),
             }),
             None => out.successful.push(id),
         }

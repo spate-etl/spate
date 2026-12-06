@@ -35,8 +35,8 @@ use spate_core::backoff::{Backoff, DEFAULT_JITTER};
 use spate_core::clock::tokio::{Clock, SharedClock, SystemClock, before};
 use spate_core::clock::{SyncClock, deadline_after};
 use spate_core::config::{ConfigError, FeedSection, redact};
-use spate_core::error::ConnectError;
 use spate_core::error::ErrorClass;
+use spate_core::error::{ConnectError, REPLY_TEXT_MAX_CHARS, cut_to};
 use spate_core::feed::{
     Confirmation, Confirmer, Delivery, Depth, DepthOf, DepthReading, Feed, FeedError,
     FeedErrorKind, FeedMetricsCtx, FeedWaker, ReaderSignal, Receipt, Unit, confirmation,
@@ -148,9 +148,32 @@ pub(crate) fn extension(visibility: Duration, hold_end: Instant, now: Instant) -
     (ext >= Duration::from_secs(1)).then_some(ext)
 }
 
-/// A retention in seconds, or `unreported`, for the connect log line.
+/// A number of seconds a queue reports, or `unreported`, for the connect log
+/// line.
 fn unreported(seconds: Option<u64>) -> String {
     seconds.map_or_else(|| "unreported".to_owned(), |s| s.to_string())
+}
+
+/// Log what the startup checks read, once the feed is connected. The queue
+/// and dead-letter queue ARNs are cut to [`REPLY_TEXT_MAX_CHARS`] characters,
+/// since SQS sent them.
+fn log_connected(config: &SqsFeedConfig, checked: &startup::Checked) {
+    tracing::info!(
+        queue = %cut_to(&checked.arn, REPLY_TEXT_MAX_CHARS),
+        visibility = ?config.visibility,
+        queue_visibility_timeout = %unreported(checked.visibility_timeout),
+        retention_seconds = %unreported(checked.retention),
+        max_receive_count = checked.max_receive_count,
+        dead_letter_queue = %cut_to(&checked.dead_letter_arn, REPLY_TEXT_MAX_CHARS),
+        dead_letter_retention_seconds = %unreported(checked.dead_letter_retention),
+        visible = checked.counts.visible,
+        delayed = checked.counts.delayed,
+        in_flight = checked.counts.not_visible,
+        dead_letter_visible = checked.dead_letter_counts.visible,
+        dead_letter_delayed = checked.dead_letter_counts.delayed,
+        dead_letter_in_flight = checked.dead_letter_counts.not_visible,
+        "the SQS feed is connected"
+    );
 }
 
 /// Whether SQS accepts `c` in a message body or attribute value.
@@ -567,22 +590,7 @@ impl SqsFeed {
             Ok::<_, ConnectError>((queue, checked))
         };
         let (queue, checked) = io.block_on(bounded(&step, clock, connect))?;
-        tracing::info!(
-            queue = %checked.arn,
-            visibility = ?config.visibility,
-            queue_visibility_timeout = checked.visibility_timeout.as_deref().unwrap_or("unreported"),
-            retention_seconds = %unreported(checked.retention),
-            max_receive_count = checked.max_receive_count,
-            dead_letter_queue = %checked.dead_letter_arn,
-            dead_letter_retention_seconds = %unreported(checked.dead_letter_retention),
-            visible = checked.counts.visible,
-            delayed = checked.counts.delayed,
-            in_flight = checked.counts.not_visible,
-            dead_letter_visible = checked.dead_letter_counts.visible,
-            dead_letter_delayed = checked.dead_letter_counts.delayed,
-            dead_letter_in_flight = checked.dead_letter_counts.not_visible,
-            "the SQS feed is connected"
-        );
+        log_connected(&config, &checked);
         let queue = Arc::new(queue);
         Ok(Self::start(
             Arc::clone(&queue) as Arc<dyn Queue>,
@@ -896,7 +904,11 @@ impl Feed for SqsFeed {
         let (url, what, unsent) = match of {
             DepthOf::DeadLetters => {
                 let url = self.shared.dead_letter_url.clone();
-                let what = format!("the dead-letter queue {}", redact::url(&url));
+                // The queue name comes from the redrive policy SQS reported.
+                let what = format!(
+                    "the dead-letter queue {}",
+                    cut_to(&redact::url(&url).to_string(), REPLY_TEXT_MAX_CHARS)
+                );
                 (url, what, 0)
             }
             _ => {
@@ -1428,7 +1440,7 @@ async fn extend_chunk(
                             // It keeps its deadline until the next tick
                             // extends it.
                             tracing::debug!(
-                                code = %failure.code,
+                                code = %cut_to(&failure.code, REPLY_TEXT_MAX_CHARS),
                                 "SQS refused to extend a held unit"
                             );
                         }
@@ -1761,8 +1773,8 @@ where
             Ok(outcome) => {
                 for failure in &outcome.failed {
                     tracing::debug!(
-                        code = %failure.code,
-                        message = %failure.message,
+                        code = %cut_to(&failure.code, REPLY_TEXT_MAX_CHARS),
+                        message = %cut_to(&failure.message, REPLY_TEXT_MAX_CHARS),
                         "SQS refused {doing} a unit; it returns at its deadline"
                     );
                 }
@@ -1870,8 +1882,12 @@ async fn publish_batch(shared: &Shared, entries: Vec<SendEntry>) -> Result<(), (
                             } else {
                                 FeedErrorKind::Retryable
                             };
-                            p.confirmer
-                                .reject(FeedError::new(kind, format!("{}: {}", f.code, f.message)));
+                            let reason = format!(
+                                "{}: {}",
+                                cut_to(&f.code, REPLY_TEXT_MAX_CHARS),
+                                cut_to(&f.message, REPLY_TEXT_MAX_CHARS)
+                            );
+                            p.confirmer.reject(FeedError::new(kind, reason));
                         }
                         None => p.confirmer.reject(FeedError::new(
                             FeedErrorKind::Retryable,

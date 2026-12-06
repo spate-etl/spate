@@ -92,10 +92,11 @@ async fn receive_n(feed: &SqsFeed, park: &FeedPark, n: usize) -> Vec<Delivery> {
     got
 }
 
-fn failure(index: usize, code: &'static str) -> Failure {
+fn failure(index: usize, code: &str) -> Failure {
     Failure {
         index,
-        code,
+        code: code.to_owned(),
+        message: "scripted".to_owned(),
         sender_fault: true,
     }
 }
@@ -217,7 +218,8 @@ async fn a_failed_publish_entry_settles_only_its_own_confirmation() {
         let (feed, queue) = start(MINUTE);
         queue.fail_next_send(vec![Failure {
             index,
-            code: "InvalidMessageContents",
+            code: "InvalidMessageContents".to_owned(),
+            message: "scripted".to_owned(),
             sender_fault,
         }]);
         let mut confirmations: Vec<Confirmation> = (0..3)
@@ -5975,4 +5977,163 @@ async fn a_latched_feed_abandoned_still_returns_its_error() {
     let error = feed.receive(1).unwrap_err();
     assert_eq!(error.kind(), FeedErrorKind::Fatal);
     assert_eq!(error.reason(), "stopped");
+}
+
+fn cut(value: &str) -> String {
+    cut_to(value, REPLY_TEXT_MAX_CHARS)
+}
+
+/// A failure of entry `index` whose code and message are each past
+/// [`REPLY_TEXT_MAX_CHARS`] characters.
+fn long_failure(index: usize, sender_fault: bool) -> Failure {
+    Failure {
+        index,
+        code: "C".repeat(600),
+        message: "M".repeat(600),
+        sender_fault,
+    }
+}
+
+/// The value of `field` in a logged line, as one whitespace-separated token.
+fn field_of<'l>(line: &'l str, field: &str) -> &'l str {
+    let marker = format!("{field}=");
+    line.split_whitespace()
+        .find_map(|token| token.strip_prefix(marker.as_str()))
+        .unwrap_or_else(|| panic!("no {field} in {line}"))
+}
+
+/// Pins the connect line: the queue and dead-letter queue ARNs cut to
+/// [`REPLY_TEXT_MAX_CHARS`] characters, and the queue's visibility timeout
+/// as seconds, or `unreported`.
+#[test]
+fn the_connect_line_cuts_both_arns_and_shows_the_timeout_in_seconds() {
+    let arn = format!("arn:aws:sqs:{}:111122223333:jobs", "r".repeat(600));
+    let dead_letter_arn = format!("arn:aws:sqs:{}:111122223333:jobs-dlq", "r".repeat(600));
+    for (timeout, shown) in [(Some(30), "30"), (None, "unreported")] {
+        let checked = startup::Checked {
+            arn: arn.clone(),
+            retention: Some(120),
+            visibility_timeout: timeout,
+            max_receive_count: 5,
+            dead_letter_arn: dead_letter_arn.clone(),
+            dead_letter_url: DEAD_URL.to_owned(),
+            dead_letter_retention: Some(1_209_600),
+            counts: startup::Counts {
+                visible: 0,
+                delayed: 0,
+                not_visible: 0,
+            },
+            dead_letter_counts: startup::Counts {
+                visible: 0,
+                delayed: 0,
+                not_visible: 0,
+            },
+        };
+        let lines = spate_test::capture_logs(tracing::Level::INFO, || {
+            log_connected(&config(MINUTE), &checked);
+        });
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let line = &lines[0];
+        assert!(line.contains("the SQS feed is connected"), "{line}");
+        assert_eq!(field_of(line, "queue"), cut(&arn));
+        assert_eq!(field_of(line, "dead_letter_queue"), cut(&dead_letter_arn));
+        assert_eq!(field_of(line, "queue_visibility_timeout"), shown);
+        assert_eq!(field_of(line, "retention_seconds"), "120");
+    }
+}
+
+/// Pins that a publish entry SQS fails is rejected with its code and message
+/// each cut to [`REPLY_TEXT_MAX_CHARS`] characters.
+#[tokio::test(start_paused = true)]
+async fn a_failed_publish_entry_quotes_its_code_and_message_cut() {
+    let (feed, queue) = start(MINUTE);
+    queue.fail_next_send(vec![long_failure(0, true)]);
+    let mut confirmation = feed.publish(Unit::new("u0".to_owned(), "body".to_owned()));
+    until("the publish settles", || {
+        confirmation.try_outcome().is_some()
+    })
+    .await;
+    let e = confirmation.try_outcome().unwrap().unwrap_err();
+    assert_eq!(
+        e.reason(),
+        format!("{}: {}", cut(&"C".repeat(600)), cut(&"M".repeat(600)))
+    );
+}
+
+/// Pins that the debug lines for an extension and a hand-back SQS refused
+/// quote the entry's code, and the hand-back's its message, cut to
+/// [`REPLY_TEXT_MAX_CHARS`] characters.
+#[test]
+fn refused_entries_are_logged_with_their_text_cut() {
+    let lines = spate_test::capture_logs(tracing::Level::DEBUG, || {
+        on_paused_runtime(async {
+            let (feed, queue) = start(MINUTE);
+            extend_three(&feed, &queue, vec![long_failure(1, true)]).await;
+        });
+    });
+    let refused: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.contains("SQS refused to extend a held unit"))
+        .collect();
+    assert_eq!(refused.len(), 1, "{lines:#?}");
+    assert_eq!(field_of(refused[0], "code"), cut(&"C".repeat(600)));
+
+    let lines = spate_test::capture_logs(tracing::Level::DEBUG, || {
+        on_paused_runtime(async {
+            let (feed, queue) = start(MINUTE);
+            let (waker, park) = wake_channel();
+            feed.set_waker(waker);
+            queue.ready(Message::new("u"));
+            let d = receive_n(&feed, &park, 1).await.remove(0);
+            queue.fail_next_visibility(vec![long_failure(0, true)]);
+            feed.hand_back(d.receipt).unwrap();
+            until("the hand-back is sent", || {
+                handed_back(&queue.visibility()).len() == 1
+            })
+            .await;
+            settle_tasks().await;
+        });
+    });
+    let refused: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.contains("it returns at its deadline"))
+        .collect();
+    assert_eq!(refused.len(), 1, "{lines:#?}");
+    assert_eq!(field_of(refused[0], "code"), cut(&"C".repeat(600)));
+    // The formatter prints a field named `message` as bare text.
+    let message = cut(&"M".repeat(600));
+    assert!(
+        refused[0].split_whitespace().any(|token| token == message),
+        "{}",
+        refused[0]
+    );
+}
+
+/// Pins that a depth reading of the dead letters, and the error of a failed
+/// one, name the dead-letter queue's URL cut to [`REPLY_TEXT_MAX_CHARS`]
+/// characters: its last segment is the name SQS reported in the redrive
+/// policy.
+#[tokio::test(start_paused = true)]
+async fn a_dead_letter_depth_names_a_long_queue_cut() {
+    let dead = format!(
+        "https://sqs.eu-west-2.amazonaws.com/111122223333/{}",
+        "n".repeat(600)
+    );
+    let queue = Arc::new(ScriptedQueue::default());
+    let feed = SqsFeed::start(
+        Arc::clone(&queue) as Arc<dyn Queue>,
+        Arc::clone(&queue) as Arc<dyn startup::QueueAttributes>,
+        dead.clone(),
+        &config(MINUTE),
+        &tokio::runtime::Handle::current(),
+    );
+    let what = format!("the dead-letter queue {}", cut(&dead));
+    let reading = depth(&feed, DepthOf::DeadLetters).await.unwrap();
+    assert!(
+        reading.to_string().starts_with(&format!("{what}: ")),
+        "{reading}"
+    );
+    queue.fail_attributes(&dead, CallError::fatal("AccessDenied"));
+    let e = depth(&feed, DepthOf::DeadLetters).await.unwrap_err();
+    assert_eq!(e.reason(), format!("reading the counts of {what}"));
 }

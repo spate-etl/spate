@@ -14,8 +14,8 @@ use crate::config::COMPONENT;
 use crate::error::CallError;
 use crate::queue::BoxFuture;
 use serde::Deserialize;
-use spate_core::error::ConnectError;
 use spate_core::error::ErrorClass;
+use spate_core::error::{ConnectError, REPLY_TEXT_MAX_CHARS, cut_to};
 use spate_core::hash::FastMap;
 use url::Url;
 
@@ -71,8 +71,7 @@ pub(crate) fn counts(attributes: &FastMap<String, String>) -> Result<Counts, Str
             .get(name)
             .ok_or_else(|| format!("the queue reported no `{name}`"))?;
         value.parse().map_err(|_| {
-            let mut shown = value.clone();
-            spate_core::error::cut_text(&mut shown, 0, SHOWN_VALUE_CHARS);
+            let shown = cut_to(value, SHOWN_VALUE_CHARS);
             format!("the queue reported `{name}` as {shown:?}, which is not a count")
         })
     };
@@ -100,8 +99,9 @@ pub(crate) struct Checked {
     pub(crate) arn: String,
     /// Seconds, as the queue reports it.
     pub(crate) retention: Option<u64>,
-    /// The queue's own default, which each receive overrides.
-    pub(crate) visibility_timeout: Option<String>,
+    /// Seconds, as the queue reports it: the queue's own default, which each
+    /// receive overrides.
+    pub(crate) visibility_timeout: Option<u64>,
     pub(crate) max_receive_count: u32,
     pub(crate) dead_letter_arn: String,
     /// The dead-letter queue's URL, which a depth read of the dead letters
@@ -160,18 +160,21 @@ pub(crate) async fn check(
             ConnectError::from_class(COMPONENT, e.class, e.message.clone()).with_source(e)
         })?;
     let arn = source.get("QueueArn").cloned().unwrap_or_default();
+    let shown_arn = cut_to(&arn, REPLY_TEXT_MAX_CHARS);
     // SQS requires a FIFO queue's name to end in `.fifo`.
     if arn.ends_with(".fifo") {
         return Err(ConnectError::refused(
             COMPONENT,
-            format!("the queue {arn} is a FIFO queue; the SQS feed reads standard queues only"),
+            format!(
+                "the queue {shown_arn} is a FIFO queue; the SQS feed reads standard queues only"
+            ),
         ));
     }
     let Some(policy) = source.get("RedrivePolicy").filter(|p| !p.is_empty()) else {
         return Err(ConnectError::refused(
             COMPONENT,
             format!(
-                "the queue {arn} has no redrive policy: give it a dead-letter queue, so a unit \
+                "the queue {shown_arn} has no redrive policy: give it a dead-letter queue, so a unit \
              that keeps failing moves there after `maxReceiveCount` receives"
             ),
         ));
@@ -179,7 +182,11 @@ pub(crate) async fn check(
     let policy: RedrivePolicy = serde_json::from_str(policy).map_err(|e| {
         ConnectError::refused(
             COMPONENT,
-            format!("the queue {arn} has a redrive policy the feed cannot read: {e}: {policy}"),
+            format!(
+                "the queue {shown_arn} has a redrive policy the feed cannot read: {}: {}",
+                cut_to(&e.to_string(), REPLY_TEXT_MAX_CHARS),
+                cut_to(policy, REPLY_TEXT_MAX_CHARS),
+            ),
         )
     })?;
     let max_receive_count = match &policy.max_receive_count {
@@ -189,16 +196,19 @@ pub(crate) async fn check(
     .ok_or_else(|| {
         ConnectError::refused(
             COMPONENT,
-            format!("the queue {arn} has a redrive policy whose `maxReceiveCount` is not a count"),
+            format!(
+                "the queue {shown_arn} has a redrive policy whose `maxReceiveCount` is not a count"
+            ),
         )
     })?;
     let dead_letter_arn = policy.dead_letter_target_arn;
+    let shown_dead_letter_arn = cut_to(&dead_letter_arn, REPLY_TEXT_MAX_CHARS);
     let source_url = crate::config::queue_url(queue_url).map_err(ConnectError::from)?;
     let dead_letter = dead_letter_url(&source_url, &dead_letter_arn).ok_or_else(|| {
         ConnectError::refused(
             COMPONENT,
             format!(
-                "the queue {arn} has a redrive policy that names `{dead_letter_arn}`, which is \
+                "the queue {shown_arn} has a redrive policy that names `{shown_dead_letter_arn}`, which is \
              not an SQS queue ARN (arn:<partition>:sqs:<region>:<account>:<queue>)"
             ),
         )
@@ -212,33 +222,33 @@ pub(crate) async fn check(
             match e.class {
                 ErrorClass::Retryable => ConnectError::unavailable(
                     COMPONENT,
-                    format!("reading the dead-letter queue {dead_letter_arn}"),
+                    format!("reading the dead-letter queue {shown_dead_letter_arn}"),
                 ),
                 _ => ConnectError::refused(
                     COMPONENT,
-                    format!("cannot read the dead-letter queue {dead_letter_arn}"),
+                    format!("cannot read the dead-letter queue {shown_dead_letter_arn}"),
                 ),
             }
             .with_source(e)
         })?;
 
     let source_counts = counts(&source)
-        .map_err(|e| ConnectError::refused(COMPONENT, format!("{e}: queue {arn}")))?;
+        .map_err(|e| ConnectError::refused(COMPONENT, format!("{e}: queue {shown_arn}")))?;
     let dead_letter_counts = counts(&dead).map_err(|e| {
         ConnectError::refused(
             COMPONENT,
-            format!("{e}: dead-letter queue {dead_letter_arn}"),
+            format!("{e}: dead-letter queue {shown_dead_letter_arn}"),
         )
     })?;
-    let retention = seconds(&source);
-    let dead_letter_retention = seconds(&dead);
+    let retention = seconds(&source, "MessageRetentionPeriod");
+    let dead_letter_retention = seconds(&dead, "MessageRetentionPeriod");
     let unreported = match (retention, dead_letter_retention) {
         (Some(source), Some(dead)) if dead <= source => {
             return Err(ConnectError::refused(
                 COMPONENT,
                 format!(
-                    "the dead-letter queue {dead_letter_arn} keeps messages for {dead} s, no longer \
-                 than the queue {arn} keeps them ({source} s). SQS counts retention from a \
+                    "the dead-letter queue {shown_dead_letter_arn} keeps messages for {dead} s, no longer \
+                 than the queue {shown_arn} keeps them ({source} s). SQS counts retention from a \
                  message's first send, so a unit moved there could be deleted at once; give \
                  the dead-letter queue a longer `MessageRetentionPeriod`, or the queue a \
                  shorter one"
@@ -252,15 +262,15 @@ pub(crate) async fn check(
     };
     if let Some(unreported) = unreported {
         tracing::warn!(
-            queue = %arn,
-            dead_letter_queue = %dead_letter_arn,
+            queue = %shown_arn,
+            dead_letter_queue = %shown_dead_letter_arn,
             "{unreported}; the dead-letter retention check is skipped"
         );
     }
     Ok(Checked {
         arn,
         retention,
-        visibility_timeout: source.get("VisibilityTimeout").cloned(),
+        visibility_timeout: seconds(&source, "VisibilityTimeout"),
         max_receive_count,
         dead_letter_arn,
         dead_letter_url: dead_letter.to_string(),
@@ -270,10 +280,10 @@ pub(crate) async fn check(
     })
 }
 
-/// `MessageRetentionPeriod` in seconds, or `None` when the queue does not
-/// report it as a number.
-fn seconds(attributes: &FastMap<String, String>) -> Option<u64> {
-    attributes.get("MessageRetentionPeriod")?.parse().ok()
+/// The attribute `name` in seconds, or `None` when the queue does not report
+/// it as a number.
+fn seconds(attributes: &FastMap<String, String>, name: &str) -> Option<u64> {
+    attributes.get(name)?.parse().ok()
 }
 
 /// The URL of the dead-letter queue `arn` names: the source queue URL with
@@ -872,6 +882,194 @@ mod tests {
             }
             other => panic!("expected unavailable, got {other:?}"),
         }
+    }
+
+    /// An SQS ARN for `name` whose region is 600 characters, so the queue
+    /// URL the feed builds from it is the short one.
+    fn long_arn(name: &str) -> String {
+        format!("arn:aws:sqs:{}:000000000000:{name}", "r".repeat(600))
+    }
+
+    fn cut(value: &str) -> String {
+        cut_to(value, REPLY_TEXT_MAX_CHARS)
+    }
+
+    /// The reason of any error `check` returns.
+    fn reason(result: Result<Checked, ConnectError>) -> String {
+        result.expect_err("the check fails").reason().to_owned()
+    }
+
+    /// [`Scripted::pair`] with both ARNs past [`REPLY_TEXT_MAX_CHARS`]
+    /// characters, and the two ARNs.
+    fn long_pair(source: Option<&str>, dead: Option<&str>) -> (Scripted, String, String) {
+        let (arn, dead_arn) = (long_arn("jobs"), long_arn("jobs-dlq"));
+        let policy = format!(r#"{{"deadLetterTargetArn":"{dead_arn}","maxReceiveCount":5}}"#);
+        let mut attributes = vec![
+            ("QueueArn", arn.as_str()),
+            ("RedrivePolicy", policy.as_str()),
+        ];
+        attributes.extend(source.map(|r| ("MessageRetentionPeriod", r)));
+        let dead: Vec<_> = dead
+            .map(|r| ("MessageRetentionPeriod", r))
+            .into_iter()
+            .collect();
+        let queue = Scripted::default()
+            .queue(SOURCE, &attributes)
+            .queue(DEAD_URL, &dead);
+        (queue, arn, dead_arn)
+    }
+
+    /// Pins that every refusal quotes each value SQS reported cut to
+    /// [`REPLY_TEXT_MAX_CHARS`] characters: the queue's ARN, the redrive
+    /// policy and the dead-letter queue's ARN.
+    #[test]
+    fn each_refusal_cuts_the_values_sqs_reported() {
+        let arn = long_arn("jobs");
+        let fifo_arn = long_arn("jobs.fifo");
+        let fifo = Scripted::default().queue(
+            SOURCE,
+            &[("QueueArn", fifo_arn.as_str()), ("FifoQueue", "true")],
+        );
+        let message = refusal(run(&fifo));
+        assert!(
+            message.contains(&format!("queue {} is a FIFO", cut(&fifo_arn))),
+            "{message}"
+        );
+
+        let none = Scripted::default().queue(SOURCE, &[("QueueArn", arn.as_str())]);
+        let message = refusal(run(&none));
+        assert!(
+            message.contains(&format!("queue {} has no", cut(&arn))),
+            "{message}"
+        );
+
+        let unreadable = format!("not json {}", "j".repeat(600));
+        let not_sqs = format!("arn:aws:sns:{}:1:q", "r".repeat(600));
+        let not_sqs_policy =
+            format!(r#"{{"deadLetterTargetArn":"{not_sqs}","maxReceiveCount":5}}"#);
+        for (policy, quoted) in [
+            (
+                unreadable.clone(),
+                vec![cut(&arn), format!(": {}", cut(&unreadable))],
+            ),
+            (
+                format!(r#"{{"deadLetterTargetArn":"{DEAD_ARN}","maxReceiveCount":"five"}}"#),
+                vec![format!("queue {} has a redrive policy whose", cut(&arn))],
+            ),
+            (
+                not_sqs_policy,
+                vec![cut(&arn), format!("`{}`", cut(&not_sqs))],
+            ),
+        ] {
+            let bad = Scripted::default().queue(
+                SOURCE,
+                &[
+                    ("QueueArn", arn.as_str()),
+                    ("RedrivePolicy", policy.as_str()),
+                ],
+            );
+            let message = refusal(run(&bad));
+            for q in quoted {
+                assert!(message.contains(&q), "{q}: {message}");
+            }
+        }
+
+        let (dead, _, dead_arn) = long_pair(None, None);
+        let refused = dead.failing(DEAD_URL, CallError::fatal("AccessDenied"));
+        let message = refusal(run(&refused));
+        assert!(
+            message.ends_with(&format!("dead-letter queue {}", cut(&dead_arn))),
+            "{message}"
+        );
+        let (slow, _, _) = long_pair(None, None);
+        let slow = slow.failing(DEAD_URL, CallError::retryable("throttled"));
+        let message = reason(run(&slow));
+        assert!(
+            message.ends_with(&format!("dead-letter queue {}", cut(&dead_arn))),
+            "{message}"
+        );
+
+        let (queue, _, _) = long_pair(None, None);
+        let message = refusal(run(&queue.without(SOURCE, "ApproximateNumberOfMessages")));
+        assert!(
+            message.ends_with(&format!(": queue {}", cut(&arn))),
+            "{message}"
+        );
+        let (queue, _, _) = long_pair(None, None);
+        let message = refusal(run(&queue.without(DEAD_URL, "ApproximateNumberOfMessages")));
+        assert!(
+            message.ends_with(&format!(": dead-letter queue {}", cut(&dead_arn))),
+            "{message}"
+        );
+
+        let (queue, _, _) = long_pair(Some("120"), Some("60"));
+        let message = refusal(run(&queue));
+        for q in [
+            format!("dead-letter queue {} keeps", cut(&dead_arn)),
+            format!("than the queue {} keeps", cut(&arn)),
+        ] {
+            assert!(message.contains(&q), "{q}: {message}");
+        }
+    }
+
+    /// Pins that a redrive policy that is a JSON string is not quoted whole,
+    /// though serde's error quotes the string it read.
+    #[test]
+    fn a_policy_that_is_a_long_json_string_is_quoted_cut() {
+        let policy = format!("\"{}\"", "p".repeat(600));
+        let queue = Scripted::default().queue(
+            SOURCE,
+            &[
+                ("QueueArn", "arn:aws:sqs:elasticmq:000000000000:jobs"),
+                ("RedrivePolicy", policy.as_str()),
+            ],
+        );
+        let message = refusal(run(&queue));
+        assert!(message.contains("cannot read"), "{message}");
+        assert!(
+            !message.contains(&"p".repeat(REPLY_TEXT_MAX_CHARS + 1)),
+            "{message}"
+        );
+    }
+
+    /// Pins that the warning for a missing retention quotes both ARNs cut to
+    /// [`REPLY_TEXT_MAX_CHARS`] characters.
+    #[test]
+    fn the_retention_warning_cuts_both_arns() {
+        let (queue, arn, dead_arn) = long_pair(None, None);
+        let lines = spate_test::capture_logs(tracing::Level::WARN, || {
+            run(&queue).unwrap();
+        });
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        for (field, value) in [("queue", &arn), ("dead_letter_queue", &dead_arn)] {
+            let shown = format!("{field}={}", cut(value));
+            assert!(
+                lines[0].split_whitespace().any(|token| token == shown),
+                "{field}: {}",
+                lines[0]
+            );
+        }
+    }
+
+    /// Pins that the check reads `VisibilityTimeout` as seconds, and as
+    /// `None` when it is not a number, beside the retention.
+    #[test]
+    fn the_visibility_timeout_is_read_as_seconds() {
+        let read = |timeout: &str| {
+            let queue = Scripted::pair(Some("120"), Some("1209600")).with(
+                SOURCE,
+                "VisibilityTimeout",
+                timeout,
+            );
+            run(&queue).unwrap()
+        };
+        let checked = read("45");
+        assert_eq!(checked.visibility_timeout, Some(45));
+        assert_eq!(checked.retention, Some(120));
+        assert_eq!(checked.dead_letter_retention, Some(1_209_600));
+        assert_eq!(read(&"x".repeat(600)).visibility_timeout, None);
+        let unreported = run(&Scripted::pair(Some("120"), Some("1209600"))).unwrap();
+        assert_eq!(unreported.visibility_timeout, None);
     }
 
     /// Pins the text a refused and an unavailable read render, with the

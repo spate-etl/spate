@@ -18,7 +18,7 @@
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
-use spate_s3::{SplitRange, split_id_for, split_id_for_range};
+use spate_object_store::s3::{SplitRange, split_id_for, split_id_for_range};
 use std::collections::BTreeSet;
 
 #[derive(Arbitrary, Debug)]

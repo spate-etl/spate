@@ -10,7 +10,7 @@
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
-use spate_s3::fuzz_seams::read_range;
+use spate_object_store::s3::fuzz_seams::read_range;
 
 #[derive(Arbitrary, Debug)]
 struct Input {

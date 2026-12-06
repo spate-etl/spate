@@ -18,7 +18,7 @@ spate-datagen = { workspace = true, optional = true }
 spate-json = { workspace = true, optional = true }
 spate-kafka = { workspace = true, optional = true }
 spate-clickhouse = { workspace = true, optional = true }
-spate-s3 = { workspace = true, optional = true }
+spate-object-store = { workspace = true, optional = true }
 spate-sqs = { workspace = true, optional = true }
 
 [dev-dependencies]
@@ -196,7 +196,7 @@ json-raw-value = ["json", "spate-json/raw-value"]
 json-simd = ["json", "spate-json/simd-json"]
 kafka = ["dep:spate-kafka"]
 clickhouse = ["dep:spate-clickhouse"]
-s3 = ["dep:spate-s3"]
+s3 = ["dep:spate-object-store", "spate-object-store/s3", "spate-object-store/source"]
 sqs = ["dep:spate-sqs"]
 datagen = ["dep:spate-datagen"]
 datagen-apache-avro = ["datagen", "spate-datagen/apache-avro"]

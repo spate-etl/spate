@@ -1,6 +1,6 @@
 [package]
 name = "spate-object-store"
-description = "The object_store client builder that the Spate pipeline framework's object-storage connectors share: the environment, hardened client defaults and the connector's options, over a client that bounds failure bodies and guards listings. Applications should depend on the `spate` facade crate with the `s3` feature."
+description = "Object-storage sources for the Spate pipeline framework: the S3 source, whose workers read objects and byte ranges as units from a work feed, filled by a lister run or by storage notifications, with reads pinned to ETags, over the object_store client builder they share. Applications should depend on the `spate` facade crate with the `s3` feature."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,26 +11,148 @@ homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[features]
+# The S3 client.
+s3 = ["object_store/aws"]
+# The pipeline source over each backend turned on: the lister, unit reader,
+# fetch, framing, and each backend's source type and notification decoder.
+source = [
+    "dep:base64",
+    "dep:bytesize",
+    "dep:chrono",
+    "dep:flate2",
+    "dep:rustls",
+    "dep:serde_json",
+    "dep:sha2",
+    "dep:tokio",
+    "dep:tracing",
+    "dep:uuid",
+    "dep:zstd",
+]
+# Test-only. Off by default, not enabled by the `spate` facade, and outside
+# the semver surface.
+testing = []
+
 [dependencies]
 async-trait = { workspace = true }
+base64 = { workspace = true, optional = true }
 bytes = { workspace = true }
+bytesize = { workspace = true, optional = true }
+chrono = { workspace = true, optional = true }
+flate2 = { workspace = true, optional = true }
 futures-util = { workspace = true }
-object_store = { workspace = true, features = ["aws"] }
+object_store = { workspace = true }
 quick-xml = { workspace = true }
+# `tls_rejection!` expands against this crate's rustls.
+rustls = { workspace = true, optional = true }
 serde = { workspace = true }
+serde_json = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
 spate-core = { workspace = true, features = ["tls-roots"] }
+tokio = { workspace = true, optional = true, features = ["rt", "sync", "time"] }
+tracing = { workspace = true, optional = true }
 url = { workspace = true }
+uuid = { workspace = true, optional = true, features = ["v4"] }
+zstd = { workspace = true, optional = true, features = ["arrays", "legacy", "zdict_builder"] }
 
 [dev-dependencies]
-proptest = { workspace = true }
-# Exercises `tls_rejection!`, which expands against the caller's rustls.
-rustls = { workspace = true }
-# `SystemRoots::from_certs`, the trust stores the tests build over.
+spate-object-store = { path = ".", features = ["s3", "source", "testing"] }
+# `clock::tokio::TestClock`, which the job location tests and the lane tests
+# advance, `Meter::runtime_scope` for the source's families under their
+# production names, and `SystemRoots::from_certs`, the trust stores the client
+# tests build over.
 spate-core = { workspace = true, features = ["testing", "tls-roots"] }
 spate-test = { workspace = true }
 spate-test-support = { workspace = true, features = ["s3", "tls"] }
+spate-json = { workspace = true }
+crc32fast = { workspace = true }
+miniz_oxide = { workspace = true }
+spate-bench = { workspace = true }
+gungraun = { workspace = true }
+proptest = { workspace = true }
+# Exercises `tls_rejection!`, which expands against the caller's rustls.
+rustls = { workspace = true }
 tempfile = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt", "time"] }
+testcontainers = { workspace = true, features = ["blocking"] }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "test-util"] }
+
+[package.metadata.docs.rs]
+features = ["s3", "source"]
+
+[[test]]
+name = "backfill_pipeline"
+required-features = ["s3", "source", "testing"]
+
+[[test]]
+name = "bench_fixtures"
+required-features = ["s3", "source", "testing"]
+
+[[test]]
+name = "feed_driver"
+required-features = ["s3", "source", "testing"]
+
+[[test]]
+name = "framing"
+required-features = ["s3", "source", "testing"]
+
+[[test]]
+name = "job_end"
+required-features = ["s3", "source", "testing"]
+
+[[test]]
+name = "lister"
+required-features = ["s3", "source", "testing"]
+
+[[test]]
+name = "objects_failed"
+required-features = ["s3", "source", "testing"]
+
+[[test]]
+name = "ranged_bytes_read"
+required-features = ["s3", "source", "testing"]
+
+[[test]]
+name = "request_shape"
+required-features = ["s3", "source", "testing"]
+
+[[test]]
+name = "s3_store"
+required-features = ["s3", "source", "testing"]
+
+[[test]]
+name = "unaddressable_keys"
+required-features = ["s3", "source", "testing"]
+
+[[test]]
+name = "unit_scope"
+required-features = ["s3", "source", "testing"]
+
+[[bench]]
+name = "framing_gungraun"
+harness = false
+required-features = ["s3", "source", "testing"]
+
+[[bench]]
+name = "descriptor_gungraun"
+harness = false
+required-features = ["s3", "source", "testing"]
+
+[[bench]]
+name = "lane_gungraun"
+harness = false
+required-features = ["s3", "source", "testing"]
+
+# The allocation snapshot, driven by `cargo xtask bench alloc`.
+[[bench]]
+name = "framing_alloc"
+harness = false
+required-features = ["s3", "source", "testing"]
+
+# The wall-clock A/B tier, driven by `cargo xtask bench ab`.
+[[bench]]
+name = "framing_wall"
+harness = false
+required-features = ["s3", "source", "testing"]
 
 [lints]
 workspace = true

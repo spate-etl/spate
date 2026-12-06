@@ -11,7 +11,7 @@
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
-use spate_s3::fuzz_seams::{MAX_ORDINAL, MAX_RECORD_INDEX, decode_position, encode_position};
+use spate_object_store::s3::fuzz_seams::{MAX_ORDINAL, MAX_RECORD_INDEX, decode_position, encode_position};
 
 #[derive(Arbitrary, Debug)]
 struct Input {

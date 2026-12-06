@@ -46,7 +46,7 @@ spate-bench = { workspace = true }
 spate-json = { workspace = true }
 # `testing`: `S3Source::with_io_clock`, so a bounded job's end check and the
 # lanes' receive deadline run on a test clock.
-spate-s3 = { workspace = true, features = ["testing"] }
+spate-object-store = { workspace = true, features = ["s3", "source", "testing"] }
 # `testing`: `TestClock`, and `Meter::runtime_scope` for the families
 # under their production names.
 spate-core = { workspace = true, features = ["testing"] }

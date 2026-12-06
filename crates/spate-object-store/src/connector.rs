@@ -30,7 +30,7 @@ const CONTENTS_CLOSE: &[u8] = b"</Contents>";
 /// `false` for a key [`Path::parse`] rejects (an empty, `.` or `..` segment,
 /// an ASCII control character) and for one it parses to a different string
 /// (a leading or trailing `/`).
-pub fn addressable(key: &str) -> bool {
+pub(crate) fn addressable(key: &str) -> bool {
     Path::parse(key).is_ok_and(|path| path.as_ref() == key)
 }
 
@@ -77,7 +77,7 @@ impl UnaddressableKeys {
 /// Every other request and response passes through unchanged. The client
 /// verifies TLS against the `StoreRoots` the connector holds.
 #[derive(Debug)]
-pub struct StoreConnector {
+pub(crate) struct StoreConnector {
     keys: UnaddressableKeys,
     roots: StoreRoots,
     hint: Option<TrustHint>,
@@ -87,7 +87,7 @@ impl StoreConnector {
     /// A connector that records what it takes out of listings in `keys`,
     /// trusts the system roots alone and attaches no hint.
     #[must_use]
-    pub fn new(keys: UnaddressableKeys) -> Self {
+    pub(crate) fn new(keys: UnaddressableKeys) -> Self {
         Self {
             keys,
             roots: StoreRoots::default(),

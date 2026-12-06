@@ -20,7 +20,7 @@ use spate_core::error::{ConnectError, ConnectErrorKind};
 use spate_core::feed::{Feed, STOP_RESERVE, Unit, wake_channel};
 use spate_core::pipeline::ExitState;
 use spate_json::JsonLinesFramer;
-use spate_s3::S3Source;
+use spate_object_store::s3::S3Source;
 use spate_sqs::{SqsFeed, SqsFeedConfig};
 use spate_test::{HANG, SinkScript, WriteOutcome, wait_for_value, wait_until};
 use spate_test_s3_feed::{

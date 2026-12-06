@@ -173,7 +173,7 @@ pub use spate_clickhouse as clickhouse;
 
 /// Bounded object-storage (S3) backfill source.
 #[cfg(feature = "s3")]
-pub use spate_s3 as s3;
+pub use spate_object_store::s3;
 
 /// Amazon SQS work-feed backend.
 #[cfg(feature = "sqs")]

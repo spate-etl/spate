@@ -23,7 +23,7 @@ use spate_core::framing::RecordFramer;
 use spate_core::pipeline::{ExitReport, ExitState, Pipeline, RuntimeOptions, ShutdownHandle};
 use spate_core::sink::SinkPoolConfig;
 use spate_json::JsonLinesFramer;
-use spate_s3::{DescriptorObject, S3Source, SplitDescriptor};
+use spate_object_store::s3::{DescriptorObject, S3Source, SplitDescriptor};
 use spate_test::{
     HANG, PipelineRun, ScriptedResult, SinkScript, TestEncoder, capture_sink, decode_rows,
     passthrough_runtime, wait_until,

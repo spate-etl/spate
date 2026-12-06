@@ -631,7 +631,8 @@ pub fn cut_text(text: &mut String, from: usize, max_chars: usize) {
 /// A copy of `text` cut to its first `max_chars` characters and `…`, or
 /// whole when it holds no more than that. It is for one value a message
 /// quotes from a source that sets no length of its own, such as a setting or
-/// a type a server reports. It does not panic.
+/// a type a server reports, or one whose own bound is longer than a message
+/// should show, such as a client's error text. It does not panic.
 #[doc(hidden)]
 #[must_use]
 pub fn cut_to(text: &str, max_chars: usize) -> String {

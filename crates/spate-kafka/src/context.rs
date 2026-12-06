@@ -82,7 +82,8 @@ pub(crate) struct SourceHooks {
     rewound: AtomicBool,
     /// The latest error callback's code and text, per polling thread.
     /// librdkafka runs the callback on the thread whose poll then returns
-    /// the same event as an error.
+    /// the same event as an error. The text is kept whole, since the poll
+    /// error is classed on it, and cut where a reason quotes it.
     last_error: Mutex<FastMap<ThreadId, (RDKafkaErrorCode, String)>>,
 }
 
@@ -302,6 +303,29 @@ mod tests {
             .map(Intent::kind)
             .collect();
         assert_eq!(kinds, vec!["assign"]);
+    }
+
+    /// A rejection whose deciding text lies past the quote bound is kept
+    /// whole for the poll error to class Fatal, and its reason quotes the
+    /// text cut.
+    #[test]
+    fn a_long_rejection_is_classed_whole_and_quoted_cut() {
+        let consumer = consumer();
+        let ctx = consumer.context();
+        let (text, quoted) = crate::testutil::late_tls_rejection();
+        ctx.error(
+            rdkafka::error::KafkaError::Global(RDKafkaErrorCode::SSL),
+            &text,
+        );
+        let taken = ctx.take_error(RDKafkaErrorCode::SSL);
+        let error = crate::error::poll_error(
+            "consumer poll",
+            &rdkafka::error::KafkaError::MessageConsumption(RDKafkaErrorCode::SSL),
+            false,
+            taken.as_deref(),
+        );
+        assert_eq!(error.class(), spate_core::error::ErrorClass::Fatal);
+        assert_eq!(error.reason(), format!("consumer poll: {quoted}"));
     }
 
     /// A thread takes the text of its own latest error, once, and only

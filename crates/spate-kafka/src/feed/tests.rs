@@ -727,6 +727,29 @@ fn a_producer_error_event_is_logged_once() {
     );
 }
 
+/// The feed producer stops the feed on a fatal error, and on a rejection
+/// whose deciding text lies past the quote bound, and quotes the text cut.
+#[test]
+fn a_producer_stop_quotes_the_text_cut_to_the_bound() {
+    use crate::client::Hooks;
+    use spate_core::error::REPLY_TEXT_MAX_CHARS;
+    let latched = |code, text: &str| {
+        let core = Arc::new(core(10));
+        FeedProducerHooks::new(Arc::clone(&core)).error(KafkaError::Global(code), text, None);
+        core.lock().signal.latched().map(|e| e.reason().to_owned())
+    };
+    let kept = "é".repeat(REPLY_TEXT_MAX_CHARS);
+    assert_eq!(
+        latched(C::Fatal, &format!("{kept}tail")).as_deref(),
+        Some(format!("the feed's producer stopped: {kept}…").as_str())
+    );
+    let (text, quoted) = crate::testutil::late_tls_rejection();
+    assert_eq!(
+        latched(C::SSL, &text).as_deref(),
+        Some(format!("the client's credential or TLS handshake was rejected: {quoted}").as_str())
+    );
+}
+
 /// The section of a feed whose clients reach no broker.
 fn unreachable_config(extra: &str) -> Trusted {
     let section: FeedSection = serde_yaml::from_str(&format!(

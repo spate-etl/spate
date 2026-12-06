@@ -289,8 +289,10 @@ pub struct KafkaFeedConfig {
     pub attempt_topic: String,
     /// The bound on every write's wait for its delivery report, the attempt
     /// and tombstone writes beside the retry and dead-letter ones, and the
-    /// producer's `message.timeout.ms`. It also bounds one pass of the gate,
-    /// which can run up to 2 s past it. Defaults to 30 s.
+    /// producer's `message.timeout.ms`. It also bounds how long one gate pass
+    /// waits for the attempt follower, which can run up to 2 s past it. A pass
+    /// reads a lagging attempt partition, and each one with parked units,
+    /// outside that bound. Defaults to 30 s.
     pub delivery_timeout: Duration,
     /// librdkafka's statistics interval. Zero disables statistics. Defaults
     /// to 5 s.

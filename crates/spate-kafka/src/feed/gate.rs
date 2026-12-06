@@ -15,9 +15,9 @@
 //!
 //! A partition the follower has not caught up on by the bound keeps the
 //! watermarks that pass read, and the receipt of the last delivery before
-//! the read. Later passes neither read it nor wait for it: they admit its
-//! deliveries up to that receipt once the follower reaches the kept mark,
-//! and the other partitions' deliveries in the meantime. A mark does not
+//! the read. Later passes do not wait for it: they admit its deliveries up
+//! to that receipt once the follower reaches the kept mark, and the other
+//! partitions' deliveries in the meantime. A mark does not
 //! move while the follower chases it, so a follower behind on a busy
 //! partition still reaches it. Once it does, or once no delivery it covers
 //! is left, the pass reads the partition again for the newer deliveries.
@@ -816,8 +816,7 @@ impl Gate {
                     hwm,
                     covers,
                     // A fence this pass wrote and lost is written again
-                    // after another step without moving, as the next pass
-                    // would at base.
+                    // after another step without moving.
                     stall: Stall {
                         at: ledger.read_to(partition),
                         since: now,

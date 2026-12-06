@@ -686,14 +686,16 @@ cost the member its partitions through `max.poll.interval.ms`.
 
 While the follower stays behind on one attempt partition, the gate pass that
 finds it behind waits the full `delivery_timeout` for it. The partition then
-keeps the high watermark that pass read. Later passes neither read it nor wait
-for it, so the units of the other attempt partitions reach the reader without
+keeps the high watermark that pass read. Later passes do not wait for it, so
+the units of the other attempt partitions reach the reader without
 waiting. The lagging partition's units reach the reader once the follower has
 read up to the kept watermark. A unit delivered after that watermark was read
 waits for a newer one: once the follower reaches the kept watermark, the gate
 reads the partition again, and the unit waits on the new watermark without
-holding a pass. A pass waits the full `delivery_timeout` again only after a
-pass with no unit of that partition at the gate. Units parked on the partition
+holding a pass. A pass waits the full `delivery_timeout` for the partition
+again only once it stops lagging: when no unit of the partition is left at the
+gate, or when a read of the partition fails or finds a lower high watermark.
+Units parked on the partition
 come back to the gate while it lags, and go through with the kept watermark.
 
 One attempt partition that cannot be read leaves the others reading. While the

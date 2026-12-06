@@ -40,7 +40,7 @@ use serde::Deserialize;
 use spate_core::backoff::{Backoff, DEFAULT_JITTER};
 use spate_core::clock::SyncClock;
 use spate_core::config::{ConfigError, UrlRule};
-use spate_core::error::{DeserError, REPLY_TEXT_MAX_CHARS, chain, cut_text};
+use spate_core::error::{DeserError, REPLY_TEXT_MAX_CHARS, chain, cut_text, cut_to};
 use spate_core::hash::{QualityMap, QualitySet};
 use spate_core::telemetry::{Decision, RateLimit};
 use spate_core::tls::{CertificateDer, ClientRoots, SystemRoots, TrustError, client_roots};
@@ -193,8 +193,7 @@ impl RegistrySchema {
     /// registry's `schemaType` is quoted cut to [`REPLY_TEXT_MAX_CHARS`].
     fn unsupported(&self, id: u32) -> Option<String> {
         if let Some(kind) = self.schema_type.as_deref().filter(|kind| *kind != "AVRO") {
-            let mut kind = kind.to_owned();
-            cut_text(&mut kind, 0, REPLY_TEXT_MAX_CHARS);
+            let kind = cut_to(kind, REPLY_TEXT_MAX_CHARS);
             return Some(format!(
                 "schema {id} is a {kind} schema, which spate-avro does not decode"
             ));
@@ -359,8 +358,7 @@ fn tls_reason(registry: &str, scheme: &str, tls: &rustls::Error) -> String {
 /// `…` where it was cut. A body that is not `complete` was not read to its
 /// end, so it ends with `…` too, unless nothing of it arrived.
 fn body_text(body: &[u8], complete: bool) -> String {
-    let mut text = String::from_utf8_lossy(body).trim().to_owned();
-    cut_text(&mut text, 0, REPLY_TEXT_MAX_CHARS);
+    let mut text = cut_to(String::from_utf8_lossy(body).trim(), REPLY_TEXT_MAX_CHARS);
     if !complete && !text.is_empty() && text.chars().count() <= REPLY_TEXT_MAX_CHARS {
         text.push('…');
     }

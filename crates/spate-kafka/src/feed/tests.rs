@@ -4387,8 +4387,9 @@ mod cluster {
     /// Pins that a pass which reads every watermark it needs begins no
     /// metadata request: the gate asks for the attempt topic's metadata only
     /// after a failed read. The count starts after a first pass on attempt
-    /// partition 0, whose read can fail on a new lister, and the pass counted
-    /// reads partition 1, which is empty, so it needs no follower.
+    /// partition 0, whose read on a new lister is bounded by the 100 ms step
+    /// and can fail. The pass counted reads partition 1, which is empty, so it
+    /// needs no follower.
     #[test]
     fn a_pass_that_reads_every_watermark_sends_no_metadata_request() {
         let cluster = cluster_with(0);

@@ -1,0 +1,36 @@
+[package]
+name = "spate-object-store"
+description = "The object_store client builder that the Spate pipeline framework's object-storage connectors share: the environment, hardened client defaults and the connector's options, over a client that bounds failure bodies and guards listings. Applications should depend on the `spate` facade crate with the `s3` feature."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+async-trait = { workspace = true }
+bytes = { workspace = true }
+futures-util = { workspace = true }
+object_store = { workspace = true, features = ["aws"] }
+quick-xml = { workspace = true }
+serde = { workspace = true }
+spate-core = { workspace = true, features = ["tls-roots"] }
+url = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+# Exercises `tls_rejection!`, which expands against the caller's rustls.
+rustls = { workspace = true }
+# `SystemRoots::from_certs`, the trust stores the tests build over.
+spate-core = { workspace = true, features = ["testing", "tls-roots"] }
+spate-test = { workspace = true }
+spate-test-support = { workspace = true, features = ["s3", "tls"] }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
+
+[lints]
+workspace = true

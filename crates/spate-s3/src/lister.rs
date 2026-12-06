@@ -18,8 +18,7 @@
 //! location.
 
 use crate::error::store_error;
-use crate::fetch::ObjectEntry;
-use crate::listing::{UnaddressableKeys, addressable};
+use crate::fetch::{ObjectEntry, event_time_rfc3339};
 use crate::location::{
     LOCATION_OBJECT_MAX_BYTES, Location, compare, io_error, read_error, read_object, starts_with,
 };
@@ -31,6 +30,7 @@ use object_store::{ObjectStore, ObjectStoreExt as _, PutMode, PutPayload};
 use spate_core::error::SourceError;
 use spate_core::feed::{Confirmation, Feed, FeedErrorKind, Unit};
 use spate_core::hash::{QualityMap, QualitySet};
+use spate_object_store::{ListedObject, UnaddressableKeys, addressable};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
@@ -350,7 +350,7 @@ impl Lister {
         let Some(keys) = &self.unaddressable else {
             return Ok(());
         };
-        for entry in largest_per_key(keys.take()) {
+        for entry in largest_per_key(keys.take().into_iter().map(listed_entry).collect()) {
             if entry.size == 0 {
                 tracing::debug!(key = ?entry.key, "not publishing an empty object whose key the store cannot address");
                 continue;
@@ -379,6 +379,17 @@ impl Lister {
             .await
             .map_err(|e| io_error(location, &object, &e))?;
         Ok(())
+    }
+}
+
+/// The entry for an object a listing page named, with the event time its
+/// `LastModified` gives.
+fn listed_entry(object: ListedObject) -> ObjectEntry {
+    ObjectEntry {
+        last_modified_ms: event_time_rfc3339(&object.last_modified),
+        key: object.key,
+        size: object.size,
+        etag: object.etag,
     }
 }
 
@@ -770,11 +781,11 @@ mod tests {
         assert_eq!(*feed.most_held.lock().unwrap(), LISTER_IN_FLIGHT);
     }
 
-    use crate::listing::UnaddressableConnector;
     use crate::split::SplitRange;
     use crate::testutil::{Event, EventLog, PutAnswer};
     use spate_core::feed::FeedErrorKind;
     use spate_core::hash::{FastMap, FastSet};
+    use spate_object_store::StoreConnector;
 
     const LOCATION: &str = "s3://ops/jobs/a/";
     const CHECKPOINT: &str = "jobs/a/checkpoint";
@@ -1666,10 +1677,10 @@ mod tests {
             list_page(&[("data/a\rb", 3), ("data/q//r", 5)], None),
         ]);
         let keys = UnaddressableKeys::default();
-        let store = crate::test_servers::builder_at(&url)
+        let store = crate::test_servers::stub_store_builder(&url)
             .with_access_key_id("AKIDTEST")
             .with_secret_access_key("secret")
-            .with_http_connector(UnaddressableConnector::new(keys.clone()))
+            .with_http_connector(StoreConnector::new(keys.clone()))
             .build()
             .unwrap();
         let job = Job::new();
@@ -1724,6 +1735,31 @@ mod tests {
             .position(|e| matches!(e, Event::Put(path, _) if path == CHECKPOINT))
             .unwrap();
         assert!(confirmed < first_write, "{events:#?}");
+    }
+
+    /// A listed object keeps its key, size and ETag, and takes its event time
+    /// from `LastModified`, or none when that does not parse.
+    #[test]
+    fn a_listed_object_takes_its_event_time_from_last_modified() {
+        let listed = |last_modified: &str| ListedObject {
+            key: "d//dbl.ndjson".into(),
+            size: 7,
+            etag: Some("\"e\"".into()),
+            last_modified: last_modified.into(),
+        };
+        assert_eq!(
+            listed_entry(listed("2026-10-11T13:38:17.000Z")),
+            ObjectEntry {
+                key: "d//dbl.ndjson".into(),
+                size: 7,
+                etag: Some("\"e\"".into()),
+                last_modified_ms: 1_791_725_897_000,
+            }
+        );
+        assert_eq!(
+            listed_entry(listed("soon")).last_modified_ms,
+            spate_core::record::NO_EVENT_TIME_MS
+        );
     }
 
     fn entry(key: &str, size: u64, etag: &str) -> ObjectEntry {
@@ -2312,10 +2348,10 @@ mod tests {
             list_page(&[("data/e\r\nf", 4), ("data/z", 7)], None),
         ]);
         let keys = UnaddressableKeys::default();
-        let store = crate::test_servers::builder_at(&url)
+        let store = crate::test_servers::stub_store_builder(&url)
             .with_access_key_id("AKIDTEST")
             .with_secret_access_key("secret")
-            .with_http_connector(UnaddressableConnector::new(keys.clone()))
+            .with_http_connector(StoreConnector::new(keys.clone()))
             .build()
             .unwrap();
         let job = Job::new();
@@ -3007,10 +3043,10 @@ mod tests {
     fn served_lister(pages: Vec<String>, feed: Arc<dyn Feed>) -> Lister {
         let url = crate::test_servers::listing_server(pages);
         let keys = UnaddressableKeys::default();
-        let store = crate::test_servers::builder_at(&url)
+        let store = crate::test_servers::stub_store_builder(&url)
             .with_access_key_id("AKIDTEST")
             .with_secret_access_key("secret")
-            .with_http_connector(UnaddressableConnector::new(keys.clone()))
+            .with_http_connector(StoreConnector::new(keys.clone()))
             .build()
             .unwrap();
         let mut lister = lister(Arc::new(store), feed);

@@ -76,6 +76,7 @@ The spate-s3 crate exports `S3Source`, `S3SourceConfig`, `S3Lane` and `S3Batch` 
 Its `tls` field is a `spate::tls::TlsSection`, and spate-s3 exports no `TlsSection`.
 
 The connector also exports the items of a crate that exists only to serve it, as spate-clickhouse exports the `ClickHouseRow` derive from spate-clickhouse-derive.
+A crate whose items are all `#[doc(hidden)]`, such as spate-object-store, is not exported: no user names its items.
 
 Keep the crate's modules private, so each type has one path.
 A module a user names in an attribute stays public, as `spate_clickhouse::serde` does for `#[serde(with = "spate_clickhouse::serde::ipv4")]`.

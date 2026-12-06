@@ -490,9 +490,45 @@ fn ready(store: Store, api: SocketAddr, container: &Container<GenericImage>) -> 
     )
 }
 
+/// An `object_store` client builder for bucket `b` at a local stub's
+/// `endpoint`, with plain HTTP allowed and the client's own retries off.
+#[must_use]
+pub fn stub_store_builder(endpoint: &str) -> AmazonS3Builder {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the unit tests' store, pointed at a local stub"
+    )]
+    AmazonS3Builder::new()
+        .with_bucket_name("b")
+        .with_region(REGION)
+        .with_endpoint(endpoint)
+        .with_allow_http(true)
+        .with_retry(object_store::RetryConfig {
+            max_retries: 0,
+            ..object_store::RetryConfig::default()
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stub store builder names bucket `b` at the endpoint over plain HTTP,
+    /// and turns the client's own retries off.
+    #[test]
+    fn the_stub_builder_names_bucket_b_and_turns_retries_off() {
+        use object_store::aws::AmazonS3ConfigKey;
+        let builder = stub_store_builder("http://127.0.0.1:9");
+        let read = |key| builder.get_config_value(&key);
+        assert_eq!(read(AmazonS3ConfigKey::Bucket).as_deref(), Some("b"));
+        assert_eq!(
+            read(AmazonS3ConfigKey::Endpoint).as_deref(),
+            Some("http://127.0.0.1:9")
+        );
+        // `RetryConfig` has no config key; the builder's `Debug` shows it.
+        let shown = format!("{builder:?}");
+        assert!(shown.contains("max_retries: 0,"), "{shown}");
+    }
 
     #[test]
     fn the_store_options_name_the_endpoint_and_the_fixed_key_pair() {

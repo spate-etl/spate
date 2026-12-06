@@ -115,7 +115,7 @@ prefix from the start every run. SeaweedFS is unsupported for resume.
 `a_store_that_ignores_conditional_create_still_resumes`,
 `a_lister_that_cannot_resume_reads_and_writes_no_checkpoint` and
 `an_unaddressable_key_with_bytes_is_published_and_never_checkpointed`.
-`crates/spate-s3/src/source.rs`:
+`crates/spate-object-store/src/s3/tests.rs`:
 `only_an_s3_client_without_s3_express_resumes`.
 `crates/spate-s3/tests/lister.rs`: `a_lister_resumes_after_its_checkpoint`,
 and `resume_after_each_returned_key_publishes_the_rest` against RustFS in the

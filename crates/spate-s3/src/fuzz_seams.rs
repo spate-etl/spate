@@ -268,7 +268,7 @@ pub const EVENTBRIDGE_ACKNOWLEDGED: [&str; 12] = crate::unit::EVENTBRIDGE_ACKNOW
 /// `object_store`.
 #[must_use]
 pub fn addressable(key: &str) -> bool {
-    crate::listing::addressable(key)
+    spate_object_store::addressable(key)
 }
 
 #[cfg(test)]

@@ -1,19 +1,18 @@
-//! The S3 listing's handling of keys `object_store` cannot address, the cap on
-//! a failure answer's body, and the refusal of a listing page whose
-//! continuation token does not advance.
+//! The HTTP connector every client this crate builds sends through. It trusts
+//! the roots the build decided, attaches the caller's [`TrustHint`] to a
+//! failed request, and hands the client at most 64 KiB of any failure
+//! answer's body.
 //!
-//! `object_store` turns each listed key into a [`Path`], and a key that does
-//! not parse fails the whole `ListObjectsV2` page, losing its continuation
-//! token. A key that parses to a different string (a leading or trailing `/`)
-//! would be read under that other key. [`UnaddressableConnector`] wraps the S3
-//! client: it takes each such object out of a listing page before
-//! `object_store` parses it and records it in [`UnaddressableKeys`], so the
-//! listing returns every other key, and the lister still publishes this one
-//! as a unit of its own. The same wrapper hands the client at most 64 KiB of
-//! any failure answer's body, and fails a listing request whose page names
-//! the request's own continuation token with [`ListingStalled`].
+//! On a `ListObjectsV2` listing it does two more things. `object_store` turns
+//! each listed key into a [`Path`], and a key that does not parse fails the
+//! whole page, losing its continuation token. A key that parses to a
+//! different string (a leading or trailing `/`) would be read under that
+//! other key. [`StoreConnector`] takes each such object out of a listing page
+//! before `object_store` parses it and records it in [`UnaddressableKeys`],
+//! so the listing returns every other key and a caller can still act on this
+//! one. It also fails a listing request whose page names the request's own
+//! continuation token with [`ListingStalled`].
 
-use crate::fetch::{ObjectEntry, event_time_rfc3339};
 use bytes::Bytes;
 use object_store::ClientOptions;
 use object_store::client::{
@@ -31,26 +30,39 @@ const CONTENTS_CLOSE: &[u8] = b"</Contents>";
 /// `false` for a key [`Path::parse`] rejects (an empty, `.` or `..` segment,
 /// an ASCII control character) and for one it parses to a different string
 /// (a leading or trailing `/`).
-pub(crate) fn addressable(key: &str) -> bool {
+pub fn addressable(key: &str) -> bool {
     Path::parse(key).is_ok_and(|path| path.as_ref() == key)
 }
 
-/// The objects [`UnaddressableConnector`] took out of listing pages, in page
-/// order. Shared between the connector and the lister that drains it.
+/// One object a listing page named, as the page gave it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedObject {
+    /// The object's key.
+    pub key: String,
+    /// Its size in bytes.
+    pub size: u64,
+    /// Its ETag, if the store reports one.
+    pub etag: Option<String>,
+    /// Its `LastModified` text, unparsed.
+    pub last_modified: String,
+}
+
+/// The objects [`StoreConnector`] took out of listing pages, in page
+/// order. Shared between the connector and the caller that drains it.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct UnaddressableKeys(Arc<Mutex<Vec<ObjectEntry>>>);
+pub struct UnaddressableKeys(Arc<Mutex<Vec<ListedObject>>>);
 
 impl UnaddressableKeys {
     /// Remove and return every recorded object.
-    pub(crate) fn take(&self) -> Vec<ObjectEntry> {
+    pub fn take(&self) -> Vec<ListedObject> {
         std::mem::take(&mut *self.lock())
     }
 
-    fn record(&self, entries: Vec<ObjectEntry>) {
+    fn record(&self, entries: Vec<ListedObject>) {
         self.lock().extend(entries);
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<ObjectEntry>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<ListedObject>> {
         // A panic while holding the lock leaves a whole `Vec`; nothing is
         // half-written.
         self.0
@@ -63,16 +75,19 @@ impl UnaddressableKeys {
 /// the S3 listing responses it returns, fails a listing page that repeats its
 /// request's continuation token, and cuts the body of a failure answer.
 /// Every other request and response passes through unchanged. The client
-/// verifies TLS against the [`StoreRoots`] the connector holds.
+/// verifies TLS against the `StoreRoots` the connector holds.
 #[derive(Debug)]
-pub(crate) struct UnaddressableConnector {
+pub struct StoreConnector {
     keys: UnaddressableKeys,
     roots: StoreRoots,
     hint: Option<TrustHint>,
 }
 
-impl UnaddressableConnector {
-    pub(crate) fn new(keys: UnaddressableKeys) -> Self {
+impl StoreConnector {
+    /// A connector that records what it takes out of listings in `keys`,
+    /// trusts the system roots alone and attaches no hint.
+    #[must_use]
+    pub fn new(keys: UnaddressableKeys) -> Self {
         Self {
             keys,
             roots: StoreRoots::default(),
@@ -98,18 +113,19 @@ impl UnaddressableConnector {
 /// Where a client's trusted CAs come from, which the hint for a rejected
 /// certificate names.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct TrustHint {
+pub struct TrustHint {
     /// The key that adds a CA, when the source accepts one.
-    pub(crate) root_ca_key: Option<&'static str>,
+    pub root_ca_key: Option<&'static str>,
     /// Whether the client trusts the system trust store.
-    pub(crate) system_roots: bool,
+    pub system_roots: bool,
 }
 
 /// A failed request, with the [`TrustHint`] of the client that made it. Its
 /// text and source are the failure's own.
 #[derive(Debug)]
-pub(crate) struct Hinted {
-    pub(crate) hint: TrustHint,
+pub struct Hinted {
+    /// Where the client that made the request trusts a CA from.
+    pub hint: TrustHint,
     error: HttpError,
 }
 
@@ -156,7 +172,7 @@ impl StoreRoots {
     }
 }
 
-impl HttpConnector for UnaddressableConnector {
+impl HttpConnector for StoreConnector {
     fn connect(&self, options: &ClientOptions) -> object_store::Result<HttpClient> {
         let inner = ReqwestConnector::default().connect(&self.roots.apply(options))?;
         Ok(HttpClient::new(FilteringService {
@@ -261,7 +277,7 @@ async fn bounded_failure(response: HttpResponse) -> HttpResponse {
 /// request that fetched it. `object_store` follows any token that is not
 /// empty, so such a store would be asked for the same page without end.
 #[derive(Debug)]
-pub(crate) struct ListingStalled;
+pub struct ListingStalled;
 
 impl std::fmt::Display for ListingStalled {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -314,7 +330,7 @@ struct Contents {
 /// nothing was removed. The rest of the page, continuation token included, is
 /// copied byte for byte. An element that does not decode is kept, so
 /// `object_store` reports it as it would without this filter.
-fn filter_page(page: &[u8]) -> Option<(Vec<u8>, Vec<ObjectEntry>)> {
+fn filter_page(page: &[u8]) -> Option<(Vec<u8>, Vec<ListedObject>)> {
     let mut out = Vec::with_capacity(page.len());
     let mut removed = Vec::new();
     let mut rest = page;
@@ -338,19 +354,18 @@ fn filter_page(page: &[u8]) -> Option<(Vec<u8>, Vec<ObjectEntry>)> {
 }
 
 /// The object an element names, when its key is not [`addressable`].
-fn unaddressable(element: &[u8]) -> Option<ObjectEntry> {
+fn unaddressable(element: &[u8]) -> Option<ListedObject> {
     // The same decoder `object_store` runs over the page, so the key tested
     // is the key it would parse.
     let contents: Contents = quick_xml::de::from_str(std::str::from_utf8(element).ok()?).ok()?;
     if addressable(&contents.key) {
         return None;
     }
-    let last_modified_ms = event_time_rfc3339(&contents.last_modified);
-    Some(ObjectEntry {
+    Some(ListedObject {
         key: contents.key,
         size: contents.size,
         etag: contents.e_tag,
-        last_modified_ms,
+        last_modified: contents.last_modified,
     })
 }
 
@@ -390,7 +405,7 @@ mod tests {
     /// A store behind the connector, with the client's own request timeout
     /// off so a read that waits on a held connection hangs.
     fn store_behind_the_connector(url: &str) -> object_store::aws::AmazonS3 {
-        crate::test_servers::builder_at(url)
+        spate_test_support::stub_store_builder(url)
             .with_client_options(
                 object_store::ClientOptions::new()
                     .with_allow_http(true)
@@ -398,7 +413,7 @@ mod tests {
             )
             .with_access_key_id("AKIDTEST")
             .with_secret_access_key("secret")
-            .with_http_connector(UnaddressableConnector::new(UnaddressableKeys::default()))
+            .with_http_connector(StoreConnector::new(UnaddressableKeys::default()))
             .build()
             .expect("build the S3 store")
     }
@@ -408,7 +423,7 @@ mod tests {
     /// client sizes a buffer from the declared length and the process panics
     /// or aborts. Regression for #1775.
     #[test]
-    fn a_failure_answer_is_read_up_to_the_cap() {
+    fn a_failure_body_is_cut_to_the_cap() {
         use object_store::ObjectStoreExt as _;
         const SENT: usize = 4 * FAILURE_BODY_MAX_BYTES;
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -416,7 +431,7 @@ mod tests {
             .build()
             .unwrap();
         for declared in [1_u64 << 63, SENT as u64] {
-            let url = crate::test_servers::oversized_failure_server(declared, SENT);
+            let url = spate_test_support::oversized_failure_server(declared, SENT);
             let store = store_behind_the_connector(&url);
             // The server holds the connection, so a read past the cap hangs.
             let err = rt
@@ -429,10 +444,6 @@ mod tests {
             assert!(text.contains("403 Forbidden"), "{declared}: {text:.300}");
             let body = text.matches('~').count();
             assert_eq!(body, 65_536, "{declared}: body bytes kept");
-            assert!(
-                crate::error::bounded_reason(&err).contains("403 Forbidden"),
-                "{declared}"
-            );
         }
     }
 
@@ -446,7 +457,7 @@ mod tests {
             "<Error><Code>AccessDenied</Code><Message>{}</Message></Error>",
             "\u{20ac}".repeat(30_000)
         );
-        let url = crate::test_servers::reply_server("403 Forbidden", body);
+        let url = spate_test_support::reply_server("403 Forbidden", body);
         let store = store_behind_the_connector(&url);
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -455,13 +466,42 @@ mod tests {
         let err = rt
             .block_on(store.get(&Path::from("data/a")))
             .expect_err("the store answers 403");
-        let text = crate::error::bounded_reason(&err);
+        let text = err.to_string();
         assert!(
             matches!(err, object_store::Error::PermissionDenied { .. }),
             "{text}"
         );
-        assert!(text.contains("403 Forbidden"), "{text}");
-        assert_eq!(err.to_string().matches('\u{20ac}').count(), 21_831);
+        assert!(text.contains("403 Forbidden"), "{text:.300}");
+        assert_eq!(text.matches('\u{20ac}').count(), 21_831);
+    }
+
+    /// A listing page that names the token of the request that fetched it
+    /// fails the listing, where following the token would ask for the same
+    /// page without end. Regression for #1778.
+    #[test]
+    fn a_listing_page_that_repeats_its_token_fails() {
+        use futures_util::TryStreamExt as _;
+        use object_store::ObjectStore as _;
+        let url = spate_test_support::listing_server(vec![
+            page(&["data/a"], Some("1")),
+            page(&["data/b"], Some("1")),
+        ]);
+        let store = store_behind_the_connector(&url);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let err = rt
+            .block_on(async {
+                tokio::time::timeout(spate_test::HANG, store.list(None).try_collect::<Vec<_>>())
+                    .await
+            })
+            .expect("the listing ends")
+            .expect_err("the token does not advance");
+        assert!(
+            spate_core::error::find_source::<ListingStalled>(&err).is_some(),
+            "{err}"
+        );
     }
 
     fn contents(key: &str) -> String {
@@ -528,17 +568,17 @@ mod tests {
         assert_eq!(
             removed,
             [
-                ObjectEntry {
+                ListedObject {
                     key: "d//dbl.ndjson".into(),
                     size: 7,
                     etag: Some("\"e-d//dbl.ndjson\"".into()),
-                    last_modified_ms: 1_791_725_897_000,
+                    last_modified: "2026-10-11T13:38:17.000Z".into(),
                 },
-                ObjectEntry {
+                ListedObject {
                     key: "/lead.ndjson".into(),
                     size: 7,
                     etag: Some("\"e-/lead.ndjson\"".into()),
-                    last_modified_ms: 1_791_725_897_000,
+                    last_modified: "2026-10-11T13:38:17.000Z".into(),
                 },
             ]
         );
@@ -553,26 +593,14 @@ mod tests {
         assert_eq!(keys, ["c-soh/x\u{1}y.ndjson"]);
     }
 
-    /// An unaddressable entry whose `LastModified` does not parse carries no
-    /// event time.
-    #[test]
-    fn an_unreadable_last_modified_gives_no_event_time() {
-        let input = page(&["d//dbl.ndjson"], None).replace("2026-10-11T13:38:17.000Z", "soon");
-        let (_, removed) = filter_page(input.as_bytes()).expect("one key removed");
-        assert_eq!(
-            removed[0].last_modified_ms,
-            spate_core::record::NO_EVENT_TIME_MS
-        );
-    }
-
     /// A response to a request that is not a `ListObjectsV2` listing passes
     /// through unchanged, even when its body reads as a listing page.
     #[test]
     fn an_object_read_passes_through_unfiltered() {
         let body = page(&["d//dbl.ndjson"], None);
-        let url = crate::test_servers::reply_server("200 OK", body.clone());
+        let url = spate_test_support::reply_server("200 OK", body.clone());
         let keys = UnaddressableKeys::default();
-        let client = UnaddressableConnector::new(keys.clone())
+        let client = StoreConnector::new(keys.clone())
             .connect(&ClientOptions::new().with_allow_http(true))
             .unwrap();
         let mut request = HttpRequest::new(Vec::<u8>::new().into());

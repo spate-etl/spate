@@ -16,7 +16,6 @@
 
 use crate::fetch::{ObjectEntry, Overwrite, event_time_rfc3339};
 use crate::framer::Codec;
-use crate::listing::addressable;
 use crate::split::{
     DescriptorObject, MAX_UNIT_MEMBERS, PACK_ETAG_MAX_BYTES, PACK_KEY_MAX_BYTES, PACK_MEMBERS,
     Packing, SplitDescriptor, SplitError, SplitRange, split_id_for, split_id_for_range, tile,
@@ -25,6 +24,7 @@ use object_store::path::Path;
 use serde::Deserialize;
 use spate_core::feed::Unit;
 use spate_core::record::NO_EVENT_TIME_MS;
+use spate_object_store::addressable;
 use std::iter::Peekable;
 use std::sync::Arc;
 

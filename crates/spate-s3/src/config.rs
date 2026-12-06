@@ -8,7 +8,6 @@
 
 use bytesize::ByteSize;
 use object_store::ObjectStoreScheme;
-use object_store::aws::AmazonS3ConfigKey;
 use object_store::path::Path;
 use serde::{Deserialize, Serialize};
 use spate_core::config::{ComponentConfig, ConfigError, Denylist, SectionPath, redact};
@@ -18,6 +17,7 @@ use std::collections::BTreeMap;
 use url::Url;
 
 use crate::location::{BAD_PREFIX, STORE_URL, offline_store};
+use spate_object_store::s3::{ENDPOINT_KEYS, endpoint, option_key};
 
 /// The source's component type, and the key its section sits under.
 pub(crate) const COMPONENT_TYPE: &str = "s3";
@@ -35,7 +35,7 @@ const DENYLIST: Denylist<'static> = Denylist::new(&[("bucket", "owned by the typ
 /// The name `object_store` gives the S3 option `key` sets, or `key`
 /// lowercased when it is not one.
 fn store_key(key: &str) -> Cow<'_, str> {
-    match s3_store_key(key) {
+    match option_key(key) {
         Some(option) => Cow::Owned(option.as_ref().to_owned()),
         None => Cow::Owned(key.to_ascii_lowercase()),
     }
@@ -219,10 +219,7 @@ impl S3SourceConfig {
         // The request URIs `object_store` quotes in its errors start with the
         // endpoint.
         for (key, value) in &self.store {
-            if matches!(
-                s3_store_key(key),
-                Some(AmazonS3ConfigKey::Endpoint | AmazonS3ConfigKey::S3Endpoint)
-            ) {
+            if option_key(key).is_some_and(|k| ENDPOINT_KEYS.contains(&k)) {
                 STORE_URL
                     .check(value)
                     .map_err(|e| at.invalid(&format!("store.\"{key}\""), e.to_string()))?;
@@ -233,7 +230,7 @@ impl S3SourceConfig {
             Ok((ObjectStoreScheme::AmazonS3, _))
         );
         // Only the S3 client's keys are checked: `file://` reads no options.
-        if s3 && let Some(key) = self.store.keys().find(|k| s3_store_key(k).is_none()) {
+        if s3 && let Some(key) = self.store.keys().find(|k| option_key(k).is_none()) {
             return Err(at.invalid(
                 &format!("store.\"{key}\""),
                 "is not an object_store S3 option",
@@ -243,7 +240,7 @@ impl S3SourceConfig {
             if !s3 {
                 return Err(at.invalid("tls.root_ca", "is set, but `url` is not an S3 store"));
             }
-            if store_endpoint(&self.store).is_some_and(|e| !is_https(e)) {
+            if endpoint(&self.store).is_some_and(|e| !is_https(e)) {
                 return Err(at.invalid(
                     "tls.root_ca",
                     "is set, but the endpoint `store` sets is not https://",
@@ -252,29 +249,6 @@ impl S3SourceConfig {
         }
         Ok(())
     }
-}
-
-/// The endpoint the `store` options set, read in [`ENDPOINT_KEYS`] order.
-pub(crate) fn store_endpoint(store: &BTreeMap<String, String>) -> Option<&str> {
-    ENDPOINT_KEYS
-        .iter()
-        .find_map(|wanted| {
-            store
-                .iter()
-                .find(|(key, _)| s3_store_key(key).as_ref() == Some(wanted))
-        })
-        .map(|(_, value)| value.as_str())
-}
-
-/// The options that name the store's endpoint, in the order the client reads
-/// them: `aws_endpoint_url_s3` in place of `endpoint`.
-pub(crate) const ENDPOINT_KEYS: [AmazonS3ConfigKey; 2] =
-    [AmazonS3ConfigKey::S3Endpoint, AmazonS3ConfigKey::Endpoint];
-
-/// The S3 client option a `store` key names, under any spelling and case
-/// `object_store` accepts.
-pub(crate) fn s3_store_key(key: &str) -> Option<AmazonS3ConfigKey> {
-    key.to_ascii_lowercase().parse().ok()
 }
 
 /// Parse and reject URLs the source cannot honor.

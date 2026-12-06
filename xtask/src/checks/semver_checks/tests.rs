@@ -239,7 +239,7 @@ fn the_shipped_manifest_names_one_version() {
 #[test]
 fn the_package_list_names_crate_directories() {
     let root = crate::repo_root().unwrap();
-    for list in ["spate", "spate spate-kafka", " spate  spate-s3 "] {
+    for list in ["spate", "spate spate-kafka", " spate  spate-object-store "] {
         assert!(packages_valid(&root, list), "{list}");
     }
     for list in [

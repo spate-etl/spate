@@ -277,14 +277,14 @@ fn a_baseline_behind_the_tree_is_pinned_to_a_minor() {
 fn each_group_is_one_invocation() {
     let shim = Shim::new("groups");
     shim.published("spate-core", &[(TREE, false)]);
-    shim.published("spate-s3", &[("0.1.0", false)]);
+    shim.published("spate-object-store", &[("0.1.0", false)]);
     shim.published("spate-json", &[(TREE, false)]);
     let out = xtask(
         &shim,
         &[
             "--against-registry",
             "--packages",
-            "spate-core spate-s3 spate-json",
+            "spate-core spate-object-store spate-json",
         ],
         &[],
     );
@@ -292,7 +292,7 @@ fn each_group_is_one_invocation() {
     let calls = shim.calls("cargo");
     assert_eq!(calls.len(), 2, "{calls:?}");
     assert_eq!(group(&calls[0]), (vec!["spate-core", "spate-json"], None));
-    assert_eq!(group(&calls[1]), (vec!["spate-s3"], Some("minor")));
+    assert_eq!(group(&calls[1]), (vec!["spate-object-store"], Some("minor")));
     assert_eq!(
         stdout(&out)
             .lines()
@@ -499,10 +499,10 @@ fn a_broken_batch_is_attributed_crate_by_crate() {
     let shim = Shim::new("attribute");
     shim.announced();
     shim.published("spate-core", &[("0.1.0", false)]);
-    shim.published("spate-s3", &[("0.1.0", false)]);
+    shim.published("spate-object-store", &[("0.1.0", false)]);
     let out = xtask(
         &shim,
-        &["--against-registry", "--packages", "spate-core spate-s3"],
+        &["--against-registry", "--packages", "spate-core spate-object-store"],
         &[("SPATE_CARGO_CODES", "100 0 100")],
     );
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -510,12 +510,12 @@ fn a_broken_batch_is_attributed_crate_by_crate() {
     assert_eq!(calls.len(), 3, "{calls:?}");
     assert_eq!(
         group(&calls[0]),
-        (vec!["spate-core", "spate-s3"], Some("minor"))
+        (vec!["spate-core", "spate-object-store"], Some("minor"))
     );
     assert_eq!(group(&calls[1]), (vec!["spate-core"], Some("minor")));
-    assert_eq!(group(&calls[2]), (vec!["spate-s3"], Some("minor")));
+    assert_eq!(group(&calls[2]), (vec!["spate-object-store"], Some("minor")));
     assert!(
-        stdout(&out).contains("semver-checks: breaking against the registry: spate-s3\n"),
+        stdout(&out).contains("semver-checks: breaking against the registry: spate-object-store\n"),
         "{}",
         stdout(&out)
     );
@@ -1045,7 +1045,7 @@ fn explain_names_what_each_mode_reads() {
         &[
             "--against-registry",
             "--packages",
-            "spate-core spate-s3",
+            "spate-core spate-object-store",
             "--explain",
         ],
         &[],

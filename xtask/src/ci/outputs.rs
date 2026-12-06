@@ -63,7 +63,7 @@ impl StoreLane {
     /// The entry for `lane`, whose store has `capabilities`.
     pub(crate) fn new(lane: &str, capabilities: &[Capability]) -> StoreLane {
         let mut filter = String::from(
-            "package(spate-s3) | (package(spate-test-support) & binary(containers) \
+            "package(spate-object-store) | (package(spate-test-support) & binary(containers) \
              & test(=s3_store_round_trips_an_object))",
         );
         if capabilities.contains(&Capability::Notifications) {
@@ -210,7 +210,7 @@ mod tests {
     /// lane, so the lane reports no failure for a store that cannot publish.
     #[test]
     fn a_store_lane_filter_runs_the_notification_suite_only_with_notifications() {
-        let base = "package(spate-s3) | (package(spate-test-support) & binary(containers) \
+        let base = "package(spate-object-store) | (package(spate-test-support) & binary(containers) \
                     & test(=s3_store_round_trips_an_object))";
         assert_eq!(StoreLane::new("plain", &[]).filter, base);
         assert_eq!(

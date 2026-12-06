@@ -7749,6 +7749,75 @@ mod cluster {
         rig.admitted(2);
     }
 
+    /// Pins that a lag's mark covers only the deliveries before its pass
+    /// read the partition: a unit delivered while that pass waits for the
+    /// follower is held once the follower reaches the kept mark.
+    #[test]
+    fn a_unit_delivered_during_the_lag_pass_waits_for_a_newer_mark() {
+        let rig = fencing(&[0]);
+        let during = rig.offset(0, 1);
+        std::thread::scope(|scope| {
+            let _stop = StopOnPanic(&rig.core);
+            let pass = scope.spawn(|| rig.gate.pass());
+            rig.waits(1);
+            gate_units(&rig.core, &[during]);
+            rig.clock.advance(PASS_BOUND);
+            join_pass(&rig.core, pass);
+        });
+        assert_eq!(rig.gate.lagging(), vec![0]);
+        rig.produce(0, 2);
+        rig.read(0, 0, b"other");
+        rig.read(0, 1, b"other");
+        rig.pass_now();
+        assert_eq!(
+            rig.at_gate(),
+            vec![during],
+            "admitted behind a mark read before it"
+        );
+        rig.admitted(1);
+    }
+
+    /// Pins that a lag moved to a newer mark covers only the deliveries
+    /// before that mark's read: a unit delivered while the read is in flight
+    /// waits for the mark after it. The held reply only widens the window in
+    /// which the unit arrives; a unit that arrives after the reply is above
+    /// the mark either way.
+    #[test]
+    fn a_unit_delivered_during_a_move_waits_for_the_mark_after() {
+        use rdkafka::types::RDKafkaApiKey;
+        let rig = fencing(&[0]);
+        rig.start_lag();
+        rig.produce(0, 2);
+        let (first, newer, during) = (rig.offset(0, 0), rig.offset(0, 1), rig.offset(0, 2));
+        gate_units(&rig.core, &[newer]);
+        rig.read(0, 0, b"other");
+        rig.read(0, 1, b"other");
+        rig.cluster.track_requests();
+        rig.cluster
+            .hold_next_reply(1, RDKafkaApiKey::ListOffsets, Duration::from_secs(1));
+        std::thread::scope(|scope| {
+            let _stop = StopOnPanic(&rig.core);
+            let pass = scope.spawn(|| rig.pass_now());
+            wait_until(HANG, "the move's read is in flight", || {
+                rig.cluster.received(RDKafkaApiKey::ListOffsets) >= 1
+            });
+            gate_units(&rig.core, &[during]);
+            join_pass(&rig.core, pass);
+        });
+        rig.admitted(1);
+        assert_eq!(rig.at_gate(), vec![newer, during], "{first} only");
+        rig.produce(0, 2);
+        rig.read(0, 2, b"other");
+        rig.read(0, 3, b"other");
+        rig.pass_now();
+        assert_eq!(
+            rig.at_gate(),
+            vec![during],
+            "admitted behind a mark read before it"
+        );
+        rig.admitted(2);
+    }
+
     /// Pins that the read of a lagging partition every `delivery_timeout`
     /// keeps the mark when the high watermark is the same or higher: the
     /// unit is admitted once the follower reaches the kept mark.

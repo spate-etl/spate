@@ -255,7 +255,7 @@ pub(crate) fn compare(location: &Location, mine: &str, stored: &[u8]) -> Result<
         return Err(location.fatal(
             &object,
             format_args!(
-                "it holds {shown:?}, which is not a spate-s3 feed fingerprint; another system \
+                "it holds {shown:?}, which is not an S3 source feed fingerprint; another system \
                  or an incompatible build shares this location"
             ),
         ));
@@ -1125,13 +1125,13 @@ mod tests {
         let err = compare(&location, &mine, b"{\"owner\":\"another tool\"}")
             .unwrap_err()
             .to_string();
-        assert!(err.contains("not a spate-s3 feed fingerprint"), "{err}");
+        assert!(err.contains("not an S3 source feed fingerprint"), "{err}");
         assert!(err.contains("fingerprint at the job location"), "{err}");
         let mismatch = compare(&location, &mine, b"spate-s3:feed1:other")
             .unwrap_err()
             .to_string();
         assert!(
-            !mismatch.contains("not a spate-s3 feed fingerprint"),
+            !mismatch.contains("not an S3 source feed fingerprint"),
             "{mismatch}"
         );
     }

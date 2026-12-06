@@ -64,7 +64,7 @@ to the key the rule gives.
 
 ### Confirmation
 
-`crates/spate-s3/src/unit.rs`:
+`crates/spate-object-store/src/source/unit.rs`:
 `a_notification_key_is_form_decoded`,
 `a_ceph_notification_key_is_read_as_written`,
 `a_ceph_key_meets_the_checks_that_follow_decoding` and

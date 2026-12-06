@@ -6,7 +6,7 @@
 //! counted tier cannot enter that function. The preparation itself is
 //! synchronous and needs no broker, so it is exported here.
 //!
-//! The seams follow the rules `spate-s3`'s `bench_seams` module states: behind
+//! The seams follow the rules the S3 source's `bench_seams` module states: behind
 //! the off-by-default `testing` feature and `#[doc(hidden)]`, functions only and
 //! never this crate's own types, and one whole unit of a stage's work per
 //! function.

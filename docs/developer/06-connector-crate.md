@@ -72,11 +72,14 @@ Name the type a component is built from `*Config`, and a block nested inside a Y
 
 Export from the crate root every public type the connector declares that a user of a role names: the role type, its config, every nested config type, and any type a constructor returns.
 A type the connector takes from another Spate crate keeps that crate's path, and the connector does not re-export it.
-The spate-s3 crate exports `S3Source`, `S3SourceConfig`, `S3Lane` and `S3Batch` from its root.
-Its `tls` field is a `spate::tls::TlsSection`, and spate-s3 exports no `TlsSection`.
+The spate-sqs crate exports `SqsFeed` and `SqsFeedConfig` from its root.
+
+A crate with one connector per backend, each behind a feature named for the backend, exports each backend's types from a public module of the same name, and its root names no backend.
+spate-object-store's `s3` module exports `S3Source`, `S3SourceConfig`, `S3Lane` and `S3Batch`, and the facade re-exports the module as `spate::s3`.
+Its `tls` field is a `spate::tls::TlsSection`, and the module exports no `TlsSection`.
 
 The connector also exports the items of a crate that exists only to serve it, as spate-clickhouse exports the `ClickHouseRow` derive from spate-clickhouse-derive.
-A crate whose items are all `#[doc(hidden)]`, such as spate-object-store, is not exported: no user names its items.
+Hidden items, such as the client builder at spate-object-store's root, are not exported: no user names them.
 
 Keep the crate's modules private, so each type has one path.
 A module a user names in an attribute stays public, as `spate_clickhouse::serde` does for `#[serde(with = "spate_clickhouse::serde::ipv4")]`.
@@ -87,7 +90,7 @@ The connector's name on each nested type keeps two roots from colliding.
 Two connectors that re-export one shared type make an application that imports it from both fail to compile.
 The type's own crate already reaches it from every connector.
 
-**Follow:** [`crates/spate-s3/src/lib.rs`](repo:crates/spate-s3/src/lib.rs).
+**Follow:** [`crates/spate-object-store/src/s3.rs`](repo:crates/spate-object-store/src/s3.rs).
 
 **Checked by:** the `unreachable_pub` and `unnameable_types` lints for a public type left in a private module, and review for a public module.
 
@@ -181,7 +184,7 @@ A classifier that adds one operation's context, such as whether an insert body i
 
 **Why:** a caller then knows from the name whether it gets a class or an error, and a reader finds the client's classifier in the same file in every connector.
 
-**Follow:** `classify_store_error` and `store_error` in [`crates/spate-s3/src/error.rs`](repo:crates/spate-s3/src/error.rs).
+**Follow:** `classify_store_error` and `store_error` in [`crates/spate-object-store/src/source/error.rs`](repo:crates/spate-object-store/src/source/error.rs).
 
 **Checked by:** review.
 
@@ -266,7 +269,7 @@ Under `snake_case` it would read `row_binary`, so give that variant an explicit 
 
 **Why:** a key and its value then read in one case, and a user turns any feature off with the same word.
 
-**Follow:** `PinningMode` in [`crates/spate-core/src/config/mod.rs`](repo:crates/spate-core/src/config/mod.rs) for the case, and `S3Compression` in [`crates/spate-s3/src/config.rs`](repo:crates/spate-s3/src/config.rs) for `none`.
+**Follow:** `PinningMode` in [`crates/spate-core/src/config/mod.rs`](repo:crates/spate-core/src/config/mod.rs) for the case, and `S3Compression` in [`crates/spate-object-store/src/source/config.rs`](repo:crates/spate-object-store/src/source/config.rs) for `none`.
 
 **Checked by:** review.
 
@@ -359,7 +362,7 @@ The key does not begin with a reserved metric root such as `queue` or `source`, 
 **Why:** the same string is the YAML key, the `component_type` label on the role's series and the namespace of its `Meter`, so one declaration keeps the three equal.
 A key that begins with a reserved root would put the role's families inside the framework's own `spate_<root>_*` taxonomy, so the runtime gives that role no `Meter` and logs a warning.
 
-**Follow:** [`crates/spate-s3/src/config.rs`](repo:crates/spate-s3/src/config.rs).
+**Follow:** [`crates/spate-object-store/src/source/config.rs`](repo:crates/spate-object-store/src/source/config.rs).
 
 **Checked by:** the compiler for the method, which every role must implement, and review for the constant.
 
@@ -416,6 +419,19 @@ Write the crate's `description` as one paragraph that says what the crate is, an
 
 For a filled-in example, see [`crates/spate-kafka/Cargo.toml`](repo:crates/spate-kafka/Cargo.toml).
 
+### Add an object-storage backend to spate-object-store
+
+Add a source over a new object store to `spate-object-store`, as a module and a feature named for the store, beside `s3`.
+Build its client through the crate's `build`, and gate its source on the `source` feature as well.
+A feed backend is a crate of its own, as [ADR-0069](../adr/0069-feed-backends-live-in-their-own-crates.md) records.
+
+**Why:** the object-storage sources share their client builder and their pipeline source, and in one crate they share them as `pub(crate)` items with no hidden API between crates.
+[ADR-0122](../adr/0122-object-storage-backends-share-one-crate.md) records the decision.
+
+**Follow:** the `s3` feature and module in [`crates/spate-object-store/Cargo.toml`](repo:crates/spate-object-store/Cargo.toml) and [`crates/spate-object-store/src/lib.rs`](repo:crates/spate-object-store/src/lib.rs).
+
+**Checked by:** review, and `cargo xtask hack`, which builds each feature alone.
+
 ### Put test-only access behind `testing`
 
 Declare a `testing` feature when the crate's tests, benches or fuzz targets need more than its public API:
@@ -434,7 +450,7 @@ Mark each item behind `testing` `#[doc(hidden)]`.
 
 Give a seam the smallest shape that reaches the work.
 It can be a constructor that injects a clock or skips a startup check, a module that hands a mock server the rows it answers with, or a function over one whole unit of a stage's work.
-The S3 crate's [`bench_seams.rs`](repo:crates/spate-s3/src/bench_seams.rs) states the rules a seam of that last kind follows.
+The S3 source's [`bench_seams.rs`](repo:crates/spate-object-store/src/source/bench_seams.rs) states the rules a seam of that last kind follows.
 
 The test doubles that no shipped path reaches are listed in `.cargo/mutants.toml`, so cargo-mutants leaves them out.
 
@@ -449,7 +465,7 @@ The type of its clock parameter says which clock an `_on_clock` seam takes.
 
 **Why:** a reader then finds every clock seam by its name, and the tests of every connector inject a clock the same way.
 
-**Follow:** `KafkaSource::with_clock` in [`crates/spate-kafka/src/source.rs`](repo:crates/spate-kafka/src/source.rs), `S3Source::with_io_clock` in [`crates/spate-s3/src/source.rs`](repo:crates/spate-s3/src/source.rs), and `KafkaFeed::connect_without_config_checks_on_clock` in [`crates/spate-kafka/src/feed/mod.rs`](repo:crates/spate-kafka/src/feed/mod.rs).
+**Follow:** `KafkaSource::with_clock` in [`crates/spate-kafka/src/source.rs`](repo:crates/spate-kafka/src/source.rs), `S3Source::with_io_clock` in [`crates/spate-object-store/src/source/s3_source.rs`](repo:crates/spate-object-store/src/source/s3_source.rs), and `KafkaFeed::connect_without_config_checks_on_clock` in [`crates/spate-kafka/src/feed/mod.rs`](repo:crates/spate-kafka/src/feed/mod.rs).
 
 **Checked by:** review.
 

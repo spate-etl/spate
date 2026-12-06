@@ -130,7 +130,7 @@ for `small_objects`, as the lane's object list grew to its largest batch. No
 other case's allocation count moved. These figures are measured by
 `crates/spate-core/benches/driver_gungraun.rs`,
 `crates/spate-kafka/benches/poll_gungraun.rs` and
-`crates/spate-s3/benches/lane_gungraun.rs`. No counted case reaches the datagen
+`crates/spate-object-store/benches/lane_gungraun.rs`. No counted case reaches the datagen
 per-record path, so its cost is unmeasured.
 
 Most of the Kafka `default_batch` figure is the bench's own drain reading the

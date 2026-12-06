@@ -83,12 +83,12 @@ records are in the sink from one that is unread.
 
 INV-1: the source reports its input drained only while the reader holds no
 unit and the feed reads no visible or held unit, and a dead-lettered unit is
-never acknowledged. `crates/spate-s3/tests/job_end.rs`:
+never acknowledged. `crates/spate-object-store/tests/job_end.rs`:
 `a_seeded_run_lists_nothing_and_ends_once_its_units_are_read`,
 `a_seeded_run_with_a_dead_letter_ends_completed`,
 `an_empty_seeded_feed_ends_the_run_at_once` and
 `a_seeded_feed_on_a_durable_backend_is_refused`.
-`crates/spate-s3/src/job_end.rs`:
+`crates/spate-object-store/src/source/job_end.rs`:
 `a_seeded_check_completes_over_dead_letters_and_logs_their_count`. Nothing
 checks that a caller reads the dead-letter list.
 

@@ -102,14 +102,14 @@ doubles per-lane read-ahead memory.
 
 `prop_packing_partitions_the_listing_exactly` and
 `prop_small_object_bins_do_not_depend_on_cutting` in
-`crates/spate-s3/src/split.rs` pin the tiling and that other splits do not
+`crates/spate-object-store/src/source/split.rs` pin the tiling and that other splits do not
 move. `whole_object_bins_are_pinned` and
 `prop_whole_object_packing_matches_the_reference` in the same file hold
 whole-object packing to the packing ADR-0033 describes.
 `ranges_tiling_an_object_emit_each_record_once` in
-`crates/spate-s3/src/fetch.rs` pins that the ranges of an object deliver each
+`crates/spate-object-store/src/source/fetch.rs` pins that the ranges of an object deliver each
 record once. `a_large_plain_object_is_read_as_three_byte_ranges` in
-`crates/spate-s3/tests/backfill_pipeline.rs` runs the whole pipeline over a cut
+`crates/spate-object-store/tests/backfill_pipeline.rs` runs the whole pipeline over a cut
 object.
 
 ## Evidence

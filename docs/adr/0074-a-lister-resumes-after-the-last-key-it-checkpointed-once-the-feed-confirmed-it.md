@@ -103,7 +103,7 @@ prefix from the start every run. SeaweedFS is unsupported for resume.
 
 ### Confirmation
 
-`crates/spate-s3/src/lister.rs`, against `object_store`'s in-memory store:
+`crates/spate-object-store/src/source/lister.rs`, against `object_store`'s in-memory store:
 `every_checkpoint_write_names_a_key_whose_listing_prefix_is_confirmed`,
 `a_failed_batch_entry_holds_the_checkpoint_before_its_key`,
 `a_timed_out_produce_holds_the_checkpoint`,
@@ -117,7 +117,7 @@ prefix from the start every run. SeaweedFS is unsupported for resume.
 `an_unaddressable_key_with_bytes_is_published_and_never_checkpointed`.
 `crates/spate-object-store/src/s3/tests.rs`:
 `only_an_s3_client_without_s3_express_resumes`.
-`crates/spate-s3/tests/lister.rs`: `a_lister_resumes_after_its_checkpoint`,
+`crates/spate-object-store/tests/lister.rs`: `a_lister_resumes_after_its_checkpoint`,
 and `resume_after_each_returned_key_publishes_the_rest` against RustFS in the
 Docker job, seeded with `a/b/y`, `a/c`, `a-c`, `q/r`, `q/r/s` and a zero-byte
 `x/` at a page boundary. The Kafka producer settings are pinned by

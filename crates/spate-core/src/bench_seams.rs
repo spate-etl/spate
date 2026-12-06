@@ -10,7 +10,7 @@
 //! moves it, so [`gate_shard`] and [`ungate_shard`] move it for a bench that
 //! drives the controller without a sink.
 //!
-//! [`poll_loop`] follows the rules `spate-s3`'s `bench_seams` module states:
+//! [`poll_loop`] follows the rules the S3 source's `bench_seams` module states:
 //! behind the off-by-default `testing` feature and `#[doc(hidden)]`, functions
 //! and aliases over `std` types only, and one whole unit of a stage's work per
 //! function. [`gate_shard`] and [`ungate_shard`] keep the first rule and take

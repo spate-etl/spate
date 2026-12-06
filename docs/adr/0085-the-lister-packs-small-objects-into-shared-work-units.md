@@ -25,7 +25,7 @@ about sixteen small objects to a split, and the same fetcher overlapped each
 object's GET with the previous object's decode. The reader reads a
 descriptor of several objects whole on one lane
 ([#1484](https://github.com/spate-etl/spate/pull/1484)). The question is what
-the lister in `crates/spate-s3/src/lister.rs` publishes.
+the lister in `crates/spate-object-store/src/source/lister.rs` publishes.
 
 ## Considered options
 
@@ -103,12 +103,12 @@ lanes than `units_held` allows.
 
 ### Confirmation
 
-`crates/spate-s3/src/lister.rs`: `small_objects_share_a_unit`,
+`crates/spate-object-store/src/source/lister.rs`: `small_objects_share_a_unit`,
 `a_checkpoint_never_passes_a_key_in_an_unconfirmed_bin`,
 `a_resumed_run_mints_the_ids_the_first_run_minted_after_its_checkpoint` and
 `a_bin_of_long_keys_stays_under_the_body_cap`.
-`crates/spate-s3/src/unit.rs`: `prop_packed_units_tile_the_listing`.
-`crates/spate-s3/tests/lister.rs`: `a_solo_run_reads_small_objects_as_one_unit`,
+`crates/spate-object-store/src/source/unit.rs`: `prop_packed_units_tile_the_listing`.
+`crates/spate-object-store/tests/lister.rs`: `a_solo_run_reads_small_objects_as_one_unit`,
 and `a_resumed_lister_run_publishes_the_ids_of_an_uninterrupted_one` against
 RustFS, Ceph RGW and Garage in the Docker job.
 

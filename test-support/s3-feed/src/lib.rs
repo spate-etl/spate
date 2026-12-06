@@ -7,7 +7,7 @@
 //! feed and writes its own `feed:` section; the worker wraps the feed in a
 //! [`RecordingFeed`] that sees every call the pipeline makes.
 //!
-//! This is a crate of its own because it depends on spate-s3 and spate-core.
+//! This is a crate of its own because it depends on spate-object-store and spate-core.
 //! In `spate-test-support`, every crate whose tests use that crate would
 //! depend on them.
 

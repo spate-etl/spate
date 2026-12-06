@@ -28,7 +28,7 @@ export const CONNECTORS: Connector[] = [
   {
     name: 'S3',
     role: 'source',
-    crate: 'spate-s3',
+    crate: 'spate-object-store',
     feature: 's3',
     summary: 'Reads objects and byte ranges as work units from a feed, pinned to ETags; a bounded backfill ends on its own.',
     docs: '/docs/user-guide/connectors/sources/s3',

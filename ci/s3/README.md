@@ -20,7 +20,7 @@ SPATE_S3_LANE=rustfs cargo xtask integration-test
 `integration-test` leaves out the suites the selected lane's `CAPABILITIES` does
 not declare.
 
-The spate-s3 container suites, spate-kafka's notification suite on a lane
+The spate-object-store container suites, spate-kafka's notification suite on a lane
 declaring `notifications`, and spate-test-support's smoke test start the
 selected store through
 `spate_test_support::S3Store`. Every store accepts one fixed access key pair and
@@ -104,7 +104,7 @@ locally on either.
 
 ## What a bump runs
 
-`cargo xtask ci-changes` maps this directory to the `spate-kafka`, `spate-s3`
+`cargo xtask ci-changes` maps this directory to the `spate-kafka`, `spate-object-store`
 and `spate-test-support` container suites.
 
 ## Scope of the claim

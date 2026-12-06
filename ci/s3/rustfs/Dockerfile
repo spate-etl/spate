@@ -1,5 +1,5 @@
 # The `rustfs` lane, and the primary one: the newest RustFS release. The store
-# the spate-s3 container suites, spate-kafka's notification suite and
+# the spate-object-store container suites, spate-kafka's notification suite and
 # spate-test-support's smoke test boot when `SPATE_S3_LANE` is unset.
 #
 # No Dependabot `ignore` applies, so this lane follows every release.

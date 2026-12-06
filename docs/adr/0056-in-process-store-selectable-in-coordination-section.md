@@ -72,7 +72,7 @@ Code-only tuning is what the change replaces.
 `memory_store_keys_are_rejected_with_the_store_path` in
 `crates/spate-coordination/src/section.rs` pin the decode and the WARN.
 `the_memory_store_section_sets_solo_read_parallelism` in
-`crates/spate-s3/tests/request_shape.rs` pins that the section's
+`crates/spate-object-store/tests/request_shape.rs` pins that the section's
 `max_in_flight` reaches a solo run's read parallelism.
 
 ## More information

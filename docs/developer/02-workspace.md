@@ -12,9 +12,7 @@ The Connectors section of the root [`README.md`](repo:README.md) lists the publi
 The first holds the connectors, each turned on by a feature of the `spate` crate.
 The second holds the framework: `spate`, `spate-core` and `spate-test`.
 
-Two more crates are published and appear in neither table.
-The proc macro behind `#[derive(ClickHouseRow)]` in `spate-clickhouse` is `spate-clickhouse-derive`.
-The `object_store` client builder the object-storage connectors share is `spate-object-store`.
+One more crate is published and appears in neither table: `spate-clickhouse-derive`, the proc macro behind `#[derive(ClickHouseRow)]` in `spate-clickhouse`.
 
 Each published crate lives under `crates/<name>/`.
 An application depends on `spate` alone, and turns a connector on by its feature.
@@ -36,8 +34,8 @@ These members set `publish = false`:
 ## Put shared code in `spate-core`, unless its API names a connector type
 
 When two crates need the same mechanism, it lives in `spate-core`, within the limits [INV-6](../INVARIANTS.md) sets on its public API.
-A mechanism whose API names a vendor client's types lives in a published crate of its own, whose items are all `#[doc(hidden)]`.
-`spate-object-store` is that crate for `object_store` clients.
+A mechanism whose API names a vendor client's types is shared through `#[doc(hidden)]` items, outside the semver promise.
+`spate-object-store` holds those items for `object_store` clients beside its object-storage sources, and other crates call them from there.
 A helper that only this repository's tests and benches need goes in `test-support/`.
 
 **Why:** `spate-core`'s public API is part of Spate's semver promise.
@@ -45,7 +43,7 @@ A 0.x dependency can break its own API in a minor release, and a connector type 
 INV-6 states where each is kept out of that API.
 
 Do not copy code between crates.
-A change that would add a second copy moves the first one to `spate-core`, a crate of hidden items, or `test-support/`.
+A change that would add a second copy moves the first one to `spate-core`, the hidden items of the crate that owns the vendor client, or `test-support/`.
 [Reuse before you add](08-code-and-comments.md#reuse-before-you-add) says how to find the first copy.
 
 ## Where the engine's properties are written down

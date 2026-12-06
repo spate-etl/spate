@@ -112,9 +112,9 @@ the visibility period and its renewal.
 `the_body_is_read_with_its_defaults` in `crates/spate-kafka/src/feed/config.rs`
 pins the attempt cap.
 
-`crates/spate-s3/tests/request_shape.rs`:
+`crates/spate-object-store/tests/request_shape.rs`:
 `the_feed_section_sets_read_parallelism`. `the_reader_holds_at_most_96_units` in
-`crates/spate-s3/src/unit_reader.rs` pins the default units held.
+`crates/spate-object-store/src/source/unit_reader.rs` pins the default units held.
 
 ## Evidence
 

@@ -117,19 +117,19 @@ statement places data the store deletes, by an overwrite included, outside the
 property, and names a notification unit acknowledged at its re-enqueue cap as
 the one exception, counted in a metric.
 
-`crates/spate-s3/src/error.rs`: `a_404_on_a_notification_unit_poisons_it` and
+`crates/spate-object-store/src/source/error.rs`: `a_404_on_a_notification_unit_poisons_it` and
 `a_403_on_a_notification_unit_fails_the_pipeline`.
-`crates/spate-s3/tests/feed_driver.rs`, over the scripted feed:
+`crates/spate-object-store/tests/feed_driver.rs`, over the scripted feed:
 `a_412_mid_read_acknowledges_only_after_emitted_records_are_acknowledged`,
 `a_412_re_enqueues_the_key_at_its_current_etag_before_acknowledging`,
 `a_412_notification_unit_is_acknowledged_without_dead_lettering`,
 `a_unit_at_the_re_enqueue_cap_412s_and_is_acknowledged` and
 `a_head_after_a_412_classifies_404_and_403_as_the_read_does`.
-`crates/spate-s3/src/unit_reader.rs`: `a_unit_at_the_re_enqueue_cap_is_counted`
+`crates/spate-object-store/src/source/unit_reader.rs`: `a_unit_at_the_re_enqueue_cap_is_counted`
 and `a_412_truncation_is_counted_once_per_key`.
-`crates/spate-s3/src/fetch.rs`:
+`crates/spate-object-store/src/source/fetch.rs`:
 `a_notification_unit_with_a_version_id_reads_that_version` and
-`a_null_or_absent_version_id_reads_by_key`. `crates/spate-s3/src/unit.rs`:
+`a_null_or_absent_version_id_reads_by_key`. `crates/spate-object-store/src/source/unit.rs`:
 `an_unquoted_event_etag_is_sent_quoted`.
 
 ## More information

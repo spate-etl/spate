@@ -2,7 +2,7 @@
 //!
 //! [`JsonLinesFramer`] is the JSON connector's
 //! [`RecordFramer`](spate_core::framing::RecordFramer): it cuts a byte *stream*
-//! (an object streamed by `spate-s3`, an HTTP body, a file tail) into
+//! (an object streamed by the S3 source, an HTTP body, a file tail) into
 //! newline-delimited records, so a streaming source can hand the JSON
 //! deserializer one document per payload. Wire it into a streaming source at
 //! assembly time:

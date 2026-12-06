@@ -67,7 +67,7 @@ facade would need a hook in `spate-core` for the runtime to call, to save
 
 ### Confirmation
 
-Nothing yet. `crates/spate-s3/Cargo.toml` names neither `spate-sqs` nor
+Nothing yet. `crates/spate-object-store/Cargo.toml` names neither `spate-sqs` nor
 `spate-kafka`, and no gate checks it.
 
 ## More information

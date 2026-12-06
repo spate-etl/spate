@@ -16,7 +16,7 @@ description: "An unset units_held holds twice the pipeline thread count, measure
 [ADR-0079](0079-the-feed-is-configured-in-a-top-level-section-and-provisioned-by-the-operator.md)
 leaves `units_held` unset to the source's own default, a fixed 96, and names a
 derived default as a separate change. The S3 source in
-`crates/spate-s3/src/source.rs` reads one lane per unit or range it holds, and
+`crates/spate-object-store/src/source/s3_source.rs` reads one lane per unit or range it holds, and
 pins each lane to one pipeline thread. A fixed count fits one host shape: on a
 host with more pipeline threads the extra threads do no source work, and on a
 smaller one each extra lane costs read-ahead memory and feed traffic. The
@@ -60,12 +60,12 @@ its origin (`explicit`, `derived` or `fallback`) at `INFO` when it opens.
 
 ### Confirmation
 
-`crates/spate-s3/src/source.rs`:
+`crates/spate-object-store/src/source/s3_source.rs`:
 `units_held_resolves_the_section_then_the_thread_count_then_the_fallback`.
-`crates/spate-s3/tests/feed_driver.rs`:
+`crates/spate-object-store/tests/feed_driver.rs`:
 `an_unset_units_held_holds_twice_the_pipeline_threads` and
 `an_explicit_units_held_wins_over_the_thread_count`.
-`crates/spate-s3/src/unit_reader.rs`: `the_reader_holds_at_most_96_units` pins
+`crates/spate-object-store/src/source/unit_reader.rs`: `the_reader_holds_at_most_96_units` pins
 the fallback.
 
 ## Evidence

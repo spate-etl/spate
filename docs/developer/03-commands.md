@@ -12,7 +12,7 @@ Run these after each edit, narrowest first:
 
 ```sh
 cargo xtask clippy
-cargo nextest run -p spate-s3 --all-features --locked   # the crate you touched
+cargo nextest run -p spate-object-store --all-features --locked   # the crate you touched
 cargo xtask ci --since
 cargo xtask mutants --since origin/main
 ```

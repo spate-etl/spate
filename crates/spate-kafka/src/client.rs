@@ -28,6 +28,7 @@ use rdkafka::util::IntoOpaque;
 use rdkafka::{ClientConfig, Offset, TopicPartitionList};
 use spate_core::clock::{Clock as _, SystemClock};
 use spate_core::config::{Denylist, DurationBounds, ReservedKeyError, check_duration, redact};
+use spate_core::error::{REPLY_TEXT_MAX_CHARS, cut_to};
 use spate_core::hash::FastSet;
 use spate_core::task::spawn_thread;
 use std::borrow::Cow;
@@ -924,8 +925,10 @@ pub(crate) fn group_generation<C: ConsumerContext>(consumer: &BaseConsumer<C>) -
 }
 
 /// Log a librdkafka error event under the `librdkafka` target, with the
-/// client's `instance` as the `consumer` field when it has one.
+/// client's `instance` as the `consumer` field when it has one, and `reason`
+/// cut to [`REPLY_TEXT_MAX_CHARS`].
 pub(crate) fn log_error(error: &KafkaError, reason: &str, instance: Option<usize>) {
+    let reason = cut_to(reason, REPLY_TEXT_MAX_CHARS);
     tracing::warn!(target: "librdkafka", consumer = instance, %error, "{reason}");
 }
 
@@ -1599,6 +1602,23 @@ mod tests {
         assert!(lines[0].contains("WARN"), "{}", lines[0]);
         assert!(lines[0].contains("librdkafka"), "{}", lines[0]);
         assert!(lines[0].contains("1/1 brokers are down"), "{}", lines[0]);
+    }
+
+    /// The warning quotes the error's text cut to the bound, counted in
+    /// characters, with `…` where it was cut.
+    #[test]
+    fn the_error_warning_cuts_the_text_to_the_bound() {
+        let context = SpateContext((), None);
+        let kept = "é".repeat(REPLY_TEXT_MAX_CHARS);
+        let lines = spate_test::capture_logs(tracing::Level::WARN, || {
+            context.error(
+                KafkaError::Global(RDKafkaErrorCode::AllBrokersDown),
+                &format!("{kept}tail"),
+            );
+        });
+        assert_eq!(lines.len(), 1, "{lines:#?}");
+        assert!(lines[0].contains(&format!("{kept}…")), "{}", lines[0]);
+        assert!(!lines[0].contains("tail"), "{}", lines[0]);
     }
 
     /// A source running several consumers suffixes each one's `client.id`

@@ -25,6 +25,7 @@ use rdkafka::message::DeliveryResult;
 use rdkafka::statistics::Statistics;
 use spate_core::clock::SyncClock;
 use spate_core::clock::tokio::{Clock as IoClock, before};
+use spate_core::error::{REPLY_TEXT_MAX_CHARS, cut_to};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -112,7 +113,7 @@ pub(crate) struct SinkHooks {
     /// through it from the producer's poll thread.
     stats: Arc<Mutex<Option<KafkaProducerStatsMetrics>>>,
     /// When the latest SASL or TLS rejection arrived, on `clock`, and its
-    /// text.
+    /// text cut to [`REPLY_TEXT_MAX_CHARS`].
     rejection: Mutex<Option<(Instant, String)>>,
     /// The clock rejections are stamped and aged on.
     clock: SyncClock,
@@ -139,14 +140,14 @@ impl SinkHooks {
         SinkHooks::new(Arc::new(Mutex::new(None)), clock)
     }
 
-    /// Record an error callback's `text` as the latest rejection, stamped on
-    /// the context's clock, when `code` and `text` report a
-    /// [`rejection`](crate::error::rejection). Any other error leaves the
-    /// record as it is.
+    /// Record an error callback's `text`, cut to [`REPLY_TEXT_MAX_CHARS`], as
+    /// the latest rejection, stamped on the context's clock, when `code` and
+    /// the whole `text` report a [`rejection`](crate::error::rejection). Any
+    /// other error leaves the record as it is.
     pub(crate) fn note_error(&self, code: RDKafkaErrorCode, text: &str) {
         if crate::error::rejection(code, text) {
             *self.rejection.lock().expect("rejection lock") =
-                Some((self.clock.now(), text.to_owned()));
+                Some((self.clock.now(), cut_to(text, REPLY_TEXT_MAX_CHARS)));
         }
     }
 
@@ -372,6 +373,17 @@ pub(crate) mod tests {
     const CERTIFICATE_UNVERIFIED: &str = "ssl://127.0.0.1:29193/bootstrap: SSL handshake failed: \
         error:0A000086:SSL routines::certificate verify failed: broker certificate could not be \
         verified (after 6ms in state SSL_HANDSHAKE)";
+
+    /// A rejection whose deciding text lies past the quote bound is recorded,
+    /// and held cut to the bound.
+    #[test]
+    fn a_long_rejection_is_recorded_cut() {
+        use rdkafka::error::KafkaError;
+        let (ctx, _clock) = on_test_clock();
+        let (text, quoted) = crate::testutil::late_tls_rejection();
+        ctx.error(KafkaError::Global(RDKafkaErrorCode::SSL), &text, None);
+        assert_eq!(ctx.latest_rejection(), Some(quoted));
+    }
 
     /// A SASL failure and a certificate the client failed to verify are
     /// recorded, the latest wins, and it holds for exactly the window after

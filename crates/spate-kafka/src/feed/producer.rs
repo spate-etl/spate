@@ -6,6 +6,7 @@ use super::write::{Failure, Write};
 use crate::client::{Hooks, ProducerHooks, SpateContext, log_error};
 use rdkafka::message::DeliveryResult;
 use rdkafka::statistics::Statistics;
+use spate_core::error::{REPLY_TEXT_MAX_CHARS, cut_to};
 use spate_core::feed::{FeedError, FeedErrorKind};
 use std::sync::Arc;
 
@@ -31,32 +32,28 @@ impl Hooks for FeedProducerHooks {
     }
 
     /// Log the error, and stop the feed on a fatal producer error or a
-    /// [`rejection`](crate::error::rejection). librdkafka raises a fatal
-    /// error before it purges the queue, so the latch is in place when the
-    /// purged writes settle and every later publish fails with the cause.
+    /// [`rejection`](crate::error::rejection), quoting `reason` cut to
+    /// [`REPLY_TEXT_MAX_CHARS`]. librdkafka raises a fatal error before it
+    /// purges the queue, so the latch is in place when the purged writes
+    /// settle and every later publish fails with the cause.
     fn error(&self, error: rdkafka::error::KafkaError, reason: &str, instance: Option<usize>) {
         log_error(&error, reason, instance);
-        match error.rdkafka_error_code() {
+        let stopped = match error.rdkafka_error_code() {
             Some(code) if crate::error::ends_idempotent_producer(code) => {
-                self.core.latch_error(
-                    FeedError::new(
-                        FeedErrorKind::Fatal,
-                        format!("the feed's producer stopped: {reason}"),
-                    )
-                    .with_source(error),
-                );
+                "the feed's producer stopped"
             }
             Some(code) if crate::error::rejection(code, reason) => {
-                self.core.latch_error(
-                    FeedError::new(
-                        FeedErrorKind::Fatal,
-                        format!("the client's credential or TLS handshake was rejected: {reason}"),
-                    )
-                    .with_source(error),
-                );
+                "the client's credential or TLS handshake was rejected"
             }
-            _ => {}
-        }
+            _ => return,
+        };
+        self.core.latch_error(
+            FeedError::new(
+                FeedErrorKind::Fatal,
+                format!("{stopped}: {}", cut_to(reason, REPLY_TEXT_MAX_CHARS)),
+            )
+            .with_source(error),
+        );
     }
 }
 

@@ -1,6 +1,6 @@
 //! Shared test fixtures: librdkafka statistics values, a refused broker
-//! address, a broker that refuses a SASL login, a raised fatal error and a
-//! stop on a librdkafka log line.
+//! address, a broker that refuses a SASL login, a raised fatal error, a stop
+//! on a librdkafka log line and a TLS rejection longer than a quote.
 
 use crate::context::SourceContext;
 use rdkafka::bindings::rd_kafka_resp_err_t as RespErr;
@@ -29,6 +29,26 @@ pub(crate) mod topics;
 pub(crate) mod wire;
 
 pub(crate) use spate_test_support::{assert_returns, returns_within};
+
+/// The error callback's text for a TLS handshake a broker with a long name
+/// rejected, whose alert number falls past [`REPLY_TEXT_MAX_CHARS`]
+/// characters, and that text as a message quotes it: its first
+/// [`REPLY_TEXT_MAX_CHARS`] characters and `…`.
+///
+/// [`REPLY_TEXT_MAX_CHARS`]: spate_core::error::REPLY_TEXT_MAX_CHARS
+pub(crate) fn late_tls_rejection() -> (String, String) {
+    use spate_core::error::REPLY_TEXT_MAX_CHARS;
+    let text = format!(
+        "ssl://{}.example:9093/bootstrap: SSL handshake failed: error:0A000410:SSL \
+         routines::ssl/tls alert handshake failure: SSL alert number 40",
+        "b".repeat(REPLY_TEXT_MAX_CHARS)
+    );
+    let quoted = format!(
+        "{}…",
+        text.chars().take(REPLY_TEXT_MAX_CHARS).collect::<String>()
+    );
+    (text, quoted)
+}
 
 /// A consumer enters the wait for an assign call. Its `delegating assign` line
 /// and the rebalance event follow.

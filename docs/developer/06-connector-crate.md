@@ -155,6 +155,8 @@ When a client's text has no bound, such as a server's reply body, attach the cli
 The holder prints the error's chain cut to 512 characters, the same in `Display` and `Debug`.
 When part of the text has to stay whole, such as the request and status the S3 source prints ahead of a reply, the crate keeps its own type and cuts the rest with `cut_text` to `REPLY_TEXT_MAX_CHARS`.
 When a message quotes one value the server reports, such as a setting or a type, cut it with `cut_to` to a bound the crate chooses.
+When a client hands over its error text as a string with a bound longer than `REPLY_TEXT_MAX_CHARS`, cut it with `cut_to` to `REPLY_TEXT_MAX_CHARS` where a message quotes it.
+Match on the whole text before the cut, because the part that decides the error's class can lie past it.
 
 Render an error for a log line or a failure reason with `spate::error::chain`.
 It prints each link once, though many clients print their source in their own text as well as return it.

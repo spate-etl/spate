@@ -12,7 +12,9 @@
 //! codes (transport hiccups, leader elections, coordinator churn) retryable.
 
 use rdkafka::error::{KafkaError, RDKafkaErrorCode};
-use spate_core::error::{ErrorClass, SourceError, TLS_REJECTION_ALERTS};
+use spate_core::error::{
+    ErrorClass, REPLY_TEXT_MAX_CHARS, SourceError, TLS_REJECTION_ALERTS, cut_to,
+};
 use spate_core::feed::{FeedError, FeedErrorKind};
 
 /// Render a client-creation error without any rejected property value.
@@ -203,7 +205,8 @@ pub(crate) fn tls_rejection(code: RDKafkaErrorCode, text: &str) -> bool {
 }
 
 /// The reason a consumer/queue poll error reports: `prefix` and the error
-/// callback's `text` when known. The error itself is the source.
+/// callback's `text` when known, cut to [`REPLY_TEXT_MAX_CHARS`]. The error
+/// itself is the source.
 ///
 /// An error for a fetched batch this build cannot read or decompress also
 /// names its likely cause, since the code reads only as "Not implemented" or
@@ -222,7 +225,7 @@ pub(crate) fn poll_reason(prefix: &str, err: &KafkaError, text: Option<&str>) ->
         _ => "",
     };
     match text {
-        Some(text) => format!("{prefix}: {text}{note}"),
+        Some(text) => format!("{prefix}: {}{note}", cut_to(text, REPLY_TEXT_MAX_CHARS)),
         None => format!("{prefix}{note}"),
     }
 }
@@ -612,6 +615,24 @@ mod tests {
             spate_core::error::chain(&error),
             "source error (Retryable): consumer poll: Connection refused: Message consumption \
              error: BrokerTransportFailure (Local: Broker transport failure)"
+        );
+    }
+
+    /// A poll reason quotes the callback text cut to the bound, counted in
+    /// characters, and keeps its note after the cut.
+    #[test]
+    fn a_poll_reason_cuts_the_text_to_the_bound() {
+        let kept = "é".repeat(REPLY_TEXT_MAX_CHARS);
+        assert_eq!(
+            poll_reason(
+                "poll",
+                &KafkaError::MessageConsumption(C::NotImplemented),
+                Some(&format!("{kept}tail"))
+            ),
+            format!(
+                "poll: {kept}… (a fetched batch uses a compression codec or message format this \
+                 build cannot read)"
+            )
         );
     }
 

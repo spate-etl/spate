@@ -33,7 +33,9 @@ use arbitrary::Arbitrary;
 use http::HeaderValue;
 use libfuzzer_sys::fuzz_target;
 use serde_json::{Map, Value, json};
-use spate_object_store::s3::fuzz_seams::{DecodedUnit, EVENTBRIDGE_ACKNOWLEDGED, addressable, decode_unit};
+use spate_object_store::s3::fuzz_seams::{
+    DecodedUnit, EVENTBRIDGE_ACKNOWLEDGED, addressable, decode_unit,
+};
 use std::fmt::Write as _;
 
 const BUCKET: &str = "bucket";

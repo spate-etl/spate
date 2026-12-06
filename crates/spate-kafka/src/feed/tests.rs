@@ -4135,7 +4135,9 @@ mod cluster {
     }
 
     /// Pins that a log-start read the broker refuses finishes nothing: with
-    /// no log start recorded either, the job reads its units back.
+    /// no log start recorded either, the job reads its units back. The
+    /// refusal comes slower than the thread's step, and the read waits for
+    /// it.
     #[test]
     fn a_refused_log_start_read_skips_nothing() {
         let cluster = cluster_with(10);
@@ -4146,13 +4148,18 @@ mod cluster {
             RDKafkaApiKey::ListOffsets,
             &[RDKafkaRespErr::RD_KAFKA_RESP_ERR_NOT_LEADER_FOR_PARTITION; 64],
         );
+        // Three times the step `refetching` gives the thread.
+        cluster
+            .broker_round_trip_time(1, Duration::from_millis(300))
+            .unwrap();
         let job = refetch.next_job().expect("a job");
         let lines = spate_test::capture_logs(tracing::Level::WARN, || refetch.run_job(job));
         cluster.clear_request_errors(RDKafkaApiKey::ListOffsets);
         assert!(
-            lines
-                .iter()
-                .any(|l| l.contains("failed while reading the log start of `units` partition 0")),
+            lines.iter().any(|l| {
+                l.contains("failed while reading the log start of `units` partition 0")
+                    && l.contains("Not leader for partition")
+            }),
             "the read was refused: {lines:?}"
         );
         assert!(!lines.iter().any(|l| l.contains("deleted")), "{lines:?}");

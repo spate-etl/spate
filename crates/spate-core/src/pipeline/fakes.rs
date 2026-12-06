@@ -853,6 +853,7 @@ pub(crate) fn test_config(threads: usize) -> PipelineConfig {
         ))),
         sinks: None,
         feed: None,
+        lookups: None,
     }
 }
 
@@ -932,6 +933,18 @@ pub(crate) fn refused_at_load() -> Vec<Refused> {
         }),
         ("drain timeout at the largest duration", |cfg| {
             cfg.checkpoint.drain_timeout = Duration::MAX;
+        }),
+        ("empty lookup name", |cfg| {
+            let table = ComponentConfig::new("fake", serde_yaml::Value::Null);
+            cfg.lookups = Some(std::collections::BTreeMap::from([(String::new(), table)]));
+        }),
+        ("chunk in a lookup body", |cfg| {
+            let body = serde_yaml::from_str("chunk: { target_bytes: 1KiB }").expect("body");
+            let table = ComponentConfig::new("fake", body);
+            cfg.lookups = Some(std::collections::BTreeMap::from([(
+                "geo".to_owned(),
+                table,
+            )]));
         }),
         ("zero settling window", |cfg| {
             cfg.feed = Some(durable_feed(Duration::ZERO));

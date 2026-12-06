@@ -7818,7 +7818,7 @@ mod cluster {
 
     /// Pins that passes over a lagging partition warn only once per
     /// `delivery_timeout`, naming the partition and how far the follower
-    /// has read it.
+    /// has read it, and not once the follower has reached the kept mark.
     #[test]
     fn a_lag_warns_again_once_per_delivery_timeout() {
         let rig = fencing(&[0]);
@@ -7834,6 +7834,10 @@ mod cluster {
             "{warning}"
         );
         assert_eq!(rig.pass_warning(), "", "a warning right after the last");
+        rig.read(0, 1, b"other");
+        rig.clock.advance(PASS_BOUND);
+        assert_eq!(rig.pass_warning(), "", "a warning once caught up");
+        rig.admitted(1);
     }
 
     /// Pins that a lagging partition whose high watermark falls below its

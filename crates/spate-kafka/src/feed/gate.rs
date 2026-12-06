@@ -638,8 +638,8 @@ impl Gate {
         Ok(unread)
     }
 
-    /// Read again each partition of `lags` last read `delivery_timeout` ago,
-    /// outside the pass's bound. One whose high watermark is at or past its
+    /// Read again each partition of `lags` last read `delivery_timeout` ago
+    /// that the follower has not caught up on, outside the pass's bound. One whose high watermark is at or past its
     /// kept mark keeps that mark and the larger low watermark, may be fenced
     /// once more, and is warned about. One whose high watermark fell below it
     /// leaves `lags` and is read fresh with the marks just read, into
@@ -654,11 +654,16 @@ impl Gate {
         late: &mut Vec<i32>,
     ) -> Result<BTreeSet<i32>, Halt> {
         let now = self.core.clock().now();
-        let due: Vec<i32> = lags
-            .iter()
-            .filter(|(_, lag)| now.saturating_duration_since(lag.checked) >= self.delivery_timeout)
-            .map(|(&p, _)| p)
-            .collect();
+        let due: Vec<i32> = {
+            let ledger = attempt::lock(&self.core.ledger);
+            lags.iter()
+                .filter(|&(&p, lag)| {
+                    now.saturating_duration_since(lag.checked) >= self.delivery_timeout
+                        && !ledger.caught_up(p, lag.lwm, lag.hwm)
+                })
+                .map(|(&p, _)| p)
+                .collect()
+        };
         let mut left = BTreeSet::new();
         for partition in due {
             let read = self.read(self.core.clock().now(), partition)?;

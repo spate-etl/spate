@@ -51,8 +51,10 @@ pub(crate) struct Refetch {
     consumer: BaseConsumer<SourceContext>,
     /// The bound on a job's reads, the feed's delivery timeout.
     delivery_timeout: Duration,
-    /// The bound on each log-start request and on each wait for due units.
+    /// The bound on each wait for due units.
     step: Duration,
+    /// The bound on each log-start request.
+    request: Duration,
     /// Partitions whose last job ran out of time, warned for once until a
     /// job of theirs reads to its end.
     timed_out: BTreeSet<Tp>,
@@ -72,15 +74,18 @@ impl Refetch {
             consumer,
             delivery_timeout: config.delivery_timeout,
             step: GATE_STEP,
+            request: GATE_STEP,
             timed_out: BTreeSet::new(),
         })
     }
 
-    /// The thread with `step` as the bound on each wait and log-start
-    /// request.
+    /// The thread with `step` as the bound on each wait. Each log-start
+    /// request waits up to `step` or [`HANG`](spate_test::HANG), whichever is
+    /// longer, so a slow broker reply under a fast step is not a failed read.
     #[cfg(test)]
     pub(crate) fn with_step(mut self, step: Duration) -> Refetch {
         self.step = step;
+        self.request = step.max(spate_test::HANG);
         self
     }
 
@@ -252,7 +257,7 @@ impl Refetch {
             &tp.topic,
             tp.partition,
             Offset::Beginning,
-            self.step,
+            self.request,
         )
     }
 

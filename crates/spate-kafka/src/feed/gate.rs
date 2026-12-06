@@ -221,16 +221,19 @@ impl Gate {
         self.lags().keys().copied().collect()
     }
 
-    /// The gate with `step` as the bound on each wait and watermark request.
+    /// The gate with `step` as the bound on each wait. Each watermark request
+    /// waits up to `step` or [`HANG`](spate_test::HANG), whichever is longer,
+    /// so a slow broker reply under a fast step is not a failed read.
     #[cfg(test)]
     pub(crate) fn with_step(mut self, step: Duration) -> Gate {
         self.step = step;
-        self.request = step;
+        self.request = step.max(spate_test::HANG);
         self
     }
 
-    /// The gate with `bound` on each watermark request, so a test can step its
-    /// waits fast without bounding a broker reply by that step.
+    /// The gate with `bound` on each watermark request, for a test of what a
+    /// pass does when a read reaches it. Call it after
+    /// [`with_step`](Self::with_step), which sets its own bound.
     #[cfg(test)]
     pub(crate) fn with_request_bound(mut self, bound: Duration) -> Gate {
         self.request = bound;

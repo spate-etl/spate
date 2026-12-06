@@ -1850,7 +1850,8 @@ fn a_gate_pass_puts_back_the_deliveries_of_each_failed_watermark_read() {
         attempt::test_lister(&config),
         config.delivery_timeout,
     )
-    .with_step(STEP);
+    .with_step(STEP)
+    .with_request_bound(STEP);
     assert!(
         returns_within(HANG, move || gate.pass()),
         "the pass did not return"
@@ -1931,7 +1932,8 @@ fn a_delivery_revoked_during_a_pass_is_not_put_back() {
         attempt::test_lister(&config),
         config.delivery_timeout,
     )
-    .with_step(Duration::from_secs(1));
+    .with_step(Duration::from_secs(1))
+    .with_request_bound(Duration::from_secs(1));
     let pass = std::thread::spawn(move || gate.pass());
     spate_test::wait_until(HANG, "the pass takes the delivery", || {
         core.lock().admitting == 1
@@ -2017,7 +2019,8 @@ fn a_feed_that_ends_during_a_pass_ends_it_before_the_next_read() {
             attempt::test_lister(&config),
             config.delivery_timeout,
         )
-        .with_step(STEP);
+        .with_step(STEP)
+        .with_request_bound(STEP);
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             gate.pass();
@@ -2540,6 +2543,17 @@ mod cluster {
         });
     }
 
+    /// Poll, serve rebalances and apply backpressure until the thread has
+    /// paused a partition.
+    fn drive_until_paused(d: &mut Driver, what: &str) {
+        wait_until(HANG, what, || {
+            d.poll();
+            d.serve_intents();
+            d.backpressure();
+            !d.paused.is_empty()
+        });
+    }
+
     pub(super) fn owns(d: &Driver) -> usize {
         d.core.lock().tracker.owned().count()
     }
@@ -2925,12 +2939,7 @@ mod cluster {
         let group = spate_test::unique_name("lost-paused");
         let (config, core, producer, mut d) = parts_for(&brokers, &group);
         let admission = admission(&config, &core, &producer, STEP);
-        wait_until(HANG, "the buffer fills and the thread pauses", || {
-            d.poll();
-            d.serve_intents();
-            d.backpressure();
-            !d.paused.is_empty()
-        });
+        drive_until_paused(&mut d, "the buffer fills and the thread pauses");
         let assigned = d.consumer.assignment().unwrap();
         // The error arm of the rebalance callback, as librdkafka calls it.
         d.consumer.context().rebalance(
@@ -3226,12 +3235,7 @@ mod cluster {
         let brokers = cluster.bootstrap_servers();
         let group = spate_test::unique_name("gating-full");
         let (_, _, _, mut d) = parts_for(&brokers, &group);
-        wait_until(HANG, "the gate's queue fills and the thread pauses", || {
-            d.poll();
-            d.serve_intents();
-            d.backpressure();
-            !d.paused.is_empty()
-        });
+        drive_until_paused(&mut d, "the gate's queue fills and the thread pauses");
         assert!(d.core.lock().gating.len() >= READY_CAPACITY);
     }
 
@@ -3244,12 +3248,7 @@ mod cluster {
         let brokers = cluster.bootstrap_servers();
         let group = spate_test::unique_name("gating-full-keyless");
         let (_, _, _, mut d) = parts_for(&brokers, &group);
-        wait_until(HANG, "the gate's queue fills and the thread pauses", || {
-            d.poll();
-            d.serve_intents();
-            d.backpressure();
-            !d.paused.is_empty()
-        });
+        drive_until_paused(&mut d, "the gate's queue fills and the thread pauses");
         assert!(d.core.lock().gating.len() >= READY_CAPACITY);
     }
 
@@ -3410,8 +3409,7 @@ mod cluster {
             attempt::test_lister(&config),
             bound,
         )
-        .with_step(STEP)
-        .with_request_bound(HANG);
+        .with_step(STEP);
         let (ended, end) = mpsc::channel();
         std::thread::spawn(move || {
             gate.pass();
@@ -3476,8 +3474,7 @@ mod cluster {
             attempt::test_lister(&config),
             Duration::from_secs(3600),
         )
-        .with_step(STEP * 100)
-        .with_request_bound(HANG);
+        .with_step(STEP * 100);
         gate.pass();
         let latched = core
             .lock()
@@ -3539,8 +3536,7 @@ mod cluster {
             attempt::test_lister(&config),
             Duration::from_secs(3600),
         )
-        .with_step(STEP * 100)
-        .with_request_bound(HANG);
+        .with_step(STEP * 100);
         gate.pass();
         let st = core.lock();
         let reason = &st.signal.latched().expect("the feed stopped").reason();
@@ -4410,8 +4406,8 @@ mod cluster {
     /// Pins that a pass which reads every watermark it needs begins no
     /// metadata request: the gate asks for the attempt topic's metadata only
     /// after a failed read. The count starts after a first pass on attempt
-    /// partition 0, whose read on a new lister is bounded by the 100 ms step
-    /// and can fail. The pass counted reads partition 1, which is empty, so it
+    /// partition 0, whose read on a new lister can fail before the lister has
+    /// met a broker. The pass counted reads partition 1, which is empty, so it
     /// needs no follower.
     #[test]
     fn a_pass_that_reads_every_watermark_begins_no_refresh() {
@@ -4576,8 +4572,7 @@ mod cluster {
             attempt::test_lister(&config),
             bound,
         )
-        .with_step(STEP)
-        .with_request_bound(HANG);
+        .with_step(STEP);
         let capture = spate_test::LogCapture::new();
         // librdkafka serves the refusal as the read's error when its reply
         // is served alone; only a pass that waits for the follower took the
@@ -4634,8 +4629,7 @@ mod cluster {
             attempt::test_lister(&config),
             Duration::from_secs(3600),
         )
-        .with_step(STEP * 100)
-        .with_request_bound(HANG);
+        .with_step(STEP * 100);
         gate.pass();
         let st = core.lock();
         let reason = &st.signal.latched().expect("the feed stopped").reason();
@@ -4732,7 +4726,8 @@ mod cluster {
             attempt::test_lister(&config),
             bound,
         )
-        .with_step(Duration::from_secs(1));
+        .with_step(Duration::from_secs(1))
+        .with_request_bound(Duration::from_secs(1));
         // Three requests read empty partition 0; the fourth is partition 1's,
         // which its broker holds past the read's one-second step.
         pass_advancing(&core, &gate, &capture, &clock, bound, || {
@@ -4819,8 +4814,7 @@ mod cluster {
             attempt::test_lister(&config),
             bound,
         )
-        .with_step(Duration::from_secs(1))
-        .with_request_bound(HANG);
+        .with_step(Duration::from_secs(1));
         // Advanced while the round trip holds the watermark read.
         pass_advancing(&core, &gate, &capture, &clock, bound, || {
             core.gate_reads.load(Ordering::SeqCst) == 1
@@ -6043,6 +6037,42 @@ mod cluster {
         drop((d, cluster));
     }
 
+    /// Where [`finish_every_unit`] stood on its last read.
+    #[derive(Debug)]
+    struct Finishing {
+        finished: usize,
+        position: Offset,
+        #[expect(dead_code, reason = "read through `Debug` when the wait gives up")]
+        parked: usize,
+    }
+
+    /// Acknowledge every unit `feed` hands out while `d` polls, serves
+    /// rebalances and applies backpressure, until `units` have finished and
+    /// the position on the work topic's partition reads `end`. A wait that
+    /// gives up reports how many finished, the position and the units parked.
+    fn finish_every_unit(d: &mut Driver, feed: &KafkaFeed, units: usize, end: i64) {
+        let mut finished = 0;
+        spate_test::wait_for_value(
+            HANG,
+            "every unit finishes and the marker is served",
+            || {
+                for delivery in feed.receive(READY_CAPACITY).unwrap() {
+                    feed.acknowledge(delivery.receipt).unwrap();
+                    finished += 1;
+                }
+                d.poll();
+                d.serve_intents();
+                d.backpressure();
+                Finishing {
+                    finished,
+                    position: position(d),
+                    parked: d.core.lock().parked.len(),
+                }
+            },
+            |at| at.finished == units && at.position == Offset::Offset(end),
+        );
+    }
+
     /// Pins that a marker behind a partition paused by a full buffer passes
     /// once the partition resumes and its units finish.
     #[test]
@@ -6055,29 +6085,37 @@ mod cluster {
         let (config, core, producer, mut d) = parts_for(&brokers, &group);
         let feed = feed_over(&core, &producer, None);
         let admission = admission(&config, &core, &producer, STEP);
-        wait_until(HANG, "the thread pauses", || {
-            d.poll();
-            d.serve_intents();
-            d.backpressure();
-            !d.paused.is_empty()
-        });
+        drive_until_paused(&mut d, "the thread pauses");
         let end = i64::try_from(units).unwrap() + 1;
-        let mut finished = 0;
-        wait_until(HANG, "every unit finishes and the marker is served", || {
-            for delivery in feed.receive(READY_CAPACITY).unwrap() {
-                feed.acknowledge(delivery.receipt).unwrap();
-                finished += 1;
-            }
-            d.poll();
-            d.serve_intents();
-            d.backpressure();
-            finished == units && position(&d) == Offset::Offset(end)
-        });
+        finish_every_unit(&mut d, &feed, units, end);
         admission.stop();
         let mut closing = feed.close(Duration::from_secs(10)).expect("a close");
         consumer::run(d);
         assert_eq!(closing.try_outcome(), Some(Ok(())));
         assert_eq!(committed(&brokers, &group), Some(end));
+    }
+
+    /// Pins that a gate on the tests' step waits for a watermark reply slower
+    /// than that step. With the buffer full, a read that failed at the step
+    /// would park its units, and no refetch thread runs here to bring them
+    /// back.
+    #[test]
+    fn a_watermark_reply_slower_than_the_step_parks_nothing() {
+        let units = 2 * READY_CAPACITY;
+        let cluster = cluster_with(units);
+        let brokers = cluster.bootstrap_servers();
+        write_marker(&brokers);
+        let group = spate_test::unique_name("slow-watermark");
+        let (config, core, producer, mut d) = parts_for(&brokers, &group);
+        let feed = feed_over(&core, &producer, None);
+        drive_until_paused(&mut d, "the gate's queue fills and the thread pauses");
+        // Every reply from here on takes longer than the gate's step.
+        cluster
+            .broker_round_trip_time(1, Duration::from_millis(50))
+            .unwrap();
+        let admission = admission(&config, &core, &producer, STEP);
+        finish_every_unit(&mut d, &feed, units, i64::try_from(units).unwrap() + 1);
+        admission.stop();
     }
 
     /// Pins that a fetch error does not move the position past the offsets it
@@ -6360,8 +6398,7 @@ mod cluster {
             attempt::test_lister(&config),
             config.delivery_timeout,
         )
-        .with_step(Duration::from_secs(5))
-        .with_request_bound(HANG);
+        .with_step(Duration::from_secs(5));
         let pass = std::thread::spawn(move || gate.pass());
         wait_until(HANG, "the pass takes the unit and begins a read", || {
             core.gate_reads.load(Ordering::SeqCst) > 0
@@ -8389,6 +8426,7 @@ mod docker {
             attempt::test_lister(config),
             Duration::from_secs(10),
         )
+        .with_request_bound(HANG)
         .pass();
         let st = core.lock();
         assert!(
@@ -8639,7 +8677,6 @@ mod docker {
         }
         Gate::new(Arc::clone(&core), producer, lister, Duration::from_secs(1))
             .with_step(Duration::from_millis(1))
-            .with_request_bound(HANG)
             .pass();
         assert_eq!(core.lock().gating.len(), 1, "the gate admitted the unit");
         open.abort_transaction(Duration::from_secs(30)).unwrap();

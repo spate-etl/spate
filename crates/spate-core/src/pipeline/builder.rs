@@ -48,7 +48,9 @@ use super::runtime::{
 };
 use crate::admin::{HealthState, ReadinessInput};
 use crate::backpressure::InflightBudget;
-use crate::config::{ConfigError, PipelineConfig, SectionPath, SinkSection};
+use crate::config::{
+    ComponentConfig, ConfigError, LOOKUPS, PipelineConfig, SectionPath, SinkSection, section_entry,
+};
 use crate::feed::{Feed, FeedOrigin};
 use crate::metrics::{
     ComponentLabels, Meter, MetricRole, MetricsError, MetricsHandle, SharedString, SinkShardMetrics,
@@ -62,9 +64,10 @@ use crate::sink::{
 };
 use crate::source::Source;
 use crate::telemetry::{self, LogFormat};
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// Error assembling a pipeline (cold path, before anything runs).
 #[derive(Debug, thiserror::Error)]
@@ -98,6 +101,10 @@ pub enum BuildError {
     /// bare [`Pipeline::sink`] collides on the reserved `"default"` name).
     #[error("a sink named {0:?} is already installed")]
     DuplicateSinkName(String),
+    /// [`Pipeline::claim_lookup`] was called twice with the same name. Keep
+    /// the handle built from the first claim and clone it.
+    #[error("the lookup {0:?} is already claimed")]
+    DuplicateLookup(String),
     /// [`Pipeline::into_runtime`]/[`Pipeline::run`] without a sink.
     #[error("no sink installed (call Pipeline::sink or Pipeline::add_sink first)")]
     MissingSink,
@@ -502,6 +509,37 @@ struct SinkAssembly {
 
 type ChainFactoryFn = Box<dyn FnMut(ChainCtx) -> Box<dyn RunnableChain> + Send>;
 
+/// The entries of the config's map sections that code has claimed, keyed by
+/// section and entry name, so `into_runtime` can refuse one nothing claimed.
+#[derive(Debug, Default)]
+struct Claims(Mutex<BTreeSet<(&'static str, String)>>);
+
+impl Claims {
+    /// Record a claim on `section.name`. False when it was already claimed.
+    fn mark(&self, section: &'static str, name: &str) -> bool {
+        let mut claimed = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        claimed.insert((section, name.to_owned()))
+    }
+
+    /// The first of `declared` with no claim in `section`.
+    fn first_unclaimed<'a>(
+        &self,
+        section: &'static str,
+        declared: impl IntoIterator<Item = &'a str>,
+    ) -> Option<&'a str> {
+        let claimed = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        declared
+            .into_iter()
+            .find(|name| !claimed.contains(&(section, (*name).to_owned())))
+    }
+}
+
 /// The pipeline builder. See the [module docs](crate::pipeline) for the full
 /// picture.
 ///
@@ -519,6 +557,7 @@ pub struct Pipeline {
     chains: Option<ChainFactoryFn>,
     options: RuntimeOptions,
     feed: Option<(Arc<dyn Feed>, FeedOrigin)>,
+    claims: Claims,
 }
 
 impl std::fmt::Debug for Pipeline {
@@ -603,6 +642,7 @@ impl Pipeline {
             chains: None,
             options: RuntimeOptions::default(),
             feed: None,
+            claims: Claims::default(),
         })
     }
 
@@ -664,6 +704,47 @@ impl Pipeline {
     #[must_use]
     pub fn readiness_input(&self, name: &str) -> ReadinessInput {
         self.assembled.health.readiness_input(name)
+    }
+
+    /// The `lookups:` entry `name`, claimed for the caller. The crate that
+    /// builds the table calls this once per table and hands the table to
+    /// the chain factory. [`into_runtime`](Self::into_runtime) fails on an
+    /// entry nothing claimed, so a table the config declares is never
+    /// silently left unloaded.
+    ///
+    /// ```
+    /// use spate_core::config::{ComponentConfig, MetricsExporter, PipelineConfig, PipelineSection, YamlValue};
+    /// use spate_core::pipeline::{BuildError, Pipeline};
+    ///
+    /// let body = || YamlValue::Mapping(Default::default());
+    /// let mut cfg = PipelineConfig::new(
+    ///     PipelineSection::new("orders"),
+    ///     ComponentConfig::new("memory", body()),
+    ///     ComponentConfig::new("memory", body()),
+    /// )
+    /// .with_lookup("geo", ComponentConfig::new("ip", body()));
+    /// cfg.admin.listen = None;
+    /// cfg.metrics.exporter = MetricsExporter::None;
+    /// let pipeline = Pipeline::from_config(cfg)?;
+    ///
+    /// assert_eq!(pipeline.claim_lookup("geo")?.component_type(), "ip");
+    /// assert!(matches!(
+    ///     pipeline.claim_lookup("geo"),
+    ///     Err(BuildError::DuplicateLookup(name)) if name == "geo"
+    /// ));
+    /// # Ok::<(), BuildError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// - [`BuildError::Config`] when the config declares no lookup `name`.
+    /// - [`BuildError::DuplicateLookup`] when `name` was already claimed.
+    pub fn claim_lookup(&self, name: &str) -> Result<&ComponentConfig, BuildError> {
+        let table = self.config.lookup_section(name)?;
+        if !self.claims.mark(LOOKUPS, name) {
+            return Err(BuildError::DuplicateLookup(name.to_owned()));
+        }
+        Ok(table)
     }
 
     /// Install the single sink under the reserved name `"default"` with
@@ -935,8 +1016,11 @@ impl Pipeline {
     ///
     /// # Errors
     ///
-    /// [`BuildError::MissingSink`] / [`BuildError::MissingChains`] when a
-    /// step was skipped.
+    /// - [`BuildError::MissingSink`] / [`BuildError::MissingChains`] when a
+    ///   step was skipped.
+    /// - [`BuildError::Config`] for a `lookups:` entry no
+    ///   [`claim_lookup`](Self::claim_lookup) call claimed, naming the first
+    ///   in name order.
     pub fn into_runtime<S: Source + 'static>(
         mut self,
         source: S,
@@ -945,6 +1029,17 @@ impl Pipeline {
             return Err(BuildError::MissingSink);
         }
         let mut factory = self.chains.take().ok_or(BuildError::MissingChains)?;
+        if let Some(name) = self
+            .claims
+            .first_unclaimed(LOOKUPS, self.config.lookup_names())
+        {
+            return Err(SectionPath::at(section_entry(LOOKUPS, name))
+                .error(
+                    "declared, but nothing claimed it; build the table with code that \
+                     calls Pipeline::claim_lookup, or remove the entry",
+                )
+                .into());
+        }
 
         // Decompose the installed sinks into: the per-thread named queue set
         // (cloned into each ChainCtx), the introspection queues (the
@@ -1344,6 +1439,85 @@ mod tests {
             p.into_runtime(source).err(),
             Some(BuildError::MissingChains)
         ));
+    }
+
+    /// A pipeline over `test_config` that declares each of `names` as an `ip`
+    /// lookup.
+    fn with_lookups(names: &[&str]) -> Pipeline {
+        let cfg = names.iter().fold(test_config(1), |cfg, name| {
+            cfg.with_lookup(name, ComponentConfig::new("ip", serde_yaml::Value::Null))
+        });
+        Pipeline::from_config(cfg).expect("builder")
+    }
+
+    /// A claim hands out the declared entry, and an undeclared name is
+    /// refused with the declared names, claimed nothing, every time.
+    #[test]
+    fn claim_lookup_hands_out_the_declared_entry() {
+        let pipeline = with_lookups(&["geo"]);
+        let geo = pipeline.claim_lookup("geo").expect("declared");
+        assert_eq!(
+            geo.path().invalid("url", "is required").to_string(),
+            "lookups.geo.ip.url: is required"
+        );
+        for _ in 0..2 {
+            let err = pipeline.claim_lookup("goe").expect_err("undeclared");
+            assert!(matches!(err, BuildError::Config(_)), "{err:?}");
+            assert_eq!(
+                err.to_string(),
+                "invalid configuration: no lookup named \"goe\" (configured: [\"geo\"])"
+            );
+        }
+    }
+
+    /// A second claim of one name is refused, so the table is built once.
+    #[test]
+    fn a_second_claim_of_a_lookup_is_refused() {
+        let pipeline = with_lookups(&["geo"]);
+        pipeline.claim_lookup("geo").expect("first claim");
+        assert!(matches!(
+            pipeline.claim_lookup("geo"),
+            Err(BuildError::DuplicateLookup(name)) if name == "geo"
+        ));
+    }
+
+    /// `into_runtime` refuses the first declared lookup in name order that
+    /// nothing claimed, and starts once every one is claimed.
+    #[test]
+    fn into_runtime_refuses_an_unclaimed_lookup() {
+        fn into_runtime(claimed: &[&str]) -> Result<(), BuildError> {
+            let pipeline = with_lookups(&["geo", "asn"]);
+            for name in claimed {
+                pipeline.claim_lookup(name).expect("declared");
+            }
+            let (source, _shared, _script) = FakeSource::new();
+            pipeline
+                .sink(null_sink(1))
+                .expect("sink")
+                .chains(|_| unreachable!("into_runtime builds no chain"))
+                .into_runtime(source)
+                .map(drop)
+        }
+        for (claimed, want) in [(&[][..], "asn"), (&["asn"][..], "geo")] {
+            let err = into_runtime(claimed).expect_err("an unclaimed lookup");
+            assert!(matches!(err, BuildError::Config(_)), "{err:?}");
+            assert!(
+                err.to_string()
+                    .starts_with(&format!("lookups.{want}: declared, but")),
+                "{claimed:?}: {err}"
+            );
+        }
+        into_runtime(&["asn", "geo"]).expect("every lookup claimed");
+    }
+
+    /// A claim counts in its own section only.
+    #[test]
+    fn a_claim_is_keyed_by_its_section() {
+        let claims = Claims::default();
+        assert!(claims.mark("a", "x"));
+        assert!(!claims.mark("a", "x"));
+        assert_eq!(claims.first_unclaimed("a", ["x"]), None);
+        assert_eq!(claims.first_unclaimed("b", ["x"]), Some("x"));
     }
 
     /// The builder hands a sink writer one context whose `Meter` is scoped to

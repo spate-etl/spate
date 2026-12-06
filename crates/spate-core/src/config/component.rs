@@ -24,8 +24,8 @@ pub struct ComponentConfig {
     component_type: String,
     raw: serde_yaml::Value,
     /// Where this section sits in the pipeline config (`source`, `sink`,
-    /// `sinks.<name>`, `deserializer`, `feed`). Set after parsing, used to
-    /// prefix error paths.
+    /// `sinks.<name>`, `deserializer`, `feed`, `lookups.<name>`). Set after
+    /// parsing, used to prefix error paths.
     section: Option<Cow<'static, str>>,
 }
 

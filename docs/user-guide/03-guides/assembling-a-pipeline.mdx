@@ -228,6 +228,9 @@ rest of that path.
 Skipping a step is caught here: `BuildError::MissingSink` /
 `BuildError::MissingChains`.
 
+A `lookups:` entry that no code claimed with `Pipeline::claim_lookup` is
+caught here too, as a `BuildError::Config` at `lookups.<name>`.
+
 ## Step 7: the `ExitReport`
 
 `run` returns an `ExitReport` carrying the terminal state (`Completed` or

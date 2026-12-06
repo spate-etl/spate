@@ -77,6 +77,9 @@ These top-level sections belong to the framework:
 - **`feed`** — the work feed a feed-reading source reads: one backend key,
   plus `units_held`, `attempt_cap`, `location` and `settling_window`
   ([reference](../07-reference/configuration.mdx#feed)).
+- **`lookups`** — lookup tables by name: one key naming the table kind per
+  entry, each claimed by the code that builds the table
+  ([reference](../07-reference/configuration.mdx#lookups)).
 
 Only `pipeline`, `source`, and `sink` are required; every other section and
 field has a documented default (`deserializer` is optional entirely, since

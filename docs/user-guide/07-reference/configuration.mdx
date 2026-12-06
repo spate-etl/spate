@@ -17,7 +17,8 @@ single-key mappings selecting a component type. A `sink` section holds one key
 selecting the component and the framework's [sink keys](#sink-section) beside
 it. Each component body is opaque to the framework and deserialized by the
 component's own factory. The optional [`feed`](#feed) section names the work
-feed a feed-reading source reads.
+feed a feed-reading source reads. The optional [`lookups`](#lookups) section
+declares lookup tables by name, each built by the code that claims it.
 
 ```yaml
 pipeline: { name: orders, threads: 4, io_threads: 2 }
@@ -365,3 +366,23 @@ re-enqueues units.
 Before the source opens, the runtime hands the section to every feed, built
 from the section or passed in code, so a backend can refuse a key it cannot
 honor there.
+
+## `lookups:` {#lookups}
+
+Optional. A `name -> section` map of lookup tables. Each entry holds one key
+that names the table kind, and its body belongs to the code that builds the
+table. That code claims the entry by name with `Pipeline::claim_lookup` before
+the pipeline starts.
+
+```yaml
+lookups:
+  geo:
+    ip: { ... }   # body owned by the code that claims `geo`
+```
+
+| Rule | Behavior |
+|---|---|
+| Claim | `Pipeline::claim_lookup("geo")` returns the entry's section. A second claim of the same name fails with `BuildError::DuplicateLookup`, so each table is built once. |
+| Unclaimed entry | The pipeline refuses to start, with an error at `lookups.<name>`, because a table the file declares and no code builds would never load. |
+| Names | The empty string is rejected at load. |
+| Body | Exactly one key naming the kind. A `chunk` key inside the body is rejected at load. |

@@ -10,7 +10,8 @@
 //! deserializes its own typed config. A sink section is a [`SinkSection`]:
 //! one such key, with the framework's sink keys beside it. The optional
 //! `feed` section is a [`FeedSection`] naming the work feed a feed-reading
-//! source reads.
+//! source reads. The optional `lookups` section maps a name to a component
+//! section for each lookup table, which the program's code claims by name.
 //!
 //! ```yaml
 //! pipeline: { name: orders, threads: 4, io_threads: 2 }
@@ -176,6 +177,14 @@ pub struct PipelineConfig {
     /// backend shares. `None` hands the source no feed.
     #[serde(default)]
     pub feed: Option<FeedSection>,
+    /// Named lookup tables: a `name -> section` map, each section selecting
+    /// a table kind with one key. Code takes an entry with
+    /// [`Pipeline::claim_lookup`](crate::pipeline::Pipeline::claim_lookup),
+    /// and reading it from this field does not claim it. Starting a pipeline
+    /// with an entry nothing claimed fails. Add one in code with
+    /// [`with_lookup`](Self::with_lookup).
+    #[serde(default)]
+    pub lookups: Option<BTreeMap<String, ComponentConfig>>,
 }
 
 /// Identity and thread budget (`pipeline:`).
@@ -485,10 +494,16 @@ fn labelled(
     component
 }
 
-/// The position of the `sinks:` entry `name`, which its section's error paths
-/// start from.
-fn sinks_entry(name: &str) -> String {
-    format!("sinks.{name}")
+/// The `sinks:` section's key.
+const SINKS: &str = "sinks";
+
+/// The `lookups:` section's key.
+pub(crate) const LOOKUPS: &str = "lookups";
+
+/// The position of the entry `name` in the map section `section`, which the
+/// entry's error paths start from.
+pub(crate) fn section_entry(section: &str, name: &str) -> String {
+    format!("{section}.{name}")
 }
 
 impl PipelineConfig {
@@ -561,7 +576,7 @@ impl PipelineConfig {
         let sinks = sinks
             .into_iter()
             .map(|(name, sink)| {
-                let section = sinks_entry(&name);
+                let section = section_entry(SINKS, &name);
                 (name, SinkSection::new(labelled(sink, section)))
             })
             .collect();
@@ -593,6 +608,34 @@ impl PipelineConfig {
         self
     }
 
+    /// The same config with the lookup table `name` declared, tagged with its
+    /// section as the loader tags a `lookups:` entry. A second call with the
+    /// same name replaces the entry.
+    ///
+    /// ```
+    /// use spate_core::config::{ComponentConfig, PipelineConfig, PipelineSection, YamlValue};
+    ///
+    /// let body = || YamlValue::Mapping(Default::default());
+    /// let cfg = PipelineConfig::new(
+    ///     PipelineSection::new("orders"),
+    ///     ComponentConfig::new("memory", body()),
+    ///     ComponentConfig::new("memory", body()),
+    /// )
+    /// .with_lookup("geo", ComponentConfig::new("ip", body()));
+    ///
+    /// let geo = &cfg.lookups.as_ref().expect("declared")["geo"];
+    /// assert_eq!(geo.path().invalid("url", "is required").to_string(),
+    ///     "lookups.geo.ip.url: is required");
+    /// ```
+    #[must_use]
+    pub fn with_lookup(mut self, name: &str, table: ComponentConfig) -> PipelineConfig {
+        let table = labelled(table, section_entry(LOOKUPS, name));
+        self.lookups
+            .get_or_insert_default()
+            .insert(name.to_owned(), table);
+        self
+    }
+
     /// The one place the field list lives, so a section added later reaches
     /// both constructors. Callers pass exactly one of `sink`/`sinks`.
     fn assemble(
@@ -612,6 +655,7 @@ impl PipelineConfig {
             sink,
             sinks,
             feed: None,
+            lookups: None,
         }
     }
 
@@ -670,11 +714,14 @@ impl PipelineConfig {
         }
         if let Some(sinks) = cfg.sinks.as_mut() {
             for (name, sink) in sinks.iter_mut() {
-                sink.set_section(sinks_entry(name));
+                sink.set_section(section_entry(SINKS, name));
             }
         }
         if let Some(deser) = cfg.deserializer.as_mut() {
             deser.set_section("deserializer");
+        }
+        for (name, table) in cfg.lookups.iter_mut().flatten() {
+            table.set_section(section_entry(LOOKUPS, name));
         }
         cfg.validate()?;
         Ok(cfg)
@@ -695,8 +742,9 @@ impl PipelineConfig {
     /// - [`ConfigError::Validation`] for an empty `pipeline.name`, a pipeline,
     ///   checkpoint or backpressure value out of its range, both or neither
     ///   of `sink:` and `sinks:`, an empty `sinks:` map, an empty or reserved
-    ///   sink name, a `feed.settling_window` out of its range, and a
-    ///   `feed.location` or `feed.settling_window` on a `memory` feed.
+    ///   sink name, an empty lookup name, a `feed.settling_window` out of its
+    ///   range, and a `feed.location` or `feed.settling_window` on a `memory`
+    ///   feed.
     /// - [`ConfigError::Component`] for a `chunk:` key inside a component
     ///   body, and for a malformed `chunk`, `queue`, `batch`, `inflight`,
     ///   `retry` or `breaker` block on any declared sink.
@@ -789,6 +837,9 @@ impl PipelineConfig {
                 }
             }
         }
+        if self.lookup_names().any(str::is_empty) {
+            return fail("lookups: a lookup name must not be empty".into());
+        }
         self.reject_body_chunk()?;
         self.reject_bad_settling_window()?;
         // Resolve every declared sink's framework blocks now, so a malformed
@@ -807,7 +858,8 @@ impl PipelineConfig {
     fn reject_body_chunk(&self) -> Result<(), ConfigError> {
         let others = std::iter::once(&self.source)
             .chain(self.deserializer.as_ref())
-            .chain(self.feed.as_ref().map(FeedSection::backend));
+            .chain(self.feed.as_ref().map(FeedSection::backend))
+            .chain(self.lookups.iter().flat_map(BTreeMap::values));
         for component in others {
             if component.has_body_key("chunk") {
                 return Err(component
@@ -892,8 +944,27 @@ impl PipelineConfig {
         if self.sinks.is_none() && name == "default" {
             Cow::Borrowed("sink")
         } else {
-            Cow::Owned(sinks_entry(name))
+            Cow::Owned(section_entry(SINKS, name))
         }
+    }
+
+    /// The `lookups:` entry `name`.
+    pub(crate) fn lookup_section(&self, name: &str) -> Result<&ComponentConfig, ConfigError> {
+        self.lookups
+            .as_ref()
+            .and_then(|lookups| lookups.get(name))
+            .ok_or_else(|| {
+                let known: Vec<&str> = self.lookup_names().collect();
+                ConfigError::Validation(format!("no lookup named {name:?} (configured: {known:?})"))
+            })
+    }
+
+    /// The declared lookup names, sorted.
+    pub(crate) fn lookup_names(&self) -> impl Iterator<Item = &str> {
+        self.lookups
+            .iter()
+            .flat_map(BTreeMap::keys)
+            .map(String::as_str)
     }
 
     /// The configured sink names, sorted. A single-sink config reports
@@ -924,7 +995,8 @@ sink: { memory: {} }
             "pipeline: { name: demo }\n\
              source: { kafka: { rdkafka: { sasl.password: hunter2 } } }\n\
              deserializer: { avro: { registry: { url: https://sr, password: hunter2 } } }\n\
-             sink: { clickhouse: { password: hunter2 } }\n",
+             sink: { clickhouse: { password: hunter2 } }\n\
+             lookups: { geo: { ip: { token: hunter2 } } }\n",
         )
         .unwrap();
         let printed = format!("{cfg:?}");
@@ -1241,6 +1313,13 @@ sink: { memory: {} }
                 format!("source: {{ memory: {{}} }}\nsinks:\n  eu: {{ capture: {{ {chunk} }} }}\n"),
                 "sinks.eu.capture.chunk: `chunk:` sits beside `capture:` in the sink section, \
                  not inside it",
+            ),
+            (
+                format!(
+                    "source: {{ memory: {{}} }}\nsink: {{ memory: {{}} }}\n\
+                     lookups: {{ geo: {{ ip: {{ {chunk} }} }} }}\n"
+                ),
+                "lookups.geo.ip.chunk: `chunk:` is only valid on a sink section",
             ),
         ] {
             let yaml = format!("pipeline: {{ name: demo }}\n{sections}");
@@ -1809,5 +1888,70 @@ sinks:
                 "{err:?}"
             );
         }
+    }
+    /// A `lookups:` entry loaded from YAML and one added with `with_lookup`
+    /// both report errors from `lookups.<name>.<kind>`.
+    #[test]
+    fn a_lookups_entry_path_names_the_entry() {
+        #[derive(Debug, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        #[allow(dead_code)]
+        struct Body {
+            url: String,
+        }
+        let loaded = PipelineConfig::from_str(&format!(
+            "{MINIMAL}lookups:\n  geo: {{ ip: {{ urll: s3://b/geo/ }} }}\n"
+        ))
+        .expect("loads");
+        let built = PipelineConfig::from_str(MINIMAL)
+            .expect("loads")
+            .with_lookup(
+                "geo",
+                ComponentConfig::new(
+                    "ip",
+                    serde_yaml::from_str("urll: s3://b/geo/").expect("yaml"),
+                ),
+            );
+        for cfg in [loaded, built] {
+            let geo = cfg.lookup_section("geo").expect("declared");
+            assert_eq!(geo.component_type(), "ip");
+            assert_eq!(
+                geo.path().invalid("url", "is required").to_string(),
+                "lookups.geo.ip.url: is required"
+            );
+            let err = geo.deserialize_into::<Body>().expect_err("unknown key");
+            assert!(
+                matches!(&err, ConfigError::Component { context, .. } if context == "lookups.geo.ip.urll"),
+                "{err:?}"
+            );
+        }
+    }
+
+    /// No `lookups:` key and a bare `lookups:` both read as no section, and
+    /// `lookups: {}` as an empty one.
+    #[test]
+    fn an_absent_bare_or_empty_lookups_section_loads() {
+        for (section, want) in [("", None), ("lookups:\n", None), ("lookups: {}\n", Some(0))] {
+            let cfg = PipelineConfig::from_str(&format!("{MINIMAL}{section}")).expect(section);
+            assert_eq!(cfg.lookups.as_ref().map(BTreeMap::len), want, "{section:?}");
+            assert_eq!(cfg.lookup_names().count(), 0, "{section:?}");
+        }
+    }
+
+    /// An undeclared lookup is refused with the names that are declared.
+    #[test]
+    fn an_undeclared_lookup_lists_the_declared_names() {
+        let cfg = PipelineConfig::from_str(&format!(
+            "{MINIMAL}lookups:\n  geo: {{ ip: {{}} }}\n  asn: {{ ip: {{}} }}\n"
+        ))
+        .expect("loads");
+        let err = cfg
+            .lookup_section("goe")
+            .expect_err("undeclared")
+            .to_string();
+        assert_eq!(
+            err,
+            "invalid configuration: no lookup named \"goe\" (configured: [\"asn\", \"geo\"])"
+        );
     }
 }

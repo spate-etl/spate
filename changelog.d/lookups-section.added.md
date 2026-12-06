@@ -1,0 +1,3 @@
+**A pipeline config can declare lookup tables under `lookups:`** (`spate-core`)
+
+The new `lookups:` section maps a name to a component section, one key naming the table kind. The code that builds a table claims its entry with `Pipeline::claim_lookup`, which returns the section once and fails a second claim of the same name with `BuildError::DuplicateLookup`. A pipeline whose config declares an entry that no code claimed refuses to start, with a `BuildError::Config` at `lookups.<name>`. An empty name and a `chunk:` key inside an entry's body are rejected at load. `PipelineConfig::with_lookup` adds an entry to a config built in code.

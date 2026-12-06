@@ -4415,6 +4415,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "spate-object-store"
+version = "0.5.0"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "futures-util",
+ "object_store",
+ "proptest",
+ "quick-xml",
+ "rustls",
+ "serde",
+ "spate-core",
+ "spate-test",
+ "spate-test-support",
+ "tempfile",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "spate-pipeline-bench"
 version = "0.5.0"
 dependencies = [
@@ -4453,7 +4473,6 @@ dependencies = [
  "miniz_oxide",
  "object_store",
  "proptest",
- "quick-xml",
  "rustls",
  "serde",
  "serde_json",
@@ -4461,6 +4480,7 @@ dependencies = [
  "spate-bench",
  "spate-core",
  "spate-json",
+ "spate-object-store",
  "spate-s3",
  "spate-test",
  "spate-test-support",

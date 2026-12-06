@@ -24,10 +24,10 @@ updates:
       semver-major-days: 14
 
     ignore:
-      # spate-s3 decodes listing pages with the quick-xml decoder object_store
-      # runs, so the two must resolve to one copy. object_store requires
-      # quick-xml ^0.41, so a quick-xml bump on its own adds a second copy,
-      # which `deny.toml` refuses.
+      # spate-object-store decodes listing pages with the quick-xml decoder
+      # object_store runs, so the two must resolve to one copy. object_store
+      # requires quick-xml ^0.41, so a quick-xml bump on its own adds a second
+      # copy, which `deny.toml` refuses.
       #
       # Delete this when object_store moves off ^0.41, and move quick-xml in
       # that same pull request. Tracked in #1193.

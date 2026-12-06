@@ -44,6 +44,10 @@
   color: "0052cc"
   description: "The #[derive(ClickHouseRow)] proc-macro"
 
+- name: "crate: spate-object-store"
+  color: "0052cc"
+  description: "The object_store client builder the object-storage connectors share"
+
 - name: "crate: spate-s3"
   color: "0052cc"
   description: "The S3 source"

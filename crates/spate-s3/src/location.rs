@@ -203,7 +203,7 @@ fn root(url: &Url) -> Option<Root> {
         // `object_store` stays the only parser of it.
         ObjectStoreScheme::AmazonS3 => offline_store(url)
             .ok()
-            .and_then(|store| crate::source::scope_bucket(&store))
+            .and_then(|store| spate_object_store::s3::bucket(&store))
             .map(Root::Bucket),
         ObjectStoreScheme::Local => Some(Root::Local),
         _ => None,

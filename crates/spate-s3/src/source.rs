@@ -12,18 +12,17 @@
 //! feed that hands back, the reader reads on to the stop reserve and hands
 //! back what it has not read to its end; see `unit_reader`.
 
-use crate::config::{ENDPOINT_KEYS, S3SourceConfig, s3_store_key, store_endpoint};
+use crate::config::S3SourceConfig;
 use crate::job_end::{Finish, JobEnd, no_depth};
 use crate::lane::S3Lane;
-use crate::listing::{StoreRoots, TrustHint, UnaddressableConnector, UnaddressableKeys};
 use crate::location::{Location, await_fingerprint, feed_fingerprint};
 use crate::metrics::S3SourceMetrics;
 use crate::split::Packing;
 use crate::unit::Scope;
 use crate::unit_reader::{LaneParts, UNITS_HELD, UnitReader};
 use futures_util::FutureExt as _;
-use object_store::aws::{AmazonS3, AmazonS3Builder, AmazonS3ConfigKey};
-use object_store::{ClientConfigKey, ObjectStore, ObjectStoreScheme};
+use object_store::aws::AmazonS3ConfigKey;
+use object_store::{ObjectStore, ObjectStoreScheme};
 use spate_core::clock::tokio::{SharedClock, SystemClock};
 use spate_core::config::{ComponentConfig, ConfigError, FeedSection, redact};
 use spate_core::error::SourceError;
@@ -32,9 +31,10 @@ use spate_core::framing::{FramingContract, RecordFramer};
 use spate_core::record::PartitionId;
 use spate_core::source::{LaneId, Source, SourceCtx, SourceEvent, SourceMetricsCtx};
 use spate_core::task::{self, TaskHandle};
-use spate_core::tls::{CertificateDer, ClientRoots, SystemRoots, client_roots, is_https};
+use spate_core::tls::SystemRoots;
+use spate_object_store::s3::{flag_set, layered, option_key};
+use spate_object_store::{BuiltStore, StoreSpec, UnaddressableKeys};
 use std::num::NonZeroUsize;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use url::Url;
@@ -508,13 +508,13 @@ impl S3Source {
             context: "feed".into(),
             message: format!("`location` {}: {why}", parsed.shown()),
         };
-        if let Some(key) = self.config.store.keys().find(|k| s3_store_key(k).is_none()) {
+        if let Some(key) = self.config.store.keys().find(|k| option_key(k).is_none()) {
             return Err(refuse(format!(
                 "`source.s3.store.\"{key}\"` is not an object_store S3 option, and the \
                  location's store is built from it"
             )));
         }
-        let options = layered(&self.config.store);
+        let options = layered(&self.config.store, USER_AGENT);
         let virtual_hosted = flag_set(&options, AmazonS3ConfigKey::VirtualHostedStyleRequest);
         let endpoint = [AmazonS3ConfigKey::Endpoint, AmazonS3ConfigKey::S3Endpoint]
             .iter()
@@ -918,226 +918,34 @@ fn parse(url: &str) -> Result<Url, SourceError> {
         .map_err(|e| SourceError::fatal(format!("invalid URL {}", redact::url(url))).with_source(e))
 }
 
-fn opts(map: &std::collections::BTreeMap<String, String>) -> Vec<(String, String)> {
-    map.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
-}
-
-/// [`build_store`] with `config`'s `store` options and `tls.root_ca`, with a
-/// failure saying which store it was building.
+/// [`store_named_with`] over the system trust store.
 fn store_named(
     url: &Url,
     config: &S3SourceConfig,
     named: impl std::fmt::Display,
 ) -> Result<BuiltStore, SourceError> {
-    build_store(
-        url,
-        &config.store,
-        config.tls.root_ca.as_deref(),
-        SystemRoots::load,
-    )
-    .map_err(|e| SourceError::fatal(format!("building the object store for {named}: {e}")))
+    store_named_with(url, config, named, SystemRoots::load)
 }
 
-/// Build the object store for `url`, applying the raw `store` passthrough
-/// `options`.
-///
-/// For S3, credentials and region are seeded from the standard AWS
-/// environment via [`AmazonS3Builder::from_env`], the same mechanism the AWS
-/// SDK uses, so EKS Pod Identity, IRSA (web identity), ECS task roles, IMDS,
-/// and `AWS_REGION`/`AWS_DEFAULT_REGION` all resolve without configuration.
-/// The explicit `options` are overlaid on top and win over the environment;
-/// the bucket comes from the URL. The client verifies TLS against
-/// [`store_roots`], which reads the system trust store from `system`. `object_store::parse_url_opts`, used for
-/// `file://`, does *not* read the environment, so the S3 scheme is
-/// special-cased here.
-///
-/// This must not pass `std::env::vars()` through `parse_url_opts`:
-/// `AmazonS3ConfigKey` parses *unprefixed* keys (`region`, `token`,
-/// `endpoint`, ...), so an unrelated environment variable could hijack the
-/// client. `from_env` guards on the `AWS_` prefix; we rely on that.
-///
-/// # Errors
-///
-/// The text of `object_store`'s error, or of a [`store_roots`] failure
-/// anchored at `tls.root_ca`.
-fn build_store(
+/// The store `url` names, built from `config`'s `store` options and
+/// `tls.root_ca` with this crate's `User-Agent` and the trust store `system`
+/// reads, with a failure saying which store it was building.
+fn store_named_with(
     url: &Url,
-    options: &std::collections::BTreeMap<String, String>,
-    root_ca: Option<&Path>,
+    config: &S3SourceConfig,
+    named: impl std::fmt::Display,
     system: impl FnOnce() -> SystemRoots,
-) -> Result<BuiltStore, String> {
-    // `ObjectStoreScheme::parse` returns the scheme and the in-store `Path` —
-    // the very call `parse_url_opts` makes, so `path` is the exact listing
-    // prefix it would return and every planned descriptor that depends on it
-    // stays valid.
-    let (scheme, path) = ObjectStoreScheme::parse(url).map_err(|e| e.to_string())?;
-    // `file://`, for infrastructure-free runs and tests, keeps the stock
-    // behavior.
-    if !matches!(scheme, ObjectStoreScheme::AmazonS3) {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "builds only a store other than S3, from its URL and `store` options"
-        )]
-        let (store, prefix) =
-            object_store::parse_url_opts(url, opts(options)).map_err(|e| e.to_string())?;
-        return Ok(BuiltStore {
-            store,
-            prefix,
-            unaddressable: None,
-            bucket: None,
-            // `LocalFileSystem` walks a directory unsorted and skips the keys
-            // at or before an offset, so a resume there loses keys.
-            resumable: false,
-        });
-    }
-    let builder = layered(options).with_url(url.as_str());
-    let unaddressable = UnaddressableKeys::default();
-    // `object_store` sends no `start-after` to an S3 directory bucket. It
-    // lists the whole prefix and skips the keys at or before the offset,
-    // and a directory bucket does not list in key order.
-    let resumable = !flag_set(&builder, AmazonS3ConfigKey::S3Express);
-    let no_system = flag_set(
-        &builder,
-        AmazonS3ConfigKey::Client(ClientConfigKey::NoSystemCertificates),
-    );
-    let roots = store_roots(system, root_ca, needs_root(&builder), no_system)
-        .map_err(|e| format!("source.s3.tls.root_ca: {e}"))?;
-    let hint = trust_hint(options, no_system);
-    let store = builder
-        .with_http_connector(
-            UnaddressableConnector::new(unaddressable.clone())
-                .trusting(roots)
-                .hinting(hint),
-        )
-        .build()
-        .map_err(|e| e.to_string())?;
-    Ok(BuiltStore {
-        bucket: scope_bucket(&store),
-        store: Box::new(store),
-        prefix: path,
-        unaddressable: Some(unaddressable),
-        resumable,
-    })
-}
-
-/// Whether `builder`'s store is called over `https://`: the S3-specific
-/// endpoint wins over the generic one, and with neither the client calls AWS.
-fn calls_https(builder: &AmazonS3Builder) -> bool {
-    ENDPOINT_KEYS
-        .iter()
-        .find_map(|key| builder.get_config_value(key))
-        .is_none_or(|endpoint| is_https(&endpoint))
-}
-
-/// Where the client the `store` options build trusts a CA from. It reads
-/// the system trust store unless `no_system`, and takes `tls.root_ca` unless
-/// the options set an endpoint that is not `https://`, where the config
-/// refuses that key.
-fn trust_hint(options: &std::collections::BTreeMap<String, String>, no_system: bool) -> TrustHint {
-    TrustHint {
-        root_ca_key: store_endpoint(options)
-            .is_none_or(is_https)
-            .then_some("tls.root_ca"),
-        system_roots: !no_system,
-    }
-}
-
-/// Whether `builder`'s client verifies its store against the system roots
-/// alone: the store is called over `https://`, its options leave certificate
-/// checks on, and no proxy CA adds a root.
-fn needs_root(builder: &AmazonS3Builder) -> bool {
-    let set = |key| {
-        builder
-            .get_config_value(&AmazonS3ConfigKey::Client(key))
-            .is_some()
+) -> Result<BuiltStore, SourceError> {
+    let spec = StoreSpec {
+        url,
+        options: &config.store,
+        root_ca: config.tls.root_ca.as_deref(),
+        root_ca_at: "source.s3.tls.root_ca",
+        root_ca_hint: "tls.root_ca",
+        user_agent: USER_AGENT,
     };
-    calls_https(builder)
-        && !flag_set(
-            builder,
-            AmazonS3ConfigKey::Client(ClientConfigKey::AllowInvalidCertificates),
-        )
-        && !(set(ClientConfigKey::ProxyUrl) && set(ClientConfigKey::ProxyCaCertificate))
-}
-
-/// The certificates the S3 client trusts, as [`client_roots`] decides from
-/// `system` and `root_ca`. Where
-/// [`PLATFORM_VERIFIER`](spate_core::tls::PLATFORM_VERIFIER) is unset and the
-/// options leave the system store on, `needs_root` with no certificate fails,
-/// since the client could verify no server.
-///
-/// A client whose options set `disable_system_certificates` reads no system
-/// root and trusts `root_ca`'s alone. With none it fails each `https` call at
-/// the handshake unless certificate checks are off.
-///
-/// # Errors
-///
-/// `root_ca` cannot be used, or, in the case above, `needs_root` is set and no
-/// certificate loads.
-fn store_roots(
-    system: impl FnOnce() -> SystemRoots,
-    root_ca: Option<&Path>,
-    needs_root: bool,
-    no_system: bool,
-) -> Result<StoreRoots, String> {
-    // `NoRoots` would blame a system store that was never read.
-    let system = || {
-        if no_system {
-            SystemRoots::default()
-        } else {
-            system()
-        }
-    };
-    let roots =
-        client_roots(system, root_ca, needs_root && !no_system).map_err(|e| e.to_string())?;
-    to_store_roots(roots)
-}
-
-/// `roots` as the certificates `object_store` takes, and whether they replace
-/// the system trust store.
-fn to_store_roots(roots: ClientRoots) -> Result<StoreRoots, String> {
-    let (certs, only) = match roots {
-        ClientRoots::Add(certs) => (certs, false),
-        ClientRoots::Only(certs) => (certs, true),
-    };
-    Ok(StoreRoots {
-        certs: certificates(&certs)?,
-        only,
-    })
-}
-
-/// `certs` as the certificates `object_store` takes.
-fn certificates(
-    certs: &[CertificateDer<'static>],
-) -> Result<Vec<object_store::Certificate>, String> {
-    certs
-        .iter()
-        .map(|cert| object_store::Certificate::from_der(cert).map_err(|e| e.to_string()))
-        .collect()
-}
-
-/// Whether `builder` holds `key` set to true, in any of the spellings
-/// `object_store` reads as true.
-fn flag_set(builder: &AmazonS3Builder, key: AmazonS3ConfigKey) -> bool {
-    builder.get_config_value(&key).is_some_and(|v| {
-        matches!(
-            v.to_ascii_lowercase().as_str(),
-            "1" | "true" | "on" | "yes" | "y"
-        )
-    })
-}
-
-/// The bucket `store` reads, from its `Display` of `AmazonS3(<bucket>)`, so
-/// that `object_store` stays the only parser of the source URL. The builder
-/// refuses a missing bucket and builds an empty one from an `https://` URL
-/// with no bucket in it; an empty bucket is `None`, so every created record
-/// fails its message.
-pub(crate) fn scope_bucket(store: &AmazonS3) -> Option<String> {
-    store
-        .to_string()
-        .strip_prefix("AmazonS3(")
-        .and_then(|rest| rest.strip_suffix(')'))
-        .filter(|bucket| !bucket.is_empty())
-        .map(str::to_owned)
+    spate_object_store::build(&spec, system)
+        .map_err(|e| SourceError::fatal(format!("building the object store for {named}: {e}")))
 }
 
 /// The store the source reads, its listing prefix, the unaddressable keys
@@ -1151,227 +959,47 @@ type DataStore = (
     bool,
 );
 
-/// What [`build_store`] returns.
-struct BuiltStore {
-    store: Box<dyn ObjectStore>,
-    /// The listing prefix within the store.
-    prefix: object_store::path::Path,
-    /// The objects the S3 client takes out of each listing; `None` for any
-    /// other scheme.
-    unaddressable: Option<UnaddressableKeys>,
-    /// The bucket a notification's objects must be in; `None` for any other
-    /// scheme.
-    bucket: Option<String>,
-    /// Whether `object_store` lists after an offset with `start-after`,
-    /// which a lister needs to resume from its checkpoint.
-    resumable: bool,
-}
-
-/// The S3 builder's settings in ADR-0088's order: the `AWS_` environment,
-/// then [`harden_client_defaults`], then the `store` passthrough `options`.
-/// Every S3 store that sends requests starts here.
-fn layered(options: &std::collections::BTreeMap<String, String>) -> AmazonS3Builder {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the one place an S3 store's settings start"
-    )]
-    let env = AmazonS3Builder::from_env();
-    apply_options(harden_client_defaults(env), options)
-}
-
-/// Conservative HTTP-client defaults for the S3 backend, applied over the
-/// environment and under the operator's `store` passthrough. Each replaces
-/// the same key read from the environment (`AWS_CONNECT_TIMEOUT`,
-/// `AWS_READ_TIMEOUT`, `AWS_POOL_IDLE_TIMEOUT`, `AWS_USER_AGENT`), and a
-/// `store` key replaces it. Client options these leave unset, such as
-/// `allow_http` or a proxy, keep their environment value.
-///
-/// `pool_idle_timeout` matters most: object_store leaves it unset, so a lane
-/// can pull a connection the server (or an intermediary) has already
-/// half-closed and fail its next request with an incomplete-message body
-/// error, which is the churn a back-pressured backfill provokes. Recycling
-/// idle connections
-/// after 30s avoids that. `read_timeout` bounds an otherwise-unbounded stalled
-/// body read; `connect_timeout` pins object_store's own 5s default explicitly.
-/// The overall request `timeout` keeps object_store's 30s default: bounded
-/// ranged GETs (see [`fetch`](crate::fetch)) each complete at network speed,
-/// well inside it. `user_agent` names the crate and its version, so a store's
-/// access logs tell Spate's requests apart.
-fn harden_client_defaults(builder: AmazonS3Builder) -> AmazonS3Builder {
-    builder
-        .with_config(
-            AmazonS3ConfigKey::Client(ClientConfigKey::UserAgent),
-            USER_AGENT,
-        )
-        .with_config(
-            AmazonS3ConfigKey::Client(ClientConfigKey::ConnectTimeout),
-            "5s",
-        )
-        .with_config(
-            AmazonS3ConfigKey::Client(ClientConfigKey::ReadTimeout),
-            "30s",
-        )
-        .with_config(
-            AmazonS3ConfigKey::Client(ClientConfigKey::PoolIdleTimeout),
-            "30s",
-        )
-}
-
-/// Overlay the raw `store` passthrough options onto an S3 builder. A later
-/// key wins, so these override any environment value seeded by
-/// [`AmazonS3Builder::from_env`]. [`S3SourceConfig::validate`] rejects a key
-/// that is not an S3 option, so none is skipped here.
-fn apply_options(
-    mut builder: AmazonS3Builder,
-    options: &std::collections::BTreeMap<String, String>,
-) -> AmazonS3Builder {
-    for (k, v) in options {
-        if let Some(key) = s3_store_key(k) {
-            builder = builder.with_config(key, v.clone());
-        }
-    }
-    builder
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use spate_core::error::ErrorClass;
-    use spate_core::tls::PLATFORM_VERIFIER;
     use std::collections::BTreeMap;
-
-    /// [`build_store`] with no `root_ca`, over a system trust store of one
-    /// test CA.
-    fn build(url: &Url, options: &BTreeMap<String, String>) -> Result<BuiltStore, String> {
-        build_store(url, options, None, || {
-            SystemRoots::from_certs(vec![crate::test_servers::TestCa::new("system").der()])
-        })
-    }
-
-    /// A system trust store holding no certificate.
-    fn empty_system() -> SystemRoots {
-        SystemRoots::from_certs(Vec::new())
-    }
 
     /// A system trust store the client must leave unread.
     fn unread() -> SystemRoots {
         panic!("this client reads no system root")
     }
 
-    /// An `https` client with no usable system root and no `root_ca` fails
-    /// where it verifies against the loaded roots, and an `http` one keeps the
-    /// empty set. The platform verifier reads the OS store itself.
-    #[test]
-    fn an_https_client_with_no_trust_root_fails() {
-        let https = store_roots(empty_system, None, true, false);
-        let http =
-            store_roots(empty_system, None, false, false).expect("an http client needs no root");
-        if PLATFORM_VERIFIER {
-            let https = https.expect("the platform verifier reads the OS store");
-            assert_eq!((https.certs.len(), https.only), (0, false));
-            assert_eq!((http.certs.len(), http.only), (0, false));
-            return;
-        }
-        assert_eq!(
-            https.expect_err("no root"),
-            "the system trust store has no certificates; install a CA bundle, point \
-             SSL_CERT_FILE at one, or set this key to the issuing CA"
-        );
-        assert_eq!((http.certs.len(), http.only), (0, true));
-    }
-
-    /// With `disable_system_certificates` the client reads no system root and
-    /// trusts `root_ca`'s alone. It builds with none even when it needs a
-    /// root, so each `https` call fails at the handshake instead.
-    #[test]
-    fn disable_system_certificates_trusts_root_ca_alone() {
-        let dir = tempfile::tempdir().unwrap();
-        let root_ca = crate::test_servers::TestCa::new("private").write(dir.path());
-        for (root_ca, count) in [(Some(root_ca.as_path()), 1), (None, 0)] {
-            let roots = store_roots(unread, root_ca, true, true).unwrap();
-            // Either way the client takes `tls_certs_only`: `only` sets the
-            // flag the operator's options already hold.
-            assert_eq!((roots.certs.len(), roots.only), (count, !PLATFORM_VERIFIER));
-        }
-    }
-
-    /// A `root_ca` that cannot be used fails with its path.
-    #[test]
-    fn an_unusable_root_ca_fails() {
-        let dir = tempfile::tempdir().unwrap();
-        let missing = dir.path().join("missing.pem");
-        let err = store_roots(empty_system, Some(&missing), true, false)
-            .expect_err("the file is missing");
-        assert!(
-            err.starts_with(&format!("`{}`: ", missing.display())),
-            "{err}"
-        );
-    }
-
-    /// An S3 store called over `http://` builds on an empty system trust
-    /// store. Without the platform verifier, one called over `https://`
-    /// fails at `source.s3.tls.root_ca`.
-    #[test]
-    fn an_empty_trust_store_fails_only_an_https_store() {
-        let url = Url::parse("s3://b/data/").unwrap();
-        let http = map(&[
-            ("endpoint", "http://127.0.0.1:9000"),
-            ("allow_http", "true"),
+    /// A config for `s3://b/data/` whose store at `endpoint` signs with
+    /// static credentials, with `extra` options on top.
+    fn config_at(endpoint: &str, extra: &[(&str, &str)]) -> S3SourceConfig {
+        let mut config = S3SourceConfig::new("s3://b/data/");
+        config.store = map(&[
+            ("endpoint", endpoint),
+            ("aws_access_key_id", "AKIDTEST"),
+            ("aws_secret_access_key", "secret"),
+            ("region", "us-east-1"),
         ]);
-        assert!(build_store(&url, &http, None, empty_system).is_ok());
-        let https = build_store(&url, &BTreeMap::new(), None, empty_system);
-        if PLATFORM_VERIFIER {
-            assert!(https.is_ok());
-        } else {
-            let err = https.err().expect("no root to verify AWS against");
-            assert!(
-                err.starts_with(
-                    "source.s3.tls.root_ca: the system trust store has no certificates"
-                ),
-                "{err}"
-            );
-        }
+        config.store.extend(map(extra));
+        config
     }
 
-    /// A store needs a system root only when it verifies an `https://` server
-    /// against them: not with certificate checks off, and not when a proxy CA
-    /// adds a root.
-    #[test]
-    fn a_store_needs_a_root_only_when_it_verifies_against_the_system() {
-        let needs = |pairs: &[(&str, &str)]| needs_root(&apply_options(bare(), &map(pairs)));
-        assert!(needs(&[]));
-        assert!(!needs(&[("endpoint", "http://127.0.0.1:9000")]));
-        assert!(!needs(&[("allow_invalid_certificates", "true")]));
-        assert!(needs(&[("allow_invalid_certificates", "false")]));
-        let proxy = ("proxy_url", "https://127.0.0.1:3128");
-        let proxy_ca = ("proxy_ca_certificate", "-----BEGIN CERTIFICATE-----");
-        assert!(!needs(&[proxy, proxy_ca]));
-        assert!(needs(&[proxy]));
-        assert!(needs(&[proxy_ca]));
-    }
-
-    /// A store that turns certificate checks off, or trusts a proxy CA, opens
-    /// on an empty system trust store, as one with `disable_system_certificates`
-    /// does without reading the store.
-    #[test]
-    fn a_store_that_needs_no_system_root_opens_on_an_empty_trust_store() {
-        let url = Url::parse("s3://b/data/").unwrap();
-        let pem = spate_test_support::pem(
-            "CERTIFICATE",
-            &crate::test_servers::TestCa::new("proxy").der(),
-        );
-        for options in [
-            map(&[("allow_invalid_certificates", "true")]),
-            map(&[
-                ("proxy_url", "https://127.0.0.1:3128"),
-                ("proxy_ca_certificate", pem.as_str()),
-            ]),
-        ] {
-            let built = build_store(&url, &options, None, empty_system);
-            assert!(built.is_ok(), "{options:?}: {:?}", built.err());
-        }
-        let options = map(&[("disable_system_certificates", "true")]);
-        assert!(build_store(&url, &options, None, unread).is_ok());
+    /// The error a first listing through the store `config` names fails
+    /// with, over the system trust store `system`.
+    async fn first_listing_error(
+        config: &S3SourceConfig,
+        system: impl FnOnce() -> SystemRoots,
+    ) -> object_store::Error {
+        use futures_util::StreamExt as _;
+        let url = Url::parse(&config.url).unwrap();
+        let built = store_named_with(&url, config, "the store", system).expect("build the store");
+        built
+            .store
+            .list(None)
+            .next()
+            .await
+            .expect("an entry or an error")
+            .expect_err("the server's CA is not trusted")
     }
 
     /// A store built to trust `tls.root_ca` alone names only that key in the
@@ -1379,27 +1007,12 @@ mod tests {
     #[tokio::test]
     async fn a_built_store_names_where_its_client_trusts_a_ca() {
         use crate::test_servers::TestCa;
-        use futures_util::StreamExt as _;
         let (server, other) = (TestCa::new("server"), TestCa::new("other"));
-        let endpoint = crate::test_servers::serve(&server, None).await;
+        let endpoint = crate::test_servers::closing_https_server(&server, None).await;
         let dir = tempfile::tempdir().unwrap();
-        let root_ca = other.write(dir.path());
-        let options = map(&[
-            ("endpoint", endpoint.as_str()),
-            ("aws_access_key_id", "AKIDTEST"),
-            ("aws_secret_access_key", "secret"),
-            ("region", "us-east-1"),
-            ("disable_system_certificates", "true"),
-        ]);
-        let url = Url::parse("s3://b/data/").unwrap();
-        let built = build_store(&url, &options, Some(&root_ca), unread).expect("build the store");
-        let e = built
-            .store
-            .list(None)
-            .next()
-            .await
-            .expect("an entry or an error")
-            .expect_err("the server's CA is not trusted");
+        let mut config = config_at(&endpoint, &[("disable_system_certificates", "true")]);
+        config.tls.root_ca = Some(other.write(dir.path()));
+        let e = first_listing_error(&config, unread).await;
         let reason = crate::error::bounded_reason(&e);
         assert!(
             reason.ends_with("UnknownIssuer; add the issuing CA to `tls.root_ca`"),
@@ -1415,8 +1028,7 @@ mod tests {
         config.tls.root_ca = Some(dir.path().join("missing.pem"));
         let url = Url::parse(&config.url).unwrap();
         let err = store_named(&url, &config, "the store")
-            .err()
-            .expect("the root_ca file is missing")
+            .expect_err("the root_ca file is missing")
             .to_string();
         assert!(
             err.contains("building the object store for the store: source.s3.tls.root_ca: `"),
@@ -1424,177 +1036,35 @@ mod tests {
         );
     }
 
-    /// Pins which endpoint decides the scheme: `aws_endpoint_url_s3` over
-    /// `endpoint`, and AWS's `https://` with neither.
-    #[test]
-    fn the_store_is_called_over_the_scheme_its_endpoint_names() {
-        let https = |pairs: &[(&str, &str)]| calls_https(&apply_options(bare(), &map(pairs)));
-        assert!(https(&[]));
-        assert!(https(&[("endpoint", "https://s3.example")]));
-        assert!(!https(&[("endpoint", "http://s3.example")]));
-        assert!(https(&[("endpoint", "HTTPS://s3.example")]));
-        assert!(!https(&[
-            ("aws_endpoint_url_s3", "http://s3.example"),
-            ("endpoint", "https://s3.example"),
-        ]));
-        assert!(https(&[
-            ("aws_endpoint_url_s3", "https://s3.example"),
-            ("endpoint", "http://s3.example"),
-        ]));
-    }
-
-    /// Whether a listing through a store at `url`, with `roots` and
-    /// `disable_system_certificates` set to `no_system`, fails on a TLS
-    /// rejection. The server closes each connection after the handshake, so a
-    /// trusted one fails the listing too.
-    async fn rejected(url: &str, roots: StoreRoots, no_system: bool) -> bool {
-        let e = list_error(url, roots, no_system, None).await;
-        spate_core::tls_rejection!(rustls, &e).is_some()
-    }
-
-    /// The error a listing fails with through a store at `url`, with
-    /// `roots`, `disable_system_certificates` set to `no_system`, and
-    /// its client's failures carrying `hint`.
-    async fn list_error(
-        url: &str,
-        roots: StoreRoots,
-        no_system: bool,
-        hint: Option<TrustHint>,
-    ) -> object_store::Error {
-        use futures_util::StreamExt as _;
-        let mut connector =
-            UnaddressableConnector::new(UnaddressableKeys::default()).trusting(roots);
-        if let Some(hint) = hint {
-            connector = connector.hinting(hint);
-        }
-        let store = crate::test_servers::builder_at(url)
-            .with_config(
-                AmazonS3ConfigKey::Client(ClientConfigKey::NoSystemCertificates),
-                no_system.to_string(),
-            )
-            .with_access_key_id("AKIDTEST")
-            .with_secret_access_key("secret")
-            .with_http_connector(connector)
-            .build()
-            .expect("build the S3 store");
-        store
-            .list(None)
-            .next()
-            .await
-            .expect("an entry or an error")
-            .expect_err("the server closes after the handshake")
-    }
-
     /// A certificate from an unknown issuer fails with a hint to add its CA
-    /// where the client trusts one: the system trust store unless
-    /// `disable_system_certificates` drops it, and `tls.root_ca`. The hint
-    /// leaves the failure's own text whole.
+    /// where the client trusts one: the system trust store and `tls.root_ca`.
+    /// A client built elsewhere carries no hint, and names the system trust
+    /// store alone.
     #[tokio::test]
     async fn an_unknown_issuer_names_where_the_client_trusts_a_ca() {
         use crate::test_servers::TestCa;
         let (server, other) = (TestCa::new("server"), TestCa::new("other"));
-        let url = crate::test_servers::serve(&server, None).await;
-        let roots = || StoreRoots {
-            certs: certificates(&[other.der()]).unwrap(),
-            only: true,
-        };
+        let endpoint = crate::test_servers::closing_https_server(&server, None).await;
         let system = "add the issuing CA to the system trust store";
-        let hint = |system_roots| TrustHint {
-            root_ca_key: Some("tls.root_ca"),
-            system_roots,
-        };
-        let named = list_error(&url, roots(), false, Some(hint(true))).await;
-        let narrowed = list_error(&url, roots(), true, Some(hint(false))).await;
-        let plain = list_error(&url, roots(), false, None).await;
-        // The request's own failure text, which naming the key leaves whole.
-        let request = |e: &object_store::Error| {
-            let text = e.to_string();
-            let (_, rest) = text.split_once("HTTP error: ").expect("an HTTP error");
-            rest.split(": ").next().unwrap_or_default().to_owned()
-        };
-        assert!(!request(&plain).is_empty(), "{plain}");
-        assert_eq!(request(&named), request(&plain));
+        let config = config_at(&endpoint, &[]);
+        let named =
+            first_listing_error(&config, || SystemRoots::from_certs(vec![other.der()])).await;
         let reason = crate::error::bounded_reason(&named);
         assert!(
             reason.ends_with(&format!("{system} or `tls.root_ca`")),
             "{reason}"
         );
-        let reason = crate::error::bounded_reason(&narrowed);
-        assert!(
-            reason.ends_with("UnknownIssuer; add the issuing CA to `tls.root_ca`"),
-            "{reason}"
-        );
+        let plain = {
+            use futures_util::StreamExt as _;
+            crate::test_servers::tls_store_at(&endpoint, &other)
+                .list(None)
+                .next()
+                .await
+                .expect("an entry or an error")
+                .expect_err("the server's CA is not trusted")
+        };
         let reason = crate::error::bounded_reason(&plain);
         assert!(reason.ends_with(system), "{reason}");
-    }
-
-    /// The hint names `tls.root_ca` unless `store` sets an endpoint that is
-    /// not `https://`, as the config check refuses the key there, and the
-    /// system trust store unless `disable_system_certificates` drops it.
-    #[test]
-    fn the_hint_names_where_the_config_lets_a_ca_in() {
-        let key = |pairs: &[(&str, &str)]| trust_hint(&map(pairs), false).root_ca_key;
-        assert_eq!(key(&[]), Some("tls.root_ca"));
-        assert_eq!(
-            key(&[("endpoint", "HTTPS://127.0.0.1:9000")]),
-            Some("tls.root_ca")
-        );
-        assert_eq!(key(&[("endpoint", "http://127.0.0.1:9000")]), None);
-        assert!(trust_hint(&map(&[]), false).system_roots);
-        assert!(!trust_hint(&map(&[]), true).system_roots);
-    }
-
-    /// The client verifies a server against the roots it is given:
-    /// `root_ca`'s, added to the platform verifier's or alone, and the
-    /// system's unless `disable_system_certificates` drops them.
-    #[tokio::test]
-    async fn the_client_verifies_against_the_roots_it_is_given() {
-        use crate::test_servers::TestCa;
-        let (server, other) = (TestCa::new("server"), TestCa::new("other"));
-        let url = crate::test_servers::serve(&server, None).await;
-        let dir = tempfile::tempdir().unwrap();
-        let server_pem = server.write(dir.path());
-        let system = || SystemRoots::from_certs(vec![server.der()]);
-        for (case, ca, rejects) in [
-            ("the server's CA", &server, false),
-            ("another CA", &other, true),
-        ] {
-            for roots in [
-                ClientRoots::Add(vec![ca.der()]),
-                ClientRoots::Only(vec![ca.der()]),
-            ] {
-                let roots = to_store_roots(roots).unwrap();
-                assert_eq!(rejected(&url, roots, false).await, rejects, "{case}");
-            }
-        }
-        if !PLATFORM_VERIFIER {
-            let roots = store_roots(system, None, true, false).unwrap();
-            assert!(!rejected(&url, roots, false).await);
-        }
-        let roots = store_roots(system, None, true, true).unwrap();
-        assert!(rejected(&url, roots, true).await);
-        let roots = store_roots(system, Some(&server_pem), true, true).unwrap();
-        assert!(!rejected(&url, roots, true).await);
-    }
-
-    /// A builder with nothing seeded, for checks on the settings alone.
-    fn bare() -> AmazonS3Builder {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "a builder whose settings a test reads, never built"
-        )]
-        AmazonS3Builder::new()
-    }
-
-    /// The listing prefix `object_store`'s own URL parser gives `url`.
-    fn stock_prefix(url: &Url) -> object_store::path::Path {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the stock parser, as the reference `build_store`'s prefix must match"
-        )]
-        let (_, prefix) =
-            object_store::parse_url_opts(url, std::iter::empty::<(String, String)>()).unwrap();
-        prefix
     }
 
     fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -1602,49 +1072,6 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
-    }
-
-    #[test]
-    fn apply_options_overrides_env_seeded_values() {
-        // A builder already seeded from the environment (as `from_env` would).
-        let seeded = bare()
-            .with_config(AmazonS3ConfigKey::Region, "env-region")
-            .with_config(AmazonS3ConfigKey::Endpoint, "http://env-endpoint");
-        let b = apply_options(seeded, &map(&[("aws_region", "opt-region")]));
-        assert_eq!(
-            b.get_config_value(&AmazonS3ConfigKey::Region).as_deref(),
-            Some("opt-region"),
-            "an explicit passthrough option overrides the environment"
-        );
-        assert_eq!(
-            b.get_config_value(&AmazonS3ConfigKey::Endpoint).as_deref(),
-            Some("http://env-endpoint"),
-            "a key we did not set leaves the seeded value intact"
-        );
-    }
-
-    #[test]
-    fn apply_options_sets_pod_identity_keys() {
-        const URI: &str = "http://169.254.170.23/v1/credentials";
-        const TOKEN: &str =
-            "/var/run/secrets/pods.eks.amazonaws.com/serviceaccount/eks-pod-identity-token";
-        let b = apply_options(
-            bare(),
-            &map(&[
-                ("aws_container_credentials_full_uri", URI),
-                ("aws_container_authorization_token_file", TOKEN),
-            ]),
-        );
-        assert_eq!(
-            b.get_config_value(&AmazonS3ConfigKey::ContainerCredentialsFullUri)
-                .as_deref(),
-            Some(URI)
-        );
-        assert_eq!(
-            b.get_config_value(&AmazonS3ConfigKey::ContainerAuthorizationTokenFile)
-                .as_deref(),
-            Some(TOKEN)
-        );
     }
 
     /// Pins that the `feed:` section's `attempt_cap` caps re-enqueues, and
@@ -1749,108 +1176,6 @@ mod tests {
         assert_eq!(paused(&source), Some(false));
     }
 
-    /// Every key `validate` accepts reaches the builder, in any case.
-    #[test]
-    fn apply_options_applies_upper_case_keys() {
-        let b = apply_options(
-            bare(),
-            &map(&[("AWS_ENDPOINT_URL", "http://127.0.0.1:9000")]),
-        );
-        assert_eq!(
-            b.get_config_value(&AmazonS3ConfigKey::Endpoint).as_deref(),
-            Some("http://127.0.0.1:9000")
-        );
-    }
-
-    /// The S3 listing prefix must be byte-identical to what `parse_url_opts`
-    /// produces; planned descriptors and their offsets depend on it.
-    #[test]
-    fn build_store_s3_prefix_matches_parse_url_opts() {
-        let url = Url::parse("s3://bucket/exports/2026/").unwrap();
-        let got = build(&url, &BTreeMap::new()).unwrap().prefix;
-        let want = stock_prefix(&url);
-        assert_eq!(got, want);
-    }
-
-    /// Pins that the bucket a notification's records must name is the one
-    /// the built S3 store reads, for each URL form `object_store` accepts,
-    /// and that a URL with an empty bucket scopes none. A change to
-    /// `AmazonS3`'s `Display` fails here first.
-    #[test]
-    fn the_scope_bucket_is_the_built_stores_for_every_s3_url_form() {
-        for url in [
-            "s3://my-bucket/data/",
-            "s3a://my-bucket/data/",
-            "https://s3.eu-west-2.amazonaws.com/my-bucket/data/",
-            "https://my-bucket.s3.eu-west-2.amazonaws.com/data/",
-        ] {
-            let built = build(&Url::parse(url).unwrap(), &BTreeMap::new()).unwrap();
-            assert_eq!(built.bucket.as_deref(), Some("my-bucket"), "{url}");
-            assert_eq!(built.prefix.as_ref(), "data", "{url}");
-        }
-        for url in [
-            "https://s3.eu-west-2.amazonaws.com/",
-            "https://s3.eu-west-2.amazonaws.com//data/",
-            "https://.s3.eu-west-2.amazonaws.com/data/",
-        ] {
-            let built = build(&Url::parse(url).unwrap(), &BTreeMap::new()).unwrap();
-            assert_eq!(built.bucket, None, "{url} names no bucket");
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let file = Url::from_directory_path(dir.path()).unwrap();
-        assert_eq!(build(&file, &BTreeMap::new()).unwrap().bucket, None);
-    }
-
-    /// Pins which built stores a lister resumes over: the S3 client of a
-    /// general-purpose bucket, and neither one with `aws_s3_express` set nor
-    /// a `file://` store. Building sends nothing.
-    #[test]
-    fn only_an_s3_client_without_s3_express_resumes() {
-        let built = build(&Url::parse("s3://b/data/").unwrap(), &BTreeMap::new()).unwrap();
-        assert!(built.resumable);
-        let express = BTreeMap::from([("aws_s3_express".to_owned(), "true".to_owned())]);
-        let built = build(
-            &Url::parse("s3://b--usw2-az1--x-s3/data/").unwrap(),
-            &express,
-        )
-        .unwrap();
-        assert!(!built.resumable);
-        let dir = tempfile::tempdir().unwrap();
-        let file = Url::from_directory_path(dir.path()).unwrap();
-        assert!(!build(&file, &BTreeMap::new()).unwrap().resumable);
-    }
-
-    #[test]
-    fn hardened_client_defaults_are_set_and_overridable() {
-        let idle = AmazonS3ConfigKey::Client(ClientConfigKey::PoolIdleTimeout);
-        let b = harden_client_defaults(bare());
-        assert_eq!(
-            b.get_config_value(&idle).as_deref(),
-            Some("30s"),
-            "pool-idle recycling is on by default, so half-closed connections are \
-             not reused"
-        );
-        // The operator's `store` passthrough still wins over the hardened value.
-        let overridden = apply_options(
-            harden_client_defaults(bare()),
-            &map(&[("pool_idle_timeout", "5s")]),
-        );
-        assert_eq!(
-            overridden.get_config_value(&idle).as_deref(),
-            Some("5s"),
-            "a store: entry overrides the hardened default"
-        );
-    }
-
-    #[test]
-    fn build_store_delegates_non_s3_schemes() {
-        let dir = tempfile::tempdir().unwrap();
-        let url = Url::from_directory_path(dir.path()).unwrap();
-        let got = build(&url, &BTreeMap::new()).unwrap().prefix;
-        let want = stock_prefix(&url);
-        assert_eq!(got, want, "file:// delegates to parse_url_opts unchanged");
-    }
-
     /// A source over `body`, on its own runtime.
     fn source_over(body: &str) -> (S3Source, tokio::runtime::Runtime) {
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -1923,65 +1248,20 @@ mod tests {
             );
             // Both endpoint keys, so an `AWS_ENDPOINT_URL_S3` the test
             // process inherits cannot send the request elsewhere.
-            let mut options = map(&[
-                ("endpoint", &endpoint),
-                ("aws_endpoint_url_s3", &endpoint),
-                ("allow_http", "true"),
-                ("region", "us-east-1"),
-                ("access_key_id", "AKIDTEST"),
-                ("secret_access_key", "secret"),
-            ]);
-            options.extend(set.map(|agent| ("user_agent".to_owned(), agent.to_owned())));
-            let built = build(&Url::parse("s3://b/p/").unwrap(), &options).unwrap();
+            let mut config = config_at(
+                &endpoint,
+                &[("aws_endpoint_url_s3", &endpoint), ("allow_http", "true")],
+            );
+            config
+                .store
+                .extend(set.map(|agent| ("user_agent".to_owned(), agent.to_owned())));
+            let url = Url::parse(&config.url).unwrap();
+            let built = store_named(&url, &config, "the store").unwrap();
             let _ = built.store.list_with_delimiter(None).await;
             let agents: std::collections::BTreeSet<String> =
                 heads.header("user-agent").into_iter().collect();
             assert_eq!(agents, [want.to_owned()].into(), "{set:?}");
         }
-    }
-
-    /// Pins ADR-0088's order: the environment, then the client defaults,
-    /// then `store`. Runs in a child process, which sets the environment.
-    #[test]
-    fn the_defaults_replace_the_environment_and_store_replaces_them() {
-        const NAME: &str =
-            "source::tests::the_defaults_replace_the_environment_and_store_replaces_them";
-        const ENV: [(&str, &str); 5] = [
-            ("AWS_REGION", "env-region"),
-            ("AWS_CONNECT_TIMEOUT", "99s"),
-            ("AWS_READ_TIMEOUT", "99s"),
-            ("AWS_POOL_IDLE_TIMEOUT", "99s"),
-            ("AWS_USER_AGENT", "env/1"),
-        ];
-        if std::env::var("AWS_USER_AGENT").as_deref() != Ok("env/1") {
-            spate_test_support::run_in_child(NAME, |child| child.envs(ENV));
-            return;
-        }
-        let read = |b: &AmazonS3Builder| {
-            [
-                AmazonS3ConfigKey::Region,
-                AmazonS3ConfigKey::Client(ClientConfigKey::ConnectTimeout),
-                AmazonS3ConfigKey::Client(ClientConfigKey::ReadTimeout),
-                AmazonS3ConfigKey::Client(ClientConfigKey::PoolIdleTimeout),
-                AmazonS3ConfigKey::Client(ClientConfigKey::UserAgent),
-            ]
-            .map(|key| b.get_config_value(&key).unwrap_or_default())
-        };
-        let crate_agent = format!("spate-s3/{}", env!("CARGO_PKG_VERSION"));
-        assert_eq!(
-            read(&layered(&BTreeMap::new())),
-            ["env-region", "5s", "30s", "30s", crate_agent.as_str()].map(str::to_owned)
-        );
-        let store = map(&[
-            ("connect_timeout", "1s"),
-            ("read_timeout", "2s"),
-            ("pool_idle_timeout", "3s"),
-            ("user_agent", "ops/1"),
-        ]);
-        assert_eq!(
-            read(&layered(&store)),
-            ["env-region", "1s", "2s", "3s", "ops/1"].map(str::to_owned)
-        );
     }
 
     /// Pins that an S3 location is refused when the source's `store` sends

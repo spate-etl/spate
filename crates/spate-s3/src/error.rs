@@ -1,8 +1,8 @@
 //! Mapping `object_store` failures into the framework's error taxonomy.
 
-use crate::listing::{Hinted, TrustHint};
 use crate::unit::Origin;
 use spate_core::error::{ErrorClass, REPLY_TEXT_MAX_CHARS, SourceError, cut_text, find_source};
+use spate_object_store::{Hinted, TrustHint};
 use std::fmt;
 
 /// Classify an `object_store` error for a **data** operation (list / GET).
@@ -31,7 +31,7 @@ pub(crate) fn classify_store_error(e: &object_store::Error) -> ErrorClass {
     match e {
         _ if list_rejected(e)
             || delete_rejected(e)
-            || find_source::<crate::listing::ListingStalled>(e).is_some()
+            || find_source::<spate_object_store::ListingStalled>(e).is_some()
             || spate_core::tls_rejection!(rustls, e).is_some() =>
         {
             ErrorClass::Fatal
@@ -585,6 +585,30 @@ mod tests {
         assert!(text.ends_with('…'), "{text}");
     }
 
+    /// A failure answer the client connector cut, at a declared length past
+    /// any allocation or inside a character, keeps the store's status in the
+    /// reason.
+    #[tokio::test]
+    async fn a_cut_failure_answer_keeps_its_status_in_the_reason() {
+        let oversized = crate::test_servers::oversized_failure_server(1 << 63, 256 * 1024);
+        // A 41-byte prefix, then 3-byte characters: the cut lands inside one.
+        let euro = crate::test_servers::reply_server(
+            "403 Forbidden",
+            format!(
+                "<Error><Code>AccessDenied</Code><Message>{}</Message></Error>",
+                "\u{20ac}".repeat(30_000)
+            ),
+        );
+        for url in [oversized, euro] {
+            let store = crate::test_servers::connected_store_at(&url);
+            let e = tokio::time::timeout(spate_test::HANG, get_error(&store))
+                .await
+                .expect("the read stops at the cap");
+            let reason = bounded_reason(&e);
+            assert!(reason.contains("403 Forbidden"), "{reason}");
+        }
+    }
+
     /// A TLS alert that rejects the handshake is `Fatal` and pipeline-fatal on
     /// a listing and a read, and the reason names it; `decode_error` stays
     /// `Retryable`.
@@ -616,8 +640,11 @@ mod tests {
     /// verification failure.
     #[tokio::test]
     async fn an_untrusted_certificate_is_fatal() {
-        let url =
-            crate::test_servers::serve(&crate::test_servers::TestCa::new("server"), None).await;
+        let url = crate::test_servers::closing_https_server(
+            &crate::test_servers::TestCa::new("server"),
+            None,
+        )
+        .await;
         let store =
             crate::test_servers::tls_store_at(&url, &crate::test_servers::TestCa::new("other"));
         for e in [list_error(&store).await, get_error(&store).await] {
@@ -652,7 +679,7 @@ mod tests {
     async fn a_refused_client_certificate_is_fatal() {
         let server = crate::test_servers::TestCa::new("server");
         let clients = crate::test_servers::TestCa::new("clients");
-        let url = crate::test_servers::serve(&server, Some(&clients)).await;
+        let url = crate::test_servers::closing_https_server(&server, Some(&clients)).await;
         let e = list_error(&crate::test_servers::tls_store_at(&url, &server)).await;
         assert_eq!(classify_store_error(&e), ErrorClass::Fatal, "{e:?}");
         assert!(

@@ -203,6 +203,18 @@ where
     addr
 }
 
+/// A TLS server on `127.0.0.1` over a certificate `ca` signed, which closes
+/// each connection after the handshake, and returns its `https://` URL. With
+/// `clients` set, the server requires a client certificate that CA signed.
+///
+/// # Panics
+///
+/// Panics when it cannot bind a local port.
+pub async fn closing_https_server(ca: &TestCa, clients: Option<&TestCa>) -> String {
+    let addr = serve_tls(ca.server_config(clients), |_| async {}).await;
+    format!("https://{addr}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -242,6 +254,25 @@ mod tests {
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_root_certificates(roots)
+    }
+
+    /// The closing server's URL names it, and a client trusting its CA
+    /// completes a handshake there.
+    #[tokio::test]
+    async fn the_closing_server_completes_a_handshake() {
+        let ca = TestCa::new("server");
+        let url = closing_https_server(&ca, None).await;
+        let addr: SocketAddr = url
+            .strip_prefix("https://")
+            .expect("an https URL")
+            .parse()
+            .expect("a socket address");
+        let tcp = TcpStream::connect(addr).await.unwrap();
+        let name = ServerName::try_from("127.0.0.1").unwrap();
+        TlsConnector::from(Arc::new(trusting(&ca).with_no_client_auth()))
+            .connect(name, tcp)
+            .await
+            .expect("the handshake completes");
     }
 
     /// A client trusting the CA completes a handshake with the server.

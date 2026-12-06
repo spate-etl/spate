@@ -628,6 +628,18 @@ pub fn cut_text(text: &mut String, from: usize, max_chars: usize) {
     }
 }
 
+/// A copy of `text` cut to its first `max_chars` characters and `…`, or
+/// whole when it holds no more than that. It is for one value a message
+/// quotes from a source that sets no length of its own, such as a setting or
+/// a type a server reports. It does not panic.
+#[doc(hidden)]
+#[must_use]
+pub fn cut_to(text: &str, max_chars: usize) -> String {
+    let mut cut = text.to_owned();
+    cut_text(&mut cut, 0, max_chars);
+    cut
+}
+
 /// A client's error, for a role error's source, that prints the error's
 /// [`chain`] cut to [`REPLY_TEXT_MAX_CHARS`] characters.
 ///
@@ -1110,6 +1122,35 @@ mod tests {
         let mut text = format!("{head}abcdef");
         cut_text(&mut text, head.len(), 3);
         assert_eq!(text, format!("{head}abc…"));
+    }
+
+    /// Text of at most the bound comes back whole, and one character more is
+    /// cut to the bound and `…`, on ASCII and multibyte text alike.
+    #[test]
+    fn cut_to_keeps_the_bound_whole_and_cuts_one_more() {
+        assert_eq!(cut_to("", 7), "");
+        for unit in ["x", "é"] {
+            let short = unit.repeat(3);
+            assert_eq!(cut_to(&short, 7), short);
+            let exact = unit.repeat(7);
+            assert_eq!(cut_to(&exact, 7), exact);
+            assert_eq!(cut_to(&format!("{exact}{unit}"), 7), format!("{exact}…"));
+        }
+    }
+
+    /// The bound counts characters, so a multibyte value keeps as many
+    /// characters as an ASCII one.
+    #[test]
+    fn cut_to_counts_characters() {
+        let text = "数".repeat(600);
+        assert_eq!(cut_to(&text, 512), format!("{}…", "数".repeat(512)));
+    }
+
+    /// Each caller picks its own bound.
+    #[test]
+    fn cut_to_cuts_at_the_bound_it_is_given() {
+        assert_eq!(cut_to("abcdef", 3), "abc…");
+        assert_eq!(cut_to("abcdef", 6), "abcdef");
     }
 
     /// The held error is reachable by its type through `inner`.

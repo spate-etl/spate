@@ -78,7 +78,8 @@ pub(crate) struct Gate {
     request: Duration,
     /// The bound on a pass's wait for the follower, from the moment it takes
     /// its deliveries. The wait can run up to two steps past it. The reads
-    /// of lagging partitions, up to three requests each, run outside it.
+    /// of lagging partitions, up to three requests each, and of attempt
+    /// partitions with parked units run outside it.
     delivery_timeout: Duration,
     /// The attempt partitions the follower is behind on, with the marks
     /// their deliveries wait for. Only the gate thread takes it, and a pass

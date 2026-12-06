@@ -7322,6 +7322,11 @@ mod cluster {
     }
 
     fn fencing(stalled: &[i32]) -> Fencing {
+        fencing_with(stalled, HANG)
+    }
+
+    /// [`fencing`] with `request` as the bound on each watermark request.
+    fn fencing_with(stalled: &[i32], request: Duration) -> Fencing {
         let cluster = cluster_with(0);
         let brokers = cluster.bootstrap_servers();
         let records: BaseProducer = raw_config()
@@ -7372,7 +7377,7 @@ mod cluster {
             PASS_BOUND,
         )
         .with_step(STEP)
-        .with_request_bound(HANG);
+        .with_request_bound(request);
         Fencing {
             cluster,
             core,
@@ -7434,6 +7439,93 @@ mod cluster {
             attempt::lock(&self.core.ledger).apply(partition, offset, key, attempt::Entry::Removed);
             self.core.ledger.1.notify_all();
         }
+
+        /// Write `n` more records to attempt `partition`, raising its high
+        /// watermark by `n`.
+        fn produce(&self, partition: i32, n: usize) {
+            let records: BaseProducer = raw_config()
+                .set("bootstrap.servers", self.cluster.bootstrap_servers())
+                .build()
+                .unwrap();
+            for _ in 0..n {
+                records
+                    .send(
+                        BaseRecord::to(ATTEMPTS)
+                            .partition(partition)
+                            .key("other")
+                            .payload(&attempt::encode(1)),
+                    )
+                    .map_err(|(e, _)| e)
+                    .unwrap();
+            }
+            records.flush(Duration::from_secs(30)).unwrap();
+        }
+
+        /// The work offset of the `nth` unit, from zero, whose attempt
+        /// record goes to attempt `partition`. The rig's own unit on a
+        /// stalled partition is the 0th.
+        fn offset(&self, partition: i32, nth: usize) -> i64 {
+            (0..)
+                .filter(|&o| {
+                    super::attempt_partition(&self.core, &super::identity(&self.core, o))
+                        == partition
+                })
+                .nth(nth)
+                .unwrap()
+        }
+
+        /// Run a pass that waits for nothing on the frozen clock, and wait
+        /// for the fences it sent to settle.
+        fn pass_now(&self) {
+            self.pass_warning();
+        }
+
+        /// [`pass_now`](Self::pass_now), returning the warnings the pass
+        /// logged.
+        fn pass_warning(&self) -> String {
+            let capture = spate_test::LogCapture::new();
+            std::thread::scope(|scope| {
+                let _stop = StopOnPanic(&self.core);
+                let pass =
+                    scope.spawn(|| capture.during(tracing::Level::WARN, || self.gate.pass()));
+                join_pass(&self.core, pass);
+            });
+            wait_until(HANG, "the fences settle", || {
+                self.core.fences.load(Ordering::Acquire) == 0
+            });
+            capture.lines().join("\n")
+        }
+
+        /// Run a pass that reaches its bound waiting for the follower, so
+        /// each partition it is behind on starts to lag.
+        fn start_lag(&self) {
+            std::thread::scope(|scope| {
+                let _stop = StopOnPanic(&self.core);
+                let pass = scope.spawn(|| self.gate.pass());
+                self.waits(1);
+                self.clock.advance(PASS_BOUND);
+                join_pass(&self.core, pass);
+            });
+        }
+
+        /// The work offsets of the units back at the gate, in order.
+        fn at_gate(&self) -> Vec<i64> {
+            let st = self.core.lock();
+            let mut offsets: Vec<i64> = st
+                .gating
+                .iter()
+                .map(|g| g.unit.id[1..].parse().unwrap())
+                .collect();
+            offsets.sort_unstable();
+            offsets
+        }
+
+        /// Wait until `n` units have been admitted and confirmed.
+        fn admitted(&self, n: usize) {
+            wait_until(HANG, "the units are admitted", || {
+                self.core.lock().ready.len() == n
+            });
+        }
     }
 
     /// Pins that a pass writes a fence to an attempt partition whose
@@ -7445,7 +7537,7 @@ mod cluster {
         let rig = fencing(&[0]);
         std::thread::scope(|scope| {
             // Ends the pass if an assertion fails, so the scope can join it.
-            let _stop = super::StopOnDrop(Arc::clone(&rig.core));
+            let _stop = StopOnPanic(&rig.core);
             let pass = scope.spawn(|| rig.gate.pass());
             rig.waits(3);
             assert_eq!(rig.fences(0), Vec::<i64>::new(), "a fence before the step");
@@ -7466,7 +7558,7 @@ mod cluster {
         let rig = fencing(&[0, 1]);
         std::thread::scope(|scope| {
             // Ends the pass if an assertion fails, so the scope can join it.
-            let _stop = super::StopOnDrop(Arc::clone(&rig.core));
+            let _stop = StopOnPanic(&rig.core);
             let pass = scope.spawn(|| rig.gate.pass());
             rig.waits(1);
             for _ in 0..3 {
@@ -7494,7 +7586,7 @@ mod cluster {
         rig.read(1, 1, b"other");
         std::thread::scope(|scope| {
             // Ends the pass if an assertion fails, so the scope can join it.
-            let _stop = super::StopOnDrop(Arc::clone(&rig.core));
+            let _stop = StopOnPanic(&rig.core);
             let pass = scope.spawn(|| rig.gate.pass());
             rig.waits(1);
             rig.advance(STEP / 2);
@@ -7533,7 +7625,7 @@ mod cluster {
             let rested = rig.core.lock().step_waits;
             std::thread::scope(|scope| {
                 // Ends the pass if an assertion fails, so the scope can join it.
-                let _stop = super::StopOnDrop(Arc::clone(&rig.core));
+                let _stop = StopOnPanic(&rig.core);
                 let pass = scope.spawn(|| capture.during(tracing::Level::WARN, || rig.gate.pass()));
                 rig.waits(1);
                 // The watermark reads are done, so a metadata request from
@@ -7573,6 +7665,234 @@ mod cluster {
             );
             assert_eq!(rig.fences(lagging), Vec::<i64>::new(), "a fence, {case}");
         }
+    }
+
+    /// Pins that once a pass has found the follower behind on attempt
+    /// partition 0, a later pass neither reads that partition nor waits for
+    /// it: a new unit on partition 1 is admitted with the clock frozen, the
+    /// unit on 0 goes back, and the gate rests.
+    #[test]
+    fn a_pass_after_a_lag_admits_the_other_partitions_without_waiting() {
+        let rig = fencing(&[0]);
+        rig.start_lag();
+        assert_eq!(rig.gate.lagging(), vec![0]);
+        let other = rig.offset(1, 0);
+        gate_units(&rig.core, &[other]);
+        let reads = rig.core.gate_reads.load(Ordering::SeqCst);
+        let rested = rig.core.lock().step_waits;
+        rig.pass_now();
+        rig.admitted(1);
+        assert_eq!(rig.at_gate(), vec![rig.offset(0, 0)]);
+        // Partition 1 is empty, so its read is three requests: both
+        // watermarks, then each again on its own.
+        assert_eq!(rig.core.gate_reads.load(Ordering::SeqCst) - reads, 3);
+        assert!(rig.core.lock().step_waits > rested, "no rest");
+    }
+
+    /// Pins that a lagging partition's units wait for the mark the pass that
+    /// found the lag read, whatever is written after it, and that a unit
+    /// delivered after that read waits for a later one. Once the follower
+    /// reaches the kept mark the covered unit is admitted, and the newer unit
+    /// waits on the partition's new high watermark without the pass waiting.
+    #[test]
+    fn a_lagging_partitions_units_wait_for_the_mark_their_pass_read() {
+        let rig = fencing(&[0]);
+        rig.start_lag();
+        rig.produce(0, 2);
+        let (first, newer) = (rig.offset(0, 0), rig.offset(0, 1));
+        gate_units(&rig.core, &[newer]);
+        rig.pass_now();
+        assert_eq!(
+            rig.at_gate(),
+            vec![first, newer],
+            "admitted behind the mark"
+        );
+        rig.read(0, 0, b"other");
+        rig.read(0, 1, b"other");
+        rig.pass_now();
+        rig.admitted(1);
+        assert_eq!(rig.at_gate(), vec![newer]);
+        assert_eq!(rig.gate.lagging(), vec![0]);
+        rig.read(0, 2, b"other");
+        rig.read(0, 3, b"other");
+        rig.pass_now();
+        rig.admitted(2);
+        assert_eq!(rig.gate.lagging(), Vec::<i32>::new());
+    }
+
+    /// Pins that a lag's mark covers every delivery before it was read,
+    /// including one that was not at the gate during that pass, as a parked
+    /// unit is not.
+    #[test]
+    fn a_unit_delivered_before_the_lag_pass_is_covered() {
+        let rig = fencing(&[0]);
+        let early = rig.offset(0, 1);
+        let held = {
+            let mut st = rig.core.lock();
+            let receipt = st.tracker.deliver(&super::tp(0), early).unwrap();
+            Gating {
+                receipt,
+                unit: Unit::new(format!("u{early}"), Vec::new()),
+                identity: super::identity(&rig.core, early),
+            }
+        };
+        rig.start_lag();
+        rig.produce(0, 2);
+        rig.core.lock().gating.push_back(held);
+        rig.read(0, 0, b"other");
+        rig.read(0, 1, b"other");
+        rig.pass_now();
+        rig.admitted(2);
+    }
+
+    /// Pins that the read of a lagging partition every `delivery_timeout`
+    /// keeps the mark when the high watermark is the same or higher: the
+    /// unit is admitted once the follower reaches the kept mark.
+    #[test]
+    fn a_lag_keeps_its_mark_when_the_watermark_rises() {
+        for raised in [0, 2] {
+            let rig = fencing(&[0]);
+            rig.start_lag();
+            rig.produce(0, raised);
+            // The follower moves, so the pass writes no fence that would
+            // raise the watermark.
+            rig.read(0, 0, b"other");
+            rig.clock.advance(PASS_BOUND);
+            let reads = rig.core.gate_reads.load(Ordering::SeqCst);
+            rig.pass_now();
+            assert_eq!(rig.core.gate_reads.load(Ordering::SeqCst) - reads, 1);
+            assert_eq!(rig.at_gate(), vec![rig.offset(0, 0)], "raised by {raised}");
+            rig.read(0, 1, b"other");
+            rig.pass_now();
+            rig.admitted(1);
+            assert_eq!(rig.fences(0), Vec::<i64>::new(), "raised by {raised}");
+        }
+    }
+
+    /// Pins how a lag fences across passes that each wait for nothing: once
+    /// a step after the lag begins without the follower moving, counted
+    /// again from a move, then not until the read every `delivery_timeout`,
+    /// which allows one more.
+    #[test]
+    fn a_lag_fences_a_partition_stalled_across_passes() {
+        let rig = fencing(&[0]);
+        std::thread::scope(|scope| {
+            let _stop = StopOnPanic(&rig.core);
+            let pass = scope.spawn(|| rig.gate.pass());
+            rig.waits(3);
+            rig.advance(STEP);
+            rig.clock.advance(PASS_BOUND);
+            join_pass(&rig.core, pass);
+        });
+        assert_eq!(rig.fences(0), vec![2], "the pass that found the lag");
+        rig.pass_now();
+        rig.clock.advance(STEP / 2);
+        rig.pass_now();
+        rig.read(0, 0, b"other");
+        rig.clock.advance(STEP / 2);
+        rig.pass_now();
+        rig.clock.advance(STEP / 2);
+        rig.pass_now();
+        assert_eq!(
+            rig.fences(0),
+            vec![2],
+            "a fence less than a step after a move"
+        );
+        rig.clock.advance(STEP / 2);
+        rig.pass_now();
+        assert_eq!(rig.fences(0), vec![2, 3]);
+        rig.clock.advance(STEP);
+        rig.pass_now();
+        assert_eq!(rig.fences(0), vec![2, 3], "a second fence within the lag");
+        rig.clock.advance(PASS_BOUND);
+        rig.pass_now();
+        assert_eq!(
+            rig.fences(0),
+            vec![2, 3, 4],
+            "the read every delivery_timeout"
+        );
+        rig.clock.advance(STEP);
+        rig.pass_now();
+        assert_eq!(rig.fences(0), vec![2, 3, 4]);
+    }
+
+    /// Pins that passes over a lagging partition warn only once per
+    /// `delivery_timeout`, naming the partition and how far the follower
+    /// has read it.
+    #[test]
+    fn a_lag_warns_again_once_per_delivery_timeout() {
+        let rig = fencing(&[0]);
+        rig.start_lag();
+        rig.read(0, 0, b"other");
+        assert_eq!(rig.pass_warning(), "", "a warning within delivery_timeout");
+        rig.clock.advance(PASS_BOUND);
+        let warning = rig.pass_warning();
+        assert!(
+            warning.contains("still behind on `units-attempts` partition 0")
+                && warning.contains("read_to=Some(1)")
+                && warning.lines().count() == 1,
+            "{warning}"
+        );
+        assert_eq!(rig.pass_warning(), "", "a warning right after the last");
+    }
+
+    /// Pins that a lagging partition whose high watermark falls below its
+    /// kept mark is read fresh: its unit is admitted once the follower
+    /// reaches the new watermark.
+    #[test]
+    fn a_lag_whose_high_watermark_falls_is_dropped() {
+        let rig = fencing(&[0]);
+        rig.gate.keep_mark(0, 0, 10);
+        rig.read(0, 0, b"other");
+        rig.read(0, 1, b"other");
+        rig.pass_now();
+        assert_eq!(rig.at_gate(), vec![rig.offset(0, 0)]);
+        rig.clock.advance(PASS_BOUND);
+        rig.pass_now();
+        rig.admitted(1);
+        assert_eq!(rig.gate.lagging(), Vec::<i32>::new());
+    }
+
+    /// Pins that a failed read every `delivery_timeout` ends the lag the way
+    /// a failed fresh read ends a pass: the unit goes back with the read's
+    /// warning, and the partition is no longer lagging.
+    #[test]
+    fn a_failed_re_read_ends_the_lag() {
+        let rig = fencing_with(&[0], Duration::from_secs(1));
+        rig.start_lag();
+        rig.cluster.partition_leader(ATTEMPTS, 0, None).unwrap();
+        rig.clock.advance(PASS_BOUND);
+        let warning = rig.pass_warning();
+        assert!(
+            warning.contains("reading the watermarks of `units-attempts` partition 0"),
+            "{warning}"
+        );
+        assert_eq!(rig.at_gate(), vec![rig.offset(0, 0)]);
+        assert_eq!(rig.gate.lagging(), Vec::<i32>::new());
+    }
+
+    /// Pins that a lag whose covered units are gone reads its partition
+    /// again for the units delivered since, without waiting for the
+    /// follower to reach the old mark.
+    #[test]
+    fn a_lag_whose_covered_units_are_revoked_reads_again() {
+        let rig = fencing(&[0]);
+        rig.start_lag();
+        {
+            let mut st = rig.core.lock();
+            st.tracker.assign([super::tp(0)]);
+            st.drop_unowned();
+        }
+        let newer = rig.offset(0, 1);
+        gate_units(&rig.core, &[newer]);
+        let reads = rig.core.gate_reads.load(Ordering::SeqCst);
+        rig.pass_now();
+        assert_eq!(rig.core.gate_reads.load(Ordering::SeqCst) - reads, 1);
+        assert_eq!(rig.at_gate(), vec![newer]);
+        rig.read(0, 0, b"other");
+        rig.read(0, 1, b"other");
+        rig.pass_now();
+        rig.admitted(1);
     }
 
     /// Pins that a pass which both fails a watermark read and reaches its

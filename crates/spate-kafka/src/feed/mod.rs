@@ -584,7 +584,8 @@ impl Core {
             }
             WriteClass::Retryable => {
                 let Some(backoff) = write.backoff_mut() else {
-                    // A fence: the next pass that stalls writes another.
+                    // A fence: the gate writes another while the follower stays
+                    // stalled below the watermark.
                     tracing::debug!(
                         %topic,
                         error = %failure.error,

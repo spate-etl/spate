@@ -413,9 +413,10 @@ impl DecoderCore {
 /// a reason that names the limit.
 ///
 /// apache-avro also refuses a datum whose values claim more than its
-/// allocation budget, 512 MiB, and the reason names the budget. An
-/// application that lowers apache-avro's limits through `apache_avro::util`
-/// gets reasons that name the lowered figures.
+/// allocation budget, 512 MiB, and the reason names the budget. When
+/// apache-avro reports its allocation budget or its depth limit, the reason
+/// prints apache-avro's figure, so an application that lowers one through
+/// `apache_avro::util` sees the lowered figure.
 #[derive(Clone, Debug)]
 pub struct AvroValueDeserializer {
     core: DecoderCore,

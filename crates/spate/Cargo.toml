@@ -166,6 +166,11 @@ name = "clickhouse_load"
 required-features = ["datagen-apache-avro", "avro", "clickhouse"]
 
 [[example]]
+name = "csv_document_records"
+required-features = ["csv"]
+test = true
+
+[[example]]
 name = "json_skip_bad_records"
 required-features = ["json"]
 test = true

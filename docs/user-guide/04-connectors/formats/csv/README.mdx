@@ -1,0 +1,311 @@
+---
+description: "The CSV and TSV format decodes delimited text into typed or untyped records, one record per payload or many, and frames objects for streaming sources."
+---
+
+# CSV and TSV format
+
+The CSV and TSV format (`spate-csv`, feature `csv` on the `spate` facade)
+decodes delimited text carried by a source into records, either serde types or
+untyped `CsvRow` records. Two deserializer sections share the crate:
+`deserializer: { csv: ... }` for comma-separated values with quoting, and
+`deserializer: { tsv: ... }` for tab-separated values with backslash escapes.
+Field rules follow ClickHouse's `CSV` and `TabSeparated` formats, and
+[ClickHouse defaults](#clickhouse-defaults) lists where a default differs. The
+framing rules are recorded in
+[ADR-0123](../../../../adr/0123-csv-tsv-framing-rules.md).
+
+Construct it from the pipeline's opaque section with
+`CsvDeserializerBuilder::from_component_config` (or
+`TsvDeserializerBuilder::from_component_config`), or from a config built in
+code with `new`. Both return the builder behind a `Result` and run the
+config's `validate`. The runnable example reads its section from the pipeline
+YAML:
+
+```rust file=crates/spate/examples/csv_document_records.rs region=deserializer
+```
+
+That example is
+[`csv_document_records.rs`](repo:crates/spate/examples/csv_document_records.rs):
+one payload with a header and three rows, one of them bad, over the in-memory
+connectors, so it needs nothing running:
+`cargo run -p spate --features csv --example csv_document_records`.
+
+## Configuration
+
+The `deserializer: { csv: ... }` section deserializes into
+`CsvDeserializerConfig`, and `deserializer: { tsv: ... }` into
+`TsvDeserializerConfig`
+([`spate-csv/src/config.rs`](repo:crates/spate-csv/src/config.rs)). Unknown
+fields are rejected with the offending key.
+
+```yaml
+deserializer:
+  csv:
+    delimiter: ","
+    quote: "\""
+    escape: none
+    header: false
+    columns: [ts, ip, asn]
+    null_marker: "\\N"
+    empty_as: "null"
+    quoted_newlines: true
+    ragged: strict
+    trim: false
+    lazy_quotes: false
+    on_error: skip
+```
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `delimiter` | char | `,` | The field delimiter: one ASCII character other than CR, LF and the quote. |
+| `quote` | char | `"` | The quote character, or `none`, which makes every byte data. A quote opens a quoted field only as the field's first byte. Inside a quoted field two quotes are one. |
+| `escape` | char | `none` | A character that, inside a quoted field, takes the next byte as data, such as `\`. It needs a quote, and differs from the quote and the delimiter. Outside a quoted field it is data. |
+| `header` | bool | `false` | The first record is a header and is not data. See [Names and the header](#names-and-the-header). |
+| `columns` | list of strings | `none` | The column names, by position. With them a struct field binds to the column of its name, and a header is checked against them. No name may repeat. |
+| `null_marker` | string | `\N` | An unquoted field equal to this is null, or `none` for no null marker. A quoted field is never null. |
+| `empty_as` | string | `null` | What an unquoted empty field is: `null`, `default` or `empty_string`. See [Empty and null fields](#empty-and-null-fields). In YAML, `empty_as: null` and `empty_as: "null"` mean the same. |
+| `quoted_newlines` | bool | `true` | A quoted field may hold a line feed. With `false`, every line feed ends a record, which lets the S3 source split an object. See [Splitting objects](#splitting-objects). |
+| `ragged` | string | `strict` | A record with a different number of fields than expected: `strict` makes it a bad record, and `pad` fills missing trailing fields with null. Extra fields are a bad record under both. |
+| `trim` | bool | `false` | Drop spaces and tabs around each field, outside any quotes. Refused with a space or tab delimiter. |
+| `lazy_quotes` | bool | `false` | A quote inside an unquoted field is data. With `false` it makes the record bad. |
+| `on_error` | string | `skip` | Per-record policy for a bad record: `skip` or `fail`. See [Error handling](#error-handling). |
+
+```yaml
+deserializer:
+  tsv:
+    delimiter: "\t"
+    escapes: true
+    escaped_newlines: false
+    header: false
+    null_marker: "\\N"
+    empty_as: empty_string
+    ragged: strict
+    on_error: skip
+```
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `delimiter` | char | `\t` | The field delimiter: one ASCII character other than CR, LF and a backslash. |
+| `escapes` | bool | `true` | Read backslash escapes, as ClickHouse's `TabSeparated`. With `false` every byte is data, as `TabSeparatedRaw`. See [TSV escapes](#tsv-escapes). |
+| `escaped_newlines` | bool | `false` | A backslash before a line feed puts the line feed in the field, as a MySQL dump writes it. With `false` the line feed ends the record. Needs `escapes: true`. |
+| `header`, `columns`, `null_marker`, `ragged`, `on_error` | | as CSV | As in the CSV table. |
+| `empty_as` | string | `empty_string` | As in the CSV table, with the TSV default. |
+
+`null_marker` takes a quoted string in YAML: an unquoted `NULL` or `null` is
+YAML's null, and the section refuses it.
+
+## Framings
+
+`CsvDeserializerBuilder::with_framing` and `TsvDeserializerBuilder::with_framing`
+set the framing in code, with a `CsvFraming`. The section has no `framing` key,
+and one there is rejected as an unknown field.
+
+- **`Single`** — the whole payload is one record. The default, and what a
+  Kafka message or a framer's output usually is. The payload may end in one LF
+  or CRLF. A line feed anywhere else makes it a bad record, whose error says to
+  build the deserializer with `CsvFraming::Document`. An empty payload is a
+  **tombstone**: zero records, no error.
+- **`Document`** — the payload holds many records, one per line, as a file or
+  a batched message does. With `header: true` its first record is its header.
+
+A source that frames its own byte stream, such as the
+[S3 source](../../sources/s3/README.mdx), takes this crate's `CsvFramer` or
+`TsvFramer`, built from the same builder with `framer(max_record_bytes)`. The
+framer cuts the stream into records, quote-aware for CSV and escape-aware for
+TSV, and hands each to the deserializer as one payload under `Single`. A
+record over `max_record_bytes`, not counting its line ending, fails the object.
+
+The deserializer refuses a framing that cannot work when the pipeline starts,
+and the run returns an error before the source opens:
+
+- `Document` under a source that frames one record per payload.
+- `header: true` under `Single` with a source that hands over whole payloads,
+  which would read every payload as a header. Frame the stream with the
+  builder's `framer`, or build the deserializer with
+  `with_framing(CsvFraming::Document)`.
+
+### What is not a record
+
+These rules fix each record's index in its object, which is what a restarted
+object source counts to resume:
+
+- A line with no bytes before its LF or CRLF is skipped and takes no index. A
+  line of spaces is data.
+- A UTF-8 byte-order mark is skipped at the start of every record, so a line
+  holding only one is blank.
+- The header takes no index.
+- An empty payload, an empty object and an object holding only a header yield
+  zero records.
+
+A line ends at LF, and a CR right before it is dropped, in both CSV and TSV. A
+CR anywhere else is data.
+
+## Field rules
+
+### Empty and null fields
+
+An unquoted field equal to `null_marker` is null. An unquoted field with no
+bytes is empty, and `empty_as` decides what it is. A quoted field is never
+null and never empty in this sense: a quoted `""` is empty text.
+
+| Field | Into `Option<T>` | Into text | Into a number or `bool` |
+|---|---|---|---|
+| null (`\N`), any `empty_as` but `default` | `None` | bad record | bad record |
+| null, `empty_as: default` | `None` | `""` | `0` or `false` |
+| unquoted empty, `empty_as: null` | `None` | bad record | bad record |
+| unquoted empty, `empty_as: default` | `None` | `""` | `0` or `false` |
+| unquoted empty, `empty_as: empty_string` | `Some("")` for text, bad record otherwise | `""` | bad record |
+| quoted `""` | `Some("")` for text, bad record otherwise | `""` | bad record |
+
+Under `empty_as: default` the deserializer hands the zero value to the record
+type, so a `#[serde(default = "...")]` function is not called. A record that
+`ragged: pad` fills reads each missing field as null.
+
+### Values
+
+- Numbers parse from the field's text with Rust's `FromStr`. An integer outside
+  its type's range is a bad record and is never truncated. A float rounds to
+  the nearest value, and `inf` and `NaN` are accepted.
+- A `bool` is `true`, `false`, `1` or `0`.
+- A `String` field must be UTF-8, or the record is bad. A field read as bytes
+  takes any bytes.
+- An enum reads a unit variant by its name.
+- A field cannot hold a nested value: a struct, list or map inside a field is a
+  bad record.
+
+### Quoting in CSV
+
+- A quote is special only as a field's first byte. A quote later in an unquoted
+  field makes the record bad, unless `lazy_quotes: true` makes it data.
+- Bytes between a closing quote and the next delimiter make the record bad.
+- A quoted field with no closing quote makes the record bad.
+
+### TSV escapes
+
+With `escapes: true` a backslash takes the next byte, so a backslash before a
+tab is data and never a delimiter. The escapes decode as ClickHouse reads them:
+
+| Escape | Decodes to |
+|---|---|
+| `\a` `\b` `\e` `\f` `\n` `\r` `\t` `\v` `\0` | the control byte |
+| `\xHH` | the byte with hex value `HH`; without two hex digits the record is bad |
+| `\N` as the whole field | null |
+| `\N` inside a longer field | nothing |
+| `\\` `\'` `\"` `` \` `` `\/` `\=`, or a backslash before a control byte | the byte, without the backslash |
+| a backslash before any other byte | both bytes: `\%` stays `\%` |
+| a backslash at the end of the record | a bad record |
+
+`null_marker` in TSV is compared with the field's bytes before escapes are read.
+
+## Names and the header
+
+A struct binds its fields to columns by name when the record has names, and by
+position otherwise. Names come from `columns`, or, under `Document` with
+`header: true` and no `columns`, from each payload's own header. A target of
+one field, such as `String` or `Option<u32>`, reads a record of one field. An
+untyped `CsvRow` keeps the names and reads fields by position or by name.
+
+A framer passes no header to the deserializer, so an object pipeline that binds
+by name sets `columns`.
+
+With `columns` set, the header must equal them, name for name. A header that
+differs fails the object under a framer. Under `Document` it is one bad
+payload: under `on_error: skip` its records are dropped and counted once as
+`reason="header"`, and under `fail` the payload fails. The error names the
+column position and never the header's text.
+
+## Splitting objects
+
+The S3 source can cut a large object into byte ranges and frame each on its
+own only when every line feed ends a record and the records do not depend on
+a header. The framers declare that under these settings:
+
+- CSV with `quoted_newlines: false` or `quote: none`, and `header: false`.
+- TSV with `escaped_newlines: false`, and `header: false`.
+
+Under any other setting the source reads each object whole. The default CSV
+section keeps `quoted_newlines: true`, so an object with a quoted line feed
+decodes correctly, and objects are read whole.
+
+The opt-outs have a cost. With `quoted_newlines: false`, a quoted field holding
+a line feed is cut in two. The first half has no closing quote and the second
+has a bare quote, so both are bad records, counted and skipped under the
+defaults. With `lazy_quotes: true` the second half decodes as a wrong record.
+With TSV's `escaped_newlines: false`, the line before a backslash-LF is a bad
+record, and the line after it decodes as a record of its own; set
+`escaped_newlines: true` for a MySQL dump.
+
+## Error handling
+
+A record that is malformed, or does not match the record type, is a
+record-level error, handled by `on_error`:
+
+- **`skip`** (default) — drop the record, count it in
+  `spate_csv_deser_records_dropped_total{reason}` (or the `spate_tsv_deser_*`
+  family) on a chain built with `with_metrics`, and continue. Under `Document`
+  the good records around a bad one still flow.
+- **`fail`** — return a decode error. Under `Document`, no record from that
+  payload is emitted.
+
+:::note `on_error: fail` and the chain's policy
+`fail` makes the deserializer *return* a decode error; whether that **stops**
+the pipeline or **drops the payload** is then the chain's deserializer error
+policy (`ErrorPolicy`, default `Skip`). Set the chain's policy to `Fail`
+(`.with_deser_error_policy(ErrorPolicy::Fail)`) for a bad record to stop the
+pipeline.
+:::
+
+Under `Document` a payload's size is bounded by its source, such as Kafka's
+`fetch.max.bytes`, and `max_record_bytes` applies to framers only.
+
+The `WARN` line for a skipped record and the failure reason carry no content
+from the record. The `WARN` line carries the payload's `partition` and
+`offset`, the record's index within the payload, the reason and the error. The
+error names the column, counted from 0, and the kind of failure. Under
+`Document` a failure reason also names the record's index. The `WARN` line is
+rate-limited to five lines in ten seconds; the counter counts every drop.
+
+## ClickHouse defaults
+
+The field rules follow ClickHouse 26.8's `CSV` and `TabSeparated`. These
+defaults differ from ClickHouse's, and each has a setting that restores
+ClickHouse's behaviour:
+
+| This format | ClickHouse 26.8 | To match |
+|---|---|---|
+| An unquoted empty field or `\N` into a field that is not an `Option` is a bad record | the column's default (`input_format_csv_empty_as_default`, `input_format_null_as_default`) | `empty_as: default` |
+| `trim: false` | trims spaces and tabs around unquoted CSV fields (`input_format_csv_trim_whitespaces`) | `trim: true` |
+| `lazy_quotes: false`: a quote inside an unquoted field is a bad record | data | `lazy_quotes: true` |
+| TSV `escaped_newlines: false` | a backslash before a line feed puts it in the field | `escaped_newlines: true` |
+| TSV accepts CRLF | refuses a CR before the line feed (`input_format_tsv_crlf_end_of_line`) | none: ClickHouse's TSV writer emits no CR |
+| A byte-order mark is skipped at the start of every record | at the start of the stream only | none |
+
+A quoted `""` into a numeric field is a bad record here; this page states that
+rule and does not claim it matches ClickHouse.
+
+## Metrics
+
+Registered through the `Meter` the chain hands the deserializer (component type
+`csv` or `tsv`, role `deser`), so every family is prefixed `spate_csv_deser_`
+or `spate_tsv_deser_`. The families exist only on a chain built with
+`.with_metrics(pipeline, component)`, and carry the standard labels with the
+values of the chain's `spate_deser_*` series, so the two join.
+
+| Metric | Type | Extra labels | Description |
+|---|---|---|---|
+| `spate_csv_deser_records_dropped_total` | counter | `reason` (`malformed`\|`header`) | Records dropped by `on_error: skip`: a record that is malformed or does not match the record type (`malformed`), or a `Document` payload whose header differs from `columns`, counted once (`header`). |
+| `spate_tsv_deser_records_dropped_total` | counter | `reason` (`malformed`\|`header`) | The same, for the `tsv` section. |
+
+These sit alongside the framework's generic `spate_deser_*` stage metrics, which
+wrap every decoder. See [Metrics](../../../../METRICS.md).
+
+## Related
+
+- [S3 source](../../sources/s3/README.mdx) — a streaming source, which takes
+  this crate's framers to cut objects into records.
+- [Kafka source](../../sources/kafka/README.mdx) — a common source of the
+  payloads this format decodes, one record or one `Document` per message.
+- [JSON format](../json/README.mdx) — the same framings and error policy for
+  JSON.
+- [Error handling](../../../02-concepts/04-error-handling.mdx) — Skip vs Fail
+  for undecodable payloads.

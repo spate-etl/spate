@@ -1129,9 +1129,13 @@ record costs at least one allocation before it reaches the deserializer.
 A framer takes part in [byte ranges](#large-objects-and-byte-ranges)
 through `RecordFramer::resync_delimiter`. Returning `Some(byte)` declares that
 a record starts after every occurrence of that byte, which `JsonLinesFramer`
-does with `\n`. A format with a header, a byte-order mark, magic bytes or a
-quoted delimiter, as CSV has, returns `None`, which is the default. The source
-then reads every object whole, and logs that at `INFO` when it opens.
+does with `\n`. A format with a header, magic bytes, a byte-order mark it
+strips only at the start of an object, or a line feed that can sit inside a
+quoted field returns `None`, which is the default. The source then
+reads every object whole, and logs that at `INFO` when it opens. The CSV and
+TSV framers declare `\n` only under settings where every line feed ends a
+record and there is no header; [CSV and TSV](../../formats/csv/README.mdx#splitting-objects)
+lists them.
 
 ### Each record's bucket and object key
 

@@ -20,6 +20,7 @@
 //! | `clickhouse-time` | `time` crate fields for the same date/time columns |
 //! | `clickhouse-rust-decimal` | `rust_decimal::Decimal` conversions for `Decimal` columns |
 //! | `avro` | [`avro`] — Avro deserialization (Confluent wire format, schema registry) |
+//! | `csv` | [`csv`] — CSV and TSV: stream framers, and deserializers into serde types or untyped rows |
 //! | `json` | [`json`] — JSON deserialization (single-document, NDJSON, top-level array) |
 //! | `json-float-roundtrip`, `json-arbitrary-precision`, `json-raw-value` | Opt-in `serde_json` fidelity knobs for [`json`]. `arbitrary-precision` is crate-wide |
 //! | `json-simd` | `JsonDeserializerBuilder::with_simd_json` for [`json`]: a deserializer built from a builder that calls it decodes with `simd-json`. Others keep `serde_json`. The fidelity knobs above do not apply to `simd-json` |
@@ -136,7 +137,7 @@ pub use spate_core::*;
 /// assembly touches.
 ///
 /// Connector constructors are excluded; import those from their
-/// feature-gated modules ([`avro`], [`json`], [`kafka`], [`clickhouse`],
+/// feature-gated modules ([`avro`], [`csv`], [`json`], [`kafka`], [`clickhouse`],
 /// [`s3`], [`object_store`], [`sqs`], [`datagen`]).
 /// Additions to this module are semver-additive; nothing is ever removed.
 pub mod prelude {
@@ -158,6 +159,11 @@ pub mod prelude {
 /// Avro deserialization support (Confluent wire format, schema registry).
 #[cfg(feature = "avro")]
 pub use spate_avro as avro;
+
+/// CSV and TSV support: stream framers, and deserializers into serde types or
+/// untyped rows.
+#[cfg(feature = "csv")]
+pub use spate_csv as csv;
 
 /// JSON deserialization support (single-document, NDJSON, top-level array).
 #[cfg(feature = "json")]

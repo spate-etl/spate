@@ -50,6 +50,14 @@ export const CONNECTORS: Connector[] = [
     docs: '/docs/user-guide/connectors/formats/avro',
   },
   {
+    name: 'CSV and TSV',
+    role: 'format',
+    crate: 'spate-csv',
+    feature: 'csv',
+    summary: 'Quote- and escape-aware framers, typed or untyped rows, with ClickHouse field rules.',
+    docs: '/docs/user-guide/connectors/formats/csv',
+  },
+  {
     name: 'JSON',
     role: 'format',
     crate: 'spate-json',

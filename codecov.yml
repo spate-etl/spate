@@ -84,8 +84,8 @@ component_management:
       name: spate-clickhouse-derive
       paths: ["crates/spate-clickhouse-derive/**"]
     - component_id: codecs
-      name: codecs (avro, json)
-      paths: ["crates/spate-avro/**", "crates/spate-json/**"]
+      name: codecs (avro, csv, json)
+      paths: ["crates/spate-avro/**", "crates/spate-csv/**", "crates/spate-json/**"]
     - component_id: datagen
       name: spate-datagen
       paths: ["crates/spate-datagen/**"]

@@ -80,6 +80,7 @@ beneath `spate_`.
 | `spate_kafka_sink_*` | [Kafka sink](user-guide/04-connectors/sinks/kafka/README.mdx#metrics) |
 | `spate_kafka_feed_*` | [Kafka feed](user-guide/04-connectors/feeds/kafka/README.mdx#metrics) |
 | `spate_s3_source_*` | [S3 source](user-guide/04-connectors/sources/s3/README.mdx#metrics) |
+| `spate_csv_deser_*`, `spate_tsv_deser_*` | [CSV and TSV format](user-guide/04-connectors/formats/csv/README.mdx#metrics) |
 | `spate_json_deser_*` | [JSON format](user-guide/04-connectors/formats/json/README.mdx#metrics) |
 | `spate_datagen_source_*` | [Datagen source](user-guide/04-connectors/sources/datagen/README.mdx#metrics) |
 | `spate_sqs_feed_*` | [SQS feed](user-guide/04-connectors/feeds/sqs/README.mdx#metrics) |

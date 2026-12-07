@@ -772,6 +772,7 @@ mod tests {
                     "spate-avro",
                     "spate-clickhouse",
                     "spate-core",
+                    "spate-csv",
                     "spate-json",
                     "spate-kafka",
                     "spate-object-store"

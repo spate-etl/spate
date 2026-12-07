@@ -32,6 +32,10 @@
   - changed-files:
       - any-glob-to-any-file: crates/spate-sqs/**
 
+"crate: spate-csv":
+  - changed-files:
+      - any-glob-to-any-file: crates/spate-csv/**
+
 "crate: spate-json":
   - changed-files:
       - any-glob-to-any-file: crates/spate-json/**

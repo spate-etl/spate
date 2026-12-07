@@ -104,9 +104,10 @@ pub trait RecordFramer: Send {
     /// `d` with `S[d] == delim`, framing `S` yields the records of `S[..=d]`
     /// followed by the records of `S[d + 1..]`, each framed by a fresh framer
     /// through [`finish`](Self::finish). A source may then split one stream
-    /// into byte ranges and frame each on its own. A format with a header, a
-    /// BOM, magic bytes, or a delimiter that can appear quoted inside a record
-    /// (CSV) returns `None`.
+    /// into byte ranges and frame each on its own. A format with a header,
+    /// magic bytes, a byte-order mark it strips only at the stream's start, or
+    /// a delimiter that can appear quoted inside a record returns `None`, as
+    /// CSV does under its default of quoted line feeds.
     fn resync_delimiter(&self) -> Option<u8> {
         None
     }

@@ -175,8 +175,8 @@ pages cover the framework's side.
 ## Sharp edges
 
 - **A framer with no resync delimiter reads every object whole.** A format such
-  as CSV declares none, so no object is cut into byte ranges, and the source
-  logs that at `INFO` when it opens. See
+  as CSV with quoted line feeds or a header declares none, so no object is cut
+  into byte ranges, and the source logs that at `INFO` when it opens. See
   [Decoding records](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3#decoding-records).
 - **The job fingerprint holds `split_target_bytes` as a byte count.** The count
   enters it as a number of bytes, so a worker set to `64MB` is refused at

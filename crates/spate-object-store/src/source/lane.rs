@@ -905,6 +905,28 @@ mod tests {
         );
     }
 
+    /// The lane prints its type and ids, and its batch prints its type and
+    /// counts. Neither prints a record it holds.
+    #[test]
+    fn the_lane_and_its_batch_print_no_record_content() {
+        let mut r = rig(None);
+        start(&r, 0, "p/a.ndjson");
+        send(&r, ChunkMsg::Chunk(bytes::Bytes::from_static(b"hunter2\n")));
+        send(&r, ChunkMsg::ObjectEnd);
+        let lane = format!(
+            "ObjectLane {{ id: {:?}, partition: {:?} }}",
+            r.lane.id, r.lane.partition
+        );
+        let batch = r
+            .lane
+            .poll(512, Duration::from_millis(50))
+            .expect("poll must succeed")
+            .expect("a batch");
+        assert_eq!(format!("{batch:?}"), "ObjectBatch { records: 1, idx: 0 }");
+        drop(batch);
+        assert_eq!(format!("{:?}", r.lane), lane);
+    }
+
     /// A lane with no bucket, as under a `file://` URL, reports none and
     /// still reports each record's key.
     #[test]

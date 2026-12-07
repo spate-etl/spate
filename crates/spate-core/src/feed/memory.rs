@@ -94,9 +94,10 @@ impl MemoryFeed {
     ///
     /// # Errors
     ///
-    /// [`ConfigError::Component`] when the section names another backend or
-    /// the `memory` body holds a key, and [`ConfigError::Validation`] when the
-    /// section sets `location` or `settling_window`.
+    /// [`ConfigError::Component`] when the section names another backend,
+    /// the `memory` body holds a key, or the section names a `store`, and
+    /// [`ConfigError::Validation`] when the section sets `location` or
+    /// `settling_window`.
     ///
     /// # Examples
     ///
@@ -175,9 +176,11 @@ impl MemoryFeed {
 }
 
 /// Refuse the common keys an in-process `section` cannot honor: a
-/// `location`, since the feed keeps no state outside the process, and a
-/// `settling_window`, since its counts are exact.
+/// `location`, since the feed keeps no state outside the process, a
+/// `settling_window`, since its counts are exact, and a `store`, since it
+/// connects to nothing.
 pub(crate) fn refuse_section_keys(section: &FeedSection) -> Result<(), ConfigError> {
+    section.backend().refuse_store()?;
     if section.location.is_some() {
         return Err(ConfigError::Validation(
             "the in-process `memory` feed takes no `feed.location`; remove it".into(),
@@ -472,6 +475,27 @@ mod tests {
                 if message.contains("`feed.settling_window`")),
             "{err:?}"
         );
+    }
+
+    /// `from_section` and the load-time check both refuse a `store`, since
+    /// the in-process feed connects to nothing.
+    #[test]
+    fn a_store_on_a_memory_feed_is_refused() {
+        let section: FeedSection =
+            serde_yaml::from_str("memory: {}\nstore: events\n").expect("section");
+        let err = MemoryFeed::from_section(&section).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "feed.store: this component reaches no remote system and takes no store; \
+             remove `store:`"
+        );
+
+        let err = crate::config::PipelineConfig::from_str(
+            "pipeline: { name: demo }\nstores: { events: { kafka: {} } }\n\
+             source: { memory: {} }\nsink: { memory: {} }\nfeed: { store: events, memory: {} }\n",
+        )
+        .unwrap_err();
+        assert!(err.to_string().starts_with("feed.store: "), "{err}");
     }
 
     /// Pins that the depth the feed reports agrees with its counts, each

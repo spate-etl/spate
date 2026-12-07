@@ -19,7 +19,9 @@ use std::fmt;
 /// - `queue` sizes each shard's chunk queue;
 /// - `chunk` sets how the chain terminal seals chunks;
 /// - `batch`, `inflight`, `retry` and `breaker` tune the sink's worker pool,
-///   each overlaying the connector's base field by field.
+///   each overlaying the connector's base field by field;
+/// - `store` names the `stores:` entry the backend connects with, which the
+///   connector reads through [`ComponentConfig::store_of`].
 ///
 /// ```yaml
 /// sink:
@@ -109,6 +111,10 @@ impl SinkSection {
         &self.backend
     }
 
+    pub(super) fn backend_mut(&mut self) -> &mut ComponentConfig {
+        &mut self.backend
+    }
+
     pub(super) fn set_section(&mut self, section: impl Into<Cow<'static, str>>) {
         self.backend.set_section(section);
     }
@@ -117,15 +123,16 @@ impl SinkSection {
     /// docs list them.
     pub(crate) fn declared(&self) -> Vec<&'static str> {
         [
-            ("queue", &self.queue),
-            ("chunk", &self.chunk),
-            ("batch", &self.batch),
-            ("inflight", &self.inflight),
-            ("retry", &self.retry),
-            ("breaker", &self.breaker),
+            ("queue", self.queue.is_some()),
+            ("chunk", self.chunk.is_some()),
+            ("batch", self.batch.is_some()),
+            ("inflight", self.inflight.is_some()),
+            ("retry", self.retry.is_some()),
+            ("breaker", self.breaker.is_some()),
+            ("store", self.backend.store_name().is_some()),
         ]
         .into_iter()
-        .filter_map(|(key, block)| block.as_ref().map(|_| key))
+        .filter_map(|(key, set)| set.then_some(key))
         .collect()
     }
 
@@ -245,7 +252,9 @@ fn overlay<T: Serialize + DeserializeOwned>(
 }
 
 /// The framework keys, in the order an error lists them.
-const FRAMEWORK_KEYS: [&str; 6] = ["queue", "chunk", "batch", "inflight", "retry", "breaker"];
+const FRAMEWORK_KEYS: [&str; 7] = [
+    "queue", "chunk", "batch", "inflight", "retry", "breaker", "store",
+];
 
 impl<'de> Deserialize<'de> for SinkSection {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -253,10 +262,10 @@ impl<'de> Deserialize<'de> for SinkSection {
         D: serde::Deserializer<'de>,
     {
         let keys = serde_yaml::Mapping::deserialize(deserializer)?;
-        let ([queue, chunk, batch, inflight, retry, breaker], backend) =
-            split_backend::<D::Error, 6>(keys, "a sink section", FRAMEWORK_KEYS, "`memory: {}`")?;
+        let ([queue, chunk, batch, inflight, retry, breaker, store], backend) =
+            split_backend::<D::Error, 7>(keys, "a sink section", FRAMEWORK_KEYS, "`memory: {}`")?;
         Ok(SinkSection {
-            backend,
+            backend: backend.named_by(store)?,
             queue,
             chunk,
             batch,

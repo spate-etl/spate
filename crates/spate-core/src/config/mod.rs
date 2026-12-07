@@ -12,6 +12,9 @@
 //! `feed` section is a [`FeedSection`] naming the work feed a feed-reading
 //! source reads. The optional `lookups` section maps a name to a component
 //! section for each lookup table, which the program's code claims by name.
+//! The optional `stores` section maps a name to a store: a component section
+//! holding a system's connection settings. The `source`, sink and `feed`
+//! sections name one with `store:` beside their kind key.
 //!
 //! ```yaml
 //! pipeline: { name: orders, threads: 4, io_threads: 2 }
@@ -96,6 +99,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Accept `64KiB`-style sizes on the wire into a private `u64` field.
@@ -157,7 +161,9 @@ pub struct PipelineConfig {
     /// Exporter selection and observability knobs.
     #[serde(default)]
     pub metrics: MetricsSection,
-    /// The source component (opaque body).
+    /// The source component (opaque body). It may name a store with
+    /// `store:` beside its kind key.
+    #[serde(deserialize_with = "component::deserialize_source")]
     pub source: ComponentConfig,
     /// Optional deserializer component (opaque body). Sources that emit
     /// ready-made records need none.
@@ -185,6 +191,16 @@ pub struct PipelineConfig {
     /// [`with_lookup`](Self::with_lookup).
     #[serde(default)]
     pub lookups: Option<BTreeMap<String, ComponentConfig>>,
+    /// Named stores: a `name -> section` map, each section selecting a
+    /// store kind with one key and holding that system's connection
+    /// settings. The `source`, sink and `feed` sections name one with
+    /// `store:` beside their kind key, and a connector reads it through
+    /// [`ComponentConfig::store_of`]. Code reaches a store from elsewhere
+    /// with [`Pipeline::claim_store`](crate::pipeline::Pipeline::claim_store).
+    /// Starting a pipeline with a store that no section names and no code
+    /// claimed fails. Add one in code with [`with_store`](Self::with_store).
+    #[serde(default)]
+    pub stores: Option<BTreeMap<String, ComponentConfig>>,
 }
 
 /// Identity and thread budget (`pipeline:`).
@@ -500,6 +516,27 @@ const SINKS: &str = "sinks";
 /// The `lookups:` section's key.
 pub(crate) const LOOKUPS: &str = "lookups";
 
+/// The `stores:` section's key.
+pub(crate) const STORES: &str = "stores";
+
+/// Every section of `$cfg` that may name a store, through `$iter` and
+/// `$backend` (`iter`/`backend` for shared borrows, `iter_mut`/`backend_mut`
+/// for mutable ones). One list, so a section added later reaches the name
+/// check, the attach and the claims alike.
+macro_rules! store_sections {
+    ($cfg:expr, $iter:ident, $values:ident, $backend:ident, $($borrow:tt)+) => {
+        std::iter::once($($borrow)+ $cfg.source)
+            .chain($cfg.sink.$iter().map(SinkSection::$backend))
+            .chain(
+                $cfg.sinks
+                    .$iter()
+                    .flat_map(|sinks| sinks.$values())
+                    .map(SinkSection::$backend),
+            )
+            .chain($cfg.feed.$iter().map(FeedSection::$backend))
+    };
+}
+
 /// The position of the entry `name` in the map section `section`, which the
 /// entry's error paths start from.
 pub(crate) fn section_entry(section: &str, name: &str) -> String {
@@ -636,6 +673,62 @@ impl PipelineConfig {
         self
     }
 
+    /// The same config with the store `name` declared, tagged with its
+    /// section as the loader tags a `stores:` entry. A second call with the
+    /// same name replaces the entry. Each section naming `name` with
+    /// [`ComponentConfig::with_store_name`] gets the store attached.
+    ///
+    /// ```
+    /// use spate_core::config::{ComponentConfig, PipelineConfig, PipelineSection, YamlValue};
+    ///
+    /// let body = || YamlValue::Mapping(Default::default());
+    /// let cfg = PipelineConfig::new(
+    ///     PipelineSection::new("orders"),
+    ///     ComponentConfig::new("kafka", body()).with_store_name("events"),
+    ///     ComponentConfig::new("memory", body()),
+    /// )
+    /// .with_store("events", ComponentConfig::new("kafka", body()));
+    ///
+    /// let events = cfg.source.store_of("kafka")?;
+    /// assert_eq!(events.path().invalid("brokers", "is required").to_string(),
+    ///     "stores.events.kafka.brokers: is required");
+    /// # Ok::<(), spate_core::config::ConfigError>(())
+    /// ```
+    #[must_use]
+    pub fn with_store(mut self, name: &str, store: ComponentConfig) -> PipelineConfig {
+        let store = labelled(store, section_entry(STORES, name));
+        self.stores
+            .get_or_insert_default()
+            .insert(name.to_owned(), store);
+        self.attach_stores();
+        self
+    }
+
+    /// Attach to each section that names a store the declared store of that
+    /// name, and clear the attachment of a section whose store is not
+    /// declared, which [`validate`](Self::validate) refuses.
+    pub(crate) fn attach_stores(&mut self) {
+        let shared: BTreeMap<&str, Arc<ComponentConfig>> = self
+            .stores
+            .iter()
+            .flatten()
+            .map(|(name, store)| (name.as_str(), Arc::new(store.clone())))
+            .collect();
+        for section in store_sections!(self, iter_mut, values_mut, backend_mut, &mut) {
+            let store = section
+                .store_name()
+                .and_then(|name| shared.get(name))
+                .map(Arc::clone);
+            section.attach_store(store);
+        }
+    }
+
+    /// The names the `source`, sink and `feed` sections give with `store:`,
+    /// one per section that names one.
+    pub(crate) fn named_stores(&self) -> impl Iterator<Item = &str> {
+        store_sections!(self, iter, values, backend, &).filter_map(ComponentConfig::store_name)
+    }
+
     /// The one place the field list lives, so a section added later reaches
     /// both constructors. Callers pass exactly one of `sink`/`sinks`.
     fn assemble(
@@ -656,6 +749,7 @@ impl PipelineConfig {
             sinks,
             feed: None,
             lookups: None,
+            stores: None,
         }
     }
 
@@ -723,6 +817,10 @@ impl PipelineConfig {
         for (name, table) in cfg.lookups.iter_mut().flatten() {
             table.set_section(section_entry(LOOKUPS, name));
         }
+        for (name, store) in cfg.stores.iter_mut().flatten() {
+            store.set_section(section_entry(STORES, name));
+        }
+        cfg.attach_stores();
         cfg.validate()?;
         Ok(cfg)
     }
@@ -731,9 +829,9 @@ impl PipelineConfig {
     /// programmatically built configs (tests, `spate-test`) get the same
     /// checks. `Pipeline::from_config` refuses a config built in code on
     /// every rule here except two: a `checkpoint.interval` under 100ms, and a
-    /// `feed.location` or an in-range `feed.settling_window` on a `memory`
-    /// feed, which the runtime leaves to the feed it was given. A `feed.settling_window` out of its
-    /// range gets the range text there.
+    /// `feed.location`, a `feed.store` or an in-range `feed.settling_window`
+    /// on a `memory` feed, which the runtime leaves to the feed it was given.
+    /// A `feed.settling_window` out of its range gets the range text there.
     ///
     /// # Errors
     ///
@@ -742,12 +840,14 @@ impl PipelineConfig {
     /// - [`ConfigError::Validation`] for an empty `pipeline.name`, a pipeline,
     ///   checkpoint or backpressure value out of its range, both or neither
     ///   of `sink:` and `sinks:`, an empty `sinks:` map, an empty or reserved
-    ///   sink name, an empty lookup name, a `feed.settling_window` out of its
-    ///   range, and a `feed.location` or `feed.settling_window` on a `memory`
-    ///   feed.
+    ///   sink name, an empty lookup or store name, a `feed.settling_window`
+    ///   out of its range, and a `feed.location` or `feed.settling_window` on
+    ///   a `memory` feed.
     /// - [`ConfigError::Component`] for a `chunk:` key inside a component
-    ///   body, and for a malformed `chunk`, `queue`, `batch`, `inflight`,
-    ///   `retry` or `breaker` block on any declared sink.
+    ///   body, for a malformed `chunk`, `queue`, `batch`, `inflight`, `retry`
+    ///   or `breaker` block on any declared sink, for a `store:` naming no
+    ///   declared store, for a store named on the deserializer, a lookup or a
+    ///   store, and for a `feed.store` on a `memory` feed.
     pub fn validate(&self) -> Result<(), ConfigError> {
         // The commit loop fires once `interval` has passed since the last
         // commit, so an interval below a poll cycle commits on nearly every
@@ -840,6 +940,10 @@ impl PipelineConfig {
         if self.lookup_names().any(str::is_empty) {
             return fail("lookups: a lookup name must not be empty".into());
         }
+        if self.store_names().any(str::is_empty) {
+            return fail("stores: a store name must not be empty".into());
+        }
+        self.reject_bad_store_names()?;
         self.reject_body_chunk()?;
         self.reject_bad_settling_window()?;
         // Resolve every declared sink's framework blocks now, so a malformed
@@ -847,6 +951,31 @@ impl PipelineConfig {
         // binary never installs (nothing later would resolve it).
         for (name, section) in self.sink_sections() {
             section.check(&self.sink_address(name))?;
+        }
+        Ok(())
+    }
+
+    /// Reject a `store:` naming no declared store, and one on a section that
+    /// takes none: the deserializer, a lookup or a store. Only code can set
+    /// the second, since the file refuses `store:` beside those sections'
+    /// kind keys.
+    fn reject_bad_store_names(&self) -> Result<(), ConfigError> {
+        for section in store_sections!(self, iter, values, backend, &) {
+            if let Some(name) = section.store_name()
+                && self.store_section(name).is_err()
+            {
+                return Err(section.store_error(self.no_store_named(name)));
+            }
+        }
+        let others = self
+            .deserializer
+            .iter()
+            .chain(self.lookups.iter().flat_map(BTreeMap::values))
+            .chain(self.stores.iter().flat_map(BTreeMap::values));
+        for section in others {
+            if section.store_name().is_some() {
+                return Err(section.store_error("this section takes no `store`"));
+            }
         }
         Ok(())
     }
@@ -859,7 +988,8 @@ impl PipelineConfig {
         let others = std::iter::once(&self.source)
             .chain(self.deserializer.as_ref())
             .chain(self.feed.as_ref().map(FeedSection::backend))
-            .chain(self.lookups.iter().flat_map(BTreeMap::values));
+            .chain(self.lookups.iter().flat_map(BTreeMap::values))
+            .chain(self.stores.iter().flat_map(BTreeMap::values));
         for component in others {
             if component.has_body_key("chunk") {
                 return Err(component
@@ -962,6 +1092,28 @@ impl PipelineConfig {
     /// The declared lookup names, sorted.
     pub(crate) fn lookup_names(&self) -> impl Iterator<Item = &str> {
         self.lookups
+            .iter()
+            .flat_map(BTreeMap::keys)
+            .map(String::as_str)
+    }
+
+    /// The `stores:` entry `name`.
+    pub(crate) fn store_section(&self, name: &str) -> Result<&ComponentConfig, ConfigError> {
+        self.stores
+            .as_ref()
+            .and_then(|stores| stores.get(name))
+            .ok_or_else(|| ConfigError::Validation(self.no_store_named(name)))
+    }
+
+    /// The refusal for a store name the config does not declare.
+    fn no_store_named(&self, name: &str) -> String {
+        let known: Vec<&str> = self.store_names().collect();
+        format!("no store named {name:?} (configured: {known:?})")
+    }
+
+    /// The declared store names, sorted.
+    pub(crate) fn store_names(&self) -> impl Iterator<Item = &str> {
+        self.stores
             .iter()
             .flat_map(BTreeMap::keys)
             .map(String::as_str)
@@ -1248,7 +1400,7 @@ sink: { memory: {} }
         assert!(
             err.contains(
                 "a sink section must name exactly one backend beside `queue`, `chunk`, \
-                 `batch`, `inflight`, `retry` and `breaker`; found `fake`, `batc`"
+                 `batch`, `inflight`, `retry`, `breaker` and `store`; found `fake`, `batc`"
             ),
             "{err}"
         );
@@ -1953,5 +2105,259 @@ sinks:
             err,
             "invalid configuration: no lookup named \"goe\" (configured: [\"asn\", \"geo\"])"
         );
+    }
+
+    /// Two stores, for the store tests.
+    const STORES_YAML: &str = "stores:\n  events: { kafka: { brokers: k1 } }\n  \
+                               warehouse: { clickhouse: { username: etl } }\n";
+
+    /// `store:` beside the kind key on `source`, `sink`, a `sinks:` entry
+    /// and `feed` names a `stores:` entry, which each section carries, and
+    /// sections naming one store share it. A section naming none has none.
+    #[test]
+    fn a_store_beside_the_kind_key_resolves_on_each_section() {
+        let single = PipelineConfig::from_str(&format!(
+            "pipeline: {{ name: demo }}\n{STORES_YAML}\
+             source: {{ store: events, kafka: {{ topic: t }} }}\n\
+             sink: {{ store: warehouse, clickhouse: {{ table: t }} }}\n\
+             feed: {{ store: events, kafka: {{}} }}\n"
+        ))
+        .expect("loads");
+        let multi = PipelineConfig::from_str(&format!(
+            "pipeline: {{ name: demo }}\n{STORES_YAML}\
+             source: {{ memory: {{}} }}\n\
+             sinks:\n  eu: {{ store: warehouse, clickhouse: {{}} }}\n  us: {{ memory: {{}} }}\n"
+        ))
+        .expect("loads");
+        let feed = single.feed.as_ref().expect("feed").backend();
+        let sink = single.sink_config("default").expect("sink");
+        for (section, kind) in [
+            (&single.source, "kafka"),
+            (feed, "kafka"),
+            (sink, "clickhouse"),
+            (multi.sink_config("eu").expect("eu"), "clickhouse"),
+        ] {
+            let store = section.store().expect("a store is attached");
+            assert_eq!(store.component_type(), kind);
+            assert!(std::ptr::eq(store, section.store_of(kind).expect("kind")));
+        }
+        assert_eq!(
+            single.source.store().expect("store").path(),
+            SectionPath::at("stores.events.kafka")
+        );
+        assert_eq!(
+            single.source.store(),
+            feed.store(),
+            "one store, two sections"
+        );
+        assert_eq!(multi.source.store(), None);
+        assert_eq!(multi.sink_config("us").expect("us").store(), None);
+        assert_eq!(
+            single.named_stores().collect::<Vec<_>>(),
+            ["events", "warehouse", "events"]
+        );
+    }
+
+    /// A null `store:` names no store, a non-string one fails to parse, and
+    /// an empty one names no declared store.
+    #[test]
+    fn a_null_number_or_empty_store_name() {
+        let load = |store: &str| {
+            let yaml = format!("{MINIMAL}{STORES_YAML}").replace(
+                "source: { memory: {} }",
+                &format!("source: {{ store: {store}, memory: {{}} }}"),
+            );
+            PipelineConfig::from_str(&yaml)
+        };
+        let cfg = load("null").expect("a null store loads");
+        assert_eq!(cfg.source.store_name(), None);
+
+        let err = load("7").expect_err("a number is not a name");
+        assert!(
+            matches!(&err, ConfigError::Parse { path, .. } if path == "source"),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("store: "), "{err}");
+
+        let err = load("\"\"").expect_err("an empty name names no store");
+        assert_eq!(
+            err.to_string(),
+            "source.store: no store named \"\" (configured: [\"events\", \"warehouse\"])"
+        );
+    }
+
+    /// A `store:` naming no declared store fails at that section's `store`
+    /// key, listing the declared stores, on every section that takes one.
+    #[test]
+    fn an_undeclared_store_fails_at_the_section_store_key() {
+        for (sections, at) in [
+            (
+                "source: { store: event, memory: {} }\nsink: { memory: {} }\n",
+                "source",
+            ),
+            (
+                "source: { memory: {} }\nsink: { store: event, memory: {} }\n",
+                "sink",
+            ),
+            (
+                "source: { memory: {} }\nsinks: { eu: { store: event, memory: {} } }\n",
+                "sinks.eu",
+            ),
+            (
+                "source: { memory: {} }\nsink: { memory: {} }\nfeed: { store: event, queue: {} }\n",
+                "feed",
+            ),
+        ] {
+            let err = PipelineConfig::from_str(&format!(
+                "pipeline: {{ name: demo }}\n{STORES_YAML}{sections}"
+            ))
+            .expect_err(at);
+            assert!(
+                matches!(&err, ConfigError::Component { context, .. } if *context == format!("{at}.store")),
+                "{at}: {err:?}"
+            );
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "{at}.store: no store named \"event\" (configured: [\"events\", \"warehouse\"])"
+                )
+            );
+        }
+    }
+
+    /// An empty store name is refused at load.
+    #[test]
+    fn an_empty_store_name_is_refused() {
+        let err =
+            PipelineConfig::from_str(&format!("{MINIMAL}stores: {{ \"\": {{ kafka: {{}} }} }}\n"))
+                .expect_err("an empty name");
+        assert_eq!(
+            err.to_string(),
+            "invalid configuration: stores: a store name must not be empty"
+        );
+    }
+
+    /// A `chunk:` key inside a store's body is refused at its path.
+    #[test]
+    fn a_chunk_inside_a_store_body_is_refused() {
+        let err = PipelineConfig::from_str(&format!(
+            "{MINIMAL}stores: {{ events: {{ kafka: {{ chunk: {{ target_bytes: 1KiB }} }} }} }}\n"
+        ))
+        .expect_err("chunk in a store");
+        assert!(
+            matches!(&err, ConfigError::Component { context, .. } if context == "stores.events.kafka.chunk"),
+            "{err:?}"
+        );
+    }
+
+    /// A config naming a store in code reads the same as the file that names
+    /// it, store attached.
+    #[test]
+    fn with_store_matches_the_yaml_form() {
+        let body = || YamlValue::Mapping(Default::default());
+        let yaml = "
+pipeline: { name: demo }
+stores: { events: { kafka: {} } }
+source: { store: events, memory: {} }
+sink: { memory: {} }
+";
+        let built = PipelineConfig::new(
+            PipelineSection::new("demo"),
+            ComponentConfig::new("memory", body()).with_store_name("events"),
+            ComponentConfig::new("memory", body()),
+        )
+        .with_store("events", ComponentConfig::new("kafka", body()));
+        let loaded = PipelineConfig::from_str(yaml).unwrap();
+        assert!(built.source.store().is_some());
+        assert_eq!(built, loaded);
+    }
+
+    /// A second `with_store` under one name replaces the store each section
+    /// naming it sees.
+    #[test]
+    fn a_replaced_store_reaches_every_section() {
+        let body = || YamlValue::Mapping(Default::default());
+        let cfg = PipelineConfig::new(
+            PipelineSection::new("demo"),
+            ComponentConfig::new("memory", body()).with_store_name("events"),
+            ComponentConfig::new("memory", body()).with_store_name("events"),
+        )
+        .with_store("events", ComponentConfig::new("kafka", body()))
+        .with_store("events", ComponentConfig::new("redpanda", body()));
+        let sink = cfg.sink_config("default").expect("sink");
+        for section in [&cfg.source, sink] {
+            assert_eq!(
+                section.store().map(ComponentConfig::component_type),
+                Some("redpanda")
+            );
+        }
+    }
+
+    /// A section whose store name stops matching a declared store loses the
+    /// store attached for the old name.
+    #[test]
+    fn a_stale_store_is_detached() {
+        let mut cfg = PipelineConfig::from_str(&format!(
+            "pipeline: {{ name: demo }}\n{STORES_YAML}\
+             source: {{ store: events, memory: {{}} }}\nsink: {{ memory: {{}} }}\n"
+        ))
+        .expect("loads");
+        assert!(cfg.source.store().is_some());
+        cfg.source = cfg.source.clone().with_store_name("gone");
+        cfg.attach_stores();
+        assert_eq!(cfg.source.store(), None);
+    }
+
+    /// A store named in code on a section that takes none is refused at
+    /// that section's `store` key. The file cannot name one there.
+    #[test]
+    fn a_store_on_a_section_that_takes_none_is_refused() {
+        let body = || YamlValue::Mapping(Default::default());
+        let base = || {
+            PipelineConfig::new(
+                PipelineSection::new("demo"),
+                ComponentConfig::new("memory", body()),
+                ComponentConfig::new("memory", body()),
+            )
+            .with_store("events", ComponentConfig::new("kafka", body()))
+        };
+        let named = || ComponentConfig::new("json", body()).with_store_name("events");
+        for (cfg, at) in [
+            (base().with_deserializer(named()), "deserializer.store"),
+            (base().with_lookup("geo", named()), "lookups.geo.store"),
+            (base().with_store("other", named()), "stores.other.store"),
+        ] {
+            let err = cfg.validate().expect_err(at);
+            assert_eq!(
+                err.to_string(),
+                format!("{at}: this section takes no `store`")
+            );
+        }
+
+        for yaml in [
+            format!("{MINIMAL}deserializer: {{ store: events, json: {{}} }}\n"),
+            format!("{MINIMAL}lookups: {{ geo: {{ store: events, ip: {{}} }} }}\n"),
+            format!("{MINIMAL}stores: {{ events: {{ store: other, kafka: {{}} }} }}\n"),
+        ] {
+            let err = PipelineConfig::from_str(&yaml).expect_err(&yaml);
+            assert!(err.to_string().contains("found 2 keys"), "{yaml}: {err}");
+        }
+    }
+
+    /// `Debug` on a config with stores, and on a section with a store
+    /// attached, prints no store value.
+    #[test]
+    fn debug_never_prints_a_store_value() {
+        let cfg = PipelineConfig::from_str(
+            "pipeline: { name: demo }\n\
+             stores: { events: { kafka: { rdkafka: { sasl.password: hunter2 } } } }\n\
+             source: { store: events, kafka: {} }\n\
+             sink: { memory: {} }\n",
+        )
+        .unwrap();
+        for printed in [format!("{cfg:?}"), format!("{:?}", cfg.source)] {
+            assert!(!printed.contains("hunter2"), "{printed}");
+            assert!(printed.contains("sasl.password"), "{printed}");
+        }
     }
 }

@@ -12,13 +12,16 @@ how connector sections reach their factories, see
 One YAML file configures one process. The framework owns the typed sections
 `pipeline`, `admin`, `checkpoint`, `backpressure` and `metrics`, validated
 strictly (`deny_unknown_fields` at every level, so typos fail at startup with
-the offending YAML path). The `source` and `deserializer` sections are
-single-key mappings selecting a component type. A `sink` section holds one key
-selecting the component and the framework's [sink keys](#sink-section) beside
-it. Each component body is opaque to the framework and deserialized by the
-component's own factory. The optional [`feed`](#feed) section names the work
-feed a feed-reading source reads. The optional [`lookups`](#lookups) section
-declares lookup tables by name, each built by the code that claims it.
+the offending YAML path). The `source` and `deserializer` sections each hold
+one key selecting a component type, and `source` may also name a
+[store](#stores) beside that key. A `sink` section holds one key selecting the
+component and the framework's [sink keys](#sink-section) beside it. Each
+component body is opaque to the framework and deserialized by the component's
+own factory. The optional [`feed`](#feed) section names the work feed a
+feed-reading source reads. The optional [`lookups`](#lookups) section declares
+lookup tables by name, each built by the code that claims it. The optional
+[`stores`](#stores) section declares named connections, which the `source`,
+sink and `feed` sections name with `store:`.
 
 ```yaml
 pipeline: { name: orders, threads: 4, io_threads: 2 }
@@ -133,6 +136,7 @@ every sink, whatever the component:
 | `queue` | The chunk queue in front of each shard worker | [Shard queue](#queue) |
 | `chunk` | How the chain terminal seals chunks for the workers | [Chunk handoff](#chunk) |
 | `batch`, `inflight`, `retry`, `breaker` | The sink's worker pool | [Sink pool](#sink-pool) |
+| `store` | The connection the sink's component reads | [`stores:`](#stores) |
 
 ```yaml
 sinks:
@@ -153,12 +157,13 @@ its own path such as `sinks.orders.queue.max_bytes`. The pool bounds run when
 the pipeline installs the sink, because they apply to the pool after the
 connector's base is overlaid.
 
-Each key can instead be set in code, per sink, through `SinkOptions`
-(`with_queue`, `with_chunk`, `with_batch`, `with_inflight`, `with_retry`,
-`with_breaker`) passed to `Pipeline::sink_with`. A key set both in the file
-and in code on one sink is a startup error, since each is declared in exactly
-one place. A key declared on a sink the program never installs is logged as a
-warning at startup, since nothing reads it.
+Each key but `store` can instead be set in code, per sink, through
+`SinkOptions` (`with_queue`, `with_chunk`, `with_batch`, `with_inflight`,
+`with_retry`, `with_breaker`) passed to `Pipeline::sink_with`. Code names a
+store on the sink's component with `ComponentConfig::with_store_name`. A key
+set both in the file and in code on one sink is a startup error, since each is
+declared in exactly one place. A key declared on a sink the program never
+installs is logged as a warning at startup, since nothing reads it.
 
 ## Sink pool (`batch` / `inflight` / `retry` / `breaker`) {#sink-pool}
 
@@ -286,8 +291,10 @@ figures.
 
 Each holds one key that selects the component, and the body belongs to it. A
 sink section also holds the framework's [sink keys](#sink-section) beside that
-key. The framework requires exactly one `source`, exactly one of
-`sink` **or** `sinks`, and treats `deserializer` as optional.
+key. `source` and a sink section may name a [store](#stores) with `store:`
+beside the component key, and `deserializer` takes none. The framework
+requires exactly one `source`, exactly one of `sink` **or** `sinks`, and treats
+`deserializer` as optional.
 
 | Section | Required | Body documented in |
 |---|---|---|
@@ -329,13 +336,15 @@ body holds that backend's own keys. `units_held` applies whatever the backend;
 [Kafka feed](../04-connectors/feeds/kafka/README.mdx), and a backend that cannot
 honor it refuses it; a source that re-enqueues units caps them at it, and its
 page says so. `location` names a job location for a source that reads one, and
-`settling_window` times the end of a job that names one; the in-process feed
-refuses both. Set on a source that reads no feed, the section fails startup. The
+`settling_window` times the end of a job that names one. `store` names the
+[store](#stores) the backend connects with. The in-process feed refuses all
+three. Set on a source that reads no feed, the section fails startup. The
 common keys and the backend count are checked when the file loads, and so are a
-`location` or a `settling_window` beside `memory` and a `settling_window` out of
-range. When code passes the feed, the runtime refuses a `settling_window` out of
-range itself and asks the feed to check the section, so a passed `MemoryFeed`
-refuses a `location` or a `settling_window`. The `memory`
+`location`, a `settling_window` or a `store` beside `memory`, and a
+`settling_window` out of range. When code passes the feed, the runtime refuses
+a `settling_window` out of range itself and asks the feed to check the section,
+so a passed `MemoryFeed` refuses a `location`, a `settling_window` or a
+`store`. The `memory`
 body is checked when the pipeline starts, before the source opens, unless code
 passes a feed to `Pipeline::with_feed` or `Pipeline::with_seeded_feed`.
 
@@ -351,6 +360,7 @@ The block is rendered from
 | `units_held` | integer | `none` | How many units the source holds and reads at once. A source that reads one unit in parts can count each part in progress against it, and its page says so. Unset, the source's own default applies, and its page states the figure. At least 1. |
 | `attempt_cap` | integer | `10` | The delivery on which the in-process feed moves a failed unit to its dead-letter list, and the [Kafka feed](../04-connectors/feeds/kafka/README.mdx) moves it to its dead-letter destination. That feed also moves a unit whose recorded deliveries have reached the cap, without delivering it again. A backend that cannot honor the key refuses it. A source that re-enqueues units caps their re-enqueues at it, and its page says so. At least 1. |
 | `location` | string | `none` | A [job location](glossary.mdx#job-location), an object-store prefix, for a source that reads one. A job on a durable feed that names one is bounded, and one that names none is continuous. That source's page says what the prefix holds. The in-process feed refuses it. |
+| `store` | string | `none` | The name of the [store](#stores) the backend connects with. The in-process feed refuses it. |
 | `settling_window` | duration | `5m` | The [settling window](glossary.mdx#settling-window) of a bounded job: how long a worker waits for its lister's job fingerprint at startup, and how long the feed must read empty between two reads of the lister's end marker before the job [ends](../02-concepts/09-work-feed.mdx#how-a-bounded-job-ends). From `20s` to `1day`; a backend whose counts settle more slowly refuses a shorter one, and its page says so. Refused on the in-process feed, which ends a job with no window, and by a source on a durable feed with no `location`. |
 
 The runtime builds the in-process feed itself from `memory`. Any other backend
@@ -384,5 +394,38 @@ lookups:
 |---|---|
 | Claim | `Pipeline::claim_lookup("geo")` returns the entry's section. A second claim of the same name fails with `BuildError::DuplicateLookup`, so each table is built once. |
 | Unclaimed entry | The pipeline refuses to start, with an error at `lookups.<name>`, because a table the file declares and no code builds would never load. |
+| Names | The empty string is rejected at load. |
+| Body | Exactly one key naming the kind. A `chunk` key inside the body is rejected at load. |
+
+## `stores:` {#stores}
+
+Optional. A `name -> section` map of stores. A store holds where a system is
+and who Spate is when it reaches it: endpoints, credentials, TLS settings and a
+region. What a component reads or writes stays in the component's own body.
+Each entry holds one key that names the store kind, and its body belongs to
+the connector that reads the store. A connector that reads a store says which
+kind on its page.
+
+The `source`, a sink section and `feed` name a store with `store:` beside their
+component key:
+
+```yaml
+stores:
+  warehouse:
+    db: { ... }     # connection settings, read by the connector that names the store
+sink:
+  store: warehouse
+  db: { ... }       # what this sink writes
+```
+
+| Rule | Behavior |
+|---|---|
+| Naming | `store: <name>` sits beside the component key of `source`, `sink`, a `sinks:` entry or `feed`. `deserializer`, a `lookups:` entry and a `stores:` entry take none. |
+| Sharing | Several sections may name one store. |
+| Kind | A connector that reads a store refuses one of another kind, with an error at `<section>.store`. |
+| Claim | Code that reads a store from a place the framework does not read, such as a lookup table's source, claims it by name with `Pipeline::claim_store`. One store may be claimed any number of times. |
+| Undeclared name | Rejected at load, with an error at `<section>.store` that lists the declared stores. |
+| Unused store | The pipeline refuses to start, with an error at `stores.<name>`, when no section names the store and no code claimed it. |
+| No connection | A component that reaches no remote system, such as the in-process feed, refuses `store:` at `<section>.store`. |
 | Names | The empty string is rejected at load. |
 | Body | Exactly one key naming the kind. A `chunk` key inside the body is rejected at load. |

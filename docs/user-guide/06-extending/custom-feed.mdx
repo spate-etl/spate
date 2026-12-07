@@ -47,7 +47,8 @@ backends show the two common cases:
   than its counts take to settle. The
   [SQS feed](../04-connectors/feeds/sqs/README.mdx) refuses both.
 - The in-process feed refuses `location`, because it keeps no state outside
-  the process. It refuses `settling_window` too, because its counts are exact
+  the process. It refuses `settling_window` too, because its counts are exact.
+  It refuses `store`, because it connects to nothing
   ([`spate-core/src/feed/memory.rs`](repo:crates/spate-core/src/feed/memory.rs)).
 
 `DirFeed` reads none of `units_held`, `location` and `settling_window`, which

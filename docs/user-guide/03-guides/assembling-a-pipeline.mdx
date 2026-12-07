@@ -229,7 +229,9 @@ Skipping a step is caught here: `BuildError::MissingSink` /
 `BuildError::MissingChains`.
 
 A `lookups:` entry that no code claimed with `Pipeline::claim_lookup` is
-caught here too, as a `BuildError::Config` at `lookups.<name>`.
+caught here too, as a `BuildError::Config` at `lookups.<name>`. So is a
+`stores:` entry that no section names with `store:` and no code claimed with
+`Pipeline::claim_store`, at `stores.<name>`.
 
 ## Step 7: the `ExitReport`
 

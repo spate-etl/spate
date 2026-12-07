@@ -21,6 +21,20 @@ A test, an example, or a build that sends no request calls the library's
 constructor under an `#[expect(clippy::disallowed_methods)]` whose reason says
 why.
 
+## Read the connection from a store
+
+Read where the service is and who the pipeline is when it reaches it from the
+section's [store](../07-reference/configuration.mdx#stores). Call
+`ComponentConfig::store_of` with your store kind on the section your
+constructor receives. It returns the store's section, whose body you decode
+like a component body, and it refuses a section that names no store or a store
+of another kind, with an error at `<section>.store`. Keep what the component
+reads or writes in the component's own body.
+
+A component that connects to nothing, such as a generator, calls
+`ComponentConfig::refuse_store` instead. A store named beside it then fails at
+load and is never silently ignored.
+
 ## Layer the settings
 
 Settings come in three layers, each taking precedence over the one before:

@@ -10,13 +10,16 @@ use std::time::Duration;
 /// The pipeline's `feed:` section, handed to the source through
 /// [`Source::configure_feed`](crate::source::Source::configure_feed).
 ///
-/// One key names the backend, with the same single-key shape as `source:`;
-/// its body holds the backend's own keys and is decoded by the backend.
+/// One key names the backend, as in `source:`; its body holds the backend's
+/// own keys and is decoded by the backend.
 /// `units_held` applies whatever the backend; `attempt_cap` applies to the
 /// in-process and Kafka feeds, and a backend that cannot honor it refuses
 /// it; a source that re-enqueues units caps them at it. `location` names a job location for a source that reads one, and
 /// `settling_window` is the settling window of a source that ends a job
-/// with a location; the in-process feed refuses both.
+/// with a location. `store` names the `stores:` entry the backend connects
+/// with, which it reads through
+/// [`ComponentConfig::store_of`](super::ComponentConfig::store_of). The
+/// in-process feed refuses `location`, `settling_window` and `store`.
 ///
 /// ```yaml
 /// feed:
@@ -115,6 +118,10 @@ impl FeedSection {
         &self.backend
     }
 
+    pub(super) fn backend_mut(&mut self) -> &mut ComponentConfig {
+        &mut self.backend
+    }
+
     /// The section's `settling_window`, or
     /// [`DEFAULT_SETTLING_WINDOW`](crate::feed::DEFAULT_SETTLING_WINDOW) when
     /// it sets none.
@@ -193,11 +200,17 @@ impl<'de> Deserialize<'de> for FeedSection {
     {
         use serde::de::Error as _;
         let keys = serde_yaml::Mapping::deserialize(deserializer)?;
-        let ([units_held, attempt_cap, location, settling_window], mut backend) =
-            super::component::split_backend::<D::Error, 4>(
+        let ([units_held, attempt_cap, location, settling_window, store], backend) =
+            super::component::split_backend::<D::Error, 5>(
                 keys,
                 "`feed:`",
-                ["units_held", "attempt_cap", "location", "settling_window"],
+                [
+                    "units_held",
+                    "attempt_cap",
+                    "location",
+                    "settling_window",
+                    "store",
+                ],
                 "`memory: {}`",
             )?;
         let units_held = units_held
@@ -229,6 +242,7 @@ impl<'de> Deserialize<'de> for FeedSection {
             })
             .transpose()?
             .flatten();
+        let mut backend = backend.named_by(store)?;
         backend.set_section("feed");
         Ok(FeedSection {
             backend,

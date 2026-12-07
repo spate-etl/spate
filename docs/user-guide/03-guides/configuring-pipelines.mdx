@@ -75,11 +75,14 @@ These top-level sections belong to the framework:
 - **`metrics`** — exporter selection and observability knobs: `exporter`,
   `per_partition_detail`, `e2e_basis`.
 - **`feed`** — the work feed a feed-reading source reads: one backend key,
-  plus `units_held`, `attempt_cap`, `location` and `settling_window`
+  plus `units_held`, `attempt_cap`, `location`, `settling_window` and `store`
   ([reference](../07-reference/configuration.mdx#feed)).
 - **`lookups`** — lookup tables by name: one key naming the table kind per
   entry, each claimed by the code that builds the table
   ([reference](../07-reference/configuration.mdx#lookups)).
+- **`stores`** — connections by name: one key naming the store kind per entry,
+  each named by a section with `store:`
+  ([reference](../07-reference/configuration.mdx#stores)).
 
 Only `pipeline`, `source`, and `sink` are required; every other section and
 field has a documented default (`deserializer` is optional entirely, since
@@ -115,10 +118,10 @@ like `p@ss #1` cannot turn into a YAML comment.
 
 ## Opaque connector sections
 
-`source` and `deserializer` are **single-key mappings**: the one key selects
-the component type, and the body under it belongs entirely to that component.
-A `sink` section holds the same key, and the framework's sink keys sit beside
-it (below):
+`source` and `deserializer` each hold **one key** that selects the component
+type, and the body under it belongs entirely to that component. `source` may
+also [name a store](#stores) beside that key. A `sink` section holds the same
+key, and the framework's sink keys sit beside it (below):
 
 ```yaml
 source:
@@ -139,6 +142,34 @@ single-key shape lets every typed struct keep `deny_unknown_fields`.
 A `chunk` key inside any body is refused at load, so a connector schema must
 not declare its own `chunk` field
 ([reference](../07-reference/configuration.mdx#chunk)).
+
+## Name a store for a connection {#stores}
+
+Put a system's connection settings in a `stores:` entry, and name the entry
+with `store:` beside the component key of each section that connects to that
+system. The `source`, a sink section and `feed` take `store:`. A store holds
+where the system is and who the pipeline is when it reaches it: endpoints,
+credentials, TLS settings and a region. What the component reads or writes
+stays in its own body.
+
+```yaml
+stores:
+  warehouse:
+    db: { ... }     # connection settings
+sink:
+  store: warehouse
+  db: { ... }       # what this sink writes
+```
+
+The connector reads the store with `ComponentConfig::store_of`, and refuses a
+store of another kind. Several sections may name one store. Code that reads a
+store from a place the framework does not read, such as a lookup table's
+source, claims it with `Pipeline::claim_store`.
+
+A store that no section names and no code claims fails startup, with an error
+at `stores.<name>`. A `store:` naming no declared store fails at load, at that
+section's `store` key
+([reference](../07-reference/configuration.mdx#stores)).
 
 ## Sink keys beside the component key {#sink-keys}
 
@@ -215,13 +246,15 @@ default. `PipelineConfig::new(pipeline, source, sink)` takes the sections every
 pipeline needs, and `PipelineConfig::new_multi_sink` takes a `sinks:` map in
 place of the single sink. The optional sections start from `default()`, a
 component body comes from `ComponentConfig::new`, and a deserializer comes from
-`with_deserializer` on the config the constructor returned.
+`with_deserializer` on the config the constructor returned. A store comes from
+`with_store`, and a component names it with `ComponentConfig::with_store_name`
+before it goes into the constructor.
 
 `Pipeline::from_config` refuses a config built in code on the rules the
 loader applies, with the same message, except two. A `checkpoint.interval`
-under 100ms runs. A `feed.location` beside `memory`, or a
+under 100ms runs. A `feed.location` or a `feed.store` beside `memory`, or a
 `feed.settling_window` within its range, is left to the feed passed to
-`Pipeline::with_feed`; the in-process `MemoryFeed` refuses both. A
+`Pipeline::with_feed`; the in-process `MemoryFeed` refuses all three. A
 `feed.settling_window` out of its range gets the range message.
 `PipelineConfig::validate` applies every rule, those two included.
 

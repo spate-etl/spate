@@ -198,11 +198,10 @@ impl Default for CsvDeserializerConfig {
 pub struct TsvDeserializerConfig {
     /// The byte between fields. ASCII, and not a backslash, CR or LF.
     pub delimiter: char,
-    /// A backslash starts an escape, as ClickHouse's `TabSeparated` writes
-    /// them. With `false` every byte is data, as in `TabSeparatedRaw`.
+    /// A backslash starts an escape. With `false` every byte is data.
     pub escapes: bool,
-    /// A backslash before a line feed keeps the line feed in the field, as
-    /// MySQL writes it. With `false` such a line feed ends the record.
+    /// A backslash before a line feed keeps the line feed in the field. With
+    /// `false` such a line feed ends the record.
     /// Needs `escapes`.
     pub escaped_newlines: bool,
     /// The first record is a header and is not data.

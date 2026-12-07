@@ -9,9 +9,7 @@ decodes delimited text carried by a source into records, either serde types or
 untyped `CsvRow` records. Two deserializer sections share the crate:
 `deserializer: { csv: ... }` for comma-separated values with quoting, and
 `deserializer: { tsv: ... }` for tab-separated values with backslash escapes.
-Field rules follow ClickHouse's `CSV` and `TabSeparated` formats, and
-[ClickHouse defaults](#clickhouse-defaults) lists where a default differs. The
-framing rules are recorded in
+The framing rules are recorded in
 [ADR-0123](../../../../adr/0123-csv-tsv-framing-rules.md).
 
 Construct it from the pipeline's opaque section with
@@ -86,8 +84,8 @@ deserializer:
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `delimiter` | char | `\t` | The field delimiter: one ASCII character other than CR, LF and a backslash. |
-| `escapes` | bool | `true` | Read backslash escapes, as ClickHouse's `TabSeparated`. With `false` every byte is data, as `TabSeparatedRaw`. See [TSV escapes](#tsv-escapes). |
-| `escaped_newlines` | bool | `false` | A backslash before a line feed puts the line feed in the field, as a MySQL dump writes it. With `false` the line feed ends the record. Needs `escapes: true`. |
+| `escapes` | bool | `true` | Read backslash escapes. With `false` every byte is data. See [TSV escapes](#tsv-escapes). |
+| `escaped_newlines` | bool | `false` | A backslash before a line feed puts the line feed in the field. With `false` the line feed ends the record. Needs `escapes: true`. |
 | `header`, `columns`, `null_marker`, `ragged`, `on_error` | | as CSV | As in the CSV table. |
 | `empty_as` | string | `empty_string` | As in the CSV table, with the TSV default. |
 
@@ -183,7 +181,7 @@ type, so a `#[serde(default = "...")]` function is not called. A record that
 ### TSV escapes
 
 With `escapes: true` a backslash takes the next byte, so a backslash before a
-tab is data and never a delimiter. The escapes decode as ClickHouse reads them:
+tab is data and never a delimiter. The escapes decode as follows:
 
 | Escape | Decodes to |
 |---|---|
@@ -232,8 +230,9 @@ a line feed is cut in two. The first half has no closing quote and the second
 has a bare quote, so both are bad records, counted and skipped under the
 defaults. With `lazy_quotes: true` the second half decodes as a wrong record.
 With TSV's `escaped_newlines: false`, the line before a backslash-LF is a bad
-record, and the line after it decodes as a record of its own; set
-`escaped_newlines: true` for a MySQL dump.
+record, and the line after it decodes as a record of its own. Set
+`escaped_newlines: true` for data written with a backslash before each line
+feed inside a field.
 
 ## Error handling
 
@@ -264,24 +263,6 @@ from the record. The `WARN` line carries the payload's `partition` and
 error names the column, counted from 0, and the kind of failure. Under
 `Document` a failure reason also names the record's index. The `WARN` line is
 rate-limited to five lines in ten seconds; the counter counts every drop.
-
-## ClickHouse defaults
-
-The field rules follow ClickHouse 26.8's `CSV` and `TabSeparated`. These
-defaults differ from ClickHouse's, and each has a setting that restores
-ClickHouse's behaviour:
-
-| This format | ClickHouse 26.8 | To match |
-|---|---|---|
-| An unquoted empty field or `\N` into a field that is not an `Option` is a bad record | the column's default (`input_format_csv_empty_as_default`, `input_format_null_as_default`) | `empty_as: default` |
-| `trim: false` | trims spaces and tabs around unquoted CSV fields (`input_format_csv_trim_whitespaces`) | `trim: true` |
-| `lazy_quotes: false`: a quote inside an unquoted field is a bad record | data | `lazy_quotes: true` |
-| TSV `escaped_newlines: false` | a backslash before a line feed puts it in the field | `escaped_newlines: true` |
-| TSV accepts CRLF | refuses a CR before the line feed (`input_format_tsv_crlf_end_of_line`) | none: ClickHouse's TSV writer emits no CR |
-| A byte-order mark is skipped at the start of every record | at the start of the stream only | none |
-
-A quoted `""` into a numeric field is a bad record here; this page states that
-rule and does not claim it matches ClickHouse.
 
 ## Metrics
 

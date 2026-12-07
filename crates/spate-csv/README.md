@@ -4,8 +4,7 @@ The CSV and TSV format (`spate-csv`, feature `csv` on the `spate` facade)
 decodes delimited text from a source into records, either your own serde types
 or untyped `CsvRow` records. One payload is one record, or many under
 `CsvFraming::Document`. The crate also builds framers that cut an object into
-records for a streaming source. Field rules follow ClickHouse's `CSV` and
-`TabSeparated` formats.
+records for a streaming source.
 
 ## Enable
 
@@ -70,8 +69,6 @@ nothing from the record.
   `quoted_newlines: true` the S3 source cannot cut an object into byte ranges.
 - **Binding by name under a framer needs `columns`.** A framer takes the header
   and passes no names on.
-- **Six defaults differ from ClickHouse 26.8.** The CSV and TSV page lists each
-  with the setting that matches ClickHouse.
 
 ## Metrics
 
@@ -82,6 +79,6 @@ and `spate_tsv_deser_records_dropped_total` count dropped records by `reason`:
 ## Related
 
 - [CSV and TSV page](https://spate.kainth.dev/docs/user-guide/connectors/formats/csv)
-  — every key, the field rules and the ClickHouse defaults.
+  — every key and the field rules.
 - [S3 source](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3) —
   takes this crate's framers to cut objects into records.

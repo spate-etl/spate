@@ -67,7 +67,7 @@ pub(crate) fn csv_unescape(bytes: &[u8], quote: Option<u8>, escape: Option<u8>, 
     }
 }
 
-/// Undo a TSV field's backslash escapes, as ClickHouse reads them.
+/// Undo a TSV field's backslash escapes.
 ///
 /// `\a \b \e \f \n \r \t \v \0` and `\xHH` decode to their byte. `\N`
 /// decodes to nothing. Before `\ ' " ` / =` or a control byte the backslash
@@ -226,9 +226,9 @@ mod tests {
         tsv_unescape(bytes, &mut out).map(|()| out)
     }
 
-    /// Each entry of ClickHouse's escape table decodes to its byte.
+    /// Each named escape decodes to its byte.
     #[test]
-    fn tsv_escapes_decode_as_clickhouse_reads_them() {
+    fn tsv_escapes_decode_to_their_bytes() {
         let cases: &[(&[u8], &[u8])] = &[
             (b"\\a", b"\x07"),
             (b"\\b", b"\x08"),

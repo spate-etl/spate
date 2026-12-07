@@ -756,7 +756,7 @@ mod tests {
         assert_eq!(rows[0].names(), None);
     }
 
-    /// TSV decodes ClickHouse's escapes, `\N` and empty text by default.
+    /// TSV decodes its escapes, `\N` and empty text by default.
     #[test]
     fn tsv_decodes_escapes_null_and_empty_text() {
         let mut d = TsvDeserializerBuilder::new(TsvDeserializerConfig::default())

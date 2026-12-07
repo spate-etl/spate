@@ -1,6 +1,6 @@
 [package]
 name = "spate-csv"
-description = "CSV and TSV for the Spate framework: stream framers, and deserializers into serde types or untyped rows, with ClickHouse's field rules. Applications should depend on the `spate` facade crate with the `csv` feature."
+description = "CSV and TSV for the Spate framework: stream framers, and deserializers into serde types or untyped rows. Applications should depend on the `spate` facade crate with the `csv` feature."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -2,9 +2,8 @@
 //!
 //! Two deserializer sections, `csv:` and `tsv:`, decode the records a source
 //! carries into your own serde types ([`CsvSerdeDeserializer`]) or untyped
-//! [`CsvRow`] records ([`CsvRowDeserializer`]). Field rules follow
-//! ClickHouse's `CSV` and `TabSeparated` formats, and the CSV and TSV
-//! connector guide lists where a default differs.
+//! [`CsvRow`] records ([`CsvRowDeserializer`]). The CSV and TSV connector
+//! guide states the field rules.
 //!
 //! Two framings, set with [`CsvDeserializerBuilder::with_framing`] or
 //! [`TsvDeserializerBuilder::with_framing`], map onto the framework's

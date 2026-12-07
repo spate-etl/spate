@@ -26,8 +26,8 @@ have to settle which bytes are records and when a framer may declare `\n`.
   and a byte-order mark take no index; the byte-order mark is skipped at every
   record start; `\n` is declared only when every line feed ends a record and
   there is no header
-- Strip the byte-order mark at the stream's start only, as ClickHouse and
-  `csv-core` do, and never declare a resync byte for CSV or TSV
+- Strip the byte-order mark at the stream's start only, and never declare a
+  resync byte for CSV or TSV
 - Give a blank line an index, as an empty record
 
 ## Decision outcome
@@ -49,8 +49,8 @@ The rules:
   false` or `quote: none`, and for TSV with `escaped_newlines: false`, each
   with `header: false`. It declares none otherwise.
 
-The field rules, and the defaults that differ from ClickHouse 26.8, are on the
-[CSV and TSV page](../user-guide/04-connectors/formats/csv/README.mdx#clickhouse-defaults).
+The field rules are on the
+[CSV and TSV page](../user-guide/04-connectors/formats/csv/README.mdx#field-rules).
 
 ### Consequences
 
@@ -60,7 +60,8 @@ The field rules, and the defaults that differ from ClickHouse 26.8, are on the
 - Good, because a blank line or a stray byte-order mark between records moves
   no later record's index.
 - Bad, because an unquoted first field that starts with U+FEFF loses it on
-  every record, where ClickHouse keeps it after the stream's first record.
+  every record, where a reader that strips it at the stream's start keeps it
+  on every record after the first.
 - Bad, because under the default `quoted_newlines: true` no CSV object splits,
   and with it off a quoted line feed cuts a record in two bad records.
 - Bad, because the rules are pinned: changing one moves record indexes and

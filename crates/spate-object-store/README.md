@@ -25,10 +25,19 @@ feed, from the `sqs` or `kafka` feature. The in-process feed needs no feature.
 ## Configuration
 
 The source reads the pipeline's `source: { s3: ... }` section. Only `url` is
-required, and an unknown key is rejected. Its work arrives through the
-pipeline's `feed:` section, beside it.
+required, and an unknown key is rejected. Its connection comes from the `s3`
+store the section names with `store:`, an entry of the pipeline's `stores:`
+section. Its work arrives through the pipeline's `feed:` section.
 
 ```yaml
+stores:
+  exports:
+    s3:
+      object_store:            # object_store options; empty by default
+        region: eu-west-2
+      tls:
+        root_ca: /etc/spate/ca.pem  # trusted beside the system store; unset by default
+
 source:
   s3:
     url: "s3://my-bucket/exports/2026-07/"  # required
@@ -36,10 +45,7 @@ source:
     split_target_bytes: 64MiB  # unit size target; at least 1MiB
     prefetch_bytes: 8MiB       # one ranged GET window; at least chunk_bytes
     chunk_bytes: 512KiB        # one buffered chunk; not zero
-    store:                     # object_store options; empty by default
-      region: eu-west-2
-    tls:
-      root_ca: /etc/spate/ca.pem  # trusted beside the system store; unset by default
+  store: exports               # required for an S3 url; optional for file://
 
 feed:
   memory: {}                   # the in-process feed: this run lists and reads
@@ -51,22 +57,27 @@ their defaults.
 
 - `url` takes `s3://`, `s3a://`, `file://`, or `https://` on an S3 or R2
   endpoint host. Another S3-compatible store takes `s3://<bucket>/<prefix>` with
-  its endpoint under `store`. A URL carrying userinfo or a query fails at load,
+  its endpoint in the store's `object_store`. A URL carrying userinfo or a query fails at load,
   and so do `memory://` and an S3 or R2 host in a form the client does not
   parse, such as `s3.amazonaws.com`. The `url` row of the page linked below
   lists the forms it parses.
 - `compression: auto` decides per object by extension. `.gz` and `.gzip` are
   gzip, `.zst` and `.zstd` are zstd, and any other key is read uncompressed.
-- `store` options apply on top of the AWS environment variables and of the
-  source's own client defaults: the connect, read and pool-idle timeouts and a
-  `spate-object-store/<version>` user agent. A bucket key
-  fails at load, because the bucket comes from `url`. Under an S3 URL, a key
-  that is not an `object_store` S3 option fails at load too.
-- `tls.root_ca` names a PEM bundle the client trusts in addition to the system
-  trust store. It fails at load when `url` is not an S3 store, or when `store`
-  sets an endpoint that is not `https://`.
+- A source over an S3 `url` that names no store fails at load, and so does one
+  naming a store of another kind. An empty store, `s3: {}`, reads its
+  credentials and region from the environment. A `store` or `tls` key inside
+  the `s3:` body fails at load.
+- The store's `object_store` options apply on top of the AWS environment
+  variables and of the source's own client defaults: the connect, read and
+  pool-idle timeouts and a `spate-object-store/<version>` user agent. A bucket
+  key fails at load, because the bucket comes from `url`, and so does a key
+  that is not an `object_store` S3 option.
+- The store's `tls.root_ca` names a PEM bundle the client trusts in addition to
+  the system trust store. It fails at load when `object_store` sets an endpoint
+  that is not `https://`.
 - The record format is not a key. `S3Source::new` and
-  `S3Source::from_component_config` take the framer in code.
+  `S3Source::from_component_config` take the framer in code, and
+  `S3Source::new` takes the store as an `S3StoreConfig`.
 
 The
 [Configuration section of the S3 source page](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3#configuration)
@@ -185,8 +196,8 @@ pages cover the framework's side.
 - **Credentials come from environment variables.** For `s3://`, the client reads
   the standard AWS variables. They cover EKS Pod Identity, IRSA, ECS task roles
   and EC2 instance metadata. It reads no profile file and no SSO cache. The
-  config's `Debug` output does not print `store` values, and it prints the
-  `url` with its userinfo, query and fragment redacted. See
+  store's `Debug` output does not print `object_store` values, and the
+  source's prints the `url` with its userinfo, query and fragment redacted. See
   [Security](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3#security-credentials-and-region).
 - **A listing and a notification for one object read it twice.** Their units
   carry different ids, and the source reads each unit in full. A bucket that

@@ -20,7 +20,7 @@ pub struct StoreSpec<'a> {
     /// A CA file the client trusts beside the system trust store.
     pub root_ca: Option<&'a Path>,
     /// Where `root_ca` sits in the configuration, which its errors name, such
-    /// as `source.s3.tls.root_ca`.
+    /// as `stores.exports.s3.tls.root_ca`.
     pub root_ca_at: &'a str,
     /// The key the hint for a rejected certificate names, such as
     /// `tls.root_ca`.

@@ -66,7 +66,7 @@ the reason your connector owns it. Give `normalized_by` the library's mapping
 of a key to one spelling per setting, so the check refuses every spelling the
 library accepts. Pass the error that `Denylist::check` returns to
 `SectionPath::error`, which puts your section's path in front of it, such as
-`source.s3: store."Bucket" cannot be overridden: …`.
+`stores.exports.s3: object_store."Bucket" cannot be overridden: …`.
 
 ## Keep the client out of public signatures
 

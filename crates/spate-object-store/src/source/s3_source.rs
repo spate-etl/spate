@@ -1711,13 +1711,13 @@ mod tests {
     /// fatal, each naming what it was building.
     #[test]
     fn a_store_that_cannot_be_built_is_fatal() {
+        use spate_core::feed::memory::MemoryFeed;
         let fed_with_bad_checksum = |url: &str| {
             let (source, rt) = source_in(
                 &format!("url: \"{url}\"\n"),
                 Some("object_store:\n  aws_checksum_algorithm: \"nope\"\n"),
             );
-            let feed = Arc::new(spate_core::feed::memory::MemoryFeed::new());
-            (source.with_feed(feed), rt)
+            (source.with_feed(Arc::new(MemoryFeed::new())), rt)
         };
         let (mut source, _rt) = fed_with_bad_checksum("s3://bucket/p/");
         let err = source.open(ctx()).unwrap_err();

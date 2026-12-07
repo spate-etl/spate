@@ -81,9 +81,9 @@ The spate-sqs crate exports `SqsFeed` and `SqsFeedConfig` from its root.
 
 A crate with one connector per backend, each behind a feature named for the backend, exports each backend's types from a public module of the same name, and its root names no backend.
 The types every backend shares are exported from the crate root, once.
-spate-object-store's `s3` module exports `S3Source`, and its root exports `ObjectSourceConfig`, `ObjectLane` and `ObjectBatch`.
+spate-object-store's `s3` module exports `S3Source` and `S3StoreConfig`, and its root exports `ObjectSourceConfig`, `ObjectLane` and `ObjectBatch`.
 The facade re-exports the module as `spate::s3` and the crate as `spate::object_store`.
-The config's `tls` field is a `spate::tls::TlsSection`, and the crate exports no `TlsSection`.
+The store config's `tls` field is a `spate::tls::TlsSection`, and the crate exports no `TlsSection`.
 
 The connector also exports the items of a crate that exists only to serve it, as spate-clickhouse exports the `ClickHouseRow` derive from spate-clickhouse-derive.
 Hidden items, such as the client builder at spate-object-store's root, are not exported: no user names them.
@@ -287,9 +287,9 @@ Under `snake_case` it would read `row_binary`, so give that variant an explicit 
 
 ### Name the client passthrough map for the system that defines its keys
 
-Name a map of client settings passed through unread for the system whose documentation defines its keys: `rdkafka` for librdkafka properties, `store` for object_store options, `settings` for ClickHouse query settings.
+Name a map of client settings passed through unread for the system whose documentation defines its keys: `rdkafka` for librdkafka properties, `object_store` for object_store options, `settings` for ClickHouse query settings.
 
-A client with a passthrough map takes `region` and `endpoint` through it, as the S3 source takes them through `store`.
+A client with a passthrough map takes `region` and `endpoint` through it, as the `s3` store takes them through `object_store`.
 A client with no passthrough map takes them as typed keys named `region` and `endpoint`, as the SQS feed does.
 
 **Why:** the key name then tells a user where to look up what goes in the map.
@@ -327,13 +327,18 @@ The role's own body holds what it reads or writes and how: a topic, a table, a p
 A role whose system needs no connection for some inputs, such as a local `file://` path, reads `ComponentConfig::store_if_named` with its store kind instead.
 It gives no store when the section names none, and refuses a named store it cannot use as `store_of` does.
 
+Declare the store's body as `<Vendor>StoreConfig` in the vendor's module.
+Its `from_component_config` reads the store `store_of` returned and refuses one of another kind, so its errors name the store's keys at `stores.<name>.<kind>`.
+A role built in code takes the store config in `new`, beside its own config, and `new` validates both.
+
 Call `ComponentConfig::refuse_store` in a role that reaches no remote system.
 The datagen source is one: its keys describe what it generates, so it has nothing to put in a store.
 
 **Why:** a user then configures one system once, in one place, for every component that reaches it, and grants each store only what its components need.
 A role that ignored a named store would leave its settings unread with no error, and the store would still count as used.
 
-**Follow:** `DatagenSourceConfig::from_component_config` in [`crates/spate-datagen/src/config.rs`](repo:crates/spate-datagen/src/config.rs), or `refuse_section_keys` in [`crates/spate-core/src/feed/memory.rs`](repo:crates/spate-core/src/feed/memory.rs), for a role that refuses a store.
+**Follow:** `S3Source::from_component_config` in [`crates/spate-object-store/src/source/s3_source.rs`](repo:crates/spate-object-store/src/source/s3_source.rs) and `S3StoreConfig` in [`crates/spate-object-store/src/s3/config.rs`](repo:crates/spate-object-store/src/s3/config.rs) for a role that reads a store.
+`DatagenSourceConfig::from_component_config` in [`crates/spate-datagen/src/config.rs`](repo:crates/spate-datagen/src/config.rs), or `refuse_section_keys` in [`crates/spate-core/src/feed/memory.rs`](repo:crates/spate-core/src/feed/memory.rs), for a role that refuses a store.
 
 **Checked by:** review.
 

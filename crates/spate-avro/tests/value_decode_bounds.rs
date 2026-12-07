@@ -1064,3 +1064,23 @@ fn a_skipped_decimal_takes_no_extra_level_on_the_datum_path() {
         );
     }
 }
+
+/// apache-avro 0.23 refuses a decimal of no bytes when it decodes one, on the
+/// value and serde paths. The datum path passes its bytes through.
+#[test]
+fn a_zero_length_decimal_is_refused_on_the_value_and_serde_paths() {
+    let decimal = r#"{"type":"bytes","logicalType":"decimal","precision":4,"scale":0}"#;
+    let empty = zig(0);
+    let mut value = builder(decimal, None).build_value();
+    assert_eq!(
+        refusal(&mut value, &empty),
+        "avro datum decode failed",
+        "value path"
+    );
+    let mut serde = builder(decimal, None).build_serde::<serde::de::IgnoredAny>();
+    assert_eq!(
+        refusal(&mut serde, &empty),
+        "avro datum decode failed",
+        "serde path"
+    );
+}

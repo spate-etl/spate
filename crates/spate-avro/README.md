@@ -170,7 +170,8 @@ not recurse.
 
 Resolution itself allows 32 levels, and each union the reader schema adds is a
 level of its own. Under a reader schema that makes each nested record optional,
-16 records nested in one another resolve and 17 are refused.
+16 records nested in one another resolve and 17 are refused, with a reason that
+names the limit.
 
 [Schema evolution](https://spate.kainth.dev/docs/user-guide/connectors/formats/avro#schema-evolution)
 lists what resolves and what does not, and

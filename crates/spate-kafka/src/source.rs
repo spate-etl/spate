@@ -8332,33 +8332,48 @@ mod tests {
 
         #[test]
         fn a_later_librdkafka_commit_keeps_its_figure() {
-            assert_eq!(filled(snapshot(2, 8, 10, 10), &lane(Some(3), false), true), 2);
+            assert_eq!(
+                filled(snapshot(2, 8, 10, 10), &lane(Some(3), false), true),
+                2
+            );
         }
 
         /// librdkafka's committed position from this consumer's earlier
         /// assignment of the partition is measured past. Regression for #1774.
         #[test]
         fn an_earlier_librdkafka_commit_is_measured_past() {
-            assert_eq!(filled(snapshot(7, 3, 10, 10), &lane(Some(6), false), true), 4);
+            assert_eq!(
+                filled(snapshot(7, 3, 10, 10), &lane(Some(6), false), true),
+                4
+            );
         }
 
         /// An end below the assignment commit, such as an end librdkafka kept
         /// from an earlier assignment, leaves the lag unknown.
         #[test]
         fn an_assignment_commit_above_the_end_leaves_the_lag_unknown() {
-            assert_eq!(filled(snapshot(5, 0, 5, 5), &lane(Some(10), false), true), -1);
+            assert_eq!(
+                filled(snapshot(5, 0, 5, 5), &lane(Some(10), false), true),
+                -1
+            );
         }
 
         #[test]
         fn a_librdkafka_commit_above_the_end_leaves_the_lag_unknown() {
-            assert_eq!(filled(snapshot(-1, 12, 10, 10), &lane(Some(3), false), true), -1);
+            assert_eq!(
+                filled(snapshot(-1, 12, 10, 10), &lane(Some(3), false), true),
+                -1
+            );
         }
 
         /// Once the lane read below its assignment commit, from the log start,
         /// a reset or a truncation, librdkafka's figure stands.
         #[test]
         fn a_lane_that_started_below_its_commit_keeps_librdkafka_figure() {
-            assert_eq!(filled(snapshot(4, 6, 10, 10), &lane(Some(8), true), true), 4);
+            assert_eq!(
+                filled(snapshot(4, 6, 10, 10), &lane(Some(8), true), true),
+                4
+            );
             assert_eq!(
                 filled(snapshot(-1, UNKNOWN, 10, 10), &lane(Some(8), true), true),
                 -1

@@ -203,8 +203,8 @@ pub struct ReadmeDoctests;
 #[cfg(all(test, feature = "s3"))]
 mod tests {
     /// Each S3 source item an application names is reachable at its facade
-    /// path: the shared types at `spate::object_store`, and the S3 role and
-    /// its unit ids at `spate::s3`. It fails to build when the `s3` feature
+    /// path: the shared types at `spate::object_store`, and the S3 role, its
+    /// store and its unit ids at `spate::s3`. It fails to build when the `s3` feature
     /// leaves out the source, which a run of this package alone shows: in a
     /// workspace run another member's dev-dependency can turn the source on.
     #[test]
@@ -213,13 +213,14 @@ mod tests {
             DESCRIPTOR_VERSION, DescriptorObject, MAX_UNIT_MEMBERS, ObjectBatch, ObjectCompression,
             ObjectLane, ObjectSourceConfig, SplitDescriptor, SplitError, SplitRange,
         };
-        use crate::s3::{S3Source, split_id_for, split_id_for_range};
+        use crate::s3::{S3Source, S3StoreConfig, split_id_for, split_id_for_range};
         fn named<T: ?Sized>() {}
         named::<DescriptorObject>();
         named::<ObjectBatch<'_>>();
         named::<ObjectCompression>();
         named::<ObjectLane>();
         named::<S3Source>();
+        named::<S3StoreConfig>();
         named::<ObjectSourceConfig>();
         named::<SplitDescriptor>();
         named::<SplitError>();

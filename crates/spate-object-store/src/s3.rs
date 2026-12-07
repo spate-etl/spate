@@ -104,16 +104,35 @@
 
 #[cfg(feature = "source")]
 pub use crate::source::{S3Source, split_id_for, split_id_for_range};
+
+mod config;
+
 #[cfg(all(feature = "source", feature = "testing"))]
 #[doc(hidden)]
 pub use crate::source::{bench_seams, fuzz_seams};
+pub use config::S3StoreConfig;
+#[cfg(feature = "source")]
+pub(crate) use config::unplaced;
 
 use crate::build::{BuiltStore, StoreSpec, store_roots};
 use crate::connector::{StoreConnector, TrustHint, UnaddressableKeys};
 use object_store::ClientConfigKey;
 use object_store::aws::{AmazonS3, AmazonS3Builder, AmazonS3ConfigKey};
+use spate_core::config::UrlRule;
 use spate_core::tls::{SystemRoots, is_https};
 use std::collections::BTreeMap;
+
+/// The kind of the store an S3 client reads, the key its `stores:` entry
+/// sits under.
+pub(crate) const STORE_KIND: &str = "s3";
+
+/// The rule a source URL, a job location and a store endpoint meet. The
+/// client reads no userinfo, and `object_store` quotes the URL whole in its
+/// errors.
+pub(crate) const STORE_URL: UrlRule<'static> = UrlRule::new(
+    "the store does not read it; set credentials under the `s3` store's `object_store` or the \
+     environment",
+);
 
 /// The S3 store `spec` names, at the listing prefix `prefix`.
 ///

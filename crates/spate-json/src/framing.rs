@@ -12,14 +12,15 @@
 //! # struct S3Source;
 //! # impl S3Source {
 //! #     fn new<F: Fn() -> Box<dyn spate_core::framing::RecordFramer> + Send + Sync>(
-//! #         _: (), _: &(), _: F,
+//! #         _: (), _: (), _: &(), _: F,
 //! #     ) -> Result<Self, ()> { Ok(S3Source) }
 //! # }
 //! # fn main() -> Result<(), ()> {
-//! # let (config, io) = ((), ());
+//! # let (config, store, io) = ((), (), ());
 //! let max_record_bytes = 64 << 20;
-//! let source =
-//!     S3Source::new(config, &io, move || Box::new(JsonLinesFramer::new(max_record_bytes)))?;
+//! let source = S3Source::new(config, store, &io, move || {
+//!     Box::new(JsonLinesFramer::new(max_record_bytes))
+//! })?;
 //! # Ok(()) }
 //! ```
 //!

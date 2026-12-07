@@ -530,9 +530,12 @@ impl Notifying {
     /// Starts a worker over the whole bucket in a group named for `name`.
     fn worker(&self, name: &str) -> Reading {
         let group = spate_test::unique_name(name);
+        // The `s3` store the source names is declared after it, at the top
+        // level of the file.
         let source = format!(
-            "  s3:\n    url: \"s3://{BUCKET}/\"\n    store:\n{}\n",
-            self.s3.store_options_yaml()
+            "  s3:\n    url: \"s3://{BUCKET}/\"\n  store: data\nstores:\n  data:\n    s3:\n      \
+             object_store:\n{}\n",
+            self.s3.object_store_yaml()
         );
         let worker = launch_source(
             ON_BROKER,

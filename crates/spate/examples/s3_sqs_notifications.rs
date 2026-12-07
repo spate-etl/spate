@@ -90,9 +90,13 @@ pipeline: {{ name: s3-sqs-notifications-demo, threads: 2 }}
 admin: {{ listen: none }}
 metrics: {{ exporter: none }}
 checkpoint: {{ interval: 200ms }}
+stores:
+  data:
+    s3: {{}}
 source:
   s3:
     url: "s3://${{S3_BUCKET}}/{PREFIX}/"
+  store: data
 sink: {{ capture: {{}} }}
 {FEED}"#
     )

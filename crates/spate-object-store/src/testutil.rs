@@ -1,10 +1,12 @@
 //! What the crate's unit tests share: a spec over fixed config keys and
 //! agent, the trust stores they build over, a stub store behind the client
-//! connector, and the listing pages a stub serves.
+//! connector, the listing pages a stub serves, and a loaded `source:` section
+//! naming an `s3` store.
 
 use crate::build::{BuiltStore, StoreSpec, build};
 use crate::connector::StoreConnector;
 use object_store::aws::AmazonS3Builder;
+use spate_core::config::{ComponentConfig, PipelineConfig};
 use spate_core::tls::SystemRoots;
 use spate_test_support::TestCa;
 use std::collections::BTreeMap;
@@ -105,4 +107,35 @@ pub(crate) fn list_page(objects: &[(&str, u64)], token: Option<&str>) -> String 
         objects.len(),
         !token.is_empty(),
     )
+}
+
+/// The `source:` section of a loaded pipeline whose `s3` body is `source`,
+/// naming the `s3` store `data` with body `store` when given. Both bodies are
+/// block YAML, indented as `spate_test::component_config` takes them; an
+/// empty `store` is `s3: {}`.
+///
+/// # Panics
+///
+/// When the pipeline does not load.
+pub(crate) fn source_naming(source: &str, store: Option<&str>) -> ComponentConfig {
+    let indent = |body: &str, by: &str| -> String {
+        body.lines().map(|line| format!("{by}{line}\n")).collect()
+    };
+    let mut yaml = String::from("pipeline: { name: demo }\nsink: { memory: {} }\n");
+    match store {
+        Some(body) if body.trim().is_empty() => yaml.push_str("stores:\n  data:\n    s3: {}\n"),
+        Some(body) => {
+            yaml.push_str("stores:\n  data:\n    s3:\n");
+            yaml.push_str(&indent(body, "      "));
+        }
+        None => {}
+    }
+    yaml.push_str("source:\n  s3:\n");
+    yaml.push_str(&indent(source, "    "));
+    if store.is_some() {
+        yaml.push_str("  store: data\n");
+    }
+    PipelineConfig::from_str(&yaml)
+        .unwrap_or_else(|e| panic!("the pipeline does not load: {e}\n{yaml}"))
+        .source
 }

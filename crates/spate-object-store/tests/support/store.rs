@@ -43,10 +43,10 @@ impl Gateway {
         self.container.store()
     }
 
-    /// The `store:` passthrough options a source needs to reach this
-    /// store, as indented YAML map entries.
-    pub(crate) fn store_options_yaml(&self) -> String {
-        self.container.store_options_yaml()
+    /// The `object_store` options an `s3` store needs to reach this store,
+    /// as YAML map entries indented eight spaces.
+    pub(crate) fn object_store_yaml(&self) -> String {
+        self.container.object_store_yaml()
     }
 
     pub(crate) fn seed(&self, objects: Vec<(String, Vec<u8>)>) {

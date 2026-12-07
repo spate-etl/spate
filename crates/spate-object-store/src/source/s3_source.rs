@@ -12,7 +12,7 @@
 //! feed that hands back, the reader reads on to the stop reserve and hands
 //! back what it has not read to its end; see `unit_reader`.
 
-use crate::s3::{ENDPOINT_KEYS, flag_set, layered, option_key};
+use crate::s3::{ENDPOINT_KEYS, S3StoreConfig, STORE_KIND, flag_set, layered, unplaced};
 use crate::source::config::ObjectSourceConfig;
 use crate::source::job_end::{Finish, JobEnd, no_depth};
 use crate::source::lane::ObjectLane;
@@ -26,7 +26,7 @@ use futures_util::FutureExt as _;
 use object_store::aws::AmazonS3ConfigKey;
 use object_store::{ObjectStore, ObjectStoreScheme};
 use spate_core::clock::tokio::{SharedClock, SystemClock};
-use spate_core::config::{ComponentConfig, ConfigError, FeedSection, redact};
+use spate_core::config::{ComponentConfig, ConfigError, FeedSection, SectionPath, redact};
 use spate_core::error::SourceError;
 use spate_core::feed::{DEFAULT_ATTEMPT_CAP, DepthOf, Feed, FeedOrigin, memory};
 use spate_core::framing::{FramingContract, RecordFramer};
@@ -44,7 +44,7 @@ use url::Url;
 /// `attempt_cap`. The SQS feed refuses that key, so it always uses this.
 pub(crate) const DEFAULT_RE_ENQUEUE_CAP: u32 = DEFAULT_ATTEMPT_CAP.get();
 
-/// The `User-Agent` the S3 client sends unless `store` sets `user_agent`.
+/// The `User-Agent` the S3 client sends unless the `s3` store sets `user_agent`.
 const USER_AGENT: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_PKG_VERSION"));
 
 /// Where the source is in its lifecycle.
@@ -59,6 +59,12 @@ enum State {
 /// crate docs for the delivery model and the unit identity and drift contract.
 pub struct S3Source {
     config: ObjectSourceConfig,
+    /// The `s3` store the source's clients are built from: its data store,
+    /// and an S3 job location's store.
+    connection: S3StoreConfig,
+    /// Where `connection` sits, which errors about its settings name:
+    /// `stores.<name>.s3`, or `s3` for a store built in code.
+    connection_at: String,
     handle: tokio::runtime::Handle,
     /// The per-object record framer, supplied by the chosen format to
     /// [`new`](S3Source::new); the source is a transport and owns no framing
@@ -110,8 +116,9 @@ impl std::fmt::Debug for S3Source {
 }
 
 impl S3Source {
-    /// A source over `config`, doing its network I/O on `io` and cutting each
-    /// object's bytes into records with the framers `framer` builds. Pass the
+    /// A source over `config`, reaching its objects with the settings in
+    /// `store`, doing its network I/O on `io` and cutting each object's bytes
+    /// into records with the framers `framer` builds. Pass the
     /// pipeline's I/O runtime handle
     /// ([`Pipeline::io_handle`](spate_core::pipeline::Pipeline::io_handle)).
     ///
@@ -119,6 +126,11 @@ impl S3Source {
     /// the pipeline (the pipeline's I/O runtime satisfies both): the
     /// source and its lanes briefly block pipeline
     /// threads on it, which a current-thread runtime cannot drive.
+    ///
+    /// A source over a local `file://` path reads no store setting, and takes
+    /// [`S3StoreConfig::new`]. Under an S3 `url`, `store` supplies the
+    /// client's options and trust roots, and with no options the client
+    /// reads its credentials and region from the `AWS_` environment.
     ///
     /// The source is a transport and owns no framing, so the framer comes
     /// from the objects' format, such as `spate-json`'s `JsonLinesFramer` for
@@ -134,12 +146,15 @@ impl S3Source {
     /// ```
     /// use spate_json::JsonLinesFramer;
     /// use spate_object_store::ObjectSourceConfig;
-    /// use spate_object_store::s3::S3Source;
+    /// use spate_object_store::s3::{S3Source, S3StoreConfig};
     ///
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// # let runtime = tokio::runtime::Builder::new_current_thread().build()?;
     /// # let io = runtime.handle();
-    /// let source = S3Source::new(ObjectSourceConfig::new("s3://bucket/events/"), io, || {
+    /// let mut store = S3StoreConfig::new();
+    /// store.object_store.insert("region".into(), "eu-west-2".into());
+    /// let config = ObjectSourceConfig::new("s3://bucket/events/");
+    /// let source = S3Source::new(config, store, io, || {
     ///     Box::new(JsonLinesFramer::new(64 << 20))
     /// })?;
     /// # Ok(()) }
@@ -147,9 +162,10 @@ impl S3Source {
     ///
     /// # Errors
     ///
-    /// As [`ObjectSourceConfig::validate`].
+    /// As [`ObjectSourceConfig::validate`] and [`S3StoreConfig::validate`].
     pub fn new<F>(
         config: ObjectSourceConfig,
+        store: S3StoreConfig,
         io: &tokio::runtime::Handle,
         framer: F,
     ) -> Result<S3Source, ConfigError>
@@ -157,8 +173,26 @@ impl S3Source {
         F: Fn() -> Box<dyn RecordFramer> + Send + Sync + 'static,
     {
         config.validate()?;
-        Ok(S3Source {
+        store.validate()?;
+        Ok(S3Source::assemble(config, store, &unplaced(), io, framer))
+    }
+
+    /// A source over a validated `config` and `store`, with `store` placed at
+    /// `store_at`.
+    fn assemble<F>(
+        config: ObjectSourceConfig,
+        store: S3StoreConfig,
+        store_at: &SectionPath,
+        io: &tokio::runtime::Handle,
+        framer: F,
+    ) -> S3Source
+    where
+        F: Fn() -> Box<dyn RecordFramer> + Send + Sync + 'static,
+    {
+        S3Source {
             config,
+            connection: store,
+            connection_at: store_at.to_string(),
             handle: io.clone(),
             framer: Arc::new(framer),
             store: None,
@@ -174,11 +208,14 @@ impl S3Source {
             lister_task: None,
             metrics: None,
             state: State::Created,
-        })
+        }
     }
 
-    /// Build from the pipeline's opaque `source: { s3: ... }` section, with
-    /// `io` and `framer` as [`new`](S3Source::new) takes them.
+    /// Build from the pipeline's opaque `source: { s3: ... }` section and the
+    /// `s3` store it names with `store:`, with `io` and `framer` as
+    /// [`new`](S3Source::new) takes them. A source over an S3 `url` must name
+    /// a store, and one over a local `file://` path may name one, which then
+    /// builds the store of an S3 job location.
     ///
     /// # Examples
     ///
@@ -196,7 +233,11 @@ impl S3Source {
     ///
     /// # Errors
     ///
-    /// As [`ObjectSourceConfig::from_component_config`].
+    /// As [`ObjectSourceConfig::from_component_config`] and
+    /// [`S3StoreConfig::from_component_config`]. [`ConfigError::Component`]
+    /// at `source.store` when a source over an S3 `url` names no store, and
+    /// when the section names a store that is not an `s3` store or has not
+    /// been attached, as [`ComponentConfig::store_of`] gives them.
     pub fn from_component_config<F>(
         section: &ComponentConfig,
         io: &tokio::runtime::Handle,
@@ -205,11 +246,22 @@ impl S3Source {
     where
         F: Fn() -> Box<dyn RecordFramer> + Send + Sync + 'static,
     {
-        S3Source::new(
-            ObjectSourceConfig::from_component_config(section)?,
-            io,
-            framer,
-        )
+        let config = ObjectSourceConfig::from_component_config(section)?;
+        let named = if config.reads_s3() {
+            Some(section.store_of(STORE_KIND)?)
+        } else {
+            section.store_if_named(STORE_KIND)?
+        };
+        Ok(match named {
+            Some(store) => S3Source::assemble(
+                config,
+                S3StoreConfig::from_component_config(store)?,
+                &store.path(),
+                io,
+                framer,
+            ),
+            None => S3Source::assemble(config, S3StoreConfig::new(), &unplaced(), io, framer),
+        })
     }
 
     /// Test seam: replace the data store built from `config.url` (the URL
@@ -326,7 +378,7 @@ impl S3Source {
     /// runtime context:
     /// async code, a `spawn_blocking` closure, or a thread holding a
     /// `Handle::enter` guard. Fatal too for a store the source or its
-    /// location cannot build from its URL and `store` options, another
+    /// location cannot build from its URL and the `s3` store, another
     /// fingerprint at the location, a checkpoint that is not a key under the
     /// listing prefix, and a store that cannot create an object
     /// conditionally. A publish the feed refuses, or still rejects as
@@ -481,7 +533,7 @@ impl S3Source {
                 (store, path, None, bucket, resumable)
             }
             None => {
-                let built = store_named(&url, &self.config, redact::url(&self.config.url))?;
+                let built = self.store_named(&url, redact::url(&self.config.url))?;
                 (
                     Arc::from(built.store),
                     built.prefix,
@@ -494,13 +546,13 @@ impl S3Source {
     }
 
     /// Parse the `feed:` section's `location` against this source's `url`
-    /// and `store` options, which also build the location's store.
+    /// and `s3` store, which also builds the location's store.
     ///
-    /// Beyond [`Location::parse`], an S3 location is refused when a `store`
-    /// key is not an S3 option, since load checks the keys against the
-    /// source URL's scheme only, and when the options or the environment ask
-    /// for virtual-hosted requests on a set endpoint, which then addresses
-    /// the source's bucket whatever the location names.
+    /// Beyond [`Location::parse`], an S3 location is refused when the source's
+    /// `url` names a store other than AWS by its host and the store sets no
+    /// endpoint, and when the store or the environment asks for
+    /// virtual-hosted requests on a set endpoint, which then addresses the
+    /// source's bucket whatever the location names.
     fn parse_location(&self, location: &str) -> Result<Location, ConfigError> {
         let parsed = Location::parse(location, &self.config.url)?;
         if !matches!(
@@ -513,13 +565,7 @@ impl S3Source {
             context: "feed".into(),
             message: format!("`location` {}: {why}", parsed.shown()),
         };
-        if let Some(key) = self.config.store.keys().find(|k| option_key(k).is_none()) {
-            return Err(refuse(format!(
-                "`source.s3.store.\"{key}\"` is not an object_store S3 option, and the \
-                 location's store is built from it"
-            )));
-        }
-        let options = layered(&self.config.store, USER_AGENT);
+        let options = layered(&self.connection.object_store, USER_AGENT);
         let virtual_hosted = flag_set(&options, AmazonS3ConfigKey::VirtualHostedStyleRequest);
         let endpoint = ENDPOINT_KEYS
             .iter()
@@ -536,16 +582,17 @@ impl S3Source {
         if source_by_host && !endpoint {
             return Err(refuse(
                 "the source's `url` names a store other than AWS by its host, which an `s3://` \
-                 location does not carry; set that store's endpoint under the source's `store`"
+                 location does not carry; set that store's endpoint in the `s3` store's \
+                 `object_store`"
                     .into(),
             ));
         }
         if virtual_hosted && endpoint {
             return Err(refuse(
-                "the source's `store` or the environment sends virtual-hosted requests to a \
-                 set endpoint, which names one bucket whatever the location names; remove \
-                 `location`, or `virtual_hosted_style_request` from `store` and \
-                 `AWS_VIRTUAL_HOSTED_STYLE_REQUEST` from the environment"
+                "the `s3` store or the environment sends virtual-hosted requests to a set \
+                 endpoint, which names one bucket whatever the location names; remove \
+                 `location`, or `virtual_hosted_style_request` from the store's \
+                 `object_store` and `AWS_VIRTUAL_HOSTED_STYLE_REQUEST` from the environment"
                     .into(),
             ));
         }
@@ -553,14 +600,13 @@ impl S3Source {
     }
 
     /// The store holding `location`: the injected one, or one built from its
-    /// URL with the source's `store` options and the environment.
+    /// URL with the source's `s3` store and the environment.
     fn location_store(&self, location: &Location) -> Result<Arc<dyn ObjectStore>, SourceError> {
         if let Some(store) = &self.location_store {
             return Ok(Arc::clone(store));
         }
-        store_named(
+        self.store_named(
             location.url(),
-            &self.config,
             format_args!("the job location {}", location.shown()),
         )
         .map(|built| Arc::from(built.store))
@@ -923,35 +969,46 @@ fn parse(url: &str) -> Result<Url, SourceError> {
         .map_err(|e| SourceError::fatal(format!("invalid URL {}", redact::url(url))).with_source(e))
 }
 
-/// [`store_named_with`] over the system trust store.
-fn store_named(
-    url: &Url,
-    config: &ObjectSourceConfig,
-    named: impl std::fmt::Display,
-) -> Result<BuiltStore, SourceError> {
-    store_named_with(url, config, named, SystemRoots::load)
+impl S3Source {
+    /// [`store_named_with`] over this source's `s3` store and the system
+    /// trust store.
+    fn store_named(
+        &self,
+        url: &Url,
+        named: impl std::fmt::Display,
+    ) -> Result<BuiltStore, SourceError> {
+        store_named_with(
+            url,
+            &self.connection,
+            &self.connection_at,
+            named,
+            SystemRoots::load,
+        )
+    }
 }
 
-/// The store `url` names, built from `config`'s `store` options and
+/// The store `url` names, built from `store`'s `object_store` options and
 /// `tls.root_ca` with this crate's `User-Agent` and the trust store `system`
-/// reads, with a failure saying which store it was building. A `file://` job
-/// location beside an S3 source makes no TLS connection, so it gets no
-/// `root_ca`.
+/// reads, with a failure saying which store it was building. `store_at` is
+/// where `store` sits, which a `root_ca` failure names. A `file://` URL makes
+/// no TLS connection, so it gets no `root_ca`.
 fn store_named_with(
     url: &Url,
-    config: &ObjectSourceConfig,
+    store: &S3StoreConfig,
+    store_at: &str,
     named: impl std::fmt::Display,
     system: impl FnOnce() -> SystemRoots,
 ) -> Result<BuiltStore, SourceError> {
+    let root_ca_at = format!("{store_at}.tls.root_ca");
     let spec = StoreSpec {
         url,
-        options: &config.store,
-        root_ca: config
+        options: &store.object_store,
+        root_ca: store
             .tls
             .root_ca
             .as_deref()
             .filter(|_| url.scheme() != "file"),
-        root_ca_at: "source.s3.tls.root_ca",
+        root_ca_at: &root_ca_at,
         root_ca_hint: "tls.root_ca",
         user_agent: USER_AGENT,
     };
@@ -974,32 +1031,44 @@ type DataStore = (
 mod tests {
     use super::*;
     use crate::source::{error, location, test_servers, testutil};
-    use crate::testutil::{map, unread};
+    use crate::testutil::{map, source_naming, unread};
     use spate_core::error::ErrorClass;
 
-    /// A config for `s3://b/data/` whose store at `endpoint` signs with
-    /// static credentials, with `extra` options on top.
-    fn config_at(endpoint: &str, extra: &[(&str, &str)]) -> ObjectSourceConfig {
-        let mut config = ObjectSourceConfig::new("s3://b/data/");
-        config.store = map(&[
+    /// The URL the stores these tests build are named by.
+    const DATA_URL: &str = "s3://b/data/";
+
+    /// An `s3` store at `endpoint` that signs with static credentials, with
+    /// `extra` options on top.
+    fn store_at(endpoint: &str, extra: &[(&str, &str)]) -> S3StoreConfig {
+        let mut store = S3StoreConfig::new();
+        store.object_store = map(&[
             ("endpoint", endpoint),
             ("aws_access_key_id", "AKIDTEST"),
             ("aws_secret_access_key", "secret"),
             ("region", "us-east-1"),
         ]);
-        config.store.extend(map(extra));
-        config
+        store.object_store.extend(map(extra));
+        store
     }
 
-    /// The error a first listing through the store `config` names fails
-    /// with, over the system trust store `system`.
+    /// The store [`DATA_URL`] names, built from `store` over the system trust
+    /// store `system`.
+    fn data_store_with(
+        store: &S3StoreConfig,
+        system: impl FnOnce() -> SystemRoots,
+    ) -> Result<BuiltStore, SourceError> {
+        let url = Url::parse(DATA_URL).unwrap();
+        store_named_with(&url, store, "s3", "the store", system)
+    }
+
+    /// The error a first listing through the store `store` builds fails with,
+    /// over the system trust store `system`.
     async fn first_listing_error(
-        config: &ObjectSourceConfig,
+        store: &S3StoreConfig,
         system: impl FnOnce() -> SystemRoots,
     ) -> object_store::Error {
         use futures_util::StreamExt as _;
-        let url = Url::parse(&config.url).unwrap();
-        let built = store_named_with(&url, config, "the store", system).expect("build the store");
+        let built = data_store_with(store, system).expect("build the store");
         built
             .store
             .list(None)
@@ -1017,9 +1086,9 @@ mod tests {
         let (server, other) = (TestCa::new("server"), TestCa::new("other"));
         let endpoint = test_servers::closing_https_server(&server, None).await;
         let dir = tempfile::tempdir().unwrap();
-        let mut config = config_at(&endpoint, &[("disable_system_certificates", "true")]);
-        config.tls.root_ca = Some(other.write(dir.path()));
-        let e = first_listing_error(&config, unread).await;
+        let mut store = store_at(&endpoint, &[("disable_system_certificates", "true")]);
+        store.tls.root_ca = Some(other.write(dir.path()));
+        let e = first_listing_error(&store, unread).await;
         let reason = error::bounded_reason(&e);
         assert!(
             reason.ends_with("UnknownIssuer; add the issuing CA to `tls.root_ca`"),
@@ -1027,20 +1096,47 @@ mod tests {
         );
     }
 
-    /// The store is built with the config's `tls.root_ca`.
+    /// The store is built with the `s3` store's `tls.root_ca`, and a failure
+    /// to read it names the key where the store sits: its `stores:` entry, or
+    /// `s3` for a store built in code.
     #[test]
-    fn the_store_takes_the_configs_root_ca() {
+    fn the_store_takes_the_s3_stores_root_ca() {
         let dir = tempfile::tempdir().unwrap();
-        let mut config = ObjectSourceConfig::new("s3://b/data/");
-        config.tls.root_ca = Some(dir.path().join("missing.pem"));
-        let url = Url::parse(&config.url).unwrap();
-        let err = store_named(&url, &config, "the store")
-            .expect_err("the root_ca file is missing")
-            .to_string();
-        assert!(
-            err.contains("building the object store for the store: source.s3.tls.root_ca: `"),
-            "{err}"
-        );
+        let missing = dir.path().join("missing.pem");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let loaded = S3Source::from_component_config(
+            &source_naming(
+                &format!("url: \"{DATA_URL}\"\n"),
+                Some(&format!("tls:\n  root_ca: \"{}\"\n", missing.display())),
+            ),
+            rt.handle(),
+            testutil::ndjson_framer,
+        )
+        .unwrap();
+        let mut store = S3StoreConfig::new();
+        store.tls.root_ca = Some(missing.clone());
+        let built = S3Source::new(
+            ObjectSourceConfig::new(DATA_URL),
+            store,
+            rt.handle(),
+            testutil::ndjson_framer,
+        )
+        .unwrap();
+        let url = Url::parse(DATA_URL).unwrap();
+        for (source, at) in [(loaded, "stores.data.s3"), (built, "s3")] {
+            let err = source
+                .store_named(&url, "the store")
+                .expect_err("the root_ca file is missing")
+                .to_string();
+            assert!(
+                err.contains(&format!(
+                    "building the object store for the store: {at}.tls.root_ca: `"
+                )),
+                "{err}"
+            );
+        }
     }
 
     /// A certificate from an unknown issuer fails with a hint to add its CA
@@ -1056,9 +1152,9 @@ mod tests {
         let (server, other) = (TestCa::new("server"), TestCa::new("other"));
         let endpoint = test_servers::closing_https_server(&server, None).await;
         let system = "add the issuing CA to the system trust store";
-        let config = config_at(&endpoint, &[]);
+        let store = store_at(&endpoint, &[]);
         let named =
-            first_listing_error(&config, || SystemRoots::from_certs(vec![other.der()])).await;
+            first_listing_error(&store, || SystemRoots::from_certs(vec![other.der()])).await;
         let plain = crate::testutil::stub_store_through(
             &endpoint,
             StoreConnector::new(UnaddressableKeys::default()),
@@ -1121,7 +1217,7 @@ mod tests {
             .unwrap();
         let source = || {
             S3Source::from_component_config(
-                &spate_test::component_config("s3", "url: \"s3://b/data/\"\n"),
+                &source_naming("url: \"s3://b/data/\"\n", Some("")),
                 rt.handle(),
                 testutil::ndjson_framer,
             )
@@ -1209,15 +1305,16 @@ mod tests {
         assert_eq!(paused(&source), Some(false));
     }
 
-    /// A source over `body`, on its own runtime.
-    fn source_over(body: &str) -> (S3Source, tokio::runtime::Runtime) {
+    /// A source over `body`, naming the `s3` store `store` when given, on its
+    /// own runtime.
+    fn source_in(body: &str, store: Option<&str>) -> (S3Source, tokio::runtime::Runtime) {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .build()
             .unwrap();
         let source = S3Source::from_component_config(
-            &spate_test::component_config("s3", body),
+            &source_naming(body, store),
             rt.handle(),
             testutil::ndjson_framer,
         )
@@ -1225,15 +1322,24 @@ mod tests {
         (source, rt)
     }
 
-    fn source_with_store(store: &str) -> (S3Source, tokio::runtime::Runtime) {
-        source_over(&format!(
-            "url: \"file:///tmp/spate-location/data/\"\nstore:\n{store}"
-        ))
+    /// A source over `body`, naming an `s3` store with no settings, on its
+    /// own runtime.
+    fn source_over(body: &str) -> (S3Source, tokio::runtime::Runtime) {
+        source_in(body, Some(""))
     }
 
-    /// Pins that the location's store is built with the source's `store`
-    /// options: an `s3://` location reaches the endpoint they name, which
-    /// answers 403.
+    /// A `file://` source naming an `s3` store whose `object_store` options
+    /// are `options`, indented two spaces.
+    fn source_with_store(options: &str) -> (S3Source, tokio::runtime::Runtime) {
+        source_in(
+            "url: \"file:///tmp/spate-location/data/\"\n",
+            Some(&format!("object_store:\n{options}")),
+        )
+    }
+
+    /// Pins that the location's store is built with the `s3` store a
+    /// `file://` source names: an `s3://` location reaches the endpoint its
+    /// `object_store` options name, which answers 403.
     #[test]
     fn the_location_store_uses_the_source_store_options() {
         let endpoint = test_servers::reply_server("403 Forbidden", test_servers::ACCESS_DENIED);
@@ -1263,10 +1369,13 @@ mod tests {
     fn a_file_location_beside_a_root_ca_builds_its_store() {
         let dir = tempfile::tempdir().unwrap();
         let ca = test_servers::TestCa::new("ca").write(dir.path());
-        let (source, _rt) = source_over(&format!(
-            "url: \"s3://b/data/\"\nstore:\n  region: \"us-east-1\"\ntls:\n  root_ca: \"{}\"\n",
-            ca.display()
-        ));
+        let (source, _rt) = source_in(
+            "url: \"s3://b/data/\"\n",
+            Some(&format!(
+                "object_store:\n  region: \"us-east-1\"\ntls:\n  root_ca: \"{}\"\n",
+                ca.display()
+            )),
+        );
         let jobs = dir.path().join("jobs");
         std::fs::create_dir_all(&jobs).unwrap();
         let location = source
@@ -1289,7 +1398,8 @@ mod tests {
     }
 
     /// Pins that each request names the crate and its version in
-    /// `User-Agent`, and that `store: user_agent` replaces it.
+    /// `User-Agent`, and that `user_agent` in the store's `object_store`
+    /// replaces it.
     #[tokio::test]
     async fn requests_name_the_crate_in_their_user_agent() {
         let crate_agent = format!("spate-object-store/{}", env!("CARGO_PKG_VERSION"));
@@ -1298,15 +1408,14 @@ mod tests {
                 test_servers::recording_reply_server("403 Forbidden", test_servers::ACCESS_DENIED);
             // Both endpoint keys, so an `AWS_ENDPOINT_URL_S3` the test
             // process inherits cannot send the request elsewhere.
-            let mut config = config_at(
+            let mut store = store_at(
                 &endpoint,
                 &[("aws_endpoint_url_s3", &endpoint), ("allow_http", "true")],
             );
-            config
-                .store
+            store
+                .object_store
                 .extend(set.map(|agent| ("user_agent".to_owned(), agent.to_owned())));
-            let url = Url::parse(&config.url).unwrap();
-            let built = store_named(&url, &config, "the store").unwrap();
+            let built = data_store_with(&store, SystemRoots::load).unwrap();
             let _ = built.store.list_with_delimiter(None).await;
             let agents: std::collections::BTreeSet<String> =
                 heads.header("user-agent").into_iter().collect();
@@ -1314,7 +1423,7 @@ mod tests {
         }
     }
 
-    /// Pins that an S3 location is refused when the source's `store` sends
+    /// Pins that an S3 location is refused when the `s3` store's `object_store` sends
     /// virtual-hosted requests to a set endpoint, which names one bucket,
     /// under every spelling and endpoint key `object_store` reads, and is kept
     /// with an endpoint alone or virtual-hosted requests alone.
@@ -1360,7 +1469,7 @@ mod tests {
     }
 
     /// Pins that an S3 location beside a source named by a non-AWS host is
-    /// refused unless `store` sets that store's endpoint, so its requests
+    /// refused unless the `s3` store sets that store's endpoint, so its requests
     /// never go to AWS signed with the source's credentials.
     #[test]
     fn a_location_beside_a_source_named_by_another_host_needs_an_endpoint() {
@@ -1370,10 +1479,11 @@ mod tests {
             .build()
             .unwrap();
         let source = |store: &str| {
-            let body =
-                format!("url: \"https://0123abcd.r2.cloudflarestorage.com/data/events/\"\n{store}");
             S3Source::from_component_config(
-                &spate_test::component_config("s3", &body),
+                &source_naming(
+                    "url: \"https://0123abcd.r2.cloudflarestorage.com/data/events/\"\n",
+                    Some(store),
+                ),
                 rt.handle(),
                 testutil::ndjson_framer,
             )
@@ -1384,40 +1494,19 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("endpoint"), "{err}");
-        source("store:\n  endpoint: \"https://0123abcd.r2.cloudflarestorage.com\"\n")
+        source("object_store:\n  endpoint: \"https://0123abcd.r2.cloudflarestorage.com\"\n")
             .parse_location("s3://ops/jobs/a/")
             .unwrap();
         let aws = S3Source::from_component_config(
-            &spate_test::component_config(
-                "s3",
+            &source_naming(
                 "url: \"https://data.s3.eu-west-2.amazonaws.com/events/\"\n",
+                Some(""),
             ),
             rt.handle(),
             testutil::ndjson_framer,
         )
         .unwrap();
         aws.parse_location("s3://ops/jobs/a/").unwrap();
-    }
-
-    /// Pins that an S3 location is refused when a `store` key is not an S3
-    /// option, which load checks only against an S3 source URL.
-    #[test]
-    fn an_s3_location_refuses_a_store_key_the_s3_client_does_not_know() {
-        let (source, _rt) = source_with_store("  endpont: \"http://127.0.0.1:9000\"\n");
-        let err = source
-            .parse_location("s3://ops/jobs/a/")
-            .unwrap_err()
-            .to_string();
-        assert_eq!(
-            err,
-            "feed: `location` s3://ops/jobs/a/: `source.s3.store.\"endpont\"` is not an \
-             object_store S3 option, and the location's store is built from it"
-        );
-        let (source, _rt) = source_with_store("  endpont: \"http://127.0.0.1:9000\"\n");
-        let dir = tempfile::tempdir().unwrap();
-        source
-            .parse_location(&format!("file://{}/jobs/a/", dir.path().display()))
-            .unwrap();
     }
 
     /// Pins the order the units held resolve in: the section's value, else
@@ -1490,17 +1579,147 @@ mod tests {
         let mut config = ObjectSourceConfig::new("s3://b/data/");
         config.chunk_bytes = bytesize::ByteSize::b(0);
         let expected = config.validate().unwrap_err().to_string();
-        let err = S3Source::new(config, rt.handle(), testutil::ndjson_framer).unwrap_err();
+        let err = S3Source::new(
+            config,
+            S3StoreConfig::new(),
+            rt.handle(),
+            testutil::ndjson_framer,
+        )
+        .unwrap_err();
         assert!(expected.contains("chunk_bytes"), "{expected}");
         assert_eq!(err.to_string(), expected);
+    }
+
+    /// Pins that `new` refuses what the store's `validate` refuses, at the
+    /// position of a store built in code.
+    #[test]
+    fn new_refuses_an_invalid_store() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut store = S3StoreConfig::new();
+        store.object_store = map(&[("endpont", "http://127.0.0.1:9000")]);
+        let err = S3Source::new(
+            ObjectSourceConfig::new(DATA_URL),
+            store,
+            rt.handle(),
+            testutil::ndjson_framer,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "s3.object_store.\"endpont\": is not an object_store S3 option"
+        );
+    }
+
+    /// The error `from_component_config` gives for `section`.
+    fn load_error(section: &ComponentConfig) -> String {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        S3Source::from_component_config(section, rt.handle(), testutil::ndjson_framer)
+            .unwrap_err()
+            .to_string()
+    }
+
+    /// The `source:` section over `url` naming the `kafka` store `data`.
+    fn naming_a_kafka_store(url: &str) -> ComponentConfig {
+        spate_core::config::PipelineConfig::from_str(&format!(
+            "pipeline: {{ name: demo }}\nstores: {{ data: {{ kafka: {{}} }} }}\n\
+             source:\n  s3: {{ url: \"{url}\" }}\n  store: data\nsink: {{ memory: {{}} }}\n"
+        ))
+        .unwrap()
+        .source
+    }
+
+    /// Pins that every URL `object_store` reads as S3 needs an `s3` store:
+    /// the source names none, or names a store of another kind, and fails at
+    /// `source.store`. One row per form, so the check cannot narrow to a
+    /// scheme or a host.
+    #[test]
+    fn an_s3_url_needs_an_s3_store() {
+        for url in [
+            "s3://b/data/",
+            "s3a://b/data/",
+            "https://s3.us-east-1.amazonaws.com/b/data/",
+            "https://acct.r2.cloudflarestorage.com/b/data/",
+        ] {
+            assert_eq!(
+                load_error(&source_naming(&format!("url: \"{url}\"\n"), None)),
+                "source.store: names no store; add `store:` naming a `s3` store",
+                "{url}"
+            );
+            assert_eq!(
+                load_error(&naming_a_kafka_store(url)),
+                "source.store: store \"data\" is a `kafka` store; this section needs a `s3` \
+                 store",
+                "{url}"
+            );
+        }
+    }
+
+    /// Pins that a `file://` source loads with no store, and that a store it
+    /// names is checked: one of another kind, or one not attached, fails at
+    /// `source.store`, and an `s3` store's settings meet the store's rules.
+    #[test]
+    fn a_file_url_takes_a_store_only_when_one_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("file://{}/", dir.path().display());
+        let body = format!("url: \"{url}\"\n");
+        let (source, _rt) = source_in(&body, None);
+        assert_eq!(source.connection, S3StoreConfig::new());
+        assert_eq!(source.connection_at, "s3");
+        assert_eq!(
+            load_error(&naming_a_kafka_store(&url)),
+            "source.store: store \"data\" is a `kafka` store; this section needs a `s3` store"
+        );
+        assert_eq!(
+            load_error(&source_naming(&body, None).with_store_name("other")),
+            "source.store: store \"other\" is not attached; load the config from a file, add \
+             the store with PipelineConfig::with_store, or build the pipeline with \
+             Pipeline::from_config"
+        );
+        assert_eq!(
+            load_error(&source_naming(
+                &body,
+                Some("object_store:\n  endpont: \"http://127.0.0.1:9000\"\n")
+            )),
+            "stores.data.s3.object_store.\"endpont\": is not an object_store S3 option"
+        );
+    }
+
+    /// Pins that a `file://` source naming a store with `tls.root_ca` builds
+    /// its data store: the local client makes no TLS connection, so the CA
+    /// file is never read.
+    #[test]
+    fn a_file_source_beside_a_root_ca_builds_its_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut source, _rt) = source_in(
+            &format!("url: \"file://{}/\"\n", dir.path().display()),
+            Some(&format!(
+                "tls:\n  root_ca: \"{}\"\n",
+                dir.path().join("missing.pem").display()
+            )),
+        );
+        assert_eq!(source.connection_at, "stores.data.s3");
+        if let Err(err) = source.data_store() {
+            panic!("{err}");
+        }
     }
 
     /// Pins that a data store or a location store that cannot be built is
     /// fatal, each naming what it was building.
     #[test]
     fn a_store_that_cannot_be_built_is_fatal() {
-        let (mut source, _rt) =
-            fed_source("url: \"s3://bucket/p/\"\nstore:\n  aws_checksum_algorithm: \"nope\"\n");
+        let fed_with_bad_checksum = |url: &str| {
+            let (source, rt) = source_in(
+                &format!("url: \"{url}\"\n"),
+                Some("object_store:\n  aws_checksum_algorithm: \"nope\"\n"),
+            );
+            let feed = Arc::new(spate_core::feed::memory::MemoryFeed::new());
+            (source.with_feed(feed), rt)
+        };
+        let (mut source, _rt) = fed_with_bad_checksum("s3://bucket/p/");
         let err = source.open(ctx()).unwrap_err();
         assert_eq!(err.class(), ErrorClass::Fatal, "{err}");
         assert!(
@@ -1511,9 +1730,7 @@ mod tests {
         assert!(err.reason().contains("nope"), "{err}");
 
         // Validation leaves a fragment in the URL, and the error redacts it.
-        let (mut source, _rt) = fed_source(
-            "url: \"s3://bucket/p/#hunter2\"\nstore:\n  aws_checksum_algorithm: \"nope\"\n",
-        );
+        let (mut source, _rt) = fed_with_bad_checksum("s3://bucket/p/#hunter2");
         let err = source.open(ctx()).unwrap_err();
         assert!(
             err.reason()

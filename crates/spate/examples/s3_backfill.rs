@@ -11,8 +11,8 @@
 //! `s3_kafka_backfill` examples.
 //!
 //! Object storage here is a local directory (`file://`); against real S3
-//! swap the URLs (`s3://bucket/prefix/`) and pass credentials/region
-//! through the `store` map. The S3 source is format-agnostic: we wire the
+//! swap the URLs (`s3://bucket/prefix/`), and name an `s3` store under
+//! `stores:` whose `object_store` map holds the credentials and region. The S3 source is format-agnostic: we wire the
 //! format's framer into it in code, here `spate-json`'s [`JsonLinesFramer`], so
 //! it hands each line to the chain as one payload, and the JSON
 //! deserializer keeps its default `JsonFraming::Single`.

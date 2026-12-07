@@ -517,11 +517,11 @@ consumer, so a total across the source is a `sum without (client)` in the
 query.
 
 The message, message byte and rebalance counters follow the consumer's own
-totals. librdkafka sums the message totals over the consumer's partitions, and
-a partition dropped from its topic's metadata leaves that sum. The snapshot in
-which a total falls adds nothing, so the messages that arrived in that
-statistics interval can go uncounted. The next snapshot counts from the lower
-total.
+totals. Each message total is librdkafka's sum over the consumer's partitions.
+A partition the consumer no longer holds leaves that sum when its topic's
+metadata drops it. The snapshot in which a total falls adds nothing, so the
+messages that arrived in that statistics interval can go uncounted. The next
+snapshot counts from the lower total.
 
 The request, byte, retry, timeout, connect, disconnect and per-broker error
 counters add what each broker's totals grew by between snapshots. A broker that

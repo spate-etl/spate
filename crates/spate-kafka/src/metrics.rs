@@ -20,9 +20,9 @@
 //! from zero, and its series carry on from their last values.
 //!
 //! A total can also fall within one client. librdkafka sums a client's own
-//! message totals over its partitions, and a partition dropped from its
-//! topic's metadata leaves the sum, so a fall in a client total adds
-//! nothing. librdkafka drops a broker that a Metadata response no longer
+//! message totals over its partitions, and a partition the client does not
+//! hold leaves the sum when its topic's metadata drops it, so a fall in a
+//! client total adds nothing. librdkafka drops a broker that a Metadata response no longer
 //! lists, and one that returns starts from zero, so a fall in a broker's
 //! totals counts the new totals whole.
 //!
@@ -222,9 +222,9 @@ impl ClientTotals {
     }
 
     /// Each total's growth since `last`. librdkafka sums a client's message
-    /// totals over its partitions, and a partition dropped from the topic's
-    /// metadata leaves the sum. A total below its last value therefore lost
-    /// partitions, and grew by nothing.
+    /// totals over its partitions, and a partition the client does not hold
+    /// leaves the sum when the topic's metadata drops it. A total below its
+    /// last value therefore lost partitions, and grew by nothing.
     fn since(self, last: ClientTotals) -> Self {
         ClientTotals {
             rx_messages: self.rx_messages.saturating_sub(last.rx_messages),

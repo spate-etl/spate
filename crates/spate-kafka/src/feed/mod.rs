@@ -1065,7 +1065,6 @@ fn gone(receipt: Receipt) -> FeedError {
     FeedError::gone(receipt, "Kafka feed")
 }
 
-/// Lock a metric slot, taking it over from a thread that panicked holding it.
 /// One client's statistics translator, which each attach replaces, and the
 /// growth tracker that outlives it. The client lives on across attaches, so
 /// its totals carry on from the snapshot the last translator saw.
@@ -1103,6 +1102,7 @@ impl<T: StatsTranslator> ClientStats<T> {
     }
 }
 
+/// Lock a metric slot, taking it over from a thread that panicked holding it.
 fn slot<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }

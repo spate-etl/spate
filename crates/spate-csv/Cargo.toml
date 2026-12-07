@@ -1,0 +1,35 @@
+[package]
+name = "spate-csv"
+description = "CSV and TSV for the Spate framework: stream framers, and deserializers into serde types or untyped rows, with ClickHouse's field rules. Applications should depend on the `spate` facade crate with the `csv` feature."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+spate-core = { workspace = true }
+memchr = { workspace = true }
+serde = { workspace = true }
+tracing = { workspace = true }
+
+[package.metadata.docs.rs]
+all-features = true
+
+[dev-dependencies]
+# The oracle for the scanner's agreement test on well-formed quoted CSV.
+csv-core = { workspace = true }
+# `testing`: `Meter::runtime_scope`, for the deserializer's families under
+# their production names.
+spate-core = { workspace = true, features = ["testing"] }
+spate-test = { workspace = true }
+proptest = { workspace = true }
+serde_yaml = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

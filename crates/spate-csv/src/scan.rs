@@ -191,7 +191,7 @@ pub(crate) fn fields(
         && i + 1 != buf.len()
         && defect.is_none()
     {
-        defect = Some((spans.len() - first - 1, Defect::Newline));
+        defect = Some((spans[first..].len() - 1, Defect::Newline));
     }
     records.push(RecordSpan {
         first,
@@ -714,6 +714,20 @@ pub(crate) mod tests {
         assert_eq!(two[0].1, Some((1, Defect::Newline)));
         let leading = fields_cuts(b"\na", Syntax::Csv(csv()));
         assert_eq!(leading[0].1, Some((0, Defect::Newline)));
+        let quoted = fields_cuts(b"\"a\"\r\n", Syntax::Csv(csv()));
+        assert_eq!(quoted, vec![(vec![f(b"a", QUOTED)], None)]);
+    }
+
+    /// Under `trim` a quoted field may be followed by blanks up to the end of
+    /// the input.
+    #[test]
+    fn trim_reads_blanks_after_a_closing_quote_to_the_end() {
+        let trim = CsvSyntax {
+            trim: true,
+            ..csv()
+        };
+        let cuts = split_cuts(b"\"a\"  ", Syntax::Csv(trim));
+        assert_eq!(cuts, vec![(vec![f(b"a", QUOTED)], None)]);
     }
 
     /// A TSV record ending in CRLF keeps the CR out of its last field.

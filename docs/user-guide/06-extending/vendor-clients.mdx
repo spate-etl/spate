@@ -32,6 +32,11 @@ config has not attached, or names a store of another kind, with an error at
 `<section>.store`. Keep what the component
 reads or writes in the component's own body.
 
+A component that needs a connection for some inputs only, such as a source
+that also reads a local path, calls `ComponentConfig::store_if_named` with your
+store kind. It returns no store when the section names none, and otherwise
+returns or refuses the store as `store_of` does.
+
 A component that connects to nothing, such as a generator, calls
 `ComponentConfig::refuse_store` instead. A store named beside it then fails
 before the pipeline starts, with an error at `<section>.store`.

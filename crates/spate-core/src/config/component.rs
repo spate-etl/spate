@@ -168,6 +168,22 @@ impl SectionPath {
     }
 }
 
+/// The path as [`invalid`](SectionPath::invalid) and
+/// [`error`](SectionPath::error) write it, for a connector that hands a
+/// position on as text.
+///
+/// ```
+/// use spate_core::config::SectionPath;
+///
+/// let at = SectionPath::source("s3");
+/// assert_eq!(format!("{at}.tls.root_ca"), "source.s3.tls.root_ca");
+/// ```
+impl fmt::Display for SectionPath {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 // Hand-written: `raw` holds interpolated credentials. The destructure lists
 // every field so a new one cannot reach `Debug` unredacted.
 impl fmt::Debug for ComponentConfig {
@@ -298,6 +314,41 @@ impl ComponentConfig {
             )));
         }
         Ok(store)
+    }
+
+    /// The store this section names, which must be a `kind` store, or `None`
+    /// when it names none. A role whose system needs no connection for some
+    /// inputs, such as a local path, calls this, so a store the section names
+    /// is used or refused, never dropped.
+    ///
+    /// ```
+    /// use spate_core::config::PipelineConfig;
+    ///
+    /// let cfg = PipelineConfig::from_str(r#"
+    /// pipeline: { name: demo }
+    /// source: { kafka: { topic: orders } }
+    /// sink: { memory: {} }
+    /// "#)?;
+    ///
+    /// assert!(cfg.source.store_if_named("kafka")?.is_none());
+    /// let unattached = cfg.source.clone().with_store_name("events");
+    /// assert_eq!(
+    ///     unattached.store_if_named("kafka").unwrap_err().to_string(),
+    ///     "source.store: store \"events\" is not attached; load the config from a file, \
+    ///      add the store with PipelineConfig::with_store, or build the pipeline with \
+    ///      Pipeline::from_config"
+    /// );
+    /// # Ok::<(), spate_core::config::ConfigError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`store_of`](Self::store_of), when the section names a store.
+    pub fn store_if_named(&self, kind: &str) -> Result<Option<&ComponentConfig>, ConfigError> {
+        match self.store_name {
+            Some(_) => self.store_of(kind).map(Some),
+            None => Ok(None),
+        }
     }
 
     /// Refuse a `store:` on this section. A component that reaches no remote
@@ -822,5 +873,55 @@ mod tests {
             .unwrap()
             .refuse_store()
             .expect("no store named");
+    }
+
+    /// `store_if_named` gives `None` for a section naming no store, the store
+    /// of the asked kind, and refuses at `<section>.store` a store of another
+    /// kind and one not attached.
+    #[test]
+    fn store_if_named_reads_a_store_only_when_one_is_named() {
+        let mut unnamed = parse("clickhouse: {}\n").unwrap();
+        unnamed.set_section("source");
+        assert!(unnamed.store_if_named("clickhouse").unwrap().is_none());
+
+        let named = naming_events(Some("source"), Some("clickhouse: { username: etl }\n"));
+        let store = named.store_if_named("clickhouse").unwrap().expect("named");
+        assert_eq!(store.component_type(), "clickhouse");
+
+        for (cc, message) in [
+            (
+                naming_events(Some("source"), Some("kafka: {}\n")),
+                "source.store: store \"events\" is a `kafka` store; this section needs a \
+                 `clickhouse` store",
+            ),
+            (
+                naming_events(Some("source"), None),
+                "source.store: store \"events\" is not attached; load the config from a file, \
+                 add the store with PipelineConfig::with_store, or build the pipeline with \
+                 Pipeline::from_config",
+            ),
+        ] {
+            assert_eq!(
+                cc.store_if_named("clickhouse").unwrap_err().to_string(),
+                message
+            );
+        }
+    }
+
+    /// A path prints as the context `invalid` gives a field under it, for a
+    /// placed section and for one never placed.
+    #[test]
+    fn a_section_path_prints_as_its_errors_name_it() {
+        let mut placed = parse("s3: {}\n").unwrap();
+        placed.set_section("stores.exports");
+        let unplaced = parse("s3: {}\n").unwrap();
+        for (cc, want) in [(placed, "stores.exports.s3"), (unplaced, "s3")] {
+            let at = cc.path();
+            assert_eq!(at.to_string(), want);
+            let ConfigError::Component { context, .. } = at.invalid("tls", "x") else {
+                panic!("invalid builds a component error");
+            };
+            assert_eq!(context, format!("{at}.tls"));
+        }
     }
 }

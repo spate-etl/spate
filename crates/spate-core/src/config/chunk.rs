@@ -3,8 +3,9 @@
 //! [`ChunkConfig`] lives in [`crate::ops`] as a plain runtime tuning struct
 //! read on the terminal stage's hot path. This module is its config-layer
 //! mirror, keeping serde and the `bytesize` wire form off that runtime type's
-//! semver surface. The hot-path `ChunkConfig`/[`ErrorPolicy`] pair must not
-//! grow a serde surface; the only convention it shares with
+//! semver surface. The hot-path `ChunkConfig` and
+//! [`ErrorPolicy`](crate::error::ErrorPolicy) pair must not grow a serde
+//! surface; the only convention it shares with
 //! [`crate::sink::config`] is the `bytesize` field syntax.
 //!
 //! The block sits beside the backend key of a sink section (see
@@ -12,29 +13,9 @@
 //! at assembly time, so connectors never see it and need no `chunk` field of
 //! their own.
 
-use super::{ConfigError, SectionPath, de_byte_size};
-use crate::error::ErrorPolicy;
+use super::{ConfigError, ErrorPolicyWire, SectionPath, de_byte_size};
 use crate::ops::ChunkConfig;
 use serde::Deserialize;
-
-/// The record-level encoder-failure policy as it appears on the wire
-/// (`skip` | `fail`). Keeps serde derives and wire tokens off the
-/// `#[non_exhaustive]` runtime type [`ErrorPolicy`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum EncodePolicyWire {
-    Skip,
-    Fail,
-}
-
-impl From<EncodePolicyWire> for ErrorPolicy {
-    fn from(w: EncodePolicyWire) -> Self {
-        match w {
-            EncodePolicyWire::Skip => ErrorPolicy::Skip,
-            EncodePolicyWire::Fail => ErrorPolicy::Fail,
-        }
-    }
-}
 
 /// The `chunk:` block beside a sink's backend key:
 /// `{ target_bytes: 512KiB, encode_policy: skip }`. Framework-owned and
@@ -46,7 +27,7 @@ pub(crate) struct ChunkSection {
     #[serde(deserialize_with = "de_byte_size")]
     target_bytes: u64,
     /// Record-level encoder-failure policy (`skip` | `fail`).
-    encode_policy: EncodePolicyWire,
+    encode_policy: ErrorPolicyWire,
 }
 
 impl Default for ChunkSection {
@@ -60,10 +41,7 @@ impl Default for ChunkSection {
         } = ChunkConfig::default();
         ChunkSection {
             target_bytes: target_bytes as u64,
-            encode_policy: match encode_policy {
-                ErrorPolicy::Skip => EncodePolicyWire::Skip,
-                ErrorPolicy::Fail => EncodePolicyWire::Fail,
-            },
+            encode_policy: encode_policy.into(),
         }
     }
 }
@@ -97,6 +75,7 @@ impl ChunkSection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::ErrorPolicy;
 
     fn parse(yaml: &str) -> Result<ChunkSection, serde_yaml::Error> {
         serde_yaml::from_str(yaml)

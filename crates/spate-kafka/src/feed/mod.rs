@@ -64,7 +64,7 @@ pub use publisher::KafkaFeedPublisher;
 
 use crate::client::COMPONENT_TYPE;
 use crate::context::SourceHooks;
-use crate::metrics::KafkaConsumerStatsMetrics;
+use crate::metrics::{KafkaConsumerStatsMetrics, StatsGrowth, StatsTranslator};
 use crate::sink::metrics::KafkaProducerStatsMetrics;
 use attempt::{Follower, Ledger, PublishId, SharedLedger};
 use config::COMPONENT;
@@ -320,10 +320,10 @@ pub(crate) struct Core {
     /// counts without holding the slot.
     metrics: Mutex<Option<Arc<KafkaFeedMetrics>>>,
     /// The consumer's statistics translator, drained on the consumer thread.
-    consumer_stats: Mutex<Option<KafkaConsumerStatsMetrics>>,
+    consumer_stats: Mutex<ClientStats<KafkaConsumerStatsMetrics>>,
     /// The producer's statistics translator, updated in its `stats` hook on
     /// the poll thread, and on the consumer thread during the close flush.
-    producer_stats: Mutex<Option<KafkaProducerStatsMetrics>>,
+    producer_stats: Mutex<ClientStats<KafkaProducerStatsMetrics>>,
     /// How many watermark calls the gate has begun, counted just before
     /// each `fetch_watermarks` and each `list_offset`.
     #[cfg(test)]
@@ -351,8 +351,8 @@ impl Core {
             clock,
             statistics_enabled: !config.statistics_interval.is_zero(),
             metrics: Mutex::new(None),
-            consumer_stats: Mutex::new(None),
-            producer_stats: Mutex::new(None),
+            consumer_stats: Mutex::default(),
+            producer_stats: Mutex::default(),
             #[cfg(test)]
             gate_reads: AtomicUsize::new(0),
             #[cfg(test)]
@@ -389,8 +389,8 @@ impl Core {
             None => (None, None),
         };
         *slot(&self.metrics) = events;
-        *slot(&self.consumer_stats) = consumer;
-        *slot(&self.producer_stats) = producer;
+        slot(&self.consumer_stats).replace(consumer);
+        slot(&self.producer_stats).replace(producer);
     }
 
     /// The write families, cloned out so a settle holds no slot while it
@@ -402,7 +402,7 @@ impl Core {
     /// Translate the producer's statistics snapshot, dropped while nothing is
     /// attached.
     pub(crate) fn publish_producer_stats(&self, stats: &Statistics) {
-        if let Some(m) = slot(&self.producer_stats).as_mut() {
+        if let Some(m) = slot(&self.producer_stats).translator.as_mut() {
             m.update(stats);
         }
     }
@@ -411,7 +411,7 @@ impl Core {
     /// topics, with `owned` the partitions the tracker holds. Called on the
     /// consumer thread without the state lock.
     pub(crate) fn publish_consumer_stats(&self, stats: &Statistics, owned: &[Tp]) {
-        if let Some(m) = slot(&self.consumer_stats).as_mut() {
+        if let Some(m) = slot(&self.consumer_stats).translator.as_mut() {
             let owned = topic_partitions(owned);
             m.update_topics(stats, &[&self.topics.work, &self.topics.retry], &owned);
         }
@@ -420,7 +420,7 @@ impl Core {
     /// Zero the per-partition statistics of every partition outside `owned`,
     /// once a new assignment is known. Called without the state lock.
     pub(crate) fn release_consumer_partitions(&self, owned: &[Tp]) {
-        if let Some(m) = slot(&self.consumer_stats).as_mut() {
+        if let Some(m) = slot(&self.consumer_stats).translator.as_mut() {
             m.retain_owned(&topic_partitions(owned));
         }
     }
@@ -1066,6 +1066,43 @@ fn gone(receipt: Receipt) -> FeedError {
 }
 
 /// Lock a metric slot, taking it over from a thread that panicked holding it.
+/// One client's statistics translator, which each attach replaces, and the
+/// growth tracker that outlives it. The client lives on across attaches, so
+/// its totals carry on from the snapshot the last translator saw.
+#[derive(Debug)]
+struct ClientStats<T> {
+    translator: Option<T>,
+    /// The tracker while no translator holds it.
+    parked: StatsGrowth,
+}
+
+impl<T> Default for ClientStats<T> {
+    fn default() -> Self {
+        ClientStats {
+            translator: None,
+            parked: StatsGrowth::default(),
+        }
+    }
+}
+
+impl<T: StatsTranslator> ClientStats<T> {
+    /// Put `next` in place of the current translator, and hand it the
+    /// tracker.
+    fn replace(&mut self, next: Option<T>) {
+        let growth = match self.translator.take() {
+            Some(mut current) => std::mem::take(current.growth_mut()),
+            None => std::mem::take(&mut self.parked),
+        };
+        match next {
+            Some(mut t) => {
+                *t.growth_mut() = growth;
+                self.translator = Some(t);
+            }
+            None => self.parked = growth,
+        }
+    }
+}
+
 fn slot<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }

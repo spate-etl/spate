@@ -959,7 +959,10 @@ The feed registers its families through the `Meter` the runtime hands it
 `spate_kafka_feed_`. The handles are resolved when the runtime starts the
 pipeline. Events before that, and on a feed handed to a source directly, are
 not counted. A feed run by a second pipeline counts under the pipeline that
-started last, and the first pipeline's series keep their last values. Standard
+started last, and the first pipeline's series keep their last values. The
+feed's clients live on from one pipeline to the next, so each client
+statistics counter of the second pipeline adds only what its total grew by
+after the last snapshot the first pipeline counted. Standard
 labels (`pipeline`, `component="feed"`, `component_type="kafka"`) are on all of
 them. The runtime also records the calls a source makes on the feed under the
 framework's `spate_feed_*` families, with `component_type="kafka"`; see

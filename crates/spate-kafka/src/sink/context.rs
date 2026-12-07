@@ -133,9 +133,8 @@ impl SinkHooks {
     }
 
     /// Hooks for probe producers: the slot is never filled (and the probe
-    /// role sets no statistics interval), so they publish nothing. The single
-    /// main producer stays the sole statistics source, which keeps the
-    /// absolute-counter mapping sound.
+    /// role sets no statistics interval), so they publish nothing, and the
+    /// sink's statistics describe its main producer alone.
     pub(crate) fn detached(clock: SyncClock) -> Self {
         SinkHooks::new(Arc::new(Mutex::new(None)), clock)
     }

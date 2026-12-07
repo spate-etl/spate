@@ -245,13 +245,20 @@ librdkafka statistics snapshot, emitted every `statistics_interval` (default
 `5s`; `0s` disables the whole family) and published from the producer's poll
 thread, never on the record path.
 
-The conventions match the Kafka source's families. Counters follow
-librdkafka's cumulative totals over one producer lifetime, and a restart reads
-as an ordinary counter reset to PromQL. The message and message byte counters
-are **absolute-mapped**: each mirrors the producer's own total, which is sound
-because a sink builds exactly one producer. The request, byte, retry, timeout
-and per-broker error counters add each broker's growth between snapshots, so
-they keep counting when a broker leaves the statistics and returns.
+The conventions match the Kafka source's families. Each counter adds what a
+librdkafka total grew by between snapshots. A pipeline rebuilt in the same
+process gets a new producer whose totals start from zero, and its series carry
+on from their last values. A process restart reads as an ordinary counter reset
+to PromQL.
+
+The message and message byte counters follow the producer's own totals. When
+librdkafka reports the sink's topic as missing, it drops the topic's partitions
+from those totals. The snapshot in which they fall adds nothing, so the
+messages produced in that statistics interval can go uncounted.
+
+The request, byte, retry, timeout and per-broker error counters add each
+broker's growth between snapshots, so they keep counting when a broker leaves
+the statistics and returns.
 
 The `broker` label is bounded by
 cluster topology, and the latency gauges are per-broker rolling-window

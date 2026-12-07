@@ -13,21 +13,18 @@
 //!
 //! # Counter identity
 //!
-//! librdkafka reports **cumulative totals** inside each snapshot. The
-//! totals a client keeps for itself (messages, message bytes, rebalances) are
-//! mirrored through [`Counter::absolute`], whose fetch-max contract makes
-//! duplicate delivery idempotent and lets PromQL `rate()`/`increase()` work
-//! natively. That mapping is sound only while the totals are monotonic, i.e.
-//! scoped to a single consumer handle: `KafkaSource::open` creates each of its
-//! consumers exactly once per source lifetime, each with a translator of its
-//! own (a second `open` is a hard error), and a `KafkaFeed` builds one
-//! consumer for its life.
+//! librdkafka reports **cumulative totals** inside each snapshot. Every
+//! counter here adds what a total grew by since the previous snapshot (see
+//! [`StatsGrowth`]), because a series outlives the client that feeds it. A
+//! pipeline rebuilt in the same process gets a new client whose totals start
+//! from zero, and its series carry on from their last values.
 //!
-//! The totals a client keeps per broker are not monotonic in sum: librdkafka
-//! drops a broker that a Metadata response no longer lists, and one that
-//! returns starts from zero. Request, byte, retry, timeout, connect and
-//! error counts are therefore accumulated as each broker's growth since the
-//! previous snapshot (see [`BrokerGrowth`]).
+//! A total can also fall within one client. librdkafka sums a client's own
+//! message totals over its partitions, and a partition dropped from its
+//! topic's metadata leaves the sum, so a fall in a client total adds
+//! nothing. librdkafka drops a broker that a Metadata response no longer
+//! lists, and one that returns starts from zero, so a fall in a broker's
+//! totals counts the new totals whole.
 //!
 //! # Windows
 //!
@@ -132,7 +129,7 @@ pub(crate) struct KafkaConsumerStatsMetrics {
     group_assignment_size: Gauge,
     group_healthy: Gauge,
     brokers: FastMap<String, BrokerHandles>,
-    broker_growth: BrokerGrowth,
+    growth: StatsGrowth,
     partitions: FastMap<TopicPartition, PartitionHandles>,
     not_fetching: FastMap<TopicPartition, NotFetching>,
 }
@@ -198,11 +195,63 @@ impl BrokerTotals {
     }
 }
 
-/// Each broker entry's totals as of the previous snapshot, to turn the
-/// cumulative totals of the next one into growth.
+/// The totals a client keeps for itself, as one snapshot reports them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ClientTotals {
+    pub(crate) rx_messages: u64,
+    pub(crate) rx_message_bytes: u64,
+    pub(crate) tx_messages: u64,
+    pub(crate) tx_message_bytes: u64,
+    pub(crate) rebalances: u64,
+}
+
+impl ClientTotals {
+    /// The totals `stats` reports. A client with no group in the snapshot
+    /// keeps the rebalance total in `last`.
+    fn of(stats: &Statistics, last: ClientTotals) -> Self {
+        ClientTotals {
+            rx_messages: to_u64(stats.rxmsgs),
+            rx_message_bytes: to_u64(stats.rxmsg_bytes),
+            tx_messages: to_u64(stats.txmsgs),
+            tx_message_bytes: to_u64(stats.txmsg_bytes),
+            rebalances: stats
+                .cgrp
+                .as_ref()
+                .map_or(last.rebalances, |cgrp| to_u64(cgrp.rebalance_cnt)),
+        }
+    }
+
+    /// Each total's growth since `last`. librdkafka sums a client's message
+    /// totals over its partitions, and a partition dropped from the topic's
+    /// metadata leaves the sum. A total below its last value therefore lost
+    /// partitions, and grew by nothing.
+    fn since(self, last: ClientTotals) -> Self {
+        ClientTotals {
+            rx_messages: self.rx_messages.saturating_sub(last.rx_messages),
+            rx_message_bytes: self.rx_message_bytes.saturating_sub(last.rx_message_bytes),
+            tx_messages: self.tx_messages.saturating_sub(last.tx_messages),
+            tx_message_bytes: self.tx_message_bytes.saturating_sub(last.tx_message_bytes),
+            rebalances: self.rebalances.saturating_sub(last.rebalances),
+        }
+    }
+}
+
+/// What one snapshot added to a client's totals.
+pub(crate) struct Growth<'a> {
+    pub(crate) client: ClientTotals,
+    /// Each broker entry's growth, in the order `stats.brokers` yields them.
+    pub(crate) brokers: Vec<(&'a Broker, BrokerTotals)>,
+}
+
+/// A client's totals and each broker entry's totals as of the previous
+/// snapshot, to turn the cumulative totals of the next one into growth.
 ///
-/// An entry is known by its name, which is unique within a snapshot. An
-/// entry absent from a snapshot is forgotten: librdkafka has dropped the
+/// Growth starts from zero, as a new client's totals do. A Kafka feed hands
+/// the tracker from one translator to the next, so a translator replaced
+/// under a client that lives on does not count its totals again.
+///
+/// A broker entry is known by its name, which is unique within a snapshot.
+/// An entry absent from a snapshot is forgotten: librdkafka has dropped the
 /// broker, and adds it back with zeroed counters.
 ///
 /// librdkafka also renames an entry in place, counters kept, when a known
@@ -217,37 +266,49 @@ impl BrokerTotals {
 /// translated second, where its lower totals would read as every broker
 /// restarting.
 #[derive(Debug, Default)]
-pub(crate) struct BrokerGrowth {
+pub(crate) struct StatsGrowth {
+    /// The client's totals in the newest snapshot translated.
+    client: ClientTotals,
     /// Node id and totals by entry name.
-    last: FastMap<String, (i32, BrokerTotals)>,
+    brokers: FastMap<String, (i32, BrokerTotals)>,
     /// The `ts` of the newest snapshot translated. librdkafka reads it from
     /// a monotonic clock on Linux and from the wall clock on macOS.
     newest: i64,
 }
 
-impl BrokerGrowth {
-    /// What each entry's totals grew by since the previous snapshot, in the
-    /// order `stats.brokers` yields them.
-    pub(crate) fn advance<'a>(&mut self, stats: &'a Statistics) -> Vec<(&'a Broker, BrokerTotals)> {
+/// A statistics translator, which holds the growth tracker of its client.
+pub(crate) trait StatsTranslator {
+    fn growth_mut(&mut self) -> &mut StatsGrowth;
+}
+
+impl StatsGrowth {
+    /// What `stats` added since the previous snapshot.
+    pub(crate) fn advance<'a>(&mut self, stats: &'a Statistics) -> Growth<'a> {
         if stats.ts < self.newest {
-            return stats
-                .brokers
-                .values()
-                .map(|broker| (broker, BrokerTotals::default()))
-                .collect();
+            return Growth {
+                client: ClientTotals::default(),
+                brokers: stats
+                    .brokers
+                    .values()
+                    .map(|broker| (broker, BrokerTotals::default()))
+                    .collect(),
+            };
         }
         self.newest = stats.ts;
+        let client = ClientTotals::of(stats, self.client);
+        let client_growth = client.since(self.client);
+        self.client = client;
         let present = |name: &str| stats.brokers.values().any(|b| b.name == name);
         let mut next = FastMap::default();
-        let grown = stats
+        let brokers = stats
             .brokers
             .values()
             .map(|broker| {
                 let now = BrokerTotals::of(broker);
-                let last = match self.last.get(&broker.name) {
+                let last = match self.brokers.get(&broker.name) {
                     Some((_, last)) => *last,
                     None => self
-                        .last
+                        .brokers
                         .iter()
                         .find(|(name, (id, last))| {
                             broker.nodeid >= 0
@@ -263,8 +324,11 @@ impl BrokerGrowth {
                 (broker, now.since(last))
             })
             .collect();
-        self.last = next;
-        grown
+        self.brokers = next;
+        Growth {
+            client: client_growth,
+            brokers,
+        }
     }
 }
 
@@ -385,6 +449,12 @@ struct NotFetching {
     reported: Vec<String>,
 }
 
+impl StatsTranslator for KafkaConsumerStatsMetrics {
+    fn growth_mut(&mut self) -> &mut StatsGrowth {
+        &mut self.growth
+    }
+}
+
 impl KafkaConsumerStatsMetrics {
     /// Resolve all fixed handles with no `client` label.
     #[cfg(test)]
@@ -447,7 +517,7 @@ impl KafkaConsumerStatsMetrics {
             group_assignment_size: meter.gauge(GROUP_ASSIGNMENT_SIZE, e),
             group_healthy: meter.gauge(GROUP_HEALTHY, e),
             brokers: FastMap::default(),
-            broker_growth: BrokerGrowth::default(),
+            growth: StatsGrowth::default(),
             partitions: FastMap::default(),
             not_fetching: FastMap::default(),
             meter,
@@ -491,15 +561,17 @@ impl KafkaConsumerStatsMetrics {
         topics: &[&str],
         owned: &[(&str, i32)],
     ) {
-        self.rx_messages.absolute(to_u64(stats.rxmsgs));
-        self.rx_message_bytes.absolute(to_u64(stats.rxmsg_bytes));
+        let growth = self.growth.advance(stats);
+        self.rx_messages.increment(growth.client.rx_messages);
+        self.rx_message_bytes
+            .increment(growth.client.rx_message_bytes);
+        self.group_rebalances.increment(growth.client.rebalances);
         self.reply_queue_depth.set(to_u64(stats.replyq) as f64);
 
-        self.update_brokers(stats);
+        self.update_brokers(stats, growth.brokers);
         self.update_partitions(stats, topics, owned);
 
         if let Some(cgrp) = &stats.cgrp {
-            self.group_rebalances.absolute(to_u64(cgrp.rebalance_cnt));
             self.group_assignment_size
                 .set(f64::from(cgrp.assignment_size.max(0)));
             // Boolean health rather than a state-labeled family: the state
@@ -518,7 +590,7 @@ impl KafkaConsumerStatsMetrics {
         }
     }
 
-    fn update_brokers(&mut self, stats: &Statistics) {
+    fn update_brokers(&mut self, stats: &Statistics, grown: Vec<(&Broker, BrokerTotals)>) {
         let mut seen: FastSet<&str> = FastSet::default();
         let meter = &self.meter;
         let extra = self.extra.as_slice();
@@ -537,7 +609,7 @@ impl KafkaConsumerStatsMetrics {
             .filter(|b| b.source == "logical" && !b.nodename.is_empty() && b.state == "UP")
             .map(|b| b.nodename.as_str())
             .collect();
-        for (broker, grown) in self.broker_growth.advance(stats) {
+        for (broker, grown) in grown {
             // librdkafka's own request and byte totals sum every entry.
             self.tx_requests.increment(grown.tx);
             self.tx_bytes.increment(grown.tx_bytes);
@@ -856,7 +928,7 @@ mod tests {
     use crate::testutil::{broker_stats, window};
     use rdkafka::statistics::{ConsumerGroup, Topic};
     use spate_core::metrics::MetricRole;
-    use spate_test::render_metrics;
+    use spate_test::{metric_value, render_metrics};
     use std::collections::HashMap;
 
     /// The `Meter` the runtime hands a Kafka source: names render as
@@ -2003,25 +2075,103 @@ mod tests {
         );
     }
 
+    /// A consumer snapshot taken at `ts` whose message, message byte and
+    /// rebalance totals all read `total`.
+    fn client_totals(ts: i64, total: i64) -> Statistics {
+        Statistics {
+            ts,
+            rxmsgs: total,
+            rxmsg_bytes: total,
+            cgrp: Some(ConsumerGroup {
+                rebalance_cnt: total,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// Each client total the source renders, by local name.
+    fn rendered_client_totals(rendered: &str) -> Vec<(&'static str, Option<f64>)> {
+        [
+            RX_MESSAGES_TOTAL,
+            RX_MESSAGE_BYTES_TOTAL,
+            GROUP_REBALANCES_TOTAL,
+        ]
+        .into_iter()
+        .map(|name| {
+            let full = format!("spate_kafka_source_{name}");
+            (
+                name,
+                metric_value(rendered, &full, &[("pipeline", "orders")]),
+            )
+        })
+        .collect()
+    }
+
     #[test]
-    fn absolute_counters_hold_the_high_water_mark_on_regression() {
-        // Documents the fetch-max contract: a regressing upstream total
-        // would flat-line, not dip. See the module docs.
+    fn a_rebuilt_consumer_advances_its_message_total() {
+        let rendered = render_metrics(|| {
+            let mut first = KafkaConsumerStatsMetrics::new(meter(), false);
+            first.update(&client_totals(1, 100), "orders", &[]);
+            drop(first);
+            // A rebuilt pipeline's client starts its totals from zero.
+            let mut rebuilt = KafkaConsumerStatsMetrics::new(meter(), false);
+            rebuilt.update(&client_totals(2, 10), "orders", &[]);
+            rebuilt.update(&client_totals(3, 30), "orders", &[]);
+        });
+        for (name, value) in rendered_client_totals(&rendered) {
+            assert_eq!(value, Some(130.0), "{name}:\n{rendered}");
+        }
+    }
+
+    #[test]
+    fn a_falling_client_total_adds_nothing() {
+        // A client's total falls when partitions leave its sum. That snapshot
+        // adds nothing, and the next one counts from the lower total.
         let rendered = render_metrics(|| {
             let mut m = KafkaConsumerStatsMetrics::new(meter(), false);
-            let high = Statistics {
-                rxmsgs: 100,
-                ..Default::default()
-            };
-            m.update(&high, "orders", &[]);
-            let regressed = Statistics {
-                rxmsgs: 40,
-                ..Default::default()
-            };
-            m.update(&regressed, "orders", &[]);
+            for (ts, total) in [(1, 100), (2, 40), (3, 60)] {
+                m.update(&client_totals(ts, total), "orders", &[]);
+            }
         });
-        assert!(rendered.contains(&format!(
-            "spate_kafka_source_rx_messages_total{{{STD}}} 100"
-        )));
+        for (name, value) in rendered_client_totals(&rendered) {
+            assert_eq!(value, Some(120.0), "{name}:\n{rendered}");
+        }
+    }
+
+    #[test]
+    fn a_stale_snapshot_adds_nothing_to_client_totals() {
+        let rendered = render_metrics(|| {
+            let mut m = KafkaConsumerStatsMetrics::new(meter(), false);
+            for (ts, total) in [(2, 100), (1, 50), (3, 120)] {
+                m.update(&client_totals(ts, total), "orders", &[]);
+            }
+        });
+        for (name, value) in rendered_client_totals(&rendered) {
+            assert_eq!(value, Some(120.0), "{name}:\n{rendered}");
+        }
+    }
+
+    #[test]
+    fn a_snapshot_without_a_group_keeps_the_rebalance_total() {
+        let rendered = render_metrics(|| {
+            let mut m = KafkaConsumerStatsMetrics::new(meter(), false);
+            m.update(&client_totals(1, 4), "orders", &[]);
+            let no_group = Statistics {
+                cgrp: None,
+                ..client_totals(2, 4)
+            };
+            m.update(&no_group, "orders", &[]);
+            m.update(&client_totals(3, 6), "orders", &[]);
+        });
+        assert_eq!(
+            metric_value(
+                &rendered,
+                "spate_kafka_source_group_rebalances_total",
+                &[("pipeline", "orders")]
+            ),
+            Some(6.0),
+            "{rendered}"
+        );
     }
 }

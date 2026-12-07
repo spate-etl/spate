@@ -13,14 +13,9 @@
 //!
 //! # Counter identity
 //!
-//! As on the source side, librdkafka reports cumulative totals. The
-//! producer's own message totals are mirrored through [`Counter::absolute`]
-//! (fetch-max: idempotent under duplicate delivery, PromQL `rate()` works
-//! natively). The mapping is sound only while totals are monotonic, i.e.
-//! scoped to a single producer client. The sink guarantees this by
-//! construction: each constructor creates exactly one producer per sink instance,
-//! shared by every shard. The per-broker totals are accumulated as growth
-//! (see the source metrics module for the full rationale).
+//! As on the source side, librdkafka reports cumulative totals, and every
+//! counter adds what a total grew by since the previous snapshot (see the
+//! source metrics module).
 //!
 //! # Windows
 //!
@@ -37,9 +32,9 @@
 
 use crate::metrics::{
     BROKER_REQ_TIMEOUTS_TOTAL, BROKER_RTT_AVG_SECONDS, BROKER_RTT_P99_SECONDS,
-    BROKER_TX_ERRORS_TOTAL, BROKER_TX_RETRIES_TOTAL, BROKER_UP, BrokerGrowth, ExtraLabels,
-    L_BROKER, L_CLIENT, RX_BYTES_TOTAL, RX_RESPONSES_TOTAL, TX_BYTES_TOTAL, TX_REQUESTS_TOTAL,
-    WindowGauges, to_u64, us_to_secs, with_extra,
+    BROKER_TX_ERRORS_TOTAL, BROKER_TX_RETRIES_TOTAL, BROKER_UP, ExtraLabels, L_BROKER, L_CLIENT,
+    RX_BYTES_TOTAL, RX_RESPONSES_TOTAL, StatsGrowth, StatsTranslator, TX_BYTES_TOTAL,
+    TX_REQUESTS_TOTAL, WindowGauges, us_to_secs, with_extra,
 };
 use rdkafka::statistics::Statistics;
 use spate_core::hash::{FastMap, FastSet};
@@ -74,7 +69,7 @@ pub(crate) struct KafkaProducerStatsMetrics {
     broker_tx_retries: Counter,
     broker_req_timeouts: Counter,
     brokers: FastMap<String, BrokerHandles>,
-    broker_growth: BrokerGrowth,
+    growth: StatsGrowth,
 }
 
 /// Per-broker series, labeled `broker="<host:port/id>"`, bounded by
@@ -113,6 +108,12 @@ impl BrokerHandles {
     }
 }
 
+impl StatsTranslator for KafkaProducerStatsMetrics {
+    fn growth_mut(&mut self) -> &mut StatsGrowth {
+        &mut self.growth
+    }
+}
+
 impl KafkaProducerStatsMetrics {
     /// Resolve all fixed handles. Called once from `attach_metrics`.
     pub(crate) fn new(meter: Meter) -> Self {
@@ -139,7 +140,7 @@ impl KafkaProducerStatsMetrics {
             broker_tx_retries: meter.counter(BROKER_TX_RETRIES_TOTAL, e),
             broker_req_timeouts: meter.counter(BROKER_REQ_TIMEOUTS_TOTAL, e),
             brokers: FastMap::default(),
-            broker_growth: BrokerGrowth::default(),
+            growth: StatsGrowth::default(),
             meter,
             extra,
         }
@@ -148,8 +149,10 @@ impl KafkaProducerStatsMetrics {
     /// Translate one statistics snapshot. Poll thread, or a feed's consumer
     /// thread during its close flush; not on the record path.
     pub(crate) fn update(&mut self, stats: &Statistics) {
-        self.tx_messages.absolute(to_u64(stats.txmsgs));
-        self.tx_message_bytes.absolute(to_u64(stats.txmsg_bytes));
+        let growth = self.growth.advance(stats);
+        self.tx_messages.increment(growth.client.tx_messages);
+        self.tx_message_bytes
+            .increment(growth.client.tx_message_bytes);
         self.produce_queue_messages.set(stats.msg_cnt as f64);
         self.produce_queue_bytes.set(stats.msg_size as f64);
 
@@ -167,7 +170,7 @@ impl KafkaProducerStatsMetrics {
             .filter(|b| b.source == "logical" && !b.nodename.is_empty() && b.state == "UP")
             .map(|b| b.nodename.as_str())
             .collect();
-        for (broker, grown) in self.broker_growth.advance(stats) {
+        for (broker, grown) in growth.brokers {
             // librdkafka's own request and byte totals sum every entry.
             self.tx_requests.increment(grown.tx);
             self.tx_bytes.increment(grown.tx_bytes);
@@ -245,7 +248,7 @@ mod tests {
     use crate::testutil::meter::runtime_meter;
     use crate::testutil::{broker_stats, window};
     use spate_core::metrics::MetricRole;
-    use spate_test::render_metrics;
+    use spate_test::{metric_value, render_metrics};
     use std::collections::HashMap;
 
     /// The `Meter` the runtime hands a Kafka sink: names render as
@@ -546,21 +549,60 @@ mod tests {
         }
     }
 
+    /// A producer snapshot taken at `ts` whose message and message byte
+    /// totals both read `total`.
+    fn client_totals(ts: i64, total: i64) -> Statistics {
+        Statistics {
+            ts,
+            txmsgs: total,
+            txmsg_bytes: total,
+            ..Default::default()
+        }
+    }
+
+    /// Each client total the sink renders, by local name.
+    fn rendered_client_totals(rendered: &str) -> Vec<(&'static str, Option<f64>)> {
+        [TX_MESSAGES_TOTAL, TX_MESSAGE_BYTES_TOTAL]
+            .into_iter()
+            .map(|name| {
+                let full = format!("spate_kafka_sink_{name}");
+                (
+                    name,
+                    metric_value(rendered, &full, &[("pipeline", "orders")]),
+                )
+            })
+            .collect()
+    }
+
     #[test]
-    fn absolute_counters_hold_the_high_water_mark_on_regression() {
-        // Documents the fetch-max contract (see the module docs): a
-        // regressing upstream total would flat-line, not dip.
+    fn a_rebuilt_producer_advances_its_message_total() {
+        let rendered = render_metrics(|| {
+            let mut first = KafkaProducerStatsMetrics::new(meter());
+            first.update(&client_totals(1, 100));
+            drop(first);
+            // A rebuilt pipeline's client starts its totals from zero.
+            let mut rebuilt = KafkaProducerStatsMetrics::new(meter());
+            rebuilt.update(&client_totals(2, 10));
+            rebuilt.update(&client_totals(3, 30));
+        });
+        for (name, value) in rendered_client_totals(&rendered) {
+            assert_eq!(value, Some(130.0), "{name}:\n{rendered}");
+        }
+    }
+
+    #[test]
+    fn a_falling_client_total_adds_nothing() {
+        // A producer's totals fall when its topic is reported missing and
+        // its partitions leave the sum. That snapshot adds nothing, and the
+        // next one counts from the lower total.
         let rendered = render_metrics(|| {
             let mut m = KafkaProducerStatsMetrics::new(meter());
-            m.update(&Statistics {
-                txmsgs: 100,
-                ..Default::default()
-            });
-            m.update(&Statistics {
-                txmsgs: 40,
-                ..Default::default()
-            });
+            for (ts, total) in [(1, 100), (2, 40), (3, 60)] {
+                m.update(&client_totals(ts, total));
+            }
         });
-        assert!(rendered.contains(&format!("spate_kafka_sink_tx_messages_total{{{STD}}} 100")));
+        for (name, value) in rendered_client_totals(&rendered) {
+            assert_eq!(value, Some(120.0), "{name}:\n{rendered}");
+        }
     }
 }

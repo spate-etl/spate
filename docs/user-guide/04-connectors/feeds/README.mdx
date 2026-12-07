@@ -22,7 +22,10 @@ whatever the backend; `attempt_cap` applies to the in-process and Kafka
 feeds, and a backend that cannot honor it refuses it; a source that
 re-enqueues units caps them at it. `location` names a job
 location for a source that reads one, and `settling_window` times the end of a
-job that names one; the in-process feed refuses both.
+job that names one. `store` names the
+[store](../../07-reference/configuration.mdx#stores) a backend that reads one
+connects with, and its page says which kind. The in-process feed refuses all
+three.
 
 Custom backends implement
 [`Feed`](https://docs.rs/spate-core/latest/spate_core/feed/trait.Feed.html),

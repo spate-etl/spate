@@ -49,7 +49,8 @@ use super::runtime::{
 use crate::admin::{HealthState, ReadinessInput};
 use crate::backpressure::InflightBudget;
 use crate::config::{
-    ComponentConfig, ConfigError, LOOKUPS, PipelineConfig, SectionPath, SinkSection, section_entry,
+    ComponentConfig, ConfigError, LOOKUPS, PipelineConfig, STORES, SectionPath, SinkSection,
+    section_entry,
 };
 use crate::feed::{Feed, FeedOrigin};
 use crate::metrics::{
@@ -616,19 +617,24 @@ impl Pipeline {
     ///   runtime. Build pipelines from a plain thread, usually `main`.
     /// - [`BuildError::Config`] for a value [`PipelineConfig::validate`]
     ///   refuses, with the same text, except a `checkpoint.interval` under
-    ///   100ms and a `feed.location` or an in-range `feed.settling_window`
-    ///   on a `memory` feed, which `run` leaves to the feed it is given. A
-    ///   `feed.settling_window` out of its range gets the range text. Nothing
-    ///   is bound or installed first.
+    ///   100ms and a `feed.location`, a `feed.store` or an in-range
+    ///   `feed.settling_window` on a `memory` feed, which `run` leaves to the
+    ///   feed it is given. A `feed.settling_window` out of its range gets the
+    ///   range text. Nothing is bound or installed first.
     /// - [`BuildError::Metrics`] when the exporter fails to install.
     /// - [`BuildError::Io`] when the I/O runtime fails to build.
     /// - [`BuildError::AdminBind`] when the admin server cannot take
     ///   `admin.listen`, such as an address already in use.
-    pub fn from_config(config: PipelineConfig) -> Result<Self, BuildError> {
+    pub fn from_config(mut config: PipelineConfig) -> Result<Self, BuildError> {
         if tokio::runtime::Handle::try_current().is_ok() {
             return Err(BuildError::AsyncContext);
         }
         config.validate_at_start().map_err(BuildError::Config)?;
+        config.attach_stores();
+        let claims = Claims::default();
+        for name in config.named_stores() {
+            claims.mark(STORES, name);
+        }
         telemetry::init(LogFormat::Json, "info");
         let (metrics, io, assembled) = assemble(&config)?;
         Ok(Pipeline {
@@ -642,13 +648,14 @@ impl Pipeline {
             chains: None,
             options: RuntimeOptions::default(),
             feed: None,
-            claims: Claims::default(),
+            claims,
         })
     }
 
     /// The loaded configuration. Connector sections (`config().source`,
     /// `.deserializer`, `.sink`) still belong to the caller's connector
-    /// factories.
+    /// factories. Each section that names a store has it attached, readable
+    /// through [`ComponentConfig::store_of`].
     #[must_use]
     pub fn config(&self) -> &PipelineConfig {
         &self.config
@@ -745,6 +752,41 @@ impl Pipeline {
             return Err(BuildError::DuplicateLookup(name.to_owned()));
         }
         Ok(table)
+    }
+
+    /// The `stores:` entry `name`, for code that reaches a store from a
+    /// place `spate-core` does not read, such as a lookup table's source.
+    /// Several claims of one store are allowed, and a section naming the
+    /// store with `store:` needs no claim. [`into_runtime`](Self::into_runtime)
+    /// fails on a store that no section named and no code claimed.
+    ///
+    /// ```
+    /// use spate_core::config::{ComponentConfig, MetricsExporter, PipelineConfig, PipelineSection, YamlValue};
+    /// use spate_core::pipeline::{BuildError, Pipeline};
+    ///
+    /// let body = || YamlValue::Mapping(Default::default());
+    /// let mut cfg = PipelineConfig::new(
+    ///     PipelineSection::new("orders"),
+    ///     ComponentConfig::new("memory", body()),
+    ///     ComponentConfig::new("memory", body()),
+    /// )
+    /// .with_store("dictionaries", ComponentConfig::new("clickhouse", body()));
+    /// cfg.admin.listen = None;
+    /// cfg.metrics.exporter = MetricsExporter::None;
+    /// let pipeline = Pipeline::from_config(cfg)?;
+    ///
+    /// assert_eq!(pipeline.claim_store("dictionaries")?.component_type(), "clickhouse");
+    /// assert_eq!(pipeline.claim_store("dictionaries")?.component_type(), "clickhouse");
+    /// # Ok::<(), BuildError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::Config`] when the config declares no store `name`.
+    pub fn claim_store(&self, name: &str) -> Result<&ComponentConfig, BuildError> {
+        let store = self.config.store_section(name)?;
+        self.claims.mark(STORES, name);
+        Ok(store)
     }
 
     /// Install the single sink under the reserved name `"default"` with
@@ -1021,6 +1063,9 @@ impl Pipeline {
     /// - [`BuildError::Config`] for a `lookups:` entry no
     ///   [`claim_lookup`](Self::claim_lookup) call claimed, naming the first
     ///   in name order.
+    /// - [`BuildError::Config`] for a `stores:` entry that no section names
+    ///   with `store:` and no [`claim_store`](Self::claim_store) call
+    ///   claimed, naming the first in name order.
     pub fn into_runtime<S: Source + 'static>(
         mut self,
         source: S,
@@ -1037,6 +1082,17 @@ impl Pipeline {
                 .error(
                     "declared, but nothing claimed it; build the table with code that \
                      calls Pipeline::claim_lookup, or remove the entry",
+                )
+                .into());
+        }
+        if let Some(name) = self
+            .claims
+            .first_unclaimed(STORES, self.config.store_names())
+        {
+            return Err(SectionPath::at(section_entry(STORES, name))
+                .error(
+                    "declared, but nothing used it; name it from a section with `store:`, \
+                     claim it with Pipeline::claim_store, or remove the entry",
                 )
                 .into());
         }
@@ -1222,7 +1278,7 @@ fn combine_probes(probes: Vec<SinkProbeFn>) -> Option<SinkProbeFn> {
 #[cfg(all(test, not(loom)))]
 mod tests {
     use super::*;
-    use crate::config::ComponentConfig;
+    use crate::config::{ComponentConfig, FeedSection};
     use crate::error::SinkError;
     use crate::feed::memory::MemoryFeed;
     use crate::pipeline::ExitState;
@@ -1234,6 +1290,7 @@ mod tests {
     use crate::sink::{NullWriter, SealedBatch, SinkParts, SinkPoolConfig};
     use crate::source::LaneId;
     use bytesize::ByteSize;
+    use serde_yaml::Value::Null;
     use spate_test::wait_until;
     use std::sync::Mutex;
     use std::sync::atomic::Ordering;
@@ -1508,6 +1565,107 @@ mod tests {
             );
         }
         into_runtime(&["asn", "geo"]).expect("every lookup claimed");
+    }
+
+    /// A section assigned to the config after `with_store` gets its store
+    /// from `Pipeline::from_config`.
+    #[test]
+    fn from_config_attaches_a_store_to_a_section_assigned_late() {
+        let mut cfg = test_config(1).with_store("jobs", ComponentConfig::new("queue", Null));
+        cfg.feed = Some(FeedSection::new(
+            ComponentConfig::new("queue", Null).with_store_name("jobs"),
+        ));
+        let feed = cfg.feed.as_ref().expect("feed").backend();
+        assert_eq!(feed.store(), None, "not attached before the build");
+        let pipeline = Pipeline::from_config(cfg).expect("builder");
+        let feed = pipeline.config().feed.as_ref().expect("feed").backend();
+        assert_eq!(
+            feed.store_of("queue")
+                .expect("attached")
+                .path()
+                .invalid("x", "y")
+                .to_string(),
+            "stores.jobs.queue.x: y"
+        );
+    }
+
+    /// A pipeline over `test_config` that declares each of `names` as a
+    /// `kafka` store.
+    fn with_stores(names: &[&str]) -> PipelineConfig {
+        names.iter().fold(test_config(1), |cfg, name| {
+            cfg.with_store(name, ComponentConfig::new("kafka", Null))
+        })
+    }
+
+    /// A store claim hands out the declared store every time, and an
+    /// undeclared name is refused with the declared names.
+    #[test]
+    fn claim_store_hands_out_the_declared_store() {
+        let pipeline = Pipeline::from_config(with_stores(&["events"])).expect("builder");
+        for _ in 0..2 {
+            let events = pipeline.claim_store("events").expect("declared");
+            assert_eq!(events.component_type(), "kafka");
+        }
+        let err = pipeline.claim_store("event").expect_err("undeclared");
+        assert!(matches!(err, BuildError::Config(_)), "{err:?}");
+        assert_eq!(
+            err.to_string(),
+            "invalid configuration: no store named \"event\" (configured: [\"events\"])"
+        );
+    }
+
+    /// `into_runtime` refuses the first store in name order that no section
+    /// named and no code claimed. A store named from any one section, or
+    /// claimed, is used. An unclaimed lookup is reported first.
+    #[test]
+    fn into_runtime_refuses_an_unused_store() {
+        fn into_runtime(cfg: PipelineConfig, claimed: &[&str]) -> Result<(), BuildError> {
+            let pipeline = Pipeline::from_config(cfg).expect("builder");
+            for name in claimed {
+                pipeline.claim_store(name).expect("declared");
+            }
+            let (source, _shared, _script) = FakeSource::new();
+            pipeline
+                .sink(null_sink(1))
+                .expect("sink")
+                .chains(|_| unreachable!("into_runtime builds no chain"))
+                .into_runtime(source)
+                .map(drop)
+        }
+        let unused = |cfg: PipelineConfig, claimed: &[&str]| {
+            into_runtime(cfg, claimed)
+                .expect_err("an unused store")
+                .to_string()
+        };
+        assert!(
+            unused(with_stores(&["geo", "asn"]), &[])
+                .starts_with("stores.asn: declared, but nothing used it"),
+        );
+        assert!(unused(with_stores(&["geo", "asn"]), &["asn"]).starts_with("stores.geo: "));
+        into_runtime(with_stores(&["geo", "asn"]), &["asn", "geo"]).expect("both claimed");
+
+        let named = |section: &str| {
+            let mut cfg = with_stores(&["events"]);
+            let backend = || ComponentConfig::new("fake", Null).with_store_name("events");
+            match section {
+                "source" => cfg.source = backend(),
+                "sink" => cfg.sink = Some(SinkSection::new(backend())),
+                "feed" => cfg.feed = Some(FeedSection::new(backend())),
+                _ => unreachable!(),
+            }
+            cfg
+        };
+        for section in ["source", "sink", "feed"] {
+            let result = into_runtime(named(section), &[]);
+            assert!(
+                !matches!(&result, Err(e) if e.to_string().starts_with("stores.")),
+                "{section}: {result:?}"
+            );
+        }
+
+        let lookup_first =
+            with_stores(&["events"]).with_lookup("geo", ComponentConfig::new("ip", Null));
+        assert!(unused(lookup_first, &[]).starts_with("lookups.geo: "));
     }
 
     /// A claim counts in its own section only.
@@ -2514,6 +2672,7 @@ mod tests {
             "inflight: {}",
             "retry: {}",
             "breaker: {}",
+            "store: events",
         ] {
             let key = block.split(':').next().expect("key");
             let mut config = test_config(1);
@@ -2522,6 +2681,9 @@ mod tests {
                 ("hot".to_owned(), fake_section("{}")),
                 ("cold".to_owned(), fake_section(block)),
             ]));
+            if key == "store" {
+                config = config.with_store("events", ComponentConfig::new("kafka", Null));
+            }
             let lines = spate_test::capture_logs(tracing::Level::WARN, || {
                 let (source, shared, _script) = FakeSource::new();
                 let chain_shared = Arc::new(ChainShared::default());

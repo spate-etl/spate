@@ -312,6 +312,15 @@ revocation, where the runtime guarantees the pipeline threads are draining
 toward it.
 :::
 
+## Take the connection from a store
+
+Read a source's connection settings from the store its `source:` section names,
+with `ComponentConfig::store_of`, as
+[Building a vendor client](vendor-clients.mdx#read-the-connection-from-a-store)
+describes. A source that connects to nothing, such as a generator, calls
+`ComponentConfig::refuse_store` on its section, so a `store:` named beside it
+fails before the pipeline starts.
+
 ## Testing
 
 Drive your source without a full pipeline: construct a `Checkpointer`, call

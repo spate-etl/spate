@@ -854,6 +854,7 @@ pub(crate) fn test_config(threads: usize) -> PipelineConfig {
         sinks: None,
         feed: None,
         lookups: None,
+        stores: None,
     }
 }
 
@@ -916,6 +917,10 @@ pub(crate) fn refused_at_load() -> Vec<Refused> {
         }),
         ("empty sink name", |cfg| only_sinks(cfg, "")),
         ("reserved sink name", |cfg| only_sinks(cfg, "sink")),
+        ("an undeclared store", |cfg| {
+            cfg.source =
+                ComponentConfig::new("fake", serde_yaml::Value::Null).with_store_name("missing");
+        }),
         ("chunk in the source body", |cfg| {
             cfg.source = ComponentConfig::new(
                 "fake",

@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use std::borrow::Cow;
 use std::fmt;
+use std::sync::Arc;
 
 /// An opaque component section: `{ <component_type>: { ...connector config... } }`.
 ///
@@ -19,14 +20,24 @@ use std::fmt;
 /// The nested-block shape (exactly one key) lets every typed struct in the
 /// tree keep `deny_unknown_fields`. A flattened shape would disable that
 /// check.
+///
+/// The `source`, sink and `feed` sections may name a store beside the kind
+/// key, `store: <name>`, which picks an entry of the config's `stores:`
+/// section. The connector reads that store's body with
+/// [`store_of`](Self::store_of) and builds its client from it.
 #[derive(Clone, PartialEq)]
 pub struct ComponentConfig {
     component_type: String,
     raw: serde_yaml::Value,
     /// Where this section sits in the pipeline config (`source`, `sink`,
-    /// `sinks.<name>`, `deserializer`, `feed`, `lookups.<name>`). Set after
-    /// parsing, used to prefix error paths.
+    /// `sinks.<name>`, `deserializer`, `feed`, `lookups.<name>`,
+    /// `stores.<name>`). Set after parsing, used to prefix error paths.
     section: Option<Cow<'static, str>>,
+    /// The `store:` key beside the kind key: the name of a `stores:` entry.
+    store_name: Option<String>,
+    /// The named store's section, attached once the config resolves the
+    /// name. Shared, so sections naming one store hold one body.
+    store: Option<Arc<ComponentConfig>>,
 }
 
 /// The dotted path of a component section from the config root, such as
@@ -165,11 +176,15 @@ impl fmt::Debug for ComponentConfig {
             component_type,
             raw,
             section,
+            store_name,
+            store,
         } = self;
         f.debug_struct("ComponentConfig")
             .field("component_type", component_type)
             .field("raw", &redact::yaml(raw))
             .field("section", section)
+            .field("store_name", store_name)
+            .field("store", store)
             .finish()
     }
 }
@@ -217,6 +232,130 @@ impl ComponentConfig {
         self.section = Some(section.into());
     }
 
+    /// The store this section names with `store:`, when the config holds a
+    /// store of that name. `None` when the section names no store.
+    ///
+    /// The store is attached by [`PipelineConfig::from_str`] and
+    /// [`from_path`](super::PipelineConfig::from_path), by
+    /// [`PipelineConfig::with_store`], and by
+    /// [`Pipeline::from_config`](crate::pipeline::Pipeline::from_config). A
+    /// section assigned to a config field after those calls gets its store
+    /// from `Pipeline::from_config`.
+    ///
+    /// [`PipelineConfig::from_str`]: super::PipelineConfig::from_str
+    /// [`PipelineConfig::with_store`]: super::PipelineConfig::with_store
+    #[must_use]
+    pub fn store(&self) -> Option<&ComponentConfig> {
+        self.store.as_deref()
+    }
+
+    /// The store this section names, which must be a `kind` store. A
+    /// connector that reaches a remote system calls this to read its
+    /// connection settings.
+    ///
+    /// ```
+    /// use spate_core::config::PipelineConfig;
+    ///
+    /// let cfg = PipelineConfig::from_str(r#"
+    /// pipeline: { name: demo }
+    /// stores:
+    ///   events: { kafka: { brokers: "k1:9092" } }
+    /// source: { store: events, kafka: { topic: orders } }
+    /// sink: { memory: {} }
+    /// "#)?;
+    ///
+    /// assert_eq!(cfg.source.store_of("kafka")?.component_type(), "kafka");
+    /// let err = cfg.source.store_of("clickhouse").unwrap_err();
+    /// assert_eq!(
+    ///     err.to_string(),
+    ///     "source.store: store \"events\" is a `kafka` store; this section needs a `clickhouse` store"
+    /// );
+    /// # Ok::<(), spate_core::config::ConfigError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::Component`] at `<section>.store` when the section names
+    /// no store, names one the config has not attached yet, or names a store
+    /// of another kind.
+    pub fn store_of(&self, kind: &str) -> Result<&ComponentConfig, ConfigError> {
+        let Some(name) = &self.store_name else {
+            return Err(self.store_error(format!(
+                "names no store; add `store:` naming a `{kind}` store"
+            )));
+        };
+        let Some(store) = &self.store else {
+            return Err(self.store_error(format!(
+                "store {name:?} is not attached; load the config from a file, add the store \
+                 with PipelineConfig::with_store, or build the pipeline with \
+                 Pipeline::from_config"
+            )));
+        };
+        if store.component_type != kind {
+            return Err(self.store_error(format!(
+                "store {name:?} is a `{}` store; this section needs a `{kind}` store",
+                store.component_type
+            )));
+        }
+        Ok(store)
+    }
+
+    /// Refuse a `store:` on this section. A component that reaches no remote
+    /// system, such as a generator or an in-process feed, calls this so a
+    /// store named beside it fails before the pipeline starts.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::Component`] at `<section>.store` when the section names
+    /// a store.
+    pub fn refuse_store(&self) -> Result<(), ConfigError> {
+        match self.store_name {
+            Some(_) => Err(self.store_error(
+                "this component reaches no remote system and takes no store; remove `store:`",
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// The same section naming the store `name`, as `store: <name>` beside
+    /// the kind key does in a file. The store is a `stores:` entry, added in
+    /// code with [`PipelineConfig::with_store`](super::PipelineConfig::with_store).
+    #[must_use]
+    pub fn with_store_name(mut self, name: impl Into<String>) -> ComponentConfig {
+        self.store_name = Some(name.into());
+        self
+    }
+
+    /// The name this section's `store:` key gives, if any.
+    pub(crate) fn store_name(&self) -> Option<&str> {
+        self.store_name.as_deref()
+    }
+
+    pub(super) fn attach_store(&mut self, store: Option<Arc<ComponentConfig>>) {
+        self.store = store;
+    }
+
+    /// A [`ConfigError::Component`] about this section's `store` key, at
+    /// `<section>.store`, or `<component type>.store` for a section that was
+    /// never placed in a config.
+    pub(super) fn store_error(&self, message: impl Into<String>) -> ConfigError {
+        let position = self.section.as_deref().unwrap_or(&self.component_type);
+        SectionPath::at(position).invalid("store", message)
+    }
+
+    /// Set the store name from the value of a section's `store` key. A null
+    /// value names no store.
+    pub(super) fn named_by<E: serde::de::Error>(
+        mut self,
+        store: Option<serde_yaml::Value>,
+    ) -> Result<ComponentConfig, E> {
+        self.store_name = store
+            .map(|v| Option::<String>::deserialize(v).map_err(|e| E::custom(format!("store: {e}"))))
+            .transpose()?
+            .flatten();
+        Ok(self)
+    }
+
     /// Build a component config programmatically (primarily for tests and
     /// `spate-test` pipelines that skip YAML).
     ///
@@ -228,6 +367,8 @@ impl ComponentConfig {
             component_type: component_type.into(),
             raw,
             section: None,
+            store_name: None,
+            store: None,
         }
     }
 }
@@ -277,8 +418,21 @@ impl<'de> Deserialize<'de> for ComponentConfig {
             component_type: component_type.to_owned(),
             raw: value,
             section: None,
+            store_name: None,
+            store: None,
         })
     }
+}
+
+/// Deserialize the `source:` section: one kind key, and `store` beside it.
+pub(super) fn deserialize_source<'de, D>(deserializer: D) -> Result<ComponentConfig, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let keys = serde_yaml::Mapping::deserialize(deserializer)?;
+    let ([store], backend) =
+        split_backend::<D::Error, 1>(keys, "`source:`", ["store"], "`memory: {}`")?;
+    backend.named_by(store)
 }
 
 /// Split a role section (`feed:`, a sink section) into the values of its
@@ -587,5 +741,86 @@ mod tests {
         assert_eq!(key_list(&["a"]), "`a`");
         assert_eq!(key_list(&["a", "b"]), "`a` and `b`");
         assert_eq!(key_list(&["a", "b", "c"]), "`a`, `b` and `c`");
+    }
+
+    /// A section at `section` naming the store `events`, with `store`
+    /// attached when given.
+    fn naming_events(section: Option<&'static str>, store: Option<&str>) -> ComponentConfig {
+        let mut cc = parse("clickhouse: {}\n").unwrap().with_store_name("events");
+        if let Some(section) = section {
+            cc.set_section(section);
+        }
+        cc.attach_store(store.map(|yaml| Arc::new(parse(yaml).unwrap())));
+        cc
+    }
+
+    /// `store_of` returns a store of the asked kind, and refuses at
+    /// `<section>.store` a store of another kind, one not attached, and no
+    /// store at all. A section never placed is anchored at its kind.
+    #[test]
+    fn store_of_checks_the_store_kind() {
+        let sink = naming_events(Some("sink"), Some("clickhouse: { username: etl }\n"));
+        assert_eq!(
+            sink.store_of("clickhouse").unwrap().component_type(),
+            "clickhouse"
+        );
+
+        let kafka = naming_events(Some("sink"), Some("kafka: {}\n"));
+        let unattached = naming_events(Some("sinks.eu"), None);
+        let unplaced = naming_events(None, Some("kafka: {}\n"));
+        let mut unnamed = parse("clickhouse: {}\n").unwrap();
+        unnamed.set_section("sink");
+        for (cc, context, message) in [
+            (
+                &kafka,
+                "sink.store",
+                "store \"events\" is a `kafka` store; this section needs a `clickhouse` store",
+            ),
+            (
+                &unattached,
+                "sinks.eu.store",
+                "store \"events\" is not attached; load the config from a file, add the store \
+                 with PipelineConfig::with_store, or build the pipeline with \
+                 Pipeline::from_config",
+            ),
+            (
+                &unplaced,
+                "clickhouse.store",
+                "store \"events\" is a `kafka` store; this section needs a `clickhouse` store",
+            ),
+            (
+                &unnamed,
+                "sink.store",
+                "names no store; add `store:` naming a `clickhouse` store",
+            ),
+        ] {
+            let err = cc.store_of("clickhouse").unwrap_err();
+            assert!(
+                matches!(&err, ConfigError::Component { context: c, message: m }
+                    if c == context && m == message),
+                "{err:?}"
+            );
+        }
+    }
+
+    /// `refuse_store` refuses a named store, attached or not, at
+    /// `<section>.store`, and passes a section naming none.
+    #[test]
+    fn refuse_store_refuses_any_named_store() {
+        for cc in [
+            naming_events(Some("feed"), Some("kafka: {}\n")),
+            naming_events(Some("feed"), None),
+        ] {
+            let err = cc.refuse_store().unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "feed.store: this component reaches no remote system and takes no store; \
+                 remove `store:`"
+            );
+        }
+        parse("memory: {}\n")
+            .unwrap()
+            .refuse_store()
+            .expect("no store named");
     }
 }

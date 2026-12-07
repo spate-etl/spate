@@ -319,6 +319,23 @@ When the connector also has a passthrough map, refuse a passthrough key that set
 
 **Checked by:** review.
 
+### Take the connection from a store, or refuse one
+
+Read a role's connection from the store its section names, through `ComponentConfig::store_of` with the connector's store kind, when the role reaches a remote system.
+The store holds where the system is and who the pipeline is when it reaches it: endpoints, credentials, TLS settings and a region.
+The role's own body holds what it reads or writes and how: a topic, a table, a path, a timeout or a policy.
+A role whose system needs no connection for some inputs, such as a local `file://` path, may read `ComponentConfig::store` and take a store only when one is named.
+
+Call `ComponentConfig::refuse_store` in a role that reaches no remote system.
+The datagen source is one: its keys describe what it generates, so it has nothing to put in a store.
+
+**Why:** a user then configures one system once, in one place, for every component that reaches it, and grants each store only what its components need.
+A role that ignored a named store would leave its settings unread with no error, and the store would still count as used.
+
+**Follow:** `refuse_section_keys` in [`crates/spate-core/src/feed/memory.rs`](repo:crates/spate-core/src/feed/memory.rs) for a role that refuses a store.
+
+**Checked by:** review.
+
 ### Leave the framework's keys to core
 
 Declare in a connector's config only the keys its own code reads.

@@ -45,9 +45,11 @@ pub enum ConfigError {
     },
 
     /// A component section (`source:`, `sink:`, a `sinks:` entry,
-    /// `deserializer:`, a `feed:` backend) names a component other than the
-    /// one reading it, its opaque body failed to deserialize into the
-    /// component's typed config, or the component refuses what it holds.
+    /// `deserializer:`, a `feed:` backend, a `lookups:` or `stores:` entry)
+    /// names a component other than the one reading it, its opaque body
+    /// failed to deserialize into the component's typed config, the
+    /// component refuses what it holds, or its `store:` names no declared
+    /// store or one of the wrong kind.
     /// [`SectionPath::invalid`](super::SectionPath::invalid) builds a refusal
     /// of one key, and [`SectionPath::error`](super::SectionPath::error) one
     /// about the whole section.

@@ -287,6 +287,12 @@ impl Feed for DirFeed {
         COMPONENT_TYPE
     }
 
+    /// `DirFeed` reads a local directory and connects to nothing, so it
+    /// refuses a `store:`.
+    fn check_section(&self, section: &FeedSection) -> Result<(), ConfigError> {
+        section.backend().refuse_store()
+    }
+
     fn set_waker(&self, waker: FeedWaker) {
         let mut shared = lock(&self.shared);
         let ready = !shared.read_ahead.is_empty();
@@ -742,6 +748,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // A section naming another backend is refused.
     let memory = FeedSection::new(spate_test::component_config("memory", "{}"));
     assert!(DirFeedConfig::from_section(&memory).is_err());
+
+    // A section naming a store is refused, since the backend connects to nothing.
+    assert!(feed.check_section(&section).is_ok());
+    let stored = FeedSection::new(
+        spate_test::component_config("dir", "path: units").with_store_name("disk"),
+    );
+    assert!(feed.check_section(&stored).is_err());
 
     println!(
         "directory feed: {} units left in {}",

@@ -362,13 +362,13 @@ fn decimal_bytes_and_fixed_backing_are_identical() {
     let record = Value::Record(vec![
         (
             "db".into(),
-            Value::Decimal(apache_avro::Decimal::from(vec![0xFB, 0x2E])), // -1234
+            Value::Decimal(apache_avro::Decimal::new([0xFB, 0x2E]).unwrap()), // -1234
         ),
         (
             "df".into(),
-            Value::Decimal(apache_avro::Decimal::from(vec![
-                0xFF, 0xFF, 0xFF, 0xFF, 0xFB, 0x2E,
-            ])),
+            Value::Decimal(
+                apache_avro::Decimal::new([0xFF, 0xFF, 0xFF, 0xFF, 0xFB, 0x2E]).unwrap(),
+            ),
         ),
     ]);
     let datum = to_avro_datum(&schema, record).unwrap();

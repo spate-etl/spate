@@ -493,14 +493,15 @@ fn shapes_head_value(i: usize) -> Value {
         (
             "price".to_owned(),
             // Two's-complement big-endian, as a `bytes` decimal is written.
-            Value::Decimal(Decimal::from(((i % 30_000) as i16).to_be_bytes().to_vec())),
+            Value::Decimal(Decimal::new(((i % 30_000) as i16).to_be_bytes()).expect("two bytes")),
         ),
         (
             "balance".to_owned(),
             // Six bytes, the fixed backing's exact width, sign-extended.
-            Value::Decimal(Decimal::from(
-                i64::from(-((i % 30_000) as i32)).to_be_bytes()[2..].to_vec(),
-            )),
+            Value::Decimal(
+                Decimal::new(&i64::from(-((i % 30_000) as i32)).to_be_bytes()[2..])
+                    .expect("six bytes"),
+            ),
         ),
         (
             "uuid".to_owned(),

@@ -713,7 +713,12 @@ mod tests {
         assert_eq!(own(&Value::Bytes(vec![0; 640])), 11);
         assert_eq!(own(&Value::Fixed(128, vec![0; 128])), 3);
         assert_eq!(own(&Value::Enum(0, "x".repeat(128))), 3);
-        assert_eq!(own(&Value::Decimal(vec![1u8; 640].into())), 11);
+        assert_eq!(
+            own(&Value::Decimal(
+                apache_avro::Decimal::new([1u8; 640]).unwrap()
+            )),
+            11
+        );
         let big: apache_avro::BigDecimal = "1".repeat(1600).parse().unwrap();
         assert_eq!(own(&Value::BigDecimal(big)), 11);
         let named = Value::Record(vec![

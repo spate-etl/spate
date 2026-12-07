@@ -46,7 +46,7 @@
 //!   [`check_datum`], because apache-avro's decode and the conversions over
 //!   its `Value` tree take far more stack per level.
 //! - **Two accepting-direction corners.** A zero-length decimal passes its
-//!   (empty) wire bytes through where `Decimal::to_vec` errors, and a
+//!   (empty) wire bytes through where apache-avro's decode refuses it, and a
 //!   bytes-shaped target over a string position receives the raw bytes
 //!   without the UTF-8 validation `decode_internal` applies to every
 //!   string.
@@ -104,9 +104,9 @@ use std::sync::Arc;
 /// occurrence.
 pub(crate) type Names = QualityMap<String, QualityMap<String, Schema>>;
 
-/// Recursion bound for the schema/data walk. apache-avro has no
-/// decode-side depth guard at all; 128 comfortably covers real schemas
-/// while keeping a recursive-schema depth bomb from overflowing the stack.
+/// Recursion bound for the schema/data walk. 128 comfortably covers real
+/// schemas while keeping a recursive-schema depth bomb from overflowing the
+/// stack.
 const MAX_DEPTH: u16 = 128;
 
 /// Nesting bound for a datum apache-avro decodes to a `Value`: the number of
@@ -2765,8 +2765,8 @@ mod tests {
 
     #[test]
     fn zero_length_decimal_passes_through() {
-        // Accepting-direction corner: `Decimal::to_vec` cannot render a
-        // zero-length value, so the two-pass path errors where the wire
+        // Accepting-direction corner: apache-avro refuses a zero-length
+        // decimal at decode, so the two-pass path errors where the wire
         // bytes here pass through unchanged (see the module docs).
         const SCH: &str = r#"{"type":"bytes","logicalType":"decimal","precision":4,"scale":2}"#;
         let got: RawBytes = decode(&schema(SCH), &zig(0)).unwrap();

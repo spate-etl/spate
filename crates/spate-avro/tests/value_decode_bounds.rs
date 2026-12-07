@@ -182,8 +182,18 @@ fn decimal_and_big_decimal_count_a_level_and_uuid_does_not() {
     let uuid = r#"{"type":"string","logicalType":"uuid"}"#;
     let one: BigDecimal = "1.5".parse().unwrap();
     let cases = [
-        (decimal, Value::Decimal(Decimal::from(vec![1u8])), 30, false),
-        (decimal, Value::Decimal(Decimal::from(vec![1u8])), 31, true),
+        (
+            decimal,
+            Value::Decimal(Decimal::new([1u8]).unwrap()),
+            30,
+            false,
+        ),
+        (
+            decimal,
+            Value::Decimal(Decimal::new([1u8]).unwrap()),
+            31,
+            true,
+        ),
         (big, Value::BigDecimal(one.clone()), 30, false),
         (big, Value::BigDecimal(one), 31, true),
         (
@@ -1046,7 +1056,7 @@ fn a_skipped_decimal_takes_no_extra_level_on_the_datum_path() {
         assert!(
             skips(
                 decimal,
-                &Value::Decimal(Decimal::from(vec![1u8])),
+                &Value::Decimal(Decimal::new([1u8]).unwrap()),
                 pad,
                 deepest
             ),

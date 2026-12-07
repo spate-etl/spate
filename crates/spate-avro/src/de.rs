@@ -104,9 +104,9 @@ use std::sync::Arc;
 /// occurrence.
 pub(crate) type Names = QualityMap<String, QualityMap<String, Schema>>;
 
-/// Recursion bound for the schema/data walk. apache-avro has no
-/// decode-side depth guard at all; 128 comfortably covers real schemas
-/// while keeping a recursive-schema depth bomb from overflowing the stack.
+/// Recursion bound for the schema/data walk. 128 comfortably covers real
+/// schemas while keeping a recursive-schema depth bomb from overflowing the
+/// stack.
 const MAX_DEPTH: u16 = 128;
 
 /// Nesting bound for a datum apache-avro decodes to a `Value`: the number of

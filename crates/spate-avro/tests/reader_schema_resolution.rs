@@ -457,3 +457,46 @@ fn bytes_after_the_datum_buy_no_doubling() {
         "{refused}"
     );
 }
+
+/// Records nested `depth` deep, each with an `int` and, above the innermost,
+/// the next record. With `optional`, that field is `["null", <record>]` with a
+/// `null` default.
+fn nested_records(depth: usize, optional: bool) -> String {
+    let mut schema =
+        r#"{"type":"record","name":"R0","fields":[{"name":"x","type":"int"}]}"#.to_owned();
+    for level in 1..depth {
+        let field = if optional {
+            format!(r#"{{"name":"f","type":["null",{schema}],"default":null}}"#)
+        } else {
+            format!(r#"{{"name":"f","type":{schema}}}"#)
+        };
+        schema = format!(
+            r#"{{"type":"record","name":"R{level}","fields":[{{"name":"x","type":"int"}},{field}]}}"#
+        );
+    }
+    schema
+}
+
+#[test]
+fn a_reader_schema_that_adds_unions_resolves_16_nested_records_and_refuses_17() {
+    // One zigzag `0` per record. Each union the reader schema adds is a level
+    // of apache-avro's resolution, which allows 32.
+    let within = spate(
+        &nested_records(16, false),
+        &nested_records(16, true),
+        &[0; 16],
+    );
+    assert!(within.is_ok(), "{within:?}");
+    let past = spate(
+        &nested_records(17, false),
+        &nested_records(17, true),
+        &[0; 17],
+    );
+    assert_eq!(
+        past.unwrap_err(),
+        "malformed payload: avro datum decode failed"
+    );
+    // Under the writer schema alone the same datum resolves.
+    let plain = nested_records(17, false);
+    assert!(spate(&plain, &plain, &[0; 17]).is_ok());
+}

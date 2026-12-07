@@ -58,9 +58,11 @@ ClickHouse pipeline needs `kafka`, `clickhouse` and `avro`.
 :::note
 The connector crates wrap 0.x dependencies (`rdkafka`, `clickhouse`,
 `apache-avro`). None of their types appear in `spate`'s public trait bounds,
-so their breaking releases do not become your breaking releases. Where a
-connector re-exports its underlying crate for advanced use, that re-export
-is documented as exempt from Spate's stability promises.
+so a new release of one does not change the traits your code implements.
+It can change what a connector accepts or refuses, and the changelog marks
+such a change **Breaking:**. Where a connector re-exports its underlying crate
+for advanced use, that re-export is documented as exempt from Spate's
+stability promises.
 :::
 
 ## Toolchain requirements

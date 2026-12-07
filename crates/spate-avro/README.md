@@ -165,7 +165,12 @@ so a datum is refused as a malformed record when its doubling adds more than
 the datum's encoded length in bytes is less than that undoubled cost, the
 length takes its place. A linked list
 resolves up to 9 nodes when its nodes have one other field, and up to 5 when
-they have 40. A reader schema that does not recurse refuses nothing.
+they have 40. This limit never refuses a datum under a reader schema that does
+not recurse.
+
+Resolution itself allows 32 levels, and each union the reader schema adds is a
+level of its own. Under a reader schema that makes each nested record optional,
+16 records nested in one another resolve and 17 are refused.
 
 [Schema evolution](https://spate.kainth.dev/docs/user-guide/connectors/formats/avro#schema-evolution)
 lists what resolves and what does not, and

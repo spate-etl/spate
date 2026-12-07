@@ -5,7 +5,10 @@
 Decoding changes with it:
 
 - In `single_object` mode, the schema fingerprint leaves out a field's `order` attribute, as the Avro specification's Parsing Canonical Form asks. For a schema that sets `order`, the fingerprint changes. Frames written by apache-avro 0.22 or earlier with that schema are refused, and frames from producers that follow the specification are accepted.
-- With a `reader_schema`, a decimal is checked against its precision by its number of digits. A decimal with fewer bytes than its precision allows is accepted, and one with more digits than the precision is refused. In previous versions the check counted bytes.
+- With a `reader_schema`, a decimal is checked against its precision by its number of digits. A decimal whose digits fit the precision is accepted however few bytes it takes, and one with more digits than the precision is refused. In previous versions the check refused a decimal with too few bytes to hold every value of its precision, and accepted one with too many digits.
 - With a `reader_schema`, resolution allows 32 levels of nesting and counts each union the reader schema adds. A datum the writer schema decodes can exceed it, and is refused as `avro datum decode failed`.
-- On the value path, a zero-length decimal is refused as `avro datum decode failed`. In previous versions it decoded. The serde path refused it before and still does.
-- A schema whose `doc` is not a string, or whose `aliases` is not an array of strings, is refused when it is parsed. In previous versions the value was ignored.
+- On the value and serde paths, a zero-length decimal is refused as `avro datum decode failed`. In previous versions the value path decoded one when there was no `reader_schema`, and the serde path decoded one in a field the `reader_schema` leaves out.
+- On the value and serde paths, a datum is refused as `avro datum decode failed` when its collections, strings and field names claim more than 512 MiB in total, counting each collection item at the size of the value it decodes to. In previous versions each collection was checked on its own.
+- A schema whose `doc` or `namespace` is not a string, whose `aliases` is not an array of strings, or that has an entry of `fields` that is not an object, is refused when it is parsed. In previous versions the value was ignored, or the entry dropped.
+- A schema with a `fixed` field whose default has the wrong length, or a decimal field whose default is empty, is refused when it is parsed. In previous versions it was accepted.
+- In `confluent` mode, a registry schema refused by either of those two rules makes every record with its id fail as schema unavailable.

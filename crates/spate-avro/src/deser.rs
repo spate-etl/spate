@@ -396,8 +396,12 @@ impl DecoderCore {
 /// when the doubling adds more than
 /// `max(3 × min(its weight with no doubling, its encoded bytes), 1 024)`. A
 /// list whose `next` field is `["null", "Node"]` resolves up to 9 nodes when
-/// its nodes have one other field, and up to 5 when they have 40. A reader
-/// schema that does not recurse refuses nothing.
+/// its nodes have one other field, and up to 5 when they have 40. This limit
+/// never refuses a datum under a reader schema that does not recurse.
+///
+/// Resolution itself allows 32 levels, and each union the reader schema adds
+/// is a level of its own. Under a reader schema that makes each nested record
+/// optional, 16 records nested in one another resolve and 17 are refused.
 #[derive(Clone, Debug)]
 pub struct AvroValueDeserializer {
     core: DecoderCore,

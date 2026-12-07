@@ -492,11 +492,232 @@ fn a_reader_schema_that_adds_unions_resolves_16_nested_records_and_refuses_17() 
         &nested_records(17, true),
         &[0; 17],
     );
-    assert_eq!(
-        past.unwrap_err(),
-        "malformed payload: avro datum decode failed"
-    );
+    assert_eq!(past.unwrap_err(), DEPTH_REFUSED);
     // Under the writer schema alone the same datum resolves.
     let plain = nested_records(17, false);
     assert!(spate(&plain, &plain, &[0; 17]).is_ok());
+}
+
+/// The reason a datum carries when its resolution would pass apache-avro's
+/// depth limit.
+const DEPTH_REFUSED: &str = "malformed payload: avro datum refused: resolving it into the \
+                             reader schema exceeds the depth limit of 32";
+
+/// `datum` through the serde deserializer, into any shape.
+fn spate_serde(writer: &str, reader: &str, datum: &[u8]) -> Result<(), String> {
+    let mut settings = AvroDeserializerConfig::raw(AvroSchemaSection::inline(writer));
+    settings.reader_schema = Some(AvroSchemaSection::inline(reader));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut deser = AvroDeserializerBuilder::new(settings, rt.handle())
+        .unwrap()
+        .build_serde::<serde::de::IgnoredAny>();
+    let mut out = EmitCollector::<serde::de::IgnoredAny>::new();
+    deser
+        .deserialize(&raw_payload(datum), &ack_ref(), &mut out)
+        .map_err(|e| e.to_string())
+}
+
+#[test]
+fn records_past_the_resolution_depth_are_refused_with_the_limit_at_any_depth() {
+    // apache-avro reports its depth limit at 17, and from 18 that no union
+    // branch takes the value.
+    for depth in [17, 18, 31] {
+        let refused = spate(
+            &nested_records(depth, false),
+            &nested_records(depth, true),
+            &vec![0; depth],
+        );
+        assert_eq!(refused.unwrap_err(), DEPTH_REFUSED, "{depth} records");
+    }
+    let serde = |depth| {
+        spate_serde(
+            &nested_records(depth, false),
+            &nested_records(depth, true),
+            &vec![0; depth],
+        )
+    };
+    assert_eq!(serde(16), Ok(()));
+    assert_eq!(serde(17).unwrap_err(), DEPTH_REFUSED);
+}
+
+/// Each shape resolves through spate exactly when it resolves through
+/// apache-avro, and each refusal names the depth limit. Each shape stops two
+/// levels past its first refusal, because apache-avro's own refusal of a
+/// deeper one costs it twice as much for each level.
+#[test]
+fn the_resolution_depth_matches_apache_avro_on_each_shape() {
+    // `levels` maps or arrays around a `long`. Read through a reader schema
+    // that makes each level's values or items optional, a level takes two.
+    fn containers(kind: &str, key: &str, levels: usize, optional: bool) -> String {
+        let mut schema = r#""long""#.to_owned();
+        for _ in 0..levels {
+            let inner = if optional {
+                format!(r#"["null",{schema}]"#)
+            } else {
+                schema
+            };
+            schema = format!(r#"{{"type":"{kind}","{key}":{inner}}}"#);
+        }
+        schema
+    }
+    // One block of one entry or item per level, the `long`, and each
+    // level's terminating block.
+    fn container_datum(levels: usize, entry: &[u8]) -> Vec<u8> {
+        let mut datum = entry.repeat(levels);
+        datum.push(0x00);
+        datum.resize(datum.len() + levels, 0x00);
+        datum
+    }
+    // A writer of plain records `R0` to `R{n-1}`. The reader gives each a
+    // nullable field that defines the record below and one that names it, so
+    // each level is reached through a reference.
+    fn by_name(records: usize, reader: bool) -> String {
+        let mut schema =
+            r#"{"type":"record","name":"R0","fields":[{"name":"x","type":"long"}]}"#.to_owned();
+        for level in 1..records {
+            let below = level - 1;
+            schema = if reader {
+                format!(
+                    r#"{{"type":"record","name":"R{level}","fields":[{{"name":"d","type":["null",{schema}],"default":null}},{{"name":"r","type":["null","R{below}"]}}]}}"#
+                )
+            } else {
+                format!(
+                    r#"{{"type":"record","name":"R{level}","fields":[{{"name":"r","type":{schema}}}]}}"#
+                )
+            };
+        }
+        schema
+    }
+    type Shape = fn(usize) -> (String, String, Vec<u8>);
+    let shapes: [(&str, Shape); 4] = [
+        ("records", |n| {
+            (
+                nested_records(n, false),
+                nested_records(n, true),
+                vec![0; n],
+            )
+        }),
+        ("maps", |n| {
+            (
+                containers("map", "values", n, false),
+                containers("map", "values", n, true),
+                container_datum(n, &[0x02, 0x02, b'k']),
+            )
+        }),
+        ("arrays", |n| {
+            (
+                containers("array", "items", n, false),
+                containers("array", "items", n, true),
+                container_datum(n, &[0x02]),
+            )
+        }),
+        ("references", |n| {
+            (by_name(n, false), by_name(n, true), vec![0])
+        }),
+    ];
+    for (label, shape) in shapes {
+        let (mut admitted, mut refused) = (0, 0);
+        for n in 1..=31 {
+            let (writer, reader, datum) = shape(n);
+            match (
+                spate(&writer, &reader, &datum),
+                upstream(&writer, &reader, &datum),
+            ) {
+                (Ok(ours), Ok(theirs)) => {
+                    assert_eq!(ours, theirs, "{label} at {n}");
+                    admitted += 1;
+                }
+                (Err(ours), Err(_)) => {
+                    assert_eq!(ours, DEPTH_REFUSED, "{label} at {n}");
+                    refused += 1;
+                    if refused == 3 {
+                        break;
+                    }
+                }
+                (ours, theirs) => panic!("{label} at {n}: spate {ours:?}, apache-avro {theirs:?}"),
+            }
+        }
+        assert!(
+            admitted > 0 && refused > 0,
+            "{label}: {admitted} admitted, {refused} refused"
+        );
+    }
+}
+
+/// A reader union of two record branches that both take the value.
+/// apache-avro takes the first whose trial resolves, which the check cannot
+/// tell, so it counts the shallower and never refuses a datum apache-avro
+/// resolves.
+#[test]
+fn a_union_of_two_record_branches_counts_the_shallower() {
+    // `Top.v` is `["null", Deep, Shallow]`: both records hold `x` and a
+    // chain of `chain` records in `y`, nullable at each level in `Deep`.
+    let schemas = |chain: usize| {
+        let branch = |name: &str, optional: bool| {
+            let y = nested_records(chain, optional)
+                .replace(r#""name":"R"#, &format!(r#""name":"{name}"#));
+            format!(
+                r#"{{"type":"record","name":"{name}","fields":[{{"name":"x","type":"long"}},{{"name":"y","type":{y}}}]}}"#
+            )
+        };
+        let top = |v: String| {
+            format!(r#"{{"type":"record","name":"Top","fields":[{{"name":"v","type":{v}}}]}}"#)
+        };
+        (
+            top(branch("W", false)),
+            top(format!(
+                r#"["null",{},{}]"#,
+                branch("Deep", true),
+                branch("Shallow", false)
+            )),
+        )
+    };
+    // `Deep` alone takes 35 levels, so its trial fails and apache-avro
+    // resolves into `Shallow`.
+    let (writer, reader) = schemas(17);
+    let datum = vec![0; 18];
+    assert_eq!(
+        spate(&writer, &reader, &datum),
+        upstream(&writer, &reader, &datum)
+    );
+    assert!(spate(&writer, &reader, &datum).is_ok());
+    // `Deep` alone takes 31, so apache-avro resolves into it and passes the
+    // limit below `Top`. The check counts `Shallow` and admits the datum, and
+    // apache-avro's own refusal names its limit.
+    let (writer, reader) = schemas(15);
+    assert_eq!(
+        spate(&writer, &reader, &[0; 16]).unwrap_err(),
+        "malformed payload: avro datum decode failed: it nests past the depth limit of 32"
+    );
+}
+
+/// apache-avro 0.23 checks a decimal against its precision by its number of
+/// digits when it resolves one into a reader schema. With no reader schema it
+/// does not check.
+#[test]
+fn a_decimal_under_a_reader_schema_is_held_to_its_precision_in_digits() {
+    let decimal = r#"{"type":"bytes","logicalType":"decimal","precision":4,"scale":0}"#;
+    // 9,999 and 12,345 as two-byte big-endian two's complement.
+    let fits = [0x04, 0x27, 0x0f];
+    let over = [0x04, 0x30, 0x39];
+    assert!(spate(decimal, decimal, &fits).is_ok());
+    assert_eq!(
+        spate(decimal, decimal, &over).unwrap_err(),
+        "malformed payload: avro datum decode failed"
+    );
+    let mut settings = AvroDeserializerConfig::raw(AvroSchemaSection::inline(decimal));
+    settings.reader_schema = None;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let mut deser = AvroDeserializerBuilder::new(settings, rt.handle())
+        .unwrap()
+        .build_value();
+    let mut out = EmitCollector::<AvroValue>::new();
+    deser
+        .deserialize(&raw_payload(&over), &ack_ref(), &mut out)
+        .unwrap();
+    assert_eq!(out.records.len(), 1);
 }

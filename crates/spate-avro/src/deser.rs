@@ -15,7 +15,7 @@
 use crate::cache::{CacheSnapshot, CompiledSchema, Lookup};
 use crate::de::{Names, ReaderSide, check_datum, compile_names};
 use crate::registry::RegistryHandle;
-use crate::resolve::{REFUSED, check_resolution};
+use crate::resolve::check_resolution;
 use crate::wire;
 use apache_avro::Schema;
 use apache_avro::reader::datum::GenericDatumReader;
@@ -249,22 +249,30 @@ fn read_datum(held: &HeldReader, datum: &mut &[u8]) -> Result<AvroValue, DeserEr
     };
     let value = result.map_err(failed)?;
     check_resolution(&value, encoded, reader, names.get_names())
-        .map_err(|_| DeserError::malformed(REFUSED))?;
+        .map_err(|refused| DeserError::malformed(refused.to_string()))?;
     value
         .resolve_with_names(reader, names.get_names())
         .map_err(failed)
 }
 
 /// The reason for a datum `apache-avro` refused: `lead`, and the reader
-/// field the record lacks when that is the cause.
+/// field the record lacks, or the limit it passed, when that is the cause.
 ///
 /// The rest of `apache-avro`'s text is left out, because most of it prints
 /// the value it refused.
 fn refusal(lead: &str, e: &apache_avro::Error) -> DeserError {
+    use apache_avro::error::Details;
     let reason = match e.details() {
         // The name is the reader schema's.
-        apache_avro::error::Details::GetField(field) => {
+        Details::GetField(field) => {
             format!("{lead}: reader field `{field}` is missing from the record")
+        }
+        // Each limit is apache-avro's own, as this process has it set.
+        Details::DecodeRecursionLimit { maximum } => {
+            format!("{lead}: it nests past the depth limit of {maximum}")
+        }
+        Details::MemoryAllocation { maximum, .. } => {
+            format!("{lead}: its values claim more than the allocation budget of {maximum} bytes")
         }
         _ => lead.to_owned(),
     };
@@ -401,7 +409,14 @@ impl DecoderCore {
 ///
 /// Resolution itself allows 32 levels, and each union the reader schema adds
 /// is a level of its own. Under a reader schema that makes each nested record
-/// optional, 16 records nested in one another resolve and 17 are refused.
+/// optional, 16 records nested in one another resolve and 17 are refused, with
+/// a reason that names the limit.
+///
+/// apache-avro also refuses a datum whose values claim more than its
+/// allocation budget, 512 MiB, and the reason names the budget. When
+/// apache-avro reports its allocation budget or its depth limit, the reason
+/// prints apache-avro's figure, so an application that lowers one through
+/// `apache_avro::util` sees the lowered figure.
 #[derive(Clone, Debug)]
 pub struct AvroValueDeserializer {
     core: DecoderCore,

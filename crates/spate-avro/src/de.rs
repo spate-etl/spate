@@ -74,7 +74,8 @@
 //! `null`s or of empty records), where a hostile block count would otherwise
 //! drive an unbounded walk. The two-pass path charges the same budget in
 //! [`check_datum`] before apache-avro decodes the datum, because apache-avro
-//! caps only each array at 512 MiB and builds every item a block claims.
+//! builds every item a block claims, and its own per-datum budget allows
+//! 512 MiB of them.
 //! [`check_datum`] also charges an estimate of the `Value` tree the decode
 //! builds against `max(payload length, 65 536) × 1 024` bytes. The writer
 //! schema decides each item's size, and a registry serves it from the
@@ -109,11 +110,16 @@ pub(crate) type Names = QualityMap<String, QualityMap<String, Schema>>;
 /// stack.
 const MAX_DEPTH: u16 = 128;
 
-/// Nesting bound for a datum apache-avro decodes to a `Value`: the number of
-/// nested decodes apache-avro 0.23 allows by default. Its decode and the
-/// conversions over the `Value` tree use far more stack per level than this
-/// walk, and 32 levels fit a 2 MiB thread stack in a debug build.
-const VALUE_MAX_DEPTH: u16 = 32;
+/// Nesting bound for a datum apache-avro decodes to a `Value`, and for its
+/// resolution into a reader schema: the number of nested decodes apache-avro
+/// allows by default, 32. Its decode and the conversions over the `Value` tree
+/// use far more stack per level than this walk, and 32 levels fit a 2 MiB
+/// thread stack in a debug build.
+pub(crate) const VALUE_MAX_DEPTH: u16 = {
+    let limit = apache_avro::util::DEFAULT_MAX_DECODE_RECURSION_DEPTH;
+    assert!(limit <= u16::MAX as usize, "the depth limit fits a u16");
+    limit as u16
+};
 
 /// Floor of the per-datum collection-item budget (see the module docs): a
 /// datum's collections may claim at most `max(payload length, this)` items

@@ -16,10 +16,24 @@
 //!
 //! A value the reader schema has no place for is weighed too, at the
 //! multiplier of the value that holds it: each trial copies it with the rest.
+//!
+//! The same walk counts the levels apache-avro's resolution takes, which it
+//! refuses past [`VALUE_MAX_DEPTH`]: one for each value, one more for a named
+//! reference, and one for the branch below a union. The count stays at or
+//! below apache-avro's, so the walk never refuses a datum apache-avro would
+//! resolve. At a union with several candidate branches apache-avro takes the
+//! first whose trial resolves, which the walk cannot tell, so it counts the
+//! shallowest. A leaf under a union counts no level for a named reference it
+//! may resolve through, and a reader field the value lacks counts nothing.
+//! Past the limit there, apache-avro refuses the datum itself.
+
+use std::fmt;
 
 use apache_avro::Schema;
 use apache_avro::schema::{NamesRef, NamespaceRef, RecordSchema, UnionSchema};
 use apache_avro::types::Value;
+
+use crate::de::VALUE_MAX_DEPTH;
 
 /// How many times its own size, or its encoded length where that is less,
 /// doubling may add to a value's weight.
@@ -31,16 +45,37 @@ const MIN_DOUBLING: u64 = 1024;
 /// The bytes of text or binary content that weigh as much as one value.
 const BYTES_PER_UNIT: usize = 64;
 
-/// The reason a refused datum carries. It quotes nothing from the record.
-pub(crate) const REFUSED: &str = "avro datum refused: resolving its nesting against the reader \
-                                  schema's recursive unions exceeds the resolution limit";
+/// The reason a datum refused for its weight carries. It quotes nothing from
+/// the record.
+const REFUSED: &str = "avro datum refused: resolving its nesting against the reader \
+                       schema's recursive unions exceeds the resolution limit";
 
-/// A value whose resolution would weigh more than its limit.
+/// Why resolving a value was refused before it ran.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct ResolutionRefused;
+pub(crate) enum ResolutionRefused {
+    /// It would weigh more than its limit.
+    Weight,
+    /// It would take more levels than apache-avro's resolution allows.
+    Depth,
+}
+
+/// The reason a refused datum carries. It quotes nothing from the record.
+impl fmt::Display for ResolutionRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ResolutionRefused::Weight => f.write_str(REFUSED),
+            ResolutionRefused::Depth => write!(
+                f,
+                "avro datum refused: resolving it into the reader schema exceeds \
+                 the depth limit of {VALUE_MAX_DEPTH}"
+            ),
+        }
+    }
+}
 
 /// Refuse `value`, decoded from `encoded` bytes, when resolving it against
-/// `reader` would weigh more than [`weight_limit`] allows.
+/// `reader` would weigh more than [`weight_limit`] allows, or take more levels
+/// than [`VALUE_MAX_DEPTH`]. A value past both is refused for its weight.
 pub(crate) fn check_resolution(
     value: &Value,
     encoded: usize,
@@ -51,7 +86,11 @@ pub(crate) fn check_resolution(
         names,
         limit: weight_limit(size(value), encoded as u64),
     };
-    walk.weigh(value, reader, None, 1, None).map(drop)
+    let cost = walk.weigh(value, reader, None, 1, None)?;
+    if cost.levels > usize::from(VALUE_MAX_DEPTH) {
+        return Err(ResolutionRefused::Depth);
+    }
+    Ok(())
 }
 
 /// The weight a value of this size may reach: its size, which it weighs with
@@ -122,15 +161,39 @@ fn on_path(mut path: Option<&Path<'_>>, union: &UnionSchema) -> bool {
     false
 }
 
+/// What resolving one value against its schema costs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Cost {
+    /// Its weight, as the module docs give it.
+    weight: u64,
+    /// The levels of apache-avro's resolution it takes, its own included.
+    levels: usize,
+}
+
+impl Cost {
+    /// A value that resolves in one step, with nothing below it.
+    fn leaf(weight: u64) -> Cost {
+        Cost { weight, levels: 0 }
+    }
+
+    /// Its items' cost, with the collection's own weight added.
+    fn holding(self, own: u64) -> Cost {
+        Cost {
+            weight: self.weight.saturating_add(own),
+            levels: self.levels,
+        }
+    }
+}
+
 struct Walk<'a> {
     names: &'a NamesRef<'a>,
     limit: u64,
 }
 
 impl Walk<'_> {
-    /// The weight of resolving `value` against `schema`, or the refusal once
-    /// any subtree weighs more than the limit. It is never less than the
-    /// value's size times `multiplier`.
+    /// The cost of resolving `value` against `schema`, or the refusal once
+    /// any subtree weighs more than the limit. Its weight is never less than
+    /// the value's size times `multiplier`.
     fn weigh(
         &self,
         value: &Value,
@@ -138,12 +201,15 @@ impl Walk<'_> {
         namespace: NamespaceRef<'_>,
         multiplier: u64,
         path: Option<&Path<'_>>,
-    ) -> Result<u64, ResolutionRefused> {
+    ) -> Result<Cost, ResolutionRefused> {
         let (wrapper, value) = match value {
             Value::Union(_, inner) => (multiplier, &**inner),
             other => (0, other),
         };
-        let weight = match (self.named(schema, namespace), value) {
+        // apache-avro resolves a reference as a level of its own, and then
+        // its definition.
+        let reference = usize::from(matches!(schema, Schema::Ref { .. }));
+        let below = match (self.named(schema, namespace), value) {
             (Some((Schema::Union(union), namespace)), _) => {
                 self.weigh_union(value, union, namespace, multiplier, path)?
             }
@@ -153,16 +219,19 @@ impl Walk<'_> {
             }
             (Some((Schema::Array(array), namespace)), Value::Array(items)) => self
                 .weigh_all(items.iter(), &array.items, namespace, multiplier, path)?
-                .saturating_add(self.copied(value, multiplier)),
+                .holding(self.copied(value, multiplier)),
             (Some((Schema::Map(map), namespace)), Value::Map(items)) => self
                 .weigh_all(items.values(), &map.types, namespace, multiplier, path)?
-                .saturating_add(self.copied(value, multiplier)),
+                .holding(self.copied(value, multiplier)),
             // A leaf, a value the schema does not match, or a name the schema
             // does not define: the resolve settles it in one step, and every
             // trial above has copied all of it.
-            _ => size(value).saturating_mul(multiplier),
+            _ => Cost::leaf(size(value).saturating_mul(multiplier)),
         };
-        self.within(weight.saturating_add(wrapper))
+        Ok(Cost {
+            weight: self.within(below.weight.saturating_add(wrapper))?,
+            levels: below.levels + 1 + reference,
+        })
     }
 
     /// The value's own weight, without the values inside it.
@@ -187,11 +256,12 @@ impl Walk<'_> {
 
     fn within(&self, weight: u64) -> Result<u64, ResolutionRefused> {
         if weight > self.limit {
-            return Err(ResolutionRefused);
+            return Err(ResolutionRefused::Weight);
         }
         Ok(weight)
     }
 
+    /// Every value against `schema`: their weights summed, and the deepest.
     fn weigh_all<'v>(
         &self,
         values: impl Iterator<Item = &'v Value>,
@@ -199,20 +269,23 @@ impl Walk<'_> {
         namespace: NamespaceRef<'_>,
         multiplier: u64,
         path: Option<&Path<'_>>,
-    ) -> Result<u64, ResolutionRefused> {
-        let mut total = 0u64;
+    ) -> Result<Cost, ResolutionRefused> {
+        let mut total = Cost::leaf(0);
         for value in values {
-            let weight = self.weigh(value, schema, namespace, multiplier, path)?;
-            total = self.within(total.saturating_add(weight))?;
+            let cost = self.weigh(value, schema, namespace, multiplier, path)?;
+            total = Cost {
+                weight: self.within(total.weight.saturating_add(cost.weight))?,
+                levels: total.levels.max(cost.levels),
+            };
         }
         Ok(total)
     }
 
     /// A record or map value against a reader record: each of its fields
     /// against the reader field of that name. A field the reader does not
-    /// name is dropped by the resolve, and weighs its size. A reader field
-    /// the value lacks weighs nothing, because it adds nothing to the
-    /// value's size.
+    /// name is dropped by the resolve, and weighs its size and no levels. A
+    /// reader field the value lacks weighs nothing, because it adds nothing
+    /// to the value's size, and counts no levels.
     fn weigh_record(
         &self,
         value: &Value,
@@ -220,8 +293,8 @@ impl Walk<'_> {
         namespace: NamespaceRef<'_>,
         multiplier: u64,
         path: Option<&Path<'_>>,
-    ) -> Result<u64, ResolutionRefused> {
-        let mut total = self.copied(value, multiplier);
+    ) -> Result<Cost, ResolutionRefused> {
+        let mut total = Cost::leaf(self.copied(value, multiplier));
         let mut field = |name: &str, found: &Value| {
             // The resolve matches by name alone. The lookup also holds
             // aliases, and an alias can take a name's entry.
@@ -231,11 +304,14 @@ impl Walk<'_> {
                 }
                 found => found,
             };
-            let weight = match reader {
+            let cost = match reader {
                 Some(reader) => self.weigh(found, &reader.schema, namespace, multiplier, path)?,
-                None => size(found).saturating_mul(multiplier),
+                None => Cost::leaf(size(found).saturating_mul(multiplier)),
             };
-            total = self.within(total.saturating_add(weight))?;
+            total = Cost {
+                weight: self.within(total.weight.saturating_add(cost.weight))?,
+                levels: total.levels.max(cost.levels),
+            };
             Ok(())
         };
         match value {
@@ -252,7 +328,8 @@ impl Walk<'_> {
 
     /// The branches apache-avro resolves `value` against to pick one: the
     /// array branch for an array, the map branch for a map, and every record
-    /// branch for a record or a map.
+    /// branch for a record or a map. Its levels are the shallowest
+    /// candidate's, or one for a value no branch is tried for.
     fn weigh_union(
         &self,
         value: &Value,
@@ -260,7 +337,7 @@ impl Walk<'_> {
         namespace: NamespaceRef<'_>,
         multiplier: u64,
         path: Option<&Path<'_>>,
-    ) -> Result<u64, ResolutionRefused> {
+    ) -> Result<Cost, ResolutionRefused> {
         let again = on_path(path, union);
         let doubled = if again {
             multiplier.saturating_mul(2)
@@ -269,6 +346,7 @@ impl Walk<'_> {
         };
         let path = Path { union, outer: path };
         let (mut costliest, mut total) = (0u64, 0u64);
+        let mut shallowest: Option<usize> = None;
         for branch in union.variants() {
             let namespace = branch.namespace().or(namespace);
             let candidate = matches!(
@@ -280,21 +358,32 @@ impl Walk<'_> {
                     | (Some((Schema::Map(_), _)), Value::Map(_))
             );
             if candidate {
-                let weight = self.weigh(value, branch, namespace, doubled, Some(&path))?;
-                costliest = costliest.max(weight);
-                total = total.saturating_add(weight);
+                let cost = self.weigh(value, branch, namespace, doubled, Some(&path))?;
+                costliest = costliest.max(cost.weight);
+                total = total.saturating_add(cost.weight);
+                shallowest = Some(shallowest.map_or(cost.levels, |s| s.min(cost.levels)));
             }
         }
-        if total == 0 {
-            // No branch is tried, so the value is resolved once.
-            return Ok(size(value).saturating_mul(multiplier));
-        }
+        let Some(levels) = shallowest else {
+            // No branch is tried, so the value is resolved once, a level
+            // below the union.
+            return Ok(Cost {
+                weight: size(value).saturating_mul(multiplier),
+                levels: 1,
+            });
+        };
         if !again {
-            return Ok(costliest);
+            return Ok(Cost {
+                weight: costliest,
+                levels,
+            });
         }
         // Each branch is tried and the one found is resolved again. The
         // doubled multiplier over the sum of the branches bounds that.
-        self.within(total)
+        Ok(Cost {
+            weight: self.within(total)?,
+            levels,
+        })
     }
 }
 
@@ -337,13 +426,56 @@ mod tests {
             names: names.get_names(),
             limit: u64::MAX,
         };
-        walk.weigh(value, &schema, None, 1, None).unwrap()
+        walk.weigh(value, &schema, None, 1, None).unwrap().weight
     }
 
     fn check(value: &Value, schema: &str) -> Result<(), ResolutionRefused> {
         let schema = Schema::parse_str(schema).unwrap();
         let names = ResolvedSchema::new(&schema).unwrap();
         check_resolution(value, usize::MAX, &schema, names.get_names())
+    }
+
+    /// The levels of `value`'s resolution under `schema`, with no weight
+    /// limit.
+    fn levels(value: &Value, schema: &str) -> usize {
+        let schema = Schema::parse_str(schema).unwrap();
+        let names = ResolvedSchema::new(&schema).unwrap();
+        let walk = Walk {
+            names: names.get_names(),
+            limit: u64::MAX,
+        };
+        walk.weigh(value, &schema, None, 1, None).unwrap().levels
+    }
+
+    /// Whether apache-avro resolves `value` against `schema`.
+    fn resolves(value: &Value, schema: &str) -> bool {
+        let schema = Schema::parse_str(schema).unwrap();
+        let names = ResolvedSchema::new(&schema).unwrap();
+        value
+            .clone()
+            .resolve_with_names(&schema, names.get_names())
+            .is_ok()
+    }
+
+    /// `records` records, each above the first with a nullable field that
+    /// defines the next record down and a nullable field that names it. The
+    /// value fills the named one, so each record is reached through a
+    /// reference. Nothing recurses, so the weight never refuses it.
+    fn by_name(records: usize) -> (String, Value) {
+        let mut schema =
+            r#"{"type":"record","name":"R0","fields":[{"name":"x","type":"long"}]}"#.to_owned();
+        let mut value = Value::Record(vec![("x".into(), Value::Long(0))]);
+        for level in 1..records {
+            let below = level - 1;
+            schema = format!(
+                r#"{{"type":"record","name":"R{level}","fields":[{{"name":"d","type":["null",{schema}]}},{{"name":"r","type":["null","R{below}"]}}]}}"#
+            );
+            value = Value::Record(vec![
+                ("d".into(), null()),
+                ("r".into(), Value::Union(1, Box::new(value))),
+            ]);
+        }
+        (schema, value)
     }
 
     /// The list as nested maps, the value a writer schema of maps decodes to.
@@ -370,7 +502,39 @@ mod tests {
     #[test]
     fn a_list_resolves_up_to_nine_nodes() {
         assert_eq!(check(&list(9), LIST), Ok(()));
-        assert_eq!(check(&list(10), LIST), Err(ResolutionRefused));
+        assert_eq!(check(&list(10), LIST), Err(ResolutionRefused::Weight));
+    }
+
+    /// Each record below the first takes three levels: the union, the
+    /// reference and the record. Eleven reach 32, the limit, and twelve 35.
+    #[test]
+    fn a_reference_is_a_level_of_its_own() {
+        for (records, depth, admitted) in [(11, 32, true), (12, 35, false)] {
+            let (schema, value) = by_name(records);
+            assert_eq!(levels(&value, &schema), depth);
+            assert_eq!(resolves(&value, &schema), admitted, "{records} records");
+            let expected = if admitted {
+                Ok(())
+            } else {
+                Err(ResolutionRefused::Depth)
+            };
+            assert_eq!(check(&value, &schema), expected, "{records} records");
+        }
+    }
+
+    /// apache-avro resolves an enum under a union through the named branch,
+    /// a level more than the walk counts for a leaf. The walk's count stays
+    /// at or below apache-avro's.
+    #[test]
+    fn a_leaf_under_a_union_counts_no_level_for_a_reference() {
+        let schema = r#"{"type":"record","name":"T","fields":[{"name":"a","type":{"type":"enum","name":"E","symbols":["X"]}},{"name":"b","type":["null","E"]}]}"#;
+        let symbol = || Value::Enum(0, "X".into());
+        let value = Value::Record(vec![
+            ("a".into(), symbol()),
+            ("b".into(), Value::Union(1, Box::new(symbol()))),
+        ]);
+        assert_eq!(levels(&value, schema), 3);
+        assert!(resolves(&value, schema));
     }
 
     #[test]
@@ -378,7 +542,7 @@ mod tests {
         let weights: Vec<u64> = (1..=6).map(|depth| weight(&tree(depth), TREE)).collect();
         assert_eq!(weights, [5, 13, 39, 127, 447, 1663]);
         assert_eq!(check(&tree(5), TREE), Ok(()));
-        assert_eq!(check(&tree(6), TREE), Err(ResolutionRefused));
+        assert_eq!(check(&tree(6), TREE), Err(ResolutionRefused::Weight));
     }
 
     #[test]
@@ -406,12 +570,12 @@ mod tests {
         let names = ResolvedSchema::new(&schema).unwrap();
         let check = |nodes| check_resolution(&padded(nodes), 50, &schema, names.get_names());
         assert_eq!(check(8), Ok(()));
-        assert_eq!(check(9), Err(ResolutionRefused));
+        assert_eq!(check(9), Err(ResolutionRefused::Weight));
         // The same pad with a byte for each item buys the doubling it could
-        // before.
+        // before. Its weight admits 17 nodes, which are past the depth limit.
         let wide = |nodes| check_resolution(&padded(nodes), 100_050, &schema, names.get_names());
-        assert_eq!(wide(16), Ok(()));
-        assert_eq!(wide(17), Err(ResolutionRefused));
+        assert_eq!(wide(16), Err(ResolutionRefused::Depth));
+        assert_eq!(wide(17), Err(ResolutionRefused::Weight));
         assert_eq!(size(&list(9)), 28);
     }
 
@@ -437,9 +601,10 @@ mod tests {
                 limit,
             };
             walk.weigh(&list(9), &schema, None, 1, None)
+                .map(|cost| cost.weight)
         };
         assert_eq!(weigh(896), Ok(896));
-        assert_eq!(weigh(895), Err(ResolutionRefused));
+        assert_eq!(weigh(895), Err(ResolutionRefused::Weight));
     }
 
     #[test]
@@ -451,13 +616,13 @@ mod tests {
         assert_eq!(check(&of(5), &lists), Ok(()));
         assert_eq!(size(&of(6)), 1901);
         assert_eq!(weight(&of(6), &lists), 11201);
-        assert_eq!(check(&of(6), &lists), Err(ResolutionRefused));
+        assert_eq!(check(&of(6), &lists), Err(ResolutionRefused::Weight));
     }
 
     #[test]
     fn a_map_weighs_as_the_record_it_resolves_into() {
         assert_eq!(weight(&map_list(9), LIST), 896);
-        assert_eq!(check(&map_list(10), LIST), Err(ResolutionRefused));
+        assert_eq!(check(&map_list(10), LIST), Err(ResolutionRefused::Weight));
     }
 
     #[test]
@@ -550,7 +715,7 @@ mod tests {
             Value::Record(fields)
         }
         assert_eq!(check(&wide(5), &schema), Ok(()));
-        assert_eq!(check(&wide(6), &schema), Err(ResolutionRefused));
+        assert_eq!(check(&wide(6), &schema), Err(ResolutionRefused::Weight));
     }
 
     #[test]
@@ -648,7 +813,7 @@ mod tests {
             Value::Record(vec![("x".into(), Value::Long(0)), ("next".into(), next)])
         }
         assert_eq!(weight(&chain(3), twins), 22);
-        assert_eq!(check(&chain(64), twins), Err(ResolutionRefused));
+        assert_eq!(check(&chain(64), twins), Err(ResolutionRefused::Weight));
     }
 
     /// A field the reader drops is copied by every trial of the union above
@@ -670,8 +835,11 @@ mod tests {
         assert_eq!(weight(&padded(1, 10), LIST), 15);
         assert_eq!(weight(&padded(3, 10), LIST), 58);
         assert_eq!(check(&padded(5, 100), LIST), Ok(()));
-        assert_eq!(check(&padded(6, 100), LIST), Err(ResolutionRefused));
-        assert_eq!(check(&padded(15, 800), LIST), Err(ResolutionRefused));
+        assert_eq!(check(&padded(6, 100), LIST), Err(ResolutionRefused::Weight));
+        assert_eq!(
+            check(&padded(15, 800), LIST),
+            Err(ResolutionRefused::Weight)
+        );
     }
 
     /// apache-avro does not apply a reader field's alias: the writer's field
@@ -694,7 +862,7 @@ mod tests {
         );
         assert_eq!(weight(&list(9), &shadowed), 896);
         assert_eq!(check(&list(9), &shadowed), Ok(()));
-        assert_eq!(check(&list(10), &shadowed), Err(ResolutionRefused));
+        assert_eq!(check(&list(10), &shadowed), Err(ResolutionRefused::Weight));
     }
 
     #[test]
@@ -746,7 +914,8 @@ mod tests {
             limit: u64::MAX,
         };
         assert_eq!(
-            walk.weigh(&list(3), &schema, None, u64::MAX, None),
+            walk.weigh(&list(3), &schema, None, u64::MAX, None)
+                .map(|cost| cost.weight),
             Ok(u64::MAX)
         );
         assert_eq!(size(&list(3)), 10);

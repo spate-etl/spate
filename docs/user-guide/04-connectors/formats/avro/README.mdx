@@ -266,7 +266,14 @@ pipeline thread's stack or memory:
   `build_serde` resolve each datum into it, and resolution allows 32 levels.
   Each union the reader schema adds is a level of its own. Under a reader
   schema that makes each nested record optional, 16 records nested in one
-  another resolve and 17 are refused.
+  another resolve and 17 are refused. Spate counts the levels before it
+  resolves a datum, and refuses one past the limit with a reason that names
+  it. It counts fewer levels than apache-avro in three places: at a union
+  with two record branches the datum could take, where it counts the
+  shallower; at a named type inside a union; and at a field filled from its
+  default. A datum past the limit only through one of those passes the count,
+  and apache-avro refuses it as `avro datum decode failed`. The reason names
+  the limit when apache-avro reports it.
 - **Collection items.** The arrays and maps of one datum may claim as many
   items as the payload has bytes, or 65,536 if that is more. An item that
   takes no bytes on the wire, such as a `null` or an empty record, counts like
@@ -285,7 +292,7 @@ pipeline thread's stack or memory:
   names claim more than 512 MiB in total. apache-avro counts each collection
   item at the size of the value it decodes to. On a 64-bit target that is 56
   bytes for a small `long` that takes one payload byte, so about 10 MB of such
-  items reaches the budget.
+  items reaches the budget. The refusal names the budget.
 
 A datum that recurses past the resolution limit of a recursive `reader_schema`
 is also a malformed record, and follows the same policy.

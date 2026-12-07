@@ -112,7 +112,7 @@ pub(crate) fn list_page(objects: &[(&str, u64)], token: Option<&str>) -> String 
 /// The `source:` section of a loaded pipeline whose `s3` body is `source`,
 /// naming the `s3` store `data` with body `store` when given. Both bodies are
 /// block YAML, indented as `spate_test::component_config` takes them; an
-/// empty `store` is `s3: {}`.
+/// empty `store` is an `s3` store with no settings.
 ///
 /// # Panics
 ///
@@ -122,13 +122,9 @@ pub(crate) fn source_naming(source: &str, store: Option<&str>) -> ComponentConfi
         body.lines().map(|line| format!("{by}{line}\n")).collect()
     };
     let mut yaml = String::from("pipeline: { name: demo }\nsink: { memory: {} }\n");
-    match store {
-        Some(body) if body.trim().is_empty() => yaml.push_str("stores:\n  data:\n    s3: {}\n"),
-        Some(body) => {
-            yaml.push_str("stores:\n  data:\n    s3:\n");
-            yaml.push_str(&indent(body, "      "));
-        }
-        None => {}
+    if let Some(body) = store {
+        yaml.push_str("stores:\n  data:\n    s3:\n");
+        yaml.push_str(&indent(body, "      "));
     }
     yaml.push_str("source:\n  s3:\n");
     yaml.push_str(&indent(source, "    "));

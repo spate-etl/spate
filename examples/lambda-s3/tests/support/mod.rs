@@ -5,8 +5,9 @@
 
 use serde::Deserialize;
 use spate::json::{JsonDeserializerBuilder, JsonLinesFramer};
+use spate::object_store::{DescriptorObject, SplitDescriptor};
 use spate::prelude::*;
-use spate::s3::{DescriptorObject, S3Source, SplitDescriptor};
+use spate::s3::S3Source;
 use spate_example_lambda_s3::{BoxError, MAX_RECORD_BYTES, Message};
 use spate_test::{HANG, SinkScript, decode_rows};
 use std::fs;

@@ -18,7 +18,8 @@ use spate_core::pipeline::PipelineRuntime;
 use spate_core::pipeline::{ExitReport, ExitState, Pipeline, RuntimeOptions, ShutdownHandle};
 use spate_core::sink::KeyHashRouter;
 use spate_json::JsonLinesFramer;
-use spate_object_store::s3::{DescriptorObject, S3Source, SplitDescriptor, SplitRange};
+use spate_object_store::s3::S3Source;
+use spate_object_store::{DescriptorObject, SplitDescriptor, SplitRange};
 use spate_test::{
     CaptureSink, PipelineRun, SinkScript, TestEncoder, capture_sink, passthrough_runtime,
     wait_until,
@@ -666,7 +667,7 @@ pub(crate) fn ranged_spec(data: &Path, name: &str, start: u64, end: u64, delimit
         .unwrap();
     let etag = meta.e_tag.expect("the file store reports an ETag");
     let range = SplitRange::new(start, end, delimiter);
-    let object = spate_object_store::s3::DescriptorObject {
+    let object = spate_object_store::DescriptorObject {
         key: key.clone(),
         size: meta.size,
         etag: Some(etag.clone()),

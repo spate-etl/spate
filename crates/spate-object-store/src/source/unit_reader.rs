@@ -54,7 +54,7 @@ use crate::source::fetch::Overwrite;
 use crate::source::fetch::{FetcherParams, run_fetcher};
 use crate::source::framer::FramerFactory;
 use crate::source::job_end::JobEnd;
-use crate::source::lane::S3Lane;
+use crate::source::lane::ObjectLane;
 use crate::source::lane_ctx::{LANE_HANDOFF_CHUNKS, LaneLabel, PoisonReport, SplitTracker};
 use crate::source::metrics::S3SourceMetrics;
 use crate::source::split::Packing;
@@ -293,7 +293,7 @@ impl UnitReader {
     pub(crate) fn poll_events(
         &mut self,
         timeout: Duration,
-    ) -> Result<SourceEvent<S3Lane>, SourceError> {
+    ) -> Result<SourceEvent<ObjectLane>, SourceError> {
         if !self.started {
             self.started = true;
             return Ok(SourceEvent::LanesAssigned(Vec::new()));
@@ -874,7 +874,7 @@ impl UnitReader {
     /// Open pending parts into the room left, every part of an older
     /// delivery before any part of a newer one. A failing delivery opens
     /// nothing.
-    fn open_pending(&mut self) -> Vec<S3Lane> {
+    fn open_pending(&mut self) -> Vec<ObjectLane> {
         let mut opened = Vec::new();
         while self.room() > 0 {
             let Some((&delivery, held)) = self
@@ -951,7 +951,7 @@ impl UnitReader {
     }
 
     /// Open a lane that reads `part` of the held `delivery` in full.
-    fn open(&mut self, delivery: u32, part: Part) -> S3Lane {
+    fn open(&mut self, delivery: u32, part: Part) -> ObjectLane {
         let n = self.next_lane;
         self.next_lane = n.checked_add(1).expect("lane sequence exhausted (u32)");
         let partition = PartitionId(n);
@@ -993,7 +993,7 @@ impl UnitReader {
         if let Some(m) = &parts.metrics {
             m.remaining_objects_added(members);
         }
-        let s3_lane = S3Lane::new(
+        let s3_lane = ObjectLane::new(
             lane,
             partition,
             rx,
@@ -1060,7 +1060,7 @@ fn feed_error(doing: &str, e: &FeedError) -> SourceError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::source::config::S3Compression;
+    use crate::source::config::ObjectCompression;
     use crate::source::lane_ctx::PoisonKind;
     use crate::source::s3_source::DEFAULT_RE_ENQUEUE_CAP;
     use crate::source::split::{DescriptorObject, SplitDescriptor};
@@ -1103,7 +1103,7 @@ mod tests {
             make_framer: Arc::new(testutil::ndjson_framer),
             packing: Packing {
                 target_bytes: TARGET,
-                compression: S3Compression::Auto,
+                compression: ObjectCompression::Auto,
                 delimiter: Some(b'\n'),
             },
             chunk_bytes: 1 << 16,
@@ -1612,7 +1612,7 @@ mod tests {
             make_framer: Arc::new(testutil::ndjson_framer),
             packing: Packing {
                 target_bytes: TARGET,
-                compression: S3Compression::Auto,
+                compression: ObjectCompression::Auto,
                 delimiter: Some(b'\n'),
             },
             chunk_bytes: 1 << 16,
@@ -1849,7 +1849,7 @@ mod tests {
         Unit::new(name, body)
     }
 
-    fn poll(reader: &mut UnitReader) -> SourceEvent<S3Lane> {
+    fn poll(reader: &mut UnitReader) -> SourceEvent<ObjectLane> {
         reader.poll_events(Duration::ZERO).unwrap()
     }
 
@@ -1859,28 +1859,28 @@ mod tests {
         assert!(matches!(first, SourceEvent::LanesAssigned(ref l) if l.is_empty()));
     }
 
-    fn lanes_added(event: SourceEvent<S3Lane>) -> Vec<S3Lane> {
+    fn lanes_added(event: SourceEvent<ObjectLane>) -> Vec<ObjectLane> {
         match event {
             SourceEvent::LanesAdded(lanes) => lanes,
             other => panic!("expected LanesAdded, got {other:?}"),
         }
     }
 
-    fn lanes_retired(event: SourceEvent<S3Lane>) -> Vec<LaneId> {
+    fn lanes_retired(event: SourceEvent<ObjectLane>) -> Vec<LaneId> {
         match event {
             SourceEvent::LanesRetired { lanes } => lanes,
             other => panic!("expected LanesRetired, got {other:?}"),
         }
     }
 
-    fn lanes_revoked(event: SourceEvent<S3Lane>) -> Vec<LaneId> {
+    fn lanes_revoked(event: SourceEvent<ObjectLane>) -> Vec<LaneId> {
         match event {
             SourceEvent::LanesRevoked { lanes, .. } => lanes,
             other => panic!("expected LanesRevoked, got {other:?}"),
         }
     }
 
-    fn assert_idle(event: SourceEvent<S3Lane>) {
+    fn assert_idle(event: SourceEvent<ObjectLane>) {
         assert!(
             matches!(event, SourceEvent::Idle),
             "expected Idle, got {event:?}"
@@ -1894,8 +1894,8 @@ mod tests {
         reader.commit(&[(partition, terminal)]).unwrap();
     }
 
-    fn partitions(lanes: &[S3Lane]) -> Vec<PartitionId> {
-        lanes.iter().map(S3Lane::partition).collect()
+    fn partitions(lanes: &[ObjectLane]) -> Vec<PartitionId> {
+        lanes.iter().map(ObjectLane::partition).collect()
     }
 
     /// The delivery the lane on `partition` reads a part of.
@@ -2082,8 +2082,8 @@ mod tests {
     #[test]
     fn a_whole_unit_over_a_compressed_object_opens_one_lane() {
         for (key, compression) in [
-            ("a.ndjson.gz", S3Compression::Auto),
-            ("a.ndjson", S3Compression::Gzip),
+            ("a.ndjson.gz", ObjectCompression::Auto),
+            ("a.ndjson", ObjectCompression::Gzip),
         ] {
             let (mut reader, script, _rt) = reader_holding(3);
             reader.parts.packing.compression = compression;
@@ -2364,7 +2364,7 @@ mod tests {
                     make_framer: Arc::new(testutil::ndjson_framer),
                     packing: Packing {
                         target_bytes: TARGET,
-                        compression: S3Compression::Auto,
+                        compression: ObjectCompression::Auto,
                         delimiter: Some(b'\n'),
                     },
                     chunk_bytes: 1 << 16,
@@ -2482,7 +2482,7 @@ mod tests {
         assert!(reason.contains("declares no resync delimiter"), "{reason}");
 
         let (mut gzip, script, _rt) = reader();
-        gzip.parts.packing.compression = S3Compression::Gzip;
+        gzip.parts.packing.compression = ObjectCompression::Gzip;
         start(&mut gzip);
         let reason = failed_reason(&mut gzip, &script, range_unit("a.ndjson", b'\n'));
         assert!(reason.contains("decodes as gzip"), "{reason}");
@@ -3537,7 +3537,7 @@ mod tests {
             &scope(),
             split::Packing {
                 target_bytes: u64::MAX,
-                compression: S3Compression::None,
+                compression: ObjectCompression::None,
                 delimiter: None,
             },
         ) else {

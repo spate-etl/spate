@@ -23,9 +23,12 @@ A user writing a connector in their own application needs only the contracts in 
 ### Name the role and its config for the connector
 
 Name the role type `<Vendor><Role>` and its config `<Vendor><Role>Config`, such as `KafkaSource` and `KafkaSourceConfig`, or `ClickHouseSink` and `ClickHouseSinkConfig`.
+A crate with one connector per backend is the exception for the config when every backend's role reads the same section body.
+That crate declares one config named for its sources, and each backend's role takes it, as `S3Source` takes `ObjectSourceConfig`.
 
 **Why:** an application imports from several connectors, and the vendor in each name keeps the imports apart.
 The name also stays clear of the core trait it implements, such as `Source` or `Feed`.
+A config that backends share declares its fields once, so a pipeline that moves to another store keeps its config type.
 
 **Follow:** [`crates/spate-kafka/src/lib.rs`](repo:crates/spate-kafka/src/lib.rs).
 
@@ -35,6 +38,7 @@ The name also stays clear of the core trait it implements, such as `Source` or `
 
 Start the name of every public config type a connector exports with the connector's name, nested types included, such as `JsonFraming` and `AvroMode`.
 The rule covers the types a connector declares.
+In a crate with one connector per backend, a config type every backend shares starts with the name the crate gives its sources, as `ObjectCompression` does.
 
 **Why:** two connectors can then both export a `Compression` or a `Format` and an application that imports from both needs no aliases.
 A datagen `Clock` would otherwise share its name with core's `Clock` trait.
@@ -45,10 +49,11 @@ A datagen `Clock` would otherwise share its name with core's `Clock` trait.
 
 ### Name each type a role uses for the trait it implements
 
-Name an encoder, writer, lane, batch, framer or router `<Vendor><Variant><Noun>`, where the noun is the last word of the trait it implements, such as `ClickHouseFormatEncoder` for a `RowEncoder` or `S3Lane` for a `SourceLane`.
+Name an encoder, writer, lane, batch, framer or router `<Vendor><Variant><Noun>`, where the noun is the last word of the trait it implements, such as `ClickHouseFormatEncoder` for a `RowEncoder` or `KafkaLane` for a `SourceLane`.
 The variant names what sets the type apart, such as its format or its shard placement, as in `ClickHouseDistributedRouter`.
 A connector with one implementor of a trait may leave the variant out, as `KafkaWriter` does.
 A role type keeps its `<Vendor><Role>` name, so `ClickHouseSink` stays as it is although it implements `SinkBundle`.
+In a crate with one connector per backend, a type the backends share takes the crate's name for its sources in place of the vendor, as `ObjectLane` and `ObjectBatch` do.
 
 **Why:** the vendor keeps one connector's types apart from another's in an application's imports.
 The variant tells two implementors of one trait apart, as `KafkaJsonEncoder` and `KafkaBytesEncoder` are told apart.
@@ -75,22 +80,29 @@ A type the connector takes from another Spate crate keeps that crate's path, and
 The spate-sqs crate exports `SqsFeed` and `SqsFeedConfig` from its root.
 
 A crate with one connector per backend, each behind a feature named for the backend, exports each backend's types from a public module of the same name, and its root names no backend.
-spate-object-store's `s3` module exports `S3Source`, `S3SourceConfig`, `S3Lane` and `S3Batch`, and the facade re-exports the module as `spate::s3`.
-Its `tls` field is a `spate::tls::TlsSection`, and the module exports no `TlsSection`.
+The types every backend shares are exported from the crate root, once.
+spate-object-store's `s3` module exports `S3Source`, and its root exports `ObjectSourceConfig`, `ObjectLane` and `ObjectBatch`.
+The facade re-exports the module as `spate::s3` and the crate as `spate::object_store`.
+The config's `tls` field is a `spate::tls::TlsSection`, and the crate exports no `TlsSection`.
 
 The connector also exports the items of a crate that exists only to serve it, as spate-clickhouse exports the `ClickHouseRow` derive from spate-clickhouse-derive.
 Hidden items, such as the client builder at spate-object-store's root, are not exported: no user names them.
 
 Keep the crate's modules private, so each type has one path.
+The facade is the exception for a crate with a module per backend.
+It re-exports that crate whole, so `S3Source` is reachable at `spate::object_store::s3` as well as at `spate::s3`.
+Name a backend's role through its module at the facade root, such as `spate::s3::S3Source`.
 A module a user names in an attribute stays public, as `spate_clickhouse::serde` does for `#[serde(with = "spate_clickhouse::serde::ipv4")]`.
 A `#[doc(hidden)]` module that serves tests or benches, such as `testing`, is not part of this surface.
 
-**Why:** a user then reaches every type a connector declares through the connector's root, such as `spate::s3::`.
+**Why:** a user then reaches every type a connector declares through the connector's root, such as `spate::kafka::`.
+In a crate with a module per backend, a user reaches a backend's role through its module, such as `spate::s3::`, and the shared types through the crate root, such as `spate::object_store::`.
+A pipeline that moves to another backend then changes the role it imports and keeps the shared types' imports.
 The connector's name on each nested type keeps two roots from colliding.
 Two connectors that re-export one shared type make an application that imports it from both fail to compile.
 The type's own crate already reaches it from every connector.
 
-**Follow:** [`crates/spate-object-store/src/s3.rs`](repo:crates/spate-object-store/src/s3.rs).
+**Follow:** [`crates/spate-object-store/src/lib.rs`](repo:crates/spate-object-store/src/lib.rs) and [`crates/spate-object-store/src/s3.rs`](repo:crates/spate-object-store/src/s3.rs).
 
 **Checked by:** the `unreachable_pub` and `unnameable_types` lints for a public type left in a private module, and review for a public module.
 
@@ -269,7 +281,7 @@ Under `snake_case` it would read `row_binary`, so give that variant an explicit 
 
 **Why:** a key and its value then read in one case, and a user turns any feature off with the same word.
 
-**Follow:** `PinningMode` in [`crates/spate-core/src/config/mod.rs`](repo:crates/spate-core/src/config/mod.rs) for the case, and `S3Compression` in [`crates/spate-object-store/src/source/config.rs`](repo:crates/spate-object-store/src/source/config.rs) for `none`.
+**Follow:** `PinningMode` in [`crates/spate-core/src/config/mod.rs`](repo:crates/spate-core/src/config/mod.rs) for the case, and `ObjectCompression` in [`crates/spate-object-store/src/source/config.rs`](repo:crates/spate-object-store/src/source/config.rs) for `none`.
 
 **Checked by:** review.
 

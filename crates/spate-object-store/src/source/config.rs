@@ -1,4 +1,4 @@
-//! S3 source configuration: typed fields plus a validated raw
+//! Object-storage source configuration: typed fields plus a validated raw
 //! `object_store` option passthrough.
 //!
 //! `url`, `compression` and `split_target_bytes` shape the **work itself**:
@@ -61,7 +61,7 @@ const SPLIT_TARGET_FLOOR: u64 = 1024 * 1024;
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
-pub enum S3Compression {
+pub enum ObjectCompression {
     /// Decide per object by key extension: `.gz`/`.gzip` → gzip,
     /// `.zst`/`.zstd` → zstd, anything else → uncompressed.
     #[default]
@@ -74,16 +74,16 @@ pub enum S3Compression {
     Zstd,
 }
 
-/// Configuration of an `S3Source`, deserialized from the pipeline's opaque
-/// `source: { s3: ... }` section.
+/// Configuration of an object-storage source, such as an `S3Source`,
+/// deserialized from the pipeline's opaque `source: { s3: ... }` section.
 ///
-/// Construct with [`S3SourceConfig::new`] and set the optional fields. The
+/// Construct with [`ObjectSourceConfig::new`] and set the optional fields. The
 /// struct is `#[non_exhaustive]` so new knobs can be added without breaking
 /// callers.
 #[derive(Clone, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
-pub struct S3SourceConfig {
+pub struct ObjectSourceConfig {
     /// Bucket and prefix to backfill, e.g. `s3://my-bucket/exports/2026/`.
     /// Every object under the prefix is read; the planned key set is
     /// pinned per split (see the crate docs). `file://` URLs work for
@@ -91,7 +91,7 @@ pub struct S3SourceConfig {
     pub url: String,
     /// Compression codec of the objects.
     #[serde(default)]
-    pub compression: S3Compression,
+    pub compression: ObjectCompression,
     /// Size above which an uncompressed object with an ETag, at most 50,000
     /// GiB, is cut into byte ranges of at most this size, one unit each, when
     /// the framer declares a resync delimiter. The lister packs objects read
@@ -134,9 +134,9 @@ pub struct S3SourceConfig {
 
 // Hand-written: the `store` map carries credentials. The destructure lists
 // every field so a new one cannot reach `Debug` unredacted.
-impl std::fmt::Debug for S3SourceConfig {
+impl std::fmt::Debug for ObjectSourceConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let S3SourceConfig {
+        let ObjectSourceConfig {
             url,
             compression,
             split_target_bytes,
@@ -145,7 +145,7 @@ impl std::fmt::Debug for S3SourceConfig {
             store,
             tls,
         } = self;
-        f.debug_struct("S3SourceConfig")
+        f.debug_struct("ObjectSourceConfig")
             .field("url", &redact::url(url))
             .field("compression", compression)
             .field("split_target_bytes", split_target_bytes)
@@ -157,14 +157,14 @@ impl std::fmt::Debug for S3SourceConfig {
     }
 }
 
-impl S3SourceConfig {
+impl ObjectSourceConfig {
     /// A config for the bucket and prefix at `url`. Every other field
     /// starts at its YAML default.
     #[must_use]
-    pub fn new(url: impl Into<String>) -> S3SourceConfig {
-        S3SourceConfig {
+    pub fn new(url: impl Into<String>) -> ObjectSourceConfig {
+        ObjectSourceConfig {
             url: url.into(),
-            compression: S3Compression::default(),
+            compression: ObjectCompression::default(),
             split_target_bytes: default_split_target_bytes(),
             prefetch_bytes: default_prefetch_bytes(),
             chunk_bytes: default_chunk_bytes(),
@@ -181,7 +181,7 @@ impl S3SourceConfig {
     /// [`ConfigError::Component`] when the section does not deserialize into
     /// this type, or when [`validate`](Self::validate) refuses it.
     pub fn from_component_config(section: &ComponentConfig) -> Result<Self, ConfigError> {
-        let cfg: S3SourceConfig = section.deserialize_into()?;
+        let cfg: ObjectSourceConfig = section.deserialize_into()?;
         cfg.validate()?;
         Ok(cfg)
     }
@@ -340,7 +340,7 @@ mod tests {
             "ftp://bucket/data/",
         ] {
             let body = format!("  url: {url}\n");
-            let err = S3SourceConfig::from_component_config(&section(&body)).unwrap_err();
+            let err = ObjectSourceConfig::from_component_config(&section(&body)).unwrap_err();
             let err = err.to_string();
             assert!(err.contains("source.s3.url"), "{url}: {err}");
             assert!(err.contains("file://"), "{url}: {err}");
@@ -353,7 +353,7 @@ mod tests {
             "file:///tmp/data/",
         ] {
             let body = format!("  url: {url}\n");
-            S3SourceConfig::from_component_config(&section(&body)).expect(url);
+            ObjectSourceConfig::from_component_config(&section(&body)).expect(url);
         }
     }
 
@@ -369,7 +369,7 @@ mod tests {
             "https://r2.cloudflarestorage.com/bucket/data/",
         ] {
             let body = format!("  url: {url}\n");
-            let err = S3SourceConfig::from_component_config(&section(&body)).unwrap_err();
+            let err = ObjectSourceConfig::from_component_config(&section(&body)).unwrap_err();
             let err = err.to_string();
             assert!(err.starts_with("source.s3.url"), "{url}: {err}");
             assert!(
@@ -388,7 +388,7 @@ mod tests {
             "https://account.eu.r2.cloudflarestorage.com/bucket/data/",
         ] {
             let body = format!("  url: {url}\n");
-            S3SourceConfig::from_component_config(&section(&body)).expect(url);
+            ObjectSourceConfig::from_component_config(&section(&body)).expect(url);
         }
     }
 
@@ -402,7 +402,7 @@ mod tests {
             "s3://urluser:urlsecret@bucket/a//b/",
         ] {
             let body = format!("  url: {url}\n");
-            let err = S3SourceConfig::from_component_config(&section(&body)).unwrap_err();
+            let err = ObjectSourceConfig::from_component_config(&section(&body)).unwrap_err();
             let err = err.to_string();
             assert!(err.contains("source.s3.url"), "{err}");
             assert!(!err.contains("urlsecret"), "{err}");
@@ -420,7 +420,7 @@ mod tests {
             "s3://bucket/data/?token=urlsecret",
         ] {
             let body = format!("  url: \"{url}\"\n");
-            let err = S3SourceConfig::from_component_config(&section(&body)).unwrap_err();
+            let err = ObjectSourceConfig::from_component_config(&section(&body)).unwrap_err();
             let err = err.to_string();
             assert!(err.contains("source.s3.url"), "{url}: {err}");
             assert!(err.contains("`store`"), "{url}: {err}");
@@ -435,7 +435,7 @@ mod tests {
             let body = format!(
                 "  url: s3://bucket/data/\n  store:\n    {key}: \"http://u:urlsecret@127.0.0.1:9000\"\n"
             );
-            let err = S3SourceConfig::from_component_config(&section(&body)).unwrap_err();
+            let err = ObjectSourceConfig::from_component_config(&section(&body)).unwrap_err();
             let err = err.to_string();
             assert!(
                 err.contains(&format!("source.s3.store.\"{key}\"")),
@@ -444,7 +444,7 @@ mod tests {
             assert!(!err.contains("urlsecret"), "{key}: {err}");
         }
         let body = "  url: s3://bucket/data/\n  store:\n    endpoint: \"http://127.0.0.1:9000\"\n";
-        S3SourceConfig::from_component_config(&section(body)).unwrap();
+        ObjectSourceConfig::from_component_config(&section(body)).unwrap();
     }
 
     /// Pins that an S3 URL with a bad prefix is told about the prefix, as
@@ -452,7 +452,7 @@ mod tests {
     #[test]
     fn a_bad_prefix_is_not_reported_as_a_wrong_scheme() {
         let body = "  url: s3://bucket/exports//2026/\n";
-        let err = S3SourceConfig::from_component_config(&section(body)).unwrap_err();
+        let err = ObjectSourceConfig::from_component_config(&section(body)).unwrap_err();
         let err = err.to_string();
         assert!(err.contains(BAD_PREFIX), "{err}");
         assert!(err.contains("source.s3.url"), "{err}");
@@ -579,7 +579,7 @@ mod tests {
             ),
         ];
         for (body, want) in cases {
-            let msg = refusal(S3SourceConfig::from_component_config(&section(&body)));
+            let msg = refusal(ObjectSourceConfig::from_component_config(&section(&body)));
             assert_eq!(msg, format!("source.s3.{want}"), "{body}");
         }
     }
@@ -597,7 +597,7 @@ mod tests {
              http://127.0.0.1:9000\n",
         ] {
             let body = format!("{}{store}  tls: {{ root_ca: /etc/ca.pem }}\n", minimal());
-            let cfg = S3SourceConfig::from_component_config(&section(&body)).expect(&body);
+            let cfg = ObjectSourceConfig::from_component_config(&section(&body)).expect(&body);
             assert_eq!(
                 cfg.tls.root_ca.as_deref(),
                 Some(std::path::Path::new("/etc/ca.pem"))
@@ -606,7 +606,7 @@ mod tests {
     }
 
     /// A section loaded from a pipeline file reports at the path
-    /// [`S3SourceConfig::validate`] gives a config built in code.
+    /// [`ObjectSourceConfig::validate`] gives a config built in code.
     #[test]
     fn a_loaded_section_and_a_built_config_name_the_same_path() {
         let pipeline = spate_core::config::PipelineConfig::from_str(
@@ -614,8 +614,8 @@ mod tests {
              chunk_bytes: 0\nsink: { memory: {} }\n",
         )
         .expect("loads");
-        let loaded = refusal(S3SourceConfig::from_component_config(&pipeline.source));
-        let mut built = S3SourceConfig::new("s3://bucket/exports/");
+        let loaded = refusal(ObjectSourceConfig::from_component_config(&pipeline.source));
+        let mut built = ObjectSourceConfig::new("s3://bucket/exports/");
         built.chunk_bytes = ByteSize::b(0);
         assert_eq!(loaded, refusal(built.validate()));
         assert_eq!(loaded, "source.s3.chunk_bytes: must be greater than zero");
@@ -623,8 +623,8 @@ mod tests {
 
     #[test]
     fn minimal_config_gets_documented_defaults() {
-        let cfg = S3SourceConfig::from_component_config(&section(&minimal())).unwrap();
-        assert_eq!(cfg.compression, S3Compression::Auto);
+        let cfg = ObjectSourceConfig::from_component_config(&section(&minimal())).unwrap();
+        assert_eq!(cfg.compression, ObjectCompression::Auto);
         assert_eq!(cfg.prefetch_bytes, ByteSize::mib(8));
         assert_eq!(cfg.chunk_bytes, ByteSize::kib(512));
         assert_eq!(cfg.split_target_bytes, ByteSize::mib(64));
@@ -636,19 +636,19 @@ mod tests {
     #[test]
     fn new_matches_the_yaml_defaults() {
         assert_eq!(
-            S3SourceConfig::new("s3://bucket/exports/"),
-            S3SourceConfig::from_component_config(&section(&minimal())).unwrap()
+            ObjectSourceConfig::new("s3://bucket/exports/"),
+            ObjectSourceConfig::from_component_config(&section(&minimal())).unwrap()
         );
     }
 
     #[test]
     fn split_target_parses_and_floors() {
         let body = format!("{}  split_target_bytes: 32MB\n", minimal());
-        let cfg = S3SourceConfig::from_component_config(&section(&body)).unwrap();
+        let cfg = ObjectSourceConfig::from_component_config(&section(&body)).unwrap();
         assert_eq!(cfg.split_target_bytes, ByteSize::mb(32));
 
         let low = format!("{}  split_target_bytes: 64KB\n", minimal());
-        let err = S3SourceConfig::from_component_config(&section(&low)).unwrap_err();
+        let err = ObjectSourceConfig::from_component_config(&section(&low)).unwrap_err();
         assert!(err.to_string().contains("split_target_bytes"), "{err}");
     }
 
@@ -663,7 +663,7 @@ mod tests {
         ] {
             let body = format!("{}{extra}", minimal());
             assert!(
-                S3SourceConfig::from_component_config(&section(&body)).is_err(),
+                ObjectSourceConfig::from_component_config(&section(&body)).is_err(),
                 "must reject removed knob: {extra}"
             );
         }
@@ -678,7 +678,7 @@ mod tests {
             "s3://bucket/data/?token=hunter2",
             "s3://bucket/data/#hunter2",
         ] {
-            let printed = format!("{:?}", S3SourceConfig::new(url));
+            let printed = format!("{:?}", ObjectSourceConfig::new(url));
             assert!(
                 !printed.contains("hunter2") && printed.contains("bucket/data/"),
                 "{printed}"
@@ -692,7 +692,7 @@ mod tests {
             "{}  store:\n    aws_secret_access_key: hunter2\n",
             minimal()
         );
-        let cfg = S3SourceConfig::from_component_config(&section(&body)).unwrap();
+        let cfg = ObjectSourceConfig::from_component_config(&section(&body)).unwrap();
         let printed = format!("{cfg:?}");
         assert!(!printed.contains("hunter2"), "{printed}");
         assert!(
@@ -714,7 +714,7 @@ mod tests {
             "AWS_BUCKET_NAME",
         ] {
             let body = format!("{}  store:\n    {key}: other\n", minimal());
-            let err = S3SourceConfig::from_component_config(&section(&body)).unwrap_err();
+            let err = ObjectSourceConfig::from_component_config(&section(&body)).unwrap_err();
             assert!(err.to_string().contains(key), "error names the key: {err}");
         }
     }
@@ -724,7 +724,7 @@ mod tests {
     fn a_bucket_alias_names_the_option_it_sets() {
         for key in ["Bucket", "aws_bucket_name"] {
             let body = format!("{}  store:\n    {key}: other\n", minimal());
-            let err = S3SourceConfig::from_component_config(&section(&body)).unwrap_err();
+            let err = ObjectSourceConfig::from_component_config(&section(&body)).unwrap_err();
             assert_eq!(
                 err.to_string(),
                 format!(
@@ -743,7 +743,7 @@ mod tests {
     fn unrecognized_store_keys_are_rejected() {
         for key in ["endpont", "endpoint_unused", "Endpont"] {
             let body = format!("{}  store:\n    {key}: http://127.0.0.1:9000\n", minimal());
-            let err = S3SourceConfig::from_component_config(&section(&body)).unwrap_err();
+            let err = ObjectSourceConfig::from_component_config(&section(&body)).unwrap_err();
             assert!(
                 err.to_string().contains(&format!("store.\"{key}\"")),
                 "error names the key as written: {err}"
@@ -759,7 +759,7 @@ mod tests {
             "{}  store:\n    access_key_id: k\n    allow_http: \"true\"\n    endpont: x\n",
             minimal()
         );
-        let err = S3SourceConfig::from_component_config(&section(&body)).unwrap_err();
+        let err = ObjectSourceConfig::from_component_config(&section(&body)).unwrap_err();
         assert!(err.to_string().contains("store.\"endpont\""), "{err}");
     }
 
@@ -768,7 +768,7 @@ mod tests {
     #[test]
     fn file_url_store_keys_are_not_checked() {
         let body = "  url: file:///tmp/objects/\n  store:\n    endpont: x\n";
-        S3SourceConfig::from_component_config(&section(body)).unwrap();
+        ObjectSourceConfig::from_component_config(&section(body)).unwrap();
     }
 
     /// An `https://` URL on an S3 host is checked like `s3://`.
@@ -779,7 +779,7 @@ mod tests {
             "https://acct.r2.cloudflarestorage.com/bucket/exports/",
         ] {
             let body = format!("  url: {url}\n  store:\n    endpont: x\n");
-            let err = S3SourceConfig::from_component_config(&section(&body)).unwrap_err();
+            let err = ObjectSourceConfig::from_component_config(&section(&body)).unwrap_err();
             assert!(
                 err.to_string().contains("store.\"endpont\""),
                 "{url}: {err}"
@@ -805,14 +805,14 @@ mod tests {
                 "x"
             };
             let body = format!("{}  store:\n    {key}: {value}\n", minimal());
-            S3SourceConfig::from_component_config(&section(&body))
+            ObjectSourceConfig::from_component_config(&section(&body))
                 .unwrap_or_else(|e| panic!("{key} is an object_store S3 option: {e}"));
         }
     }
 
     #[test]
     fn memory_scheme_is_rejected_with_guidance() {
-        let err = S3SourceConfig::from_component_config(&section("  url: memory:///data/\n"))
+        let err = ObjectSourceConfig::from_component_config(&section("  url: memory:///data/\n"))
             .unwrap_err();
         assert!(err.to_string().contains("file://"), "actionable: {err}");
     }
@@ -825,7 +825,7 @@ mod tests {
         ] {
             let body = format!("{}{extra}", minimal());
             assert!(
-                S3SourceConfig::from_component_config(&section(&body)).is_err(),
+                ObjectSourceConfig::from_component_config(&section(&body)).is_err(),
                 "must reject: {extra}"
             );
         }
@@ -836,7 +836,7 @@ mod tests {
         for extra in ["  prefix: also-here\n", "  compression: xz\n"] {
             let body = format!("{}{extra}", minimal());
             assert!(
-                S3SourceConfig::from_component_config(&section(&body)).is_err(),
+                ObjectSourceConfig::from_component_config(&section(&body)).is_err(),
                 "must reject: {extra}"
             );
         }
@@ -844,6 +844,7 @@ mod tests {
 
     #[test]
     fn file_urls_are_accepted() {
-        S3SourceConfig::from_component_config(&section("  url: file:///tmp/objects/\n")).unwrap();
+        ObjectSourceConfig::from_component_config(&section("  url: file:///tmp/objects/\n"))
+            .unwrap();
     }
 }

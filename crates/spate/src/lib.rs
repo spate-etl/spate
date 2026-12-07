@@ -12,7 +12,7 @@
 //! | `kafka` | [`kafka`] — Kafka source built on `rdkafka` (one consumer per process by default, partition-queue lanes), producer sink, and the Kafka feed backend, built from a `KafkaFeedConfig`, made from a `feed: { kafka: … }` section or in code, and passed to `Pipeline::with_feed` |
 //! | `kafka-tls` | TLS, mTLS and SASL for [`kafka`]; librdkafka is built with a vendored OpenSSL. The [Kafka security section] lists the SASL mechanisms the feature supports. A section's `tls.root_ca` adds a private CA to the system roots. Without the feature, a security property in the `rdkafka` passthrough or a `tls.root_ca` fails config validation |
 //! | `kafka-json-simd` | `KafkaJsonEncoder::with_simd_json` for the [`kafka`] sink: a sink that calls it serializes with `simd-json`, which pays on records carrying long text. Other sinks keep `serde_json` |
-//! | `s3` | [`s3`] — object-storage (S3) source that reads work units and storage notifications from the feed a `feed:` section names; a pipeline with no `feed:` section fails to start. A bounded job ends on its own only when the section names a `location` or the run lists into the in-process feed; `S3Source::list_once` is the lister run that publishes a bounded job's units to a durable feed |
+//! | `s3` | [`s3`] and [`object_store`] — object-storage (S3) source that reads work units and storage notifications from the feed a `feed:` section names; a pipeline with no `feed:` section fails to start. A bounded job ends on its own only when the section names a `location` or the run lists into the in-process feed; `S3Source::list_once` is the lister run that publishes a bounded job's units to a durable feed. [`object_store`] holds the types every object-storage source shares, such as `ObjectSourceConfig` |
 //! | `sqs` | [`sqs`] — the Amazon SQS feed backend, built from an `SqsFeedConfig`, made from a `feed: { sqs: … }` section or in code, and passed to `Pipeline::with_feed` |
 //! | `clickhouse` | [`clickhouse`] — ClickHouse sink (RowBinary, dedup tokens, replica rotation) |
 //! | `clickhouse-uuid` | `uuid::Uuid` fields for `UUID` columns (`clickhouse::serde::uuid`) |
@@ -137,7 +137,7 @@ pub use spate_core::*;
 ///
 /// Connector constructors are excluded; import those from their
 /// feature-gated modules ([`avro`], [`json`], [`kafka`], [`clickhouse`],
-/// [`s3`], [`sqs`], [`datagen`]).
+/// [`s3`], [`object_store`], [`sqs`], [`datagen`]).
 /// Additions to this module are semver-additive; nothing is ever removed.
 pub mod prelude {
     pub use spate_core::config::PipelineConfig;
@@ -171,6 +171,11 @@ pub use spate_kafka as kafka;
 #[cfg(feature = "clickhouse")]
 pub use spate_clickhouse as clickhouse;
 
+/// The types every object-storage source shares: its config, lane, batch,
+/// compression policy and work units.
+#[cfg(feature = "s3")]
+pub use spate_object_store as object_store;
+
 /// Bounded object-storage (S3) backfill source.
 #[cfg(feature = "s3")]
 pub use spate_object_store::s3;
@@ -197,24 +202,25 @@ pub struct ReadmeDoctests;
 
 #[cfg(all(test, feature = "s3"))]
 mod tests {
-    /// Each S3 source item an application names is reachable at `spate::s3`.
-    /// It fails to build when the `s3` feature leaves out the source, which a
-    /// run of this package alone shows: in a workspace run another member's
-    /// dev-dependency can turn the source on.
+    /// Each S3 source item an application names is reachable at its facade
+    /// path: the shared types at `spate::object_store`, and the S3 role and
+    /// its unit ids at `spate::s3`. It fails to build when the `s3` feature
+    /// leaves out the source, which a run of this package alone shows: in a
+    /// workspace run another member's dev-dependency can turn the source on.
     #[test]
     fn the_s3_source_items_are_at_the_facade_path() {
-        use crate::s3::{
-            DESCRIPTOR_VERSION, DescriptorObject, MAX_UNIT_MEMBERS, S3Batch, S3Compression, S3Lane,
-            S3Source, S3SourceConfig, SplitDescriptor, SplitError, SplitRange, split_id_for,
-            split_id_for_range,
+        use crate::object_store::{
+            DESCRIPTOR_VERSION, DescriptorObject, MAX_UNIT_MEMBERS, ObjectBatch, ObjectCompression,
+            ObjectLane, ObjectSourceConfig, SplitDescriptor, SplitError, SplitRange,
         };
+        use crate::s3::{S3Source, split_id_for, split_id_for_range};
         fn named<T: ?Sized>() {}
         named::<DescriptorObject>();
-        named::<S3Batch<'_>>();
-        named::<S3Compression>();
-        named::<S3Lane>();
+        named::<ObjectBatch<'_>>();
+        named::<ObjectCompression>();
+        named::<ObjectLane>();
         named::<S3Source>();
-        named::<S3SourceConfig>();
+        named::<ObjectSourceConfig>();
         named::<SplitDescriptor>();
         named::<SplitError>();
         named::<SplitRange>();

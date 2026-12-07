@@ -13,7 +13,7 @@
 //! distribution, since a descriptor costs what its bytes cost, so the values
 //! are derived directly and there is no generator to seed.
 
-use spate_object_store::s3::{DescriptorObject, SplitDescriptor};
+use spate_object_store::{DescriptorObject, SplitDescriptor};
 
 /// Members in the corpus, one descriptor each: the shape a unit of one object,
 /// whole or a byte range of it, has.

@@ -7,7 +7,7 @@
 //! runner, and no bench runs under `cargo test`. This runs everywhere
 //! `cargo test` does.
 
-use spate_object_store::s3::S3Compression;
+use spate_object_store::ObjectCompression;
 use spate_object_store::s3::bench_seams::frame_objects;
 
 #[path = "../benches/support/descriptors.rs"]
@@ -61,9 +61,9 @@ fn every_codec_frames_the_whole_body() {
     let expect = body.iter().filter(|&&b| b == b'\n').count();
 
     for (compression, suffix, stored) in [
-        (S3Compression::Auto, "", body.clone()),
-        (S3Compression::Auto, ".gz", ndjson::gzip(&body)),
-        (S3Compression::Auto, ".zst", ndjson::zstd(&body)),
+        (ObjectCompression::Auto, "", body.clone()),
+        (ObjectCompression::Auto, ".gz", ndjson::gzip(&body)),
+        (ObjectCompression::Auto, ".zst", ndjson::zstd(&body)),
     ] {
         let objects = vec![(
             format!("part-000000.ndjson{suffix}"),
@@ -118,8 +118,8 @@ fn a_multi_part_object_frames_every_record() {
             format!("part-000000.ndjson{suffix}"),
             ndjson::chunks(&stored),
         )];
-        let records =
-            frame_objects(S3Compression::Auto, make_framer(), &objects).expect("frames cleanly");
+        let records = frame_objects(ObjectCompression::Auto, make_framer(), &objects)
+            .expect("frames cleanly");
         assert_eq!(
             records,
             ndjson::RECORDS,
@@ -157,7 +157,7 @@ fn entering_mid_record_still_counts_the_leading_partial_line() {
 
     let complete = tail.iter().filter(|&&b| b == b'\n').count();
     let records = frame_objects(
-        S3Compression::Auto,
+        ObjectCompression::Auto,
         make_framer(),
         &[("part-000000.ndjson".to_owned(), ndjson::chunks(tail))],
     )
@@ -195,7 +195,7 @@ fn a_run_of_objects_frames_every_record() {
         })
         .collect();
     let records =
-        frame_objects(S3Compression::Auto, make_framer(), &objects).expect("frames cleanly");
+        frame_objects(ObjectCompression::Auto, make_framer(), &objects).expect("frames cleanly");
     assert_eq!(records, ndjson::RUN_OBJECTS * ndjson::RUN_RECORDS_EACH);
 }
 

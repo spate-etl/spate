@@ -1,6 +1,6 @@
 //! The pipeline source: the lister, the unit reader, fetch and framing, and
-//! the S3 source and its notification decoder. `crate::s3` exports its
-//! public names.
+//! the S3 source and its notification decoder. The crate root exports the
+//! names every backend shares, and `crate::s3` exports the S3 role.
 
 #[cfg(feature = "testing")]
 pub mod bench_seams;
@@ -27,8 +27,8 @@ mod trim;
 mod unit;
 mod unit_reader;
 
-pub use config::{S3Compression, S3SourceConfig};
-pub use lane::{S3Batch, S3Lane};
+pub use config::{ObjectCompression, ObjectSourceConfig};
+pub use lane::{ObjectBatch, ObjectLane};
 pub use s3_source::S3Source;
 pub use split::{
     DESCRIPTOR_VERSION, DescriptorObject, MAX_UNIT_MEMBERS, SplitDescriptor, SplitError,
@@ -42,7 +42,7 @@ mod tests {
     #[test]
     fn public_types_keep_their_auto_traits() {
         fn send<T: Send>() {}
-        send::<crate::source::S3Lane>();
+        send::<crate::source::ObjectLane>();
         send::<crate::source::S3Source>();
     }
 }

@@ -545,8 +545,9 @@ impl RecordCutter {
                         self.state = State::Start(0);
                         return Some(i);
                     } else {
+                        // Neither a delimiter nor a line feed, so the
+                        // unquoted search can start on it.
                         self.state = State::Unquoted;
-                        i += 1;
                     }
                 }
                 State::Unquoted => {
@@ -555,8 +556,9 @@ impl RecordCutter {
                         self.state = State::Start(0);
                         return Some(j);
                     }
+                    // `FieldStart` steps over the delimiter.
                     self.state = State::FieldStart;
-                    i = j + 1;
+                    i = j;
                 }
                 State::InQuote => {
                     let rest = buf.get(i..)?;
@@ -778,6 +780,11 @@ pub(crate) mod tests {
         assert_eq!(
             cutter_records(Syntax::Csv(trim), &[b"x,  \"a\nb\"  ,c\nd\n"]),
             quoted
+        );
+        let empty: Vec<&[u8]> = vec![b"x,,\"a\nb\"\n", b"c\n"];
+        assert_eq!(
+            cutter_records(Syntax::Csv(csv()), &[b"x,,\"a\nb\"\nc\n"]),
+            empty
         );
         let escape = CsvSyntax {
             escape: Some(b'\\'),

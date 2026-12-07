@@ -21,6 +21,7 @@ use spate_test::{
     HANG, PipelineRun, TestEncoder, capture_sink, metric_value, render_metrics, scripted_source,
 };
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 #[derive(Debug, Deserialize)]
@@ -212,11 +213,13 @@ deserializer:
 sink: { capture: {} }
 "#;
 
-/// Under `on_error: fail` and the chain's `Fail` policy the pipeline stops,
-/// and its failure reason names the record and column and holds none of
-/// the record.
+/// Under `on_error: fail` and the chain's `Fail` policy the pipeline stops
+/// with no record of the payload past the deserializer, and its failure
+/// reason names the record and column and holds none of the record.
 #[test]
 fn fail_under_the_chain_fail_policy_stops_without_quoting_the_record() {
+    let passed = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&passed);
     let (source, handle) = scripted_source();
     let (sink, _script) = capture_sink(1, 1);
     let pipeline =
@@ -238,7 +241,13 @@ fn fail_under_the_chain_fail_policy_stops_without_quoting_the_record() {
             let chunk = ctx.chunk();
             chain_owned::<Event, _>(deser.clone())
                 .with_deser_error_policy(ErrorPolicy::Fail)
-                .map(|_: Event| b"row".to_vec())
+                .map({
+                    let seen = Arc::clone(&seen);
+                    move |_: Event| {
+                        seen.store(true, Ordering::SeqCst);
+                        b"row".to_vec()
+                    }
+                })
                 .sink(TestEncoder, KeyHashRouter, chunk, ctx.queues, ctx.budget)
                 .build()
         })
@@ -253,10 +262,28 @@ fn fail_under_the_chain_fail_policy_stops_without_quoting_the_record() {
     handle.assign_lanes(&[(LaneId(0), p)]);
     handle.push(p, None, BAD_ROW);
 
-    let report = run
-        .wait_exit(HANG)
+    // The good first row reaching the chain means the payload was not refused
+    // whole, and the pipeline would then run on. Check for it between short
+    // waits for the exit, so that case fails at once.
+    let step = Duration::from_millis(50);
+    let mut exit = None;
+    for _ in 0..HANG.as_millis() / step.as_millis() {
+        assert!(
+            !passed.load(Ordering::SeqCst),
+            "a record of the refused payload passed the deserializer"
+        );
+        exit = run.wait_exit(step);
+        if exit.is_some() {
+            break;
+        }
+    }
+    let report = exit
         .expect("the pipeline did not stop on the refused payload")
         .expect("run");
+    assert!(
+        !passed.load(Ordering::SeqCst),
+        "a record passed before the stop"
+    );
     let ExitState::Failed(failure) = report.state else {
         panic!("expected a failed exit, got {:?}", report.state);
     };

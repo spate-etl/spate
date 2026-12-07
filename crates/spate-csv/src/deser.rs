@@ -621,6 +621,12 @@ mod tests {
             .build_serde::<Ev>()
             .check_source_framing(WholePayload)
             .unwrap();
+        let typed = doc.build_serde::<Ev>();
+        assert!(typed.check_source_framing(PerRecord).is_err());
+        assert!(
+            format!("{typed:?}").starts_with("CsvSerdeDeserializer { core: "),
+            "{typed:?}"
+        );
 
         let tsv = TsvDeserializerBuilder::new(TsvDeserializerConfig::default())
             .unwrap()
@@ -730,6 +736,12 @@ mod tests {
         r.unwrap();
         let row = &rows[0];
         assert_eq!(row.len(), 4);
+        assert!(!row.is_empty());
+        assert_eq!(
+            row.names()
+                .map(|n| n.iter().map(|s| &**s).collect::<Vec<_>>()),
+            Some(vec!["a", "b", "c", "d"])
+        );
         assert_eq!(row.get(0), Some(CsvField::Null));
         assert_eq!(row.get(1), Some(CsvField::Null));
         assert_eq!(

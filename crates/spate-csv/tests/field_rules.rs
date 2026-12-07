@@ -311,3 +311,64 @@ fn binding_by_position_and_by_name() {
         }]
     );
 }
+
+/// A `char` field is one character, and a longer field is refused.
+#[test]
+fn a_char_field_is_one_character() {
+    assert_eq!(first::<char>(config(), b"x,y"), Ok('x'));
+    assert_eq!(
+        first::<char>(config(), b"xy,y"),
+        Err("malformed: column 0: the field is not one character".to_owned())
+    );
+}
+
+/// The size hints serde reads, before each element of a sequence and each
+/// key of a map.
+#[derive(Debug, PartialEq)]
+struct Hints(Vec<Option<usize>>);
+
+impl<'de> Deserialize<'de> for Hints {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = Hints;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a record")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Hints, A::Error> {
+                let mut hints = vec![seq.size_hint()];
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                    hints.push(seq.size_hint());
+                }
+                Ok(Hints(hints))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Hints, A::Error> {
+                let mut hints = vec![map.size_hint()];
+                while map
+                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                    .is_some()
+                {
+                    hints.push(map.size_hint());
+                }
+                Ok(Hints(hints))
+            }
+        }
+        d.deserialize_any(V)
+    }
+}
+
+/// A record tells serde how many fields are left, by position and by name,
+/// so a `Vec` or map target sizes itself once.
+#[test]
+fn a_record_hints_the_fields_left() {
+    let left = Hints(vec![Some(3), Some(2), Some(1), Some(0)]);
+    assert_eq!(one::<Hints>(config(), b"a,b,c"), Ok(Hints(left.0.clone())));
+    let named = with(|c| c.columns = Some(vec!["x".into(), "y".into(), "z".into()]));
+    assert_eq!(one::<Hints>(named, b"a,b,c"), Ok(left));
+}

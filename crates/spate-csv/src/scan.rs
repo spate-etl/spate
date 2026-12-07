@@ -142,7 +142,9 @@ pub(crate) fn split(
     records: &mut Vec<RecordSpan>,
 ) {
     let mut pos = 0;
-    while pos < buf.len() {
+    // `pos` never passes the end: each step moves it to just after a line
+    // feed it found, and the empty rest ends the loop.
+    loop {
         let start = skip_bom(buf, pos);
         match &buf[start..] {
             [] => break,
@@ -242,16 +244,20 @@ fn csv_record(
             && p < len
             && buf[p] == q
         {
-            let (field_end, flags, after, unclosed) = csv_quoted(buf, p, q, s);
+            let (field_end, flags, after) = match csv_quoted(buf, p, q, s) {
+                Ok(field) => field,
+                // A bad record's fields are never read, so an unclosed field
+                // adds none.
+                Err(end) => {
+                    note(&mut defect, column, Defect::UnclosedQuote);
+                    return (end, defect);
+                }
+            };
             spans.push(Span {
                 start: p + 1,
                 end: field_end,
                 flags,
             });
-            if let Some(end) = unclosed {
-                note(&mut defect, column, Defect::UnclosedQuote);
-                return (end, defect);
-            }
             let mut k = after;
             if s.trim {
                 while k < len && is_blank_byte(buf[k]) {
@@ -333,10 +339,9 @@ fn csv_record(
 }
 
 /// Scan a quoted field whose opening quote is at `open`. Returns the end of
-/// its bytes, its flags, the index after its closing quote, and, when it has
-/// no closing quote, where the record ends.
-fn csv_quoted(buf: &[u8], open: usize, q: u8, s: &CsvSyntax) -> (usize, u8, usize, Option<End>) {
-    let len = buf.len();
+/// its bytes, its flags and the index after its closing quote, or, when it
+/// has no closing quote, where the record ends.
+fn csv_quoted(buf: &[u8], open: usize, q: u8, s: &CsvSyntax) -> Result<(usize, u8, usize), End> {
     let mut flags = QUOTED;
     let mut i = open + 1;
     loop {
@@ -347,11 +352,11 @@ fn csv_quoted(buf: &[u8], open: usize, q: u8, s: &CsvSyntax) -> (usize, u8, usiz
             (None, false) => memchr::memchr2(q, LF, &buf[i..]),
         };
         let Some(j) = hit.map(|j| i + j) else {
-            return (len, flags, len, Some(End::Eof));
+            return Err(End::Eof);
         };
         let b = buf[j];
         if b == LF {
-            return (j, flags, j, Some(End::Lf(j)));
+            return Err(End::Lf(j));
         }
         if b == q {
             if buf.get(j + 1) == Some(&q) {
@@ -359,14 +364,12 @@ fn csv_quoted(buf: &[u8], open: usize, q: u8, s: &CsvSyntax) -> (usize, u8, usiz
                 i = j + 2;
                 continue;
             }
-            return (j, flags, j + 1, None);
+            return Ok((j, flags, j + 1));
         }
         // The escape byte.
         match buf.get(j + 1) {
-            None => return (len, flags, len, Some(End::Eof)),
-            Some(&LF) if !s.quoted_newlines => {
-                return (j + 1, flags, j + 1, Some(End::Lf(j + 1)));
-            }
+            None => return Err(End::Eof),
+            Some(&LF) if !s.quoted_newlines => return Err(End::Lf(j + 1)),
             Some(_) => {
                 flags |= ESCAPED;
                 i = j + 2;
@@ -693,6 +696,85 @@ pub(crate) mod tests {
         (bytes.to_vec(), flags)
     }
 
+    /// A defect names the column it is in, counting past a quoted field in
+    /// CSV and past a delimiter in TSV.
+    #[test]
+    fn a_defect_names_its_column() {
+        let bare = split_cuts(b"\"a\",x\"y\n", Syntax::Csv(csv()));
+        assert_eq!(bare[0].1, Some((1, Defect::BareQuote)));
+        let dangling = split_cuts(b"a\tb\\", Syntax::Tsv(tsv()));
+        assert_eq!(dangling[0].1, Some((1, Defect::DanglingEscape)));
+    }
+
+    /// A one-record payload names the column a stray line feed ends, a line
+    /// feed as its first byte included.
+    #[test]
+    fn a_stray_line_feed_names_its_column() {
+        let two = fields_cuts(b"a,b\nc,d", Syntax::Csv(csv()));
+        assert_eq!(two[0].1, Some((1, Defect::Newline)));
+        let leading = fields_cuts(b"\na", Syntax::Csv(csv()));
+        assert_eq!(leading[0].1, Some((0, Defect::Newline)));
+    }
+
+    /// A TSV record ending in CRLF keeps the CR out of its last field.
+    #[test]
+    fn tsv_drops_the_cr_of_a_crlf_ending() {
+        let cuts = split_cuts(b"a\tb\r\nc\r\n", Syntax::Tsv(tsv()));
+        assert_eq!(
+            cuts,
+            vec![
+                (vec![f(b"a", 0), f(b"b", 0)], None),
+                (vec![f(b"c", 0)], None),
+            ]
+        );
+    }
+
+    /// Without quoted line feeds, an escape byte before a line feed inside a
+    /// quoted field does not keep the field open: the line feed ends the
+    /// record, and the next record starts after it.
+    #[test]
+    fn an_escaped_line_feed_ends_a_quoted_field_without_quoted_newlines() {
+        let s = CsvSyntax {
+            escape: Some(b'\\'),
+            quoted_newlines: false,
+            ..csv()
+        };
+        let cuts = split_cuts(b"\"a\\\nb\",c\nx,y\n", Syntax::Csv(s));
+        assert_eq!(cuts.len(), 3, "{cuts:?}");
+        assert_eq!(cuts[0].1, Some((0, Defect::UnclosedQuote)));
+        assert_eq!(cuts[1].1, Some((0, Defect::BareQuote)));
+        assert_eq!(cuts[2], (vec![f(b"x", 0), f(b"y", 0)], None));
+    }
+
+    /// The stream cutter reads a partial byte-order mark as data, trims
+    /// blanks at a field's start, and steps over an escaped quote.
+    #[test]
+    fn the_cutter_handles_marks_blanks_and_escapes() {
+        let partial: Vec<&[u8]> = vec![b"\xEF\"a\n", b"b\",c\n"];
+        assert_eq!(
+            cutter_records(Syntax::Csv(csv()), &[b"\xEF\"a\nb\",c\n"]),
+            partial
+        );
+        let trim = CsvSyntax {
+            trim: true,
+            ..csv()
+        };
+        let quoted: Vec<&[u8]> = vec![b"x,  \"a\nb\"  ,c\n", b"d\n"];
+        assert_eq!(
+            cutter_records(Syntax::Csv(trim), &[b"x,  \"a\nb\"  ,c\nd\n"]),
+            quoted
+        );
+        let escape = CsvSyntax {
+            escape: Some(b'\\'),
+            ..csv()
+        };
+        let escaped: Vec<&[u8]> = vec![b"\"a\\\"\nb\"\n", b"c\n"];
+        assert_eq!(
+            cutter_records(Syntax::Csv(escape), &[b"\"a\\\"\nb\"\nc\n"]),
+            escaped
+        );
+    }
+
     /// The field rules of the CSV scanner, one case per rule.
     #[test]
     fn csv_fields_follow_the_quote_rules() {
@@ -736,10 +818,7 @@ pub(crate) mod tests {
             ),
             (
                 b"x,\"a",
-                vec![(
-                    vec![f(b"x", 0), f(b"a", QUOTED)],
-                    Some((1, Defect::UnclosedQuote)),
-                )],
+                vec![(vec![f(b"x", 0)], Some((1, Defect::UnclosedQuote)))],
             ),
             (b"a\rb\n", vec![(vec![f(b"a\rb", 0)], None)]),
             (b"a,b\r", vec![(vec![f(b"a", 0), f(b"b\r", 0)], None)]),

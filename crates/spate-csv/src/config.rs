@@ -62,12 +62,11 @@ pub enum CsvFraming {
 /// that is not an `Option`.
 ///
 /// In YAML, `empty_as: null` and `empty_as: "null"` both name [`Null`](Self::Null).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CsvEmptyAs {
     /// An unquoted empty field is null: `None` into an `Option`, and a bad
     /// record into any other field. CSV's default.
-    #[default]
     Null,
     /// The type's zero value: `0`, `false` or `""`, and `None` into an
     /// `Option`. A null field gives the same.
@@ -97,10 +96,6 @@ impl<'de> Deserialize<'de> for CsvEmptyAs {
             }
 
             fn visit_unit<E: serde::de::Error>(self) -> Result<CsvEmptyAs, E> {
-                Ok(CsvEmptyAs::Null)
-            }
-
-            fn visit_none<E: serde::de::Error>(self) -> Result<CsvEmptyAs, E> {
                 Ok(CsvEmptyAs::Null)
             }
         }
@@ -730,6 +725,19 @@ mod tests {
             csv("empty_as: zero\n")
                 .unwrap_err()
                 .contains("unknown variant")
+        );
+    }
+
+    /// `empty_as` reads YAML's null and the quoted word `null` as the same
+    /// setting, and a refusal names the three it accepts.
+    #[test]
+    fn empty_as_reads_null_in_either_spelling() {
+        for yaml in ["empty_as: null\n", "empty_as: \"null\"\n", "empty_as: ~\n"] {
+            assert_eq!(tsv(yaml).unwrap().empty_as, CsvEmptyAs::Null, "{yaml}");
+        }
+        assert_eq!(
+            tsv("empty_as: 3\n").unwrap_err(),
+            "tsv.empty_as: invalid type: integer, expected `null`, `default` or `empty_string`"
         );
     }
 

@@ -92,7 +92,7 @@ pub(crate) fn tsv_unescape(bytes: &[u8], out: &mut Vec<u8>) -> Result<(), &'stat
                 let digits = bytes.get(i..i + 2).ok_or(BAD_HEX)?;
                 let hi = hex(digits[0]).ok_or(BAD_HEX)?;
                 let lo = hex(digits[1]).ok_or(BAD_HEX)?;
-                out.push(hi << 4 | lo);
+                out.push((hi << 4) + lo);
                 i += 2;
             }
             b'N' => {}
@@ -240,6 +240,8 @@ mod tests {
             (b"\\v", b"\x0B"),
             (b"\\0", b"\0"),
             (b"\\x41\\x6a", b"Aj"),
+            (b"ab\\x4Fc", b"abOc"),
+            (b"\\xAB\\xff", b"\xAB\xff"),
             (b"a\\Nb", b"ab"),
         ];
         for (input, want) in cases {
@@ -301,5 +303,19 @@ mod tests {
         out.clear();
         csv_unescape(b"a\\\"b\\\\c", Some(b'"'), Some(b'\\'), &mut out);
         assert_eq!(out, b"a\"b\\c");
+    }
+
+    /// A quote, escape or backslash as the last byte has nothing after it to
+    /// take, so it is kept as data. The scanners refuse such a field first;
+    /// this pins that the helpers do not read past the end.
+    #[test]
+    fn a_trailing_escape_byte_is_kept() {
+        let mut out = Vec::new();
+        csv_unescape(b"ab\\", Some(b'"'), Some(b'\\'), &mut out);
+        assert_eq!(out, b"ab\\");
+        out.clear();
+        csv_unescape(b"ab\"", Some(b'"'), None, &mut out);
+        assert_eq!(out, b"ab\"");
+        assert_eq!(tsv(b"ab\\").unwrap(), b"ab\\");
     }
 }

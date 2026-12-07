@@ -10,6 +10,7 @@ use crate::config::{CsvEmptyAs, CsvRagged, Dialect};
 use crate::field::{self, Raw};
 use crate::scan::Span;
 use serde::de::{self, DeserializeSeed, IntoDeserializer, MapAccess, SeqAccess, Visitor};
+use std::cmp::Ordering;
 use std::fmt;
 
 /// A record that could not be decoded: the column, when one is to blame,
@@ -96,11 +97,12 @@ pub(crate) fn width(
     n: usize,
     expected: Option<usize>,
 ) -> Result<usize, DeError> {
-    match expected {
-        None => Ok(n),
-        Some(e) if e == n => Ok(n),
-        Some(e) if e > n && ragged == CsvRagged::Pad => Ok(e),
-        Some(_) => Err(DeError {
+    let Some(e) = expected else {
+        return Ok(n);
+    };
+    match (n.cmp(&e), ragged) {
+        (Ordering::Equal, _) | (Ordering::Less, CsvRagged::Pad) => Ok(e),
+        _ => Err(DeError {
             column: None,
             text: RAGGED,
         }),
@@ -229,12 +231,13 @@ impl<'de> de::Deserializer<'de> for RowDe<'_, '_> {
                 text: NEED_NAMES,
             });
         };
-        let width = self.width(Some(names.len()))?;
+        // Under `pad` a short record reads its missing fields as null, so the
+        // map always has one entry per name.
+        self.width(Some(names.len()))?;
         visitor.visit_map(Named {
             row: self,
             names,
             next: 0,
-            width,
         })
     }
 
@@ -300,7 +303,6 @@ struct Named<'r, 's> {
     row: RowDe<'r, 's>,
     names: &'r [Box<str>],
     next: usize,
-    width: usize,
 }
 
 impl<'de> MapAccess<'de> for Named<'_, '_> {
@@ -310,7 +312,7 @@ impl<'de> MapAccess<'de> for Named<'_, '_> {
         &mut self,
         seed: K,
     ) -> Result<Option<K::Value>, DeError> {
-        let Some(name) = self.names.get(self.next).filter(|_| self.next < self.width) else {
+        let Some(name) = self.names.get(self.next) else {
             return Ok(None);
         };
         let key: de::value::StrDeserializer<'_, DeError> = name.as_ref().into_deserializer();
@@ -327,7 +329,7 @@ impl<'de> MapAccess<'de> for Named<'_, '_> {
     }
 
     fn size_hint(&self) -> Option<usize> {
-        Some(self.width - self.next)
+        Some(self.names.len() - self.next)
     }
 }
 

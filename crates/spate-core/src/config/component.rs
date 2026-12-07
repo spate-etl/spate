@@ -175,8 +175,8 @@ impl SectionPath {
 /// ```
 /// use spate_core::config::SectionPath;
 ///
-/// let at = SectionPath::source("s3");
-/// assert_eq!(format!("{at}.tls.root_ca"), "source.s3.tls.root_ca");
+/// let at = SectionPath::sink("example");
+/// assert_eq!(format!("{at}.tls.root_ca"), "sink.example.tls.root_ca");
 /// ```
 impl fmt::Display for SectionPath {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

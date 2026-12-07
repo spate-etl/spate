@@ -324,7 +324,8 @@ When the connector also has a passthrough map, refuse a passthrough key that set
 Read a role's connection from the store its section names, through `ComponentConfig::store_of` with the connector's store kind, when the role reaches a remote system.
 The store holds where the system is and who the pipeline is when it reaches it: endpoints, credentials, TLS settings and a region.
 The role's own body holds what it reads or writes and how: a topic, a table, a path, a timeout or a policy.
-A role whose system needs no connection for some inputs, such as a local `file://` path, may read `ComponentConfig::store` and take a store only when one is named.
+A role whose system needs no connection for some inputs, such as a local `file://` path, reads `ComponentConfig::store_if_named` with its store kind instead.
+It gives no store when the section names none, and refuses a named store it cannot use as `store_of` does.
 
 Call `ComponentConfig::refuse_store` in a role that reaches no remote system.
 The datagen source is one: its keys describe what it generates, so it has nothing to put in a store.

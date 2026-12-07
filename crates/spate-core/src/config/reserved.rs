@@ -67,16 +67,16 @@ impl<'a> Denylist<'a> {
     /// use std::borrow::Cow;
     /// use std::collections::BTreeMap;
     ///
-    /// const STORE: Denylist<'static> =
-    ///     Denylist::new(&[("bucket", "owned by the typed `url` field")])
-    ///         .normalized_by(|k| Cow::Owned(k.to_ascii_lowercase()), "store option");
+    /// const OPTIONS: Denylist<'static> =
+    ///     Denylist::new(&[("table", "owned by the typed `table` field")])
+    ///         .normalized_by(|k| Cow::Owned(k.to_ascii_lowercase()), "client option");
     ///
-    /// let store = BTreeMap::from([("Bucket".to_owned(), "logs".to_owned())]);
-    /// let err = STORE.check("store", store.keys()).unwrap_err();
+    /// let options = BTreeMap::from([("Table".to_owned(), "logs".to_owned())]);
+    /// let err = OPTIONS.check("options", options.keys()).unwrap_err();
     /// assert_eq!(
-    ///     SectionPath::source("s3").error(err.to_string()).to_string(),
-    ///     "source.s3: store.\"Bucket\" cannot be overridden: owned by the typed `url` field \
-    ///      (`Bucket` sets the same store option as `bucket`)"
+    ///     SectionPath::sink("example").error(err.to_string()).to_string(),
+    ///     "sink.example: options.\"Table\" cannot be overridden: owned by the typed `table` \
+    ///      field (`Table` sets the same client option as `table`)"
     /// );
     /// ```
     pub fn check<K: AsRef<str>>(
@@ -224,17 +224,17 @@ mod tests {
     /// its owned keys does.
     #[test]
     fn a_list_takes_a_runtime_slice_and_a_closure() {
-        let owned: Vec<(&str, &str)> = vec![("bucket", "owned by the typed `url` field")];
+        let owned: Vec<(&str, &str)> = vec![("table", "owned by the typed `table` field")];
         let list = Denylist::new(&owned)
-            .normalized_by(|k| Cow::Owned(k.to_ascii_lowercase()), "store option");
-        let keys = std::collections::BTreeMap::from([("BUCKET".to_owned(), String::new())]);
+            .normalized_by(|k| Cow::Owned(k.to_ascii_lowercase()), "client option");
+        let keys = std::collections::BTreeMap::from([("TABLE".to_owned(), String::new())]);
         let err = list
-            .check("store", keys.keys())
-            .expect_err("BUCKET is bucket");
+            .check("options", keys.keys())
+            .expect_err("TABLE is table");
         assert_eq!(
             err.to_string(),
-            "store.\"BUCKET\" cannot be overridden: owned by the typed `url` field \
-             (`BUCKET` sets the same store option as `bucket`)"
+            "options.\"TABLE\" cannot be overridden: owned by the typed `table` field \
+             (`TABLE` sets the same client option as `table`)"
         );
     }
 }

@@ -962,9 +962,9 @@ impl PipelineConfig {
     fn reject_bad_store_names(&self) -> Result<(), ConfigError> {
         for section in store_sections!(self, iter, values, backend, &) {
             if let Some(name) = section.store_name()
-                && self.store_section(name).is_err()
+                && let Err(message) = named_entry(self.stores.as_ref(), "store", name)
             {
-                return Err(section.store_error(self.no_store_named(name)));
+                return Err(section.store_error(message));
             }
         }
         let others = self
@@ -1080,43 +1080,22 @@ impl PipelineConfig {
 
     /// The `lookups:` entry `name`.
     pub(crate) fn lookup_section(&self, name: &str) -> Result<&ComponentConfig, ConfigError> {
-        self.lookups
-            .as_ref()
-            .and_then(|lookups| lookups.get(name))
-            .ok_or_else(|| {
-                let known: Vec<&str> = self.lookup_names().collect();
-                ConfigError::Validation(format!("no lookup named {name:?} (configured: {known:?})"))
-            })
+        named_entry(self.lookups.as_ref(), "lookup", name).map_err(ConfigError::Validation)
     }
 
     /// The declared lookup names, sorted.
     pub(crate) fn lookup_names(&self) -> impl Iterator<Item = &str> {
-        self.lookups
-            .iter()
-            .flat_map(BTreeMap::keys)
-            .map(String::as_str)
+        entry_names(self.lookups.as_ref())
     }
 
     /// The `stores:` entry `name`.
     pub(crate) fn store_section(&self, name: &str) -> Result<&ComponentConfig, ConfigError> {
-        self.stores
-            .as_ref()
-            .and_then(|stores| stores.get(name))
-            .ok_or_else(|| ConfigError::Validation(self.no_store_named(name)))
-    }
-
-    /// The refusal for a store name the config does not declare.
-    fn no_store_named(&self, name: &str) -> String {
-        let known: Vec<&str> = self.store_names().collect();
-        format!("no store named {name:?} (configured: {known:?})")
+        named_entry(self.stores.as_ref(), "store", name).map_err(ConfigError::Validation)
     }
 
     /// The declared store names, sorted.
     pub(crate) fn store_names(&self) -> impl Iterator<Item = &str> {
-        self.stores
-            .iter()
-            .flat_map(BTreeMap::keys)
-            .map(String::as_str)
+        entry_names(self.stores.as_ref())
     }
 
     /// The configured sink names, sorted. A single-sink config reports
@@ -1128,6 +1107,29 @@ impl PipelineConfig {
             None => vec!["default".to_string()],
         }
     }
+}
+
+/// The entry `name` of a `lookups:` or `stores:` map, or the refusal that
+/// names it and lists the declared names.
+fn named_entry<'a>(
+    entries: Option<&'a BTreeMap<String, ComponentConfig>>,
+    what: &str,
+    name: &str,
+) -> Result<&'a ComponentConfig, String> {
+    entries
+        .and_then(|entries| entries.get(name))
+        .ok_or_else(|| {
+            let known: Vec<&str> = entry_names(entries).collect();
+            format!("no {what} named {name:?} (configured: {known:?})")
+        })
+}
+
+/// The names of a `lookups:` or `stores:` map, sorted.
+fn entry_names(entries: Option<&BTreeMap<String, ComponentConfig>>) -> impl Iterator<Item = &str> {
+    entries
+        .into_iter()
+        .flat_map(BTreeMap::keys)
+        .map(String::as_str)
 }
 
 #[cfg(test)]

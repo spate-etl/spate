@@ -592,7 +592,7 @@ impl Gate {
                 }
                 // The clock alone: `late` reads the latch, under the state
                 // lock, which is never taken under the ledger's.
-                if self.past_bound(started) {
+                if self.past_bound(started, self.core.clock().now()) {
                     let partitions: Vec<i32> = waiting.iter().map(|&(p, _, _)| p).collect();
                     let read_to: Vec<String> = partitions
                         .iter()
@@ -631,13 +631,19 @@ impl Gate {
             // lock, which is never taken under it.
             self.ended()?;
             // A pass at its bound puts back what it still waits for, so it
-            // fences none of it.
-            if !self.past_bound(started) {
-                self.fence(&marks, &mut stalls);
+            // fences none of it. One reading decides both, so the clock
+            // cannot pass the bound between them.
+            let now = self.core.clock().now();
+            if !self.past_bound(started, now) {
+                self.fence(now, &marks, &mut stalls);
             }
         }
         // A pass that waited on no fresh partition still watches the lags.
-        self.fence(&marks[fresh..], &mut stalls[fresh..]);
+        self.fence(
+            self.core.clock().now(),
+            &marks[fresh..],
+            &mut stalls[fresh..],
+        );
         for (lag, stall) in lags.values_mut().zip(&stalls[fresh..]) {
             lag.stall = *stall;
         }
@@ -835,12 +841,11 @@ impl Gate {
         }
     }
 
-    /// Note where the follower stands on each partition of `marks`, and write
-    /// a fence to each one it has stood on, below the high watermark, for a
-    /// step. A partition is fenced once until its stall's `fenced` is
-    /// cleared, and a stopping feed writes none.
-    fn fence(&self, marks: &[(i32, i64, i64)], stalls: &mut [Stall]) {
-        let now = self.core.clock().now();
+    /// Note where the follower stands on each partition of `marks` at
+    /// `now`, and write a fence to each one it has stood on, below the high
+    /// watermark, for a step. A partition is fenced once until its stall's
+    /// `fenced` is cleared, and a stopping feed writes none.
+    fn fence(&self, now: Instant, marks: &[(i32, i64, i64)], stalls: &mut [Stall]) {
         let stalled: Vec<(i32, Option<i64>, i64)> = {
             let ledger = attempt::lock(&self.core.ledger);
             marks
@@ -936,13 +941,13 @@ impl Gate {
     /// once the feed stopped or latched.
     fn late(&self, started: Instant) -> Result<bool, Halt> {
         self.ended()?;
-        Ok(self.past_bound(started))
+        Ok(self.past_bound(started, self.core.clock().now()))
     }
 
-    /// Whether the pass begun at `started` has reached its bound on the
-    /// feed's clock.
-    fn past_bound(&self, started: Instant) -> bool {
-        self.core.clock().now().saturating_duration_since(started) >= self.delivery_timeout
+    /// Whether the pass begun at `started` has reached its bound at `now`, a
+    /// reading of the feed's clock.
+    fn past_bound(&self, started: Instant, now: Instant) -> bool {
+        now.saturating_duration_since(started) >= self.delivery_timeout
     }
 
     /// `Err` once the feed stopped or latched.

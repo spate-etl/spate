@@ -7385,16 +7385,46 @@ mod cluster {
     struct Fencing {
         cluster: MockKafka,
         core: Arc<Core>,
-        clock: Arc<TestClock>,
+        clock: Arc<FenceClock>,
         gate: Gate,
     }
 
-    fn fencing(stalled: &[i32]) -> Fencing {
-        fencing_with(stalled, HANG)
+    /// A frozen clock that moves when the test advances it, or once just
+    /// after its next read.
+    struct FenceClock {
+        clock: Arc<TestClock>,
+        jump: std::sync::Mutex<Option<Duration>>,
     }
 
-    /// [`fencing`] with `request` as the bound on each watermark request.
-    fn fencing_with(stalled: &[i32], request: Duration) -> Fencing {
+    impl FenceClock {
+        fn advance(&self, by: Duration) {
+            self.clock.advance(by);
+        }
+
+        /// Move the clock forward by `by` once its next read has returned.
+        fn advance_after_next_read(&self, by: Duration) {
+            *self.jump.lock().unwrap() = Some(by);
+        }
+    }
+
+    impl spate_core::clock::Clock for FenceClock {
+        fn now(&self) -> std::time::Instant {
+            let mut jump = self.jump.lock().unwrap();
+            let now = self.clock.now();
+            if let Some(by) = jump.take() {
+                self.clock.advance(by);
+            }
+            now
+        }
+    }
+
+    fn fencing(stalled: &[i32]) -> Fencing {
+        fencing_with(stalled, HANG, STEP)
+    }
+
+    /// [`fencing`] with `request` as the bound on each watermark request and
+    /// `step` as the gate's step.
+    fn fencing_with(stalled: &[i32], request: Duration, step: Duration) -> Fencing {
         let cluster = cluster_with(0);
         let brokers = cluster.bootstrap_servers();
         let records: BaseProducer = raw_config()
@@ -7417,7 +7447,10 @@ mod cluster {
         records.flush(Duration::from_secs(30)).unwrap();
         let group = spate_test::unique_name("fence");
         let config = Trusted::from_section(&section(&brokers, &group)).unwrap();
-        let clock = TestClock::frozen();
+        let clock = Arc::new(FenceClock {
+            clock: TestClock::frozen(),
+            jump: std::sync::Mutex::new(None),
+        });
         let core = Arc::new(Core::new(&config, TWO, SyncClock::new(clock.clone())));
         let producer: Producer = feed_producer(&config, &core);
         {
@@ -7444,7 +7477,7 @@ mod cluster {
             attempt::test_lister(&config),
             PASS_BOUND,
         )
-        .with_step(STEP)
+        .with_step(step)
         .with_request_bound(request);
         Fencing {
             cluster,
@@ -7462,6 +7495,11 @@ mod cluster {
             wait_until(HANG, "the pass waits again", || {
                 attempt::lock(&self.core.ledger).gate_waits >= begun + n
             });
+            self.settle();
+        }
+
+        /// Wait until every fence the gate has sent has settled.
+        fn settle(&self) {
             wait_until(HANG, "the fences settle", || {
                 self.core.fences.load(Ordering::Acquire) == 0
             });
@@ -7558,9 +7596,7 @@ mod cluster {
                     scope.spawn(|| capture.during(tracing::Level::WARN, || self.gate.pass()));
                 join_pass(&self.core, pass);
             });
-            wait_until(HANG, "the fences settle", || {
-                self.core.fences.load(Ordering::Acquire) == 0
-            });
+            self.settle();
             capture.lines().join("\n")
         }
 
@@ -7730,6 +7766,35 @@ mod cluster {
             );
             assert_eq!(rig.fences(lagging), Vec::<i64>::new(), "a fence, {case}");
         }
+    }
+
+    /// Pins that a pass woken as the clock passes its bound writes no fence
+    /// to a partition it still waits for, and puts that partition's unit
+    /// back: the pass's first read of the clock on waking is before the
+    /// bound, and every later read is past it. The step outlasts the test, so
+    /// only the test's notifies end the pass's waits.
+    ///
+    /// Regression for #2626.
+    #[test]
+    fn a_pass_woken_at_its_bound_writes_no_fence() {
+        let rig = fencing_with(&[0], HANG, PASS_BOUND);
+        std::thread::scope(|scope| {
+            // Ends the pass if an assertion fails, so the scope can join it.
+            let _stop = StopOnPanic(&rig.core);
+            let pass = scope.spawn(|| rig.gate.pass());
+            rig.waits(1);
+            let rested = rig.core.lock().step_waits;
+            rig.clock.advance_after_next_read(PASS_BOUND);
+            rig.core.ledger.1.notify_all();
+            wait_until(HANG, "the pass rests", || {
+                rig.core.lock().step_waits > rested
+            });
+            rig.core.gate_wake.notify_all();
+            join_pass(&rig.core, pass);
+        });
+        rig.settle();
+        assert_eq!(rig.fences(0), Vec::<i64>::new());
+        assert_eq!(rig.gate.lagging(), vec![0]);
     }
 
     /// Pins that once a pass has found the follower behind on attempt
@@ -8066,7 +8131,7 @@ mod cluster {
     /// warning, and the partition is no longer lagging.
     #[test]
     fn a_failed_re_read_ends_the_lag() {
-        let rig = fencing_with(&[0], Duration::from_secs(1));
+        let rig = fencing_with(&[0], Duration::from_secs(1), STEP);
         rig.start_lag();
         rig.cluster.partition_leader(ATTEMPTS, 0, None).unwrap();
         rig.clock.advance(PASS_BOUND);

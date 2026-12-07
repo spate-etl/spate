@@ -385,7 +385,6 @@ impl Walk<'_> {
             levels,
         })
     }
-
 }
 
 #[cfg(test)]
@@ -837,7 +836,10 @@ mod tests {
         assert_eq!(weight(&padded(3, 10), LIST), 58);
         assert_eq!(check(&padded(5, 100), LIST), Ok(()));
         assert_eq!(check(&padded(6, 100), LIST), Err(ResolutionRefused::Weight));
-        assert_eq!(check(&padded(15, 800), LIST), Err(ResolutionRefused::Weight));
+        assert_eq!(
+            check(&padded(15, 800), LIST),
+            Err(ResolutionRefused::Weight)
+        );
     }
 
     /// apache-avro does not apply a reader field's alias: the writer's field

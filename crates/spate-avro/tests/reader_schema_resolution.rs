@@ -593,7 +593,11 @@ fn the_resolution_depth_matches_apache_avro_on_each_shape() {
     type Shape = fn(usize) -> (String, String, Vec<u8>);
     let shapes: [(&str, Shape); 4] = [
         ("records", |n| {
-            (nested_records(n, false), nested_records(n, true), vec![0; n])
+            (
+                nested_records(n, false),
+                nested_records(n, true),
+                vec![0; n],
+            )
         }),
         ("maps", |n| {
             (
@@ -609,7 +613,9 @@ fn the_resolution_depth_matches_apache_avro_on_each_shape() {
                 container_datum(n, &[0x02]),
             )
         }),
-        ("references", |n| (by_name(n, false), by_name(n, true), vec![0])),
+        ("references", |n| {
+            (by_name(n, false), by_name(n, true), vec![0])
+        }),
     ];
     for (label, shape) in shapes {
         let (mut admitted, mut refused) = (0, 0);
@@ -633,7 +639,10 @@ fn the_resolution_depth_matches_apache_avro_on_each_shape() {
                 (ours, theirs) => panic!("{label} at {n}: spate {ours:?}, apache-avro {theirs:?}"),
             }
         }
-        assert!(admitted > 0 && refused > 0, "{label}: {admitted} admitted, {refused} refused");
+        assert!(
+            admitted > 0 && refused > 0,
+            "{label}: {admitted} admitted, {refused} refused"
+        );
     }
 }
 

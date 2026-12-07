@@ -271,9 +271,9 @@ fn refusal(lead: &str, e: &apache_avro::Error) -> DeserError {
         Details::DecodeRecursionLimit { maximum } => {
             format!("{lead}: it nests past the depth limit of {maximum}")
         }
-        Details::MemoryAllocation { maximum, .. } => format!(
-            "{lead}: its values claim more than the allocation budget of {maximum} bytes"
-        ),
+        Details::MemoryAllocation { maximum, .. } => {
+            format!("{lead}: its values claim more than the allocation budget of {maximum} bytes")
+        }
         _ => lead.to_owned(),
     };
     DeserError::malformed(reason)

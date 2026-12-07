@@ -13,14 +13,12 @@
 //!       linger.ms: "20"
 //! ```
 //!
-//! The sink builds exactly **one** producer per instance: librdkafka
-//! already routes and batches per broker internally, and the connector's
-//! statistics translation maps the producer's own message totals
-//! absolutely, which is only sound with a single client (see the source's
-//! metrics module). The framework's `shards` are worker-side parallelism
-//! over clones of that producer, one replica per shard, so replica
-//! rotation is a no-op while the circuit breaker still provides
-//! quarantine, backpressure, and the `spate_sink_shard_healthy` signal.
+//! The sink builds exactly **one** producer per instance, because librdkafka
+//! already routes and batches per broker internally. The framework's `shards`
+//! are worker-side parallelism over clones of that producer, one replica per
+//! shard, so replica rotation is a no-op while the circuit breaker still
+//! provides quarantine, backpressure, and the `spate_sink_shard_healthy`
+//! signal.
 //!
 //! `acks=all` and `enable.idempotence=true`
 //! are forced (and denied in the passthrough), because the framework

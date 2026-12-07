@@ -2117,9 +2117,6 @@ impl Source for KafkaSource {
         // `statistics_interval: 0s` librdkafka never emits a snapshot, so
         // registering the families would leave them frozen at their unset
         // default forever (e.g. `group_healthy 0`, a documented alert signal).
-        // `absolute()`-mapped counters are scoped to a consumer's lifetime,
-        // which is sound because `open` creates each consumer exactly once
-        // (see the `metrics` module docs).
         let Some(meter) = cx
             .meter
             .filter(|_| !self.config.statistics_interval.is_zero())

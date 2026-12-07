@@ -51,9 +51,9 @@ const QUEUE_FULL_BACKOFF: Backoff =
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// One connected producer endpoint. The sink's shards all clone the same
-/// underlying producer (see the config module: statistics soundness and
-/// librdkafka's own broker routing both want exactly one client), so this
-/// is a cheap `Arc`-backed handle.
+/// underlying producer (see the config module: librdkafka's own broker
+/// routing and batching want exactly one client), so this is a cheap
+/// `Arc`-backed handle.
 pub struct KafkaEndpoint {
     producer: ThreadedProducer<SinkContext>,
     label: String,

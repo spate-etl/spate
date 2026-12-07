@@ -9364,6 +9364,71 @@ mod feed_metrics {
         );
     }
 
+    /// A re-attach under the same pipeline counts each statistics total
+    /// once, and so does an attach after one with no `Meter`: both clients
+    /// live on across attaches, so their totals do not start again.
+    #[test]
+    fn a_reattach_counts_each_statistics_total_once() {
+        let core = Arc::new(core_with_statistics("5s"));
+        let hooks = FeedProducerHooks::new(Arc::clone(&core));
+        let pipeline = unique_name("reattached");
+        let attach = || {
+            let meter = runtime_meter(MetricRole::Feed, pipeline.clone(), "feed");
+            core.attach_metrics(FeedMetricsCtx::new(Some(meter)));
+        };
+        // Both clients' snapshots at `ts`, every total in them at `total`.
+        let publish = |ts: i64, total: u64| {
+            let mut consumer = consumer_snapshot(0);
+            sent(&mut consumer, total);
+            let n = i64::try_from(total).unwrap();
+            consumer.ts = ts;
+            consumer.rxmsgs = n;
+            consumer.rxmsg_bytes = n;
+            if let Some(cgrp) = consumer.cgrp.as_mut() {
+                cgrp.rebalance_cnt = n;
+            }
+            core.publish_consumer_stats(&consumer, &both_partition_zeros());
+            let mut producer = snapshot(total);
+            producer.ts = ts;
+            producer.txmsgs = n;
+            producer.txmsg_bytes = n;
+            hooks.stats(producer);
+        };
+        let rendered = render_metrics(|| {
+            attach();
+            publish(1, 10);
+            attach();
+            publish(2, 30);
+            core.attach_metrics(FeedMetricsCtx::new(None));
+            attach();
+            publish(3, 50);
+        });
+        let consumer = [
+            "rx_messages_total",
+            "rx_message_bytes_total",
+            "group_rebalances_total",
+            "tx_requests_total",
+        ];
+        let producer = [
+            "tx_messages_total",
+            "tx_message_bytes_total",
+            "tx_requests_total",
+        ];
+        for (client, names) in [("consumer", &consumer[..]), ("producer", &producer[..])] {
+            for name in names {
+                assert_eq!(
+                    value(
+                        &rendered,
+                        name,
+                        &[("pipeline", &pipeline), ("client", client)]
+                    ),
+                    Some(50.0),
+                    "{client} {name}:\n{rendered}"
+                );
+            }
+        }
+    }
+
     /// Pins that a zero `statistics_interval` registers the write families
     /// and no statistics family, and a non-zero one registers the fixed
     /// statistics families of both clients at the attach.

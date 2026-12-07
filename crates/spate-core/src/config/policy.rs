@@ -6,40 +6,52 @@
 use crate::error::ErrorPolicy;
 use serde::Deserialize;
 
-/// An [`ErrorPolicy`] as a config key spells it: `skip` or `fail`.
+/// A `skip | fail` choice as a config key spells it.
+///
+/// The stage that reads the key says what each value does there. Under
+/// `chunk.encode_policy` it is the chunk encoder's [`ErrorPolicy`]. Under a
+/// deserializer's `on_error` it decides each bad record inside a payload:
+/// `skip` drops and counts the record, and `fail` returns a decode error,
+/// which the chain's own deserializer policy then handles (default `Skip`,
+/// which drops the payload).
 ///
 /// It has no `Default`: [`ErrorPolicy::default()`] is `Fail`, and a
-/// deserializer defaults to `Skip`, so each field states its own.
+/// deserializer defaults to `skip`, so each field states its own default.
 ///
 /// # Examples
 ///
 /// ```
 /// use serde::Deserialize;
 /// use spate_core::config::{ErrorPolicyWire, PipelineConfig};
-/// use spate_core::error::ErrorPolicy;
 ///
 /// #[derive(Deserialize)]
+/// #[serde(deny_unknown_fields)]
 /// struct MyDeserializerConfig {
+///     #[serde(default = "skip")]
 ///     on_error: ErrorPolicyWire,
+/// }
+///
+/// fn skip() -> ErrorPolicyWire {
+///     ErrorPolicyWire::Skip
 /// }
 ///
 /// let cfg = PipelineConfig::from_str(r#"
 /// pipeline: { name: demo }
 /// source: { memory: {} }
-/// deserializer: { mine: { on_error: fail } }
+/// deserializer: { mine: {} }
 /// sink: { memory: {} }
 /// "#).unwrap();
 /// let section = cfg.deserializer.as_ref().unwrap();
 /// let mine: MyDeserializerConfig = section.deserialize_into().unwrap();
-/// assert_eq!(ErrorPolicy::from(mine.on_error), ErrorPolicy::Fail);
+/// assert_eq!(mine.on_error, ErrorPolicyWire::Skip);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ErrorPolicyWire {
-    /// [`ErrorPolicy::Skip`].
+    /// `skip`, which converts to [`ErrorPolicy::Skip`].
     Skip,
-    /// [`ErrorPolicy::Fail`].
+    /// `fail`, which converts to [`ErrorPolicy::Fail`].
     Fail,
 }
 

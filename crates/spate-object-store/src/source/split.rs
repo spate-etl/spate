@@ -28,7 +28,7 @@
 //! other object is read whole, and the lister packs it into a unit with the
 //! objects listed beside it while their bytes stay within the target.
 
-use crate::source::config::S3Compression;
+use crate::source::config::ObjectCompression;
 use crate::source::fetch::{ObjectEntry, event_time_ms};
 use crate::source::framer::Codec;
 use base64::Engine as _;
@@ -437,7 +437,8 @@ where
 /// 2. Truncate and encode the digest as step 3 of [`split_id_for`] does.
 ///
 /// ```
-/// use spate_object_store::s3::{SplitRange, split_id_for_range};
+/// use spate_object_store::SplitRange;
+/// use spate_object_store::s3::split_id_for_range;
 ///
 /// let id = split_id_for_range(
 ///     "exports/2026/part-000.ndjson",
@@ -495,7 +496,7 @@ pub(crate) struct Packing {
     /// The split target, in bytes. Never zero.
     pub(crate) target_bytes: u64,
     /// The configured compression, which decides each object's codec.
-    pub(crate) compression: S3Compression,
+    pub(crate) compression: ObjectCompression,
     /// The framer's resync delimiter, or `None` to read every object whole.
     pub(crate) delimiter: Option<u8>,
 }
@@ -545,7 +546,7 @@ mod tests {
     fn whole(target: u64) -> Packing {
         Packing {
             target_bytes: target,
-            compression: S3Compression::Auto,
+            compression: ObjectCompression::Auto,
             delimiter: None,
         }
     }
@@ -831,7 +832,7 @@ mod tests {
         let target = 64 * MB;
         let plain = entry("plain.ndjson", 3 * target);
         let gzip_config = Packing {
-            compression: S3Compression::Gzip,
+            compression: ObjectCompression::Gzip,
             ..cut(target)
         };
         let no_etag = ObjectEntry {

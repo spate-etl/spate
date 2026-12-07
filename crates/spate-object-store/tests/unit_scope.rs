@@ -5,7 +5,7 @@
 mod support;
 
 use spate_core::feed::Unit;
-use spate_object_store::s3::{DescriptorObject, SplitDescriptor};
+use spate_object_store::{DescriptorObject, SplitDescriptor};
 use spate_test::{scripted_feed, wait_until};
 use std::fs;
 use std::path::Path;

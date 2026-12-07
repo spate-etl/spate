@@ -22,7 +22,7 @@ use libfuzzer_sys::fuzz_target;
 use spate_object_store::s3::fuzz_seams::{
     DecodedPart, DecodedUnit, decode_unit, notification_body, quoted, re_enqueue_body,
 };
-use spate_object_store::s3::{DescriptorObject, SplitDescriptor};
+use spate_object_store::{DescriptorObject, SplitDescriptor};
 
 const BUCKET: &str = "bucket";
 const PREFIX: &str = "data";

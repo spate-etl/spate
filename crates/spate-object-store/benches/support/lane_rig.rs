@@ -1,5 +1,5 @@
 //! The lane rig `lane_gungraun.rs` counts and `tests/bench_fixtures.rs`
-//! checks: an `S3Lane` from `bench_seams::fed_lane`, whose channel already
+//! checks: an `ObjectLane` from `bench_seams::fed_lane`, whose channel already
 //! holds every object of its case, and the drain both run.
 //!
 //! Included with `#[path]`. Each includer also declares `mod framing_rig` and
@@ -10,7 +10,7 @@ use bytes::Bytes;
 use spate_core::record::RawPayload;
 use spate_core::source::{PayloadBatch as _, SourceLane as _};
 use spate_object_store::s3::bench_seams::fed_lane;
-use spate_object_store::s3::{S3Compression, S3Lane};
+use spate_object_store::{ObjectCompression, ObjectLane};
 use spate_test::HANG;
 use std::any::Any;
 use std::time::Duration;
@@ -95,7 +95,7 @@ impl Drained {
 /// A lane fed one case's objects. The lane is declared first, so it drops
 /// before the runtime its fetcher runs on.
 pub(crate) struct Rig {
-    lane: S3Lane,
+    lane: ObjectLane,
     _kept: Box<dyn Any + Send>,
 }
 
@@ -103,7 +103,7 @@ impl Rig {
     /// A lane whose channel holds every object of `case`, uncompressed.
     pub(crate) fn new(case: &Case) -> Rig {
         let (lane, kept) = fed_lane(
-            S3Compression::None,
+            ObjectCompression::None,
             framing_rig::make_framer(),
             &case.objects(),
         );

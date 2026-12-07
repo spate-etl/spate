@@ -6,7 +6,7 @@ mod support;
 use spate_core::feed::memory::MemoryFeed;
 use spate_core::feed::{Feed as _, Unit};
 use spate_core::metrics::{Exporter, MetricsHandle, MetricsSettings, install};
-use spate_object_store::s3::SplitDescriptor;
+use spate_object_store::SplitDescriptor;
 use spate_test::{metric_value, scripted_feed, wait_until};
 use std::fs;
 use std::num::NonZeroU32;

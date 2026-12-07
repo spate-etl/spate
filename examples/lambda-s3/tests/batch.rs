@@ -9,9 +9,10 @@ use aws_lambda_events::event::sqs::{SqsEvent, SqsMessage};
 use spate::clickhouse::ClickHouseSinkConfig;
 use spate::clock::TestClock;
 use spate::feed::Feed;
+use spate::object_store::ObjectSourceConfig;
 use spate::pipeline::ShutdownHandle;
 use spate::prelude::*;
-use spate::s3::{S3Source, S3SourceConfig};
+use spate::s3::S3Source;
 use spate_example_lambda_s3::{
     BoxError, CONFIG, MissingId, RESPONSE_MARGIN, RUNTIME_SHUTDOWN, TooShort, handle_batch,
     messages, run_batch, run_seeded, stop_at,
@@ -280,7 +281,7 @@ fn the_function_pipeline_file_parses() {
         .replace("${CLICKHOUSE_URL}", "http://clickhouse:8123");
     let config = PipelineConfig::from_str(&text).unwrap();
     assert_eq!(config.checkpoint.drain_timeout, Duration::from_secs(10));
-    let source: S3SourceConfig = config.source.deserialize_into().unwrap();
+    let source: ObjectSourceConfig = config.source.deserialize_into().unwrap();
     assert_eq!(source.url, "s3://events/page-views/");
     let _: ClickHouseSinkConfig = config
         .sink_config("default")

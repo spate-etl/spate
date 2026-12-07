@@ -13,8 +13,9 @@ feature named for it, and `s3` is the one today.
 
 Turn on feature `s3` on the [`spate`](https://crates.io/crates/spate) facade.
 The facade README has the Cargo snippet. The facade's `s3` feature turns on
-this crate's `s3` and `source` features, and `spate::s3` is this crate's `s3`
-module. A crate that depends on `spate-object-store` directly turns on the
+this crate's `s3` and `source` features. `spate::s3` is this crate's `s3`
+module, which holds `S3Source`, and `spate::object_store` is this crate, whose
+root holds the config, lane and work-unit types every backend shares. A crate that depends on `spate-object-store` directly turns on the
 same two features.
 
 The source also needs a record framer from a format crate, such as
@@ -232,8 +233,8 @@ crate's hidden items, which are outside semver.
   — every key, the feed path, the stores CI runs against and the metric
   families.
 - [API documentation on docs.rs](https://docs.rs/spate-object-store) — the
-  S3 source, its configuration types and `S3Source::list_once` for the lister
-  run, in the `s3` module.
+  configuration types at the crate root, and the S3 source with
+  `S3Source::list_once` for the lister run in the `s3` module.
 - [`s3_backfill.rs`](https://github.com/spate-etl/spate/blob/main/crates/spate/examples/s3_backfill.rs)
   — a bounded backfill on the in-process feed over a `file://` bucket, with
   nothing installed

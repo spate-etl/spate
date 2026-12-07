@@ -9,7 +9,7 @@
 //! target that predicts with such a predicate checks that the source applies
 //! it, and the predicate's own tests pin its rule.
 
-use crate::source::config::S3Compression;
+use crate::source::config::ObjectCompression;
 use crate::source::framer::{Codec, ObjectFramer};
 use crate::source::offset::{self, Position};
 use crate::source::split::SplitRange;
@@ -58,7 +58,7 @@ pub fn decode_position(offset: i64) -> (u32, u64) {
 /// stream that decompresses to far more than the framer holds is framed in
 /// constant memory.
 pub fn frame_object<M>(
-    compression: S3Compression,
+    compression: ObjectCompression,
     key: &str,
     chunks: &[&[u8]],
     make_framer: M,
@@ -162,7 +162,7 @@ pub fn decode_unit(body: &[u8], bucket: &str, prefix: &str) -> DecodedUnit {
     };
     let packing = super::split::Packing {
         target_bytes: u64::MAX,
-        compression: S3Compression::None,
+        compression: ObjectCompression::None,
         delimiter: None,
     };
     match super::unit::decode(body, &scope, packing) {

@@ -15,7 +15,7 @@
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
-use spate_object_store::s3::{DESCRIPTOR_VERSION, DescriptorObject, SplitDescriptor, SplitRange};
+use spate_object_store::{DESCRIPTOR_VERSION, DescriptorObject, SplitDescriptor, SplitRange};
 
 #[derive(Arbitrary, Debug)]
 struct Input {

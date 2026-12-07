@@ -94,8 +94,9 @@ YAML's null, and the section refuses it.
 
 ## Framings
 
-`CsvDeserializerBuilder::with_framing` and `TsvDeserializerBuilder::with_framing`
-set the framing in code, with a `CsvFraming`. The section has no `framing` key,
+The framing is set in code, with a `CsvFraming`, through
+`CsvDeserializerBuilder::with_framing` or
+`TsvDeserializerBuilder::with_framing`. The section has no `framing` key,
 and one there is rejected as an unknown field.
 
 - **`Single`** — the whole payload is one record. The default, and what a

@@ -1073,14 +1073,14 @@ fn gone(receipt: Receipt) -> FeedError {
 struct ClientStats<T> {
     translator: Option<T>,
     /// The tracker while no translator holds it.
-    parked: StatsGrowth,
+    unattached: StatsGrowth,
 }
 
 impl<T> Default for ClientStats<T> {
     fn default() -> Self {
         ClientStats {
             translator: None,
-            parked: StatsGrowth::default(),
+            unattached: StatsGrowth::default(),
         }
     }
 }
@@ -1091,14 +1091,14 @@ impl<T: StatsTranslator> ClientStats<T> {
     fn replace(&mut self, next: Option<T>) {
         let growth = match self.translator.take() {
             Some(mut current) => std::mem::take(current.growth_mut()),
-            None => std::mem::take(&mut self.parked),
+            None => std::mem::take(&mut self.unattached),
         };
         match next {
             Some(mut t) => {
                 *t.growth_mut() = growth;
                 self.translator = Some(t);
             }
-            None => self.parked = growth,
+            None => self.unattached = growth,
         }
     }
 }

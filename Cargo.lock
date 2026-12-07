@@ -4410,6 +4410,7 @@ dependencies = [
  "spate-avro",
  "spate-clickhouse",
  "spate-core",
+ "spate-csv",
  "spate-json",
  "spate-object-store",
  "zstd 0.14.5",

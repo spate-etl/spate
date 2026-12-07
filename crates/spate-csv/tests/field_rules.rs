@@ -372,3 +372,21 @@ fn a_record_hints_the_fields_left() {
     let named = with(|c| c.columns = Some(vec!["x".into(), "y".into(), "z".into()]));
     assert_eq!(one::<Hints>(named, b"a,b,c"), Ok(left));
 }
+
+#[derive(Debug, Deserialize, PartialEq)]
+enum Level {
+    Low,
+    High,
+}
+
+/// An enum field reads a unit variant by its name, and any other text is a
+/// bad record.
+#[test]
+fn an_enum_field_reads_a_unit_variant_by_name() {
+    assert_eq!(first::<Level>(config(), b"High,x"), Ok(Level::High));
+    assert_eq!(first::<Level>(config(), b"Low,x"), Ok(Level::Low));
+    assert_eq!(
+        first::<Level>(config(), b"Mid,x"),
+        Err("malformed: column 0: the field does not match the record type".to_owned())
+    );
+}

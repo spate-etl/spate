@@ -426,6 +426,6 @@ sink:
 | Claim | Code that reads a store from a place the framework does not read, such as a lookup table's source, claims it by name with `Pipeline::claim_store`. One store may be claimed any number of times. |
 | Undeclared name | Rejected at load, with an error at `<section>.store` that lists the declared stores. |
 | Unused store | The pipeline refuses to start, with an error at `stores.<name>`, when no section names the store and no code claimed it. |
-| No connection | A component that reaches no remote system, such as the in-process feed, refuses `store:` at `<section>.store`. |
+| No connection | A component that reaches no remote system, such as the datagen source or the in-process feed, refuses `store:` at `<section>.store`. |
 | Names | The empty string is rejected at load. |
 | Body | Exactly one key naming the kind. A `chunk` key inside the body is rejected at load. |

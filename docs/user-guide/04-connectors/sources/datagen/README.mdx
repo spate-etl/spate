@@ -68,6 +68,11 @@ Validation rejects `partitions` outside 1 to 1024, `events_per_tick` at zero,
 `count` at zero, and a `count` smaller than `partitions`; the budget is split
 across lanes, so the last lanes would be born exhausted.
 
+The source connects to nothing, so it takes no
+[store](../../../07-reference/configuration.mdx#stores). A `store:` beside
+`datagen:` is refused at `source.store` when the source is built from its
+section, before the pipeline starts.
+
 ## What it generates
 
 Three event kinds under one envelope, so a single deserializer target decodes

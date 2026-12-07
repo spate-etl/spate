@@ -168,9 +168,12 @@ impl DatagenSourceConfig {
     ///
     /// # Errors
     ///
-    /// [`ConfigError::Component`] when the section does not deserialize into
-    /// this type, or when [`validate`](Self::validate) refuses it.
+    /// [`ConfigError::Component`] at the section's `store` key when the
+    /// section names a store, since this source connects to nothing. Also
+    /// when the section does not deserialize into this type, or when
+    /// [`validate`](Self::validate) refuses it.
     pub fn from_component_config(section: &ComponentConfig) -> Result<Self, ConfigError> {
+        section.refuse_store()?;
         let cfg: DatagenSourceConfig = section.deserialize_into()?;
         cfg.validate()?;
         Ok(cfg)
@@ -396,6 +399,26 @@ mod tests {
             ..DatagenSourceConfig::default()
         };
         cfg.validate().unwrap();
+    }
+
+    /// A `store:` beside `datagen:` is refused at `source.store`, ahead of
+    /// any error in the body, so the store's settings are not dropped
+    /// without an error.
+    #[test]
+    fn a_store_beside_the_source_is_refused() {
+        for body in ["{}", "{ partitions: 0 }"] {
+            let pipeline = spate_core::config::PipelineConfig::from_str(&format!(
+                "pipeline: {{ name: demo }}\nstores:\n  gen:\n    datagen: {{ partitions: 4 }}\n\
+                 source:\n  store: gen\n  datagen: {body}\nsink: {{ memory: {{}} }}\n",
+            ))
+            .expect("loads");
+            assert_eq!(
+                refusal(DatagenSourceConfig::from_component_config(&pipeline.source)),
+                "source.store: this component reaches no remote system and takes no store; \
+                 remove `store:`",
+                "{body}"
+            );
+        }
     }
 
     /// A section loaded from a pipeline file and a config built in code

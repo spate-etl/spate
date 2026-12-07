@@ -332,7 +332,7 @@ The datagen source is one: its keys describe what it generates, so it has nothin
 **Why:** a user then configures one system once, in one place, for every component that reaches it, and grants each store only what its components need.
 A role that ignored a named store would leave its settings unread with no error, and the store would still count as used.
 
-**Follow:** `refuse_section_keys` in [`crates/spate-core/src/feed/memory.rs`](repo:crates/spate-core/src/feed/memory.rs) for a role that refuses a store.
+**Follow:** `DatagenSourceConfig::from_component_config` in [`crates/spate-datagen/src/config.rs`](repo:crates/spate-datagen/src/config.rs), or `refuse_section_keys` in [`crates/spate-core/src/feed/memory.rs`](repo:crates/spate-core/src/feed/memory.rs), for a role that refuses a store.
 
 **Checked by:** review.
 

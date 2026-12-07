@@ -12,7 +12,7 @@
 //!     escape: none
 //!     header: false
 //!     columns: [ts, ip, asn]
-//!     null: "\\N"
+//!     null_marker: "\\N"
 //!     empty_as: "null"
 //!     quoted_newlines: true
 //!     ragged: strict
@@ -149,7 +149,7 @@ pub struct CsvDeserializerConfig {
     /// An unquoted field equal to this is null, or `none`. A quoted field is
     /// never null.
     #[serde(deserialize_with = "text_or_none")]
-    pub null: Option<String>,
+    pub null_marker: Option<String>,
     /// What an unquoted empty field is.
     pub empty_as: CsvEmptyAs,
     /// A quoted field may hold a line ending. With `false` every line feed
@@ -177,7 +177,7 @@ impl Default for CsvDeserializerConfig {
             escape: None,
             header: false,
             columns: None,
-            null: Some("\\N".to_owned()),
+            null_marker: Some("\\N".to_owned()),
             empty_as: CsvEmptyAs::Null,
             quoted_newlines: true,
             ragged: CsvRagged::Strict,
@@ -213,7 +213,7 @@ pub struct TsvDeserializerConfig {
     /// A field equal to this, before its escapes are read, is null, or
     /// `none`.
     #[serde(deserialize_with = "text_or_none")]
-    pub null: Option<String>,
+    pub null_marker: Option<String>,
     /// What an empty field is.
     pub empty_as: CsvEmptyAs,
     /// What a record with a different number of fields than expected does.
@@ -231,7 +231,7 @@ impl Default for TsvDeserializerConfig {
             escaped_newlines: false,
             header: false,
             columns: None,
-            null: Some("\\N".to_owned()),
+            null_marker: Some("\\N".to_owned()),
             empty_as: CsvEmptyAs::EmptyString,
             ragged: CsvRagged::Strict,
             on_error: ErrorPolicyWire::Skip,
@@ -454,7 +454,7 @@ impl CsvDeserializerBuilder {
             dialect: Arc::new(Dialect {
                 component: CSV,
                 syntax: Syntax::Csv(syntax),
-                null: null_bytes(config.null.as_ref()),
+                null: null_bytes(config.null_marker.as_ref()),
                 empty_as: config.empty_as,
                 ragged: config.ragged,
                 header: config.header,
@@ -525,7 +525,7 @@ impl TsvDeserializerBuilder {
             dialect: Arc::new(Dialect {
                 component: TSV,
                 syntax: Syntax::Tsv(syntax),
-                null: null_bytes(config.null.as_ref()),
+                null: null_bytes(config.null_marker.as_ref()),
                 empty_as: config.empty_as,
                 ragged: config.ragged,
                 header: config.header,
@@ -581,5 +581,275 @@ impl TsvDeserializerBuilder {
     #[must_use]
     pub fn framer(&self, max_record_bytes: usize) -> TsvFramer {
         TsvFramer(Framer::new(Arc::clone(&self.dialect), max_record_bytes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spate_test::component_config;
+
+    fn csv(yaml: &str) -> Result<CsvDeserializerConfig, String> {
+        CsvDeserializerConfig::from_component_config(&component_config(CSV, yaml))
+            .map_err(|e| e.to_string())
+    }
+
+    fn tsv(yaml: &str) -> Result<TsvDeserializerConfig, String> {
+        TsvDeserializerConfig::from_component_config(&component_config(TSV, yaml))
+            .map_err(|e| e.to_string())
+    }
+
+    /// Every key parses, `none` turns off `quote`, `escape` and `null_marker`, and
+    /// YAML `null` is `empty_as: null`.
+    #[test]
+    fn every_key_parses() {
+        let c = csv(
+            "delimiter: ';'\nquote: \"'\"\nescape: '\\'\nheader: true\ncolumns: [a, b]\n\
+             null_marker: \"NULL\"\nempty_as: default\nquoted_newlines: false\nragged: pad\ntrim: true\n\
+             lazy_quotes: true\non_error: fail\n",
+        )
+        .unwrap();
+        assert_eq!(
+            (c.delimiter, c.quote, c.escape, c.header, c.null_marker.as_deref()),
+            (';', Some('\''), Some('\\'), true, Some("NULL"))
+        );
+        assert_eq!(c.columns, Some(vec!["a".to_owned(), "b".to_owned()]));
+        assert_eq!(
+            (
+                c.empty_as,
+                c.quoted_newlines,
+                c.ragged,
+                c.trim,
+                c.lazy_quotes,
+                c.on_error
+            ),
+            (
+                CsvEmptyAs::Default,
+                false,
+                CsvRagged::Pad,
+                true,
+                true,
+                ErrorPolicyWire::Fail
+            )
+        );
+        let off = csv("quote: none\nnull_marker: none\nempty_as: null\n").unwrap();
+        assert_eq!(
+            (off.quote, off.null_marker, off.empty_as),
+            (None, None, CsvEmptyAs::Null)
+        );
+        assert_eq!(
+            csv("empty_as: empty_string\n").unwrap().empty_as,
+            CsvEmptyAs::EmptyString
+        );
+        assert_eq!(csv("{}\n").unwrap(), CsvDeserializerConfig::default());
+
+        let t = tsv("delimiter: '|'\nescapes: false\nnull_marker: none\nempty_as: null\n").unwrap();
+        assert_eq!(
+            (t.delimiter, t.escapes, t.null_marker, t.empty_as),
+            ('|', false, None, CsvEmptyAs::Null)
+        );
+        assert_eq!(tsv("{}\n").unwrap(), TsvDeserializerConfig::default());
+    }
+
+    /// The defaults the docs page states.
+    #[test]
+    fn the_defaults() {
+        let c = CsvDeserializerConfig::default();
+        assert_eq!(
+            (
+                c.delimiter,
+                c.quote,
+                c.escape,
+                c.header,
+                c.columns.clone(),
+                c.null_marker.as_deref()
+            ),
+            (',', Some('"'), None, false, None, Some("\\N"))
+        );
+        assert_eq!(
+            (
+                c.empty_as,
+                c.quoted_newlines,
+                c.ragged,
+                c.trim,
+                c.lazy_quotes,
+                c.on_error
+            ),
+            (
+                CsvEmptyAs::Null,
+                true,
+                CsvRagged::Strict,
+                false,
+                false,
+                ErrorPolicyWire::Skip
+            )
+        );
+        let t = TsvDeserializerConfig::default();
+        assert_eq!(
+            (
+                t.delimiter,
+                t.escapes,
+                t.escaped_newlines,
+                t.header,
+                t.null_marker.as_deref()
+            ),
+            ('\t', true, false, false, Some("\\N"))
+        );
+        assert_eq!(
+            (t.empty_as, t.ragged, t.on_error, t.columns),
+            (
+                CsvEmptyAs::EmptyString,
+                CsvRagged::Strict,
+                ErrorPolicyWire::Skip,
+                None
+            )
+        );
+    }
+
+    /// An unknown key is refused, and `framing` is one: framing is set in
+    /// code.
+    #[test]
+    fn unknown_keys_and_framing_are_refused() {
+        for yaml in ["framing: document\n", "delimeter: ','\n"] {
+            let err = csv(yaml).unwrap_err();
+            assert!(err.contains("unknown field"), "{err}");
+            let err = tsv(yaml).unwrap_err();
+            assert!(err.contains("unknown field"), "{err}");
+        }
+        assert!(
+            csv("quote: ab\n")
+                .unwrap_err()
+                .contains("expected one character or `none`")
+        );
+        assert!(
+            csv("empty_as: zero\n")
+                .unwrap_err()
+                .contains("unknown variant")
+        );
+    }
+
+    /// One case per CSV validation arm.
+    #[test]
+    fn csv_validation_refuses_each_bad_combination() {
+        let cases = [
+            (
+                "delimiter: \"\\n\"\n",
+                "deserializer.csv.delimiter: must be one ASCII character other than CR or LF",
+            ),
+            (
+                "delimiter: \"\\r\"\n",
+                "deserializer.csv.delimiter: must be one ASCII character other than CR or LF",
+            ),
+            (
+                "delimiter: é\n",
+                "deserializer.csv.delimiter: must be one ASCII character other than CR or LF",
+            ),
+            (
+                "quote: \"\\n\"\n",
+                "deserializer.csv.quote: must be one ASCII character other than CR or LF",
+            ),
+            (
+                "escape: \"\\r\"\n",
+                "deserializer.csv.escape: must be one ASCII character other than CR or LF",
+            ),
+            (
+                "quote: ','\n",
+                "deserializer.csv.quote: must differ from the delimiter",
+            ),
+            (
+                "quote: none\nescape: '\\'\n",
+                "deserializer.csv.escape: needs a quote",
+            ),
+            (
+                "escape: '\"'\n",
+                "deserializer.csv.escape: must differ from the quote; doubled quotes need no escape",
+            ),
+            (
+                "escape: ','\n",
+                "deserializer.csv.escape: must differ from the delimiter",
+            ),
+            (
+                "delimiter: ' '\ntrim: true\n",
+                "deserializer.csv.trim: cannot be set with a space or tab delimiter",
+            ),
+            (
+                "delimiter: \"\\t\"\ntrim: true\n",
+                "deserializer.csv.trim: cannot be set with a space or tab delimiter",
+            ),
+            (
+                "columns: []\n",
+                "deserializer.csv.columns: must name at least one column",
+            ),
+            (
+                "columns: [a, b, a]\n",
+                "deserializer.csv.columns: names column 2 twice",
+            ),
+        ];
+        for (yaml, want) in cases {
+            assert_eq!(csv(yaml).unwrap_err(), want, "{yaml}");
+        }
+        // The same settings one step away from each refusal are accepted.
+        for yaml in [
+            "delimiter: ';'\nquote: \"'\"\n",
+            "escape: '\\'\n",
+            "delimiter: ' '\n",
+            "trim: true\n",
+            "columns: [a, b]\n",
+            "quote: none\n",
+        ] {
+            csv(yaml).unwrap_or_else(|e| panic!("{yaml}: {e}"));
+        }
+    }
+
+    /// One case per TSV validation arm.
+    #[test]
+    fn tsv_validation_refuses_each_bad_combination() {
+        let cases = [
+            (
+                "delimiter: '\\'\n",
+                "deserializer.tsv.delimiter: cannot be a backslash",
+            ),
+            (
+                "delimiter: \"\\n\"\n",
+                "deserializer.tsv.delimiter: must be one ASCII character other than CR or LF",
+            ),
+            (
+                "escapes: false\nescaped_newlines: true\n",
+                "deserializer.tsv.escaped_newlines: needs `escapes: true`",
+            ),
+            (
+                "columns: [a, a]\n",
+                "deserializer.tsv.columns: names column 1 twice",
+            ),
+        ];
+        for (yaml, want) in cases {
+            assert_eq!(tsv(yaml).unwrap_err(), want, "{yaml}");
+        }
+        tsv("escaped_newlines: true\n").unwrap();
+        tsv("escapes: false\n").unwrap();
+    }
+
+    /// A framer declares the resync byte only when every line feed ends a
+    /// record and there is no header.
+    #[test]
+    fn the_resync_byte_follows_the_dialect() {
+        let csv_with = |f: fn(&mut CsvDeserializerConfig)| {
+            let mut c = CsvDeserializerConfig::default();
+            f(&mut c);
+            CsvDeserializerBuilder::new(c)
+                .unwrap()
+                .dialect
+                .resync_delimiter()
+        };
+        assert_eq!(csv_with(|_| ()), None);
+        assert_eq!(csv_with(|c| c.quoted_newlines = false), Some(b'\n'));
+        assert_eq!(csv_with(|c| c.quote = None), Some(b'\n'));
+        assert_eq!(
+            csv_with(|c| {
+                c.quote = None;
+                c.header = true;
+            }),
+            None
+        );
     }
 }

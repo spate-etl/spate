@@ -218,3 +218,273 @@ macro_rules! record_framer {
 
 record_framer!(CsvFramer);
 record_framer!(TsvFramer);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{
+        CsvDeserializerBuilder, CsvDeserializerConfig, TsvDeserializerBuilder,
+        TsvDeserializerConfig,
+    };
+    use crate::scan::tests::{arb_stream, chunked};
+    use proptest::prelude::*;
+
+    const CAP: usize = 1 << 20;
+
+    fn csv(cfg: CsvDeserializerConfig, cap: usize) -> Box<dyn RecordFramer> {
+        Box::new(CsvDeserializerBuilder::new(cfg).unwrap().framer(cap))
+    }
+
+    fn tsv(cfg: TsvDeserializerConfig, cap: usize) -> Box<dyn RecordFramer> {
+        Box::new(TsvDeserializerBuilder::new(cfg).unwrap().framer(cap))
+    }
+
+    /// Feed `chunks` through `f` and collect every record, or the error.
+    fn frame_all(mut f: Box<dyn RecordFramer>, chunks: &[&[u8]]) -> io::Result<Vec<Vec<u8>>> {
+        for chunk in chunks {
+            f.push(chunk)?;
+        }
+        f.finish()?;
+        let mut out = Vec::new();
+        while let Some(r) = f.pop() {
+            out.push(r);
+        }
+        Ok(out)
+    }
+
+    fn whole(f: Box<dyn RecordFramer>, stream: &[u8]) -> Vec<Vec<u8>> {
+        frame_all(f, &[stream]).unwrap()
+    }
+
+    /// A framer for each section shape the rules branch on.
+    fn arb_framer() -> impl Strategy<Value = (String, bool)> {
+        (0..6usize, any::<bool>()).prop_map(|(i, header)| {
+            (
+                ["csv", "csv-lf", "csv-none", "tsv", "tsv-lf", "tsv-raw"][i].to_owned(),
+                header,
+            )
+        })
+    }
+
+    fn build(kind: &str, header: bool) -> Box<dyn RecordFramer> {
+        match kind {
+            "csv" => csv(
+                CsvDeserializerConfig {
+                    header,
+                    ..Default::default()
+                },
+                CAP,
+            ),
+            "csv-lf" => csv(
+                CsvDeserializerConfig {
+                    header,
+                    quoted_newlines: false,
+                    ..Default::default()
+                },
+                CAP,
+            ),
+            "csv-none" => csv(
+                CsvDeserializerConfig {
+                    header,
+                    quote: None,
+                    ..Default::default()
+                },
+                CAP,
+            ),
+            "tsv" => tsv(
+                TsvDeserializerConfig {
+                    header,
+                    escaped_newlines: true,
+                    ..Default::default()
+                },
+                CAP,
+            ),
+            "tsv-lf" => tsv(
+                TsvDeserializerConfig {
+                    header,
+                    ..Default::default()
+                },
+                CAP,
+            ),
+            _ => tsv(
+                TsvDeserializerConfig {
+                    header,
+                    escapes: false,
+                    ..Default::default()
+                },
+                CAP,
+            ),
+        }
+    }
+
+    proptest! {
+        /// The records do not depend on how the stream is split across
+        /// `push` calls.
+        #[test]
+        fn records_do_not_depend_on_chunking(
+            (kind, header) in arb_framer(),
+            stream in arb_stream(),
+            cuts in proptest::collection::vec(any::<usize>(), 0..6),
+        ) {
+            let chunks = chunked(&stream, &cuts);
+            let chunks: Vec<&[u8]> = chunks.iter().map(Vec::as_slice).collect();
+            let fed = frame_all(build(&kind, header), &chunks).map_err(|e| e.to_string());
+            let one = frame_all(build(&kind, header), &[&stream]).map_err(|e| e.to_string());
+            prop_assert_eq!(fed, one);
+        }
+
+        /// Where a framer declares a resync byte, framing the stream up to
+        /// and including any such byte, then the rest with a fresh framer,
+        /// gives the records of the whole.
+        #[test]
+        fn a_declared_resync_byte_splits_the_stream_cleanly(
+            (kind, header) in arb_framer(),
+            stream in arb_stream(),
+        ) {
+            let Some(delim) = build(&kind, header).resync_delimiter() else {
+                return Ok(());
+            };
+            let all = whole(build(&kind, header), &stream);
+            for d in (0..stream.len()).filter(|&d| stream[d] == delim) {
+                let mut parts = whole(build(&kind, header), &stream[..=d]);
+                parts.extend(whole(build(&kind, header), &stream[d + 1..]));
+                prop_assert_eq!(&parts, &all, "split after byte {}", d);
+            }
+        }
+    }
+
+    /// A resync byte is declared exactly when every line feed ends a record
+    /// and there is no header.
+    #[test]
+    fn only_line_framings_without_a_header_declare_a_resync_byte() {
+        for (kind, header, want) in [
+            ("csv", false, None),
+            ("csv-lf", false, Some(b'\n')),
+            ("csv-lf", true, None),
+            ("csv-none", false, Some(b'\n')),
+            ("tsv", false, None),
+            ("tsv-lf", false, Some(b'\n')),
+            ("tsv-lf", true, None),
+            ("tsv-raw", false, Some(b'\n')),
+        ] {
+            assert_eq!(
+                build(kind, header).resync_delimiter(),
+                want,
+                "{kind} header={header}"
+            );
+        }
+    }
+
+    /// Each record keeps its line ending; blank lines and the header are not
+    /// records.
+    #[test]
+    fn records_keep_their_line_endings_and_skip_blanks_and_the_header() {
+        let got = whole(
+            csv(
+                CsvDeserializerConfig {
+                    header: true,
+                    ..Default::default()
+                },
+                CAP,
+            ),
+            b"h1,h2\r\n\r\na,\"b\nc\"\r\n\xEF\xBB\xBF\nd,e",
+        );
+        assert_eq!(got, vec![b"a,\"b\nc\"\r\n".to_vec(), b"d,e".to_vec()]);
+        assert!(
+            whole(
+                csv(
+                    CsvDeserializerConfig {
+                        header: true,
+                        ..Default::default()
+                    },
+                    CAP
+                ),
+                b"h\n"
+            )
+            .is_empty()
+        );
+        assert!(whole(csv(CsvDeserializerConfig::default(), CAP), b"").is_empty());
+    }
+
+    /// A header that differs from `columns` fails the stream with text that
+    /// names positions only.
+    #[test]
+    fn a_header_is_checked_against_columns() {
+        let cfg = |columns: &[&str]| CsvDeserializerConfig {
+            header: true,
+            columns: Some(columns.iter().map(|c| (*c).to_owned()).collect()),
+            ..Default::default()
+        };
+        assert_eq!(
+            whole(csv(cfg(&["a", "b"]), CAP), b"a,b\n1,2\n"),
+            vec![b"1,2\n".to_vec()]
+        );
+        let err = frame_all(csv(cfg(&["a", "c"]), CAP), &[b"a,secret\n1,2\n"]).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "csv: header column 1 differs from `columns`"
+        );
+        let err = frame_all(csv(cfg(&["a"]), CAP), &[b"a,b\n"]).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "csv: the header has 2 columns and `columns` names 1"
+        );
+        let err = frame_all(csv(cfg(&["a"]), CAP), &[b"\"a\n"]).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "csv: header column 0: a quoted field has no closing quote"
+        );
+    }
+
+    /// A record of exactly `max_record_bytes` bytes passes, with or without
+    /// a CR before its line feed, and one byte more fails without quoting
+    /// the record.
+    #[test]
+    fn the_cap_holds_at_its_bound() {
+        let at = |stream: &[u8]| frame_all(csv(CsvDeserializerConfig::default(), 4), &[stream]);
+        assert_eq!(at(b"abcd\n").unwrap(), vec![b"abcd\n".to_vec()]);
+        assert_eq!(at(b"abcd\r\n").unwrap(), vec![b"abcd\r\n".to_vec()]);
+        assert_eq!(at(b"abcd").unwrap(), vec![b"abcd".to_vec()]);
+        for over in [&b"abcde\n"[..], b"abcd\rx\n", b"abcde", b"abcd\r"] {
+            let err = at(over).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "a csv record exceeds the configured max_record_bytes (4)"
+            );
+        }
+        // The same bound, fed a byte at a time.
+        let mut f = csv(CsvDeserializerConfig::default(), 4);
+        for b in b"abcd\r" {
+            f.push(&[*b]).unwrap();
+        }
+        assert!(f.push(b"x").is_err());
+    }
+
+    /// The length check refuses a sum past `usize::MAX`.
+    #[test]
+    fn the_length_check_refuses_overflow() {
+        assert_eq!(checked_len(usize::MAX, 0), Some(usize::MAX));
+        assert_eq!(checked_len(usize::MAX, 1), None);
+        assert_eq!(checked_len(1, usize::MAX), None);
+    }
+
+    /// Empty pushes, a byte at a time and a second `finish` all return, and
+    /// change nothing.
+    #[test]
+    fn the_framer_progresses_on_any_input() {
+        let mut f = csv(CsvDeserializerConfig::default(), CAP);
+        f.push(&[]).unwrap();
+        for b in b"a,\"b\nc\"\nd" {
+            f.push(&[*b]).unwrap();
+            f.push(&[]).unwrap();
+        }
+        f.finish().unwrap();
+        f.finish().unwrap();
+        assert_eq!(f.decoded_bytes(), 9);
+        let mut out = Vec::new();
+        while let Some(r) = f.pop() {
+            out.push(r);
+        }
+        assert_eq!(out, vec![b"a,\"b\nc\"\n".to_vec(), b"d".to_vec()]);
+    }
+}

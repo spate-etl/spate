@@ -216,3 +216,90 @@ pub(crate) fn header_record(
     });
     header(dialect, buf, record, spans, scratch)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tsv(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
+        let mut out = Vec::new();
+        tsv_unescape(bytes, &mut out).map(|()| out)
+    }
+
+    /// Each entry of ClickHouse's escape table decodes to its byte.
+    #[test]
+    fn tsv_escapes_decode_as_clickhouse_reads_them() {
+        let cases: &[(&[u8], &[u8])] = &[
+            (b"\\a", b"\x07"),
+            (b"\\b", b"\x08"),
+            (b"\\e", b"\x1B"),
+            (b"\\f", b"\x0C"),
+            (b"\\n", b"\n"),
+            (b"\\r", b"\r"),
+            (b"\\t", b"\t"),
+            (b"\\v", b"\x0B"),
+            (b"\\0", b"\0"),
+            (b"\\x41\\x6a", b"Aj"),
+            (b"a\\Nb", b"ab"),
+        ];
+        for (input, want) in cases {
+            assert_eq!(
+                tsv(input).unwrap(),
+                *want,
+                "{:?}",
+                String::from_utf8_lossy(input)
+            );
+        }
+    }
+
+    /// Before `\ ' " ` / =` or a control byte the backslash is dropped; before
+    /// any other byte it is kept.
+    #[test]
+    fn tsv_keeps_the_backslash_only_before_other_bytes() {
+        let dropped: &[(&[u8], &[u8])] = &[
+            (b"\\\\", b"\\"),
+            (b"\\'", b"'"),
+            (b"\\\"", b"\""),
+            (b"\\`", b"`"),
+            (b"\\/", b"/"),
+            (b"\\=", b"="),
+            (b"\\\t", b"\t"),
+            (b"\\\n", b"\n"),
+        ];
+        for (input, want) in dropped {
+            assert_eq!(
+                tsv(input).unwrap(),
+                *want,
+                "{:?}",
+                String::from_utf8_lossy(input)
+            );
+        }
+        assert_eq!(tsv(b"100\\%").unwrap(), b"100\\%");
+        assert_eq!(tsv(b"\\q").unwrap(), b"\\q");
+    }
+
+    /// `\x` needs two hex digits after it.
+    #[test]
+    fn a_short_or_bad_hex_escape_is_refused() {
+        for input in [&b"\\x"[..], b"\\x4", b"\\x4g", b"\\xzz"] {
+            assert_eq!(
+                tsv(input),
+                Err(BAD_HEX),
+                "{:?}",
+                String::from_utf8_lossy(input)
+            );
+        }
+    }
+
+    /// Inside a quoted CSV field two quotes are one, and the escape byte
+    /// takes the next byte.
+    #[test]
+    fn csv_unescape_undoes_doubled_quotes_and_the_escape() {
+        let mut out = Vec::new();
+        csv_unescape(b"a\"\"b", Some(b'"'), None, &mut out);
+        assert_eq!(out, b"a\"b");
+        out.clear();
+        csv_unescape(b"a\\\"b\\\\c", Some(b'"'), Some(b'\\'), &mut out);
+        assert_eq!(out, b"a\"b\\c");
+    }
+}

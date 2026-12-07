@@ -374,3 +374,397 @@ impl Deserializer<Owned<CsvRow>> for CsvRowDeserializer {
         self.core.check_source_framing(source)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{
+        CSV, CsvDeserializerBuilder, CsvDeserializerConfig, TSV, TsvDeserializerBuilder,
+        TsvDeserializerConfig,
+    };
+    use serde::Deserialize;
+    use spate_core::config::ErrorPolicyWire;
+    use spate_core::metrics::{Meter, MetricRole};
+    use spate_test::{EmitCollector, LogCapture, ack_ref, raw_payload, render_metrics};
+    use std::time::Duration;
+    use tracing::Level;
+
+    const DROPPED: &str = "_deser_records_dropped_total";
+
+    fn metrics(component_type: &str, pipeline: &str) -> DeserMetricsCtx {
+        let meter = Meter::runtime_scope(
+            component_type,
+            MetricRole::Deser,
+            pipeline.to_owned(),
+            "main.deserializer",
+        )
+        .expect("the component type scopes a family");
+        DeserMetricsCtx::new(Some(meter))
+    }
+
+    /// The rendered count of `reason` drops for `component_type` in `pipeline`.
+    fn dropped(rendered: &str, component_type: &str, pipeline: &str, reason: &str) -> u64 {
+        let series = format!(
+            r#"spate_{component_type}{DROPPED}{{pipeline="{pipeline}",component="main.deserializer",component_type="{component_type}",reason="{reason}"}} "#
+        );
+        let line = rendered
+            .lines()
+            .find(|l| l.starts_with(&series))
+            .unwrap_or_else(|| panic!("no series {series} in\n{rendered}"));
+        line[series.len()..].parse().expect("a count")
+    }
+
+    fn csv(
+        on_error: ErrorPolicyWire,
+        f: impl FnOnce(&mut CsvDeserializerConfig),
+    ) -> CsvDeserializerBuilder {
+        let mut cfg = CsvDeserializerConfig::default();
+        cfg.on_error = on_error;
+        f(&mut cfg);
+        CsvDeserializerBuilder::new(cfg).expect("the config validates")
+    }
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct Ev {
+        id: u32,
+        name: String,
+    }
+
+    fn run<T: Send + 'static>(
+        d: &mut impl Deserializer<Owned<T>>,
+        bytes: &[u8],
+    ) -> (Result<(), DeserError>, Vec<T>) {
+        let mut out = EmitCollector::new();
+        let result = d.deserialize(&raw_payload(bytes), &ack_ref(), &mut out);
+        (result, out.records.into_iter().map(|r| r.payload).collect())
+    }
+
+    /// An empty payload is a tombstone: no record and no drop, under either
+    /// framing and either policy.
+    #[test]
+    fn an_empty_payload_is_a_tombstone() {
+        const PIPELINE: &str = "tombstones";
+        let rendered = render_metrics(|| {
+            for framing in [CsvFraming::Single, CsvFraming::Document] {
+                for on_error in [ErrorPolicyWire::Skip, ErrorPolicyWire::Fail] {
+                    let mut d = csv(on_error, |c| c.header = true)
+                        .with_framing(framing)
+                        .build_serde::<Ev>();
+                    d.attach_metrics(metrics(CSV, PIPELINE));
+                    let (result, got) = run(&mut d, b"");
+                    result.unwrap();
+                    assert!(got.is_empty(), "{framing:?} {on_error:?}");
+                }
+            }
+        });
+        assert_eq!(dropped(&rendered, CSV, PIPELINE, REASON_MALFORMED), 0);
+        assert_eq!(dropped(&rendered, CSV, PIPELINE, REASON_HEADER), 0);
+    }
+
+    /// A `Single` payload may end in one line feed or CRLF. A line feed
+    /// anywhere else makes it a bad record whose text points at `Document`.
+    #[test]
+    fn a_single_payload_owns_one_trailing_line_ending() {
+        const PIPELINE: &str = "single-ends";
+        let rendered = render_metrics(|| {
+            let mut d = csv(ErrorPolicyWire::Skip, |_| ()).build_serde::<(u32, String)>();
+            d.attach_metrics(metrics(CSV, PIPELINE));
+            for ok in [&b"1,a\n"[..], b"1,a\r\n", b"1,a"] {
+                let (result, got) = run(&mut d, ok);
+                result.unwrap();
+                assert_eq!(got, vec![(1, "a".to_owned())]);
+            }
+            let (result, got) = run(&mut d, b"1,a\n2,b");
+            result.unwrap();
+            assert!(got.is_empty());
+        });
+        assert_eq!(dropped(&rendered, CSV, PIPELINE, REASON_MALFORMED), 1);
+        let mut d = csv(ErrorPolicyWire::Fail, |_| ()).build_serde::<(u32, String)>();
+        let err = run(&mut d, b"1,a\n2,b").0.unwrap_err();
+        assert_eq!(
+            err.reason(),
+            format!(
+                "malformed: column 1: {}",
+                crate::scan::Defect::Newline.text()
+            )
+        );
+    }
+
+    /// Under `skip` a bad record in a `Document` is dropped and counted and
+    /// the rest are emitted. Under `fail` the payload emits nothing.
+    #[test]
+    fn a_bad_record_is_skipped_or_fails_the_whole_payload() {
+        const PIPELINE: &str = "document-policies";
+        let doc = b"1,a\nx,b\n3,c\n";
+        let rendered = render_metrics(|| {
+            let mut d = csv(ErrorPolicyWire::Skip, |_| ())
+                .with_framing(CsvFraming::Document)
+                .build_serde::<(u32, String)>();
+            d.attach_metrics(metrics(CSV, PIPELINE));
+            let (result, got) = run(&mut d, doc);
+            result.unwrap();
+            assert_eq!(got, vec![(1, "a".to_owned()), (3, "c".to_owned())]);
+        });
+        assert_eq!(dropped(&rendered, CSV, PIPELINE, REASON_MALFORMED), 1);
+        let mut d = csv(ErrorPolicyWire::Fail, |_| ())
+            .with_framing(CsvFraming::Document)
+            .build_serde::<(u32, String)>();
+        let (result, got) = run(&mut d, doc);
+        assert_eq!(
+            result.unwrap_err().reason(),
+            "malformed: record 1, column 0: the field is not an integer in the field type's range"
+        );
+        assert!(got.is_empty());
+    }
+
+    /// A `Document` header that differs from `columns` is counted once as
+    /// `header` and drops the payload's records under `skip`, and fails the
+    /// payload under `fail`.
+    #[test]
+    fn a_header_mismatch_is_one_header_drop() {
+        const PIPELINE: &str = "header-mismatch";
+        let columns = |c: &mut CsvDeserializerConfig| {
+            c.header = true;
+            c.columns = Some(vec!["id".into(), "name".into()]);
+        };
+        let doc = b"id,secret\n1,a\n2,b\n";
+        let rendered = render_metrics(|| {
+            let mut d = csv(ErrorPolicyWire::Skip, columns)
+                .with_framing(CsvFraming::Document)
+                .build_serde::<Ev>();
+            d.attach_metrics(metrics(CSV, PIPELINE));
+            let (result, got) = run(&mut d, doc);
+            result.unwrap();
+            assert!(got.is_empty());
+            let (result, got) = run(&mut d, b"id,name\n1,a\n");
+            result.unwrap();
+            assert_eq!(
+                got,
+                vec![Ev {
+                    id: 1,
+                    name: "a".into()
+                }]
+            );
+        });
+        assert_eq!(dropped(&rendered, CSV, PIPELINE, REASON_HEADER), 1);
+        assert_eq!(dropped(&rendered, CSV, PIPELINE, REASON_MALFORMED), 0);
+        let mut d = csv(ErrorPolicyWire::Fail, columns)
+            .with_framing(CsvFraming::Document)
+            .build_serde::<Ev>();
+        assert_eq!(
+            run(&mut d, doc).0.unwrap_err().reason(),
+            "header: header column 1 differs from `columns`"
+        );
+    }
+
+    /// Each `Document` payload's records bind to that payload's own header.
+    #[test]
+    fn each_payload_binds_to_its_own_header() {
+        let mut d = csv(ErrorPolicyWire::Fail, |c| c.header = true)
+            .with_framing(CsvFraming::Document)
+            .build_serde::<Ev>();
+        let (r, first) = run(&mut d, b"id,name\n1,a\n");
+        r.unwrap();
+        let (r, second) = run(&mut d, b"name,id\nb,2\n");
+        r.unwrap();
+        assert_eq!(
+            first,
+            vec![Ev {
+                id: 1,
+                name: "a".into()
+            }]
+        );
+        assert_eq!(
+            second,
+            vec![Ev {
+                id: 2,
+                name: "b".into()
+            }]
+        );
+        // A payload of only a header is no records.
+        assert!(run(&mut d, b"id,name\n").1.is_empty());
+    }
+
+    /// A `Document` under a source that frames each record is refused, and so
+    /// is a header under `Single` when each payload is one record.
+    #[test]
+    fn framings_that_cannot_work_are_refused() {
+        use FramingContract::{PerRecord, WholePayload};
+        let doc = csv(ErrorPolicyWire::Skip, |_| ()).with_framing(CsvFraming::Document);
+        let err = doc.build_row().check_source_framing(PerRecord).unwrap_err();
+        assert!(
+            err.to_string()
+                .starts_with("deserializer.csv: splits each payload"),
+            "{err}"
+        );
+        doc.build_row().check_source_framing(WholePayload).unwrap();
+
+        let header = csv(ErrorPolicyWire::Skip, |c| c.header = true);
+        let err = header
+            .build_row()
+            .check_source_framing(WholePayload)
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .starts_with("deserializer.csv: has `header: true`"),
+            "{err}"
+        );
+        header.build_row().check_source_framing(PerRecord).unwrap();
+        header
+            .with_framing(CsvFraming::Document)
+            .build_row()
+            .check_source_framing(WholePayload)
+            .unwrap();
+        csv(ErrorPolicyWire::Skip, |_| ())
+            .build_serde::<Ev>()
+            .check_source_framing(WholePayload)
+            .unwrap();
+
+        let tsv = TsvDeserializerBuilder::new(TsvDeserializerConfig::default())
+            .unwrap()
+            .with_framing(CsvFraming::Document);
+        let err = tsv.build_row().check_source_framing(PerRecord).unwrap_err();
+        assert!(err.to_string().starts_with("deserializer.tsv: "), "{err}");
+    }
+
+    /// Each key reports its own component type, and so its own family.
+    #[test]
+    fn each_key_has_its_own_component_type() {
+        const PIPELINE: &str = "component-types";
+        assert_eq!(
+            csv(ErrorPolicyWire::Skip, |_| ())
+                .build_row()
+                .component_type(),
+            CSV
+        );
+        let tsv = TsvDeserializerBuilder::new(TsvDeserializerConfig::default()).unwrap();
+        assert_eq!(tsv.build_serde::<Ev>().component_type(), TSV);
+        let rendered = render_metrics(|| {
+            let mut d = tsv.build_row();
+            d.attach_metrics(metrics(TSV, PIPELINE));
+            run(&mut d, b"a\\x4\tb").0.unwrap();
+        });
+        assert_eq!(dropped(&rendered, TSV, PIPELINE, REASON_MALFORMED), 1);
+    }
+
+    /// The skip warning allows five lines in a burst, then one carrying the
+    /// count it held back once the window has passed.
+    #[test]
+    fn the_skip_warning_is_rate_limited() {
+        let limiter = RateLimit::hot_path();
+        let meta = raw_payload(b"x").meta();
+        let at = Instant::now();
+        let logs = LogCapture::new();
+        logs.during(Level::WARN, || {
+            for i in 0..1_000 {
+                warn_skipped(
+                    &limiter,
+                    at,
+                    CSV,
+                    REASON_MALFORMED,
+                    &meta,
+                    i,
+                    &"column 0: x",
+                );
+            }
+        });
+        assert_eq!(logs.lines().len(), 5, "{:#?}", logs.lines());
+        logs.during(Level::WARN, || {
+            warn_skipped(
+                &limiter,
+                at + Duration::from_secs(10),
+                CSV,
+                REASON_MALFORMED,
+                &meta,
+                0,
+                &"column 0: x",
+            );
+        });
+        let lines = logs.lines();
+        assert_eq!(lines.len(), 6);
+        assert!(lines[5].contains("suppressed=995"), "{}", lines[5]);
+        assert!(
+            lines[5].contains("csv record skipped by on_error policy"),
+            "{}",
+            lines[5]
+        );
+    }
+
+    /// After a large record, small records reuse the buffers it grew: their
+    /// capacity does not change. Under `Document` the buffers hold one
+    /// payload's offsets, so their size follows the largest payload.
+    #[test]
+    fn buffers_do_not_grow_per_record() {
+        let mut big = b"\"".to_vec();
+        big.extend(std::iter::repeat_n(b"a\"\"".as_slice(), 1 << 18).flatten());
+        big.extend_from_slice(b"\",1");
+        let mut d = csv(ErrorPolicyWire::Fail, |_| ()).build_row();
+        run(&mut d, &big).0.unwrap();
+        let caps = |d: &CsvRowDeserializer| {
+            (
+                d.core.spans.capacity(),
+                d.core.records.capacity(),
+                d.core.scratch.capacity(),
+            )
+        };
+        let after_big = caps(&d);
+        assert!(after_big.2 >= 1 << 19, "the big record used scratch");
+        for _ in 0..1_000 {
+            run(&mut d, b"\"x\"\"y\",2").0.unwrap();
+        }
+        assert_eq!(caps(&d), after_big);
+    }
+
+    /// The untyped row: null, empty, escapes undone, names and padding.
+    #[test]
+    fn a_row_holds_each_field_as_null_or_bytes() {
+        use crate::row::CsvField;
+        let mut d = csv(ErrorPolicyWire::Fail, |c| {
+            c.columns = Some(vec!["a".into(), "b".into(), "c".into(), "d".into()]);
+            c.ragged = crate::config::CsvRagged::Pad;
+        })
+        .build_row();
+        let (r, rows) = run(&mut d, b"\\N,,\"x\"\"y\"");
+        r.unwrap();
+        let row = &rows[0];
+        assert_eq!(row.len(), 4);
+        assert_eq!(row.get(0), Some(CsvField::Null));
+        assert_eq!(row.get(1), Some(CsvField::Null));
+        assert_eq!(
+            row.get_by_name("c").and_then(CsvField::as_str),
+            Some("x\"y")
+        );
+        assert_eq!(row.get_by_name("d"), Some(CsvField::Null));
+        assert_eq!(row.get(4), None);
+        assert_eq!(row.get_by_name("e"), None);
+        assert_eq!(row.iter().filter(|f| f.is_null()).count(), 3);
+
+        let mut d = csv(ErrorPolicyWire::Fail, |c| {
+            c.empty_as = crate::config::CsvEmptyAs::EmptyString
+        })
+        .build_row();
+        let (r, rows) = run(&mut d, b",\xFF");
+        r.unwrap();
+        assert_eq!(rows[0].get(0), Some(CsvField::Value(b"")));
+        assert_eq!(rows[0].get(1).and_then(CsvField::as_str), None);
+        assert_eq!(
+            rows[0].get(1).and_then(CsvField::as_bytes),
+            Some(&b"\xFF"[..])
+        );
+        assert_eq!(rows[0].names(), None);
+    }
+
+    /// TSV decodes ClickHouse's escapes, `\N` and empty text by default.
+    #[test]
+    fn tsv_decodes_escapes_null_and_empty_text() {
+        let mut d = TsvDeserializerBuilder::new(TsvDeserializerConfig::default())
+            .unwrap()
+            .build_serde::<(String, Option<String>, String, String)>();
+        let (r, got) = run(&mut d, b"a\\tb\\nc\t\\N\t\tO\\'Neil\n");
+        r.unwrap();
+        assert_eq!(
+            got,
+            vec![("a\tb\nc".into(), None, String::new(), "O'Neil".into())]
+        );
+    }
+}

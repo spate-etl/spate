@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 /// One record's fields, untyped: each is null or bytes, escapes undone.
 ///
-/// An unquoted field equal to the `null` text is null. An unquoted empty
+/// An unquoted field equal to the `null_marker` text is null. An unquoted empty
 /// field is null under `empty_as: null` and empty bytes otherwise. A
 /// quoted field is never null. Under `ragged: pad` a missing trailing field
 /// is null.

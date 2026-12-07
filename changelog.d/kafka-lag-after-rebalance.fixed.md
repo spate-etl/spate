@@ -1,0 +1,3 @@
+**Kafka source lag reads 0 on a partition that returns to a consumer committed to its end** (`spate-kafka`)
+
+When a rebalance gave a partition back to a consumer that had committed it during an earlier assignment, `spate_source_lag_records` measured from that consumer's old commit. Another member had since committed the partition further, so the gauge read above 0 on a partition with nothing left to read. The figure held until the consumer committed the partition again, which needs a new record. The source now measures lag from the later of librdkafka's committed offset and the offset the assignment started at. A partition whose committed offset is above its end when assigned publishes no new lag figure until its first record arrives.

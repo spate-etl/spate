@@ -65,7 +65,7 @@ use spate_core::source::{LaneId, PayloadBatch, SourceLane};
 use std::ffi::CStr;
 #[cfg(test)]
 use std::sync::atomic::AtomicU32;
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -86,6 +86,10 @@ pub(crate) struct Shared {
     /// The committed offset the assignment started at, where the group had
     /// one.
     pub(crate) committed: Option<i64>,
+    /// The lane's first batch started below `committed`: the partition was
+    /// read from an earlier offset, such as the log start, a reset or a
+    /// truncation.
+    pub(crate) started_below: AtomicBool,
     /// Polls of the partition's queue. A poll frees the fetch responses held
     /// for the transaction markers ahead of its first record, so the source
     /// counts a pause only across a stretch with no poll.
@@ -104,6 +108,7 @@ impl Shared {
             watermark: AtomicI64::new(i64::MIN),
             epochs: Mutex::new(epochs),
             committed,
+            started_below: AtomicBool::new(false),
             polls: AtomicU64::new(0),
         }
     }
@@ -263,17 +268,19 @@ impl KafkaLane {
         self.shared.note(&mut self.noted, offset, epoch);
     }
 
-    /// Log once per assignment when the first batch starts below the
-    /// committed offset the assignment started at.
+    /// Record and log once per assignment when the first batch starts below
+    /// the committed offset the assignment started at.
     fn check_first(&mut self, first: i64) {
         if std::mem::replace(&mut self.first_checked, true) {
             return;
         }
         if let Some(committed) = self.shared.committed
             && first < committed
-            && let Some(elem) = self.position.elements().first()
         {
-            log_first_below(elem.topic(), elem.partition(), committed, first);
+            self.shared.started_below.store(true, Ordering::Relaxed);
+            if let Some(elem) = self.position.elements().first() {
+                log_first_below(elem.topic(), elem.partition(), committed, first);
+            }
         }
     }
 

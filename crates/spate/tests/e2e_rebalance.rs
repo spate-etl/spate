@@ -83,7 +83,7 @@ fn rebalance_under_load_preserves_every_record() {
 
     // ── Conservation after the storm ───────────────────────────────────
     h.produce(&params.topic, &all[total..]);
-    pipeline.assert_drained_ignoring_lag(&h, 2 * total as u64);
+    pipeline.assert_drained(&h, 2 * total as u64);
     let report = pipeline.stop();
     assert!(
         matches!(report.state, spate::pipeline::ExitState::Completed),

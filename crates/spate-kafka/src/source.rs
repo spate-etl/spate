@@ -1874,7 +1874,7 @@ fn retry_error(doing: &str, e: &KafkaError) -> SourceError {
 /// back on a consumer that committed it during an earlier assignment
 /// therefore keeps that old commit until the consumer commits it again.
 ///
-/// The assignment's commit stops counting once the lane's first batch starts
+/// The assignment's commit stops counting once a batch of the lane starts
 /// below it, and librdkafka's figure stands from then on. While it counts, a
 /// commit above the end leaves the lag unknown.
 fn fill_lag(
@@ -1895,7 +1895,7 @@ fn fill_lag(
         if let Some(lane) = lanes.get(pid)
             && let Some(at) = lane.committed
             && at >= 0
-            && !lane.started_below.load(Ordering::Relaxed)
+            && !lane.read_below.load(Ordering::Relaxed)
         {
             let basis = p.committed_offset.max(at);
             p.consumer_lag = if basis <= end { end - basis } else { -1 };
@@ -4700,9 +4700,9 @@ mod tests {
             assert!(logged[0].contains("first=0"), "{}", logged[0]);
             assert!(
                 source.members[0].watermarks[&0]
-                    .started_below
+                    .read_below
                     .load(Ordering::Relaxed),
-                "the lane records that it started below its commit"
+                "the lane records that it read below its commit"
             );
         }
 
@@ -4723,9 +4723,33 @@ mod tests {
             );
             assert!(
                 !source.members[0].watermarks[&0]
-                    .started_below
+                    .read_below
                     .load(Ordering::Relaxed),
-                "a lane that starts at its commit did not start below it"
+                "a lane that starts at its commit did not read below it"
+            );
+        }
+
+        /// A lane that started at its commit and is later moved below it, as
+        /// librdkafka does when it detects a truncation, records that it read
+        /// below its commit.
+        #[test]
+        fn a_later_batch_below_the_commit_is_recorded() {
+            let cluster = mock_holding(3);
+            commit_positions(&cluster, 1);
+            let (mut source, mut lanes) = assigned_on(&cluster, "earliest");
+            assert_eq!(first_offset(&mut source, &mut lanes[0]), 1);
+            source.members[0]
+                .consumer
+                .seek("t", 0, rdkafka::Offset::Offset(0), HANG)
+                .expect("seek below the commit");
+            spate_test::wait_until(HANG, "a batch from offset 0", || {
+                first_offset(&mut source, &mut lanes[0]) == 0
+            });
+            assert!(
+                source.members[0].watermarks[&0]
+                    .read_below
+                    .load(Ordering::Relaxed),
+                "the lane records a batch below its commit after the first"
             );
         }
 
@@ -8304,11 +8328,11 @@ mod tests {
             }
         }
 
-        /// Partition 0's lane, started at commit `at`, and whether its first
-        /// batch started below it.
-        fn lane(at: Option<i64>, started_below: bool) -> FastMap<i32, Arc<Shared>> {
+        /// Partition 0's lane, started at commit `at`, and whether a batch of
+        /// it started below that commit.
+        fn lane(at: Option<i64>, read_below: bool) -> FastMap<i32, Arc<Shared>> {
             let shared = Shared::new(at, -1);
-            shared.started_below.store(started_below, Ordering::Relaxed);
+            shared.read_below.store(read_below, Ordering::Relaxed);
             FastMap::from_iter([(0, Arc::new(shared))])
         }
 
@@ -8369,7 +8393,7 @@ mod tests {
         /// Once the lane read below its assignment commit, from the log start,
         /// a reset or a truncation, librdkafka's figure stands.
         #[test]
-        fn a_lane_that_started_below_its_commit_keeps_librdkafka_figure() {
+        fn a_lane_that_read_below_its_commit_keeps_librdkafka_figure() {
             assert_eq!(
                 filled(snapshot(4, 6, 10, 10), &lane(Some(8), true), true),
                 4

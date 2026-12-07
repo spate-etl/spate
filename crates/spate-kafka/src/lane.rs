@@ -86,10 +86,10 @@ pub(crate) struct Shared {
     /// The committed offset the assignment started at, where the group had
     /// one.
     pub(crate) committed: Option<i64>,
-    /// The lane's first batch started below `committed`: the partition was
-    /// read from an earlier offset, such as the log start, a reset or a
+    /// A batch of the lane started below `committed`: the partition was read
+    /// from an earlier offset, such as the log start, a reset or a
     /// truncation.
-    pub(crate) started_below: AtomicBool,
+    pub(crate) read_below: AtomicBool,
     /// Polls of the partition's queue. A poll frees the fetch responses held
     /// for the transaction markers ahead of its first record, so the source
     /// counts a pause only across a stretch with no poll.
@@ -108,7 +108,7 @@ impl Shared {
             watermark: AtomicI64::new(i64::MIN),
             epochs: Mutex::new(epochs),
             committed,
-            started_below: AtomicBool::new(false),
+            read_below: AtomicBool::new(false),
             polls: AtomicU64::new(0),
         }
     }
@@ -268,17 +268,15 @@ impl KafkaLane {
         self.shared.note(&mut self.noted, offset, epoch);
     }
 
-    /// Record and log once per assignment when the first batch starts below
-    /// the committed offset the assignment started at.
-    fn check_first(&mut self, first: i64) {
-        if std::mem::replace(&mut self.first_checked, true) {
-            return;
-        }
+    /// Record a batch that starts below the committed offset the assignment
+    /// started at, and log it when it is the assignment's first batch.
+    fn check_below(&mut self, first: i64) {
+        let first_batch = !std::mem::replace(&mut self.first_checked, true);
         if let Some(committed) = self.shared.committed
             && first < committed
         {
-            self.shared.started_below.store(true, Ordering::Relaxed);
-            if let Some(elem) = self.position.elements().first() {
+            self.shared.read_below.store(true, Ordering::Relaxed);
+            if first_batch && let Some(elem) = self.position.elements().first() {
                 log_first_below(elem.topic(), elem.partition(), committed, first);
             }
         }
@@ -428,7 +426,7 @@ impl SourceLane for KafkaLane {
         let (last_offset, epoch) = (last.offset(), message_epoch(last));
         let first = self.held[0].msg.offset();
         self.note_epoch(last_offset, epoch);
-        self.check_first(first);
+        self.check_below(first);
         self.covered_to = Some(last_offset.saturating_add(1));
         self.saw_error = false;
         Ok(Some(self.issue_batch(last_offset)))

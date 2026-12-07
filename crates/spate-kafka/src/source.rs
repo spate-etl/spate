@@ -244,9 +244,8 @@ struct Member {
     revoke_arrived: bool,
     saw_first_assignment: bool,
     phase: Phase,
-    /// Committed offset per held partition, read before its assignment.
-    /// Stands in for librdkafka's committed position in the lag statistic,
-    /// which the lookup does not update.
+    /// Committed offset per held partition, read before its assignment, for
+    /// the partition's [`Shared`].
     committed_at_assign: FastMap<i32, i64>,
     /// The latest watermark stored for each partition and the epochs its lane
     /// read, shared with its lane.
@@ -1486,10 +1485,10 @@ impl KafkaSource {
             else {
                 continue;
             };
-            fill_unknown_lag(
+            fill_lag(
                 &mut stats,
                 &self.config.topic,
-                &member.committed_at_assign,
+                &member.watermarks,
                 reads_committed,
             );
             // Each consumer's snapshot carries every partition of the topic;
@@ -1867,14 +1866,21 @@ fn retry_error(doing: &str, e: &KafkaError) -> SourceError {
     SourceError::retryable(doing).with_source(e.clone())
 }
 
-/// Fill `consumer_lag` for a partition librdkafka reports as unknown, from
-/// the committed offset read before its assignment, when that offset lies in
-/// `0..=end`. librdkafka's own figure takes over once it has one, after this
-/// member's first commit.
-fn fill_unknown_lag(
+/// Measure `consumer_lag` for each partition with a lane from the later of
+/// librdkafka's committed offset and the one its assignment started at.
+///
+/// librdkafka resets its committed position only for a partition assigned at
+/// its stored offset, and the source assigns concrete offsets. A partition
+/// back on a consumer that committed it during an earlier assignment
+/// therefore keeps that old commit until the consumer commits it again.
+///
+/// The assignment's commit stops counting once a batch of the lane starts
+/// below it, and librdkafka's figure stands from then on. While it counts, a
+/// commit above the end leaves the lag unknown.
+fn fill_lag(
     stats: &mut Statistics,
     topic: &str,
-    committed: &FastMap<i32, i64>,
+    lanes: &FastMap<i32, Arc<Shared>>,
     reads_committed: bool,
 ) {
     let Some(topic) = stats.topics.get_mut(topic) else {
@@ -1886,11 +1892,13 @@ fn fill_unknown_lag(
         } else {
             p.hi_offset
         };
-        if p.consumer_lag < 0
-            && let Some(&committed) = committed.get(pid)
-            && (0..=end).contains(&committed)
+        if let Some(lane) = lanes.get(pid)
+            && let Some(at) = lane.committed
+            && at >= 0
+            && !lane.read_below.load(Ordering::Relaxed)
         {
-            p.consumer_lag = end - committed;
+            let basis = p.committed_offset.max(at);
+            p.consumer_lag = if basis <= end { end - basis } else { -1 };
         }
     }
 }
@@ -4671,7 +4679,8 @@ mod tests {
         }
 
         /// A first batch below the committed offset the assignment started at
-        /// is logged once, naming the partition and both offsets.
+        /// is logged, naming the partition and both offsets, and recorded for
+        /// the lag. A second batch below it logs nothing more.
         #[test]
         fn a_first_batch_below_the_commit_is_logged() {
             let cluster = mock_holding(3);
@@ -4679,6 +4688,7 @@ mod tests {
             let (mut source, mut lanes) = assigned_on(&cluster, "earliest");
             let lines = spate_test::capture_logs(tracing::Level::INFO, || {
                 assert_eq!(first_offset(&mut source, &mut lanes[0]), 0);
+                assert_eq!(first_offset(&mut source, &mut lanes[0]), 1);
             });
             let logged: Vec<&String> = lines
                 .iter()
@@ -4689,9 +4699,15 @@ mod tests {
             assert!(logged[0].contains("partition=0"), "{}", logged[0]);
             assert!(logged[0].contains("committed=100"), "{}", logged[0]);
             assert!(logged[0].contains("first=0"), "{}", logged[0]);
+            assert!(
+                source.members[0].watermarks[&0]
+                    .read_below
+                    .load(Ordering::Relaxed),
+                "the lane records that it read below its commit"
+            );
         }
 
-        /// A first batch at the committed offset logs nothing.
+        /// A first batch at the committed offset logs and records nothing.
         #[test]
         fn a_first_batch_at_the_commit_is_not_logged() {
             let cluster = mock_holding(3);
@@ -4705,6 +4721,36 @@ mod tests {
                     .iter()
                     .any(|l| l.contains("first record is below its committed offset")),
                 "{lines:#?}"
+            );
+            assert!(
+                !source.members[0].watermarks[&0]
+                    .read_below
+                    .load(Ordering::Relaxed),
+                "a lane that starts at its commit did not read below it"
+            );
+        }
+
+        /// A lane that started at its commit and is later moved below it, as
+        /// librdkafka does when it detects a truncation, records that it read
+        /// below its commit.
+        #[test]
+        fn a_later_batch_below_the_commit_is_recorded() {
+            let cluster = mock_holding(3);
+            commit_positions(&cluster, 1);
+            let (mut source, mut lanes) = assigned_on(&cluster, "earliest");
+            assert_eq!(first_offset(&mut source, &mut lanes[0]), 1);
+            source.members[0]
+                .consumer
+                .seek("t", 0, rdkafka::Offset::Offset(0), HANG)
+                .expect("seek below the commit");
+            spate_test::wait_until(HANG, "a batch from offset 0", || {
+                first_offset(&mut source, &mut lanes[0]) == 0
+            });
+            assert!(
+                source.members[0].watermarks[&0]
+                    .read_below
+                    .load(Ordering::Relaxed),
+                "the lane records a batch below its commit after the first"
             );
         }
 
@@ -5514,6 +5560,48 @@ mod tests {
                 );
                 assert!(rendered.contains(&series), "owner {owner}:\n{rendered}");
             }
+        }
+
+        /// A partition back on a consumer that committed it during an earlier
+        /// assignment: librdkafka still measures from that old commit, while
+        /// the group has since committed the partition to its end.
+        /// Regression for #1774.
+        #[test]
+        fn lag_on_a_returned_partition_is_measured_from_its_assignment_commit() {
+            let component = spate_test::unique_name("source");
+            let rendered = spate_test::render_metrics(|| {
+                let mut source = opened_consumers(test_config(), &[&[(0, 0)]]);
+                source.metrics = Some(Arc::new(SourceMetrics::new(
+                    &spate_core::metrics::ComponentLabels::new(
+                        "orders",
+                        component.clone(),
+                        "kafka",
+                    ),
+                )));
+                source.members[0]
+                    .watermarks
+                    .insert(0, Arc::new(Shared::new(Some(10_000), -1)));
+                let mut snapshot = parked(&[0]);
+                for p in snapshot
+                    .topics
+                    .get_mut("orders")
+                    .unwrap()
+                    .partitions
+                    .values_mut()
+                {
+                    p.committed_offset = 5_000;
+                    p.hi_offset = 10_000;
+                    p.ls_offset = 10_000;
+                    p.consumer_lag = 5_000;
+                }
+                *source.members[0].consumer.context().stats.lock().unwrap() =
+                    Some(Box::new(snapshot));
+                source.publish_stats().expect("no partition is misplaced");
+            });
+            let series = format!(
+                r#"spate_source_lag_records{{pipeline="orders",component="{component}",component_type="kafka",partition="0"}} 0"#
+            );
+            assert!(rendered.contains(&series), "{rendered}");
         }
 
         /// A partition that moved from one consumer to another is released
@@ -8210,11 +8298,20 @@ mod tests {
             assert_eq!(start_offset(Ok(()), Offset::Offset(3), Offset::End), None);
         }
 
+        /// librdkafka's figure for a committed position it does not know.
+        const UNKNOWN: i64 = -1001;
+
         /// One partition of `orders` with the given statistics offsets.
-        fn snapshot(consumer_lag: i64, hi_offset: i64, ls_offset: i64) -> Statistics {
+        fn snapshot(
+            consumer_lag: i64,
+            committed_offset: i64,
+            hi_offset: i64,
+            ls_offset: i64,
+        ) -> Statistics {
             let partition = Partition {
                 partition: 0,
                 consumer_lag,
+                committed_offset,
                 hi_offset,
                 ls_offset,
                 ..Default::default()
@@ -8232,27 +8329,80 @@ mod tests {
             }
         }
 
-        fn filled(mut stats: Statistics, committed: &[(i32, i64)], reads_committed: bool) -> i64 {
-            fill_unknown_lag(
-                &mut stats,
-                "orders",
-                &committed.iter().copied().collect(),
-                reads_committed,
-            );
+        /// Partition 0's lane, started at commit `at`, and whether a batch of
+        /// it started below that commit.
+        fn lane(at: Option<i64>, read_below: bool) -> FastMap<i32, Arc<Shared>> {
+            let shared = Shared::new(at, -1);
+            shared.read_below.store(read_below, Ordering::Relaxed);
+            FastMap::from_iter([(0, Arc::new(shared))])
+        }
+
+        fn filled(
+            mut stats: Statistics,
+            lanes: &FastMap<i32, Arc<Shared>>,
+            reads_committed: bool,
+        ) -> i64 {
+            fill_lag(&mut stats, "orders", lanes, reads_committed);
             stats.topics["orders"].partitions[&0].consumer_lag
         }
 
         #[test]
-        fn unknown_lag_is_measured_from_the_committed_offset() {
-            assert_eq!(filled(snapshot(-1, 10, 8), &[(0, 3)], true), 5);
-            assert_eq!(filled(snapshot(-1, 10, 8), &[(0, 3)], false), 7);
-            assert_eq!(filled(snapshot(-1, 10, 10), &[(0, 0)], true), 10);
-            assert_eq!(filled(snapshot(-1, 10, 10), &[(0, 10)], true), 0);
+        fn unknown_lag_is_measured_from_the_assignment_commit() {
+            let at = |c| lane(Some(c), false);
+            assert_eq!(filled(snapshot(-1, UNKNOWN, 10, 8), &at(3), true), 5);
+            assert_eq!(filled(snapshot(-1, UNKNOWN, 10, 8), &at(3), false), 7);
+            assert_eq!(filled(snapshot(-1, UNKNOWN, 10, 10), &at(0), true), 10);
+            assert_eq!(filled(snapshot(-1, UNKNOWN, 10, 10), &at(10), true), 0);
         }
 
         #[test]
-        fn a_known_lag_is_left_alone() {
-            assert_eq!(filled(snapshot(2, 10, 10), &[(0, 3)], true), 2);
+        fn a_later_librdkafka_commit_keeps_its_figure() {
+            assert_eq!(
+                filled(snapshot(2, 8, 10, 10), &lane(Some(3), false), true),
+                2
+            );
+        }
+
+        /// librdkafka's committed position from this consumer's earlier
+        /// assignment of the partition is measured past. Regression for #1774.
+        #[test]
+        fn an_earlier_librdkafka_commit_is_measured_past() {
+            assert_eq!(
+                filled(snapshot(7, 3, 10, 10), &lane(Some(6), false), true),
+                4
+            );
+        }
+
+        /// An end below the assignment commit, such as an end librdkafka kept
+        /// from an earlier assignment, leaves the lag unknown.
+        #[test]
+        fn an_assignment_commit_above_the_end_leaves_the_lag_unknown() {
+            assert_eq!(
+                filled(snapshot(5, 0, 5, 5), &lane(Some(10), false), true),
+                -1
+            );
+        }
+
+        #[test]
+        fn a_librdkafka_commit_above_the_end_leaves_the_lag_unknown() {
+            assert_eq!(
+                filled(snapshot(-1, 12, 10, 10), &lane(Some(3), false), true),
+                -1
+            );
+        }
+
+        /// Once the lane read below its assignment commit, from the log start,
+        /// a reset or a truncation, librdkafka's figure stands.
+        #[test]
+        fn a_lane_that_read_below_its_commit_keeps_librdkafka_figure() {
+            assert_eq!(
+                filled(snapshot(4, 6, 10, 10), &lane(Some(8), true), true),
+                4
+            );
+            assert_eq!(
+                filled(snapshot(-1, UNKNOWN, 10, 10), &lane(Some(8), true), true),
+                -1
+            );
         }
 
         /// Pins that a negative committed offset leaves the lag unknown, and
@@ -8260,16 +8410,26 @@ mod tests {
         #[test]
         fn a_negative_committed_offset_leaves_the_lag_unknown() {
             assert_eq!(
-                filled(snapshot(-1, i64::MAX, i64::MAX), &[(0, -500)], false),
+                filled(
+                    snapshot(-1, UNKNOWN, i64::MAX, i64::MAX),
+                    &lane(Some(-500), false),
+                    false
+                ),
                 -1
             );
         }
 
-        /// No committed offset, or no end offset yet, leaves the lag unknown.
+        /// No lane, no assignment commit, or no end offset yet, leaves the
+        /// lag unknown.
         #[test]
         fn nothing_to_measure_from_stays_unknown() {
-            assert_eq!(filled(snapshot(-1, 10, 10), &[], true), -1);
-            assert_eq!(filled(snapshot(-1, -1, -1), &[(0, 3)], true), -1);
+            let unknown = || snapshot(-1, UNKNOWN, 10, 10);
+            assert_eq!(filled(unknown(), &FastMap::default(), true), -1);
+            assert_eq!(filled(unknown(), &lane(None, false), true), -1);
+            assert_eq!(
+                filled(snapshot(-1, UNKNOWN, -1, -1), &lane(Some(3), false), true),
+                -1
+            );
         }
     }
 

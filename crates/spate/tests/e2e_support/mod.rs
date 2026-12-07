@@ -702,13 +702,6 @@ sink:
     }
 }
 
-/// Whether a drained check reads the lag gauge.
-#[derive(Clone, Copy)]
-enum Lag {
-    Read,
-    Ignored,
-}
-
 pub struct RunningPipeline {
     pub shutdown: ShutdownHandle,
     pub run: PipelineRun,
@@ -750,16 +743,6 @@ impl RunningPipeline {
     ///
     /// Panics when that state does not arrive under a generous deadline.
     pub fn assert_drained(&self, h: &Harness, expected: u64) {
-        self.wait_drained(h, expected, Lag::Read);
-    }
-
-    /// [`Self::assert_drained`] with no lag reading, for a scenario whose faults
-    /// leave the gauge above zero on a committed partition (#1774).
-    pub fn assert_drained_ignoring_lag(&self, h: &Harness, expected: u64) {
-        self.wait_drained(h, expected, Lag::Ignored);
-    }
-
-    fn wait_drained(&self, h: &Harness, expected: u64, lag: Lag) {
         let probe = probe_consumer(&h.brokers, &self.group);
         let mut seen = String::new();
         wait_until(Duration::from_secs(180), "the run to drain", || {
@@ -773,10 +756,7 @@ impl RunningPipeline {
             if rows != expected {
                 return false;
             }
-            let lags = match lag {
-                Lag::Read => self.lags(),
-                Lag::Ignored => Vec::new(),
-            };
+            let lags = self.lags();
             // A read fails while a broker restart moves the group coordinator
             // or a leader, so a failed read is not drained yet.
             let committed = read_committed(&probe, &self.topic, self.partitions, PROBE_TIMEOUT);

@@ -322,6 +322,11 @@ A few readings differ:
   figure until the next record or marker.
 - After a poll error, the source does not pass a marker until it delivers
   another record.
+- A group's committed offset can be above a partition's end when the partition
+  is assigned. The consumer then reads the partition from an earlier offset,
+  and lag follows the backlog again once it commits a record from there.
+  Until then the figure for that partition can hold its last value, or be
+  measured from an older commit.
 - A fetch answered out of range can take a partition back. If that happens
   within one `checkpoint.interval` of passing a marker, or while a commit is
   being retried, the source does not pass a later marker until it delivers

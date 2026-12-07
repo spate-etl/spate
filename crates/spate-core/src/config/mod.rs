@@ -2188,6 +2188,45 @@ sinks:
         );
     }
 
+    /// `store` beside a kind key is a store name, so a section whose one key
+    /// is a kind named `store` names no backend, on every section that takes
+    /// a store. The source refuses two kinds and a store given as a map.
+    #[test]
+    fn a_kind_named_store_alone_names_no_backend() {
+        let load = |sections: &str| {
+            PipelineConfig::from_str(&format!("pipeline: {{ name: demo }}\n{sections}"))
+                .map_err(|e| e.to_string())
+        };
+        for (sections, role) in [
+            ("source: { store: {} }\nsink: { memory: {} }\n", "`source:`"),
+            (
+                "source: { memory: {} }\nsink: { store: {} }\n",
+                "a sink section",
+            ),
+            (
+                "source: { memory: {} }\nsink: { memory: {} }\nfeed: { store: {} }\n",
+                "`feed:`",
+            ),
+        ] {
+            let err = load(sections).unwrap_err();
+            assert!(err.contains(&format!("{role} names no backend")), "{err}");
+        }
+
+        let err = load("source: { kafka: {}, memory: {} }\nsink: { memory: {} }\n").unwrap_err();
+        assert!(
+            err.contains(
+                "`source:` must name exactly one backend beside `store`; found `kafka`, `memory`"
+            ),
+            "{err}"
+        );
+        let err = load("source: { store: { kafka: {} }, memory: {} }\nsink: { memory: {} }\n")
+            .unwrap_err();
+        assert!(
+            err.contains("store: invalid type: map, expected a string"),
+            "{err}"
+        );
+    }
+
     /// A `store:` naming no declared store fails at that section's `store`
     /// key, listing the declared stores, on every section that takes one.
     #[test]

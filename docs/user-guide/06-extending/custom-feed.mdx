@@ -52,8 +52,9 @@ backends show the two common cases:
   ([`spate-core/src/feed/memory.rs`](repo:crates/spate-core/src/feed/memory.rs)).
 
 `DirFeed` reads none of `units_held`, `location` and `settling_window`, which
-the source reads, so it refuses none of them and keeps the default
-`check_section`.
+the source reads, so it refuses none of them. It reads a local directory and
+connects to nothing, so its `check_section` refuses a `store` with
+`ComponentConfig::refuse_store`.
 
 ## Hand the backend to the code that uses it
 

@@ -161,8 +161,9 @@ sink:
   db: { ... }       # what this sink writes
 ```
 
-A connector that takes a store reads it with `ComponentConfig::store_of`,
-which refuses a store of another kind. Several sections may name one store.
+A connector that takes a store says so on its page, with the kind it reads.
+It reads the store with `ComponentConfig::store_of`, which refuses a store of
+another kind. Several sections may name one store.
 Code that reads a store from a place the framework does not read, such as a
 lookup table's source, claims it with `Pipeline::claim_store`.
 

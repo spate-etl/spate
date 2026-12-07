@@ -136,7 +136,7 @@ every sink, whatever the component:
 | `queue` | The chunk queue in front of each shard worker | [Shard queue](#queue) |
 | `chunk` | How the chain terminal seals chunks for the workers | [Chunk handoff](#chunk) |
 | `batch`, `inflight`, `retry`, `breaker` | The sink's worker pool | [Sink pool](#sink-pool) |
-| `store` | The connection the sink's component reads | [`stores:`](#stores) |
+| `store` | The store a sink that reads one connects with | [`stores:`](#stores) |
 
 ```yaml
 sinks:
@@ -360,7 +360,7 @@ The block is rendered from
 | `units_held` | integer | `none` | How many units the source holds and reads at once. A source that reads one unit in parts can count each part in progress against it, and its page says so. Unset, the source's own default applies, and its page states the figure. At least 1. |
 | `attempt_cap` | integer | `10` | The delivery on which the in-process feed moves a failed unit to its dead-letter list, and the [Kafka feed](../04-connectors/feeds/kafka/README.mdx) moves it to its dead-letter destination. That feed also moves a unit whose recorded deliveries have reached the cap, without delivering it again. A backend that cannot honor the key refuses it. A source that re-enqueues units caps their re-enqueues at it, and its page says so. At least 1. |
 | `location` | string | `none` | A [job location](glossary.mdx#job-location), an object-store prefix, for a source that reads one. A job on a durable feed that names one is bounded, and one that names none is continuous. That source's page says what the prefix holds. The in-process feed refuses it. |
-| `store` | string | `none` | The name of the [store](#stores) the backend connects with. The in-process feed refuses it. |
+| `store` | string | `none` | The name of the [store](#stores) a backend that reads one connects with. Its page says which kind. The in-process feed refuses it. |
 | `settling_window` | duration | `5m` | The [settling window](glossary.mdx#settling-window) of a bounded job: how long a worker waits for its lister's job fingerprint at startup, and how long the feed must read empty between two reads of the lister's end marker before the job [ends](../02-concepts/09-work-feed.mdx#how-a-bounded-job-ends). From `20s` to `1day`; a backend whose counts settle more slowly refuses a shorter one, and its page says so. Refused on the in-process feed, which ends a job with no window, and by a source on a durable feed with no `location`. |
 
 The runtime builds the in-process feed itself from `memory`. Any other backend

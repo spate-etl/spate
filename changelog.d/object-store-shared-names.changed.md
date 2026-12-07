@@ -1,4 +1,4 @@
-**Breaking:** **The types every object-storage source shares take neutral names and are exported from the crate root** (`spate-object-store`)
+**Breaking:** **The types every object-storage source shares take neutral names and are exported from the crate root** (`spate-object-store`, `spate`)
 
 `S3SourceConfig` is renamed `ObjectSourceConfig`, `S3Lane` is renamed `ObjectLane`, `S3Batch` is renamed `ObjectBatch` and `Compression` is renamed `ObjectCompression`. Their fields, variants and methods are unchanged. They are exported from the crate root, `spate_object_store::`, which the `spate` facade re-exports as `spate::object_store`. `SplitDescriptor`, `DescriptorObject`, `SplitRange`, `SplitError`, `DESCRIPTOR_VERSION` and `MAX_UNIT_MEMBERS` keep their names and move there too. In previous versions all of these were exported from `spate::s3`. `S3Source`, `split_id_for` and `split_id_for_range` stay in `spate::s3`.
 

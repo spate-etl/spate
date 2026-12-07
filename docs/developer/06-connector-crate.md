@@ -89,6 +89,9 @@ The connector also exports the items of a crate that exists only to serve it, as
 Hidden items, such as the client builder at spate-object-store's root, are not exported: no user names them.
 
 Keep the crate's modules private, so each type has one path.
+The facade is the exception for a crate with a module per backend.
+It re-exports that crate whole, so `S3Source` is reachable at `spate::object_store::s3` as well as at `spate::s3`.
+Name a backend's role through its module at the facade root, such as `spate::s3::S3Source`.
 A module a user names in an attribute stays public, as `spate_clickhouse::serde` does for `#[serde(with = "spate_clickhouse::serde::ipv4")]`.
 A `#[doc(hidden)]` module that serves tests or benches, such as `testing`, is not part of this surface.
 

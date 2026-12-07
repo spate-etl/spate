@@ -1,39 +1,4 @@
-//! Streaming CSV and TSV record framing.
-//!
-//! [`CsvFramer`] and [`TsvFramer`] cut a byte stream, such as an object an
-//! object source streams, into records, so the source can hand the
-//! deserializer one record per payload. Build one from the section's builder,
-//! so the framer and the deserializer read the same settings:
-//!
-//! ```
-//! use spate_csv::{CsvDeserializerBuilder, CsvDeserializerConfig};
-//!
-//! let builder = CsvDeserializerBuilder::new(CsvDeserializerConfig::default())?;
-//! let max_record_bytes = 64 << 20;
-//! let factory = move || {
-//!     Box::new(builder.framer(max_record_bytes)) as Box<dyn spate_core::framing::RecordFramer>
-//! };
-//! # let _ = factory();
-//! # Ok::<(), spate_core::config::ConfigError>(())
-//! ```
-//!
-//! Framing rules (pinned: changing one changes record indexes, which breaks
-//! resume for a source that checkpoints by index):
-//!
-//! - A line feed ends a record unless it sits inside a quoted CSV field with
-//!   `quoted_newlines: true`, or follows a TSV backslash with
-//!   `escaped_newlines: true`. A quote opens a quoted field only as the
-//!   field's first byte.
-//! - A UTF-8 byte-order mark at the start of any record is skipped.
-//! - A record with no bytes before its line ending, after a byte-order mark,
-//!   is blank: it is skipped and takes no index.
-//! - With `header: true` the first record is the header. It takes no index,
-//!   and when `columns` is set it must match them.
-//! - An unterminated final record is a record.
-//! - Each record keeps its line ending, which the deserializer reads as the
-//!   record's own.
-//! - A record is at most `max_record_bytes` bytes, not counting its line
-//!   feed or the CR before it.
+//! Streaming CSV and TSV record framing: [`CsvFramer`] and [`TsvFramer`].
 
 use crate::config::Dialect;
 use crate::field;
@@ -177,13 +142,47 @@ impl Framer {
 
 /// CSV record framing as a streaming [`RecordFramer`], built with
 /// [`CsvDeserializerBuilder::framer`](crate::CsvDeserializerBuilder::framer).
-/// The [module documentation](self) states its rules.
+///
+/// [`CsvFramer`] and [`TsvFramer`] cut a byte stream, such as an object an
+/// object source streams, into records, so the source can hand the
+/// deserializer one record per payload. Build one from the section's builder,
+/// so the framer and the deserializer read the same settings:
+///
+/// ```
+/// use spate_csv::{CsvDeserializerBuilder, CsvDeserializerConfig};
+///
+/// let builder = CsvDeserializerBuilder::new(CsvDeserializerConfig::default())?;
+/// let max_record_bytes = 64 << 20;
+/// let factory = move || {
+///     Box::new(builder.framer(max_record_bytes)) as Box<dyn spate_core::framing::RecordFramer>
+/// };
+/// # let _ = factory();
+/// # Ok::<(), spate_core::config::ConfigError>(())
+/// ```
+///
+/// Framing rules (pinned: changing one changes record indexes, which breaks
+/// resume for a source that checkpoints by index):
+///
+/// - A line feed ends a record unless it sits inside a quoted CSV field with
+///   `quoted_newlines: true`, or follows a TSV backslash with
+///   `escaped_newlines: true`. A quote opens a quoted field only as the
+///   field's first byte.
+/// - A UTF-8 byte-order mark at the start of any record is skipped.
+/// - A record with no bytes before its line ending, after a byte-order mark,
+///   is blank: it is skipped and takes no index.
+/// - With `header: true` the first record is the header. It takes no index,
+///   and when `columns` is set it must match them.
+/// - An unterminated final record is a record.
+/// - Each record keeps its line ending, which the deserializer reads as the
+///   record's own.
+/// - A record is at most `max_record_bytes` bytes, not counting its line
+///   feed or the CR before it.
 #[derive(Debug)]
 pub struct CsvFramer(pub(crate) Framer);
 
 /// TSV record framing as a streaming [`RecordFramer`], built with
 /// [`TsvDeserializerBuilder::framer`](crate::TsvDeserializerBuilder::framer).
-/// The [module documentation](self) states its rules.
+/// It follows the framing rules on [`CsvFramer`].
 #[derive(Debug)]
 pub struct TsvFramer(pub(crate) Framer);
 

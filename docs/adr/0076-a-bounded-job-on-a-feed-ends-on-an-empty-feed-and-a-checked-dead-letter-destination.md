@@ -146,7 +146,7 @@ source's end, with `a_worker_waits_out_a_marker_older_than_its_start`,
 `exactly_one_dead_letter_ends_the_job_stalled`,
 `a_solo_bounded_job_ends_with_no_settling_window` and
 `a_continuous_job_does_not_end_on_an_empty_feed`, is tested in
-`crates/spate-s3/tests/job_end.rs`.
+`crates/spate-object-store/tests/job_end.rs`.
 `crates/spate-sqs/tests/feed_sqs.rs`: `a_bounded_job_waits_for_the_end_marker`,
 `a_dead_lettered_unit_ends_the_job_stalled` and
 `an_idle_worker_reads_a_unit_redelivered_after_its_owner_dies`.

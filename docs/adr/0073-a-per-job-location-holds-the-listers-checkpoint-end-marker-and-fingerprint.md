@@ -108,18 +108,18 @@ window, so a marker from an earlier run waits one window like any other.
 
 ### Confirmation
 
-`crates/spate-s3/tests/lister.rs`:
+`crates/spate-object-store/tests/lister.rs`:
 `a_worker_with_another_fingerprint_refuses_to_start`,
 `a_worker_exits_when_no_fingerprint_appears_within_a_settling_window`,
 `a_lister_with_another_fingerprint_refuses_to_start` and
 `a_lister_run_deletes_an_earlier_marker_before_its_first_publish`.
-`crates/spate-s3/src/location.rs`:
+`crates/spate-object-store/src/source/location.rs`:
 `the_feed_fingerprint_changes_with_each_field` and
 `a_location_at_or_under_the_source_prefix_is_refused`.
 `crates/spate-core/src/pipeline/tests.rs`:
 `a_memory_feed_with_a_location_is_refused`. The one-lister rule has no check
 beyond the conditional create.
-`crates/spate-s3/tests/lister.rs`'s
+`crates/spate-object-store/tests/lister.rs`'s
 `a_second_conditional_create_at_the_location_ends_as_the_store_answers` checks
 the conditional create on RustFS, Ceph RGW and Garage in the Docker job, and
 `a_lister_with_another_fingerprint_is_refused_by_its_read_on_the_store` checks

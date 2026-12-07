@@ -1,4 +1,4 @@
-**Breaking:** **Core setters are named `with_*`** (`spate-core`, `spate-s3`)
+**Breaking:** **Core setters are named `with_*`** (`spate-core`, `spate-object-store`)
 
 Each rename keeps what the method does:
 

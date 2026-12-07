@@ -14,11 +14,11 @@ description: "An S3 lane reads its next GET window while it hands on the current
 The S3 source reads an ETag-pinned object as bounded GET windows of
 `prefetch_bytes`, drains each window into memory, and hands it to the lane in
 `chunk_bytes` chunks through a channel four messages deep
-(`crates/spate-s3/src/fetch.rs`, `LANE_HANDOFF_CHUNKS` in
-`crates/spate-s3/src/lane_ctx.rs`). The fetcher started the next window's GET
-only once the current window's last chunk was accepted. The lane then had at
-most four chunks left to decode while that GET ran: 2 MiB at the default
-`chunk_bytes` of 512 KiB. At a member boundary of a packed unit
+(`crates/spate-object-store/src/source/fetch.rs`, `LANE_HANDOFF_CHUNKS` in
+`crates/spate-object-store/src/source/lane_ctx.rs`). The fetcher started the
+next window's GET only once the current window's last chunk was accepted. The
+lane then had at most four chunks left to decode while that GET ran: 2 MiB at
+the default `chunk_bytes` of 512 KiB. At a member boundary of a packed unit
 ([ADR-0085](0085-the-lister-packs-small-objects-into-shared-work-units.md)),
 `ObjectEnd` and `ObjectStart` took two of the four slots. A GET slower than
 decoding that queue left the lane's pipeline thread idle, so throughput
@@ -80,14 +80,14 @@ without fixing the boundary case.
 
 ### Confirmation
 
-`crates/spate-s3/src/fetch.rs`:
+`crates/spate-object-store/src/source/fetch.rs`:
 `a_blocked_lane_holds_two_windows_and_fetches_no_further`,
 `the_next_members_get_starts_while_the_last_window_is_queued`,
 `a_lane_holds_at_most_three_windows`,
 `a_failed_read_ahead_reaches_the_lane_after_the_earlier_window`,
 `a_member_without_an_etag_is_not_read_ahead` and
 `a_unit_streams_its_members_in_order_under_any_windows`.
-`crates/spate-s3/tests/request_shape.rs`:
+`crates/spate-object-store/tests/request_shape.rs`:
 `concurrent_reads_reach_the_in_flight_budget` pins one GET in flight per lane.
 
 ## Evidence

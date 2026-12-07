@@ -21,7 +21,7 @@
 //!
 //! Those three frame a payload already resident in memory (a Kafka message).
 //! For a **streaming** source that delivers an object in chunks (an
-//! `spate-s3` object, an HTTP body) the connector also owns the byte-stream
+//! S3 object, an HTTP body) the connector also owns the byte-stream
 //! framer: [`JsonLinesFramer`] is a chunk-fed, bounded
 //! [`RecordFramer`](spate_core::framing::RecordFramer) the source runs to cut the
 //! stream into records, then hands each to the deserializer under `Single`.

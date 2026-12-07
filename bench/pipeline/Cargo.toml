@@ -23,7 +23,7 @@ spate-bench = { workspace = true }
 spate-clickhouse = { workspace = true, features = ["testing"] }
 spate-core = { workspace = true, features = ["testing"] }
 spate-json = { workspace = true }
-spate-s3 = { workspace = true, features = ["testing"] }
+spate-object-store = { workspace = true, features = ["s3", "source", "testing"] }
 spate-test = { workspace = true }
 spate-test-support = { workspace = true, features = ["events"] }
 tempfile = { workspace = true }

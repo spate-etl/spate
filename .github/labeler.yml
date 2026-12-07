@@ -28,10 +28,6 @@
   - changed-files:
       - any-glob-to-any-file: crates/spate-object-store/**
 
-"crate: spate-s3":
-  - changed-files:
-      - any-glob-to-any-file: crates/spate-s3/**
-
 "crate: spate-sqs":
   - changed-files:
       - any-glob-to-any-file: crates/spate-sqs/**

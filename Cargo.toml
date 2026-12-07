@@ -12,7 +12,6 @@ members = [
     "crates/spate-clickhouse-derive",
     "crates/spate-datagen",
     "crates/spate-object-store",
-    "crates/spate-s3",
     "crates/spate-sqs",
     "crates/spate-test",
     "test-support",
@@ -42,7 +41,6 @@ spate-clickhouse = { version = "=0.5.0", path = "crates/spate-clickhouse" }
 spate-clickhouse-derive = { version = "=0.5.0", path = "crates/spate-clickhouse-derive" }
 spate-datagen = { version = "=0.5.0", path = "crates/spate-datagen" }
 spate-object-store = { version = "=0.5.0", path = "crates/spate-object-store" }
-spate-s3 = { version = "=0.5.0", path = "crates/spate-s3" }
 spate-sqs = { version = "=0.5.0", path = "crates/spate-sqs" }
 spate-test = { version = "=0.5.0", path = "crates/spate-test" }
 # Versionless: cargo strips a versionless path dev-dependency at package time,
@@ -96,7 +94,7 @@ memchr = "2.7.2"
 # x86_64 needs.
 simdutf8 = "0.1.5"
 twox-hash = { version = "2.1.4", default-features = false, features = ["xxhash64"] }
-# Split identity in spate-s3. Ids are persisted and a collision drops work
+# Split identity in the S3 source. Ids are persisted and a collision drops work
 # silently, so this must resist adversarially-named keys.
 sha2 = "0.11"
 
@@ -154,7 +152,7 @@ rustls = { version = "0.23.45", default-features = false, features = ["aws_lc_rs
 url = "2.5.4"
 futures-util = { version = "0.3.31", default-features = false }
 base64 = "0.23.1"
-# spate-s3 inflates gzip objects through zlib-rs. Under `runtime_detection` it
+# The S3 source inflates gzip objects through zlib-rs. Under `runtime_detection` it
 # picks its x86_64 SIMD paths at run time; its aarch64 NEON code is compiled
 # in. 1.1.10 is the first release with `runtime_detection`.
 flate2 = { version = "1.1.10", default-features = false, features = ["zlib-rs", "runtime_detection"] }
@@ -165,7 +163,7 @@ miniz_oxide = "0.9.1"
 # clickhouse requires ^0.13, so its copy stays in the graph beside this one
 # through spate-clickhouse's dev-dependency. Tracked in #562. The floor is the first release whose streaming decoder
 # commits no output from a failed call. Default features are off for
-# spate-clickhouse's compressor, and spate-s3 names the ones its decoder takes.
+# spate-clickhouse's compressor, and the S3 source names the ones its decoder takes.
 zstd = { version = "0.14.3", default-features = false }
 # spate-avro's schema registry client; internal only (INV-6).
 reqwest = { version = "0.13.4", default-features = false }

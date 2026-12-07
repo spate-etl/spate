@@ -22,7 +22,7 @@ use spate_core::ops::chain_owned;
 use spate_core::pipeline::{ExitState, Pipeline, PipelineRuntime, RuntimeOptions, ShutdownHandle};
 use spate_core::sink::{KeyHashRouter, SealedBatch, ShardWriter, SinkParts, SinkPoolConfig};
 use spate_json::JsonLinesFramer;
-use spate_s3::{DescriptorObject, S3Source, SplitDescriptor};
+use spate_object_store::s3::{DescriptorObject, S3Source, SplitDescriptor};
 use spate_test::{BytesPassthrough, PipelineRun, TestEncoder};
 use std::fmt;
 use std::fs;

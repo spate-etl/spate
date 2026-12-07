@@ -7,7 +7,7 @@
 //! feed and writes its own `feed:` section; the worker wraps the feed in a
 //! [`RecordingFeed`] that sees every call the pipeline makes.
 //!
-//! This is a crate of its own because it depends on spate-s3 and spate-core.
+//! This is a crate of its own because it depends on spate-object-store and spate-core.
 //! In `spate-test-support`, every crate whose tests use that crate would
 //! depend on them.
 
@@ -23,7 +23,7 @@ use spate_core::framing::RecordFramer;
 use spate_core::pipeline::{ExitReport, ExitState, Pipeline, RuntimeOptions, ShutdownHandle};
 use spate_core::sink::SinkPoolConfig;
 use spate_json::JsonLinesFramer;
-use spate_s3::{DescriptorObject, S3Source, SplitDescriptor};
+use spate_object_store::s3::{DescriptorObject, S3Source, SplitDescriptor};
 use spate_test::{
     HANG, PipelineRun, ScriptedResult, SinkScript, TestEncoder, capture_sink, decode_rows,
     passthrough_runtime, wait_until,

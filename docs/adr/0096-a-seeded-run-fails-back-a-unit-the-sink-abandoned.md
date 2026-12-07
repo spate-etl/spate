@@ -71,10 +71,10 @@ pass the failed batch, and a dead letter counts as unacknowledged.
 `crates/spate-core/src/pipeline/tests.rs`:
 `each_tick_names_the_stalled_partition_to_the_source` and
 `revoking_a_stalled_partition_ends_its_stall`.
-`crates/spate-s3/src/unit_reader.rs`:
+`crates/spate-object-store/src/source/unit_reader.rs`:
 `a_seeded_run_fails_back_a_unit_on_a_stalled_partition` and
 `a_stall_off_a_seeded_run_leaves_the_unit_held`.
-`crates/spate-s3/tests/job_end.rs`:
+`crates/spate-object-store/tests/job_end.rs`:
 `a_seeded_run_fails_back_a_unit_whose_batch_the_sink_abandoned`.
 
 ## More information

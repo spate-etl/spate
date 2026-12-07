@@ -4,21 +4,21 @@ description: "The S3 source reads the objects and byte ranges that work units na
 
 # S3 (object storage) source
 
-The S3 source (`spate-s3`, feature `s3` on the `spate` facade) reads work units
-and storage notifications from a feed (see
+The S3 source (`spate-object-store`, feature `s3` on the `spate` facade) reads
+work units and storage notifications from a feed (see
 [Reading from a feed](#reading-from-a-feed)), and a pipeline with no `feed:`
 section fails at start. A
 [**work unit**](../../../07-reference/glossary.mdx#work-unit) names one object,
 one byte range of a [large object](#large-objects-and-byte-ranges), or several
 small objects read in turn on one lane, with each object's key, size and ETag,
-so a reader never lists. On a bounded backfill the source
-streams every object's records through the pipeline and terminates the pipeline
-itself: `run()` returns `ExitState::Completed` once the feed has given out every
-unit and the sink has acknowledged every record. `Completed` is a strong claim
-here. Every record was durably written by the sink(s) *and* committed. An
-unacknowledged tail converts the exit into a failure, so an incomplete backfill
-is never reported as done. The exception is a feed depth read that answers from
-stale state, as on Apache Kafka while a broker is cut off from its cluster
+so a reader never lists. On a bounded backfill the source streams every object's
+records through the pipeline and terminates the pipeline itself: `run()` returns
+`ExitState::Completed` once the feed has given out every unit and the sink has
+acknowledged every record. `Completed` is a strong claim here. Every record was
+durably written by the sink(s) *and* committed. An unacknowledged tail converts
+the exit into a failure, so an incomplete backfill is never reported as done.
+The exception is a feed depth read that answers from stale state, as on Apache
+Kafka while a broker is cut off from its cluster
 ([Kafka feed: A broker cut off from its cluster](../../feeds/kafka/README.mdx#a-broker-cut-off-from-its-cluster)).
 
 Built on the [`object_store`](https://crates.io/crates/object_store)
@@ -42,8 +42,8 @@ the in-process feed
 ## Configuration
 
 The `source: { s3: ... }` section deserializes into `S3SourceConfig`
-([`spate-s3/src/config.rs`](repo:crates/spate-s3/src/config.rs)); unknown
-fields are rejected with the offending key. The feed is not a key of the
+([`spate-object-store/src/source/config.rs`](repo:crates/spate-object-store/src/source/config.rs));
+unknown fields are rejected with the offending key. The feed is not a key of the
 source body: it is the pipeline's top-level
 [`feed:` section](../../../07-reference/configuration.mdx#feed), covered under
 [Reading from a feed](#reading-from-a-feed).
@@ -155,7 +155,7 @@ The source sets these client options of its own between the environment and
 | `connect_timeout` | `5s` |
 | `read_timeout` | `30s` |
 | `pool_idle_timeout` | `30s` |
-| `user_agent` | `spate-s3/<version>` |
+| `user_agent` | `spate-object-store/<version>` |
 
 Each of these replaces the same option read from the environment, so
 `AWS_CONNECT_TIMEOUT`, `AWS_READ_TIMEOUT`, `AWS_POOL_IDLE_TIMEOUT` and
@@ -361,18 +361,18 @@ several objects takes one of `units_held`, and its lane reads them in turn.
 
 On the ETag-pinned ranged path, read-ahead memory grows with active lanes,
 current GET windows and backing windows retained by queued chunks. A lane reads
-its next window while it hands on the current one, including the first window
-of the next object in a unit. A paused lane finishes the window it is reading
-ahead and starts no other. As
-[`spate-s3/src/fetch.rs`](repo:crates/spate-s3/src/fetch.rs) shows, chunks share
-an entire GET buffer, so the previous window, the current window and the next
-window can coexist. That overlap uses about `3 × units_held × prefetch_bytes`
-across fully active lanes. This is an overlap estimate: short windows can leave
-several distinct backing buffers queued, and byte-range boundary reads can
-add `chunk_bytes` to a GET window, as specified in
-[`spate-s3/src/trim.rs`](repo:crates/spate-s3/src/trim.rs). Framing,
-decoded records and client overhead require additional memory. The estimate
-gives no total-process memory ceiling.
+its next window while it hands on the current one, including the first window of
+the next object in a unit. A paused lane finishes the window it is reading ahead
+and starts no other. As
+[`spate-object-store/src/source/fetch.rs`](repo:crates/spate-object-store/src/source/fetch.rs)
+shows, chunks share an entire GET buffer, so the previous window, the current
+window and the next window can coexist. That overlap uses about
+`3 × units_held × prefetch_bytes` across fully active lanes. This is an overlap
+estimate: short windows can leave several distinct backing buffers queued, and
+byte-range boundary reads can add `chunk_bytes` to a GET window, as specified in
+[`spate-object-store/src/source/trim.rs`](repo:crates/spate-object-store/src/source/trim.rs).
+Framing, decoded records and client overhead require additional memory. The
+estimate gives no total-process memory ceiling.
 
 A lane decodes a compressed chunk in steps of about 256 KiB of output and
 moves each step's records into the batch it is building before decoding the
@@ -1002,7 +1002,7 @@ logs and counts such a loss.
 A bounded job's units come from one lister run per job: the same binary,
 started once in place of a worker, that lists the prefix, publishes its units,
 writes `end` and exits. `main()` starts it with
-[`S3Source::list_once`](https://docs.rs/spate-s3/latest/spate_s3/struct.S3Source.html#method.list_once),
+[`S3Source::list_once`](https://docs.rs/spate-object-store/latest/spate_object_store/s3/struct.S3Source.html#method.list_once),
 whose rustdoc example is a binary that runs the lister when its first argument
 is `list`. The run reads the source and `feed:` sections of the workers' own
 pipeline file and builds no sink. Building the pipeline binds the admin server,

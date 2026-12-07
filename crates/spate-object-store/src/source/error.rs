@@ -1,0 +1,942 @@
+//! Mapping `object_store` failures into the framework's error taxonomy.
+
+use crate::source::unit::Origin;
+use crate::{Hinted, TrustHint};
+use spate_core::error::{ErrorClass, REPLY_TEXT_MAX_CHARS, SourceError, cut_text, find_source};
+use std::fmt;
+
+/// Classify an `object_store` error for a **data** operation (list / GET).
+///
+/// [`ErrorClass::Fatal`] here means *not worth retrying in place*, which is
+/// a narrower claim than "kill the pipeline". How far a non-retryable
+/// failure reaches is [`is_pipeline_fatal`]'s decision, by scope:
+///
+/// - `NotFound` / `Precondition` and friends mean the planned key set moved
+///   under the backfill (a deleted key, an overwritten object failing its
+///   `if_match`). Retrying the same read cannot help, but the fact is about
+///   **one object**, so it becomes unit poison rather than a fleet-wide
+///   failure. A failed precondition on a notification unit that names no
+///   version is an overwrite instead, which [`is_overwrite`] decides.
+/// - Authentication, permission, and configuration errors hold for every
+///   object on every instance: non-retryable *and* pipeline-fatal. A listing
+///   the store answers 401, 403 or 404 is non-retryable, and the lister run
+///   fails on it. A store answers a listing 404 for a bucket that does not
+///   exist. A listing page that names its own request's continuation token
+///   is non-retryable too: asking again fetches the same page.
+/// - A TLS rejection ([`tls_rejection!`](spate_core::tls_rejection)) by the
+///   store or the credential endpoint is non-retryable and pipeline-fatal.
+/// - Everything else (other `Generic` failures, timeouts, 5xx) is retryable.
+pub(crate) fn classify_store_error(e: &object_store::Error) -> ErrorClass {
+    use object_store::Error as E;
+    match e {
+        _ if list_rejected(e)
+            || delete_rejected(e)
+            || find_source::<crate::ListingStalled>(e).is_some()
+            || spate_core::tls_rejection!(rustls, e).is_some() =>
+        {
+            ErrorClass::Fatal
+        }
+        E::NotFound { .. }
+        | E::Precondition { .. }
+        | E::NotModified { .. }
+        | E::AlreadyExists { .. }
+        | E::InvalidPath { .. }
+        | E::NotSupported { .. }
+        | E::NotImplemented { .. }
+        | E::PermissionDenied { .. }
+        | E::Unauthenticated { .. }
+        | E::UnknownConfigurationKey { .. } => ErrorClass::Fatal,
+        _ => ErrorClass::Retryable,
+    }
+}
+
+/// Whether a non-retryable **data-read** failure condemns the whole
+/// pipeline rather than just the object being read.
+///
+/// Credentials, permissions, TLS rejections and client misconfiguration hold
+/// for every object on every instance, and no peer will fare better, so they
+/// stay pipeline-fatal. The rest of the non-retryable classes (`NotFound`,
+/// `Precondition`, `NotModified`, `AlreadyExists`) are facts about **one
+/// object** (deleted after listing, overwritten under its ETag pin) and
+/// are handled as unit poison: the unit is failed back to the feed, delivered
+/// again, and dead-lettered at the feed's cap instead of killing a
+/// fleet-wide backfill.
+pub(crate) fn is_pipeline_fatal(e: &object_store::Error) -> bool {
+    use object_store::Error as E;
+    spate_core::tls_rejection!(rustls, e).is_some()
+        || matches!(
+            e,
+            E::InvalidPath { .. }
+                | E::NotSupported { .. }
+                | E::NotImplemented { .. }
+                | E::PermissionDenied { .. }
+                | E::Unauthenticated { .. }
+                | E::UnknownConfigurationKey { .. }
+        )
+}
+
+/// Whether `e` is a listing the store answered with 401, 403 or 404.
+///
+/// object_store reports a failed listing as `Generic` and keeps the error types
+/// in its chain private, so this matches each link by its message prefix. The
+/// tests against a local server fail if that text changes.
+fn list_rejected(e: &object_store::Error) -> bool {
+    let object_store::Error::Generic { source, .. } = e else {
+        return false;
+    };
+    source
+        .to_string()
+        .starts_with("Error performing list request: ")
+        && source
+            .source()
+            .and_then(|request| request.source())
+            .is_some_and(|status| {
+                status
+                    .to_string()
+                    .strip_prefix(STATUS_MARKER)
+                    .is_some_and(|code| {
+                        ["401 ", "403 ", "404 "]
+                            .iter()
+                            .any(|status| code.starts_with(status))
+                    })
+            })
+}
+
+/// Whether `e` is a `DeleteObjects` entry the store refused with
+/// `AccessDenied`. The request itself answers 200, and `object_store` reports
+/// the entry as `Generic` with a private error type, so this matches its
+/// message.
+fn delete_rejected(e: &object_store::Error) -> bool {
+    let object_store::Error::Generic { source, .. } = e else {
+        return false;
+    };
+    let text = source.to_string();
+    text.starts_with("DeleteObjects request failed for key ")
+        && text.ends_with("(code: AccessDenied)")
+}
+
+/// An error for a failed store request made while `doing`, classed by
+/// [`classify_store_error`], as [`store_failure`] builds it.
+pub(crate) fn store_error(doing: impl fmt::Display, e: &object_store::Error) -> SourceError {
+    store_failure(classify_store_error(e), doing, e)
+}
+
+/// A `class` error for a failed store request made while `doing`. The reason
+/// says what the source was doing, with a hint to trust an unknown issuer, and
+/// the store's error is the source, as a [`StoreError`].
+pub(crate) fn store_failure(
+    class: ErrorClass,
+    doing: impl fmt::Display,
+    e: &object_store::Error,
+) -> SourceError {
+    let reason = spate_core::error::with_hint(doing.to_string(), store_hint(e));
+    SourceError::from_class(class, reason).with_source(StoreError::new(e))
+}
+
+/// An `object_store` error's text, with the store's response body cut to
+/// [`REPLY_TEXT_MAX_CHARS`] characters and the TLS rejection behind it
+/// appended. It has no source and its `Debug` shows the same text, so neither
+/// prints more of the store's answer.
+///
+/// A store can answer an error with a body of any size, and `object_store`
+/// quotes what it is handed: up to 64 KiB of a failure answer behind the
+/// source's connector, and the whole of a `200` answer that names an error.
+#[derive(Debug)]
+pub(crate) struct StoreError(String);
+
+impl StoreError {
+    /// The bounded text of `e`.
+    ///
+    /// The request and the status ahead of the body are kept whole: the
+    /// request URI holds the key, which can encode past the bound and would
+    /// otherwise leave no status to read. A message that quotes no response
+    /// body is cut whole at the same bound.
+    pub(crate) fn new(e: &object_store::Error) -> Self {
+        let mut text = e.to_string();
+        let body = status_at(&text).map_or(0, |status| {
+            text[status..]
+                .find(": ")
+                .map_or(text.len(), |end| status + end + 2)
+        });
+        cut_text(&mut text, body, REPLY_TEXT_MAX_CHARS);
+        if let Some(tls) = spate_core::tls_rejection!(rustls, e) {
+            text = format!("{text}: {tls}");
+        }
+        StoreError(text)
+    }
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for StoreError {}
+
+/// The text `object_store` writes between the request it sent and the status
+/// and response body the store answered.
+const STATUS_MARKER: &str = "Server returned non-2xx status code: ";
+
+/// `e`'s [`StoreError`] text, with a hint to trust an unknown issuer after
+/// it, for a reason or log line that carries the store's text itself.
+pub(crate) fn bounded_reason(e: &object_store::Error) -> String {
+    let StoreError(text) = StoreError::new(e);
+    spate_core::error::with_hint(text, store_hint(e))
+}
+
+/// How to trust the issuer of the certificate behind `e`'s TLS rejection,
+/// where the client making the request trusts it, as [`tls_hint`] gives it.
+fn store_hint(e: &object_store::Error) -> Option<String> {
+    let tls = spate_core::tls_rejection!(rustls, e)?;
+    tls_hint(tls, find_source::<Hinted>(e).map(|hinted| hinted.hint))
+}
+
+/// A hint to add the unknown issuer behind `tls` where the client making the
+/// request trusts it: the system trust store unless `hint` says the client
+/// reads none, and its `root_ca` key. `None` for any other TLS error.
+fn tls_hint(tls: &rustls::Error, hint: Option<TrustHint>) -> Option<String> {
+    match hint {
+        Some(TrustHint {
+            root_ca_key,
+            system_roots: false,
+        }) => match root_ca_key {
+            Some(key)
+                if matches!(
+                    tls,
+                    rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer)
+                ) =>
+            {
+                Some(format!("add the issuing CA to `{key}`"))
+            }
+            _ => None,
+        },
+        hint => spate_core::tls_hint!(rustls, tls, hint.and_then(|hint| hint.root_ca_key)),
+    }
+}
+
+/// Whether `e`, failing a read of a part from `origin`, means the key was
+/// overwritten under its ETag pin: a failed precondition, or a range the
+/// store cannot satisfy, on a notification unit that names no version.
+///
+/// RustFS answers a ranged GET that starts past the end of a smaller new
+/// object with 416 before it checks `If-Match`. The read then re-enqueues
+/// the key at its current ETag. A version-named read and a lister's unit keep
+/// [`classify_store_error`]'s and [`classify_poison`]'s classification.
+pub(crate) fn is_overwrite(e: &object_store::Error, origin: &Origin) -> bool {
+    (matches!(e, object_store::Error::Precondition { .. }) || range_not_satisfiable(e))
+        && matches!(origin, Origin::Notification { version: None, .. })
+}
+
+/// Whether `e` is a request the store answered with 416.
+///
+/// object_store reports it as `Generic` and keeps the error type that holds
+/// the status private, so this reads the status after the first
+/// [`STATUS_MARKER`] in the chain. The tests against a local server fail if
+/// that text changes.
+fn range_not_satisfiable(e: &object_store::Error) -> bool {
+    let chain = || {
+        std::iter::successors(Some(e as &(dyn std::error::Error + 'static)), |l| {
+            l.source()
+        })
+    };
+    // A 416 is only ever `Generic`. Any other variant in the chain shows the
+    // key, which can hold the marker's text ahead of the real status.
+    let typed = chain().any(|link| {
+        link.downcast_ref::<object_store::Error>()
+            .is_some_and(|e| !matches!(e, object_store::Error::Generic { .. }))
+    });
+    !typed
+        && chain().find_map(|link| {
+            let text = link.to_string();
+            status_at(&text).map(|at| text[at..].starts_with("416 "))
+        }) == Some(true)
+}
+
+/// The byte offset of the status after the first [`STATUS_MARKER`] in
+/// `text`. Only in a chain with no typed variant does the key sit ahead of it
+/// percent-encoded, with the store's response body after it; a typed variant
+/// shows the raw key, so the first marker may be the key's own text.
+fn status_at(text: &str) -> Option<usize> {
+    text.find(STATUS_MARKER).map(|at| at + STATUS_MARKER.len())
+}
+
+/// Classify an object-level (non-pipeline-fatal, non-retryable) failure
+/// into the bounded poison taxonomy.
+pub(crate) fn classify_poison(e: &object_store::Error) -> super::lane_ctx::PoisonKind {
+    use crate::source::lane_ctx::PoisonKind;
+    use object_store::Error as E;
+    match e {
+        E::NotFound { .. } => PoisonKind::NotFound,
+        // Conditional-request failures: the content moved under its pin.
+        E::Precondition { .. } | E::NotModified { .. } | E::AlreadyExists { .. } => {
+            PoisonKind::EtagDrift
+        }
+        _ => PoisonKind::Undecodable,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source::{lane_ctx, test_servers};
+
+    /// The hint for an unknown issuer names where the client takes a CA
+    /// from: the system trust store unless it reads none, and the key.
+    #[test]
+    fn the_hint_names_where_the_client_trusts_a_ca() {
+        let unknown = rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer);
+        let expired = rustls::Error::InvalidCertificate(rustls::CertificateError::Expired);
+        let hint = |root_ca_key, system_roots| {
+            Some(TrustHint {
+                root_ca_key,
+                system_roots,
+            })
+        };
+        let key = Some("tls.root_ca");
+        let cases = [
+            (
+                &unknown,
+                None,
+                "; add the issuing CA to the system trust store",
+            ),
+            (
+                &unknown,
+                hint(key, true),
+                "; add the issuing CA to the system trust store or `tls.root_ca`",
+            ),
+            (
+                &unknown,
+                hint(None, true),
+                "; add the issuing CA to the system trust store",
+            ),
+            (
+                &unknown,
+                hint(key, false),
+                "; add the issuing CA to `tls.root_ca`",
+            ),
+            (&unknown, hint(None, false), ""),
+            (&expired, hint(key, false), ""),
+            (&expired, hint(key, true), ""),
+        ];
+        for (tls, hint, suffix) in cases {
+            let shown = tls_hint(tls, hint).map_or_else(String::new, |h| format!("; {h}"));
+            assert_eq!(shown, suffix, "{hint:?}");
+        }
+    }
+
+    /// Pins that only a `DeleteObjects` entry refused with `AccessDenied` is
+    /// fatal: another code on a delete, or `AccessDenied` on another request,
+    /// stays retryable.
+    #[test]
+    fn only_a_delete_entry_refused_with_access_denied_is_fatal() {
+        let generic = |text: &str| object_store::Error::Generic {
+            store: "S3",
+            source: text.to_owned().into(),
+        };
+        let cases = [
+            (
+                "DeleteObjects request failed for key k: Access Denied (code: AccessDenied)",
+                ErrorClass::Fatal,
+            ),
+            (
+                "DeleteObjects request failed for key k: We encountered an internal error \
+                 (code: InternalError)",
+                ErrorClass::Retryable,
+            ),
+            (
+                "Error performing put request k: Access Denied (code: AccessDenied)",
+                ErrorClass::Retryable,
+            ),
+        ];
+        for (text, want) in cases {
+            assert_eq!(classify_store_error(&generic(text)), want, "{text}");
+        }
+    }
+
+    #[test]
+    fn object_level_failures_classify_as_poison_not_pipeline_fatal() {
+        use object_store::Error as E;
+        let src = || "boom".into();
+        // (error, non-retryable?, pipeline-fatal?)
+        let table: Vec<(E, bool, bool)> = vec![
+            // One object's fact: deleted after planning / overwritten
+            // under the pin. Poison, never pipeline-fatal.
+            (
+                E::NotFound {
+                    path: "k".into(),
+                    source: src(),
+                },
+                true,
+                false,
+            ),
+            (
+                E::Precondition {
+                    path: "k".into(),
+                    source: src(),
+                },
+                true,
+                false,
+            ),
+            // Holds for every object on every instance: pipeline-fatal.
+            (
+                E::PermissionDenied {
+                    path: "k".into(),
+                    source: src(),
+                },
+                true,
+                true,
+            ),
+            (
+                E::Unauthenticated {
+                    path: "k".into(),
+                    source: src(),
+                },
+                true,
+                true,
+            ),
+            (
+                E::UnknownConfigurationKey {
+                    store: "s3",
+                    key: "nope".into(),
+                },
+                true,
+                true,
+            ),
+            // Transient transport trouble: retried in place, escalating
+            // to poison only when the budget runs out.
+            (
+                E::Generic {
+                    store: "s3",
+                    source: src(),
+                },
+                false,
+                false,
+            ),
+        ];
+        for (e, non_retryable, fatal) in &table {
+            assert_eq!(
+                classify_store_error(e) != super::ErrorClass::Retryable,
+                *non_retryable,
+                "classify_store_error({e})"
+            );
+            assert_eq!(is_pipeline_fatal(e), *fatal, "is_pipeline_fatal({e})");
+        }
+    }
+
+    /// A listing the store answers 401, 403 or 404 is `Fatal`; a listing
+    /// answered 500 stays `Retryable`. A rejected listing that arrives typed
+    /// fails the test, since `list_rejected` then matches nothing.
+    #[tokio::test]
+    async fn a_rejected_listing_is_fatal() {
+        use futures_util::StreamExt as _;
+        use object_store::ObjectStore as _;
+        for (status, expected) in [
+            ("403 Forbidden", ErrorClass::Fatal),
+            ("401 Unauthorized", ErrorClass::Fatal),
+            ("404 Not Found", ErrorClass::Fatal),
+            ("500 Internal Server Error", ErrorClass::Retryable),
+        ] {
+            let store = test_servers::store_at(&test_servers::reply_server(
+                status,
+                test_servers::ACCESS_DENIED,
+            ));
+            let e = store.list(None).next().await.unwrap().unwrap_err();
+            assert!(e.to_string().contains(status), "{e}");
+            if expected == ErrorClass::Fatal {
+                assert!(
+                    matches!(e, object_store::Error::Generic { .. }),
+                    "object_store reports a rejected listing as a typed error, so \
+                     `list_rejected` is dead and can be deleted: {e:?}"
+                );
+            }
+            assert_eq!(classify_store_error(&e), expected, "{e}");
+        }
+    }
+
+    /// An object read the store answers 403 or 401 arrives typed, names the
+    /// status, and is `Fatal` and pipeline-fatal.
+    #[tokio::test]
+    async fn a_rejected_read_is_fatal() {
+        use object_store::ObjectStore as _;
+        for status in ["403 Forbidden", "401 Unauthorized"] {
+            let store = test_servers::store_at(&test_servers::reply_server(
+                status,
+                test_servers::ACCESS_DENIED,
+            ));
+            let e = store
+                .get_opts(&"k".into(), object_store::GetOptions::default())
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(
+                    e,
+                    object_store::Error::PermissionDenied { .. }
+                        | object_store::Error::Unauthenticated { .. }
+                ),
+                "{e:?}"
+            );
+            assert!(e.to_string().contains(status), "{e}");
+            assert_eq!(classify_store_error(&e), ErrorClass::Fatal, "{e}");
+            assert!(is_pipeline_fatal(&e), "{e}");
+        }
+    }
+
+    /// A `Generic` error whose text carries a 403 is `Retryable` unless its
+    /// source chain is a listing answered with that status.
+    #[test]
+    fn a_403_outside_a_listing_is_retryable() {
+        for text in [
+            "Error performing PUT http://127.0.0.1/latest/api/token in 1ms - \
+             Server returned non-2xx status code: 403 Forbidden: denied",
+            "Error performing list request: Server returned non-2xx status code: 403 Forbidden: ",
+        ] {
+            let e = object_store::Error::Generic {
+                store: "S3",
+                source: text.into(),
+            };
+            assert_eq!(classify_store_error(&e), ErrorClass::Retryable, "{e}");
+            assert!(!is_pipeline_fatal(&e), "{e}");
+        }
+    }
+
+    /// An error with the listing's three-link shape and a 403 is `Fatal` only
+    /// when its first link is the list request.
+    #[test]
+    fn a_403_chain_is_fatal_only_under_a_list_request() {
+        #[derive(Debug)]
+        struct Link(String, Option<Box<Link>>);
+        impl std::fmt::Display for Link {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+        impl std::error::Error for Link {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                self.1.as_deref().map(|l| l as _)
+            }
+        }
+        let status = "Server returned non-2xx status code: 403 Forbidden: denied";
+        let chain = |top: &str| {
+            let request = format!("Error performing POST http://127.0.0.1/b in 1ms - {status}");
+            object_store::Error::Generic {
+                store: "S3",
+                source: Box::new(Link(
+                    format!("{top}: {request}"),
+                    Some(Box::new(Link(
+                        request,
+                        Some(Box::new(Link(status.to_owned(), None))),
+                    ))),
+                )),
+            }
+        };
+        for (top, expected) in [
+            ("Error performing list request", ErrorClass::Fatal),
+            (
+                "Error performing CreateSession request",
+                ErrorClass::Retryable,
+            ),
+        ] {
+            let e = chain(top);
+            assert_eq!(classify_store_error(&e), expected, "{e}");
+        }
+    }
+
+    async fn list_error(store: &object_store::aws::AmazonS3) -> object_store::Error {
+        use futures_util::StreamExt as _;
+        use object_store::ObjectStore as _;
+        store.list(None).next().await.unwrap().unwrap_err()
+    }
+
+    async fn get_error(store: &object_store::aws::AmazonS3) -> object_store::Error {
+        use object_store::ObjectStore as _;
+        store
+            .get_opts(&"k".into(), object_store::GetOptions::default())
+            .await
+            .unwrap_err()
+    }
+
+    /// Pins `object_store`'s wording around a store's answer, which
+    /// [`STATUS_MARKER`] matches: a 503 read of a key that encodes past the
+    /// bound keeps the request URI and the status whole and cuts the body.
+    #[tokio::test]
+    async fn a_long_encoded_key_keeps_the_status_and_cuts_the_body() {
+        use object_store::ObjectStore as _;
+        let body = format!(
+            "<Error><Code>SlowDown</Code><Message>{}</Message></Error>",
+            "x".repeat(64 * 1024)
+        );
+        let url = test_servers::reply_server("503 Service Unavailable", body);
+        let store = test_servers::store_at(&url);
+        let key = format!("p/{}", "数".repeat(60));
+        let e = store
+            .get_opts(&key.as_str().into(), object_store::GetOptions::default())
+            .await
+            .unwrap_err();
+        let status = format!("{STATUS_MARKER}503 Service Unavailable: ");
+        assert!(e.to_string().contains(&status), "{e}");
+        let shown = bounded_reason(&e);
+        let (request, text) = shown.split_once(&status).expect("the status is kept");
+        assert!(
+            request.chars().count() > REPLY_TEXT_MAX_CHARS,
+            "the request is kept whole: {request}"
+        );
+        assert!(text.starts_with("<Error><Code>SlowDown</Code>"), "{text}");
+        assert_eq!(text.chars().count(), REPLY_TEXT_MAX_CHARS + 1, "{text}");
+        assert!(text.ends_with('…'), "{text}");
+    }
+
+    /// A failure answer that declares a body past any allocation is read up
+    /// to the cap, and the read fails with the store's status, which the
+    /// reason keeps. Unbounded, the client sizes a buffer from the declared
+    /// length and the process panics or aborts. Regression for #1775.
+    #[tokio::test]
+    async fn a_failure_body_is_cut_to_the_cap() {
+        const SENT: usize = 256 * 1024;
+        for declared in [1_u64 << 63, SENT as u64] {
+            let url = test_servers::oversized_failure_server(declared, SENT);
+            let store = test_servers::connected_store_at(&url);
+            // The server holds the connection, so a read past the cap hangs.
+            let e = tokio::time::timeout(spate_test::HANG, get_error(&store))
+                .await
+                .expect("the read stops at the cap");
+            let text = e.to_string();
+            assert!(
+                text.contains("403 Forbidden"),
+                "declared {declared}: the error drops the store's status"
+            );
+            assert_eq!(
+                text.matches('~').count(),
+                65_536,
+                "declared {declared}: body bytes kept"
+            );
+            assert!(
+                bounded_reason(&e).contains("403 Forbidden"),
+                "declared {declared}: the reason drops the store's status"
+            );
+        }
+    }
+
+    /// A failure body cut inside a multibyte character keeps the store's
+    /// status and class: the cut moves back to the character's start.
+    #[tokio::test]
+    async fn a_cut_inside_a_character_keeps_the_status() {
+        // A 41-byte prefix, then 3-byte characters: byte 65,536 is inside one.
+        let url = test_servers::reply_server(
+            "403 Forbidden",
+            format!(
+                "<Error><Code>AccessDenied</Code><Message>{}</Message></Error>",
+                "\u{20ac}".repeat(30_000)
+            ),
+        );
+        let e = get_error(&test_servers::connected_store_at(&url)).await;
+        assert!(
+            matches!(e, object_store::Error::PermissionDenied { .. }),
+            "the store's 403 is not PermissionDenied"
+        );
+        let text = e.to_string();
+        assert!(
+            text.contains("403 Forbidden"),
+            "the error drops the store's status"
+        );
+        assert_eq!(text.matches('\u{20ac}').count(), 21_831);
+        assert!(
+            bounded_reason(&e).contains("403 Forbidden"),
+            "the reason drops the store's status"
+        );
+    }
+
+    /// A TLS alert that rejects the handshake is `Fatal` and pipeline-fatal on
+    /// a listing and a read, and the reason names it; `decode_error` stays
+    /// `Retryable`.
+    #[tokio::test]
+    async fn a_rejecting_tls_alert_is_fatal() {
+        use rustls::AlertDescription as A;
+        let ca = test_servers::TestCa::new("any");
+        for (alert, expected) in [
+            (A::HandshakeFailure, ErrorClass::Fatal),
+            (A::ProtocolVersion, ErrorClass::Fatal),
+            (A::DecodeError, ErrorClass::Retryable),
+        ] {
+            let name = format!("{alert:?}");
+            let addr = spate_test::tls_alert_server(b"", u8::from(alert));
+            let store = test_servers::tls_store_at(&format!("https://{addr}"), &ca);
+            for e in [list_error(&store).await, get_error(&store).await] {
+                assert!(format!("{e:?}").contains(&name), "{e:?}");
+                assert_eq!(classify_store_error(&e), expected, "{e:?}");
+                assert_eq!(is_pipeline_fatal(&e), expected == ErrorClass::Fatal, "{e}");
+                if expected == ErrorClass::Fatal {
+                    assert!(bounded_reason(&e).contains(&name), "{}", bounded_reason(&e));
+                }
+            }
+        }
+    }
+
+    /// A server certificate from a CA the client does not trust is `Fatal` and
+    /// pipeline-fatal on a listing and a read, and the reason names the
+    /// verification failure.
+    #[tokio::test]
+    async fn an_untrusted_certificate_is_fatal() {
+        let url =
+            test_servers::closing_https_server(&test_servers::TestCa::new("server"), None).await;
+        let store = test_servers::tls_store_at(&url, &test_servers::TestCa::new("other"));
+        for e in [list_error(&store).await, get_error(&store).await] {
+            assert_eq!(classify_store_error(&e), ErrorClass::Fatal, "{e:?}");
+            assert!(is_pipeline_fatal(&e), "{e}");
+            assert!(
+                matches!(
+                    spate_core::tls_rejection!(rustls, &e),
+                    Some(rustls::Error::InvalidCertificate(_))
+                ),
+                "{e:?}"
+            );
+            assert!(
+                bounded_reason(&e).contains("UnknownIssuer"),
+                "{}",
+                bounded_reason(&e)
+            );
+            let err = store_error("listing data", &e);
+            let shown = spate_core::error::chain(&err);
+            assert_eq!(shown.matches("UnknownIssuer").count(), 1, "{shown}");
+            assert!(
+                err.reason()
+                    .starts_with("listing data; add the issuing CA to "),
+                "{err}"
+            );
+        }
+    }
+
+    /// A TLS 1.3 server that refuses the client for presenting no certificate
+    /// fails a listing as `Fatal`, and the reason names `CertificateRequired`.
+    #[tokio::test]
+    async fn a_refused_client_certificate_is_fatal() {
+        let server = test_servers::TestCa::new("server");
+        let clients = test_servers::TestCa::new("clients");
+        let url = test_servers::closing_https_server(&server, Some(&clients)).await;
+        let e = list_error(&test_servers::tls_store_at(&url, &server)).await;
+        assert_eq!(classify_store_error(&e), ErrorClass::Fatal, "{e:?}");
+        assert!(
+            bounded_reason(&e).contains("CertificateRequired"),
+            "{}",
+            bounded_reason(&e)
+        );
+    }
+
+    /// A client error whose text holds no secret, and whose `Debug` does.
+    #[derive(Debug)]
+    struct Leaky {
+        #[allow(dead_code, reason = "read only through Debug")]
+        secret_access_key: &'static str,
+    }
+
+    impl fmt::Display for Leaky {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("connection reset")
+        }
+    }
+
+    impl std::error::Error for Leaky {}
+
+    /// The store's error is the source, printed once, and the reason says
+    /// what the source was doing.
+    #[test]
+    fn a_store_error_is_the_source_and_prints_once() {
+        let e = object_store::Error::Generic {
+            store: "S3",
+            source: "connection reset".into(),
+        };
+        let err = store_error("listing data", &e);
+        assert_eq!(err.reason(), "listing data");
+        assert!(find_source::<StoreError>(&err).is_some(), "{err}");
+        assert_eq!(
+            spate_core::error::chain(&err),
+            "source error (Retryable): listing data: Generic S3 error: connection reset"
+        );
+    }
+
+    /// A store error keeps its `Debug` to its bounded text: neither a secret
+    /// in the client error's `Debug` nor a body past the bound reaches it.
+    #[test]
+    fn a_store_error_debug_shows_only_its_bounded_text() {
+        let leaky = object_store::Error::Generic {
+            store: "S3",
+            source: Box::new(Leaky {
+                secret_access_key: "hunter2",
+            }),
+        };
+        assert!(format!("{leaky:?}").contains("hunter2"), "{leaky:?}");
+        let err = store_error("listing data", &leaky);
+        for shown in [format!("{err:?}"), spate_core::error::chain(&err)] {
+            assert!(!shown.contains("hunter2"), "{shown}");
+        }
+        let huge = object_store::Error::Generic {
+            store: "S3",
+            source: "x".repeat(64 * 1024).into(),
+        };
+        let wrapped = StoreError::new(&huge);
+        for shown in [wrapped.to_string(), format!("{wrapped:?}")] {
+            assert!(shown.len() < 1024, "{} bytes", shown.len());
+            assert!(shown.contains('…'), "{shown}");
+        }
+    }
+
+    /// The TLS rejection behind a long error is named after the cut.
+    #[test]
+    fn a_long_error_keeps_its_tls_rejection() {
+        let e = object_store::Error::Generic {
+            store: "S3",
+            source: Box::new(test_servers::LongTls(rustls::Error::AlertReceived(
+                rustls::AlertDescription::HandshakeFailure,
+            ))),
+        };
+        let shown = bounded_reason(&e);
+        assert!(shown.contains("HandshakeFailure"), "{shown}");
+        assert!(shown.contains('…'), "{shown}");
+        assert!(shown.len() < 1024, "{} bytes", shown.len());
+    }
+
+    fn notification(version: Option<&str>) -> Origin {
+        Origin::Notification {
+            version: version.map(str::to_owned),
+            re_enqueues: 0,
+        }
+    }
+
+    fn not_found() -> object_store::Error {
+        object_store::Error::NotFound {
+            path: "k".into(),
+            source: "missing".into(),
+        }
+    }
+
+    fn denied() -> object_store::Error {
+        object_store::Error::PermissionDenied {
+            path: "k".into(),
+            source: "denied".into(),
+        }
+    }
+
+    fn precondition() -> object_store::Error {
+        object_store::Error::Precondition {
+            path: "k".into(),
+            source: "moved".into(),
+        }
+    }
+
+    /// Pins that a 404 on a notification unit's read poisons the unit, as it
+    /// does a lister's: it is no overwrite and no pipeline failure.
+    #[test]
+    fn a_404_on_a_notification_unit_poisons_it() {
+        let e = not_found();
+        assert_eq!(classify_store_error(&e), ErrorClass::Fatal);
+        assert!(!is_pipeline_fatal(&e));
+        assert!(!is_overwrite(&e, &notification(None)));
+        assert_eq!(classify_poison(&e), lane_ctx::PoisonKind::NotFound);
+    }
+
+    /// Pins that a 403 on a notification unit's read fails the pipeline, as
+    /// it does a lister's.
+    #[test]
+    fn a_403_on_a_notification_unit_fails_the_pipeline() {
+        let e = denied();
+        assert_eq!(classify_store_error(&e), ErrorClass::Fatal);
+        assert!(is_pipeline_fatal(&e));
+        assert!(!is_overwrite(&e, &notification(None)));
+    }
+
+    /// Pins that only a failed precondition on a notification unit naming no
+    /// version is an overwrite; a lister's unit and a version-named read keep
+    /// the poison classification, and a 404 or 403 is never one.
+    #[test]
+    fn only_a_412_on_a_notification_without_a_version_is_an_overwrite() {
+        let origins = [
+            (Origin::Lister, false),
+            (notification(None), true),
+            (notification(Some("v1")), false),
+        ];
+        for (origin, overwrite) in origins {
+            assert_eq!(
+                is_overwrite(&precondition(), &origin),
+                overwrite,
+                "{origin:?}"
+            );
+            assert!(!is_overwrite(&not_found(), &origin), "{origin:?}");
+            assert!(!is_overwrite(&denied(), &origin), "{origin:?}");
+        }
+    }
+
+    /// Pins that a GET the store answers with 416, as RustFS does for a range
+    /// past the end of a smaller new object, is an overwrite on a
+    /// notification unit naming no version, and stays a retryable read
+    /// failure for a lister's unit or a version-named read.
+    #[tokio::test]
+    async fn a_416_on_a_notification_read_is_an_overwrite() {
+        use object_store::ObjectStore as _;
+        let store = test_servers::store_at(&test_servers::reply_server(
+            "416 Range Not Satisfiable",
+            test_servers::ACCESS_DENIED,
+        ));
+        let e = store
+            .get_opts(&"k".into(), object_store::GetOptions::default())
+            .await
+            .unwrap_err();
+        assert!(matches!(e, object_store::Error::Generic { .. }), "{e:?}");
+        assert_eq!(classify_store_error(&e), ErrorClass::Retryable, "{e}");
+        assert!(is_overwrite(&e, &notification(None)), "{e}");
+        assert!(!is_overwrite(&e, &notification(Some("v1"))), "{e}");
+        assert!(!is_overwrite(&e, &Origin::Lister), "{e}");
+        let other = test_servers::store_at(&test_servers::reply_server(
+            "500 Internal Server Error",
+            test_servers::ACCESS_DENIED,
+        ));
+        let e = other
+            .get_opts(&"k".into(), object_store::GetOptions::default())
+            .await
+            .unwrap_err();
+        assert!(!is_overwrite(&e, &notification(None)), "{e}");
+    }
+
+    /// Pins that only the status a store answered makes a read an overwrite:
+    /// a 403 or 404 whose key holds the text of a 416, bare or wrapped in
+    /// `Generic` as object_store reports a refused re-read of a dropped body,
+    /// and a 503 whose key and body hold it, are no overwrite. Regression for
+    /// #1741.
+    #[tokio::test]
+    async fn the_text_of_a_416_in_a_key_or_body_is_no_overwrite() {
+        use object_store::ObjectStore as _;
+        let text = format!("{STATUS_MARKER}416 x");
+        let refused = || {
+            [
+                object_store::Error::PermissionDenied {
+                    path: format!("data/{text}"),
+                    source: "denied".into(),
+                },
+                object_store::Error::NotFound {
+                    path: format!("data/{text}"),
+                    source: "missing".into(),
+                },
+            ]
+        };
+        let rereads = refused().map(|e| object_store::Error::Generic {
+            store: "S3",
+            source: Box::new(e),
+        });
+        for e in refused().into_iter().chain(rereads) {
+            assert!(e.to_string().contains(&text), "{e}");
+            assert!(!is_overwrite(&e, &notification(None)), "{e}");
+        }
+        let url = test_servers::reply_server(
+            "503 Service Unavailable",
+            format!("<Error><Code>SlowDown</Code><Message>{text}</Message></Error>"),
+        );
+        let e = test_servers::store_at(&url)
+            .get_opts(
+                &format!("data/{text}").as_str().into(),
+                object_store::GetOptions::default(),
+            )
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains(&text), "{e}");
+        assert!(!is_overwrite(&e, &notification(None)), "{e}");
+    }
+}

@@ -71,9 +71,6 @@ component_management:
     - component_id: kafka
       name: spate-kafka
       paths: ["crates/spate-kafka/**"]
-    - component_id: s3
-      name: spate-s3
-      paths: ["crates/spate-s3/**"]
     - component_id: object_store
       name: spate-object-store
       paths: ["crates/spate-object-store/**"]

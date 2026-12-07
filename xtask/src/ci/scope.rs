@@ -61,8 +61,8 @@ mod tests {
     /// A change to a leaf crate covers that crate and what depends on it.
     #[test]
     fn a_source_edit_covers_the_crate_and_its_dependents() {
-        let pkgs = packages(&["crates/spate-s3/src/lib.rs"]);
-        assert!(pkgs.contains("spate-s3"));
+        let pkgs = packages(&["crates/spate-object-store/src/lib.rs"]);
+        assert!(pkgs.contains("spate-object-store"));
         assert!(!pkgs.contains("spate-core"), "a dependency is not affected");
         assert!(
             !pkgs.contains("spate-fuzz"),
@@ -74,7 +74,7 @@ mod tests {
     #[test]
     fn a_core_edit_covers_a_dependent() {
         let pkgs = packages(&["crates/spate-core/src/lib.rs"]);
-        assert!(pkgs.contains("spate-core") && pkgs.contains("spate-s3"));
+        assert!(pkgs.contains("spate-core") && pkgs.contains("spate-object-store"));
     }
 
     #[test]
@@ -88,10 +88,10 @@ mod tests {
         assert!(packages(&["README.md"]).contains("spate"));
     }
 
-    /// `spate-s3` depends on `spate-json` only as a dev-dependency.
+    /// `spate-object-store` depends on `spate-json` only as a dev-dependency.
     #[test]
     fn a_dev_dependency_edge_reaches_its_dependent() {
-        assert!(packages(&["crates/spate-json/src/lib.rs"]).contains("spate-s3"));
+        assert!(packages(&["crates/spate-json/src/lib.rs"]).contains("spate-object-store"));
     }
 
     /// The diff widens on a manifest, a lockfile, the shared test crate, tooling
@@ -101,7 +101,7 @@ mod tests {
         for path in [
             "Cargo.lock",
             "Cargo.toml",
-            "crates/spate-s3/Cargo.toml",
+            "crates/spate-object-store/Cargo.toml",
             "test-support/src/lib.rs",
             "xtask/src/main.rs",
             "scripts/transclude.sh",
@@ -119,7 +119,7 @@ mod tests {
     #[test]
     fn one_shared_file_among_crate_edits_widens() {
         assert_eq!(
-            run(&["crates/spate-s3/src/lib.rs", "Cargo.lock"]),
+            run(&["crates/spate-object-store/src/lib.rs", "Cargo.lock"]),
             Scope::Full
         );
     }

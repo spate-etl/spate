@@ -7,7 +7,7 @@ use spate_core::feed::memory::MemoryFeed;
 use spate_core::feed::{DepthOf, Feed, FeedErrorKind, Unit, wake_channel};
 use spate_core::pipeline::{ExitReport, ExitState};
 use spate_json::JsonLinesFramer;
-use spate_s3::{S3Source, SplitDescriptor};
+use spate_object_store::s3::{S3Source, SplitDescriptor};
 use spate_test::{FeedScript, HANG, ScriptedFeed, WriteOutcome, scripted_feed, wait_until};
 use spate_test_s3_feed::{
     CHECKPOINT, PipelineConfigFeed, RecordingFeed, STEP, TWO_RANGES, Worker, assert_stalled,

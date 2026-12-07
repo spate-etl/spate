@@ -114,7 +114,7 @@ v0.3.0 deprecated the coordination crate, and this record is its removal.
 
 The ack rule:
 `a_unit_is_acknowledged_only_after_its_last_record_is_acknowledged` in
-`crates/spate-s3/tests/feed_driver.rs` and
+`crates/spate-object-store/tests/feed_driver.rs` and
 `a_unit_is_deleted_only_after_its_last_record_is_acknowledged` in
 `crates/spate-sqs/tests/feed_sqs.rs`, which runs in the Docker job.
 
@@ -133,13 +133,13 @@ The Kafka overrides: `an_eager_assignment_strategy_override_is_refused` in
 librdkafka's mock cluster.
 
 A ranged unit: `a_whole_unit_over_a_large_object_is_read_in_ranges` in
-`crates/spate-s3/tests/feed_driver.rs` and
+`crates/spate-object-store/tests/feed_driver.rs` and
 `a_unit_read_in_ranges_is_deleted_after_its_last_range_is_acknowledged` in
 `crates/spate-sqs/tests/feed_sqs.rs`.
 
 The in-process cap:
 `in_process_units_are_acknowledged_or_dead_lettered_at_the_cap` in
-`crates/spate-s3/tests/feed_driver.rs`, and
+`crates/spate-object-store/tests/feed_driver.rs`, and
 `a_unit_at_the_cap_moves_to_the_in_memory_dead_letter_list` and
 `the_attempt_cap_sets_the_delivery_that_dead_letters` in
 `crates/spate-core/src/feed/memory.rs`.
@@ -147,13 +147,14 @@ The in-process cap:
 The solo run: `a_solo_bounded_job_ends_with_no_settling_window`,
 `a_solo_job_with_a_dead_lettered_unit_ends_stalled` and
 `a_solo_run_given_a_feed_in_code_keeps_running` in
-`crates/spate-s3/tests/job_end.rs`, and
+`crates/spate-object-store/tests/job_end.rs`, and
 `a_solo_run_publishes_the_objects_the_s3_client_cannot_address` in
-`crates/spate-s3/src/lister.rs`.
+`crates/spate-object-store/src/source/lister.rs`.
 
 The reader's wake rule: `every_lane_wakes_the_readers_park` in
-`crates/spate-s3/src/unit_reader.rs`, and `end_of_input_wakes_the_control_plane`
-and `poison_wakes_the_control_plane` in `crates/spate-s3/src/lane.rs`.
+`crates/spate-object-store/src/source/unit_reader.rs`, and
+`end_of_input_wakes_the_control_plane` and `poison_wakes_the_control_plane` in
+`crates/spate-object-store/src/source/lane.rs`.
 `the_runtime_closes_its_feed_after_the_final_commit` in
 `crates/spate-core/src/pipeline/tests.rs` pins the order of the final commit and
 the feed's close.

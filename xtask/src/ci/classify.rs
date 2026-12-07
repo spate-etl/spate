@@ -281,11 +281,11 @@ pub(crate) struct ExtraLanes {
 }
 
 /// The container suites that boot an S3 store.
-const S3_STORE_SUITES: [&str; 3] = ["spate-kafka", "spate-s3", "spate-test-support"];
+const S3_STORE_SUITES: [&str; 3] = ["spate-kafka", "spate-object-store", "spate-test-support"];
 
 /// The suites whose selection schedules the extra S3 store lanes. The shared
 /// helpers' suite is also selected by an image bump that boots no store.
-const S3_LANE_SUITES: [&str; 2] = ["spate-kafka", "spate-s3"];
+const S3_LANE_SUITES: [&str; 2] = ["spate-kafka", "spate-object-store"];
 
 /// The suites whose selection schedules the extra Kafka broker lanes. The
 /// shared helpers' suite is also selected by an image bump that boots no
@@ -363,7 +363,7 @@ pub(crate) fn classify(
                 image_suites.insert("spate-test-support".to_string());
                 out.container_pkgs.extend(image_suites.iter().cloned());
             }
-            // The S3 store lanes the spate-s3 suites run against, and the
+            // The S3 store lanes the spate-object-store suites run against, and the
             // store the shared helpers start. The Kafka feed's notification
             // suite boots one beside the broker.
             if glob(path, "ci/s3/*") {
@@ -652,7 +652,7 @@ mod tests {
                 "spate",
                 "spate-clickhouse",
                 "spate-kafka",
-                "spate-s3",
+                "spate-object-store",
                 "spate-sqs"
             ]
         );
@@ -688,7 +688,7 @@ mod tests {
                 "spate",
                 "spate-clickhouse",
                 "spate-kafka",
-                "spate-s3",
+                "spate-object-store",
                 "spate-sqs",
                 "spate-test-support"
             ]
@@ -760,7 +760,7 @@ mod tests {
                 .map(|s| s.package.clone())
                 .collect::<BTreeSet<_>>()
         };
-        assert!(pkgs("crates/spate-json/src/lib.rs").contains("spate-s3"));
+        assert!(pkgs("crates/spate-json/src/lib.rs").contains("spate-object-store"));
         assert_eq!(
             pkgs("crates/spate-clickhouse-derive/src/lib.rs"),
             BTreeSet::from(["spate-clickhouse".to_string()])
@@ -774,7 +774,7 @@ mod tests {
                     "spate-core",
                     "spate-json",
                     "spate-kafka",
-                    "spate-s3"
+                    "spate-object-store"
                 ]
                 .map(String::from)
             )
@@ -1069,15 +1069,15 @@ mod tests {
         for (image, expected) in [
             (
                 "ci/s3/rustfs/Dockerfile",
-                &["spate-kafka", "spate-s3", "spate-test-support"][..],
+                &["spate-kafka", "spate-object-store", "spate-test-support"][..],
             ),
             (
                 "ci/s3/other/Dockerfile",
-                &["spate-kafka", "spate-s3", "spate-test-support"][..],
+                &["spate-kafka", "spate-object-store", "spate-test-support"][..],
             ),
             (
                 "ci/s3/PRIMARY",
-                &["spate-kafka", "spate-s3", "spate-test-support"][..],
+                &["spate-kafka", "spate-object-store", "spate-test-support"][..],
             ),
             (
                 "ci/elasticmq/stable/Dockerfile",
@@ -1137,7 +1137,7 @@ mod tests {
         for path in [
             "Cargo.toml",
             "Cargo.lock",
-            "crates/spate-s3/Cargo.toml",
+            "crates/spate-object-store/Cargo.toml",
             "crates/spate-kafka/build.rs",
             "bench/build.rs",
             "test-support/build.rs",
@@ -1292,7 +1292,7 @@ mod tests {
         };
         let s3_only = (vec!["other".to_string()], Vec::new());
         for path in [
-            "crates/spate-s3/src/lib.rs",
+            "crates/spate-object-store/src/lib.rs",
             "crates/spate-kafka/src/feed/consumer.rs",
         ] {
             assert_eq!(classified(path, ""), s3_only, "{path}");
@@ -1535,7 +1535,7 @@ mod tests {
         for path in [
             "Cargo.toml",
             "Cargo.lock",
-            "crates/spate-s3/Cargo.toml",
+            "crates/spate-object-store/Cargo.toml",
             "bench/Cargo.toml",
             "bench/pipeline/Cargo.toml",
             "fuzz/Cargo.toml",
@@ -1569,7 +1569,7 @@ mod tests {
         for path in [
             "Cargo.toml",
             "Cargo.lock",
-            "crates/spate-s3/Cargo.toml",
+            "crates/spate-object-store/Cargo.toml",
             "bench/Cargo.toml",
             "bench/pipeline/Cargo.toml",
             "fuzz/Cargo.toml",
@@ -1586,7 +1586,7 @@ mod tests {
         }
         for path in [
             "xtask/src/commands/lint.rs",
-            "crates/spate-s3/src/lib.rs",
+            "crates/spate-object-store/src/lib.rs",
             ".github/workflows/site.yml",
             ".github/workflows/release-checks.yml",
             ".github/toolchains/nightly/rust-toolchain.toml",

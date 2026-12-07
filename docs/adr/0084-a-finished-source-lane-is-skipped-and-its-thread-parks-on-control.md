@@ -78,7 +78,7 @@ The driver tests `a_thread_whose_lanes_are_all_finished_parks`,
 `crates/spate-core/src/pipeline/tests.rs`, and the lane tests
 `finished_waits_for_the_batch_that_empties_the_framer` and
 `terminal_watermark_is_recorded_on_the_poll_after_the_final_batch` in
-`crates/spate-s3/src/lane.rs`. The trait shape it extends is
+`crates/spate-object-store/src/source/lane.rs`. The trait shape it extends is
 [ADR-0003](0003-poll-based-source-api.md); the end-of-input wake it keeps is
 [ADR-0080](0080-a-work-feed-replaces-leased-fenced-split-coordination.md)'s.
 

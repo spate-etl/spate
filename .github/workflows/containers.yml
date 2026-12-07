@@ -192,7 +192,7 @@ jobs:
         env:
           FILTER: ${{ matrix.filter }}
         run: |
-          cargo nextest run --profile docker -p spate-s3 -p spate-kafka \
+          cargo nextest run --profile docker -p spate-object-store -p spate-kafka \
             -p spate-test-support --all-features --locked \
             --run-ignored ignored-only --test-threads 1 -E "$FILTER"
 

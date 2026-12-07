@@ -83,7 +83,7 @@ describes.
 ### Confirmation
 
 `crates/spate-test/src/feed.rs` provides the scripted feed, and
-`crates/spate-s3/tests/feed_driver.rs` reads through it in
+`crates/spate-object-store/tests/feed_driver.rs` reads through it in
 `a_redelivered_unit_is_read_again_from_its_start`,
 `a_duplicate_delivery_of_a_held_unit_is_read_twice`,
 `a_publish_is_confirmed_through_the_feed_trait` and

@@ -75,7 +75,7 @@ body:
         - Kafka source (spate-kafka)
         - Kafka sink (spate-kafka)
         - ClickHouse sink (spate-clickhouse)
-        - S3 source (spate-s3)
+        - S3 source (spate-object-store)
         - SQS feed (spate-sqs)
         - JSON deserializer (spate-json)
         - Avro deserializer (spate-avro)

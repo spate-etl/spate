@@ -30,7 +30,7 @@ After each edit, run the narrow check; `--workspace` is for the final gate:
 
 ```sh
 cargo xtask clippy
-cargo nextest run -p spate-s3 --all-features --locked   # the crate you touched
+cargo nextest run -p spate-object-store --all-features --locked   # the crate you touched
 ```
 
 `cargo xtask ci --since` runs the gates over the packages the diff against
@@ -106,7 +106,7 @@ that:
 
 ```sh
 gh issue create --body-file <rendered.md> --title '[bug] …' \
-  --type Bug --label 'crate: spate-s3' --label 'priority: medium'
+  --type Bug --label 'crate: spate-object-store' --label 'priority: medium'
 ```
 
 Every issue carries a milestone or a `priority:` label. Read

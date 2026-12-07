@@ -207,7 +207,7 @@ makes on the feed under the framework's `spate_feed_*` families.
   SQS queue with a dead-letter queue, and AWS credentials.
 - [Examples index](https://github.com/spate-etl/spate/blob/main/crates/spate/examples/README.md)
   — every example, with the features and infrastructure each needs.
-- [`spate-s3`](https://crates.io/crates/spate-s3) — the S3 source that reads its
+- [`spate-object-store`](https://crates.io/crates/spate-object-store) — the S3 source that reads its
   work units from this feed.
 - [`spate-test`](https://crates.io/crates/spate-test) — `scripted_feed`, for a
   test that drives a feed-reading source with no queue.

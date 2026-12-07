@@ -1,29 +1,35 @@
-//! The `object_store` client builder that Spate's object-storage connectors
-//! share.
+//! Spate's object-storage sources, and the `object_store` client builder
+//! they share.
 //!
 //! Applications depend on the [`spate`](https://crates.io/crates/spate) facade
-//! with feature `s3`. Every item here is hidden and outside semver: the
-//! connectors that use it move with it.
+//! with feature `s3`, which turns on this crate's `s3` and `source` features.
+//! Each backend is a module named for it, behind a feature of the same name:
+//! [`s3`] holds the S3 source and the S3 client. The `source` feature adds the
+//! pipeline source over each backend turned on.
 //!
-//! `build` picks the client from the URL's scheme. Items at the root serve
-//! every backend: the spec a connector passes, the built store, and the HTTP
-//! connector each client sends through, which trusts the system roots and the
+//! A crate that reads object storage without the pipeline source builds its
+//! client through the hidden items at the root, with a backend's feature
+//! alone. `build` picks the client from the URL's scheme, and the HTTP
+//! connector every client sends through trusts the system roots and the
 //! connector's `root_ca`, cuts a failure answer's body to 64 KiB, and guards
-//! listings. A backend module holds what only its client has. `s3` layers
-//! an S3 store's settings in ADR-0088's order: the `AWS_` environment, then
-//! the client defaults with the connector's `User-Agent`, then the
-//! connector's options.
+//! listings. Those items are outside semver.
 
+#[cfg(feature = "s3")]
 mod build;
+#[cfg(feature = "s3")]
 mod connector;
-#[doc(hidden)]
+#[cfg(all(feature = "s3", feature = "source"))]
 pub mod s3;
-#[cfg(test)]
+#[cfg(all(feature = "s3", not(feature = "source")))]
+mod s3;
+#[cfg(all(feature = "s3", feature = "source"))]
+mod source;
+#[cfg(all(test, feature = "s3"))]
 mod testutil;
 
+#[cfg(feature = "s3")]
 #[doc(hidden)]
 pub use build::{BuiltStore, StoreSpec, build};
+#[cfg(feature = "s3")]
 #[doc(hidden)]
-pub use connector::{
-    Hinted, ListedObject, ListingStalled, StoreConnector, TrustHint, UnaddressableKeys, addressable,
-};
+pub use connector::{Hinted, ListedObject, ListingStalled, TrustHint, UnaddressableKeys};

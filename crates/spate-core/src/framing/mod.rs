@@ -2,7 +2,7 @@
 //! records.
 //!
 //! Framing is a **transport- and format-agnostic seam**. Any streaming or pull
-//! source (object-storage backfills in `spate-s3`, HTTP chunked bodies,
+//! source (object-storage backfills in the S3 source, HTTP chunked bodies,
 //! WebSocket message streams, file tails) must turn a byte stream into records
 //! before a [`Deserializer`](crate::deser::Deserializer) decodes each one.
 //! That "one payload → one record" split lets a single decoder serve every
@@ -22,7 +22,7 @@
 //! completed record byte-slices. It **must be a pure function of the byte
 //! stream**, independent of how the bytes are chunked, so a source that
 //! resumes by record index replays deterministically; at-least-once resume
-//! depends on it (see the `spate-s3` offset model). Compression is *not* part
+//! depends on it (see the S3 source's offset model). Compression is *not* part
 //! of framing. A source that decompresses wraps its decompressor around a
 //! [`FramerWriter`], so the framer only ever sees already-decoded bytes.
 //!
@@ -36,7 +36,7 @@ use std::io::{self, Write};
 ///
 /// - [`PerRecord`](FramingContract::PerRecord): the source already framed one
 ///   record per payload, having run a [`RecordFramer`] over its byte stream
-///   (e.g. an `spate-s3` backfill framing each object with the format's
+///   (e.g. an S3 source backfill framing each object with the format's
 ///   framer). The deserializer must decode a *single* unit; a deserializer
 ///   configured to *also* frame the payload is a double-framing error.
 /// - [`WholePayload`](FramingContract::WholePayload): the source emits whole

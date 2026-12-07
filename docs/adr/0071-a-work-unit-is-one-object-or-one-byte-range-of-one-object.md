@@ -101,7 +101,7 @@ in progress counts toward the units it holds (the
 
 ### Confirmation
 
-`crates/spate-s3/src/unit.rs`:
+`crates/spate-object-store/src/source/unit.rs`:
 `prop_units_tile_the_listing_one_object_or_range_each`,
 `a_notification_key_is_form_decoded`,
 `an_event_name_with_or_without_the_s3_prefix_is_accepted`,
@@ -116,9 +116,9 @@ in progress counts toward the units it holds (the
 `a_ranged_descriptor_with_an_unsendable_etag_fails`,
 `a_record_without_an_event_name_fails_its_message` and
 `a_message_with_several_records_gives_one_part_each`.
-`crates/spate-s3/src/unit_reader.rs`:
+`crates/spate-object-store/src/source/unit_reader.rs`:
 `a_unit_with_nothing_to_read_is_acknowledged_by_the_sweep`.
-`crates/spate-s3/tests/feed_driver.rs`:
+`crates/spate-object-store/tests/feed_driver.rs`:
 `a_message_with_two_records_is_acknowledged_after_both_units` and
 `a_removal_and_a_test_event_are_acknowledged_by_the_reader`.
 `crates/spate-kafka/tests/feed_notifications.rs`'s

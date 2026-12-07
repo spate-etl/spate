@@ -36,7 +36,7 @@ connector and never resolves `rdkafka` into its lockfile.
 | Role | Connector | Feature | Crate |
 | --- | --- | --- | --- |
 | Source | [Kafka](https://spate.kainth.dev/docs/user-guide/connectors/sources/kafka) | `kafka` | [`spate-kafka`](https://crates.io/crates/spate-kafka) |
-| Source | [S3 (object storage)](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3) | `s3` | [`spate-s3`](https://crates.io/crates/spate-s3) |
+| Source | [S3 (object storage)](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3) | `s3` | [`spate-object-store`](https://crates.io/crates/spate-object-store) |
 | Source | [Datagen](https://spate.kainth.dev/docs/user-guide/connectors/sources/datagen) | `datagen` | [`spate-datagen`](https://crates.io/crates/spate-datagen) |
 | Sink | [ClickHouse](https://spate.kainth.dev/docs/user-guide/connectors/sinks/clickhouse) | `clickhouse` | [`spate-clickhouse`](https://crates.io/crates/spate-clickhouse) |
 | Sink | [Kafka](https://spate.kainth.dev/docs/user-guide/connectors/sinks/kafka) | `kafka` | [`spate-kafka`](https://crates.io/crates/spate-kafka) |

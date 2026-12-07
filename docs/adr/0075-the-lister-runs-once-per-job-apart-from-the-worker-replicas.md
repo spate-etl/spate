@@ -103,7 +103,7 @@ startup WARN says so.
 
 ### Confirmation
 
-`crates/spate-s3/src/lister.rs`:
+`crates/spate-object-store/src/source/lister.rs`:
 `the_end_marker_follows_every_confirmation_and_the_last_checkpoint`,
 `a_rerun_after_a_finished_run_replaces_its_marker`,
 `a_lister_run_writes_its_marker_whatever_it_publishes`,
@@ -112,7 +112,7 @@ startup WARN says so.
 `an_end_marker_stored_with_its_reply_lost_fails_the_run`,
 `a_retryable_rejection_is_published_again_in_place` and
 `a_unit_rejected_past_the_retry_budget_fails_the_run`.
-`crates/spate-s3/tests/lister.rs`:
+`crates/spate-object-store/tests/lister.rs`:
 `a_lister_run_publishes_every_unit_and_an_end_marker`,
 `a_refused_unit_withholds_the_end_marker`,
 `a_lister_run_refuses_the_in_process_feed`,
@@ -121,7 +121,7 @@ startup WARN says so.
 `a_solo_run_warns_that_it_lists_from_the_beginning`,
 `a_solo_run_reads_while_it_lists` and
 `a_failed_solo_listing_fails_the_run`.
-`crates/spate-s3/tests/request_shape.rs`:
+`crates/spate-object-store/tests/request_shape.rs`:
 `a_worker_on_a_durable_feed_issues_no_listing`. Nothing fences a second
 lister run beyond the fingerprint's read and its conditional create.
 

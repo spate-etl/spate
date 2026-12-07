@@ -1,6 +1,8 @@
 use super::*;
-use crate::connector::{Hinted, StoreConnector, TrustHint};
-use crate::testutil::{ROOT_CA_HINT, build_at, empty_system, map, spec, stock_prefix, unread};
+use crate::connector::StoreConnector;
+use crate::testutil::{
+    build_at, empty_system, map, spec, stock_prefix, stub_store_through, unread,
+};
 use object_store::ClientConfigKey;
 use object_store::aws::AmazonS3ConfigKey;
 use spate_core::tls::PLATFORM_VERIFIER;
@@ -60,32 +62,20 @@ fn an_unusable_root_ca_fails() {
 /// rejection. The server closes each connection after the handshake, so a
 /// trusted one fails the listing too.
 async fn rejected(url: &str, roots: StoreRoots, no_system: bool) -> bool {
-    let e = list_error(url, roots, no_system, None).await;
+    let e = list_error(url, roots, no_system).await;
     spate_core::tls_rejection!(rustls, &e).is_some()
 }
 
 /// The error a listing fails with through a store at `url`, with
-/// `roots`, `disable_system_certificates` set to `no_system`, and
-/// its client's failures carrying `hint`.
-async fn list_error(
-    url: &str,
-    roots: StoreRoots,
-    no_system: bool,
-    hint: Option<TrustHint>,
-) -> object_store::Error {
+/// `roots` and `disable_system_certificates` set to `no_system`.
+async fn list_error(url: &str, roots: StoreRoots, no_system: bool) -> object_store::Error {
     use futures_util::StreamExt as _;
-    let mut connector = StoreConnector::new(UnaddressableKeys::default()).trusting(roots);
-    if let Some(hint) = hint {
-        connector = connector.hinting(hint);
-    }
-    let store = spate_test_support::stub_store_builder(url)
+    let connector = StoreConnector::new(UnaddressableKeys::default()).trusting(roots);
+    let store = stub_store_through(url, connector)
         .with_config(
             AmazonS3ConfigKey::Client(ClientConfigKey::NoSystemCertificates),
             no_system.to_string(),
         )
-        .with_access_key_id("AKIDTEST")
-        .with_secret_access_key("secret")
-        .with_http_connector(connector)
         .build()
         .expect("build the S3 store");
     store
@@ -94,37 +84,6 @@ async fn list_error(
         .await
         .expect("an entry or an error")
         .expect_err("the server closes after the handshake")
-}
-
-/// A client's failed request carries its hint, and the failure's own text
-/// stays whole. A client with no hint carries none.
-#[tokio::test]
-async fn a_failure_carries_the_client_hint_and_keeps_its_text() {
-    let (server, other) = (TestCa::new("server"), TestCa::new("other"));
-    let url = spate_test_support::closing_https_server(&server, None).await;
-    let roots = || StoreRoots {
-        certs: certificates(&[other.der()]).unwrap(),
-        only: true,
-    };
-    let hint = TrustHint {
-        root_ca_key: Some(ROOT_CA_HINT),
-        system_roots: false,
-    };
-    let named = list_error(&url, roots(), true, Some(hint)).await;
-    let plain = list_error(&url, roots(), true, None).await;
-    // The request's own failure text, which the hint leaves whole.
-    let request = |e: &object_store::Error| {
-        let text = e.to_string();
-        let (_, rest) = text.split_once("HTTP error: ").expect("an HTTP error");
-        rest.split(": ").next().unwrap_or_default().to_owned()
-    };
-    assert!(!request(&plain).is_empty(), "{plain}");
-    assert_eq!(request(&named), request(&plain));
-    assert_eq!(
-        spate_core::error::find_source::<Hinted>(&named).map(|h| h.hint),
-        Some(hint)
-    );
-    assert!(spate_core::error::find_source::<Hinted>(&plain).is_none());
 }
 
 /// The client verifies a server against the roots it is given:

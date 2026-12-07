@@ -17,7 +17,7 @@ object_store = { workspace = true }
 serde = { workspace = true }
 spate-core = { workspace = true, features = ["testing"] }
 spate-json = { workspace = true }
-spate-s3 = { workspace = true }
+spate-object-store = { workspace = true, features = ["s3", "source"] }
 spate-test = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["rt"] }
@@ -25,5 +25,5 @@ tokio = { workspace = true, features = ["rt"] }
 [dev-dependencies]
 serde_yaml = { workspace = true }
 # `S3Source::with_io_clock`, for a bounded job's end check.
-spate-s3 = { workspace = true, features = ["testing"] }
+spate-object-store = { workspace = true, features = ["s3", "source", "testing"] }
 tokio = { workspace = true, features = ["rt-multi-thread"] }

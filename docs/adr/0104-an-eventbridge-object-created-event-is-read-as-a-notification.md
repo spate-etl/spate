@@ -81,7 +81,7 @@ announced.
 
 ### Confirmation
 
-`crates/spate-s3/src/unit.rs`:
+`crates/spate-object-store/src/source/unit.rs`:
 `an_eventbridge_object_created_event_reads_its_key_as_written` (the recorded
 keys), `an_eventbridge_event_meets_the_notification_checks`,
 `an_eventbridge_event_version_other_than_major_1_fails`,

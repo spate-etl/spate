@@ -94,7 +94,9 @@ fuzz_target!(|input: Input| {
     let Some(delimiter) = new().resync_delimiter() else {
         return;
     };
-    let delimiters: Vec<usize> = (0..stream.len()).filter(|&d| stream[d] == delimiter).collect();
+    let delimiters: Vec<usize> = (0..stream.len())
+        .filter(|&d| stream[d] == delimiter)
+        .collect();
     if let (Ok(whole), false) = (&whole, delimiters.is_empty()) {
         let d = delimiters[usize::from(input.resync) % delimiters.len()];
         let mut halves = frame(&mut new(), &[&stream[..=d]]).expect("a prefix of a clean stream");

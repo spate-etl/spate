@@ -13,12 +13,14 @@
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use serde::Deserialize;
-use spate_core::config::ErrorPolicyWire;
 use spate_core::checkpoint::AckRef;
+use spate_core::config::ErrorPolicyWire;
 use spate_core::deser::{Deserializer, EmitRecord, Owned};
 use spate_core::framing::RecordFramer;
 use spate_core::record::{Flow, PartitionId, RawPayload, Record};
-use spate_csv::{CsvDeserializerBuilder, CsvDeserializerConfig, CsvEmptyAs, CsvFraming, CsvRagged, CsvRow};
+use spate_csv::{
+    CsvDeserializerBuilder, CsvDeserializerConfig, CsvEmptyAs, CsvFraming, CsvRagged, CsvRow,
+};
 
 fn empty_as(n: u8) -> CsvEmptyAs {
     match n % 3 {
@@ -52,7 +54,11 @@ fn builder(d: &Dialect) -> Option<CsvDeserializerBuilder> {
     c.null_marker.clone_from(&d.null_marker);
     c.empty_as = empty_as(d.empty_as);
     c.quoted_newlines = d.quoted_newlines;
-    c.ragged = if d.pad { CsvRagged::Pad } else { CsvRagged::Strict };
+    c.ragged = if d.pad {
+        CsvRagged::Pad
+    } else {
+        CsvRagged::Strict
+    };
     c.lazy_quotes = d.lazy_quotes;
     c.trim = d.trim;
     c.on_error = ErrorPolicyWire::Skip;
@@ -105,7 +111,9 @@ fn decode<T: Send + 'static>(d: &mut dyn Deserializer<Owned<T>>, bytes: &[u8]) -
 }
 
 fn fields(row: &CsvRow) -> Vec<Option<Vec<u8>>> {
-    row.iter().map(|f| f.as_bytes().map(<[u8]>::to_vec)).collect()
+    row.iter()
+        .map(|f| f.as_bytes().map(<[u8]>::to_vec))
+        .collect()
 }
 
 fuzz_target!(|input: Input| {
@@ -124,10 +132,17 @@ fuzz_target!(|input: Input| {
     let per_record: Vec<CsvRow> = std::iter::from_fn(|| framer.pop())
         .flat_map(|record| decode(&mut single, &record))
         .collect();
-    assert_eq!(rows, per_record, "the one-pass split differs from cut then split");
+    assert_eq!(
+        rows, per_record,
+        "the one-pass split differs from cut then split"
+    );
 
     let typed: Vec<Vec<Option<Bytes>>> = decode(&mut document.build_serde(), payload);
-    assert_eq!(typed.len(), rows.len(), "the typed and untyped paths keep different records");
+    assert_eq!(
+        typed.len(),
+        rows.len(),
+        "the typed and untyped paths keep different records"
+    );
     if empty_as(input.dialect.empty_as) == CsvEmptyAs::Null {
         let typed: Vec<Vec<Option<Vec<u8>>>> = typed
             .into_iter()

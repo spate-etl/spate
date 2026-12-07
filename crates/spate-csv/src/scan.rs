@@ -275,12 +275,13 @@ fn csv_record(
                 Some(&CR) if buf.get(k + 1) == Some(&LF) => return (End::Lf(k + 1), defect),
                 Some(_) => {
                     note(&mut defect, column, Defect::TextAfterQuote);
+                    // The record is bad from here, so no later column is
+                    // reported; the scan goes on only to find where it ends.
                     match memchr::memchr2(s.delimiter, LF, &buf[k..]) {
                         None => return (End::Eof, defect),
                         Some(j) if buf[k + j] == LF => return (End::Lf(k + j), defect),
                         Some(j) => {
                             pos = k + j + 1;
-                            column += 1;
                             continue;
                         }
                     }

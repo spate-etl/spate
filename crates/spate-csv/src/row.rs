@@ -64,7 +64,9 @@ impl CsvRow {
         scratch: &mut Vec<u8>,
     ) -> Result<CsvRow, DeError> {
         let width = width(dialect.ragged, spans.len(), names.map(|n| n.len()))?;
-        let mut data = Vec::new();
+        // The fields' raw bytes bound their decoded bytes, since an escape
+        // only shrinks, so the buffer is sized once.
+        let mut data = Vec::with_capacity(spans.iter().map(|s| s.end - s.start).sum());
         let mut slots = Vec::with_capacity(width);
         for i in 0..width {
             let raw = match spans.get(i) {

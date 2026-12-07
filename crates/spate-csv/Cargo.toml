@@ -28,8 +28,31 @@ csv-core = { workspace = true }
 spate-core = { workspace = true, features = ["testing"] }
 spate-test = { workspace = true }
 proptest = { workspace = true }
-serde_yaml = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+gungraun = { workspace = true }
+spate-bench = { workspace = true }
+spate-test-support = { workspace = true }
+
+[[bench]]
+name = "decode_gungraun"
+harness = false
+
+[[bench]]
+name = "framing_gungraun"
+harness = false
+
+# The wall-clock A/B tier, driven by `cargo xtask bench ab`.
+[[bench]]
+name = "decode_wall"
+harness = false
+
+[[bench]]
+name = "framing_wall"
+harness = false
+
+# The allocation snapshot, driven by `cargo xtask bench alloc`.
+[[bench]]
+name = "decode_alloc"
+harness = false
 
 [lints]
 workspace = true

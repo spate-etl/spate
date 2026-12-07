@@ -418,8 +418,10 @@ mod tests {
         on_error: ErrorPolicyWire,
         f: impl FnOnce(&mut CsvDeserializerConfig),
     ) -> CsvDeserializerBuilder {
-        let mut cfg = CsvDeserializerConfig::default();
-        cfg.on_error = on_error;
+        let mut cfg = CsvDeserializerConfig {
+            on_error,
+            ..CsvDeserializerConfig::default()
+        };
         f(&mut cfg);
         CsvDeserializerBuilder::new(cfg).expect("the config validates")
     }

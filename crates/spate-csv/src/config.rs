@@ -610,7 +610,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            (c.delimiter, c.quote, c.escape, c.header, c.null_marker.as_deref()),
+            (
+                c.delimiter,
+                c.quote,
+                c.escape,
+                c.header,
+                c.null_marker.as_deref()
+            ),
             (';', Some('\''), Some('\\'), true, Some("NULL"))
         );
         assert_eq!(c.columns, Some(vec!["a".to_owned(), "b".to_owned()]));

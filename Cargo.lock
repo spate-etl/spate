@@ -4354,14 +4354,15 @@ name = "spate-csv"
 version = "0.5.0"
 dependencies = [
  "csv-core",
+ "gungraun",
  "memchr",
  "proptest",
  "serde",
+ "spate-bench",
  "spate-core",
  "spate-test",
- "tokio",
+ "spate-test-support",
  "tracing",
- "yaml_serde",
 ]
 
 [[package]]

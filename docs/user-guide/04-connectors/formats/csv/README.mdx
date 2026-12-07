@@ -59,7 +59,7 @@ deserializer:
 | `quote` | char | `"` | The quote character, or `none`, which makes every byte data. A quote opens a quoted field only as the field's first byte. Inside a quoted field two quotes are one. |
 | `escape` | char | `none` | A character that, inside a quoted field, takes the next byte as data, such as `\`. It needs a quote, and differs from the quote and the delimiter. Outside a quoted field it is data. |
 | `header` | bool | `false` | The first record is a header and is not data. See [Names and the header](#names-and-the-header). |
-| `columns` | list of strings | `none` | The column names, by position. With them a struct field binds to the column of its name, and a header is checked against them. No name may repeat. |
+| `columns` | list of strings | `none` | The column names, by position. With them a struct field binds to the column of its name, and a header is checked against them. The list names at least one column, and no name may repeat. |
 | `null_marker` | string | `\N` | An unquoted field equal to this is null, or `none` for no null marker. A quoted field is never null. |
 | `empty_as` | string | `null` | What an unquoted empty field is: `null`, `default` or `empty_string`. See [Empty and null fields](#empty-and-null-fields). In YAML, `empty_as: null` and `empty_as: "null"` mean the same. |
 | `quoted_newlines` | bool | `true` | A quoted field may hold a line feed. With `false`, every line feed ends a record, which lets the S3 source split an object. See [Splitting objects](#splitting-objects). |

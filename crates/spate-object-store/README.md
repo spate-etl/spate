@@ -6,10 +6,10 @@ notifications announce, from a feed. It reads S3 and S3-compatible stores, and
 `file://` for runs with no infrastructure. A pipeline with an S3 source and no
 `feed:` section fails to start.
 
+## Enable
+
 The crate holds Spate's object-storage sources. Each store is a module and a
 feature named for it, and `s3` is the one today.
-
-## Enable
 
 Turn on feature `s3` on the [`spate`](https://crates.io/crates/spate) facade.
 The facade README has the Cargo snippet. The facade's `s3` feature turns on

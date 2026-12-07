@@ -431,6 +431,33 @@ Write the crate's `description` as one paragraph that says what the crate is, an
 
 For a filled-in example, see [`crates/spate-kafka/Cargo.toml`](repo:crates/spate-kafka/Cargo.toml).
 
+### Write the README
+
+Give a connector crate's `README.md` these sections, in this order:
+
+1. `# <crate>`, then one paragraph that opens with the summary sentence that [`docs/STYLE.md`](repo:docs/STYLE.md) § 3 fixes for a connector's docs page.
+2. `## Enable`, which names the facade feature and any further features, and sends the reader to the facade README for the Cargo snippet.
+3. `## Configuration`.
+   A crate with several roles gives each role a `##` section instead, with `### Configuration` under it.
+4. The crate's own sections.
+5. `## Sharp edges`, `## Metrics` and `## Dependencies`, each one that the crate has.
+6. `## Related`, with the `spate` facade as its first entry.
+   Each entry ends with an em-dash gloss that says why to follow it.
+
+**Why:** crates.io shows the README as the crate's page, so it is the first thing a reader of the crate sees.
+The same order in every connector sends each reader to `spate`, and a reader who knows one connector finds the same section in the next.
+
+**Follow:** [`crates/spate-sqs/README.md`](repo:crates/spate-sqs/README.md) for a crate with one role, and [`crates/spate-kafka/README.md`](repo:crates/spate-kafka/README.md) for a crate with several.
+
+A crate that only serves one connector crate, such as its derive macro, has a shorter README.
+It opens with `# <crate>` and a paragraph that names the facade feature that brings the crate in and the path the facade re-exports it at.
+Its own sections follow, and `## Related` ends it, with the `spate` facade as the first entry.
+The READMEs of `spate`, `spate-core` and `spate-test` each have a shape of their own, and this rule does not cover them.
+
+**Follow:** [`crates/spate-clickhouse-derive/README.md`](repo:crates/spate-clickhouse-derive/README.md).
+
+**Checked by:** review.
+
 ### Add an object-storage backend to spate-object-store
 
 Add a source over a new object store to `spate-object-store`, as a module and a feature named for the store, beside `s3`.

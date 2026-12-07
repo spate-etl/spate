@@ -302,7 +302,7 @@ impl ComponentConfig {
 
     /// Refuse a `store:` on this section. A component that reaches no remote
     /// system, such as a generator or an in-process feed, calls this so a
-    /// store named beside it fails at load.
+    /// store named beside it fails before the pipeline starts.
     ///
     /// # Errors
     ///

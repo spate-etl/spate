@@ -243,6 +243,11 @@ terminal's chunking sits beside the component key. Leave `batch`, `inflight`,
 component key too, and overlay the base pool your `SinkParts` carries. See
 [the sink section reference](../07-reference/configuration.mdx#sink-section).
 
+Read the sink's connection settings from the store its section names, with
+`ComponentConfig::store_of`, as
+[Building a vendor client](vendor-clients.mdx#read-the-connection-from-a-store)
+describes.
+
 ## Testing
 
 `spate-test` drives chains end to end against capturing sinks, and the

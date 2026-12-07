@@ -161,10 +161,10 @@ sink:
   db: { ... }       # what this sink writes
 ```
 
-The connector reads the store with `ComponentConfig::store_of`, and refuses a
-store of another kind. Several sections may name one store. Code that reads a
-store from a place the framework does not read, such as a lookup table's
-source, claims it with `Pipeline::claim_store`.
+A connector that takes a store reads it with `ComponentConfig::store_of`,
+which refuses a store of another kind. Several sections may name one store.
+Code that reads a store from a place the framework does not read, such as a
+lookup table's source, claims it with `Pipeline::claim_store`.
 
 A store that no section names and no code claims fails startup, with an error
 at `stores.<name>`. A `store:` naming no declared store fails at load, at that
@@ -188,8 +188,9 @@ sink:
 
 A pool block (`batch`, `inflight`, `retry`, `breaker`) overlays the
 connector's own base pool field by field, so `batch: { linger: 2s }` keeps
-the base's row and byte limits. Any other key beside the component key fails
-at load as a second component, so a misspelled `batc:` is caught at startup.
+the base's row and byte limits. A `store` key beside the component key names
+the sink's [store](#stores). Any other key beside the component key fails at
+load as a second component, so a misspelled `batc:` is caught at startup.
 The [sink section reference](../07-reference/configuration.mdx#sink-section)
 lists each key, its default and its bounds.
 

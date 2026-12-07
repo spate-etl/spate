@@ -5,7 +5,7 @@
 //! The framework owns the typed sections (`admin`, `backpressure`,
 //! `checkpoint`, `metrics`, `pipeline`) and validates them strictly
 //! (`deny_unknown_fields` at every level). The `source` and `deserializer`
-//! sections are single-key mappings selecting a component type; their bodies
+//! sections each hold one key selecting a component type; their bodies
 //! are opaque [`ComponentConfig`]s handed to the component's factory, which
 //! deserializes its own typed config. A sink section is a [`SinkSection`]:
 //! one such key, with the framework's sink keys beside it. The optional

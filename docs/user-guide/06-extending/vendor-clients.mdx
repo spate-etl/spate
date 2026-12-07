@@ -27,13 +27,14 @@ Read where the service is and who the pipeline is when it reaches it from the
 section's [store](../07-reference/configuration.mdx#stores). Call
 `ComponentConfig::store_of` with your store kind on the section your
 constructor receives. It returns the store's section, whose body you decode
-like a component body, and it refuses a section that names no store or a store
-of another kind, with an error at `<section>.store`. Keep what the component
+like a component body. It refuses a section that names no store, names one the
+config has not attached, or names a store of another kind, with an error at
+`<section>.store`. Keep what the component
 reads or writes in the component's own body.
 
 A component that connects to nothing, such as a generator, calls
-`ComponentConfig::refuse_store` instead. A store named beside it then fails at
-load and is never silently ignored.
+`ComponentConfig::refuse_store` instead. A store named beside it then fails
+before the pipeline starts, with an error at `<section>.store`.
 
 ## Layer the settings
 

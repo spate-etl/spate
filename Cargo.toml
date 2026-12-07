@@ -119,7 +119,7 @@ clickhouse = { version = "0.15.3", default-features = false }
 lz4_flex = { version = "0.14.0", default-features = false, features = ["std"] }
 # The checksum of ClickHouse's compressed block framing.
 cityhash-rs = "1.0.1"
-apache-avro = "0.22"
+apache-avro = "0.23"
 object_store = "0.14.1"
 # spate-object-store decodes listing pages with the decoder object_store uses,
 # so its version and features follow object_store's.

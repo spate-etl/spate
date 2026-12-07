@@ -7,6 +7,12 @@
 //! [`s3`] holds the S3 source and the S3 client. The `source` feature adds the
 //! pipeline source over each backend turned on.
 //!
+//! The types every backend's source shares are at the root, so a pipeline
+//! names the same types whichever store it reads: [`ObjectSourceConfig`], the
+//! [`ObjectLane`] and [`ObjectBatch`] it reads through, [`ObjectCompression`],
+//! and the work-unit types such as [`SplitDescriptor`]. A backend's module
+//! holds its source role and the unit ids minted under that backend's tags.
+//!
 //! A crate that reads object storage without the pipeline source builds its
 //! client through the hidden items at the root, with a backend's feature
 //! alone. `build` picks the client from the URL's scheme, and the HTTP
@@ -26,6 +32,12 @@ mod s3;
 mod source;
 #[cfg(all(test, feature = "s3"))]
 mod testutil;
+
+#[cfg(all(feature = "s3", feature = "source"))]
+pub use source::{
+    DESCRIPTOR_VERSION, DescriptorObject, MAX_UNIT_MEMBERS, ObjectBatch, ObjectCompression,
+    ObjectLane, ObjectSourceConfig, SplitDescriptor, SplitError, SplitRange,
+};
 
 #[cfg(feature = "s3")]
 #[doc(hidden)]

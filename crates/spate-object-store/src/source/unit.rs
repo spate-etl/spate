@@ -905,7 +905,7 @@ fn descriptor_parts(body: &[u8], scope: &Scope, packing: Packing) -> Result<Curs
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::source::config::S3Compression;
+    use crate::source::config::ObjectCompression;
     use crate::source::split;
     use crate::source::split::MAX_SUBDIVIDABLE_BYTES;
     use proptest::prelude::*;
@@ -928,21 +928,21 @@ mod tests {
         }
     }
 
-    fn compression(n: u8) -> S3Compression {
+    fn compression(n: u8) -> ObjectCompression {
         match n {
-            0 => S3Compression::Auto,
-            1 => S3Compression::None,
-            2 => S3Compression::Gzip,
-            _ => S3Compression::Zstd,
+            0 => ObjectCompression::Auto,
+            1 => ObjectCompression::None,
+            2 => ObjectCompression::Gzip,
+            _ => ObjectCompression::Zstd,
         }
     }
 
     /// Whether the object is read uncompressed, decided without
     /// `Codec::resolve`.
-    fn plain(compression: S3Compression, key: &str) -> bool {
+    fn plain(compression: ObjectCompression, key: &str) -> bool {
         match compression {
-            S3Compression::None => true,
-            S3Compression::Auto => ![".gz", ".gzip", ".zst", ".zstd"]
+            ObjectCompression::None => true,
+            ObjectCompression::Auto => ![".gz", ".gzip", ".zst", ".zstd"]
                 .iter()
                 .any(|ext| key.ends_with(ext)),
             _ => false,
@@ -972,7 +972,7 @@ mod tests {
     fn the_cut_yields_one_range_at_a_time() {
         let packing = Packing {
             target_bytes: 1,
-            compression: S3Compression::None,
+            compression: ObjectCompression::None,
             delimiter: Some(b'\n'),
         };
         let entry = ObjectEntry {
@@ -999,7 +999,7 @@ mod tests {
     fn the_cut_marks_each_range_with_the_framers_delimiter() {
         let packing = Packing {
             target_bytes: MIB,
-            compression: S3Compression::None,
+            compression: ObjectCompression::None,
             delimiter: Some(b'\r'),
         };
         let entry = ObjectEntry {
@@ -1034,7 +1034,7 @@ mod tests {
     fn packing() -> Packing {
         Packing {
             target_bytes: 100,
-            compression: S3Compression::Auto,
+            compression: ObjectCompression::Auto,
             delimiter: Some(b'\n'),
         }
     }

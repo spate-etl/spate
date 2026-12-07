@@ -23,7 +23,7 @@
 //!   to change; only the shape of the work is fixed. `MakeFramer` is an alias
 //!   over `std` and `spate-core` types, which a caller must be able to name to
 //!   supply a framer at all. [`fed_lane`] is the one exception: it returns
-//!   [`S3Lane`], a public type of this crate, so a bench drives the lane
+//!   [`ObjectLane`], a public type of this crate, so a bench drives the lane
 //!   through the `SourceLane` trait. Nothing private crosses it.
 //! - Each function is one whole unit of the work a stage does (an object
 //!   run) rather than one internal call. Attribution below that level
@@ -31,8 +31,8 @@
 //!   is the exception here too: it builds the lane, and the bench runs the
 //!   unit of work, the drain, through `SourceLane`.
 
-use crate::source::S3Lane;
-use crate::source::config::S3Compression;
+use crate::source::ObjectLane;
+use crate::source::config::ObjectCompression;
 use crate::source::fetch::ChunkMsg;
 use crate::source::framer::{Codec, ObjectFramer};
 use crate::source::split::SplitRange;
@@ -71,7 +71,7 @@ pub type MakeFramer = Arc<dyn Fn() -> Box<dyn RecordFramer> + Send + Sync>;
 /// Whatever the decompressor or the framer reports: a truncated stream, a
 /// corrupt frame, or a record over the framer's cap.
 pub fn frame_objects(
-    compression: S3Compression,
+    compression: ObjectCompression,
     make_framer: MakeFramer,
     objects: &[(String, Vec<Bytes>)],
 ) -> io::Result<usize> {
@@ -186,7 +186,7 @@ pub fn frame_range(
 pub fn pack_members(objects: &[(&str, u64)], target_bytes: u64) -> Vec<usize> {
     let mut packer = super::unit::Packer::new(super::split::Packing {
         target_bytes,
-        compression: S3Compression::Auto,
+        compression: ObjectCompression::Auto,
         delimiter: Some(b'\n'),
     });
     let mut members = Vec::new();
@@ -221,10 +221,10 @@ pub fn pack_members(objects: &[(&str, u64)], target_bytes: u64) -> Vec<usize> {
 ///
 /// If `objects` holds more than `u32::MAX` objects.
 pub fn fed_lane(
-    compression: S3Compression,
+    compression: ObjectCompression,
     make_framer: MakeFramer,
     objects: &[(String, Vec<Bytes>)],
-) -> (S3Lane, Box<dyn Any + Send>) {
+) -> (ObjectLane, Box<dyn Any + Send>) {
     // A start, the chunks and an end per object.
     let messages = objects
         .iter()

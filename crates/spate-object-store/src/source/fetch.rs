@@ -3253,7 +3253,7 @@ mod tests {
         resume: u64,
         plan: ReadPlan,
     ) -> Vec<(i64, Vec<u8>)> {
-        use crate::source::lane::S3Lane;
+        use crate::source::lane::ObjectLane;
         use crate::source::lane_ctx::SplitTracker;
         use crate::source::offset::Position;
         use spate_core::clock::tokio::SystemClock;
@@ -3295,7 +3295,7 @@ mod tests {
         );
         let tracker = Arc::new(SplitTracker::new());
         let (poison_tx, poison_rx) = std_mpsc::channel();
-        let mut lane = S3Lane::new(
+        let mut lane = ObjectLane::new(
             spate_core::source::LaneId(0),
             spate_core::record::PartitionId(0),
             rx,
@@ -3303,7 +3303,7 @@ mod tests {
             rt.handle().clone(),
             Arc::new(SystemClock),
             spate_core::checkpoint::Checkpointer::new().handle(),
-            config::S3Compression::None,
+            config::ObjectCompression::None,
             Arc::new(testutil::ndjson_framer),
             Some(Position {
                 ordinal: 0,
@@ -3804,7 +3804,7 @@ mod tests {
         };
         let packing = split::Packing {
             target_bytes: 1 << 20,
-            compression: config::S3Compression::None,
+            compression: config::ObjectCompression::None,
             delimiter: Some(b'\n'),
         };
         let mut origins = vec![Origin::Lister];

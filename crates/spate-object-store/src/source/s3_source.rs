@@ -13,9 +13,9 @@
 //! back what it has not read to its end; see `unit_reader`.
 
 use crate::s3::{ENDPOINT_KEYS, flag_set, layered, option_key};
-use crate::source::config::S3SourceConfig;
+use crate::source::config::ObjectSourceConfig;
 use crate::source::job_end::{Finish, JobEnd, no_depth};
-use crate::source::lane::S3Lane;
+use crate::source::lane::ObjectLane;
 use crate::source::location::{Location, await_fingerprint, feed_fingerprint};
 use crate::source::metrics::S3SourceMetrics;
 use crate::source::split::Packing;
@@ -58,7 +58,7 @@ enum State {
 /// Object-storage (S3) source that reads work units from a feed. See the
 /// crate docs for the delivery model and the unit identity and drift contract.
 pub struct S3Source {
-    config: S3SourceConfig,
+    config: ObjectSourceConfig,
     handle: tokio::runtime::Handle,
     /// The per-object record framer, supplied by the chosen format to
     /// [`new`](S3Source::new); the source is a transport and owns no framing
@@ -133,12 +133,13 @@ impl S3Source {
     ///
     /// ```
     /// use spate_json::JsonLinesFramer;
-    /// use spate_object_store::s3::{S3Source, S3SourceConfig};
+    /// use spate_object_store::ObjectSourceConfig;
+    /// use spate_object_store::s3::S3Source;
     ///
     /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
     /// # let runtime = tokio::runtime::Builder::new_current_thread().build()?;
     /// # let io = runtime.handle();
-    /// let source = S3Source::new(S3SourceConfig::new("s3://bucket/events/"), io, || {
+    /// let source = S3Source::new(ObjectSourceConfig::new("s3://bucket/events/"), io, || {
     ///     Box::new(JsonLinesFramer::new(64 << 20))
     /// })?;
     /// # Ok(()) }
@@ -146,9 +147,9 @@ impl S3Source {
     ///
     /// # Errors
     ///
-    /// As [`S3SourceConfig::validate`].
+    /// As [`ObjectSourceConfig::validate`].
     pub fn new<F>(
-        config: S3SourceConfig,
+        config: ObjectSourceConfig,
         io: &tokio::runtime::Handle,
         framer: F,
     ) -> Result<S3Source, ConfigError>
@@ -195,7 +196,7 @@ impl S3Source {
     ///
     /// # Errors
     ///
-    /// As [`S3SourceConfig::from_component_config`].
+    /// As [`ObjectSourceConfig::from_component_config`].
     pub fn from_component_config<F>(
         section: &ComponentConfig,
         io: &tokio::runtime::Handle,
@@ -204,7 +205,11 @@ impl S3Source {
     where
         F: Fn() -> Box<dyn RecordFramer> + Send + Sync + 'static,
     {
-        S3Source::new(S3SourceConfig::from_component_config(section)?, io, framer)
+        S3Source::new(
+            ObjectSourceConfig::from_component_config(section)?,
+            io,
+            framer,
+        )
     }
 
     /// Test seam: replace the data store built from `config.url` (the URL
@@ -563,7 +568,7 @@ impl S3Source {
 }
 
 impl Source for S3Source {
-    type Lane = S3Lane;
+    type Lane = ObjectLane;
 
     fn component_type(&self) -> &str {
         super::config::COMPONENT_TYPE
@@ -781,7 +786,7 @@ impl Source for S3Source {
         Ok(())
     }
 
-    fn poll_events(&mut self, timeout: Duration) -> Result<SourceEvent<S3Lane>, SourceError> {
+    fn poll_events(&mut self, timeout: Duration) -> Result<SourceEvent<ObjectLane>, SourceError> {
         // Never waits: a lister still running yields `None`.
         if let Some(task) = &mut self.lister_task
             && let Some(outcome) = task.now_or_never()
@@ -921,7 +926,7 @@ fn parse(url: &str) -> Result<Url, SourceError> {
 /// [`store_named_with`] over the system trust store.
 fn store_named(
     url: &Url,
-    config: &S3SourceConfig,
+    config: &ObjectSourceConfig,
     named: impl std::fmt::Display,
 ) -> Result<BuiltStore, SourceError> {
     store_named_with(url, config, named, SystemRoots::load)
@@ -934,7 +939,7 @@ fn store_named(
 /// `root_ca`.
 fn store_named_with(
     url: &Url,
-    config: &S3SourceConfig,
+    config: &ObjectSourceConfig,
     named: impl std::fmt::Display,
     system: impl FnOnce() -> SystemRoots,
 ) -> Result<BuiltStore, SourceError> {
@@ -974,8 +979,8 @@ mod tests {
 
     /// A config for `s3://b/data/` whose store at `endpoint` signs with
     /// static credentials, with `extra` options on top.
-    fn config_at(endpoint: &str, extra: &[(&str, &str)]) -> S3SourceConfig {
-        let mut config = S3SourceConfig::new("s3://b/data/");
+    fn config_at(endpoint: &str, extra: &[(&str, &str)]) -> ObjectSourceConfig {
+        let mut config = ObjectSourceConfig::new("s3://b/data/");
         config.store = map(&[
             ("endpoint", endpoint),
             ("aws_access_key_id", "AKIDTEST"),
@@ -989,7 +994,7 @@ mod tests {
     /// The error a first listing through the store `config` names fails
     /// with, over the system trust store `system`.
     async fn first_listing_error(
-        config: &S3SourceConfig,
+        config: &ObjectSourceConfig,
         system: impl FnOnce() -> SystemRoots,
     ) -> object_store::Error {
         use futures_util::StreamExt as _;
@@ -1026,7 +1031,7 @@ mod tests {
     #[test]
     fn the_store_takes_the_configs_root_ca() {
         let dir = tempfile::tempdir().unwrap();
-        let mut config = S3SourceConfig::new("s3://b/data/");
+        let mut config = ObjectSourceConfig::new("s3://b/data/");
         config.tls.root_ca = Some(dir.path().join("missing.pem"));
         let url = Url::parse(&config.url).unwrap();
         let err = store_named(&url, &config, "the store")
@@ -1482,7 +1487,7 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
-        let mut config = S3SourceConfig::new("s3://b/data/");
+        let mut config = ObjectSourceConfig::new("s3://b/data/");
         config.chunk_bytes = bytesize::ByteSize::b(0);
         let expected = config.validate().unwrap_err().to_string();
         let err = S3Source::new(config, rt.handle(), testutil::ndjson_framer).unwrap_err();

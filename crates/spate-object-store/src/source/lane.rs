@@ -1,4 +1,4 @@
-//! The data plane: one [`S3Lane`] per lane, polled on a pipeline thread.
+//! The data plane: one [`ObjectLane`] per lane, polled on a pipeline thread.
 //!
 //! A lane pulls byte chunks from its fetcher's channel, decompresses and
 //! frames them on the pipeline thread (see [`framer`](crate::source::framer)),
@@ -28,7 +28,7 @@
 //!   records it framed before the failure, then decides end-of-input, so
 //!   the terminal watermark is one past the last record emitted.
 
-use crate::source::config::S3Compression;
+use crate::source::config::ObjectCompression;
 use crate::source::fetch::{ChunkMsg, SplitFailure};
 use crate::source::framer::{Codec, FramerFactory, ObjectFramer};
 use crate::source::lane_ctx::{PoisonKind, PoisonReport, SplitTracker};
@@ -104,9 +104,9 @@ impl AttributeSource for HeldObject {
     }
 }
 
-/// Data-plane pollable unit of the S3 source: owns one slice's chunk
-/// stream and framing state.
-pub struct S3Lane {
+/// Data-plane pollable unit of an object-storage source: owns one slice's
+/// chunk stream and framing state.
+pub struct ObjectLane {
     id: LaneId,
     partition: PartitionId,
     rx: mpsc::Receiver<ChunkMsg>,
@@ -119,7 +119,7 @@ pub struct S3Lane {
     /// Times each poll's receive deadline.
     clock: SharedClock,
     issuer: AckIssuer,
-    compression: S3Compression,
+    compression: ObjectCompression,
     framer: ObjectFramer,
     /// Committed resume position; consumed at the first `ObjectStart`.
     resume: Option<Position>,
@@ -162,16 +162,16 @@ pub struct S3Lane {
     decoded_reported: u64,
 }
 
-impl std::fmt::Debug for S3Lane {
+impl std::fmt::Debug for ObjectLane {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("S3Lane")
+        f.debug_struct("ObjectLane")
             .field("id", &self.id)
             .field("partition", &self.partition)
             .finish()
     }
 }
 
-impl S3Lane {
+impl ObjectLane {
     #[expect(
         clippy::too_many_arguments,
         reason = "assembled in one place by the source's lane builder"
@@ -184,7 +184,7 @@ impl S3Lane {
         handle: tokio::runtime::Handle,
         clock: SharedClock,
         issuer: AckIssuer,
-        compression: S3Compression,
+        compression: ObjectCompression,
         make_framer: FramerFactory,
         resume: Option<Position>,
         tracker: Arc<SplitTracker>,
@@ -192,12 +192,12 @@ impl S3Lane {
         waker: FeedWaker,
         metrics: Option<S3SourceMetrics>,
         bucket: Option<Arc<str>>,
-    ) -> S3Lane {
+    ) -> ObjectLane {
         let watermark_candidate = resume.map_or(0, |p| {
             p.encode()
                 .expect("a decoded resume position always re-encodes")
         });
-        S3Lane {
+        ObjectLane {
             id,
             partition,
             rx,
@@ -472,8 +472,8 @@ impl S3Lane {
     }
 }
 
-impl SourceLane for S3Lane {
-    type Batch<'a> = S3Batch<'a>;
+impl SourceLane for ObjectLane {
+    type Batch<'a> = ObjectBatch<'a>;
 
     fn id(&self) -> LaneId {
         self.id
@@ -491,7 +491,7 @@ impl SourceLane for S3Lane {
         &mut self,
         max_records: usize,
         timeout: Duration,
-    ) -> Result<Option<S3Batch<'_>>, SourceError> {
+    ) -> Result<Option<ObjectBatch<'_>>, SourceError> {
         if let Some(failed) = &self.failed {
             return Err(failed.clone());
         }
@@ -632,7 +632,7 @@ impl SourceLane for S3Lane {
             .expect("non-empty batch at emit time")
             .offset;
         let ack = self.issuer.issue(self.partition, last);
-        Ok(Some(S3Batch {
+        Ok(Some(ObjectBatch {
             records: &self.held,
             objects: &self.objects,
             idx: 0,
@@ -643,7 +643,7 @@ impl SourceLane for S3Lane {
 }
 
 /// One poll's records, borrowed from the lane's held buffer.
-pub struct S3Batch<'a> {
+pub struct ObjectBatch<'a> {
     records: &'a [HeldRecord],
     objects: &'a [HeldObject],
     idx: usize,
@@ -651,16 +651,16 @@ pub struct S3Batch<'a> {
     ack: AckRef,
 }
 
-impl std::fmt::Debug for S3Batch<'_> {
+impl std::fmt::Debug for ObjectBatch<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("S3Batch")
+        f.debug_struct("ObjectBatch")
             .field("records", &self.records.len())
             .field("idx", &self.idx)
             .finish()
     }
 }
 
-impl<'a> PayloadBatch<'a> for S3Batch<'a> {
+impl<'a> PayloadBatch<'a> for ObjectBatch<'a> {
     fn next_payload(&mut self) -> Option<RawPayload<'a>> {
         let rec = self.records.get(self.idx)?;
         self.idx += 1;
@@ -682,7 +682,7 @@ impl<'a> PayloadBatch<'a> for S3Batch<'a> {
 /// on.
 #[cfg(any(test, feature = "testing"))]
 pub(crate) struct DetachedLane {
-    pub(crate) lane: S3Lane,
+    pub(crate) lane: ObjectLane,
     pub(crate) tx: mpsc::Sender<ChunkMsg>,
     pub(crate) checkpointer: spate_core::checkpoint::Checkpointer,
     pub(crate) tracker: Arc<SplitTracker>,
@@ -696,7 +696,7 @@ pub(crate) struct DetachedLane {
 #[cfg(any(test, feature = "testing"))]
 pub(crate) fn detached(
     capacity: usize,
-    compression: S3Compression,
+    compression: ObjectCompression,
     make_framer: FramerFactory,
     resume: Option<Position>,
     waker: FeedWaker,
@@ -718,7 +718,7 @@ pub(crate) fn detached(
     let (poison_tx, poison_rx) = std_mpsc::channel();
     let fetcher =
         spate_core::task::spawn_on("s3-fetcher", std::future::pending(), runtime.handle());
-    let lane = S3Lane::new(
+    let lane = ObjectLane::new(
         LaneId(0),
         PartitionId(0),
         rx,
@@ -755,7 +755,7 @@ mod tests {
     use spate_core::feed::wake_channel;
 
     struct LaneRig {
-        lane: S3Lane,
+        lane: ObjectLane,
         tx: Option<mpsc::Sender<ChunkMsg>>,
         tracker: Arc<SplitTracker>,
         poison_rx: std_mpsc::Receiver<PoisonReport>,
@@ -812,7 +812,7 @@ mod tests {
             runtime,
         } = detached(
             64,
-            S3Compression::Auto,
+            ObjectCompression::Auto,
             Arc::new(testutil::ndjson_framer),
             resume,
             waker,
@@ -844,7 +844,7 @@ mod tests {
     }
 
     /// Poll and collect `(offset, bytes)` pairs of the returned batch.
-    fn poll_batch(lane: &mut S3Lane, max: usize) -> Option<Vec<(i64, Vec<u8>)>> {
+    fn poll_batch(lane: &mut ObjectLane, max: usize) -> Option<Vec<(i64, Vec<u8>)>> {
         let batch = lane
             .poll(max, Duration::from_millis(50))
             .expect("poll must succeed");
@@ -858,7 +858,7 @@ mod tests {
 
     /// Poll and collect each record's bytes and the object key it reports,
     /// checking it reports the rig's bucket, no headers and no topic.
-    fn poll_keys(lane: &mut S3Lane, max: usize) -> Option<Vec<(Vec<u8>, String)>> {
+    fn poll_keys(lane: &mut ObjectLane, max: usize) -> Option<Vec<(Vec<u8>, String)>> {
         let batch = lane
             .poll(max, Duration::from_millis(50))
             .expect("poll must succeed");
@@ -903,6 +903,28 @@ mod tests {
                 ("b1", "p/b.ndjson"),
             ]))
         );
+    }
+
+    /// The lane prints its type and ids, and its batch prints its type and
+    /// counts. Neither prints a record it holds.
+    #[test]
+    fn the_lane_and_its_batch_print_no_record_content() {
+        let mut r = rig(None);
+        start(&r, 0, "p/a.ndjson");
+        send(&r, ChunkMsg::Chunk(bytes::Bytes::from_static(b"hunter2\n")));
+        send(&r, ChunkMsg::ObjectEnd);
+        let lane = format!(
+            "ObjectLane {{ id: {:?}, partition: {:?} }}",
+            r.lane.id, r.lane.partition
+        );
+        let batch = r
+            .lane
+            .poll(512, Duration::from_millis(50))
+            .expect("poll must succeed")
+            .expect("a batch");
+        assert_eq!(format!("{batch:?}"), "ObjectBatch { records: 1, idx: 0 }");
+        drop(batch);
+        assert_eq!(format!("{:?}", r.lane), lane);
     }
 
     /// A lane with no bucket, as under a `file://` URL, reports none and

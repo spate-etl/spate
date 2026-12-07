@@ -563,7 +563,7 @@ async fn write_end(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::source::config::S3Compression;
+    use crate::source::config::ObjectCompression;
     use crate::source::split::{PACK_MEMBERS, PACKED_BODY_MAX_BYTES, SplitDescriptor};
     use crate::source::testutil::HookStore;
     use crate::source::{S3Source, config, error, split, test_servers, testutil};
@@ -582,7 +582,7 @@ mod tests {
     fn packing() -> Packing {
         Packing {
             target_bytes: 1 << 20,
-            compression: S3Compression::None,
+            compression: ObjectCompression::None,
             delimiter: Some(b'\n'),
         }
     }
@@ -2764,7 +2764,7 @@ mod tests {
         let (feed, script) = spate_test::scripted_feed();
         let mut lister = packing_lister(&objects, Arc::new(feed));
         lister.packing.target_bytes = 64;
-        lister.packing.compression = config::S3Compression::Auto;
+        lister.packing.compression = config::ObjectCompression::Auto;
         rt.block_on(lister.run()).unwrap();
         script.published()
     }

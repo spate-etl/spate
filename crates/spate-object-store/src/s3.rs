@@ -1,5 +1,11 @@
 //! The S3 source, reading through a work feed, and the S3 client it builds.
 //!
+//! The source's config, lanes, batches and work units are the types every
+//! object-storage source shares, at the crate root:
+//! [`ObjectSourceConfig`](crate::ObjectSourceConfig),
+//! [`ObjectLane`](crate::ObjectLane) and
+//! [`SplitDescriptor`](crate::SplitDescriptor) among them.
+//!
 //! Point the source at a bucket/prefix and a pipeline `feed:` section, and it
 //! streams every object's records through the pipeline: a **bounded** job
 //! self-terminates (the pipeline exits
@@ -34,7 +40,7 @@
 //!
 //! - **Work is a stream of units.** Each unit has a deterministic identity
 //!   ([`split_id_for`], [`split_id_for_range`]) and a self-contained
-//!   [`SplitDescriptor`] carrying each member's key, size and ETag, and its
+//!   [`SplitDescriptor`](crate::SplitDescriptor) carrying each member's key, size and ETag, and its
 //!   range.
 //!   Workers read units straight from their descriptors: **workers never
 //!   list**.
@@ -97,11 +103,7 @@
 //! then the connector's options. It reads the bucket from the URL.
 
 #[cfg(feature = "source")]
-pub use crate::source::{
-    DESCRIPTOR_VERSION, DescriptorObject, MAX_UNIT_MEMBERS, S3Batch, S3Compression, S3Lane,
-    S3Source, S3SourceConfig, SplitDescriptor, SplitError, SplitRange, split_id_for,
-    split_id_for_range,
-};
+pub use crate::source::{S3Source, split_id_for, split_id_for_range};
 #[cfg(all(feature = "source", feature = "testing"))]
 #[doc(hidden)]
 pub use crate::source::{bench_seams, fuzz_seams};

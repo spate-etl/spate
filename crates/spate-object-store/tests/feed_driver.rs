@@ -17,7 +17,8 @@ use spate_core::feed::{Feed, FeedErrorKind, FeedOrigin, Receipt, STOP_RESERVE, U
 use spate_core::pipeline::{ExitState, Pipeline, RuntimeOptions};
 use spate_core::sink::SinkPoolConfig;
 use spate_core::source::{Source, SourceCtx};
-use spate_object_store::s3::{DescriptorObject, S3Source, SplitDescriptor};
+use spate_object_store::s3::S3Source;
+use spate_object_store::{DescriptorObject, SplitDescriptor};
 use spate_test::{
     FeedScript, PipelineRun, SinkScript, TestEncoder, WriteOutcome, capture_sink,
     passthrough_runtime, scripted_feed, wait_until,

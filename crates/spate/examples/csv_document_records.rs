@@ -29,7 +29,6 @@ use spate::source::LaneId;
 use spate_test::{TestEncoder, capture_sink, scripted_source};
 use std::time::Duration;
 
-// ANCHOR: config
 const CONFIG: &str = r#"
 pipeline: { name: csv-document-demo, threads: 1 }
 admin: { listen: none }
@@ -42,7 +41,6 @@ deserializer:
     on_error: skip   # a bad row is dropped and counted
 sink: { capture: {} }
 "#;
-// ANCHOR_END: config
 
 #[derive(Debug, Deserialize)]
 struct Payment {

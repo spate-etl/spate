@@ -4679,8 +4679,8 @@ mod tests {
         }
 
         /// A first batch below the committed offset the assignment started at
-        /// is logged once, naming the partition and both offsets, and recorded
-        /// for the lag.
+        /// is logged, naming the partition and both offsets, and recorded for
+        /// the lag. A second batch below it logs nothing more.
         #[test]
         fn a_first_batch_below_the_commit_is_logged() {
             let cluster = mock_holding(3);
@@ -4688,6 +4688,7 @@ mod tests {
             let (mut source, mut lanes) = assigned_on(&cluster, "earliest");
             let lines = spate_test::capture_logs(tracing::Level::INFO, || {
                 assert_eq!(first_offset(&mut source, &mut lanes[0]), 0);
+                assert_eq!(first_offset(&mut source, &mut lanes[0]), 1);
             });
             let logged: Vec<&String> = lines
                 .iter()

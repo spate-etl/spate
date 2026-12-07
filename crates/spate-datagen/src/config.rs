@@ -406,7 +406,7 @@ mod tests {
     /// without an error.
     #[test]
     fn a_store_beside_the_source_is_refused() {
-        for body in ["{}", "{ partitions: 0 }"] {
+        for body in ["{}", "{ rate: 1000 }", "{ partitions: 0 }"] {
             let pipeline = spate_core::config::PipelineConfig::from_str(&format!(
                 "pipeline: {{ name: demo }}\nstores:\n  gen:\n    datagen: {{ partitions: 4 }}\n\
                  source:\n  store: gen\n  datagen: {body}\nsink: {{ memory: {{}} }}\n",

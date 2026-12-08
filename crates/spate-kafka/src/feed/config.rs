@@ -10,9 +10,6 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-/// The backend's name in the text a person reads.
-pub(crate) const NAME: &str = "Kafka";
-
 /// The component a startup error names, as in "the Kafka feed cannot start".
 pub(crate) const COMPONENT: &str = "Kafka feed";
 
@@ -378,13 +375,13 @@ impl KafkaFeedConfig {
     ///
     /// # Errors
     ///
-    /// [`ConfigError::Component`] at `feed` for a section that names another
-    /// backend. [`ConfigError::Component`], starting at `feed.kafka`, for a
+    /// [`ConfigError::Component`] at `feed.<backend>` for a section that names
+    /// another backend. [`ConfigError::Component`], starting at `feed.kafka`, for a
     /// body that does not decode, such as one missing a required key, holding
     /// an unknown key or a value of the wrong type, for an `attempt_cap` under
     /// `kafka:`, and for a body [`validate`](Self::validate) refuses.
     pub fn from_section(section: &FeedSection) -> Result<KafkaFeedConfig, ConfigError> {
-        let body: Body = section.backend_body(COMPONENT_TYPE, NAME)?;
+        let body: Body = section.backend_body(COMPONENT_TYPE)?;
         if body.attempt_cap.is_some() {
             return Err(SectionPath::feed(COMPONENT_TYPE)
                 .invalid("attempt_cap", "is a key of `feed:` itself, beside `kafka:`"));
@@ -786,10 +783,7 @@ mod tests {
     #[test]
     fn a_section_the_kafka_feed_cannot_read_is_refused() {
         let err = parse("memory: {}").unwrap_err().to_string();
-        assert!(
-            err.starts_with("feed: ") && err.contains("names `memory`"),
-            "{err}"
-        );
+        assert!(err.starts_with("feed.memory: names `memory`"), "{err}");
 
         for (line, key) in [
             ("  dead_letter_topic: units-dead\n", "dead_letter_topic"),

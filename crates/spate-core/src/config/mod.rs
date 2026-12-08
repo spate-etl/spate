@@ -8,7 +8,9 @@
 //! sections each hold one key selecting a component type; their bodies
 //! are opaque [`ComponentConfig`]s handed to the component's factory, which
 //! deserializes its own typed config. A sink section is a [`SinkSection`]:
-//! one such key, with the framework's sink keys beside it. The optional
+//! one such key, with the framework's sink keys beside it. Its `encoder`
+//! key holds the options of the format the sink writes, which the program's
+//! code claims for that sink. The optional
 //! `feed` section is a [`FeedSection`] naming the work feed a feed-reading
 //! source reads. The optional `lookups` section maps a name to a component
 //! section for each lookup table, which the program's code claims by name.
@@ -203,6 +205,10 @@ pub struct PipelineConfig {
     /// claimed fails. Add one in code with [`with_store`](Self::with_store).
     #[serde(default)]
     pub stores: Option<BTreeMap<String, ComponentConfig>>,
+    /// The sink names [`with_encoder`](Self::with_encoder) was given that the
+    /// config does not declare, which [`validate`](Self::validate) refuses.
+    #[serde(skip)]
+    pub(crate) unplaced_encoders: Vec<String>,
 }
 
 /// Identity and thread budget (`pipeline:`).
@@ -706,6 +712,46 @@ impl PipelineConfig {
         self
     }
 
+    /// The same config with the `encoder:` block of the sink `sink` set,
+    /// tagged with its section as the loader tags one: `sink.encoder` for
+    /// the single sink, addressed as `"default"`, and `sinks.<name>.encoder`
+    /// for a `sinks:` entry. It replaces a block the file set, and a second
+    /// call for the same sink replaces the block. Code reads it back with
+    /// [`Pipeline::claim_encoder`](crate::pipeline::Pipeline::claim_encoder).
+    ///
+    /// ```
+    /// use spate_core::config::{ComponentConfig, PipelineConfig, PipelineSection, YamlValue};
+    ///
+    /// let body = || YamlValue::Mapping(Default::default());
+    /// let cfg = PipelineConfig::new_multi_sink(
+    ///     PipelineSection::new("orders"),
+    ///     ComponentConfig::new("memory", body()),
+    ///     [("out".to_owned(), ComponentConfig::new("memory", body()))].into(),
+    /// )
+    /// .with_encoder("out", ComponentConfig::new("lines", body()));
+    ///
+    /// assert!(cfg.validate().is_ok());
+    /// ```
+    ///
+    /// A name the config does not declare as a sink is kept aside, and
+    /// [`validate`](Self::validate) and
+    /// [`Pipeline::from_config`](crate::pipeline::Pipeline::from_config)
+    /// refuse the config.
+    #[must_use]
+    pub fn with_encoder(mut self, sink: &str, encoder: ComponentConfig) -> PipelineConfig {
+        let label = format!("{}.encoder", self.sink_address(sink));
+        let section = match (&mut self.sink, &mut self.sinks) {
+            (_, Some(sinks)) => sinks.get_mut(sink),
+            (Some(single), None) if sink == "default" => Some(single),
+            _ => None,
+        };
+        match section {
+            Some(section) => section.set_encoder(labelled(encoder, label)),
+            None => self.unplaced_encoders.push(sink.to_owned()),
+        }
+        self
+    }
+
     /// Attach to each section that names a store the declared store of that
     /// name, and clear the attachment of a section whose store is not
     /// declared, which [`validate`](Self::validate) refuses.
@@ -752,6 +798,7 @@ impl PipelineConfig {
             feed: None,
             lookups: None,
             stores: None,
+            unplaced_encoders: Vec::new(),
         }
     }
 
@@ -843,13 +890,16 @@ impl PipelineConfig {
     ///   checkpoint or backpressure value out of its range, both or neither
     ///   of `sink:` and `sinks:`, an empty `sinks:` map, an empty or reserved
     ///   sink name, an empty lookup or store name, a `feed.settling_window`
-    ///   out of its range, and a `feed.location` or `feed.settling_window` on
-    ///   a `memory` feed.
-    /// - [`ConfigError::Component`] for a `chunk:` key inside a component
-    ///   body, for a malformed `chunk`, `queue`, `batch`, `inflight`, `retry`
-    ///   or `breaker` block on any declared sink, for a `store:` naming no
-    ///   declared store, for a store named on the deserializer, a lookup or a
-    ///   store, and for a `feed.store` on a `memory` feed.
+    ///   out of its range, a `feed.location` or `feed.settling_window` on a
+    ///   `memory` feed, and an encoder set with
+    ///   [`with_encoder`](Self::with_encoder) for a sink the config does not
+    ///   declare.
+    /// - [`ConfigError::Component`] for a `chunk:` key inside a component or
+    ///   encoder body, for a malformed `chunk`, `queue`, `batch`, `inflight`,
+    ///   `retry` or `breaker` block on any declared sink, for a `store:`
+    ///   naming no declared store, for a store named on the deserializer, a
+    ///   sink's encoder, a lookup or a store, and for a `feed.store` on a
+    ///   `memory` feed.
     pub fn validate(&self) -> Result<(), ConfigError> {
         // The commit loop fires once `interval` has passed since the last
         // commit, so an interval below a poll cycle commits on nearly every
@@ -945,6 +995,12 @@ impl PipelineConfig {
         if self.store_names().any(str::is_empty) {
             return fail("stores: a store name must not be empty".into());
         }
+        if let Some(name) = self.unplaced_encoders.first() {
+            return fail(format!(
+                "with_encoder: no sink named {name:?} (configured: {:?})",
+                self.sink_names()
+            ));
+        }
         self.reject_bad_store_names()?;
         self.reject_body_chunk()?;
         self.reject_bad_settling_window()?;
@@ -958,9 +1014,9 @@ impl PipelineConfig {
     }
 
     /// Reject a `store:` naming no declared store, and one on a section that
-    /// takes none: the deserializer, a lookup or a store. Only code can set
-    /// the second, since the file refuses `store:` beside those sections'
-    /// kind keys.
+    /// takes none: the deserializer, a sink's encoder, a lookup or a store.
+    /// Only code can set the second, since the file refuses `store:` beside
+    /// those sections' kind keys.
     fn reject_bad_store_names(&self) -> Result<(), ConfigError> {
         for section in store_sections!(self, iter, values, backend, &) {
             if let Some(name) = section.store_name()
@@ -972,6 +1028,7 @@ impl PipelineConfig {
         let others = self
             .deserializer
             .iter()
+            .chain(self.sink_sections().filter_map(|(_, s)| s.encoder()))
             .chain(self.lookups.iter().flat_map(BTreeMap::values))
             .chain(self.stores.iter().flat_map(BTreeMap::values));
         for section in others {
@@ -1000,6 +1057,14 @@ impl PipelineConfig {
             }
         }
         for (_, section) in self.sink_sections() {
+            if let Some(encoder) = section.encoder()
+                && encoder.has_body_key("chunk")
+            {
+                return Err(encoder.path().invalid(
+                    "chunk",
+                    "`chunk:` sits beside the sink's component key, not inside `encoder:`",
+                ));
+            }
             let backend = section.backend();
             if backend.has_body_key("chunk") {
                 return Err(backend.path().invalid(
@@ -1395,6 +1460,111 @@ sink: { memory: {} }
         );
     }
 
+    /// An `encoder:` block beside the component is one component section,
+    /// labelled under its sink, and a body error names its key. A bare
+    /// `encoder:` declares none.
+    #[test]
+    fn an_encoder_block_sits_beside_the_component() {
+        #[derive(Debug, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Body {
+            #[allow(dead_code)]
+            delimiter: Option<String>,
+        }
+        let cfg = load("sink: { memory: {}, encoder: { lines: { delimiter: \";\" } } }\n").unwrap();
+        let section = cfg.sink_section("default").unwrap();
+        let encoder = section.encoder().expect("an encoder block");
+        assert_eq!(encoder.component_type(), "lines");
+        assert_eq!(encoder.path(), SectionPath::at("sink.encoder.lines"));
+        assert_eq!(section.declared(), ["encoder"]);
+
+        let cfg =
+            load("sinks:\n  out: { memory: {}, encoder: { lines: { delimter: x } } }\n").unwrap();
+        let encoder = cfg.sink_section("out").unwrap().encoder().expect("block");
+        assert_eq!(encoder.path(), SectionPath::at("sinks.out.encoder.lines"));
+        let err = encoder.deserialize_into::<Body>().unwrap_err().to_string();
+        assert!(
+            err.starts_with("sinks.out.encoder.lines.delimter: "),
+            "{err}"
+        );
+
+        let cfg = load("sink: { memory: {}, encoder: }\n").unwrap();
+        assert!(cfg.sink_section("default").unwrap().encoder().is_none());
+    }
+
+    /// An encoder block holds exactly one format, takes no `chunk:` in its
+    /// body, and a scalar in its place fails without echoing the value.
+    #[test]
+    fn a_malformed_encoder_block_is_refused_at_load() {
+        let err =
+            load("sinks:\n  out: { memory: {}, encoder: { lines: {}, json: {} } }\n").unwrap_err();
+        assert!(
+            err.contains("encoder: ") && err.contains("found 2 keys"),
+            "{err}"
+        );
+
+        let err =
+            load("sinks:\n  out: { memory: {}, encoder: { lines: { chunk: {} } } }\n").unwrap_err();
+        assert_eq!(
+            err,
+            "sinks.out.encoder.lines.chunk: `chunk:` sits beside the sink's component key, not \
+             inside `encoder:`"
+        );
+
+        let err = load("sink: { memory: {}, encoder: hunter2 }\n").unwrap_err();
+        assert!(err.contains("encoder: "), "{err}");
+        assert!(!err.contains("hunter2"), "{err}");
+    }
+
+    /// `with_encoder` labels the block as the loader does, for the single
+    /// sink and a `sinks:` entry, and a sink the config does not declare
+    /// fails `validate` with the declared names.
+    #[test]
+    fn with_encoder_matches_the_yaml_form() {
+        let body = || YamlValue::Mapping(Default::default());
+        let single = PipelineConfig::new(
+            PipelineSection::new("demo"),
+            ComponentConfig::new("memory", body()),
+            ComponentConfig::new("memory", body()),
+        )
+        .with_encoder("default", ComponentConfig::new("lines", body()));
+        let encoder = single.sink_section("default").unwrap().encoder().unwrap();
+        assert_eq!(encoder.path(), SectionPath::at("sink.encoder.lines"));
+        single.validate().expect("valid");
+
+        let multi = |sink: &str| {
+            PipelineConfig::new_multi_sink(
+                PipelineSection::new("demo"),
+                ComponentConfig::new("memory", body()),
+                [("out".to_owned(), ComponentConfig::new("memory", body()))].into(),
+            )
+            .with_encoder(sink, ComponentConfig::new("lines", body()))
+        };
+        let cfg = multi("out");
+        let encoder = cfg.sink_section("out").unwrap().encoder().unwrap();
+        assert_eq!(encoder.path(), SectionPath::at("sinks.out.encoder.lines"));
+        cfg.validate().expect("valid");
+
+        let err = multi("nope").validate().unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "invalid configuration: with_encoder: no sink named \"nope\" (configured: [\"out\"])"
+        );
+
+        let err = PipelineConfig::new(
+            PipelineSection::new("demo"),
+            ComponentConfig::new("memory", body()),
+            ComponentConfig::new("memory", body()),
+        )
+        .with_encoder("out", ComponentConfig::new("lines", body()))
+        .validate()
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "invalid configuration: with_encoder: no sink named \"out\" (configured: [\"default\"])"
+        );
+    }
+
     /// A misspelled framework key reads as a second backend, so it is refused
     /// by name and never ignored.
     #[test]
@@ -1404,7 +1574,8 @@ sink: { memory: {} }
         assert!(
             err.contains(
                 "a sink section must name exactly one backend beside `queue`, `chunk`, \
-                 `batch`, `inflight`, `retry`, `breaker` and `store`; found `fake`, `batc`"
+                 `batch`, `inflight`, `retry`, `breaker`, `store` and `encoder`; found `fake`, \
+                 `batc`"
             ),
             "{err}"
         );
@@ -2206,6 +2377,10 @@ sinks:
                 "a sink section",
             ),
             (
+                "source: { memory: {} }\nsink: { encoder: {} }\n",
+                "a sink section",
+            ),
+            (
                 "source: { memory: {} }\nsink: { memory: {} }\nfeed: { store: {} }\n",
                 "`feed:`",
             ),
@@ -2369,6 +2544,10 @@ sink: { memory: {} }
             (base().with_deserializer(named()), "deserializer.store"),
             (base().with_lookup("geo", named()), "lookups.geo.store"),
             (base().with_store("other", named()), "stores.other.store"),
+            (
+                base().with_encoder("default", named()),
+                "sink.encoder.store",
+            ),
         ] {
             let err = cfg.validate().expect_err(at);
             assert_eq!(
@@ -2381,6 +2560,9 @@ sink: { memory: {} }
             format!("{MINIMAL}deserializer: {{ store: events, json: {{}} }}\n"),
             format!("{MINIMAL}lookups: {{ geo: {{ store: events, ip: {{}} }} }}\n"),
             format!("{MINIMAL}stores: {{ events: {{ store: other, kafka: {{}} }} }}\n"),
+            "pipeline: { name: demo }\nsource: { memory: {} }\n\
+             sink: { memory: {}, encoder: { store: events, json: {} } }\n"
+                .to_owned(),
         ] {
             let err = PipelineConfig::from_str(&yaml).expect_err(&yaml);
             assert!(err.to_string().contains("found 2 keys"), "{yaml}: {err}");

@@ -347,6 +347,9 @@ A role that ignored a named store would leave its settings unread with no error,
 Declare in a connector's config only the keys its own code reads.
 Keys the framework reads for every backend of a role sit beside the backend's key in the role's section, as `units_held` does in a `feed:` section.
 A sink leaves out `batch`, `inflight`, `retry` and `breaker` and passes a default pool in its `SinkParts`, which the sink section's blocks overlay.
+A sink's `encoder:` block also sits beside the component key.
+Core parses its shape and hands the body to the code that claims it with `Pipeline::claim_encoder`.
+A sink that carries a format's payload takes that format's options from the claimed block, and a sink with a wire format of its own sets the format in its body and claims none.
 
 A feed backend that cannot honor one of the framework's `feed:` keys refuses it in `Feed::check_section`.
 The runtime calls that method on every feed before the source opens, so the refusal also reaches a feed that code built from a config.

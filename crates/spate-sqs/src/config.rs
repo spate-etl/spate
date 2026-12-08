@@ -13,9 +13,6 @@ use url::Url;
 /// The key that names this backend in a `feed:` section.
 pub(crate) const COMPONENT_TYPE: &str = "sqs";
 
-/// The backend's name in the text a person reads.
-pub(crate) const NAME: &str = "SQS";
-
 /// The component a startup error names, as in "the SQS feed cannot start".
 pub(crate) const COMPONENT: &str = "SQS feed";
 
@@ -161,12 +158,12 @@ impl SqsFeedConfig {
     ///
     /// # Errors
     ///
-    /// [`ConfigError::Component`] at `feed` for a section that names another
-    /// backend. [`ConfigError::Component`], starting at `feed.sqs`, for an
+    /// [`ConfigError::Component`] at `feed.<backend>` for a section that names
+    /// another backend. [`ConfigError::Component`], starting at `feed.sqs`, for an
     /// unknown key, an `attempt_cap`, a `settling_window` under a minute, and
     /// a body [`validate`](Self::validate) refuses.
     pub fn from_section(section: &FeedSection) -> Result<SqsFeedConfig, ConfigError> {
-        let config: SqsFeedConfig = section.backend_body(COMPONENT_TYPE, NAME)?;
+        let config: SqsFeedConfig = section.backend_body(COMPONENT_TYPE)?;
         check_section_keys(section)?;
         config.validate()?;
         Ok(config)
@@ -641,10 +638,7 @@ pub(crate) mod tests {
         let err = SqsFeedConfig::from_section(&section("memory: {}"))
             .unwrap_err()
             .to_string();
-        assert!(
-            err.starts_with("feed: ") && err.contains("names `memory`"),
-            "{err}"
-        );
+        assert!(err.starts_with("feed.memory: names `memory`"), "{err}");
 
         let mut with_cap =
             section("sqs: { queue_url: \"https://sqs.eu-west-2.amazonaws.com/1/q\" }");

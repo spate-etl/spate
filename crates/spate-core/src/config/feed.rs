@@ -152,12 +152,12 @@ impl FeedSection {
         self.attempt_cap.unwrap_or(crate::feed::DEFAULT_ATTEMPT_CAP)
     }
 
-    /// Decode the backend's body for the backend keyed `tag`, which the
-    /// errors call the `name` feed.
+    /// Decode the backend's body for the backend keyed `tag`, through
+    /// [`ComponentConfig::deserialize_kind`].
     ///
     /// # Errors
     ///
-    /// [`ConfigError::Component`] with context `feed` when the section names
+    /// [`ConfigError::Component`] at `feed.<backend>` when the section names
     /// a backend other than `tag`, and the body's own decoding error when it
     /// does not decode as `T`.
     ///
@@ -169,27 +169,13 @@ impl FeedSection {
     /// let body = YamlValue::Mapping(Default::default());
     /// let section = FeedSection::new(ComponentConfig::new("queue", body));
     ///
-    /// let body: Option<YamlValue> = section.backend_body("queue", "queue").unwrap();
+    /// let body: Option<YamlValue> = section.backend_body("queue").unwrap();
     /// assert!(body.is_some());
-    /// let err = section.backend_body::<YamlValue>("log", "log").unwrap_err();
-    /// assert!(err.to_string().contains("names `queue`"));
+    /// let err = section.backend_body::<YamlValue>("log").unwrap_err();
+    /// assert!(err.to_string().starts_with("feed.queue: names `queue`"));
     /// ```
-    pub fn backend_body<T: DeserializeOwned>(
-        &self,
-        tag: &str,
-        name: &str,
-    ) -> Result<T, ConfigError> {
-        let named = self.backend.component_type();
-        if named != tag {
-            return Err(ConfigError::Component {
-                context: "feed".into(),
-                message: format!(
-                    "the {name} feed is built from `feed: {{ {tag}: … }}`, but the section \
-                     names `{named}`"
-                ),
-            });
-        }
-        self.backend.deserialize_into()
+    pub fn backend_body<T: DeserializeOwned>(&self, tag: &str) -> Result<T, ConfigError> {
+        self.backend.deserialize_kind(tag)
     }
 }
 
@@ -377,20 +363,20 @@ mod tests {
             x: u32,
         }
         let s = parse("queue: { x: 7 }\n").unwrap();
-        let body: Body = s.backend_body("queue", "test queue").unwrap();
+        let body: Body = s.backend_body("queue").unwrap();
         assert_eq!(body.x, 7);
 
-        let err = s.backend_body::<Body>("log", "test log").unwrap_err();
+        let err = s.backend_body::<Body>("log").unwrap_err();
         assert!(
             matches!(&err, ConfigError::Component { context, message }
-                if context == "feed"
-                    && message == "the test log feed is built from `feed: { log: … }`, but the \
-                                   section names `queue`"),
+                if context == "feed.queue"
+                    && message == "names `queue`, but the component reading it takes `log`; \
+                                   name it `log:`"),
             "{err}"
         );
 
         let s = parse("queue: { x: 7, y: 1 }\n").unwrap();
-        let err = s.backend_body::<Body>("queue", "test queue").unwrap_err();
+        let err = s.backend_body::<Body>("queue").unwrap_err();
         assert!(err.to_string().starts_with("feed.queue"), "{err}");
     }
 

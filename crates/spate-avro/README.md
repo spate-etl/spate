@@ -160,15 +160,16 @@ renamed fields.
 A `reader_schema` whose unions nest in one another limits how deep a datum may
 nest. Records nested through optional fields are such a schema, and so is a
 linked list whose `next` field is `["null", "Node"]`. Each union below the
-outermost one on a datum's path doubles what resolving the values below it
-costs. So a datum is refused as a malformed record when its doubling adds more
-than 1,024 steps, and more than 15 times what it costs with no doubling. Where
-the datum's encoded length in bytes is less than that undoubled cost, the
-length takes its place. Under a reader that makes each nested record optional,
-plain records with one field each resolve up to 10 deep. A linked list resolves
-up to 9 nodes when its nodes have one other field, and up to 7 when they have
-40. This limit never refuses a datum under a reader schema with no union below
-another union.
+outermost one on a datum's path doubles what resolving the record, array or map
+it tries costs, and a record branch with a required field the value lacks costs
+one copy of the value. So a datum is refused as a malformed record when its
+doubling adds more than 1,024 steps, and more than 15 times what it costs with
+no doubling. Where the datum's encoded length in bytes is less than that
+undoubled cost, the length takes its place. Under a reader that makes each
+nested record optional, plain records with one field each resolve up to 10 deep.
+A linked list resolves up to 9 nodes when its nodes have one other field, and up
+to 7 when they have 40. This limit never refuses a datum under a reader schema
+with no union below another union.
 
 Resolution itself allows 32 levels, and each union the reader schema adds is a
 level of its own. Under a reader schema that makes each nested record optional,

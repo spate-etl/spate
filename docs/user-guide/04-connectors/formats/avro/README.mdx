@@ -353,12 +353,20 @@ first doubles the cost of everything under it, whether or not the schema
 recurses. Each datum is therefore weighed before it is resolved.
 
 A value weighs one, plus one for each 64 bytes of text, binary content, field
-names or map keys it holds. It weighs double for each union on its path below
-the outermost one. The outermost union on a path is weighed once, against its
-costliest branch, because the reader schema fixes how many branches it tries.
-Below it, where a union has several branches the value could resolve into, the
-value is weighed against each branch. A value the reader schema drops is
-weighed like any other, because resolution copies it.
+names or map keys it holds. A union tries a record, array or map against each
+branch it could resolve into. The outermost union on a path is weighed once,
+against its costliest branch, because the reader schema fixes how many branches
+it tries. Below it, a record, array or map weighs double for each union that
+tries it, with everything it holds, and is weighed against each branch. A value
+the reader schema drops is weighed like any other, because resolution copies
+it.
+
+A trial against a record branch fails at the first field, in the reader's
+order, that the value lacks and that has no default. Such a branch weighs one
+copy of the value and the fields before that one. So a union of record types
+that each have a required field of their own weighs little more than the branch
+the value takes. Record branches that differ only in a later field are each
+weighed in full.
 
 A datum is refused as a malformed record when the doubling adds more than 1,024
 to its weight, and more than 15 times what the datum weighs with no doubling.

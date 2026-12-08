@@ -860,3 +860,33 @@ fn a_decimal_under_a_reader_schema_is_held_to_its_precision_in_digits() {
         .unwrap();
     assert_eq!(out.records.len(), 1);
 }
+
+/// A reader whose optional `payment` record holds a union of `kinds` record
+/// types, each with a required field of its own name before its `lines`.
+fn payment_methods(kinds: usize) -> String {
+    let branches: Vec<String> = (1..=kinds)
+        .map(|i| {
+            format!(
+                r#"{{"type":"record","name":"M{i}","fields":[{{"name":"f{i}","type":"string"}},{{"name":"lines","type":{{"type":"array","items":"long"}}}}]}}"#
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"type":"record","name":"Root","fields":[{{"name":"id","type":"long"}},{{"name":"payment","type":["null",{{"type":"record","name":"Payment","fields":[{{"name":"amount","type":"long"}},{{"name":"method","type":["null",{}]}}]}}]}}]}}"#,
+        branches.join(",")
+    )
+}
+
+/// apache-avro tries each record type in turn, and a type the value lacks
+/// the required field of fails on one copy. A datum on the last of twelve
+/// types, with 1,000 longs, resolves as apache-avro resolves it.
+#[test]
+fn a_union_of_many_record_types_below_an_optional_record_resolves() {
+    let schema = payment_methods(12);
+    // id 0, payment branch 1, amount 0, method branch 12 (`M12`), `f12`
+    // "x", then the longs.
+    let mut datum = vec![0x00, 0x02, 0x00, 0x18, 0x02, b'x'];
+    datum.extend(pad(1_000));
+    let ours = spate(&schema, &schema, &datum).unwrap();
+    assert_eq!(ours, upstream(&schema, &schema, &datum).unwrap());
+}

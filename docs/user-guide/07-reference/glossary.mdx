@@ -214,8 +214,12 @@ solo run on the in-process feed lists its own input.
 ### Message sink
 
 A sink that sends each record as its own message, with a key and headers of
-its own, such as the Kafka sink. A [payload encoder](#payload-encoder) writes a
-body such a sink can send.
+its own. A [payload encoder](#payload-encoder) writes a body such a sink can
+send.
+
+*Connector mapping:*
+[Kafka sink](../04-connectors/sinks/kafka/README.mdx#keys-headers-tombstones)
+— one produce message per record, with its key and headers.
 
 ### Partition
 

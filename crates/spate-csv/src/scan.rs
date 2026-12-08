@@ -113,16 +113,9 @@ impl Find for Memchr<'_> {
             quote: q,
             escape: e,
         } = self.n;
-        const DL: Stops = AT_DELIMITER | AT_LF;
         const DQ: Stops = AT_DELIMITER | AT_QUOTE;
         const DE: Stops = AT_DELIMITER | AT_ESCAPE;
-        const LQ: Stops = AT_LF | AT_QUOTE;
-        const LE: Stops = AT_LF | AT_ESCAPE;
-        const QE: Stops = AT_QUOTE | AT_ESCAPE;
-        const DLQ: Stops = DL | AT_QUOTE;
-        const DLE: Stops = DL | AT_ESCAPE;
         const DQE: Stops = DQ | AT_ESCAPE;
-        const LQE: Stops = LQ | AT_ESCAPE;
         // A match on the set, so a set known only at run time picks its
         // search in one jump.
         let hit = match stops {
@@ -130,16 +123,16 @@ impl Find for Memchr<'_> {
             AT_LF => memchr::memchr(LF, rest),
             AT_QUOTE => memchr::memchr(q, rest),
             AT_ESCAPE => memchr::memchr(e, rest),
-            DL => memchr::memchr2(d, LF, rest),
+            FIELD_END => memchr::memchr2(d, LF, rest),
             DQ => memchr::memchr2(d, q, rest),
             DE => memchr::memchr2(d, e, rest),
-            LQ => memchr::memchr2(LF, q, rest),
-            LE => memchr::memchr2(LF, e, rest),
-            QE => memchr::memchr2(q, e, rest),
-            DLQ => memchr::memchr3(d, LF, q, rest),
-            DLE => memchr::memchr3(d, LF, e, rest),
+            LF_OR_QUOTE => memchr::memchr2(LF, q, rest),
+            LF_OR_ESCAPE => memchr::memchr2(LF, e, rest),
+            QUOTE_OR_ESCAPE => memchr::memchr2(q, e, rest),
+            FIELD_END_OR_QUOTE => memchr::memchr3(d, LF, q, rest),
+            FIELD_END_OR_ESCAPE => memchr::memchr3(d, LF, e, rest),
             DQE => memchr::memchr3(d, q, e, rest),
-            LQE => memchr::memchr3(LF, q, e, rest),
+            LF_QUOTE_OR_ESCAPE => memchr::memchr3(LF, q, e, rest),
             _ => unreachable!("a search names one to three bytes"),
         };
         hit.map(|j| from + j)

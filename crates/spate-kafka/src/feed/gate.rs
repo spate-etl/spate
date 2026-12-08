@@ -66,6 +66,59 @@ use std::time::{Duration, Instant};
 /// The bound on each of the gate's waits and watermark requests.
 pub(crate) const GATE_STEP: Duration = Duration::from_secs(1);
 
+/// A test gate's bound on each watermark request, far past
+/// [`HANG`](spate_test::HANG). A reply held past `HANG` then fails the
+/// test's wait while the read still waits, and never ends with it.
+#[cfg(test)]
+pub(crate) const REQUEST_OUT_OF_REACH: Duration = Duration::from_hours(1);
+
+/// A test's [`Gate::pass`] on a thread of its own. Dropping it never waits
+/// for the thread: a pass held in a watermark read outlives the wait that
+/// gave up on it, and the test fails at once.
+#[cfg(test)]
+pub(crate) struct PassThread(Option<ThreadHandle<()>>);
+
+#[cfg(test)]
+impl PassThread {
+    /// Whether the pass has returned, waiting up to `limit` for it.
+    pub(crate) fn returned_within(&self, limit: Duration) -> bool {
+        let thread = self.0.as_ref().expect("a pass not yet joined");
+        let deadline = Instant::now() + limit;
+        loop {
+            if thread.is_finished() {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Wait up to [`HANG`](spate_test::HANG) for the pass to return, naming
+    /// `what` when it has not, and resume a panic the pass raised.
+    pub(crate) fn join(mut self, what: &str) {
+        spate_test::wait_until(spate_test::HANG, what, || {
+            self.returned_within(Duration::ZERO)
+        });
+        let thread = self.0.take().expect("a pass not yet joined");
+        if let Err(panic) = thread.join() {
+            std::panic::resume_unwind(panic);
+        }
+    }
+}
+
+#[cfg(test)]
+impl Drop for PassThread {
+    fn drop(&mut self) {
+        if let Some(thread) = self.0.take() {
+            // `join_by` leaves a thread still running at its deadline with
+            // no owner, where a `ThreadHandle`'s own drop would join it.
+            drop(thread.join_by(Instant::now(), &spate_core::clock::SystemClock));
+        }
+    }
+}
+
 /// The gate thread's state.
 pub(crate) struct Gate {
     core: Arc<Core>,
@@ -222,12 +275,12 @@ impl Gate {
     }
 
     /// The gate with `step` as the bound on each wait. Each watermark request
-    /// waits up to `step` or [`HANG`](spate_test::HANG), whichever is longer,
+    /// waits up to `step` or [`REQUEST_OUT_OF_REACH`], whichever is longer,
     /// so a slow broker reply under a fast step is not a failed read.
     #[cfg(test)]
     pub(crate) fn with_step(mut self, step: Duration) -> Gate {
         self.step = step;
-        self.request = step.max(spate_test::HANG);
+        self.request = step.max(REQUEST_OUT_OF_REACH);
         self
     }
 
@@ -238,6 +291,24 @@ impl Gate {
     pub(crate) fn with_request_bound(mut self, bound: Duration) -> Gate {
         self.request = bound;
         self
+    }
+
+    /// Start one [`pass`](Self::pass) on a thread of its own, for a test to
+    /// wait on. The thread logs where the call is made.
+    #[cfg(test)]
+    pub(crate) fn start_pass(self: &Arc<Self>) -> PassThread {
+        let gate = Arc::clone(self);
+        PassThread(Some(
+            spawn_thread("spate-kafka-feed-gate-pass", move || gate.pass())
+                .expect("the pass thread starts"),
+        ))
+    }
+
+    /// Run one [`pass`](Self::pass) on a thread of its own, failing the test
+    /// when it has not returned within [`HANG`](spate_test::HANG).
+    #[cfg(test)]
+    pub(crate) fn run_pass(self: &Arc<Self>) {
+        self.start_pass().join("the pass returns");
     }
 
     /// Start the gate on a thread of its own, which runs until the feed
@@ -1185,13 +1256,15 @@ mod tests {
                 FeedProducerHooks::new(Arc::clone(&core)),
             )
             .unwrap();
-        let gate = Gate::new(
-            Arc::clone(&core),
-            producer,
-            test_lister(&config),
-            config.delivery_timeout,
-        )
-        .with_step(Duration::from_millis(1));
+        let gate = Arc::new(
+            Gate::new(
+                Arc::clone(&core),
+                producer,
+                test_lister(&config),
+                config.delivery_timeout,
+            )
+            .with_step(Duration::from_millis(1)),
+        );
         for _ in 0..20 {
             spate_test::wait_for_value(
                 HANG,
@@ -1208,7 +1281,7 @@ mod tests {
             .expect("the wait ends on a read");
         }
         let before = crate::client::queued_events(&gate.lister);
-        gate.pass();
+        gate.run_pass();
         let after = crate::client::queued_events(&gate.lister);
         assert!(after < before, "{after} of {before} queued lines left");
     }

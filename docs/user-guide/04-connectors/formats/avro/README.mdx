@@ -262,20 +262,20 @@ pipeline thread's stack or memory:
   the list, it does not count a named-type reference as a level, so it
   accepts 64 nodes. Where the target ignores the field, it counts all three,
   so it accepts 42.
-- **Resolution depth.** With a `reader_schema`, `build_value` and
-  `build_serde` resolve each datum into it, and resolution allows 32 levels.
-  Each union the reader schema adds is a level of its own. Under a reader
-  schema that makes each nested record optional, 16 records nested in one
-  another fit in 32 levels and 17 do not. This count is separate from the
-  resolution limit in [Schema evolution](#schema-evolution), which refuses a
-  small datum under such a reader at fewer records. Spate counts the levels before it
-  resolves a datum, and refuses one past the limit with a reason that names
-  it. It counts fewer levels than apache-avro in three places: at a union
-  with two record branches the datum could take, where it counts the
-  shallower; at a named type inside a union; and at a field filled from its
-  default. A datum past the limit only through one of those passes the count,
-  and apache-avro refuses it as `avro datum decode failed`. The reason names
-  the limit when apache-avro reports it.
+- **Resolution depth.** With a `reader_schema`, `build_value` and `build_serde`
+  resolve each datum into it, and resolution allows 32 levels. Each union the
+  reader schema adds is a level of its own. Under a reader schema that makes
+  each nested record optional, 16 records nested in one another fit in 32 levels
+  and 17 do not. This count is separate from the resolution limit in
+  [Schema evolution](#schema-evolution), which refuses a small datum under such
+  a reader at fewer records. Spate counts the levels before it resolves a datum,
+  and refuses one past the limit with a reason that names it. It counts fewer
+  levels than apache-avro in three places: at a union with two record branches
+  the datum could take, where it counts the shallower; at a named type inside a
+  union; and at a field filled from its default. A datum past the limit only
+  through one of those passes the count, and apache-avro refuses it as
+  `avro datum decode failed`. The reason names the limit when apache-avro
+  reports it.
 - **Collection items.** The arrays and maps of one datum may claim as many
   items as the payload has bytes, or 65,536 if that is more. An item that
   takes no bytes on the wire, such as a `null` or an empty record, counts like

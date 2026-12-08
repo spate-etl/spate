@@ -9,13 +9,14 @@ use aws_lambda_events::event::sqs::{SqsEvent, SqsMessage};
 use spate::clickhouse::ClickHouseSinkConfig;
 use spate::clock::TestClock;
 use spate::feed::Feed;
+use spate::json::JsonLinesFramer;
 use spate::object_store::ObjectSourceConfig;
 use spate::pipeline::ShutdownHandle;
 use spate::prelude::*;
 use spate::s3::S3Source;
 use spate_example_lambda_s3::{
-    BoxError, CONFIG, MissingId, RESPONSE_MARGIN, RUNTIME_SHUTDOWN, TooShort, handle_batch,
-    messages, run_batch, run_seeded, stop_at,
+    BoxError, CONFIG, MAX_RECORD_BYTES, MissingId, RESPONSE_MARGIN, RUNTIME_SHUTDOWN, TooShort,
+    handle_batch, messages, run_batch, run_seeded, stop_at,
 };
 use spate_test::{WriteOutcome, capture_sink};
 use std::fs;
@@ -273,7 +274,8 @@ fn an_invocation_past_its_deadline_is_refused() {
 }
 
 /// Pins that the function's pipeline file parses, with its source and sink
-/// sections, once the environment fills its `${VAR}` forms.
+/// sections, once the environment fills its `${VAR}` forms, and that its
+/// source builds as `main.rs` builds it, with the store it names.
 #[test]
 fn the_function_pipeline_file_parses() {
     let text = CONFIG
@@ -283,6 +285,15 @@ fn the_function_pipeline_file_parses() {
     assert_eq!(config.checkpoint.drain_timeout, Duration::from_secs(10));
     let source: ObjectSourceConfig = config.source.deserialize_into().unwrap();
     assert_eq!(source.url, "s3://events/page-views/");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    if let Err(e) = S3Source::from_component_config(&config.source, rt.handle(), || {
+        Box::new(JsonLinesFramer::new(MAX_RECORD_BYTES))
+    }) {
+        panic!("{e}");
+    }
     let _: ClickHouseSinkConfig = config
         .sink_config("default")
         .unwrap()

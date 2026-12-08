@@ -11,11 +11,99 @@
 //! on. A UTF-8 byte-order mark at the start of a record is skipped. A record
 //! with no bytes before its line ending is blank and is not a record.
 
+mod block;
+
 /// The UTF-8 byte-order mark.
 pub(crate) const BOM: &[u8; 3] = b"\xEF\xBB\xBF";
 const LF: u8 = b'\n';
 const CR: u8 = b'\r';
 const BACKSLASH: u8 = b'\\';
+
+/// The structural bytes a search stops at, as a set of the bits below.
+type Stops = u8;
+const AT_DELIMITER: Stops = 1;
+const AT_LF: Stops = 2;
+const AT_QUOTE: Stops = 4;
+const AT_ESCAPE: Stops = 8;
+
+/// The bytes [`Stops`] names. A syntax without a quote or an escape never
+/// searches for one, so its slot holds the delimiter.
+#[derive(Clone, Copy, Debug)]
+struct Needles {
+    delimiter: u8,
+    quote: u8,
+    escape: u8,
+}
+
+impl Needles {
+    fn of(syntax: Syntax) -> Needles {
+        match syntax {
+            Syntax::Csv(s) => Needles {
+                delimiter: s.delimiter,
+                quote: s.quote.unwrap_or(s.delimiter),
+                escape: s.escape.unwrap_or(s.delimiter),
+            },
+            Syntax::Tsv(s) => Needles {
+                delimiter: s.delimiter,
+                quote: s.delimiter,
+                escape: BACKSLASH,
+            },
+        }
+    }
+}
+
+/// A search for the next structural byte in one buffer.
+trait Find {
+    /// The index of the first byte at or after `from` that is in `stops`.
+    /// `stops` names at most three bytes.
+    fn find(&mut self, from: usize, stops: Stops) -> Option<usize>;
+}
+
+/// The portable search: one `memchr` call per search.
+#[cfg_attr(
+    any(target_arch = "aarch64", target_arch = "x86_64"),
+    allow(dead_code, reason = "TEMP until the bench decides")
+)]
+struct Memchr<'a> {
+    buf: &'a [u8],
+    n: Needles,
+}
+
+impl<'a> Memchr<'a> {
+    #[cfg_attr(
+        any(target_arch = "aarch64", target_arch = "x86_64"),
+        allow(dead_code, reason = "TEMP until the bench decides")
+    )]
+    fn new(buf: &'a [u8], n: Needles) -> Memchr<'a> {
+        Memchr { buf, n }
+    }
+}
+
+impl Find for Memchr<'_> {
+    #[inline(always)]
+    fn find(&mut self, from: usize, stops: Stops) -> Option<usize> {
+        let rest = self.buf.get(from..)?;
+        let mut b = [0; 3];
+        let mut k = 0;
+        for (bit, byte) in [
+            (AT_DELIMITER, self.n.delimiter),
+            (AT_LF, LF),
+            (AT_QUOTE, self.n.quote),
+            (AT_ESCAPE, self.n.escape),
+        ] {
+            if stops & bit != 0 {
+                b[k] = byte;
+                k += 1;
+            }
+        }
+        let hit = match k {
+            1 => memchr::memchr(b[0], rest),
+            2 => memchr::memchr2(b[0], b[1], rest),
+            _ => memchr::memchr3(b[0], b[1], b[2], rest),
+        };
+        hit.map(|j| from + j)
+    }
+}
 
 /// The field's bytes sat between quotes.
 pub(crate) const QUOTED: u8 = 1;
@@ -141,6 +229,36 @@ pub(crate) fn split(
     spans: &mut Vec<Span>,
     records: &mut Vec<RecordSpan>,
 ) {
+    struct Split<'a> {
+        buf: &'a [u8],
+        syntax: Syntax,
+        spans: &'a mut Vec<Span>,
+        records: &'a mut Vec<RecordSpan>,
+    }
+    impl block::Job for Split<'_> {
+        type Out = ();
+        #[inline(always)]
+        fn run<F: Find>(self, mut f: F) {
+            split_with(self.buf, self.syntax, &mut f, self.spans, self.records);
+        }
+    }
+    let job = Split {
+        buf,
+        syntax,
+        spans,
+        records,
+    };
+    block::run(buf, Needles::of(syntax), job);
+}
+
+#[inline(always)]
+fn split_with<F: Find + ?Sized>(
+    buf: &[u8],
+    syntax: Syntax,
+    f: &mut F,
+    spans: &mut Vec<Span>,
+    records: &mut Vec<RecordSpan>,
+) {
     let mut pos = 0;
     // `pos` never passes the end: each step moves it to just after a line
     // feed it found, and the empty rest ends the loop.
@@ -159,7 +277,7 @@ pub(crate) fn split(
             _ => {}
         }
         let first = spans.len();
-        let (end, defect) = record(buf, start, syntax, spans);
+        let (end, defect) = record(buf, start, syntax, f, spans);
         records.push(RecordSpan {
             first,
             end: spans.len(),
@@ -181,12 +299,42 @@ pub(crate) fn fields(
     spans: &mut Vec<Span>,
     records: &mut Vec<RecordSpan>,
 ) {
+    struct Fields<'a> {
+        buf: &'a [u8],
+        syntax: Syntax,
+        spans: &'a mut Vec<Span>,
+        records: &'a mut Vec<RecordSpan>,
+    }
+    impl block::Job for Fields<'_> {
+        type Out = ();
+        #[inline(always)]
+        fn run<F: Find>(self, mut f: F) {
+            fields_with(self.buf, self.syntax, &mut f, self.spans, self.records);
+        }
+    }
+    let job = Fields {
+        buf,
+        syntax,
+        spans,
+        records,
+    };
+    block::run(buf, Needles::of(syntax), job);
+}
+
+#[inline(always)]
+fn fields_with<F: Find + ?Sized>(
+    buf: &[u8],
+    syntax: Syntax,
+    f: &mut F,
+    spans: &mut Vec<Span>,
+    records: &mut Vec<RecordSpan>,
+) {
     let start = skip_bom(buf, 0);
     if is_blank(&buf[start..]) {
         return;
     }
     let first = spans.len();
-    let (end, mut defect) = record(buf, start, syntax, spans);
+    let (end, mut defect) = record(buf, start, syntax, f, spans);
     if let End::Lf(i) = end
         && i + 1 != buf.len()
         && defect.is_none()
@@ -201,15 +349,17 @@ pub(crate) fn fields(
 }
 
 /// Scan one record from `start`, appending its fields.
-fn record(
+#[inline(always)]
+fn record<F: Find + ?Sized>(
     buf: &[u8],
     start: usize,
     syntax: Syntax,
+    f: &mut F,
     spans: &mut Vec<Span>,
 ) -> (End, Option<(usize, Defect)>) {
     match syntax {
-        Syntax::Csv(s) => csv_record(buf, start, &s, spans),
-        Syntax::Tsv(s) => tsv_record(buf, start, &s, spans),
+        Syntax::Csv(s) => csv_record(buf, start, &s, f, spans),
+        Syntax::Tsv(s) => tsv_record(buf, start, &s, f, spans),
     }
 }
 
@@ -224,10 +374,12 @@ fn note(defect: &mut Option<(usize, Defect)>, column: usize, d: Defect) {
     }
 }
 
-fn csv_record(
+#[inline(always)]
+fn csv_record<F: Find + ?Sized>(
     buf: &[u8],
     mut pos: usize,
     s: &CsvSyntax,
+    f: &mut F,
     spans: &mut Vec<Span>,
 ) -> (End, Option<(usize, Defect)>) {
     let len = buf.len();
@@ -244,7 +396,7 @@ fn csv_record(
             && p < len
             && buf[p] == q
         {
-            let (field_end, flags, after) = match csv_quoted(buf, p, q, s) {
+            let (field_end, flags, after) = match csv_quoted(buf, p, q, s, f) {
                 Ok(field) => field,
                 // A bad record's fields are never read, so an unclosed field
                 // adds none.
@@ -277,11 +429,11 @@ fn csv_record(
                     note(&mut defect, column, Defect::TextAfterQuote);
                     // The record is bad from here, so no later column is
                     // reported; the scan goes on only to find where it ends.
-                    match memchr::memchr2(s.delimiter, LF, &buf[k..]) {
+                    match f.find(k, AT_DELIMITER | AT_LF) {
                         None => return (End::Eof, defect),
-                        Some(j) if buf[k + j] == LF => return (End::Lf(k + j), defect),
+                        Some(j) if buf[j] == LF => return (End::Lf(j), defect),
                         Some(j) => {
-                            pos = k + j + 1;
+                            pos = j + 1;
                             continue;
                         }
                     }
@@ -294,19 +446,20 @@ fn csv_record(
             Some(q) if !s.lazy_quotes => Some(q),
             _ => None,
         };
+        let stops = if bare.is_some() {
+            AT_DELIMITER | AT_LF | AT_QUOTE
+        } else {
+            AT_DELIMITER | AT_LF
+        };
         let mut i = pos;
         let stop = loop {
-            let hit = match bare {
-                Some(q) => memchr::memchr3(s.delimiter, LF, q, &buf[i..]),
-                None => memchr::memchr2(s.delimiter, LF, &buf[i..]),
-            };
-            match hit {
+            match f.find(i, stops) {
                 None => break None,
-                Some(j) if Some(buf[i + j]) == bare => {
+                Some(j) if Some(buf[j]) == bare => {
                     note(&mut defect, column, Defect::BareQuote);
-                    i += j + 1;
+                    i = j + 1;
                 }
-                Some(j) => break Some(i + j),
+                Some(j) => break Some(j),
             }
         };
         let raw_end = stop.unwrap_or(len);
@@ -342,17 +495,25 @@ fn csv_record(
 /// Scan a quoted field whose opening quote is at `open`. Returns the end of
 /// its bytes, its flags and the index after its closing quote, or, when it
 /// has no closing quote, where the record ends.
-fn csv_quoted(buf: &[u8], open: usize, q: u8, s: &CsvSyntax) -> Result<(usize, u8, usize), End> {
+#[inline(always)]
+fn csv_quoted<F: Find + ?Sized>(
+    buf: &[u8],
+    open: usize,
+    q: u8,
+    s: &CsvSyntax,
+    f: &mut F,
+) -> Result<(usize, u8, usize), End> {
     let mut flags = QUOTED;
     let mut i = open + 1;
+    let mut stops = AT_QUOTE;
+    if s.escape.is_some() {
+        stops |= AT_ESCAPE;
+    }
+    if !s.quoted_newlines {
+        stops |= AT_LF;
+    }
     loop {
-        let hit = match (s.escape, s.quoted_newlines) {
-            (Some(e), true) => memchr::memchr2(q, e, &buf[i..]),
-            (Some(e), false) => memchr::memchr3(q, e, LF, &buf[i..]),
-            (None, true) => memchr::memchr(q, &buf[i..]),
-            (None, false) => memchr::memchr2(q, LF, &buf[i..]),
-        };
-        let Some(j) = hit.map(|j| i + j) else {
+        let Some(j) = f.find(i, stops) else {
             return Err(End::Eof);
         };
         let b = buf[j];
@@ -379,26 +540,28 @@ fn csv_quoted(buf: &[u8], open: usize, q: u8, s: &CsvSyntax) -> Result<(usize, u
     }
 }
 
-fn tsv_record(
+#[inline(always)]
+fn tsv_record<F: Find + ?Sized>(
     buf: &[u8],
     mut pos: usize,
     s: &TsvSyntax,
+    f: &mut F,
     spans: &mut Vec<Span>,
 ) -> (End, Option<(usize, Defect)>) {
     let len = buf.len();
     let mut defect = None;
     let mut column = 0;
+    let stops = if s.escapes {
+        AT_DELIMITER | AT_LF | AT_ESCAPE
+    } else {
+        AT_DELIMITER | AT_LF
+    };
     loop {
         let mut flags = 0;
         // Bytes before `i` have been read; a CR before `i` was escaped.
         let mut i = pos;
         loop {
-            let hit = if s.escapes {
-                memchr::memchr3(s.delimiter, LF, BACKSLASH, &buf[i..])
-            } else {
-                memchr::memchr2(s.delimiter, LF, &buf[i..])
-            };
-            let Some(j) = hit.map(|j| i + j) else {
+            let Some(j) = f.find(i, stops) else {
                 spans.push(Span {
                     start: pos,
                     end: len,
@@ -505,13 +668,33 @@ impl RecordCutter {
         if Self::every_line_feed_ends_a_record(self.syntax) {
             return memchr::memchr(LF, buf);
         }
+        struct Cut<'a> {
+            cutter: &'a mut RecordCutter,
+            buf: &'a [u8],
+        }
+        impl block::Job for Cut<'_> {
+            type Out = Option<usize>;
+            #[inline(always)]
+            fn run<F: Find>(self, mut f: F) -> Option<usize> {
+                self.cutter.next_end_with(self.buf, &mut f)
+            }
+        }
+        let n = Needles::of(self.syntax);
+        block::run(buf, n, Cut { cutter: self, buf })
+    }
+
+    /// [`Self::next_end`] for a syntax where a line feed can be data, with
+    /// `f` searching `buf`.
+    #[inline(always)]
+    fn next_end_with<F: Find + ?Sized>(&mut self, buf: &[u8], f: &mut F) -> Option<usize> {
         match self.syntax {
-            Syntax::Csv(s) => self.csv_next_end(buf, &s),
-            Syntax::Tsv(_) => self.tsv_next_end(buf),
+            Syntax::Csv(s) => self.csv_next_end(buf, &s, f),
+            Syntax::Tsv(_) => self.tsv_next_end(buf, f),
         }
     }
 
-    fn csv_next_end(&mut self, buf: &[u8], s: &CsvSyntax) -> Option<usize> {
+    #[inline(always)]
+    fn csv_next_end<F: Find + ?Sized>(&mut self, buf: &[u8], s: &CsvSyntax, f: &mut F) -> Option<usize> {
         let q = s.quote.expect("a stateful CSV cut has a quote");
         let mut i = 0;
         loop {
@@ -551,7 +734,7 @@ impl RecordCutter {
                     }
                 }
                 State::Unquoted => {
-                    let j = i + memchr::memchr2(s.delimiter, LF, buf.get(i..)?)?;
+                    let j = f.find(i, AT_DELIMITER | AT_LF)?;
                     if buf[j] == LF {
                         self.state = State::Start(0);
                         return Some(j);
@@ -561,11 +744,12 @@ impl RecordCutter {
                     i = j;
                 }
                 State::InQuote => {
-                    let rest = buf.get(i..)?;
-                    let j = i + match s.escape {
-                        Some(e) => memchr::memchr2(q, e, rest)?,
-                        None => memchr::memchr(q, rest)?,
+                    let stops = if s.escape.is_some() {
+                        AT_QUOTE | AT_ESCAPE
+                    } else {
+                        AT_QUOTE
                     };
+                    let j = f.find(i, stops)?;
                     self.state = if buf[j] == q {
                         State::AfterQuote
                     } else {
@@ -597,7 +781,8 @@ impl RecordCutter {
         }
     }
 
-    fn tsv_next_end(&mut self, buf: &[u8]) -> Option<usize> {
+    #[inline(always)]
+    fn tsv_next_end<F: Find + ?Sized>(&mut self, buf: &[u8], f: &mut F) -> Option<usize> {
         let mut i = 0;
         loop {
             if self.state == State::Escaped {
@@ -608,7 +793,7 @@ impl RecordCutter {
                 i += 1;
                 continue;
             }
-            let j = i + memchr::memchr2(BACKSLASH, LF, buf.get(i..)?)?;
+            let j = f.find(i, AT_LF | AT_ESCAPE)?;
             if buf[j] == LF {
                 return Some(j);
             }
@@ -1040,6 +1225,11 @@ pub(crate) mod tests {
     /// a backslash, CR, LF, a byte-order mark after a line feed, a space and
     /// two letters.
     pub(crate) fn arb_stream() -> impl Strategy<Value = Vec<u8>> {
+        arb_stream_of(64)
+    }
+
+    /// [`arb_stream`] with up to `tokens` tokens.
+    fn arb_stream_of(tokens: usize) -> impl Strategy<Value = Vec<u8>> {
         let token = prop_oneof![
             Just(b",".to_vec()),
             Just(b"\t".to_vec()),
@@ -1052,7 +1242,7 @@ pub(crate) mod tests {
             Just(b"a".to_vec()),
             Just(b"N".to_vec()),
         ];
-        proptest::collection::vec(token, 0..64).prop_map(|t| t.concat())
+        proptest::collection::vec(token, 0..tokens).prop_map(|t| t.concat())
     }
 
     /// `stream` split at the given fractions.
@@ -1085,6 +1275,61 @@ pub(crate) mod tests {
                 .flat_map(|r| fields_cuts(r, syntax))
                 .collect();
             prop_assert_eq!(per_record, split_cuts(&stream, syntax));
+        }
+    }
+
+    /// The record ends a cutter finds in `stream`, fed whole, with the
+    /// search named `path`.
+    fn cutter_ends(syntax: Syntax, stream: &[u8], path: &str) -> Vec<usize> {
+        let mut cutter = RecordCutter::new(syntax);
+        let mut ends = Vec::new();
+        let mut at = 0;
+        loop {
+            let rest = &stream[at..];
+            let mut searches = block::tests::searches(rest, Needles::of(syntax));
+            let (_, f) = searches
+                .iter_mut()
+                .find(|(name, _)| *name == path)
+                .expect("the search runs on this CPU");
+            let Some(lf) = cutter.next_end_with(rest, &mut **f) else {
+                return ends;
+            };
+            ends.push(at + lf);
+            at += lf + 1;
+        }
+    }
+
+    proptest! {
+        /// Every search the CPU has cuts a stream into the same records and
+        /// fields: the SIMD blocks find what `memchr` finds, across block
+        /// edges and in the tail past the last whole block.
+        #[test]
+        fn every_search_reads_a_stream_the_same(
+            syntax in arb_syntax(),
+            stream in arb_stream_of(256),
+        ) {
+            let n = Needles::of(syntax);
+            let read = |f: &mut dyn Find, one_record: bool| {
+                let (mut spans, mut records) = (Vec::new(), Vec::new());
+                if one_record {
+                    fields_with(&stream, syntax, f, &mut spans, &mut records);
+                } else {
+                    split_with(&stream, syntax, f, &mut spans, &mut records);
+                }
+                cuts(&stream, &spans, &records)
+            };
+            for one_record in [false, true] {
+                let want = read(&mut Memchr::new(&stream, n), one_record);
+                for (path, f) in &mut block::tests::searches(&stream, n) {
+                    prop_assert_eq!(&read(&mut **f, one_record), &want, "{}", path);
+                }
+            }
+            if !RecordCutter::every_line_feed_ends_a_record(syntax) {
+                let want = cutter_ends(syntax, &stream, "memchr");
+                for (path, _) in block::tests::searches(&stream, n) {
+                    prop_assert_eq!(&cutter_ends(syntax, &stream, path), &want, "{}", path);
+                }
+            }
         }
     }
 

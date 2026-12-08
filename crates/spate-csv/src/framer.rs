@@ -24,9 +24,6 @@ pub(crate) struct Framer {
     spans: Vec<Span>,
     records: Vec<RecordSpan>,
     scratch: Vec<u8>,
-    /// The record ends in the chunk being pushed, kept between pushes for
-    /// its capacity: one entry per byte of the largest chunk at most.
-    ends: Vec<usize>,
 }
 
 impl Framer {
@@ -42,7 +39,6 @@ impl Framer {
             spans: Vec::new(),
             records: Vec::new(),
             scratch: Vec::new(),
-            ends: Vec::new(),
         }
     }
 
@@ -121,21 +117,17 @@ impl Framer {
 
     fn push(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.decoded_bytes = self.decoded_bytes.saturating_add(bytes.len() as u64);
-        let mut ends = std::mem::take(&mut self.ends);
-        ends.clear();
-        self.cutter.ends(bytes, &mut ends);
+        // The cutter leaves `self` while it calls back into it.
+        let mut cutter = self.cutter.clone();
         let mut start = 0;
-        let mut cut = || {
-            for &lf in &ends {
-                self.extend(&bytes[start..=lf], true)?;
-                self.complete()?;
-                start = lf + 1;
-            }
-            self.extend(&bytes[start..], false)
-        };
-        let result = cut();
-        self.ends = ends;
-        result
+        let cut = cutter.cut(bytes, |lf| {
+            self.extend(&bytes[start..=lf], true)?;
+            start = lf + 1;
+            self.complete()
+        });
+        self.cutter = cutter;
+        cut?;
+        self.extend(&bytes[start..], false)
     }
 
     fn finish(&mut self) -> io::Result<()> {
@@ -480,31 +472,6 @@ mod tests {
 
     /// Empty pushes, a byte at a time and a second `finish` all return, and
     /// change nothing.
-    /// The record-end buffer grows to one chunk's line feeds and keeps that
-    /// size: ten more chunks of the same size leave its capacity as it was,
-    /// on the stateful CSV cut and on the TSV cut at every line feed.
-    #[test]
-    fn the_record_end_buffer_holds_one_chunk_at_most() {
-        let csv = CsvDeserializerBuilder::new(CsvDeserializerConfig::default()).unwrap();
-        let tsv = TsvDeserializerBuilder::new(TsvDeserializerConfig::default()).unwrap();
-        for (dialect, row) in [
-            (&csv.dialect, &b"a,b\n"[..]),
-            (&tsv.dialect, &b"a\tb\n"[..]),
-        ] {
-            let chunk = row.repeat(1000);
-            let mut f = Framer::new(Arc::clone(dialect), CAP);
-            f.push(&chunk).unwrap();
-            assert_eq!(f.ready.len(), 1000);
-            let held = f.ends.capacity();
-            for _ in 0..10 {
-                f.ready.clear();
-                f.push(&chunk).unwrap();
-                assert_eq!(f.ready.len(), 1000);
-            }
-            assert_eq!(f.ends.capacity(), held, "{}", dialect.component);
-        }
-    }
-
     #[test]
     fn the_framer_progresses_on_any_input() {
         let mut f = csv(CsvDeserializerConfig::default(), CAP);

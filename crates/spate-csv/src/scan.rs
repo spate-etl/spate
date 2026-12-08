@@ -13,6 +13,8 @@
 
 mod block;
 
+use std::io;
+
 /// The UTF-8 byte-order mark.
 pub(crate) const BOM: &[u8; 3] = b"\xEF\xBB\xBF";
 const LF: u8 = b'\n';
@@ -698,66 +700,63 @@ impl RecordCutter {
         }
     }
 
-    /// Append the index of each line feed in `buf` that ends a record,
-    /// reading on from where the last call stopped. The next call reads on
-    /// from the end of `buf`.
-    pub(crate) fn ends(&mut self, buf: &[u8], out: &mut Vec<usize>) {
+    /// Call `on_end` with the index of each line feed in `buf` that ends a
+    /// record, reading on from where the last call stopped, and stop at the
+    /// first error it returns. The next call reads on from the end of `buf`.
+    pub(crate) fn cut(
+        &mut self,
+        buf: &[u8],
+        mut on_end: impl FnMut(usize) -> io::Result<()>,
+    ) -> io::Result<()> {
         if Self::every_line_feed_ends_a_record(self.syntax) {
             let mut from = 0;
             while let Some(j) = memchr::memchr(LF, &buf[from..]) {
-                out.push(from + j);
+                on_end(from + j)?;
                 from += j + 1;
             }
-            return;
+            return Ok(());
         }
-        let n = Needles::of(self.syntax);
-        // The block search wins only the CSV cut on NEON. On the TSV cut, and
-        // on x86_64, the bytes it stops at are sparse enough that `memchr` is
-        // as fast or faster.
-        if cfg!(not(target_arch = "aarch64")) || matches!(self.syntax, Syntax::Tsv(_)) {
-            self.ends_with(buf, &mut Memchr::new(buf, n), out);
-            return;
-        }
-        struct Cut<'a> {
+        struct Cut<'a, G> {
             cutter: &'a mut RecordCutter,
             buf: &'a [u8],
-            out: &'a mut Vec<usize>,
+            on_end: G,
         }
-        impl block::Job for Cut<'_> {
-            type Out = ();
+        impl<G: FnMut(usize) -> io::Result<()>> block::Job for Cut<'_, G> {
+            type Out = io::Result<()>;
             #[inline(always)]
-            fn run<F: Find>(self, mut f: F) {
-                self.cutter.ends_with(self.buf, &mut f, self.out);
+            fn run<F: Find>(mut self, mut f: F) -> io::Result<()> {
+                self.cutter.cut_with(self.buf, &mut f, &mut self.on_end)
             }
         }
         block::run(
             buf,
-            n,
+            Needles::of(self.syntax),
             Cut {
                 cutter: self,
                 buf,
-                out,
+                on_end,
             },
-        );
+        )
     }
 
-    /// [`Self::ends`] for a syntax where a line feed can be data, with `f`
+    /// [`Self::cut`] for a syntax where a line feed can be data, with `f`
     /// searching `buf`.
     #[inline(always)]
-    pub(crate) fn ends_with<F: Find + ?Sized>(
+    pub(crate) fn cut_with<F: Find + ?Sized>(
         &mut self,
         buf: &[u8],
         f: &mut F,
-        out: &mut Vec<usize>,
-    ) {
+        on_end: &mut impl FnMut(usize) -> io::Result<()>,
+    ) -> io::Result<()> {
         let mut from = 0;
         while let Some(lf) = match self.syntax {
             Syntax::Csv(s) => self.csv_next_end(buf, from, &s, f),
             Syntax::Tsv(_) => self.tsv_next_end(buf, from, f),
         } {
-            out.push(lf);
+            on_end(lf)?;
             from = lf + 1;
         }
+        Ok(())
     }
 
     /// The next line feed at or after `from` that ends a record.
@@ -921,16 +920,16 @@ pub(crate) mod tests {
                 out.push(record);
             }
         };
-        let mut ends = Vec::new();
         for chunk in chunks {
-            ends.clear();
-            cutter.ends(chunk, &mut ends);
             let mut start = 0;
-            for &lf in &ends {
-                partial.extend_from_slice(&chunk[start..=lf]);
-                keep(std::mem::take(&mut partial));
-                start = lf + 1;
-            }
+            cutter
+                .cut(chunk, |lf| {
+                    partial.extend_from_slice(&chunk[start..=lf]);
+                    keep(std::mem::take(&mut partial));
+                    start = lf + 1;
+                    Ok(())
+                })
+                .unwrap();
             partial.extend_from_slice(&chunk[start..]);
         }
         if !partial.is_empty() {
@@ -1364,7 +1363,12 @@ pub(crate) mod tests {
             .find(|(name, _)| *name == path)
             .expect("the search runs on this CPU");
         let mut ends = Vec::new();
-        RecordCutter::new(syntax).ends_with(stream, &mut **f, &mut ends);
+        RecordCutter::new(syntax)
+            .cut_with(stream, &mut **f, &mut |lf| {
+                ends.push(lf);
+                Ok(())
+            })
+            .unwrap();
         ends
     }
 

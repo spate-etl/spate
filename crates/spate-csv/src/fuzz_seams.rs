@@ -37,12 +37,16 @@ fn searches_agree(syntax: Syntax, buf: &[u8]) -> bool {
     let cuts = |cpu: bool| {
         let mut cutter = RecordCutter::new(syntax);
         let mut ends = Vec::new();
-        if cpu {
-            cutter.ends(buf, &mut ends);
+        let mut on_end = |lf| {
+            ends.push(lf);
+            Ok(())
+        };
+        let cut = if cpu {
+            cutter.cut(buf, on_end)
         } else {
-            cutter.ends_with(buf, &mut Memchr::new(buf, n), &mut ends);
-        }
-        ends
+            cutter.cut_with(buf, &mut Memchr::new(buf, n), &mut on_end)
+        };
+        cut.is_ok().then_some(ends)
     };
     read(true, false) == read(false, false)
         && read(true, true) == read(false, true)

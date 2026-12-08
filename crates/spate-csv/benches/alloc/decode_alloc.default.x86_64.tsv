@@ -3,7 +3,7 @@
 # arch: x86_64
 # counts: Rust global allocator only; allocations C code makes through malloc (libzstd) are not counted; steady state after one warm pass
 case	allocs	reallocs	bytes
-frame_mixed	3488	20	295361
+frame_mixed	3487	12	287145
 rows_mixed_document	6962	0	1062788
 rows_wide_tsv_document	6060	0	2352908
 typed_mixed_document	17405	0	136597

@@ -543,14 +543,13 @@ where
 }
 
 #[cfg(test)]
-#[expect(deprecated, reason = "fixtures call the datum free functions directly")]
 mod tests {
     use super::*;
-    use apache_avro::to_avro_datum;
     use apache_avro::types::Value;
     use spate_core::error::DeserErrorKind;
     use spate_test::EmitCollector;
     use spate_test::{raw_payload, raw_payload_at};
+    use spate_test_support::avro_datum;
 
     const WRITER_V1: &str = r#"{"type":"record","name":"Event","fields":[
         {"name":"id","type":"int"},
@@ -569,7 +568,7 @@ mod tests {
         let mut rec = apache_avro::types::Record::new(&schema).unwrap();
         rec.put("id", id);
         rec.put("name", name);
-        to_avro_datum(&schema, rec).unwrap()
+        avro_datum(&schema, rec)
     }
 
     /// A held reader borrows into an `Arc` a clone does not share, so a clone
@@ -742,7 +741,7 @@ mod tests {
         let other_schema = Schema::parse_str(OTHER).unwrap();
         let mut other_rec = apache_avro::types::Record::new(&other_schema).unwrap();
         other_rec.put("id", "an-id");
-        let other_bytes = to_avro_datum(&other_schema, other_rec).unwrap();
+        let other_bytes = avro_datum(&other_schema, other_rec);
         let v1_bytes = datum(7, "seven");
 
         let mut core = raw_core(None);
@@ -880,7 +879,7 @@ mod tests {
         let writer = Schema::parse_str(WIDE_WRITER).unwrap();
         let mut rec = apache_avro::types::Record::new(&writer).unwrap();
         rec.put("quantity", 5_000_000_000_i64);
-        let payload = to_avro_datum(&writer, rec).unwrap();
+        let payload = avro_datum(&writer, rec);
         let core = DecoderCore::new(
             SchemaSourceMode::Raw {
                 schema: Arc::new(crate::cache::CompiledSchema::compile(0, WIDE_WRITER)),

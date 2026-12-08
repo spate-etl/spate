@@ -3,6 +3,8 @@
 
 mod admin;
 pub mod alloc;
+#[cfg(feature = "avro")]
+mod avro;
 #[cfg(feature = "cargo")]
 mod cargo;
 mod child;
@@ -34,6 +36,8 @@ mod started;
 mod tls;
 
 pub use admin::admin_addr;
+#[cfg(feature = "avro")]
+pub use avro::avro_datum;
 #[cfg(feature = "cargo")]
 pub use cargo::reported_executable;
 pub use child::{ChildTest, run_in_child};

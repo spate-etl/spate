@@ -28,7 +28,7 @@
 //! processes. That rules out `rand` and `DefaultHasher`, and it also rules
 //! out **`apache_avro`'s map encoder**: `Value::Map` is a `HashMap`, whose
 //! iteration order is seeded per process, so a multi-entry map encoded
-//! through `to_avro_datum` produces different bytes on every run. The map
+//! through `GenericDatumWriter` produces different bytes on every run. The map
 //! field in [`shapes_schema`] is therefore framed here by
 //! [`encode_map_of_long`] and appended to a head record that carries every
 //! other field. `tests/bench_fixtures.rs` decodes the result through the
@@ -60,7 +60,6 @@
 //! nondeterminism would mean giving up either the reader schema or a
 //! realistic map target, which is the whole of what those cases measure.
 
-#![expect(deprecated, reason = "fixtures call the datum free functions directly")]
 // Each bench target compiles this module separately and uses a different
 // subset of it: a target that parses framings does not decode every corpus,
 // and the fixtures test reads items no bench drives. So an item dead in one
@@ -69,7 +68,8 @@
 #![expect(clippy::disallowed_types, reason = "a user decodes into std's map")]
 
 use apache_avro::types::Value;
-use apache_avro::{Decimal, Schema, Uuid, to_avro_datum};
+use apache_avro::{Decimal, Schema, Uuid};
+use spate_test_support::avro_datum;
 use std::collections::HashMap;
 
 /// Payloads in one corpus, a poll batch's worth. See the module docs.
@@ -243,7 +243,7 @@ fn order_datum(schema: &Schema, i: usize) -> Vec<u8> {
     );
     rec.put("priority", (i % 4) as i32);
     rec.put("note", NOTES[i % NOTES.len()]);
-    to_avro_datum(schema, rec).expect("order datum encodes")
+    avro_datum(schema, rec)
 }
 
 const NOTES: [&str; 4] = [
@@ -420,7 +420,7 @@ pub(crate) fn event_datums() -> Vec<Vec<u8>> {
             rec.put("amount", (i % 1_000) as f32 / 8.0);
             rec.put("region", ["emea", "amer", "apac"][i % 3]);
             rec.put("ts_ms", BASE_MS + i as i64);
-            to_avro_datum(&schema, rec).expect("event datum encodes")
+            avro_datum(&schema, rec)
         })
         .collect()
 }
@@ -543,8 +543,7 @@ pub(crate) fn shapes_datums() -> Vec<Vec<u8>> {
     let head = Schema::parse_str(&shapes_record(SHAPES_HEAD_FIELDS)).expect("shapes head parses");
     (0..BATCH)
         .map(|i| {
-            let mut datum =
-                to_avro_datum(&head, shapes_head_value(i)).expect("shapes head encodes");
+            let mut datum = avro_datum(&head, shapes_head_value(i));
             encode_map_of_long(&mut datum, &shape_tags(i));
             datum
         })
@@ -652,7 +651,7 @@ pub(crate) fn long_list_datums() -> Vec<Vec<u8>> {
                     ("next".to_owned(), Value::Union(1, Box::new(node))),
                 ]);
             }
-            to_avro_datum(&schema, node).expect("long list datum encodes")
+            avro_datum(&schema, node)
         })
         .collect()
 }
@@ -710,7 +709,7 @@ pub(crate) fn long_text_datums() -> Vec<Vec<u8>> {
                 ("ascii".to_owned(), Value::String(ascii)),
                 ("two_byte".to_owned(), Value::String(two_byte)),
             ]);
-            to_avro_datum(&schema, record).expect("long text datum encodes")
+            avro_datum(&schema, record)
         })
         .collect()
 }

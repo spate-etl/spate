@@ -10,7 +10,6 @@
 //!
 //! The corpus where one datum carries an array of lines is `batches.rs`.
 
-#![expect(deprecated, reason = "fixtures call the datum free functions directly")]
 // Each bench target compiles this module separately and uses a different
 // subset of it: a target that parses framings does not decode every corpus,
 // and the fixtures test reads items no bench drives. So an item is
@@ -19,8 +18,9 @@
 // go unfulfilled in whichever target does use the item.
 #![allow(dead_code, reason = "each bench target uses a different subset")]
 
-use apache_avro::{Schema, to_avro_datum};
+use apache_avro::Schema;
 use spate_core::record::{Flow, Record};
+use spate_test_support::avro_datum;
 
 /// A realistic flat record: 15 fields, two nullable unions, one string array.
 pub(crate) const SCHEMA: &str = r#"{"type":"record","name":"Order","fields":[
@@ -97,7 +97,7 @@ pub(crate) fn order_datum() -> Vec<u8> {
     );
     rec.put("priority", 2);
     rec.put("note", "leave at the door");
-    to_avro_datum(&schema, rec).unwrap()
+    avro_datum(&schema, rec)
 }
 
 /// One [`SCHEMA`] datum cut off mid-record: the front half of
@@ -161,5 +161,5 @@ pub(crate) fn batch_datum() -> Vec<u8> {
                 .collect(),
         ),
     );
-    to_avro_datum(&schema, rec).unwrap()
+    avro_datum(&schema, rec)
 }

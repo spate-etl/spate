@@ -2,14 +2,13 @@
 //! datum: 32 levels of nesting, the per-datum collection-item budget, and
 //! lengths within the bytes present. The datum path keeps its own limits.
 
-#![expect(deprecated, reason = "fixtures encode with to_avro_datum")]
-
 use apache_avro::types::Value;
-use apache_avro::{BigDecimal, Days, Decimal, Duration, Millis, Months, Schema, to_avro_datum};
+use apache_avro::{BigDecimal, Days, Decimal, Duration, Millis, Months, Schema};
 use spate_avro::{AvroDeserializerBuilder, AvroDeserializerConfig, AvroSchemaSection};
 use spate_core::deser::{Deserializer, Owned};
 use spate_core::error::{DeserError, DeserErrorKind};
 use spate_test::{EmitCollector, ack_ref, raw_payload};
+use spate_test_support::avro_datum;
 
 fn builder(schema: &str, reader: Option<&str>) -> AvroDeserializerBuilder {
     let mut settings = AvroDeserializerConfig::raw(AvroSchemaSection::inline(schema));
@@ -68,7 +67,7 @@ fn nested_datum(schema: &str, arrays: usize, value: Value) -> Vec<u8> {
     for _ in 0..arrays {
         value = Value::Array(vec![value]);
     }
-    to_avro_datum(&Schema::parse_str(schema).unwrap(), value).unwrap()
+    avro_datum(&Schema::parse_str(schema).unwrap(), value)
 }
 
 const DEPTH_REFUSAL: &str = "datum nesting exceeds the depth limit of 32";
@@ -114,7 +113,7 @@ fn padded(nodes: usize, head: usize) -> Vec<u8> {
             ("next".into(), next),
         ])
     }
-    to_avro_datum(&Schema::parse_str(PADDED).unwrap(), node(nodes, head)).unwrap()
+    avro_datum(&Schema::parse_str(PADDED).unwrap(), node(nodes, head))
 }
 
 fn list(nodes: usize) -> Vec<u8> {
@@ -317,7 +316,7 @@ fn duration_and_big_decimal_decode_with_the_fields_after_them() {
         ("b".into(), Value::BigDecimal("12.75".parse().unwrap())),
         ("after".into(), Value::Long(7)),
     ]);
-    let datum = to_avro_datum(&Schema::parse_str(schema).unwrap(), value.clone()).unwrap();
+    let datum = avro_datum(&Schema::parse_str(schema).unwrap(), value.clone());
     let mut deser = builder(schema, None).build_value();
     assert_eq!(decode(&mut deser, &datum).unwrap(), [value]);
 }

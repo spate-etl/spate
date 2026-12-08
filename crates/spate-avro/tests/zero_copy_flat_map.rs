@@ -10,10 +10,8 @@
 //! `push_batch`. Copy this file as the template for your own borrowed
 //! pipelines.
 
-#![expect(deprecated, reason = "fixtures call the datum free functions directly")]
-
+use apache_avro::Schema;
 use apache_avro::types::Value;
-use apache_avro::{Schema, to_avro_datum};
 use spate_avro::{AvroDeserializerBuilder, AvroDeserializerConfig, AvroSchemaSection};
 use spate_core::backpressure::InflightBudget;
 use spate_core::checkpoint::{AckRef, Checkpointer};
@@ -24,6 +22,7 @@ use spate_core::record::{PartitionId, RawPayload, Record};
 use spate_core::sink::{ChunkEncoder, ShardRouter, shard_queues};
 use spate_core::source::{LaneId, Source, SourceCtx, SourceEvent, SourceLane};
 use spate_test::scripted_source;
+use spate_test_support::avro_datum;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -171,7 +170,7 @@ fn batch_datum(sensor: &str, events: &[(&str, i64)]) -> Vec<u8> {
                 .collect(),
         ),
     );
-    to_avro_datum(&schema, rec).unwrap()
+    avro_datum(&schema, rec)
 }
 
 #[test]

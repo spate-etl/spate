@@ -42,7 +42,7 @@ spate-bench = { workspace = true }
 # `testing`: `clock::TestClock`.
 spate-core = { workspace = true, features = ["testing", "tls-roots"] }
 spate-test = { workspace = true }
-spate-test-support = { workspace = true, features = ["tls"] }
+spate-test-support = { workspace = true, features = ["avro", "tls"] }
 http-body-util = { workspace = true }
 hyper = { workspace = true, features = ["http1", "server"] }
 hyper-util = { workspace = true, features = ["http1", "server", "tokio"] }

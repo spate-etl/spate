@@ -4599,6 +4599,7 @@ dependencies = [
 name = "spate-test-support"
 version = "0.5.0"
 dependencies = [
+ "apache-avro",
  "base64 0.23.1",
  "futures-util",
  "http",

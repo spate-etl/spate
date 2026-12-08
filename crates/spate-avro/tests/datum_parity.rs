@@ -9,16 +9,16 @@
 //! uniform acceptance superset; the depth limits) are pinned by their own
 //! tests at the bottom.
 
-#![expect(deprecated, reason = "fixtures call the datum free functions directly")]
 #![expect(clippy::disallowed_types, reason = "a user decodes into std's map")]
 
+use apache_avro::Schema;
 use apache_avro::types::Value;
-use apache_avro::{Schema, to_avro_datum};
 use proptest::prelude::*;
 use spate_avro::{AvroDeserializerBuilder, AvroDeserializerConfig, AvroSchemaSection};
 use spate_core::checkpoint::AckRef;
 use spate_core::deser::Deserializer;
 use spate_test::{EmitCollector, raw_payload};
+use spate_test_support::avro_datum;
 use std::collections::HashMap;
 use std::f32::consts::PI;
 use std::fmt::Debug;
@@ -176,7 +176,7 @@ fn sensor_batch_datum(batch_id: i64, region: Option<&str>, events: &[EventTuple<
             ),
         ),
     ]);
-    to_avro_datum(&schema, record).unwrap()
+    avro_datum(&schema, record)
 }
 
 #[test]
@@ -296,7 +296,7 @@ fn scalars_fixed_enum_and_logical_types_are_identical() {
         ("tms".into(), Value::TimestampMillis(-1_000)), // pre-epoch
         ("tus".into(), Value::TimestampMicros(1_772_000_000_000_000)),
     ]);
-    let datum = to_avro_datum(&schema, record).unwrap();
+    let datum = avro_datum(&schema, record);
     let got: K = assert_parity(SCH, &datum);
     assert_eq!(got.e, Color::Green);
     assert!(got.d.0.is_nan());
@@ -314,7 +314,7 @@ fn uuid_decodes_to_the_canonical_lowercase_form() {
     let schema = Schema::parse_str(SCH).unwrap();
     let uuid = apache_avro::Uuid::parse_str("F81D4FAE-7DEC-11D0-A765-00A0C91E6BF6").unwrap();
     let record = Value::Record(vec![("u".into(), Value::Uuid(uuid))]);
-    let datum = to_avro_datum(&schema, record).unwrap();
+    let datum = avro_datum(&schema, record);
     let got: U = assert_parity(SCH, &datum);
     // Canonicalized: the uppercase input comes out lowercase on both paths.
     assert_eq!(got.u, "f81d4fae-7dec-11d0-a765-00a0c91e6bf6");
@@ -339,7 +339,7 @@ fn uuid_bytes_and_fixed_backing_are_identical() {
         ("ub".into(), Value::Uuid(uuid)),
         ("uf".into(), Value::Uuid(uuid)),
     ]);
-    let datum = to_avro_datum(&schema, record).unwrap();
+    let datum = avro_datum(&schema, record);
     let got: U2 = assert_parity(SCH, &datum);
     assert_eq!(got.ub, "f81d4fae-7dec-11d0-a765-00a0c91e6bf6");
     assert_eq!(got.uf, "f81d4fae-7dec-11d0-a765-00a0c91e6bf6");
@@ -371,7 +371,7 @@ fn decimal_bytes_and_fixed_backing_are_identical() {
             ),
         ),
     ]);
-    let datum = to_avro_datum(&schema, record).unwrap();
+    let datum = avro_datum(&schema, record);
     let got: D = assert_parity(SCH, &datum);
     assert_eq!(got.db, Blob(vec![0xFB, 0x2E]));
     assert_eq!(
@@ -408,7 +408,7 @@ fn maps_and_record_into_map_are_identical() {
             ]),
         ),
     ]);
-    let datum = to_avro_datum(&schema, record).unwrap();
+    let datum = avro_datum(&schema, record);
     let got: M = assert_parity(SCH, &datum);
     assert_eq!(got.m.len(), 2);
     assert_eq!(got.flat["x"], 10);
@@ -440,7 +440,7 @@ fn multi_branch_union_maps_to_a_positional_rust_enum() {
         (Value::Union(2, Box::new(Value::Boolean(true))), V::B(true)),
     ] {
         let record = Value::Record(vec![("v".into(), value)]);
-        let datum = to_avro_datum(&schema, record).unwrap();
+        let datum = avro_datum(&schema, record);
         let got: W = assert_parity(SCH, &datum);
         assert_eq!(got.v, expected);
     }
@@ -458,7 +458,7 @@ fn union_null_into_a_seq_target_reads_as_empty() {
     }
     let schema = Schema::parse_str(SCH).unwrap();
     let record = Value::Record(vec![("xs".into(), Value::Union(0, Box::new(Value::Null)))]);
-    let datum = to_avro_datum(&schema, record).unwrap();
+    let datum = avro_datum(&schema, record);
     let got: N = assert_parity(SCH, &datum);
     assert_eq!(got.xs, Vec::<i64>::new());
 }
@@ -482,7 +482,7 @@ fn nested_option_and_defaults_are_identical() {
         ("b".into(), Value::Union(0, Box::new(Value::Null))),
         ("extra_in_schema".into(), Value::String("skipped".into())),
     ]);
-    let datum = to_avro_datum(&schema, record).unwrap();
+    let datum = avro_datum(&schema, record);
     let got: O = assert_parity(SCH, &datum);
     assert_eq!(
         got,
@@ -518,7 +518,7 @@ fn recursive_named_refs_are_identical() {
             ),
         ),
     ]);
-    let datum = to_avro_datum(&schema, record).unwrap();
+    let datum = avro_datum(&schema, record);
     let got: LongList = assert_parity(SCH, &datum);
     assert_eq!(got.value, 1);
     assert_eq!(got.next.unwrap().value, 2);
@@ -564,7 +564,7 @@ proptest! {
             ("d".into(), Value::Double(d)),
             ("s".into(), Value::String(s)),
         ]);
-        let datum = to_avro_datum(&schema, record).unwrap();
+        let datum = avro_datum(&schema, record);
         let _: S = assert_parity(SCH, &datum);
     }
 }
@@ -696,7 +696,7 @@ fn complete_datums_keep_value_backend_semantics() {
 fn value_big_decimal_round_trip() {
     let sch = r#"{"type":"bytes","logicalType":"big-decimal"}"#;
     let expected = Value::BigDecimal("1234.56".parse().unwrap());
-    let bytes = to_avro_datum(&Schema::parse_str(sch).unwrap(), expected.clone()).unwrap();
+    let bytes = avro_datum(&Schema::parse_str(sch).unwrap(), expected.clone());
     let mut out = EmitCollector::new();
     builder(sch)
         .build_value()
@@ -722,11 +722,10 @@ fn string_into_unit_enum_matches_two_pass() {
     struct T {
         e: E,
     }
-    let datum = to_avro_datum(
+    let datum = avro_datum(
         &Schema::parse_str(SCH).unwrap(),
         Value::Record(vec![("e".into(), Value::String("off".into()))]),
-    )
-    .unwrap();
+    );
     let got: T = assert_parity(SCH, &datum);
     assert_eq!(got, T { e: E::Off });
     let _ = E::On;
@@ -768,11 +767,10 @@ fn zero_width_item_bomb_is_refused_on_both_paths() {
     // A four-byte payload claiming 100 000 null items is over the per-datum
     // collection-item budget on both paths, before either walks it.
     const SCH: &str = r#"{"type":"array","items":"null"}"#;
-    let datum = to_avro_datum(
+    let datum = avro_datum(
         &Schema::parse_str(SCH).unwrap(),
         Value::Array(vec![Value::Null; 100_000]),
-    )
-    .unwrap();
+    );
 
     let b = builder(SCH);
     assert_malformed(&mut b.build_serde::<Vec<()>>(), &datum);
@@ -785,14 +783,13 @@ fn union_into_map_target_diverges_by_design() {
     // refuses a union value where every single-pass method unwraps the
     // branch, so this shape decodes only on the single-pass path.
     const SCH: &str = r#"["null",{"type":"map","values":"long"}]"#;
-    let datum = to_avro_datum(
+    let datum = avro_datum(
         &Schema::parse_str(SCH).unwrap(),
         Value::Union(
             1,
             Box::new(Value::Map(HashMap::from([("a".into(), Value::Long(1))]))),
         ),
-    )
-    .unwrap();
+    );
 
     let b = builder(SCH);
     let (ack, _rx) = AckRef::test_pair();
@@ -881,7 +878,7 @@ fn a_top_level_union_of_records_maps_to_a_positional_rust_enum() {
             }),
         ),
     ] {
-        let datum = to_avro_datum(&schema, value).unwrap();
+        let datum = avro_datum(&schema, value);
         let got: Event = assert_parity(SCH, &datum);
         assert_eq!(got, expected);
     }
@@ -925,11 +922,10 @@ fn char_and_wide_integer_targets_diverge_by_design() {
         #[allow(dead_code)]
         c: char,
     }
-    let datum = to_avro_datum(
+    let datum = avro_datum(
         &Schema::parse_str(CHAR_SCH).unwrap(),
         Value::Record(vec![("c".into(), Value::String("x".into()))]),
-    )
-    .unwrap();
+    );
     two_pass_decodes_single_pass_errors::<C>(CHAR_SCH, &datum);
 
     const U64_SCH: &str = r#"{"type":"record","name":"U","fields":[
@@ -939,13 +935,12 @@ fn char_and_wide_integer_targets_diverge_by_design() {
         #[allow(dead_code)]
         n: u64,
     }
-    let datum = to_avro_datum(
+    let datum = avro_datum(
         &Schema::parse_str(U64_SCH).unwrap(),
         Value::Record(vec![(
             "n".into(),
             Value::Fixed(8, u64::MAX.to_le_bytes().to_vec()),
         )]),
-    )
-    .unwrap();
+    );
     two_pass_decodes_single_pass_errors::<U>(U64_SCH, &datum);
 }

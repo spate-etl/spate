@@ -312,18 +312,20 @@ mod tests {
     /// test rather than on a consumer.
     #[cfg(feature = "apache-avro")]
     #[test]
-    #[expect(deprecated, reason = "fixtures call the datum free functions directly")]
     fn every_avro_datum_reads_back_field_for_field() {
         use apache_avro::types::Value;
 
         let schema = apache_avro::Schema::parse_str(crate::EVENT_SCHEMA_JSON).unwrap();
+        let reader = apache_avro::reader::datum::GenericDatumReader::builder(&schema)
+            .build()
+            .unwrap();
         let encoder = Encoder::new(DatagenEncoding::Avro).unwrap();
         let mut seen = [0usize; 3];
 
         for event in events(512) {
             let mut buf = Vec::new();
             encoder.encode(&event, &mut buf).unwrap();
-            let decoded = apache_avro::from_avro_datum(&schema, &mut buf.as_slice(), None).unwrap();
+            let decoded = reader.read_value(&mut buf.as_slice()).unwrap();
             let Value::Union(branch, inner) = decoded else {
                 panic!("the top-level schema is a union; got {decoded:?}");
             };

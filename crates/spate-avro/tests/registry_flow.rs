@@ -3,14 +3,12 @@
 //! the asynchronous fetch; failures negative-cache with a TTL; pre-warm
 //! loads subjects at startup.
 
-#![expect(deprecated, reason = "fixtures call the datum free functions directly")]
 #![expect(
     clippy::disallowed_methods,
     reason = "each test awaits its blocking decodes"
 )]
 
 use apache_avro::Schema;
-use apache_avro::to_avro_datum;
 use spate_avro::{
     AvroDeserializerBuilder, AvroDeserializerConfig, AvroRegistrySection, AvroValue,
     AvroValueDeserializer,
@@ -20,7 +18,7 @@ use spate_core::clock::{Clock, TestClock};
 use spate_core::deser::{Deserializer, EmitRecord, RecFamily};
 use spate_core::error::{DeserError, DeserErrorKind};
 use spate_test::{EmitCollector, raw_payload};
-use spate_test_support::{RegistryRequest, RegistryStub, run_in_child};
+use spate_test_support::{RegistryRequest, RegistryStub, avro_datum, run_in_child};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -36,7 +34,7 @@ fn confluent_payload(id: u32, event_id: i64) -> Vec<u8> {
     let schema = Schema::parse_str(SCHEMA_V1).unwrap();
     let mut rec = apache_avro::types::Record::new(&schema).unwrap();
     rec.put("id", event_id);
-    let datum = to_avro_datum(&schema, rec).unwrap();
+    let datum = avro_datum(&schema, rec);
     spate_test::confluent_frame(id, &datum)
 }
 
@@ -1202,7 +1200,7 @@ async fn datum_path_not_ready_then_decodes_and_interleaves_ids() {
         let mut rec = apache_avro::types::Record::new(&schema).unwrap();
         rec.put("id", 8i64);
         rec.put("tag", "extra");
-        let datum = to_avro_datum(&schema, rec).unwrap();
+        let datum = avro_datum(&schema, rec);
         spate_test::confluent_frame(62, &datum)
     };
 
@@ -1264,7 +1262,7 @@ async fn duration_schema_gates_only_the_datum_path() {
                 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3,
             ])),
         );
-        let datum = to_avro_datum(&schema, rec).unwrap();
+        let datum = avro_datum(&schema, rec);
         spate_test::confluent_frame(77, &datum)
     };
 

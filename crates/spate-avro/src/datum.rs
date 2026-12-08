@@ -141,16 +141,15 @@ where
 }
 
 #[cfg(test)]
-#[expect(deprecated, reason = "fixtures call the datum free functions directly")]
 mod tests {
     use super::*;
     use crate::deser::SchemaSourceMode;
     use apache_avro::Schema;
-    use apache_avro::to_avro_datum;
     use spate_core::deser::Owned;
     use spate_core::error::DeserErrorKind;
     use spate_test::EmitCollector;
     use spate_test::{raw_payload, raw_payload_at};
+    use spate_test_support::avro_datum;
     use std::sync::Arc;
 
     const WRITER: &str = r#"{"type":"record","name":"Event","fields":[
@@ -162,7 +161,7 @@ mod tests {
         let mut rec = apache_avro::types::Record::new(&schema).unwrap();
         rec.put("id", id);
         rec.put("name", name);
-        to_avro_datum(&schema, rec).unwrap()
+        avro_datum(&schema, rec)
     }
 
     fn raw_core() -> DecoderCore {

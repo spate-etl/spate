@@ -16,8 +16,6 @@
 //! its case is named for, including the field-alias rule, which does not
 //! work and is pinned as such.
 
-#![expect(deprecated, reason = "fixtures call the datum free functions directly")]
-
 use spate_avro::{
     AvroDeserializerBuilder, AvroDeserializerConfig, AvroRegistrySection, AvroSchemaSection,
     AvroValue,
@@ -391,11 +389,14 @@ fn both_flattens_emit_the_same_rows() {
     let payloads = batches::order_batches();
     let settings = raw_settings(batches::BATCH_SCHEMA, None);
     let schema = apache_avro::Schema::parse_str(batches::BATCH_SCHEMA).unwrap();
+    let reader = apache_avro::reader::datum::GenericDatumReader::builder(&schema)
+        .build()
+        .unwrap();
 
     let mut from_value = 0u64;
     let mut from_typed = 0u64;
     for payload in &payloads {
-        let value = apache_avro::from_avro_datum(&schema, &mut payload.as_slice(), None).unwrap();
+        let value = reader.read_value(&mut payload.as_slice()).unwrap();
         batches::flatten_value(&value, |_| from_value += 1);
     }
 
@@ -503,7 +504,7 @@ fn the_single_payload_fixtures_still_decode_and_fail_as_documented() {
 // ---------------------------------------------------------------------------
 
 /// `Value::Map` is a `HashMap`, so a multi-entry map encoded through
-/// `to_avro_datum` produces different bytes on every run. The corpus frames
+/// `GenericDatumWriter` produces different bytes on every run. The corpus frames
 /// the map itself; this is what proves the framing agrees with the schema.
 #[test]
 #[expect(clippy::disallowed_types, reason = "a user decodes into std's map")]

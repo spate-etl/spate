@@ -43,8 +43,11 @@ container = ["dep:testcontainers", "dep:tokio"]
 events = ["dep:serde", "dep:spate-bench"]
 # `reported_executable`.
 cargo = ["dep:serde_json"]
+# `avro_datum`.
+avro = ["dep:apache-avro"]
 
 [dependencies]
+apache-avro = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
 # `object_store` keeps the signer's `Method` private at its declared floor.
 http = { workspace = true, optional = true }

@@ -208,7 +208,7 @@ In [`spate-kafka/src/feed/gate.rs`](repo:crates/spate-kafka/src/feed/gate.rs), a
 
 A deadline may sit below `HANG` when running out of it changes nothing the test checks.
 A gate test that loops until its unit is buffered, and counts nothing a failed read changes, can bound its watermark reads at the step.
-A read that times out puts the unit back, and the next pass reads again.
+While the reader's buffer has room, a read that times out puts the unit back, and the next pass reads again.
 [Wait for a signal the code publishes](#wait-for-a-signal-the-code-publishes) gives the same rule for the reads a wait makes itself.
 
 ### Move a test clock only after the code has read it

@@ -2602,7 +2602,7 @@ mod cluster {
     /// The feed's follower and gate, each on its own thread as `connect`
     /// starts them. Stopped and joined within [`HANG`] by
     /// [`Admission::stop`], or on drop. A drop while a panic unwinds stops
-    /// them and joins none.
+    /// them and waits for none.
     pub(super) struct Admission {
         core: Arc<Core>,
         threads: Vec<(&'static str, ThreadHandle<()>)>,
@@ -2667,7 +2667,7 @@ mod cluster {
         fn drop(&mut self) {
             if std::thread::panicking() {
                 // Unwinding from a failed wait: a thread held in a read
-                // would hold the test to nextest's kill, so none is joined.
+                // would hold the test to nextest's kill, so none is waited for.
                 super::super::stop(&self.core);
                 for (_, thread) in self.threads.drain(..) {
                     drop(thread.join_by(std::time::Instant::now(), &SystemClock));

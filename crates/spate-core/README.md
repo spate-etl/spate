@@ -52,7 +52,8 @@ between them.
 
 A format implements `deser::Deserializer`. A format that a streaming source
 reads also implements `framing::RecordFramer`, which cuts a byte stream into
-records. A feed backend implements `feed::Feed`.
+records. A format that writes message bodies implements `sink::PayloadEncoder`,
+which a message sink can wrap. A feed backend implements `feed::Feed`.
 
 [Extending](https://spate.kainth.dev/docs/user-guide/extending) walks through
 each contract, and the [API reference on docs.rs](https://docs.rs/spate-core)

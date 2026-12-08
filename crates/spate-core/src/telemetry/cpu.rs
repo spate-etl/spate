@@ -46,10 +46,10 @@ macro_rules! simd_features {
 /// The SIMD features the process reports, in the order it lists them.
 ///
 /// The features the decode and decompression paths dispatch on at run time:
-/// `memchr` and `simdutf8` on `avx2`, `simd-json` on `avx2` with `pclmulqdq`
-/// and then `sse4.2`, `simdutf8` on `sse4.2`, `zlib-rs` on `avx2` with `bmi1`
-/// and `bmi2`, and on `pclmulqdq` with `sse4.1`, and libzstd on `bmi1` with
-/// `bmi2`. Then the wider AVX-512 features a later path may take, so a host
+/// `memchr`, `simdutf8` and the `spate-csv` scanner on `avx2`, `simd-json` on
+/// `avx2` with `pclmulqdq` and then `sse4.2`, `simdutf8` on `sse4.2`,
+/// `zlib-rs` on `avx2` with `bmi1` and `bmi2`, and on `pclmulqdq` with
+/// `sse4.1`, and libzstd on `bmi1` with `bmi2`. Then the wider AVX-512 features a later path may take, so a host
 /// that hides part of AVX-512 still records it.
 #[doc(hidden)]
 #[cfg(target_arch = "x86_64")]
@@ -62,7 +62,7 @@ pub const SIMD_FEATURES: &[SimdFeature] = simd_features!(
 /// The SIMD features the process reports, in the order it lists them.
 ///
 /// `neon` is in the target's baseline, and `memchr`, `simdutf8`, `simd-json`,
-/// `zlib-rs` and libzstd compile their NEON code in. `zlib-rs` takes `crc`
+/// the `spate-csv` scanner, `zlib-rs` and libzstd compile their NEON code in. `zlib-rs` takes `crc`
 /// for the gzip checksum, and checks for it at run time where the baseline
 /// lacks it, as on Linux. Then the SVE features a later path may take.
 #[doc(hidden)]

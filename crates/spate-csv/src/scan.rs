@@ -20,7 +20,7 @@ const CR: u8 = b'\r';
 const BACKSLASH: u8 = b'\\';
 
 /// The structural bytes a search stops at, as a set of the bits below.
-type Stops = u8;
+pub(crate) type Stops = u8;
 const AT_DELIMITER: Stops = 1;
 const AT_LF: Stops = 2;
 const AT_QUOTE: Stops = 4;
@@ -29,14 +29,14 @@ const AT_ESCAPE: Stops = 8;
 /// The bytes [`Stops`] names. A syntax without a quote or an escape never
 /// searches for one, so its slot holds the delimiter.
 #[derive(Clone, Copy, Debug)]
-struct Needles {
+pub(crate) struct Needles {
     delimiter: u8,
     quote: u8,
     escape: u8,
 }
 
 impl Needles {
-    fn of(syntax: Syntax) -> Needles {
+    pub(crate) fn of(syntax: Syntax) -> Needles {
         match syntax {
             Syntax::Csv(s) => Needles {
                 delimiter: s.delimiter,
@@ -53,28 +53,20 @@ impl Needles {
 }
 
 /// A search for the next structural byte in one buffer.
-trait Find {
+pub(crate) trait Find {
     /// The index of the first byte at or after `from` that is in `stops`.
     /// `stops` names at most three bytes.
     fn find(&mut self, from: usize, stops: Stops) -> Option<usize>;
 }
 
 /// The portable search: one `memchr` call per search.
-#[cfg_attr(
-    any(target_arch = "aarch64", target_arch = "x86_64"),
-    allow(dead_code, reason = "TEMP until the bench decides")
-)]
-struct Memchr<'a> {
+pub(crate) struct Memchr<'a> {
     buf: &'a [u8],
     n: Needles,
 }
 
 impl<'a> Memchr<'a> {
-    #[cfg_attr(
-        any(target_arch = "aarch64", target_arch = "x86_64"),
-        allow(dead_code, reason = "TEMP until the bench decides")
-    )]
-    fn new(buf: &'a [u8], n: Needles) -> Memchr<'a> {
+    pub(crate) fn new(buf: &'a [u8], n: Needles) -> Memchr<'a> {
         Memchr { buf, n }
     }
 }
@@ -252,7 +244,7 @@ pub(crate) fn split(
 }
 
 #[inline(always)]
-fn split_with<F: Find + ?Sized>(
+pub(crate) fn split_with<F: Find + ?Sized>(
     buf: &[u8],
     syntax: Syntax,
     f: &mut F,
@@ -290,6 +282,10 @@ fn split_with<F: Find + ?Sized>(
     }
 }
 
+/// Below this many bytes [`fields`] searches with `memchr`: on a record
+/// this short, loading the blocks costs more than walking them saves.
+const SHORT_RECORD: usize = 64;
+
 /// Cut `buf`, which holds one record, into its fields. One line ending at
 /// the very end is the record's own. A line ending anywhere else that would
 /// end a record is [`Defect::Newline`]. A blank `buf` adds no record.
@@ -312,17 +308,22 @@ pub(crate) fn fields(
             fields_with(self.buf, self.syntax, &mut f, self.spans, self.records);
         }
     }
+    let n = Needles::of(syntax);
+    if buf.len() < SHORT_RECORD {
+        fields_with(buf, syntax, &mut Memchr::new(buf, n), spans, records);
+        return;
+    }
     let job = Fields {
         buf,
         syntax,
         spans,
         records,
     };
-    block::run(buf, Needles::of(syntax), job);
+    block::run(buf, n, job);
 }
 
 #[inline(always)]
-fn fields_with<F: Find + ?Sized>(
+pub(crate) fn fields_with<F: Find + ?Sized>(
     buf: &[u8],
     syntax: Syntax,
     f: &mut F,
@@ -661,42 +662,55 @@ impl RecordCutter {
         }
     }
 
-    /// The index in `buf` of the next line feed that ends a record, reading
-    /// on from where the last call stopped. `None` when `buf` holds no more
-    /// record ends; the next call reads on from the end of `buf`.
-    pub(crate) fn next_end(&mut self, buf: &[u8]) -> Option<usize> {
+    /// Append the index of each line feed in `buf` that ends a record,
+    /// reading on from where the last call stopped. The next call reads on
+    /// from the end of `buf`.
+    pub(crate) fn ends(&mut self, buf: &[u8], out: &mut Vec<usize>) {
         if Self::every_line_feed_ends_a_record(self.syntax) {
-            return memchr::memchr(LF, buf);
+            out.extend(memchr::memchr_iter(LF, buf));
+            return;
         }
         struct Cut<'a> {
             cutter: &'a mut RecordCutter,
             buf: &'a [u8],
+            out: &'a mut Vec<usize>,
         }
         impl block::Job for Cut<'_> {
-            type Out = Option<usize>;
+            type Out = ();
             #[inline(always)]
-            fn run<F: Find>(self, mut f: F) -> Option<usize> {
-                self.cutter.next_end_with(self.buf, &mut f)
+            fn run<F: Find>(self, mut f: F) {
+                self.cutter.ends_with(self.buf, &mut f, self.out);
             }
         }
         let n = Needles::of(self.syntax);
-        block::run(buf, n, Cut { cutter: self, buf })
+        block::run(buf, n, Cut { cutter: self, buf, out });
     }
 
-    /// [`Self::next_end`] for a syntax where a line feed can be data, with
-    /// `f` searching `buf`.
+    /// [`Self::ends`] for a syntax where a line feed can be data, with `f`
+    /// searching `buf`.
     #[inline(always)]
-    fn next_end_with<F: Find + ?Sized>(&mut self, buf: &[u8], f: &mut F) -> Option<usize> {
-        match self.syntax {
-            Syntax::Csv(s) => self.csv_next_end(buf, &s, f),
-            Syntax::Tsv(_) => self.tsv_next_end(buf, f),
+    pub(crate) fn ends_with<F: Find + ?Sized>(&mut self, buf: &[u8], f: &mut F, out: &mut Vec<usize>) {
+        let mut from = 0;
+        while let Some(lf) = match self.syntax {
+            Syntax::Csv(s) => self.csv_next_end(buf, from, &s, f),
+            Syntax::Tsv(_) => self.tsv_next_end(buf, from, f),
+        } {
+            out.push(lf);
+            from = lf + 1;
         }
     }
 
+    /// The next line feed at or after `from` that ends a record.
     #[inline(always)]
-    fn csv_next_end<F: Find + ?Sized>(&mut self, buf: &[u8], s: &CsvSyntax, f: &mut F) -> Option<usize> {
+    fn csv_next_end<F: Find + ?Sized>(
+        &mut self,
+        buf: &[u8],
+        from: usize,
+        s: &CsvSyntax,
+        f: &mut F,
+    ) -> Option<usize> {
         let q = s.quote.expect("a stateful CSV cut has a quote");
-        let mut i = 0;
+        let mut i = from;
         loop {
             match self.state {
                 State::Start(k) => {
@@ -782,8 +796,8 @@ impl RecordCutter {
     }
 
     #[inline(always)]
-    fn tsv_next_end<F: Find + ?Sized>(&mut self, buf: &[u8], f: &mut F) -> Option<usize> {
-        let mut i = 0;
+    fn tsv_next_end<F: Find + ?Sized>(&mut self, buf: &[u8], from: usize, f: &mut F) -> Option<usize> {
+        let mut i = from;
         loop {
             if self.state == State::Escaped {
                 buf.get(i)?;
@@ -847,14 +861,17 @@ pub(crate) mod tests {
                 out.push(record);
             }
         };
+        let mut ends = Vec::new();
         for chunk in chunks {
-            let mut rest = *chunk;
-            while let Some(lf) = cutter.next_end(rest) {
-                partial.extend_from_slice(&rest[..=lf]);
+            ends.clear();
+            cutter.ends(chunk, &mut ends);
+            let mut start = 0;
+            for &lf in &ends {
+                partial.extend_from_slice(&chunk[start..=lf]);
                 keep(std::mem::take(&mut partial));
-                rest = &rest[lf + 1..];
+                start = lf + 1;
             }
-            partial.extend_from_slice(rest);
+            partial.extend_from_slice(&chunk[start..]);
         }
         if !partial.is_empty() {
             keep(partial);
@@ -1281,22 +1298,14 @@ pub(crate) mod tests {
     /// The record ends a cutter finds in `stream`, fed whole, with the
     /// search named `path`.
     fn cutter_ends(syntax: Syntax, stream: &[u8], path: &str) -> Vec<usize> {
-        let mut cutter = RecordCutter::new(syntax);
+        let mut searches = block::tests::searches(stream, Needles::of(syntax));
+        let (_, f) = searches
+            .iter_mut()
+            .find(|(name, _)| *name == path)
+            .expect("the search runs on this CPU");
         let mut ends = Vec::new();
-        let mut at = 0;
-        loop {
-            let rest = &stream[at..];
-            let mut searches = block::tests::searches(rest, Needles::of(syntax));
-            let (_, f) = searches
-                .iter_mut()
-                .find(|(name, _)| *name == path)
-                .expect("the search runs on this CPU");
-            let Some(lf) = cutter.next_end_with(rest, &mut **f) else {
-                return ends;
-            };
-            ends.push(at + lf);
-            at += lf + 1;
-        }
+        RecordCutter::new(syntax).ends_with(stream, &mut **f, &mut ends);
+        ends
     }
 
     proptest! {

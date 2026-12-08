@@ -35,6 +35,9 @@ mod de;
 mod deser;
 mod field;
 mod framer;
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub mod fuzz_seams;
 mod metrics;
 mod row;
 mod scan;

@@ -7,6 +7,8 @@
 //! which holds the one-pass splitter to the framer's cut followed by the
 //! per-record splitter. The typed path must keep exactly the records the
 //! untyped one keeps, with the same fields under `empty_as: null`.
+//! Before any of it, the SIMD search this CPU runs must cut the payload
+//! into the records and fields the portable `memchr` search cuts.
 
 #![no_main]
 
@@ -115,6 +117,10 @@ fuzz_target!(|input: Input| {
         return;
     };
     let payload = input.payload.as_slice();
+    assert!(
+        spate_csv::fuzz_seams::tsv_searches_agree(&builder, payload),
+        "the CPU's search reads the payload differently from the portable one"
+    );
     let document = builder.clone().with_framing(CsvFraming::Document);
 
     let rows = decode(&mut document.build_row(), payload);

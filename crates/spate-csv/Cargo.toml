@@ -11,6 +11,11 @@ homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[features]
+# Entry points for this workspace's fuzz targets, off by default and not
+# part of the semver surface.
+testing = []
+
 [dependencies]
 spate-core = { workspace = true }
 memchr = { workspace = true }

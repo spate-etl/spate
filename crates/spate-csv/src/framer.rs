@@ -24,6 +24,9 @@ pub(crate) struct Framer {
     spans: Vec<Span>,
     records: Vec<RecordSpan>,
     scratch: Vec<u8>,
+    /// The record ends in the chunk being pushed, kept between pushes for
+    /// its capacity: one entry per byte of the largest chunk at most.
+    ends: Vec<usize>,
 }
 
 impl Framer {
@@ -39,6 +42,7 @@ impl Framer {
             spans: Vec::new(),
             records: Vec::new(),
             scratch: Vec::new(),
+            ends: Vec::new(),
         }
     }
 
@@ -117,13 +121,21 @@ impl Framer {
 
     fn push(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.decoded_bytes = self.decoded_bytes.saturating_add(bytes.len() as u64);
-        let mut rest = bytes;
-        while let Some(lf) = self.cutter.next_end(rest) {
-            self.extend(&rest[..=lf], true)?;
-            self.complete()?;
-            rest = &rest[lf + 1..];
-        }
-        self.extend(rest, false)
+        let mut ends = std::mem::take(&mut self.ends);
+        ends.clear();
+        self.cutter.ends(bytes, &mut ends);
+        let mut start = 0;
+        let mut cut = || {
+            for &lf in &ends {
+                self.extend(&bytes[start..=lf], true)?;
+                self.complete()?;
+                start = lf + 1;
+            }
+            self.extend(&bytes[start..], false)
+        };
+        let result = cut();
+        self.ends = ends;
+        result
     }
 
     fn finish(&mut self) -> io::Result<()> {

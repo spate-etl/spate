@@ -14,6 +14,7 @@ use crate::run::{self, Outcome, Step};
 /// spate-bench row leaves out its `libc` calls for the same reason.
 const TARGETS: &[(&str, &str)] = &[
     ("spate-clickhouse", "test(/^native::leaf::/)"),
+    ("spate-csv", "test(/^scan::block::/)"),
     ("spate-test-support", "test(/^alloc::/)"),
     ("spate-bench", "test(/^alloc::/)"),
 ];

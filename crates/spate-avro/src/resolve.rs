@@ -374,7 +374,9 @@ impl Walk<'_> {
     ) -> Result<u64, ResolutionRefused> {
         let mut weight = size(value).saturating_mul(multiplier);
         for (name, found) in fields_of(value) {
-            if let Some(reader) = reader_field(record, name).filter(|&reader| reader < at) {
+            if let Some(reader) =
+                reader_field(record, name).filter(|reader| (..at).contains(reader))
+            {
                 let schema = &record.fields[reader].schema;
                 let cost = self.weigh(found, schema, namespace, doubled, true)?;
                 weight = self.within(weight.saturating_add(cost.weight))?;
@@ -481,12 +483,11 @@ fn fields_of(value: &Value) -> impl Iterator<Item = (&str, &Value)> {
 /// matches by name alone. The lookup also holds aliases, and an alias can
 /// take a name's entry.
 fn reader_field(record: &RecordSchema, name: &str) -> Option<usize> {
-    match record.lookup.get(name) {
-        Some(&at) if record.fields[at].name != name => {
-            record.fields.iter().position(|reader| reader.name == name)
-        }
-        found => found.copied(),
+    let at = *record.lookup.get(name)?;
+    if record.fields[at].name == name {
+        return Some(at);
     }
+    record.fields.iter().position(|reader| reader.name == name)
 }
 
 /// The index of the first field of `record`, in the reader's order, that has
@@ -1142,6 +1143,16 @@ mod tests {
         let map = root(Value::Map([field()].into_iter().collect()));
         assert_eq!(weight(&map, &schema), weight(&record, &schema));
         assert!(resolves(&map, &schema));
+    }
+
+    /// Each trial resolves the array before it fails at the string, so every
+    /// type weighs one copy of the value and the array at double.
+    #[test]
+    fn a_value_every_record_type_fails_on_weighs_each_trial() {
+        let none = paying(vec![lines(300)]);
+        let schema = methods(3, false, false);
+        assert_eq!(weight(&none, &schema), 2717);
+        assert!(!resolves(&none, &schema));
     }
 
     #[test]

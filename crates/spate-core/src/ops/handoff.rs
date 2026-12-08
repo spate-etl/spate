@@ -18,7 +18,7 @@ use crate::deser::RecFamily;
 use crate::error::{ErrorClass, ErrorPolicy, FatalError};
 use crate::record::{Flow, NO_EVENT_TIME_MS, Record};
 use crate::sink::{
-    ChunkSendError, EncodedChunk, FrameCodec, RecordRouter, RowEncoder, ShardQueues,
+    ChunkEncoder, ChunkSendError, EncodedChunk, FrameCodec, RecordRouter, ShardQueues,
 };
 use crate::telemetry::RateLimit;
 use bytes::{Bytes, BytesMut};
@@ -121,7 +121,7 @@ pub struct SinkHandoff<F: RecFamily, E, R> {
 
 impl<F: RecFamily, E, R> SinkHandoff<F, E, R>
 where
-    E: RowEncoder<F> + Clone,
+    E: ChunkEncoder<F> + Clone,
 {
     pub(crate) fn new(
         encoder: E,
@@ -304,7 +304,7 @@ impl<F: RecFamily, E, R> Drop for SinkHandoff<F, E, R> {
 impl<'buf, F, E, R> Collector<<F as RecFamily>::Rec<'buf>> for SinkHandoff<F, E, R>
 where
     F: RecFamily,
-    E: RowEncoder<F> + Clone,
+    E: ChunkEncoder<F> + Clone,
     R: RecordRouter<F>,
 {
     fn push(&mut self, rec: Record<F::Rec<'buf>>) -> Flow {
@@ -372,7 +372,7 @@ impl<F: RecFamily, E, R> super::sealed::Sealed for SinkHandoff<F, E, R> {}
 
 impl<F: RecFamily, E, R> StageLifecycle for SinkHandoff<F, E, R>
 where
-    E: RowEncoder<F> + Clone,
+    E: ChunkEncoder<F> + Clone,
 {
     fn on_batch_end(&mut self, elapsed: Duration) {
         self.meter.0.flush(elapsed);

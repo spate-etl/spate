@@ -122,7 +122,7 @@ For the semantics behind these notes, read
 ## Writing your own
 
 The traits are public and small: a source is `Source` + `SourceLane`, a
-sink is `RowEncoder` + `ShardWriter`. Start with
+sink is `ChunkEncoder` + `ShardWriter`. Start with
 [Extending](../06-extending/README.mdx); the dependency policy that keeps
 third-party connector crates viable (no 0.x types in public trait bounds)
 is [ADR-0011](../../adr/0011-msrv-and-dependency-policy.md). For wiring your

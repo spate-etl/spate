@@ -116,7 +116,7 @@
 //!
 //! - [`ops`] — the chain builder and operator combinators.
 //! - [`source`] / [`sink`] — the connector traits ([`source::Source`],
-//!   [`source::SourceLane`], [`sink::RowEncoder`], [`sink::ShardWriter`])
+//!   [`source::SourceLane`], [`sink::ChunkEncoder`], [`sink::ShardWriter`])
 //!   and the framework-owned sink pool.
 //! - [`pipeline`] — the runtime: pipeline threads, controller, shutdown.
 //! - [`checkpoint`] / [`backpressure`] — acknowledgments and flow control.

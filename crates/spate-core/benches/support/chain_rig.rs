@@ -20,7 +20,7 @@ use spate_core::ops::{
 };
 use spate_core::record::{RawPayload, Record, RecordMeta};
 use spate_core::sink::{
-    EncodedChunk, FrameCodec, FrameCodecFactory, KeyHashRouter, RowEncoder, ShardRouter,
+    ChunkEncoder, EncodedChunk, FrameCodec, FrameCodecFactory, KeyHashRouter, ShardRouter,
     shard_queues,
 };
 use spate_core::source::PayloadBatch;
@@ -91,7 +91,7 @@ impl Deserializer<Owned<Vec<u8>>> for OwnedDeser {
 
 #[derive(Clone)]
 struct SubEncoder;
-impl RowEncoder<SubF> for SubEncoder {
+impl ChunkEncoder<SubF> for SubEncoder {
     fn encode<'buf>(
         &mut self,
         rec: &Record<SubEvent<'buf>>,
@@ -105,7 +105,7 @@ impl RowEncoder<SubF> for SubEncoder {
 
 #[derive(Clone)]
 struct VecEncoder;
-impl RowEncoder<Owned<Vec<u8>>> for VecEncoder {
+impl ChunkEncoder<Owned<Vec<u8>>> for VecEncoder {
     fn encode<'buf>(
         &mut self,
         rec: &Record<Vec<u8>>,

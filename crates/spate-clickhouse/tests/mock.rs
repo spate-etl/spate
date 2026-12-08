@@ -208,7 +208,7 @@ shards:
 
 #[tokio::test]
 async fn matching_schema_passes_and_first_record_encodes() {
-    use spate_core::sink::RowEncoder;
+    use spate_core::sink::ChunkEncoder;
 
     let mock = Mock::new();
     answer_build(&mock, matching_columns());
@@ -238,7 +238,7 @@ async fn matching_schema_passes_and_first_record_encodes() {
 
 #[tokio::test]
 async fn struct_order_mismatch_is_fatal_at_the_first_record() {
-    use spate_core::sink::RowEncoder;
+    use spate_core::sink::ChunkEncoder;
 
     #[derive(Clone, Serialize)]
     struct WrongOrder {
@@ -270,7 +270,7 @@ async fn struct_order_mismatch_is_fatal_at_the_first_record() {
 
 #[tokio::test]
 async fn a_type_mismatch_is_fatal_at_the_first_record() {
-    use spate_core::sink::RowEncoder;
+    use spate_core::sink::ChunkEncoder;
 
     // score: Option<u32> against Nullable(Float64), a wrong width/class.
     #[derive(Clone, Serialize)]
@@ -303,7 +303,7 @@ async fn a_type_mismatch_is_fatal_at_the_first_record() {
 #[tokio::test]
 async fn the_native_encoder_checks_wrapper_scale_against_the_fetched_precision() {
     use spate_clickhouse::DateTime64Millis;
-    use spate_core::sink::RowEncoder;
+    use spate_core::sink::ChunkEncoder;
 
     #[derive(Clone, Serialize, ClickHouseRow)]
     struct EventRow {
@@ -368,7 +368,7 @@ shards:
 #[tokio::test]
 async fn both_encoders_check_decimal_scale_against_the_fetched_column() {
     use spate_clickhouse::Decimal64;
-    use spate_core::sink::RowEncoder;
+    use spate_core::sink::ChunkEncoder;
 
     #[derive(Clone, Serialize, ClickHouseRow)]
     struct PriceRow {
@@ -593,7 +593,7 @@ async fn sink_with_format(url: &str, format: &str) -> ClickHouseSink {
 #[tokio::test]
 async fn the_encoder_follows_the_configured_format() {
     use spate_clickhouse::testing::{ClickHouseNativeEncoder, NativeSchema};
-    use spate_core::sink::RowEncoder;
+    use spate_core::sink::ChunkEncoder;
 
     let rows = [
         TestRow {
@@ -607,7 +607,7 @@ async fn the_encoder_follows_the_configured_format() {
             score: Some(0.5),
         },
     ];
-    fn chunk<E: RowEncoder<Owned<TestRow>>>(enc: &mut E, rows: &[TestRow]) -> BytesMut {
+    fn chunk<E: ChunkEncoder<Owned<TestRow>>>(enc: &mut E, rows: &[TestRow]) -> BytesMut {
         let mut buf = BytesMut::new();
         for row in rows {
             enc.encode(&record(row.clone()), &mut buf).expect("encode");

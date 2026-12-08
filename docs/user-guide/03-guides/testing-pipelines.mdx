@@ -26,7 +26,7 @@ need `spate` and `spate-test`, the latter as a dev-dependency.
 | `scripted_feed()` → `ScriptedFeed` | `FeedScript` | A work feed for a source that reads one; scripts deliveries, redeliveries and refused calls, and records what the source acknowledges. |
 | [`passthrough_runtime`](https://docs.rs/spate-test/latest/spate_test/fn.passthrough_runtime.html) | — | Assembles the usual test pipeline: one chain from a source through an encoder to one sink, with signal handling off. |
 | `TestDeserializer` | — | Payload → records: `passthrough()`, `split_on(b',')`, `fail_on_prefix(...)` for poison payloads. |
-| `TestEncoder` / `decode_rows` | — | Length-prefixed row encoder whose frames tests can decode back into rows. |
+| `TestEncoder` / `decode_rows` | — | Length-prefixed chunk encoder whose frames tests can decode back into rows. |
 
 ## The pattern: `into_runtime` + `shutdown_handle` + a spawned run
 

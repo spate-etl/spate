@@ -269,7 +269,7 @@ fn encode_batch<T, E>(
     token: &str,
 ) -> Result<SealedBatch, spate_core::error::SinkError>
 where
-    E: spate_core::sink::RowEncoder<spate_core::deser::Owned<T>>,
+    E: spate_core::sink::ChunkEncoder<spate_core::deser::Owned<T>>,
     T: Send + 'static,
 {
     let mut buf = BytesMut::new();
@@ -296,7 +296,7 @@ fn encode_native_batch<T>(
 where
     T: Serialize + Send + 'static,
 {
-    use spate_core::sink::RowEncoder;
+    use spate_core::sink::ChunkEncoder;
     let mut buf = BytesMut::new();
     let n = rows.len() as u64;
     for row in rows {

@@ -58,13 +58,22 @@ virtual call per batch. Built by the chain factory you pass to
 ### Chunk
 
 The handoff unit between a pipeline thread and a shard worker: rows encoded (by
-the `RowEncoder`) into a frame targeting `ChunkConfig::target_bytes` (default 64
-KiB), then coded by the sink's [frame codec](#frame-codec) if it has one,
-carrying its rows' acks as an [`AckSet`](#ackset). A chunk seals when it reaches
-the target, on every commit tick (`checkpoint.interval`), or on an idle lull, so
-while the pipeline is unblocked, a slow-filling buffer holds its acks for at
-most ~one checkpoint period. Workers merge chunks into
-[sealed batches](#sealed-batch), so chunk size does not bound insert size.
+the [chunk encoder](#chunk-encoder)) into a frame targeting
+`ChunkConfig::target_bytes` (default 64 KiB), then coded by the sink's
+[frame codec](#frame-codec) if it has one, carrying its rows' acks as an
+[`AckSet`](#ackset). A chunk seals when it reaches the target, on every commit
+tick (`checkpoint.interval`), or on an idle lull, so while the pipeline is
+unblocked, a slow-filling buffer holds its acks for at most ~one checkpoint
+period. Workers merge chunks into [sealed batches](#sealed-batch), so chunk size
+does not bound insert size.
+
+### Chunk encoder
+
+A sink's writer for records into a [chunk](#chunk), behind the `ChunkEncoder`
+trait. A row format appends each record as it arrives. A columnar format
+buffers rows and writes a whole block when the chunk seals, and the buffered
+rows count toward the chunk's target size. A
+[payload encoder](#payload-encoder) writes one message body instead.
 
 ### Component / `component_type` labels
 
@@ -227,7 +236,7 @@ one per generated lane, set by `partitions`.
 A format's writer for one record as one payload that decodes on its own, such
 as a message body, behind the `PayloadEncoder` trait. It writes no delimiter,
 key or headers; a message sink adds those. A [chunk](#chunk)'s rows come from a
-`RowEncoder` instead.
+[chunk encoder](#chunk-encoder) instead.
 
 ### Pipeline thread
 

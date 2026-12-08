@@ -109,7 +109,7 @@
 //! [`ClickHouseEndpoint`]s but no row type yet; [`ClickHouseSinkBuilder::connect`] supplies it, reads the
 //! table's columns from every replica, and generates the
 //! [`ClickHouseWriter`] (the framework's `ShardWriter`) from both.
-//! [`ClickHouseSink::encoder`] hands out the matching `RowEncoder`, a
+//! [`ClickHouseSink::encoder`] hands out the matching `ChunkEncoder`, a
 //! [`ClickHouseFormatEncoder`], parameterized by a record family: owned rows
 //! use `Owned<Row>`, and the encode path itself needs only
 //! `Row: serde::Serialize`.

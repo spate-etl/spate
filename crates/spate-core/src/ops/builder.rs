@@ -19,7 +19,7 @@ use crate::backpressure::InflightBudget;
 use crate::deser::{DeserMetricsCtx, Deserializer, Owned, RecFamily};
 use crate::error::ErrorPolicy;
 use crate::metrics::{ComponentLabels, DeserMetrics, Meter, MetricRole, OperatorMetrics};
-use crate::sink::{RecordRouter, RowEncoder, ShardQueues};
+use crate::sink::{ChunkEncoder, RecordRouter, ShardQueues};
 use std::marker::PhantomData;
 use std::sync::Arc;
 
@@ -636,7 +636,7 @@ where
     D: Deserializer<DF> + 'static,
     P: Assemble<SinkHandoff<CurF, E, R>>,
     P::Out: for<'buf> Collector<<DF as RecFamily>::Rec<'buf>> + StageLifecycle + Send + 'static,
-    E: RowEncoder<CurF> + Clone + 'static,
+    E: ChunkEncoder<CurF> + Clone + 'static,
     R: RecordRouter<CurF> + Send + 'static,
 {
     /// Build one chain instance. Consumes the specification; the deserializer
@@ -699,7 +699,7 @@ where
     D: Deserializer<DF> + Clone + 'static,
     P: Assemble<SinkHandoff<CurF, E, R>>,
     P::Out: for<'buf> Collector<<DF as RecFamily>::Rec<'buf>> + StageLifecycle + Send + 'static,
-    E: RowEncoder<CurF> + Clone + 'static,
+    E: ChunkEncoder<CurF> + Clone + 'static,
     R: RecordRouter<CurF> + Clone + Send + 'static,
 {
     /// Build one more identical chain.
@@ -756,7 +756,7 @@ impl<DF: RecFamily, CurF: RecFamily, D, P> SplitBuilder<DF, CurF, D, P> {
     pub fn add<F, E, R>(&mut self, encoder: E, router: R, sink: SplitTarget) -> SplitBranch<F>
     where
         F: RecFamily + 'static,
-        E: RowEncoder<F> + Clone + Send + 'static,
+        E: ChunkEncoder<F> + Clone + Send + 'static,
         R: RecordRouter<F> + 'static,
     {
         let idx = self.next_idx;

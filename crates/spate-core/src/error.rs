@@ -396,10 +396,10 @@ client_error_methods!(
 ///
 /// From a write, `Retryable` is retried, rotating across healthy replicas,
 /// and any other kind abandons the batch. From
-/// [`RowEncoder::encode`](crate::sink::RowEncoder::encode), `Fatal` stops the
+/// [`ChunkEncoder::encode`](crate::sink::ChunkEncoder::encode), `Fatal` stops the
 /// pipeline and any other kind follows the stage's [`ErrorPolicy`]. An error
 /// of any kind from
-/// [`RowEncoder::finish_chunk`](crate::sink::RowEncoder::finish_chunk) or a
+/// [`ChunkEncoder::finish_chunk`](crate::sink::ChunkEncoder::finish_chunk) or a
 /// [`FrameCodec`](crate::sink::FrameCodec) stops the pipeline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]

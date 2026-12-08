@@ -1,4 +1,4 @@
-//! Wall-clock cases for the row encoders.
+//! Wall-clock cases for the encoders.
 //!
 //! The region `encode_gungraun.rs` counts, timed: a whole chunk of rows
 //! through one encoder, then `finish_chunk`, driven through
@@ -31,7 +31,7 @@
 use serde::Serialize;
 use spate_bench::{Corpus, Suite, bench_main};
 use spate_core::deser::Owned;
-use spate_core::sink::RowEncoder;
+use spate_core::sink::ChunkEncoder;
 use std::cell::RefCell;
 
 #[path = "support/encode_rig.rs"]
@@ -63,7 +63,7 @@ fn case<E, T>(
     make: fn() -> Rig<E, T>,
 ) -> Suite
 where
-    E: RowEncoder<Owned<T>> + 'static,
+    E: ChunkEncoder<Owned<T>> + 'static,
     T: Serialize + Send + 'static,
 {
     suite

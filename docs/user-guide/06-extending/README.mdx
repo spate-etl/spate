@@ -51,7 +51,7 @@ dead letters, depth readings, and a `close` that returns at once.
 
 ## [Custom sinks](custom-sink.mdx)
 
-Implement `RowEncoder` (the CPU half: record to wire bytes, on pipeline
+Implement `ChunkEncoder` (the CPU half: record to wire bytes, on pipeline
 threads) and `ShardWriter` (the I/O half: sealed batch to replica endpoint,
 on sink workers), then hand them to the builder as `SinkParts`. No trait
 impl is required for hand-rolled sinks.

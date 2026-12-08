@@ -9,7 +9,7 @@ use spate_core::deser::{BytesPassthrough, Owned};
 use spate_core::error::ErrorPolicy;
 use spate_core::ops::{ChunkConfig, Collector, PushOutcome, Stage, StageOutput, chain_owned};
 use spate_core::record::{RawPayload, Record};
-use spate_core::sink::{KeyHashRouter, RowEncoder, shard_queues};
+use spate_core::sink::{ChunkEncoder, KeyHashRouter, shard_queues};
 use spate_core::source::PayloadBatch;
 use std::sync::Arc;
 
@@ -33,7 +33,7 @@ impl Stage for Reject {
 #[derive(Clone)]
 struct RawRows;
 
-impl RowEncoder<Owned<Vec<u8>>> for RawRows {
+impl ChunkEncoder<Owned<Vec<u8>>> for RawRows {
     fn encode<'buf>(
         &mut self,
         rec: &Record<Vec<u8>>,

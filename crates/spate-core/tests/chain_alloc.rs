@@ -14,7 +14,7 @@ use spate_core::ops::{
     ChunkConfig, Collector, Emitter, PushOutcome, RunnableChain, Stage, StageOutput, chain,
 };
 use spate_core::record::{RawPayload, Record, RecordMeta};
-use spate_core::sink::{RowEncoder, ShardRouter, shard_queues};
+use spate_core::sink::{ChunkEncoder, ShardRouter, shard_queues};
 use spate_core::source::PayloadBatch;
 use spate_test_support::alloc::{Counting, count};
 use std::sync::Arc;
@@ -67,7 +67,7 @@ impl Deserializer<LogF> for LogDeser {
 
 #[derive(Clone)]
 struct SubEncoder;
-impl RowEncoder<SubF> for SubEncoder {
+impl ChunkEncoder<SubF> for SubEncoder {
     fn encode<'buf>(
         &mut self,
         rec: &Record<SubEvent<'buf>>,

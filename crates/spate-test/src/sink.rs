@@ -1,5 +1,5 @@
 //! Sink-side mocks: a scriptable [`ShardWriter`] that captures every write,
-//! and a length-prefixed [`RowEncoder`] whose frames tests can decode.
+//! and a length-prefixed [`ChunkEncoder`] whose frames tests can decode.
 
 use bytes::{BufMut, Bytes, BytesMut};
 use spate_core::deser::Owned;
@@ -7,8 +7,8 @@ use spate_core::error::SinkError;
 use spate_core::hash::FastMap;
 use spate_core::record::Record;
 use spate_core::sink::{
-    FrameCodecFactory, RowEncoder, SealedBatch, ShardWriter, SinkBundle, SinkMetricsCtx, SinkParts,
-    SinkPoolConfig, endpoint_probe,
+    ChunkEncoder, FrameCodecFactory, SealedBatch, ShardWriter, SinkBundle, SinkMetricsCtx,
+    SinkParts, SinkPoolConfig, endpoint_probe,
 };
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -450,12 +450,12 @@ impl SinkBundle for CaptureSink {
     }
 }
 
-/// [`RowEncoder`] writing each row as `u32` little-endian length + bytes.
+/// [`ChunkEncoder`] writing each row as `u32` little-endian length + bytes.
 /// Decode captured frames with [`decode_rows`](crate::decode_rows).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TestEncoder;
 
-impl RowEncoder<Owned<Vec<u8>>> for TestEncoder {
+impl ChunkEncoder<Owned<Vec<u8>>> for TestEncoder {
     fn encode<'buf>(&mut self, rec: &Record<Vec<u8>>, buf: &mut BytesMut) -> Result<(), SinkError> {
         let len = u32::try_from(rec.payload.len())
             .map_err(|_| SinkError::record_level("row longer than u32::MAX"))?;

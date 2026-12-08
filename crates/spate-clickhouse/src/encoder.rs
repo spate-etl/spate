@@ -9,12 +9,12 @@ use serde::Serialize;
 use spate_core::deser::RecFamily;
 use spate_core::error::SinkError;
 use spate_core::record::Record;
-use spate_core::sink::RowEncoder;
+use spate_core::sink::ChunkEncoder;
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
-/// The sink's `RowEncoder`: writes each record in the wire format the sink's
+/// The sink's `ChunkEncoder`: writes each record in the wire format the sink's
 /// `format` names. [`ClickHouseSink::encoder`](crate::ClickHouseSink::encoder)
 /// hands it out.
 ///
@@ -88,7 +88,7 @@ impl<F> fmt::Debug for ClickHouseFormatEncoder<F> {
     }
 }
 
-impl<F> RowEncoder<F> for ClickHouseFormatEncoder<F>
+impl<F> ChunkEncoder<F> for ClickHouseFormatEncoder<F>
 where
     F: RecFamily,
     for<'b> F::Rec<'b>: Serialize,
@@ -177,7 +177,7 @@ impl<F> Clone for ClickHouseRowBinaryEncoder<F> {
     }
 }
 
-impl<F> RowEncoder<F> for ClickHouseRowBinaryEncoder<F>
+impl<F> ChunkEncoder<F> for ClickHouseRowBinaryEncoder<F>
 where
     F: RecFamily,
     for<'b> F::Rec<'b>: Serialize,

@@ -78,13 +78,13 @@
 //! use spate_core::error::ErrorPolicy;
 //! use spate_core::ops::{ChunkConfig, chain};
 //! use spate_core::record::Record;
-//! use spate_core::sink::{KeyHashRouter, RowEncoder, shard_queues};
+//! use spate_core::sink::{KeyHashRouter, ChunkEncoder, shard_queues};
 //! use std::sync::Arc;
 //!
 //! // A trivial encoder writing `<u32 len><bytes>` rows.
 //! #[derive(Clone)]
 //! struct LenPrefix;
-//! impl RowEncoder<Owned<Vec<u8>>> for LenPrefix {
+//! impl ChunkEncoder<Owned<Vec<u8>>> for LenPrefix {
 //!     fn encode<'buf>(
 //!         &mut self,
 //!         rec: &Record<Vec<u8>>,

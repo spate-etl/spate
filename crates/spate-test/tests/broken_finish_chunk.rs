@@ -7,7 +7,7 @@ use spate_core::deser::Owned;
 use spate_core::error::SinkError;
 use spate_core::pipeline::{ExitState, Pipeline, RuntimeOptions};
 use spate_core::record::{PartitionId, Record};
-use spate_core::sink::RowEncoder;
+use spate_core::sink::ChunkEncoder;
 use spate_core::source::LaneId;
 use spate_test::{PipelineRun, capture_sink, passthrough_runtime, scripted_source, wait_until};
 use std::sync::Arc;
@@ -22,7 +22,7 @@ struct BrokenFinishEncoder {
     encoded: Arc<AtomicUsize>,
 }
 
-impl RowEncoder<Owned<Vec<u8>>> for BrokenFinishEncoder {
+impl ChunkEncoder<Owned<Vec<u8>>> for BrokenFinishEncoder {
     fn encode<'buf>(
         &mut self,
         _rec: &Record<Vec<u8>>,

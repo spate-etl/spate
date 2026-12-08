@@ -16,7 +16,7 @@ use spate_clickhouse::testing::{
 use spate_core::checkpoint::AckRef;
 use spate_core::deser::Owned;
 use spate_core::record::{PartitionId, Record, RecordMeta};
-use spate_core::sink::RowEncoder;
+use spate_core::sink::ChunkEncoder;
 use std::hint::black_box;
 
 use crate::rows::{self, EventRow, ExoticRow, MetricRow, ROWS};
@@ -59,7 +59,7 @@ pub(crate) struct Rig<E, T> {
 #[inline(never)]
 pub(crate) fn encode_chunk<E, T>(rig: &mut Rig<E, T>)
 where
-    E: RowEncoder<Owned<T>>,
+    E: ChunkEncoder<Owned<T>>,
     T: Send + 'static,
 {
     rig.buf.clear();

@@ -4,7 +4,7 @@
 //! The division of labour (ADR-0006):
 //!
 //! - **Pipeline threads** route each record to a shard, then run the
-//!   sink's [`RowEncoder`] inside the chain's terminal stage, accumulating
+//!   sink's [`ChunkEncoder`] inside the chain's terminal stage, accumulating
 //!   encoded rows into small [`EncodedChunk`] frames per shard and
 //!   `try_send`ing them into bounded per-shard queues. The send never
 //!   blocks; a full queue surfaces as backpressure. Routing has two tiers
@@ -18,7 +18,7 @@
 //!   Merging at the worker keeps batches large regardless of the pipeline
 //!   thread count.
 //!
-//! A connector implements [`RowEncoder`] (CPU half) and [`ShardWriter`]
+//! A connector implements [`ChunkEncoder`] (CPU half) and [`ShardWriter`]
 //! (I/O half), and may ship a [`RecordRouter`] when the target's sharding
 //! is payload-derived and a [`FrameCodec`] when its wire form is a coded
 //! version of the encoded rows; the framework owns everything between them.
@@ -150,11 +150,18 @@ impl std::fmt::Debug for EncodedChunk {
     }
 }
 
-/// The CPU half of a sink connector: encodes one record into the sink's
-/// wire format. Runs on pipeline threads inside the chain's
-/// terminal stage; must not perform I/O. Family-generic and dyn-compatible,
-/// like [`Deserializer`](crate::deser::Deserializer).
-pub trait RowEncoder<F: RecFamily>: Send {
+/// The CPU half of a sink connector: appends each record, in the sink's wire
+/// format, to the chunk that shard workers batch and write. A row format
+/// writes each record in [`encode`](Self::encode). A columnar format buffers
+/// rows and writes a whole block in [`finish_chunk`](Self::finish_chunk), and
+/// [`buffered_bytes`](Self::buffered_bytes) counts the buffered rows toward
+/// the chunk's target size. A [`PayloadEncoder`] writes one message body
+/// instead.
+///
+/// Runs on pipeline threads inside the chain's terminal stage; must not
+/// perform I/O. Family-generic and dyn-compatible, like
+/// [`Deserializer`](crate::deser::Deserializer).
+pub trait ChunkEncoder<F: RecFamily>: Send {
     /// Append `rec`'s encoding to `buf`. Errors are record-level and
     /// subject to the sink stage's `ErrorPolicy`. Errors of
     /// [`ErrorClass::Fatal`](crate::error::ErrorClass::Fatal) stop the
@@ -227,12 +234,12 @@ pub trait RowEncoder<F: RecFamily>: Send {
 /// implements it.
 ///
 /// A payload carries no delimiter between records, no key and no headers.
-/// The sink that sends it adds those. A [`RowEncoder`] writes a row of a
+/// The sink that sends it adds those. A [`ChunkEncoder`] writes a row of a
 /// chunk instead, and for some formats a row differs from a payload: a
 /// Protobuf row is length-prefixed and an Avro row sits in a container file.
 ///
 /// It runs on pipeline threads and must not perform I/O. Family-generic and
-/// dyn-compatible, like [`RowEncoder`].
+/// dyn-compatible, like [`ChunkEncoder`].
 pub trait PayloadEncoder<F: RecFamily>: Send {
     /// Append `rec`'s payload to `out`, after any bytes already there.
     ///
@@ -243,7 +250,7 @@ pub trait PayloadEncoder<F: RecFamily>: Send {
     /// [`ErrorClass::Fatal`](crate::error::ErrorClass::Fatal) error stops the
     /// pipeline whatever the policy; it means the encoder itself is broken, so
     /// every later record would fail the same way. These are the classes
-    /// [`RowEncoder::encode`] returns.
+    /// [`ChunkEncoder::encode`] returns.
     ///
     /// The error's text reaches logs, so it leaves the record's content out.
     /// The caller owns `out` and discards what a failed call wrote.
@@ -267,7 +274,7 @@ impl PayloadEncoder<Owned<Vec<u8>>> for BytesPassthrough {
 /// sealed it. Compression is the usual case.
 ///
 /// The terminal stage calls [`encode_frame`](Self::encode_frame) once per
-/// sealed chunk, after the [`RowEncoder`] has finished it and before the
+/// sealed chunk, after the [`ChunkEncoder`] has finished it and before the
 /// chunk is queued. The output becomes the chunk's frame, is stored, and is
 /// never recomputed, so every write attempt of a batch, including retries,
 /// sends the same bytes. The in-flight budget and
@@ -535,7 +542,7 @@ impl ShardRouter for KeyHashRouter {
 /// **record-aware tier** of sink routing. Pure and cheap; called once per
 /// record on pipeline threads, strictly before encoding. It must
 /// not perform I/O, block, or allocate per call. Family-generic and
-/// dyn-compatible, like [`RowEncoder`].
+/// dyn-compatible, like [`ChunkEncoder`].
 ///
 /// The two tiers share one seam:
 ///
@@ -551,7 +558,7 @@ impl ShardRouter for KeyHashRouter {
 ///   children inherit their parent's [`RecordMeta`] and a meta-only router
 ///   colocates them.
 ///
-/// The router sees the record exactly as the [`RowEncoder`] will (after
+/// The router sees the record exactly as the [`ChunkEncoder`] will (after
 /// every transform), so a routing key must survive to the terminal record
 /// type. A router may hold state (a weights table, an atomic counter);
 /// `&self` plus interior mutability covers stateful strategies.

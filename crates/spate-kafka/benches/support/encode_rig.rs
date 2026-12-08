@@ -9,7 +9,7 @@ use bytes::BytesMut;
 use spate_core::checkpoint::AckRef;
 use spate_core::deser::Owned;
 use spate_core::record::{PartitionId, Record, RecordMeta};
-use spate_core::sink::RowEncoder;
+use spate_core::sink::ChunkEncoder;
 use spate_kafka::{KafkaBytesEncoder, KafkaEncoder, KafkaJsonEncoder, MessageEncoder};
 use std::hint::black_box;
 

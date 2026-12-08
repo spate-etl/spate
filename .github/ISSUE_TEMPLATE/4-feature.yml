@@ -9,7 +9,7 @@ body:
         The framework's abstractions are deliberately small, and the useful
         form of this proposal is usually "here is what I could not express",
         not "here is the API I want". A connector often needs no framework
-        change at all. `Source`, `SourceLane`, `RowEncoder` and `ShardWriter`
+        change at all. `Source`, `SourceLane`, `ChunkEncoder` and `ShardWriter`
         are public so a third party can implement one without touching the
         engine.
 

@@ -57,9 +57,9 @@ The trait's rules:
   sink writes every format, each with one implementation.
 - Good, because the key, headers and tombstones stay with the sink, which is
   the only place that knows its protocol's form for them.
-- Bad, because a format that also writes to object sinks implements a second
-  trait or goes through an adapter. The adapter that turns a `PayloadEncoder`
-  into a line-delimited `RowEncoder` lands with the object sink in
+- Bad, because a format that a sink also writes into objects implements a
+  second trait or goes through an adapter. The adapter that turns a
+  `PayloadEncoder` into a line-delimited `RowEncoder` lands with the S3 sink in
   [#1187](https://github.com/spate-etl/spate/issues/1187).
 - Bad, because a registry-backed encoder cannot fetch a schema id on demand.
 

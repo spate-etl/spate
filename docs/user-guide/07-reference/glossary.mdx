@@ -202,6 +202,12 @@ solo run on the in-process feed lists its own input.
 [S3 source](../04-connectors/sources/s3/README.mdx#the-lister-run)
 — `S3Source::list_once`.
 
+### Message sink
+
+A sink that sends each record as its own message, with a key and headers of
+its own, such as the Kafka sink. A [payload encoder](#payload-encoder) writes a
+body such a sink can send.
+
 ### Partition
 
 The source-side unit of ordering and checkpointing (`PartitionId`).

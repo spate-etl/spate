@@ -236,14 +236,16 @@ pub trait RowEncoder<F: RecFamily>: Send {
 pub trait PayloadEncoder<F: RecFamily>: Send {
     /// Append `rec`'s payload to `out`, after any bytes already there.
     ///
-    /// Errors are classed as [`RowEncoder::encode`]'s are: record-level
-    /// errors follow the sink stage's `ErrorPolicy`, and
-    /// [`ErrorClass::Fatal`](crate::error::ErrorClass::Fatal) stops the
-    /// pipeline. The error's text reaches logs, so it leaves the record's
-    /// content out.
-    ///
     /// # Errors
     ///
+    /// A record-level error, for a record this encoder cannot write, follows
+    /// the sink stage's `ErrorPolicy`. An
+    /// [`ErrorClass::Fatal`](crate::error::ErrorClass::Fatal) error stops the
+    /// pipeline whatever the policy; it means the encoder itself is broken, so
+    /// every later record would fail the same way. These are the classes
+    /// [`RowEncoder::encode`] returns.
+    ///
+    /// The error's text reaches logs, so it leaves the record's content out.
     /// The caller owns `out` and discards what a failed call wrote.
     fn encode<'buf>(
         &mut self,

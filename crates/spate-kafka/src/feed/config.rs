@@ -10,7 +10,6 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-
 /// The component a startup error names, as in "the Kafka feed cannot start".
 pub(crate) const COMPONENT: &str = "Kafka feed";
 
@@ -784,10 +783,7 @@ mod tests {
     #[test]
     fn a_section_the_kafka_feed_cannot_read_is_refused() {
         let err = parse("memory: {}").unwrap_err().to_string();
-        assert!(
-            err.starts_with("feed.memory: names `memory`"),
-            "{err}"
-        );
+        assert!(err.starts_with("feed.memory: names `memory`"), "{err}");
 
         for (line, key) in [
             ("  dead_letter_topic: units-dead\n", "dead_letter_topic"),

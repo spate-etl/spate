@@ -1144,20 +1144,26 @@ impl Pipeline {
                 )
                 .into());
         }
-        let with_encoder = self.sinks.iter().map(|(name, _)| name.as_str()).filter(|name| {
-            self.config
-                .sink_section(name)
-                .is_ok_and(|section| section.encoder().is_some())
-        });
+        let with_encoder = self
+            .sinks
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .filter(|name| {
+                self.config
+                    .sink_section(name)
+                    .is_ok_and(|section| section.encoder().is_some())
+            });
         if let Some(name) = self.claims.first_unclaimed(ENCODER, with_encoder) {
-            return Err(SectionPath::at(format!("{}.encoder", self.config.sink_address(name)))
-                .error(
-                    "declared, but nothing claimed it; a sink that writes a format of its own \
+            return Err(
+                SectionPath::at(format!("{}.encoder", self.config.sink_address(name)))
+                    .error(
+                        "declared, but nothing claimed it; a sink that writes a format of its own \
                      reads no `encoder:`, so remove the block, and a sink that writes a format \
                      crate's payload reads it through Pipeline::claim_encoder in the code that \
                      builds its encoder",
-                )
-                .into());
+                    )
+                    .into(),
+            );
         }
 
         // Decompose the installed sinks into: the per-thread named queue set
@@ -1643,7 +1649,11 @@ mod tests {
         for _ in 0..2 {
             let encoder = pipeline.claim_encoder("default").expect("declared");
             assert_eq!(
-                encoder.expect("a block").path().invalid("x", "y").to_string(),
+                encoder
+                    .expect("a block")
+                    .path()
+                    .invalid("x", "y")
+                    .to_string(),
                 "sink.encoder.lines.x: y"
             );
         }
@@ -1663,7 +1673,10 @@ mod tests {
             for name in claimed {
                 pipeline.claim_encoder(name).expect("declared");
             }
-            for name in ["hot", "cold"].iter().filter(|n| names.iter().any(|m| m == *n)) {
+            for name in ["hot", "cold"]
+                .iter()
+                .filter(|n| names.iter().any(|m| m == *n))
+            {
                 pipeline = pipeline.add_sink(*name, null_sink(1)).expect("installed");
             }
             if names == ["default"] {
@@ -1687,12 +1700,18 @@ mod tests {
             cfg.with_encoder("hot", ComponentConfig::new("lines", Null))
                 .with_encoder("cold", ComponentConfig::new("lines", Null))
         };
-        for (claimed, want) in [(&[][..], "hot"), (&["hot"][..], "cold"), (&["cold"][..], "hot")] {
+        for (claimed, want) in [
+            (&[][..], "hot"),
+            (&["hot"][..], "cold"),
+            (&["cold"][..], "hot"),
+        ] {
             let err = into_runtime(two(), claimed).expect_err("an unclaimed encoder");
             assert!(matches!(err, BuildError::Config(_)), "{err:?}");
             let text = err.to_string();
             assert!(
-                text.starts_with(&format!("sinks.{want}.encoder: declared, but nothing claimed it")),
+                text.starts_with(&format!(
+                    "sinks.{want}.encoder: declared, but nothing claimed it"
+                )),
                 "{claimed:?}: {text}"
             );
             assert!(

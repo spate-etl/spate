@@ -294,8 +294,19 @@ impl<'de> Deserialize<'de> for SinkSection {
     {
         use serde::de::Error as _;
         let keys = serde_yaml::Mapping::deserialize(deserializer)?;
-        let ([queue, chunk, batch, inflight, retry, breaker, store, encoder], backend) =
-            split_backend::<D::Error, 8>(keys, "a sink section", FRAMEWORK_KEYS, "`memory: {}`")?;
+        let (
+            [
+                queue,
+                chunk,
+                batch,
+                inflight,
+                retry,
+                breaker,
+                store,
+                encoder,
+            ],
+            backend,
+        ) = split_backend::<D::Error, 8>(keys, "a sink section", FRAMEWORK_KEYS, "`memory: {}`")?;
         // A null names no encoder, as a null `store` names no store.
         let encoder = encoder
             .filter(|value| !value.is_null())

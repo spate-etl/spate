@@ -1471,20 +1471,22 @@ sink: { memory: {} }
             #[allow(dead_code)]
             delimiter: Option<String>,
         }
-        let cfg = load("sink: { memory: {}, encoder: { lines: { delimiter: \";\" } } }\n")
-            .unwrap();
+        let cfg = load("sink: { memory: {}, encoder: { lines: { delimiter: \";\" } } }\n").unwrap();
         let section = cfg.sink_section("default").unwrap();
         let encoder = section.encoder().expect("an encoder block");
         assert_eq!(encoder.component_type(), "lines");
         assert_eq!(encoder.path(), SectionPath::at("sink.encoder.lines"));
         assert_eq!(section.declared(), ["encoder"]);
 
-        let cfg = load("sinks:\n  out: { memory: {}, encoder: { lines: { delimter: x } } }\n")
-            .unwrap();
+        let cfg =
+            load("sinks:\n  out: { memory: {}, encoder: { lines: { delimter: x } } }\n").unwrap();
         let encoder = cfg.sink_section("out").unwrap().encoder().expect("block");
         assert_eq!(encoder.path(), SectionPath::at("sinks.out.encoder.lines"));
         let err = encoder.deserialize_into::<Body>().unwrap_err().to_string();
-        assert!(err.starts_with("sinks.out.encoder.lines.delimter: "), "{err}");
+        assert!(
+            err.starts_with("sinks.out.encoder.lines.delimter: "),
+            "{err}"
+        );
 
         let cfg = load("sink: { memory: {}, encoder: }\n").unwrap();
         assert!(cfg.sink_section("default").unwrap().encoder().is_none());
@@ -1494,9 +1496,12 @@ sink: { memory: {} }
     /// body, and a scalar in its place fails without echoing the value.
     #[test]
     fn a_malformed_encoder_block_is_refused_at_load() {
-        let err = load("sinks:\n  out: { memory: {}, encoder: { lines: {}, json: {} } }\n")
-            .unwrap_err();
-        assert!(err.contains("encoder: ") && err.contains("found 2 keys"), "{err}");
+        let err =
+            load("sinks:\n  out: { memory: {}, encoder: { lines: {}, json: {} } }\n").unwrap_err();
+        assert!(
+            err.contains("encoder: ") && err.contains("found 2 keys"),
+            "{err}"
+        );
 
         let err =
             load("sinks:\n  out: { memory: {}, encoder: { lines: { chunk: {} } } }\n").unwrap_err();

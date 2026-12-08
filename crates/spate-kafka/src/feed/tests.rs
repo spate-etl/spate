@@ -4017,6 +4017,9 @@ mod cluster {
         assert!(st.parked.job(core.clock().now(), usize::MAX).is_some());
     }
 
+    /// The step [`refetching`] gives the refetch thread.
+    const REFETCH_STEP: Duration = Duration::from_millis(100);
+
     /// The refetch thread of `core`, not started, with each of `offsets` of
     /// work partition 0 parked and due under a receipt of its own.
     fn refetching(config: &Trusted, core: &Arc<Core>, offsets: &[i64]) -> Refetch {
@@ -4030,7 +4033,7 @@ mod cluster {
         drop(st);
         Refetch::new(config, Arc::clone(core))
             .unwrap()
-            .with_step(Duration::from_millis(100))
+            .with_step(REFETCH_STEP)
     }
 
     /// Pins that a job reads its partition from its lowest due offset and
@@ -4148,10 +4151,7 @@ mod cluster {
             RDKafkaApiKey::ListOffsets,
             &[RDKafkaRespErr::RD_KAFKA_RESP_ERR_NOT_LEADER_FOR_PARTITION; 64],
         );
-        // Three times the step `refetching` gives the thread.
-        cluster
-            .broker_round_trip_time(1, Duration::from_millis(300))
-            .unwrap();
+        cluster.broker_round_trip_time(1, 3 * REFETCH_STEP).unwrap();
         let job = refetch.next_job().expect("a job");
         let lines = spate_test::capture_logs(tracing::Level::WARN, || refetch.run_job(job));
         cluster.clear_request_errors(RDKafkaApiKey::ListOffsets);
@@ -4247,7 +4247,9 @@ mod cluster {
         let clock = TestClock::frozen();
         let (config, core) = gate_parts(&cluster, "refetch-timeout", SyncClock::new(clock.clone()));
         let core = Arc::new(core);
-        let mut refetch = refetching(&config, &core, &[100]);
+        // A log-start read with no answer ends at the step, inside the wait
+        // below. Its result decides nothing here.
+        let mut refetch = refetching(&config, &core, &[100]).with_request_bound(REFETCH_STEP);
         let capture = spate_test::LogCapture::new();
         for _ in 0..2 {
             let job = core
@@ -4285,14 +4287,19 @@ mod cluster {
 
     /// Pins that the refetch thread hears a stop, and a latch, during a job
     /// whose bound is far off, and ends, and that the commit stays at the
-    /// parked unit (INV-1).
+    /// parked unit (INV-1). The job's log-start read gets no answer and ends
+    /// at its bound.
     #[test]
     fn the_refetch_thread_ends_on_a_stop_during_a_job() {
-        let cluster = cluster_with(10);
+        let mut cluster = cluster_with(10);
         for latch in [false, true] {
             let (config, core) = gate_parts(&cluster, "refetch-stop", SyncClock::system());
             let core = Arc::new(core);
+            // The stop lands while the log-start read waits, so the read's
+            // bound has to end before the join's wait does.
+            cluster.hold_next_reply(1, RDKafkaApiKey::ListOffsets, 2 * HANG);
             let thread = refetching(&config, &core, &[100])
+                .with_request_bound(REFETCH_STEP)
                 .with_delivery_timeout(Duration::from_secs(3600))
                 .spawn()
                 .unwrap();
@@ -4304,9 +4311,11 @@ mod cluster {
             } else {
                 super::super::stop(&core);
             }
-            assert!(
-                returns_within(HANG, move || thread.join().unwrap()),
-                "the refetch thread did not end (latch: {latch})"
+            cluster = assert_returns(
+                cluster,
+                HANG,
+                &format!("the refetch thread (latch: {latch})"),
+                move || thread.join().unwrap(),
             );
             let st = core.lock();
             assert_eq!(st.parked.len(), 1);

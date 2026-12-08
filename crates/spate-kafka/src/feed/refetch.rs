@@ -89,6 +89,15 @@ impl Refetch {
         self
     }
 
+    /// The thread with `bound` on each log-start request, for a test that
+    /// waits on a job while a request may get no answer. Call it after
+    /// [`with_step`](Self::with_step), which sets its own bound.
+    #[cfg(test)]
+    pub(crate) fn with_request_bound(mut self, bound: Duration) -> Refetch {
+        self.request = bound;
+        self
+    }
+
     /// The thread with `bound` on each job's reads.
     #[cfg(test)]
     pub(crate) fn with_delivery_timeout(mut self, bound: Duration) -> Refetch {

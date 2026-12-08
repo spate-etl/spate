@@ -711,13 +711,26 @@ impl RecordCutter {
             }
         }
         let n = Needles::of(self.syntax);
-        block::run(buf, n, Cut { cutter: self, buf, out });
+        block::run(
+            buf,
+            n,
+            Cut {
+                cutter: self,
+                buf,
+                out,
+            },
+        );
     }
 
     /// [`Self::ends`] for a syntax where a line feed can be data, with `f`
     /// searching `buf`.
     #[inline(always)]
-    pub(crate) fn ends_with<F: Find + ?Sized>(&mut self, buf: &[u8], f: &mut F, out: &mut Vec<usize>) {
+    pub(crate) fn ends_with<F: Find + ?Sized>(
+        &mut self,
+        buf: &[u8],
+        f: &mut F,
+        out: &mut Vec<usize>,
+    ) {
         let mut from = 0;
         while let Some(lf) = match self.syntax {
             Syntax::Csv(s) => self.csv_next_end(buf, from, &s, f),
@@ -823,7 +836,12 @@ impl RecordCutter {
     }
 
     #[inline(always)]
-    fn tsv_next_end<F: Find + ?Sized>(&mut self, buf: &[u8], from: usize, f: &mut F) -> Option<usize> {
+    fn tsv_next_end<F: Find + ?Sized>(
+        &mut self,
+        buf: &[u8],
+        from: usize,
+        f: &mut F,
+    ) -> Option<usize> {
         let mut i = from;
         loop {
             if self.state == State::Escaped {

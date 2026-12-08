@@ -296,7 +296,10 @@ pub(crate) mod tests {
     use super::*;
 
     /// Every search this CPU has over `buf`, named.
-    pub(crate) fn searches<'a>(buf: &'a [u8], n: Needles) -> Vec<(&'static str, Box<dyn Find + 'a>)> {
+    pub(crate) fn searches<'a>(
+        buf: &'a [u8],
+        n: Needles,
+    ) -> Vec<(&'static str, Box<dyn Find + 'a>)> {
         let mut out: Vec<(&'static str, Box<dyn Find + 'a>)> =
             vec![("memchr", Box::new(super::super::Memchr::new(buf, n)))];
         #[cfg(target_arch = "aarch64")]
@@ -376,10 +379,7 @@ pub(crate) mod tests {
     #[test]
     fn bytes_past_the_end_never_match() {
         // A NUL delimiter would match the zeroed array past a short tail.
-        let n = Needles {
-            delimiter: 0,
-            ..N
-        };
+        let n = Needles { delimiter: 0, ..N };
         let buf = b"abc";
         for (path, f) in &mut searches(buf, n) {
             assert_eq!(f.find(0, 1), None, "{path}");

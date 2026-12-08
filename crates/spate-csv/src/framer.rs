@@ -487,7 +487,10 @@ mod tests {
     fn the_record_end_buffer_holds_one_chunk_at_most() {
         let csv = CsvDeserializerBuilder::new(CsvDeserializerConfig::default()).unwrap();
         let tsv = TsvDeserializerBuilder::new(TsvDeserializerConfig::default()).unwrap();
-        for (dialect, row) in [(&csv.dialect, &b"a,b\n"[..]), (&tsv.dialect, &b"a\tb\n"[..])] {
+        for (dialect, row) in [
+            (&csv.dialect, &b"a,b\n"[..]),
+            (&tsv.dialect, &b"a\tb\n"[..]),
+        ] {
             let chunk = row.repeat(1000);
             let mut f = Framer::new(Arc::clone(dialect), CAP);
             f.push(&chunk).unwrap();

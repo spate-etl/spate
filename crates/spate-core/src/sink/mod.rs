@@ -223,8 +223,8 @@ pub trait RowEncoder<F: RecFamily>: Send {
 }
 
 /// Encodes one record as one payload that a reader decodes on its own, such
-/// as a message body. A format implements it once, and a message sink wraps
-/// it to write any format.
+/// as a message body. A message sink can wrap it to write any format that
+/// implements it.
 ///
 /// A payload carries no delimiter between records, no key and no headers.
 /// The sink that sends it adds those. A [`RowEncoder`] writes a row of a

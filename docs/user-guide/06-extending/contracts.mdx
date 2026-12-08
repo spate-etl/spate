@@ -169,8 +169,8 @@ returns `Ok`, and fails them if the batch is abandoned. Rows are encoded on the
 [Writing a sink](custom-sink.mdx) for both halves and for the `Drop` obligation
 that comes with holding acknowledgment handles.
 
-A format that writes message bodies implements `PayloadEncoder` once, and a
-message sink wraps it, so that sink writes any format:
+A format that writes message bodies implements `PayloadEncoder`. A message
+sink can wrap it to write any format that implements it:
 
 ```rust
 pub trait PayloadEncoder<F: RecFamily>: Send {

@@ -1785,18 +1785,26 @@ where
                 return Err(());
             }
             Err(e) => {
-                let bound = shared.lock().close_bound(&*shared.clock);
-                let now = shared.now();
-                let limit = until(oldest, bound);
-                let Some(at) = retry_at(now, backoff.next_delay(), limit) else {
+                let limit = || until(oldest, shared.lock().close_bound(&*shared.clock));
+                let retry = match retry_at(shared.now(), backoff.next_delay(), limit()) {
+                    Some(at) => {
+                        shared.clock.sleep_until(at).await;
+                        // A wake can come after its instant. A visibility
+                        // change sent past the limit could reach another
+                        // reader's receive; a delete still applies.
+                        settling == Settling::Delete || shared.now() < limit()
+                    }
+                    None => false,
+                };
+                if !retry {
+                    let limit = limit();
                     tracing::debug!(error = %spate_core::error::chain(&e), "dropping a batch {doing} units past its deadline");
                     // A close's bound reports its own drops.
                     if settling == Settling::Fail && limit == oldest {
                         shared.count(|m| m.dropped_fails(chunk.len() as u64));
                     }
                     return Ok(chunk.len());
-                };
-                shared.clock.sleep_until(at).await;
+                }
                 shared.count(|m| m.retried(settling.op()));
             }
         }

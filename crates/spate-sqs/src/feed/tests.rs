@@ -2422,7 +2422,7 @@ async fn a_refused_hand_back_entry_is_dropped() {
 /// and not past its unit's deadline.
 #[tokio::test(start_paused = true)]
 async fn a_failed_hand_back_call_is_retried_within_its_bound() {
-    let (feed, queue) = start_gated(MINUTE);
+    let (feed, queue, clock) = start_gated_clocked(MINUTE);
     let (waker, park) = wake_channel();
     feed.set_waker(waker);
     queue.inner.ready(Message::new("u"));
@@ -2434,9 +2434,7 @@ async fn a_failed_hand_back_call_is_retried_within_its_bound() {
             .fail_next_visibility_call(CallError::retryable("InternalError"));
     }
     feed.hand_back(d.receipt).unwrap();
-    // Each retry wakes at its own instant: a coarser step stamps a retry due
-    // just before the deadline with the end of the step.
-    pass(Duration::from_secs(90)).await;
+    pass_armed(&clock, Duration::from_secs(90)).await;
     // Each call is recorded by both, in the same order.
     let calls = queue.inner.visibility();
     let at = queue.visibility_at.lock().unwrap().clone();
@@ -2451,6 +2449,94 @@ async fn a_failed_hand_back_call_is_retried_within_its_bound() {
         sent.iter().all(|t| *t < deadline),
         "a hand-back was sent at or past {deadline:?}: {sent:?}"
     );
+}
+
+/// Pins that a fail retry whose wait ends at its unit's deadline is given up
+/// unsent, counted dropped and not counted retried.
+#[test]
+fn a_fail_retry_woken_at_its_deadline_is_given_up() {
+    let rendered = counted(|meter| async move {
+        let (feed, queue, clock) = start_clocked(MINUTE);
+        feed.attach_metrics(FeedMetricsCtx::new(Some(meter)));
+        let (waker, park) = wake_channel();
+        feed.set_waker(waker);
+        queue.ready(Message::new("u"));
+        let d = receive_n(&feed, &park, 1).await.remove(0);
+        let deadline = feed.deadline_of(d.receipt).unwrap();
+        queue.fail_next_visibility_call(CallError::retryable("InternalError"));
+        let from = clock.now();
+        feed.fail(d.receipt, "unreadable").unwrap();
+        retry_deadline(&clock, from, FIRST_STEP).await;
+        clock.advance(deadline - clock.now());
+        settle_tasks().await;
+        assert_eq!(handed_back(&queue.visibility()), ["h0"], "sent once");
+    });
+    assert_eq!(sample(&rendered, DROPPED, &[]), 1.0);
+    assert_eq!(retries(&rendered), [0.0; 6]);
+}
+
+/// Pins that a hand-back retry whose wait ends at its unit's deadline is
+/// given up unsent, though the same jump passes the end of its pass.
+#[tokio::test(start_paused = true)]
+async fn a_hand_back_retry_woken_at_its_deadline_is_given_up() {
+    let (feed, queue, clock) = start_clocked(MINUTE);
+    let (waker, park) = wake_channel();
+    feed.set_waker(waker);
+    queue.ready(Message::new("u"));
+    let d = receive_n(&feed, &park, 1).await.remove(0);
+    let deadline = feed.deadline_of(d.receipt).unwrap();
+    queue.fail_next_visibility_call(CallError::retryable("InternalError"));
+    let from = clock.now();
+    feed.hand_back(d.receipt).unwrap();
+    retry_deadline(&clock, from, FIRST_STEP).await;
+    clock.advance(deadline - clock.now());
+    settle_tasks().await;
+    assert_eq!(handed_back(&queue.visibility()), ["h0"], "sent once");
+}
+
+/// Pins that a fail retry reads a close's bound again when it wakes: a close
+/// begun during the wait ends the retry at its bound.
+#[tokio::test(start_paused = true)]
+async fn a_fail_retry_woken_past_a_close_bound_is_given_up() {
+    let (feed, queue, clock) = start_clocked(MINUTE);
+    let (waker, park) = wake_channel();
+    feed.set_waker(waker);
+    queue.ready(Message::new("u"));
+    let d = receive_n(&feed, &park, 1).await.remove(0);
+    queue.fail_next_visibility_call(CallError::retryable("InternalError"));
+    let from = clock.now();
+    feed.fail(d.receipt, "unreadable").unwrap();
+    let at = retry_deadline(&clock, from, FIRST_STEP).await;
+    let within = Duration::from_millis(50);
+    let bound = clock.now() + within;
+    assert!(bound < at, "the close's bound falls inside the wait");
+    let _closed = feed.close(within).unwrap();
+    until("the close waits for its bound", || {
+        clock.has_slept_until(bound)
+    })
+    .await;
+    clock.advance(at - clock.now());
+    settle_tasks().await;
+    assert_eq!(handed_back(&queue.visibility()), ["h0"], "sent once");
+}
+
+/// Pins that a delete retry whose wait ends at its unit's deadline is still
+/// sent, since a delete applies past it.
+#[tokio::test(start_paused = true)]
+async fn a_delete_retry_woken_at_its_deadline_is_sent() {
+    let (feed, queue, clock) = start_clocked(MINUTE);
+    let (waker, park) = wake_channel();
+    feed.set_waker(waker);
+    queue.ready(Message::new("u"));
+    let d = receive_n(&feed, &park, 1).await.remove(0);
+    let deadline = feed.deadline_of(d.receipt).unwrap();
+    queue.fail_next_delete_call(CallError::retryable("InternalError"));
+    let from = clock.now();
+    feed.acknowledge(d.receipt).unwrap();
+    retry_deadline(&clock, from, FIRST_STEP).await;
+    clock.advance(deadline - clock.now());
+    settle_tasks().await;
+    assert_eq!(queue.deletes().len(), 2, "sent again");
 }
 
 /// Pins that the line logging a stopped feed carries the SDK's error and
@@ -5613,10 +5699,31 @@ async fn step_through_retries(clock: &IoTestClock, from: Instant, steps: &[u64])
     waits
 }
 
-/// Lets `d` of paused tokio time pass, firing each timer at its own instant.
+/// Lets `d` of paused tokio time pass, firing each timer in turn at the end
+/// of its millisecond.
 async fn pass(d: Duration) {
     tokio::time::sleep(d).await;
     settle_tasks().await;
+}
+
+/// Moves `clock` forward by `d`, to each deadline armed on it in turn, so
+/// each timer fires at its own instant.
+async fn pass_armed(clock: &IoTestClock, d: Duration) {
+    let end = clock.now() + d;
+    loop {
+        settle_tasks().await;
+        let now = clock.now();
+        if now >= end {
+            return;
+        }
+        let next = clock
+            .slept_until()
+            .into_iter()
+            .filter(|&at| at > now)
+            .min()
+            .map_or(end, |at| at.min(end));
+        clock.advance(next - now);
+    }
 }
 
 /// The time between consecutive instants.

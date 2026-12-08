@@ -40,6 +40,7 @@ Use the first harness in this list that can run the code under test:
 
 **Why:** the later harnesses bring in parts the test does not control: a multi-thread runtime, a vendor client's real-time timers, and then a real server.
 A test that can run on an earlier harness is written there.
+One exception: a test that compares the instant a timer fired with an instant less than a millisecond away runs on a test clock, as [Paused tokio time](#paused-tokio-time) explains.
 
 ### The in-memory doubles
 
@@ -85,6 +86,10 @@ A reply crossing a socket is not work.
 For a test that calls a server, [Answer a client in process under paused tokio time](05-flaky-tests.md#answer-a-client-in-process-under-paused-tokio-time) gives the rule.
 Tokio's `time::advance` completes every timer it moves past at once, in no fixed order.
 To have the timers fire in order, call `tokio::time::sleep` in the test, and the paused runtime moves the clock to each timer in turn.
+
+The paused runtime moves the clock to the end of each timer's millisecond, because tokio rounds every timer up to a whole millisecond.
+A timer due less than a millisecond before a deadline can therefore fire at the deadline.
+If a test compares the instant a timer fired with an instant less than a millisecond away, and the code holds a `spate_core::clock::tokio::SharedClock`, give the code the tokio `TestClock` and advance it to each deadline the code arms.
 
 ### A test clock
 

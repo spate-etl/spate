@@ -47,9 +47,10 @@ sink's `format: rowbinary | native` picks its insert protocol, which the sink
 writes from the same rows, so it is a setting of that sink. Such a sink claims
 no `encoder:`, and a block on it fails startup as unclaimed.
 
-This extends [ADR-0109](0109-framework-sink-keys-sit-beside-the-component-key.md),
-under which a key beside the component is one the framework reads. The
-framework reads this block's shape and hands its body to code by claim.
+This extends
+[ADR-0109](0109-framework-sink-keys-sit-beside-the-component-key.md), under
+which a key beside the component is one the framework reads. The framework
+reads this block's shape and hands its body to code by claim.
 
 ### Consequences
 

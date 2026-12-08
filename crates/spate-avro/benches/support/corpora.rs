@@ -400,7 +400,7 @@ pub(crate) fn nested_datums() -> Vec<Vec<u8>> {
                 ),
                 ("customer".into(), customer),
             ]);
-            to_avro_datum(&schema, order).expect("nested datum encodes")
+            avro_datum(&schema, order)
         })
         .collect()
 }

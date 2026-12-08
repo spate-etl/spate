@@ -50,8 +50,9 @@
 //!   fetcher would be draining them. The instruction count is unaffected,
 //!   since the send is the same send either way, but the DHAT peak is an
 //!   overstatement, and only for that case.
-//! - **`evolution`** — the only path that applies a `reader_schema`, over one
-//!   writer schema and three readers that isolate one resolution rule each.
+//! - **`evolution`** — the only path that applies a `reader_schema`. Three
+//!   cases read one writer schema through three readers that isolate one
+//!   resolution rule each.
 //!   `writer_schema_only` is the same corpus with no reader schema at all, so
 //!   the resolution term is the difference between it and the other three
 //!   rather than an absolute anybody has to interpret alone. There is no
@@ -60,6 +61,11 @@
 //!   `tests/bench_fixtures.rs` pins. The three resolving readers are among
 //!   the cases whose counts are not bit-reproducible across processes; see
 //!   `corpora`'s note on what a deterministic corpus does not pin.
+//!   `nested_optional_records` reads a writer of four records, each inside
+//!   the one above, through a reader that makes each nested record optional.
+//!   Its reader is the only one whose unions nest, so it is the case that
+//!   reaches the resolution check's union weighing. It decodes into a
+//!   `Value`, and its count is not bit-reproducible either.
 //! - **`shapes`** — decode shapes with bespoke handling in the single-pass
 //!   path and none of which any other case reaches: a map, an enum, a fixed,
 //!   both decimal backings, uuid, date and the two timestamp precisions; then
@@ -111,8 +117,8 @@ use decode_rig::{
     BatchRig, Rig, batch_datum_rig, batch_value_rig, confluent_cached_rig, confluent_poisoned_rig,
     confluent_unknown_rig, decode_batch, decode_once, decode_once_err, evolution_rig,
     flat_datum_rig, flat_serde_rig, flat_value_malformed_rig, flat_value_rig, long_text_rig,
-    map_heavy_rig, recursive_rig, shapes_rig, stale_fingerprint_rig, truncated_datum_rig,
-    truncated_serde_rig,
+    map_heavy_rig, nested_optional_rig, recursive_rig, shapes_rig, stale_fingerprint_rig,
+    truncated_datum_rig, truncated_serde_rig,
 };
 
 // Each case returns its rig rather than dropping it: a value moved into the
@@ -178,6 +184,15 @@ fn decode_confluent(mut rig: BatchRig<AvroValueDeserializer>) -> BatchRig<AvroVa
 fn decode_resolved(
     mut rig: BatchRig<AvroSerdeDeserializer<corpora::Evolved>>,
 ) -> BatchRig<AvroSerdeDeserializer<corpora::Evolved>> {
+    decode_batch(&mut rig);
+    rig
+}
+
+#[library_benchmark]
+#[bench::nested_optional_records(nested_optional_rig())]
+fn decode_resolved_value(
+    mut rig: BatchRig<AvroValueDeserializer>,
+) -> BatchRig<AvroValueDeserializer> {
     decode_batch(&mut rig);
     rig
 }
@@ -257,7 +272,7 @@ library_benchmark_group!(
 
 library_benchmark_group!(name = confluent; benchmarks = decode_confluent);
 
-library_benchmark_group!(name = evolution; benchmarks = decode_resolved);
+library_benchmark_group!(name = evolution; benchmarks = decode_resolved, decode_resolved_value);
 
 library_benchmark_group!(
     name = shapes;

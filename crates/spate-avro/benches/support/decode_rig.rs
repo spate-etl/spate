@@ -558,6 +558,15 @@ pub(crate) fn evolution_rig(
     })
 }
 
+/// The nested writer resolved into the reader that makes its nested records
+/// optional, through the `Value` path.
+pub(crate) fn nested_optional_rig() -> BatchRig<AvroValueDeserializer> {
+    let settings = raw_settings(corpora::NESTED_WRITER, Some(corpora::NESTED_OPTIONAL));
+    batch_rig(&settings, corpora::nested_datums(), true, |b| {
+        b.build_value()
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Schema shapes
 // ---------------------------------------------------------------------------

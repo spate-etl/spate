@@ -30,8 +30,9 @@ mod registry_stub;
 use decode_rig::{
     batch_datum_rig, batch_value_rig, confluent_cached_rig, confluent_unknown_rig, decode_batch,
     decode_once, decode_once_err, evolution_rig, flat_datum_rig, flat_serde_rig,
-    flat_value_malformed_rig, flat_value_rig, long_text_rig, map_heavy_rig, recursive_rig,
-    shapes_rig, single_object_rig, stale_fingerprint_rig, truncated_datum_rig, truncated_serde_rig,
+    flat_value_malformed_rig, flat_value_rig, long_text_rig, map_heavy_rig, nested_optional_rig,
+    recursive_rig, shapes_rig, single_object_rig, stale_fingerprint_rig, truncated_datum_rig,
+    truncated_serde_rig,
 };
 
 #[global_allocator]
@@ -90,6 +91,10 @@ fn batches(report: &mut Report) {
             decode_batch(&mut r);
         });
     }
+    let mut r = nested_optional_rig();
+    report.case("decode_resolved_value.nested_optional_records", || {
+        decode_batch(&mut r);
+    });
     let mut r = shapes_rig();
     report.case("decode_shapes.logical_types", || {
         decode_batch(&mut r);

@@ -1,5 +1,6 @@
 //! Batch-sized decode corpora: Confluent-framed payloads, one writer schema
-//! with the reader schemas it evolves into, the logical-type, recursive and
+//! with the reader schemas it evolves into, a nested writer with a reader that
+//! makes its nested records optional, the logical-type, recursive and
 //! long-text schemas, and the poison payloads.
 //!
 //! Included with `#[path]` by `benches/decode_gungraun.rs`,
@@ -44,16 +45,17 @@
 //! its two-pass `Value` path resolves the writer schema's names into one per
 //! datum, and the logical-type and map-heavy targets hold `HashMap` fields.
 //!
-//! Running the same binary twice moves six cases and nothing else: the three
-//! resolving readers, `logical_types`, `map_heavy` and `decode_value batch50`,
-//! each by under five thousandths of a percent. The writer-only reader, the
-//! recursive datum, the Confluent cases and every other case come back
-//! bit-identical. Across two *builds* of the same source the same six are
-//! still the only cases that move, by under a hundredth of a percent. The
-//! difference is ordinary codegen jitter, which every case is exposed to and
-//! which these six cannot be separated from.
+//! Running the same binary twice moves these cases and nothing else: the
+//! three resolving readers, `nested_optional_records`, `logical_types`,
+//! `map_heavy` and `decode_value batch50`, each by under five thousandths of
+//! a percent, and `cache_insert`, whose insert copies the cache's map, by
+//! about a tenth of a percent. The writer-only reader, the recursive datum,
+//! the Confluent cases and every other case come back bit-identical. Across
+//! two *builds* of the same source the same cases are still the only ones
+//! that move. The difference is ordinary codegen jitter, which every case is
+//! exposed to and which these cases cannot be separated from.
 //!
-//! So the caveat is narrow: on those six, do not read a near-zero delta as
+//! So the caveat is narrow: on those cases, do not read a near-zero delta as
 //! exactly zero. It is not a reason to change the fixtures. Removing the
 //! nondeterminism would mean giving up either the reader schema or a
 //! realistic map target, which is the whole of what those cases measure.
@@ -256,10 +258,11 @@ fn size_of(i: usize) -> &'static str {
 }
 
 // ---------------------------------------------------------------------------
-// Schema evolution: one writer, four readers
+// Schema evolution: one writer, four readers; then a nested writer and a
+// reader that makes its nested records optional
 // ---------------------------------------------------------------------------
 
-/// The writer schema every evolution case decodes from.
+/// The writer schema every `decode_resolved` case decodes from.
 pub(crate) const EVENT_WRITER: &str = r#"{"type":"record","name":"Event","fields":[
   {"name":"id","type":"int"},
   {"name":"name","type":"string"},
@@ -311,7 +314,7 @@ pub(crate) const EVENT_ALIASED: &str = r#"{"type":"record","name":"Event","field
   {"name":"region","type":"string"},
   {"name":"ts_ms","type":"long"}]}"#;
 
-/// The one decode target all five evolution cases share.
+/// The one decode target every `decode_resolved` case shares.
 ///
 /// A superset of every reader shape, so the only thing that differs between
 /// the five counts is the resolution rule under test; a per-reader target
@@ -331,6 +334,75 @@ pub(crate) struct Evolved {
     ts_ms: i64,
     #[serde(default)]
     channel: String,
+}
+
+/// The writer of the nested-optional case: four records, each the last field
+/// of the one above it.
+pub(crate) const NESTED_WRITER: &str = r#"{"type":"record","name":"Order","fields":[
+  {"name":"id","type":"long"},
+  {"name":"region","type":"string"},
+  {"name":"customer","type":{"type":"record","name":"Customer","fields":[
+    {"name":"id","type":"long"},
+    {"name":"name","type":"string"},
+    {"name":"address","type":{"type":"record","name":"Address","fields":[
+      {"name":"city","type":"string"},
+      {"name":"postcode","type":"string"},
+      {"name":"geo","type":{"type":"record","name":"Geo","fields":[
+        {"name":"lat","type":"double"},
+        {"name":"lon","type":"double"}]}}]}}]}}]}"#;
+
+/// Reader: [`NESTED_WRITER`] with each nested record made optional,
+/// `["null", R]` with a `null` default. Every datum fills every level, so
+/// three unions nest in one another below the root, and the resolution check
+/// weighs each of them.
+pub(crate) const NESTED_OPTIONAL: &str = r#"{"type":"record","name":"Order","fields":[
+  {"name":"id","type":"long"},
+  {"name":"region","type":"string"},
+  {"name":"customer","default":null,"type":["null",{"type":"record","name":"Customer","fields":[
+    {"name":"id","type":"long"},
+    {"name":"name","type":"string"},
+    {"name":"address","default":null,"type":["null",{"type":"record","name":"Address","fields":[
+      {"name":"city","type":"string"},
+      {"name":"postcode","type":"string"},
+      {"name":"geo","default":null,"type":["null",{"type":"record","name":"Geo","fields":[
+        {"name":"lat","type":"double"},
+        {"name":"lon","type":"double"}]}]}]}]}]}]}]}"#;
+
+/// [`BATCH`] bare datums of [`NESTED_WRITER`], one per index.
+pub(crate) fn nested_datums() -> Vec<Vec<u8>> {
+    let schema = Schema::parse_str(NESTED_WRITER).expect("nested writer schema parses");
+    (0..BATCH)
+        .map(|i| {
+            let text = |s: String| Value::String(s);
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "a residue mod 1_000 is exactly representable"
+            )]
+            let geo = Value::Record(vec![
+                ("lat".into(), Value::Double((i % 1_000) as f64 / 16.0)),
+                ("lon".into(), Value::Double(-((i % 700) as f64) / 8.0)),
+            ]);
+            let address = Value::Record(vec![
+                ("city".into(), text(format!("city-{}", i % 97))),
+                ("postcode".into(), text(format!("PC{:05}", i % 10_000))),
+                ("geo".into(), geo),
+            ]);
+            let customer = Value::Record(vec![
+                ("id".into(), Value::Long((i % 50_000) as i64)),
+                ("name".into(), text(format!("customer-{}", i % 512))),
+                ("address".into(), address),
+            ]);
+            let order = Value::Record(vec![
+                ("id".into(), Value::Long(i as i64)),
+                (
+                    "region".into(),
+                    text(["emea", "amer", "apac"][i % 3].into()),
+                ),
+                ("customer".into(), customer),
+            ]);
+            to_avro_datum(&schema, order).expect("nested datum encodes")
+        })
+        .collect()
 }
 
 /// [`BATCH`] bare datums of [`EVENT_WRITER`], one per index.

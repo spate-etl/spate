@@ -433,7 +433,7 @@ impl Dialect {
 /// untyped deserializer, and the stream framer.
 #[derive(Clone, Debug)]
 pub struct CsvDeserializerBuilder {
-    dialect: Arc<Dialect>,
+    pub(crate) dialect: Arc<Dialect>,
     framing: CsvFraming,
 }
 
@@ -441,7 +441,7 @@ pub struct CsvDeserializerBuilder {
 /// untyped deserializer, and the stream framer.
 #[derive(Clone, Debug)]
 pub struct TsvDeserializerBuilder {
-    dialect: Arc<Dialect>,
+    pub(crate) dialect: Arc<Dialect>,
     framing: CsvFraming,
 }
 

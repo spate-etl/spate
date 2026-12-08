@@ -11,6 +11,11 @@ homepage.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[features]
+# Test-only. Off by default, not enabled by the `spate` facade, and outside
+# the semver surface.
+testing = []
+
 [dependencies]
 spate-core = { workspace = true }
 memchr = { workspace = true }
@@ -21,6 +26,7 @@ tracing = { workspace = true }
 all-features = true
 
 [dev-dependencies]
+spate-csv = { path = ".", features = ["testing"] }
 # The oracle for the scanner's agreement test on well-formed quoted CSV.
 csv-core = { workspace = true }
 # `testing`: `Meter::runtime_scope`, for the deserializer's families under

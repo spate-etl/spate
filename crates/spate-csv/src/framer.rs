@@ -117,13 +117,26 @@ impl Framer {
 
     fn push(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.decoded_bytes = self.decoded_bytes.saturating_add(bytes.len() as u64);
-        let mut rest = bytes;
-        while let Some(lf) = self.cutter.next_end(rest) {
-            self.extend(&rest[..=lf], true)?;
-            self.complete()?;
-            rest = &rest[lf + 1..];
+        if RecordCutter::every_line_feed_ends_a_record(self.dialect.syntax) {
+            let mut rest = bytes;
+            while let Some(lf) = memchr::memchr(b'\n', rest) {
+                self.extend(&rest[..=lf], true)?;
+                self.complete()?;
+                rest = &rest[lf + 1..];
+            }
+            return self.extend(rest, false);
         }
-        self.extend(rest, false)
+        // The cutter leaves `self` while it calls back into it.
+        let mut cutter = self.cutter.clone();
+        let mut start = 0;
+        let cut = cutter.cut(bytes, |lf| {
+            self.extend(&bytes[start..=lf], true)?;
+            start = lf + 1;
+            self.complete()
+        });
+        self.cutter = cutter;
+        cut?;
+        self.extend(&bytes[start..], false)
     }
 
     fn finish(&mut self) -> io::Result<()> {

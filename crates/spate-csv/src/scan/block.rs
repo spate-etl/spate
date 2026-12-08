@@ -186,18 +186,18 @@ impl<'a, B: Block> Cursor<'a, B> {
         c
     }
 
-    /// Compare the block at `base`. A block that runs past the buffer is
-    /// copied into a zeroed array first, and its bits past the end cleared.
+    /// Compare the block at `base`, which is at most the buffer's length. A
+    /// block that runs past the buffer is copied into a zeroed array first,
+    /// and its bits past the end cleared.
     #[inline(always)]
     fn load(&mut self) {
-        let len = self.buf.len();
-        if self.base + B::N <= len {
+        let n = self.buf.len() - self.base;
+        if n >= B::N {
             // SAFETY: `N` bytes from `base` are in the buffer, and the cursor
             // exists only where the CPU has the instructions.
             self.masks = unsafe { B::masks(self.buf.as_ptr().add(self.base), &self.splats) };
-        } else if self.base < len {
+        } else {
             let mut tail = [0u8; 32];
-            let n = len - self.base;
             tail[..n].copy_from_slice(&self.buf[self.base..]);
             // SAFETY: `tail` holds 32 bytes, at least `N`, and the cursor
             // exists only where the CPU has the instructions.
@@ -207,8 +207,6 @@ impl<'a, B: Block> Cursor<'a, B> {
                 *m &= keep;
             }
             self.masks = masks;
-        } else {
-            self.masks = [0; 4];
         }
     }
 }
@@ -232,8 +230,9 @@ impl<B: Block> Find for Cursor<'_, B> {
         if from >= len {
             return None;
         }
-        if from < self.base || from >= self.base + B::N {
-            self.base = from - from % B::N;
+        let start = from - from % B::N;
+        if start != self.base {
+            self.base = start;
             self.load();
         }
         let mut m = pick(&self.masks, stops) & (u64::MAX << ((from - self.base) << B::SHIFT));
@@ -333,6 +332,9 @@ pub(crate) mod tests {
     fn buffer(len: usize) -> Vec<u8> {
         (0..len)
             .map(|i| match i % 23 {
+                // A NUL is no needle, so a search that pads its needles
+                // with zeros stops where it should not.
+                3 => 0,
                 0 => b',',
                 7 => b'\n',
                 15 => b'"',

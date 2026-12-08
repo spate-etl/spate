@@ -25,6 +25,14 @@ const AT_DELIMITER: Stops = 1;
 const AT_LF: Stops = 2;
 const AT_QUOTE: Stops = 4;
 const AT_ESCAPE: Stops = 8;
+/// Where an unquoted field ends.
+const FIELD_END: Stops = AT_DELIMITER | AT_LF;
+/// Where an unquoted CSV field ends, or a bare quote in it.
+const FIELD_END_OR_QUOTE: Stops = FIELD_END | AT_QUOTE;
+/// Where a TSV field ends, or an escape in it.
+const FIELD_END_OR_ESCAPE: Stops = FIELD_END | AT_ESCAPE;
+/// Where a TSV record can end, or an escape that may keep it going.
+const LF_OR_ESCAPE: Stops = AT_LF | AT_ESCAPE;
 
 /// The bytes [`Stops`] names. A syntax without a quote or an escape never
 /// searches for one, so its slot holds the delimiter.
@@ -430,7 +438,7 @@ fn csv_record<F: Find + ?Sized>(
                     note(&mut defect, column, Defect::TextAfterQuote);
                     // The record is bad from here, so no later column is
                     // reported; the scan goes on only to find where it ends.
-                    match f.find(k, AT_DELIMITER | AT_LF) {
+                    match f.find(k, FIELD_END) {
                         None => return (End::Eof, defect),
                         Some(j) if buf[j] == LF => return (End::Lf(j), defect),
                         Some(j) => {
@@ -448,9 +456,9 @@ fn csv_record<F: Find + ?Sized>(
             _ => None,
         };
         let stops = if bare.is_some() {
-            AT_DELIMITER | AT_LF | AT_QUOTE
+            FIELD_END_OR_QUOTE
         } else {
-            AT_DELIMITER | AT_LF
+            FIELD_END
         };
         let mut i = pos;
         let stop = loop {
@@ -553,9 +561,9 @@ fn tsv_record<F: Find + ?Sized>(
     let mut defect = None;
     let mut column = 0;
     let stops = if s.escapes {
-        AT_DELIMITER | AT_LF | AT_ESCAPE
+        FIELD_END_OR_ESCAPE
     } else {
-        AT_DELIMITER | AT_LF
+        FIELD_END
     };
     loop {
         let mut flags = 0;
@@ -748,7 +756,7 @@ impl RecordCutter {
                     }
                 }
                 State::Unquoted => {
-                    let j = f.find(i, AT_DELIMITER | AT_LF)?;
+                    let j = f.find(i, FIELD_END)?;
                     if buf[j] == LF {
                         self.state = State::Start(0);
                         return Some(j);
@@ -758,11 +766,10 @@ impl RecordCutter {
                     i = j;
                 }
                 State::InQuote => {
-                    let stops = if s.escape.is_some() {
-                        AT_QUOTE | AT_ESCAPE
-                    } else {
-                        AT_QUOTE
-                    };
+                    let mut stops = AT_QUOTE;
+                    if s.escape.is_some() {
+                        stops |= AT_ESCAPE;
+                    }
                     let j = f.find(i, stops)?;
                     self.state = if buf[j] == q {
                         State::AfterQuote
@@ -807,7 +814,7 @@ impl RecordCutter {
                 i += 1;
                 continue;
             }
-            let j = f.find(i, AT_LF | AT_ESCAPE)?;
+            let j = f.find(i, LF_OR_ESCAPE)?;
             if buf[j] == LF {
                 return Some(j);
             }

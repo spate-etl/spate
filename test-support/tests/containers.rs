@@ -111,7 +111,7 @@ fn s3_store_round_trips_an_object() {
         let body = store.get(&key).await.unwrap().bytes().await.unwrap();
         assert_eq!(&body[..], b"{\"k\":2}\n");
     });
-    let options = s3_store.store_options_yaml();
+    let options = s3_store.object_store_yaml();
     assert!(
         options.contains(&format!("endpoint: \"{}\"", s3_store.endpoint())),
         "{options}"

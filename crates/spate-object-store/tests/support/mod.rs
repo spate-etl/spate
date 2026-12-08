@@ -9,7 +9,7 @@ pub(crate) mod store;
 
 use object_store::ObjectStoreExt as _;
 use spate_core::clock::TestClock;
-use spate_core::config::PipelineConfig;
+use spate_core::config::{ComponentConfig, PipelineConfig};
 use spate_core::deser::{Attributed, BytesPassthrough, Owned, WithAttributes};
 use spate_core::feed::{Feed, Unit};
 use spate_core::framing::RecordFramer;
@@ -56,6 +56,8 @@ pub(crate) struct PipelineYaml {
     checkpoint: String,
     url: String,
     source: Vec<(String, String)>,
+    /// The `object_store` entries of the `s3` store `data` the source names,
+    /// indented eight spaces, or `None` for a source naming no store.
     store: Option<String>,
     sections: String,
     /// The test hands the source its feed in code, so the file names none.
@@ -71,18 +73,35 @@ impl PipelineYaml {
     /// Reads `data/` in the gateway's bucket.
     pub(crate) fn bucket(name: &str, gw: &store::Gateway) -> Self {
         let url = format!("s3://{}/data/", gw.bucket);
-        Self::over(name, url, Some(gw.store_options_yaml()))
+        Self::over(name, url, Some(gw.object_store_yaml()))
     }
 
     /// Reads `data/` in bucket `b` of the plain-HTTP S3 endpoint `endpoint`,
     /// with static test credentials.
     pub(crate) fn endpoint(name: &str, endpoint: &str) -> Self {
         let store = format!(
-            "      endpoint: \"{endpoint}\"\n      allow_http: \"true\"\n      \
-             access_key_id: \"AKIDTEST\"\n      secret_access_key: \"secret\"\n      \
+            "        endpoint: \"{endpoint}\"\n        allow_http: \"true\"\n        \
+             access_key_id: \"AKIDTEST\"\n        secret_access_key: \"secret\"\n        \
              region: \"us-east-1\""
         );
         Self::over(name, "s3://b/data/".to_owned(), Some(store))
+    }
+
+    /// Reads the S3 `url` through an `s3` store with no options, for a test
+    /// that injects the source's store or never builds it.
+    pub(crate) fn s3(name: &str, url: &str) -> Self {
+        Self::over(name, url.to_owned(), Some(String::new()))
+    }
+
+    /// Adds `key: value` to the `object_store` options of the store the
+    /// source names.
+    pub(crate) fn store_option(mut self, key: &str, value: &str) -> Self {
+        let store = self.store.get_or_insert_with(String::new);
+        if !store.is_empty() {
+            store.push('\n');
+        }
+        store.push_str(&format!("        {key}: {value}"));
+        self
     }
 
     fn over(name: &str, url: String, store: Option<String>) -> Self {
@@ -138,8 +157,14 @@ impl PipelineYaml {
         for (key, value) in &self.source {
             yaml.push_str(&format!("    {key}: {value}\n"));
         }
-        if let Some(store) = &self.store {
-            yaml.push_str(&format!("    store:\n{store}\n"));
+        match &self.store {
+            Some(options) if options.is_empty() => {
+                yaml.push_str("  store: data\nstores:\n  data:\n    s3: {}\n");
+            }
+            Some(options) => yaml.push_str(&format!(
+                "  store: data\nstores:\n  data:\n    s3:\n      object_store:\n{options}\n"
+            )),
+            None => {}
         }
         yaml.push_str("sink: { capture: {} }\n");
         yaml.push_str(&self.sections);
@@ -147,6 +172,14 @@ impl PipelineYaml {
             yaml.push_str("feed:\n  memory: {}\n");
         }
         yaml
+    }
+
+    /// The `source:` section of the pipeline [`build`](Self::build) writes,
+    /// loaded, with the store it names attached.
+    pub(crate) fn source_section(&self) -> ComponentConfig {
+        PipelineConfig::from_str(&self.build())
+            .unwrap_or_else(|e| panic!("the pipeline does not load: {e}"))
+            .source
     }
 }
 

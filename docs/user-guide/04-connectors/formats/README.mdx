@@ -45,6 +45,7 @@ configuration names the format and nothing about framing:
 ```yaml
 source:
   s3: { url: "s3://bucket/exports/" }
+  store: exports    # an `s3` store under `stores:`
 deserializer:
   json: {}          # framing stays at the default, Single
 ```

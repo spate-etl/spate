@@ -161,7 +161,8 @@ sink:
   db: { ... }       # what this sink writes
 ```
 
-A connector that takes a store says so on its page, with the kind it reads.
+A connector that takes a store says so on its page, with the kind it reads,
+as the [S3 source](../04-connectors/sources/s3/README.mdx#the-s3-store) does.
 It reads the store with `ComponentConfig::store_of`, which refuses a store of
 another kind. Several sections may name one store.
 Code that reads a store from a place the framework does not read, such as a

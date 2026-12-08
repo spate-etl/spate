@@ -31,9 +31,15 @@ checkpoint:
   # added for the runtime to shut down and for the answer to Lambda.
   drain_timeout: 10s
 feed: { memory: {} }
+# The client reads its credentials and region from the function's
+# environment, so the store sets nothing.
+stores:
+  data:
+    s3: {}
 source:
   s3:
     url: "${SPATE_S3_URL}"
+  store: data
 deserializer:
   json: {}
 sink:

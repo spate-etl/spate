@@ -363,10 +363,9 @@ fn a_missing_feed_is_reported_before_the_store_is_built() {
         .build()
         .unwrap();
     let mut source = S3Source::from_component_config(
-        &spate_test::component_config(
-            "s3",
-            "url: \"s3://bucket/p/\"\nstore:\n  aws_checksum_algorithm: \"nope\"\n",
-        ),
+        &PipelineYaml::s3("missing-feed", "s3://bucket/p/")
+            .store_option("aws_checksum_algorithm", "\"nope\"")
+            .source_section(),
         rt.handle(),
         line_framer,
     )

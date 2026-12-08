@@ -9,6 +9,7 @@
 //! [`read_end`] is a worker's read of the end marker, which its end check
 //! compares at the start and the end of a settling window.
 
+use crate::s3::STORE_URL;
 use crate::source::config::ObjectCompression;
 use crate::source::error::store_error;
 use bytes::Bytes;
@@ -18,7 +19,7 @@ use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt, ObjectStoreScheme};
 use spate_core::clock::deadline_after;
 use spate_core::clock::tokio::{Clock, before};
-use spate_core::config::{ConfigError, UrlRule, redact};
+use spate_core::config::{ConfigError, redact};
 use spate_core::error::{ErrorClass, SourceError};
 use spate_core::source::StopSignal;
 use std::fmt;
@@ -28,13 +29,6 @@ use url::Url;
 /// The refusal of a URL whose path `object_store` cannot take as a prefix.
 pub(crate) const BAD_PREFIX: &str =
     "has a prefix with an empty segment, a control character or bytes that are not UTF-8";
-
-/// The rule the source URL, the location and the store endpoint meet. The
-/// store reads no userinfo, and `object_store` quotes the URL whole in its
-/// errors.
-pub(crate) const STORE_URL: UrlRule<'static> = UrlRule::new(
-    "the store does not read it; set credentials under the source's `store` or the environment",
-);
 
 /// The step between a waiting worker's reads of the fingerprint.
 pub(crate) const FINGERPRINT_POLL: Duration = Duration::from_secs(5);
@@ -63,7 +57,7 @@ impl Location {
     /// # Errors
     ///
     /// A [`ConfigError`] naming the key, with the value redacted, for an
-    /// empty value, one [`STORE_URL`] refuses, one with a query or a
+    /// empty value, one [`STORE_URL`](crate::s3::STORE_URL) refuses, one with a query or a
     /// fragment, any scheme but `s3`, `s3a` and `file`, an `s3` or `s3a`
     /// location naming no bucket, a `file` location naming a host, a prefix
     /// with an empty segment, a control character or bytes that are not
@@ -90,7 +84,7 @@ impl Location {
         if url.query().is_some() {
             return Err(refuse(
                 "carries a query, which the store does not read; set credentials under the \
-                 source's `store` or the environment"
+                 `s3` store's `object_store` or the environment"
                     .into(),
             ));
         }
@@ -111,7 +105,7 @@ impl Location {
             _ => {
                 return Err(refuse(
                     "write it as s3://<bucket>/<prefix>, s3a://<bucket>/<prefix> or file://, with \
-                     the endpoint and region under the source's `store`"
+                     the endpoint and region under the `s3` store's `object_store`"
                         .into(),
                 ));
             }
@@ -633,12 +627,12 @@ mod tests {
         assert_eq!(
             refused("s3://user:hunter2@ops/jobs/a/", SOURCE),
             "feed: `location` s3://<redacted>@ops/jobs/a/: carries userinfo; the store does not \
-             read it; set credentials under the source's `store` or the environment"
+             read it; set credentials under the `s3` store's `object_store` or the environment"
         );
         assert_eq!(
             refused("s3://ops/jobs/a/?X-Amz-Signature=tok3n", SOURCE),
             "feed: `location` s3://ops/jobs/a/?<redacted>: carries a query, which the store \
-             does not read; set credentials under the source's `store` or the environment"
+             does not read; set credentials under the `s3` store's `object_store` or the environment"
         );
         assert_eq!(
             refused("s3://ops/jobs/run#1/", SOURCE),

@@ -1094,10 +1094,7 @@ fn resuming_source(
     data: &Arc<dyn object_store::ObjectStore>,
     location: &Arc<dyn object_store::ObjectStore>,
 ) -> S3Source {
-    let section = spate_test::component_config(
-        "s3",
-        "url: \"s3://data-bucket/data/\"\nsplit_target_bytes: 1MiB\n",
-    );
+    let section = PipelineYaml::s3("resuming", "s3://data-bucket/data/").source_section();
     S3Source::from_component_config(&section, rt.handle(), line_framer)
         .unwrap()
         .with_store(Arc::clone(data))
@@ -1176,10 +1173,7 @@ fn a_lister_resumes_at_a_file_location() {
     };
     put("data/a");
     let source = || {
-        let section = spate_test::component_config(
-            "s3",
-            "url: \"s3://data-bucket/data/\"\nsplit_target_bytes: 1MiB\n",
-        );
+        let section = PipelineYaml::s3("resuming", "s3://data-bucket/data/").source_section();
         S3Source::from_component_config(&section, rt.handle(), line_framer)
             .unwrap()
             .with_store(Arc::clone(&data))
@@ -1513,13 +1507,8 @@ fn resume_after_each_returned_key_publishes_the_rest() {
     let section = section("scripted", Some(&format!("s3://{}/jobs/a/", gw.bucket)));
     let rt = runtime();
     let source = || {
-        let body = format!(
-            "url: \"s3://{}/data/\"\nsplit_target_bytes: 1MiB\nstore:\n{}\n",
-            gw.bucket,
-            gw.store_options_yaml()
-        );
-        let config = spate_test::component_config("s3", &body);
-        S3Source::from_component_config(&config, rt.handle(), line_framer).unwrap()
+        let section = PipelineYaml::bucket("lister-resume", &gw).source_section();
+        S3Source::from_component_config(&section, rt.handle(), line_framer).unwrap()
     };
     let (feed, script) = scripted_feed();
     source().list_once(&section, Arc::new(feed)).unwrap();
@@ -1582,13 +1571,8 @@ fn a_resumed_lister_run_publishes_the_ids_of_an_uninterrupted_one() {
     let section = section("scripted", Some(&format!("s3://{}/jobs/a/", gw.bucket)));
     let rt = runtime();
     let source = || {
-        let body = format!(
-            "url: \"s3://{}/data/\"\nsplit_target_bytes: 1MiB\nstore:\n{}\n",
-            gw.bucket,
-            gw.store_options_yaml()
-        );
-        let config = spate_test::component_config("s3", &body);
-        S3Source::from_component_config(&config, rt.handle(), line_framer).unwrap()
+        let section = PipelineYaml::bucket("lister-resume", &gw).source_section();
+        S3Source::from_component_config(&section, rt.handle(), line_framer).unwrap()
     };
     let units = |script: &spate_test::FeedScript| -> Vec<(String, Vec<String>)> {
         script

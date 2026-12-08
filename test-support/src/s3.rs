@@ -327,12 +327,12 @@ impl S3Store {
             .with_secret_access_key(SECRET_KEY)
     }
 
-    /// The `store:` options a source needs to reach this store, as YAML map
-    /// entries indented six spaces: they sit under a `store:` key at column 0
-    /// to 4.
+    /// The `object_store` options an `s3` store needs to reach this store, as
+    /// YAML map entries indented eight spaces: they sit under an
+    /// `object_store:` key at column 6, in an `s3` store under `stores:`.
     #[must_use]
-    pub fn store_options_yaml(&self) -> String {
-        store_options(&self.endpoint())
+    pub fn object_store_yaml(&self) -> String {
+        object_store_options(&self.endpoint())
     }
 
     /// Writes `body` at `key` in `bucket` with a signed `PUT`, for a key
@@ -462,11 +462,11 @@ impl S3Store {
     }
 }
 
-/// The `store:` entries for the store at `endpoint`, signing with the fixed
-/// key pair.
-fn store_options(endpoint: &str) -> String {
+/// The `object_store` entries for the store at `endpoint`, signing with the
+/// fixed key pair.
+fn object_store_options(endpoint: &str) -> String {
     format!(
-        "      endpoint: \"{endpoint}\"\n      allow_http: \"true\"\n      access_key_id: \"{ACCESS_KEY}\"\n      secret_access_key: \"{SECRET_KEY}\"\n      region: \"{REGION}\""
+        "        endpoint: \"{endpoint}\"\n        allow_http: \"true\"\n        access_key_id: \"{ACCESS_KEY}\"\n        secret_access_key: \"{SECRET_KEY}\"\n        region: \"{REGION}\""
     )
 }
 
@@ -531,11 +531,11 @@ mod tests {
     }
 
     #[test]
-    fn the_store_options_name_the_endpoint_and_the_fixed_key_pair() {
+    fn the_object_store_options_name_the_endpoint_and_the_fixed_key_pair() {
         assert_eq!(
-            store_options("http://127.0.0.1:9000"),
-            "      endpoint: \"http://127.0.0.1:9000\"\n      allow_http: \"true\"\n      \
-             access_key_id: \"spate-test\"\n      secret_access_key: \"spate-test-secret\"\n      \
+            object_store_options("http://127.0.0.1:9000"),
+            "        endpoint: \"http://127.0.0.1:9000\"\n        allow_http: \"true\"\n        \
+             access_key_id: \"spate-test\"\n        secret_access_key: \"spate-test-secret\"\n        \
              region: \"us-east-1\""
         );
     }

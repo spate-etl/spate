@@ -1,44 +1,33 @@
-//! Object-storage source configuration: typed fields plus a validated raw
-//! `object_store` option passthrough.
+//! Object-storage source configuration.
 //!
 //! `url`, `compression` and `split_target_bytes` shape the **work itself**:
 //! they feed a bounded feed job's fingerprint, which every instance must
-//! agree on. `prefetch_bytes`, `chunk_bytes` and `store` are how *this*
-//! instance reads that work, and may differ per replica.
+//! agree on. `prefetch_bytes` and `chunk_bytes` are how *this* instance reads
+//! that work, and may differ per replica, as may the store the section names.
 
 use bytesize::ByteSize;
 use object_store::ObjectStoreScheme;
 use object_store::path::Path;
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
-use spate_core::config::{ComponentConfig, ConfigError, Denylist, SectionPath, redact};
-use spate_core::tls::{TlsSection, is_https};
-use std::borrow::Cow;
-use std::collections::BTreeMap;
+use spate_core::config::{ComponentConfig, ConfigError, SectionPath, redact};
 use url::Url;
 
-use crate::s3::{ENDPOINT_KEYS, endpoint, option_key};
-use crate::source::location::{BAD_PREFIX, STORE_URL, offline_store};
+use crate::s3::STORE_URL;
+use crate::source::location::{BAD_PREFIX, offline_store};
 
 /// The source's component type, and the key its section sits under.
 pub(crate) const COMPONENT_TYPE: &str = "s3";
 
-/// `object_store` option keys the framework owns, refused in the `store`
-/// passthrough at load. The store is built from the `url` field, so a
-/// passthrough bucket could never take effect; refusing it keeps the
-/// configuration honest instead of silently ignoring it.
-///
-/// Keys compare by [`store_key`], so the one entry refuses every spelling and
-/// case `object_store` accepts for the bucket option.
-const DENYLIST: Denylist<'static> = Denylist::new(&[("bucket", "owned by the typed `url` field")])
-    .normalized_by(store_key, "object_store option");
-
-/// The name `object_store` gives the S3 option `key` sets, or `key`
-/// lowercased when it is not one.
-fn store_key(key: &str) -> Cow<'_, str> {
-    match option_key(key) {
-        Some(option) => Cow::Owned(option.as_ref().to_owned()),
-        None => Cow::Owned(key.to_ascii_lowercase()),
-    }
+/// The connection keys a source body held before they moved to the store the
+/// section names, read only to refuse them with that move in the message.
+/// Serde names the type in a wrong-shape error, so a body that is not a
+/// mapping is refused under the public type's name.
+#[derive(Deserialize)]
+#[serde(expecting = "struct ObjectSourceConfig")]
+struct MovedKeys {
+    store: Option<IgnoredAny>,
+    tls: Option<IgnoredAny>,
 }
 
 fn default_prefetch_bytes() -> ByteSize {
@@ -111,7 +100,7 @@ pub struct ObjectSourceConfig {
     /// Keep this modest. A large window is read as one long-held GET, which
     /// works against the connection release this source relies on, and a
     /// single window must complete inside the client request timeout (the
-    /// `store` `timeout` option, 30s by default), so an oversized window on a
+    /// store's `timeout` option, 30s by default), so an oversized window on a
     /// slow link degrades into repeated whole-window retries. The 8 MiB default
     /// suits typical objects.
     #[serde(default = "default_prefetch_bytes")]
@@ -121,19 +110,10 @@ pub struct ObjectSourceConfig {
     /// size.
     #[serde(default = "default_chunk_bytes")]
     pub chunk_bytes: ByteSize,
-    /// Raw `object_store` options, applied when building the store from
-    /// `url` (credentials, region, endpoint, timeouts, ...). Bucket keys
-    /// are rejected; the bucket comes from `url`.
-    #[serde(default)]
-    pub store: BTreeMap<String, String>,
-    /// Trust settings: `tls.root_ca`, which requires an S3 `url` whose store
-    /// is reached over `https://`.
-    #[serde(default)]
-    pub tls: TlsSection,
 }
 
-// Hand-written: the `store` map carries credentials. The destructure lists
-// every field so a new one cannot reach `Debug` unredacted.
+// Hand-written: the `url` can carry userinfo or a query. The destructure
+// lists every field so a new one cannot reach `Debug` unredacted.
 impl std::fmt::Debug for ObjectSourceConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let ObjectSourceConfig {
@@ -142,8 +122,6 @@ impl std::fmt::Debug for ObjectSourceConfig {
             split_target_bytes,
             prefetch_bytes,
             chunk_bytes,
-            store,
-            tls,
         } = self;
         f.debug_struct("ObjectSourceConfig")
             .field("url", &redact::url(url))
@@ -151,8 +129,6 @@ impl std::fmt::Debug for ObjectSourceConfig {
             .field("split_target_bytes", split_target_bytes)
             .field("prefetch_bytes", prefetch_bytes)
             .field("chunk_bytes", chunk_bytes)
-            .field("store", &redact::map(store.keys()))
-            .field("tls", tls)
             .finish()
     }
 }
@@ -168,8 +144,6 @@ impl ObjectSourceConfig {
             split_target_bytes: default_split_target_bytes(),
             prefetch_bytes: default_prefetch_bytes(),
             chunk_bytes: default_chunk_bytes(),
-            store: BTreeMap::new(),
-            tls: TlsSection::default(),
         }
     }
 
@@ -179,14 +153,29 @@ impl ObjectSourceConfig {
     /// # Errors
     ///
     /// [`ConfigError::Component`] when the section does not deserialize into
-    /// this type, or when [`validate`](Self::validate) refuses it.
+    /// this type, when it holds `store` or `tls`, whose settings go in the
+    /// store the section names, or when [`validate`](Self::validate) refuses
+    /// it.
     pub fn from_component_config(section: &ComponentConfig) -> Result<Self, ConfigError> {
+        let moved: MovedKeys = section.deserialize_into()?;
+        for (key, held) in [
+            ("store", moved.store.is_some()),
+            ("tls", moved.tls.is_some()),
+        ] {
+            if held {
+                return Err(SectionPath::source(COMPONENT_TYPE).invalid(
+                    key,
+                    "is no longer read here; put these settings in a `stores:` entry and \
+                     name it with `store:` beside the section's kind key",
+                ));
+            }
+        }
         let cfg: ObjectSourceConfig = section.deserialize_into()?;
         cfg.validate()?;
         Ok(cfg)
     }
 
-    /// Cross-field validation, including the passthrough denylist.
+    /// Cross-field validation.
     ///
     /// # Errors
     ///
@@ -194,7 +183,7 @@ impl ObjectSourceConfig {
     /// such as `source.s3.chunk_bytes: must be greater than zero`.
     pub fn validate(&self) -> Result<(), ConfigError> {
         let at = SectionPath::source(COMPONENT_TYPE);
-        let url = parse_url(&at, "url", &self.url)?;
+        parse_url(&at, "url", &self.url)?;
         if self.chunk_bytes.as_u64() == 0 {
             return Err(at.invalid("chunk_bytes", "must be greater than zero"));
         }
@@ -213,41 +202,19 @@ impl ObjectSourceConfig {
                 format!("({}) must be at least 1MiB", self.split_target_bytes),
             ));
         }
-        DENYLIST
-            .check("store", self.store.keys())
-            .map_err(|e| at.error(e.to_string()))?;
-        // The request URIs `object_store` quotes in its errors start with the
-        // endpoint.
-        for (key, value) in &self.store {
-            if option_key(key).is_some_and(|k| ENDPOINT_KEYS.contains(&k)) {
-                STORE_URL
-                    .check(value)
-                    .map_err(|e| at.invalid(&format!("store.\"{key}\""), e.to_string()))?;
-            }
-        }
-        let s3 = matches!(
-            ObjectStoreScheme::parse(&url),
-            Ok((ObjectStoreScheme::AmazonS3, _))
-        );
-        // Only the S3 client's keys are checked: `file://` reads no options.
-        if s3 && let Some(key) = self.store.keys().find(|k| option_key(k).is_none()) {
-            return Err(at.invalid(
-                &format!("store.\"{key}\""),
-                "is not an object_store S3 option",
-            ));
-        }
-        if self.tls.root_ca.is_some() {
-            if !s3 {
-                return Err(at.invalid("tls.root_ca", "is set, but `url` is not an S3 store"));
-            }
-            if endpoint(&self.store).is_some_and(|e| !is_https(e)) {
-                return Err(at.invalid(
-                    "tls.root_ca",
-                    "is set, but the endpoint `store` sets is not https://",
-                ));
-            }
-        }
         Ok(())
+    }
+
+    /// Whether `url` names an S3 store, which the source reaches through the
+    /// `s3` store its section names. `false` for a `file://` URL and for one
+    /// that does not parse.
+    pub(crate) fn reads_s3(&self) -> bool {
+        Url::parse(&self.url).is_ok_and(|url| {
+            matches!(
+                ObjectStoreScheme::parse(&url),
+                Ok((ObjectStoreScheme::AmazonS3, _))
+            )
+        })
     }
 }
 
@@ -265,7 +232,7 @@ fn parse_url(at: &SectionPath, field: &str, value: &str) -> Result<Url, ConfigEr
             field,
             format!(
                 "{} carries a query, which the store does not read; set credentials under \
-                 the source's `store` or the environment",
+                 the `s3` store's `object_store` or the environment",
                 redact::url(value)
             ),
         ));
@@ -295,7 +262,7 @@ fn parse_url(at: &SectionPath, field: &str, value: &str) -> Result<Url, ConfigEr
             format!(
                 "the source reads s3://, s3a://, file://, and https:// on an S3 or R2 \
                  endpoint host; for another S3-compatible store, write \
-                 s3://<bucket>/<prefix> with the endpoint under the source's `store`, got {}",
+                 s3://<bucket>/<prefix> with the endpoint under the `s3` store's `object_store`, got {}",
                 redact::url(value)
             ),
         ));
@@ -309,7 +276,7 @@ fn parse_url(at: &SectionPath, field: &str, value: &str) -> Result<Url, ConfigEr
             format!(
                 "{} is on a host form the store does not read; write the host as the S3 \
                  source's `url` documentation lists it, or s3://<bucket>/<prefix> with the \
-                 region or endpoint under the source's `store`",
+                 region or endpoint under the `s3` store's `object_store`",
                 redact::url(value)
             ),
         ));
@@ -344,7 +311,7 @@ mod tests {
             let err = err.to_string();
             assert!(err.contains("source.s3.url"), "{url}: {err}");
             assert!(err.contains("file://"), "{url}: {err}");
-            assert!(err.contains("`store`"), "{url}: {err}");
+            assert!(err.contains("`object_store`"), "{url}: {err}");
         }
         for url in [
             "s3://bucket/data/",
@@ -423,28 +390,9 @@ mod tests {
             let err = ObjectSourceConfig::from_component_config(&section(&body)).unwrap_err();
             let err = err.to_string();
             assert!(err.contains("source.s3.url"), "{url}: {err}");
-            assert!(err.contains("`store`"), "{url}: {err}");
+            assert!(err.contains("`object_store`"), "{url}: {err}");
             assert!(!err.contains("urlsecret"), "{url}: {err}");
         }
-        for key in [
-            "endpoint",
-            "aws_endpoint",
-            "AWS_ENDPOINT_URL",
-            "aws_endpoint_url_s3",
-        ] {
-            let body = format!(
-                "  url: s3://bucket/data/\n  store:\n    {key}: \"http://u:urlsecret@127.0.0.1:9000\"\n"
-            );
-            let err = ObjectSourceConfig::from_component_config(&section(&body)).unwrap_err();
-            let err = err.to_string();
-            assert!(
-                err.contains(&format!("source.s3.store.\"{key}\"")),
-                "{key}: {err}"
-            );
-            assert!(!err.contains("urlsecret"), "{key}: {err}");
-        }
-        let body = "  url: s3://bucket/data/\n  store:\n    endpoint: \"http://127.0.0.1:9000\"\n";
-        ObjectSourceConfig::from_component_config(&section(body)).unwrap();
     }
 
     /// Pins that an S3 URL with a bad prefix is told about the prefix, as
@@ -470,7 +418,7 @@ mod tests {
     fn each_rule_names_the_key_it_refuses() {
         let scheme = "the source reads s3://, s3a://, file://, and https:// on an S3 or R2 \
                       endpoint host; for another S3-compatible store, write \
-                      s3://<bucket>/<prefix> with the endpoint under the source's `store`, \
+                      s3://<bucket>/<prefix> with the endpoint under the `s3` store's `object_store`, \
                       got gs://bucket/data/";
         let cases = [
             (
@@ -485,14 +433,14 @@ mod tests {
                 "  url: \"s3://bucket/data/?token=t\"\n".to_owned(),
                 format!(
                     "url: {} carries a query, which the store does not read; set credentials \
-                     under the source's `store` or the environment",
+                     under the `s3` store's `object_store` or the environment",
                     redact::url("s3://bucket/data/?token=t")
                 ),
             ),
             (
                 "  url: \"s3://u:p@bucket/data/\"\n".to_owned(),
                 "url: carries userinfo; the store does not read it; set credentials under the \
-                 source's `store` or the environment"
+                 `s3` store's `object_store` or the environment"
                     .to_owned(),
             ),
             (
@@ -521,87 +469,10 @@ mod tests {
                 format!("{}  split_target_bytes: 64KiB\n", minimal()),
                 "split_target_bytes: (64.0 KiB) must be at least 1MiB".to_owned(),
             ),
-            (
-                format!(
-                    "{}  store:\n    endpoint: \"http://u:p@127.0.0.1:9000\"\n",
-                    minimal()
-                ),
-                "store.\"endpoint\": carries userinfo; the store does not read it; set \
-                 credentials under the source's `store` or the environment"
-                    .to_owned(),
-            ),
-            (
-                format!(
-                    "{}  store:\n    endpoint: \"http://u:p@exa mple:9000\"\n",
-                    minimal()
-                ),
-                "store.\"endpoint\": is not a URL: invalid international domain name".to_owned(),
-            ),
-            (
-                format!(
-                    "{}  store:\n    endpoint: \"u:p@127.0.0.1:9000\"\n",
-                    minimal()
-                ),
-                "store.\"endpoint\": has no `//` after its scheme".to_owned(),
-            ),
-            (
-                format!(
-                    "{}  store:\n    aws_endpoint_url_s3: \"u:p@127.0.0.1:9000\"\n",
-                    minimal()
-                ),
-                "store.\"aws_endpoint_url_s3\": has no `//` after its scheme".to_owned(),
-            ),
-            (
-                format!(
-                    "{}  store:\n    endpont: http://127.0.0.1:9000\n",
-                    minimal()
-                ),
-                "store.\"endpont\": is not an object_store S3 option".to_owned(),
-            ),
-            (
-                "  url: file:///data/\n  tls: { root_ca: /etc/ca.pem }\n".to_owned(),
-                "tls.root_ca: is set, but `url` is not an S3 store".to_owned(),
-            ),
-            (
-                format!(
-                    "{}  store:\n    endpoint: http://127.0.0.1:9000\n  tls: {{ root_ca: /etc/ca.pem }}\n",
-                    minimal()
-                ),
-                "tls.root_ca: is set, but the endpoint `store` sets is not https://".to_owned(),
-            ),
-            (
-                format!(
-                    "{}  store:\n    aws_endpoint_url_s3: http://127.0.0.1:9000\n    endpoint: \
-                     https://127.0.0.1:9000\n  tls: {{ root_ca: /etc/ca.pem }}\n",
-                    minimal()
-                ),
-                "tls.root_ca: is set, but the endpoint `store` sets is not https://".to_owned(),
-            ),
         ];
         for (body, want) in cases {
             let msg = refusal(ObjectSourceConfig::from_component_config(&section(&body)));
             assert_eq!(msg, format!("source.s3.{want}"), "{body}");
-        }
-    }
-
-    /// `tls.root_ca` loads when the store is reached over `https://`: AWS's
-    /// endpoint, an `https://` one, or `aws_endpoint_url_s3` over an
-    /// `http://` `endpoint`.
-    #[test]
-    fn root_ca_loads_with_an_https_store() {
-        for store in [
-            "",
-            "  store:\n    ENDPOINT: https://127.0.0.1:9000\n",
-            "  store:\n    endpoint: HTTPS://127.0.0.1:9000\n",
-            "  store:\n    aws_endpoint_url_s3: https://127.0.0.1:9000\n    endpoint: \
-             http://127.0.0.1:9000\n",
-        ] {
-            let body = format!("{}{store}  tls: {{ root_ca: /etc/ca.pem }}\n", minimal());
-            let cfg = ObjectSourceConfig::from_component_config(&section(&body)).expect(&body);
-            assert_eq!(
-                cfg.tls.root_ca.as_deref(),
-                Some(std::path::Path::new("/etc/ca.pem"))
-            );
         }
     }
 
@@ -628,7 +499,6 @@ mod tests {
         assert_eq!(cfg.prefetch_bytes, ByteSize::mib(8));
         assert_eq!(cfg.chunk_bytes, ByteSize::kib(512));
         assert_eq!(cfg.split_target_bytes, ByteSize::mib(64));
-        assert!(cfg.store.is_empty());
     }
 
     /// `new` and the YAML defaults are two spellings of one config, so a
@@ -686,127 +556,39 @@ mod tests {
         }
     }
 
+    /// Pins that `store` and `tls` inside the source's body are refused with
+    /// where their settings go now, whatever they hold.
     #[test]
-    fn debug_never_prints_store_values() {
-        let body = format!(
-            "{}  store:\n    aws_secret_access_key: hunter2\n",
-            minimal()
-        );
-        let cfg = ObjectSourceConfig::from_component_config(&section(&body)).unwrap();
-        let printed = format!("{cfg:?}");
-        assert!(!printed.contains("hunter2"), "{printed}");
-        assert!(
-            printed.contains("aws_secret_access_key") && printed.contains("<redacted>"),
-            "keys stay visible for debugging: {printed}"
-        );
-    }
-
-    #[test]
-    fn bucket_aliases_are_rejected_in_the_passthrough() {
-        // object_store lowercases option keys before parsing, so the
-        // denylist must catch every case spelling too.
-        for key in [
-            "bucket",
-            "bucket_name",
-            "aws_bucket",
-            "aws_bucket_name",
-            "Bucket",
-            "AWS_BUCKET_NAME",
+    fn connection_keys_in_the_body_are_refused_with_where_they_go() {
+        for (key, extra) in [
+            ("store", "  store:\n    region: eu-west-2\n"),
+            ("store", "  store: {}\n"),
+            ("tls", "  tls: { root_ca: /etc/ca.pem }\n"),
         ] {
-            let body = format!("{}  store:\n    {key}: other\n", minimal());
-            let err = ObjectSourceConfig::from_component_config(&section(&body)).unwrap_err();
-            assert!(err.to_string().contains(key), "error names the key: {err}");
-        }
-    }
-
-    /// A bucket key written another way names `bucket`, the option it sets.
-    #[test]
-    fn a_bucket_alias_names_the_option_it_sets() {
-        for key in ["Bucket", "aws_bucket_name"] {
-            let body = format!("{}  store:\n    {key}: other\n", minimal());
-            let err = ObjectSourceConfig::from_component_config(&section(&body)).unwrap_err();
+            let body = format!("{}{extra}", minimal());
             assert_eq!(
-                err.to_string(),
+                refusal(ObjectSourceConfig::from_component_config(&section(&body))),
                 format!(
-                    "source.s3: store.\"{key}\" cannot be overridden: \
-                     owned by the typed `url` field (`{key}` sets the same object_store \
-                     option as `bucket`)"
-                )
+                    "source.s3.{key}: is no longer read here; put these settings in a \
+                     `stores:` entry and name it with `store:` beside the section's kind key"
+                ),
+                "{body}"
             );
         }
     }
 
-    /// A misspelled key would leave the client on its default, so a typo in
-    /// `endpoint` sends requests signed with the configured credentials to
-    /// AWS. Regression for #1118.
+    /// A body that is not a mapping is refused as the public type refuses it.
     #[test]
-    fn unrecognized_store_keys_are_rejected() {
-        for key in ["endpont", "endpoint_unused", "Endpont"] {
-            let body = format!("{}  store:\n    {key}: http://127.0.0.1:9000\n", minimal());
-            let err = ObjectSourceConfig::from_component_config(&section(&body)).unwrap_err();
-            assert!(
-                err.to_string().contains(&format!("store.\"{key}\"")),
-                "error names the key as written: {err}"
+    fn a_body_that_is_not_a_mapping_names_the_public_type() {
+        for body in ["  \"s3://bucket/exports/\"\n", "  [1]\n"] {
+            let own = section(body)
+                .deserialize_into::<ObjectSourceConfig>()
+                .expect_err("not a mapping");
+            assert_eq!(
+                refusal(ObjectSourceConfig::from_component_config(&section(body))),
+                own.to_string(),
+                "{body}"
             );
-        }
-    }
-
-    /// Every key is checked, including one that sorts after recognized keys,
-    /// as in the #1118 configuration.
-    #[test]
-    fn an_unrecognized_key_after_recognized_ones_is_rejected() {
-        let body = format!(
-            "{}  store:\n    access_key_id: k\n    allow_http: \"true\"\n    endpont: x\n",
-            minimal()
-        );
-        let err = ObjectSourceConfig::from_component_config(&section(&body)).unwrap_err();
-        assert!(err.to_string().contains("store.\"endpont\""), "{err}");
-    }
-
-    /// The local client reads no `store` options, so a `file://` URL loads
-    /// with a key the S3 client would not recognize.
-    #[test]
-    fn file_url_store_keys_are_not_checked() {
-        let body = "  url: file:///tmp/objects/\n  store:\n    endpont: x\n";
-        ObjectSourceConfig::from_component_config(&section(body)).unwrap();
-    }
-
-    /// An `https://` URL on an S3 host is checked like `s3://`.
-    #[test]
-    fn https_s3_host_store_keys_are_checked() {
-        for url in [
-            "https://s3.us-east-1.amazonaws.com/bucket/exports/",
-            "https://acct.r2.cloudflarestorage.com/bucket/exports/",
-        ] {
-            let body = format!("  url: {url}\n  store:\n    endpont: x\n");
-            let err = ObjectSourceConfig::from_component_config(&section(&body)).unwrap_err();
-            assert!(
-                err.to_string().contains("store.\"endpont\""),
-                "{url}: {err}"
-            );
-        }
-    }
-
-    #[test]
-    fn recognized_store_spellings_load() {
-        for key in [
-            "endpoint",
-            "AWS_ENDPOINT_URL",
-            "aws_region",
-            "allow_http",
-            "pool_idle_timeout",
-            "aws_container_credentials_full_uri",
-            "aws_container_authorization_token_file",
-        ] {
-            // An endpoint key is checked as a URL.
-            let value = if key.to_ascii_lowercase().contains("endpoint") {
-                "http://127.0.0.1:9000"
-            } else {
-                "x"
-            };
-            let body = format!("{}  store:\n    {key}: {value}\n", minimal());
-            ObjectSourceConfig::from_component_config(&section(&body))
-                .unwrap_or_else(|e| panic!("{key} is an object_store S3 option: {e}"));
         }
     }
 

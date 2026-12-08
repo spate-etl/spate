@@ -445,7 +445,7 @@ async fn write_fingerprint(
                     &object,
                     "the store client has conditional put turned off, and the lister creates \
                      the fingerprint only if it is absent; remove `aws_conditional_put: \
-                     disabled` from the source's `store`",
+                     disabled` from the `s3` store's `object_store`",
                 ));
             }
             Err(e) => return Err(io_error(location, &object, &e)),
@@ -2343,13 +2343,15 @@ mod tests {
 
     /// A source over the S3 stub at `endpoint`, its location in `ops`.
     fn stub_source(rt: &tokio::runtime::Runtime, endpoint: &str) -> crate::source::S3Source {
-        let yaml = format!(
-            "url: \"s3://b/data/\"\nsplit_target_bytes: 1MiB\nstore:\n  endpoint: \"{endpoint}\"\n  \
-             allow_http: \"true\"\n  access_key_id: \"AKIDTEST\"\n  secret_access_key: \"secret\"\n  \
-             region: \"us-east-1\"\n"
+        let store = format!(
+            "object_store:\n  endpoint: \"{endpoint}\"\n  allow_http: \"true\"\n  \
+             access_key_id: \"AKIDTEST\"\n  secret_access_key: \"secret\"\n  region: \"us-east-1\"\n"
         );
         S3Source::from_component_config(
-            &spate_test::component_config("s3", &yaml),
+            &crate::testutil::source_naming(
+                "url: \"s3://b/data/\"\nsplit_target_bytes: 1MiB\n",
+                Some(&store),
+            ),
             rt.handle(),
             testutil::ndjson_framer,
         )

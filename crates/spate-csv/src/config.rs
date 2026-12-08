@@ -304,8 +304,8 @@ impl CsvDeserializerConfig {
     ///
     /// When `delimiter`, `quote` or `escape` is not one ASCII character other
     /// than CR or LF, two of them are the same, `escape` is set without
-    /// `quote`, `trim` is set with a space or tab delimiter, or `columns` is
-    /// empty or names a column twice.
+    /// `quote`, `trim` is set with a space or tab delimiter, `null_marker` is
+    /// empty, or `columns` is empty or names a column twice.
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.syntax().map(|_| ())
     }
@@ -371,8 +371,8 @@ impl TsvDeserializerConfig {
     /// # Errors
     ///
     /// When `delimiter` is not one ASCII character other than a backslash,
-    /// CR or LF, `escaped_newlines` is set without `escapes`, or `columns` is
-    /// empty or names a column twice.
+    /// CR or LF, `escaped_newlines` is set without `escapes`, `null_marker` is
+    /// empty, or `columns` is empty or names a column twice.
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.syntax().map(|_| ())
     }

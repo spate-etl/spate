@@ -169,8 +169,9 @@ impl Framer {
 /// - A UTF-8 byte-order mark at the start of any record is skipped.
 /// - A record with no bytes before its line ending, after a byte-order mark,
 ///   is blank: it is skipped and takes no index.
-/// - With `header: true` the first record is the header. It takes no index,
-///   and when `columns` is set it must match them.
+/// - With `header: true` the first record is the header. It takes no index.
+///   A header that is malformed or not UTF-8 text fails the stream, and so
+///   does one that differs from `columns` when they are set.
 /// - An unterminated final record is a record.
 /// - Each record keeps its line ending, which the deserializer reads as the
 ///   record's own.

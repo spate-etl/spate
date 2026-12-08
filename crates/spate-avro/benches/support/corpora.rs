@@ -45,16 +45,17 @@
 //! its two-pass `Value` path resolves the writer schema's names into one per
 //! datum, and the logical-type and map-heavy targets hold `HashMap` fields.
 //!
-//! Running the same binary twice moves six cases and nothing else: the three
-//! resolving readers, `logical_types`, `map_heavy` and `decode_value batch50`,
-//! each by under five thousandths of a percent. The writer-only reader, the
-//! recursive datum, the Confluent cases and every other case come back
-//! bit-identical. Across two *builds* of the same source the same six are
-//! still the only cases that move, by under a hundredth of a percent. The
-//! difference is ordinary codegen jitter, which every case is exposed to and
-//! which these six cannot be separated from.
+//! Running the same binary twice moves these cases and nothing else: the
+//! three resolving readers, `nested_optional_records`, `logical_types`,
+//! `map_heavy` and `decode_value batch50`, each by under five thousandths of
+//! a percent, and `cache_insert`, whose insert copies the cache's map, by
+//! about a tenth of a percent. The writer-only reader, the recursive datum,
+//! the Confluent cases and every other case come back bit-identical. Across
+//! two *builds* of the same source the same cases are still the only ones
+//! that move. The difference is ordinary codegen jitter, which every case is
+//! exposed to and which these cases cannot be separated from.
 //!
-//! So the caveat is narrow: on those six, do not read a near-zero delta as
+//! So the caveat is narrow: on those cases, do not read a near-zero delta as
 //! exactly zero. It is not a reason to change the fixtures. Removing the
 //! nondeterminism would mean giving up either the reader schema or a
 //! realistic map target, which is the whole of what those cases measure.
@@ -261,7 +262,7 @@ fn size_of(i: usize) -> &'static str {
 // reader that makes its nested records optional
 // ---------------------------------------------------------------------------
 
-/// The writer schema every evolution case decodes from.
+/// The writer schema every `decode_resolved` case decodes from.
 pub(crate) const EVENT_WRITER: &str = r#"{"type":"record","name":"Event","fields":[
   {"name":"id","type":"int"},
   {"name":"name","type":"string"},
@@ -313,7 +314,7 @@ pub(crate) const EVENT_ALIASED: &str = r#"{"type":"record","name":"Event","field
   {"name":"region","type":"string"},
   {"name":"ts_ms","type":"long"}]}"#;
 
-/// The one decode target all five evolution cases share.
+/// The one decode target every `decode_resolved` case shares.
 ///
 /// A superset of every reader shape, so the only thing that differs between
 /// the five counts is the resolution rule under test; a per-reader target

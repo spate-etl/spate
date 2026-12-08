@@ -709,7 +709,7 @@ fn each_reader_schema_resolves_its_rule() {
     );
 }
 
-/// Why the evolution group has three readers and not four.
+/// Why the evolution group has no reader that renames a field.
 ///
 /// The two-pass path resolves through `apache_avro::types::Value::resolve`.
 /// Its `resolve_record` matches a writer field to a reader field by the

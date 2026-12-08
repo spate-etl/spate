@@ -11,9 +11,9 @@ dynamically-typed values. The framings map onto the framework's "one payload →
 
 Construct it from the pipeline's opaque section with
 `JsonDeserializerBuilder::from_component_config`, or from a
-`JsonDeserializerConfig` built in code with `JsonDeserializerBuilder::new`. The
-runnable JSON Lines example builds one in code, starting from the config's
-`Default`:
+`JsonDeserializerConfig` built in code with `JsonDeserializerBuilder::new`. Its
+`on_error` field is a `spate::config::ErrorPolicyWire`. The runnable JSON Lines
+example builds one in code, starting from the config's `Default`:
 
 ```rust file=crates/spate/examples/json_skip_bad_records.rs region=deserializer
 ```

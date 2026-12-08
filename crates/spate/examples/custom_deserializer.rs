@@ -29,7 +29,7 @@
 
 use serde::Deserialize;
 use spate::checkpoint::AckRef;
-use spate::config::{ComponentConfig, ConfigError, SectionPath};
+use spate::config::{ComponentConfig, ConfigError, ErrorPolicyWire, SectionPath};
 use spate::deser::{DeserMetricsCtx, Deserializer, EmitRecord};
 use spate::error::{DeserError, DeserErrorKind};
 use spate::framing::FramingContract;
@@ -84,13 +84,10 @@ struct Payment {
 }
 
 // ANCHOR: config
-/// What a bad line does: `skip` drops and counts it, `fail` fails the payload.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-enum OnError {
-    #[default]
-    Skip,
-    Fail,
+/// What a bad line does when the section leaves `on_error` out: `skip` drops
+/// and counts it.
+fn skip() -> ErrorPolicyWire {
+    ErrorPolicyWire::Skip
 }
 
 /// The body of the `kv_payments` section. Every key has a default, so
@@ -98,8 +95,9 @@ enum OnError {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct KvPaymentsConfig {
-    #[serde(default)]
-    on_error: OnError,
+    /// `skip` drops and counts a bad line, `fail` fails the payload.
+    #[serde(default = "skip")]
+    on_error: ErrorPolicyWire,
 }
 
 impl KvPaymentsConfig {
@@ -255,14 +253,14 @@ static SKIP_WARN: RateLimit = RateLimit::hot_path();
 
 /// Decodes `order_id=… amount=… currency=…` lines into [`Payment`]s.
 struct KvPayments {
-    on_error: OnError,
+    on_error: ErrorPolicy,
     currencies: CurrencyTable,
     load: SyncSender<()>,
     dropped: Option<DropCounters>,
 }
 
 impl KvPayments {
-    fn new(on_error: OnError, currencies: CurrencyTable, load: SyncSender<()>) -> Self {
+    fn new(on_error: ErrorPolicy, currencies: CurrencyTable, load: SyncSender<()>) -> Self {
         KvPayments {
             on_error,
             currencies,
@@ -337,7 +335,7 @@ impl Deserializer<Owned<Payment>> for KvPayments {
             });
         };
         match self.on_error {
-            OnError::Skip => {
+            ErrorPolicy::Skip => {
                 for (n, line) in lines(raw.bytes) {
                     match decode(line, currencies) {
                         Ok(payment) => emit(payment),
@@ -346,8 +344,9 @@ impl Deserializer<Owned<Payment>> for KvPayments {
                 }
             }
             // Decode every line first, so a bad one fails the payload before
-            // any record of it has gone downstream.
-            OnError::Fail => {
+            // any record of it has gone downstream. Any policy but `skip`
+            // fails.
+            _ => {
                 let decoded = lines(raw.bytes)
                     .map(|(n, line)| {
                         decode(line, currencies)
@@ -414,7 +413,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .deserializer
         .as_ref()
         .ok_or("this pipeline requires a `deserializer` section")?;
-    let on_error = KvPaymentsConfig::from_component_config(section)?.on_error;
+    let on_error = KvPaymentsConfig::from_component_config(section)?
+        .on_error
+        .into();
 
     let currencies = CurrencyTable::default();
     let (load, requests) = sync_channel(1);
@@ -497,7 +498,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Under `on_error: fail`, one bad line fails the whole payload, nothing
     // of it was emitted, and the reason quotes no value.
     let strict_section = component_config(COMPONENT_TYPE, "{ on_error: fail }");
-    let strict_on_error = KvPaymentsConfig::from_component_config(&strict_section)?.on_error;
+    let strict_on_error = KvPaymentsConfig::from_component_config(&strict_section)?
+        .on_error
+        .into();
     let mut strict = KvPayments::new(strict_on_error, currencies.clone(), load.clone());
     let mut out = EmitCollector::new();
     let raw =
@@ -524,7 +527,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // deserializer's section are each refused.
     let empty = KvPaymentsConfig::from_component_config(&component_config(COMPONENT_TYPE, "{}"))
         .expect("an empty section is complete");
-    assert_eq!(empty.on_error, OnError::Skip);
+    assert_eq!(empty.on_error, ErrorPolicyWire::Skip);
     for (component, body) in [
         (COMPONENT_TYPE, "{ on_error: skip, retries: 3 }"),
         ("json", "{ on_error: skip }"),

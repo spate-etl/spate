@@ -113,8 +113,9 @@
 
 use serde_json::Value;
 use spate_bench::{Corpus, Suite, bench_main};
+use spate_core::config::ErrorPolicyWire;
 use spate_core::deser::Owned;
-use spate_json::{JsonFraming, JsonOnError, JsonSerdeDeserializer, JsonValueDeserializer};
+use spate_json::{JsonFraming, JsonSerdeDeserializer, JsonValueDeserializer};
 use std::cell::RefCell;
 
 #[path = "support/decode_rig.rs"]
@@ -171,7 +172,7 @@ fn batch_case<P>(
     suite: Suite,
     id: &'static str,
     framing: JsonFraming,
-    on_error: JsonOnError,
+    on_error: ErrorPolicyWire,
     expect: u64,
     payload: impl Fn() -> Vec<u8> + 'static,
 ) -> Suite
@@ -222,7 +223,7 @@ fn batch_fail_case(
             move |corpus, _seed| {
                 let rig = batch_rig::<LineItem>(
                     framing,
-                    JsonOnError::Fail,
+                    ErrorPolicyWire::Fail,
                     payload(),
                     0,
                     (id, COMPONENT),
@@ -289,7 +290,7 @@ fn suite() -> Suite {
         suite,
         "decode_ndjson_typed",
         JsonFraming::Lines,
-        JsonOnError::Skip,
+        ErrorPolicyWire::Skip,
         RECORDS,
         || orders::lines_ndjson(RECORDS),
     );
@@ -297,7 +298,7 @@ fn suite() -> Suite {
         suite,
         "decode_array_typed",
         JsonFraming::Array,
-        JsonOnError::Skip,
+        ErrorPolicyWire::Skip,
         RECORDS,
         || orders::lines_array(RECORDS),
     );
@@ -308,7 +309,7 @@ fn suite() -> Suite {
         suite,
         "decode_ndjson_events",
         JsonFraming::Lines,
-        JsonOnError::Skip,
+        ErrorPolicyWire::Skip,
         RECORDS,
         || orders::events_ndjson(RECORDS),
     );
@@ -321,7 +322,7 @@ fn suite() -> Suite {
         suite,
         "decode_ndjson_fail_clean",
         JsonFraming::Lines,
-        JsonOnError::Fail,
+        ErrorPolicyWire::Fail,
         RECORDS,
         || orders::lines_ndjson(RECORDS),
     );
@@ -332,7 +333,7 @@ fn suite() -> Suite {
         suite,
         "decode_ndjson_syntax_10pct",
         JsonFraming::Lines,
-        JsonOnError::Skip,
+        ErrorPolicyWire::Skip,
         orders::good_lines(RECORDS, BAD_EVERY),
         || orders::lines_ndjson_bad_every(RECORDS, BAD_EVERY, Corruption::Syntax),
     );
@@ -340,7 +341,7 @@ fn suite() -> Suite {
         suite,
         "decode_ndjson_type_10pct",
         JsonFraming::Lines,
-        JsonOnError::Skip,
+        ErrorPolicyWire::Skip,
         orders::good_lines(RECORDS, BAD_EVERY),
         || orders::lines_ndjson_bad_every(RECORDS, BAD_EVERY, Corruption::TypeMismatch),
     );
@@ -348,7 +349,7 @@ fn suite() -> Suite {
         suite,
         "decode_ndjson_syntax_all",
         JsonFraming::Lines,
-        JsonOnError::Skip,
+        ErrorPolicyWire::Skip,
         0,
         || orders::lines_ndjson_bad_every(RECORDS, 1, Corruption::Syntax),
     );

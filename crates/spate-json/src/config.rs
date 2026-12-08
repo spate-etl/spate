@@ -19,7 +19,7 @@ use crate::backend::Backend;
 use crate::deser::{DecoderCore, JsonSerdeDeserializer, JsonValueDeserializer};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use spate_core::config::{ComponentConfig, ConfigError};
+use spate_core::config::{ComponentConfig, ConfigError, ErrorPolicyWire};
 
 /// How one payload is split into JSON documents, set with
 /// [`JsonDeserializerBuilder::with_framing`].
@@ -32,47 +32,48 @@ pub enum JsonFraming {
     Single,
     /// Newline-delimited JSON (JSON Lines): one JSON value per `\n`-separated
     /// line → one record per line, with per-line error isolation under
-    /// [`JsonOnError::Skip`].
+    /// `on_error: skip`.
     Lines,
-    /// A top-level JSON array → one record per element, decoded in one pass
-    /// (a malformed array is handled atomically by [`JsonOnError`]).
+    /// A top-level JSON array → one record per element, decoded in one pass.
+    /// One bad element decides the whole array under
+    /// [`on_error`](JsonDeserializerConfig::on_error).
     Array,
-}
-
-/// What to do with a record that does not parse or match the target type.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-#[non_exhaustive]
-pub enum JsonOnError {
-    /// Drop the record, count it in
-    /// `spate_json_deser_records_dropped_total{reason}` on a chain built with
-    /// `with_metrics`, and continue. Under [`JsonFraming::Array`] one bad
-    /// element drops the whole array. The default for deserializers.
-    #[default]
-    Skip,
-    /// Surface a decode error on the first bad record. What that error then
-    /// *does* is the chain's deserializer
-    /// [`ErrorPolicy`](spate_core::ErrorPolicy): `Fail` stops the pipeline and the
-    /// batch replays under at-least-once; `Skip` (the default) drops the whole
-    /// payload. Multi-record framings (`Lines`, `Array`) fail all-or-nothing,
-    /// so a payload never emits a partial prefix before erroring.
-    Fail,
 }
 
 /// The `deserializer: { json: ... }` section.
 ///
 /// Every key has a default, so `json: {}` is a complete section. Build one in
 /// code from [`Default`] and set the fields you need.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 #[non_exhaustive]
 pub struct JsonDeserializerConfig {
-    /// Record-level error policy.
-    pub on_error: JsonOnError,
+    /// What a document that does not parse or match the target type does.
+    ///
+    /// `skip`, the default, drops the record and continues. A chain built with
+    /// `with_metrics` counts it in
+    /// `spate_json_deser_records_dropped_total{reason}`. Under
+    /// [`JsonFraming::Array`] one bad element drops the whole array.
+    ///
+    /// `fail` returns a decode error on the first bad record. The chain's
+    /// deserializer [`ErrorPolicy`](spate_core::ErrorPolicy) then decides it:
+    /// `Fail` stops the pipeline and the batch replays under at-least-once,
+    /// and `Skip`, the chain's default, drops the whole payload. Under `Lines`
+    /// and `Array` a payload fails whole, and none of its records is emitted.
+    pub on_error: ErrorPolicyWire,
     /// Reject (rather than silently last-value-wins) any JSON object with a
     /// duplicate key, at any depth. Off by default; enabling it parses each
     /// document a second time for the structural check.
     pub reject_duplicate_keys: bool,
+}
+
+impl Default for JsonDeserializerConfig {
+    fn default() -> Self {
+        JsonDeserializerConfig {
+            on_error: ErrorPolicyWire::Skip,
+            reject_duplicate_keys: false,
+        }
+    }
 }
 
 impl JsonDeserializerConfig {
@@ -195,7 +196,7 @@ impl JsonDeserializerBuilder {
     fn core(&self) -> DecoderCore {
         DecoderCore {
             framing: self.framing,
-            on_error: self.config.on_error,
+            on_error: self.config.on_error.into(),
             reject_duplicate_keys: self.config.reject_duplicate_keys,
             backend: self.backend,
             metrics: None,
@@ -223,7 +224,7 @@ mod tests {
     #[test]
     fn defaults_are_skip_no_dedup_and_single_framing() {
         let c = JsonDeserializerConfig::default();
-        assert_eq!(c.on_error, JsonOnError::Skip);
+        assert_eq!(c.on_error, ErrorPolicyWire::Skip);
         assert!(!c.reject_duplicate_keys);
         let b = JsonDeserializerBuilder::new(c).expect("the default config validates");
         assert_eq!(b.framing, JsonFraming::Single);
@@ -232,14 +233,14 @@ mod tests {
     #[test]
     fn parses_a_full_section() {
         let c = config("on_error: fail\nreject_duplicate_keys: true\n").unwrap();
-        assert_eq!(c.on_error, JsonOnError::Fail);
+        assert_eq!(c.on_error, ErrorPolicyWire::Fail);
         assert!(c.reject_duplicate_keys);
     }
 
     #[test]
     fn the_builder_takes_the_section_it_is_given() {
         let b = builder("on_error: fail\nreject_duplicate_keys: true\n");
-        assert_eq!(b.config.on_error, JsonOnError::Fail);
+        assert_eq!(b.config.on_error, ErrorPolicyWire::Fail);
         assert!(b.config.reject_duplicate_keys);
     }
 
@@ -272,6 +273,17 @@ mod tests {
         let err =
             JsonDeserializerBuilder::from_component_config(&component("bogus: 1\n")).unwrap_err();
         assert_eq!(err.to_string(), REFUSAL);
+    }
+
+    /// A value other than `skip` or `fail` is refused, naming the two it
+    /// accepts and not the one given.
+    #[test]
+    fn an_unknown_on_error_value_is_refused() {
+        let err = config("on_error: ignore\n").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "json.on_error: unknown variant, expected `skip` or `fail`"
+        );
     }
 
     /// Framing is set in code, so a `framing` key is refused like any other

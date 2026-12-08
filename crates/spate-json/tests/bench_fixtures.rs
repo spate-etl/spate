@@ -16,10 +16,11 @@
 //! for the wrong path. That is what is checked here.
 
 use spate_core::checkpoint::AckRef;
+use spate_core::config::ErrorPolicyWire;
 use spate_core::deser::{Deserializer, Owned};
 use spate_core::framing::RecordFramer;
 use spate_core::record::stable_key_hash;
-use spate_json::{JsonDeserializerBuilder, JsonFraming, JsonLinesFramer, JsonOnError};
+use spate_json::{JsonDeserializerBuilder, JsonFraming, JsonLinesFramer};
 use spate_test::{EmitCollector, raw_payload};
 use spate_test_support::pin;
 
@@ -306,7 +307,7 @@ const STRING_SHARE_PCT: usize = 55;
 #[test]
 fn the_event_corpus_decodes_to_its_samples() {
     let mut deser =
-        full_settings(JsonFraming::Lines, JsonOnError::Fail, false).build_serde::<Event>();
+        full_settings(JsonFraming::Lines, ErrorPolicyWire::Fail, false).build_serde::<Event>();
     let (ack, _rx) = AckRef::test_pair();
     let mut sink = EmitCollector::new();
     deser
@@ -472,7 +473,7 @@ fn the_corpora_are_pinned_across_revisions() {
 /// clean and reporting a smaller number that reads like an improvement.
 #[test]
 fn the_error_cases_emit_what_they_claim() {
-    let skip_ndjson = full_settings(JsonFraming::Lines, JsonOnError::Skip, false);
+    let skip_ndjson = full_settings(JsonFraming::Lines, ErrorPolicyWire::Skip, false);
     assert_eq!(
         drive(skip_ndjson.clone(), &orders::lines_ndjson(RECORDS)),
         (false, RECORDS),
@@ -497,7 +498,7 @@ fn the_error_cases_emit_what_they_claim() {
         "ndjson_syntax_all"
     );
 
-    let fail_ndjson = full_settings(JsonFraming::Lines, JsonOnError::Fail, false);
+    let fail_ndjson = full_settings(JsonFraming::Lines, ErrorPolicyWire::Fail, false);
     assert_eq!(
         drive(fail_ndjson.clone(), &orders::lines_ndjson(RECORDS)),
         (false, RECORDS),
@@ -512,7 +513,7 @@ fn the_error_cases_emit_what_they_claim() {
         "ndjson_fail_bad_last: the payload fails and emits no prefix"
     );
 
-    let skip_array = full_settings(JsonFraming::Array, JsonOnError::Skip, false);
+    let skip_array = full_settings(JsonFraming::Array, ErrorPolicyWire::Skip, false);
     assert_eq!(
         drive(skip_array.clone(), &orders::lines_array(RECORDS)),
         (false, RECORDS),
@@ -554,8 +555,8 @@ fn the_two_corruptions_fail_for_different_reasons() {
 
     // And both still fail the decode, whichever backend the arm chose.
     let one = |bytes: &[u8]| {
-        let mut deser =
-            full_settings(JsonFraming::Single, JsonOnError::Fail, false).build_serde::<LineItem>();
+        let mut deser = full_settings(JsonFraming::Single, ErrorPolicyWire::Fail, false)
+            .build_serde::<LineItem>();
         let (ack, _rx) = AckRef::test_pair();
         let mut sink = Sink::default();
         deser
@@ -580,8 +581,8 @@ fn the_two_corruptions_fail_for_different_reasons() {
 /// duplicated one would have decoded fine without it.
 #[test]
 fn the_duplicate_key_corpus_is_the_only_one_the_guard_rejects() {
-    let guarded = full_settings(JsonFraming::Single, JsonOnError::Skip, true);
-    let unguarded = full_settings(JsonFraming::Single, JsonOnError::Skip, false);
+    let guarded = full_settings(JsonFraming::Single, ErrorPolicyWire::Skip, true);
+    let unguarded = full_settings(JsonFraming::Single, ErrorPolicyWire::Skip, false);
 
     assert_eq!(
         drive_value(guarded.clone(), &shapes::wide_flat()),
@@ -817,14 +818,14 @@ fn a_second_drive_emits_what_the_first_did() {
     // Both framings, since only ndjson decodes line by line.
     let mut ndjson = decode_rig::batch_rig::<LineItem>(
         JsonFraming::Lines,
-        JsonOnError::Skip,
+        ErrorPolicyWire::Skip,
         orders::lines_ndjson(RECORDS),
         RECORDS,
         ("fixtures-ndjson", "json"),
     );
     let mut array = decode_rig::batch_rig::<LineItem>(
         JsonFraming::Array,
-        JsonOnError::Skip,
+        ErrorPolicyWire::Skip,
         orders::lines_array(RECORDS),
         RECORDS,
         ("fixtures-array", "json"),
@@ -834,14 +835,14 @@ fn a_second_drive_emits_what_the_first_did() {
     // limiter or a counter that accumulated would show first.
     let mut poisoned = decode_rig::batch_rig::<LineItem>(
         JsonFraming::Lines,
-        JsonOnError::Skip,
+        ErrorPolicyWire::Skip,
         orders::lines_ndjson_bad_every(RECORDS, BAD_EVERY, Corruption::Syntax),
         orders::good_lines(RECORDS, BAD_EVERY),
         ("fixtures-poisoned", "json"),
     );
     let mut storm = decode_rig::batch_rig::<LineItem>(
         JsonFraming::Lines,
-        JsonOnError::Skip,
+        ErrorPolicyWire::Skip,
         orders::lines_ndjson_bad_every(RECORDS, 1, Corruption::Syntax),
         0,
         ("fixtures-storm", "json"),
@@ -849,7 +850,7 @@ fn a_second_drive_emits_what_the_first_did() {
     // The event lines, the one typed corpus that is nested.
     let mut events = decode_rig::batch_rig::<Event>(
         JsonFraming::Lines,
-        JsonOnError::Skip,
+        ErrorPolicyWire::Skip,
         orders::events_ndjson(RECORDS),
         RECORDS,
         ("fixtures-events", "json"),
@@ -886,7 +887,7 @@ fn a_second_drive_emits_what_the_first_did() {
     // returning it, or the case silently starts measuring the happy path.
     let mut failing = decode_rig::batch_rig::<LineItem>(
         JsonFraming::Lines,
-        JsonOnError::Fail,
+        ErrorPolicyWire::Fail,
         orders::lines_ndjson_bad_last(RECORDS, Corruption::TypeMismatch),
         0,
         ("fixtures-failing", "json"),
@@ -972,7 +973,7 @@ fn a_second_drive_emits_what_the_first_did() {
 fn the_decode_rig_would_accumulate_without_its_reset() {
     let mut rig = decode_rig::batch_rig::<LineItem>(
         JsonFraming::Lines,
-        JsonOnError::Skip,
+        ErrorPolicyWire::Skip,
         orders::lines_ndjson(RECORDS),
         RECORDS,
         ("fixtures-noreset", "json"),
@@ -1012,7 +1013,7 @@ fn a_keyed_rig_decodes_with_its_key() {
             "ndjson_keyed",
             keyed(
                 JsonFraming::Lines,
-                JsonOnError::Skip,
+                ErrorPolicyWire::Skip,
                 orders::lines_ndjson(RECORDS),
                 "fixtures-keyed-ndjson",
             ),
@@ -1021,7 +1022,7 @@ fn a_keyed_rig_decodes_with_its_key() {
             "ndjson_fail_keyed",
             keyed(
                 JsonFraming::Lines,
-                JsonOnError::Fail,
+                ErrorPolicyWire::Fail,
                 orders::lines_ndjson(RECORDS),
                 "fixtures-keyed-fail",
             ),
@@ -1030,7 +1031,7 @@ fn a_keyed_rig_decodes_with_its_key() {
             "array_keyed",
             keyed(
                 JsonFraming::Array,
-                JsonOnError::Skip,
+                ErrorPolicyWire::Skip,
                 orders::lines_array(RECORDS),
                 "fixtures-keyed-array",
             ),
@@ -1051,7 +1052,7 @@ fn a_keyed_rig_decodes_with_its_key() {
 
     let mut twin = decode_rig::batch_rig::<LineItem>(
         JsonFraming::Lines,
-        JsonOnError::Skip,
+        ErrorPolicyWire::Skip,
         orders::lines_ndjson(RECORDS),
         RECORDS,
         ("fixtures-keyless-twin", "json"),
@@ -1073,7 +1074,7 @@ fn a_keyed_rig_decodes_with_its_key() {
 #[test]
 fn the_simd_arm_decodes_through_simd_json() {
     let mut deser =
-        full_settings(JsonFraming::Lines, JsonOnError::Fail, false).build_serde::<LineItem>();
+        full_settings(JsonFraming::Lines, ErrorPolicyWire::Fail, false).build_serde::<LineItem>();
     let (ack, _rx) = AckRef::test_pair();
     let err = deser
         .deserialize(
@@ -1106,7 +1107,7 @@ fn the_serde_cases_decode_through_serde_json_in_the_simd_arm() {
         .deserialize(&payload, &ack, &mut emitted)
         .expect("serde_json reads the integer as a float");
     assert_eq!(emitted.count, 1);
-    let mut arm = full_settings(JsonFraming::Lines, JsonOnError::Skip, false).build_value();
+    let mut arm = full_settings(JsonFraming::Lines, ErrorPolicyWire::Skip, false).build_value();
     let mut emitted = Sink::default();
     arm.deserialize(&payload, &ack, &mut emitted)
         .expect("a refused line is skipped");

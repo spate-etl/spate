@@ -28,10 +28,11 @@
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use spate_core::checkpoint::AckRef;
+use spate_core::config::ErrorPolicyWire;
 use spate_core::deser::{DeserMetricsCtx, Deserializer, EmitRecord, Owned, RecFamily};
 use spate_core::metrics::Meter;
 use spate_core::record::{Flow, RawPayload, Record};
-use spate_json::{JsonDeserializerBuilder, JsonDeserializerConfig, JsonFraming, JsonOnError};
+use spate_json::{JsonDeserializerBuilder, JsonDeserializerConfig, JsonFraming};
 use std::hint::black_box;
 
 /// A sink that counts records and keeps the key hash of the last one.
@@ -326,7 +327,7 @@ pub(crate) mod arm {
 /// with `serde_json` in every build.
 fn base(
     framing: JsonFraming,
-    on_error: JsonOnError,
+    on_error: ErrorPolicyWire,
     reject_duplicate_keys: bool,
 ) -> JsonDeserializerBuilder {
     let mut config = JsonDeserializerConfig::default();
@@ -341,7 +342,7 @@ fn base(
 /// framing, decoding with the arm's parser.
 pub(crate) fn full_settings(
     framing: JsonFraming,
-    on_error: JsonOnError,
+    on_error: ErrorPolicyWire,
     reject_duplicate_keys: bool,
 ) -> JsonDeserializerBuilder {
     arm::pick(base(framing, on_error, reject_duplicate_keys))
@@ -358,14 +359,14 @@ pub(crate) fn full_settings(
 /// The duplicate-key guard is off: the structural check parses each document
 /// a second time, which would measure the guard rather than the decode.
 pub(crate) fn settings(framing: JsonFraming) -> JsonDeserializerBuilder {
-    full_settings(framing, JsonOnError::Skip, false)
+    full_settings(framing, ErrorPolicyWire::Skip, false)
 }
 
 /// The default settings with no parser chosen, so `serde_json` decodes in
 /// every arm. Under the `simd` arm this is a build with the `simd-json`
 /// feature on and the call not made.
 pub(crate) fn serde_settings(framing: JsonFraming) -> JsonDeserializerBuilder {
-    base(framing, JsonOnError::Skip, false)
+    base(framing, ErrorPolicyWire::Skip, false)
 }
 
 /// An unwarmed rig with no metrics, for a case whose point is the decode
@@ -405,7 +406,7 @@ pub(crate) fn rig_from<D>(
 /// A warmed rig decoding records of one type under one framing and policy.
 pub(crate) fn batch_rig<P>(
     framing: JsonFraming,
-    on_error: JsonOnError,
+    on_error: ErrorPolicyWire,
     payload: Vec<u8>,
     expect: u64,
     labels: (&'static str, &'static str),
@@ -431,7 +432,7 @@ pub(crate) fn shape_rig(
     labels: (&'static str, &'static str),
 ) -> Rig<spate_json::JsonValueDeserializer> {
     warm_rig::<Owned<Value>, _>(
-        full_settings(JsonFraming::Single, JsonOnError::Skip, guard),
+        full_settings(JsonFraming::Single, ErrorPolicyWire::Skip, guard),
         payload,
         expect,
         labels,

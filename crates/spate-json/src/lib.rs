@@ -77,7 +77,7 @@ mod deser;
 mod framing;
 mod metrics;
 
-pub use config::{JsonDeserializerBuilder, JsonDeserializerConfig, JsonFraming, JsonOnError};
+pub use config::{JsonDeserializerBuilder, JsonDeserializerConfig, JsonFraming};
 pub use deser::{JsonSerdeDeserializer, JsonValueDeserializer};
 pub use framing::JsonLinesFramer;
 

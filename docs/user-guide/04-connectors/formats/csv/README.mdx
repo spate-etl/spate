@@ -60,7 +60,7 @@ deserializer:
 | `escape` | char | `none` | A character that, inside a quoted field, takes the next byte as data, such as `\`. It needs a quote, and differs from the quote and the delimiter. Outside a quoted field it is data. |
 | `header` | bool | `false` | The first record is a header and is not data. See [Names and the header](#names-and-the-header). |
 | `columns` | list of strings | `none` | The column names, by position. With them a struct field binds to the column of its name, and a header is checked against them. The list names at least one column, and no name may repeat. |
-| `null_marker` | string | `\N` | An unquoted field equal to this is null, or `none` for no null marker. A quoted field is never null. |
+| `null_marker` | string | `\N` | An unquoted field equal to this is null, or `none` for no null marker. A quoted field is never null. It must not be empty: `empty_as` decides an empty field. |
 | `empty_as` | string | `null` | What an unquoted empty field is: `null`, `default` or `empty_string`. See [Empty and null fields](#empty-and-null-fields). In YAML, `empty_as: null` and `empty_as: "null"` mean the same. |
 | `quoted_newlines` | bool | `true` | A quoted field may hold a line feed. With `false`, every line feed ends a record, which lets the S3 source split an object. See [Splitting objects](#splitting-objects). |
 | `ragged` | string | `strict` | A record with a different number of fields than expected: `strict` makes it a bad record, and `pad` fills missing trailing fields with null. Extra fields are a bad record under both. |
@@ -86,7 +86,11 @@ deserializer:
 | `delimiter` | char | `\t` | The field delimiter: one ASCII character other than CR, LF and a backslash. |
 | `escapes` | bool | `true` | Read backslash escapes. With `false` every byte is data. See [TSV escapes](#tsv-escapes). |
 | `escaped_newlines` | bool | `false` | A backslash before a line feed puts the line feed in the field. With `false` the line feed ends the record. Needs `escapes: true`. |
-| `header`, `columns`, `null_marker`, `ragged`, `on_error` | | as CSV | As in the CSV table. |
+| `header` | bool | `false` | As in the CSV table. |
+| `columns` | list of strings | `none` | As in the CSV table. |
+| `null_marker` | string | `\N` | As in the CSV table. |
+| `ragged` | string | `strict` | As in the CSV table. |
+| `on_error` | string | `skip` | As in the CSV table. |
 | `empty_as` | string | `empty_string` | As in the CSV table, with the TSV default. |
 
 `null_marker` takes a quoted string in YAML: an unquoted `NULL` or `null` is
@@ -207,9 +211,10 @@ untyped `CsvRow` keeps the names and reads fields by position or by name.
 A framer passes no header to the deserializer, so an object pipeline that binds
 by name sets `columns`.
 
-With `columns` set, the header must equal them, name for name. A header that
-differs fails the object under a framer. Under `Document` it is one bad
-payload: under `on_error: skip` its records are dropped and counted once as
+A header is bad when it is malformed, when a name is not UTF-8 text, or, with
+`columns` set, when it does not equal them name for name. A bad header fails
+the object under a framer. Under `Document` it is one bad payload: under
+`on_error: skip` its records are dropped and counted once as
 `reason="header"`, and under `fail` the payload fails. The error names the
 column position and never the header's text.
 
@@ -255,8 +260,8 @@ policy (`ErrorPolicy`, default `Skip`). Set the chain's policy to `Fail`
 pipeline.
 :::
 
-Under `Document` a payload's size is bounded by its source, such as Kafka's
-`fetch.max.bytes`, and `max_record_bytes` applies to framers only.
+Under `Document` a payload is decoded whole, at whatever size the source hands
+over. `max_record_bytes` applies to framers only.
 
 The `WARN` line for a skipped record and the failure reason carry no content
 from the record. The `WARN` line carries the payload's `partition` and
@@ -275,7 +280,7 @@ values of the chain's `spate_deser_*` series, so the two join.
 
 | Metric | Type | Extra labels | Description |
 |---|---|---|---|
-| `spate_csv_deser_records_dropped_total` | counter | `reason` (`malformed`\|`header`) | Records dropped by `on_error: skip`: a record that is malformed or does not match the record type (`malformed`), or a `Document` payload whose header differs from `columns`, counted once (`header`). |
+| `spate_csv_deser_records_dropped_total` | counter | `reason` (`malformed`\|`header`) | Records dropped by `on_error: skip`: a record that is malformed or does not match the record type (`malformed`), or a `Document` payload whose header is bad, counted once (`header`). See [Names and the header](#names-and-the-header). |
 | `spate_tsv_deser_records_dropped_total` | counter | `reason` (`malformed`\|`header`) | The same, for the `tsv` section. |
 
 These sit alongside the framework's generic `spate_deser_*` stage metrics, which

@@ -74,10 +74,13 @@ nothing from the record.
 
 On a chain built with `with_metrics`, `spate_csv_deser_records_dropped_total`
 and `spate_tsv_deser_records_dropped_total` count dropped records by `reason`:
-`malformed` or `header`.
+`malformed`, or `header` for a `Document` payload whose header is malformed,
+not UTF-8 text, or different from `columns`.
 
 ## Related
 
+- [`spate`](https://crates.io/crates/spate) — the facade an application depends
+  on, with the Cargo snippet.
 - [CSV and TSV page](https://spate.kainth.dev/docs/user-guide/connectors/formats/csv)
   — every key and the field rules.
 - [S3 source](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3) —

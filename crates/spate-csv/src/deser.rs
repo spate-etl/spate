@@ -249,9 +249,9 @@ fn failed(framing: CsvFraming, reason: &str, record: usize, e: &dyn fmt::Display
     }
 }
 
-/// A `Document` payload whose header does not match: counted once and its
-/// records dropped under `on_error: skip`, and the payload failed under
-/// `fail`.
+/// A `Document` payload whose header is malformed, not UTF-8 text, or
+/// different from `columns`: counted once and its records dropped under
+/// `on_error: skip`, and the payload failed under `fail`.
 fn header_fault(
     dialect: &Dialect,
     metrics: Option<&CsvDeserMetrics>,
@@ -556,6 +556,37 @@ mod tests {
         assert_eq!(
             run(&mut d, doc).0.unwrap_err().reason(),
             "header: header column 1 differs from `columns`"
+        );
+    }
+
+    /// With no `columns`, a `Document` header that is malformed or not UTF-8
+    /// text is still a bad header: one `header` drop under `skip`, and the
+    /// payload failed under `fail`.
+    #[test]
+    fn a_bad_header_without_columns_is_one_header_drop() {
+        const PIPELINE: &str = "bad-header";
+        let header = |c: &mut CsvDeserializerConfig| c.header = true;
+        let not_text: &[u8] = b"id,\xff\n1,a\n";
+        let malformed: &[u8] = b"id,na\"me\n1,a\n";
+        let rendered = render_metrics(|| {
+            let mut d = csv(ErrorPolicyWire::Skip, header)
+                .with_framing(CsvFraming::Document)
+                .build_row();
+            d.attach_metrics(metrics(CSV, PIPELINE));
+            for doc in [not_text, malformed] {
+                let (result, got) = run(&mut d, doc);
+                result.unwrap();
+                assert!(got.is_empty());
+            }
+        });
+        assert_eq!(dropped(&rendered, CSV, PIPELINE, REASON_HEADER), 2);
+        assert_eq!(dropped(&rendered, CSV, PIPELINE, REASON_MALFORMED), 0);
+        let mut d = csv(ErrorPolicyWire::Fail, header)
+            .with_framing(CsvFraming::Document)
+            .build_row();
+        assert_eq!(
+            run(&mut d, not_text).0.unwrap_err().reason(),
+            "header: header column 1 is not UTF-8 text"
         );
     }
 

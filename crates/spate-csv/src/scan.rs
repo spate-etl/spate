@@ -602,7 +602,8 @@ impl RecordCutter {
         loop {
             if self.state == State::Escaped {
                 buf.get(i)?;
-                // TSV reads no byte-order mark, so `Start` is its plain state.
+                // No byte-order mark holds a line feed or a backslash, so the
+                // cutter keeps no state for one and `Start` is its plain state.
                 self.state = State::Start(0);
                 i += 1;
                 continue;

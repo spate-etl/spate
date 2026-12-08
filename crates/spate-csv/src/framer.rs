@@ -26,11 +26,6 @@ pub(crate) struct Framer {
     scratch: Vec<u8>,
 }
 
-/// `a + b`, or `None` past `usize::MAX`.
-pub(crate) fn checked_len(a: usize, b: usize) -> Option<usize> {
-    a.checked_add(b)
-}
-
 impl Framer {
     pub(crate) fn new(dialect: Arc<Dialect>, max_record_bytes: usize) -> Framer {
         Framer {
@@ -56,7 +51,11 @@ impl Framer {
         } else {
             bytes
         };
-        let len = checked_len(self.partial.len(), body.len()).ok_or_else(|| self.too_long())?;
+        let len = self
+            .partial
+            .len()
+            .checked_add(body.len())
+            .ok_or_else(|| self.too_long())?;
         if len > self.max_record_bytes {
             self.check_past_cap(len, body)?;
         }
@@ -405,8 +404,9 @@ mod tests {
         assert!(whole(csv(CsvDeserializerConfig::default(), CAP), b"").is_empty());
     }
 
-    /// A header that differs from `columns` fails the stream with text that
-    /// names positions only.
+    /// A bad header fails the stream with text that names positions only:
+    /// one that differs from `columns`, and, with or without `columns`, one
+    /// that is malformed or not UTF-8 text.
     #[test]
     fn a_header_is_checked_against_columns() {
         let cfg = |columns: &[&str]| CsvDeserializerConfig {
@@ -433,6 +433,12 @@ mod tests {
             err.to_string(),
             "csv: header column 0: a quoted field has no closing quote"
         );
+        let no_columns = CsvDeserializerConfig {
+            header: true,
+            ..Default::default()
+        };
+        let err = frame_all(csv(no_columns, CAP), &[b"a,\xff\n1,2\n"]).unwrap_err();
+        assert_eq!(err.to_string(), "csv: header column 1 is not UTF-8 text");
     }
 
     /// A record of exactly `max_record_bytes` bytes passes, with or without
@@ -457,14 +463,6 @@ mod tests {
             f.push(&[*b]).unwrap();
         }
         assert!(f.push(b"x").is_err());
-    }
-
-    /// The length check refuses a sum past `usize::MAX`.
-    #[test]
-    fn the_length_check_refuses_overflow() {
-        assert_eq!(checked_len(usize::MAX, 0), Some(usize::MAX));
-        assert_eq!(checked_len(usize::MAX, 1), None);
-        assert_eq!(checked_len(1, usize::MAX), None);
     }
 
     /// Empty pushes, a byte at a time and a second `finish` all return, and

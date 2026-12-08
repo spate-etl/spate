@@ -260,13 +260,22 @@ fn plain_byte(at: &SectionPath, key: &str, c: char) -> Result<u8, ConfigError> {
     }
 }
 
-/// Refuse an empty or repeated column name.
-fn check_columns(at: &SectionPath, columns: Option<&Vec<String>>) -> Result<(), ConfigError> {
+/// Refuse an empty `null_marker`, which would read every empty field as null
+/// ahead of `empty_as`, and an empty `columns` list or a repeated name in it.
+/// An empty name is allowed, so a header with an unnamed column can match.
+fn check_names(
+    at: &SectionPath,
+    null_marker: Option<&String>,
+    columns: Option<&Vec<String>>,
+) -> Result<(), ConfigError> {
+    if null_marker.is_some_and(String::is_empty) {
+        return Err(at.invalid("null_marker", "must not be empty"));
+    }
     let Some(columns) = columns else {
         return Ok(());
     };
     if columns.is_empty() {
-        return Err(at.invalid("columns", "must name at least one column"));
+        return Err(at.invalid("columns", "must not be empty"));
     }
     for (i, name) in columns.iter().enumerate() {
         if columns[..i].contains(name) {
@@ -332,7 +341,7 @@ impl CsvDeserializerConfig {
         if self.trim && (delimiter == b' ' || delimiter == b'\t') {
             return Err(at.invalid("trim", "cannot be set with a space or tab delimiter"));
         }
-        check_columns(&at, self.columns.as_ref())?;
+        check_names(&at, self.null_marker.as_ref(), self.columns.as_ref())?;
         Ok(CsvSyntax {
             delimiter,
             quote,
@@ -377,7 +386,7 @@ impl TsvDeserializerConfig {
         if self.escaped_newlines && !self.escapes {
             return Err(at.invalid("escaped_newlines", "needs `escapes: true`"));
         }
-        check_columns(&at, self.columns.as_ref())?;
+        check_names(&at, self.null_marker.as_ref(), self.columns.as_ref())?;
         Ok(TsvSyntax {
             delimiter,
             escapes: self.escapes,
@@ -791,7 +800,11 @@ mod tests {
             ),
             (
                 "columns: []\n",
-                "deserializer.csv.columns: must name at least one column",
+                "deserializer.csv.columns: must not be empty",
+            ),
+            (
+                "null_marker: \"\"\n",
+                "deserializer.csv.null_marker: must not be empty",
             ),
             (
                 "columns: [a, b, a]\n",
@@ -808,6 +821,8 @@ mod tests {
             "delimiter: ' '\n",
             "trim: true\n",
             "columns: [a, b]\n",
+            "columns: [a, \"\"]\n",
+            "null_marker: \" \"\n",
             "quote: none\n",
         ] {
             csv(yaml).unwrap_or_else(|e| panic!("{yaml}: {e}"));
@@ -833,6 +848,14 @@ mod tests {
             (
                 "columns: [a, a]\n",
                 "deserializer.tsv.columns: names column 1 twice",
+            ),
+            (
+                "columns: []\n",
+                "deserializer.tsv.columns: must not be empty",
+            ),
+            (
+                "null_marker: \"\"\n",
+                "deserializer.tsv.null_marker: must not be empty",
             ),
         ];
         for (yaml, want) in cases {

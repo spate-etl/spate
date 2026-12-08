@@ -390,3 +390,39 @@ fn an_enum_field_reads_a_unit_variant_by_name() {
         Err("malformed: column 0: the field does not match the record type".to_owned())
     );
 }
+
+/// A `bool` field reads `true`, `false`, `1` and `0`, and no other spelling.
+#[test]
+fn a_bool_field_reads_four_spellings() {
+    for (text, want) in [("true", true), ("1", true), ("false", false), ("0", false)] {
+        let record = format!("{text},x");
+        assert_eq!(
+            first::<bool>(config(), record.as_bytes()),
+            Ok(want),
+            "{text}"
+        );
+    }
+    for text in ["TRUE", "yes", "2", " true"] {
+        let record = format!("{text},x");
+        assert_eq!(
+            first::<bool>(config(), record.as_bytes()),
+            Err("malformed: column 0: the field is not `true`, `false`, `1` or `0`".to_owned()),
+            "{text}"
+        );
+    }
+}
+
+/// Inside quotes, with `quoted_newlines: true`, an escaped line feed is data
+/// like any other line feed there.
+#[test]
+fn an_escaped_line_feed_in_quotes_is_data() {
+    let mut cfg = config();
+    cfg.escape = Some('\\');
+    assert_eq!(
+        doc::<(String, String)>(cfg, b"\"a\\\nb\",c\nd,e\n"),
+        Ok(vec![
+            ("a\nb".to_owned(), "c".to_owned()),
+            ("d".to_owned(), "e".to_owned())
+        ])
+    );
+}

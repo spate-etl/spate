@@ -12,6 +12,7 @@
 
 use apache_avro::Schema;
 use apache_avro::types::Value;
+use apache_avro::writer::datum::GenericDatumWriter;
 use spate_avro::{AvroDeserializerBuilder, AvroDeserializerConfig, AvroSchemaSection};
 use spate_core::backpressure::InflightBudget;
 use spate_core::checkpoint::{AckRef, Checkpointer};
@@ -22,7 +23,6 @@ use spate_core::record::{PartitionId, RawPayload, Record};
 use spate_core::sink::{ChunkEncoder, ShardRouter, shard_queues};
 use spate_core::source::{LaneId, Source, SourceCtx, SourceEvent, SourceLane};
 use spate_test::scripted_source;
-use spate_test_support::avro_datum;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -170,7 +170,13 @@ fn batch_datum(sensor: &str, events: &[(&str, i64)]) -> Vec<u8> {
                 .collect(),
         ),
     );
-    avro_datum(&schema, rec)
+    // apache-avro's own writer, so a copy of this file needs no crate that
+    // Spate does not publish.
+    GenericDatumWriter::builder(&schema)
+        .build()
+        .unwrap()
+        .write_value_to_vec(rec)
+        .unwrap()
 }
 
 #[test]

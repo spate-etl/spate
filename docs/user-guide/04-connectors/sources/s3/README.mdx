@@ -371,8 +371,9 @@ fails the handshake.
 
 A server whose certificate comes from an unknown issuer fails the request with
 a hint to add the issuing CA to the system trust store, or to the store's
-`tls.root_ca` when the store's endpoint is unset or `https://`. With
-`disable_system_certificates`, the hint names `tls.root_ca` alone.
+`tls.root_ca` unless `object_store` sets an endpoint that is not `https://`.
+With `disable_system_certificates`, the hint names only `tls.root_ca`, and the
+error carries one only when it can name that key.
 
 ## Scaling out
 

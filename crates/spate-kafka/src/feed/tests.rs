@@ -1844,16 +1844,18 @@ fn a_gate_pass_puts_back_the_deliveries_of_each_failed_watermark_read() {
             });
         }
     }
-    let gate = super::gate::Gate::new(
-        Arc::clone(&core),
-        producer,
-        attempt::test_lister(&config),
-        config.delivery_timeout,
-    )
-    .with_step(STEP)
-    .with_request_bound(STEP);
+    let gate = Arc::new(
+        super::gate::Gate::new(
+            Arc::clone(&core),
+            producer,
+            attempt::test_lister(&config),
+            config.delivery_timeout,
+        )
+        .with_step(STEP)
+        .with_request_bound(STEP),
+    );
     assert!(
-        returns_within(HANG, move || gate.pass()),
+        gate.start_pass().returned_within(HANG),
         "the pass did not return"
     );
     let st = core.lock();
@@ -1909,32 +1911,39 @@ fn a_gate_waiting_on_an_unreachable_attempt_partition_lets_the_feed_drop() {
     );
 }
 
+/// A core over `config` with one unit at the gate, from work partition 0.
+fn one_unit_at_the_gate(config: &Trusted) -> Arc<Core> {
+    let core = Arc::new(Core::new(config, TWO, SyncClock::system()));
+    let mut st = core.lock();
+    st.tracker.assign([tp(0)]);
+    let receipt = st.tracker.deliver(&tp(0), 0).unwrap();
+    st.gating.push_back(Gating {
+        receipt,
+        unit: Unit::new("u", Vec::new()),
+        identity: identity(&core, 0),
+    });
+    drop(st);
+    core
+}
+
 /// Pins that a pass whose watermark read fails does not put back a
 /// delivery whose partition was revoked while the pass ran.
 #[test]
 fn a_delivery_revoked_during_a_pass_is_not_put_back() {
     let config = unreachable_config("  delivery_timeout: 1h\n");
-    let core = Arc::new(Core::new(&config, TWO, SyncClock::system()));
+    let core = one_unit_at_the_gate(&config);
     let producer = feed_producer(&config, &core);
-    {
-        let mut st = core.lock();
-        st.tracker.assign([tp(0)]);
-        let receipt = st.tracker.deliver(&tp(0), 0).unwrap();
-        st.gating.push_back(Gating {
-            receipt,
-            unit: Unit::new("u", Vec::new()),
-            identity: identity(&core, 0),
-        });
-    }
-    let gate = super::gate::Gate::new(
-        Arc::clone(&core),
-        producer,
-        attempt::test_lister(&config),
-        config.delivery_timeout,
-    )
-    .with_step(Duration::from_secs(1))
-    .with_request_bound(Duration::from_secs(1));
-    let pass = std::thread::spawn(move || gate.pass());
+    let gate = Arc::new(
+        super::gate::Gate::new(
+            Arc::clone(&core),
+            producer,
+            attempt::test_lister(&config),
+            config.delivery_timeout,
+        )
+        .with_step(Duration::from_secs(1))
+        .with_request_bound(Duration::from_secs(1)),
+    );
+    let pass = gate.start_pass();
     spate_test::wait_until(HANG, "the pass takes the delivery", || {
         core.lock().admitting == 1
     });
@@ -1943,7 +1952,7 @@ fn a_delivery_revoked_during_a_pass_is_not_put_back() {
         core.lock().gating.is_empty(),
         "the revocation left the queue"
     );
-    pass.join().unwrap();
+    pass.join("the pass returns");
     let st = core.lock();
     assert!(
         st.gating.is_empty(),
@@ -1951,6 +1960,62 @@ fn a_delivery_revoked_during_a_pass_is_not_put_back() {
         st.gating.len(),
         st.held_for_reader()
     );
+}
+
+/// Pins that dropping a test's handle on a gate pass leaves the pass
+/// running: on an unreachable broker a watermark read waits out its bound,
+/// an hour in a test gate, and the drop returns while the pass is in it.
+#[test]
+fn a_pass_in_a_read_is_left_running_when_its_handle_drops() {
+    let config = unreachable_config("  delivery_timeout: 1h\n");
+    let core = one_unit_at_the_gate(&config);
+    let gate = Arc::new(
+        super::gate::Gate::new(
+            Arc::clone(&core),
+            feed_producer(&config, &core),
+            attempt::test_lister(&config),
+            config.delivery_timeout,
+        )
+        .with_step(Duration::from_millis(10)),
+    );
+    let pass = gate.start_pass();
+    spate_test::wait_until(HANG, "the pass begins a read", || {
+        core.gate_reads.load(Ordering::SeqCst) >= 1
+    });
+    assert!(
+        !pass.returned_within(Duration::ZERO),
+        "the pass returned from its read"
+    );
+    assert!(
+        returns_within(HANG, move || drop(pass)),
+        "dropping the handle joined the pass"
+    );
+}
+
+/// Pins that an admission dropped while a panic unwinds leaves its threads
+/// running: its gate waits out an hour-long watermark read on an
+/// unreachable broker, and the unwind returns while the gate is in it.
+#[test]
+fn an_admission_unwound_past_leaves_a_gate_in_a_read_running() {
+    let config = unreachable_config("  delivery_timeout: 1h\n");
+    let core = one_unit_at_the_gate(&config);
+    let admission = cluster::admission(
+        &config,
+        &core,
+        &feed_producer(&config, &core),
+        Duration::from_millis(10),
+    );
+    core.gate_wake.notify_all();
+    spate_test::wait_until(HANG, "the gate begins a read", || {
+        core.gate_reads.load(Ordering::SeqCst) >= 1
+    });
+    let unwound = returns_within(HANG, move || {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _admission = admission;
+            panic!("a failed wait");
+        }));
+    });
+    assert!(unwound, "the unwind joined the gate thread");
 }
 
 /// Pins that a latched feed's gate thread ends without waiting for a stop.
@@ -2013,19 +2078,17 @@ fn a_feed_that_ends_during_a_pass_ends_it_before_the_next_read() {
                 });
             }
         }
-        let gate = super::gate::Gate::new(
-            Arc::clone(&core),
-            producer,
-            attempt::test_lister(&config),
-            config.delivery_timeout,
-        )
-        .with_step(STEP)
-        .with_request_bound(STEP);
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            gate.pass();
-            let _ = tx.send(());
-        });
+        let gate = Arc::new(
+            super::gate::Gate::new(
+                Arc::clone(&core),
+                producer,
+                attempt::test_lister(&config),
+                config.delivery_timeout,
+            )
+            .with_step(STEP)
+            .with_request_bound(STEP),
+        );
+        let pass = gate.start_pass();
         spate_test::wait_until(HANG, "the pass begins a read", || {
             core.gate_reads.load(Ordering::SeqCst) >= 1
         });
@@ -2035,7 +2098,7 @@ fn a_feed_that_ends_during_a_pass_ends_it_before_the_next_read() {
             drop(core.latch("probe"));
         }
         assert!(
-            rx.recv_timeout(HANG).is_ok(),
+            pass.returned_within(HANG),
             "the pass of a {how} feed did not return"
         );
         assert_eq!(
@@ -2082,15 +2145,17 @@ fn a_unit_at_the_gate_when_the_stop_begins_gets_no_attempt_record() {
         });
     }
     feed.stop_receiving();
-    let gate = super::gate::Gate::new(
-        Arc::clone(&feed.core),
-        feed.producer.clone(),
-        attempt::test_lister(&unreachable_config("")),
-        Duration::from_secs(3600),
-    )
-    .with_step(Duration::from_millis(10));
+    let gate = Arc::new(
+        super::gate::Gate::new(
+            Arc::clone(&feed.core),
+            feed.producer.clone(),
+            attempt::test_lister(&unreachable_config("")),
+            Duration::from_secs(3600),
+        )
+        .with_step(Duration::from_millis(10)),
+    );
     assert!(
-        returns_within(HANG, move || gate.pass()),
+        gate.start_pass().returned_within(HANG),
         "the pass did not return"
     );
     let st = feed.core.lock();
@@ -2132,21 +2197,19 @@ fn a_gate_pass_with_nothing_to_take_waits_a_step() {
             }
             feed.stop_receiving();
         }
-        let gate = super::gate::Gate::new(
-            Arc::clone(&feed.core),
-            feed.producer.clone(),
-            attempt::test_lister(&unreachable_config("")),
-            Duration::from_secs(3600),
-        )
-        .with_step(Duration::from_secs(3600));
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            gate.pass();
-            let _ = tx.send(());
-        });
+        let gate = Arc::new(
+            super::gate::Gate::new(
+                Arc::clone(&feed.core),
+                feed.producer.clone(),
+                attempt::test_lister(&unreachable_config("")),
+                Duration::from_secs(3600),
+            )
+            .with_step(Duration::from_secs(3600)),
+        );
+        let pass = gate.start_pass();
         let mut returned = false;
         spate_test::wait_until(HANG, "the pass begins a step wait or returns", || {
-            returned = rx.try_recv().is_ok();
+            returned = pass.returned_within(Duration::ZERO);
             returned || feed.core.lock().step_waits >= 1
         });
         assert!(
@@ -2155,7 +2218,7 @@ fn a_gate_pass_with_nothing_to_take_waits_a_step() {
         );
         super::stop(&feed.core);
         assert!(
-            rx.recv_timeout(HANG).is_ok(),
+            pass.returned_within(HANG),
             "the stop did not end the wait (stopping: {stopping})"
         );
     }
@@ -2222,7 +2285,7 @@ mod cluster {
     use super::super::attempt::{self, Follower};
     use super::super::config::Trusted;
     use super::super::consumer::{self, COMMIT_INTERVAL, Driver, POLL_BATCH, Wait, tpl_of};
-    use super::super::gate::Gate;
+    use super::super::gate::{Gate, PassThread, REQUEST_OUT_OF_REACH};
     use super::super::inflight::Tp;
     use super::super::refetch::{JOB_UNITS, Refetch};
     use super::super::startup::{CONNECT_BOUND, Scope};
@@ -2240,7 +2303,7 @@ mod cluster {
     use rdkafka::types::{RDKafkaApiKey, RDKafkaRespErr};
     use rdkafka::{Offset, TopicPartitionList};
     use spate_core::clock::SyncClock;
-    use spate_core::clock::TestClock;
+    use spate_core::clock::{SystemClock, TestClock};
     use spate_core::config::FeedSection;
     use spate_core::feed::{Feed, FeedErrorKind, Unit};
     use spate_core::task::{ThreadHandle, spawn_thread};
@@ -2441,25 +2504,23 @@ mod cluster {
     /// has ended.
     fn pass_advancing(
         core: &Core,
-        gate: &Gate,
+        gate: &Arc<Gate>,
         capture: &spate_test::LogCapture,
         clock: &TestClock,
         by: Duration,
         at: impl Fn() -> bool,
     ) {
-        std::thread::scope(|scope| {
-            let pass = scope.spawn(|| capture.during(tracing::Level::WARN, || gate.pass()));
-            let _stop = StopOnPanic(core);
-            wait_until(HANG, "the pass reaches the advance", || {
-                at() || pass.is_finished()
-            });
-            clock.advance(by);
-            join_pass(core, pass);
+        let pass = capture.during(tracing::Level::WARN, || gate.start_pass());
+        let _stop = StopOnPanic(core);
+        wait_until(HANG, "the pass reaches the advance", || {
+            at() || pass.returned_within(Duration::ZERO)
         });
+        clock.advance(by);
+        join_pass(core, pass);
     }
 
     /// Stops the feed when dropped during a panic, so a pass that a failed
-    /// wait left running ends, and its scope can join it.
+    /// wait left running ends unless a read holds it.
     struct StopOnPanic<'a>(&'a Core);
 
     impl Drop for StopOnPanic<'_> {
@@ -2472,17 +2533,77 @@ mod cluster {
 
     /// Join a pass on `core`, failing the test when it has not returned
     /// within `HANG`.
-    fn join_pass(core: &Core, pass: std::thread::ScopedJoinHandle<'_, ()>) {
+    fn join_pass(core: &Core, pass: PassThread) {
         let _stop = StopOnPanic(core);
-        wait_until(HANG, "the pass returns", || pass.is_finished());
-        pass.join().expect("the pass returns");
+        pass.join("the pass returns");
+    }
+
+    /// Holds a value the test drops itself, and leaves it undropped when
+    /// dropped during a panic: its threads may sit in a watermark read that
+    /// a failed wait gave up on, and its drop would join them.
+    struct ForgetOnPanic<T>(Option<T>);
+
+    impl<T> ForgetOnPanic<T> {
+        fn new(value: T) -> Self {
+            ForgetOnPanic(Some(value))
+        }
+
+        fn into_inner(mut self) -> T {
+            self.0.take().expect("a value not yet taken")
+        }
+    }
+
+    impl<T> std::ops::Deref for ForgetOnPanic<T> {
+        type Target = T;
+
+        fn deref(&self) -> &T {
+            self.0.as_ref().expect("a value not yet taken")
+        }
+    }
+
+    impl<T> Drop for ForgetOnPanic<T> {
+        fn drop(&mut self) {
+            if std::thread::panicking()
+                && let Some(value) = self.0.take()
+            {
+                std::mem::forget(value);
+            }
+        }
+    }
+
+    /// Pins that [`ForgetOnPanic`] leaves its value undropped while a panic
+    /// unwinds: the value is a thread blocked until the test lets it go, so
+    /// a drop that joined it would hold the unwind.
+    #[test]
+    fn a_value_held_against_a_panic_is_not_dropped_while_unwinding() {
+        let (release, held) = mpsc::channel::<()>();
+        let thread = spawn_thread("spate-kafka-held", move || {
+            let _ = held.recv();
+        })
+        .unwrap();
+        let unwound = returns_within(HANG, move || {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+                let _held = ForgetOnPanic::new(thread);
+                panic!("a failed wait");
+            }));
+        });
+        drop(release);
+        assert!(unwound, "the unwind joined the held thread");
+    }
+
+    /// Pins that [`ForgetOnPanic`] drops its value when no panic unwinds.
+    #[test]
+    fn a_value_held_against_a_panic_is_dropped_otherwise() {
+        let shared = Arc::new(());
+        drop(ForgetOnPanic::new(Arc::clone(&shared)));
+        assert_eq!(Arc::strong_count(&shared), 1, "the value was not dropped");
     }
 
     /// The feed's follower and gate, each on its own thread as `connect`
     /// starts them. Stopped and joined by [`Admission::stop`], or on drop.
     pub(super) struct Admission {
         core: Arc<Core>,
-        threads: Vec<ThreadHandle<()>>,
+        threads: Vec<(&'static str, ThreadHandle<()>)>,
     }
 
     /// Start the follower and the gate, the gate at `step`, beside a
@@ -2508,7 +2629,7 @@ mod cluster {
         .unwrap();
         Admission {
             core: Arc::clone(core),
-            threads: vec![follower, gate],
+            threads: vec![("follower", follower), ("gate", gate)],
         }
     }
 
@@ -2518,17 +2639,33 @@ mod cluster {
             self.join();
         }
 
+        /// Join each thread within `HANG`, failing the test naming one that
+        /// has not ended. A thread still in a watermark read is left
+        /// running.
         fn join(&mut self) {
             super::super::stop(&self.core);
-            for thread in self.threads.drain(..) {
-                thread.join().expect("the thread ends");
+            let deadline = std::time::Instant::now() + HANG;
+            let mut running = Vec::new();
+            for (name, thread) in self.threads.drain(..) {
+                match thread.join_by(deadline, &SystemClock) {
+                    Some(ended) => ended.expect("the thread ends"),
+                    None => running.push(name),
+                }
             }
+            assert!(running.is_empty(), "the {running:?} threads did not end");
         }
     }
 
     impl Drop for Admission {
         fn drop(&mut self) {
-            if !self.threads.is_empty() {
+            if std::thread::panicking() {
+                // Unwinding from a failed wait: a thread held in a read
+                // would hold the test to nextest's kill, so none is joined.
+                super::super::stop(&self.core);
+                for (_, thread) in self.threads.drain(..) {
+                    drop(thread.join_by(std::time::Instant::now(), &SystemClock));
+                }
+            } else if !self.threads.is_empty() {
                 self.join();
             }
         }
@@ -3334,7 +3471,7 @@ mod cluster {
         .with_step(Duration::from_secs(3600))
         .spawn()
         .unwrap();
-        let feed = KafkaFeed {
+        let feed = ForgetOnPanic::new(KafkaFeed {
             core,
             producer,
             thread: Some(spawn_thread("spate-kafka-feed", move || consumer::run(d)).unwrap()),
@@ -3342,7 +3479,7 @@ mod cluster {
             follower: Some(follower),
             refetch: None,
             depth: None,
-        };
+        });
         wait_until(HANG, "the consumer owns its partitions", || {
             owned(&feed) == 1
         });
@@ -3356,7 +3493,9 @@ mod cluster {
             .unwrap();
         units.flush(Duration::from_secs(30)).unwrap();
         wait_until(HANG, "the unit is buffered", || buffered(&feed) == 1);
-        assert_returns(cluster, HANG, "dropping the feed", move || drop(feed));
+        assert_returns(cluster, HANG, "dropping the feed", move || {
+            drop(feed.into_inner());
+        });
     }
 
     /// Pins that a gate pass whose follower does not catch up ends once the
@@ -3403,23 +3542,24 @@ mod cluster {
         // broker, which would end the pass before the timeout.
         meet_a_broker(producer.client());
         let bound = Duration::from_secs(3600);
-        let gate = Gate::new(
-            Arc::clone(&core),
-            Producer::clone(&producer),
-            attempt::test_lister(&config),
-            bound,
-        )
-        .with_step(STEP);
-        let (ended, end) = mpsc::channel();
-        std::thread::spawn(move || {
-            gate.pass();
-            let _ = ended.send(());
-        });
+        let gate = Arc::new(
+            Gate::new(
+                Arc::clone(&core),
+                Producer::clone(&producer),
+                attempt::test_lister(&config),
+                bound,
+            )
+            .with_step(STEP),
+        );
+        let pass = gate.start_pass();
         let waits = || attempt::lock(&core.ledger).gate_waits;
         // A wait counted after an advance follows a bound check that read
         // the advanced clock only once the next wait is counted too.
         wait_until(HANG, "the gate waits twice", || waits() >= 2);
-        assert!(end.try_recv().is_err(), "the pass ended on a frozen clock");
+        assert!(
+            !pass.returned_within(Duration::ZERO),
+            "the pass ended on a frozen clock"
+        );
         let sample = {
             let ledger = attempt::lock(&core.ledger);
             clock.advance(bound - Duration::from_nanos(1));
@@ -3428,9 +3568,12 @@ mod cluster {
         wait_until(HANG, "the gate checks the advanced clock", || {
             waits() >= sample + 2
         });
-        assert!(end.try_recv().is_err(), "the pass ended before its bound");
+        assert!(
+            !pass.returned_within(Duration::ZERO),
+            "the pass ended before its bound"
+        );
         clock.advance(Duration::from_nanos(1));
-        let ended = end.recv_timeout(HANG).is_ok();
+        let ended = pass.returned_within(HANG);
         if !ended {
             std::mem::forget(cluster);
         }
@@ -3468,14 +3611,16 @@ mod cluster {
         // A new producer's first watermark read can fail before it has met a
         // broker, which is retryable and would end the pass without a latch.
         meet_a_broker(producer.client());
-        let gate = Gate::new(
-            Arc::clone(&core),
-            producer,
-            attempt::test_lister(&config),
-            Duration::from_secs(3600),
-        )
-        .with_step(STEP * 100);
-        gate.pass();
+        let gate = Arc::new(
+            Gate::new(
+                Arc::clone(&core),
+                producer,
+                attempt::test_lister(&config),
+                Duration::from_secs(3600),
+            )
+            .with_step(STEP * 100),
+        );
+        gate.run_pass();
         let latched = core
             .lock()
             .signal
@@ -3530,14 +3675,16 @@ mod cluster {
         let mut errors = vec![RDKafkaRespErr::RD_KAFKA_RESP_ERR_NO_ERROR; 2];
         errors.extend([RDKafkaRespErr::RD_KAFKA_RESP_ERR_TOPIC_AUTHORIZATION_FAILED; 50]);
         cluster.request_errors(RDKafkaApiKey::ListOffsets, &errors);
-        let gate = Gate::new(
-            Arc::clone(&core),
-            producer,
-            attempt::test_lister(&config),
-            Duration::from_secs(3600),
-        )
-        .with_step(STEP * 100);
-        gate.pass();
+        let gate = Arc::new(
+            Gate::new(
+                Arc::clone(&core),
+                producer,
+                attempt::test_lister(&config),
+                Duration::from_secs(3600),
+            )
+            .with_step(STEP * 100),
+        );
+        gate.run_pass();
         let st = core.lock();
         let reason = &st.signal.latched().expect("the feed stopped").reason();
         assert!(reason.contains("partition 1"), "{reason}");
@@ -3570,16 +3717,23 @@ mod cluster {
         });
         core.lock().tracker.assign([super::tp(0)]);
         gate_units(&core, &[on0, on1]);
-        let gate = Gate::new(
-            Arc::clone(&core),
-            producer,
-            attempt::test_lister(&config),
-            Duration::from_secs(3600),
-        )
-        .with_step(Duration::from_millis(500));
+        let gate = Arc::new(
+            Gate::new(
+                Arc::clone(&core),
+                producer,
+                attempt::test_lister(&config),
+                Duration::from_secs(3600),
+            )
+            .with_step(Duration::from_millis(500))
+            // A read that times out puts its unit back, and the next pass reads
+            // again: nothing parks with two units at the gate.
+            .with_request_bound(Duration::from_millis(500)),
+        );
+        // The read of partition 0 waits out its bound on this reply.
+        cluster.hold_next_reply(1, RDKafkaApiKey::ListOffsets, 2 * HANG);
         // Each wait runs a pass, as the gate thread would.
         wait_until(HANG, "the unit on partition 0 is buffered", || {
-            gate.pass();
+            gate.run_pass();
             core.lock().ready.len() == 1
         });
         let st = core.lock();
@@ -3859,15 +4013,22 @@ mod cluster {
 
     /// A gate over `core` whose attempt partition 1 has no leader, so every
     /// read of it fails, with its pass bound at `bound`.
-    fn gate_over(cluster: &MockKafka, config: &Trusted, core: &Arc<Core>, bound: Duration) -> Gate {
+    fn gate_over(
+        cluster: &MockKafka,
+        config: &Trusted,
+        core: &Arc<Core>,
+        bound: Duration,
+    ) -> Arc<Gate> {
         cluster.partition_leader(ATTEMPTS, 1, None).unwrap();
-        Gate::new(
-            Arc::clone(core),
-            feed_producer(config, core),
-            attempt::test_lister(config),
-            bound,
+        Arc::new(
+            Gate::new(
+                Arc::clone(core),
+                feed_producer(config, core),
+                attempt::test_lister(config),
+                bound,
+            )
+            .with_step(Duration::from_millis(100)),
         )
-        .with_step(Duration::from_millis(100))
     }
 
     /// The config, and a core on `clock` owning work partition 0, for a
@@ -3892,13 +4053,13 @@ mod cluster {
         let gate = gate_over(&cluster, &config, &core, Duration::from_secs(3600));
         let offsets = offsets_on(&core, 1, READY_CAPACITY);
         gate_units(&core, &offsets[..READY_CAPACITY - 1]);
-        gate.pass();
+        gate.run_pass();
         {
             let st = core.lock();
             assert_eq!((st.gating.len(), st.parked.len()), (READY_CAPACITY - 1, 0));
         }
         gate_units(&core, &offsets[READY_CAPACITY - 1..]);
-        let lines = spate_test::capture_logs(tracing::Level::WARN, || gate.pass());
+        let lines = spate_test::capture_logs(tracing::Level::WARN, || gate.run_pass());
         {
             let st = core.lock();
             assert_eq!((st.gating.len(), st.parked.len()), (0, READY_CAPACITY));
@@ -3932,7 +4093,7 @@ mod cluster {
             st.admitting = 0;
         }
         gate_units(&core, &offsets_on(&core, 1, above_half));
-        gate.pass();
+        gate.run_pass();
         {
             let st = core.lock();
             assert_eq!((st.gating.len(), st.parked.len()), (0, above_half));
@@ -3953,7 +4114,7 @@ mod cluster {
         let core = Arc::new(core);
         let gate = gate_over(&cluster, &config, &core, Duration::ZERO);
         gate_units(&core, &offsets_on(&core, 1, READY_CAPACITY));
-        gate.pass();
+        gate.run_pass();
         let st = core.lock();
         assert_eq!((st.gating.len(), st.parked.len()), (READY_CAPACITY, 0));
     }
@@ -3970,14 +4131,14 @@ mod cluster {
         let gate = gate_over(&cluster, &config, &core, Duration::from_secs(3600));
         let offsets = offsets_on(&core, 1, CAPACITY + READY_CAPACITY);
         gate_units(&core, &offsets[..READY_CAPACITY]);
-        gate.pass();
+        gate.run_pass();
         {
             let st = core.lock();
             assert_eq!(st.parked.len(), CAPACITY);
             assert_eq!(st.gating.len(), READY_CAPACITY - CAPACITY);
         }
         gate_units(&core, &offsets[READY_CAPACITY..]);
-        gate.pass();
+        gate.run_pass();
         let st = core.lock();
         assert_eq!(st.parked.len(), CAPACITY);
         assert_eq!(st.held_for_reader(), READY_CAPACITY);
@@ -3994,12 +4155,12 @@ mod cluster {
         let core = Arc::new(core);
         let gate = gate_over(&cluster, &config, &core, Duration::from_secs(3600));
         gate_units(&core, &offsets_on(&core, 1, READY_CAPACITY));
-        gate.pass();
+        gate.run_pass();
         assert_eq!(core.lock().parked.waiting(), BTreeSet::from([1]));
         gate_units(&core, &[offset_on(&core, 0)]);
         let reads = core.gate_reads.load(Ordering::SeqCst);
         wait_until(HANG, "the unit on partition 0 is buffered", || {
-            gate.pass();
+            gate.run_pass();
             core.lock().ready.len() == 1
         });
         assert!(
@@ -4009,7 +4170,7 @@ mod cluster {
         assert_eq!(core.lock().parked.waiting(), BTreeSet::from([1]));
         cluster.partition_leader(ATTEMPTS, 1, Some(1)).unwrap();
         wait_until(HANG, "the parked units are due", || {
-            gate.pass();
+            gate.run_pass();
             core.lock().parked.waiting().is_empty()
         });
         let st = core.lock();
@@ -4184,13 +4345,13 @@ mod cluster {
         let gate = gate_over(&cluster, &config, &core, Duration::from_secs(3600));
         let offsets = offsets_on(&core, 1, READY_CAPACITY + 2000);
         gate_units(&core, &offsets[..READY_CAPACITY]);
-        gate.pass();
+        gate.run_pass();
         assert_eq!(core.lock().parked.waiting(), BTreeSet::from([1]));
         cluster.partition_leader(ATTEMPTS, 1, Some(1)).unwrap();
         let mut next = offsets[READY_CAPACITY..].iter();
         wait_until(HANG, "the parked units fall due", || {
             gate_units(&core, &[*next.next().expect("offsets left")]);
-            gate.pass();
+            gate.run_pass();
             core.lock().parked.waiting().is_empty()
         });
     }
@@ -4399,14 +4560,19 @@ mod cluster {
         cluster.partition_leader(ATTEMPTS, 1, None).unwrap();
         core.lock().tracker.assign([super::tp(0)]);
         gate_units(&core, &[offset_on(&core, 1)]);
-        let gate = Gate::new(
-            Arc::clone(&core),
-            producer,
-            attempt::test_lister(&config),
-            Duration::from_secs(3600),
-        )
-        .with_step(Duration::from_millis(100));
-        gate.pass();
+        let gate = Arc::new(
+            Gate::new(
+                Arc::clone(&core),
+                producer,
+                attempt::test_lister(&config),
+                Duration::from_secs(3600),
+            )
+            .with_step(Duration::from_millis(100))
+            // A read that times out puts its unit back, and the next pass reads
+            // again: nothing parks with one unit at the gate.
+            .with_request_bound(Duration::from_millis(100)),
+        );
+        gate.run_pass();
         {
             let st = core.lock();
             assert_eq!(st.gating.len(), 1, "the unit left the gate");
@@ -4414,7 +4580,7 @@ mod cluster {
         }
         cluster.partition_leader(ATTEMPTS, 1, Some(1)).unwrap();
         wait_until(HANG, "the unit is buffered once the leader returns", || {
-            gate.pass();
+            gate.run_pass();
             core.lock().ready.len() == 1
         });
     }
@@ -4435,21 +4601,23 @@ mod cluster {
         let producer = feed_producer(&config, &core);
         core.lock().tracker.assign([super::tp(0)]);
         gate_units(&core, &[offset_on(&core, 0)]);
-        let gate = Gate::new(
-            Arc::clone(&core),
-            producer,
-            attempt::test_lister(&config),
-            Duration::from_secs(3600),
-        )
-        .with_step(Duration::from_millis(100));
+        let gate = Arc::new(
+            Gate::new(
+                Arc::clone(&core),
+                producer,
+                attempt::test_lister(&config),
+                Duration::from_secs(3600),
+            )
+            .with_step(Duration::from_millis(100)),
+        );
         wait_until(HANG, "the unit on partition 0 is buffered", || {
-            gate.pass();
+            gate.run_pass();
             core.lock().ready.len() == 1
         });
         let refreshed = core.gate_refreshes.load(Ordering::SeqCst);
         gate_units(&core, &[offset_on(&core, 1)]);
         wait_until(HANG, "the unit on partition 1 is buffered", || {
-            gate.pass();
+            gate.run_pass();
             core.lock().ready.len() == 2
         });
         assert_eq!(core.gate_refreshes.load(Ordering::SeqCst), refreshed);
@@ -4471,16 +4639,20 @@ mod cluster {
         cluster.partition_leader(ATTEMPTS, 1, None).unwrap();
         core.lock().tracker.assign([super::tp(0)]);
         gate_units(&core, &[offset_on(&core, 1)]);
-        let gate = Gate::new(
-            Arc::clone(&core),
-            producer,
-            attempt::test_lister(&config),
-            Duration::from_secs(3600),
-        )
-        .with_step(STEP);
+        let gate = Arc::new(
+            Gate::new(
+                Arc::clone(&core),
+                producer,
+                attempt::test_lister(&config),
+                Duration::from_secs(3600),
+            )
+            .with_step(STEP)
+            // The read of the leaderless partition fails either way.
+            .with_request_bound(STEP),
+        );
         // The first pass caches the leaderless partition, so the second
         // pass's read fails from the cache and sends only the refresh.
-        gate.pass();
+        gate.run_pass();
         assert_eq!(core.lock().gating.len(), 1, "the unit left the gate");
         // librdkafka re-queries a leaderless partition of a topic the lister
         // knows on its own, so that query can take a hold before the refresh.
@@ -4488,7 +4660,7 @@ mod cluster {
             cluster.hold_next_reply(1, RDKafkaApiKey::Metadata, 2 * HANG);
         }
         assert!(
-            returns_within(HANG, move || gate.pass()),
+            gate.start_pass().returned_within(HANG),
             "a refresh with no answer held the pass past its step"
         );
         // librdkafka ends the refresh at its timeout, the step, so at most
@@ -4524,15 +4696,17 @@ mod cluster {
             .unwrap();
         core.lock().tracker.assign([super::tp(0)]);
         gate_units(&core, &[offset]);
-        let gate = Gate::new(
-            Arc::clone(&core),
-            Producer::clone(&producer),
-            attempt::test_lister(&config),
-            Duration::from_secs(3600),
-        )
-        .with_step(Duration::from_secs(3600));
+        let gate = Arc::new(
+            Gate::new(
+                Arc::clone(&core),
+                Producer::clone(&producer),
+                attempt::test_lister(&config),
+                Duration::from_secs(3600),
+            )
+            .with_step(Duration::from_secs(3600)),
+        );
         assert!(
-            returns_within(HANG, move || gate.pass()),
+            gate.start_pass().returned_within(HANG),
             "a pass that read every watermark waited a step"
         );
         wait_until(HANG, "the unit is buffered", || {
@@ -4582,13 +4756,15 @@ mod cluster {
         }
         meet_a_broker(producer.client());
         let bound = Duration::from_secs(3600);
-        let gate = Gate::new(
-            Arc::clone(&core),
-            Producer::clone(&producer),
-            attempt::test_lister(&config),
-            bound,
-        )
-        .with_step(STEP);
+        let gate = Arc::new(
+            Gate::new(
+                Arc::clone(&core),
+                Producer::clone(&producer),
+                attempt::test_lister(&config),
+                bound,
+            )
+            .with_step(STEP),
+        );
         let capture = spate_test::LogCapture::new();
         // librdkafka serves the refusal as the read's error when its reply
         // is served alone; only a pass that waits for the follower took the
@@ -4639,14 +4815,16 @@ mod cluster {
         let mut errors = vec![RDKafkaRespErr::RD_KAFKA_RESP_ERR_NO_ERROR; 2];
         errors.extend([RDKafkaRespErr::RD_KAFKA_RESP_ERR_TOPIC_AUTHORIZATION_FAILED; 50]);
         cluster.request_errors(RDKafkaApiKey::ListOffsets, &errors);
-        let gate = Gate::new(
-            Arc::clone(&core),
-            producer,
-            attempt::test_lister(&config),
-            Duration::from_secs(3600),
-        )
-        .with_step(STEP * 100);
-        gate.pass();
+        let gate = Arc::new(
+            Gate::new(
+                Arc::clone(&core),
+                producer,
+                attempt::test_lister(&config),
+                Duration::from_secs(3600),
+            )
+            .with_step(STEP * 100),
+        );
+        gate.run_pass();
         let st = core.lock();
         let reason = &st.signal.latched().expect("the feed stopped").reason();
         assert!(
@@ -4736,14 +4914,16 @@ mod cluster {
             .unwrap();
         let capture = spate_test::LogCapture::new();
         let bound = Duration::from_secs(3600);
-        let gate = Gate::new(
-            Arc::clone(&core),
-            producer,
-            attempt::test_lister(&config),
-            bound,
-        )
-        .with_step(Duration::from_secs(1))
-        .with_request_bound(Duration::from_secs(1));
+        let gate = Arc::new(
+            Gate::new(
+                Arc::clone(&core),
+                producer,
+                attempt::test_lister(&config),
+                bound,
+            )
+            .with_step(Duration::from_secs(1))
+            .with_request_bound(Duration::from_secs(1)),
+        );
         // Three requests read empty partition 0; the fourth is partition 1's,
         // which its broker holds past the read's one-second step.
         pass_advancing(&core, &gate, &capture, &clock, bound, || {
@@ -4824,13 +5004,15 @@ mod cluster {
             .unwrap();
         let capture = spate_test::LogCapture::new();
         let bound = Duration::from_secs(3600);
-        let gate = Gate::new(
-            Arc::clone(&core),
-            producer,
-            attempt::test_lister(&config),
-            bound,
-        )
-        .with_step(Duration::from_secs(1));
+        let gate = Arc::new(
+            Gate::new(
+                Arc::clone(&core),
+                producer,
+                attempt::test_lister(&config),
+                bound,
+            )
+            .with_step(Duration::from_secs(1)),
+        );
         // Advanced while the round trip holds the watermark read.
         pass_advancing(&core, &gate, &capture, &clock, bound, || {
             core.gate_reads.load(Ordering::SeqCst) == 1
@@ -4865,32 +5047,27 @@ mod cluster {
         });
         core.lock().tracker.assign([super::tp(0)]);
         gate_units(&core, &[offset]);
-        let gate = Gate::new(
-            Arc::clone(&core),
-            producer,
-            attempt::test_lister(&config),
-            Duration::from_secs(3600),
-        )
-        .with_step(Duration::from_secs(3600));
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            gate.pass();
-            let _ = tx.send(());
-        });
+        let gate = Arc::new(
+            Gate::new(
+                Arc::clone(&core),
+                producer,
+                attempt::test_lister(&config),
+                Duration::from_secs(3600),
+            )
+            .with_step(Duration::from_secs(3600)),
+        );
+        let pass = gate.start_pass();
         // The unit was at the gate before the pass began, so the pass's
         // first step wait is the one after putting it back.
         let mut returned = false;
         wait_until(HANG, "the pass waits after putting the unit back", || {
-            returned = rx.try_recv().is_ok();
+            returned = pass.returned_within(Duration::ZERO);
             let st = core.lock();
             returned || (st.gating.len() == 1 && st.admitting == 0 && st.step_waits >= 1)
         });
         assert!(!returned, "the pass returned without waiting");
         super::super::stop(&core);
-        assert!(
-            rx.recv_timeout(HANG).is_ok(),
-            "the stop did not end the wait"
-        );
+        assert!(pass.returned_within(HANG), "the stop did not end the wait");
     }
 
     /// Pins that the follower wakes a gate waiting for it to catch up: the
@@ -4921,15 +5098,17 @@ mod cluster {
         let config = Trusted::from_section(&section(&brokers, &group)).unwrap();
         let core = Arc::new(Core::new(&config, TWO, SyncClock::system()));
         let producer: Producer = feed_producer(&config, &core);
-        let gate = Gate::new(
-            Arc::clone(&core),
-            Producer::clone(&producer),
-            attempt::test_lister(&config),
-            config.delivery_timeout,
-        )
-        .with_step(Duration::from_secs(3600))
-        .spawn()
-        .unwrap();
+        let gate = ForgetOnPanic::new(
+            Gate::new(
+                Arc::clone(&core),
+                Producer::clone(&producer),
+                attempt::test_lister(&config),
+                config.delivery_timeout,
+            )
+            .with_step(Duration::from_secs(3600))
+            .spawn()
+            .unwrap(),
+        );
         let _stop = super::StopOnDrop(Arc::clone(&core));
         {
             let mut st = core.lock();
@@ -4949,18 +5128,20 @@ mod cluster {
             .unwrap()
             .spawn()
             .unwrap();
-        let feed = KafkaFeed {
+        let feed = ForgetOnPanic::new(KafkaFeed {
             core: Arc::clone(&core),
             producer,
             thread: None,
-            gate: Some(gate),
+            gate: Some(gate.into_inner()),
             follower: Some(follower),
             refetch: None,
             depth: None,
-        };
+        });
         wait_until(HANG, "the unit is buffered", || buffered(&feed) == 1);
         assert_eq!(core.lock().ready[0].deliveries, 1);
-        assert_returns(cluster, HANG, "dropping the feed", move || drop(feed));
+        assert_returns(cluster, HANG, "dropping the feed", move || {
+            drop(feed.into_inner());
+        });
     }
 
     /// Pins that dropping a feed returns while its gate waits for the
@@ -4993,15 +5174,17 @@ mod cluster {
         let config = Trusted::from_section(&section(&brokers, &group)).unwrap();
         let core = Arc::new(Core::new(&config, TWO, SyncClock::system()));
         let producer: Producer = feed_producer(&config, &core);
-        let gate = Gate::new(
-            Arc::clone(&core),
-            Producer::clone(&producer),
-            attempt::test_lister(&config),
-            config.delivery_timeout,
-        )
-        .with_step(Duration::from_secs(3600))
-        .spawn()
-        .unwrap();
+        let gate = ForgetOnPanic::new(
+            Gate::new(
+                Arc::clone(&core),
+                Producer::clone(&producer),
+                attempt::test_lister(&config),
+                config.delivery_timeout,
+            )
+            .with_step(Duration::from_secs(3600))
+            .spawn()
+            .unwrap(),
+        );
         let _stop = super::StopOnDrop(Arc::clone(&core));
         {
             let mut st = core.lock();
@@ -5023,7 +5206,7 @@ mod cluster {
             core,
             producer,
             thread: None,
-            gate: Some(gate),
+            gate: Some(gate.into_inner()),
             follower: None,
             refetch: None,
             depth: None,
@@ -6408,19 +6591,21 @@ mod cluster {
         cluster
             .broker_round_trip_time(1, Duration::from_millis(500))
             .unwrap();
-        let gate = Gate::new(
-            Arc::clone(&core),
-            producer.clone(),
-            attempt::test_lister(&config),
-            config.delivery_timeout,
-        )
-        .with_step(Duration::from_secs(5));
-        let pass = std::thread::spawn(move || gate.pass());
+        let gate = Arc::new(
+            Gate::new(
+                Arc::clone(&core),
+                producer.clone(),
+                attempt::test_lister(&config),
+                config.delivery_timeout,
+            )
+            .with_step(Duration::from_secs(5)),
+        );
+        let pass = gate.start_pass();
         wait_until(HANG, "the pass takes the unit and begins a read", || {
             core.gate_reads.load(Ordering::SeqCst) > 0
         });
         feed.stop_receiving();
-        pass.join().unwrap();
+        pass.join("the pass returns");
         cluster.broker_round_trip_time(1, Duration::ZERO).unwrap();
         let st = core.lock();
         assert_eq!(st.gating.len(), 1, "the unit left the gate");
@@ -7395,7 +7580,7 @@ mod cluster {
         cluster: MockKafka,
         core: Arc<Core>,
         clock: Arc<FenceClock>,
-        gate: Gate,
+        gate: Arc<Gate>,
     }
 
     /// A frozen clock that moves when the test advances it, or once just
@@ -7428,7 +7613,7 @@ mod cluster {
     }
 
     fn fencing(stalled: &[i32]) -> Fencing {
-        fencing_with(stalled, HANG, STEP)
+        fencing_with(stalled, REQUEST_OUT_OF_REACH, STEP)
     }
 
     /// [`fencing`] with `request` as the bound on each watermark request and
@@ -7480,14 +7665,16 @@ mod cluster {
             }
         }
         meet_a_broker(producer.client());
-        let gate = Gate::new(
-            Arc::clone(&core),
-            producer,
-            attempt::test_lister(&config),
-            PASS_BOUND,
-        )
-        .with_step(step)
-        .with_request_bound(request);
+        let gate = Arc::new(
+            Gate::new(
+                Arc::clone(&core),
+                producer,
+                attempt::test_lister(&config),
+                PASS_BOUND,
+            )
+            .with_step(step)
+            .with_request_bound(request),
+        );
         Fencing {
             cluster,
             core,
@@ -7599,12 +7786,11 @@ mod cluster {
         /// logged.
         fn pass_warning(&self) -> String {
             let capture = spate_test::LogCapture::new();
-            std::thread::scope(|scope| {
+            {
                 let _stop = StopOnPanic(&self.core);
-                let pass =
-                    scope.spawn(|| capture.during(tracing::Level::WARN, || self.gate.pass()));
+                let pass = capture.during(tracing::Level::WARN, || self.gate.start_pass());
                 join_pass(&self.core, pass);
-            });
+            }
             self.settle();
             capture.lines().join("\n")
         }
@@ -7612,13 +7798,11 @@ mod cluster {
         /// Run a pass that reaches its bound waiting for the follower, so
         /// each partition it is behind on starts to lag.
         fn start_lag(&self) {
-            std::thread::scope(|scope| {
-                let _stop = StopOnPanic(&self.core);
-                let pass = scope.spawn(|| self.gate.pass());
-                self.waits(1);
-                self.clock.advance(PASS_BOUND);
-                join_pass(&self.core, pass);
-            });
+            let _stop = StopOnPanic(&self.core);
+            let pass = self.gate.start_pass();
+            self.waits(1);
+            self.clock.advance(PASS_BOUND);
+            join_pass(&self.core, pass);
         }
 
         /// The work offsets of the units back at the gate, in order.
@@ -7648,17 +7832,17 @@ mod cluster {
     #[test]
     fn a_gate_fences_an_attempt_partition_its_follower_stopped_below() {
         let rig = fencing(&[0]);
-        std::thread::scope(|scope| {
-            // Ends the pass if an assertion fails, so the scope can join it.
+        {
+            // Ends the pass if an assertion fails, unless a read holds it.
             let _stop = StopOnPanic(&rig.core);
-            let pass = scope.spawn(|| rig.gate.pass());
+            let pass = rig.gate.start_pass();
             rig.waits(3);
             assert_eq!(rig.fences(0), Vec::<i64>::new(), "a fence before the step");
             rig.advance(STEP);
             assert_eq!(rig.fences(0), vec![2]);
             rig.read(0, 2, attempt::FENCE_KEY.as_bytes());
             join_pass(&rig.core, pass);
-        });
+        }
         wait_until(HANG, "the unit is admitted", || {
             rig.core.lock().ready.len() == 1
         });
@@ -7669,10 +7853,10 @@ mod cluster {
     #[test]
     fn a_gate_pass_fences_each_stalled_partition_once() {
         let rig = fencing(&[0, 1]);
-        std::thread::scope(|scope| {
-            // Ends the pass if an assertion fails, so the scope can join it.
+        {
+            // Ends the pass if an assertion fails, unless a read holds it.
             let _stop = StopOnPanic(&rig.core);
-            let pass = scope.spawn(|| rig.gate.pass());
+            let pass = rig.gate.start_pass();
             rig.waits(1);
             for _ in 0..3 {
                 rig.advance(STEP);
@@ -7680,7 +7864,7 @@ mod cluster {
             assert_eq!((rig.fences(0), rig.fences(1)), (vec![2], vec![2]));
             rig.clock.advance(PASS_BOUND);
             join_pass(&rig.core, pass);
-        });
+        }
         assert_eq!(
             rig.core.lock().gating.len(),
             2,
@@ -7697,10 +7881,10 @@ mod cluster {
         let rig = fencing(&[0, 1]);
         rig.read(1, 0, b"other");
         rig.read(1, 1, b"other");
-        std::thread::scope(|scope| {
-            // Ends the pass if an assertion fails, so the scope can join it.
+        {
+            // Ends the pass if an assertion fails, unless a read holds it.
             let _stop = StopOnPanic(&rig.core);
-            let pass = scope.spawn(|| rig.gate.pass());
+            let pass = rig.gate.start_pass();
             rig.waits(1);
             rig.advance(STEP / 2);
             rig.read(0, 0, b"other");
@@ -7709,7 +7893,7 @@ mod cluster {
             assert_eq!((rig.fences(0), rig.fences(1)), (vec![], vec![]));
             rig.read(0, 1, b"other");
             join_pass(&rig.core, pass);
-        });
+        }
         wait_until(HANG, "both units are admitted", || {
             rig.core.lock().ready.len() == 2
         });
@@ -7736,17 +7920,17 @@ mod cluster {
             }
             let capture = spate_test::LogCapture::new();
             let rested = rig.core.lock().step_waits;
-            std::thread::scope(|scope| {
-                // Ends the pass if an assertion fails, so the scope can join it.
+            {
+                // Ends the pass if an assertion fails, unless a read holds it.
                 let _stop = StopOnPanic(&rig.core);
-                let pass = scope.spawn(|| capture.during(tracing::Level::WARN, || rig.gate.pass()));
+                let pass = capture.during(tracing::Level::WARN, || rig.gate.start_pass());
                 rig.waits(1);
                 if mid_pass {
                     read_caught();
                 }
                 rig.clock.advance(PASS_BOUND);
                 join_pass(&rig.core, pass);
-            });
+            }
             let case = format!("lagging on {lagging}, caught up mid-pass: {mid_pass}");
             let back: Vec<i32> = rig
                 .core
@@ -7786,11 +7970,11 @@ mod cluster {
     /// Regression for #2626.
     #[test]
     fn a_pass_woken_at_its_bound_writes_no_fence() {
-        let rig = fencing_with(&[0], HANG, PASS_BOUND);
-        std::thread::scope(|scope| {
-            // Ends the pass if an assertion fails, so the scope can join it.
+        let rig = fencing_with(&[0], REQUEST_OUT_OF_REACH, PASS_BOUND);
+        {
+            // Ends the pass if an assertion fails, unless a read holds it.
             let _stop = StopOnPanic(&rig.core);
-            let pass = scope.spawn(|| rig.gate.pass());
+            let pass = rig.gate.start_pass();
             rig.waits(1);
             let rested = rig.core.lock().step_waits;
             rig.clock.advance_after_next_read(PASS_BOUND);
@@ -7800,7 +7984,7 @@ mod cluster {
             });
             rig.core.gate_wake.notify_all();
             join_pass(&rig.core, pass);
-        });
+        }
         rig.settle();
         assert_eq!(rig.fences(0), Vec::<i64>::new());
         assert_eq!(rig.gate.lagging(), vec![0]);
@@ -7895,14 +8079,14 @@ mod cluster {
     fn a_unit_delivered_during_the_lag_pass_waits_for_a_newer_mark() {
         let rig = fencing(&[0]);
         let during = rig.offset(0, 1);
-        std::thread::scope(|scope| {
+        {
             let _stop = StopOnPanic(&rig.core);
-            let pass = scope.spawn(|| rig.gate.pass());
+            let pass = rig.gate.start_pass();
             rig.waits(1);
             gate_units(&rig.core, &[during]);
             rig.clock.advance(PASS_BOUND);
             join_pass(&rig.core, pass);
-        });
+        }
         assert_eq!(rig.gate.lagging(), vec![0]);
         rig.produce(0, 2);
         rig.read(0, 0, b"other");
@@ -7934,15 +8118,16 @@ mod cluster {
         rig.cluster.track_requests();
         rig.cluster
             .hold_next_reply(1, RDKafkaApiKey::ListOffsets, Duration::from_secs(1));
-        std::thread::scope(|scope| {
+        {
             let _stop = StopOnPanic(&rig.core);
-            let pass = scope.spawn(|| rig.pass_now());
+            let pass = rig.gate.start_pass();
             wait_until(HANG, "the move's read is in flight", || {
                 rig.cluster.received(RDKafkaApiKey::ListOffsets) >= 1
             });
             gate_units(&rig.core, &[during]);
             join_pass(&rig.core, pass);
-        });
+            rig.settle();
+        }
         rig.admitted(1);
         assert_eq!(rig.at_gate(), vec![newer, during], "{first} only");
         rig.produce(0, 2);
@@ -7988,14 +8173,14 @@ mod cluster {
     #[test]
     fn a_lag_fences_a_partition_stalled_across_passes() {
         let rig = fencing(&[0]);
-        std::thread::scope(|scope| {
+        {
             let _stop = StopOnPanic(&rig.core);
-            let pass = scope.spawn(|| rig.gate.pass());
+            let pass = rig.gate.start_pass();
             rig.waits(3);
             rig.advance(STEP);
             rig.clock.advance(PASS_BOUND);
             join_pass(&rig.core, pass);
-        });
+        }
         assert_eq!(rig.fences(0), vec![2], "the pass that found the lag");
         rig.pass_now();
         rig.clock.advance(STEP / 2);
@@ -8035,14 +8220,14 @@ mod cluster {
     #[test]
     fn a_chained_mark_fences_a_stalled_follower() {
         let rig = fencing(&[0]);
-        std::thread::scope(|scope| {
+        {
             let _stop = StopOnPanic(&rig.core);
-            let pass = scope.spawn(|| rig.gate.pass());
+            let pass = rig.gate.start_pass();
             rig.waits(3);
             rig.advance(STEP);
             rig.clock.advance(PASS_BOUND);
             join_pass(&rig.core, pass);
-        });
+        }
         rig.pass_now();
         rig.clock.advance(STEP);
         rig.pass_now();
@@ -8210,14 +8395,16 @@ mod cluster {
         core.lock().tracker.assign([super::tp(0)]);
         gate_units(&core, &[offset_on(&core, 0), offset_on(&core, 1)]);
         meet_a_broker(producer.client());
-        let gate = Gate::new(
-            Arc::clone(&core),
-            producer,
-            attempt::test_lister(&config),
-            PASS_BOUND,
-        )
-        .with_step(STEP)
-        .with_request_bound(Duration::from_secs(5));
+        let gate = Arc::new(
+            Gate::new(
+                Arc::clone(&core),
+                producer,
+                attempt::test_lister(&config),
+                PASS_BOUND,
+            )
+            .with_step(STEP)
+            .with_request_bound(Duration::from_secs(5)),
+        );
         // A pass whose read of partition 0 also fails waits for nothing, so
         // passes run until one fails partition 1's read and waits on
         // partition 0 to its bound.
@@ -8228,16 +8415,17 @@ mod cluster {
                 let capture = spate_test::LogCapture::new();
                 let rested = core.lock().step_waits;
                 let refreshed = core.gate_refreshes.load(Ordering::SeqCst);
-                std::thread::scope(|scope| {
-                    let pass = scope.spawn(|| capture.during(tracing::Level::WARN, || gate.pass()));
+                {
+                    let pass = capture.during(tracing::Level::WARN, || gate.start_pass());
                     let begun = attempt::lock(&core.ledger).gate_waits;
                     wait_until(HANG, "the pass waits or ends", || {
-                        attempt::lock(&core.ledger).gate_waits > begun || pass.is_finished()
+                        attempt::lock(&core.ledger).gate_waits > begun
+                            || pass.returned_within(Duration::ZERO)
                     });
                     cluster.track_requests();
                     clock.advance(PASS_BOUND);
                     join_pass(&core, pass);
-                });
+                }
                 let warning = capture.lines().join("\n");
                 assert_eq!(core.lock().gating.len(), 2, "{warning}");
                 assert!(core.lock().ready.is_empty(), "{warning}");
@@ -8265,14 +8453,14 @@ mod cluster {
     #[test]
     fn a_latched_feed_ends_a_pass_waiting_for_the_follower() {
         let rig = fencing(&[0]);
-        std::thread::scope(|scope| {
-            // Ends the pass if an assertion fails, so the scope can join it.
+        {
+            // Ends the pass if an assertion fails, unless a read holds it.
             let _stop = super::StopOnDrop(Arc::clone(&rig.core));
-            let pass = scope.spawn(|| rig.gate.pass());
+            let pass = rig.gate.start_pass();
             rig.waits(1);
             drop(rig.core.latch("a test latch"));
             join_pass(&rig.core, pass);
-        });
+        }
         assert_eq!(rig.core.lock().gating.len(), 1);
     }
 
@@ -8282,10 +8470,10 @@ mod cluster {
     #[test]
     fn a_follower_that_stops_after_moving_gets_a_fence() {
         let rig = fencing(&[0]);
-        std::thread::scope(|scope| {
-            // Ends the pass if an assertion fails, so the scope can join it.
+        {
+            // Ends the pass if an assertion fails, unless a read holds it.
             let _stop = super::StopOnDrop(Arc::clone(&rig.core));
-            let pass = scope.spawn(|| rig.gate.pass());
+            let pass = rig.gate.start_pass();
             rig.waits(1);
             rig.advance(STEP / 2);
             rig.read(0, 0, b"other");
@@ -8296,7 +8484,7 @@ mod cluster {
             assert_eq!(rig.fences(0), vec![2]);
             rig.read(0, 1, b"other");
             join_pass(&rig.core, pass);
-        });
+        }
         wait_until(HANG, "the unit is admitted", || {
             rig.core.lock().ready.len() == 1
         });
@@ -8307,17 +8495,17 @@ mod cluster {
     #[test]
     fn a_stopping_feed_writes_no_fence() {
         let rig = fencing(&[0]);
-        std::thread::scope(|scope| {
-            // Ends the pass if an assertion fails, so the scope can join it.
+        {
+            // Ends the pass if an assertion fails, unless a read holds it.
             let _stop = super::StopOnDrop(Arc::clone(&rig.core));
-            let pass = scope.spawn(|| rig.gate.pass());
+            let pass = rig.gate.start_pass();
             rig.waits(1);
             rig.core.lock().stopping = true;
             rig.advance(STEP);
             assert_eq!(rig.fences(0), Vec::<i64>::new());
             rig.clock.advance(PASS_BOUND);
             join_pass(&rig.core, pass);
-        });
+        }
     }
 
     /// Pins that a close waits for no gate fence: with a fence alone in
@@ -8364,7 +8552,7 @@ mod docker {
 
     use super::super::attempt::{self, Follower};
     use super::super::config::Trusted;
-    use super::super::gate::Gate;
+    use super::super::gate::{Gate, REQUEST_OUT_OF_REACH};
     use super::super::producer::FeedProducerHooks;
     use super::super::refetch::Refetch;
     use super::super::{Core, Gating};
@@ -8501,14 +8689,16 @@ mod docker {
                 }
             }
         }
-        Gate::new(
-            Arc::clone(core),
-            producer,
-            attempt::test_lister(config),
-            Duration::from_secs(10),
+        Arc::new(
+            Gate::new(
+                Arc::clone(core),
+                producer,
+                attempt::test_lister(config),
+                Duration::from_secs(10),
+            )
+            .with_request_bound(REQUEST_OUT_OF_REACH),
         )
-        .with_request_bound(HANG)
-        .pass();
+        .run_pass();
         let st = core.lock();
         assert!(
             st.signal.latched().is_none(),
@@ -8756,9 +8946,11 @@ mod docker {
                 identity: super::identity(&core, 0),
             });
         }
-        Gate::new(Arc::clone(&core), producer, lister, Duration::from_secs(1))
-            .with_step(Duration::from_millis(1))
-            .pass();
+        Arc::new(
+            Gate::new(Arc::clone(&core), producer, lister, Duration::from_secs(1))
+                .with_step(Duration::from_millis(1)),
+        )
+        .run_pass();
         assert_eq!(core.lock().gating.len(), 1, "the gate admitted the unit");
         open.abort_transaction(Duration::from_secs(30)).unwrap();
     }

@@ -41,6 +41,7 @@ connector and never resolves `rdkafka` into its lockfile.
 | Sink | [ClickHouse](https://spate.kainth.dev/docs/user-guide/connectors/sinks/clickhouse) | `clickhouse` | [`spate-clickhouse`](https://crates.io/crates/spate-clickhouse) |
 | Sink | [Kafka](https://spate.kainth.dev/docs/user-guide/connectors/sinks/kafka) | `kafka` | [`spate-kafka`](https://crates.io/crates/spate-kafka) |
 | Format | [Avro](https://spate.kainth.dev/docs/user-guide/connectors/formats/avro) | `avro` | [`spate-avro`](https://crates.io/crates/spate-avro) |
+| Format | [CSV and TSV](https://spate.kainth.dev/docs/user-guide/connectors/formats/csv) | `csv` | [`spate-csv`](https://crates.io/crates/spate-csv) |
 | Format | [JSON](https://spate.kainth.dev/docs/user-guide/connectors/formats/json) | `json` | [`spate-json`](https://crates.io/crates/spate-json) |
 | Feed | [Amazon SQS](https://spate.kainth.dev/docs/user-guide/connectors/feeds/sqs) | `sqs` | [`spate-sqs`](https://crates.io/crates/spate-sqs) |
 | Feed | [Kafka](https://spate.kainth.dev/docs/user-guide/connectors/feeds/kafka) | `kafka` | [`spate-kafka`](https://crates.io/crates/spate-kafka) |

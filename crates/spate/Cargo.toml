@@ -14,6 +14,7 @@ categories.workspace = true
 [dependencies]
 spate-core = { workspace = true }
 spate-avro = { workspace = true, optional = true }
+spate-csv = { workspace = true, optional = true }
 spate-datagen = { workspace = true, optional = true }
 spate-json = { workspace = true, optional = true }
 spate-kafka = { workspace = true, optional = true }
@@ -165,6 +166,11 @@ name = "clickhouse_load"
 required-features = ["datagen-apache-avro", "avro", "clickhouse"]
 
 [[example]]
+name = "csv_document_records"
+required-features = ["csv"]
+test = true
+
+[[example]]
 name = "json_skip_bad_records"
 required-features = ["json"]
 test = true
@@ -189,6 +195,7 @@ required-features = ["s3", "json", "kafka"]
 [features]
 default = []
 avro = ["dep:spate-avro"]
+csv = ["dep:spate-csv"]
 json = ["dep:spate-json"]
 json-float-roundtrip = ["json", "spate-json/float-roundtrip"]
 json-arbitrary-precision = ["json", "spate-json/arbitrary-precision"]

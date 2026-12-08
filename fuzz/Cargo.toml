@@ -25,6 +25,7 @@ spate-avro = { workspace = true }
 # `testing`: `NativeSchema`, `ClickHouseNativeEncoder` and `serialize_row`.
 spate-clickhouse = { workspace = true, features = ["testing"] }
 spate-core = { workspace = true }
+spate-csv = { workspace = true }
 spate-json = { workspace = true }
 spate-object-store = { workspace = true, features = ["s3", "source", "testing"] }
 
@@ -55,6 +56,20 @@ bench = false
 [[bin]]
 name = "clickhouse_rowbinary"
 path = "fuzz_targets/clickhouse_rowbinary.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "csv_deser"
+path = "fuzz_targets/csv_deser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "csv_framing"
+path = "fuzz_targets/csv_framing.rs"
 test = false
 doc = false
 bench = false
@@ -118,6 +133,20 @@ bench = false
 [[bin]]
 name = "s3_split_id"
 path = "fuzz_targets/s3_split_id.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tsv_deser"
+path = "fuzz_targets/tsv_deser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tsv_framing"
+path = "fuzz_targets/tsv_framing.rs"
 test = false
 doc = false
 bench = false

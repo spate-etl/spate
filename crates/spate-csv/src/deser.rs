@@ -1,0 +1,815 @@
+//! The CSV and TSV deserializers.
+//!
+//! Both share [`DecoderCore`]: cut the payload into records and fields, read
+//! a `Document` payload's header, decode each record into the record type,
+//! and emit it with the payload's metadata and a clone of the batch ack. An
+//! empty payload is a tombstone: zero records.
+//!
+//! Backpressure is handled by the chain between payloads, so the decoder
+//! emits every record of a payload and ignores the [`Flow`](spate_core::record::Flow)
+//! each emit returns.
+
+use crate::config::{CsvFraming, Dialect};
+use crate::de::{DeError, RowDe};
+use crate::field::{self, HeaderFault};
+use crate::metrics::{CsvDeserMetrics, REASON_HEADER, REASON_MALFORMED};
+use crate::row::CsvRow;
+use crate::scan::{self, RecordSpan, Span};
+use serde::de::DeserializeOwned;
+use spate_core::checkpoint::AckRef;
+use spate_core::clock::{Clock, SystemClock};
+use spate_core::config::{ConfigError, SectionPath};
+use spate_core::deser::{DeserMetricsCtx, Deserializer, EmitRecord, Owned};
+use spate_core::error::{DeserError, ErrorPolicy};
+use spate_core::framing::FramingContract;
+use spate_core::record::{RawPayload, Record, RecordMeta};
+use spate_core::telemetry::RateLimit;
+use std::fmt;
+use std::marker::PhantomData;
+use std::sync::Arc;
+use std::time::Instant;
+
+/// Rate-limits the per-record skip warning so a run of bad records cannot
+/// flood the logs. A chain built with `with_metrics` counts every drop.
+static SKIP_WARN: RateLimit = RateLimit::hot_path();
+
+/// Log one record dropped under `on_error: skip`, through `limiter`, at
+/// `now`. It names where the record is and why, and holds nothing from it.
+pub(crate) fn warn_skipped(
+    limiter: &RateLimit,
+    now: Instant,
+    component: &str,
+    reason: &str,
+    meta: &RecordMeta,
+    record: usize,
+    error: &dyn fmt::Display,
+) {
+    spate_core::rate_limited_warn!(
+        limiter,
+        at: now,
+        reason,
+        partition = meta.partition.0,
+        offset = meta.offset,
+        record,
+        error = %error,
+        "{component} record skipped by on_error policy"
+    );
+}
+
+/// Turns one record's fields into the record type.
+type Make<P> =
+    fn(&Dialect, &[u8], &[Span], Option<&Arc<[Box<str>]>>, &mut Vec<u8>) -> Result<P, DeError>;
+
+fn make_serde<T: DeserializeOwned>(
+    dialect: &Dialect,
+    buf: &[u8],
+    spans: &[Span],
+    names: Option<&Arc<[Box<str>]>>,
+    scratch: &mut Vec<u8>,
+) -> Result<T, DeError> {
+    T::deserialize(RowDe {
+        dialect,
+        buf,
+        spans,
+        names: names.map(|n| &**n),
+        scratch,
+    })
+}
+
+fn make_row(
+    dialect: &Dialect,
+    buf: &[u8],
+    spans: &[Span],
+    names: Option<&Arc<[Box<str>]>>,
+    scratch: &mut Vec<u8>,
+) -> Result<CsvRow, DeError> {
+    CsvRow::read(dialect, buf, spans, names, scratch)
+}
+
+/// Shared framing, error-policy and scratch state behind both deserializers.
+#[derive(Clone, Debug)]
+pub(crate) struct DecoderCore {
+    dialect: Arc<Dialect>,
+    framing: CsvFraming,
+    metrics: Option<CsvDeserMetrics>,
+    spans: Vec<Span>,
+    records: Vec<RecordSpan>,
+    scratch: Vec<u8>,
+}
+
+impl DecoderCore {
+    pub(crate) fn new(dialect: Arc<Dialect>, framing: CsvFraming) -> DecoderCore {
+        DecoderCore {
+            dialect,
+            framing,
+            metrics: None,
+            spans: Vec::new(),
+            records: Vec::new(),
+            scratch: Vec::new(),
+        }
+    }
+
+    fn attach_metrics(&mut self, cx: DeserMetricsCtx) {
+        self.metrics = cx.meter.as_ref().map(CsvDeserMetrics::new);
+    }
+
+    /// Refuse a `Document` framing under a source that frames one record per
+    /// payload, and a header under a source whose payloads are each one
+    /// record.
+    fn check_source_framing(&self, source: FramingContract) -> Result<(), ConfigError> {
+        let at = SectionPath::deserializer(self.dialect.component);
+        match (source, self.framing) {
+            (FramingContract::PerRecord, CsvFraming::Document) => Err(at.error(
+                "splits each payload as `CsvFraming::Document`, but the source already frames \
+                 one record per payload; build the deserializer with \
+                 `with_framing(CsvFraming::Single)`, or use a source that leaves framing to the \
+                 deserializer",
+            )),
+            (FramingContract::WholePayload, CsvFraming::Single) if self.dialect.header => Err(at
+                .error(
+                    "has `header: true`, but each payload is one record, so every payload would \
+                     be read as a header; frame the stream with the builder's `framer`, or build \
+                     the deserializer with `with_framing(CsvFraming::Document)`",
+                )),
+            _ => Ok(()),
+        }
+    }
+
+    /// Decode `raw` into 0..N records and emit them.
+    fn run<'buf, P>(
+        &mut self,
+        raw: &RawPayload<'buf>,
+        ack: &AckRef,
+        out: &mut dyn EmitRecord<'buf, P>,
+        make: Make<P>,
+    ) -> Result<(), DeserError> {
+        let bytes = raw.bytes;
+        if bytes.is_empty() {
+            return Ok(()); // tombstone
+        }
+        let DecoderCore {
+            dialect,
+            framing,
+            metrics,
+            spans,
+            records,
+            scratch,
+        } = self;
+        spans.clear();
+        records.clear();
+        match framing {
+            CsvFraming::Single => scan::fields(bytes, dialect.syntax, spans, records),
+            CsvFraming::Document => scan::split(bytes, dialect.syntax, spans, records),
+        }
+        // Every record of one payload shares its metadata, and computing it
+        // hashes the whole key.
+        let meta = raw.meta();
+        let mut names = dialect.columns.clone();
+        let mut rows = &records[..];
+        if *framing == CsvFraming::Document && dialect.header {
+            let Some((&head, rest)) = rows.split_first() else {
+                return Ok(());
+            };
+            match field::header(dialect, bytes, head, spans, scratch) {
+                Ok(n) => names = Some(n),
+                Err(fault) => return header_fault(dialect, metrics.as_ref(), &meta, &fault),
+            }
+            rows = rest;
+        }
+        let decode = |r: RecordSpan, scratch: &mut Vec<u8>| -> Result<P, DeError> {
+            if let Some((column, defect)) = r.defect {
+                return Err(DeError::at(column, defect.text()));
+            }
+            make(
+                dialect,
+                bytes,
+                &spans[r.first..r.end],
+                names.as_ref(),
+                scratch,
+            )
+        };
+        match dialect.on_error {
+            ErrorPolicy::Fail => {
+                // All or nothing: decode every record before emitting any, so
+                // a bad record returns the error with nothing emitted. A
+                // prefix emitted before the error would let the chain's Skip
+                // policy commit past the records after it.
+                let mut decoded = Vec::with_capacity(rows.len());
+                for (i, &r) in rows.iter().enumerate() {
+                    let payload = decode(r, scratch)
+                        .map_err(|e| failed(*framing, REASON_MALFORMED, i, &e))?;
+                    decoded.push(payload);
+                }
+                for payload in decoded {
+                    let _ = out.emit(Record {
+                        payload,
+                        meta,
+                        ack: ack.clone(),
+                    });
+                }
+            }
+            _ => {
+                for (i, &r) in rows.iter().enumerate() {
+                    match decode(r, scratch) {
+                        Ok(payload) => {
+                            let _ = out.emit(Record {
+                                payload,
+                                meta,
+                                ack: ack.clone(),
+                            });
+                        }
+                        Err(e) => {
+                            if let Some(m) = metrics {
+                                m.dropped_malformed();
+                            }
+                            warn_skipped(
+                                &SKIP_WARN,
+                                SystemClock.now(),
+                                dialect.component,
+                                REASON_MALFORMED,
+                                &meta,
+                                i,
+                                &e,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The error for a payload failed under `on_error: fail`. A `Document`
+/// payload's error names the record.
+fn failed(framing: CsvFraming, reason: &str, record: usize, e: &dyn fmt::Display) -> DeserError {
+    match framing {
+        CsvFraming::Single => DeserError::malformed(format!("{reason}: {e}")),
+        _ => DeserError::malformed(format!("{reason}: record {record}, {e}")),
+    }
+}
+
+/// A `Document` payload whose header is malformed, not UTF-8 text, or
+/// different from `columns`: counted once and its records dropped under
+/// `on_error: skip`, and the payload failed under `fail`.
+fn header_fault(
+    dialect: &Dialect,
+    metrics: Option<&CsvDeserMetrics>,
+    meta: &RecordMeta,
+    fault: &HeaderFault,
+) -> Result<(), DeserError> {
+    if dialect.on_error == ErrorPolicy::Fail {
+        return Err(DeserError::malformed(format!("{REASON_HEADER}: {fault}")));
+    }
+    if let Some(m) = metrics {
+        m.dropped_header();
+    }
+    warn_skipped(
+        &SKIP_WARN,
+        SystemClock.now(),
+        dialect.component,
+        REASON_HEADER,
+        meta,
+        0,
+        fault,
+    );
+    Ok(())
+}
+
+/// Typed deserializer: decodes each record into your own
+/// `T: serde::de::DeserializeOwned`.
+///
+/// A struct binds by name when the section sets `columns` or a `Document`
+/// payload has a header, and by position otherwise. A one-field target such
+/// as `String` or `Option<u32>` reads a record of one field.
+pub struct CsvSerdeDeserializer<T> {
+    core: DecoderCore,
+    _t: PhantomData<fn() -> T>,
+}
+
+// Manual `Clone`/`Debug` so the record type `T` need not be `Clone`/`Debug`.
+impl<T> Clone for CsvSerdeDeserializer<T> {
+    fn clone(&self) -> Self {
+        CsvSerdeDeserializer {
+            core: self.core.clone(),
+            _t: PhantomData,
+        }
+    }
+}
+
+impl<T> fmt::Debug for CsvSerdeDeserializer<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CsvSerdeDeserializer")
+            .field("core", &self.core)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<T> CsvSerdeDeserializer<T> {
+    pub(crate) fn new(core: DecoderCore) -> Self {
+        CsvSerdeDeserializer {
+            core,
+            _t: PhantomData,
+        }
+    }
+}
+
+impl<T> Deserializer<Owned<T>> for CsvSerdeDeserializer<T>
+where
+    T: DeserializeOwned + Send + 'static,
+{
+    fn deserialize<'buf>(
+        &mut self,
+        raw: &RawPayload<'buf>,
+        ack: &AckRef,
+        out: &mut dyn EmitRecord<'buf, T>,
+    ) -> Result<(), DeserError> {
+        self.core.run(raw, ack, out, make_serde::<T>)
+    }
+
+    fn component_type(&self) -> &str {
+        self.core.dialect.component
+    }
+
+    fn attach_metrics(&mut self, cx: DeserMetricsCtx) {
+        self.core.attach_metrics(cx);
+    }
+
+    fn check_source_framing(&self, source: FramingContract) -> Result<(), ConfigError> {
+        self.core.check_source_framing(source)
+    }
+}
+
+/// Untyped deserializer: emits a [`CsvRow`] per record.
+#[derive(Clone, Debug)]
+pub struct CsvRowDeserializer {
+    core: DecoderCore,
+}
+
+impl CsvRowDeserializer {
+    pub(crate) fn new(core: DecoderCore) -> Self {
+        CsvRowDeserializer { core }
+    }
+}
+
+impl Deserializer<Owned<CsvRow>> for CsvRowDeserializer {
+    fn deserialize<'buf>(
+        &mut self,
+        raw: &RawPayload<'buf>,
+        ack: &AckRef,
+        out: &mut dyn EmitRecord<'buf, CsvRow>,
+    ) -> Result<(), DeserError> {
+        self.core.run(raw, ack, out, make_row)
+    }
+
+    fn component_type(&self) -> &str {
+        self.core.dialect.component
+    }
+
+    fn attach_metrics(&mut self, cx: DeserMetricsCtx) {
+        self.core.attach_metrics(cx);
+    }
+
+    fn check_source_framing(&self, source: FramingContract) -> Result<(), ConfigError> {
+        self.core.check_source_framing(source)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{
+        CSV, CsvDeserializerBuilder, CsvDeserializerConfig, TSV, TsvDeserializerBuilder,
+        TsvDeserializerConfig,
+    };
+    use serde::Deserialize;
+    use spate_core::config::ErrorPolicyWire;
+    use spate_core::metrics::{Meter, MetricRole};
+    use spate_test::{EmitCollector, LogCapture, ack_ref, raw_payload, render_metrics};
+    use std::time::Duration;
+    use tracing::Level;
+
+    const DROPPED: &str = "_deser_records_dropped_total";
+
+    fn metrics(component_type: &str, pipeline: &str) -> DeserMetricsCtx {
+        let meter = Meter::runtime_scope(
+            component_type,
+            MetricRole::Deser,
+            pipeline.to_owned(),
+            "main.deserializer",
+        )
+        .expect("the component type scopes a family");
+        DeserMetricsCtx::new(Some(meter))
+    }
+
+    /// The rendered count of `reason` drops for `component_type` in `pipeline`.
+    fn dropped(rendered: &str, component_type: &str, pipeline: &str, reason: &str) -> u64 {
+        let series = format!(
+            r#"spate_{component_type}{DROPPED}{{pipeline="{pipeline}",component="main.deserializer",component_type="{component_type}",reason="{reason}"}} "#
+        );
+        let line = rendered
+            .lines()
+            .find(|l| l.starts_with(&series))
+            .unwrap_or_else(|| panic!("no series {series} in\n{rendered}"));
+        line[series.len()..].parse().expect("a count")
+    }
+
+    fn csv(
+        on_error: ErrorPolicyWire,
+        f: impl FnOnce(&mut CsvDeserializerConfig),
+    ) -> CsvDeserializerBuilder {
+        let mut cfg = CsvDeserializerConfig {
+            on_error,
+            ..CsvDeserializerConfig::default()
+        };
+        f(&mut cfg);
+        CsvDeserializerBuilder::new(cfg).expect("the config validates")
+    }
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct Ev {
+        id: u32,
+        name: String,
+    }
+
+    fn run<T: Send + 'static>(
+        d: &mut impl Deserializer<Owned<T>>,
+        bytes: &[u8],
+    ) -> (Result<(), DeserError>, Vec<T>) {
+        let mut out = EmitCollector::new();
+        let result = d.deserialize(&raw_payload(bytes), &ack_ref(), &mut out);
+        (result, out.records.into_iter().map(|r| r.payload).collect())
+    }
+
+    /// An empty payload is a tombstone: no record and no drop, under either
+    /// framing and either policy.
+    #[test]
+    fn an_empty_payload_is_a_tombstone() {
+        const PIPELINE: &str = "tombstones";
+        let rendered = render_metrics(|| {
+            for framing in [CsvFraming::Single, CsvFraming::Document] {
+                for on_error in [ErrorPolicyWire::Skip, ErrorPolicyWire::Fail] {
+                    let mut d = csv(on_error, |c| c.header = true)
+                        .with_framing(framing)
+                        .build_serde::<Ev>();
+                    d.attach_metrics(metrics(CSV, PIPELINE));
+                    let (result, got) = run(&mut d, b"");
+                    result.unwrap();
+                    assert!(got.is_empty(), "{framing:?} {on_error:?}");
+                }
+            }
+        });
+        assert_eq!(dropped(&rendered, CSV, PIPELINE, REASON_MALFORMED), 0);
+        assert_eq!(dropped(&rendered, CSV, PIPELINE, REASON_HEADER), 0);
+    }
+
+    /// A `Single` payload may end in one line feed or CRLF. A line feed
+    /// anywhere else makes it a bad record whose text points at `Document`.
+    #[test]
+    fn a_single_payload_owns_one_trailing_line_ending() {
+        const PIPELINE: &str = "single-ends";
+        let rendered = render_metrics(|| {
+            let mut d = csv(ErrorPolicyWire::Skip, |_| ()).build_serde::<(u32, String)>();
+            d.attach_metrics(metrics(CSV, PIPELINE));
+            for ok in [&b"1,a\n"[..], b"1,a\r\n", b"1,a"] {
+                let (result, got) = run(&mut d, ok);
+                result.unwrap();
+                assert_eq!(got, vec![(1, "a".to_owned())]);
+            }
+            let (result, got) = run(&mut d, b"1,a\n2,b");
+            result.unwrap();
+            assert!(got.is_empty());
+        });
+        assert_eq!(dropped(&rendered, CSV, PIPELINE, REASON_MALFORMED), 1);
+        let mut d = csv(ErrorPolicyWire::Fail, |_| ()).build_serde::<(u32, String)>();
+        let err = run(&mut d, b"1,a\n2,b").0.unwrap_err();
+        assert_eq!(
+            err.reason(),
+            format!(
+                "malformed: column 1: {}",
+                crate::scan::Defect::Newline.text()
+            )
+        );
+    }
+
+    /// Under `skip` a bad record in a `Document` is dropped and counted and
+    /// the rest are emitted. Under `fail` the payload emits nothing.
+    #[test]
+    fn a_bad_record_is_skipped_or_fails_the_whole_payload() {
+        const PIPELINE: &str = "document-policies";
+        let doc = b"1,a\nx,b\n3,c\n";
+        let rendered = render_metrics(|| {
+            let mut d = csv(ErrorPolicyWire::Skip, |_| ())
+                .with_framing(CsvFraming::Document)
+                .build_serde::<(u32, String)>();
+            d.attach_metrics(metrics(CSV, PIPELINE));
+            let (result, got) = run(&mut d, doc);
+            result.unwrap();
+            assert_eq!(got, vec![(1, "a".to_owned()), (3, "c".to_owned())]);
+        });
+        assert_eq!(dropped(&rendered, CSV, PIPELINE, REASON_MALFORMED), 1);
+        let mut d = csv(ErrorPolicyWire::Fail, |_| ())
+            .with_framing(CsvFraming::Document)
+            .build_serde::<(u32, String)>();
+        let (result, got) = run(&mut d, doc);
+        assert_eq!(
+            result.unwrap_err().reason(),
+            "malformed: record 1, column 0: the field is not an integer in the field type's range"
+        );
+        assert!(got.is_empty());
+    }
+
+    /// A `Document` header that differs from `columns` is counted once as
+    /// `header` and drops the payload's records under `skip`, and fails the
+    /// payload under `fail`.
+    #[test]
+    fn a_header_mismatch_is_one_header_drop() {
+        const PIPELINE: &str = "header-mismatch";
+        let columns = |c: &mut CsvDeserializerConfig| {
+            c.header = true;
+            c.columns = Some(vec!["id".into(), "name".into()]);
+        };
+        let doc = b"id,secret\n1,a\n2,b\n";
+        let rendered = render_metrics(|| {
+            let mut d = csv(ErrorPolicyWire::Skip, columns)
+                .with_framing(CsvFraming::Document)
+                .build_serde::<Ev>();
+            d.attach_metrics(metrics(CSV, PIPELINE));
+            let (result, got) = run(&mut d, doc);
+            result.unwrap();
+            assert!(got.is_empty());
+            let (result, got) = run(&mut d, b"id,name\n1,a\n");
+            result.unwrap();
+            assert_eq!(
+                got,
+                vec![Ev {
+                    id: 1,
+                    name: "a".into()
+                }]
+            );
+        });
+        assert_eq!(dropped(&rendered, CSV, PIPELINE, REASON_HEADER), 1);
+        assert_eq!(dropped(&rendered, CSV, PIPELINE, REASON_MALFORMED), 0);
+        let mut d = csv(ErrorPolicyWire::Fail, columns)
+            .with_framing(CsvFraming::Document)
+            .build_serde::<Ev>();
+        assert_eq!(
+            run(&mut d, doc).0.unwrap_err().reason(),
+            "header: header column 1 differs from `columns`"
+        );
+    }
+
+    /// With no `columns`, a `Document` header that is malformed or not UTF-8
+    /// text is still a bad header: one `header` drop under `skip`, and the
+    /// payload failed under `fail`.
+    #[test]
+    fn a_bad_header_without_columns_is_one_header_drop() {
+        const PIPELINE: &str = "bad-header";
+        let header = |c: &mut CsvDeserializerConfig| c.header = true;
+        let not_text: &[u8] = b"id,\xff\n1,a\n";
+        let malformed: &[u8] = b"id,na\"me\n1,a\n";
+        let rendered = render_metrics(|| {
+            let mut d = csv(ErrorPolicyWire::Skip, header)
+                .with_framing(CsvFraming::Document)
+                .build_row();
+            d.attach_metrics(metrics(CSV, PIPELINE));
+            for doc in [not_text, malformed] {
+                let (result, got) = run(&mut d, doc);
+                result.unwrap();
+                assert!(got.is_empty());
+            }
+        });
+        assert_eq!(dropped(&rendered, CSV, PIPELINE, REASON_HEADER), 2);
+        assert_eq!(dropped(&rendered, CSV, PIPELINE, REASON_MALFORMED), 0);
+        let mut d = csv(ErrorPolicyWire::Fail, header)
+            .with_framing(CsvFraming::Document)
+            .build_row();
+        assert_eq!(
+            run(&mut d, not_text).0.unwrap_err().reason(),
+            "header: header column 1 is not UTF-8 text"
+        );
+    }
+
+    /// Each `Document` payload's records bind to that payload's own header.
+    #[test]
+    fn each_payload_binds_to_its_own_header() {
+        let mut d = csv(ErrorPolicyWire::Fail, |c| c.header = true)
+            .with_framing(CsvFraming::Document)
+            .build_serde::<Ev>();
+        let (r, first) = run(&mut d, b"id,name\n1,a\n");
+        r.unwrap();
+        let (r, second) = run(&mut d, b"name,id\nb,2\n");
+        r.unwrap();
+        assert_eq!(
+            first,
+            vec![Ev {
+                id: 1,
+                name: "a".into()
+            }]
+        );
+        assert_eq!(
+            second,
+            vec![Ev {
+                id: 2,
+                name: "b".into()
+            }]
+        );
+        // A payload of only a header is no records.
+        assert!(run(&mut d, b"id,name\n").1.is_empty());
+    }
+
+    /// A `Document` under a source that frames each record is refused, and so
+    /// is a header under `Single` when each payload is one record.
+    #[test]
+    fn framings_that_cannot_work_are_refused() {
+        use FramingContract::{PerRecord, WholePayload};
+        let doc = csv(ErrorPolicyWire::Skip, |_| ()).with_framing(CsvFraming::Document);
+        let err = doc.build_row().check_source_framing(PerRecord).unwrap_err();
+        assert!(
+            err.to_string()
+                .starts_with("deserializer.csv: splits each payload"),
+            "{err}"
+        );
+        doc.build_row().check_source_framing(WholePayload).unwrap();
+
+        let header = csv(ErrorPolicyWire::Skip, |c| c.header = true);
+        let err = header
+            .build_row()
+            .check_source_framing(WholePayload)
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .starts_with("deserializer.csv: has `header: true`"),
+            "{err}"
+        );
+        header.build_row().check_source_framing(PerRecord).unwrap();
+        header
+            .with_framing(CsvFraming::Document)
+            .build_row()
+            .check_source_framing(WholePayload)
+            .unwrap();
+        csv(ErrorPolicyWire::Skip, |_| ())
+            .build_serde::<Ev>()
+            .check_source_framing(WholePayload)
+            .unwrap();
+        let typed = doc.build_serde::<Ev>();
+        assert!(typed.check_source_framing(PerRecord).is_err());
+        assert!(
+            format!("{typed:?}").starts_with("CsvSerdeDeserializer { core: "),
+            "{typed:?}"
+        );
+
+        let tsv = TsvDeserializerBuilder::new(TsvDeserializerConfig::default())
+            .unwrap()
+            .with_framing(CsvFraming::Document);
+        let err = tsv.build_row().check_source_framing(PerRecord).unwrap_err();
+        assert!(err.to_string().starts_with("deserializer.tsv: "), "{err}");
+    }
+
+    /// Each key reports its own component type, and so its own family.
+    #[test]
+    fn each_key_has_its_own_component_type() {
+        const PIPELINE: &str = "component-types";
+        assert_eq!(
+            csv(ErrorPolicyWire::Skip, |_| ())
+                .build_row()
+                .component_type(),
+            CSV
+        );
+        let tsv = TsvDeserializerBuilder::new(TsvDeserializerConfig::default()).unwrap();
+        assert_eq!(tsv.build_serde::<Ev>().component_type(), TSV);
+        let rendered = render_metrics(|| {
+            let mut d = tsv.build_row();
+            d.attach_metrics(metrics(TSV, PIPELINE));
+            run(&mut d, b"a\\x4\tb").0.unwrap();
+        });
+        assert_eq!(dropped(&rendered, TSV, PIPELINE, REASON_MALFORMED), 1);
+    }
+
+    /// The skip warning allows five lines in a burst, then one carrying the
+    /// count it held back once the window has passed.
+    #[test]
+    fn the_skip_warning_is_rate_limited() {
+        let limiter = RateLimit::hot_path();
+        let meta = raw_payload(b"x").meta();
+        let at = Instant::now();
+        let logs = LogCapture::new();
+        logs.during(Level::WARN, || {
+            for i in 0..1_000 {
+                warn_skipped(
+                    &limiter,
+                    at,
+                    CSV,
+                    REASON_MALFORMED,
+                    &meta,
+                    i,
+                    &"column 0: x",
+                );
+            }
+        });
+        assert_eq!(logs.lines().len(), 5, "{:#?}", logs.lines());
+        logs.during(Level::WARN, || {
+            warn_skipped(
+                &limiter,
+                at + Duration::from_secs(10),
+                CSV,
+                REASON_MALFORMED,
+                &meta,
+                0,
+                &"column 0: x",
+            );
+        });
+        let lines = logs.lines();
+        assert_eq!(lines.len(), 6);
+        assert!(lines[5].contains("suppressed=995"), "{}", lines[5]);
+        assert!(
+            lines[5].contains("csv record skipped by on_error policy"),
+            "{}",
+            lines[5]
+        );
+    }
+
+    /// After a large record, small records reuse the buffers it grew: their
+    /// capacity does not change. Under `Document` the buffers hold one
+    /// payload's offsets, so their size follows the largest payload.
+    #[test]
+    fn buffers_do_not_grow_per_record() {
+        let mut big = b"\"".to_vec();
+        big.extend(std::iter::repeat_n(b"a\"\"".as_slice(), 1 << 18).flatten());
+        big.extend_from_slice(b"\",1");
+        let mut d = csv(ErrorPolicyWire::Fail, |_| ()).build_row();
+        run(&mut d, &big).0.unwrap();
+        let caps = |d: &CsvRowDeserializer| {
+            (
+                d.core.spans.capacity(),
+                d.core.records.capacity(),
+                d.core.scratch.capacity(),
+            )
+        };
+        let after_big = caps(&d);
+        assert!(after_big.2 >= 1 << 19, "the big record used scratch");
+        for _ in 0..1_000 {
+            run(&mut d, b"\"x\"\"y\",2").0.unwrap();
+        }
+        assert_eq!(caps(&d), after_big);
+    }
+
+    /// The untyped row: null, empty, escapes undone, names and padding.
+    #[test]
+    fn a_row_holds_each_field_as_null_or_bytes() {
+        use crate::row::CsvField;
+        let mut d = csv(ErrorPolicyWire::Fail, |c| {
+            c.columns = Some(vec!["a".into(), "b".into(), "c".into(), "d".into()]);
+            c.ragged = crate::config::CsvRagged::Pad;
+        })
+        .build_row();
+        let (r, rows) = run(&mut d, b"\\N,,\"x\"\"y\"");
+        r.unwrap();
+        let row = &rows[0];
+        assert_eq!(row.len(), 4);
+        assert!(!row.is_empty());
+        assert_eq!(
+            row.names()
+                .map(|n| n.iter().map(|s| &**s).collect::<Vec<_>>()),
+            Some(vec!["a", "b", "c", "d"])
+        );
+        assert_eq!(row.get(0), Some(CsvField::Null));
+        assert_eq!(row.get(1), Some(CsvField::Null));
+        assert_eq!(
+            row.get_by_name("c").and_then(CsvField::as_str),
+            Some("x\"y")
+        );
+        assert_eq!(row.get_by_name("d"), Some(CsvField::Null));
+        assert_eq!(row.get(4), None);
+        assert_eq!(row.get_by_name("e"), None);
+        assert_eq!(row.iter().filter(|f| f.is_null()).count(), 3);
+
+        let mut d = csv(ErrorPolicyWire::Fail, |c| {
+            c.empty_as = crate::config::CsvEmptyAs::EmptyString
+        })
+        .build_row();
+        let (r, rows) = run(&mut d, b",\xFF");
+        r.unwrap();
+        assert_eq!(rows[0].get(0), Some(CsvField::Value(b"")));
+        assert_eq!(rows[0].get(1).and_then(CsvField::as_str), None);
+        assert_eq!(
+            rows[0].get(1).and_then(CsvField::as_bytes),
+            Some(&b"\xFF"[..])
+        );
+        assert_eq!(rows[0].names(), None);
+    }
+
+    /// TSV decodes its escapes, `\N` and empty text by default.
+    #[test]
+    fn tsv_decodes_escapes_null_and_empty_text() {
+        let mut d = TsvDeserializerBuilder::new(TsvDeserializerConfig::default())
+            .unwrap()
+            .build_serde::<(String, Option<String>, String, String)>();
+        let (r, got) = run(&mut d, b"a\\tb\\nc\t\\N\t\tO\\'Neil\n");
+        r.unwrap();
+        assert_eq!(
+            got,
+            vec![("a\tb\nc".into(), None, String::new(), "O'Neil".into())]
+        );
+    }
+}

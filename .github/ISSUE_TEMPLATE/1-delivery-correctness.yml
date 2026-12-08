@@ -77,6 +77,7 @@ body:
         - ClickHouse sink (spate-clickhouse)
         - S3 source (spate-object-store)
         - SQS feed (spate-sqs)
+        - CSV and TSV (spate-csv)
         - JSON deserializer (spate-json)
         - Avro deserializer (spate-avro)
         - Synthetic data source (spate-datagen)

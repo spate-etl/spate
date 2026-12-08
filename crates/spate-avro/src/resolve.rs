@@ -1078,6 +1078,32 @@ mod tests {
         assert!(resolves(&first, &schema));
     }
 
+    /// apache-avro looks a map's keys up as a record's field names, so a map
+    /// fails a record type's trial at the same missing field.
+    #[test]
+    fn a_map_fails_a_record_type_at_the_field_its_keys_lack() {
+        let branches: Vec<String> = (1..=3)
+            .map(|i| {
+                format!(
+                    r#"{{"type":"record","name":"M{i}","fields":[{{"name":"f{i}","type":"string"}}]}}"#
+                )
+            })
+            .collect();
+        let schema = format!(
+            r#"{{"type":"record","name":"Root","fields":[{{"name":"payment","type":["null",{{"type":"record","name":"Payment","fields":[{{"name":"method","type":["null",{}]}}]}}]}}]}}"#,
+            branches.join(",")
+        );
+        let root = |method: Value| {
+            let payment = Value::Record(vec![("method".into(), Value::Union(1, Box::new(method)))]);
+            Value::Record(vec![("payment".into(), Value::Union(1, Box::new(payment)))])
+        };
+        let field = || ("f1".to_owned(), Value::String("x".into()));
+        let record = root(Value::Record(vec![field()]));
+        let map = root(Value::Map([field()].into_iter().collect()));
+        assert_eq!(weight(&map, &schema), weight(&record, &schema));
+        assert!(resolves(&map, &schema));
+    }
+
     /// apache-avro tries every branch again once every trial has failed, so
     /// a union whose record types all fail is weighed as though none did.
     #[test]

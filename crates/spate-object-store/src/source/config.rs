@@ -21,7 +21,10 @@ pub(crate) const COMPONENT_TYPE: &str = "s3";
 
 /// The connection keys a source body held before they moved to the store the
 /// section names, read only to refuse them with that move in the message.
+/// Serde names the type in a wrong-shape error, so a body that is not a
+/// mapping is refused under the public type's name.
 #[derive(Deserialize)]
+#[serde(expecting = "struct ObjectSourceConfig")]
 struct MovedKeys {
     store: Option<IgnoredAny>,
     tls: Option<IgnoredAny>,
@@ -569,6 +572,21 @@ mod tests {
                     "source.s3.{key}: is no longer read here; put these settings in a \
                      `stores:` entry and name it with `store:` beside the section's kind key"
                 ),
+                "{body}"
+            );
+        }
+    }
+
+    /// A body that is not a mapping is refused as the public type refuses it.
+    #[test]
+    fn a_body_that_is_not_a_mapping_names_the_public_type() {
+        for body in ["  \"s3://bucket/exports/\"\n", "  [1]\n"] {
+            let own = section(body)
+                .deserialize_into::<ObjectSourceConfig>()
+                .expect_err("not a mapping");
+            assert_eq!(
+                refusal(ObjectSourceConfig::from_component_config(&section(body))),
+                own.to_string(),
                 "{body}"
             );
         }

@@ -396,21 +396,24 @@ impl DecoderCore {
 ///
 /// # Resolution limit
 ///
-/// With a `reader_schema` that recurses through a union, each datum is weighed
-/// before it is resolved. A value weighs one, plus one for each 64 bytes of
-/// content it holds, doubled for each time its path has already passed through
-/// the union it is under. A datum is refused as
+/// With a `reader_schema` whose unions nest in one another, each datum is
+/// weighed before it is resolved. A value weighs one, plus one for each 64
+/// bytes of content it holds, doubled for each union on its path below the
+/// outermost one. A datum is refused as
 /// [`DeserErrorKind::Malformed`](spate_core::error::DeserErrorKind::Malformed)
 /// when the doubling adds more than
-/// `max(3 × min(its weight with no doubling, its encoded bytes), 1 024)`. A
-/// list whose `next` field is `["null", "Node"]` resolves up to 9 nodes when
-/// its nodes have one other field, and up to 5 when they have 40. This limit
-/// never refuses a datum under a reader schema that does not recurse.
+/// `max(15 × min(its weight with no doubling, its encoded bytes), 1 024)`.
+/// Under a reader that makes each nested record optional, plain records with
+/// one field each resolve up to 10 deep. A list whose `next` field is
+/// `["null", "Node"]` resolves up to 9 nodes when its nodes have one other
+/// field, and up to 7 when they have 40. This limit never refuses a datum
+/// under a reader schema with no union below another union.
 ///
 /// Resolution itself allows 32 levels, and each union the reader schema adds
 /// is a level of its own. Under a reader schema that makes each nested record
-/// optional, 16 records nested in one another resolve and 17 are refused, with
-/// a reason that names the limit.
+/// optional, 16 records nested in one another fit in 32 levels and 17 do not,
+/// and a datum past them is refused with a reason that names the limit. A
+/// small datum under such a reader meets the limit above first.
 ///
 /// apache-avro also refuses a datum whose values claim more than its
 /// allocation budget, 512 MiB, and the reason names the budget. When
@@ -471,8 +474,8 @@ impl Deserializer<Owned<AvroValue>> for AvroValueDeserializer {
 ///
 /// # Resolution limit
 ///
-/// A `reader_schema` that recurses through a union limits how deep a datum
-/// may recurse, as on [`AvroValueDeserializer`].
+/// A `reader_schema` whose unions nest in one another limits how deep a datum
+/// may nest, as on [`AvroValueDeserializer`].
 pub struct AvroSerdeDeserializer<T> {
     core: DecoderCore,
     _t: PhantomData<fn() -> T>,

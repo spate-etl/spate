@@ -55,7 +55,7 @@ deserializer:
 | `registry.tls.root_ca` | path | `none` | PEM bundle of root CAs trusted in addition to the system trust store. Requires an `https://` URL. |
 | `prewarm_subjects` | string list | `[]` | Subjects whose latest schemas are fetched at startup (`confluent` mode only). |
 | `negative_cache_ttl` | duration | `30s` | The longest a schema id the registry could not serve stays negatively cached before a refetch is allowed. The cache holds at most 1,024 such ids and drops the oldest for a new one, so a dropped id is refetched on its next record. At least `100ms`, so a negative entry outlives the replay of the record it holds; a shorter value fails at startup in every mode. |
-| `reader_schema` | `{ inline }` or `{ path }` | `none` | Reader schema pinning the resolved record shape (`confluent` and `raw` modes; not `single_object`). A reader schema that recurses through a union limits how deep a datum may recurse; see [Schema evolution](#schema-evolution). |
+| `reader_schema` | `{ inline }` or `{ path }` | `none` | Reader schema pinning the resolved record shape (`confluent` and `raw` modes; not `single_object`). A reader schema whose unions nest in one another limits how deep a datum may nest; see [Schema evolution](#schema-evolution). |
 | `schema` | `{ inline }` or `{ path }` | `required` | The writer schema. Required in `raw` and `single_object` modes; rejected in `confluent` mode (writer schemas come from the registry there). |
 
 Mode requirements are validated at construction with explicit messages:
@@ -266,7 +266,9 @@ pipeline thread's stack or memory:
   `build_serde` resolve each datum into it, and resolution allows 32 levels.
   Each union the reader schema adds is a level of its own. Under a reader
   schema that makes each nested record optional, 16 records nested in one
-  another resolve and 17 are refused. Spate counts the levels before it
+  another fit in 32 levels and 17 do not. This count is separate from the
+  resolution limit in [Schema evolution](#schema-evolution), which refuses a
+  small datum under such a reader at fewer records. Spate counts the levels before it
   resolves a datum, and refuses one past the limit with a reason that names
   it. It counts fewer levels than apache-avro in three places: at a union
   with two record branches the datum could take, where it counts the
@@ -294,8 +296,8 @@ pipeline thread's stack or memory:
   bytes for a small `long` that takes one payload byte, so about 10 MB of such
   items reaches the budget. The refusal names the budget.
 
-A datum that recurses past the resolution limit of a recursive `reader_schema`
-is also a malformed record, and follows the same policy.
+A datum past the resolution limit of a `reader_schema` is also a malformed
+record, and follows the same policy.
 [Schema evolution](#schema-evolution) states the limit.
 
 The error text for a refused datum quotes no string, bytes or field value from
@@ -341,34 +343,51 @@ checked and saturates to infinity, and a `long` narrowed to a `float` or a
 `double` loses precision, both without an error and without a metric moving.
 Widen a field freely; do not narrow one.
 
-A reader schema that recurses through a union limits how deep a datum may
-recurse. A linked list whose `next` field is `["null", "Node"]` is such a
-schema. Resolution tries a value against a union's branches and then resolves it
-again, so each time a datum passes through the same union again, the cost of
-everything below doubles. Each datum is therefore weighed before it is resolved.
+A reader schema whose unions nest in one another limits how deep a datum may
+nest. A record whose optional field `["null", R]` holds a record `R` with an
+optional field of its own is such a schema. So is a linked list whose `next`
+field is `["null", "Node"]`. Resolution tries a value against a union's
+branches and then resolves it again, and a union below another union does this
+for each trial of the one above. So each union on a datum's path below the
+first doubles the cost of everything under it, whether or not the schema
+recurses. Each datum is therefore weighed before it is resolved.
+
 A value weighs one, plus one for each 64 bytes of text, binary content, field
-names or map keys it holds. It weighs double for each time its path has already
-passed through the union it is under. Where the union a value is under has
-several branches the value could resolve into, the value is weighed against
-each branch. A value the reader schema drops is weighed like any other, because
-resolution copies it.
+names or map keys it holds. It weighs double for each union on its path below
+the outermost one. The outermost union on a path is weighed once, against its
+costliest branch, because the reader schema fixes how many branches it tries.
+Below it, where a union has several branches the value could resolve into, the
+value is weighed against each branch. A value the reader schema drops is
+weighed like any other, because resolution copies it.
 
 A datum is refused as a malformed record when the doubling adds more than 1,024
-to its weight, and more than three times what the datum weighs with no
-doubling. Where the datum's encoded length in bytes is less than that undoubled
-weight, the length takes its place, because a value such as a null takes no
-bytes to encode. The refused record takes the deserializer's `ErrorPolicy`.
+to its weight, and more than 15 times what the datum weighs with no doubling.
+Where the datum's encoded length in bytes is less than that undoubled weight,
+the length takes its place, because a value such as a null takes no bytes to
+encode. The refused record takes the deserializer's `ErrorPolicy`.
 
-How deep a datum may recurse therefore depends on how much it holds. A linked
-list whose nodes have one other field resolves up to 9 nodes, and one whose
-nodes have 40 other fields up to 5 nodes. A binary tree with no other fields
-resolves up to 5 levels. The tests in
-[`spate-avro/src/resolve.rs`](repo:crates/spate-avro/src/resolve.rs) pin these
-figures.
+How deep a datum may nest therefore depends on how much it holds. Under a
+reader that makes each nested record optional, a datum of plain records nested
+10 deep, each with one `int`, resolves, and one nested 11 deep is refused. When
+the innermost record also holds 200 `long` items, a datum written under the
+reader schema itself resolves up to 6 records. A linked list whose nodes have
+one other field resolves up to 9 nodes, and one whose nodes have 40 other
+fields up to 7 nodes. A binary tree with no other fields resolves up to 5
+levels. The tests in
+[`spate-avro/src/resolve.rs`](repo:crates/spate-avro/src/resolve.rs) and
+[`spate-avro/tests/reader_schema_resolution.rs`](repo:crates/spate-avro/tests/reader_schema_resolution.rs)
+pin these figures.
 
-Under a reader schema that does not recurse, nothing in a datum is doubled,
-because the schema fixes how its unions nest and no datum can deepen them.
-This limit never refuses such a datum.
+A datum within the limit is still copied many times as it resolves. Under a
+reader of nested optional records, a datum at the deepest nesting the limit
+admits is copied about 31 times when it resolves, and about 124 times when it
+fails at its deepest value. A datum that fails is copied that many times again
+for each further record branch of like shape in the outermost union. These
+figures were measured against apache-avro 0.23.0 on a datum of 9 million
+`long` items, which took about 3 seconds to resolve on one core.
+
+Under a reader schema with no union below another union, nothing in a datum is
+doubled, and this limit never refuses a datum.
 
 ## Metrics
 

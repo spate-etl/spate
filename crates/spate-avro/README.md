@@ -157,21 +157,24 @@ field the writer lacks takes its default, and a writer `int` can be read as a
 and `#[serde(default)]` and `#[serde(alias)]` on the record type cover added and
 renamed fields.
 
-A `reader_schema` that recurses through a union, such as a linked list whose
-`next` field is `["null", "Node"]`, limits how deep a datum may recurse. Each
-pass through the same union doubles what resolving the values below it costs,
-so a datum is refused as a malformed record when its doubling adds more than
-1,024 steps, and more than three times what it costs with no doubling. Where
+A `reader_schema` whose unions nest in one another limits how deep a datum may
+nest. Records nested through optional fields are such a schema, and so is a
+linked list whose `next` field is `["null", "Node"]`. Each union below the
+outermost one on a datum's path doubles what resolving the values below it
+costs. So a datum is refused as a malformed record when its doubling adds more
+than 1,024 steps, and more than 15 times what it costs with no doubling. Where
 the datum's encoded length in bytes is less than that undoubled cost, the
-length takes its place. A linked list
-resolves up to 9 nodes when its nodes have one other field, and up to 5 when
-they have 40. This limit never refuses a datum under a reader schema that does
-not recurse.
+length takes its place. Under a reader that makes each nested record optional,
+plain records with one field each resolve up to 10 deep. A linked list resolves
+up to 9 nodes when its nodes have one other field, and up to 7 when they have
+40. This limit never refuses a datum under a reader schema with no union below
+another union.
 
 Resolution itself allows 32 levels, and each union the reader schema adds is a
 level of its own. Under a reader schema that makes each nested record optional,
-16 records nested in one another resolve and 17 are refused, with a reason that
-names the limit.
+16 records nested in one another fit in 32 levels and 17 do not, and a datum
+past them is refused with a reason that names the limit. A small datum under
+such a reader meets the limit above first.
 
 [Schema evolution](https://spate.kainth.dev/docs/user-guide/connectors/formats/avro#schema-evolution)
 lists what resolves and what does not, and

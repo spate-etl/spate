@@ -12,14 +12,14 @@
 //! downstream is full.
 
 use crate::backend;
-use crate::config::{COMPONENT_TYPE, JsonFraming, JsonOnError};
+use crate::config::{COMPONENT_TYPE, JsonFraming};
 use crate::metrics::JsonDeserMetrics;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use spate_core::checkpoint::AckRef;
 use spate_core::config::{ConfigError, SectionPath};
 use spate_core::deser::{DeserMetricsCtx, Deserializer, EmitRecord, Owned};
-use spate_core::error::DeserError;
+use spate_core::error::{DeserError, ErrorPolicy};
 use spate_core::framing::FramingContract;
 use spate_core::record::{RawPayload, Record, RecordMeta};
 use spate_core::telemetry::RateLimit;
@@ -63,7 +63,7 @@ fn dup_check_reason(e: &backend::DecodeError) -> Reason {
 #[derive(Clone, Debug)]
 pub(crate) struct DecoderCore {
     pub(crate) framing: JsonFraming,
-    pub(crate) on_error: JsonOnError,
+    pub(crate) on_error: ErrorPolicy,
     pub(crate) reject_duplicate_keys: bool,
     pub(crate) backend: backend::Backend,
     pub(crate) metrics: Option<JsonDeserMetrics>,
@@ -142,43 +142,39 @@ impl DecoderCore {
     ) -> Result<(), DeserError> {
         // One JSON value per `\n`-separated line (NDJSON forbids embedded
         // newlines), so a line split isolates each record.
-        match self.on_error {
-            // Skip streams line by line: a malformed line is dropped on its own
-            // and the good lines around it still flow.
-            JsonOnError::Skip => {
-                for line in ndjson_lines(bytes) {
-                    if let Some(payload) = self.decode_item::<P>(line, &meta)? {
-                        let _ = out.emit(Record {
-                            payload,
-                            meta,
-                            ack: ack.clone(),
-                        });
-                    }
-                }
-                Ok(())
-            }
-            // Fail is atomic per payload: decode every line before emitting any
-            // record, so the first bad line returns the error with nothing yet
-            // emitted. Emitting a prefix and *then* failing would let the
-            // chain's Skip deserializer policy commit the source offset past the
-            // un-emitted tail, silently losing the records after the bad line.
-            JsonOnError::Fail => {
-                let mut decoded = Vec::new();
-                for line in ndjson_lines(bytes) {
-                    if let Some(payload) = self.decode_item::<P>(line, &meta)? {
-                        decoded.push(payload);
-                    }
-                }
-                for payload in decoded {
+        // Skip streams line by line: a malformed line is dropped on its own
+        // and the good lines around it still flow.
+        if self.on_error == ErrorPolicy::Skip {
+            for line in ndjson_lines(bytes) {
+                if let Some(payload) = self.decode_item::<P>(line, &meta)? {
                     let _ = out.emit(Record {
                         payload,
                         meta,
                         ack: ack.clone(),
                     });
                 }
-                Ok(())
+            }
+            return Ok(());
+        }
+        // Fail is atomic per payload: decode every line before emitting any
+        // record, so the first bad line returns the error with nothing yet
+        // emitted. Emitting a prefix and *then* failing would let the
+        // chain's Skip deserializer policy commit the source offset past the
+        // un-emitted tail, silently losing the records after the bad line.
+        let mut decoded = Vec::new();
+        for line in ndjson_lines(bytes) {
+            if let Some(payload) = self.decode_item::<P>(line, &meta)? {
+                decoded.push(payload);
             }
         }
+        for payload in decoded {
+            let _ = out.emit(Record {
+                payload,
+                meta,
+                ack: ack.clone(),
+            });
+        }
+        Ok(())
     }
 
     fn run_array<'buf, P: DeserializeOwned>(
@@ -235,7 +231,7 @@ impl DecoderCore {
     }
 
     /// Apply the error policy to a decode failure: `Skip` counts it and returns
-    /// `Ok`, `Fail` returns
+    /// `Ok`, and any other policy returns
     /// [`DeserErrorKind::Malformed`](spate_core::error::DeserErrorKind::Malformed).
     fn on_item_error(
         &self,
@@ -244,7 +240,7 @@ impl DecoderCore {
         meta: &RecordMeta,
     ) -> Result<(), DeserError> {
         match self.on_error {
-            JsonOnError::Skip => {
+            ErrorPolicy::Skip => {
                 if let Some(m) = &self.metrics {
                     match reason {
                         Reason::Malformed => m.dropped_malformed(),
@@ -261,7 +257,7 @@ impl DecoderCore {
                 );
                 Ok(())
             }
-            JsonOnError::Fail => Err(DeserError::malformed(format!("{}: {e}", reason.label()))),
+            _ => Err(DeserError::malformed(format!("{}: {e}", reason.label()))),
         }
     }
 }
@@ -390,6 +386,7 @@ mod tests {
     use crate::framing::tests::arb_stream;
     use proptest::prelude::*;
     use serde::Deserialize;
+    use spate_core::config::ErrorPolicyWire;
     use spate_core::error::DeserErrorKind;
     use spate_core::metrics::{Meter, MetricRole};
     use spate_core::record::{PartitionId, stable_key_hash};
@@ -419,7 +416,11 @@ mod tests {
 
     use spate_test::{ack_ref, raw_payload, raw_payload_at};
 
-    fn builder(framing: JsonFraming, on_error: JsonOnError, dup: bool) -> JsonDeserializerBuilder {
+    fn builder(
+        framing: JsonFraming,
+        on_error: ErrorPolicyWire,
+        dup: bool,
+    ) -> JsonDeserializerBuilder {
         JsonDeserializerBuilder::new(JsonDeserializerConfig {
             on_error,
             reject_duplicate_keys: dup,
@@ -448,7 +449,7 @@ mod tests {
             (JsonFraming::Lines, Some("Lines")),
             (JsonFraming::Array, Some("Array")),
         ] {
-            let b = builder(framing, JsonOnError::Skip, false);
+            let b = builder(framing, ErrorPolicyWire::Skip, false);
             let serde = b.build_serde::<Ev>();
             let value = b.build_value();
             for got in [
@@ -471,7 +472,7 @@ mod tests {
 
     #[test]
     fn single_round_trip_and_meta() {
-        let mut d = builder(JsonFraming::Single, JsonOnError::Skip, false).build_serde::<Ev>();
+        let mut d = builder(JsonFraming::Single, ErrorPolicyWire::Skip, false).build_serde::<Ev>();
         let mut out = EmitCollector::new();
         d.deserialize(
             &raw_payload_at(br#"{"id":7,"name":"orders"}"#, 42),
@@ -492,7 +493,7 @@ mod tests {
 
     #[test]
     fn ndjson_emits_a_record_per_line() {
-        let mut d = builder(JsonFraming::Lines, JsonOnError::Skip, false).build_serde::<Ev>();
+        let mut d = builder(JsonFraming::Lines, ErrorPolicyWire::Skip, false).build_serde::<Ev>();
         let mut out = EmitCollector::new();
         let payload =
             b"{\"id\":1,\"name\":\"a\"}\n{\"id\":2,\"name\":\"b\"}\n{\"id\":3,\"name\":\"c\"}";
@@ -506,7 +507,7 @@ mod tests {
 
     #[test]
     fn array_explodes_elements() {
-        let mut d = builder(JsonFraming::Array, JsonOnError::Skip, false).build_serde::<Ev>();
+        let mut d = builder(JsonFraming::Array, ErrorPolicyWire::Skip, false).build_serde::<Ev>();
         let mut out = EmitCollector::new();
         d.deserialize(
             &raw_payload(br#"[{"id":1,"name":"a"},{"id":2,"name":"b"}]"#),
@@ -519,7 +520,7 @@ mod tests {
 
     #[test]
     fn empty_and_blank_payloads_are_tombstones() {
-        let mut d = builder(JsonFraming::Single, JsonOnError::Skip, false).build_value();
+        let mut d = builder(JsonFraming::Single, ErrorPolicyWire::Skip, false).build_value();
         let mut out = EmitCollector::new();
         d.deserialize(&raw_payload(b""), &ack_ref(), &mut out)
             .unwrap();
@@ -531,28 +532,28 @@ mod tests {
     #[test]
     fn every_record_carries_the_payload_meta() {
         let key: &[u8] = b"user-7";
-        let cases: [(JsonFraming, JsonOnError, &[u8], usize); 4] = [
+        let cases: [(JsonFraming, ErrorPolicyWire, &[u8], usize); 4] = [
             (
                 JsonFraming::Single,
-                JsonOnError::Skip,
+                ErrorPolicyWire::Skip,
                 br#"{"id":1,"name":"a"}"#,
                 1,
             ),
             (
                 JsonFraming::Lines,
-                JsonOnError::Skip,
+                ErrorPolicyWire::Skip,
                 b"{\"id\":1,\"name\":\"a\"}\n{\"id\":2,\"name\":\"b\"}",
                 2,
             ),
             (
                 JsonFraming::Lines,
-                JsonOnError::Fail,
+                ErrorPolicyWire::Fail,
                 b"{\"id\":1,\"name\":\"a\"}\n{\"id\":2,\"name\":\"b\"}",
                 2,
             ),
             (
                 JsonFraming::Array,
-                JsonOnError::Skip,
+                ErrorPolicyWire::Skip,
                 br#"[{"id":1,"name":"a"},{"id":2,"name":"b"}]"#,
                 2,
             ),
@@ -582,7 +583,7 @@ mod tests {
         const PIPELINE: &str = "blank-payloads";
         let rendered = render_metrics(|| {
             for framing in [JsonFraming::Single, JsonFraming::Lines, JsonFraming::Array] {
-                for on_error in [JsonOnError::Skip, JsonOnError::Fail] {
+                for on_error in [ErrorPolicyWire::Skip, ErrorPolicyWire::Fail] {
                     let mut d = builder(framing, on_error, false).build_value();
                     d.attach_metrics(test_metrics(PIPELINE));
                     for bytes in [&b""[..], b"  \n  "] {
@@ -608,13 +609,15 @@ mod tests {
 
     #[test]
     fn malformed_single_skips_or_fails() {
-        let mut skip = builder(JsonFraming::Single, JsonOnError::Skip, false).build_serde::<Ev>();
+        let mut skip =
+            builder(JsonFraming::Single, ErrorPolicyWire::Skip, false).build_serde::<Ev>();
         let mut out = EmitCollector::new();
         skip.deserialize(&raw_payload(b"{not json"), &ack_ref(), &mut out)
             .unwrap();
         assert!(out.records.is_empty(), "skip drops the bad payload");
 
-        let mut fail = builder(JsonFraming::Single, JsonOnError::Fail, false).build_serde::<Ev>();
+        let mut fail =
+            builder(JsonFraming::Single, ErrorPolicyWire::Fail, false).build_serde::<Ev>();
         let err = fail
             .deserialize(&raw_payload(b"{not json"), &ack_ref(), &mut out)
             .unwrap_err();
@@ -623,7 +626,7 @@ mod tests {
 
     #[test]
     fn ndjson_skip_isolates_the_bad_line() {
-        let mut d = builder(JsonFraming::Lines, JsonOnError::Skip, false).build_serde::<Ev>();
+        let mut d = builder(JsonFraming::Lines, ErrorPolicyWire::Skip, false).build_serde::<Ev>();
         let mut out = EmitCollector::new();
         let payload = b"{\"id\":1,\"name\":\"a\"}\nGARBAGE\n{\"id\":3,\"name\":\"c\"}";
         d.deserialize(&raw_payload(payload), &ack_ref(), &mut out)
@@ -635,7 +638,7 @@ mod tests {
 
     #[test]
     fn ndjson_fail_stops_on_the_bad_line() {
-        let mut d = builder(JsonFraming::Lines, JsonOnError::Fail, false).build_serde::<Ev>();
+        let mut d = builder(JsonFraming::Lines, ErrorPolicyWire::Fail, false).build_serde::<Ev>();
         let mut out = EmitCollector::new();
         let payload = b"{\"id\":1,\"name\":\"a\"}\nGARBAGE\n{\"id\":3,\"name\":\"c\"}";
         let err = d
@@ -652,7 +655,7 @@ mod tests {
 
     #[test]
     fn array_error_is_atomic() {
-        let mut d = builder(JsonFraming::Array, JsonOnError::Skip, false).build_serde::<Ev>();
+        let mut d = builder(JsonFraming::Array, ErrorPolicyWire::Skip, false).build_serde::<Ev>();
         let mut out = EmitCollector::new();
         // The second element does not match `Ev`; the whole array is dropped.
         d.deserialize(
@@ -666,7 +669,7 @@ mod tests {
 
     #[test]
     fn array_fail_emits_nothing() {
-        let mut d = builder(JsonFraming::Array, JsonOnError::Fail, false).build_serde::<Ev>();
+        let mut d = builder(JsonFraming::Array, ErrorPolicyWire::Fail, false).build_serde::<Ev>();
         let mut out = EmitCollector::new();
         let err = d
             .deserialize(
@@ -699,7 +702,7 @@ mod tests {
                 .unwrap_err()
                 .to_string()
         };
-        let base = builder(JsonFraming::Array, JsonOnError::Fail, false);
+        let base = builder(JsonFraming::Array, ErrorPolicyWire::Fail, false);
         assert_eq!(
             refusal(base.clone()),
             "malformed payload: malformed: expected value at line 1 column 8"
@@ -713,7 +716,7 @@ mod tests {
     #[test]
     fn duplicate_keys_last_wins_by_default_reject_when_configured() {
         // Default: serde_json is last-value-wins, one record emitted.
-        let mut allow = builder(JsonFraming::Single, JsonOnError::Skip, false).build_value();
+        let mut allow = builder(JsonFraming::Single, ErrorPolicyWire::Skip, false).build_value();
         let mut out = EmitCollector::new();
         allow
             .deserialize(&raw_payload(br#"{"id":1,"id":2}"#), &ack_ref(), &mut out)
@@ -722,7 +725,7 @@ mod tests {
         assert_eq!(out.records[0].payload["id"], serde_json::json!(2));
 
         // reject_duplicate_keys + fail: hard error, labeled duplicate_key.
-        let mut reject = builder(JsonFraming::Single, JsonOnError::Fail, true).build_value();
+        let mut reject = builder(JsonFraming::Single, ErrorPolicyWire::Fail, true).build_value();
         let err = reject
             .deserialize(&raw_payload(br#"{"id":1,"id":2}"#), &ack_ref(), &mut out)
             .unwrap_err();
@@ -738,7 +741,7 @@ mod tests {
 
     #[test]
     fn nested_duplicate_keys_are_rejected() {
-        let mut d = builder(JsonFraming::Single, JsonOnError::Fail, true).build_value();
+        let mut d = builder(JsonFraming::Single, ErrorPolicyWire::Fail, true).build_value();
         let mut out = EmitCollector::new();
         let err = d
             .deserialize(
@@ -754,7 +757,7 @@ mod tests {
     fn malformed_with_dedup_is_labeled_malformed_not_duplicate_key() {
         // With reject_duplicate_keys on, the structural pass runs first; a plain
         // syntax error (no duplicate key) must still be reported as `malformed`.
-        let mut d = builder(JsonFraming::Single, JsonOnError::Fail, true).build_serde::<Ev>();
+        let mut d = builder(JsonFraming::Single, ErrorPolicyWire::Fail, true).build_serde::<Ev>();
         let mut out = EmitCollector::new();
         let err = d
             .deserialize(&raw_payload(b"{not valid json"), &ack_ref(), &mut out)
@@ -774,7 +777,8 @@ mod tests {
         const STD: &str =
             r#"pipeline="orders",component="main.deserializer",component_type="json""#;
         let rendered = render_metrics(|| {
-            let mut d = builder(JsonFraming::Lines, JsonOnError::Skip, false).build_serde::<Ev>();
+            let mut d =
+                builder(JsonFraming::Lines, ErrorPolicyWire::Skip, false).build_serde::<Ev>();
             d.attach_metrics(test_metrics("orders"));
             let mut out = EmitCollector::new();
             let payload =

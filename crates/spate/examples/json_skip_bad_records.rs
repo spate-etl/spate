@@ -22,7 +22,8 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use serde::Deserialize;
-use spate::json::{JsonDeserializerBuilder, JsonDeserializerConfig, JsonFraming, JsonOnError};
+use spate::config::ErrorPolicyWire;
+use spate::json::{JsonDeserializerBuilder, JsonDeserializerConfig, JsonFraming};
 use spate::prelude::*;
 use spate::source::LaneId;
 use spate_test::{TestEncoder, capture_sink, scripted_source};
@@ -65,7 +66,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // ANCHOR: deserializer
     let mut config = JsonDeserializerConfig::default();
-    config.on_error = JsonOnError::Skip;
+    config.on_error = ErrorPolicyWire::Skip;
     let json = JsonDeserializerBuilder::new(config)?.with_framing(JsonFraming::Lines);
     // ANCHOR_END: deserializer
 

@@ -319,6 +319,21 @@ When the connector also has a passthrough map, refuse a passthrough key that set
 
 **Checked by:** review.
 
+### Read a `skip | fail` key into core's `ErrorPolicyWire`
+
+Give a key that chooses between skipping and failing the type `spate_core::config::ErrorPolicyWire`, and state its default in the config.
+Convert it to `ErrorPolicy` where the component runs.
+A `match` or `if` on the policy names `Skip` and sends every other policy to the failure path.
+
+**Why:** a user then spells the choice the same way in every connector.
+A policy added to core later fails a payload until each connector decides what it does, and no connector drops records under it.
+
+**Follow:** [`crates/spate-json/src/config.rs`](repo:crates/spate-json/src/config.rs) and [`crates/spate-json/src/deser.rs`](repo:crates/spate-json/src/deser.rs).
+
+**Checked by:** review.
+
+**Departs:** spate-csv, whose record decode and header check name `Fail` and skip under any other policy ([#2662](https://github.com/spate-etl/spate/issues/2662)).
+
 ### Take the connection from a store, or refuse one
 
 Read a role's connection from the store its section names, through `ComponentConfig::store_of` with the connector's store kind, when the role reaches a remote system.

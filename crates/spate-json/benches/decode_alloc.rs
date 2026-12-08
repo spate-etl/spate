@@ -20,8 +20,9 @@
 //! to a snapshot.
 
 use serde_json::Value;
+use spate_core::config::ErrorPolicyWire;
 use spate_core::deser::Owned;
-use spate_json::{JsonFraming, JsonOnError};
+use spate_json::JsonFraming;
 use spate_test_support::alloc::{Counting, Report, main_with};
 
 #[path = "support/decode_rig.rs"]
@@ -90,21 +91,21 @@ fn error_policy(report: &mut Report) {
         (
             "ndjson_clean",
             JsonFraming::Lines,
-            JsonOnError::Skip,
+            ErrorPolicyWire::Skip,
             orders::lines_ndjson(RECORDS),
             RECORDS,
         ),
         (
             "ndjson_fail_clean",
             JsonFraming::Lines,
-            JsonOnError::Fail,
+            ErrorPolicyWire::Fail,
             orders::lines_ndjson(RECORDS),
             RECORDS,
         ),
         (
             "array_clean",
             JsonFraming::Array,
-            JsonOnError::Skip,
+            ErrorPolicyWire::Skip,
             orders::lines_array(RECORDS),
             RECORDS,
         ),
@@ -116,7 +117,7 @@ fn error_policy(report: &mut Report) {
 
     let mut r = batch_rig::<LineItem>(
         JsonFraming::Lines,
-        JsonOnError::Fail,
+        ErrorPolicyWire::Fail,
         orders::lines_ndjson_bad_last(RECORDS, Corruption::TypeMismatch),
         0,
         LABELS,

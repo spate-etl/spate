@@ -5,14 +5,14 @@
 //! pipeline's threads log to the global subscriber.
 
 use serde::Deserialize;
-use spate_core::config::PipelineConfig;
+use spate_core::config::{ErrorPolicyWire, PipelineConfig};
 use spate_core::deser::{Deserializer, Owned};
 use spate_core::ops::chain_owned;
 use spate_core::pipeline::{Pipeline, RuntimeOptions};
 use spate_core::record::PartitionId;
 use spate_core::sink::KeyHashRouter;
 use spate_core::source::LaneId;
-use spate_json::{JsonDeserializerBuilder, JsonDeserializerConfig, JsonOnError};
+use spate_json::{JsonDeserializerBuilder, JsonDeserializerConfig};
 use spate_test::{HANG, LogCapture, PipelineRun, TestEncoder, capture_sink, scripted_source};
 use tracing::Level;
 
@@ -53,7 +53,7 @@ struct Strict {
 
 fn builder(reject_duplicate_keys: bool) -> JsonDeserializerBuilder {
     let mut config = JsonDeserializerConfig::default();
-    config.on_error = JsonOnError::Skip;
+    config.on_error = ErrorPolicyWire::Skip;
     config.reject_duplicate_keys = reject_duplicate_keys;
     JsonDeserializerBuilder::new(config).expect("the config validates")
 }

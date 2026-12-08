@@ -1,0 +1,3 @@
+**Breaking:** **The JSON `on_error` field takes the shared `ErrorPolicyWire`** (`spate-json`)
+
+`JsonDeserializerConfig::on_error` is a `spate_core::config::ErrorPolicyWire`, also reachable as `spate::config::ErrorPolicyWire`. It replaces `spate_json::OnError`, which is removed. The `on_error` key, its values `skip` and `fail`, and its `skip` default are unchanged, so no pipeline YAML changes. Code that sets the field writes `ErrorPolicyWire::Fail` in place of `OnError::Fail`. `ErrorPolicyWire` is `#[non_exhaustive]`, so a `match` on it needs a wildcard arm. It has no `Default`: code that called `OnError::default()` writes `ErrorPolicyWire::Skip`.

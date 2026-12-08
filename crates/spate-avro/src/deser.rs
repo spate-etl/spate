@@ -400,9 +400,9 @@ impl DecoderCore {
 /// weighed before it is resolved. A value weighs one, plus one for each 64
 /// bytes of content it holds. Below the outermost union on its path, a
 /// record, array or map weighs double for each union that tries it against
-/// its branches, with everything it holds. Where another branch may be taken,
-/// a record branch with a required field the value lacks weighs one copy of
-/// the value and the fields before that one. A datum is refused as
+/// its branches, with everything it holds. A record branch with a required
+/// field the value lacks weighs one copy of the value, and the fields before
+/// that one weigh double. A datum is refused as
 /// [`DeserErrorKind::Malformed`](spate_core::error::DeserErrorKind::Malformed)
 /// when the doubling adds more than
 /// `max(15 × min(its weight with no doubling, its encoded bytes), 1 024)`.

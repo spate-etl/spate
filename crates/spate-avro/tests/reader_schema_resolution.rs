@@ -921,3 +921,39 @@ fn a_writer_that_lacks_a_required_field_below_nested_unions_is_refused() {
     let refused = spate(&needing(8, false), &needing(8, true), &datum).unwrap_err();
     assert!(refused.contains("resolution limit"), "{refused}");
 }
+
+/// A root with a pad and a union of `Other` and `Node`, where `Node` requires
+/// `need` after its own such union and `Other` holds a long.
+fn with_a_decoy() -> String {
+    let other = r#"{"type":"record","name":"Other","fields":[{"name":"child","type":"long"}]}"#;
+    let node = r#"{"type":"record","name":"Node","fields":[{"name":"child","type":["null","Other","Node"],"default":null},{"name":"need","type":"string"}]}"#;
+    format!(
+        r#"{{"type":"record","name":"Root","fields":[{{"name":"pad","type":{{"type":"array","items":"long"}}}},{{"name":"child","type":["null",{other},{node}],"default":null}}]}}"#
+    )
+}
+
+/// Plain records `depth` deep under a root with a pad, each with only a
+/// `child`; the innermost `child` is a string.
+fn decoyed(depth: usize) -> String {
+    let mut schema =
+        r#"{"type":"record","name":"W0","fields":[{"name":"child","type":"string"}]}"#.to_owned();
+    for level in 1..depth {
+        schema = format!(
+            r#"{{"type":"record","name":"W{level}","fields":[{{"name":"child","type":{schema}}}]}}"#
+        );
+    }
+    format!(
+        r#"{{"type":"record","name":"Root","fields":[{{"name":"pad","type":{{"type":"array","items":"long"}}}},{{"name":"child","type":{schema}}}]}}"#
+    )
+}
+
+/// Every `Node` trial fails at `need` and every `Other` trial at `child`'s
+/// type, so apache-avro tries each union's branches twice. `Other` lacks no
+/// field, and the walk still doubles what `Node`'s trial resolves.
+#[test]
+fn a_branch_that_fails_on_a_type_still_doubles_the_trials_beside_it() {
+    let mut datum = pad(1_000);
+    datum.extend([0x02, b'x']);
+    let refused = spate(&decoyed(16), &with_a_decoy(), &datum).unwrap_err();
+    assert!(refused.contains("resolution limit"), "{refused}");
+}

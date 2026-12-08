@@ -890,3 +890,34 @@ fn a_union_of_many_record_types_below_an_optional_record_resolves() {
     let ours = spate(&schema, &schema, &datum).unwrap();
     assert_eq!(ours, upstream(&schema, &schema, &datum).unwrap());
 }
+
+/// Optional records `depth` deep, as the reader has them, each requiring a
+/// `need` after its optional field; or, for the writer, the same records
+/// plain and with no `need`.
+fn needing(depth: usize, reader: bool) -> String {
+    let need = match reader {
+        true => r#",{"name":"need","type":"string"}"#,
+        false => "",
+    };
+    let mut schema = format!(
+        r#"{{"type":"record","name":"R0","fields":[{{"name":"p","type":{{"type":"array","items":"long"}}}}{need}]}}"#
+    );
+    for level in 1..depth {
+        let inner = match reader {
+            true => format!(r#"{{"name":"a","type":["null",{schema}],"default":null}}"#),
+            false => format!(r#"{{"name":"a","type":{schema}}}"#),
+        };
+        schema = format!(r#"{{"type":"record","name":"R{level}","fields":[{inner}{need}]}}"#);
+    }
+    schema
+}
+
+/// Every trial fails at `need`, at every level, so apache-avro tries each
+/// union's branches twice and the cost doubles per level. The datum is
+/// refused before it is resolved.
+#[test]
+fn a_writer_that_lacks_a_required_field_below_nested_unions_is_refused() {
+    let datum = pad(20_000);
+    let refused = spate(&needing(8, false), &needing(8, true), &datum).unwrap_err();
+    assert!(refused.contains("resolution limit"), "{refused}");
+}

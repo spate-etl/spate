@@ -40,7 +40,7 @@ Use the first harness in this list that can run the code under test:
 
 **Why:** the later harnesses bring in parts the test does not control: a multi-thread runtime, a vendor client's real-time timers, and then a real server.
 A test that can run on an earlier harness is written there.
-One exception: a test that compares the instant a timer fired with an instant less than a millisecond away runs on a test clock, as [Paused tokio time](#paused-tokio-time) explains.
+One exception: when the code holds a `spate_core::clock::tokio::SharedClock`, a test that compares the instant a timer fired with an instant less than a millisecond away runs on a test clock, as [Paused tokio time](#paused-tokio-time) explains.
 
 ### The in-memory doubles
 

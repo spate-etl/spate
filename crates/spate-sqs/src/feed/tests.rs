@@ -2495,29 +2495,38 @@ async fn a_hand_back_retry_woken_at_its_deadline_is_given_up() {
 }
 
 /// Pins that a fail retry reads a close's bound again when it wakes: a close
-/// begun during the wait ends the retry at its bound.
-#[tokio::test(start_paused = true)]
-async fn a_fail_retry_woken_past_a_close_bound_is_given_up() {
-    let (feed, queue, clock) = start_clocked(MINUTE);
-    let (waker, park) = wake_channel();
-    feed.set_waker(waker);
-    queue.ready(Message::new("u"));
-    let d = receive_n(&feed, &park, 1).await.remove(0);
-    queue.fail_next_visibility_call(CallError::retryable("InternalError"));
-    let from = clock.now();
-    feed.fail(d.receipt, "unreadable").unwrap();
-    let at = retry_deadline(&clock, from, FIRST_STEP).await;
-    let within = Duration::from_millis(50);
-    let bound = clock.now() + within;
-    assert!(bound < at, "the close's bound falls inside the wait");
-    let _closed = feed.close(within).unwrap();
-    until("the close waits for its bound", || {
-        clock.has_slept_until(bound)
-    })
-    .await;
-    clock.advance(at - clock.now());
-    settle_tasks().await;
-    assert_eq!(handed_back(&queue.visibility()), ["h0"], "sent once");
+/// begun during the wait ends the retry at its bound, and the close reports
+/// the drop.
+#[test]
+fn a_fail_retry_woken_past_a_close_bound_is_given_up() {
+    let rendered = counted(|meter| async move {
+        let (feed, queue, clock) = start_clocked(MINUTE);
+        feed.attach_metrics(FeedMetricsCtx::new(Some(meter)));
+        let (waker, park) = wake_channel();
+        feed.set_waker(waker);
+        queue.ready(Message::new("u"));
+        let d = receive_n(&feed, &park, 1).await.remove(0);
+        queue.fail_next_visibility_call(CallError::retryable("InternalError"));
+        let from = clock.now();
+        feed.fail(d.receipt, "unreadable").unwrap();
+        let at = retry_deadline(&clock, from, FIRST_STEP).await;
+        let within = Duration::from_millis(50);
+        let bound = clock.now() + within;
+        assert!(bound < at, "the close's bound falls inside the wait");
+        let _closed = feed.close(within).unwrap();
+        until("the close waits for its bound", || {
+            clock.has_slept_until(bound)
+        })
+        .await;
+        clock.advance(at - clock.now());
+        settle_tasks().await;
+        assert_eq!(handed_back(&queue.visibility()), ["h0"], "sent once");
+    });
+    assert_eq!(
+        sample(&rendered, DROPPED, &[]),
+        0.0,
+        "a close's bound is not a deadline drop"
+    );
 }
 
 /// Pins that a delete retry whose wait ends at its unit's deadline is still

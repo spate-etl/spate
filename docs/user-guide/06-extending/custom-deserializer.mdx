@@ -27,9 +27,9 @@ section from `Pipeline::config` and builds its deserializer from it:
 ```yaml file=crates/spate/examples/custom_deserializer.rs region=section
 ```
 
-Refuse a section whose key is not yours, and decode the body into a struct
-that refuses an unknown key. Give every key a default, so an empty section is
-complete:
+Decode the section with `ComponentConfig::deserialize_kind`, which refuses a
+section whose key is not yours, into a struct that refuses an unknown key. Give
+every key a default, so an empty section is complete:
 
 ```rust file=crates/spate/examples/custom_deserializer.rs region=config
 ```

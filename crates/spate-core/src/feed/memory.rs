@@ -119,7 +119,7 @@ impl MemoryFeed {
         #[serde(deny_unknown_fields)]
         struct Body {}
 
-        let _: Option<Body> = section.backend_body(COMPONENT_TYPE, "in-process")?;
+        let _: Option<Body> = section.backend_body(COMPONENT_TYPE)?;
         refuse_section_keys(section)?;
         Ok(MemoryFeed::new_with_attempt_cap(
             section.attempt_cap_or_default(),

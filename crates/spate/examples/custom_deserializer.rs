@@ -106,12 +106,7 @@ impl KvPaymentsConfig {
     /// Read the `deserializer:` section, refusing one that names another
     /// deserializer.
     fn from_component_config(section: &ComponentConfig) -> Result<Self, ConfigError> {
-        if section.component_type() != COMPONENT_TYPE {
-            return Err(section.path().error(format!(
-                "this deserializer reads a `{COMPONENT_TYPE}` section"
-            )));
-        }
-        section.deserialize_into()
+        section.deserialize_kind(COMPONENT_TYPE)
     }
 }
 // ANCHOR_END: config

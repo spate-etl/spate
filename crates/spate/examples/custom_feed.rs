@@ -79,7 +79,7 @@ impl DirFeedConfig {
         struct Body {
             path: PathBuf,
         }
-        let body: Body = section.backend_body(COMPONENT_TYPE, "directory")?;
+        let body: Body = section.backend_body(COMPONENT_TYPE)?;
         Ok(DirFeedConfig {
             path: body.path,
             attempt_cap: section.attempt_cap_or_default(),

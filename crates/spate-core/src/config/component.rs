@@ -226,6 +226,42 @@ impl ComponentConfig {
             .map_err(|e| component_error(self.path(), None, e))
     }
 
+    /// Deserialize the body of a section that must name the component
+    /// `kind`. A component reads its own section through this, so a section
+    /// written for another component, such as `encoder: { json: {} }` handed
+    /// to a CSV format, fails before its body is read.
+    ///
+    /// ```
+    /// use spate_core::config::{ComponentConfig, YamlValue};
+    ///
+    /// let section = ComponentConfig::new("json", YamlValue::Mapping(Default::default()));
+    ///
+    /// let body: YamlValue = section.deserialize_kind("json")?;
+    /// assert!(body.as_mapping().is_some());
+    /// let err = section.deserialize_kind::<YamlValue>("csv").unwrap_err();
+    /// assert_eq!(
+    ///     err.to_string(),
+    ///     "json: names `json`, but the component reading it takes `csv`; name it `csv:`"
+    /// );
+    /// # Ok::<(), spate_core::config::ConfigError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::Component`] at this section's [`path`](Self::path)
+    /// when the section names a component other than `kind`, and as
+    /// [`deserialize_into`](Self::deserialize_into) when the body does not
+    /// deserialize into `T`.
+    pub fn deserialize_kind<T: DeserializeOwned>(&self, kind: &str) -> Result<T, ConfigError> {
+        if self.component_type != kind {
+            return Err(self.path().error(format!(
+                "names `{}`, but the component reading it takes `{kind}`; name it `{kind}:`",
+                self.component_type
+            )));
+        }
+        self.deserialize_into()
+    }
+
     /// Whether the body is a mapping holding `key`. A non-mapping body (a
     /// `memory:` null, a scalar) holds no key.
     pub(crate) fn has_body_key(&self, key: &str) -> bool {

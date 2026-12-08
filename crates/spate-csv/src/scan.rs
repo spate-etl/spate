@@ -33,6 +33,29 @@ const FIELD_END_OR_QUOTE: Stops = FIELD_END | AT_QUOTE;
 const FIELD_END_OR_ESCAPE: Stops = FIELD_END | AT_ESCAPE;
 /// Where a TSV record can end, or an escape that may keep it going.
 const LF_OR_ESCAPE: Stops = AT_LF | AT_ESCAPE;
+/// Where a quoted CSV field can end, or an escape in it.
+const QUOTE_OR_ESCAPE: Stops = AT_QUOTE | AT_ESCAPE;
+/// The same, when a line feed in a quoted field ends the record.
+const LF_OR_QUOTE: Stops = AT_LF | AT_QUOTE;
+/// The same, with an escape.
+const LF_QUOTE_OR_ESCAPE: Stops = LF_OR_QUOTE | AT_ESCAPE;
+
+/// `f.find(from, if pick { a } else { b })` as two calls, so each search
+/// sees a constant set and [`Memchr`] picks its search when it is compiled.
+#[inline(always)]
+fn find_either<F: Find + ?Sized>(
+    f: &mut F,
+    from: usize,
+    pick: bool,
+    a: Stops,
+    b: Stops,
+) -> Option<usize> {
+    if pick {
+        f.find(from, a)
+    } else {
+        f.find(from, b)
+    }
+}
 
 /// The bytes [`Stops`] names. A syntax without a quote or an escape never
 /// searches for one, so its slot holds the delimiter.
@@ -471,14 +494,9 @@ fn csv_record<F: Find + ?Sized>(
             Some(q) if !s.lazy_quotes => Some(q),
             _ => None,
         };
-        let stops = if bare.is_some() {
-            FIELD_END_OR_QUOTE
-        } else {
-            FIELD_END
-        };
         let mut i = pos;
         let stop = loop {
-            match f.find(i, stops) {
+            match find_either(f, i, bare.is_some(), FIELD_END_OR_QUOTE, FIELD_END) {
                 None => break None,
                 Some(j) if Some(buf[j]) == bare => {
                     note(&mut defect, column, Defect::BareQuote);
@@ -530,15 +548,14 @@ fn csv_quoted<F: Find + ?Sized>(
 ) -> Result<(usize, u8, usize), End> {
     let mut flags = QUOTED;
     let mut i = open + 1;
-    let mut stops = AT_QUOTE;
-    if s.escape.is_some() {
-        stops |= AT_ESCAPE;
-    }
-    if !s.quoted_newlines {
-        stops |= AT_LF;
-    }
+    let escape = s.escape.is_some();
     loop {
-        let Some(j) = f.find(i, stops) else {
+        let found = if s.quoted_newlines {
+            find_either(f, i, escape, QUOTE_OR_ESCAPE, AT_QUOTE)
+        } else {
+            find_either(f, i, escape, LF_QUOTE_OR_ESCAPE, LF_OR_QUOTE)
+        };
+        let Some(j) = found else {
             return Err(End::Eof);
         };
         let b = buf[j];
@@ -576,17 +593,12 @@ fn tsv_record<F: Find + ?Sized>(
     let len = buf.len();
     let mut defect = None;
     let mut column = 0;
-    let stops = if s.escapes {
-        FIELD_END_OR_ESCAPE
-    } else {
-        FIELD_END
-    };
     loop {
         let mut flags = 0;
         // Bytes before `i` have been read; a CR before `i` was escaped.
         let mut i = pos;
         loop {
-            let Some(j) = f.find(i, stops) else {
+            let Some(j) = find_either(f, i, s.escapes, FIELD_END_OR_ESCAPE, FIELD_END) else {
                 spans.push(Span {
                     start: pos,
                     end: len,
@@ -698,6 +710,14 @@ impl RecordCutter {
             }
             return;
         }
+        let n = Needles::of(self.syntax);
+        // The block search wins only the CSV cut on NEON. On the TSV cut, and
+        // on x86_64, the bytes it stops at are sparse enough that `memchr` is
+        // as fast or faster.
+        if cfg!(not(target_arch = "aarch64")) || matches!(self.syntax, Syntax::Tsv(_)) {
+            self.ends_with(buf, &mut Memchr::new(buf, n), out);
+            return;
+        }
         struct Cut<'a> {
             cutter: &'a mut RecordCutter,
             buf: &'a [u8],
@@ -710,7 +730,6 @@ impl RecordCutter {
                 self.cutter.ends_with(self.buf, &mut f, self.out);
             }
         }
-        let n = Needles::of(self.syntax);
         block::run(
             buf,
             n,
@@ -799,11 +818,7 @@ impl RecordCutter {
                     i = j;
                 }
                 State::InQuote => {
-                    let mut stops = AT_QUOTE;
-                    if s.escape.is_some() {
-                        stops |= AT_ESCAPE;
-                    }
-                    let j = f.find(i, stops)?;
+                    let j = find_either(f, i, s.escape.is_some(), QUOTE_OR_ESCAPE, AT_QUOTE)?;
                     self.state = if buf[j] == q {
                         State::AfterQuote
                     } else {

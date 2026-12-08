@@ -2600,7 +2600,9 @@ mod cluster {
     }
 
     /// The feed's follower and gate, each on its own thread as `connect`
-    /// starts them. Stopped and joined by [`Admission::stop`], or on drop.
+    /// starts them. Stopped and joined within [`HANG`] by
+    /// [`Admission::stop`], or on drop. A drop while a panic unwinds stops
+    /// them and joins none.
     pub(super) struct Admission {
         core: Arc<Core>,
         threads: Vec<(&'static str, ThreadHandle<()>)>,
@@ -2645,14 +2647,19 @@ mod cluster {
         fn join(&mut self) {
             super::super::stop(&self.core);
             let deadline = std::time::Instant::now() + HANG;
-            let mut running = Vec::new();
+            let (mut running, mut ended) = (Vec::new(), Vec::new());
+            // Every thread is waited on before any outcome panics, so a panic
+            // leaves no handle behind for an unbounded join.
             for (name, thread) in self.threads.drain(..) {
                 match thread.join_by(deadline, &SystemClock) {
-                    Some(ended) => ended.expect("the thread ends"),
+                    Some(outcome) => ended.push(outcome),
                     None => running.push(name),
                 }
             }
             assert!(running.is_empty(), "the {running:?} threads did not end");
+            for outcome in ended {
+                outcome.expect("the thread ends");
+            }
         }
     }
 

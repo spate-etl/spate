@@ -204,10 +204,11 @@ cfg.startup_timeout = Duration::from_hours(1);
 
 When a wait fails on a thread that may be inside such a deadline, leave the thread running.
 A join waits out the deadline, so the test runs to nextest's kill and ends as a timeout, after the wait's own failure.
-In [`spate-kafka/src/feed/gate.rs`](repo:crates/spate-kafka/src/feed/gate.rs), a test gate's watermark read can wait an hour, and the handle `Gate::start_pass` returns never waits for its pass.
+In [`spate-kafka/src/feed/gate.rs`](repo:crates/spate-kafka/src/feed/gate.rs), a test gate's watermark read can wait an hour, and dropping the handle that `Gate::start_pass` returns never waits for its pass.
 
 A deadline may sit below `HANG` when running out of it changes nothing the test checks.
-A gate test that loops until its unit is buffered bounds its watermark reads at the step, because a read that times out puts the unit back and the next pass reads again.
+A gate test that loops until its unit is buffered, and counts nothing a failed read changes, can bound its watermark reads at the step.
+A read that times out puts the unit back, and the next pass reads again.
 [Wait for a signal the code publishes](#wait-for-a-signal-the-code-publishes) gives the same rule for the reads a wait makes itself.
 
 ### Move a test clock only after the code has read it

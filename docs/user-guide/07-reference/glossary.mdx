@@ -70,9 +70,9 @@ does not bound insert size.
 ### Chunk encoder
 
 A sink's writer for records into a [chunk](#chunk), behind the `ChunkEncoder`
-trait. A row format appends each record as it arrives. A columnar format, such
-as ClickHouse Native, buffers rows and writes a whole block when the chunk
-seals, and the buffered rows count toward the chunk's target size. A
+trait. A row format appends each record as it arrives. A columnar format
+buffers rows and writes a whole block when the chunk seals, and the buffered
+rows count toward the chunk's target size. A
 [payload encoder](#payload-encoder) writes one message body instead.
 
 ### Component / `component_type` labels

@@ -1155,6 +1155,20 @@ mod tests {
         assert!(!resolves(&none, &schema));
     }
 
+    /// Each type after the one the value takes fails at its string, after
+    /// resolving the array, which weighs double below the `method` union.
+    /// apache-avro takes the first type and resolves every datum.
+    #[test]
+    fn record_types_that_share_a_large_leading_field_are_refused_from_six() {
+        for longs in [300, 3_000] {
+            let first = paying(vec![lines(longs), ("f1".into(), Value::String("x".into()))]);
+            assert_eq!(check(&first, &methods(5, false, false)), Ok(()));
+            let six = methods(6, false, false);
+            assert_eq!(check(&first, &six), Err(ResolutionRefused::Weight));
+            assert!(resolves(&first, &six));
+        }
+    }
+
     #[test]
     fn a_record_type_fails_at_its_first_required_field_the_value_lacks() {
         for count in [3, 200] {

@@ -203,8 +203,8 @@ pub struct AvroDeserializerConfig {
     #[serde(with = "humantime_serde")]
     pub negative_cache_ttl: Duration,
     /// Optional reader schema pinning the resolved record shape
-    /// (`confluent` and `raw` modes). One that recurses through a union
-    /// limits how deep a datum may recurse: see
+    /// (`confluent` and `raw` modes). One whose unions nest in one another
+    /// limits how deep a datum may nest: see
     /// [`AvroValueDeserializer`](crate::AvroValueDeserializer).
     pub reader_schema: Option<AvroSchemaSection>,
     /// The writer schema (required in `raw` and `single_object` modes).

@@ -33,8 +33,8 @@
 //! defaults, promotions). Registry schemas using references are not
 //! supported yet and are surfaced as unavailable.
 //!
-//! A reader schema that recurses through a union limits how deep a datum may
-//! recurse: see [`AvroValueDeserializer`].
+//! A reader schema whose unions nest in one another limits how deep a datum
+//! may nest: see [`AvroValueDeserializer`].
 //!
 //! A reader **field** alias is not applied. A reader field that renames a
 //! writer's field and lists the old name in `aliases` fails every payload;

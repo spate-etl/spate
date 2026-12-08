@@ -1,7 +1,7 @@
-//! With a `reader_schema` set, a datum whose nesting recurses through the
-//! reader schema's unions past the resolution limit is dropped before it is
-//! resolved, and every other datum resolves to the value apache-avro's own
-//! reader gives.
+//! With a `reader_schema` set, a datum whose nesting through the reader
+//! schema's unions passes the resolution limit is dropped before it is
+//! resolved, whether or not the reader schema recurses. Every other datum
+//! resolves to the value apache-avro's own reader gives.
 
 #![expect(deprecated, reason = "fixtures call the datum free functions directly")]
 
@@ -98,6 +98,7 @@ fn serde_nodes(node: &Node) -> u64 {
 /// records the deserializer dropped.
 fn run<T, D>(
     avro: &str,
+    reader: &str,
     build: impl FnOnce(&AvroDeserializerBuilder) -> D,
     nodes: fn(&T) -> u64,
     payloads: &[Vec<u8>],
@@ -117,7 +118,7 @@ where
          \x20 avro:\n\
          {avro}\
          \x20   reader_schema:\n\
-         \x20     inline: '{LIST}'\n\
+         \x20     inline: '{reader}'\n\
          sink: {{ capture: {{}} }}\n"
     );
     let pipeline = Pipeline::from_config(PipelineConfig::from_str(&yaml).unwrap()).unwrap();
@@ -186,6 +187,7 @@ fn raw() -> String {
 fn a_list_past_the_resolution_limit_is_dropped_on_the_value_path() {
     let (counts, dropped) = run(
         &raw(),
+        LIST,
         |b| b.build_value(),
         value_nodes,
         &[list(1), list(DEEP), list(2)],
@@ -202,6 +204,7 @@ fn a_list_past_the_resolution_limit_is_dropped_on_the_value_path() {
 fn a_list_past_the_resolution_limit_is_dropped_on_the_serde_path() {
     let (counts, dropped) = run(
         &raw(),
+        LIST,
         |b| b.build_serde::<Node>(),
         serde_nodes,
         &[list(1), list(DEEP), list(2)],
@@ -228,6 +231,7 @@ fn nested_maps_from_a_registry_schema_are_dropped_past_the_resolution_limit() {
     let frame = |nodes| confluent_frame(7, &maps(nodes));
     let (counts, dropped) = run(
         &avro,
+        LIST,
         |b| b.build_value(),
         value_nodes,
         &[frame(1), frame(DEEP), frame(2)],
@@ -364,7 +368,7 @@ fn recursive_shapes_within_the_limit_resolve_as_apache_avro_resolves_them() {
         spate(LIST, LIST, &list(10)),
         Err(
             "malformed payload: avro datum refused: resolving its nesting against the reader \
-             schema's recursive unions exceeds the resolution limit"
+             schema's unions exceeds the resolution limit"
                 .to_owned()
         )
     );
@@ -477,20 +481,141 @@ fn nested_records(depth: usize, optional: bool) -> String {
     schema
 }
 
+/// The encoding of an array of `items` longs of `0`.
+fn pad(items: usize) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(items + 11);
+    if items > 0 {
+        let mut count = (items as u64) << 1;
+        while count >= 0x80 {
+            bytes.push((count as u8) | 0x80);
+            count >>= 7;
+        }
+        bytes.push(count as u8);
+        bytes.resize(bytes.len() + items, 0x00);
+    }
+    bytes.push(0x00);
+    bytes
+}
+
+/// The longs that buy the doubling of a reader that nests `levels` unions,
+/// with a level of margin. They sit outside every union.
+fn pad_for(levels: usize) -> usize {
+    1 << levels.saturating_sub(2)
+}
+
+/// [`nested_records`] with an array of longs, `pad`, first in the outermost
+/// record. The array is a field of the root, so it adds no level.
+fn padded_records(depth: usize, optional: bool) -> String {
+    nested_records(depth, optional).replacen(
+        r#""fields":["#,
+        r#""fields":[{"name":"pad","type":{"type":"array","items":"long"}},"#,
+        1,
+    )
+}
+
+/// [`padded_records`] with a zigzag `0` for each record after the pad.
+fn padded_datum(depth: usize) -> Vec<u8> {
+    let mut datum = pad(pad_for(depth));
+    datum.resize(datum.len() + depth, 0x00);
+    datum
+}
+
+/// A plain writer of nested records, read through a reader that makes each
+/// nested record optional. Its unions nest, so their resolution compounds,
+/// although nothing recurses.
+#[test]
+fn a_reader_that_makes_nested_records_optional_resolves_ten_and_refuses_eleven() {
+    let within = (
+        nested_records(10, false),
+        nested_records(10, true),
+        vec![0; 10],
+    );
+    assert_eq!(
+        spate(&within.0, &within.1, &within.2),
+        upstream(&within.0, &within.1, &within.2)
+    );
+    assert!(spate(&within.0, &within.1, &within.2).is_ok());
+    let past = spate(
+        &nested_records(11, false),
+        &nested_records(11, true),
+        &[0; 11],
+    );
+    assert_eq!(
+        past.unwrap_err(),
+        "malformed payload: avro datum refused: resolving its nesting against the reader \
+         schema's unions exceeds the resolution limit"
+    );
+}
+
+/// The depth of a value read through a `nested_records` reader: the records
+/// down to the first `f` that is null or absent.
+fn nested_depth(value: &AvroValue) -> u64 {
+    let mut depth = 0;
+    let mut at = value;
+    loop {
+        let AvroValue::Record(fields) = at else {
+            panic!("level is {at:?}")
+        };
+        depth += 1;
+        match fields.iter().find(|(name, _)| name == "f") {
+            Some((_, AvroValue::Union(_, inner))) if !matches!(**inner, AvroValue::Null) => {
+                at = inner;
+            }
+            _ => return depth,
+        }
+    }
+}
+
+/// Plain writers 2 to 22 records deep, each under a schema id of its own, all
+/// read through one reader that makes 22 nested records optional. The datums
+/// past the resolution limit are dropped and counted, the rest delivered, and
+/// the source commits past every one.
+#[test]
+fn nested_optional_records_past_the_limit_are_dropped_in_a_pipeline() {
+    let stub = RegistryStub::start();
+    for depth in 2..=22 {
+        let body = serde_json::json!({ "schema": nested_records(depth, false) }).to_string();
+        stub.script(&format!("/schemas/ids/{depth}"), 200, body, 0);
+    }
+    let avro = format!(
+        "\x20   mode: confluent\n\
+         \x20   registry:\n\
+         \x20     url: http://{}\n",
+        stub.addr()
+    );
+    let payloads: Vec<Vec<u8>> = (2..=22u32)
+        .map(|depth| confluent_frame(depth, &vec![0; depth as usize]))
+        .collect();
+    let (counts, dropped) = run(
+        &avro,
+        &nested_records(22, true),
+        |b| b.build_value(),
+        nested_depth,
+        &payloads,
+    );
+    assert_eq!(
+        counts,
+        (2..=10).collect::<Vec<u64>>(),
+        "datums to 10 records are delivered"
+    );
+    assert_eq!(dropped, Some(12.0), "the 12 deeper datums are counted");
+}
+
 #[test]
 fn a_reader_schema_that_adds_unions_resolves_16_nested_records_and_refuses_17() {
-    // One zigzag `0` per record. Each union the reader schema adds is a level
-    // of apache-avro's resolution, which allows 32.
+    // One zigzag `0` per record, after a pad that buys the doubling of the
+    // nested unions, so the depth limit is what refuses. Each union the reader
+    // schema adds is a level of apache-avro's resolution, which allows 32.
     let within = spate(
-        &nested_records(16, false),
-        &nested_records(16, true),
-        &[0; 16],
+        &padded_records(16, false),
+        &padded_records(16, true),
+        &padded_datum(16),
     );
     assert!(within.is_ok(), "{within:?}");
     let past = spate(
-        &nested_records(17, false),
-        &nested_records(17, true),
-        &[0; 17],
+        &padded_records(17, false),
+        &padded_records(17, true),
+        &padded_datum(17),
     );
     assert_eq!(past.unwrap_err(), DEPTH_REFUSED);
     // Under the writer schema alone the same datum resolves.
@@ -522,20 +647,21 @@ fn spate_serde(writer: &str, reader: &str, datum: &[u8]) -> Result<(), String> {
 #[test]
 fn records_past_the_resolution_depth_are_refused_with_the_limit_at_any_depth() {
     // apache-avro reports its depth limit at 17, and from 18 that no union
-    // branch takes the value.
-    for depth in [17, 18, 31] {
+    // branch takes the value. 22 is the deepest a pad of about a million longs
+    // buys the doubling for.
+    for depth in [17, 18, 22] {
         let refused = spate(
-            &nested_records(depth, false),
-            &nested_records(depth, true),
-            &vec![0; depth],
+            &padded_records(depth, false),
+            &padded_records(depth, true),
+            &padded_datum(depth),
         );
         assert_eq!(refused.unwrap_err(), DEPTH_REFUSED, "{depth} records");
     }
     let serde = |depth| {
         spate_serde(
-            &nested_records(depth, false),
-            &nested_records(depth, true),
-            &vec![0; depth],
+            &padded_records(depth, false),
+            &padded_records(depth, true),
+            &padded_datum(depth),
         )
     };
     assert_eq!(serde(16), Ok(()));
@@ -545,7 +671,9 @@ fn records_past_the_resolution_depth_are_refused_with_the_limit_at_any_depth() {
 /// Each shape resolves through spate exactly when it resolves through
 /// apache-avro, and each refusal names the depth limit. Each shape stops two
 /// levels past its first refusal, because apache-avro's own refusal of a
-/// deeper one costs it twice as much for each level.
+/// deeper one costs it twice as much for each level. Each shape is the field
+/// `v` of a root record whose array of longs buys the doubling of its nested
+/// unions, so the root adds a level to every shape.
 #[test]
 fn the_resolution_depth_matches_apache_avro_on_each_shape() {
     // `levels` maps or arrays around a `long`. Read through a reader schema
@@ -621,6 +749,13 @@ fn the_resolution_depth_matches_apache_avro_on_each_shape() {
         let (mut admitted, mut refused) = (0, 0);
         for n in 1..=31 {
             let (writer, reader, datum) = shape(n);
+            let root = |v: &str| {
+                format!(
+                    r#"{{"type":"record","name":"Padded","fields":[{{"name":"pad","type":{{"type":"array","items":"long"}}}},{{"name":"v","type":{v}}}]}}"#
+                )
+            };
+            let (writer, reader) = (root(&writer), root(&reader));
+            let datum = [pad(pad_for(n)), datum].concat();
             match (
                 spate(&writer, &reader, &datum),
                 upstream(&writer, &reader, &datum),
@@ -663,7 +798,9 @@ fn a_union_of_two_record_branches_counts_the_shallower() {
             )
         };
         let top = |v: String| {
-            format!(r#"{{"type":"record","name":"Top","fields":[{{"name":"v","type":{v}}}]}}"#)
+            format!(
+                r#"{{"type":"record","name":"Top","fields":[{{"name":"pad","type":{{"type":"array","items":"long"}}}},{{"name":"v","type":{v}}}]}}"#
+            )
         };
         (
             top(branch("W", false)),
@@ -676,8 +813,9 @@ fn a_union_of_two_record_branches_counts_the_shallower() {
     };
     // `Deep` alone takes 35 levels, so its trial fails and apache-avro
     // resolves into `Shallow`.
+    // `pad` buys the doubling of `Deep`'s nested unions.
     let (writer, reader) = schemas(17);
-    let datum = vec![0; 18];
+    let datum = [pad(pad_for(17)), vec![0; 18]].concat();
     assert_eq!(
         spate(&writer, &reader, &datum),
         upstream(&writer, &reader, &datum)
@@ -687,8 +825,9 @@ fn a_union_of_two_record_branches_counts_the_shallower() {
     // limit below `Top`. The check counts `Shallow` and admits the datum, and
     // apache-avro's own refusal names its limit.
     let (writer, reader) = schemas(15);
+    let datum = [pad(pad_for(15)), vec![0; 16]].concat();
     assert_eq!(
-        spate(&writer, &reader, &[0; 16]).unwrap_err(),
+        spate(&writer, &reader, &datum).unwrap_err(),
         "malformed payload: avro datum decode failed: it nests past the depth limit of 32"
     );
 }
@@ -720,4 +859,101 @@ fn a_decimal_under_a_reader_schema_is_held_to_its_precision_in_digits() {
         .deserialize(&raw_payload(&over), &ack_ref(), &mut out)
         .unwrap();
     assert_eq!(out.records.len(), 1);
+}
+
+/// A reader whose optional `payment` record holds a union of `kinds` record
+/// types, each with a required field of its own name before its `lines`.
+fn payment_methods(kinds: usize) -> String {
+    let branches: Vec<String> = (1..=kinds)
+        .map(|i| {
+            format!(
+                r#"{{"type":"record","name":"M{i}","fields":[{{"name":"f{i}","type":"string"}},{{"name":"lines","type":{{"type":"array","items":"long"}}}}]}}"#
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"type":"record","name":"Root","fields":[{{"name":"id","type":"long"}},{{"name":"payment","type":["null",{{"type":"record","name":"Payment","fields":[{{"name":"amount","type":"long"}},{{"name":"method","type":["null",{}]}}]}}]}}]}}"#,
+        branches.join(",")
+    )
+}
+
+/// apache-avro tries each record type in turn, and a type the value lacks
+/// the required field of fails on one copy. A datum on the last of twelve
+/// types, with 1,000 longs, resolves as apache-avro resolves it.
+#[test]
+fn a_union_of_many_record_types_below_an_optional_record_resolves() {
+    let schema = payment_methods(12);
+    // id 0, payment branch 1, amount 0, method branch 12 (`M12`), `f12`
+    // "x", then the longs.
+    let mut datum = vec![0x00, 0x02, 0x00, 0x18, 0x02, b'x'];
+    datum.extend(pad(1_000));
+    let ours = spate(&schema, &schema, &datum).unwrap();
+    assert_eq!(ours, upstream(&schema, &schema, &datum).unwrap());
+}
+
+/// Optional records `depth` deep, as the reader has them, each requiring a
+/// `need` after its optional field; or, for the writer, the same records
+/// plain and with no `need`.
+fn needing(depth: usize, reader: bool) -> String {
+    let need = match reader {
+        true => r#",{"name":"need","type":"string"}"#,
+        false => "",
+    };
+    let mut schema = format!(
+        r#"{{"type":"record","name":"R0","fields":[{{"name":"p","type":{{"type":"array","items":"long"}}}}{need}]}}"#
+    );
+    for level in 1..depth {
+        let inner = match reader {
+            true => format!(r#"{{"name":"a","type":["null",{schema}],"default":null}}"#),
+            false => format!(r#"{{"name":"a","type":{schema}}}"#),
+        };
+        schema = format!(r#"{{"type":"record","name":"R{level}","fields":[{inner}{need}]}}"#);
+    }
+    schema
+}
+
+/// Every trial fails at `need`, at every level, so apache-avro tries each
+/// union's branches twice and the cost doubles per level. The datum is
+/// refused before it is resolved.
+#[test]
+fn a_writer_that_lacks_a_required_field_below_nested_unions_is_refused() {
+    let datum = pad(20_000);
+    let refused = spate(&needing(8, false), &needing(8, true), &datum).unwrap_err();
+    assert!(refused.contains("resolution limit"), "{refused}");
+}
+
+/// A root with a pad and a union of `Other` and `Node`, where `Node` requires
+/// `need` after its own such union and `Other` holds a long.
+fn with_a_decoy() -> String {
+    let other = r#"{"type":"record","name":"Other","fields":[{"name":"child","type":"long"}]}"#;
+    let node = r#"{"type":"record","name":"Node","fields":[{"name":"child","type":["null","Other","Node"],"default":null},{"name":"need","type":"string"}]}"#;
+    format!(
+        r#"{{"type":"record","name":"Root","fields":[{{"name":"pad","type":{{"type":"array","items":"long"}}}},{{"name":"child","type":["null",{other},{node}],"default":null}}]}}"#
+    )
+}
+
+/// Plain records `depth` deep under a root with a pad, each with only a
+/// `child`; the innermost `child` is a string.
+fn decoyed(depth: usize) -> String {
+    let mut schema =
+        r#"{"type":"record","name":"W0","fields":[{"name":"child","type":"string"}]}"#.to_owned();
+    for level in 1..depth {
+        schema = format!(
+            r#"{{"type":"record","name":"W{level}","fields":[{{"name":"child","type":{schema}}}]}}"#
+        );
+    }
+    format!(
+        r#"{{"type":"record","name":"Root","fields":[{{"name":"pad","type":{{"type":"array","items":"long"}}}},{{"name":"child","type":{schema}}}]}}"#
+    )
+}
+
+/// Every `Node` trial fails at `need` and every `Other` trial at `child`'s
+/// type, so apache-avro tries each union's branches twice. `Other` lacks no
+/// field, and the walk still doubles what `Node`'s trial resolves.
+#[test]
+fn a_branch_that_fails_on_a_type_still_doubles_the_trials_beside_it() {
+    let mut datum = pad(1_000);
+    datum.extend([0x02, b'x']);
+    let refused = spate(&decoyed(16), &with_a_decoy(), &datum).unwrap_err();
+    assert!(refused.contains("resolution limit"), "{refused}");
 }

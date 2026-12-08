@@ -197,9 +197,8 @@ load as a second component, so a misspelled `batc:` is caught at startup.
 An `encoder` key holds the options of the format a sink writes, such as a
 file or a message payload. The program's code chooses the format and reads
 the block with `Pipeline::claim_encoder`, and a block on an installed sink
-that no code claimed fails startup. A sink with a wire format of its own,
-such as ClickHouse with `format: native`, sets it in its body and reads no
-`encoder:`
+that no code claimed fails startup. A sink with a wire format of its own sets
+it in its body and reads no `encoder:`
 ([reference](../07-reference/configuration.mdx#encoder)).
 The [sink section reference](../07-reference/configuration.mdx#sink-section)
 lists each key, its default and its bounds.

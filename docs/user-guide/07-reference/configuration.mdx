@@ -163,11 +163,11 @@ connector's base is overlaid.
 Each key but `store` and `encoder` can instead be set in code, per sink,
 through `SinkOptions` (`with_queue`, `with_chunk`, `with_batch`,
 `with_inflight`, `with_retry`, `with_breaker`) passed to `Pipeline::sink_with`.
-Code names a store on the sink's component with
-`ComponentConfig::with_store_name`, and sets a sink's encoder block with
-`PipelineConfig::with_encoder`. A key
-set both in the file and in code on one sink is a startup error, since each is
-declared in exactly one place. A key declared on a sink the program never
+A key set both in the file and in `SinkOptions` on one sink is a startup error,
+since each is declared in exactly one place. Code names a store on the sink's
+component with `ComponentConfig::with_store_name`, and sets a sink's encoder
+block with `PipelineConfig::with_encoder`, which replaces a block the file
+set. A key declared on a sink the program never
 installs is logged as a warning at startup, since nothing reads it.
 
 ## Encoder (`encoder`) {#encoder}
@@ -179,9 +179,8 @@ with `Pipeline::claim_encoder` when it builds the sink's encoder.
 
 A sink writes its output in one of two ways:
 
-- A sink with a wire format of its own sets that format in its body, as the
-  ClickHouse sink does with `format: rowbinary` or `format: native`. It reads
-  no `encoder:` block.
+- A sink with a wire format of its own, such as a database's insert protocol,
+  sets that format in its own body. It reads no `encoder:` block.
 - A sink that carries a payload, such as a file or a message, in a format the
   program's code chooses reads that format's options from `encoder:`.
 
@@ -198,7 +197,7 @@ sinks:
 | Claim | `Pipeline::claim_encoder("archive")` returns the block, or nothing when the sink declares none. The single `sink:` is addressed as `"default"`. One block may be claimed any number of times. A sink name the config does not declare fails with `BuildError::Config`. |
 | Unclaimed block | The pipeline refuses to start, with an error at `sinks.<name>.encoder` or `sink.encoder`, when no code claimed the block of an installed sink. A sink with a wire format of its own claims none, so a block on it fails here. |
 | Sink not installed | A block on a `sinks:` entry the program never installs is named in the startup warning, as the other sink keys are. |
-| In code | `PipelineConfig::with_encoder("archive", section)` sets the block, with the same paths as the file. A sink name the config does not declare fails at load, with the declared names. |
+| In code | `PipelineConfig::with_encoder("archive", section)` sets the block, with the same paths as the file, and replaces a block the file set. A sink name the config does not declare fails at load, with the declared names. |
 | Body | Exactly one key naming the format. A bare `encoder:` declares none. A `store` on the block and a `chunk` key inside its body are rejected at load. |
 | Paths | Errors inside the body start at `sinks.<name>.encoder.<format>`, or `sink.encoder.<format>` for the single sink. |
 
@@ -291,8 +290,9 @@ Each `sinks.<name>.chunk` is independent, so a split tunes every destination
 separately.
 
 A `chunk` key inside any component body, a source, deserializer, feed or sink
-body, is refused at load. For a sink body the message names the place beside
-the component key. A custom connector must not define its own `chunk` field.
+body or a sink's `encoder:` block, is refused at load. For a sink body the
+message names the place beside the component key. A custom connector must not
+define its own `chunk` field.
 
 ## Shard queue (`queue`) {#queue}
 

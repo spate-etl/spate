@@ -715,8 +715,8 @@ impl PipelineConfig {
     /// The same config with the `encoder:` block of the sink `sink` set,
     /// tagged with its section as the loader tags one: `sink.encoder` for
     /// the single sink, addressed as `"default"`, and `sinks.<name>.encoder`
-    /// for a `sinks:` entry. A second call for the same sink replaces the
-    /// block. Code reads it back with
+    /// for a `sinks:` entry. It replaces a block the file set, and a second
+    /// call for the same sink replaces the block. Code reads it back with
     /// [`Pipeline::claim_encoder`](crate::pipeline::Pipeline::claim_encoder).
     ///
     /// ```

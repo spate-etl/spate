@@ -12,9 +12,10 @@ use core::arch::aarch64::uint8x16_t;
 #[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::{__m128i, __m256i};
 
-/// One bit per byte of a block, per structural byte, in [`Stops`] order:
-/// delimiter, line feed, quote, escape. NEON sets four bits per byte, so a
-/// byte's index is its bit's index shifted right by [`Block::SHIFT`].
+/// One set bit per matching byte of a block, per structural byte, in
+/// [`Stops`] order: delimiter, line feed, quote, escape. NEON gives each byte
+/// four bits and sets one of them, so a byte's index is its bit's index
+/// shifted right by [`Block::SHIFT`].
 type Masks = [u64; 4];
 
 /// One SIMD width.

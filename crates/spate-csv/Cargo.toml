@@ -12,8 +12,8 @@ keywords.workspace = true
 categories.workspace = true
 
 [features]
-# Entry points for this workspace's fuzz targets, off by default and not
-# part of the semver surface.
+# Test-only. Off by default, not enabled by the `spate` facade, and outside
+# the semver surface.
 testing = []
 
 [dependencies]
@@ -26,6 +26,7 @@ tracing = { workspace = true }
 all-features = true
 
 [dev-dependencies]
+spate-csv = { path = ".", features = ["testing"] }
 # The oracle for the scanner's agreement test on well-formed quoted CSV.
 csv-core = { workspace = true }
 # `testing`: `Meter::runtime_scope`, for the deserializer's families under

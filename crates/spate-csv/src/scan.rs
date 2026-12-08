@@ -696,19 +696,15 @@ impl RecordCutter {
     /// Call `on_end` with the index of each line feed in `buf` that ends a
     /// record, reading on from where the last call stopped, and stop at the
     /// first error it returns. The next call reads on from the end of `buf`.
+    ///
+    /// For a syntax where a line feed can be data. Where
+    /// [`Self::every_line_feed_ends_a_record`], the caller searches for line
+    /// feeds itself.
     pub(crate) fn cut(
         &mut self,
         buf: &[u8],
-        mut on_end: impl FnMut(usize) -> io::Result<()>,
+        on_end: impl FnMut(usize) -> io::Result<()>,
     ) -> io::Result<()> {
-        if Self::every_line_feed_ends_a_record(self.syntax) {
-            let mut from = 0;
-            while let Some(j) = memchr::memchr(LF, &buf[from..]) {
-                on_end(from + j)?;
-                from += j + 1;
-            }
-            return Ok(());
-        }
         struct Cut<'a, G> {
             cutter: &'a mut RecordCutter,
             buf: &'a [u8],
@@ -913,8 +909,18 @@ pub(crate) mod tests {
                 out.push(record);
             }
         };
+        let every_lf = RecordCutter::every_line_feed_ends_a_record(syntax);
         for chunk in chunks {
             let mut start = 0;
+            if every_lf {
+                for lf in memchr::memchr_iter(LF, chunk) {
+                    partial.extend_from_slice(&chunk[start..=lf]);
+                    keep(std::mem::take(&mut partial));
+                    start = lf + 1;
+                }
+                partial.extend_from_slice(&chunk[start..]);
+                continue;
+            }
             cutter
                 .cut(chunk, |lf| {
                     partial.extend_from_slice(&chunk[start..=lf]);

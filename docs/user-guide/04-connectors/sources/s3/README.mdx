@@ -146,9 +146,8 @@ records as a whole arrive in no fixed order.
 A source over an S3 `url` reads its connection from the `s3` store its section
 names: an entry under the pipeline's top-level
 [`stores:` section](../../../07-reference/configuration.mdx#stores), named with
-`store:` beside the `s3:` key. Several sections, and the other components that
-read object storage, can name one store. A source over a `file://` URL may name
-one, which then builds the store of an `s3://`
+`store:` beside the `s3:` key. Several sections can name one store. A source
+over a `file://` URL may name one, which then builds the store of an `s3://`
 [job location](#bounded-jobs-and-the-job-location), and otherwise names none.
 
 | Key | Type | Default | Description |
@@ -372,8 +371,8 @@ fails the handshake.
 
 A server whose certificate comes from an unknown issuer fails the request with
 a hint to add the issuing CA to the system trust store, or to the store's
-`tls.root_ca`. With `disable_system_certificates`, the hint names `tls.root_ca`
-alone.
+`tls.root_ca` when the store's endpoint is unset or `https://`. With
+`disable_system_certificates`, the hint names `tls.root_ca` alone.
 
 ## Scaling out
 

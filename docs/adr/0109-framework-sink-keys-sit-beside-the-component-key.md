@@ -1,5 +1,5 @@
 ---
-description: "Framework sink keys sit beside the component key, and a connector's base pool is overlaid by YAML or replaced from code. ADR-0119 narrows it."
+description: "Framework sink keys sit beside the component key, and a connector's base pool is overlaid by YAML or replaced from code. ADR-0119 narrows it, and ADR-0125 extends it."
 ---
 
 # ADR-0109 — The framework's sink keys sit beside the component key, over a connector's base pool

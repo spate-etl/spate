@@ -169,6 +169,21 @@ returns `Ok`, and fails them if the batch is abandoned. Rows are encoded on the
 [Writing a sink](custom-sink.mdx) for both halves and for the `Drop` obligation
 that comes with holding acknowledgment handles.
 
+A format that writes message bodies implements `PayloadEncoder` once, and a
+message sink wraps it, so that sink writes any format:
+
+```rust
+pub trait PayloadEncoder<F: RecFamily>: Send {
+    fn encode<'buf>(&mut self, rec: &Record<F::Rec<'buf>>, out: &mut BytesMut)
+        -> Result<(), SinkError>;
+}
+```
+
+One call writes one payload that a reader decodes on its own. It writes no
+delimiter, key or headers; the sink that sends the payload adds those. Errors
+are classed as a `RowEncoder`'s are, and the caller discards what a failed call
+wrote. `BytesPassthrough` implements it and writes each payload as it came.
+
 ## Related
 
 - [Writing a source](custom-source.mdx) — `Source`, `SourceLane` and the framing

@@ -88,7 +88,7 @@ where
 }
 
 use crate::checkpoint::AckSet;
-use crate::deser::RecFamily;
+use crate::deser::{BytesPassthrough, Owned, RecFamily};
 use crate::error::SinkError;
 use crate::metrics::Meter;
 use crate::record::{Record, RecordMeta};
@@ -218,6 +218,45 @@ pub trait RowEncoder<F: RecFamily>: Send {
     /// Any error stops the pipeline; see above.
     fn finish_chunk(&mut self, buf: &mut BytesMut) -> Result<(), SinkError> {
         let _ = buf;
+        Ok(())
+    }
+}
+
+/// Encodes one record as one payload that a reader decodes on its own, such
+/// as a message body. A format implements it once, and a message sink wraps
+/// it to write any format.
+///
+/// A payload carries no delimiter between records, no key and no headers.
+/// The sink that sends it adds those. A [`RowEncoder`] writes a row of a
+/// chunk instead, and for some formats a row differs from a payload: a
+/// Protobuf row is length-prefixed and an Avro row sits in a container file.
+///
+/// It runs on pipeline threads and must not perform I/O. Family-generic and
+/// dyn-compatible, like [`RowEncoder`].
+pub trait PayloadEncoder<F: RecFamily>: Send {
+    /// Append `rec`'s payload to `out`, after any bytes already there.
+    ///
+    /// Errors are classed as [`RowEncoder::encode`]'s are: record-level
+    /// errors follow the sink stage's `ErrorPolicy`, and
+    /// [`ErrorClass::Fatal`](crate::error::ErrorClass::Fatal) stops the
+    /// pipeline. The error's text reaches logs, so it leaves the record's
+    /// content out.
+    ///
+    /// # Errors
+    ///
+    /// The caller owns `out` and discards what a failed call wrote.
+    fn encode<'buf>(
+        &mut self,
+        rec: &Record<F::Rec<'buf>>,
+        out: &mut BytesMut,
+    ) -> Result<(), SinkError>;
+}
+
+/// Writes each payload as it came, so raw bytes reach a message sink
+/// unchanged.
+impl PayloadEncoder<Owned<Vec<u8>>> for BytesPassthrough {
+    fn encode(&mut self, rec: &Record<Vec<u8>>, out: &mut BytesMut) -> Result<(), SinkError> {
+        out.extend_from_slice(&rec.payload);
         Ok(())
     }
 }
@@ -578,7 +617,6 @@ impl<F: RecFamily, R: ShardRouter> RecordRouter<F> for R {
 mod tests {
     use super::*;
     use crate::checkpoint::AckRef;
-    use crate::deser::Owned;
     use crate::record::PartitionId;
 
     fn meta(key_hash: Option<u64>, partition: u32) -> RecordMeta {
@@ -624,5 +662,38 @@ mod tests {
     #[test]
     fn record_router_is_dyn_compatible_for_a_concrete_family() {
         let _router: &dyn RecordRouter<Owned<Vec<u8>>> = &KeyHashRouter;
+    }
+
+    /// Each payload is appended as it came, after the bytes already in the
+    /// buffer, including an empty payload and one holding a line feed.
+    #[test]
+    fn bytes_passthrough_writes_the_payload_unchanged() {
+        let (ack, _rx) = AckRef::test_pair();
+        for payload in [&b""[..], b"x", b"a\nb"] {
+            let rec = Record {
+                payload: payload.to_vec(),
+                meta: meta(None, 0),
+                ack: ack.clone(),
+            };
+            let mut out = BytesMut::from(&b"before"[..]);
+            PayloadEncoder::encode(&mut BytesPassthrough, &rec, &mut out).unwrap();
+            let mut want = b"before".to_vec();
+            want.extend_from_slice(payload);
+            assert_eq!(&out[..], &want[..]);
+        }
+    }
+
+    #[test]
+    fn payload_encoder_is_dyn_compatible_for_a_concrete_family() {
+        let (ack, _rx) = AckRef::test_pair();
+        let mut encoder: Box<dyn PayloadEncoder<Owned<Vec<u8>>>> = Box::new(BytesPassthrough);
+        let rec = Record {
+            payload: b"row".to_vec(),
+            meta: meta(None, 0),
+            ack,
+        };
+        let mut out = BytesMut::new();
+        encoder.encode(&rec, &mut out).unwrap();
+        assert_eq!(&out[..], b"row");
     }
 }

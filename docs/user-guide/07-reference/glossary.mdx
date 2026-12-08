@@ -216,6 +216,13 @@ index within the object or byte range ·
 [Datagen source](../04-connectors/sources/datagen/README.mdx#configuration) —
 one per generated lane, set by `partitions`.
 
+### Payload encoder
+
+A format's writer for one record as one payload that decodes on its own, such
+as a message body, behind the `PayloadEncoder` trait. It writes no delimiter,
+key or headers; a message sink adds those. A [chunk](#chunk)'s rows come from a
+`RowEncoder` instead.
+
 ### Pipeline thread
 
 One of the N plain `std::thread`s (optionally core-pinned) running the hot

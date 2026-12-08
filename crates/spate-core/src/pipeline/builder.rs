@@ -510,6 +510,10 @@ struct SinkAssembly {
 
 type ChainFactoryFn = Box<dyn FnMut(ChainCtx) -> Box<dyn RunnableChain> + Send>;
 
+/// The claims key of a sink's `encoder:` block, beside `LOOKUPS` and
+/// `STORES`.
+const ENCODER: &str = "encoder";
+
 /// The entries of the config's map sections that code has claimed, keyed by
 /// section and entry name, so `into_runtime` can refuse one nothing claimed.
 #[derive(Debug, Default)]
@@ -789,6 +793,46 @@ impl Pipeline {
         Ok(store)
     }
 
+    /// The `encoder:` block of the sink `sink`, claimed for the caller, or
+    /// `None` when the sink declares none. The code that chooses the format
+    /// the sink writes reads the format's options here. The single `sink:`
+    /// is addressed as `"default"`. Several claims of one block are allowed.
+    /// [`into_runtime`](Self::into_runtime) fails on an installed sink whose
+    /// block nothing claimed.
+    ///
+    /// ```
+    /// use spate_core::config::{ComponentConfig, MetricsExporter, PipelineConfig, PipelineSection, YamlValue};
+    /// use spate_core::pipeline::{BuildError, Pipeline};
+    ///
+    /// let body = || YamlValue::Mapping(Default::default());
+    /// let mut cfg = PipelineConfig::new(
+    ///     PipelineSection::new("orders"),
+    ///     ComponentConfig::new("memory", body()),
+    ///     ComponentConfig::new("memory", body()),
+    /// )
+    /// .with_encoder("default", ComponentConfig::new("lines", body()));
+    /// cfg.admin.listen = None;
+    /// cfg.metrics.exporter = MetricsExporter::None;
+    /// let pipeline = Pipeline::from_config(cfg)?;
+    ///
+    /// let encoder = pipeline.claim_encoder("default")?.expect("declared");
+    /// assert_eq!(encoder.path().invalid("width", "is required").to_string(),
+    ///     "sink.encoder.lines.width: is required");
+    /// assert!(pipeline.claim_encoder("eu").is_err());
+    /// # Ok::<(), BuildError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::Config`] when the config declares no sink `sink`.
+    pub fn claim_encoder(&self, sink: &str) -> Result<Option<&ComponentConfig>, BuildError> {
+        let encoder = self.config.sink_section(sink)?.encoder();
+        if encoder.is_some() {
+            self.claims.mark(ENCODER, sink);
+        }
+        Ok(encoder)
+    }
+
     /// Install the single sink under the reserved name `"default"` with
     /// default [`SinkOptions`], the ergonomic path for single-sink
     /// pipelines. Sugar for [`add_sink`](Self::add_sink)`("default", bundle)`.
@@ -1066,6 +1110,10 @@ impl Pipeline {
     /// - [`BuildError::Config`] for a `stores:` entry that no section names
     ///   with `store:` and no [`claim_store`](Self::claim_store) call
     ///   claimed, naming the first in name order.
+    /// - [`BuildError::Config`] for an installed sink whose `encoder:` block
+    ///   no [`claim_encoder`](Self::claim_encoder) call claimed, naming the
+    ///   first in install order. A sink the config declares and nothing
+    ///   installed is named in a warning instead.
     pub fn into_runtime<S: Source + 'static>(
         mut self,
         source: S,
@@ -1093,6 +1141,21 @@ impl Pipeline {
                 .error(
                     "declared, but nothing used it; name it from a section with `store:`, \
                      claim it with Pipeline::claim_store, or remove the entry",
+                )
+                .into());
+        }
+        let with_encoder = self.sinks.iter().map(|(name, _)| name.as_str()).filter(|name| {
+            self.config
+                .sink_section(name)
+                .is_ok_and(|section| section.encoder().is_some())
+        });
+        if let Some(name) = self.claims.first_unclaimed(ENCODER, with_encoder) {
+            return Err(SectionPath::at(format!("{}.encoder", self.config.sink_address(name)))
+                .error(
+                    "declared, but nothing claimed it; a sink that writes a format of its own \
+                     reads no `encoder:`, so remove the block, and a sink that writes a format \
+                     crate's payload reads it through Pipeline::claim_encoder in the code that \
+                     builds its encoder",
                 )
                 .into());
         }
@@ -1565,6 +1628,87 @@ mod tests {
             );
         }
         into_runtime(&["asn", "geo"]).expect("every lookup claimed");
+    }
+
+    /// A claim hands out a declared sink's encoder block, `None` for a sink
+    /// that declares none, and refuses an undeclared sink with the declared
+    /// names. A block can be claimed again.
+    #[test]
+    fn claim_encoder_hands_out_the_block_of_a_declared_sink() {
+        let pipeline = Pipeline::from_config(test_config(1)).expect("builder");
+        assert_eq!(pipeline.claim_encoder("default").expect("declared"), None);
+
+        let cfg = test_config(1).with_encoder("default", ComponentConfig::new("lines", Null));
+        let pipeline = Pipeline::from_config(cfg).expect("builder");
+        for _ in 0..2 {
+            let encoder = pipeline.claim_encoder("default").expect("declared");
+            assert_eq!(
+                encoder.expect("a block").path().invalid("x", "y").to_string(),
+                "sink.encoder.lines.x: y"
+            );
+        }
+        let err = pipeline.claim_encoder("eu").expect_err("undeclared");
+        assert!(matches!(err, BuildError::Config(_)), "{err:?}");
+        assert!(err.to_string().contains("no sink named \"eu\""), "{err}");
+    }
+
+    /// `into_runtime` refuses the first installed sink, in install order,
+    /// whose encoder block nothing claimed, so one sink's claim does not
+    /// cover another's. It starts once each block is claimed.
+    #[test]
+    fn into_runtime_refuses_an_unclaimed_encoder_on_an_installed_sink() {
+        fn into_runtime(cfg: PipelineConfig, claimed: &[&str]) -> Result<(), BuildError> {
+            let names = cfg.sink_names();
+            let mut pipeline = Pipeline::from_config(cfg).expect("builder");
+            for name in claimed {
+                pipeline.claim_encoder(name).expect("declared");
+            }
+            for name in ["hot", "cold"].iter().filter(|n| names.iter().any(|m| m == *n)) {
+                pipeline = pipeline.add_sink(*name, null_sink(1)).expect("installed");
+            }
+            if names == ["default"] {
+                pipeline = pipeline.sink(null_sink(1)).expect("installed");
+            }
+            let (source, shared, _script) = FakeSource::new();
+            let chain_shared = Arc::new(ChainShared::default());
+            pipeline
+                .chains(move |_| fake_chain(&chain_shared, &shared))
+                .with_options(test_options())
+                .into_runtime(source)
+                .map(drop)
+        }
+        let two = || {
+            let mut cfg = test_config(1);
+            cfg.sink = None;
+            cfg.sinks = Some(std::collections::BTreeMap::from([
+                ("hot".to_owned(), fake_section("{}")),
+                ("cold".to_owned(), fake_section("{}")),
+            ]));
+            cfg.with_encoder("hot", ComponentConfig::new("lines", Null))
+                .with_encoder("cold", ComponentConfig::new("lines", Null))
+        };
+        for (claimed, want) in [(&[][..], "hot"), (&["hot"][..], "cold"), (&["cold"][..], "hot")] {
+            let err = into_runtime(two(), claimed).expect_err("an unclaimed encoder");
+            assert!(matches!(err, BuildError::Config(_)), "{err:?}");
+            let text = err.to_string();
+            assert!(
+                text.starts_with(&format!("sinks.{want}.encoder: declared, but nothing claimed it")),
+                "{claimed:?}: {text}"
+            );
+            assert!(
+                text.contains("reads no `encoder:`") && text.contains("Pipeline::claim_encoder"),
+                "{text}"
+            );
+        }
+        into_runtime(two(), &["hot", "cold"]).expect("every block claimed");
+
+        let single = || test_config(1).with_encoder("default", ComponentConfig::new("lines", Null));
+        let err = into_runtime(single(), &[]).expect_err("an unclaimed encoder");
+        assert!(
+            err.to_string().starts_with("sink.encoder: declared, but"),
+            "{err}"
+        );
+        into_runtime(single(), &["default"]).expect("claimed");
     }
 
     /// A section assigned to the config after `with_store` gets its store
@@ -2673,6 +2817,7 @@ mod tests {
             "retry: {}",
             "breaker: {}",
             "store: events",
+            "encoder: { lines: {} }",
         ] {
             let key = block.split(':').next().expect("key");
             let mut config = test_config(1);

@@ -21,7 +21,13 @@ use std::fmt;
 /// - `batch`, `inflight`, `retry` and `breaker` tune the sink's worker pool,
 ///   each overlaying the connector's base field by field;
 /// - `store` names the `stores:` entry the backend connects with, which the
-///   connector reads through [`ComponentConfig::store_of`].
+///   connector reads through [`ComponentConfig::store_of`];
+/// - `encoder` holds the options of the format the sink writes, as one key
+///   naming the format, like `deserializer:`. Code chooses the format and
+///   reads the block with
+///   [`Pipeline::claim_encoder`](crate::pipeline::Pipeline::claim_encoder).
+///   A sink that writes a wire format of its own, set in its body, reads
+///   none.
 ///
 /// ```yaml
 /// sink:
@@ -34,7 +40,8 @@ use std::fmt;
 ///
 /// A section built in code with [`SinkSection::new`] has no framework keys.
 /// Code sets them per sink through
-/// [`SinkOptions`](crate::pipeline::SinkOptions).
+/// [`SinkOptions`](crate::pipeline::SinkOptions), and the encoder block
+/// through [`PipelineConfig::with_encoder`](super::PipelineConfig::with_encoder).
 #[derive(Clone, PartialEq)]
 #[non_exhaustive]
 pub struct SinkSection {
@@ -47,6 +54,8 @@ pub struct SinkSection {
     inflight: Option<serde_yaml::Value>,
     retry: Option<serde_yaml::Value>,
     breaker: Option<serde_yaml::Value>,
+    /// The `encoder:` block, labelled `<section>.encoder`.
+    encoder: Option<ComponentConfig>,
 }
 
 // Hand-written: a block can hold an interpolated value. The destructure lists
@@ -61,6 +70,7 @@ impl fmt::Debug for SinkSection {
             inflight,
             retry,
             breaker,
+            encoder,
         } = self;
         f.debug_struct("SinkSection")
             .field("backend", backend)
@@ -70,6 +80,7 @@ impl fmt::Debug for SinkSection {
             .field("inflight", &block(inflight))
             .field("retry", &block(retry))
             .field("breaker", &block(breaker))
+            .field("encoder", encoder)
             .finish()
     }
 }
@@ -101,6 +112,7 @@ impl SinkSection {
             inflight: None,
             retry: None,
             breaker: None,
+            encoder: None,
         }
     }
 
@@ -115,8 +127,26 @@ impl SinkSection {
         &mut self.backend
     }
 
+    /// Label the backend `section` and the encoder `<section>.encoder`.
     pub(super) fn set_section(&mut self, section: impl Into<Cow<'static, str>>) {
+        let section = section.into();
+        if let Some(encoder) = &mut self.encoder {
+            encoder.set_section(format!("{section}.encoder"));
+        }
         self.backend.set_section(section);
+    }
+
+    /// The `encoder:` block. Code reads it through
+    /// [`Pipeline::claim_encoder`](crate::pipeline::Pipeline::claim_encoder),
+    /// which claims it.
+    pub(crate) fn encoder(&self) -> Option<&ComponentConfig> {
+        self.encoder.as_ref()
+    }
+
+    /// Set the `encoder:` block, labelled by the next
+    /// [`set_section`](Self::set_section).
+    pub(super) fn set_encoder(&mut self, encoder: ComponentConfig) {
+        self.encoder = Some(encoder);
     }
 
     /// The framework keys this section declares, in the order the section
@@ -130,6 +160,7 @@ impl SinkSection {
             ("retry", self.retry.is_some()),
             ("breaker", self.breaker.is_some()),
             ("store", self.backend.store_name().is_some()),
+            ("encoder", self.encoder.is_some()),
         ]
         .into_iter()
         .filter_map(|(key, set)| set.then_some(key))
@@ -252,8 +283,8 @@ fn overlay<T: Serialize + DeserializeOwned>(
 }
 
 /// The framework keys, in the order an error lists them.
-const FRAMEWORK_KEYS: [&str; 7] = [
-    "queue", "chunk", "batch", "inflight", "retry", "breaker", "store",
+const FRAMEWORK_KEYS: [&str; 8] = [
+    "queue", "chunk", "batch", "inflight", "retry", "breaker", "store", "encoder",
 ];
 
 impl<'de> Deserialize<'de> for SinkSection {
@@ -261,9 +292,18 @@ impl<'de> Deserialize<'de> for SinkSection {
     where
         D: serde::Deserializer<'de>,
     {
+        use serde::de::Error as _;
         let keys = serde_yaml::Mapping::deserialize(deserializer)?;
-        let ([queue, chunk, batch, inflight, retry, breaker, store], backend) =
-            split_backend::<D::Error, 7>(keys, "a sink section", FRAMEWORK_KEYS, "`memory: {}`")?;
+        let ([queue, chunk, batch, inflight, retry, breaker, store, encoder], backend) =
+            split_backend::<D::Error, 8>(keys, "a sink section", FRAMEWORK_KEYS, "`memory: {}`")?;
+        // A null names no encoder, as a null `store` names no store.
+        let encoder = encoder
+            .filter(|value| !value.is_null())
+            .map(|value| {
+                ComponentConfig::deserialize(value)
+                    .map_err(|e| D::Error::custom(format!("encoder: {e}")))
+            })
+            .transpose()?;
         Ok(SinkSection {
             backend: backend.named_by(store)?,
             queue,
@@ -272,6 +312,7 @@ impl<'de> Deserialize<'de> for SinkSection {
             inflight,
             retry,
             breaker,
+            encoder,
         })
     }
 }
@@ -360,14 +401,15 @@ mod tests {
     /// `Debug` shows the blocks' keys and none of their values.
     #[test]
     fn debug_never_prints_block_values() {
-        let section: SinkSection =
-            serde_yaml::from_str("retry: { initial: hunter2 }\nfake: { password: hunter2 }\n")
-                .unwrap();
+        let section: SinkSection = serde_yaml::from_str(
+            "retry: { initial: hunter2 }\nfake: { password: hunter2 }\n\
+             encoder: { lines: { token: hunter2 } }\n",
+        )
+        .unwrap();
         let printed = format!("{section:?}");
         assert!(!printed.contains("hunter2"), "{printed}");
-        assert!(
-            printed.contains("initial") && printed.contains("password"),
-            "{printed}"
-        );
+        for key in ["initial", "password", "lines", "token"] {
+            assert!(printed.contains(key), "{key}: {printed}");
+        }
     }
 }

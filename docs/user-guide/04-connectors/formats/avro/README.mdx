@@ -362,11 +362,12 @@ the reader schema drops is weighed like any other, because resolution copies
 it.
 
 A trial against a record branch fails at the first field, in the reader's
-order, that the value lacks and that has no default. Such a branch weighs one
-copy of the value and the fields before that one. So a union of record types
-that each have a required field of their own weighs little more than the branch
-the value takes. Record branches that differ only in a later field are each
-weighed in full.
+order, that the value lacks and that has no default. Where another branch may
+be taken, such a branch weighs one copy of the value and the fields before that
+one. So a union of record types that each start with a required field of their
+own weighs little more than the branch the value takes. Record branches that
+differ only in a later field are each weighed in full. Where every trial fails,
+resolution tries every branch again, so each branch is weighed in full.
 
 A datum is refused as a malformed record when the doubling adds more than 1,024
 to its weight, and more than 15 times what the datum weighs with no doubling.

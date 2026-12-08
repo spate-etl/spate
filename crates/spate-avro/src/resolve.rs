@@ -16,11 +16,14 @@
 //! schema fixes how many branches it tries.
 //!
 //! A trial against a record branch fails at the first reader field, in the
-//! reader's order, that the value lacks and that has no default. Such a
-//! candidate weighs one copy of the value and the fields before that one, at
-//! the multiplier above the union, because its trial resolves nothing else
-//! and is never resolved again. So a union of record types that differ in a
-//! required field weighs little more than the branch the value takes.
+//! reader's order, that the value lacks and that has no default. Where
+//! another candidate may be taken, such a candidate weighs one copy of the
+//! value and the fields before that one, at the multiplier above the union,
+//! because its trial resolves nothing else and is never resolved again. So a
+//! union of record types that each start with a required field of their own
+//! weighs little more than the branch the value takes. Where every trial
+//! fails, apache-avro tries every branch again, so each candidate is weighed
+//! in full.
 //!
 //! A value the reader schema has no place for is weighed too, at the
 //! multiplier of the value that holds it: each trial copies it with the rest.
@@ -39,7 +42,8 @@
 //! below apache-avro's, so the walk never refuses a datum apache-avro would
 //! resolve. At a union with several candidate branches apache-avro takes the
 //! first whose trial resolves, which the walk cannot tell, so it counts the
-//! shallowest of those whose trial does not fail at a missing field. A leaf under a union counts no level for a named reference it
+//! shallowest of those whose trial does not fail at a missing field, or of
+//! all of them where every trial fails. A leaf under a union counts no level for a named reference it
 //! may resolve through, and a reader field the value lacks counts nothing.
 //! Past the limit there, apache-avro refuses the datum itself.
 
@@ -340,48 +344,67 @@ impl Walk<'_> {
         Ok(total)
     }
 
-    /// The weight of trying a record branch the value cannot take, when the
-    /// branch has a field with no default that the value lacks. The trial
-    /// copies the value and resolves the fields before that one, in the
-    /// reader's order, and then fails. `None` for any other branch.
+    /// Whether apache-avro resolves `value` against `branch` to pick a
+    /// union's branch: an array against an array branch, a map against a map
+    /// branch, and a record or a map against a record branch.
+    fn candidate(&self, value: &Value, branch: &Schema, namespace: NamespaceRef<'_>) -> bool {
+        matches!(
+            (self.named(branch, namespace), value),
+            (
+                Some((Schema::Record(_), _)),
+                Value::Record(_) | Value::Map(_)
+            ) | (Some((Schema::Array(_), _)), Value::Array(_))
+                | (Some((Schema::Map(_), _)), Value::Map(_))
+        )
+    }
+
+    /// The first field of a record branch, in the reader's order, that has no
+    /// default and that `value` lacks. apache-avro's trial of the branch
+    /// fails there. `None` for a branch with no such field, or that is not a
+    /// record.
+    fn missing_field<'s>(
+        &'s self,
+        value: &Value,
+        branch: &'s Schema,
+        namespace: NamespaceRef<'s>,
+    ) -> Option<(&'s RecordSchema, NamespaceRef<'s>, usize)> {
+        let Some((Schema::Record(record), namespace)) = self.named(branch, namespace) else {
+            return None;
+        };
+        let at = record.fields.iter().position(|reader| {
+            reader.default.is_none() && field_of(value, &reader.name).is_none()
+        })?;
+        Some((record, record.name.namespace().or(namespace), at))
+    }
+
+    /// The weight of a trial that fails at the field `at`: one copy of the
+    /// value, and the fields before that one, which the trial resolves.
     fn failed_trial(
         &self,
         value: &Value,
-        branch: &Schema,
+        record: &RecordSchema,
         namespace: NamespaceRef<'_>,
+        at: usize,
         multiplier: u64,
-    ) -> Result<Option<u64>, ResolutionRefused> {
-        let Some((Schema::Record(record), namespace)) = self.named(branch, namespace) else {
-            return Ok(None);
-        };
-        let field = |name: &str| match value {
-            Value::Record(fields) => fields.iter().find(|(n, _)| n == name).map(|(_, v)| v),
-            Value::Map(items) => items.get(name),
-            _ => None,
-        };
-        let Some(at) = record
-            .fields
-            .iter()
-            .position(|reader| reader.default.is_none() && field(&reader.name).is_none())
-        else {
-            return Ok(None);
-        };
-        let namespace = record.name.namespace().or(namespace);
+    ) -> Result<u64, ResolutionRefused> {
         let mut weight = size(value).saturating_mul(multiplier);
         for reader in &record.fields[..at] {
-            if let Some(found) = field(&reader.name) {
+            if let Some(found) = field_of(value, &reader.name) {
                 let cost = self.weigh(found, &reader.schema, namespace, multiplier, true)?;
                 weight = self.within(weight.saturating_add(cost.weight))?;
             }
         }
-        Ok(Some(weight))
+        Ok(weight)
     }
 
-    /// The branches apache-avro resolves `value` against to pick one: the
-    /// array branch for an array, the map branch for a map, and every record
-    /// branch for a record or a map. A record branch whose trial fails at a
-    /// field the value lacks weighs that trial alone. Its levels are the
-    /// shallowest of the other candidates', or one where there are none.
+    /// The branches apache-avro resolves `value` against to pick one, as
+    /// [`candidate`](Self::candidate) gives them. Its levels are the
+    /// shallowest candidate's, or one for a value no branch is tried for.
+    ///
+    /// Where another candidate may be taken, a candidate whose trial fails at
+    /// a missing field weighs that trial alone, and counts no levels. Where
+    /// every trial fails, apache-avro tries every branch again, so each
+    /// candidate is weighed in full.
     fn weigh_union(
         &self,
         value: &Value,
@@ -395,28 +418,24 @@ impl Walk<'_> {
         } else {
             multiplier
         };
+        let candidates = || {
+            union.variants().iter().filter_map(move |branch| {
+                let namespace = branch.namespace().or(namespace);
+                self.candidate(value, branch, namespace)
+                    .then_some((branch, namespace))
+            })
+        };
+        let taken = candidates()
+            .any(|(branch, namespace)| self.missing_field(value, branch, namespace).is_none());
         let (mut costliest, mut total) = (0u64, 0u64);
         let mut shallowest: Option<usize> = None;
-        let mut tried = false;
-        for branch in union.variants() {
-            let namespace = branch.namespace().or(namespace);
-            let candidate = matches!(
-                (self.named(branch, namespace), value),
-                (
-                    Some((Schema::Record(_), _)),
-                    Value::Record(_) | Value::Map(_)
-                ) | (Some((Schema::Array(_), _)), Value::Array(_))
-                    | (Some((Schema::Map(_), _)), Value::Map(_))
-            );
-            if !candidate {
-                continue;
-            }
-            // apache-avro never takes a branch whose trial fails, so its
-            // levels do not count.
-            if let Some(weight) = self.failed_trial(value, branch, namespace, multiplier)? {
+        for (branch, namespace) in candidates() {
+            if taken
+                && let Some((record, namespace, at)) = self.missing_field(value, branch, namespace)
+            {
+                let weight = self.failed_trial(value, record, namespace, at, multiplier)?;
                 costliest = costliest.max(weight);
                 total = total.saturating_add(weight);
-                tried = true;
                 continue;
             }
             let cost = self.weigh(value, branch, namespace, doubled, true)?;
@@ -424,19 +443,13 @@ impl Walk<'_> {
             total = total.saturating_add(cost.weight);
             shallowest = Some(shallowest.map_or(cost.levels, |s| s.min(cost.levels)));
         }
-        let levels = match shallowest {
-            Some(levels) => levels,
-            // Every trial fails, and the resolve fails a level below the
-            // union.
-            None if tried => 1,
+        let Some(levels) = shallowest else {
             // No branch is tried, so the value is resolved once, a level
             // below the union.
-            None => {
-                return Ok(Cost {
-                    weight: size(value).saturating_mul(multiplier),
-                    levels: 1,
-                });
-            }
+            return Ok(Cost {
+                weight: size(value).saturating_mul(multiplier),
+                levels: 1,
+            });
         };
         if !below_union {
             return Ok(Cost {
@@ -450,6 +463,16 @@ impl Walk<'_> {
             weight: self.within(total)?,
             levels,
         })
+    }
+}
+
+/// The field of a record or map value by name, as apache-avro's resolve
+/// looks it up.
+fn field_of<'v>(value: &'v Value, name: &str) -> Option<&'v Value> {
+    match value {
+        Value::Record(fields) => fields.iter().find(|(n, _)| n == name).map(|(_, v)| v),
+        Value::Map(items) => items.get(name),
+        _ => None,
     }
 }
 
@@ -1055,13 +1078,58 @@ mod tests {
         assert!(resolves(&first, &schema));
     }
 
+    /// apache-avro tries every branch again once every trial has failed, so
+    /// a union whose record types all fail is weighed as though none did.
     #[test]
-    fn a_value_every_record_type_fails_on_weighs_a_copy_per_type() {
+    fn a_value_every_record_type_fails_on_is_weighed_in_full() {
         let none = paying(vec![lines(300)]);
         let schema = methods(3, true, false);
-        assert_eq!(weight(&none, &schema), 911);
-        assert_eq!(levels(&none, &schema), 5);
+        assert_eq!(
+            weight(&none, &schema),
+            weight(&none, &methods(3, true, true))
+        );
         assert!(!resolves(&none, &schema));
+    }
+
+    /// Optional records `depth` deep, each requiring a `need` after its
+    /// optional field, over a value that has no `need` and 1,000 longs in
+    /// the innermost record. Every trial fails, at every level.
+    fn needing(depth: usize) -> (String, Value) {
+        let mut schema = r#"{"type":"record","name":"R0","fields":[{"name":"p","type":{"type":"array","items":"long"}},{"name":"need","type":"string"}]}"#.to_owned();
+        let mut value = Value::Record(vec![(
+            "p".into(),
+            Value::Array(vec![Value::Long(0); 1_000]),
+        )]);
+        for level in 1..depth {
+            schema = format!(
+                r#"{{"type":"record","name":"R{level}","fields":[{{"name":"a","type":["null",{schema}],"default":null}},{{"name":"need","type":"string"}}]}}"#
+            );
+            value = Value::Record(vec![("a".into(), Value::Union(1, Box::new(value)))]);
+        }
+        (schema, value)
+    }
+
+    #[test]
+    fn trials_that_all_fail_still_double_below_a_union() {
+        let (schema, value) = needing(8);
+        assert_eq!(check(&value, &schema), Err(ResolutionRefused::Weight));
+        assert!(!resolves(&value, &schema));
+    }
+
+    /// The trial of `A` resolves `inner`, a union below the `method` union,
+    /// before it fails at `need`, so `inner` weighs double.
+    #[test]
+    fn a_failed_trial_weighs_the_unions_before_its_missing_field() {
+        let x = r#"{"type":"record","name":"X","fields":[{"name":"v","type":{"type":"array","items":"long"}}]}"#;
+        let schema = format!(
+            r#"{{"type":"record","name":"Root","fields":[{{"name":"payment","type":["null",{{"type":"record","name":"Payment","fields":[{{"name":"method","type":["null",{{"type":"record","name":"A","fields":[{{"name":"inner","type":["null",{x}]}},{{"name":"need","type":"string"}}]}},{{"type":"record","name":"B","fields":[{{"name":"inner","type":["null","X"]}}]}}]}}]}}]}}]}}"#
+        );
+        let inner = Value::Record(vec![("v".into(), Value::Array(vec![Value::Long(0); 100]))]);
+        let method = Value::Record(vec![("inner".into(), Value::Union(1, Box::new(inner)))]);
+        let payment = Value::Record(vec![("method".into(), Value::Union(1, Box::new(method)))]);
+        let value = Value::Record(vec![("payment".into(), Value::Union(1, Box::new(payment)))]);
+        assert_eq!(weight(&value, &schema), 725);
+        assert!(resolves(&value, &schema));
     }
 
     #[test]

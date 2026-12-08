@@ -161,8 +161,9 @@ A `reader_schema` whose unions nest in one another limits how deep a datum may
 nest. Records nested through optional fields are such a schema, and so is a
 linked list whose `next` field is `["null", "Node"]`. Each union below the
 outermost one on a datum's path doubles what resolving the record, array or map
-it tries costs, and a record branch with a required field the value lacks costs
-one copy of the value. So a datum is refused as a malformed record when its
+it tries costs. Where another branch may be taken, a record branch with a
+required field the value lacks costs one copy of the value and the fields before
+that one. So a datum is refused as a malformed record when its
 doubling adds more than 1,024 steps, and more than 15 times what it costs with
 no doubling. Where the datum's encoded length in bytes is less than that
 undoubled cost, the length takes its place. Under a reader that makes each

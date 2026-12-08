@@ -1550,6 +1550,19 @@ sink: { memory: {} }
             err.to_string(),
             "invalid configuration: with_encoder: no sink named \"nope\" (configured: [\"out\"])"
         );
+
+        let err = PipelineConfig::new(
+            PipelineSection::new("demo"),
+            ComponentConfig::new("memory", body()),
+            ComponentConfig::new("memory", body()),
+        )
+        .with_encoder("out", ComponentConfig::new("lines", body()))
+        .validate()
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "invalid configuration: with_encoder: no sink named \"out\" (configured: [\"default\"])"
+        );
     }
 
     /// A misspelled framework key reads as a second backend, so it is refused

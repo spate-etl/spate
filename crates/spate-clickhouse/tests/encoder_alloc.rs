@@ -13,7 +13,7 @@ use spate_clickhouse::testing::{
 };
 use spate_core::deser::Owned;
 use spate_core::record::Record;
-use spate_core::sink::RowEncoder;
+use spate_core::sink::ChunkEncoder;
 use spate_test::record;
 use spate_test_support::alloc::{Counting, measure};
 
@@ -27,7 +27,11 @@ struct TestRow {
     score: Option<f64>,
 }
 
-fn chunk<E: RowEncoder<Owned<TestRow>>>(enc: &mut E, rows: &[Record<TestRow>], buf: &mut BytesMut) {
+fn chunk<E: ChunkEncoder<Owned<TestRow>>>(
+    enc: &mut E,
+    rows: &[Record<TestRow>],
+    buf: &mut BytesMut,
+) {
     buf.clear();
     for r in rows {
         enc.encode(r, buf).unwrap();

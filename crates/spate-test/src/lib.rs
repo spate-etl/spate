@@ -18,7 +18,7 @@
 //! use spate_core::checkpoint::Checkpointer;
 //! use spate_core::deser::Deserializer;
 //! use spate_core::record::PartitionId;
-//! use spate_core::sink::RowEncoder;
+//! use spate_core::sink::ChunkEncoder;
 //! use spate_core::source::{LaneId, PayloadBatch, Source, SourceCtx, SourceEvent, SourceLane};
 //! use spate_test::{EmitCollector, TestDeserializer, TestEncoder, scripted_source};
 //! use std::time::Duration;

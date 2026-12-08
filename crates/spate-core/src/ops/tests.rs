@@ -12,7 +12,7 @@ use crate::framing::FramingContract;
 use crate::metrics::names;
 use crate::record::{NO_EVENT_TIME_MS, OwnedAttributes, PartitionId, RawPayload, Record};
 use crate::sink::{
-    EncodedChunk, FrameCodec, FrameCodecFactory, KeyHashRouter, RecordRouter, RowEncoder,
+    ChunkEncoder, EncodedChunk, FrameCodec, FrameCodecFactory, KeyHashRouter, RecordRouter,
     ShardQueues, ShardRouter, shard_queues,
 };
 use crate::source::PayloadBatch;
@@ -129,7 +129,7 @@ struct ScriptedCause;
 #[derive(Clone, Default)]
 struct SubEncoder;
 
-impl RowEncoder<SubF> for SubEncoder {
+impl ChunkEncoder<SubF> for SubEncoder {
     fn encode<'buf>(
         &mut self,
         rec: &Record<SubEvent<'buf>>,
@@ -168,7 +168,7 @@ impl RecFamily for KeyF {
 #[derive(Clone, Default)]
 struct KeyEncoder;
 
-impl RowEncoder<KeyF> for KeyEncoder {
+impl ChunkEncoder<KeyF> for KeyEncoder {
     fn encode<'buf>(
         &mut self,
         rec: &Record<KeyEvent<'buf>>,
@@ -184,7 +184,7 @@ impl RowEncoder<KeyF> for KeyEncoder {
 #[derive(Clone, Default)]
 pub(crate) struct VecEncoder;
 
-impl RowEncoder<Owned<Vec<u8>>> for VecEncoder {
+impl ChunkEncoder<Owned<Vec<u8>>> for VecEncoder {
     fn encode<'buf>(&mut self, rec: &Record<Vec<u8>>, buf: &mut BytesMut) -> Result<(), SinkError> {
         buf.extend_from_slice(&(u32::try_from(rec.payload.len()).unwrap()).to_le_bytes());
         buf.extend_from_slice(&rec.payload);
@@ -197,7 +197,7 @@ impl RowEncoder<Owned<Vec<u8>>> for VecEncoder {
 #[derive(Clone, Default)]
 struct FatalVecEncoder;
 
-impl RowEncoder<Owned<Vec<u8>>> for FatalVecEncoder {
+impl ChunkEncoder<Owned<Vec<u8>>> for FatalVecEncoder {
     fn encode<'buf>(&mut self, rec: &Record<Vec<u8>>, buf: &mut BytesMut) -> Result<(), SinkError> {
         if rec.payload == b"FATALROW" {
             return Err(SinkError::fatal("encoder broken"));
@@ -219,7 +219,7 @@ struct ColumnarEncoder {
     buffered: Vec<Vec<u8>>,
 }
 
-impl RowEncoder<Owned<Vec<u8>>> for ColumnarEncoder {
+impl ChunkEncoder<Owned<Vec<u8>>> for ColumnarEncoder {
     fn encode<'buf>(&mut self, rec: &Record<Vec<u8>>, buf: &mut BytesMut) -> Result<(), SinkError> {
         // A columnar encoder writes NOTHING here; it transposes on finalize.
         assert!(
@@ -247,7 +247,7 @@ impl RowEncoder<Owned<Vec<u8>>> for ColumnarEncoder {
 #[derive(Clone, Default)]
 struct BrokenFinishEncoder;
 
-impl RowEncoder<Owned<Vec<u8>>> for BrokenFinishEncoder {
+impl ChunkEncoder<Owned<Vec<u8>>> for BrokenFinishEncoder {
     fn encode<'buf>(
         &mut self,
         _rec: &Record<Vec<u8>>,
@@ -272,7 +272,7 @@ struct SelectiveFinishEncoder {
     doomed: Option<String>,
 }
 
-impl RowEncoder<Owned<Vec<u8>>> for SelectiveFinishEncoder {
+impl ChunkEncoder<Owned<Vec<u8>>> for SelectiveFinishEncoder {
     fn encode<'buf>(&mut self, rec: &Record<Vec<u8>>, buf: &mut BytesMut) -> Result<(), SinkError> {
         if rec.payload.ends_with(b"FATALFINISH") {
             self.doomed
@@ -301,7 +301,7 @@ struct RecoveringFinishEncoder {
     failed_once: bool,
 }
 
-impl RowEncoder<Owned<Vec<u8>>> for RecoveringFinishEncoder {
+impl ChunkEncoder<Owned<Vec<u8>>> for RecoveringFinishEncoder {
     fn encode<'buf>(&mut self, rec: &Record<Vec<u8>>, buf: &mut BytesMut) -> Result<(), SinkError> {
         buf.extend_from_slice(&rec.payload);
         Ok(())
@@ -3818,11 +3818,11 @@ fn a_codec_failure_counts_a_fatal_on_the_sink_stage() {
     );
 }
 
-/// A row encoder whose `finish_chunk` closes each block with `|END`.
+/// A chunk encoder whose `finish_chunk` closes each block with `|END`.
 #[derive(Clone, Default)]
 struct TrailerEncoder;
 
-impl RowEncoder<Owned<Vec<u8>>> for TrailerEncoder {
+impl ChunkEncoder<Owned<Vec<u8>>> for TrailerEncoder {
     fn encode<'buf>(&mut self, rec: &Record<Vec<u8>>, buf: &mut BytesMut) -> Result<(), SinkError> {
         buf.extend_from_slice(&rec.payload);
         Ok(())
@@ -4342,7 +4342,7 @@ fn same_tag(t: Tagged<'_>) -> Tagged<'_> {
 #[derive(Clone, Default)]
 struct TaggedEncoder;
 
-impl RowEncoder<TaggedF> for TaggedEncoder {
+impl ChunkEncoder<TaggedF> for TaggedEncoder {
     fn encode<'buf>(
         &mut self,
         rec: &Record<Tagged<'buf>>,

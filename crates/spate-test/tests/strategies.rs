@@ -14,7 +14,7 @@ proptest! {
     /// encoder.
     #[test]
     fn payloads_round_trip_through_the_encoder(payloads in strategies::payloads(32, 256)) {
-        use spate_core::sink::RowEncoder;
+        use spate_core::sink::ChunkEncoder;
         let mut buf = bytes::BytesMut::new();
         for p in &payloads {
             TestEncoder.encode(&record(p.clone()), &mut buf).unwrap();

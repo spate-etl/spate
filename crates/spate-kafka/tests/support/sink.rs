@@ -2,11 +2,11 @@
 
 use bytes::BytesMut;
 use spate_core::deser::Owned;
-use spate_core::sink::{RowEncoder, SealedBatch};
+use spate_core::sink::{ChunkEncoder, SealedBatch};
 
 /// A batch of `payloads`, each encoded by `encoder` into a frame of its own.
 pub(crate) fn sealed<P: Into<Vec<u8>>>(
-    encoder: &mut impl RowEncoder<Owned<Vec<u8>>>,
+    encoder: &mut impl ChunkEncoder<Owned<Vec<u8>>>,
     payloads: impl IntoIterator<Item = P>,
 ) -> SealedBatch {
     let frames: Vec<_> = payloads

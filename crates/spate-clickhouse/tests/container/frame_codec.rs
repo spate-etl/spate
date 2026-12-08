@@ -31,7 +31,7 @@ fn coded<T>(sink: &ClickHouseSink, compression: &str, chunks: &[&[T]], token: &s
 where
     T: Serialize + Clone + Send + 'static,
 {
-    use spate_core::sink::RowEncoder;
+    use spate_core::sink::ChunkEncoder;
     let mut encoder = sink.encoder::<Owned<T>>();
     let raw: Vec<Bytes> = chunks
         .iter()

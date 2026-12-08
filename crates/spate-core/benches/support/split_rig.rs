@@ -16,7 +16,7 @@ use spate_core::deser::{Deserializer, EmitRecord, RecFamily};
 use spate_core::error::{DeserError, ErrorPolicy, SinkError};
 use spate_core::ops::{ChunkConfig, PushOutcome, RunnableChain, SplitTarget, chain};
 use spate_core::record::{RawPayload, Record, RecordMeta};
-use spate_core::sink::{EncodedChunk, RowEncoder, ShardRouter, shard_queues};
+use spate_core::sink::{ChunkEncoder, EncodedChunk, ShardRouter, shard_queues};
 use spate_core::source::PayloadBatch;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -91,7 +91,7 @@ impl Deserializer<LogF> for BodyDeser {
 #[derive(Clone)]
 struct TagEncoder<const TAG: u8>;
 
-impl<const TAG: u8> RowEncoder<RowF<TAG>> for TagEncoder<TAG> {
+impl<const TAG: u8> ChunkEncoder<RowF<TAG>> for TagEncoder<TAG> {
     fn encode<'buf>(
         &mut self,
         rec: &Record<Row<'buf, TAG>>,

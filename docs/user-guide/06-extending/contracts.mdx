@@ -165,7 +165,7 @@ A `SealedBatch` carries pre-encoded wire frames, the total rows and bytes
 reported by the encoder, and a deterministic deduplication token. It contains
 no acknowledgment handles; the framework delivers those only after the writer
 returns `Ok`, and fails them if the batch is abandoned. Rows are encoded on the
-**pipeline threads** by your `RowEncoder`, not here. See
+**pipeline threads** by your `ChunkEncoder`, not here. See
 [Writing a sink](custom-sink.mdx) for both halves and for the `Drop` obligation
 that comes with holding acknowledgment handles.
 
@@ -181,15 +181,15 @@ pub trait PayloadEncoder<F: RecFamily>: Send {
 
 One call writes one payload that a reader decodes on its own. It writes no
 delimiter, key or headers; the sink that sends the payload adds those. Errors
-are classed as a `RowEncoder`'s are, and the caller discards what a failed call
-wrote. `BytesPassthrough` implements it and writes each payload as it came.
+are classed as a `ChunkEncoder`'s are, and the caller discards what a failed
+call wrote. `BytesPassthrough` implements it and writes each payload as it came.
 
 ## Related
 
 - [Writing a source](custom-source.mdx) — `Source`, `SourceLane` and the framing
   seam, with the contracts that keep a source live under backpressure
-- [Writing a sink](custom-sink.mdx) — `RowEncoder` and `ShardWriter` together,
-  and what a connector owes on teardown
+- [Writing a sink](custom-sink.mdx) — `ChunkEncoder` and `ShardWriter`
+  together, and what a connector owes on teardown
 - [Writing operators](custom-operators.mdx) — composing the chain, and why a
   borrowing family reaches for `map_rec` instead of `map`
 - [Custom deserializers](custom-deserializer.mdx) — a deserializer that splits

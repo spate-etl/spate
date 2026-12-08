@@ -4,7 +4,7 @@
 use spate_core::deser::{BytesPassthrough, Owned};
 use spate_core::ops::chain_owned;
 use spate_core::pipeline::{Pipeline, PipelineRuntime, RuntimeOptions};
-use spate_core::sink::{KeyHashRouter, RowEncoder, SinkBundle};
+use spate_core::sink::{ChunkEncoder, KeyHashRouter, SinkBundle};
 use spate_core::source::Source;
 
 /// Assembles `pipeline`, which holds no sink yet, into a runtime that passes
@@ -59,7 +59,7 @@ pub fn passthrough_runtime<S, B, E>(
 where
     S: Source + 'static,
     B: SinkBundle,
-    E: RowEncoder<Owned<Vec<u8>>> + Clone + Send + 'static,
+    E: ChunkEncoder<Owned<Vec<u8>>> + Clone + Send + 'static,
 {
     pipeline
         .sink(sink)

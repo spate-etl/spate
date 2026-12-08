@@ -6,7 +6,7 @@ use spate_core::deser::Deserializer;
 use spate_core::error::ErrorClass;
 use spate_core::framing::FramingContract;
 use spate_core::record::{Flow, PartitionId, RawPayload};
-use spate_core::sink::{RowEncoder, SealedBatch, ShardWriter};
+use spate_core::sink::{ChunkEncoder, SealedBatch, ShardWriter};
 use spate_core::source::{LaneId, PayloadBatch, Source, SourceCtx, SourceEvent, SourceLane};
 use spate_test::{
     EmitCollector, ReplicaTag, ScriptedResult, TestDeserializer, TestEncoder, WriteOutcome,

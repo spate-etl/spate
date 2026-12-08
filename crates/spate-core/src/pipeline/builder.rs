@@ -236,10 +236,10 @@ impl ChainCtx {
     /// # use spate_core::ops::chain;
     /// # use spate_core::pipeline::ChainCtx;
     /// # use spate_core::record::Record;
-    /// # use spate_core::sink::{KeyHashRouter, RowEncoder};
+    /// # use spate_core::sink::{KeyHashRouter, ChunkEncoder};
     /// # #[derive(Clone)]
     /// # struct RowBytes;
-    /// # impl RowEncoder<Owned<Vec<u8>>> for RowBytes {
+    /// # impl ChunkEncoder<Owned<Vec<u8>>> for RowBytes {
     /// #     fn encode<'buf>(
     /// #         &mut self,
     /// #         rec: &Record<Vec<u8>>,

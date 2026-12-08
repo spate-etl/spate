@@ -39,7 +39,7 @@ use serde::Serialize;
 use spate_core::deser::RecFamily;
 use spate_core::error::SinkError;
 use spate_core::record::Record;
-use spate_core::sink::RowEncoder;
+use spate_core::sink::ChunkEncoder;
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
@@ -223,8 +223,8 @@ pub(crate) fn lays_out(ty: &ChType) -> bool {
 
 /// Encodes a record family's `Serialize` rows into the ClickHouse Native
 /// format. Runs on pipeline threads inside the terminal stage; buffers rows
-/// columnar in [`encode`](RowEncoder::encode) and emits one block per chunk
-/// in [`finish_chunk`](RowEncoder::finish_chunk).
+/// columnar in [`encode`](ChunkEncoder::encode) and emits one block per chunk
+/// in [`finish_chunk`](ChunkEncoder::finish_chunk).
 ///
 /// `F` is the **record family**: `Owned<T>` for plain owned row structs
 /// (`ClickHouseNativeEncoder::<Owned<MyRow>>::new(schema)`), or a borrowed
@@ -238,7 +238,7 @@ pub struct ClickHouseNativeEncoder<F> {
     columns: Vec<ColumnWriter>,
     rows: u32,
     /// Set if a row failed mid-encode, leaving columns of unequal length. The
-    /// pending block is unemittable; [`finish_chunk`](RowEncoder::finish_chunk)
+    /// pending block is unemittable; [`finish_chunk`](ChunkEncoder::finish_chunk)
     /// refuses it so the buffered rows fail and replay rather than producing a
     /// corrupt block. A failed row is fatal anyway (a schema/struct mismatch
     /// recurs, and an oversized block needs a smaller chunk target), so the
@@ -328,7 +328,7 @@ impl<F> fmt::Debug for ClickHouseNativeEncoder<F> {
     }
 }
 
-impl<F> RowEncoder<F> for ClickHouseNativeEncoder<F>
+impl<F> ChunkEncoder<F> for ClickHouseNativeEncoder<F>
 where
     F: RecFamily,
     for<'b> F::Rec<'b>: Serialize,

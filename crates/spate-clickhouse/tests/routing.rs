@@ -22,7 +22,7 @@ use spate_core::deser::{Deserializer, EmitRecord, Owned};
 use spate_core::error::{DeserError, SinkError};
 use spate_core::ops::{ChunkConfig, PushOutcome, chain};
 use spate_core::record::{RawPayload, Record};
-use spate_core::sink::{EncodedChunk, RowEncoder, shard_queues};
+use spate_core::sink::{ChunkEncoder, EncodedChunk, shard_queues};
 use spate_core::source::PayloadBatch;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -67,11 +67,11 @@ impl Deserializer<Owned<SkuRow>> for LineDeser {
 }
 
 /// The crate's real RowBinary row serializer behind the framework's
-/// `RowEncoder` seam.
+/// `ChunkEncoder` seam.
 #[derive(Clone)]
 struct RowBinaryEncoder;
 
-impl RowEncoder<Owned<SkuRow>> for RowBinaryEncoder {
+impl ChunkEncoder<Owned<SkuRow>> for RowBinaryEncoder {
     fn encode<'buf>(&mut self, rec: &Record<SkuRow>, buf: &mut BytesMut) -> Result<(), SinkError> {
         spate_clickhouse::testing::serialize_row(&rec.payload, buf)
             .map_err(|e| SinkError::record_level(e.to_string()))

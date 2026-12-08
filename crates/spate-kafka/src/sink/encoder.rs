@@ -4,7 +4,7 @@
 //! Two seams, one adapter: a [`MessageEncoder`] produces one Kafka message
 //! (key, headers, payload) per record into a reusable [`KafkaMessage`]
 //! accumulator, and [`KafkaEncoder`] adapts any `MessageEncoder` to the
-//! framework's [`RowEncoder`] contract, enforcing the `max_message_bytes`
+//! framework's [`ChunkEncoder`] contract, enforcing the `max_message_bytes`
 //! guard and writing the connector's internal frame format. Ship-with
 //! implementations: [`KafkaBytesEncoder`] (payload passthrough) and
 //! [`KafkaJsonEncoder`] (serde_json, or simd-json for an encoder built with
@@ -16,7 +16,7 @@ use serde::Serialize;
 use spate_core::deser::{Owned, RecFamily};
 use spate_core::error::SinkError;
 use spate_core::record::Record;
-use spate_core::sink::RowEncoder;
+use spate_core::sink::ChunkEncoder;
 use std::marker::PhantomData;
 
 /// librdkafka's `message.max.bytes` default (1,000,000 bytes, not 1 MiB),
@@ -150,7 +150,7 @@ pub trait MessageEncoder<F: RecFamily>: Send + Clone + 'static {
     /// # Errors
     ///
     /// The sink stage handles the error as for
-    /// [`RowEncoder::encode`](spate_core::sink::RowEncoder::encode): under
+    /// [`ChunkEncoder::encode`](spate_core::sink::ChunkEncoder::encode): under
     /// `Skip` a record-level error skips the record, and a
     /// [`Fatal`](spate_core::error::ErrorClass::Fatal) error, or any error
     /// under `Fail`, stops the pipeline.
@@ -161,7 +161,7 @@ pub trait MessageEncoder<F: RecFamily>: Send + Clone + 'static {
     ) -> Result<(), SinkError>;
 }
 
-/// Adapts a [`MessageEncoder`] to the framework's [`RowEncoder`] seam:
+/// Adapts a [`MessageEncoder`] to the framework's [`ChunkEncoder`] seam:
 /// runs the message encoder, enforces the `max_message_bytes` guard, and
 /// appends the message to the chunk frame in the connector's internal
 /// format (parsed back by the writer).
@@ -221,7 +221,7 @@ impl<F, M: Clone> Clone for KafkaEncoder<F, M> {
     }
 }
 
-impl<F: RecFamily, M: MessageEncoder<F>> RowEncoder<F> for KafkaEncoder<F, M> {
+impl<F: RecFamily, M: MessageEncoder<F>> ChunkEncoder<F> for KafkaEncoder<F, M> {
     fn encode<'buf>(
         &mut self,
         rec: &Record<F::Rec<'buf>>,
@@ -903,10 +903,10 @@ mod tests {
     #[test]
     fn encoder_is_clone_and_boxable_for_split() {
         // The split terminal boxes branch encoders as
-        // `dyn RowEncoder<F> + Clone + 'static`; assert the concrete
+        // `dyn ChunkEncoder<F> + Clone + 'static`; assert the concrete
         // adapter satisfies both halves.
         let enc = KafkaEncoder::new(KafkaJsonEncoder::<Owned<Vec<u8>>>::new());
         let cloned = enc.clone();
-        let _boxed: Box<dyn RowEncoder<Owned<Vec<u8>>>> = Box::new(cloned);
+        let _boxed: Box<dyn ChunkEncoder<Owned<Vec<u8>>>> = Box::new(cloned);
     }
 }

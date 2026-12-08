@@ -23,7 +23,7 @@ use bytes::{Bytes, BytesMut};
 use spate_clickhouse::ClickHouseRow;
 use spate_clickhouse::testing::{ClickHouseNativeEncoder, NativeSchema};
 use spate_core::deser::Owned;
-use spate_core::sink::{RowEncoder, SealedBatch};
+use spate_core::sink::{ChunkEncoder, SealedBatch};
 
 use super::rows::{self, EventRow};
 

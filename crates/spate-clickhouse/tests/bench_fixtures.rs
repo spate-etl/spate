@@ -19,7 +19,7 @@ use spate_clickhouse::{
     ClickHouseCompression, ClickHouseDistributedRouter, ClickHouseRow, ShardKey,
 };
 use spate_core::deser::Owned;
-use spate_core::sink::{RowEncoder, ShardWriter};
+use spate_core::sink::{ChunkEncoder, ShardWriter};
 use spate_test::record;
 use spate_test_support::pin;
 
@@ -34,7 +34,7 @@ mod rows;
 
 fn encoded<E, T>(mut enc: E, payloads: Vec<T>) -> BytesMut
 where
-    E: RowEncoder<Owned<T>>,
+    E: ChunkEncoder<Owned<T>>,
     T: Send + 'static,
 {
     let mut buf = BytesMut::new();
@@ -47,7 +47,7 @@ where
 
 fn drive<E, T>(enc: E, payloads: Vec<T>) -> usize
 where
-    E: RowEncoder<Owned<T>>,
+    E: ChunkEncoder<Owned<T>>,
     T: Send + 'static,
 {
     encoded(enc, payloads).len()

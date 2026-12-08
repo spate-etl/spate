@@ -30,7 +30,7 @@ static COUNTING: spate_test_support::alloc::Counting = spate_test_support::alloc
 // anything touching tokio::net is compiled out of loom model builds.
 #[cfg(not(loom))]
 pub mod admin;
-/// Re-export of the [`bytes`] crate: [`RowEncoder`](sink::RowEncoder)
+/// Re-export of the [`bytes`] crate: [`ChunkEncoder`](sink::ChunkEncoder)
 /// signatures take [`bytes::BytesMut`], so connector authors can use this
 /// re-export instead of declaring their own `bytes` dependency (declaring
 /// one is also fine; versions are compatible per the workspace pin).

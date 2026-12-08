@@ -587,7 +587,7 @@ mod first_record_check {
     use crate::types::DateTime64Millis;
     use bytes::BytesMut;
     use spate_core::error::{ErrorClass, SinkError};
-    use spate_core::sink::RowEncoder;
+    use spate_core::sink::ChunkEncoder;
     use spate_test::record;
 
     /// A schema as `connect` builds it from a live table.
@@ -845,7 +845,7 @@ mod lowcard_limit {
     use super::*;
     use bytes::BytesMut;
     use spate_core::error::ErrorClass;
-    use spate_core::sink::RowEncoder;
+    use spate_core::sink::ChunkEncoder;
     use spate_test::record;
 
     const REFUSED: &str = "native encoding failed: a LowCardinality column holds 2^32 \
@@ -896,7 +896,7 @@ mod lowcard_limit {
 mod block_size {
     use super::*;
     use bytes::BytesMut;
-    use spate_core::sink::RowEncoder;
+    use spate_core::sink::ChunkEncoder;
     use spate_test::record;
     use std::collections::BTreeMap;
 

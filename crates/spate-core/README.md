@@ -45,9 +45,9 @@ crate at its root.
 A source implements `source::{Source, SourceLane}`. `Source` is the control
 plane: lane assignment and revocation, commits, and pause and resume. Each
 `SourceLane` runs on one pipeline thread and polls batches of payloads. A
-sink implements `sink::{RowEncoder, ShardWriter}`. `RowEncoder` encodes records
-on the pipeline threads, and `ShardWriter` writes one sealed batch to one
-endpoint. The engine owns batching, retries, acknowledgements and backpressure
+sink implements `sink::{ChunkEncoder, ShardWriter}`. `ChunkEncoder` encodes
+records on the pipeline threads, and `ShardWriter` writes one sealed batch to
+one endpoint. The engine owns batching, retries, acknowledgements and backpressure
 between them.
 
 A format implements `deser::Deserializer`. A format that a streaming source

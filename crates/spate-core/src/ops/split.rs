@@ -35,7 +35,7 @@ use crate::checkpoint::AckRef;
 use crate::deser::RecFamily;
 use crate::error::{ErrorPolicy, FatalError, SinkError};
 use crate::record::{Flow, Record, RecordMeta};
-use crate::sink::{RecordRouter, RowEncoder, ShardQueues};
+use crate::sink::{ChunkEncoder, RecordRouter, ShardQueues};
 use bytes::BytesMut;
 use std::any::Any;
 use std::marker::PhantomData;
@@ -120,16 +120,16 @@ impl<F: RecFamily> std::fmt::Debug for SplitBranch<F> {
 
 // ── Type-erased encoder/router so a branch's concrete type keys on `F` ──────
 
-/// A [`RowEncoder`] that can clone itself into a box, so a boxed encoder is
+/// A [`ChunkEncoder`] that can clone itself into a box, so a boxed encoder is
 /// still `Clone` (the terminal stage mints one encoder per shard).
-trait EncoderClone<F: RecFamily>: RowEncoder<F> {
+trait EncoderClone<F: RecFamily>: ChunkEncoder<F> {
     /// Clone into a fresh box.
     fn clone_box(&self) -> Box<dyn EncoderClone<F>>;
 }
 
 impl<F: RecFamily, T> EncoderClone<F> for T
 where
-    T: RowEncoder<F> + Clone + 'static,
+    T: ChunkEncoder<F> + Clone + 'static,
 {
     fn clone_box(&self) -> Box<dyn EncoderClone<F>> {
         Box::new(self.clone())
@@ -149,7 +149,7 @@ impl<F: RecFamily> Clone for BoxedEncoder<F> {
     }
 }
 
-impl<F: RecFamily> RowEncoder<F> for BoxedEncoder<F> {
+impl<F: RecFamily> ChunkEncoder<F> for BoxedEncoder<F> {
     fn encode<'buf>(
         &mut self,
         rec: &Record<F::Rec<'buf>>,
@@ -199,7 +199,7 @@ pub(crate) trait ErasedBranch: Send {
 impl<F, E, R> ErasedBranch for SinkHandoff<F, E, R>
 where
     F: RecFamily + 'static,
-    E: RowEncoder<F> + Clone + 'static,
+    E: ChunkEncoder<F> + Clone + 'static,
     R: RecordRouter<F> + 'static,
 {
     fn relieve(&mut self) -> Flow {
@@ -239,7 +239,7 @@ pub(crate) fn new_branch<F, E, R>(
 ) -> Box<dyn ErasedBranch>
 where
     F: RecFamily + 'static,
-    E: RowEncoder<F> + Clone + Send + 'static,
+    E: ChunkEncoder<F> + Clone + Send + 'static,
     R: RecordRouter<F> + 'static,
 {
     let encoder: BoxedEncoder<F> = Box::new(encoder);

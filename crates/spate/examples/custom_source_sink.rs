@@ -3,7 +3,7 @@
 //! A source is two pieces: a control plane ([`Source`]: assignment events,
 //! commits, pause/resume) and per-thread data-plane lanes ([`SourceLane`]:
 //! poll borrowed payload batches, one [`AckRef`] per batch). A sink is also
-//! two pieces: a CPU half ([`RowEncoder`]: record → wire bytes, runs on
+//! two pieces: a CPU half ([`ChunkEncoder`]: record → wire bytes, runs on
 //! pipeline threads) and an I/O half ([`ShardWriter`]: sealed batch →
 //! endpoint, runs on sink workers). The framework owns everything between
 //! them, including batching, retries, replica rotation, acknowledgments and
@@ -34,7 +34,7 @@ use spate::deser::Owned;
 use spate::error::{ErrorPolicy, SinkError, SourceError};
 use spate::prelude::*;
 use spate::record::{NO_EVENT_TIME_MS, RawPayload, Record};
-use spate::sink::{RecordRouter, RowEncoder, SealedBatch, ShardWriter};
+use spate::sink::{ChunkEncoder, RecordRouter, SealedBatch, ShardWriter};
 use spate::source::{LaneId, PayloadBatch, Source, SourceCtx, SourceEvent, SourceLane};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Condvar, Mutex};
@@ -279,7 +279,7 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 #[derive(Clone)]
 struct JsonLinesEncoder;
 
-impl RowEncoder<Owned<Vec<u8>>> for JsonLinesEncoder {
+impl ChunkEncoder<Owned<Vec<u8>>> for JsonLinesEncoder {
     fn encode<'buf>(
         &mut self,
         rec: &Record<Vec<u8>>,

@@ -1,4 +1,4 @@
-//! Instruction counts for the row encoders (gungraun).
+//! Instruction counts for the encoders (gungraun).
 //!
 //! One shape, encoding a block of rows and finishing the chunk as the sink's
 //! terminal stage does, parameterized by wire format and row schema.

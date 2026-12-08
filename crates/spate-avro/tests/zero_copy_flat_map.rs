@@ -21,7 +21,7 @@ use spate_core::deser::{DeserMetricsCtx, Deserializer, EmitRecord, RecFamily};
 use spate_core::error::{DeserError, SinkError};
 use spate_core::ops::{ChunkConfig, Emitter, PushOutcome, chain};
 use spate_core::record::{PartitionId, RawPayload, Record};
-use spate_core::sink::{RowEncoder, ShardRouter, shard_queues};
+use spate_core::sink::{ChunkEncoder, ShardRouter, shard_queues};
 use spate_core::source::{LaneId, Source, SourceCtx, SourceEvent, SourceLane};
 use spate_test::scripted_source;
 use std::sync::Arc;
@@ -119,7 +119,7 @@ struct ProvenanceEncoder {
     seen: Arc<AtomicUsize>,
 }
 
-impl RowEncoder<EventFam> for ProvenanceEncoder {
+impl ChunkEncoder<EventFam> for ProvenanceEncoder {
     fn encode<'buf>(
         &mut self,
         rec: &Record<Event<'buf>>,

@@ -75,9 +75,9 @@ the same two answers through an `on_error` key:
   returns `Malformed` with nothing of the payload emitted, so the chain's
   policy decides about the whole payload.
 
-The example reads the key into `spate::config::ErrorPolicyWire`, the type
-Spate's own formats use, and converts it to `ErrorPolicy`. A `match` on it
-needs a wildcard arm; the example sends every policy but `Skip` down the `fail`
+The example reads the key into `spate::config::ErrorPolicyWire`, as the JSON
+and CSV formats do, and converts it to `ErrorPolicy`. A `match` on it needs a
+wildcard arm, and the example sends every policy but `Skip` down the `fail`
 path.
 
 Under `on_error: skip`, count the drop on your own `records_dropped_total`

@@ -189,6 +189,11 @@ fn the_corpora_are_pinned_across_revisions() {
             0x0a08_f98e_1525_2b3c,
         ),
         (
+            "nested_datums",
+            corpora::digest(&corpora::nested_datums()),
+            0x0446_6885_45a5_54f7,
+        ),
+        (
             "shapes_datums",
             corpora::digest(&corpora::shapes_datums()),
             0x8f3e_6856_dd5e_c3b2,
@@ -263,6 +268,17 @@ fn the_decoding_corpora_decode_in_full() {
             "the evolution corpus stopped resolving into {reader:?}"
         );
     }
+
+    let deser = builder(
+        &raw_settings(corpora::NESTED_WRITER, Some(corpora::NESTED_OPTIONAL)),
+        &rt,
+    )
+    .build_value();
+    assert_eq!(
+        outcomes(deser, &corpora::nested_datums()),
+        (corpora::BATCH, 0),
+        "the nested corpus stopped resolving into the optional reader"
+    );
 
     let shapes_schema = corpora::shapes_schema();
     let deser = builder(&raw_settings(&shapes_schema, None), &rt)
@@ -606,6 +622,46 @@ fn the_evolution_readers_resolve_as_apache_avro_resolves_them() {
             );
         }
     }
+}
+
+/// The nested-optional reader gives the value apache-avro's own reader
+/// gives, and that value holds a union inside a union inside a union, which
+/// is what makes the case reach the resolution check's union weighing.
+#[test]
+fn the_nested_optional_reader_resolves_as_apache_avro_and_nests_three_unions() {
+    let writer = apache_avro::Schema::parse_str(corpora::NESTED_WRITER).unwrap();
+    let reader = apache_avro::Schema::parse_str(corpora::NESTED_OPTIONAL).unwrap();
+    let upstream = apache_avro::reader::datum::GenericDatumReader::builder(&writer)
+        .reader_schema(&reader)
+        .build()
+        .unwrap();
+    let datums = corpora::nested_datums();
+    for datum in &datums[..50] {
+        assert_eq!(
+            decode_one_value(
+                corpora::NESTED_WRITER,
+                Some(corpora::NESTED_OPTIONAL),
+                datum
+            ),
+            upstream.read_value(&mut &datum[..]).unwrap(),
+        );
+    }
+
+    let mut value = decode_one_value(
+        corpora::NESTED_WRITER,
+        Some(corpora::NESTED_OPTIONAL),
+        &datums[3],
+    );
+    let mut unions = 0;
+    for name in ["customer", "address", "geo"] {
+        let AvroValue::Union(1, inner) = field(&value, name) else {
+            panic!("{name} is not the record branch of its union: {value:?}");
+        };
+        value = (**inner).clone();
+        unions += 1;
+    }
+    assert_eq!(unions, 3);
+    assert!(matches!(field(&value, "lat"), AvroValue::Double(_)));
 }
 
 /// Each reader schema has to apply its rule. An alias that silently

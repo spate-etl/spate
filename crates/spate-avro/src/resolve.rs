@@ -425,23 +425,44 @@ impl Walk<'_> {
                     .then_some((branch, namespace))
             })
         };
-        let taken = candidates()
-            .any(|(branch, namespace)| self.missing_field(value, branch, namespace).is_none());
         let (mut costliest, mut total) = (0u64, 0u64);
         let mut shallowest: Option<usize> = None;
+        let mut add = |weight: u64, levels: Option<usize>| {
+            costliest = costliest.max(weight);
+            total = total.saturating_add(weight);
+            if let Some(levels) = levels {
+                shallowest = Some(shallowest.map_or(levels, |s| s.min(levels)));
+            }
+        };
+        // The candidates that may be taken first, and those whose trial
+        // fails at a missing field after, once it is known whether any other
+        // may be taken.
+        let (mut taken, mut failing) = (false, false);
         for (branch, namespace) in candidates() {
-            if taken
-                && let Some((record, namespace, at)) = self.missing_field(value, branch, namespace)
-            {
-                let weight = self.failed_trial(value, record, namespace, at, multiplier)?;
-                costliest = costliest.max(weight);
-                total = total.saturating_add(weight);
+            if self.missing_field(value, branch, namespace).is_some() {
+                failing = true;
                 continue;
             }
+            taken = true;
             let cost = self.weigh(value, branch, namespace, doubled, true)?;
-            costliest = costliest.max(cost.weight);
-            total = total.saturating_add(cost.weight);
-            shallowest = Some(shallowest.map_or(cost.levels, |s| s.min(cost.levels)));
+            add(cost.weight, Some(cost.levels));
+        }
+        if failing {
+            for (branch, namespace) in candidates() {
+                let Some((record, at_namespace, at)) = self.missing_field(value, branch, namespace)
+                else {
+                    continue;
+                };
+                if taken {
+                    add(
+                        self.failed_trial(value, record, at_namespace, at, multiplier)?,
+                        None,
+                    );
+                } else {
+                    let cost = self.weigh(value, branch, namespace, doubled, true)?;
+                    add(cost.weight, Some(cost.levels));
+                }
+            }
         }
         let Some(levels) = shallowest else {
             // No branch is tried, so the value is resolved once, a level

@@ -94,6 +94,21 @@ impl SectionPath {
         SectionPath(format!("deserializer.{tag}"))
     }
 
+    /// The path of a `kind` section that no config holds, such as a store
+    /// built in code: the kind alone, as [`ComponentConfig::path`] gives a
+    /// section that was never placed.
+    ///
+    /// ```
+    /// use spate_core::config::SectionPath;
+    ///
+    /// let err = SectionPath::unplaced("kafka").invalid("brokers", "must not be empty");
+    /// assert_eq!(err.to_string(), "kafka.brokers: must not be empty");
+    /// ```
+    #[must_use]
+    pub fn unplaced(kind: &str) -> SectionPath {
+        SectionPath(kind.to_owned())
+    }
+
     /// The path `path` from the config root, such as `sinks.eu`.
     pub(crate) fn at(path: impl Into<String>) -> SectionPath {
         SectionPath(path.into())

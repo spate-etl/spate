@@ -873,7 +873,13 @@ fn a_publishers_debug_prints_no_rdkafka_value() {
     ] {
         store.rdkafka.insert(key.to_owned(), value.to_owned());
     }
-    let config = Trusted::new(config, store, crate::store::unplaced(), &FeedRole::ALL).unwrap();
+    let config = Trusted::new(
+        config,
+        store,
+        spate_core::config::SectionPath::unplaced(crate::client::COMPONENT_TYPE),
+        &FeedRole::ALL,
+    )
+    .unwrap();
     let publisher = idle_publisher_over(&config);
     let shown = format!("{publisher:?}");
     assert!(!shown.contains("hunter2"), "{shown}");
@@ -1083,7 +1089,7 @@ fn the_worker_and_the_publisher_refuse_a_config_validate_refuses() {
         KafkaFeed::connect_with(
             config.clone(),
             crate::KafkaStoreConfig::new("127.0.0.1:1"),
-            crate::store::unplaced(),
+            spate_core::config::SectionPath::unplaced(crate::client::COMPONENT_TYPE),
             io.handle(),
             super::startup::Scope::All,
             bound,
@@ -1093,7 +1099,7 @@ fn the_worker_and_the_publisher_refuse_a_config_validate_refuses() {
         KafkaFeedPublisher::connect_with(
             config,
             crate::KafkaStoreConfig::new("127.0.0.1:1"),
-            crate::store::unplaced(),
+            spate_core::config::SectionPath::unplaced(crate::client::COMPONENT_TYPE),
             io.handle(),
             super::startup::Scope::All,
             bound,
@@ -2357,7 +2363,7 @@ mod cluster {
         KafkaFeed::connect_with(
             crate::KafkaFeedConfig::from_section(&section(group)).unwrap(),
             crate::KafkaStoreConfig::new(brokers),
-            crate::store::unplaced(),
+            spate_core::config::SectionPath::unplaced(crate::client::COMPONENT_TYPE),
             io.handle(),
             Scope::Existence,
             CONNECT_BOUND,
@@ -3843,7 +3849,7 @@ mod cluster {
             let feed = KafkaFeed::connect_with(
                 feed_config,
                 crate::KafkaStoreConfig::new(&brokers),
-                crate::store::unplaced(),
+                spate_core::config::SectionPath::unplaced(crate::client::COMPONENT_TYPE),
                 io.handle(),
                 Scope::Existence,
                 CONNECT_BOUND,
@@ -6760,7 +6766,7 @@ mod cluster {
         KafkaFeedPublisher::connect_with(
             crate::KafkaFeedConfig::from_section(&section_with("publisher", rdkafka)).unwrap(),
             crate::KafkaStoreConfig::new(brokers),
-            crate::store::unplaced(),
+            spate_core::config::SectionPath::unplaced(crate::client::COMPONENT_TYPE),
             io.handle(),
             Scope::Existence,
             CONNECT_BOUND,

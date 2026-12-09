@@ -3,7 +3,7 @@
 
 use crate::client::{COMPONENT_TYPE, store_denied};
 use serde::Deserialize;
-use spate_core::config::{ComponentConfig, ConfigError, SectionPath, YamlValue, redact};
+use spate_core::config::{ComponentConfig, ConfigError, SectionPath, redact};
 use spate_core::tls::TlsSection;
 use std::collections::BTreeMap;
 
@@ -112,7 +112,7 @@ impl KafkaStoreConfig {
     /// - `tls.root_ca` without `security.protocol` set to `ssl` or `sasl_ssl`;
     /// - a TLS or SASL request in a build without the `tls` feature.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        self.check(&unplaced())
+        self.check(&SectionPath::unplaced(COMPONENT_TYPE))
     }
 
     /// The rules of [`validate`](Self::validate), with errors under `at`.
@@ -124,12 +124,6 @@ impl KafkaStoreConfig {
             .map_err(|refusal| at.error(refusal.to_string()))?;
         crate::security::check_tls_feature(&self.rdkafka, &self.tls, at)
     }
-}
-
-/// The position of a `kafka` store that no config holds: the kind alone, as
-/// core places a section that was never placed in a config.
-pub(crate) fn unplaced() -> SectionPath {
-    ComponentConfig::new(COMPONENT_TYPE, YamlValue::Null).path()
 }
 
 #[cfg(test)]

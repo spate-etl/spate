@@ -1528,7 +1528,7 @@ mod tests {
             let connected = crate::feed::KafkaFeed::connect_with(
                 crate::KafkaFeedConfig::from_section(&section).unwrap(),
                 crate::KafkaStoreConfig::new(brokers),
-                crate::store::unplaced(),
+                spate_core::config::SectionPath::unplaced(crate::client::COMPONENT_TYPE),
                 io.handle(),
                 Scope::Existence,
                 limit,
@@ -1567,7 +1567,7 @@ mod tests {
             crate::feed::KafkaFeed::connect_with(
                 crate::KafkaFeedConfig::from_section(section).unwrap(),
                 store,
-                crate::store::unplaced(),
+                spate_core::config::SectionPath::unplaced(crate::client::COMPONENT_TYPE),
                 io,
                 Scope::All,
                 limit,
@@ -1584,7 +1584,7 @@ mod tests {
             crate::feed::KafkaFeedPublisher::connect_with(
                 crate::KafkaFeedConfig::from_section(section).unwrap(),
                 store,
-                crate::store::unplaced(),
+                spate_core::config::SectionPath::unplaced(crate::client::COMPONENT_TYPE),
                 io,
                 Scope::All,
                 limit,

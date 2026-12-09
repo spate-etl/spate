@@ -575,7 +575,7 @@ impl KafkaSink {
             cfg,
             &SectionPath::sink(COMPONENT_TYPE),
             store,
-            &crate::store::unplaced(),
+            &SectionPath::unplaced(crate::client::COMPONENT_TYPE),
             SyncClock::system(),
             Arc::new(IoSystemClock),
         )
@@ -638,7 +638,7 @@ impl KafkaSink {
             cfg,
             &SectionPath::sink(COMPONENT_TYPE),
             store,
-            &crate::store::unplaced(),
+            &SectionPath::unplaced(crate::client::COMPONENT_TYPE),
             SyncClock::new(clock),
             io_clock,
         )
@@ -738,7 +738,7 @@ mod tests {
     fn resolved(cfg: KafkaSinkConfig, store: &KafkaStoreConfig) -> KafkaSinkConfig {
         cfg.resolve(
             store,
-            &crate::store::unplaced(),
+            &SectionPath::unplaced(crate::client::COMPONENT_TYPE),
             &SectionPath::sink(COMPONENT_TYPE),
         )
         .expect("resolves")
@@ -1600,7 +1600,7 @@ mod store_tests {
     fn resolved(store: KafkaStoreConfig, sink: KafkaSinkConfig) -> KafkaSinkConfig {
         sink.resolve(
             &store,
-            &crate::store::unplaced(),
+            &SectionPath::unplaced(crate::client::COMPONENT_TYPE),
             &SectionPath::sink(COMPONENT_TYPE),
         )
         .expect("resolves")

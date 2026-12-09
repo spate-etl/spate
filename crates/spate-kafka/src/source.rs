@@ -533,7 +533,11 @@ impl KafkaSource {
     pub fn new(config: KafkaSourceConfig, store: KafkaStoreConfig) -> Result<Self, ConfigError> {
         config.validate()?;
         store.validate()?;
-        Self::assemble(config, store, crate::store::unplaced())
+        Self::assemble(
+            config,
+            store,
+            SectionPath::unplaced(crate::client::COMPONENT_TYPE),
+        )
     }
 
     /// The source over `config` and `store`, each already validated alone,

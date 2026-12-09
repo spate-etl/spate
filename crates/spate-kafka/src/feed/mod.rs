@@ -768,7 +768,7 @@ impl KafkaFeed {
         Self::connect_with(
             config,
             store,
-            crate::store::unplaced(),
+            spate_core::config::SectionPath::unplaced(COMPONENT_TYPE),
             io,
             startup::Scope::All,
             startup::CONNECT_BOUND,
@@ -839,7 +839,7 @@ impl KafkaFeed {
         Self::connect_with(
             config,
             store,
-            crate::store::unplaced(),
+            spate_core::config::SectionPath::unplaced(COMPONENT_TYPE),
             io,
             startup::Scope::Existence,
             startup::CONNECT_BOUND,
@@ -871,7 +871,7 @@ impl KafkaFeed {
         Self::connect_with(
             config,
             store,
-            crate::store::unplaced(),
+            spate_core::config::SectionPath::unplaced(COMPONENT_TYPE),
             io,
             startup::Scope::Existence,
             startup::CONNECT_BOUND,

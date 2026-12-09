@@ -184,8 +184,8 @@ pub struct KafkaSourceConfig {
     /// partition and both brokers. Read from the statistics snapshots, so
     /// it needs `statistics_interval` above zero, and the error also waits
     /// for three consecutive snapshots that show it. The check is off when
-    /// the `rdkafka` map sets a non-empty `client.rack`, since fetching from
-    /// a follower is then expected. Zero disables it.
+    /// the store's or the source's `rdkafka` sets a non-empty `client.rack`,
+    /// since fetching from a follower is then expected. Zero disables it.
     #[serde(
         with = "humantime_serde",
         default = "default_misplaced_partition_timeout"
@@ -581,8 +581,10 @@ mod tests {
         let mut store = store();
         store.rdkafka = pairs(shared);
         store.validate()?;
-        let cfg = KafkaSourceConfig::from_component_config(&section(&minimal()))?
-            .resolve(&store, &crate::store::unplaced())?;
+        let cfg = KafkaSourceConfig::from_component_config(&section(&minimal()))?.resolve(
+            &store,
+            &SectionPath::unplaced(crate::client::COMPONENT_TYPE),
+        )?;
         Ok((cfg, store))
     }
 
@@ -1304,7 +1306,10 @@ mod store_tests {
             store
         };
         let cfg = KafkaSourceConfig::new("orders", "g")
-            .resolve(&store(), &crate::store::unplaced())
+            .resolve(
+                &store(),
+                &SectionPath::unplaced(crate::client::COMPONENT_TYPE),
+            )
             .expect("resolves");
         assert_eq!(cfg.uncommitted_start(), Some(rdkafka::Offset::Beginning));
         assert!(!cfg.reads_committed());

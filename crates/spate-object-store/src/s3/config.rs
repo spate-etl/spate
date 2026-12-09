@@ -2,7 +2,7 @@
 //! `stores:` entry that a section names with `store:`.
 
 use serde::Deserialize;
-use spate_core::config::{ComponentConfig, ConfigError, Denylist, SectionPath, YamlValue, redact};
+use spate_core::config::{ComponentConfig, ConfigError, Denylist, SectionPath, redact};
 use spate_core::tls::{TlsSection, is_https};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -111,7 +111,7 @@ impl S3StoreConfig {
     /// - an endpoint in `object_store` that is not a URL, or carries userinfo;
     /// - `tls.root_ca` beside an endpoint that is not `https://`.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        self.check(&unplaced())
+        self.check(&SectionPath::unplaced(STORE_KIND))
     }
 
     /// The rules of [`validate`](Self::validate), with errors under `at`.
@@ -143,12 +143,6 @@ impl S3StoreConfig {
         }
         Ok(())
     }
-}
-
-/// The position of an `s3` store that no config holds: the kind alone, as
-/// core places a section that was never placed in a config.
-pub(crate) fn unplaced() -> SectionPath {
-    ComponentConfig::new(STORE_KIND, YamlValue::Null).path()
 }
 
 #[cfg(test)]

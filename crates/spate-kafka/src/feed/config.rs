@@ -596,7 +596,7 @@ impl Trusted {
         Trusted {
             config,
             store,
-            store_at: crate::store::unplaced(),
+            store_at: SectionPath::unplaced(crate::client::COMPONENT_TYPE),
             ca_pem: None,
         }
     }
@@ -646,7 +646,7 @@ mod tests {
         let Err(refused) = Trusted::with_bundle(
             config.clone(),
             store.clone(),
-            crate::store::unplaced(),
+            SectionPath::unplaced(crate::client::COMPONENT_TYPE),
             &FeedRole::ALL,
             |_| Err("unreadable".to_owned()),
         ) else {
@@ -657,7 +657,7 @@ mod tests {
         let Ok(config) = Trusted::with_bundle(
             config,
             store,
-            crate::store::unplaced(),
+            SectionPath::unplaced(crate::client::COMPONENT_TYPE),
             &FeedRole::ALL,
             |tls| {
                 assert_eq!(tls.root_ca, Some("/etc/spate/private-ca.pem".into()));

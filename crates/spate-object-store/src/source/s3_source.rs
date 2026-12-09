@@ -12,7 +12,7 @@
 //! feed that hands back, the reader reads on to the stop reserve and hands
 //! back what it has not read to its end; see `unit_reader`.
 
-use crate::s3::{ENDPOINT_KEYS, S3StoreConfig, STORE_KIND, flag_set, layered, unplaced};
+use crate::s3::{ENDPOINT_KEYS, S3StoreConfig, STORE_KIND, flag_set, layered};
 use crate::source::config::ObjectSourceConfig;
 use crate::source::job_end::{Finish, JobEnd, no_depth};
 use crate::source::lane::ObjectLane;
@@ -174,7 +174,13 @@ impl S3Source {
     {
         config.validate()?;
         store.validate()?;
-        Ok(S3Source::assemble(config, store, &unplaced(), io, framer))
+        Ok(S3Source::assemble(
+            config,
+            store,
+            &SectionPath::unplaced(STORE_KIND),
+            io,
+            framer,
+        ))
     }
 
     /// A source over a validated `config` and `store`, with `store` placed at
@@ -260,7 +266,13 @@ impl S3Source {
                 io,
                 framer,
             ),
-            None => S3Source::assemble(config, S3StoreConfig::new(), &unplaced(), io, framer),
+            None => S3Source::assemble(
+                config,
+                S3StoreConfig::new(),
+                &SectionPath::unplaced(STORE_KIND),
+                io,
+                framer,
+            ),
         })
     }
 

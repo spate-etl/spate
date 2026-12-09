@@ -1681,7 +1681,7 @@ mod tests {
     /// folds.
     #[test]
     fn a_property_in_both_maps_is_refused_under_each_alias() {
-        let store_at = crate::store::unplaced();
+        let store_at = SectionPath::unplaced(crate::client::COMPONENT_TYPE);
         let at = spate_core::config::SectionPath::sink(COMPONENT_TYPE);
         for (theirs, ours) in [
             ("queue.buffering.max.ms", "linger.ms"),
@@ -1710,7 +1710,7 @@ mod tests {
     fn disjoint_maps_merge_into_one() {
         let merged = merge_passthrough(
             &map(&[("fetch.min.bytes", "1")]),
-            &crate::store::unplaced(),
+            &SectionPath::unplaced(crate::client::COMPONENT_TYPE),
             &map(&[("linger.ms", "5")]),
             &spate_core::config::SectionPath::sink(COMPONENT_TYPE),
         )
@@ -1727,7 +1727,10 @@ mod tests {
         let mut source = KafkaSourceConfig::new("orders", "spate");
         source.rdkafka = map(&[("fetch.min.bytes", "7")]);
         let source = source
-            .resolve(&store, &crate::store::unplaced())
+            .resolve(
+                &store,
+                &SectionPath::unplaced(crate::client::COMPONENT_TYPE),
+            )
             .expect("resolves");
         let cc = source.client_config(&store);
         assert_eq!(cc.get("socket.timeout.ms"), Some("1234"));
@@ -1744,7 +1747,10 @@ mod tests {
         let mut source = KafkaSourceConfig::new("orders", "spate");
         source.consumers = 2;
         let source = source
-            .resolve(&store, &crate::store::unplaced())
+            .resolve(
+                &store,
+                &SectionPath::unplaced(crate::client::COMPONENT_TYPE),
+            )
             .expect("resolves");
         let base = source.base(&store, false);
         assert_eq!(
@@ -1762,7 +1768,10 @@ mod tests {
         let mut source = KafkaSourceConfig::new("orders", "spate");
         source.rdkafka = map(&[("client.id", "hunter3")]);
         let source = source
-            .resolve(&store, &crate::store::unplaced())
+            .resolve(
+                &store,
+                &SectionPath::unplaced(crate::client::COMPONENT_TYPE),
+            )
             .expect("resolves");
         let printed = format!("{:?}", source.base(&store, false));
         assert!(!printed.contains("hunter2"), "{printed}");
@@ -1781,7 +1790,10 @@ mod tests {
         let mut store = KafkaStoreConfig::new(crate::testutil::refused_broker());
         store.rdkafka = map(&[("queue.buffering.max.messages", "1000")]);
         let source = KafkaSourceConfig::new("orders", "spate")
-            .resolve(&store, &crate::store::unplaced())
+            .resolve(
+                &store,
+                &SectionPath::unplaced(crate::client::COMPONENT_TYPE),
+            )
             .expect("resolves");
         let lines = spate_test::capture_logs(tracing::Level::WARN, || {
             let consumer: BaseConsumer<crate::context::SourceContext> = source
@@ -1843,7 +1855,10 @@ mod tests {
             source.consumers = count;
             source.rdkafka = map(own);
             let source = source
-                .resolve(&store, &crate::store::unplaced())
+                .resolve(
+                    &store,
+                    &SectionPath::unplaced(crate::client::COMPONENT_TYPE),
+                )
                 .expect("resolves");
             (0..count)
                 .map(|k| {

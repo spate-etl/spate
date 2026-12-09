@@ -307,20 +307,20 @@ impl CsvFormatConfig {
     /// empty, or `columns` is empty or names a column twice. Each error
     /// starts at `csv`, as the config sits in no section.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        self.dialect(&SectionPath::unplaced(CSV)).map(|_| ())
+        self.dialect(SectionPath::unplaced(CSV)).map(|_| ())
     }
 
     /// The config in `section`, and the dialect it settles, with each error
     /// at the section's path.
     fn decode(section: &ComponentConfig) -> Result<(Self, Dialect), ConfigError> {
         let cfg: CsvFormatConfig = section.deserialize_kind(CSV)?;
-        let dialect = cfg.dialect(&section.path())?;
+        let dialect = cfg.dialect(section.path())?;
         Ok((cfg, dialect))
     }
 
     /// Validate at `at`, and settle the dialect.
-    fn dialect(&self, at: &SectionPath) -> Result<Dialect, ConfigError> {
-        let syntax = self.syntax(at)?;
+    fn dialect(&self, at: SectionPath) -> Result<Dialect, ConfigError> {
+        let syntax = self.syntax(&at)?;
         Dialect::new(
             CSV,
             at,
@@ -397,20 +397,20 @@ impl TsvFormatConfig {
     /// empty, or `columns` is empty or names a column twice. Each error
     /// starts at `tsv`, as the config sits in no section.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        self.dialect(&SectionPath::unplaced(TSV)).map(|_| ())
+        self.dialect(SectionPath::unplaced(TSV)).map(|_| ())
     }
 
     /// The config in `section`, and the dialect it settles, with each error
     /// at the section's path.
     fn decode(section: &ComponentConfig) -> Result<(Self, Dialect), ConfigError> {
         let cfg: TsvFormatConfig = section.deserialize_kind(TSV)?;
-        let dialect = cfg.dialect(&section.path())?;
+        let dialect = cfg.dialect(section.path())?;
         Ok((cfg, dialect))
     }
 
     /// Validate at `at`, and settle the dialect.
-    fn dialect(&self, at: &SectionPath) -> Result<Dialect, ConfigError> {
-        let syntax = self.syntax(at)?;
+    fn dialect(&self, at: SectionPath) -> Result<Dialect, ConfigError> {
+        let syntax = self.syntax(&at)?;
         Dialect::new(
             TSV,
             at,
@@ -474,14 +474,14 @@ impl Dialect {
     /// Check the shared keys at `at`, and settle the dialect.
     fn new(
         component: &'static str,
-        at: &SectionPath,
+        at: SectionPath,
         syntax: Syntax,
         keys: RecordKeys<'_>,
     ) -> Result<Dialect, ConfigError> {
-        check_names(at, keys.null_marker, keys.columns)?;
+        check_names(&at, keys.null_marker, keys.columns)?;
         Ok(Dialect {
             component,
-            at: at.clone(),
+            at,
             syntax,
             null: keys.null_marker.map(|n| n.as_bytes().into()),
             empty_as: keys.empty_as,
@@ -549,7 +549,7 @@ macro_rules! format_hub {
             ///
             #[doc = concat!("As [`", stringify!($config), "::validate`].")]
             pub fn new(config: $config) -> Result<$name, ConfigError> {
-                Ok($name(Hub::new(config.dialect(&SectionPath::unplaced($kind))?)))
+                Ok($name(Hub::new(config.dialect(SectionPath::unplaced($kind))?)))
             }
 
             /// Build from a component section of the pipeline config, such as

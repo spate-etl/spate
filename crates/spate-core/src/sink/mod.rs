@@ -254,6 +254,9 @@ pub trait PayloadEncoder<F: RecFamily>: Send {
     ///
     /// The error's text reaches logs, so it leaves the record's content out.
     /// The caller owns `out` and discards what a failed call wrote.
+    ///
+    /// A serializer that takes an `io::Write` writes into `out` through
+    /// [`PayloadWriter`].
     fn encode<'buf>(
         &mut self,
         rec: &Record<F::Rec<'buf>>,
@@ -267,6 +270,52 @@ impl PayloadEncoder<Owned<Vec<u8>>> for BytesPassthrough {
     fn encode(&mut self, rec: &Record<Vec<u8>>, out: &mut BytesMut) -> Result<(), SinkError> {
         out.extend_from_slice(&rec.payload);
         Ok(())
+    }
+}
+
+/// An [`io::Write`](std::io::Write) that appends to a `BytesMut`, for an
+/// encoder that writes through a serializer taking one, such as
+/// `serde_json::to_writer(PayloadWriter::new(out), &value)`. Every write
+/// appends the whole slice and succeeds.
+///
+/// `bytes`' `BufMut::writer` serves too, at more cost per write, and a
+/// serializer makes many small writes per record.
+pub struct PayloadWriter<'a> {
+    out: &'a mut BytesMut,
+}
+
+impl<'a> PayloadWriter<'a> {
+    /// A writer that appends to `out`, after any bytes already there.
+    pub fn new(out: &'a mut BytesMut) -> Self {
+        PayloadWriter { out }
+    }
+}
+
+impl std::io::Write for PayloadWriter<'_> {
+    #[inline]
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.out.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    #[inline]
+    fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
+        self.out.extend_from_slice(buf);
+        Ok(())
+    }
+
+    #[inline]
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The length only: the bytes are record content.
+impl std::fmt::Debug for PayloadWriter<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PayloadWriter")
+            .field("len", &self.out.len())
+            .finish()
     }
 }
 
@@ -625,6 +674,30 @@ impl<F: RecFamily, R: ShardRouter> RecordRouter<F> for R {
 #[cfg(all(test, not(loom)))]
 mod tests {
     use super::*;
+
+    /// Each write appends after what `out` already holds, and reports the
+    /// whole slice written.
+    #[test]
+    fn a_payload_writer_appends_every_write() {
+        use std::io::Write as _;
+        let mut out = BytesMut::from(&b"head:"[..]);
+        let mut w = PayloadWriter::new(&mut out);
+        assert_eq!(w.write(b"ab").unwrap(), 2);
+        w.write_all(b"cd").unwrap();
+        w.flush().unwrap();
+        assert_eq!(format!("{w:?}"), "PayloadWriter { len: 9 }");
+        assert_eq!(&out[..], b"head:abcd");
+    }
+
+    /// A serializer writing through it produces the same bytes as into a
+    /// `Vec`.
+    #[test]
+    fn serde_json_writes_through_a_payload_writer() {
+        let value = serde_json::json!({ "id": "o-1", "items": [1, 2.5, null], "ok": true });
+        let mut out = BytesMut::new();
+        serde_json::to_writer(PayloadWriter::new(&mut out), &value).unwrap();
+        assert_eq!(&out[..], serde_json::to_vec(&value).unwrap());
+    }
     use crate::checkpoint::AckRef;
     use crate::record::PartitionId;
 

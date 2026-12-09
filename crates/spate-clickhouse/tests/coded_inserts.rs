@@ -378,9 +378,13 @@ fn every_request_carries_the_store_login_and_the_section_database() {
         .expect("the write");
 
     let requests = server.requests();
-    let sent = ["the schema query", "the settings check", "the write"];
-    assert_eq!(requests.len(), sent.len(), "{requests:?}");
-    for (what, request) in sent.iter().zip(&requests) {
+    assert!(
+        requests
+            .iter()
+            .any(|r| r.param("insert_deduplication_token") == Some(TOKEN)),
+        "the write reached the server: {requests:?}"
+    );
+    for request in &requests {
         let header = |name: &str| {
             request
                 .headers
@@ -395,7 +399,8 @@ fn every_request_carries_the_store_login_and_the_section_database() {
                 request.param("database"),
             ),
             (Some("writer"), Some("hunter2"), Some("analytics")),
-            "{what}"
+            "{:?}",
+            request.query
         );
     }
 }

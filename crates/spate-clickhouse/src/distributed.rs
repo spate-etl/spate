@@ -2,7 +2,7 @@
 //!
 //! When the sink config carries a `distributed_check` block, startup
 //! verifies that the cluster topology and the `Distributed` table's DDL
-//! agree with the sink config, covering shard count, per-shard weights, and
+//! agree with the store's shards, covering shard count, per-shard weights, and
 //! the sharding expression. Placement/DDL drift does not error at query time:
 //! under `optimize_skip_unused_shards=1` it silently returns wrong results.
 //!
@@ -171,7 +171,7 @@ impl DistributedCheck {
 
         if shard_weights.len() != self.weights.len() {
             return Err(self.mismatch(format!(
-                "the sink config has {} shard(s) but cluster `{}` has {}",
+                "the store has {} shard(s) but cluster `{}` has {}",
                 self.weights.len(),
                 self.cluster,
                 shard_weights.len()

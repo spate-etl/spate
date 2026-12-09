@@ -32,7 +32,7 @@ same order as the `<shard>` entries in the cluster's
 `remote_servers` config:
 
 ```text
-  sink config shards[i]   ⟷   remote_servers <shard> number i+1  (shard_num i+1)
+  store shards[i]   ⟷   remote_servers <shard> number i+1  (shard_num i+1)
 ```
 
 This 1:1 positional mapping is the **one thing the framework cannot verify**:

@@ -1062,7 +1062,7 @@ async fn shard_count_mismatch_fails_the_distributed_check() {
     assert_eq!(err.kind(), ConnectErrorKind::Refused, "{err}");
     let msg = err.to_string();
     assert!(
-        msg.contains("2 shard(s)") && msg.contains("has 3"),
+        msg.contains("the store has 2 shard(s) but cluster `prod` has 3"),
         "names both sides: {msg}"
     );
 }

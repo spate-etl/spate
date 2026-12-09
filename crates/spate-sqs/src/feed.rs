@@ -478,6 +478,20 @@ impl std::fmt::Debug for SqsFeed {
     }
 }
 
+/// The config `section` holds, the `sqs` store it names, and that store's
+/// position, each read and checked.
+fn read_section(
+    section: &FeedSection,
+) -> Result<(SqsFeedConfig, SqsStoreConfig, SectionPath), ConnectError> {
+    let config = SqsFeedConfig::from_section(section)?;
+    let store = section.backend().store_of(COMPONENT_TYPE)?;
+    Ok((
+        config,
+        SqsStoreConfig::from_component_config(store)?,
+        store.path(),
+    ))
+}
+
 impl SqsFeed {
     /// Check `config` and `store`, connect the feed `config` names through
     /// `store`, and start its tasks on `io`, the pipeline's I/O runtime.
@@ -577,16 +591,8 @@ impl SqsFeed {
         section: &FeedSection,
         io: &tokio::runtime::Handle,
     ) -> Result<SqsFeed, ConnectError> {
-        let config = SqsFeedConfig::from_section(section)?;
-        let store = section.backend().store_of(COMPONENT_TYPE)?;
-        Self::connect_with(
-            config,
-            &SqsStoreConfig::from_component_config(store)?,
-            &store.path(),
-            io,
-            None,
-            SyncClock::system(),
-        )
+        let (config, store, at) = read_section(section)?;
+        Self::connect_with(config, &store, &at, io, None, SyncClock::system())
     }
 
     /// [`connect`](Self::connect) with a static access key in place of the

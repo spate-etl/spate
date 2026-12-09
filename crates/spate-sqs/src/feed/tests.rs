@@ -1804,14 +1804,10 @@ fn loaded_feed(stores: &str, feed: &str) -> FeedSection {
 }
 
 /// Pins that `from_section` needs the section to name an `sqs` store, and
-/// refuses at `feed.store` before any request when it names none or one of
-/// another kind.
+/// refuses at `feed.store` when it names none or one of another kind. The
+/// section is read without a connection.
 #[test]
 fn from_section_needs_an_sqs_store() {
-    let io = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
     let body = "  sqs: { queue_url: \"https://sqs.eu-west-2.amazonaws.com/1/q\" }\n";
     for (stores, store, want) in [
         (
@@ -1826,50 +1822,57 @@ fn from_section_needs_an_sqs_store() {
         ),
     ] {
         let section = loaded_feed(stores, &format!("{store}{body}"));
-        match SqsFeed::from_section(&section, io.handle()) {
+        match read_section(&section) {
             Err(e) if e.kind() == ConnectErrorKind::Config => {
                 assert_eq!(e.to_string(), want);
             }
-            other => panic!("expected a config error, got {:?}", other.map(drop)),
+            other => panic!("expected a config error, got {other:?}"),
         }
     }
 }
 
-/// Pins that `from_section` reports the store's keys at the store's
-/// position: a `tls.root_ca` that names a missing file fails at
-/// `stores.q.sqs.tls.root_ca`, where `connect` names `sqs.tls.root_ca`. The
-/// trust roots load before any request.
+/// Pins that `from_section` reads the store the section names and connects
+/// with that store's position, so the store's errors name its keys under
+/// `stores.q.sqs`.
 #[test]
-fn from_section_names_the_stores_root_ca() {
+fn from_section_reads_the_store_at_its_position() {
+    let section = loaded_feed(
+        "stores: { q: { sqs: { region: us-east-1, endpoint: \"http://127.0.0.1:1\" } } }\n",
+        "  store: q\n  sqs: { queue_url: \"https://sqs.eu-west-2.amazonaws.com/1/q\" }\n",
+    );
+    let (config, store, at) = read_section(&section).unwrap();
+    assert_eq!(config.queue_url, "https://sqs.eu-west-2.amazonaws.com/1/q");
+    assert_eq!(store.region.as_deref(), Some("us-east-1"));
+    assert_eq!(store.endpoint.as_deref(), Some("http://127.0.0.1:1"));
+    assert_eq!(
+        at.invalid("region", "x").to_string(),
+        "stores.q.sqs.region: x"
+    );
+}
+
+/// Pins that `connect` reports the store's keys under `sqs`: a `tls.root_ca`
+/// that names a missing file fails at `sqs.tls.root_ca` while the trust roots
+/// load, before any request.
+#[test]
+fn connect_names_the_root_ca_under_sqs() {
     let io = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
-    let queue_url = "https://sqs.eu-west-2.amazonaws.com/1/q";
-    let section = loaded_feed(
-        "stores: { q: { sqs: { tls: { root_ca: /nonexistent/ca.pem } } } }\n",
-        &format!("  store: q\n  sqs: {{ queue_url: \"{queue_url}\" }}\n"),
-    );
     let mut store = SqsStoreConfig::new();
+    store.region = Some("eu-west-2".to_owned());
+    // A closed local port, so a connect that got past the trust roots fails
+    // fast without leaving the machine.
+    store.endpoint = Some("https://127.0.0.1:1".to_owned());
     store.tls.root_ca = Some("/nonexistent/ca.pem".into());
-    for (path, got, want) in [
-        (
-            "from_section",
-            SqsFeed::from_section(&section, io.handle()).map(drop),
-            "stores.q.sqs.tls.root_ca",
-        ),
-        (
-            "connect",
-            SqsFeed::connect(SqsFeedConfig::new(queue_url), store, io.handle()).map(drop),
-            "sqs.tls.root_ca",
-        ),
-    ] {
-        let err = got.expect_err(path);
-        let Some(ConfigError::Component { context, .. }) = err.config_error() else {
-            panic!("{path}: expected a config error, got {err}");
-        };
-        assert_eq!(context, want, "{path}");
-    }
+    let config = SqsFeedConfig::new("https://127.0.0.1:1/000000000000/q");
+    let err = SqsFeed::connect(config, store, io.handle())
+        .map(drop)
+        .expect_err("a missing root_ca fails");
+    let Some(ConfigError::Component { context, .. }) = err.config_error() else {
+        panic!("expected a config error, got {err}");
+    };
+    assert_eq!(context, "sqs.tls.root_ca");
 }
 
 /// Pins that the feed refuses the keys beside `sqs:` when the runtime or a

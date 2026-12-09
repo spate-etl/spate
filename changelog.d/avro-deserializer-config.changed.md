@@ -12,7 +12,7 @@ The `deserializer: { avro: ... }` section deserializes into `AvroFormatConfig`, 
 - In `raw` and `single_object`, a `prewarm_subjects` list and a `single_object` `reader_schema` are refused before `schema` is read.
 - A `schema` or `reader_schema` with both `inline` and `path`, or neither, is refused before either is read, and the refusal names the key.
 
-The same configurations are refused, and one more: `from_component_config` refuses a section written under another format's key, such as `json:`, with ``json: names `json`, but the component reading it takes `avro`; name it `avro:` ``. In previous versions its body was read as Avro.
+The same configurations are refused, and one more: `from_component_config` refuses a section written under another format's key. A `deserializer: { json: ... }` section reads ``deserializer.json: names `json`, but the component reading it takes `avro`; name it `avro:` ``. In previous versions its body was read as Avro.
 
 `AvroConfigError` is removed, and every refusal is a `spate_core::config::ConfigError` that leads with the key's path under the section. In a `deserializer:` section, a `negative_cache_ttl` of `0s` reads `deserializer.avro.negative_cache_ttl: must be at least 100ms; found 0s: a shorter entry can expire before the blocked record is replayed, and each replay then fetches the schema id again`. In previous versions it read ``avro configuration: `negative_cache_ttl` must be at least 100ms; found 0s: …``. The `avro schema:` and `avro schema registry client:` prefixes go the same way, so a trust store with no certificates reads `deserializer.avro.registry.tls.root_ca: the system trust store has no certificates; …`.
 

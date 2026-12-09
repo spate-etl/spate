@@ -390,6 +390,30 @@ impl AvroFormatConfig {
 /// The Avro format, built from its config section. It hands out the
 /// value, serde and datum deserializers, which share its schema cache and
 /// registry client.
+///
+/// # Examples
+///
+/// ```
+/// use spate_avro::{AvroFormat, AvroFormatConfig, AvroSchemaSection};
+///
+/// #[derive(serde::Deserialize)]
+/// struct Order {
+///     id: i64,
+/// }
+///
+/// const SCHEMA: &str =
+///     r#"{"type":"record","name":"Order","fields":[{"name":"id","type":"long"}]}"#;
+///
+/// let runtime = tokio::runtime::Builder::new_current_thread()
+///     .enable_all()
+///     .build()?;
+/// let config = AvroFormatConfig::raw(AvroSchemaSection::inline(SCHEMA));
+/// let avro = AvroFormat::new(config, runtime.handle())?;
+/// let orders = avro.serde_deserializer::<Order>();
+/// let fast_orders = avro.serde_datum_deserializer::<Order>()?;
+/// # let _ = (orders, fast_orders);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Clone, Debug)]
 pub struct AvroFormat {
     core: DecoderCore,

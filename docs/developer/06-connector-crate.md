@@ -340,8 +340,6 @@ A policy added to core later fails a payload until each connector decides what i
 
 **Checked by:** review.
 
-**Departs:** spate-csv, whose record decode and header check name `Fail` and skip under any other policy ([#2662](https://github.com/spate-etl/spate/issues/2662)).
-
 ### Take the connection from a store, or refuse one
 
 Read a role's connection from the store its section names, through `ComponentConfig::store_of` with the connector's store kind, when the role reaches a remote system.

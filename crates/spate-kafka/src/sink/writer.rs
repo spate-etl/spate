@@ -699,20 +699,15 @@ mod tests {
         }
     }
 
-    /// A store for `brokers` that logs in with SASL `PLAIN` as `u` with
-    /// `password`, over `protocol`.
+    /// A store for `brokers` that logs in with SASL `PLAIN` as `u` over
+    /// `sasl_plaintext`, with `login` appended to its `rdkafka` as YAML.
     #[cfg(feature = "tls")]
-    fn sasl_store(brokers: &str, protocol: &str, password: &str) -> crate::KafkaStoreConfig {
-        let mut store = crate::KafkaStoreConfig::new(brokers);
-        for (key, value) in [
-            ("security.protocol", protocol),
-            ("sasl.mechanism", "PLAIN"),
-            ("sasl.username", "u"),
-            ("sasl.password", password),
-        ] {
-            store.rdkafka.insert(key.into(), value.into());
-        }
-        store
+    fn sasl_store(brokers: &str, login: &str) -> crate::KafkaStoreConfig {
+        serde_yaml::from_str(&format!(
+            "brokers: \"{brokers}\"\nrdkafka:\n  security.protocol: sasl_plaintext\n  \
+             sasl.mechanism: PLAIN\n  sasl.username: u\n  {login}\n"
+        ))
+        .expect("a store")
     }
 
     /// A sink whose store sends a SASL password over `sasl_plaintext` logs
@@ -741,7 +736,7 @@ mod tests {
     #[cfg(feature = "tls")]
     #[test]
     fn an_empty_sasl_password_logs_no_cleartext_warning() {
-        let store = sasl_store(&crate::testutil::refused_broker(), "sasl_plaintext", "");
+        let store = sasl_store(&crate::testutil::refused_broker(), "sasl.password: \"\"");
         let lines = spate_test::capture_logs(tracing::Level::INFO, || {
             let _ = crate::sink::KafkaSink::new(crate::sink::KafkaSinkConfig::new("orders"), store);
         });
@@ -762,7 +757,7 @@ mod tests {
         let clock = spate_core::clock::TestClock::frozen();
         let sink = crate::sink::KafkaSink::new_on_clocks(
             crate::sink::KafkaSinkConfig::new("orders"),
-            sasl_store(&brokers, "sasl_plaintext", "wrong"),
+            sasl_store(&brokers, "sasl.password: wrong"),
             Arc::clone(&clock) as _,
             Arc::new(IoSystemClock),
         )

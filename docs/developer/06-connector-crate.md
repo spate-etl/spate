@@ -56,7 +56,7 @@ A role type keeps its `<Vendor><Role>` name, so `ClickHouseSink` stays as it is 
 In a crate with one connector per backend, a type the backends share takes the crate's name for its sources in place of the vendor, as `ObjectLane` and `ObjectBatch` do.
 
 **Why:** the vendor keeps one connector's types apart from another's in an application's imports.
-The variant tells two implementors of one trait apart, as `KafkaJsonEncoder` and `KafkaBytesEncoder` are told apart.
+The variant tells two implementors of one trait apart, as `ClickHouseRowBinaryEncoder` and `ClickHouseNativeEncoder` are told apart.
 The trait's last word keeps the name short, and it matches how the workspace already names these types.
 
 **Follow:** [`crates/spate-kafka/src/sink/encoder.rs`](repo:crates/spate-kafka/src/sink/encoder.rs).
@@ -149,6 +149,23 @@ A format section can sit under `deserializer:` or under a sink's `encoder:`, so 
 A config built in code sits in no section, so its errors name the format alone.
 
 **Follow:** [`crates/spate-csv/src/config.rs`](repo:crates/spate-csv/src/config.rs).
+
+**Checked by:** review.
+
+### Take every format in a message sink through one format encoder
+
+A message sink writes any format through one `<Vendor>FormatEncoder` over core's `PayloadEncoder`, such as `KafkaFormatEncoder`.
+The payload encoder writes the message body, and the format encoder adds the key, from a key function the user sets.
+The sink hands out a keyless one from `encoder(payload)`, and takes any encoder of its own message seam from `encoder_with`, such as a keyed format encoder or one that sets headers.
+Both apply any per-message limit the sink has.
+
+**Why:** a format implements `PayloadEncoder` once and reaches every message sink, and a message sink writes its format encoder once and takes every format.
+A type per format and sink pair grows with each new format and each new sink.
+The key and headers stay with the sink, which knows its protocol's form for them.
+
+**Follow:** [`crates/spate-kafka/src/sink/encoder.rs`](repo:crates/spate-kafka/src/sink/encoder.rs).
+
+**Departs:** `KafkaJsonEncoder` and `KafkaSink::encoder_json`, which write JSON through a Kafka type of their own ([#2646](https://github.com/spate-etl/spate/issues/2646)).
 
 **Checked by:** review.
 

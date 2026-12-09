@@ -207,17 +207,20 @@ on the sink page cover each case.
 
 ### Keys and message size
 
-- Each record becomes one message of key, headers and payload. `encoder_bytes`
-  passes the payload through, `encoder_json` serializes the record with
-  `serde_json`, and `encoder_with` wraps any `MessageEncoder`. A custom encoder
-  can set a key, headers or a tombstone.
+- Each record becomes one message of key, headers and payload. `encoder`
+  writes the payload with any `PayloadEncoder`, such as `BytesPassthrough`,
+  `encoder_json` serializes the record with `serde_json`, and `encoder_with`
+  wraps any `MessageEncoder`. A custom encoder can set a key, headers or a
+  tombstone, and can write the payload with a `PayloadEncoder` through
+  `KafkaMessage::payload_mut`.
 - `KafkaJsonEncoder::with_simd_json` serializes with `simd-json`, which spends
   fewer instructions on records that carry long text. The
   [sink page](https://spate.kainth.dev/docs/user-guide/connectors/sinks/kafka#json-encoding-with-simd-json)
   lists where its output differs from `serde_json`'s.
 - A record carries only a hash of its source message key. A Kafka-to-Kafka
-  pipeline that keeps keys derives them again with `with_key_fn` on
-  `KafkaBytesEncoder` or `KafkaJsonEncoder`, or in its own `MessageEncoder`.
+  pipeline that keeps keys derives them again with `with_key_fn` or
+  `with_bytes_key_fn` on `KafkaFormatEncoder`, with
+  `KafkaJsonEncoder::with_key_fn`, or in its own `MessageEncoder`.
 - The sink writes a header name as a string and has no form for a null value.
   A pipeline that copies a source header keeps it in its record type, and
   checks that the name is UTF-8 and the value is present.

@@ -97,8 +97,8 @@ fn kafka_to_kafka_split_round_trip() {
         KafkaSink::new(sink_config(A_TOPIC), KafkaStoreConfig::new(&brokers)).expect("sink a");
     let sink_b =
         KafkaSink::new(sink_config(B_TOPIC), KafkaStoreConfig::new(&brokers)).expect("sink b");
-    let enc_a = sink_a.encoder_bytes();
-    let enc_b = sink_b.encoder_bytes();
+    let enc_a = sink_a.encoder(BytesPassthrough);
+    let enc_b = sink_b.encoder(BytesPassthrough);
 
     let runtime = Pipeline::from_config(PipelineConfig::from_str(PIPELINE_CONFIG).expect("config"))
         .expect("builder")

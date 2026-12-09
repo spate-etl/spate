@@ -21,11 +21,11 @@
 
 use bytes::BytesMut;
 use rdkafka::Message as _;
-use spate_core::deser::Owned;
+use spate_core::deser::{BytesPassthrough, Owned};
 use spate_core::error::{ErrorClass, SinkError};
 use spate_core::hash::FastSet;
 use spate_core::sink::ChunkEncoder;
-use spate_kafka::{KafkaBytesEncoder, KafkaEncoder, KafkaJsonEncoder, MessageEncoder};
+use spate_kafka::{KafkaEncoder, KafkaFormatEncoder, KafkaJsonEncoder, MessageEncoder};
 use spate_test::record;
 use spate_test_support::fnv1a;
 
@@ -107,12 +107,14 @@ where
     (run.framed, run.digest)
 }
 
-fn keyless() -> KafkaEncoder<Owned<Vec<u8>>, KafkaBytesEncoder> {
-    KafkaEncoder::new(KafkaBytesEncoder::new())
+fn keyless() -> KafkaEncoder<Owned<Vec<u8>>, encode_rig::BytesEncoder> {
+    KafkaEncoder::new(KafkaFormatEncoder::new(BytesPassthrough))
 }
 
-fn keyed() -> KafkaEncoder<Owned<Vec<u8>>, KafkaBytesEncoder> {
-    KafkaEncoder::new(KafkaBytesEncoder::new().with_key_fn(messages::key_prefix))
+fn keyed() -> KafkaEncoder<Owned<Vec<u8>>, encode_rig::BytesEncoder> {
+    KafkaEncoder::new(
+        KafkaFormatEncoder::new(BytesPassthrough).with_bytes_key_fn(messages::key_prefix),
+    )
 }
 
 fn json() -> KafkaEncoder<Owned<Event>, KafkaJsonEncoder<Owned<Event>>> {
@@ -244,7 +246,8 @@ fn the_guard_trips_on_the_header_bytes_not_the_payload() {
 
     assert!(
         framed(
-            KafkaEncoder::new(KafkaBytesEncoder::new()).with_max_message_bytes(GUARD_LIMIT),
+            KafkaEncoder::new(KafkaFormatEncoder::new(BytesPassthrough))
+                .with_max_message_bytes(GUARD_LIMIT),
             messages::payloads(RECORDS)
         )
         .0 > 0,

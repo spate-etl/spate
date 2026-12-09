@@ -36,7 +36,7 @@ use crate::client::{
 };
 use crate::sink::context::{SinkContext, SinkHooks};
 use crate::sink::encoder::{
-    DEFAULT_MAX_MESSAGE_BYTES, KafkaBytesEncoder, KafkaEncoder, KafkaJsonEncoder, MessageEncoder,
+    DEFAULT_MAX_MESSAGE_BYTES, KafkaEncoder, KafkaFormatEncoder, KafkaJsonEncoder, MessageEncoder,
 };
 use crate::sink::writer::{DELIVERY_GRACE, KafkaEndpoint, KafkaWriter};
 use bytesize::ByteSize;
@@ -45,8 +45,10 @@ use serde::Deserialize;
 use spate_core::clock::SyncClock;
 use spate_core::clock::tokio::{SharedClock as IoSharedClock, SystemClock as IoSystemClock};
 use spate_core::config::{ComponentConfig, ConfigError, SectionPath, redact};
-use spate_core::deser::{Owned, RecFamily};
-use spate_core::sink::{SinkBundle, SinkParts, SinkPoolConfig, SinkProbeFn, endpoint_probe};
+use spate_core::deser::RecFamily;
+use spate_core::sink::{
+    PayloadEncoder, SinkBundle, SinkParts, SinkPoolConfig, SinkProbeFn, endpoint_probe,
+};
 use spate_core::tls::TlsSection;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -465,8 +467,10 @@ impl KafkaSinkConfig {
 
 /// Everything the framework needs to run this sink. Build with
 /// [`from_component_config`](Self::from_component_config) or
-/// [`new`](Self::new); terminate a chain with one of the `encoder_*` helpers
-/// (they bake the configured message-size guard into the encoder).
+/// [`new`](Self::new); terminate a chain with the encoder from
+/// [`encoder`](Self::encoder), [`encoder_json`](Self::encoder_json) or
+/// [`encoder_with`](Self::encoder_with), each of which bakes the configured
+/// message-size guard in.
 #[derive(Debug)]
 pub struct KafkaSink {
     /// The `ShardWriter` implementation.
@@ -483,11 +487,18 @@ pub struct KafkaSink {
 }
 
 impl KafkaSink {
-    /// A payload-passthrough encoder for owned byte records, with this
-    /// sink's `max_message_bytes` guard baked in.
+    /// A keyless encoder whose message payloads `payload` writes, in any
+    /// format, with this sink's `max_message_bytes` guard baked in.
+    /// [`BytesPassthrough`](spate_core::deser::BytesPassthrough) passes
+    /// owned byte records through. For a key, pass a [`KafkaFormatEncoder`]
+    /// with a key function to [`encoder_with`](Self::encoder_with).
     #[must_use]
-    pub fn encoder_bytes(&self) -> KafkaEncoder<Owned<Vec<u8>>, KafkaBytesEncoder> {
-        self.encoder_with(KafkaBytesEncoder::new())
+    pub fn encoder<F, P>(&self, payload: P) -> KafkaEncoder<F, KafkaFormatEncoder<F, P>>
+    where
+        F: RecFamily,
+        P: PayloadEncoder<F> + Clone + 'static,
+    {
+        self.encoder_with(KafkaFormatEncoder::new(payload))
     }
 
     /// A JSON encoder for any family whose records implement `Serialize`,
@@ -501,8 +512,9 @@ impl KafkaSink {
         self.encoder_with(KafkaJsonEncoder::new())
     }
 
-    /// Wrap a custom [`MessageEncoder`] (keys, headers, tombstones, other
-    /// formats) with this sink's `max_message_bytes` guard.
+    /// Wrap any [`MessageEncoder`] with this sink's `max_message_bytes` guard:
+    /// a keyed [`KafkaFormatEncoder`], or a custom encoder that sets headers or
+    /// tombstones.
     #[must_use]
     pub fn encoder_with<F: RecFamily, M: MessageEncoder<F>>(&self, inner: M) -> KafkaEncoder<F, M> {
         KafkaEncoder::new(inner).with_max_message_bytes(self.max_message_bytes)
@@ -1731,5 +1743,28 @@ mod store_tests {
             refusal(KafkaSinkConfig::from_component_config(&other)),
             "csv: names `csv`, but the component reading it takes `kafka`; name it `kafka:`"
         );
+    }
+
+    /// `encoder` carries the sink's configured `max_message_bytes`, which is
+    /// below the default, into the encoder it hands out.
+    #[test]
+    fn the_sink_encoder_guards_at_the_configured_limit() {
+        use spate_core::deser::BytesPassthrough;
+        use spate_core::error::ErrorClass;
+        use spate_core::sink::ChunkEncoder;
+
+        let sink = load(
+            "{ brokers: b:9092 }",
+            "{ topic: t, max_message_bytes: 1000 }",
+        )
+        .expect("loads");
+        let mut enc = sink.encoder(BytesPassthrough);
+        let mut buf = bytes::BytesMut::new();
+        enc.encode(&spate_test::record(vec![0_u8; 1000]), &mut buf)
+            .expect("a record at the limit is framed");
+        let err = enc
+            .encode(&spate_test::record(vec![0_u8; 1001]), &mut buf)
+            .unwrap_err();
+        assert_eq!(err.class(), ErrorClass::RecordLevel, "{err}");
     }
 }

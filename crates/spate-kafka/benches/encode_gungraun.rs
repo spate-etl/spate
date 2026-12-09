@@ -71,7 +71,7 @@
 
 use gungraun::{Dhat, LibraryBenchmarkConfig, library_benchmark, library_benchmark_group, main};
 use spate_core::deser::Owned;
-use spate_kafka::{KafkaBytesEncoder, KafkaJsonEncoder};
+use spate_kafka::KafkaJsonEncoder;
 
 #[path = "support/encode_rig.rs"]
 mod encode_rig;
@@ -79,8 +79,8 @@ mod encode_rig;
 mod messages;
 
 use encode_rig::{
-    Rig, bytes_keyed, bytes_keyless, encode_run, json_text, json_text_simd, json_typed,
-    json_typed_simd, stamped_headers, stamped_over_limit,
+    BytesEncoder, Rig, bytes_keyed, bytes_keyless, encode_run, json_text, json_text_simd,
+    json_typed, json_typed_simd, stamped_headers, stamped_over_limit,
 };
 use messages::{Article, Event, HeaderStamp, RECORDS};
 
@@ -92,7 +92,7 @@ use messages::{Article, Event, HeaderStamp, RECORDS};
 #[library_benchmark]
 #[bench::bytes_keyless(bytes_keyless())]
 #[bench::bytes_keyed(bytes_keyed())]
-fn encode_bytes(mut rig: Rig<Vec<u8>, KafkaBytesEncoder>) -> Rig<Vec<u8>, KafkaBytesEncoder> {
+fn encode_bytes(mut rig: Rig<Vec<u8>, BytesEncoder>) -> Rig<Vec<u8>, BytesEncoder> {
     assert_eq!(encode_run(&mut rig), RECORDS, "a record failed to encode");
     assert!(!rig.buf.is_empty(), "the encoder produced no bytes");
     rig

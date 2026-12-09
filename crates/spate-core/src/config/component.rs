@@ -11,10 +11,10 @@ use std::sync::Arc;
 /// An opaque component section: `{ <component_type>: { ...connector config... } }`.
 ///
 /// The framework records which component type the section selects (`kafka`,
-/// `clickhouse`, `memory`, ...) and hands the body to that component's
-/// factory, which deserializes it into its own typed config via
-/// [`deserialize_into`](Self::deserialize_into). The body is passed through
-/// untouched. `chunk` is reserved: the framework refuses it inside any body,
+/// `clickhouse`, `memory`, ...) and passes the body through untouched. A
+/// component decodes its own section into its typed config with
+/// [`deserialize_kind`](Self::deserialize_kind) and its component type,
+/// which refuses a section that names another component. `chunk` is reserved: the framework refuses it inside any body,
 /// so a connector must not declare a `chunk` field of its own.
 ///
 /// The nested-block shape (exactly one key) lets every typed struct in the
@@ -227,7 +227,10 @@ impl ComponentConfig {
         &self.component_type
     }
 
-    /// Deserialize the opaque body into the component's typed config.
+    /// Deserialize the opaque body into `T`, whatever component the section
+    /// names. A component reading its own section uses
+    /// [`deserialize_kind`](Self::deserialize_kind), which checks the name
+    /// first.
     ///
     /// Errors carry the full dotted path from the pipeline config root,
     /// e.g. `source.kafka: missing field \`topic\``, and name the

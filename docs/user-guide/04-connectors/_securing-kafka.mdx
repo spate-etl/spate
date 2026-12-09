@@ -47,9 +47,9 @@ addition to the system roots, as the S3, SQS and ClickHouse connectors do. It
 needs `security.protocol` set to `ssl` or `sasl_ssl` in the store's `rdkafka:`,
 and a store that sets it with any other protocol, or none, is refused at load.
 The connector reads the system roots and the file when the source opens, and
-when the sink, the feed and the feed publisher are built or connect. It passes both to librdkafka
-as `ssl.ca.pem`. A file it cannot read, or one that holds no certificate,
-fails that step with an error at the store's key, such as
+when the sink, the feed and the feed publisher are built or connect. It passes
+both to librdkafka as `ssl.ca.pem`. A file it cannot read, or one that holds no
+certificate, fails that step with an error at the store's key, such as
 `stores.cluster.kafka.tls.root_ca`.
 
 With `tls.root_ca` set, the system roots come from the system trust store the
@@ -57,8 +57,8 @@ other connectors read, where `SSL_CERT_FILE` and `SSL_CERT_DIR` replace the
 platform's. Without it, librdkafka finds the system roots through OpenSSL as
 described below, so the two sets can differ.
 
-While `tls.root_ca` is set, the store's `rdkafka:` may not hold `ssl.ca.location`,
-`ssl.ca.pem`, `ssl.ca.certificate.stores` or
+While `tls.root_ca` is set, the store's `rdkafka:` may not hold
+`ssl.ca.location`, `ssl.ca.pem`, `ssl.ca.certificate.stores` or
 `enable.ssl.certificate.verification`. To trust a CA in a hashed certificate
 directory, leave `tls.root_ca` unset and name the directory in
 `ssl.ca.location`.
@@ -127,10 +127,10 @@ stores:
 ```
 
 A store with a non-empty `sasl.password` and
-`security.protocol: sasl_plaintext`, the protocol in any letter case, loads. Each component that
-reads the store logs one warning when its client is built: the source from
-`open`, and the sink, the feed and the feed publisher when they are built or
-connect. The warning names the store's position:
+`security.protocol: sasl_plaintext`, the protocol in any letter case, loads.
+Each component that reads the store logs one warning when its client is built:
+the source from `open`, and the sink, the feed and the feed publisher when they
+are built or connect. The warning names the store's position:
 
 ```text
 stores.cluster.kafka.rdkafka."sasl.password": rdkafka."security.protocol" is sasl_plaintext; the credential is sent without TLS

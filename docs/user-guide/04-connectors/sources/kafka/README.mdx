@@ -205,8 +205,8 @@ framework values apply in unspecified order.
 The source also sets a few properties to values other than librdkafka's
 defaults. The passthrough may still set each of them, and its value wins, except
 that the source passes an `auto.offset.reset` of `latest` to librdkafka as
-`earliest`, and that `ssl.ca.location` is refused while the store's `tls.root_ca`
-is set.
+`earliest`, and that `ssl.ca.location` is refused while the store's
+`tls.root_ca` is set.
 
 | Property | Source default | librdkafka default | Why |
 |---|---|---|---|
@@ -588,9 +588,9 @@ source reports a fatal error that names the partition and both brokers. The run
 ends, and a restart resumes the partition from its committed offset.
 
 The check needs statistics, so `statistics_interval: 0s` turns it off. It is
-also off when either `rdkafka` map sets a non-empty `client.rack`, because a broker
-may then send the client's fetches to a follower on purpose. If a broker sends
-fetches to a follower without `client.rack`, set
+also off when either `rdkafka` map sets a non-empty `client.rack`, because a
+broker may then send the client's fetches to a follower on purpose. If a broker
+sends fetches to a follower without `client.rack`, set
 `misplaced_partition_timeout: 0s`.
 
 A leader move can also deadlock librdkafka's own threads

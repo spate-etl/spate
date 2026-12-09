@@ -95,18 +95,18 @@ Any other property can go in either map. A property set in both maps fails at
 load, at the sink's key, including when the two maps spell it with two names
 librdkafka reads as one property.
 
-A property in the store that only consumers read, such as `fetch.min.bytes`,
-is ignored by the sink's producers. Each producer logs a librdkafka warning
-naming it, as [The `kafka` store](../../sources/kafka/README.mdx#the-kafka-store)
+A property in the store that only consumers read, such as `fetch.min.bytes`, is
+ignored by the sink's producers. Each producer logs a librdkafka warning naming
+it, as [The `kafka` store](../../sources/kafka/README.mdx#the-kafka-store)
 describes.
 
-Properties the sink owns for correctness are **rejected at load time with an
-explanation** in either map, under their own name and under `topic.<name>`. A
-refusal in the store's map starts at the store's position, such as
-`stores.cluster.kafka`. librdkafka reads `topic.<name>` as `<name>` when `<name>` is a
-topic-level property, as `acks` and `message.timeout.ms` are. Every name
-librdkafka accepts for the same setting is denied (passthrough and framework
-values apply in unspecified order).
+Properties the sink owns for correctness are
+**rejected at load time with an explanation** in either map, under their own
+name and under `topic.<name>`. A refusal in the store's map starts at the
+store's position, such as `stores.cluster.kafka`. librdkafka reads
+`topic.<name>` as `<name>` when `<name>` is a topic-level property, as `acks`
+and `message.timeout.ms` are. Every name librdkafka accepts for the same setting
+is denied (passthrough and framework values apply in unspecified order).
 
 | Denied property | Why |
 |---|---|

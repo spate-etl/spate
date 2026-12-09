@@ -47,16 +47,14 @@ config has the keys and defaults of the table under
 [Configuration](#configuration), and an `attempt_cap` field.
 
 `KafkaFeed::connect` first checks the config and the store, and fails as a
-configuration error on a value either refuses. It then checks the feed's topics (see
-[Startup checks](#startup-checks)), then builds the feed's clients and starts
-its threads: the consumer thread, which polls the group member and
-translates its statistics; the
-follower thread, which reads the attempt topic; the gate thread, which
-records each unit's attempt before the unit is read (see
+configuration error on a value either refuses. It then checks the feed's topics
+(see [Startup checks](#startup-checks)), then builds the feed's clients and
+starts its threads: the consumer thread, which polls the group member and
+translates its statistics; the follower thread, which reads the attempt topic;
+the gate thread, which records each unit's attempt before the unit is read (see
 [Counting deliveries](#counting-deliveries)); the refetch thread, which reads
 back the units the gate parked (see [Backpressure](#backpressure)); and the
-depth thread, which
-answers a bounded job's end check (see
+depth thread, which answers a bounded job's end check (see
 [Ending a bounded job](#ending-a-bounded-job)) and the runtime's dead-letter
 reads (see [Metrics](#metrics)). The checks read from the brokers, so an
 unreachable broker fails the call within 30 seconds.
@@ -117,8 +115,8 @@ with two names librdkafka reads as one property.
 
 Properties the feed owns are **rejected with an explanation** in either map,
 under their own name and under `topic.<name>`. `KafkaFeedConfig::validate`
-checks the feed's own map. Connecting checks the store's map, with an error
-that starts at the store's position, such as `stores.cluster.kafka`. librdkafka reads
+checks the feed's own map. Connecting checks the store's map, with an error that
+starts at the store's position, such as `stores.cluster.kafka`. librdkafka reads
 `topic.<name>` as `<name>` when `<name>` is a topic-level property, as `acks`
 and `message.timeout.ms` are. Every name librdkafka accepts for the same setting
 is denied, because passthrough and feed values apply in unspecified order.

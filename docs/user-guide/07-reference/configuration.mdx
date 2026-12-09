@@ -289,10 +289,9 @@ sink:
 Each `sinks.<name>.chunk` is independent, so a split tunes every destination
 separately.
 
-A `chunk` key inside any component body, a source, deserializer, feed or sink
-body or a sink's `encoder:` block, is refused at load. For a sink body the
-message names the place beside the component key. A custom connector must not
-define its own `chunk` field.
+A `chunk` key inside any component body, a source, deserializer, feed, lookup,
+store or sink body or a sink's `encoder:` block, is refused at load. A custom
+connector must not define its own `chunk` field.
 
 ## Shard queue (`queue`) {#queue}
 

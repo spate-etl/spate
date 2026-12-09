@@ -2904,11 +2904,11 @@ mod tests {
         for (config, want) in [
             (
                 on_source,
-                "fake.chunk: `chunk:` is only valid on a sink section",
+                "fake.chunk: is reserved, and no component reads it from its body",
             ),
             (
                 on_sink,
-                "capture.chunk: `chunk:` sits beside `capture:` in the sink section, not inside it",
+                "capture.chunk: is reserved, and no component reads it from its body",
             ),
         ] {
             let Err(err) = Pipeline::from_config(config) else {

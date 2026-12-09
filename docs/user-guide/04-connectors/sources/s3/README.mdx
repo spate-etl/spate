@@ -738,8 +738,9 @@ measured run
 Spate does not re-list to find a notification the store never sent.
 
 [`s3_sqs_notifications.rs`](repo:crates/spate/examples/s3_sqs_notifications.rs)
-runs a continuous job on an SQS queue. Its `feed:` section names no
-`location`, so the job reads notifications until shutdown:
+runs a continuous job on an SQS queue. It declares the source's `s3` store and
+the feed's `sqs` store, and its `feed:` section names no `location`, so the job
+reads notifications until shutdown:
 
 ```yaml file=crates/spate/examples/s3_sqs_notifications.rs region=feed title="s3_sqs_notifications.rs"
 ```

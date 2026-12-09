@@ -17,21 +17,27 @@ feature `s3`.
 
 ## Configuration
 
-The feed reads the `sqs:` body of the pipeline's `feed:` section. `main()`
-decodes it with `SqsFeedConfig::from_section`, builds the feed with
-`SqsFeed::connect` and passes it to `Pipeline::with_feed`. Code without a pipeline
-file starts from `SqsFeedConfig::new(queue_url)` instead. Only `queue_url` is
-required, and an unknown key is rejected.
+The feed reads the `sqs:` body of the pipeline's `feed:` section and the `sqs`
+store the section names with `store:`, which holds the region, the endpoint and
+the trust roots. `main()` builds the feed from both with `SqsFeed::from_section`
+and passes it to `Pipeline::with_feed`. Code without a pipeline file starts from
+`SqsFeedConfig::new(queue_url)` and `SqsStoreConfig::new()` instead, and passes
+both to `SqsFeed::connect`. Only `queue_url` and the section's `store:` are
+required, and an unknown key is rejected in the section and in the store.
 
 ```yaml
+stores:
+  work-queue:
+    sqs:
+      # region: eu-west-2  # unset: from the queue URL's host, then the AWS chain
+      # endpoint: "http://127.0.0.1:9324"  # unset: AWS_ENDPOINT_URL if set, else the region's endpoint
+      # tls:
+      #   root_ca: /etc/spate/sqs-ca.pem    # extra trusted CAs; refused with an http endpoint
 feed:
+  store: work-queue      # required: the sqs store the feed connects through
   sqs:
     queue_url: "https://sqs.eu-west-2.amazonaws.com/111122223333/jobs"  # required
     visibility: 60s      # hidden this long without a renewal
-    # region: eu-west-2  # unset: from the queue URL's host, then the AWS chain
-    # endpoint: "http://127.0.0.1:9324"  # unset: AWS_ENDPOINT_URL if set, else the region's endpoint
-    # tls:
-    #   root_ca: /etc/spate/sqs-ca.pem    # extra trusted CAs; refused with an http endpoint
   units_held: 8          # a key of feed: itself, beside sqs:
   location: "s3://my-bucket/jobs/orders-backfill/"  # makes the job bounded
   settling_window: 1m    # at least 1m on sqs; 5m when unset
@@ -44,15 +50,15 @@ feed:
 - `queue_url` takes an `http` or `https` URL with no user or password. A URL
   whose path ends in `.fifo` is refused, because the feed reads standard queues
   only.
-- Unset, `region` comes from the queue URL's host when the AWS SDK builds that
+- Unset, the store's `region` comes from the queue URL's host when the AWS SDK builds that
   host for the region. Otherwise it comes from `AWS_REGION`, the shared config
   file or instance metadata, and connecting fails when none of them names one.
-- `endpoint` replaces the region's endpoint, for a local emulator or a VPC
+- The store's `endpoint` replaces the region's endpoint, for a local emulator or a VPC
   endpoint. It takes an `http` or `https` URL with no user or password.
-- `tls.root_ca` names a PEM bundle trusted in addition to the system trust
-  store. It is refused when `endpoint` is set and not `https://`. With an
-  `https://` endpoint, connecting fails when neither the store nor `tls.root_ca`
-  holds a usable certificate.
+- The store's `tls.root_ca` names a PEM bundle trusted in addition to the
+  system trust store. It is refused when `endpoint` is set and not `https://`. With an
+  `https://` endpoint, connecting fails when neither the system trust store nor
+  the store's `tls.root_ca` holds a usable certificate.
 - `attempt_cap` is refused on `sqs`, because the queue's `maxReceiveCount`
   counts deliveries. A `settling_window` below `1m` is refused too, because
   AWS documents SQS's message counts as taking at least a minute to settle.
@@ -62,7 +68,8 @@ feed:
 `units_held`, `location` and `settling_window` belong to the `feed:` section and
 are read by the source. Unset, `units_held` leaves the source's own default.
 
-`SqsFeed::connect` checks the config, as `SqsFeedConfig::validate` does, then
+`SqsFeed::connect` checks the config and the store, as
+`SqsFeedConfig::validate` and `SqsStoreConfig::validate` do, then
 reads the queue's attributes and its dead-letter queue's once, and takes at
 most 30 seconds. It refuses a FIFO queue, a queue with no redrive policy, a
 dead-letter queue it cannot read or that keeps messages no longer than the
@@ -70,7 +77,9 @@ queue, and a queue of the two that does not report its message counts. Credentia
 
 The
 [Configuration section of the SQS feed page](https://spate.kainth.dev/docs/user-guide/connectors/feeds/sqs#configuration)
-has the full key table.
+has the full key table, and
+[The `sqs` store](https://spate.kainth.dev/docs/user-guide/connectors/feeds/sqs#the-sqs-store)
+the store's.
 [Startup checks](https://spate.kainth.dev/docs/user-guide/connectors/feeds/sqs#startup-checks)
 lists the queue checks connect runs, and
 [Security](https://spate.kainth.dev/docs/user-guide/connectors/feeds/sqs#security-credentials-permissions-and-tls)
@@ -196,7 +205,7 @@ makes on the feed under the framework's `spate_feed_*` families.
   — every key, the IAM actions, the startup checks, redriving dead-lettered
   units, cost per request and the metric families.
 - [API documentation on docs.rs](https://docs.rs/spate-sqs) — `SqsFeed`,
-  `SqsFeedConfig` and `SqsFeed::connect`.
+  `SqsFeedConfig`, `SqsStoreConfig` and `SqsFeed::from_section`.
 - [`s3_sqs_backfill.rs`](https://github.com/spate-etl/spate/blob/main/crates/spate/examples/s3_sqs_backfill.rs)
   — a bounded backfill whose work arrives through an SQS queue, with a job
   location. Needs an SQS queue, a dead-letter queue with a longer retention, and

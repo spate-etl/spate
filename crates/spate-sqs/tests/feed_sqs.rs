@@ -21,11 +21,11 @@ use spate_core::feed::{Feed, STOP_RESERVE, Unit, wake_channel};
 use spate_core::pipeline::ExitState;
 use spate_json::JsonFormat;
 use spate_object_store::s3::S3Source;
-use spate_sqs::{SqsFeed, SqsFeedConfig};
+use spate_sqs::{SqsFeed, SqsFeedConfig, SqsStoreConfig};
 use spate_test::{HANG, SinkScript, WriteOutcome, wait_for_value, wait_until};
 use spate_test_s3_feed::{
-    CHECKPOINT, DRAIN_TIMEOUT, PipelineConfigFeed, STEP, TWO_RANGES, assert_stalled, data_dir,
-    file_source, publish, recs, sorted, stage, two_range_unit, written,
+    CHECKPOINT, DRAIN_TIMEOUT, STEP, TWO_RANGES, assert_stalled, data_dir, file_source, publish,
+    recs, sorted, stage, two_range_unit, written,
 };
 use spate_test_support::ElasticMq;
 use std::path::{Path, PathBuf};
@@ -78,13 +78,40 @@ fn path_of(url: &str) -> &str {
     &rest[rest.find('/').unwrap()..]
 }
 
+/// The `stores:` and `feed:` sections of a feed reading `queue_url` at
+/// `visibility` through an `sqs` store calling `mq`, with `extra` appended
+/// to the `feed:` section.
 fn feed_yaml(mq: &ElasticMq, queue_url: &str, visibility: Duration, extra: &str) -> String {
     format!(
-        "feed:\n  sqs:\n    queue_url: \"{queue_url}\"\n    visibility: {}s\n    \
-         region: eu-west-2\n    endpoint: \"{}\"\n{extra}",
-        visibility.as_secs(),
-        mq.endpoint()
+        "stores:\n  work-queue:\n    sqs:\n      region: eu-west-2\n      endpoint: \"{}\"\n\
+         feed:\n  store: work-queue\n  sqs:\n    queue_url: \"{queue_url}\"\n    \
+         visibility: {}s\n{extra}",
+        mq.endpoint(),
+        visibility.as_secs()
     )
+}
+
+/// The feed `section` names, connected through the `sqs` store it names with
+/// ElasticMQ's static access key.
+fn connect_section(
+    section: &FeedSection,
+    io: &tokio::runtime::Handle,
+) -> Result<SqsFeed, ConnectError> {
+    let store = section.backend().store_of("sqs")?;
+    SqsFeed::connect_with_static_credentials(
+        SqsFeedConfig::from_section(section)?,
+        SqsStoreConfig::from_component_config(store)?,
+        io,
+        "test",
+        "test",
+    )
+}
+
+/// The `feed:` section of a pipeline file holding `feed_section`, loaded
+/// with the stores it names.
+fn loaded_feed(feed_section: &str) -> FeedSection {
+    let yaml = pipeline_yaml(Path::new("/nonexistent"), "", feed_section, CHECKPOINT);
+    PipelineConfig::from_str(&yaml).unwrap().feed.unwrap()
 }
 
 /// A pipeline reading `data` through the SQS feed its `feed:` section names.
@@ -153,14 +180,7 @@ fn launch_customized(
     stop_clock: Option<Arc<TestClock>>,
 ) -> Worker {
     spate_test_s3_feed::launch_customized(
-        |section, io| {
-            SqsFeed::connect_with_static_credentials(
-                SqsFeedConfig::from_section(section)?,
-                io,
-                "test",
-                "test",
-            )
-        },
+        connect_section,
         &file_source(data, source_extra),
         feed_section,
         pre,
@@ -618,22 +638,13 @@ fn startup_refuses_a_drain_timeout_within_the_stop_reserve() {
 fn a_failed_unit_is_set_visible_at_once() {
     let mq = ElasticMq::start().unwrap();
     let url = queue_with_dead_letter(&mq, "failed");
-    let yaml = feed_yaml(&mq, &url, Duration::from_secs(300), "");
-    let section: FeedSection = serde_yaml::from_str::<PipelineConfigFeed>(&yaml)
-        .unwrap()
-        .feed;
+    let section = loaded_feed(&feed_yaml(&mq, &url, Duration::from_secs(300), ""));
     let io = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
         .build()
         .unwrap();
-    let feed = SqsFeed::connect_with_static_credentials(
-        SqsFeedConfig::from_section(&section).unwrap(),
-        io.handle(),
-        "test",
-        "test",
-    )
-    .unwrap();
+    let feed = connect_section(&section, io.handle()).unwrap();
     let (waker, park) = wake_channel();
     feed.set_waker(waker);
     publish(&feed, Unit::new("f", "a unit to fail"));
@@ -667,22 +678,13 @@ fn a_failed_unit_is_set_visible_at_once() {
 /// Connect a feed to `queue_url` at the default visibility, on a runtime of
 /// its own, and stop it again.
 fn connect(mq: &ElasticMq, queue_url: &str) -> Result<(), ConnectError> {
-    let yaml = feed_yaml(mq, queue_url, Duration::from_secs(60), "");
-    let section: FeedSection = serde_yaml::from_str::<PipelineConfigFeed>(&yaml)
-        .unwrap()
-        .feed;
+    let section = loaded_feed(&feed_yaml(mq, queue_url, Duration::from_secs(60), ""));
     let io = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
         .build()
         .unwrap();
-    let connected = SqsFeed::connect_with_static_credentials(
-        SqsFeedConfig::from_section(&section)?,
-        io.handle(),
-        "test",
-        "test",
-    )
-    .map(drop);
+    let connected = connect_section(&section, io.handle()).map(drop);
     io.shutdown_timeout(Duration::from_secs(2));
     connected
 }
@@ -787,13 +789,7 @@ fn list_once(data: &Path, feed_section: &str) {
         .enable_all()
         .build()
         .unwrap();
-    let feed = SqsFeed::connect_with_static_credentials(
-        SqsFeedConfig::from_section(&section).unwrap(),
-        rt.handle(),
-        "test",
-        "test",
-    )
-    .unwrap();
+    let feed = connect_section(&section, rt.handle()).unwrap();
     S3Source::from_component_config(&config.source, rt.handle(), || {
         Box::new(JsonFormat::default().framer(1 << 20))
     })
@@ -981,13 +977,7 @@ fn an_idle_worker_reads_a_unit_redelivered_after_its_owner_dies() {
         .enable_all()
         .build()
         .unwrap();
-    let owner = SqsFeed::connect_with_static_credentials(
-        SqsFeedConfig::from_section(config.feed.as_ref().unwrap()).unwrap(),
-        rt.handle(),
-        "test",
-        "test",
-    )
-    .unwrap();
+    let owner = connect_section(config.feed.as_ref().unwrap(), rt.handle()).unwrap();
     let (waker, park) = wake_channel();
     owner.set_waker(waker);
     let mut taken = Vec::new();

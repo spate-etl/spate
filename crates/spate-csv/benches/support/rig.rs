@@ -12,10 +12,7 @@ use spate_core::checkpoint::AckRef;
 use spate_core::deser::{Deserializer, EmitRecord, Owned};
 use spate_core::framing::RecordFramer;
 use spate_core::record::{Flow, Record};
-use spate_csv::{
-    CsvDeserializerBuilder, CsvDeserializerConfig, CsvFraming, CsvRow, TsvDeserializerBuilder,
-    TsvDeserializerConfig,
-};
+use spate_csv::{CsvFormat, CsvFormatConfig, CsvFraming, CsvRow, TsvFormat, TsvFormatConfig};
 use std::hint::black_box;
 
 /// The framer's record cap. Generous against every corpus, so no case
@@ -47,14 +44,14 @@ pub(crate) fn framer(corpus: &Corpus) -> Box<dyn RecordFramer> {
     }
 }
 
-pub(crate) fn csv(framing: CsvFraming) -> CsvDeserializerBuilder {
-    CsvDeserializerBuilder::new(CsvDeserializerConfig::default())
+pub(crate) fn csv(framing: CsvFraming) -> CsvFormat {
+    CsvFormat::new(CsvFormatConfig::default())
         .expect("the default config validates")
         .with_framing(framing)
 }
 
-pub(crate) fn tsv(framing: CsvFraming) -> TsvDeserializerBuilder {
-    TsvDeserializerBuilder::new(TsvDeserializerConfig::default())
+pub(crate) fn tsv(framing: CsvFraming) -> TsvFormat {
+    TsvFormat::new(TsvFormatConfig::default())
         .expect("the default config validates")
         .with_framing(framing)
 }
@@ -62,9 +59,9 @@ pub(crate) fn tsv(framing: CsvFraming) -> TsvDeserializerBuilder {
 /// An untyped deserializer for `corpus`.
 pub(crate) fn rows(corpus: &Corpus, framing: CsvFraming) -> Box<dyn Deserializer<Owned<CsvRow>>> {
     if corpus.tsv {
-        Box::new(tsv(framing).build_row())
+        Box::new(tsv(framing).row_deserializer())
     } else {
-        Box::new(csv(framing).build_row())
+        Box::new(csv(framing).row_deserializer())
     }
 }
 
@@ -72,7 +69,7 @@ pub(crate) fn rows(corpus: &Corpus, framing: CsvFraming) -> Box<dyn Deserializer
 pub(crate) fn typed<T: DeserializeOwned + Send + 'static>(
     framing: CsvFraming,
 ) -> Box<dyn Deserializer<Owned<T>>> {
-    Box::new(csv(framing).build_serde::<T>())
+    Box::new(csv(framing).serde_deserializer::<T>())
 }
 
 /// `corpus` cut into records by its framer, line endings kept.

@@ -20,9 +20,7 @@ use spate_core::config::ErrorPolicyWire;
 use spate_core::deser::{Deserializer, EmitRecord, Owned};
 use spate_core::framing::RecordFramer;
 use spate_core::record::{Flow, PartitionId, RawPayload, Record};
-use spate_csv::{
-    CsvDeserializerBuilder, CsvDeserializerConfig, CsvEmptyAs, CsvFraming, CsvRagged, CsvRow,
-};
+use spate_csv::{CsvEmptyAs, CsvFormat, CsvFormatConfig, CsvFraming, CsvRagged, CsvRow};
 
 fn empty_as(n: u8) -> CsvEmptyAs {
     match n % 3 {
@@ -47,9 +45,9 @@ struct Dialect {
     trim: bool,
 }
 
-/// A builder for `d`, or `None` when the section would not validate.
-fn builder(d: &Dialect) -> Option<CsvDeserializerBuilder> {
-    let mut c = CsvDeserializerConfig::default();
+/// A format for `d`, or `None` when the section would not validate.
+fn format(d: &Dialect) -> Option<CsvFormat> {
+    let mut c = CsvFormatConfig::default();
     c.delimiter = char::from(d.delimiter);
     c.quote = d.quote.map(char::from);
     c.escape = d.escape.map(char::from);
@@ -64,7 +62,7 @@ fn builder(d: &Dialect) -> Option<CsvDeserializerBuilder> {
     c.lazy_quotes = d.lazy_quotes;
     c.trim = d.trim;
     c.on_error = ErrorPolicyWire::Skip;
-    CsvDeserializerBuilder::new(c).ok()
+    CsvFormat::new(c).ok()
 }
 
 #[derive(Arbitrary, Debug)]
@@ -119,22 +117,22 @@ fn fields(row: &CsvRow) -> Vec<Option<Vec<u8>>> {
 }
 
 fuzz_target!(|input: Input| {
-    let Some(builder) = builder(&input.dialect) else {
+    let Some(format) = format(&input.dialect) else {
         return;
     };
     let payload = input.payload.as_slice();
     assert!(
-        spate_csv::fuzz_seams::csv_searches_agree(&builder, payload),
+        spate_csv::fuzz_seams::csv_searches_agree(&format, payload),
         "the CPU's search reads the payload differently from the portable one"
     );
-    let document = builder.clone().with_framing(CsvFraming::Document);
+    let document = format.clone().with_framing(CsvFraming::Document);
 
-    let rows = decode(&mut document.build_row(), payload);
+    let rows = decode(&mut document.row_deserializer(), payload);
 
-    let mut framer = builder.framer(usize::MAX);
+    let mut framer = format.framer(usize::MAX);
     framer.push(payload).expect("no cap to exceed");
     framer.finish().expect("no cap to exceed");
-    let mut single = builder.build_row();
+    let mut single = format.row_deserializer();
     let per_record: Vec<CsvRow> = std::iter::from_fn(|| framer.pop())
         .flat_map(|record| decode(&mut single, &record))
         .collect();
@@ -143,7 +141,7 @@ fuzz_target!(|input: Input| {
         "the one-pass split differs from cut then split"
     );
 
-    let typed: Vec<Vec<Option<Bytes>>> = decode(&mut document.build_serde(), payload);
+    let typed: Vec<Vec<Option<Bytes>>> = decode(&mut document.serde_deserializer(), payload);
     assert_eq!(
         typed.len(),
         rows.len(),

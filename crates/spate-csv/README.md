@@ -38,9 +38,17 @@ deserializer:
 The [CSV and TSV page](https://spate.kainth.dev/docs/user-guide/connectors/formats/csv)
 lists every key with its default.
 
+## Formats
+
+`CsvFormat` reads a `csv:` section and `TsvFormat` a `tsv:` section, through
+`from_component_config`, or `new` for a config built in code. A format hands
+out `serde_deserializer::<T>()` for your own serde types, `row_deserializer()`
+for untyped rows, and `framer(max_record_bytes)`. A section under another
+format's key is refused.
+
 ## Framings
 
-`with_framing` on a builder sets the framing in code, and a `framing` key in
+`with_framing` on a format sets the framing in code, and a `framing` key in
 the section is rejected.
 
 - `CsvFraming::Single`, the default: the payload is one record, and may end in
@@ -48,7 +56,7 @@ the section is rejected.
 - `CsvFraming::Document`: the payload holds one record per line, with a header
   first when `header: true`.
 
-`framer(max_record_bytes)` on a builder returns a `CsvFramer` or `TsvFramer`
+`framer(max_record_bytes)` on a format returns a `CsvFramer` or `TsvFramer`
 for a source that frames its own stream. It cuts records quote-aware for CSV
 and escape-aware for TSV, skips blank lines and the header, and checks the
 header against `columns`.

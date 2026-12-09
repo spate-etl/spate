@@ -12,12 +12,19 @@ untyped `CsvRow` records. Two deserializer sections share the crate:
 The framing rules are recorded in
 [ADR-0123](../../../../adr/0123-csv-tsv-framing-rules.md).
 
-Construct it from the pipeline's opaque section with
-`CsvDeserializerBuilder::from_component_config` (or
-`TsvDeserializerBuilder::from_component_config`), or from a config built in
-code with `new`. Both return the builder behind a `Result` and run the
-config's `validate`. The runnable example reads its section from the pipeline
-YAML:
+`CsvFormat` reads a `csv:` section and `TsvFormat` a `tsv:` section. Build
+one from the pipeline's section with `from_component_config`, from a config
+built in code with `new`, or from the default config with `default()`. `new`
+and `from_component_config` return the format behind a `Result` and run the
+config's checks. A format hands out each part that reads the section:
+
+- `serde_deserializer::<T>()` decodes each record into your own serde type.
+- `row_deserializer()` decodes each record into an untyped `CsvRow`.
+- `framer(max_record_bytes)` cuts a byte stream into records. See
+  [Framings](#framings).
+
+The parts it hands out read the same settings, so the dialect is declared
+once. The runnable example reads its section from the pipeline YAML:
 
 ```rust file=crates/spate/examples/csv_document_records.rs region=deserializer
 ```
@@ -31,10 +38,15 @@ connectors, so it needs nothing running:
 ## Configuration
 
 The `deserializer: { csv: ... }` section deserializes into
-`CsvDeserializerConfig`, and `deserializer: { tsv: ... }` into
-`TsvDeserializerConfig`
+`CsvFormatConfig`, and `deserializer: { tsv: ... }` into
+`TsvFormatConfig`
 ([`spate-csv/src/config.rs`](repo:crates/spate-csv/src/config.rs)). Unknown
-fields are rejected with the offending key.
+fields are rejected with the offending key. `CsvFormat` refuses a section
+under any key but `csv:`, and `TsvFormat` any key but `tsv:`, so a section
+written for another format fails at startup. An error names the key by its
+path from the config root, such as `deserializer.csv.delimiter`. A config
+built in code sits in no section, so its errors start at the format's key,
+such as `csv.delimiter`.
 
 ```yaml
 deserializer:
@@ -99,9 +111,8 @@ YAML's null, and the section refuses it.
 ## Framings
 
 The framing is set in code, with a `CsvFraming`, through
-`CsvDeserializerBuilder::with_framing` or
-`TsvDeserializerBuilder::with_framing`. The section has no `framing` key,
-and one there is rejected as an unknown field.
+`CsvFormat::with_framing` or `TsvFormat::with_framing`. The section has no
+`framing` key, and one there is rejected as an unknown field.
 
 - **`Single`** — the whole payload is one record. The default, and what a
   Kafka message or a framer's output usually is. The payload may end in one LF
@@ -113,7 +124,7 @@ and one there is rejected as an unknown field.
 
 A source that frames its own byte stream, such as the
 [S3 source](../../sources/s3/README.mdx), takes this crate's `CsvFramer` or
-`TsvFramer`, built from the same builder with `framer(max_record_bytes)`. The
+`TsvFramer`, from the same format's `framer(max_record_bytes)`. The
 framer cuts the stream into records, quote-aware for CSV and escape-aware for
 TSV, and hands each to the deserializer as one payload under `Single`. A
 record over `max_record_bytes`, not counting its line ending, fails the object.
@@ -124,7 +135,7 @@ and the run returns an error before the source opens:
 - `Document` under a source that frames one record per payload.
 - `header: true` under `Single` with a source that hands over whole payloads,
   which would read every payload as a header. Frame the stream with the
-  builder's `framer`, or build the deserializer with
+  format's `framer`, or build the deserializer with
   `with_framing(CsvFraming::Document)`.
 
 ### What is not a record

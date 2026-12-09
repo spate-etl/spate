@@ -18,7 +18,7 @@
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use spate_core::framing::RecordFramer;
-use spate_csv::{CsvDeserializerBuilder, CsvDeserializerConfig};
+use spate_csv::{CsvFormat, CsvFormatConfig};
 
 /// The CSV settings that change how a stream is cut.
 #[derive(Arbitrary, Debug)]
@@ -32,9 +32,9 @@ struct Dialect {
     trim: bool,
 }
 
-/// A builder for `d`, or `None` when the section would not validate.
-fn builder(d: &Dialect) -> Option<CsvDeserializerBuilder> {
-    let mut c = CsvDeserializerConfig::default();
+/// A format for `d`, or `None` when the section would not validate.
+fn format(d: &Dialect) -> Option<CsvFormat> {
+    let mut c = CsvFormatConfig::default();
     c.delimiter = char::from(d.delimiter);
     c.quote = d.quote.map(char::from);
     c.escape = d.escape.map(char::from);
@@ -42,7 +42,7 @@ fn builder(d: &Dialect) -> Option<CsvDeserializerBuilder> {
     c.quoted_newlines = d.quoted_newlines;
     c.lazy_quotes = d.lazy_quotes;
     c.trim = d.trim;
-    CsvDeserializerBuilder::new(c).ok()
+    CsvFormat::new(c).ok()
 }
 
 #[derive(Arbitrary, Debug)]
@@ -68,12 +68,12 @@ fn frame(framer: &mut dyn RecordFramer, chunks: &[&[u8]]) -> Result<Vec<Vec<u8>>
 }
 
 fuzz_target!(|input: Input| {
-    let Some(builder) = builder(&input.dialect) else {
+    let Some(format) = format(&input.dialect) else {
         return;
     };
     let cap = usize::from(input.max_record_bytes_minus_one) + 1;
     let stream = input.stream.as_slice();
-    let new = || builder.framer(cap);
+    let new = || format.framer(cap);
 
     let mut cuts: Vec<usize> = input
         .cuts

@@ -12,10 +12,7 @@ use spate_core::pipeline::{Pipeline, RuntimeOptions};
 use spate_core::record::PartitionId;
 use spate_core::sink::KeyHashRouter;
 use spate_core::source::LaneId;
-use spate_csv::{
-    CsvDeserializerBuilder, CsvDeserializerConfig, CsvFraming, CsvRow, TsvDeserializerBuilder,
-    TsvDeserializerConfig,
-};
+use spate_csv::{CsvFormat, CsvFormatConfig, CsvFraming, CsvRow, TsvFormat, TsvFormatConfig};
 use spate_test::{HANG, LogCapture, PipelineRun, TestEncoder, capture_sink, scripted_source};
 use tracing::Level;
 
@@ -84,24 +81,24 @@ where
 #[test]
 fn the_skip_line_locates_the_record_and_omits_its_content() {
     let logs = LogCapture::install_global(Level::WARN);
-    let csv = CsvDeserializerBuilder::new(CsvDeserializerConfig::default()).expect("csv");
-    let tsv = TsvDeserializerBuilder::new(TsvDeserializerConfig::default()).expect("tsv");
+    let csv = CsvFormat::new(CsvFormatConfig::default()).expect("csv");
+    let tsv = TsvFormat::new(TsvFormatConfig::default()).expect("tsv");
 
     run::<Typed, _>(
         "csv-wrong-type",
-        csv.build_serde::<Typed>(),
+        csv.serde_deserializer::<Typed>(),
         b"1,a",
         b"hunter2,a",
     );
     run::<Typed, _>(
         "csv-bare-quote",
-        csv.build_serde::<Typed>(),
+        csv.serde_deserializer::<Typed>(),
         b"1,a",
         b"1,hunt\"er2",
     );
     run::<Typed, _>(
         "csv-ragged",
-        csv.build_serde::<Typed>(),
+        csv.serde_deserializer::<Typed>(),
         b"1,a",
         b"1,a,hunter2",
     );
@@ -109,11 +106,16 @@ fn the_skip_line_locates_the_record_and_omits_its_content() {
         "csv-document",
         csv.clone()
             .with_framing(CsvFraming::Document)
-            .build_serde::<Typed>(),
+            .serde_deserializer::<Typed>(),
         b"1,a\n",
         b"2,b\nhunter2,c\n",
     );
-    run::<CsvRow, _>("tsv-bad-hex", tsv.build_row(), b"1\ta", b"hunter2\\xZZ\ta");
+    run::<CsvRow, _>(
+        "tsv-bad-hex",
+        tsv.row_deserializer(),
+        b"1\ta",
+        b"hunter2\\xZZ\ta",
+    );
 
     let lines = logs.lines();
     let skipped: Vec<&String> = lines

@@ -8,7 +8,6 @@
 use bytesize::ByteSize;
 use object_store::ObjectStoreScheme;
 use object_store::path::Path;
-use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use spate_core::config::{ComponentConfig, ConfigError, SectionPath, redact};
 use url::Url;
@@ -18,17 +17,6 @@ use crate::source::location::{BAD_PREFIX, offline_store};
 
 /// The source's component type, and the key its section sits under.
 pub(crate) const COMPONENT_TYPE: &str = "s3";
-
-/// The connection keys a source body held before they moved to the store the
-/// section names, read only to refuse them with that move in the message.
-/// Serde names the type in a wrong-shape error, so a body that is not a
-/// mapping is refused under the public type's name.
-#[derive(Deserialize)]
-#[serde(expecting = "struct ObjectSourceConfig")]
-struct MovedKeys {
-    store: Option<IgnoredAny>,
-    tls: Option<IgnoredAny>,
-}
 
 fn default_prefetch_bytes() -> ByteSize {
     ByteSize::mib(8)
@@ -152,25 +140,11 @@ impl ObjectSourceConfig {
     ///
     /// # Errors
     ///
-    /// [`ConfigError::Component`] when the section does not deserialize into
-    /// this type, when it holds `store` or `tls`, whose settings go in the
-    /// store the section names, or when [`validate`](Self::validate) refuses
-    /// it.
+    /// [`ConfigError::Component`] when the section names a component other
+    /// than `s3`, when it does not deserialize into this type, or when
+    /// [`validate`](Self::validate) refuses it.
     pub fn from_component_config(section: &ComponentConfig) -> Result<Self, ConfigError> {
-        let moved: MovedKeys = section.deserialize_into()?;
-        for (key, held) in [
-            ("store", moved.store.is_some()),
-            ("tls", moved.tls.is_some()),
-        ] {
-            if held {
-                return Err(SectionPath::source(COMPONENT_TYPE).invalid(
-                    key,
-                    "is no longer read here; put these settings in a `stores:` entry and \
-                     name it with `store:` beside the section's kind key",
-                ));
-            }
-        }
-        let cfg: ObjectSourceConfig = section.deserialize_into()?;
+        let cfg: ObjectSourceConfig = section.deserialize_kind(COMPONENT_TYPE)?;
         cfg.validate()?;
         Ok(cfg)
     }
@@ -556,40 +530,31 @@ mod tests {
         }
     }
 
-    /// Pins that `store` and `tls` inside the source's body are refused with
-    /// where their settings go now, whatever they hold.
+    /// A key the source does not read, such as `store` or `tls`, is refused
+    /// with serde's unknown-field error and nothing else.
     #[test]
-    fn connection_keys_in_the_body_are_refused_with_where_they_go() {
-        for (key, extra) in [
-            ("store", "  store:\n    region: eu-west-2\n"),
-            ("store", "  store: {}\n"),
-            ("tls", "  tls: { root_ca: /etc/ca.pem }\n"),
-        ] {
+    fn a_key_the_source_does_not_read_is_an_unknown_field() {
+        for extra in ["  store: {}\n", "  tls: { root_ca: /etc/ca.pem }\n"] {
             let body = format!("{}{extra}", minimal());
+            let serde = section(&body)
+                .deserialize_into::<ObjectSourceConfig>()
+                .expect_err("unknown field");
             assert_eq!(
                 refusal(ObjectSourceConfig::from_component_config(&section(&body))),
-                format!(
-                    "source.s3.{key}: is no longer read here; put these settings in a \
-                     `stores:` entry and name it with `store:` beside the section's kind key"
-                ),
+                serde.to_string(),
                 "{body}"
             );
         }
     }
 
-    /// A body that is not a mapping is refused as the public type refuses it.
+    /// A section that names another component is refused at its path.
     #[test]
-    fn a_body_that_is_not_a_mapping_names_the_public_type() {
-        for body in ["  \"s3://bucket/exports/\"\n", "  [1]\n"] {
-            let own = section(body)
-                .deserialize_into::<ObjectSourceConfig>()
-                .expect_err("not a mapping");
-            assert_eq!(
-                refusal(ObjectSourceConfig::from_component_config(&section(body))),
-                own.to_string(),
-                "{body}"
-            );
-        }
+    fn a_section_for_another_component_is_refused() {
+        let other = spate_test::component_config("kafka", &minimal());
+        assert_eq!(
+            refusal(ObjectSourceConfig::from_component_config(&other)),
+            "kafka: names `kafka`, but the component reading it takes `s3`; name it `s3:`"
+        );
     }
 
     #[test]

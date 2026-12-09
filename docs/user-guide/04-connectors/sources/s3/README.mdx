@@ -165,9 +165,6 @@ Each of these fails at load, at `source.store`:
   store;
 - a section naming a store of another kind, such as a `kafka` store.
 
-A `store` or `tls` key inside the `s3:` body fails at load too, with an error
-saying that the settings belong in a `stores:` entry.
-
 ### The `object_store` options and the denylist
 
 `object_store` reaches any `object_store` client option without waiting for a

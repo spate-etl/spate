@@ -128,7 +128,7 @@ The program picks the role and hands it a section, and nothing else compares the
 
 **Follow:** [`crates/spate-kafka/src/sink/config.rs`](repo:crates/spate-kafka/src/sink/config.rs), and [`crates/spate-sqs/src/config.rs`](repo:crates/spate-sqs/src/config.rs) for a feed backend.
 
-**Departs:** the datagen source ([#2665](https://github.com/spate-etl/spate/issues/2665)), and the JSON, CSV and TSV deserializers ([#2644](https://github.com/spate-etl/spate/issues/2644), [#2648](https://github.com/spate-etl/spate/issues/2648)), which decode their section with `deserialize_into` and read a section that names another component.
+**Departs:** the datagen source ([#2665](https://github.com/spate-etl/spate/issues/2665)), and the JSON deserializer ([#2644](https://github.com/spate-etl/spate/issues/2644)), which decode their section with `deserialize_into` and read a section that names another component.
 
 **Checked by:** review.
 

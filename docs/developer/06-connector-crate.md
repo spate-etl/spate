@@ -151,9 +151,6 @@ A config built in code sits in no section, so its errors name the format alone.
 
 **Follow:** [`crates/spate-csv/src/config.rs`](repo:crates/spate-csv/src/config.rs).
 
-**Departs:** spate-json's `JsonDeserializerBuilder` and `JsonDeserializerConfig` ([#2644](https://github.com/spate-etl/spate/issues/2644)).
-Its config decodes its section with `deserialize_into` and starts its validation errors at a fixed `deserializer.` path.
-
 **Checked by:** review.
 
 ### Name a method `with_*` only when it returns `Self`
@@ -169,8 +166,6 @@ When a required part reads what an earlier step installed, a staged builder take
 **Why:** a reader then knows from the name what comes back, and a role cannot be built without a part it needs.
 
 **Follow:** `Pipeline::with_feed` in [`crates/spate-core/src/pipeline/builder.rs`](repo:crates/spate-core/src/pipeline/builder.rs).
-
-**Departs:** spate-json's `build_serde` and `build_value` ([#2644](https://github.com/spate-etl/spate/issues/2644)).
 
 **Checked by:** review.
 

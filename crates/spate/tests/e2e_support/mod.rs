@@ -15,7 +15,6 @@
 //! cargo test -p spate -- --ignored --test-threads=1
 //! ```
 
-#![expect(deprecated, reason = "fixtures call the datum free functions directly")]
 // Each binary uses the slice of the harness it needs; `pub` here is
 // module-internal API for the scenario binaries.
 #![allow(dead_code, unreachable_pub)]
@@ -23,7 +22,6 @@
 #![allow(clippy::print_stdout)]
 
 use apache_avro::Schema;
-use apache_avro::to_avro_datum;
 pub use rdkafka::Offset;
 use rdkafka::admin::{NewTopic, TopicReplication};
 use rdkafka::consumer::BaseConsumer;
@@ -40,8 +38,8 @@ use spate::sink::{KeyHashRouter, QueueSection};
 use spate_test::{HANG, PipelineRun, metric_series, metric_value};
 use spate_test_support::{
     CLUSTER_NODES, KafkaBroker, KafkaCluster, PartitionState, RegistryStub, SingleBroker,
-    committed_offsets, consumer, container_image, create_topics, docker_name, high_watermark,
-    high_watermark_once, http, producer, ready, send, topic_partitions_once,
+    avro_datum, committed_offsets, consumer, container_image, create_topics, docker_name,
+    high_watermark, high_watermark_once, http, producer, ready, send, topic_partitions_once,
     transactional_producer,
 };
 use std::net::SocketAddr;
@@ -460,7 +458,7 @@ impl Harness {
         let mut rec = apache_avro::types::Record::new(&self.schema).expect("record");
         rec.put("id", event.id);
         rec.put("name", event.name.as_str());
-        let datum = to_avro_datum(&self.schema, rec).expect("avro datum");
+        let datum = avro_datum(&self.schema, rec);
         spate_test::confluent_frame(SCHEMA_ID, &datum)
     }
 

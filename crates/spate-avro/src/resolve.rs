@@ -520,6 +520,7 @@ fn first_missing(record: &RecordSchema, value: &Value) -> Option<usize> {
 mod tests {
     use super::*;
     use apache_avro::schema::ResolvedSchema;
+    use spate_test_support::avro_datum;
 
     const LIST: &str = r#"{"type":"record","name":"Node","fields":[{"name":"value","type":"long"},{"name":"next","type":["null","Node"]}]}"#;
     const TREE: &str = r#"{"type":"record","name":"Node","fields":[{"name":"l","type":["null","Node"]},{"name":"r","type":["null","Node"]}]}"#;
@@ -566,12 +567,9 @@ mod tests {
 
     /// [`check`] with the length `value` encodes to under `schema`, as a
     /// decoded datum carries it.
-    #[expect(deprecated, reason = "fixtures call the datum free functions directly")]
     fn check_encoded(value: &Value, schema: &str) -> Result<(), ResolutionRefused> {
         let schema = Schema::parse_str(schema).unwrap();
-        let encoded = apache_avro::to_avro_datum(&schema, value.clone())
-            .unwrap()
-            .len();
+        let encoded = avro_datum(&schema, value.clone()).len();
         let names = ResolvedSchema::new(&schema).unwrap();
         check_resolution(value, encoded, &schema, names.get_names())
     }

@@ -10,10 +10,9 @@
 //! `push_batch`. Copy this file as the template for your own borrowed
 //! pipelines.
 
-#![expect(deprecated, reason = "fixtures call the datum free functions directly")]
-
+use apache_avro::Schema;
 use apache_avro::types::Value;
-use apache_avro::{Schema, to_avro_datum};
+use apache_avro::writer::datum::GenericDatumWriter;
 use spate_avro::{AvroDeserializerBuilder, AvroDeserializerConfig, AvroSchemaSection};
 use spate_core::backpressure::InflightBudget;
 use spate_core::checkpoint::{AckRef, Checkpointer};
@@ -171,7 +170,13 @@ fn batch_datum(sensor: &str, events: &[(&str, i64)]) -> Vec<u8> {
                 .collect(),
         ),
     );
-    to_avro_datum(&schema, rec).unwrap()
+    // apache-avro's own writer, so a copy of this file needs no crate that
+    // Spate does not publish.
+    GenericDatumWriter::builder(&schema)
+        .build()
+        .unwrap()
+        .write_value_to_vec(rec)
+        .unwrap()
 }
 
 #[test]

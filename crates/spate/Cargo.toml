@@ -30,7 +30,7 @@ flate2 = { workspace = true }
 bytes = { workspace = true }
 clickhouse = { workspace = true }
 spate-test = { workspace = true }
-spate-test-support = { workspace = true, features = ["cargo", "elasticmq", "kafka", "kafka-client", "s3"] }
+spate-test-support = { workspace = true, features = ["avro", "cargo", "elasticmq", "kafka", "kafka-client", "s3"] }
 metrics = { workspace = true }
 object_store = { workspace = true, features = ["aws"] }
 rdkafka = { workspace = true }

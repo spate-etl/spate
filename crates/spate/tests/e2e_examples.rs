@@ -31,18 +31,16 @@
 //!   --test-threads 1
 //! ```
 
-#![expect(deprecated, reason = "fixtures call the datum free functions directly")]
-
 #[path = "e2e_support/mod.rs"]
 mod support;
 
+use apache_avro::Schema;
 use apache_avro::types::Value;
-use apache_avro::{Schema, to_avro_datum};
 use rdkafka::producer::{BaseRecord, Producer};
 use spate_test::{HANG, metric_sum, wait_for_value};
 use spate_test_support::{
-    ACCESS_KEY, ElasticMq, REGION, S3Store, SECRET_KEY, producer, reported_executable, send,
-    topic_partitions_once,
+    ACCESS_KEY, ElasticMq, REGION, S3Store, SECRET_KEY, avro_datum, producer, reported_executable,
+    send, topic_partitions_once,
 };
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -409,7 +407,7 @@ fn encode(schema: &Schema, fields: Vec<(&str, Value)>) -> Vec<u8> {
             .map(|(k, v)| (k.to_string(), v))
             .collect(),
     );
-    to_avro_datum(schema, record).expect("avro datum")
+    avro_datum(schema, record)
 }
 
 /// Records on `topic`, summed over its partitions' high marks, read again
@@ -707,7 +705,7 @@ fn kafka_to_clickhouse_examples_deliver_and_drain() {
                 ])),
             );
             [placed, payment, refund].map(|value| {
-                let datum = to_avro_datum(&event_schema, value).expect("avro datum");
+                let datum = avro_datum(&event_schema, value);
                 (i.to_string().into_bytes(), datum)
             })
         })

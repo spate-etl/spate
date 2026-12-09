@@ -58,10 +58,10 @@
 //! | `resolved_writer_only` | none; it configures no reader schema, so no `lib_resolved*` case runs its work. Read it against the other three `resolved_*` cases, whose distance from it is what resolution costs |
 //! | `mode_*`, `shapes_*`, `err_*` | none; they price this crate's framing, schema cache and error isolation, which the library has no counterpart for. Read them against `raw_flat15_value` over the same records |
 //!
-//! The `*_held` floors are the partners, not the free-function ones: the crate
-//! holds a reader per writer schema id, so a floor calling `from_avro_datum`
-//! resolves per payload where its partner does not, and would read as the
-//! framework beating its own floor.
+//! The `*_held` floors are the partners. The crate holds a reader per writer
+//! schema id, so a floor that builds a reader per payload resolves per payload
+//! where its partner does not, and would read as the framework beating its own
+//! floor.
 //!
 //! Each floor runs a near-subset of its partner, which keeps the margin
 //! between them small and a relative reading of that margin noisy. A library
@@ -80,10 +80,10 @@
 //! Both amortize schema resolution — the crate resolves once per compiled
 //! schema, these once per corpus — so the margin between them is decode.
 //!
-//! Read them against `lib_*_typed_held` rather than `lib_*_typed`: both sides
-//! then amortize resolution, so the margin is decode. The free-function
-//! `lib_*_typed` resolves per call, and a margin taken there mixes decode with
-//! resolution. The `*_held` pairs below price that resolution separately.
+//! Read them against `lib_*_typed_held`: both sides then amortize resolution,
+//! so the margin is decode. `lib_*_typed` builds a reader per payload and
+//! resolves on each, so a margin taken there mixes decode with resolution. The
+//! `*_held` pairs below price that resolution separately.
 //!
 //! `read_deser` takes `T: DeserializeOwned` from an `impl Read`, so it
 //! allocates every string and bytes field and cannot borrow into the payload.
@@ -91,13 +91,14 @@
 //!
 //! ## The `*_held` cases
 //!
-//! Five cases pair with a free-function twin: `lib_flat15_value_held`,
-//! `lib_flat15_typed_held`, `lib_batch_value_held`, `lib_batch_typed_held` and
-//! `lib_resolved_held` run the same work as `lib_flat15_value`,
-//! `lib_flat15_typed`, `lib_batch_value`, `lib_batch_typed` and `lib_resolved`
-//! through a `GenericDatumReader` built in setup rather than the free function
-//! that resolves the writer schema's named types on every call. Each pair
-//! prices that resolution, and the crate's paths run the held half.
+//! Five cases pair with a twin that builds a reader per payload:
+//! `lib_flat15_value_held`, `lib_flat15_typed_held`, `lib_batch_value_held`,
+//! `lib_batch_typed_held` and `lib_resolved_held` run the same work as
+//! `lib_flat15_value`, `lib_flat15_typed`, `lib_batch_value`, `lib_batch_typed`
+//! and `lib_resolved` through a `GenericDatumReader` built once in setup. The
+//! twins build one for every payload, which resolves the writer schema's named
+//! types each time. Each pair prices that resolution, and the crate's paths run
+//! the held half.
 //!
 //! ## Two metrics with a narrower meaning than their names
 //!
@@ -108,11 +109,6 @@
 //! `err_unknown_schema_id` queues a registry fetch per payload on a channel
 //! whose fetcher is never polled, so its `peak_rss_bytes` covers that queue as
 //! well as the error path. Both legs queue alike, so a comparison holds.
-
-#![expect(
-    deprecated,
-    reason = "the lib_ floors measure the library's own datum functions"
-)]
 
 use std::cell::RefCell;
 
@@ -448,27 +444,37 @@ impl Floor {
     }
 }
 
-/// The library's route to a `Value`. The decoded value is returned rather than
-/// discarded, so it is dropped inside the region, which is parity with the
-/// crate's path, where the record reaches a sink and is dropped there.
+/// One payload decoded through a [`GenericDatumReader`] built for it alone,
+/// which resolves the writer schema's named types on every call.
+fn read_fresh(f: &Floor, payload: &[u8]) -> apache_avro::types::Value {
+    GenericDatumReader::builder(f.writer)
+        .maybe_reader_schema(f.reader)
+        .build()
+        .and_then(|reader| reader.read_value(&mut &payload[..]))
+        .expect("the fixture decodes")
+}
+
+/// The library's route to a `Value`, through [`read_fresh`]. The decoded value
+/// is returned rather than discarded, so it is dropped inside the region, which
+/// is parity with the crate's path, where the record reaches a sink and is
+/// dropped there.
 fn floor_values(f: &Floor) -> usize {
     let mut decoded = 0usize;
     for payload in &f.payloads {
-        let value = apache_avro::from_avro_datum(f.writer, &mut payload.as_slice(), f.reader)
-            .expect("the fixture decodes");
+        let value = read_fresh(f, payload);
         std::hint::black_box(&value);
         decoded += 1;
     }
     decoded
 }
 
-/// The library's two-pass route from a datum to a `T`: build the `Value`, then
-/// read the target out of it. The only route that applies a reader schema.
+/// The library's two-pass route from a datum to a `T`, through [`read_fresh`]:
+/// build the `Value`, then read the target out of it. The only route that
+/// applies a reader schema.
 fn floor_typed<T: serde::de::DeserializeOwned>(f: &Floor) -> usize {
     let mut decoded = 0usize;
     for payload in &f.payloads {
-        let value = apache_avro::from_avro_datum(f.writer, &mut payload.as_slice(), f.reader)
-            .expect("the fixture decodes");
+        let value = read_fresh(f, payload);
         let target: T = apache_avro::from_value(&value).expect("the fixture matches the target");
         std::hint::black_box(&target);
         decoded += 1;
@@ -477,8 +483,8 @@ fn floor_typed<T: serde::de::DeserializeOwned>(f: &Floor) -> usize {
 }
 
 /// The library's route to a `Value` through [`Floor::held`], which resolves
-/// the writer schema's named types once for the corpus where the free function
-/// above resolves them on every call.
+/// the writer schema's named types once for the corpus where [`read_fresh`]
+/// resolves them on every call.
 fn floor_values_held(f: &Floor) -> usize {
     let mut decoded = 0usize;
     for payload in &f.payloads {

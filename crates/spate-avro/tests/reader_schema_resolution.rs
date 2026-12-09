@@ -3,11 +3,9 @@
 //! resolved, whether or not the reader schema recurses. Every other datum
 //! resolves to the value apache-avro's own reader gives.
 
-#![expect(deprecated, reason = "fixtures call the datum free functions directly")]
-
+use apache_avro::Schema;
 use apache_avro::reader::datum::GenericDatumReader;
 use apache_avro::types::Value;
-use apache_avro::{Schema, to_avro_datum};
 use spate_avro::{AvroDeserializerBuilder, AvroDeserializerConfig, AvroSchemaSection, AvroValue};
 use spate_core::config::PipelineConfig;
 use spate_core::deser::{Deserializer, Owned};
@@ -20,7 +18,7 @@ use spate_test::{
     EmitCollector, HANG, PipelineRun, TestEncoder, ack_ref, capture_sink, confluent_frame,
     decode_rows, metric_sum, raw_payload, scripted_source, unique_name,
 };
-use spate_test_support::RegistryStub;
+use spate_test_support::{RegistryStub, avro_datum};
 
 /// A linked list: an ordinary recursive schema.
 const LIST: &str = r#"{"type":"record","name":"Node","fields":[{"name":"value","type":"long"},{"name":"next","type":["null","Node"]}]}"#;
@@ -281,7 +279,7 @@ fn upstream(writer: &str, reader: &str, datum: &[u8]) -> Result<AvroValue, Strin
 }
 
 fn encode(writer: &str, value: Value) -> Vec<u8> {
-    to_avro_datum(&Schema::parse_str(writer).unwrap(), value).unwrap()
+    avro_datum(&Schema::parse_str(writer).unwrap(), value)
 }
 
 #[test]

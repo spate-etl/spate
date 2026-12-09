@@ -5,9 +5,10 @@
 //! never materialises `apache_avro::types::Value`; the schema decides which
 //! visitor method fires for each wire position, reproducing the visitor
 //! calls `apache_avro::from_value` would make for the `Value` that
-//! `from_avro_datum` would have built. String and bytes contents are handed
-//! to the visitor **borrowed from the payload buffer** (`'de`), which is
-//! what makes borrowed record families decode without copying.
+//! `GenericDatumReader::read_value` would have built. String and bytes
+//! contents are handed to the visitor **borrowed from the payload buffer**
+//! (`'de`), which is what makes borrowed record families decode without
+//! copying.
 //!
 //! # Parity with the two-pass path
 //!
@@ -913,7 +914,8 @@ fn scan_supported(schema: &Schema) -> Result<(), String> {
 
 /// Decode one datum into `T`, driven by `schema`. The caller guarantees the
 /// schema passed [`check_supported`] (no `Duration`/`BigDecimal`).
-/// Trailing bytes after the datum are ignored, as `from_avro_datum` does.
+/// Trailing bytes after the datum are ignored, as
+/// `GenericDatumReader::read_value` does.
 pub(crate) fn decode_datum<'de, T>(
     schema: &Schema,
     names: &Names,

@@ -31,13 +31,13 @@
 //! Corpora and the flatten they feed. The rig that decodes them is
 //! `decode_rig.rs`.
 
-#![expect(deprecated, reason = "fixtures call the datum free functions directly")]
 // Each bench target compiles this module separately and uses a different
 // subset of it: the counted tier measures cases the wall tier leaves out.
 #![allow(dead_code, reason = "each bench target uses a different subset")]
 
+use apache_avro::Schema;
 use apache_avro::types::Value as AvroValue;
-use apache_avro::{Schema, to_avro_datum};
+use spate_test_support::avro_datum;
 
 /// One order with its lines. The module docs say where each field comes from.
 pub(crate) const BATCH_SCHEMA: &str = r#"{
@@ -193,7 +193,7 @@ pub(crate) fn encode_batch(schema: &Schema, order_id: u64) -> Vec<u8> {
         ),
         ("lines".to_owned(), AvroValue::Array(lines)),
     ]);
-    to_avro_datum(schema, record).expect("encode an order datum")
+    avro_datum(schema, record)
 }
 
 /// The whole corpus: [`BATCHES`] orders as bare Avro datums.

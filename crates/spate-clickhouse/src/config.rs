@@ -2396,6 +2396,29 @@ settings: { insert_quorum: "auto" }
         assert_eq!(check.endpoint.url(), "http://a:8123");
     }
 
+    /// The write and probe endpoints are the store's replicas, in its
+    /// `[shard][replica]` order.
+    #[test]
+    fn the_endpoints_are_the_store_replicas_in_order() {
+        let sink = build(
+            ClickHouseSinkConfig::new("t"),
+            &shards(&[&["http://a:8123", "http://b:8123"], &["http://c:8123"]]),
+            || SystemRoots::from_certs(Vec::new()),
+        )
+        .unwrap();
+        let urls = |set: &[Vec<ClickHouseEndpoint>]| -> Vec<Vec<String>> {
+            set.iter()
+                .map(|shard| shard.iter().map(|e| e.url().to_owned()).collect())
+                .collect()
+        };
+        let want = vec![
+            vec!["http://a:8123".to_owned(), "http://b:8123".to_owned()],
+            vec!["http://c:8123".to_owned()],
+        ];
+        assert_eq!(urls(&sink.endpoints), want);
+        assert_eq!(urls(&sink.probe_endpoints), want);
+    }
+
     #[test]
     fn distributed_check_requires_exactly_one_of_key_or_expr() {
         let base = "table: t\n";

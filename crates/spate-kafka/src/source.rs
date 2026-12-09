@@ -2673,7 +2673,6 @@ mod tests {
 
     fn test_config() -> KafkaSourceConfig {
         KafkaSourceConfig {
-            brokers: "localhost:9092".into(),
             topic: "orders".into(),
             group_id: "test".into(),
             consumers: 1,
@@ -2689,21 +2688,24 @@ mod tests {
                 "auto.offset.reset".to_string(),
                 "earliest".to_string(),
             )]),
-            tls: spate_core::tls::TlsSection::default(),
         }
     }
 
+    fn test_store() -> KafkaStoreConfig {
+        KafkaStoreConfig::new("localhost:9092")
+    }
+
     /// `new()` runs the TLS guard: without the `tls` feature it refuses a
-    /// security passthrough, and with it the source opens and creates its
-    /// consumer.
+    /// store's security passthrough, and with it the source opens and creates
+    /// its consumer.
     #[test]
     fn new_enforces_the_tls_guard() {
         use spate_core::checkpoint::Checkpointer;
-        let mut config = test_config();
-        config
+        let mut store = test_store();
+        store
             .rdkafka
             .insert("security.protocol".into(), "ssl".into());
-        let built = KafkaSource::new(config);
+        let built = KafkaSource::new(test_config(), store);
         if cfg!(feature = "tls") {
             let mut source = built.expect("tls build: new accepts the security config");
             let cp = Checkpointer::new();
@@ -2715,11 +2717,11 @@ mod tests {
                 .expect_err("non-tls build: new refuses the security config")
                 .to_string();
             assert!(msg.contains("kafka-tls"), "actionable: {msg}");
-            assert!(msg.contains("source.kafka.rdkafka"), "scoped: {msg}");
+            assert!(msg.starts_with("kafka.rdkafka: "), "scoped: {msg}");
         }
     }
 
-    /// A `tls.root_ca` the source cannot read, missing or holding no
+    /// A store's `tls.root_ca` the source cannot read, missing or holding no
     /// certificate, fails `open` at the key with core's reason, as a fatal
     /// error, before any consumer is built.
     #[cfg(feature = "tls")]
@@ -2730,19 +2732,19 @@ mod tests {
         let not_pem = dir.path().join("not.pem");
         std::fs::write(&not_pem, "not a certificate").unwrap();
         for root_ca in [dir.path().join("missing.pem"), not_pem] {
-            let mut config = test_config();
-            config
+            let mut store = test_store();
+            store
                 .rdkafka
                 .insert("security.protocol".into(), "ssl".into());
-            config.tls.root_ca = Some(root_ca.clone());
-            let mut source = KafkaSource::new(config).expect("the config validates");
+            store.tls.root_ca = Some(root_ca.clone());
+            let mut source = KafkaSource::new(test_config(), store).expect("the config validates");
             let cp = Checkpointer::new();
             let err = source
                 .open(SourceCtx::new(cp.handle()))
                 .expect_err("the bundle cannot be built");
             assert_eq!(err.class(), ErrorClass::Fatal, "{err}");
             let msg = err.to_string();
-            assert!(msg.contains("source.kafka.tls.root_ca: "), "{msg}");
+            assert!(err.reason().starts_with("kafka.tls.root_ca: "), "{msg}");
             let name = root_ca.file_name().unwrap().to_str().unwrap();
             assert!(msg.contains(name), "{msg}");
         }
@@ -2757,7 +2759,7 @@ mod tests {
         config
             .rdkafka
             .insert("partition.assignment.strategy".into(), "hunter2".into());
-        let mut source = KafkaSource::new(config).expect("the config validates");
+        let mut source = KafkaSource::new(config, test_store()).expect("the config validates");
         let cp = Checkpointer::new();
         let err = source
             .open(SourceCtx::new(cp.handle()))
@@ -2774,7 +2776,7 @@ mod tests {
     fn new_refuses_a_sub_millisecond_statistics_interval() {
         let mut config = test_config();
         config.statistics_interval = Duration::from_micros(500);
-        let err = KafkaSource::new(config)
+        let err = KafkaSource::new(config, test_store())
             .expect_err("new accepted a 500us statistics_interval")
             .to_string();
         assert!(err.contains("source.kafka.statistics_interval"), "{err}");
@@ -2787,7 +2789,7 @@ mod tests {
         let mut config = test_config();
         config.commit_interval = Duration::from_micros(500);
         config.rdkafka.insert("client.id".into(), "hunter2".into());
-        let err = KafkaSource::new(config)
+        let err = KafkaSource::new(config, test_store())
             .expect_err("new accepted a 500us commit_interval")
             .to_string();
         assert!(err.contains("source.kafka.commit_interval"), "{err}");
@@ -2856,9 +2858,9 @@ mod tests {
         mut cfg: KafkaSourceConfig,
         consumers: usize,
     ) -> (KafkaSource, Arc<TestClock>) {
-        cfg.brokers = crate::testutil::refused_broker();
         cfg.consumers = consumers;
-        let mut source = KafkaSource::new(cfg).expect("the config validates");
+        let store = KafkaStoreConfig::new(crate::testutil::refused_broker());
+        let mut source = KafkaSource::new(cfg, store).expect("the config validates");
         let clock = freeze(&mut source);
         let cp = Checkpointer::new();
         source.open(SourceCtx::new(cp.handle())).expect("open");
@@ -3287,7 +3289,7 @@ mod tests {
         fn new_refuses_zero_consumers() {
             let mut config = test_config();
             config.consumers = 0;
-            let err = KafkaSource::new(config)
+            let err = KafkaSource::new(config, test_store())
                 .expect_err("new accepted zero consumers")
                 .to_string();
             assert!(err.contains("source.kafka.consumers"), "{err}");
@@ -3985,7 +3987,8 @@ mod tests {
         /// that needs its consumers.
         #[test]
         fn a_source_used_before_open_is_fatal() {
-            let mut source = KafkaSource::new(test_config()).expect("the config validates");
+            let mut source =
+                KafkaSource::new(test_config(), test_store()).expect("the config validates");
             let polled = source.poll_events(Duration::ZERO).map(|_| ());
             let committed = source.commit(&[(PartitionId(0), 1)]);
             let flushed = source.flush_commits();
@@ -4087,7 +4090,7 @@ mod tests {
             let mut config = test_config();
             config.consumers = usize::MAX;
             config.statistics_interval = Duration::from_secs(1);
-            let mut source = KafkaSource::new(config).expect("the config validates");
+            let mut source = KafkaSource::new(config, test_store()).expect("the config validates");
             // `attach_metrics` resolves one statistics set per consumer, and
             // leaves a count it cannot allocate for `open` to refuse.
             source.attach_metrics(SourceMetricsCtx::new(Some(runtime_meter(
@@ -4115,7 +4118,8 @@ mod tests {
                 config
                     .rdkafka
                     .insert("topic.client.id".into(), "app".into());
-                let mut source = KafkaSource::new(config).expect("the config validates");
+                let mut source =
+                    KafkaSource::new(config, test_store()).expect("the config validates");
                 let cp = Checkpointer::new();
                 match source.open(SourceCtx::new(cp.handle())) {
                     Err(e) => {
@@ -4214,16 +4218,12 @@ mod tests {
             extra: &[(&str, &str)],
             seek: Option<crate::epoch::SeekWith>,
         ) -> (KafkaSource, Vec<KafkaLane>) {
-            assigned_from(mock_config(cluster, reset, extra), seek)
+            assigned_from(cluster, mock_config(reset, extra), seek)
         }
 
         /// The config [`assigned_with`] opens.
-        fn mock_config(
-            cluster: &MockKafka,
-            reset: &str,
-            extra: &[(&str, &str)],
-        ) -> KafkaSourceConfig {
-            let mut cfg = KafkaSourceConfig::new(cluster.bootstrap_servers(), "t", "positions");
+        fn mock_config(reset: &str, extra: &[(&str, &str)]) -> KafkaSourceConfig {
+            let mut cfg = KafkaSourceConfig::new("t", "positions");
             cfg.startup_timeout = Duration::from_secs(30);
             cfg.rdkafka = std::collections::BTreeMap::from([
                 ("auto.offset.reset".to_string(), reset.to_string()),
@@ -4235,14 +4235,16 @@ mod tests {
             cfg
         }
 
-        /// A source opened from `cfg`, with its first assignment accepted and
-        /// each seek answered by `seek`.
+        /// A source opened from `cfg` on `cluster`, with its first assignment
+        /// accepted and each seek answered by `seek`.
         fn assigned_from(
+            cluster: &MockKafka,
             cfg: KafkaSourceConfig,
             seek: Option<crate::epoch::SeekWith>,
         ) -> (KafkaSource, Vec<KafkaLane>) {
             let cp = spate_core::checkpoint::Checkpointer::new();
-            let mut source = KafkaSource::new(cfg).expect("the config validates");
+            let store = KafkaStoreConfig::new(cluster.bootstrap_servers());
+            let mut source = KafkaSource::new(cfg, store).expect("the config validates");
             source.seek_with = seek;
             source
                 .open(SourceCtx::new(cp.handle()))
@@ -4302,9 +4304,9 @@ mod tests {
         /// A source on `cluster`'s topic `t` with `headers` set, opened and
         /// assigned.
         fn reporting(cluster: &MockKafka, headers: bool) -> (KafkaSource, Vec<KafkaLane>) {
-            let mut cfg = mock_config(cluster, "earliest", &[]);
+            let mut cfg = mock_config("earliest", &[]);
             cfg.headers = headers;
-            assigned_from(cfg, None)
+            assigned_from(cluster, cfg, None)
         }
 
         /// Poll `lane` until a batch carries a record, and return what `read`
@@ -4838,8 +4840,9 @@ mod tests {
                 sought
             });
             let cp = spate_core::checkpoint::Checkpointer::new();
-            let mut source = KafkaSource::new(mock_config(&cluster, "error", &[]))
-                .expect("the config validates");
+            let store = KafkaStoreConfig::new(cluster.bootstrap_servers());
+            let mut source =
+                KafkaSource::new(mock_config("error", &[]), store).expect("the config validates");
             source.seek_with = Some(seek);
             source
                 .open(SourceCtx::new(cp.handle()))
@@ -5697,13 +5700,13 @@ mod tests {
             &[RDKafkaRespErr::RD_KAFKA_RESP_ERR_UNKNOWN; 1000],
         );
         let mut cfg = test_config();
-        cfg.brokers = cluster.bootstrap_servers();
         cfg.group_id = "drop-held".into();
         cfg.rdkafka = std::collections::BTreeMap::from([
             ("auto.offset.reset".to_string(), "latest".to_string()),
             ("session.timeout.ms".to_string(), "6000".to_string()),
         ]);
-        let mut source = KafkaSource::new(cfg).expect("the config validates");
+        let store = KafkaStoreConfig::new(cluster.bootstrap_servers());
+        let mut source = KafkaSource::new(cfg, store).expect("the config validates");
         let cp = Checkpointer::new();
         source.open(SourceCtx::new(cp.handle())).expect("open");
         spate_test::wait_until(HANG, "an assignment held", || {
@@ -5771,12 +5774,12 @@ mod tests {
             for (key, value) in extra {
                 cfg.rdkafka.insert((*key).to_owned(), (*value).to_owned());
             }
-            cfg.brokers = cluster.bootstrap_servers();
             cfg.group_id = spate_test::unique_name("bounds");
             cfg.consumers = consumers;
             cfg.rdkafka
                 .insert("auto.offset.reset".to_string(), policy.to_string());
-            let mut source = KafkaSource::new(cfg).expect("the config validates");
+            let store = KafkaStoreConfig::new(cluster.bootstrap_servers());
+            let mut source = KafkaSource::new(cfg, store).expect("the config validates");
             let clock = freeze(&mut source);
             let calls: Calls = Arc::default();
             let (moved, seen) = (Arc::clone(&clock), Arc::clone(&calls));
@@ -6174,9 +6177,8 @@ mod tests {
         }
 
         /// A source of `consumers` logging librdkafka's group protocol.
-        fn config(cluster: &MockKafka, group: &str, consumers: usize) -> KafkaSourceConfig {
+        fn config(group: &str, consumers: usize) -> KafkaSourceConfig {
             let mut cfg = test_config();
-            cfg.brokers = cluster.bootstrap_servers();
             cfg.group_id = group.into();
             cfg.consumers = consumers;
             cfg.rdkafka = std::collections::BTreeMap::from([
@@ -6186,10 +6188,12 @@ mod tests {
             cfg
         }
 
-        /// An opened source, and its consumers, which outlive a drop of the
-        /// source so a test can read them before they close.
-        fn open(cfg: KafkaSourceConfig) -> (KafkaSource, Vec<Member>) {
-            let mut source = KafkaSource::new(cfg).expect("the config validates");
+        /// A source opened from `cfg` on `cluster`, and its consumers, which
+        /// outlive a drop of the source so a test can read them before they
+        /// close.
+        fn open(cluster: &MockKafka, cfg: KafkaSourceConfig) -> (KafkaSource, Vec<Member>) {
+            let store = KafkaStoreConfig::new(cluster.bootstrap_servers());
+            let mut source = KafkaSource::new(cfg, store).expect("the config validates");
             let cp = Checkpointer::new();
             source.open(SourceCtx::new(cp.handle())).expect("open");
             let members = source
@@ -6226,10 +6230,10 @@ mod tests {
                 RDKafkaApiKey::OffsetCommit,
                 &[RDKafkaRespErr::RD_KAFKA_RESP_ERR_UNKNOWN],
             );
-            let mut cfg = config(&cluster, "no-generation", 1);
+            let mut cfg = config("no-generation", 1);
             cfg.rdkafka
                 .insert("auto.offset.reset".to_string(), "latest".to_string());
-            let (mut source, _members) = open(cfg);
+            let (mut source, _members) = open(&cluster, cfg);
             let mut to_commit = TopicPartitionList::new();
             to_commit
                 .add_partition_offset("orders", 0, Offset::Offset(0))
@@ -6261,10 +6265,11 @@ mod tests {
         fn a_reassign_whose_lookup_fails_is_retried_as_one_lane_set() {
             let cluster = mock();
             cluster.hold_first_rebalance();
-            let mut cfg = config(&cluster, "retried-reassign", 2);
+            let mut cfg = config("retried-reassign", 2);
             cfg.rdkafka
                 .insert("auto.offset.reset".to_string(), "latest".to_string());
-            let mut source = KafkaSource::new(cfg).expect("the config validates");
+            let store = KafkaStoreConfig::new(cluster.bootstrap_servers());
+            let mut source = KafkaSource::new(cfg, store).expect("the config validates");
             let clock = freeze(&mut source);
             let cp = Checkpointer::new();
             source.open(SourceCtx::new(cp.handle())).expect("open");
@@ -6353,10 +6358,10 @@ mod tests {
         fn a_partition_whose_lookup_fails_holds_the_offer_under_latest() {
             let cluster = mock();
             let open_on = |policy: &str| {
-                let mut cfg = config(&cluster, &format!("element-{policy}"), 1);
+                let mut cfg = config(&format!("element-{policy}"), 1);
                 cfg.rdkafka
                     .insert("auto.offset.reset".to_string(), policy.to_string());
-                open(cfg).0
+                open(&cluster, cfg).0
             };
             let until = || Instant::now() + crate::client::COMMITTED_LOOKUP_MAX;
             let mut latest = open_on("latest");
@@ -6391,10 +6396,10 @@ mod tests {
         #[test]
         fn a_rebalance_error_on_a_never_committed_partition_loses_no_record() {
             let cluster = mock();
-            let mut cfg = config(&cluster, "error-start", 1);
+            let mut cfg = config("error-start", 1);
             cfg.rdkafka
                 .insert("auto.offset.reset".to_string(), "latest".to_string());
-            let (mut source, members) = open(cfg);
+            let (mut source, members) = open(&cluster, cfg);
             let lanes = live_lanes(&mut source);
             drop(lanes);
             push_intent_to(
@@ -6479,11 +6484,11 @@ mod tests {
                 if consumers > 1 {
                     cluster.hold_first_rebalance();
                 }
-                let mut cfg = config(&cluster, group, consumers);
+                let mut cfg = config(group, consumers);
                 if let Some(id) = static_id {
                     cfg.rdkafka.insert("group.instance.id".into(), id.into());
                 }
-                let (source, members) = open(cfg);
+                let (source, members) = open(&cluster, cfg);
                 for consumer in &members {
                     stop_at(consumer, ASSIGN_STOP);
                 }
@@ -6515,7 +6520,7 @@ mod tests {
         #[test]
         fn serving_a_consumer_reaches_a_rebalance_behind_its_log_lines() {
             let cluster = mock();
-            let (source, members) = open(config(&cluster, "drop-queued-serve", 1));
+            let (source, members) = open(&cluster, config("drop-queued-serve", 1));
             stop_at(&members[0], ASSIGN_STOP);
             crate::client::serve_passes(&members[0], 1, || {});
             assert_front_is_assign(&members[0]);
@@ -6531,7 +6536,7 @@ mod tests {
         #[test]
         fn serving_a_consumer_reaches_a_rebalance_behind_a_line_queued_during_the_serve() {
             let cluster = mock();
-            let (source, members) = open(config(&cluster, "drop-queued-line", 1));
+            let (source, members) = open(&cluster, config("drop-queued-line", 1));
             stop_at(&members[0], ASSIGN_STOP);
             let mut first = true;
             crate::client::serve_passes(&members[0], crate::client::DROP_SERVE_PASSES, || {
@@ -6549,7 +6554,7 @@ mod tests {
         #[test]
         fn a_serve_stops_after_its_last_pass() {
             let cluster = mock();
-            let (source, members) = open(config(&cluster, "drop-queued-passes", 1));
+            let (source, members) = open(&cluster, config("drop-queued-passes", 1));
             stop_at(&members[0], ASSIGN_STOP);
             let passes = crate::client::DROP_SERVE_PASSES;
             let mut reads = 0;
@@ -6606,7 +6611,7 @@ mod tests {
         fn dropping_with_a_queued_revocation_returns() {
             let cluster = mock();
             let group = "drop-queued-revoke";
-            let (mut source, members) = open(config(&cluster, group, 1));
+            let (mut source, members) = open(&cluster, config(group, 1));
             let lanes = live_lanes(&mut source);
             let joiner = joiner(&cluster, group);
             stop_at(&members[0], REBALANCE_STOP);
@@ -6634,7 +6639,7 @@ mod tests {
         #[test]
         fn dropping_with_a_queued_lost_revocation_returns() {
             let cluster = mock();
-            let (mut source, members) = open(config(&cluster, "drop-queued-lost", 1));
+            let (mut source, members) = open(&cluster, config("drop-queued-lost", 1));
             let lanes = live_lanes(&mut source);
             cluster.request_errors(
                 RDKafkaApiKey::Heartbeat,
@@ -6664,7 +6669,7 @@ mod tests {
         fn dropping_the_source_before_its_lanes_with_a_queued_revocation_completes() {
             let cluster = mock();
             let group = "drop-queued-lanes";
-            let (mut source, mut members) = open(config(&cluster, group, 1));
+            let (mut source, mut members) = open(&cluster, config(group, 1));
             let lanes = live_lanes(&mut source);
             let joiner = joiner(&cluster, group);
             let consumer = members.pop().expect("one consumer");
@@ -6694,7 +6699,6 @@ mod tests {
     /// with an offset stored for every partition.
     fn settled_with_stored_offsets(brokers: &str, group: &str, consumers: usize) -> KafkaSource {
         let mut cfg = test_config();
-        cfg.brokers = brokers.to_owned();
         cfg.group_id = group.into();
         cfg.consumers = consumers;
         cfg.commit_interval = Duration::from_hours(1);
@@ -6703,7 +6707,8 @@ mod tests {
             ("heartbeat.interval.ms".to_string(), "500".to_string()),
             ("auto.offset.reset".to_string(), "earliest".to_string()),
         ]);
-        let mut source = KafkaSource::new(cfg).expect("the config validates");
+        let mut source =
+            KafkaSource::new(cfg, KafkaStoreConfig::new(brokers)).expect("the config validates");
         let cp = Checkpointer::new();
         source.open(SourceCtx::new(cp.handle())).expect("open");
         spate_test::wait_until(HANG, "every partition held", || {
@@ -6952,14 +6957,14 @@ mod tests {
         group: &str,
     ) -> (KafkaSource, usize, rdkafka::consumer::BaseConsumer) {
         let mut cfg = test_config();
-        cfg.brokers = brokers.to_owned();
         cfg.group_id = group.into();
         cfg.consumers = 2;
         cfg.rdkafka = std::collections::BTreeMap::from([(
             "session.timeout.ms".to_string(),
             "6000".to_string(),
         )]);
-        let mut source = KafkaSource::new(cfg).expect("the config validates");
+        let mut source =
+            KafkaSource::new(cfg, KafkaStoreConfig::new(brokers)).expect("the config validates");
         let cp = Checkpointer::new();
         source.open(SourceCtx::new(cp.handle())).expect("open");
         let mut held = None;
@@ -7347,12 +7352,15 @@ mod tests {
         /// source whose only broker answers the TLS handshake with `alert`.
         fn first_handshake_error(alert: u8) -> (ErrorClass, String) {
             let mut cfg = test_config();
-            cfg.brokers = spate_test::tls_alert_server(b"", alert).to_string();
-            cfg.rdkafka.insert("security.protocol".into(), "ssl".into());
+            let mut store =
+                KafkaStoreConfig::new(spate_test::tls_alert_server(b"", alert).to_string());
+            store
+                .rdkafka
+                .insert("security.protocol".into(), "ssl".into());
             // Out of real time's reach: the startup deadline's error carries
             // the last consumer error, so only the handshake error may end it.
             cfg.startup_timeout = Duration::from_hours(1);
-            let mut source = KafkaSource::new(cfg).expect("the config validates");
+            let mut source = KafkaSource::new(cfg, store).expect("the config validates");
             let cp = Checkpointer::new();
             source.open(SourceCtx::new(cp.handle())).expect("open");
             let mut seen = None;
@@ -7391,49 +7399,50 @@ mod tests {
         }
     }
 
-    /// A source loaded from YAML over `sasl_plaintext` logs one warning
-    /// naming its `sasl.password` key across loading and `open`.
+    /// A source loaded from YAML over a `sasl_plaintext` store logs one
+    /// warning naming the store's `sasl.password` key across loading and
+    /// `open`.
     #[cfg(feature = "tls")]
     #[test]
     fn a_yaml_sasl_plaintext_source_logs_one_cleartext_warning() {
-        let section = spate_test::component_config(
-            "kafka",
-            &format!(
-                "brokers: {}\ntopic: orders\ngroup_id: g\nrdkafka:\n  \
-                 security.protocol: sasl_plaintext\n  sasl.mechanism: PLAIN\n  \
-                 sasl.username: u\n  sasl.password: hunter2\n",
-                crate::testutil::refused_broker()
-            ),
+        let yaml = format!(
+            "pipeline: {{ name: demo }}\n\
+             stores:\n  cluster:\n    kafka:\n      brokers: \"{}\"\n      rdkafka:\n        \
+             security.protocol: sasl_plaintext\n        sasl.mechanism: PLAIN\n        \
+             sasl.username: u\n        sasl.password: hunter2\n\
+             source:\n  store: cluster\n  kafka: {{ topic: orders, group_id: g }}\n\
+             sink: {{ memory: {{}} }}\n",
+            crate::testutil::refused_broker()
         );
         let cp = Checkpointer::new();
         let lines = spate_test::capture_logs(tracing::Level::INFO, || {
-            let mut source = KafkaSource::from_component_config(&section).expect("loads");
+            let cfg = spate_core::config::PipelineConfig::from_str(&yaml).expect("loads");
+            let mut source = KafkaSource::from_component_config(&cfg.source).expect("loads");
             source.open(SourceCtx::new(cp.handle())).expect("open");
         });
-        crate::testutil::assert_one_cleartext_warning(&lines, "source.kafka");
+        crate::testutil::assert_one_cleartext_warning(&lines, "stores.cluster.kafka");
     }
 
-    /// A source built in code over `sasl_plaintext` logs the same warning
-    /// from `open`.
+    /// A source built in code over a `sasl_plaintext` store logs the same
+    /// warning from `open`, at the store's position.
     #[cfg(feature = "tls")]
     #[test]
     fn a_sasl_plaintext_source_built_in_code_logs_one_cleartext_warning() {
-        let mut cfg = test_config();
-        cfg.brokers = crate::testutil::refused_broker();
+        let mut store = KafkaStoreConfig::new(crate::testutil::refused_broker());
         for (key, value) in [
             ("security.protocol", "sasl_plaintext"),
             ("sasl.mechanism", "PLAIN"),
             ("sasl.username", "u"),
             ("sasl.password", "hunter2"),
         ] {
-            cfg.rdkafka.insert(key.into(), value.into());
+            store.rdkafka.insert(key.into(), value.into());
         }
         let cp = Checkpointer::new();
         let lines = spate_test::capture_logs(tracing::Level::INFO, || {
-            let mut source = KafkaSource::new(cfg).expect("the config validates");
+            let mut source = KafkaSource::new(test_config(), store).expect("the config validates");
             source.open(SourceCtx::new(cp.handle())).expect("open");
         });
-        crate::testutil::assert_one_cleartext_warning(&lines, "source.kafka");
+        crate::testutil::assert_one_cleartext_warning(&lines, "kafka");
     }
 
     /// The source polls through SASL handshakes its broker drops, each a
@@ -7444,17 +7453,18 @@ mod tests {
     fn a_dropped_sasl_handshake_is_retried_until_the_startup_bound() {
         use spate_test::HANG;
         let mut cfg = test_config();
-        cfg.brokers = crate::testutil::drops_during_sasl_handshake().to_string();
+        let mut store =
+            KafkaStoreConfig::new(crate::testutil::drops_during_sasl_handshake().to_string());
         for (key, value) in [
             ("security.protocol", "sasl_plaintext"),
             ("sasl.mechanism", "PLAIN"),
             ("sasl.username", "u"),
             ("sasl.password", "p"),
         ] {
-            cfg.rdkafka.insert(key.into(), value.into());
+            store.rdkafka.insert(key.into(), value.into());
         }
         cfg.startup_timeout = Duration::from_secs(30);
-        let mut source = KafkaSource::new(cfg).expect("the config validates");
+        let mut source = KafkaSource::new(cfg, store).expect("the config validates");
         let clock = freeze(&mut source);
         let cp = Checkpointer::new();
         source.open(SourceCtx::new(cp.handle())).expect("open");
@@ -7504,6 +7514,7 @@ mod tests {
 
             let error = assignment_deadline_error(
                 &cfg,
+                &test_store().brokers,
                 Duration::from_secs(301),
                 Some("a rebalance error"),
                 Some((
@@ -7550,6 +7561,7 @@ mod tests {
             assert!(
                 assignment_deadline_error(
                     &cfg,
+                    &test_store().brokers,
                     Duration::from_secs(299),
                     Some("a revocation"),
                     None
@@ -7559,6 +7571,7 @@ mod tests {
             assert!(
                 assignment_deadline_error(
                     &cfg,
+                    &test_store().brokers,
                     Duration::from_secs(300),
                     Some("a revocation"),
                     None
@@ -7577,9 +7590,18 @@ mod tests {
             cfg.startup_timeout = Duration::ZERO;
             let a_day = Duration::from_secs(86_400);
 
-            assert!(assignment_deadline_error(&cfg, a_day, Some("a revocation"), None).is_none());
             assert!(
-                assignment_deadline_error(&cfg, a_day, None, None).is_none(),
+                assignment_deadline_error(
+                    &cfg,
+                    &test_store().brokers,
+                    a_day,
+                    Some("a revocation"),
+                    None
+                )
+                .is_none()
+            );
+            assert!(
+                assignment_deadline_error(&cfg, &test_store().brokers, a_day, None, None).is_none(),
                 "a member still waiting for its first assignment"
             );
         }
@@ -7595,11 +7617,19 @@ mod tests {
             cfg.assignment_timeout = Duration::from_secs(300);
 
             assert!(
-                assignment_deadline_error(&cfg, Duration::from_secs(30), None, None).is_none(),
+                assignment_deadline_error(
+                    &cfg,
+                    &test_store().brokers,
+                    Duration::from_secs(30),
+                    None,
+                    None
+                )
+                .is_none(),
                 "the deadline is exclusive"
             );
             let error = assignment_deadline_error(
                 &cfg,
+                &test_store().brokers,
                 Duration::from_secs(31),
                 None,
                 Some((
@@ -7641,7 +7671,8 @@ mod tests {
         /// `open` rather than from the event.
         #[test]
         fn a_loss_before_the_first_assignment_stays_in_the_startup_window() {
-            let mut source = KafkaSource::new(test_config()).expect("the config validates");
+            let mut source =
+                KafkaSource::new(test_config(), test_store()).expect("the config validates");
             let cp = Checkpointer::new();
             source.open(SourceCtx::new(cp.handle())).expect("open");
 
@@ -7716,18 +7747,22 @@ mod tests {
         #[cfg(feature = "tls")]
         #[test]
         fn a_consumer_error_carries_no_configured_password() {
-            let mut cfg = test_config();
+            let mut store = KafkaStoreConfig::new(crate::testutil::refused_broker());
             for (key, value) in [
                 ("security.protocol", "sasl_plaintext"),
                 ("sasl.mechanism", "PLAIN"),
                 ("sasl.username", "spate"),
                 ("sasl.password", "hunter2"),
             ] {
-                cfg.rdkafka.insert(key.to_owned(), value.to_owned());
+                store.rdkafka.insert(key.to_owned(), value.to_owned());
             }
             let mut failed = None;
             let lines = spate_test::capture_logs(tracing::Level::DEBUG, || {
-                let (mut source, _clock) = opened_unassigned(cfg, 1);
+                let mut source =
+                    KafkaSource::new(test_config(), store).expect("the config validates");
+                freeze(&mut source);
+                let cp = Checkpointer::new();
+                source.open(SourceCtx::new(cp.handle())).expect("open");
                 spate_test::wait_until(HANG, "a consumer error", || {
                     failed = source.poll_events(Duration::from_millis(50)).err();
                     failed.is_some()
@@ -7815,9 +7850,9 @@ mod tests {
         #[test]
         fn the_startup_window_ends_at_startup_timeout() {
             let mut cfg = test_config();
-            cfg.brokers = crate::testutil::refused_broker();
             cfg.startup_timeout = Duration::from_secs(30);
-            let mut source = KafkaSource::new(cfg).expect("the config validates");
+            let store = KafkaStoreConfig::new(crate::testutil::refused_broker());
+            let mut source = KafkaSource::new(cfg, store).expect("the config validates");
             let clock = freeze(&mut source);
             let cp = Checkpointer::new();
             source.open(SourceCtx::new(cp.handle())).expect("open");

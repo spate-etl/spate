@@ -553,29 +553,47 @@ mod tests {
     }
 
     fn minimal() -> String {
-        "  brokers: localhost:9092\n  topic: orders\n  group_id: spate\n".to_string()
+        "  topic: orders\n  group_id: spate\n".to_string()
     }
 
-    fn with_rdkafka(pairs: &[(&str, &str)]) -> KafkaSourceConfig {
-        let mut cfg = KafkaSourceConfig::new("localhost:9092", "orders", "spate");
-        cfg.rdkafka = pairs
+    fn pairs(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-            .collect();
+            .collect()
+    }
+
+    fn with_rdkafka(rdkafka: &[(&str, &str)]) -> KafkaSourceConfig {
+        let mut cfg = KafkaSourceConfig::new("orders", "spate");
+        cfg.rdkafka = pairs(rdkafka);
         cfg
+    }
+
+    fn store() -> KafkaStoreConfig {
+        KafkaStoreConfig::new("localhost:9092")
+    }
+
+    /// A validated store whose `rdkafka` holds `shared`, and the minimal
+    /// config resolved over it.
+    fn resolved(
+        shared: &[(&str, &str)],
+    ) -> Result<(KafkaSourceConfig, KafkaStoreConfig), ConfigError> {
+        let mut store = store();
+        store.rdkafka = pairs(shared);
+        store.validate()?;
+        let cfg = KafkaSourceConfig::from_component_config(&section(&minimal()))?
+            .resolve(&store, &crate::store::unplaced())?;
+        Ok((cfg, store))
     }
 
     /// `Debug` shows every `rdkafka` key and none of the values.
     #[test]
     fn debug_never_prints_rdkafka_values() {
-        let body = format!("{}  rdkafka:\n    sasl.password: hunter2\n", minimal());
+        let body = format!("{}  rdkafka:\n    client.id: hunter2\n", minimal());
         let cfg: KafkaSourceConfig = section(&body).deserialize_into().unwrap();
         let printed = format!("{cfg:?}");
         assert!(!printed.contains("hunter2"), "{printed}");
-        assert!(
-            printed.contains("\"sasl.password\": <redacted>"),
-            "{printed}"
-        );
+        assert!(printed.contains("\"client.id\": <redacted>"), "{printed}");
     }
 
     /// Every spelling librdkafka accepts maps to the same start, and an unset
@@ -623,7 +641,7 @@ mod tests {
     #[test]
     fn latest_reaches_librdkafka_as_earliest() {
         let reset = |cfg: &KafkaSourceConfig| {
-            let cc = cfg.client_config();
+            let cc = cfg.client_config(&store());
             (
                 cc.get("auto.offset.reset").map(str::to_owned),
                 cc.get("topic.auto.offset.reset").map(str::to_owned),
@@ -715,7 +733,7 @@ mod tests {
     #[test]
     fn new_matches_the_yaml_defaults() {
         assert_eq!(
-            KafkaSourceConfig::new("localhost:9092", "orders", "spate"),
+            KafkaSourceConfig::new("orders", "spate"),
             KafkaSourceConfig::from_component_config(&section(&minimal())).unwrap()
         );
     }
@@ -823,7 +841,7 @@ mod tests {
             minimal()
         );
         let cfg = KafkaSourceConfig::from_component_config(&section(&body)).unwrap();
-        let cc = cfg.client_config();
+        let cc = cfg.client_config(&store());
         assert_eq!(
             cc.get("fetch.message.max.bytes"),
             Some("1048576"),
@@ -854,7 +872,7 @@ mod tests {
     #[test]
     fn prefetch_is_left_at_the_librdkafka_default() {
         let cfg = KafkaSourceConfig::from_component_config(&section(&minimal())).unwrap();
-        let cc = cfg.client_config();
+        let cc = cfg.client_config(&store());
         assert_eq!(
             cc.get("queued.min.messages"),
             None,
@@ -863,30 +881,34 @@ mod tests {
         assert_eq!(cc.get("queued.max.messages.kbytes"), None);
     }
 
-    /// A TLS/SASL passthrough is accepted only when the `tls` feature compiled
-    /// the transport into librdkafka. With the feature: the security keys
-    /// survive into the client and creation succeeds, because client creation
-    /// validates the build's capability (SSL present, and the PLAIN and SCRAM
-    /// SASL providers present) without any network I/O. Without it: rejected at
-    /// load with an actionable message. Default `cargo test -p spate-kafka`
-    /// exercises the reject arm; `--features tls` / `--all-features` the accept
-    /// arm.
+    /// A store's TLS/SASL passthrough is accepted only when the `tls` feature
+    /// compiled the transport into librdkafka. With the feature: the security
+    /// keys survive into the client and creation succeeds, because client
+    /// creation validates the build's capability (SSL present, and the PLAIN
+    /// and SCRAM SASL providers present) without any network I/O. Without it:
+    /// rejected at load with an actionable message. Default
+    /// `cargo test -p spate-kafka` exercises the reject arm;
+    /// `--features tls` / `--all-features` the accept arm.
     #[test]
     fn tls_config_matches_build_capability() {
+        let sasl = |mechanism| {
+            [
+                ("security.protocol", "sasl_ssl"),
+                ("sasl.mechanism", mechanism),
+                ("sasl.username", "svc"),
+                ("sasl.password", "secret"),
+            ]
+        };
         for sec in [
-            "    security.protocol: ssl\n",
-            "    security.protocol: sasl_ssl\n    sasl.mechanism: PLAIN\n    \
-             sasl.username: svc\n    sasl.password: secret\n",
-            "    security.protocol: sasl_ssl\n    sasl.mechanism: SCRAM-SHA-256\n    \
-             sasl.username: svc\n    sasl.password: secret\n",
-            "    security.protocol: sasl_ssl\n    sasl.mechanism: SCRAM-SHA-512\n    \
-             sasl.username: svc\n    sasl.password: secret\n",
+            &[("security.protocol", "ssl")][..],
+            &sasl("PLAIN"),
+            &sasl("SCRAM-SHA-256"),
+            &sasl("SCRAM-SHA-512"),
         ] {
-            let body = format!("{}  rdkafka:\n{sec}", minimal());
-            let parsed = KafkaSourceConfig::from_component_config(&section(&body));
+            let parsed = resolved(sec);
             if cfg!(feature = "tls") {
-                let cfg = parsed.expect("tls build accepts a security config");
-                let cc = cfg.client_config();
+                let (cfg, store) = parsed.expect("tls build accepts a security config");
+                let cc = cfg.client_config(&store);
                 assert!(
                     cc.get("security.protocol").is_some(),
                     "security passthrough survives into the client (not denylisted)"
@@ -900,7 +922,7 @@ mod tests {
                     .expect_err("non-tls build rejects a security config")
                     .to_string();
                 assert!(msg.contains("kafka-tls"), "actionable: {msg}");
-                assert!(msg.contains("source.kafka.rdkafka"), "scoped: {msg}");
+                assert!(msg.starts_with("kafka.rdkafka: "), "scoped: {msg}");
             }
         }
     }
@@ -912,23 +934,27 @@ mod tests {
     #[test]
     fn tls_build_rejects_gssapi_and_oidc() {
         for (sasl, expected) in [
-            ("    sasl.mechanism: GSSAPI\n", "GSSAPI"),
-            ("", "GSSAPI"),
+            (&[("sasl.mechanism", "GSSAPI")][..], "GSSAPI"),
+            (&[], "GSSAPI"),
             (
-                "    sasl.mechanism: OAUTHBEARER\n    sasl.oauthbearer.method: oidc\n    \
-                 sasl.oauthbearer.client.id: svc\n    sasl.oauthbearer.client.secret: secret\n    \
-                 sasl.oauthbearer.token.endpoint.url: https://idp.invalid/token\n",
+                &[
+                    ("sasl.mechanism", "OAUTHBEARER"),
+                    ("sasl.oauthbearer.method", "oidc"),
+                    ("sasl.oauthbearer.client.id", "svc"),
+                    ("sasl.oauthbearer.client.secret", "secret"),
+                    (
+                        "sasl.oauthbearer.token.endpoint.url",
+                        "https://idp.invalid/token",
+                    ),
+                ],
                 "not supported in this build",
             ),
         ] {
-            let body = format!(
-                "{}  rdkafka:\n    security.protocol: sasl_ssl\n{sasl}",
-                minimal()
-            );
-            let cfg = KafkaSourceConfig::from_component_config(&section(&body))
-                .expect("config load does not check the mechanism");
+            let mut shared = vec![("security.protocol", "sasl_ssl")];
+            shared.extend_from_slice(sasl);
+            let (cfg, store) = resolved(&shared).expect("config load does not check the mechanism");
             let Err(err) = cfg
-                .client_config()
+                .client_config(&store)
                 .build::<rdkafka::consumer::BaseConsumer>()
             else {
                 panic!("consumer creation succeeded with {sasl:?}");
@@ -949,7 +975,7 @@ mod tests {
         let cfg = KafkaSourceConfig::from_component_config(&section(&body))
             .expect("tls build accepts the flags at load");
         let consumer: rdkafka::consumer::BaseConsumer = cfg
-            .client_config()
+            .client_config(&store())
             .build()
             .expect("OpenSSL compiled in: consumer creation succeeds");
         drop(consumer);
@@ -960,20 +986,19 @@ mod tests {
     #[cfg(feature = "tls")]
     #[test]
     fn tls_build_ca_default_yields_to_env_and_named_ca() {
-        let cfg = KafkaSourceConfig::from_component_config(&section(&minimal())).unwrap();
+        let (cfg, store) = resolved(&[]).unwrap();
         assert_eq!(
-            cfg.client_config_with(false).get("ssl.ca.location"),
+            cfg.client_config_with(&store, false).get("ssl.ca.location"),
             cfg!(spate_openssl_vendored).then_some("probe")
         );
-        assert_eq!(cfg.client_config_with(true).get("ssl.ca.location"), None);
-
-        let body = format!(
-            "{}  rdkafka:\n    ssl.ca.location: /etc/kafka/ca.pem\n",
-            minimal()
-        );
-        let cfg = KafkaSourceConfig::from_component_config(&section(&body)).unwrap();
         assert_eq!(
-            cfg.client_config_with(false).get("ssl.ca.location"),
+            cfg.client_config_with(&store, true).get("ssl.ca.location"),
+            None
+        );
+
+        let (cfg, store) = resolved(&[("ssl.ca.location", "/etc/kafka/ca.pem")]).unwrap();
+        assert_eq!(
+            cfg.client_config_with(&store, false).get("ssl.ca.location"),
             Some("/etc/kafka/ca.pem")
         );
     }
@@ -987,12 +1012,12 @@ mod tests {
     #[test]
     fn empty_required_fields_error_clearly() {
         for body in [
-            "  brokers: \"\"\n  topic: t\n  group_id: g\n",
-            "  brokers: b\n  topic: \"\"\n  group_id: g\n",
-            "  brokers: b\n  topic: t\n  group_id: \"\"\n",
+            "  topic: \"\"\n  group_id: g\n",
+            "  topic: t\n  group_id: \"\"\n",
         ] {
             assert!(KafkaSourceConfig::from_component_config(&section(body)).is_err());
         }
+        assert!(KafkaStoreConfig::new("").validate().is_err());
     }
 
     fn with_consumers(count: &str, rdkafka: &str) -> Result<KafkaSourceConfig, ConfigError> {
@@ -1106,7 +1131,7 @@ mod tests {
             let cfg = KafkaSourceConfig::from_component_config(&section(&body))
                 .unwrap_or_else(|err| panic!("{interval}: {err}"));
             assert_eq!(
-                cfg.client_config().get("statistics.interval.ms"),
+                cfg.client_config(&store()).get("statistics.interval.ms"),
                 written,
                 "{interval}"
             );
@@ -1161,14 +1186,14 @@ mod tests {
             let cfg = KafkaSourceConfig::from_component_config(&section(&body))
                 .unwrap_or_else(|err| panic!("{interval}: {err}"));
             assert_eq!(
-                cfg.client_config().get("auto.commit.interval.ms"),
+                cfg.client_config(&store()).get("auto.commit.interval.ms"),
                 Some(written),
                 "{interval}"
             );
         }
         let cfg = KafkaSourceConfig::from_component_config(&section(&minimal())).unwrap();
         assert_eq!(
-            cfg.client_config().get("auto.commit.interval.ms"),
+            cfg.client_config(&store()).get("auto.commit.interval.ms"),
             Some("5000")
         );
     }

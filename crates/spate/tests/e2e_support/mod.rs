@@ -654,9 +654,13 @@ backpressure:
   max_inflight_bytes: 64MiB
 metrics:
   exporter: prometheus
+stores:
+  cluster:
+    kafka:
+      brokers: {brokers}
 source:
+  store: cluster
   kafka:
-    brokers: {brokers}
     topic: {topic}
     group_id: {group}
     consumers: {consumers}

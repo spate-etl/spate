@@ -17,9 +17,14 @@ admin:
 metrics:
   exporter: prometheus
 
+stores:
+  cluster:
+    kafka:
+      brokers: ${KAFKA_BROKERS:-localhost:9092}
+
 source:
+  store: cluster
   kafka:
-    brokers: ${KAFKA_BROKERS:-localhost:9092}
     topic: ${KAFKA_TOPIC:-orders}
     group_id: ${KAFKA_GROUP:-orders-split-etl}
     commit_interval: 5s
@@ -37,8 +42,8 @@ sinks:
       max_rows: 100000
       max_bytes: 16MiB
       linger: 250ms
+    store: cluster
     kafka:
-      brokers: ${KAFKA_BROKERS:-localhost:9092}
       topic: ${KAFKA_EU_TOPIC:-orders-eu}
       delivery_timeout: 30s
       max_message_bytes: 1MB
@@ -51,8 +56,8 @@ sinks:
       max_rows: 100000
       max_bytes: 16MiB
       linger: 250ms
+    store: cluster
     kafka:
-      brokers: ${KAFKA_BROKERS:-localhost:9092}
       topic: ${KAFKA_US_TOPIC:-orders-us}
       delivery_timeout: 30s
       max_message_bytes: 1MB

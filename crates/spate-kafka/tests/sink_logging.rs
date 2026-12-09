@@ -10,7 +10,7 @@ mod sink;
 use mock::MockKafka;
 use sink::sealed;
 use spate_core::sink::ShardWriter;
-use spate_kafka::{KafkaSink, KafkaSinkConfig};
+use spate_kafka::{KafkaSink, KafkaSinkConfig, KafkaStoreConfig};
 use spate_test::LogCapture;
 use std::time::Duration;
 
@@ -24,10 +24,11 @@ async fn producer_debug_logs_reach_tracing() {
     cluster
         .create_topic("log-level-sink", 1, 1)
         .expect("create topic");
-    let mut cfg = KafkaSinkConfig::new(cluster.bootstrap_servers(), "log-level-sink");
+    let mut cfg = KafkaSinkConfig::new("log-level-sink");
     cfg.statistics_interval = Duration::ZERO;
     cfg.rdkafka.insert("debug".into(), "msg".into());
-    let sink = KafkaSink::new(cfg).expect("sink build");
+    let sink = KafkaSink::new(cfg, KafkaStoreConfig::new(cluster.bootstrap_servers()))
+        .expect("sink build");
 
     let batch = sealed(&mut sink.encoder_bytes(), [b"payload".as_slice()]);
     sink.writer

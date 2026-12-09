@@ -3,12 +3,16 @@
 Kafka clients forward librdkafka lines to `tracing` under the `librdkafka`
 target at their mapped severity. The subscriber's filter controls which lines
 appear. Debug categories are off by default. To see debug lines, enable a
-category through the `rdkafka` map and allow the target in `RUST_LOG`:
+category with `debug` in the `rdkafka` map and allow the target in `RUST_LOG`:
 
 ```yaml
 rdkafka:
   debug: broker,topic
 ```
+
+`debug` goes in the store's `rdkafka` or the component's, and a configuration
+that sets it in both fails at load. In the store, it applies to every client of
+every section that names the store.
 
 `RUST_LOG=info,librdkafka=debug` retains other info logs and shows the
 selected librdkafka debug categories.

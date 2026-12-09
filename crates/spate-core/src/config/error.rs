@@ -5,7 +5,7 @@ use std::path::PathBuf;
 /// Why a pipeline configuration could not be loaded or is invalid.
 ///
 /// Every variant carries enough context to act on without opening the
-/// source code: file paths, YAML paths (`source.kafka.brokers`), or
+/// source code: file paths, YAML paths (`source.kafka.topic`), or
 /// line/column positions.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -55,7 +55,7 @@ pub enum ConfigError {
     /// about the whole section.
     #[error("{context}: {message}")]
     Component {
-        /// Where in the config the problem is, e.g. `source.kafka.brokers` or
+        /// Where in the config the problem is, e.g. `source.kafka.topic` or
         /// `sinks.eu.clickhouse.chunk.target_bytes`.
         context: String,
         /// What went wrong.

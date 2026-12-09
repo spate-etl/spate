@@ -32,7 +32,9 @@ use spate_core::pipeline::{Pipeline, RuntimeOptions};
 use spate_core::record::{PartitionId, Record};
 use spate_core::sink::{SealedBatch, ShardWriter, SinkMetricsCtx};
 use spate_core::source::LaneId;
-use spate_kafka::{KafkaEncoder, KafkaMessage, KafkaSink, KafkaSinkConfig, MessageEncoder};
+use spate_kafka::{
+    KafkaEncoder, KafkaMessage, KafkaSink, KafkaSinkConfig, KafkaStoreConfig, MessageEncoder,
+};
 use spate_test::{
     HANG, PipelineRun, metric_series, passthrough_runtime, scripted_source, unique_name, wait_until,
 };
@@ -45,7 +47,7 @@ use support::{Read, consume};
 
 const TOPIC: &str = "orders-out";
 
-fn sink_config(brokers: &str, extra: &str) -> KafkaSinkConfig {
+fn sink_config(extra: &str) -> KafkaSinkConfig {
     // Statistics default off for determinism; a test opting in supplies
     // its own `statistics_interval` line through `extra`.
     let stats = if extra.contains("statistics_interval") {
@@ -53,12 +55,12 @@ fn sink_config(brokers: &str, extra: &str) -> KafkaSinkConfig {
     } else {
         "statistics_interval: 0s\n"
     };
-    let yaml = format!("brokers: {brokers}\ntopic: {TOPIC}\n{stats}{extra}");
+    let yaml = format!("topic: {TOPIC}\n{stats}{extra}");
     serde_yaml::from_str(&yaml).expect("sink config")
 }
 
 fn sink(brokers: &str, extra: &str) -> KafkaSink {
-    KafkaSink::new(sink_config(brokers, extra)).expect("sink build")
+    KafkaSink::new(sink_config(extra), KafkaStoreConfig::new(brokers)).expect("sink build")
 }
 
 /// Read `n` messages back from the mock cluster (order within the single
@@ -506,8 +508,13 @@ const DELIVERY_GRACE: Duration = Duration::from_secs(5);
 
 /// A sink whose writer runs its deadlines on `io_clock`.
 fn sink_on(brokers: &str, extra: &str, io_clock: IoSharedClock) -> KafkaSink {
-    KafkaSink::new_on_clocks(sink_config(brokers, extra), Arc::new(SystemClock), io_clock)
-        .expect("sink build")
+    KafkaSink::new_on_clocks(
+        sink_config(extra),
+        KafkaStoreConfig::new(brokers),
+        Arc::new(SystemClock),
+        io_clock,
+    )
+    .expect("sink build")
 }
 
 /// A batch of `rows` one-byte payloads.

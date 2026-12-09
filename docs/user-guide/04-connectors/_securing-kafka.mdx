@@ -10,11 +10,12 @@ The bundled librdkafka is built **without TLS/SASL by default**, so connecting
 to a secured cluster needs the opt-in **`kafka-tls`** feature. The feature
 builds OpenSSL from vendored sources, which adds to the
 [toolchain requirements](../01-getting-started/01-installation.mdx#toolchain-requirements).
-Once enabled, every security property is set through the connector's raw
-`rdkafka:` passthrough, and the configuration is identical for every Kafka
-connector. A private CA can also go in the typed `tls.root_ca` key. The security
-keys are **not** on the denylist, except the four CA keys listed below, which
-are refused while `tls.root_ca` is set. Setting any security property or
+Once enabled, every security property is set in the `rdkafka:` map of the
+[`kafka` store](./sources/kafka/README.mdx#the-kafka-store) the section names,
+and the configuration is identical for every Kafka connector. A private CA can
+also go in the store's typed `tls.root_ca` key. A component's own `rdkafka:`
+refuses security properties. The store's map takes them, except the four CA
+keys listed below while `tls.root_ca` is set. Setting any security property or
 `tls.root_ca` **without** the feature fails fast at config load with an
 actionable message rather than an obscure runtime error. Every `rdkafka:` value
 renders `<redacted>` in the config's `Debug` output; the keys stay visible.
@@ -31,27 +32,32 @@ minimum for a cluster that terminates TLS but authenticates clients by SASL (or
 not at all):
 
 ```yaml
-rdkafka:
-  security.protocol: ssl
-tls:
-  root_ca: /etc/kafka/ca.pem   # omit to use the system trust store alone
+stores:
+  cluster:
+    kafka:
+      brokers: kafka-1:9093
+      rdkafka:
+        security.protocol: ssl
+      tls:
+        root_ca: /etc/kafka/ca.pem   # omit to use the system trust store alone
 ```
 
 `tls.root_ca` names a PEM file of CA certificates the connector trusts in
 addition to the system roots, as the S3, SQS and ClickHouse connectors do. It
-needs `security.protocol` set to `ssl` or `sasl_ssl`, and a section that sets
-it with any other protocol, or none, is refused at load. The connector reads
-the system roots and the file when the source opens, and when the sink, the
-feed and the feed publisher are built or connect. It passes both to librdkafka
+needs `security.protocol` set to `ssl` or `sasl_ssl` in the store's `rdkafka:`,
+and a store that sets it with any other protocol, or none, is refused at load.
+The connector reads the system roots and the file when the source opens, and
+when the sink, the feed and the feed publisher are built or connect. It passes both to librdkafka
 as `ssl.ca.pem`. A file it cannot read, or one that holds no certificate,
-fails that step with an error at `tls.root_ca`.
+fails that step with an error at the store's key, such as
+`stores.cluster.kafka.tls.root_ca`.
 
-With `tls.root_ca` set, the system roots come from the store the other
-connectors read, where `SSL_CERT_FILE` and `SSL_CERT_DIR` replace the
+With `tls.root_ca` set, the system roots come from the system trust store the
+other connectors read, where `SSL_CERT_FILE` and `SSL_CERT_DIR` replace the
 platform's. Without it, librdkafka finds the system roots through OpenSSL as
 described below, so the two sets can differ.
 
-While `tls.root_ca` is set, `rdkafka:` may not hold `ssl.ca.location`,
+While `tls.root_ca` is set, the store's `rdkafka:` may not hold `ssl.ca.location`,
 `ssl.ca.pem`, `ssl.ca.certificate.stores` or
 `enable.ssl.certificate.verification`. To trust a CA in a hashed certificate
 directory, leave `tls.root_ca` unset and name the directory in
@@ -85,13 +91,17 @@ Add the client certificate and its private key; the broker authenticates the
 pipeline by certificate instead of (or alongside) SASL:
 
 ```yaml
-rdkafka:
-  security.protocol: ssl
-  ssl.certificate.location: /etc/kafka/client.pem
-  ssl.key.location: /etc/kafka/client.key
-  ssl.key.password: "${KAFKA_KEY_PASSWORD}"   # only if the key is encrypted
-tls:
-  root_ca: /etc/kafka/ca.pem
+stores:
+  cluster:
+    kafka:
+      brokers: kafka-1:9093
+      rdkafka:
+        security.protocol: ssl
+        ssl.certificate.location: /etc/kafka/client.pem
+        ssl.key.location: /etc/kafka/client.key
+        ssl.key.password: "${KAFKA_KEY_PASSWORD}"   # only if the key is encrypted
+      tls:
+        root_ca: /etc/kafka/ca.pem
 ```
 
 A PKCS#12 keystore works too (`ssl.keystore.location` + `ssl.keystore.password`)
@@ -103,24 +113,30 @@ Username/password authentication carried inside the TLS tunnel. Use `sasl_ssl`
 and never `sasl_plaintext`, which sends credentials in the clear:
 
 ```yaml
-rdkafka:
-  security.protocol: sasl_ssl
-  sasl.mechanism: SCRAM-SHA-256          # or SCRAM-SHA-512, or PLAIN
-  sasl.username: "${KAFKA_USER}"
-  sasl.password: "${KAFKA_PASSWORD}"
-tls:
-  root_ca: /etc/kafka/ca.pem             # for the TLS side of sasl_ssl
+stores:
+  cluster:
+    kafka:
+      brokers: kafka-1:9093
+      rdkafka:
+        security.protocol: sasl_ssl
+        sasl.mechanism: SCRAM-SHA-256          # or SCRAM-SHA-512, or PLAIN
+        sasl.username: "${KAFKA_USER}"
+        sasl.password: "${KAFKA_PASSWORD}"
+      tls:
+        root_ca: /etc/kafka/ca.pem             # for the TLS side of sasl_ssl
 ```
 
-A non-empty `sasl.password` with `security.protocol: sasl_plaintext`, the
-protocol in any letter case, loads, and logs one warning when the client is
-built. The source logs it from
+A store with a non-empty `sasl.password` and
+`security.protocol: sasl_plaintext`, the protocol in any letter case, loads. Each component that
+reads the store logs one warning when its client is built: the source from
 `open`, and the sink, the feed and the feed publisher when they are built or
-connect:
+connect. The warning names the store's position:
 
 ```text
-source.kafka.rdkafka."sasl.password": rdkafka."security.protocol" is sasl_plaintext; the credential is sent without TLS
+stores.cluster.kafka.rdkafka."sasl.password": rdkafka."security.protocol" is sasl_plaintext; the credential is sent without TLS
 ```
+
+For a store built in code, the line starts `kafka.rdkafka."sasl.password"`.
 
 Set `sasl.mechanism`: it defaults to `GSSAPI` (Kerberos), which the feature does
 not compile in. A client configured with `GSSAPI` fails at startup with

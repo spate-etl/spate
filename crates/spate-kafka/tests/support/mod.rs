@@ -19,7 +19,7 @@ use spate_core::record::{PartitionId, RawPayload};
 use spate_core::source::{
     DrainBarrier, LaneId, Source, SourceCtx, SourceEvent, SourceLane, SourceMetricsCtx,
 };
-use spate_kafka::{KafkaSource, KafkaSourceConfig};
+use spate_kafka::{KafkaSource, KafkaSourceConfig, KafkaStoreConfig};
 use spate_test::HANG;
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -716,22 +716,24 @@ pub(crate) struct Watched {
 }
 
 impl Watched {
-    /// Open `cfg` with its statistics on and begin an epoch on its first
-    /// assignment.
-    pub(crate) fn open(cfg: KafkaSourceConfig) -> Watched {
-        Watched::open_on(cfg, None)
+    /// Open `cfg` on `brokers` with its statistics on and begin an epoch on its
+    /// first assignment.
+    pub(crate) fn open(cfg: KafkaSourceConfig, brokers: &str) -> Watched {
+        Watched::open_on(cfg, brokers, None)
     }
 
     /// [`Watched::open`] with the source reading `clock` when one is given.
     pub(crate) fn open_on(
         mut cfg: KafkaSourceConfig,
+        brokers: &str,
         clock: Option<spate_core::clock::SharedClock>,
     ) -> Watched {
         cfg.statistics_interval = Duration::from_millis(100);
         let pipeline = spate_test::unique_name("markers");
         let (recorder, handle, meter) = recorded_meter(pipeline.clone());
         let mut cp = Checkpointer::new();
-        let mut source = KafkaSource::new(cfg).expect("the config validates");
+        let mut source =
+            KafkaSource::new(cfg, KafkaStoreConfig::new(brokers)).expect("the config validates");
         if let Some(clock) = clock {
             source = source.with_clock(clock);
         }

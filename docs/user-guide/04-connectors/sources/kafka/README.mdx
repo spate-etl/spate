@@ -33,12 +33,19 @@ features.
 
 The `source: { kafka: ... }` section deserializes into `KafkaSourceConfig`
 ([`spate-kafka/src/config.rs`](repo:crates/spate-kafka/src/config.rs));
-unknown fields are rejected with the offending key.
+unknown fields are rejected with the offending key. The brokers, the TLS and
+SASL settings and the trust roots come from the
+[`kafka` store](#the-kafka-store) the section names with `store:` beside
+`kafka:`.
 
 ```yaml
+stores:
+  cluster:
+    kafka:
+      brokers: ${KAFKA_BROKERS:-localhost:9092}
 source:
+  store: cluster
   kafka:
-    brokers: ${KAFKA_BROKERS:-localhost:9092}
     topic: orders
     group_id: orders-etl
     commit_interval: 5s
@@ -49,32 +56,137 @@ source:
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `brokers` | string | `required` | Comma-separated bootstrap servers. |
 | `topic` | string | `required` | The topic to consume. **One topic per pipeline**: the framework's `PartitionId` is the Kafka partition number, unique only within a topic. A name with a leading `^` is a subscription pattern, and is refused. |
 | `group_id` | string | `required` | Consumer group id. |
 | `consumers` | int | `1` | Consumers this process runs, at least 1. Each is a separate member of `group_id` that owns its own share of the partitions. Raise it when one client's fetch path bounds the source; see [More consumers in one process](./performance-tuning.mdx#more-consumers-in-one-process). Static membership (`group.instance.id`) requires `1`. |
 | `commit_interval` | duration | `5s` | How often stored offsets are auto-committed (maps to librdkafka `auto.commit.interval.ms`). A value under `1ms` or above `24h` is refused. |
 | `startup_timeout` | duration | `30s` | How long to wait for the first partition assignment before the source reports a fatal startup error (fail fast on unreachable brokers or a wrong topic). The error names the last consumer error, such as a refused connection, and how long ago it arrived. `0s` disables it, and the source waits for as long as the group takes. |
 | `assignment_timeout` | duration | `5m` | How long the source may hold no partitions, after having held some, before it reports a fatal error. The window covers all of the source's consumers together, so a consumer the group assigns nothing keeps running while another holds partitions. The deadline counts from the moment ownership is released, and any accepted assignment clears it, an empty one included, so a member the group assigns nothing keeps running. An empty assignment accepted beside an offer the source discarded clears neither deadline. The error names the last consumer error and how long ago it arrived. `0s` disables it. |
-| `misplaced_partition_timeout` | duration | `60s` | How long an owned partition may be fetched from a broker other than its leader before the source reports a fatal error. The error names the partition and both brokers. It also waits for three statistics snapshots in a row that show the partition off its leader. The check reads statistics, so `statistics_interval: 0s` turns it off, and it is off when the `rdkafka` map sets a non-empty `client.rack`. `0s` disables it. See [A partition left off its leader](#a-partition-left-off-its-leader). |
+| `misplaced_partition_timeout` | duration | `60s` | How long an owned partition may be fetched from a broker other than its leader before the source reports a fatal error. The error names the partition and both brokers. It also waits for three statistics snapshots in a row that show the partition off its leader. The check reads statistics, so `statistics_interval: 0s` turns it off, and it is off when either `rdkafka` map sets a non-empty `client.rack`. `0s` disables it. See [A partition left off its leader](#a-partition-left-off-its-leader). |
 | `statistics_interval` | duration | `5s` | librdkafka statistics emission interval, feeding the lag metrics and the `spate_kafka_source_*` families (broker health, latency, queue saturation, group stability). `0s` disables statistics and those families with it — **including `spate_source_lag_records`**, and turns off `misplaced_partition_timeout`, which has no other source: the series then does not exist at all (the source logs a warning at startup). Consumer lag is a golden signal, and disabling statistics gives it up. A non-zero value under `1ms` or above `24h` is refused. |
 | `headers` | bool | `false` | Whether each payload reports its message's headers. Off, a payload reports its topic alone and no header block is read. See [Headers and topic](#headers-and-topic). |
-| `rdkafka` | string map | `{}` | Raw librdkafka properties, applied verbatim after validation except for an `auto.offset.reset` of `latest` — see below. |
-| `tls.root_ca` | path | unset | A PEM file of CA certificates trusted in addition to the system roots. Needs the `kafka-tls` feature and `security.protocol` set to `ssl` or `sasl_ssl`. See [Security](#security-tls-mtls-sasl). |
+| `rdkafka` | string map | `{}` | Raw librdkafka properties for the source's consumers, applied after the store's `rdkafka` and verbatim after validation, except for an `auto.offset.reset` of `latest` — see below. |
+
+## The `kafka` store
+
+The Kafka source, the [Kafka sink](../../sinks/kafka/README.mdx) and the
+[Kafka feed](../../feeds/kafka/README.mdx) read their connection from the
+`kafka` store their section names: an entry under the pipeline's top-level
+[`stores:` section](../../../07-reference/configuration.mdx#stores), named with
+`store:` beside the `kafka:` key. Several sections can name one store, so a
+source and a sink on one cluster share its brokers, credentials and trust
+roots.
+
+Every Kafka section names a store. A section that names none, or names a store
+of another kind, fails at load with an error at the section's `store` key, such
+as `source.store`.
+
+The store's body deserializes into `KafkaStoreConfig`
+([`spate-kafka/src/store.rs`](repo:crates/spate-kafka/src/store.rs)); unknown
+fields are rejected with the offending key.
+
+```yaml
+stores:
+  cluster:
+    kafka:
+      brokers: kafka-1:9093,kafka-2:9093
+      rdkafka:
+        security.protocol: sasl_ssl
+        sasl.mechanism: SCRAM-SHA-256
+        sasl.username: "${KAFKA_USER}"
+        sasl.password: "${KAFKA_PASSWORD}"
+      tls:
+        root_ca: /etc/kafka/ca.pem
+source:
+  store: cluster
+  kafka:
+    topic: orders
+    group_id: orders-etl
+```
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `brokers` | string | `required` | Comma-separated bootstrap servers, for every client of every section that names the store. |
+| `rdkafka` | string map | `{}` | Raw librdkafka properties that every client of the store sets, applied before the component's own `rdkafka`. Connection properties go in this map alone. See [The `rdkafka` passthrough](#the-rdkafka-passthrough-and-the-denylist). |
+| `tls.root_ca` | path | `none` | A PEM file of CA certificates trusted in addition to the system roots. Needs the `kafka-tls` feature and `security.protocol` set to `ssl` or `sasl_ssl` in this store's `rdkafka`. See [Security](#security-tls-mtls-sasl). |
+
+Each of these fails at load, with an error that starts at the store's
+position, such as `stores.cluster.kafka`:
+
+- an empty `brokers`;
+- `bootstrap.servers`, `allow.auto.create.topics` or `statistics.interval.ms`
+  in `rdkafka`, under any name librdkafka reads as the same property;
+- a property in `rdkafka` that a component reading the store owns, such as
+  the source's `group.id` or the sink's `acks`;
+- `ssl.ca.location`, `ssl.ca.pem`, `ssl.ca.certificate.stores` or
+  `enable.ssl.certificate.verification` in `rdkafka` while `tls.root_ca` is
+  set;
+- `tls.root_ca` without `security.protocol` set to `ssl` or `sasl_ssl`;
+- a request for TLS or SASL in `rdkafka`, or a `tls.root_ca`, in a build
+  without the `kafka-tls` feature.
+
+A refused property names the key and the reason:
+
+```text
+stores.cluster.kafka: rdkafka."group.id" cannot be overridden: owned by the typed `group_id` field
+```
+
+Some properties apply to one client role only. A producer property such as
+`linger.ms`, set in a store that a source also names, reaches the source's
+consumers, which ignore it. Each such client logs a warning under the
+`librdkafka` target once, on its first poll. The warning names the property
+under the name librdkafka writes, so an alias appears under its target, such
+as `queue.buffering.max.ms` for `linger.ms`:
+
+```text
+Configuration property queue.buffering.max.ms is a producer property and will be ignored by this consumer instance
+```
+
+A property in a component's own `rdkafka` reaches only that component's
+clients.
+
+In code, `KafkaSource::new`, `KafkaSink::new`, `KafkaFeed::connect` and
+`KafkaFeedPublisher::connect` take the store as a `KafkaStoreConfig` from
+`spate::kafka`, and refuse what loading refuses. Their store errors name the
+keys under `kafka`, such as `kafka.brokers`, since a store built in code has no
+name.
 
 ## The `rdkafka` passthrough and the denylist
 
-The passthrough exists to reach anything librdkafka exposes
-(security, fetch sizing, and the prefetch depth `queued.min.messages` /
-`queued.max.messages.kbytes`, which the framework leaves at librdkafka's
-defaults; see [performance tuning](./performance-tuning.mdx#prefetch))
-without waiting for a typed field. But
-properties the framework owns for correctness are **rejected at load time
-with an explanation**, under their own name and under `topic.<name>`, because
-overriding them silently breaks the delivery guarantees or the threading
-model. librdkafka reads `topic.<name>` as `<name>` when `<name>` is a
-topic-level property. Every name librdkafka accepts for the same setting is
-denied, because passthrough and framework values apply in unspecified order.
+The passthrough exists to reach anything librdkafka exposes (fetch sizing, and
+the prefetch depth `queued.min.messages` / `queued.max.messages.kbytes`, which
+the framework leaves at librdkafka's defaults; see
+[performance tuning](./performance-tuning.mdx#prefetch)) without waiting for a
+typed field. It is two maps: the `rdkafka` of the
+[`kafka` store](#the-kafka-store), which every section naming the store
+shares, and the source's own `rdkafka`, which only its consumers read. The
+store's map is applied first, then the source's.
+
+Connection properties go in the store's map: `security.protocol`, `ssl.*`,
+`sasl.*`, `enable.ssl.*`, `enable.sasl.*`, `https.ca.*` and
+`enable_sasl_queue`. The source's own map refuses each of them, also under a
+`topic.` prefix:
+
+```text
+source.kafka.rdkafka."security.protocol": is a connection property, which a Kafka component reads only from its store's `rdkafka`
+```
+
+Any other property can go in either map. A property set in both maps fails at
+load, at the source's key, including when the two maps spell it with two names
+librdkafka reads as one property:
+
+```text
+source.kafka.rdkafka."fetch.min.bytes": sets the same property as `stores.cluster.kafka.rdkafka."fetch.min.bytes"`; set it in one place
+```
+
+Properties the framework owns for correctness are **rejected at load time with
+an explanation** in either map, under their own name and under
+`topic.<name>`, because overriding them silently breaks the delivery
+guarantees or the threading model. A refusal in the store's map starts at the
+store's position, such as `stores.cluster.kafka`. librdkafka reads
+`topic.<name>` as `<name>` when `<name>` is a topic-level property. Every name
+librdkafka accepts for the same setting is denied, because passthrough and
+framework values apply in unspecified order.
 
 | Denied property | Why |
 |---|---|
@@ -83,24 +195,25 @@ denied, because passthrough and framework values apply in unspecified order.
 | `auto.commit.enable` | librdkafka's legacy topic-level auto-commit property, which the consumer does not read; the framework commits through `enable.auto.commit`. |
 | `auto.commit.interval.ms` | Owned by the typed `commit_interval` field. |
 | `enable.partition.eof` | EOF events would pollute the partition queues the pipeline polls. |
-| `bootstrap.servers`, `metadata.broker.list` | One librdkafka property, owned by the typed `brokers` field. |
+| `bootstrap.servers`, `metadata.broker.list` | One librdkafka property, owned by the store's typed `brokers` field. |
 | `allow.auto.create.topics` | Forced off: a metadata read of a missing topic fails, and never creates the topic with the broker's defaults. |
 | `group.id` | Owned by the typed `group_id` field. |
 | `statistics.interval.ms` | Owned by the typed `statistics_interval` field. |
 | `group.protocol` | Only the classic consumer protocol is supported; eager assignment is a framework invariant. |
-| `ssl.ca.location`, `ssl.ca.pem`, `ssl.ca.certificate.stores`, `enable.ssl.certificate.verification` | Refused only while `tls.root_ca` is set, which then sets the CA. |
+| `ssl.ca.location`, `ssl.ca.pem`, `ssl.ca.certificate.stores`, `enable.ssl.certificate.verification` | Refused in the store's map only while the store's `tls.root_ca` is set, which then sets the CA. The source's own map refuses them as connection properties. |
 
 The source also sets a few properties to values other than librdkafka's
 defaults. The passthrough may still set each of them, and its value wins, except
 that the source passes an `auto.offset.reset` of `latest` to librdkafka as
-`earliest`, and that `ssl.ca.location` is refused while `tls.root_ca` is set.
+`earliest`, and that `ssl.ca.location` is refused while the store's `tls.root_ca`
+is set.
 
 | Property | Source default | librdkafka default | Why |
 |---|---|---|---|
 | `fetch.queue.backoff.ms` | `10` | `1000` | Each partition has its own queue, so a partition that fills it is fetched again promptly once a pipeline thread drains it. See [the refill backoff](./performance-tuning.mdx#refill-backoff). |
 | `client.id` | `spate-source-consumer`, with `-k` appended above one consumer | `rdkafka` | Broker logs and quotas name the client. See [Client identity](#client-identity). |
 | `auto.offset.reset` | `earliest` when the policy is `latest` or unset | `latest` | The source settles each start under `latest` itself, so librdkafka's policy only moves a fetch position the log no longer holds. A partition with no commit still starts at its end. See [How offsets are committed](#how-offsets-are-committed). |
-| `ssl.ca.location` | `probe`, on builds with vendored OpenSSL when none of `tls.root_ca`, `ssl.ca.location` and `ssl.ca.pem` is set and neither `SSL_CERT_FILE` nor `SSL_CERT_DIR` is in the environment | unset | See [Security](#security-tls-mtls-sasl). |
+| `ssl.ca.location` | `probe`, on builds with vendored OpenSSL when the store sets no `tls.root_ca`, neither map sets `ssl.ca.location` or `ssl.ca.pem`, and neither `SSL_CERT_FILE` nor `SSL_CERT_DIR` is in the environment | unset | See [Security](#security-tls-mtls-sasl). |
 
 `partition.assignment.strategy` is additionally validated, and any
 `cooperative` strategy is rejected, because the framework relies on eager
@@ -475,7 +588,7 @@ source reports a fatal error that names the partition and both brokers. The run
 ends, and a restart resumes the partition from its committed offset.
 
 The check needs statistics, so `statistics_interval: 0s` turns it off. It is
-also off when the `rdkafka` map sets a non-empty `client.rack`, because a broker
+also off when either `rdkafka` map sets a non-empty `client.rack`, because a broker
 may then send the client's fetches to a follower on purpose. If a broker sends
 fetches to a follower without `client.rack`, set
 `misplaced_partition_timeout: 0s`.

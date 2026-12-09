@@ -40,7 +40,6 @@ use spate::NO_EVENT_TIME_MS;
 use spate::feed::{Feed, Unit};
 use spate::json::JsonLinesFramer;
 use spate::kafka::KafkaFeed;
-use spate::kafka::KafkaFeedConfig;
 use spate::object_store::{DescriptorObject, SplitDescriptor};
 use spate::prelude::*;
 use spate::s3::S3Source;
@@ -52,13 +51,18 @@ use std::time::{Duration, Instant};
 const OBJECTS: usize = 12;
 const RECORDS_PER_OBJECT: usize = 20;
 
-/// The `feed:` section, kept out of `format!` so the page that transcludes it
-/// shows the text a pipeline file holds.
+/// The `kafka` store and the `feed:` section that names it, kept out of
+/// `format!` so the page that transcludes them shows the text a pipeline file
+/// holds.
 const FEED: &str = r#"
 # ANCHOR: feed
+stores:
+  cluster:
+    kafka:
+      brokers: "${KAFKA_BROKERS:-localhost:9092}"
 feed:
+  store: cluster
   kafka:
-    brokers: "${KAFKA_BROKERS:-localhost:9092}"
     group_id: s3-kafka-demo
     topic: s3-kafka-demo
     retry_topic: s3-kafka-demo-retry
@@ -155,10 +159,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .clone()
         .ok_or("the file names no feed")?;
     let feed = match section.backend().component_type() {
-        "kafka" => Arc::new(KafkaFeed::connect(
-            KafkaFeedConfig::from_section(&section)?,
-            &pipeline.io_handle(),
-        )?),
+        "kafka" => Arc::new(KafkaFeed::from_section(&section, &pipeline.io_handle())?),
         other => return Err(format!("this binary builds the `kafka` feed, not `{other}`").into()),
     };
     let pipeline = pipeline.with_feed(Arc::clone(&feed) as Arc<dyn Feed>);

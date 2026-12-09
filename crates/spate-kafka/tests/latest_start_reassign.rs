@@ -111,9 +111,9 @@ mod retried_reassign {
                 5000 as std::ffi::c_int,
             );
         }
-        let mut cfg = config(&brokers, TOPIC, &group, "latest");
+        let mut cfg = config(TOPIC, &group, "latest");
         cfg.consumers = 2;
-        let run = Run::start(cfg);
+        let run = Run::start(cfg, &brokers);
 
         // The first consumer's start commit shows it was accepted alone. The next
         // lookup is the reassign's, once the second consumer's offer arrives.
@@ -189,9 +189,9 @@ mod late_offers {
             cluster.request_errors(RDKafkaApiKey::OffsetFetch, offset_fetch);
         }
         let brokers = cluster.bootstrap_servers();
-        let mut cfg = latest::config(&brokers, TOPIC, group, "latest");
+        let mut cfg = latest::config(TOPIC, group, "latest");
         cfg.consumers = 2;
-        let run = Run::start(cfg);
+        let run = Run::start(cfg, &brokers);
         let mut next = 1_000;
         let mut tick = 0;
         wait_until(HANG, "every partition to reach the sink", || {

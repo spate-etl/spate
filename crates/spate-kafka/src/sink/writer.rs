@@ -659,11 +659,14 @@ mod tests {
         async fn a_rejected_handshake_fails_the_batch() {
             for alert in [40, 48, 70, 116] {
                 let brokers = spate_test::tls_alert_server(b"", alert).to_string();
-                let mut cfg = KafkaSinkConfig::new(brokers, "t");
+                let mut cfg = KafkaSinkConfig::new("t");
                 cfg.delivery_timeout = Duration::from_secs(1);
                 cfg.statistics_interval = Duration::ZERO;
-                cfg.rdkafka.insert("security.protocol".into(), "ssl".into());
-                let sink = KafkaSink::new(cfg).expect("sink");
+                let mut store = crate::KafkaStoreConfig::new(brokers);
+                store
+                    .rdkafka
+                    .insert("security.protocol".into(), "ssl".into());
+                let sink = KafkaSink::new(cfg, store).expect("sink");
 
                 let err = sink
                     .writer
@@ -696,24 +699,41 @@ mod tests {
         }
     }
 
-    /// A sink sending a SASL password over `sasl_plaintext` logs one warning
-    /// naming its `sasl.password` key when it is built.
+    /// A store for `brokers` that logs in with SASL `PLAIN` as `u` with
+    /// `password`, over `protocol`.
+    #[cfg(feature = "tls")]
+    fn sasl_store(brokers: &str, protocol: &str, password: &str) -> crate::KafkaStoreConfig {
+        let mut store = crate::KafkaStoreConfig::new(brokers);
+        for (key, value) in [
+            ("security.protocol", protocol),
+            ("sasl.mechanism", "PLAIN"),
+            ("sasl.username", "u"),
+            ("sasl.password", password),
+        ] {
+            store.rdkafka.insert(key.into(), value.into());
+        }
+        store
+    }
+
+    /// A sink whose store sends a SASL password over `sasl_plaintext` logs
+    /// one warning naming the store's `sasl.password` key when it is built.
     #[cfg(feature = "tls")]
     #[test]
     fn a_sasl_plaintext_sink_logs_one_cleartext_warning() {
-        let body = format!(
-            "  brokers: {}\n  topic: orders\n  rdkafka:\n    security.protocol: \
-             SASL_PLAINTEXT\n    sasl.mechanism: PLAIN\n    sasl.username: u\n    \
-             sasl.password: hunter2\n",
+        let cfg = spate_core::config::PipelineConfig::from_str(&format!(
+            "pipeline: {{ name: demo }}\nsource: {{ memory: {{}} }}\n\
+             stores:\n  cluster:\n    kafka:\n      brokers: \"{}\"\n      rdkafka:\n        \
+             security.protocol: SASL_PLAINTEXT\n        sasl.mechanism: PLAIN\n        \
+             sasl.username: u\n        sasl.password: hunter2\n\
+             sink:\n  store: cluster\n  kafka:\n    topic: orders\n",
             crate::testutil::refused_broker()
-        );
-        let cfg: crate::sink::KafkaSinkConfig = spate_test::component_config("kafka", &body)
-            .deserialize_into()
-            .expect("config");
+        ))
+        .expect("loads");
+        let section = cfg.sink_config("default").expect("declared");
         let lines = spate_test::capture_logs(tracing::Level::INFO, || {
-            let _sink = crate::sink::KafkaSink::new(cfg).expect("sink");
+            let _sink = crate::sink::KafkaSink::from_component_config(section).expect("sink");
         });
-        crate::testutil::assert_one_cleartext_warning(&lines, "sink.kafka");
+        crate::testutil::assert_one_cleartext_warning(&lines, "stores.cluster.kafka");
     }
 
     /// A sink over `sasl_plaintext` with an empty `sasl.password` sends no
@@ -721,17 +741,9 @@ mod tests {
     #[cfg(feature = "tls")]
     #[test]
     fn an_empty_sasl_password_logs_no_cleartext_warning() {
-        let body = format!(
-            "  brokers: {}\n  topic: orders\n  rdkafka:\n    security.protocol: \
-             sasl_plaintext\n    sasl.mechanism: PLAIN\n    sasl.username: u\n    \
-             sasl.password: \"\"\n",
-            crate::testutil::refused_broker()
-        );
-        let cfg: crate::sink::KafkaSinkConfig = spate_test::component_config("kafka", &body)
-            .deserialize_into()
-            .expect("config");
+        let store = sasl_store(&crate::testutil::refused_broker(), "sasl_plaintext", "");
         let lines = spate_test::capture_logs(tracing::Level::INFO, || {
-            let _ = crate::sink::KafkaSink::new(cfg);
+            let _ = crate::sink::KafkaSink::new(crate::sink::KafkaSinkConfig::new("orders"), store);
         });
         assert!(
             !lines
@@ -746,18 +758,11 @@ mod tests {
     #[cfg(feature = "tls")]
     #[test]
     fn new_on_clocks_ages_a_rejection_on_the_given_clock() {
-        let brokers = crate::testutil::refuses_sasl_login();
-        let body = format!(
-            "  brokers: {brokers}\n  topic: orders\n  rdkafka:\n    security.protocol: \
-             sasl_plaintext\n    sasl.mechanism: PLAIN\n    sasl.username: u\n    \
-             sasl.password: wrong\n"
-        );
-        let cfg: crate::sink::KafkaSinkConfig = spate_test::component_config("kafka", &body)
-            .deserialize_into()
-            .expect("config");
+        let brokers = crate::testutil::refuses_sasl_login().to_string();
         let clock = spate_core::clock::TestClock::frozen();
         let sink = crate::sink::KafkaSink::new_on_clocks(
-            cfg,
+            crate::sink::KafkaSinkConfig::new("orders"),
+            sasl_store(&brokers, "sasl_plaintext", "wrong"),
             Arc::clone(&clock) as _,
             Arc::new(IoSystemClock),
         )

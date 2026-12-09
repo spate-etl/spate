@@ -21,9 +21,14 @@ admin:
 metrics:
   exporter: prometheus
 
+stores:
+  cluster:
+    kafka:
+      brokers: ${KAFKA_BROKERS:-localhost:9092}
+
 source:
+  store: cluster
   kafka:
-    brokers: ${KAFKA_BROKERS:-localhost:9092}
     topic: ${KAFKA_TOPIC:-storefront-events}
     group_id: ${KAFKA_GROUP:-storefront-split-etl}
     commit_interval: 5s

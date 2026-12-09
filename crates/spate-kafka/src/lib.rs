@@ -19,14 +19,19 @@
 //! headers when [`KafkaSourceConfig::headers`] is set.
 //!
 //! Configuration is read from the pipeline's opaque `source: { kafka: ... }`
-//! section; see [`KafkaSourceConfig`] for the schema and the raw
-//! `rdkafka:` passthrough (framework-owned properties are validated and
+//! section and the `kafka` store it names with `store:`; see
+//! [`KafkaSourceConfig`] and [`KafkaStoreConfig`] for the schema and the raw
+//! `rdkafka:` passthroughs (framework-owned properties are validated and
 //! rejected with explanations).
 //!
 //! ```yaml
+//! stores:
+//!   cluster:
+//!     kafka:
+//!       brokers: ${KAFKA_BROKERS:-localhost:9092}
 //! source:
+//!   store: cluster
 //!   kafka:
-//!     brokers: ${KAFKA_BROKERS:-localhost:9092}
 //!     topic: orders
 //!     group_id: orders-etl
 //!     commit_interval: 5s
@@ -137,7 +142,7 @@ mod tests {
     fn an_empty_topic_is_refused_at_its_path_in_every_section() {
         use spate_core::config::{FeedSection, PipelineConfig};
 
-        let sink = "{ kafka: { brokers: \"localhost:9092\", topic: \"\" } }";
+        let sink = "{ store: cluster, kafka: { topic: \"\" } }";
         for (sinks, name, want) in [
             (
                 format!("sinks:\n  eu: {sink}\n"),
@@ -146,7 +151,11 @@ mod tests {
             ),
             (format!("sink: {sink}\n"), "default", "sink.kafka.topic"),
         ] {
-            let yaml = format!("pipeline: {{ name: demo }}\nsource: {{ memory: {{}} }}\n{sinks}");
+            let yaml = format!(
+                "pipeline: {{ name: demo }}\n\
+                 stores: {{ cluster: {{ kafka: {{ brokers: \"localhost:9092\" }} }} }}\n\
+                 source: {{ memory: {{}} }}\n{sinks}"
+            );
             let cfg = PipelineConfig::from_str(&yaml).expect("loads");
             let section = cfg.sink_config(name).expect("declared");
             let err = crate::KafkaSink::from_component_config(section)
@@ -155,17 +164,14 @@ mod tests {
             assert_eq!(err.to_string(), format!("{want}: must not be empty"));
         }
 
-        let source = spate_test::component_config(
-            "kafka",
-            "  brokers: localhost:9092\n  topic: \"\"\n  group_id: g\n",
-        );
+        let source = spate_test::component_config("kafka", "  topic: \"\"\n  group_id: g\n");
         let err = crate::KafkaSourceConfig::from_component_config(&source)
             .map(drop)
             .expect_err("empty topic");
         assert_eq!(err.to_string(), "source.kafka.topic: must not be empty");
 
         let feed: FeedSection = serde_yaml::from_str(
-            "kafka:\n  brokers: localhost:9092\n  group_id: g\n  topic: \"\"\n  \
+            "kafka:\n  group_id: g\n  topic: \"\"\n  \
              retry_topic: r\n  dead_letter_topic: d\n  attempt_topic: a\n",
         )
         .expect("yaml");

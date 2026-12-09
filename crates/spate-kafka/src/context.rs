@@ -180,8 +180,8 @@ impl ConsumerHooks for SourceHooks {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::KafkaSourceConfig;
     use crate::config::Consumer as Role;
+    use crate::{KafkaSourceConfig, KafkaStoreConfig};
     use rdkafka::client::ClientContext;
     use rdkafka::consumer::ConsumerContext;
 
@@ -193,8 +193,9 @@ mod tests {
 
     /// [`consumer`] as the source's consumer `instance`.
     fn consumer_numbered(instance: Option<usize>) -> BaseConsumer<SourceContext> {
-        let cfg = KafkaSourceConfig::new("127.0.0.1:1", "orders", "ctx-test");
-        cfg.base(false)
+        let cfg = KafkaSourceConfig::new("orders", "ctx-test");
+        let store = KafkaStoreConfig::new("127.0.0.1:1");
+        cfg.base(&store, false)
             .create(&Role(&cfg, instance), SourceHooks::default())
             .expect("consumer")
     }

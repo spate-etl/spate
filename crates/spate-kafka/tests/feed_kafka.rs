@@ -274,7 +274,7 @@ fn compacted_attempts(work: &str) -> (String, Vec<(&'static str, &'static str)>)
 /// attempt topics, on a runtime like the pipeline's.
 fn connect_on(brokers: &str, work: &str) -> Result<KafkaFeed, ConnectError> {
     let section: spate_core::config::FeedSection = serde_yaml::from_str(&format!(
-        "kafka:\n  brokers: \"{brokers}\"\n  group_id: {group}\n  topic: {work}\n  \
+        "kafka:\n  group_id: {group}\n  topic: {work}\n  \
          retry_topic: {retry}\n  dead_letter_topic: {dead}\n  attempt_topic: {attempts}\n  \
          statistics_interval: 0s\n",
         group = spate_test::unique_name("checked"),
@@ -290,6 +290,7 @@ fn connect_on(brokers: &str, work: &str) -> Result<KafkaFeed, ConnectError> {
         .unwrap();
     KafkaFeed::connect(
         spate_kafka::KafkaFeedConfig::from_section(&section).unwrap(),
+        spate_kafka::KafkaStoreConfig::new(brokers),
         io.handle(),
     )
 }
@@ -591,7 +592,7 @@ fn the_publisher_runs_the_configuration_checks_at_connect() {
         .unwrap();
     let connect = |work: &str| {
         let section: spate_core::config::FeedSection = serde_yaml::from_str(&format!(
-            "kafka:\n  brokers: \"{brokers}\"\n  group_id: {group}\n  topic: {work}\n  \
+            "kafka:\n  group_id: {group}\n  topic: {work}\n  \
              retry_topic: {work}-retry\n  dead_letter_topic: {work}-dead\n  \
              attempt_topic: {work}-attempts\n  statistics_interval: 0s\n",
             group = spate_test::unique_name("publisher"),
@@ -599,6 +600,7 @@ fn the_publisher_runs_the_configuration_checks_at_connect() {
         .unwrap();
         KafkaFeedPublisher::connect(
             spate_kafka::KafkaFeedConfig::from_section(&section).unwrap(),
+            spate_kafka::KafkaStoreConfig::new(&brokers),
             io.handle(),
         )
     };

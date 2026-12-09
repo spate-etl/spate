@@ -49,7 +49,7 @@
 
 use spate::deser::BytesPassthrough;
 use spate::kafka::KafkaBytesEncoder;
-use spate::kafka::{self, KafkaSource, KafkaSourceConfig};
+use spate::kafka::{self, KafkaSource};
 use spate::prelude::*;
 use std::path::Path;
 
@@ -70,8 +70,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pipeline = Pipeline::from_path(Path::new(&config_path))?;
 
     // ── Source: Kafka ───────────────────────────────────────────────────
-    let source_cfg = KafkaSourceConfig::from_component_config(&pipeline.config().source)?;
-    let source = KafkaSource::new(source_cfg)?;
+    let source = KafkaSource::from_component_config(&pipeline.config().source)?;
 
     // ── Sinks: one Kafka producer per destination topic ─────────────────
     // Each `sinks:` entry is a full `kafka:` sink section (topic, tuning,

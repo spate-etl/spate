@@ -50,10 +50,8 @@ fn the_attempt_follower_leaves_the_feed_members_assignment_alone() {
     create_topics(&brokers);
 
     let group = spate_test::unique_name("membership");
-    let config =
-        spate_kafka::KafkaFeedConfig::from_section(&section(&feed_yaml(&brokers, &group, "", "")))
-            .unwrap();
-    let feed = KafkaFeed::connect(config, io.handle()).expect("connect");
+    let section = section(&feed_yaml(&brokers, &group, "", ""));
+    let feed = KafkaFeed::from_section(&section, io.handle()).expect("connect");
     let connected = Instant::now();
     let (waker, park) = wake_channel();
     feed.set_waker(waker);

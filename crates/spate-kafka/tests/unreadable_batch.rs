@@ -8,7 +8,7 @@ use spate_core::checkpoint::Checkpointer;
 use spate_core::error::ErrorClass;
 use spate_core::metrics::MetricRole;
 use spate_core::source::{Source, SourceCtx, SourceLane, SourceMetricsCtx};
-use spate_kafka::{KafkaSource, KafkaSourceConfig};
+use spate_kafka::{KafkaSource, KafkaSourceConfig, KafkaStoreConfig};
 use spate_test::HANG;
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -36,8 +36,8 @@ fn batch(magic: u8, base_offset: i64, last_delta: i32, count: i32, value: &[u8])
     .encode()
 }
 
-fn source_cfg(brokers: &str, group: &str) -> KafkaSourceConfig {
-    let mut cfg = KafkaSourceConfig::new(brokers, TOPIC, group);
+fn source_cfg(group: &str) -> KafkaSourceConfig {
+    let mut cfg = KafkaSourceConfig::new(TOPIC, group);
     cfg.startup_timeout = Duration::from_secs(30);
     cfg.statistics_interval = Duration::from_millis(100);
     cfg.rdkafka = BTreeMap::from([
@@ -97,7 +97,8 @@ fn an_unreadable_batch_behind_the_fetcher_fails_the_lane() {
     metrics::with_local_recorder(&recorder, || {
         let mut cp = Checkpointer::new();
         let mut source =
-            KafkaSource::new(source_cfg(&brokers, "unreadable")).expect("the config validates");
+            KafkaSource::new(source_cfg("unreadable"), KafkaStoreConfig::new(&brokers))
+                .expect("the config validates");
         let meter = runtime_meter(MetricRole::Source, "unreadable", "source");
         source.attach_metrics(SourceMetricsCtx::new(Some(meter)).with_partition_detail(true));
         source.open(SourceCtx::new(cp.handle())).expect("open");
@@ -159,8 +160,8 @@ fn an_unreadable_batch_at_the_tail_fails_the_next_poll() {
     let handle = recorder.handle();
     metrics::with_local_recorder(&recorder, || {
         let mut cp = Checkpointer::new();
-        let mut source =
-            KafkaSource::new(source_cfg(&brokers, "tail")).expect("the config validates");
+        let mut source = KafkaSource::new(source_cfg("tail"), KafkaStoreConfig::new(&brokers))
+            .expect("the config validates");
         let meter = runtime_meter(MetricRole::Source, "tail", "source");
         source.attach_metrics(SourceMetricsCtx::new(Some(meter)).with_partition_detail(true));
         source.open(SourceCtx::new(cp.handle())).expect("open");
@@ -198,8 +199,8 @@ fn an_unknown_codec_first_in_a_poll_names_the_codec() {
     assert_eq!(produce_batch(&brokers, TOPIC, 0, &unknown), 0);
 
     let mut cp = Checkpointer::new();
-    let mut source =
-        KafkaSource::new(source_cfg(&brokers, "unknown-codec")).expect("the config validates");
+    let mut source = KafkaSource::new(source_cfg("unknown-codec"), KafkaStoreConfig::new(&brokers))
+        .expect("the config validates");
     source.open(SourceCtx::new(cp.handle())).expect("open");
     let mut lanes = await_assignment(&mut source, HANG);
     cp.begin_epoch(&[lanes[0].partition()], 1);
@@ -252,8 +253,8 @@ fn a_record_at_the_top_of_the_offset_range_fails_the_lane() {
         let handle = recorder.handle();
         let _recorder = metrics::set_default_local_recorder(&recorder);
         let mut cp = Checkpointer::new();
-        let mut source =
-            KafkaSource::new(source_cfg(&brokers, name)).expect("the config validates");
+        let mut source = KafkaSource::new(source_cfg(name), KafkaStoreConfig::new(&brokers))
+            .expect("the config validates");
         source.attach_metrics(
             SourceMetricsCtx::new(Some(runtime_meter(MetricRole::Source, name, "source")))
                 .with_partition_detail(true),
@@ -315,8 +316,8 @@ fn a_batch_that_fails_its_crc_is_delivered_by_default() {
     );
 
     let mut cp = Checkpointer::new();
-    let mut source =
-        KafkaSource::new(source_cfg(&brokers, "crc-default")).expect("the config validates");
+    let mut source = KafkaSource::new(source_cfg("crc-default"), KafkaStoreConfig::new(&brokers))
+        .expect("the config validates");
     source.open(SourceCtx::new(cp.handle())).expect("open");
     let mut lanes = await_assignment(&mut source, HANG);
     cp.begin_epoch(&[lanes[0].partition()], 1);
@@ -360,7 +361,7 @@ fn a_marker_behind_an_unreadable_batch_leaves_the_commit_alone() {
             0
         );
 
-        let mut cfg = source_cfg(&brokers, name);
+        let mut cfg = source_cfg(name);
         if check_crcs {
             cfg.rdkafka.insert("check.crcs".into(), "true".into());
         }
@@ -368,7 +369,8 @@ fn a_marker_behind_an_unreadable_batch_leaves_the_commit_alone() {
         let handle = recorder.handle();
         let _recorder = metrics::set_default_local_recorder(&recorder);
         let mut cp = Checkpointer::new();
-        let mut source = KafkaSource::new(cfg).expect("the config validates");
+        let mut source =
+            KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers)).expect("the config validates");
         source.attach_metrics(
             SourceMetricsCtx::new(Some(runtime_meter(MetricRole::Source, name, "source")))
                 .with_partition_detail(true),
@@ -446,7 +448,8 @@ fn an_error_bars_the_marker_advance() {
         metrics::with_local_recorder(&recorder, || {
             let mut cp = Checkpointer::new();
             let mut source =
-                KafkaSource::new(source_cfg(&brokers, "barred")).expect("the config validates");
+                KafkaSource::new(source_cfg("barred"), KafkaStoreConfig::new(&brokers))
+                    .expect("the config validates");
             let meter = runtime_meter(MetricRole::Source, "barred", "source");
             source.attach_metrics(SourceMetricsCtx::new(Some(meter)).with_partition_detail(true));
             source.open(SourceCtx::new(cp.handle())).expect("open");
@@ -515,14 +518,15 @@ fn a_corrupt_message_before_the_first_commit_stops_again_after_a_restart() {
         produce_batch(&brokers, TOPIC, 0, &batch(2, 0, 0, 1, b"good-0")),
         0
     );
-    let mut cfg = source_cfg(&brokers, "corrupt-start");
+    let mut cfg = source_cfg("corrupt-start");
     cfg.statistics_interval = Duration::ZERO;
     cfg.rdkafka
         .insert("auto.offset.reset".into(), "latest".into());
 
     let stops = |cfg: KafkaSourceConfig, produce_after: bool| -> String {
         let cp = Checkpointer::new();
-        let mut source = KafkaSource::new(cfg).expect("the config validates");
+        let mut source =
+            KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers)).expect("the config validates");
         source.open(SourceCtx::new(cp.handle())).expect("open");
         let mut lanes = await_assignment(&mut source, HANG);
         if produce_after {

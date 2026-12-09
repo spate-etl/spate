@@ -131,3 +131,167 @@ impl KafkaStoreConfig {
 pub(crate) fn unplaced() -> SectionPath {
     ComponentConfig::new(COMPONENT_TYPE, YamlValue::Null).path()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spate_core::config::PipelineConfig;
+
+    /// The `kafka` store named `cluster` in a config holding `body` under it.
+    fn placed(body: &str) -> Result<KafkaStoreConfig, ConfigError> {
+        let yaml = format!(
+            "pipeline: {{ name: demo }}\nsource: {{ memory: {{}} }}\nsink: {{ memory: {{}} }}\n\
+             stores:\n  cluster:\n{body}"
+        );
+        let cfg = PipelineConfig::from_str(&yaml).expect("loads");
+        let stores = cfg.stores.expect("declared");
+        KafkaStoreConfig::from_component_config(&stores["cluster"])
+    }
+
+    fn refusal<T: std::fmt::Debug>(result: Result<T, ConfigError>) -> String {
+        result.expect_err("must be refused").to_string()
+    }
+
+    /// Pins that a store of another kind is refused with core's kind text at
+    /// the store's path.
+    #[test]
+    fn a_store_of_another_kind_is_refused() {
+        assert_eq!(
+            refusal(placed("    s3: {}\n")),
+            "stores.cluster.s3: names `s3`, but the component reading it takes `kafka`; \
+             name it `kafka:`"
+        );
+    }
+
+    /// An empty `brokers` is refused at the store's path, and at `kafka` for
+    /// a store built in code.
+    #[test]
+    fn an_empty_brokers_is_refused_at_both_positions() {
+        assert_eq!(
+            refusal(placed("    kafka: { brokers: \" \" }\n")),
+            "stores.cluster.kafka.brokers: must not be empty"
+        );
+        assert_eq!(
+            refusal(KafkaStoreConfig::new("").validate()),
+            "kafka.brokers: must not be empty"
+        );
+    }
+
+    /// Each property every client owns is refused in the store's map, with
+    /// the reason naming the field that owns it.
+    #[test]
+    fn each_property_every_client_owns_is_refused() {
+        for (key, why) in [
+            (
+                "bootstrap.servers",
+                "owned by the store's typed `brokers` field",
+            ),
+            (
+                "metadata.broker.list",
+                "owned by the store's typed `brokers` field (`metadata.broker.list` sets the \
+                 same librdkafka property as `bootstrap.servers`)",
+            ),
+            (
+                "allow.auto.create.topics",
+                "forced off: a write to, or a metadata read of, a missing topic must fail, and \
+                 never create the topic with the broker's defaults",
+            ),
+            (
+                "statistics.interval.ms",
+                "owned by the component's typed `statistics_interval` field",
+            ),
+        ] {
+            let mut store = KafkaStoreConfig::new("localhost:9092");
+            store.rdkafka.insert(key.into(), "x".into());
+            assert_eq!(
+                refusal(store.validate()),
+                format!("kafka: rdkafka.\"{key}\" cannot be overridden: {why}"),
+                "{key}"
+            );
+        }
+    }
+
+    /// Each CA property is refused in the store's map while `tls.root_ca` is
+    /// set.
+    #[cfg(feature = "tls")]
+    #[test]
+    fn root_ca_refuses_each_ca_property_in_the_store() {
+        for key in [
+            "ssl.ca.location",
+            "ssl.ca.pem",
+            "ssl.ca.certificate.stores",
+            "enable.ssl.certificate.verification",
+        ] {
+            let body = format!(
+                "    kafka:\n      brokers: b:9092\n      tls: {{ root_ca: /etc/ca.pem }}\n      \
+                 rdkafka:\n        security.protocol: ssl\n        \"{key}\": x\n"
+            );
+            assert_eq!(
+                refusal(placed(&body)),
+                format!(
+                    "stores.cluster.kafka: rdkafka.\"{key}\" cannot be overridden: conflicts with \
+                     the typed `tls.root_ca` field; set one, not both"
+                ),
+                "{key}"
+            );
+        }
+    }
+
+    /// `tls.root_ca` needs a protocol under which librdkafka verifies the
+    /// broker, read from the store's own map.
+    #[cfg(feature = "tls")]
+    #[test]
+    fn root_ca_needs_a_verifying_protocol_in_the_store() {
+        assert_eq!(
+            refusal(placed(
+                "    kafka: { brokers: b:9092, tls: { root_ca: /etc/ca.pem } }\n"
+            )),
+            "stores.cluster.kafka.tls.root_ca: needs `rdkafka.\"security.protocol\"` set to \
+             ssl or sasl_ssl, the protocols under which librdkafka verifies the broker"
+        );
+        placed(
+            "    kafka:\n      brokers: b:9092\n      tls: { root_ca: /etc/ca.pem }\n      \
+             rdkafka: { security.protocol: sasl_ssl }\n",
+        )
+        .expect("loads");
+    }
+
+    /// A build without the `tls` feature refuses a TLS request in the
+    /// store's map at load.
+    #[cfg(not(feature = "tls"))]
+    #[test]
+    fn a_build_without_tls_refuses_a_security_request_in_the_store() {
+        let err = refusal(placed(
+            "    kafka: { brokers: b:9092, rdkafka: { security.protocol: sasl_ssl } }\n",
+        ));
+        assert!(
+            err.starts_with("stores.cluster.kafka.rdkafka: requests TLS/SASL"),
+            "{err}"
+        );
+    }
+
+    /// `Debug` shows every `rdkafka` key and none of the values.
+    #[test]
+    fn debug_never_prints_rdkafka_values() {
+        let mut store = KafkaStoreConfig::new("localhost:9092");
+        store
+            .rdkafka
+            .insert("sasl.password".into(), "hunter2".into());
+        let printed = format!("{store:?}");
+        assert!(!printed.contains("hunter2"), "{printed}");
+        assert!(
+            printed.contains("\"sasl.password\": <redacted>"),
+            "{printed}"
+        );
+    }
+
+    /// A body key the store does not read is refused by serde.
+    #[test]
+    fn an_unknown_key_is_refused() {
+        let err = refusal(placed("    kafka: { brokers: b:9092, topic: t }\n"));
+        assert!(
+            err.starts_with("stores.cluster.kafka.topic: unknown field `topic`"),
+            "{err}"
+        );
+    }
+}

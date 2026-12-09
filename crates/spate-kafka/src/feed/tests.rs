@@ -59,13 +59,13 @@ pub(super) fn core(cap: u32) -> Core {
 /// [`core`] with the feed's timed reads on `clock`.
 fn core_on(cap: u32, clock: Arc<TestClock>) -> Core {
     let section: FeedSection = serde_yaml::from_str(&format!(
-        "attempt_cap: {cap}\nkafka:\n  brokers: localhost:9092\n  group_id: workers\n  \
-         topic: units\n  retry_topic: units-retry\n  dead_letter_topic: units-dead\n  \
+        "attempt_cap: {cap}\nkafka:\n  group_id: workers\n  topic: units\n  \
+         retry_topic: units-retry\n  dead_letter_topic: units-dead\n  \
          attempt_topic: units-attempts\n"
     ))
     .unwrap();
     Core::new(
-        &Trusted::from_section(&section).unwrap(),
+        &Trusted::from_section(&section, "localhost:9092").unwrap(),
         TWO,
         SyncClock::new(clock),
     )
@@ -753,12 +753,12 @@ fn a_producer_stop_quotes_the_text_cut_to_the_bound() {
 /// The section of a feed whose clients reach no broker.
 fn unreachable_config(extra: &str) -> Trusted {
     let section: FeedSection = serde_yaml::from_str(&format!(
-        "kafka:\n  brokers: 127.0.0.1:1\n  group_id: workers\n  topic: units\n  \
+        "kafka:\n  group_id: workers\n  topic: units\n  \
          retry_topic: units-retry\n  dead_letter_topic: units-dead\n  \
          attempt_topic: units-attempts\n  statistics_interval: 0s\n{extra}"
     ))
     .unwrap();
-    Trusted::from_section(&section).unwrap()
+    Trusted::from_section(&section, "127.0.0.1:1").unwrap()
 }
 
 /// A feed with no threads, whose producer reaches no broker.
@@ -856,10 +856,25 @@ fn a_latched_publisher_refuses_every_later_publish() {
 #[cfg(feature = "tls")]
 #[test]
 fn a_publishers_debug_prints_no_rdkafka_value() {
-    let publisher = idle_publisher_over(&unreachable_config(
-        "  rdkafka:\n    security.protocol: sasl_plaintext\n    sasl.mechanism: PLAIN\n    \
-         sasl.username: u\n    sasl.password: hunter2\n",
-    ));
+    let mut config = crate::KafkaFeedConfig::new(
+        "workers",
+        "units",
+        "units-retry",
+        "units-dead",
+        "units-attempts",
+    );
+    config.statistics_interval = Duration::ZERO;
+    let mut store = crate::KafkaStoreConfig::new("127.0.0.1:1");
+    for (key, value) in [
+        ("security.protocol", "sasl_plaintext"),
+        ("sasl.mechanism", "PLAIN"),
+        ("sasl.username", "u"),
+        ("sasl.password", "hunter2"),
+    ] {
+        store.rdkafka.insert(key.to_owned(), value.to_owned());
+    }
+    let config = Trusted::new(config, store, crate::store::unplaced(), &FeedRole::ALL).unwrap();
+    let publisher = idle_publisher_over(&config);
     let shown = format!("{publisher:?}");
     assert!(!shown.contains("hunter2"), "{shown}");
     assert!(shown.contains("units"), "{shown}");
@@ -1010,9 +1025,9 @@ fn an_inline_fatal_enqueue_settles_without_deadlock() {
     assert_eq!(err.kind(), FeedErrorKind::Fatal, "{}", err.reason());
     assert!(fresh.latched());
 }
-/// A `tls.root_ca` the feed cannot read, missing or holding no certificate,
-/// refuses the worker and the publisher as a config error at the key, with
-/// core's reason, before either builds a client.
+/// A store `tls.root_ca` the feed cannot read, missing or holding no
+/// certificate, refuses the worker and the publisher as a config error at the
+/// key, with core's reason, before either builds a client.
 #[cfg(feature = "tls")]
 #[test]
 fn an_unreadable_root_ca_refuses_the_worker_and_the_publisher() {
@@ -1024,31 +1039,27 @@ fn an_unreadable_root_ca_refuses_the_worker_and_the_publisher() {
         .enable_all()
         .build()
         .unwrap();
+    let config = crate::KafkaFeedConfig::new(
+        "workers",
+        "units",
+        "units-retry",
+        "units-dead",
+        "units-attempts",
+    );
     for root_ca in [dir.path().join("missing.pem"), not_pem] {
-        let section: FeedSection = serde_yaml::from_str(&format!(
-            "kafka:\n  brokers: 127.0.0.1:1\n  group_id: workers\n  topic: units\n  \
-             retry_topic: units-retry\n  dead_letter_topic: units-dead\n  \
-             attempt_topic: units-attempts\n  rdkafka:\n    security.protocol: ssl\n  \
-             tls:\n    root_ca: {}\n",
-            root_ca.display()
-        ))
-        .unwrap();
+        let mut store = crate::KafkaStoreConfig::new("127.0.0.1:1");
+        store
+            .rdkafka
+            .insert("security.protocol".to_owned(), "ssl".to_owned());
+        store.tls.root_ca = Some(root_ca.clone());
         let name = root_ca.file_name().unwrap().to_str().unwrap();
         for err in [
-            KafkaFeed::connect(
-                crate::KafkaFeedConfig::from_section(&section).unwrap(),
-                io.handle(),
-            )
-            .unwrap_err(),
-            KafkaFeedPublisher::connect(
-                crate::KafkaFeedConfig::from_section(&section).unwrap(),
-                io.handle(),
-            )
-            .unwrap_err(),
+            KafkaFeed::connect(config.clone(), store.clone(), io.handle()).unwrap_err(),
+            KafkaFeedPublisher::connect(config.clone(), store, io.handle()).unwrap_err(),
         ] {
             assert_eq!(err.kind(), ConnectErrorKind::Config, "{err}");
             let msg = err.to_string();
-            assert!(msg.contains("feed.kafka.tls.root_ca: "), "{msg}");
+            assert!(msg.contains("kafka.tls.root_ca: "), "{msg}");
             assert!(msg.contains(name), "{msg}");
         }
     }
@@ -1060,14 +1071,8 @@ fn an_unreadable_root_ca_refuses_the_worker_and_the_publisher() {
 /// reach no broker and end at the bound as unavailable.
 #[test]
 fn the_worker_and_the_publisher_refuse_a_config_validate_refuses() {
-    let config = crate::KafkaFeedConfig::new(
-        "127.0.0.1:1",
-        "workers",
-        "units",
-        "units",
-        "units-dead",
-        "units-attempts",
-    );
+    let config =
+        crate::KafkaFeedConfig::new("workers", "units", "units", "units-dead", "units-attempts");
     let io = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -1077,14 +1082,23 @@ fn the_worker_and_the_publisher_refuse_a_config_validate_refuses() {
     for err in [
         KafkaFeed::connect_with(
             config.clone(),
+            crate::KafkaStoreConfig::new("127.0.0.1:1"),
+            crate::store::unplaced(),
             io.handle(),
             super::startup::Scope::All,
             bound,
             SyncClock::system(),
         )
         .unwrap_err(),
-        KafkaFeedPublisher::connect_with(config, io.handle(), super::startup::Scope::All, bound)
-            .unwrap_err(),
+        KafkaFeedPublisher::connect_with(
+            config,
+            crate::KafkaStoreConfig::new("127.0.0.1:1"),
+            crate::store::unplaced(),
+            io.handle(),
+            super::startup::Scope::All,
+            bound,
+        )
+        .unwrap_err(),
     ] {
         assert_eq!(err.kind(), ConnectErrorKind::Config, "{err}");
         assert_eq!(
@@ -2323,14 +2337,14 @@ mod cluster {
     /// the buffer holds.
     const PER_PARTITION: usize = 2 * READY_CAPACITY;
 
-    pub(super) fn section(brokers: &str, group: &str) -> FeedSection {
-        section_with(brokers, group, "")
+    pub(super) fn section(group: &str) -> FeedSection {
+        section_with(group, "")
     }
 
     /// [`section`] with `rdkafka` appended to its passthrough.
-    fn section_with(brokers: &str, group: &str, rdkafka: &str) -> FeedSection {
+    fn section_with(group: &str, rdkafka: &str) -> FeedSection {
         serde_yaml::from_str(&format!(
-            "kafka:\n  brokers: \"{brokers}\"\n  group_id: {group}\n  topic: units\n  \
+            "kafka:\n  group_id: {group}\n  topic: units\n  \
              retry_topic: units-retry\n  dead_letter_topic: units-dead\n  \
              attempt_topic: {ATTEMPTS}\n  statistics_interval: 0s\n  rdkafka:\n    \
              session.timeout.ms: \"6000\"\n    heartbeat.interval.ms: \"2000\"\n{rdkafka}"
@@ -2341,7 +2355,9 @@ mod cluster {
     fn connect(brokers: &str, group: &str, io: &tokio::runtime::Runtime) -> KafkaFeed {
         // The MockCluster answers no request for a topic's configuration.
         KafkaFeed::connect_with(
-            crate::KafkaFeedConfig::from_section(&section(brokers, group)).unwrap(),
+            crate::KafkaFeedConfig::from_section(&section(group)).unwrap(),
+            crate::KafkaStoreConfig::new(brokers),
+            crate::store::unplaced(),
             io.handle(),
             Scope::Existence,
             CONNECT_BOUND,
@@ -2494,7 +2510,7 @@ mod cluster {
         group: &str,
         clock: SyncClock,
     ) -> (Trusted, Arc<Core>, Producer, Driver) {
-        let config = Trusted::from_section(&section(brokers, group)).unwrap();
+        let config = Trusted::from_section(&section(group), brokers).unwrap();
         let (core, producer, d) = super::super::parts(&config, TWO, clock).unwrap();
         (config, core, producer, d)
     }
@@ -2783,7 +2799,7 @@ mod cluster {
         let brokers = cluster.bootstrap_servers();
         let group = spate_test::unique_name("drop-queued-assign");
         let config =
-            Trusted::from_section(&section_with(&brokers, &group, "    debug: cgrp\n")).unwrap();
+            Trusted::from_section(&section_with(&group, "    debug: cgrp\n"), &brokers).unwrap();
         let (_, _producer, d) = super::super::parts(&config, TWO, SyncClock::system()).unwrap();
         crate::testutil::stop_at(&d.consumer, crate::testutil::ASSIGN_STOP);
         let context = Arc::clone(d.consumer.context());
@@ -3531,7 +3547,7 @@ mod cluster {
                 .unwrap();
         }
         records.flush(Duration::from_secs(30)).unwrap();
-        let config = Trusted::from_section(&section(&brokers, &group)).unwrap();
+        let config = Trusted::from_section(&section(&group), &brokers).unwrap();
         let clock = TestClock::frozen();
         let core = Arc::new(Core::new(&config, TWO, SyncClock::new(clock.clone())));
         let producer: Producer = feed_producer(&config, &core);
@@ -3602,7 +3618,7 @@ mod cluster {
             RDKafkaApiKey::ListOffsets,
             &[RDKafkaRespErr::RD_KAFKA_RESP_ERR_TOPIC_AUTHORIZATION_FAILED; 50],
         );
-        let config = Trusted::from_section(&section(&brokers, &group)).unwrap();
+        let config = Trusted::from_section(&section(&group), &brokers).unwrap();
         let core = Arc::new(Core::new(&config, TWO, SyncClock::system()));
         let producer: Producer = feed_producer(&config, &core);
         {
@@ -3669,7 +3685,7 @@ mod cluster {
             .map_err(|(e, _)| e)
             .unwrap();
         records.flush(Duration::from_secs(30)).unwrap();
-        let config = Trusted::from_section(&section(&brokers, &group)).unwrap();
+        let config = Trusted::from_section(&section(&group), &brokers).unwrap();
         let core = Arc::new(Core::new(&config, TWO, SyncClock::system()));
         attempt::lock(&core.ledger).apply(0, 0, b"other", attempt::Entry::Count(1));
         let producer: Producer = feed_producer(&config, &core);
@@ -3709,7 +3725,7 @@ mod cluster {
         let cluster = cluster_with(0);
         let brokers = cluster.bootstrap_servers();
         let group = spate_test::unique_name("leaderless");
-        let config = Trusted::from_section(&section(&brokers, &group)).unwrap();
+        let config = Trusted::from_section(&section(&group), &brokers).unwrap();
         let core = Arc::new(Core::new(&config, TWO, SyncClock::system()));
         let producer: Producer = feed_producer(&config, &core);
         let on = |partition| offset_on(&core, partition);
@@ -3822,11 +3838,12 @@ mod cluster {
                 .enable_all()
                 .build()
                 .unwrap();
-            let mut feed_config =
-                crate::KafkaFeedConfig::from_section(&section(&brokers, &group)).unwrap();
+            let mut feed_config = crate::KafkaFeedConfig::from_section(&section(&group)).unwrap();
             config(&mut feed_config);
             let feed = KafkaFeed::connect_with(
                 feed_config,
+                crate::KafkaStoreConfig::new(&brokers),
+                crate::store::unplaced(),
                 io.handle(),
                 Scope::Existence,
                 CONNECT_BOUND,
@@ -4042,7 +4059,7 @@ mod cluster {
     /// gate or refetch test on `cluster`.
     fn gate_parts(cluster: &MockKafka, name: &str, clock: SyncClock) -> (Trusted, Core) {
         let group = spate_test::unique_name(name);
-        let config = Trusted::from_section(&section(&cluster.bootstrap_servers(), &group)).unwrap();
+        let config = Trusted::from_section(&section(&group), &cluster.bootstrap_servers()).unwrap();
         let core = Core::new(&config, TWO, clock);
         core.lock().tracker.assign([super::tp(0)]);
         (config, core)
@@ -4561,7 +4578,7 @@ mod cluster {
         let cluster = cluster_with(0);
         let brokers = cluster.bootstrap_servers();
         let group = spate_test::unique_name("leader-returns");
-        let config = Trusted::from_section(&section(&brokers, &group)).unwrap();
+        let config = Trusted::from_section(&section(&group), &brokers).unwrap();
         let core = Arc::new(Core::new(&config, TWO, SyncClock::system()));
         let producer = feed_producer(&config, &core);
         cluster.partition_leader(ATTEMPTS, 1, None).unwrap();
@@ -4603,7 +4620,7 @@ mod cluster {
         let cluster = cluster_with(0);
         let brokers = cluster.bootstrap_servers();
         let group = spate_test::unique_name("gate-no-metadata");
-        let config = Trusted::from_section(&section(&brokers, &group)).unwrap();
+        let config = Trusted::from_section(&section(&group), &brokers).unwrap();
         let core = Arc::new(Core::new(&config, TWO, SyncClock::system()));
         let producer = feed_producer(&config, &core);
         core.lock().tracker.assign([super::tp(0)]);
@@ -4640,7 +4657,7 @@ mod cluster {
         let cluster = cluster_with(0);
         let brokers = cluster.bootstrap_servers();
         let group = spate_test::unique_name("refresh-bound");
-        let config = Trusted::from_section(&section(&brokers, &group)).unwrap();
+        let config = Trusted::from_section(&section(&group), &brokers).unwrap();
         let core = Arc::new(Core::new(&config, TWO, SyncClock::system()));
         let producer = feed_producer(&config, &core);
         cluster.partition_leader(ATTEMPTS, 1, None).unwrap();
@@ -4686,7 +4703,7 @@ mod cluster {
         let cluster = cluster_with(0);
         let brokers = cluster.bootstrap_servers();
         let group = spate_test::unique_name("gate-no-rest");
-        let config = Trusted::from_section(&section(&brokers, &group)).unwrap();
+        let config = Trusted::from_section(&section(&group), &brokers).unwrap();
         let core = Arc::new(Core::new(&config, TWO, SyncClock::system()));
         let producer: Producer = feed_producer(&config, &core);
         let offset = offset_on(&core, 0);
@@ -4747,7 +4764,7 @@ mod cluster {
                 .unwrap();
         }
         records.flush(Duration::from_secs(30)).unwrap();
-        let config = Trusted::from_section(&section(&brokers, &group)).unwrap();
+        let config = Trusted::from_section(&section(&group), &brokers).unwrap();
         let clock = TestClock::frozen();
         let core = Arc::new(Core::new(&config, TWO, SyncClock::new(clock.clone())));
         let producer: Producer = feed_producer(&config, &core);
@@ -4805,7 +4822,7 @@ mod cluster {
         let cluster = cluster_with(0);
         let brokers = cluster.bootstrap_servers();
         let group = spate_test::unique_name("refused-reread");
-        let config = Trusted::from_section(&section(&brokers, &group)).unwrap();
+        let config = Trusted::from_section(&section(&group), &brokers).unwrap();
         let core = Arc::new(Core::new(&config, TWO, SyncClock::system()));
         let producer: Producer = feed_producer(&config, &core);
         {
@@ -4879,12 +4896,12 @@ mod cluster {
         records.flush(Duration::from_secs(30)).unwrap();
         let group = spate_test::unique_name("gate-bound-reads");
         let section: FeedSection = serde_yaml::from_str(&format!(
-            "kafka:\n  brokers: \"{brokers}\"\n  group_id: {group}\n  topic: units\n  \
+            "kafka:\n  group_id: {group}\n  topic: units\n  \
              retry_topic: units-retry\n  dead_letter_topic: units-dead\n  \
              attempt_topic: {ATTEMPTS}\n  statistics_interval: 0s\n"
         ))
         .unwrap();
-        let config = Trusted::from_section(&section).unwrap();
+        let config = Trusted::from_section(&section, &brokers).unwrap();
         let clock = TestClock::frozen();
         let core = Arc::new(Core::new(
             &config,
@@ -4977,12 +4994,12 @@ mod cluster {
         let brokers = cluster.bootstrap_servers();
         let group = spate_test::unique_name("gate-bound-reread");
         let section: FeedSection = serde_yaml::from_str(&format!(
-            "kafka:\n  brokers: \"{brokers}\"\n  group_id: {group}\n  topic: units\n  \
+            "kafka:\n  group_id: {group}\n  topic: units\n  \
              retry_topic: units-retry\n  dead_letter_topic: units-dead\n  \
              attempt_topic: {ATTEMPTS}\n  statistics_interval: 0s\n"
         ))
         .unwrap();
-        let config = Trusted::from_section(&section).unwrap();
+        let config = Trusted::from_section(&section, &brokers).unwrap();
         let clock = TestClock::frozen();
         let core = Arc::new(Core::new(
             &config,
@@ -5041,7 +5058,7 @@ mod cluster {
         let cluster = cluster_with(0);
         let brokers = cluster.bootstrap_servers();
         let group = spate_test::unique_name("gate-rest");
-        let config = Trusted::from_section(&section(&brokers, &group)).unwrap();
+        let config = Trusted::from_section(&section(&group), &brokers).unwrap();
         let core = Arc::new(Core::new(&config, TWO, SyncClock::system()));
         let producer: Producer = feed_producer(&config, &core);
         let offset = offset_on(&core, 1);
@@ -5102,7 +5119,7 @@ mod cluster {
                 .unwrap();
         }
         records.flush(Duration::from_secs(30)).unwrap();
-        let config = Trusted::from_section(&section(&brokers, &group)).unwrap();
+        let config = Trusted::from_section(&section(&group), &brokers).unwrap();
         let core = Arc::new(Core::new(&config, TWO, SyncClock::system()));
         let producer: Producer = feed_producer(&config, &core);
         let gate = ForgetOnPanic::new(
@@ -5178,7 +5195,7 @@ mod cluster {
                 .unwrap();
         }
         records.flush(Duration::from_secs(30)).unwrap();
-        let config = Trusted::from_section(&section(&brokers, &group)).unwrap();
+        let config = Trusted::from_section(&section(&group), &brokers).unwrap();
         let core = Arc::new(Core::new(&config, TWO, SyncClock::system()));
         let producer: Producer = feed_producer(&config, &core);
         let gate = ForgetOnPanic::new(
@@ -5263,11 +5280,10 @@ mod cluster {
         let cluster = cluster_with(1);
         let brokers = cluster.bootstrap_servers();
         let group = spate_test::unique_name("full-queue");
-        let config = Trusted::from_section(&section_with(
+        let config = Trusted::from_section(
+            &section_with(&group, "    queue.buffering.max.messages: \"1\"\n"),
             &brokers,
-            &group,
-            "    queue.buffering.max.messages: \"1\"\n",
-        ))
+        )
         .unwrap();
         let (core, producer, mut d) =
             super::super::parts(&config, TWO, SyncClock::system()).unwrap();
@@ -5716,7 +5732,7 @@ mod cluster {
     /// thread that polls, here the test's.
     fn parts_logging_topics(brokers: &str, group: &str) -> (Arc<Core>, Producer, Driver) {
         let config =
-            Trusted::from_section(&section_with(brokers, group, "    debug: topic\n")).unwrap();
+            Trusted::from_section(&section_with(group, "    debug: topic\n"), brokers).unwrap();
         super::super::parts(&config, TWO, SyncClock::system()).unwrap()
     }
 
@@ -5929,7 +5945,7 @@ mod cluster {
         let cluster = cluster_with(0);
         let brokers = cluster.bootstrap_servers();
         let group = spate_test::unique_name("stats-release");
-        let mut config = Trusted::from_section(&section(&brokers, &group)).unwrap();
+        let mut config = Trusted::from_section(&section(&group), &brokers).unwrap();
         config.statistics_interval = Duration::from_secs(5);
         let (core, _producer, mut d) =
             super::super::parts(&config, TWO, SyncClock::system()).unwrap();
@@ -6002,7 +6018,7 @@ mod cluster {
         let cluster = cluster_with(0);
         let brokers = cluster.bootstrap_servers();
         let group = spate_test::unique_name("stats-drain");
-        let mut config = Trusted::from_section(&section(&brokers, &group)).unwrap();
+        let mut config = Trusted::from_section(&section(&group), &brokers).unwrap();
         // Long enough that librdkafka's own snapshot never replaces the one
         // the test places.
         config.statistics_interval = Duration::from_secs(3600);
@@ -6629,13 +6645,13 @@ mod cluster {
         let brokers = cluster.bootstrap_servers();
         let group = spate_test::unique_name("close-dead-letter");
         let section: FeedSection = serde_yaml::from_str(&format!(
-            "attempt_cap: 1\nkafka:\n  brokers: \"{brokers}\"\n  group_id: {group}\n  \
+            "attempt_cap: 1\nkafka:\n  group_id: {group}\n  \
              topic: units\n  retry_topic: units-retry\n  dead_letter_topic: units-dead\n  \
              attempt_topic: {ATTEMPTS}\n  statistics_interval: 0s\n  rdkafka:\n    \
              session.timeout.ms: \"6000\"\n    heartbeat.interval.ms: \"2000\"\n"
         ))
         .unwrap();
-        let config = Trusted::from_section(&section).unwrap();
+        let config = Trusted::from_section(&section, &brokers).unwrap();
         let (core, producer, mut d) =
             super::super::parts(&config, TWO, SyncClock::system()).unwrap();
         let feed = feed_over(&core, &producer, None);
@@ -6742,8 +6758,9 @@ mod cluster {
         io: &tokio::runtime::Runtime,
     ) -> KafkaFeedPublisher {
         KafkaFeedPublisher::connect_with(
-            crate::KafkaFeedConfig::from_section(&section_with(brokers, "publisher", rdkafka))
-                .unwrap(),
+            crate::KafkaFeedConfig::from_section(&section_with("publisher", rdkafka)).unwrap(),
+            crate::KafkaStoreConfig::new(brokers),
+            crate::store::unplaced(),
             io.handle(),
             Scope::Existence,
             CONNECT_BOUND,
@@ -6971,11 +6988,13 @@ mod cluster {
         let brokers = cluster.bootstrap_servers();
         write_marker(&brokers);
         let group = spate_test::unique_name(group);
-        let config = Trusted::from_section(&section_with(
+        let config = Trusted::from_section(
+            &section_with(
+                &group,
+                "    socket.timeout.ms: \"1000\"\n    max.poll.interval.ms: \"8000\"\n",
+            ),
             &brokers,
-            &group,
-            "    socket.timeout.ms: \"1000\"\n    max.poll.interval.ms: \"8000\"\n",
-        ))
+        )
         .unwrap();
         let (core, producer, mut d) = super::super::parts(&config, TWO, clock).unwrap();
         drive(&mut d, "the marker is served", |d| {
@@ -7647,7 +7666,7 @@ mod cluster {
         }
         records.flush(Duration::from_secs(30)).unwrap();
         let group = spate_test::unique_name("fence");
-        let config = Trusted::from_section(&section(&brokers, &group)).unwrap();
+        let config = Trusted::from_section(&section(&group), &brokers).unwrap();
         let clock = Arc::new(FenceClock {
             clock: TestClock::frozen(),
             jump: std::sync::Mutex::new(None),
@@ -8395,7 +8414,7 @@ mod cluster {
         records.flush(Duration::from_secs(30)).unwrap();
         cluster.partition_leader(ATTEMPTS, 1, None).unwrap();
         let group = spate_test::unique_name("fail-and-lag");
-        let config = Trusted::from_section(&section(&brokers, &group)).unwrap();
+        let config = Trusted::from_section(&section(&group), &brokers).unwrap();
         let clock = TestClock::frozen();
         let core = Arc::new(Core::new(&config, TWO, SyncClock::new(clock.clone())));
         let producer: Producer = feed_producer(&config, &core);
@@ -8525,7 +8544,7 @@ mod cluster {
         cluster.partition_leader(ATTEMPTS, 0, None).unwrap();
         let brokers = cluster.bootstrap_servers();
         let group = spate_test::unique_name("close-fence");
-        let config = Trusted::from_section(&section(&brokers, &group)).unwrap();
+        let config = Trusted::from_section(&section(&group), &brokers).unwrap();
         let core = Arc::new(Core::new(&config, TWO, SyncClock::system()));
         let producer: Producer = feed_producer(&config, &core);
         core.fences.fetch_add(1, Ordering::AcqRel);
@@ -8626,7 +8645,8 @@ mod docker {
             acknowledge_first(&a);
         }
         let _b = KafkaFeed::connect(
-            crate::KafkaFeedConfig::from_section(&section(&brokers, &group)).unwrap(),
+            crate::KafkaFeedConfig::from_section(&section(&group)).unwrap(),
+            crate::KafkaStoreConfig::new(&brokers),
             io.handle(),
         )
         .unwrap();
@@ -8720,13 +8740,13 @@ mod docker {
     /// gate pass over the partition admits its unit.
     fn follower_catches_up(brokers: &str, topic: &str) {
         let section: spate_core::config::FeedSection = serde_yaml::from_str(&format!(
-            "kafka:\n  brokers: \"{brokers}\"\n  group_id: {}\n  topic: units\n  \
+            "kafka:\n  group_id: {}\n  topic: units\n  \
              retry_topic: units-retry\n  dead_letter_topic: units-dead\n  \
              attempt_topic: {topic}\n  statistics_interval: 0s\n",
             spate_test::unique_name("tail")
         ))
         .unwrap();
-        let config = Trusted::from_section(&section).unwrap();
+        let config = Trusted::from_section(&section, brokers).unwrap();
         let core = Arc::new(Core::new(&config, NonZeroU32::MIN, SyncClock::system()));
         let thread = Follower::new(&config, Arc::clone(&core))
             .unwrap()
@@ -8795,7 +8815,7 @@ mod docker {
                     .is_ok_and(|read| read == marks)
             })
         });
-        let config = Trusted::from_section(&section(&brokers, "emptied")).unwrap();
+        let config = Trusted::from_section(&section("emptied"), &brokers).unwrap();
         let core = Arc::new(Core::new(
             &config,
             NonZeroU32::new(2).unwrap(),
@@ -8848,7 +8868,7 @@ mod docker {
         {
             deleted.error().unwrap();
         }
-        let config = Trusted::from_section(&section(&brokers, "refetch-deleted")).unwrap();
+        let config = Trusted::from_section(&section("refetch-deleted"), &brokers).unwrap();
         let core = Arc::new(Core::new(
             &config,
             NonZeroU32::new(2).unwrap(),
@@ -8925,7 +8945,7 @@ mod docker {
             ATTEMPT,
             &[("units/0/0", Some(&attempt::encode(1)[..]))],
         );
-        let config = Trusted::from_section(&section(brokers, "open")).unwrap();
+        let config = Trusted::from_section(&section("open"), brokers).unwrap();
         let lister = attempt::test_lister(&config);
         wait_until(HANG, "the log end is above the open transaction", || {
             lister
@@ -9090,13 +9110,13 @@ mod docker {
             "the broker kept the partition's last record over {TAIL_RESTARTS} restarts"
         );
         let section: spate_core::config::FeedSection = serde_yaml::from_str(&format!(
-            "kafka:\n  brokers: \"{brokers}\"\n  group_id: {}\n  topic: units\n  \
+            "kafka:\n  group_id: {}\n  topic: units\n  \
              retry_topic: units-retry\n  dead_letter_topic: units-dead\n  \
              attempt_topic: {topic}\n  statistics_interval: 0s\n",
             spate_test::unique_name("removed-tail")
         ))
         .unwrap();
-        let config = Trusted::from_section(&section).unwrap();
+        let config = Trusted::from_section(&section, &brokers).unwrap();
         let core = Arc::new(Core::new(&config, NonZeroU32::MIN, SyncClock::system()));
         let thread = Follower::new(&config, Arc::clone(&core))
             .unwrap()
@@ -9199,12 +9219,12 @@ mod feed_metrics {
     /// statistics every `interval`.
     fn statistics_config(interval: &str) -> Trusted {
         let section: FeedSection = serde_yaml::from_str(&format!(
-            "kafka:\n  brokers: 127.0.0.1:1\n  group_id: workers\n  topic: units\n  \
+            "kafka:\n  group_id: workers\n  topic: units\n  \
              retry_topic: units-retry\n  dead_letter_topic: units-dead\n  \
              attempt_topic: units-attempts\n  statistics_interval: {interval}\n"
         ))
         .unwrap();
-        Trusted::from_section(&section).unwrap()
+        Trusted::from_section(&section, "127.0.0.1:1").unwrap()
     }
 
     /// A confirmed-or-not move of the delivery at `offset` of `tp(0)` to `to`.

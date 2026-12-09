@@ -53,8 +53,8 @@ pub struct ComponentConfig {
 /// ```
 /// use spate_core::config::SectionPath;
 ///
-/// let err = SectionPath::source("kafka").invalid("brokers", "must not be empty");
-/// assert_eq!(err.to_string(), "source.kafka.brokers: must not be empty");
+/// let err = SectionPath::source("kafka").invalid("group_id", "must not be empty");
+/// assert_eq!(err.to_string(), "source.kafka.group_id: must not be empty");
 ///
 /// let err = SectionPath::sink("kafka").invalid("topic", "must not be empty");
 /// assert_eq!(err.to_string(), "sink.kafka.topic: must not be empty");
@@ -101,7 +101,7 @@ impl SectionPath {
 
     /// A [`ConfigError::Component`] for a rule `field` breaks, with context
     /// `<path>.<field>`. `field` is the key's path inside the section, such as
-    /// `brokers` or `chunk.target_bytes`.
+    /// `topic` or `chunk.target_bytes`.
     #[must_use]
     pub fn invalid(&self, field: &str, message: impl Into<String>) -> ConfigError {
         ConfigError::Component {
@@ -215,7 +215,7 @@ impl ComponentConfig {
     /// Deserialize the opaque body into the component's typed config.
     ///
     /// Errors carry the full dotted path from the pipeline config root,
-    /// e.g. `source.kafka.brokers: missing field \`brokers\``, and name the
+    /// e.g. `source.kafka: missing field \`topic\``, and name the
     /// expected type without the value.
     ///
     /// # Errors

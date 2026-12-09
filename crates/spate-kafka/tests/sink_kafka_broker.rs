@@ -16,8 +16,7 @@ use spate_core::error::ErrorPolicy;
 use spate_core::ops::chain_owned;
 use spate_core::pipeline::{Pipeline, RuntimeOptions};
 use spate_core::sink::KeyHashRouter;
-use spate_kafka::KafkaSinkConfig;
-use spate_kafka::{KafkaSink, KafkaSource, KafkaSourceConfig};
+use spate_kafka::{KafkaSink, KafkaSinkConfig, KafkaSource, KafkaSourceConfig, KafkaStoreConfig};
 use spate_test::{HANG, PipelineRun};
 use spate_test_support::{KafkaBroker, SingleBroker};
 use std::collections::BTreeMap;
@@ -40,8 +39,8 @@ sinks:
   b: { batch: { linger: 100ms }, kafka: {} }
 "#;
 
-fn sink_config(brokers: &str, topic: &str) -> KafkaSinkConfig {
-    let yaml = format!("brokers: {brokers}\ntopic: {topic}\nstatistics_interval: 0s\n");
+fn sink_config(topic: &str) -> KafkaSinkConfig {
+    let yaml = format!("topic: {topic}\nstatistics_interval: 0s\n");
     serde_yaml::from_str(&yaml).expect("sink config")
 }
 
@@ -87,17 +86,17 @@ fn kafka_to_kafka_split_round_trip() {
     produce(&brokers, A_TOPIC, &[b"warmup".to_vec()]);
     produce(&brokers, B_TOPIC, &[b"warmup".to_vec()]);
 
-    let source = KafkaSource::new({
-        let mut cfg = KafkaSourceConfig::new(brokers.clone(), IN_TOPIC, GROUP);
-        cfg.commit_interval = Duration::from_millis(200);
-        cfg.startup_timeout = Duration::from_secs(60);
-        cfg.statistics_interval = Duration::ZERO;
-        cfg.rdkafka = BTreeMap::from([("auto.offset.reset".to_string(), "earliest".to_string())]);
-        cfg
-    })
-    .expect("the config validates");
-    let sink_a = KafkaSink::new(sink_config(&brokers, A_TOPIC)).expect("sink a");
-    let sink_b = KafkaSink::new(sink_config(&brokers, B_TOPIC)).expect("sink b");
+    let mut cfg = KafkaSourceConfig::new(IN_TOPIC, GROUP);
+    cfg.commit_interval = Duration::from_millis(200);
+    cfg.startup_timeout = Duration::from_secs(60);
+    cfg.statistics_interval = Duration::ZERO;
+    cfg.rdkafka = BTreeMap::from([("auto.offset.reset".to_string(), "earliest".to_string())]);
+    let source =
+        KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers)).expect("the config validates");
+    let sink_a =
+        KafkaSink::new(sink_config(A_TOPIC), KafkaStoreConfig::new(&brokers)).expect("sink a");
+    let sink_b =
+        KafkaSink::new(sink_config(B_TOPIC), KafkaStoreConfig::new(&brokers)).expect("sink b");
     let enc_a = sink_a.encoder_bytes();
     let enc_b = sink_b.encoder_bytes();
 

@@ -103,11 +103,12 @@ fn records(arm: &str) -> String {
 /// receives it, on the arm's feed topics.
 fn feed_round_trip(brokers: &str, arm: &str, root_ca: &Path) {
     let yaml = format!(
-        "feed:\n  kafka:\n    brokers: \"{brokers}\"\n    group_id: {arm}-workers\n    \
+        "stores:\n  cluster:\n    kafka:\n      brokers: \"{brokers}\"\n      \
+         rdkafka:\n        security.protocol: ssl\n      tls:\n        root_ca: \"{}\"\n\
+         feed:\n  store: cluster\n  kafka:\n    group_id: {arm}-workers\n    \
          topic: {arm}-units\n    retry_topic: {arm}-units-retry\n    \
          dead_letter_topic: {arm}-units-dead\n    attempt_topic: {arm}-units-attempts\n    \
-         statistics_interval: 0s\n    rdkafka:\n      security.protocol: ssl\n    \
-         tls:\n      root_ca: \"{}\"\n",
+         statistics_interval: 0s\n",
         root_ca.display()
     );
     let (publisher, _io) = publisher_on(&yaml);

@@ -184,7 +184,7 @@ delimiter, key or headers; the sink that sends the payload adds those. Errors
 are classed as a `ChunkEncoder`'s are, and the caller discards what a failed
 call wrote. `BytesPassthrough` implements it and writes each payload as it came.
 A serializer that takes an `io::Write`, such as `serde_json::to_writer`, writes
-into `out` through `PayloadWriter`.
+into a `PayloadEncoder`'s or a `ChunkEncoder`'s buffer through `PayloadWriter`.
 
 ## Related
 

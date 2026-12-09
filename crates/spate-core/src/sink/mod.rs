@@ -173,6 +173,9 @@ pub trait ChunkEncoder<F: RecFamily>: Send {
     /// the pipeline's failure reason, so an encoder keeps the record's
     /// content out of it.
     ///
+    /// A serializer that takes an `io::Write` writes into `buf` through
+    /// [`PayloadWriter`].
+    ///
     /// # Errors
     ///
     /// The stage rolls back the record's partial encoding. Under `Skip` it
@@ -280,6 +283,17 @@ impl PayloadEncoder<Owned<Vec<u8>>> for BytesPassthrough {
 ///
 /// `bytes`' `BufMut::writer` serves too, at more cost per write, and a
 /// serializer makes many small writes per record.
+///
+/// # Examples
+///
+/// ```
+/// use spate_core::bytes::BytesMut;
+/// use spate_core::sink::PayloadWriter;
+///
+/// let mut out = BytesMut::new();
+/// serde_json::to_writer(PayloadWriter::new(&mut out), &["a", "b"]).unwrap();
+/// assert_eq!(&out[..], br#"["a","b"]"#);
+/// ```
 pub struct PayloadWriter<'a> {
     out: &'a mut BytesMut,
 }

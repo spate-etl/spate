@@ -42,7 +42,7 @@ use serde::Deserialize;
 /// sink: { memory: {} }
 /// "#).unwrap();
 /// let section = cfg.deserializer.as_ref().unwrap();
-/// let mine: MyDeserializerConfig = section.deserialize_into().unwrap();
+/// let mine: MyDeserializerConfig = section.deserialize_kind("mine").unwrap();
 /// assert_eq!(mine.on_error, ErrorPolicyWire::Skip);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

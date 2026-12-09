@@ -1,7 +1,7 @@
 //! Configuration and construction.
 //!
-//! The `deserializer: { csv: { ... } }` and `deserializer: { tsv: { ... } }`
-//! sections of the pipeline YAML are handed here as an opaque
+//! A `csv: { ... }` or `tsv: { ... }` section of the pipeline YAML, such as
+//! the `deserializer:` section, is handed here as an opaque
 //! [`ComponentConfig`]:
 //!
 //! ```yaml
@@ -21,9 +21,10 @@
 //!     on_error: skip
 //! ```
 //!
-//! How a payload splits into records is set in code, with
-//! [`CsvDeserializerBuilder::with_framing`], since it follows the producer
-//! and the source the pipeline is built with.
+//! [`CsvFormat`] and [`TsvFormat`] read a section and hand out its
+//! deserializers and its framer. How a payload splits into records is set in
+//! code, with [`CsvFormat::with_framing`], since it follows the producer and
+//! the source the pipeline is built with.
 
 use crate::deser::{CsvRowDeserializer, CsvSerdeDeserializer, DecoderCore};
 use crate::framer::{CsvFramer, Framer, TsvFramer};
@@ -34,16 +35,13 @@ use spate_core::config::{ComponentConfig, ConfigError, ErrorPolicyWire, SectionP
 use spate_core::error::ErrorPolicy;
 use std::sync::Arc;
 
-/// The CSV deserializer's component type, and the key its section sits
-/// under.
+/// The CSV format's component type, and the key its section sits under.
 pub(crate) const CSV: &str = "csv";
-/// The TSV deserializer's component type, and the key its section sits
-/// under.
+/// The TSV format's component type, and the key its section sits under.
 pub(crate) const TSV: &str = "tsv";
 
 /// How one payload splits into records, set with
-/// [`CsvDeserializerBuilder::with_framing`] or
-/// [`TsvDeserializerBuilder::with_framing`].
+/// [`CsvFormat::with_framing`] or [`TsvFormat::with_framing`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CsvFraming {
@@ -123,7 +121,7 @@ pub enum CsvRagged {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 #[non_exhaustive]
-pub struct CsvDeserializerConfig {
+pub struct CsvFormatConfig {
     /// The byte between fields. ASCII, and not the quote, the escape, CR or
     /// LF.
     pub delimiter: char,
@@ -164,9 +162,9 @@ pub struct CsvDeserializerConfig {
     pub on_error: ErrorPolicyWire,
 }
 
-impl Default for CsvDeserializerConfig {
+impl Default for CsvFormatConfig {
     fn default() -> Self {
-        CsvDeserializerConfig {
+        CsvFormatConfig {
             delimiter: ',',
             quote: Some('"'),
             escape: None,
@@ -190,7 +188,7 @@ impl Default for CsvDeserializerConfig {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 #[non_exhaustive]
-pub struct TsvDeserializerConfig {
+pub struct TsvFormatConfig {
     /// The byte between fields. ASCII, and not a backslash, CR or LF.
     pub delimiter: char,
     /// A backslash starts an escape. With `false` every byte is data.
@@ -217,9 +215,9 @@ pub struct TsvDeserializerConfig {
     pub on_error: ErrorPolicyWire,
 }
 
-impl Default for TsvDeserializerConfig {
+impl Default for TsvFormatConfig {
     fn default() -> Self {
-        TsvDeserializerConfig {
+        TsvFormatConfig {
             delimiter: '\t',
             escapes: true,
             escaped_newlines: false,
@@ -285,17 +283,18 @@ fn check_names(
     Ok(())
 }
 
-impl CsvDeserializerConfig {
+impl CsvFormatConfig {
     /// Deserialize and validate from the pipeline's opaque component section.
     ///
     /// # Errors
     ///
-    /// [`ConfigError::Component`] when the section does not deserialize into
-    /// this type, and as [`validate`](Self::validate).
+    /// [`ConfigError::Component`] when the section names a component other
+    /// than `csv`, when it does not deserialize into this type, or when it
+    /// breaks a rule [`validate`](Self::validate) checks. Every error starts
+    /// at the section's [`path`](ComponentConfig::path), such as
+    /// `deserializer.csv` or `sinks.out.encoder.csv`.
     pub fn from_component_config(section: &ComponentConfig) -> Result<Self, ConfigError> {
-        let cfg: CsvDeserializerConfig = section.deserialize_into()?;
-        cfg.validate()?;
-        Ok(cfg)
+        Self::decode(section).map(|(cfg, _)| cfg)
     }
 
     /// Cross-field validation.
@@ -305,21 +304,44 @@ impl CsvDeserializerConfig {
     /// When `delimiter`, `quote` or `escape` is not one ASCII character other
     /// than CR or LF, two of them are the same, `escape` is set without
     /// `quote`, `trim` is set with a space or tab delimiter, `null_marker` is
-    /// empty, or `columns` is empty or names a column twice.
+    /// empty, or `columns` is empty or names a column twice. Each error
+    /// starts at `csv`, as the config sits in no section.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        self.syntax().map(|_| ())
+        self.dialect(SectionPath::unplaced(CSV)).map(|_| ())
     }
 
-    fn syntax(&self) -> Result<CsvSyntax, ConfigError> {
-        let at = SectionPath::deserializer(CSV);
-        let delimiter = plain_byte(&at, "delimiter", self.delimiter)?;
-        let quote = self
-            .quote
-            .map(|c| plain_byte(&at, "quote", c))
-            .transpose()?;
+    /// The config in `section`, and the dialect it settles, with each error
+    /// at the section's path.
+    fn decode(section: &ComponentConfig) -> Result<(Self, Dialect), ConfigError> {
+        let cfg: CsvFormatConfig = section.deserialize_kind(CSV)?;
+        let dialect = cfg.dialect(section.path())?;
+        Ok((cfg, dialect))
+    }
+
+    /// Validate at `at`, and settle the dialect.
+    fn dialect(&self, at: SectionPath) -> Result<Dialect, ConfigError> {
+        let syntax = self.syntax(&at)?;
+        Dialect::new(
+            CSV,
+            at,
+            Syntax::Csv(syntax),
+            RecordKeys {
+                null_marker: self.null_marker.as_ref(),
+                columns: self.columns.as_ref(),
+                empty_as: self.empty_as,
+                ragged: self.ragged,
+                header: self.header,
+                on_error: self.on_error,
+            },
+        )
+    }
+
+    fn syntax(&self, at: &SectionPath) -> Result<CsvSyntax, ConfigError> {
+        let delimiter = plain_byte(at, "delimiter", self.delimiter)?;
+        let quote = self.quote.map(|c| plain_byte(at, "quote", c)).transpose()?;
         let escape = self
             .escape
-            .map(|c| plain_byte(&at, "escape", c))
+            .map(|c| plain_byte(at, "escape", c))
             .transpose()?;
         if quote == Some(delimiter) {
             return Err(at.invalid("quote", "must differ from the delimiter"));
@@ -341,7 +363,6 @@ impl CsvDeserializerConfig {
         if self.trim && (delimiter == b' ' || delimiter == b'\t') {
             return Err(at.invalid("trim", "cannot be set with a space or tab delimiter"));
         }
-        check_names(&at, self.null_marker.as_ref(), self.columns.as_ref())?;
         Ok(CsvSyntax {
             delimiter,
             quote,
@@ -353,17 +374,18 @@ impl CsvDeserializerConfig {
     }
 }
 
-impl TsvDeserializerConfig {
+impl TsvFormatConfig {
     /// Deserialize and validate from the pipeline's opaque component section.
     ///
     /// # Errors
     ///
-    /// [`ConfigError::Component`] when the section does not deserialize into
-    /// this type, and as [`validate`](Self::validate).
+    /// [`ConfigError::Component`] when the section names a component other
+    /// than `tsv`, when it does not deserialize into this type, or when it
+    /// breaks a rule [`validate`](Self::validate) checks. Every error starts
+    /// at the section's [`path`](ComponentConfig::path), such as
+    /// `deserializer.tsv` or `sinks.out.encoder.tsv`.
     pub fn from_component_config(section: &ComponentConfig) -> Result<Self, ConfigError> {
-        let cfg: TsvDeserializerConfig = section.deserialize_into()?;
-        cfg.validate()?;
-        Ok(cfg)
+        Self::decode(section).map(|(cfg, _)| cfg)
     }
 
     /// Cross-field validation.
@@ -372,21 +394,46 @@ impl TsvDeserializerConfig {
     ///
     /// When `delimiter` is not one ASCII character other than a backslash,
     /// CR or LF, `escaped_newlines` is set without `escapes`, `null_marker` is
-    /// empty, or `columns` is empty or names a column twice.
+    /// empty, or `columns` is empty or names a column twice. Each error
+    /// starts at `tsv`, as the config sits in no section.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        self.syntax().map(|_| ())
+        self.dialect(SectionPath::unplaced(TSV)).map(|_| ())
     }
 
-    fn syntax(&self) -> Result<TsvSyntax, ConfigError> {
-        let at = SectionPath::deserializer(TSV);
-        let delimiter = plain_byte(&at, "delimiter", self.delimiter)?;
+    /// The config in `section`, and the dialect it settles, with each error
+    /// at the section's path.
+    fn decode(section: &ComponentConfig) -> Result<(Self, Dialect), ConfigError> {
+        let cfg: TsvFormatConfig = section.deserialize_kind(TSV)?;
+        let dialect = cfg.dialect(section.path())?;
+        Ok((cfg, dialect))
+    }
+
+    /// Validate at `at`, and settle the dialect.
+    fn dialect(&self, at: SectionPath) -> Result<Dialect, ConfigError> {
+        let syntax = self.syntax(&at)?;
+        Dialect::new(
+            TSV,
+            at,
+            Syntax::Tsv(syntax),
+            RecordKeys {
+                null_marker: self.null_marker.as_ref(),
+                columns: self.columns.as_ref(),
+                empty_as: self.empty_as,
+                ragged: self.ragged,
+                header: self.header,
+                on_error: self.on_error,
+            },
+        )
+    }
+
+    fn syntax(&self, at: &SectionPath) -> Result<TsvSyntax, ConfigError> {
+        let delimiter = plain_byte(at, "delimiter", self.delimiter)?;
         if delimiter == b'\\' {
             return Err(at.invalid("delimiter", "cannot be a backslash"));
         }
         if self.escaped_newlines && !self.escapes {
             return Err(at.invalid("escaped_newlines", "needs `escapes: true`"));
         }
-        check_names(&at, self.null_marker.as_ref(), self.columns.as_ref())?;
         Ok(TsvSyntax {
             delimiter,
             escapes: self.escapes,
@@ -395,12 +442,25 @@ impl TsvDeserializerConfig {
     }
 }
 
+/// The keys both sections share, which settle how a record's fields become
+/// values.
+struct RecordKeys<'a> {
+    null_marker: Option<&'a String>,
+    columns: Option<&'a Vec<String>>,
+    empty_as: CsvEmptyAs,
+    ragged: CsvRagged,
+    header: bool,
+    on_error: ErrorPolicyWire,
+}
+
 /// Everything a framer and a deserializer read from one section, settled
 /// once.
 #[derive(Debug)]
 pub(crate) struct Dialect {
     /// `csv` or `tsv`.
     pub(crate) component: &'static str,
+    /// Where the section sits, which starts each error it refuses.
+    pub(crate) at: SectionPath,
     pub(crate) syntax: Syntax,
     pub(crate) null: Option<Box<[u8]>>,
     pub(crate) empty_as: CsvEmptyAs,
@@ -410,17 +470,30 @@ pub(crate) struct Dialect {
     pub(crate) on_error: ErrorPolicy,
 }
 
-/// The null text as bytes, or none.
-fn null_bytes(null: Option<&String>) -> Option<Box<[u8]>> {
-    null.map(|n| n.as_bytes().into())
-}
-
-/// The column names, shared by every record that binds to them.
-fn names(columns: Option<&Vec<String>>) -> Option<Arc<[Box<str>]>> {
-    columns.map(|c| c.iter().map(|n| n.as_str().into()).collect())
-}
-
 impl Dialect {
+    /// Check the shared keys at `at`, and settle the dialect.
+    fn new(
+        component: &'static str,
+        at: SectionPath,
+        syntax: Syntax,
+        keys: RecordKeys<'_>,
+    ) -> Result<Dialect, ConfigError> {
+        check_names(&at, keys.null_marker, keys.columns)?;
+        Ok(Dialect {
+            component,
+            at,
+            syntax,
+            null: keys.null_marker.map(|n| n.as_bytes().into()),
+            empty_as: keys.empty_as,
+            ragged: keys.ragged,
+            header: keys.header,
+            columns: keys
+                .columns
+                .map(|c| c.iter().map(|n| n.as_str().into()).collect()),
+            on_error: keys.on_error.into(),
+        })
+    }
+
     /// The byte after which a stream can be framed from the middle: a line
     /// feed, when every line feed ends a record and no header depends on
     /// position.
@@ -429,176 +502,160 @@ impl Dialect {
     }
 }
 
-/// Builder produced from the `csv:` section; hands out the typed or the
-/// untyped deserializer, and the stream framer.
+/// What [`CsvFormat`] and [`TsvFormat`] each hold: one settled dialect, and
+/// the framing their deserializers split payloads with.
 #[derive(Clone, Debug)]
-pub struct CsvDeserializerBuilder {
+pub(crate) struct Hub {
     pub(crate) dialect: Arc<Dialect>,
     framing: CsvFraming,
 }
 
-/// Builder produced from the `tsv:` section; hands out the typed or the
-/// untyped deserializer, and the stream framer.
-#[derive(Clone, Debug)]
-pub struct TsvDeserializerBuilder {
-    pub(crate) dialect: Arc<Dialect>,
-    framing: CsvFraming,
-}
-
-impl CsvDeserializerBuilder {
-    /// Build from a config, with [`CsvFraming::Single`] framing.
-    ///
-    /// # Errors
-    ///
-    /// As [`CsvDeserializerConfig::validate`].
-    pub fn new(config: CsvDeserializerConfig) -> Result<CsvDeserializerBuilder, ConfigError> {
-        let syntax = config.syntax()?;
-        Ok(CsvDeserializerBuilder {
-            dialect: Arc::new(Dialect {
-                component: CSV,
-                syntax: Syntax::Csv(syntax),
-                null: null_bytes(config.null_marker.as_ref()),
-                empty_as: config.empty_as,
-                ragged: config.ragged,
-                header: config.header,
-                columns: names(config.columns.as_ref()),
-                on_error: config.on_error.into(),
-            }),
+impl Hub {
+    fn new(dialect: Dialect) -> Hub {
+        Hub {
+            dialect: Arc::new(dialect),
             framing: CsvFraming::Single,
-        })
+        }
     }
 
-    /// Build from the pipeline's `deserializer` component section.
-    ///
-    /// # Errors
-    ///
-    /// As [`CsvDeserializerConfig::from_component_config`].
-    pub fn from_component_config(
-        section: &ComponentConfig,
-    ) -> Result<CsvDeserializerBuilder, ConfigError> {
-        Self::new(CsvDeserializerConfig::from_component_config(section)?)
+    fn with_framing(self, framing: CsvFraming) -> Hub {
+        Hub { framing, ..self }
     }
 
-    /// Split each payload as `framing`. The default, [`CsvFraming::Single`],
-    /// decodes each payload as one record.
-    ///
-    /// A source that frames one record per payload, such as an object source
-    /// running [`framer`](Self::framer), has split the payload already. The
-    /// deserializer then refuses [`CsvFraming::Document`] when the pipeline
-    /// starts.
-    #[must_use]
-    pub fn with_framing(mut self, framing: CsvFraming) -> Self {
-        self.framing = framing;
-        self
+    fn core(&self) -> DecoderCore {
+        DecoderCore::new(Arc::clone(&self.dialect), self.framing)
     }
 
-    /// Decode each record into your own `T: serde::de::DeserializeOwned`.
-    #[must_use]
-    pub fn build_serde<T>(&self) -> CsvSerdeDeserializer<T>
-    where
-        T: DeserializeOwned + Send + 'static,
-    {
-        CsvSerdeDeserializer::new(DecoderCore::new(Arc::clone(&self.dialect), self.framing))
-    }
-
-    /// Decode each record into an untyped [`CsvRow`](crate::CsvRow).
-    #[must_use]
-    pub fn build_row(&self) -> CsvRowDeserializer {
-        CsvRowDeserializer::new(DecoderCore::new(Arc::clone(&self.dialect), self.framing))
-    }
-
-    /// A framer that cuts a byte stream into records under this section's
-    /// rules, each record at most `max_record_bytes` bytes before its line
-    /// ending.
-    #[must_use]
-    pub fn framer(&self, max_record_bytes: usize) -> CsvFramer {
-        CsvFramer(Framer::new(Arc::clone(&self.dialect), max_record_bytes))
+    fn framer(&self, max_record_bytes: usize) -> Framer {
+        Framer::new(Arc::clone(&self.dialect), max_record_bytes)
     }
 }
 
-impl TsvDeserializerBuilder {
-    /// Build from a config, with [`CsvFraming::Single`] framing.
-    ///
-    /// # Errors
-    ///
-    /// As [`TsvDeserializerConfig::validate`].
-    pub fn new(config: TsvDeserializerConfig) -> Result<TsvDeserializerBuilder, ConfigError> {
-        let syntax = config.syntax()?;
-        Ok(TsvDeserializerBuilder {
-            dialect: Arc::new(Dialect {
-                component: TSV,
-                syntax: Syntax::Tsv(syntax),
-                null: null_bytes(config.null_marker.as_ref()),
-                empty_as: config.empty_as,
-                ragged: config.ragged,
-                header: config.header,
-                columns: names(config.columns.as_ref()),
-                on_error: config.on_error.into(),
-            }),
-            framing: CsvFraming::Single,
-        })
-    }
+/// Declares a format type over a [`Hub`]: `$config` is its config, `$framer`
+/// its framer type and `$kind` its component type. The halves it hands out
+/// are the same for every section key, so both formats take their methods
+/// from here.
+macro_rules! format_hub {
+    ($(#[$doc:meta])* $name:ident, $config:ident, $framer:ident, $kind:ident) => {
+        $(#[$doc])*
+        #[derive(Clone, Debug)]
+        pub struct $name(pub(crate) Hub);
 
-    /// Build from the pipeline's `deserializer` component section.
-    ///
-    /// # Errors
-    ///
-    /// As [`TsvDeserializerConfig::from_component_config`].
-    pub fn from_component_config(
-        section: &ComponentConfig,
-    ) -> Result<TsvDeserializerBuilder, ConfigError> {
-        Self::new(TsvDeserializerConfig::from_component_config(section)?)
-    }
+        impl $name {
+            /// Build from a config built in code, with
+            /// [`CsvFraming::Single`] framing.
+            ///
+            /// # Errors
+            ///
+            #[doc = concat!("As [`", stringify!($config), "::validate`].")]
+            pub fn new(config: $config) -> Result<$name, ConfigError> {
+                Ok($name(Hub::new(config.dialect(SectionPath::unplaced($kind))?)))
+            }
 
-    /// Split each payload as `framing`. The default, [`CsvFraming::Single`],
-    /// decodes each payload as one record.
-    ///
-    /// A source that frames one record per payload, such as an object source
-    /// running [`framer`](Self::framer), has split the payload already. The
-    /// deserializer then refuses [`CsvFraming::Document`] when the pipeline
-    /// starts.
-    #[must_use]
-    pub fn with_framing(mut self, framing: CsvFraming) -> Self {
-        self.framing = framing;
-        self
-    }
+            /// Build from a component section of the pipeline config, such as
+            /// the `deserializer:` section, with [`CsvFraming::Single`]
+            /// framing.
+            ///
+            /// # Errors
+            ///
+            #[doc = concat!("As [`", stringify!($config), "::from_component_config`].")]
+            pub fn from_component_config(section: &ComponentConfig) -> Result<$name, ConfigError> {
+                let (_, dialect) = $config::decode(section)?;
+                Ok($name(Hub::new(dialect)))
+            }
 
-    /// Decode each record into your own `T: serde::de::DeserializeOwned`.
-    #[must_use]
-    pub fn build_serde<T>(&self) -> CsvSerdeDeserializer<T>
-    where
-        T: DeserializeOwned + Send + 'static,
-    {
-        CsvSerdeDeserializer::new(DecoderCore::new(Arc::clone(&self.dialect), self.framing))
-    }
+            /// Split each payload as `framing`. The default,
+            /// [`CsvFraming::Single`], decodes each payload as one record.
+            ///
+            /// A source that frames one record per payload, such as an object
+            /// source running [`framer`](Self::framer), has split the payload
+            /// already. The deserializer then refuses
+            /// [`CsvFraming::Document`] when the pipeline starts.
+            #[must_use]
+            pub fn with_framing(self, framing: CsvFraming) -> Self {
+                $name(self.0.with_framing(framing))
+            }
 
-    /// Decode each record into an untyped [`CsvRow`](crate::CsvRow).
-    #[must_use]
-    pub fn build_row(&self) -> CsvRowDeserializer {
-        CsvRowDeserializer::new(DecoderCore::new(Arc::clone(&self.dialect), self.framing))
-    }
+            /// A deserializer that decodes each record into your own
+            /// `T: serde::de::DeserializeOwned`.
+            #[must_use]
+            pub fn serde_deserializer<T>(&self) -> CsvSerdeDeserializer<T>
+            where
+                T: DeserializeOwned + Send + 'static,
+            {
+                CsvSerdeDeserializer::new(self.0.core())
+            }
 
-    /// A framer that cuts a byte stream into records under this section's
-    /// rules, each record at most `max_record_bytes` bytes before its line
-    /// ending.
-    #[must_use]
-    pub fn framer(&self, max_record_bytes: usize) -> TsvFramer {
-        TsvFramer(Framer::new(Arc::clone(&self.dialect), max_record_bytes))
-    }
+            /// A deserializer that decodes each record into an untyped
+            /// [`CsvRow`](crate::CsvRow).
+            #[must_use]
+            pub fn row_deserializer(&self) -> CsvRowDeserializer {
+                CsvRowDeserializer::new(self.0.core())
+            }
+
+            /// A framer that cuts a byte stream into records under this
+            /// section's rules, each record at most `max_record_bytes` bytes
+            /// before its line ending.
+            #[must_use]
+            pub fn framer(&self, max_record_bytes: usize) -> $framer {
+                $framer(self.0.framer(max_record_bytes))
+            }
+        }
+
+        /// The format of the default config, with [`CsvFraming::Single`]
+        /// framing.
+        impl Default for $name {
+            fn default() -> $name {
+                $name::new($config::default()).expect("the default config validates")
+            }
+        }
+    };
 }
+
+format_hub!(
+    /// The CSV format, read from a `csv:` section: hands out the section's
+    /// deserializers and its stream framer.
+    ///
+    /// The deserializers and the framer it hands out read the same settings,
+    /// so a pipeline declares its dialect once.
+    ///
+    /// ```
+    /// use spate_csv::{CsvFormat, CsvFormatConfig, CsvFraming, CsvRow};
+    /// use spate_core::deser::{Deserializer, Owned};
+    ///
+    /// let csv = CsvFormat::new(CsvFormatConfig::default())?.with_framing(CsvFraming::Document);
+    /// let rows = csv.row_deserializer();
+    /// # fn decodes_rows(_: &impl Deserializer<Owned<CsvRow>>) {}
+    /// # decodes_rows(&rows);
+    /// # Ok::<(), spate_core::config::ConfigError>(())
+    /// ```
+    CsvFormat,
+    CsvFormatConfig,
+    CsvFramer,
+    CSV
+);
+
+format_hub!(
+    /// The TSV format, read from a `tsv:` section: hands out the section's
+    /// deserializers and its stream framer, as [`CsvFormat`] does for CSV.
+    TsvFormat,
+    TsvFormatConfig,
+    TsvFramer,
+    TSV
+);
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use spate_test::component_config;
 
-    fn csv(yaml: &str) -> Result<CsvDeserializerConfig, String> {
-        CsvDeserializerConfig::from_component_config(&component_config(CSV, yaml))
+    fn csv(yaml: &str) -> Result<CsvFormatConfig, String> {
+        CsvFormatConfig::from_component_config(&component_config(CSV, yaml))
             .map_err(|e| e.to_string())
     }
 
-    fn tsv(yaml: &str) -> Result<TsvDeserializerConfig, String> {
-        TsvDeserializerConfig::from_component_config(&component_config(TSV, yaml))
+    fn tsv(yaml: &str) -> Result<TsvFormatConfig, String> {
+        TsvFormatConfig::from_component_config(&component_config(TSV, yaml))
             .map_err(|e| e.to_string())
     }
 
@@ -650,20 +707,20 @@ mod tests {
             csv("empty_as: empty_string\n").unwrap().empty_as,
             CsvEmptyAs::EmptyString
         );
-        assert_eq!(csv("{}\n").unwrap(), CsvDeserializerConfig::default());
+        assert_eq!(csv("{}\n").unwrap(), CsvFormatConfig::default());
 
         let t = tsv("delimiter: '|'\nescapes: false\nnull_marker: none\nempty_as: null\n").unwrap();
         assert_eq!(
             (t.delimiter, t.escapes, t.null_marker, t.empty_as),
             ('|', false, None, CsvEmptyAs::Null)
         );
-        assert_eq!(tsv("{}\n").unwrap(), TsvDeserializerConfig::default());
+        assert_eq!(tsv("{}\n").unwrap(), TsvFormatConfig::default());
     }
 
     /// The defaults the docs page states.
     #[test]
     fn the_defaults() {
-        let c = CsvDeserializerConfig::default();
+        let c = CsvFormatConfig::default();
         assert_eq!(
             (
                 c.delimiter,
@@ -693,7 +750,7 @@ mod tests {
                 ErrorPolicyWire::Skip
             )
         );
-        let t = TsvDeserializerConfig::default();
+        let t = TsvFormatConfig::default();
         assert_eq!(
             (
                 t.delimiter,
@@ -756,60 +813,45 @@ mod tests {
         let cases = [
             (
                 "delimiter: \"\\n\"\n",
-                "deserializer.csv.delimiter: must be one ASCII character other than CR or LF",
+                "csv.delimiter: must be one ASCII character other than CR or LF",
             ),
             (
                 "delimiter: \"\\r\"\n",
-                "deserializer.csv.delimiter: must be one ASCII character other than CR or LF",
+                "csv.delimiter: must be one ASCII character other than CR or LF",
             ),
             (
                 "delimiter: é\n",
-                "deserializer.csv.delimiter: must be one ASCII character other than CR or LF",
+                "csv.delimiter: must be one ASCII character other than CR or LF",
             ),
             (
                 "quote: \"\\n\"\n",
-                "deserializer.csv.quote: must be one ASCII character other than CR or LF",
+                "csv.quote: must be one ASCII character other than CR or LF",
             ),
             (
                 "escape: \"\\r\"\n",
-                "deserializer.csv.escape: must be one ASCII character other than CR or LF",
+                "csv.escape: must be one ASCII character other than CR or LF",
             ),
-            (
-                "quote: ','\n",
-                "deserializer.csv.quote: must differ from the delimiter",
-            ),
-            (
-                "quote: none\nescape: '\\'\n",
-                "deserializer.csv.escape: needs a quote",
-            ),
+            ("quote: ','\n", "csv.quote: must differ from the delimiter"),
+            ("quote: none\nescape: '\\'\n", "csv.escape: needs a quote"),
             (
                 "escape: '\"'\n",
-                "deserializer.csv.escape: must differ from the quote; doubled quotes need no escape",
+                "csv.escape: must differ from the quote; doubled quotes need no escape",
             ),
             (
                 "escape: ','\n",
-                "deserializer.csv.escape: must differ from the delimiter",
+                "csv.escape: must differ from the delimiter",
             ),
             (
                 "delimiter: ' '\ntrim: true\n",
-                "deserializer.csv.trim: cannot be set with a space or tab delimiter",
+                "csv.trim: cannot be set with a space or tab delimiter",
             ),
             (
                 "delimiter: \"\\t\"\ntrim: true\n",
-                "deserializer.csv.trim: cannot be set with a space or tab delimiter",
+                "csv.trim: cannot be set with a space or tab delimiter",
             ),
-            (
-                "columns: []\n",
-                "deserializer.csv.columns: must not be empty",
-            ),
-            (
-                "null_marker: \"\"\n",
-                "deserializer.csv.null_marker: must not be empty",
-            ),
-            (
-                "columns: [a, b, a]\n",
-                "deserializer.csv.columns: names column 2 twice",
-            ),
+            ("columns: []\n", "csv.columns: must not be empty"),
+            ("null_marker: \"\"\n", "csv.null_marker: must not be empty"),
+            ("columns: [a, b, a]\n", "csv.columns: names column 2 twice"),
         ];
         for (yaml, want) in cases {
             assert_eq!(csv(yaml).unwrap_err(), want, "{yaml}");
@@ -833,30 +875,18 @@ mod tests {
     #[test]
     fn tsv_validation_refuses_each_bad_combination() {
         let cases = [
-            (
-                "delimiter: '\\'\n",
-                "deserializer.tsv.delimiter: cannot be a backslash",
-            ),
+            ("delimiter: '\\'\n", "tsv.delimiter: cannot be a backslash"),
             (
                 "delimiter: \"\\n\"\n",
-                "deserializer.tsv.delimiter: must be one ASCII character other than CR or LF",
+                "tsv.delimiter: must be one ASCII character other than CR or LF",
             ),
             (
                 "escapes: false\nescaped_newlines: true\n",
-                "deserializer.tsv.escaped_newlines: needs `escapes: true`",
+                "tsv.escaped_newlines: needs `escapes: true`",
             ),
-            (
-                "columns: [a, a]\n",
-                "deserializer.tsv.columns: names column 1 twice",
-            ),
-            (
-                "columns: []\n",
-                "deserializer.tsv.columns: must not be empty",
-            ),
-            (
-                "null_marker: \"\"\n",
-                "deserializer.tsv.null_marker: must not be empty",
-            ),
+            ("columns: [a, a]\n", "tsv.columns: names column 1 twice"),
+            ("columns: []\n", "tsv.columns: must not be empty"),
+            ("null_marker: \"\"\n", "tsv.null_marker: must not be empty"),
         ];
         for (yaml, want) in cases {
             assert_eq!(tsv(yaml).unwrap_err(), want, "{yaml}");
@@ -865,17 +895,124 @@ mod tests {
         tsv("escapes: false\n").unwrap();
     }
 
+    /// A section whose key names another format is refused, through the
+    /// formats and the configs alike, before its body is read.
+    #[test]
+    fn a_section_naming_another_format_is_refused() {
+        let refusal = |kind: &str, reader: &str| {
+            format!(
+                "{kind}: names `{kind}`, but the component reading it takes `{reader}`; name it `{reader}:`"
+            )
+        };
+        for kind in [TSV, "json"] {
+            let section = component_config(kind, "{}\n");
+            let err = CsvFormat::from_component_config(&section).unwrap_err();
+            assert_eq!(err.to_string(), refusal(kind, CSV));
+            let err = CsvFormatConfig::from_component_config(&section).unwrap_err();
+            assert_eq!(err.to_string(), refusal(kind, CSV));
+        }
+        let section = component_config(CSV, "{}\n");
+        let err = TsvFormat::from_component_config(&section).unwrap_err();
+        assert_eq!(err.to_string(), refusal(CSV, TSV));
+        let err = TsvFormatConfig::from_component_config(&section).unwrap_err();
+        assert_eq!(err.to_string(), refusal(CSV, TSV));
+    }
+
+    /// An error from a section in a pipeline config starts at that section's
+    /// path, wherever the section sits.
+    #[test]
+    fn errors_start_at_the_sections_path() {
+        use spate_core::config::PipelineConfig;
+        use spate_core::pipeline::Pipeline;
+
+        let head = "pipeline: { name: csv-paths, threads: 1, io_threads: 1 }\n\
+                    admin: { listen: none }\nmetrics: { exporter: none }\n\
+                    source: { memory: {} }\n";
+        let config = |rest: &str| PipelineConfig::from_str(&format!("{head}{rest}")).unwrap();
+
+        let cfg = config(
+            "deserializer: { csv: { delimiter: \"\\n\" } }\n\
+             sinks:\n  out:\n    memory: {}\n    encoder: { csv: { delimiter: \"\\n\" } }\n",
+        );
+        let deser = cfg.deserializer.clone().expect("a deserializer section");
+        assert_eq!(
+            CsvFormat::from_component_config(&deser)
+                .unwrap_err()
+                .to_string(),
+            "deserializer.csv.delimiter: must be one ASCII character other than CR or LF"
+        );
+        let pipeline = Pipeline::from_config(cfg).unwrap();
+        let encoder = pipeline
+            .claim_encoder("out")
+            .unwrap()
+            .expect("an encoder block");
+        assert_eq!(
+            CsvFormat::from_component_config(encoder)
+                .unwrap_err()
+                .to_string(),
+            "sinks.out.encoder.csv.delimiter: must be one ASCII character other than CR or LF"
+        );
+
+        let cfg = config(
+            "sink:\n  memory: {}\n  encoder: { tsv: { escapes: false, escaped_newlines: true } }\n",
+        );
+        let pipeline = Pipeline::from_config(cfg).unwrap();
+        let encoder = pipeline
+            .claim_encoder("default")
+            .unwrap()
+            .expect("an encoder block");
+        assert_eq!(
+            TsvFormatConfig::from_component_config(encoder)
+                .unwrap_err()
+                .to_string(),
+            "sink.encoder.tsv.escaped_newlines: needs `escapes: true`"
+        );
+    }
+
+    /// A config built in code sits in no section, so its errors start at its
+    /// component type, through `new` and `validate` alike.
+    #[test]
+    fn a_code_built_format_names_its_kind() {
+        let csv = CsvFormatConfig {
+            delimiter: '\n',
+            ..CsvFormatConfig::default()
+        };
+        let want = "csv.delimiter: must be one ASCII character other than CR or LF";
+        assert_eq!(csv.validate().unwrap_err().to_string(), want);
+        assert_eq!(CsvFormat::new(csv).unwrap_err().to_string(), want);
+
+        let tsv = TsvFormatConfig {
+            escapes: false,
+            escaped_newlines: true,
+            ..TsvFormatConfig::default()
+        };
+        let want = "tsv.escaped_newlines: needs `escapes: true`";
+        assert_eq!(tsv.validate().unwrap_err().to_string(), want);
+        assert_eq!(TsvFormat::new(tsv).unwrap_err().to_string(), want);
+    }
+
+    /// Each format's `Default` is the format of its default config, which
+    /// sits in no section.
+    #[test]
+    fn a_default_format_reads_the_default_config() {
+        let csv = CsvFormat::default();
+        let built = CsvFormat::new(CsvFormatConfig::default()).unwrap();
+        assert_eq!(format!("{csv:?}"), format!("{built:?}"));
+        assert_eq!(csv.0.dialect.at, SectionPath::unplaced(CSV));
+        let tsv = TsvFormat::default();
+        let built = TsvFormat::new(TsvFormatConfig::default()).unwrap();
+        assert_eq!(format!("{tsv:?}"), format!("{built:?}"));
+        assert_eq!(tsv.0.dialect.component, TSV);
+    }
+
     /// A framer declares the resync byte only when every line feed ends a
     /// record and there is no header.
     #[test]
     fn the_resync_byte_follows_the_dialect() {
-        let csv_with = |f: fn(&mut CsvDeserializerConfig)| {
-            let mut c = CsvDeserializerConfig::default();
+        let csv_with = |f: fn(&mut CsvFormatConfig)| {
+            let mut c = CsvFormatConfig::default();
             f(&mut c);
-            CsvDeserializerBuilder::new(c)
-                .unwrap()
-                .dialect
-                .resync_delimiter()
+            CsvFormat::new(c).unwrap().0.dialect.resync_delimiter()
         };
         assert_eq!(csv_with(|_| ()), None);
         assert_eq!(csv_with(|c| c.quoted_newlines = false), Some(b'\n'));

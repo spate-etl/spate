@@ -51,9 +51,9 @@ fn every_path_finds_every_record() {
 /// Decode a corpus into rows.
 fn rows(c: &corpus::Corpus) -> Vec<CsvRow> {
     let deser = if c.tsv {
-        rig::tsv(CsvFraming::Document).build_row()
+        rig::tsv(CsvFraming::Document).row_deserializer()
     } else {
-        rig::csv(CsvFraming::Document).build_row()
+        rig::csv(CsvFraming::Document).row_deserializer()
     };
     let mut deser = deser;
     let mut out = spate_test::EmitCollector::new();

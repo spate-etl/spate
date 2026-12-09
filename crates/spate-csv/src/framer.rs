@@ -153,20 +153,20 @@ impl Framer {
 }
 
 /// CSV record framing as a streaming [`RecordFramer`], built with
-/// [`CsvDeserializerBuilder::framer`](crate::CsvDeserializerBuilder::framer).
+/// [`CsvFormat::framer`](crate::CsvFormat::framer).
 ///
 /// [`CsvFramer`] and [`TsvFramer`] cut a byte stream, such as an object an
 /// object source streams, into records, so the source can hand the
-/// deserializer one record per payload. Build one from the section's builder,
+/// deserializer one record per payload. Build one from the section's format,
 /// so the framer and the deserializer read the same settings:
 ///
 /// ```
-/// use spate_csv::{CsvDeserializerBuilder, CsvDeserializerConfig};
+/// use spate_csv::{CsvFormat, CsvFormatConfig};
 ///
-/// let builder = CsvDeserializerBuilder::new(CsvDeserializerConfig::default())?;
+/// let csv = CsvFormat::new(CsvFormatConfig::default())?;
 /// let max_record_bytes = 64 << 20;
 /// let factory = move || {
-///     Box::new(builder.framer(max_record_bytes)) as Box<dyn spate_core::framing::RecordFramer>
+///     Box::new(csv.framer(max_record_bytes)) as Box<dyn spate_core::framing::RecordFramer>
 /// };
 /// # let _ = factory();
 /// # Ok::<(), spate_core::config::ConfigError>(())
@@ -194,7 +194,7 @@ impl Framer {
 pub struct CsvFramer(pub(crate) Framer);
 
 /// TSV record framing as a streaming [`RecordFramer`], built with
-/// [`TsvDeserializerBuilder::framer`](crate::TsvDeserializerBuilder::framer).
+/// [`TsvFormat::framer`](crate::TsvFormat::framer).
 /// It follows the framing rules on [`CsvFramer`].
 #[derive(Debug)]
 pub struct TsvFramer(pub(crate) Framer);
@@ -234,21 +234,18 @@ record_framer!(TsvFramer);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{
-        CsvDeserializerBuilder, CsvDeserializerConfig, TsvDeserializerBuilder,
-        TsvDeserializerConfig,
-    };
+    use crate::config::{CsvFormat, CsvFormatConfig, TsvFormat, TsvFormatConfig};
     use crate::scan::tests::{arb_stream, chunked};
     use proptest::prelude::*;
 
     const CAP: usize = 1 << 20;
 
-    fn csv(cfg: CsvDeserializerConfig, cap: usize) -> Box<dyn RecordFramer> {
-        Box::new(CsvDeserializerBuilder::new(cfg).unwrap().framer(cap))
+    fn csv(cfg: CsvFormatConfig, cap: usize) -> Box<dyn RecordFramer> {
+        Box::new(CsvFormat::new(cfg).unwrap().framer(cap))
     }
 
-    fn tsv(cfg: TsvDeserializerConfig, cap: usize) -> Box<dyn RecordFramer> {
-        Box::new(TsvDeserializerBuilder::new(cfg).unwrap().framer(cap))
+    fn tsv(cfg: TsvFormatConfig, cap: usize) -> Box<dyn RecordFramer> {
+        Box::new(TsvFormat::new(cfg).unwrap().framer(cap))
     }
 
     /// Feed `chunks` through `f` and collect every record, or the error.
@@ -281,14 +278,14 @@ mod tests {
     fn build(kind: &str, header: bool) -> Box<dyn RecordFramer> {
         match kind {
             "csv" => csv(
-                CsvDeserializerConfig {
+                CsvFormatConfig {
                     header,
                     ..Default::default()
                 },
                 CAP,
             ),
             "csv-lf" => csv(
-                CsvDeserializerConfig {
+                CsvFormatConfig {
                     header,
                     quoted_newlines: false,
                     ..Default::default()
@@ -296,7 +293,7 @@ mod tests {
                 CAP,
             ),
             "csv-none" => csv(
-                CsvDeserializerConfig {
+                CsvFormatConfig {
                     header,
                     quote: None,
                     ..Default::default()
@@ -304,7 +301,7 @@ mod tests {
                 CAP,
             ),
             "tsv" => tsv(
-                TsvDeserializerConfig {
+                TsvFormatConfig {
                     header,
                     escaped_newlines: true,
                     ..Default::default()
@@ -312,14 +309,14 @@ mod tests {
                 CAP,
             ),
             "tsv-lf" => tsv(
-                TsvDeserializerConfig {
+                TsvFormatConfig {
                     header,
                     ..Default::default()
                 },
                 CAP,
             ),
             _ => tsv(
-                TsvDeserializerConfig {
+                TsvFormatConfig {
                     header,
                     escapes: false,
                     ..Default::default()
@@ -393,7 +390,7 @@ mod tests {
     fn records_keep_their_line_endings_and_skip_blanks_and_the_header() {
         let got = whole(
             csv(
-                CsvDeserializerConfig {
+                CsvFormatConfig {
                     header: true,
                     ..Default::default()
                 },
@@ -405,7 +402,7 @@ mod tests {
         assert!(
             whole(
                 csv(
-                    CsvDeserializerConfig {
+                    CsvFormatConfig {
                         header: true,
                         ..Default::default()
                     },
@@ -415,7 +412,7 @@ mod tests {
             )
             .is_empty()
         );
-        assert!(whole(csv(CsvDeserializerConfig::default(), CAP), b"").is_empty());
+        assert!(whole(csv(CsvFormatConfig::default(), CAP), b"").is_empty());
     }
 
     /// A bad header fails the stream with text that names positions only:
@@ -423,7 +420,7 @@ mod tests {
     /// that is malformed or not UTF-8 text.
     #[test]
     fn a_header_is_checked_against_columns() {
-        let cfg = |columns: &[&str]| CsvDeserializerConfig {
+        let cfg = |columns: &[&str]| CsvFormatConfig {
             header: true,
             columns: Some(columns.iter().map(|c| (*c).to_owned()).collect()),
             ..Default::default()
@@ -447,7 +444,7 @@ mod tests {
             err.to_string(),
             "csv: header column 0: a quoted field has no closing quote"
         );
-        let no_columns = CsvDeserializerConfig {
+        let no_columns = CsvFormatConfig {
             header: true,
             ..Default::default()
         };
@@ -460,7 +457,7 @@ mod tests {
     /// the record.
     #[test]
     fn the_cap_holds_at_its_bound() {
-        let at = |stream: &[u8]| frame_all(csv(CsvDeserializerConfig::default(), 4), &[stream]);
+        let at = |stream: &[u8]| frame_all(csv(CsvFormatConfig::default(), 4), &[stream]);
         assert_eq!(at(b"abcd\n").unwrap(), vec![b"abcd\n".to_vec()]);
         assert_eq!(at(b"abcd\r\n").unwrap(), vec![b"abcd\r\n".to_vec()]);
         assert_eq!(at(b"abcd").unwrap(), vec![b"abcd".to_vec()]);
@@ -472,7 +469,7 @@ mod tests {
             );
         }
         // The same bound, fed a byte at a time.
-        let mut f = csv(CsvDeserializerConfig::default(), 4);
+        let mut f = csv(CsvFormatConfig::default(), 4);
         for b in b"abcd\r" {
             f.push(&[*b]).unwrap();
         }
@@ -483,7 +480,7 @@ mod tests {
     /// change nothing.
     #[test]
     fn the_framer_progresses_on_any_input() {
-        let mut f = csv(CsvDeserializerConfig::default(), CAP);
+        let mut f = csv(CsvFormatConfig::default(), CAP);
         f.push(&[]).unwrap();
         for b in b"a,\"b\nc\"\nd" {
             f.push(&[*b]).unwrap();

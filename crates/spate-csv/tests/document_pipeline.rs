@@ -13,10 +13,7 @@ use spate_core::pipeline::{ExitState, Pipeline, RuntimeOptions};
 use spate_core::record::PartitionId;
 use spate_core::sink::{KeyHashRouter, shard_queues};
 use spate_core::source::{LaneId, Source, SourceCtx, SourceEvent, SourceLane};
-use spate_csv::{
-    CsvDeserializerBuilder, CsvDeserializerConfig, CsvFraming, TsvDeserializerBuilder,
-    TsvDeserializerConfig,
-};
+use spate_csv::{CsvFormat, CsvFormatConfig, CsvFraming, TsvFormat, TsvFormatConfig};
 use spate_test::{
     HANG, PipelineRun, TestEncoder, capture_sink, metric_value, render_metrics, scripted_source,
 };
@@ -32,12 +29,12 @@ struct Event {
     name: String,
 }
 
-fn csv(on_error: ErrorPolicyWire, header: bool) -> CsvDeserializerBuilder {
-    let mut config = CsvDeserializerConfig::default();
+fn csv(on_error: ErrorPolicyWire, header: bool) -> CsvFormat {
+    let mut config = CsvFormatConfig::default();
     config.on_error = on_error;
     config.header = header;
     config.columns = Some(vec!["id".into(), "name".into()]);
-    CsvDeserializerBuilder::new(config)
+    CsvFormat::new(config)
         .expect("the config validates")
         .with_framing(CsvFraming::Document)
 }
@@ -106,7 +103,7 @@ fn skip_drops_one_record_and_emits_the_rest() {
     let rendered = render_metrics(|| {
         decode::<Event, _>(
             PIPELINE,
-            csv(ErrorPolicyWire::Skip, false).build_serde(),
+            csv(ErrorPolicyWire::Skip, false).serde_deserializer(),
             ErrorPolicy::Skip,
             BAD_ROW,
         );
@@ -129,7 +126,7 @@ fn fail_under_the_chain_skip_policy_drops_the_payload_whole() {
     let rendered = render_metrics(|| {
         decode::<Event, _>(
             PIPELINE,
-            csv(ErrorPolicyWire::Fail, false).build_serde(),
+            csv(ErrorPolicyWire::Fail, false).serde_deserializer(),
             ErrorPolicy::Skip,
             BAD_ROW,
         );
@@ -155,7 +152,7 @@ fn a_header_mismatch_is_counted_once() {
     let rendered = render_metrics(|| {
         decode::<Event, _>(
             PIPELINE,
-            csv(ErrorPolicyWire::Skip, true).build_serde(),
+            csv(ErrorPolicyWire::Skip, true).serde_deserializer(),
             ErrorPolicy::Skip,
             b"id,hunter2\n1,a\n2,b\n",
         );
@@ -177,16 +174,26 @@ fn a_header_mismatch_is_counted_once() {
 fn a_tsv_drop_joins_the_deser_stage() {
     for (pipeline, typed) in [("tsv-serde", true), ("tsv-row", false)] {
         let rendered = render_metrics(|| {
-            let mut config = TsvDeserializerConfig::default();
+            let mut config = TsvFormatConfig::default();
             config.columns = Some(vec!["id".into(), "name".into()]);
-            let builder = TsvDeserializerBuilder::new(config)
+            let format = TsvFormat::new(config)
                 .expect("the config validates")
                 .with_framing(CsvFraming::Document);
             let payload = b"1\ta\n2\tb\\x4\n";
             if typed {
-                decode::<Event, _>(pipeline, builder.build_serde(), ErrorPolicy::Skip, payload);
+                decode::<Event, _>(
+                    pipeline,
+                    format.serde_deserializer(),
+                    ErrorPolicy::Skip,
+                    payload,
+                );
             } else {
-                decode(pipeline, builder.build_row(), ErrorPolicy::Skip, payload);
+                decode(
+                    pipeline,
+                    format.row_deserializer(),
+                    ErrorPolicy::Skip,
+                    payload,
+                );
             }
         });
         let dropped = "spate_tsv_deser_records_dropped_total";
@@ -223,17 +230,17 @@ fn fail_under_the_chain_fail_policy_stops_without_quoting_the_record() {
     let (source, handle) = scripted_source();
     let (sink, _script) = capture_sink(1, 1);
     let pipeline =
-        Pipeline::from_config(PipelineConfig::from_str(CONFIG).expect("config")).expect("builder");
-    let deser = CsvDeserializerBuilder::from_component_config(
+        Pipeline::from_config(PipelineConfig::from_str(CONFIG).expect("config")).expect("format");
+    let deser = CsvFormat::from_component_config(
         pipeline
             .config()
             .deserializer
             .as_ref()
             .expect("deserializer"),
     )
-    .expect("csv builder")
+    .expect("csv format")
     .with_framing(CsvFraming::Document)
-    .build_serde::<Event>();
+    .serde_deserializer::<Event>();
     let runtime = pipeline
         .sink(sink)
         .expect("sink")

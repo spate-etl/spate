@@ -6,11 +6,11 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use spate_core::config::ErrorPolicyWire;
 use spate_core::deser::{Deserializer, Owned};
-use spate_csv::{CsvDeserializerBuilder, CsvDeserializerConfig, CsvEmptyAs, CsvFraming, CsvRagged};
+use spate_csv::{CsvEmptyAs, CsvFormat, CsvFormatConfig, CsvFraming, CsvRagged};
 use spate_test::{EmitCollector, ack_ref, raw_payload};
 
-fn config() -> CsvDeserializerConfig {
-    let mut c = CsvDeserializerConfig::default();
+fn config() -> CsvFormatConfig {
+    let mut c = CsvFormatConfig::default();
     c.on_error = ErrorPolicyWire::Fail;
     c
 }
@@ -18,24 +18,24 @@ fn config() -> CsvDeserializerConfig {
 /// Decode `bytes` as a `Document` payload, returning the records or the
 /// failure's reason.
 fn doc<T: DeserializeOwned + Send + 'static>(
-    cfg: CsvDeserializerConfig,
+    cfg: CsvFormatConfig,
     bytes: &[u8],
 ) -> Result<Vec<T>, String> {
-    let mut d = CsvDeserializerBuilder::new(cfg)
+    let mut d = CsvFormat::new(cfg)
         .expect("the config validates")
         .with_framing(CsvFraming::Document)
-        .build_serde::<T>();
+        .serde_deserializer::<T>();
     run(&mut d, bytes)
 }
 
 /// Decode `bytes` as one record.
 fn one<T: DeserializeOwned + Send + 'static>(
-    cfg: CsvDeserializerConfig,
+    cfg: CsvFormatConfig,
     bytes: &[u8],
 ) -> Result<T, String> {
-    let mut d = CsvDeserializerBuilder::new(cfg)
+    let mut d = CsvFormat::new(cfg)
         .expect("the config validates")
-        .build_serde::<T>();
+        .serde_deserializer::<T>();
     let mut got = run(&mut d, bytes)?;
     assert_eq!(got.len(), 1, "one payload, one record");
     Ok(got.remove(0))
@@ -51,7 +51,7 @@ fn run<T: Send + 'static, D: Deserializer<Owned<T>>>(
     Ok(out.records.into_iter().map(|r| r.payload).collect())
 }
 
-fn with(f: impl FnOnce(&mut CsvDeserializerConfig)) -> CsvDeserializerConfig {
+fn with(f: impl FnOnce(&mut CsvFormatConfig)) -> CsvFormatConfig {
     let mut c = config();
     f(&mut c);
     c
@@ -102,7 +102,7 @@ fn ragged_records() {
 
 /// The first field of `bytes`, a record of two, decoded as `T`.
 fn first<T: DeserializeOwned + Send + 'static>(
-    cfg: CsvDeserializerConfig,
+    cfg: CsvFormatConfig,
     bytes: &[u8],
 ) -> Result<T, String> {
     one::<(T, String)>(cfg, bytes).map(|(t, _)| t)

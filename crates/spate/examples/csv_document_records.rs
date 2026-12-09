@@ -23,7 +23,7 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use serde::Deserialize;
-use spate::csv::{CsvDeserializerBuilder, CsvFraming};
+use spate::csv::{CsvFormat, CsvFraming};
 use spate::prelude::*;
 use spate::source::LaneId;
 use spate_test::{TestEncoder, capture_sink, scripted_source};
@@ -64,8 +64,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .deserializer
         .as_ref()
         .ok_or("no deserializer")?;
-    let csv =
-        CsvDeserializerBuilder::from_component_config(section)?.with_framing(CsvFraming::Document);
+    let csv = CsvFormat::from_component_config(section)?.with_framing(CsvFraming::Document);
     // ANCHOR_END: deserializer
 
     let (source, handle) = scripted_source();
@@ -82,7 +81,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .sink(sink)?
         .chains(move |ctx| {
             let chunk_cfg = ctx.chunk();
-            chain_owned::<Payment, _>(csv.build_serde::<Payment>())
+            chain_owned::<Payment, _>(csv.serde_deserializer::<Payment>())
                 .with_metrics(ctx.pipeline, "main")
                 .map(|p: Payment| format!("{}={}", p.order, p.amount).into_bytes())
                 .sink(

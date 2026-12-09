@@ -4,21 +4,21 @@
 //! Behind the off-by-default `testing` feature and `#[doc(hidden)]`, so it
 //! is not part of this crate's semver surface and no consumer of the `spate`
 //! facade can see it. It exports functions over this crate's public
-//! builders, and no type of its own.
+//! formats, and no type of its own.
 
-use crate::config::{CsvDeserializerBuilder, TsvDeserializerBuilder};
+use crate::config::{CsvFormat, TsvFormat};
 use crate::scan::{self, Memchr, Needles, RecordCutter, Syntax};
 
 /// Whether the search this CPU runs reads `payload` as the portable search
-/// does under the builder's settings: the one-pass split, the one-record
+/// does under the format's settings: the one-pass split, the one-record
 /// split, and the stream cutter's record ends.
-pub fn csv_searches_agree(builder: &CsvDeserializerBuilder, payload: &[u8]) -> bool {
-    searches_agree(builder.dialect.syntax, payload)
+pub fn csv_searches_agree(format: &CsvFormat, payload: &[u8]) -> bool {
+    searches_agree(format.0.dialect.syntax, payload)
 }
 
 /// [`csv_searches_agree`] for TSV.
-pub fn tsv_searches_agree(builder: &TsvDeserializerBuilder, payload: &[u8]) -> bool {
-    searches_agree(builder.dialect.syntax, payload)
+pub fn tsv_searches_agree(format: &TsvFormat, payload: &[u8]) -> bool {
+    searches_agree(format.0.dialect.syntax, payload)
 }
 
 fn searches_agree(syntax: Syntax, buf: &[u8]) -> bool {

@@ -128,18 +128,44 @@ An invalid config fails at construction, as the `ConfigError` the rest of the co
 
 **Checked by:** review.
 
+### Give a format a config and a hub
+
+Name a format's config `<Format>FormatConfig` and the type built from it `<Format>Format`, such as `CsvFormatConfig` and `CsvFormat`.
+The format type is a hub: it hands out each part that reads its section, from a method named for the part, such as `serde_deserializer::<T>()`, `row_deserializer()` or `framer(max_record_bytes)`.
+Build it through `new` and `from_component_config`, as a role is built.
+Beside them, a hub whose default config passes `validate` implements `Default`.
+
+Decode the section with `ComponentConfig::deserialize_kind` and the format's key, so a section written for another format is refused.
+Start a section's errors at its `ComponentConfig::path`, such as `deserializer.csv` or `sinks.out.encoder.csv`.
+Start the errors of a config built in code, from `new`, `validate` or `Default`, at `SectionPath::unplaced` and the format's key, such as `csv.delimiter`.
+
+When one deserializer type serves several section keys, as `CsvSerdeDeserializer` serves `csv:` and `tsv:`, give each key its own config and hub, and let the hubs share one inner type.
+
+**Why:** a pipeline declares a format's options once, and every part it uses reads them, so a framer and a deserializer cannot disagree on a delimiter.
+A format section can sit under `deserializer:` or under a sink's `encoder:`, so the section's own path tells the user which one is wrong.
+A config built in code sits in no section, so its errors name the format alone.
+
+**Follow:** [`crates/spate-csv/src/config.rs`](repo:crates/spate-csv/src/config.rs).
+
+**Departs:** spate-json's `JsonDeserializerBuilder` ([#2644](https://github.com/spate-etl/spate/issues/2644)) and spate-avro's `AvroDeserializerBuilder` ([#2647](https://github.com/spate-etl/spate/issues/2647)).
+
+**Checked by:** review.
+
 ### Name a method `with_*` only when it returns `Self`
 
 Name a chainable setter `with_<noun>`.
 It takes `self` and returns `Self`.
 A second constructor that takes an extra input is named `new_with_<noun>`, such as `MemoryFeed::new_with_attempt_cap`.
-Give a step that does I/O or returns another type a verb, such as `connect`.
+Give a step that does I/O a verb, such as `connect`.
+Name a method that hands out a part of a role for the part, such as `framer` or `serde_deserializer`.
 Pass a value the role cannot run without to `new`, never to a `with_*` setter.
 When a required part reads what an earlier step installed, a staged builder takes it in a step named for the part, as `Pipeline::chains` takes the chain factory after the sinks.
 
 **Why:** a reader then knows from the name what comes back, and a role cannot be built without a part it needs.
 
 **Follow:** `Pipeline::with_feed` in [`crates/spate-core/src/pipeline/builder.rs`](repo:crates/spate-core/src/pipeline/builder.rs).
+
+**Departs:** spate-json's `build_serde` and `build_value` ([#2644](https://github.com/spate-etl/spate/issues/2644)), and spate-avro's `build_value`, `build_serde`, `build_datum` and `build_serde_datum` ([#2647](https://github.com/spate-etl/spate/issues/2647)).
 
 **Checked by:** review.
 

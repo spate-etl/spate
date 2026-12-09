@@ -1,12 +1,14 @@
 //! CSV and TSV for the Spate framework.
 //!
-//! Two deserializer sections, `csv:` and `tsv:`, decode the records a source
-//! carries into your own serde types ([`CsvSerdeDeserializer`]) or untyped
-//! [`CsvRow`] records ([`CsvRowDeserializer`]). The CSV and TSV connector
-//! guide states the field rules.
+//! Two sections, `csv:` and `tsv:`, each read by a format: [`CsvFormat`] or
+//! [`TsvFormat`]. A format hands out a deserializer that decodes the records
+//! a source carries into your own serde types ([`CsvSerdeDeserializer`]) or
+//! untyped [`CsvRow`] records ([`CsvRowDeserializer`]), and a framer for a
+//! source that streams its bytes. The CSV and TSV connector guide states the
+//! field rules.
 //!
-//! Two framings, set with [`CsvDeserializerBuilder::with_framing`] or
-//! [`TsvDeserializerBuilder::with_framing`], map onto the framework's
+//! Two framings, set with [`CsvFormat::with_framing`] or
+//! [`TsvFormat::with_framing`], map onto the framework's
 //! "one payload → 0..N records" contract:
 //!
 //! - **`Single`**: the whole payload is one record, as a Kafka message
@@ -16,7 +18,7 @@
 //!   is its header.
 //!
 //! A source that streams an object in pieces runs a framer instead:
-//! [`CsvFramer`] or [`TsvFramer`], built from the same builder, cuts the
+//! [`CsvFramer`] or [`TsvFramer`], from the same format, cuts the
 //! stream into records and hands each to the deserializer under `Single`.
 //!
 //! # Errors and metrics
@@ -43,8 +45,7 @@ mod row;
 mod scan;
 
 pub use config::{
-    CsvDeserializerBuilder, CsvDeserializerConfig, CsvEmptyAs, CsvFraming, CsvRagged,
-    TsvDeserializerBuilder, TsvDeserializerConfig,
+    CsvEmptyAs, CsvFormat, CsvFormatConfig, CsvFraming, CsvRagged, TsvFormat, TsvFormatConfig,
 };
 pub use deser::{CsvRowDeserializer, CsvSerdeDeserializer};
 pub use framer::{CsvFramer, TsvFramer};

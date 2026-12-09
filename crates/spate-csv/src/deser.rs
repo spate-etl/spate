@@ -18,7 +18,7 @@ use crate::scan::{self, RecordSpan, Span};
 use serde::de::DeserializeOwned;
 use spate_core::checkpoint::AckRef;
 use spate_core::clock::{Clock, SystemClock};
-use spate_core::config::{ConfigError, SectionPath};
+use spate_core::config::ConfigError;
 use spate_core::deser::{DeserMetricsCtx, Deserializer, EmitRecord, Owned};
 use spate_core::error::{DeserError, ErrorPolicy};
 use spate_core::framing::FramingContract;
@@ -117,7 +117,7 @@ impl DecoderCore {
     /// payload, and a header under a source whose payloads are each one
     /// record.
     fn check_source_framing(&self, source: FramingContract) -> Result<(), ConfigError> {
-        let at = SectionPath::deserializer(self.dialect.component);
+        let at = &self.dialect.at;
         match (source, self.framing) {
             (FramingContract::PerRecord, CsvFraming::Document) => Err(at.error(
                 "splits each payload as `CsvFraming::Document`, but the source already frames \
@@ -128,7 +128,7 @@ impl DecoderCore {
             (FramingContract::WholePayload, CsvFraming::Single) if self.dialect.header => Err(at
                 .error(
                     "has `header: true`, but each payload is one record, so every payload would \
-                     be read as a header; frame the stream with the builder's `framer`, or build \
+                     be read as a header; frame the stream with the format's `framer`, or build \
                      the deserializer with `with_framing(CsvFraming::Document)`",
                 )),
             _ => Ok(()),
@@ -378,10 +378,7 @@ impl Deserializer<Owned<CsvRow>> for CsvRowDeserializer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{
-        CSV, CsvDeserializerBuilder, CsvDeserializerConfig, TSV, TsvDeserializerBuilder,
-        TsvDeserializerConfig,
-    };
+    use crate::config::{CSV, CsvFormat, CsvFormatConfig, TSV, TsvFormat, TsvFormatConfig};
     use serde::Deserialize;
     use spate_core::config::ErrorPolicyWire;
     use spate_core::metrics::{Meter, MetricRole};
@@ -414,16 +411,13 @@ mod tests {
         line[series.len()..].parse().expect("a count")
     }
 
-    fn csv(
-        on_error: ErrorPolicyWire,
-        f: impl FnOnce(&mut CsvDeserializerConfig),
-    ) -> CsvDeserializerBuilder {
-        let mut cfg = CsvDeserializerConfig {
+    fn csv(on_error: ErrorPolicyWire, f: impl FnOnce(&mut CsvFormatConfig)) -> CsvFormat {
+        let mut cfg = CsvFormatConfig {
             on_error,
-            ..CsvDeserializerConfig::default()
+            ..CsvFormatConfig::default()
         };
         f(&mut cfg);
-        CsvDeserializerBuilder::new(cfg).expect("the config validates")
+        CsvFormat::new(cfg).expect("the config validates")
     }
 
     #[derive(Debug, Deserialize, PartialEq)]
@@ -451,7 +445,7 @@ mod tests {
                 for on_error in [ErrorPolicyWire::Skip, ErrorPolicyWire::Fail] {
                     let mut d = csv(on_error, |c| c.header = true)
                         .with_framing(framing)
-                        .build_serde::<Ev>();
+                        .serde_deserializer::<Ev>();
                     d.attach_metrics(metrics(CSV, PIPELINE));
                     let (result, got) = run(&mut d, b"");
                     result.unwrap();
@@ -469,7 +463,7 @@ mod tests {
     fn a_single_payload_owns_one_trailing_line_ending() {
         const PIPELINE: &str = "single-ends";
         let rendered = render_metrics(|| {
-            let mut d = csv(ErrorPolicyWire::Skip, |_| ()).build_serde::<(u32, String)>();
+            let mut d = csv(ErrorPolicyWire::Skip, |_| ()).serde_deserializer::<(u32, String)>();
             d.attach_metrics(metrics(CSV, PIPELINE));
             for ok in [&b"1,a\n"[..], b"1,a\r\n", b"1,a"] {
                 let (result, got) = run(&mut d, ok);
@@ -481,7 +475,7 @@ mod tests {
             assert!(got.is_empty());
         });
         assert_eq!(dropped(&rendered, CSV, PIPELINE, REASON_MALFORMED), 1);
-        let mut d = csv(ErrorPolicyWire::Fail, |_| ()).build_serde::<(u32, String)>();
+        let mut d = csv(ErrorPolicyWire::Fail, |_| ()).serde_deserializer::<(u32, String)>();
         let err = run(&mut d, b"1,a\n2,b").0.unwrap_err();
         assert_eq!(
             err.reason(),
@@ -501,7 +495,7 @@ mod tests {
         let rendered = render_metrics(|| {
             let mut d = csv(ErrorPolicyWire::Skip, |_| ())
                 .with_framing(CsvFraming::Document)
-                .build_serde::<(u32, String)>();
+                .serde_deserializer::<(u32, String)>();
             d.attach_metrics(metrics(CSV, PIPELINE));
             let (result, got) = run(&mut d, doc);
             result.unwrap();
@@ -510,7 +504,7 @@ mod tests {
         assert_eq!(dropped(&rendered, CSV, PIPELINE, REASON_MALFORMED), 1);
         let mut d = csv(ErrorPolicyWire::Fail, |_| ())
             .with_framing(CsvFraming::Document)
-            .build_serde::<(u32, String)>();
+            .serde_deserializer::<(u32, String)>();
         let (result, got) = run(&mut d, doc);
         assert_eq!(
             result.unwrap_err().reason(),
@@ -525,7 +519,7 @@ mod tests {
     #[test]
     fn a_header_mismatch_is_one_header_drop() {
         const PIPELINE: &str = "header-mismatch";
-        let columns = |c: &mut CsvDeserializerConfig| {
+        let columns = |c: &mut CsvFormatConfig| {
             c.header = true;
             c.columns = Some(vec!["id".into(), "name".into()]);
         };
@@ -533,7 +527,7 @@ mod tests {
         let rendered = render_metrics(|| {
             let mut d = csv(ErrorPolicyWire::Skip, columns)
                 .with_framing(CsvFraming::Document)
-                .build_serde::<Ev>();
+                .serde_deserializer::<Ev>();
             d.attach_metrics(metrics(CSV, PIPELINE));
             let (result, got) = run(&mut d, doc);
             result.unwrap();
@@ -552,7 +546,7 @@ mod tests {
         assert_eq!(dropped(&rendered, CSV, PIPELINE, REASON_MALFORMED), 0);
         let mut d = csv(ErrorPolicyWire::Fail, columns)
             .with_framing(CsvFraming::Document)
-            .build_serde::<Ev>();
+            .serde_deserializer::<Ev>();
         assert_eq!(
             run(&mut d, doc).0.unwrap_err().reason(),
             "header: header column 1 differs from `columns`"
@@ -565,13 +559,13 @@ mod tests {
     #[test]
     fn a_bad_header_without_columns_is_one_header_drop() {
         const PIPELINE: &str = "bad-header";
-        let header = |c: &mut CsvDeserializerConfig| c.header = true;
+        let header = |c: &mut CsvFormatConfig| c.header = true;
         let not_text: &[u8] = b"id,\xff\n1,a\n";
         let malformed: &[u8] = b"id,na\"me\n1,a\n";
         let rendered = render_metrics(|| {
             let mut d = csv(ErrorPolicyWire::Skip, header)
                 .with_framing(CsvFraming::Document)
-                .build_row();
+                .row_deserializer();
             d.attach_metrics(metrics(CSV, PIPELINE));
             for doc in [not_text, malformed] {
                 let (result, got) = run(&mut d, doc);
@@ -583,7 +577,7 @@ mod tests {
         assert_eq!(dropped(&rendered, CSV, PIPELINE, REASON_MALFORMED), 0);
         let mut d = csv(ErrorPolicyWire::Fail, header)
             .with_framing(CsvFraming::Document)
-            .build_row();
+            .row_deserializer();
         assert_eq!(
             run(&mut d, not_text).0.unwrap_err().reason(),
             "header: header column 1 is not UTF-8 text"
@@ -595,7 +589,7 @@ mod tests {
     fn each_payload_binds_to_its_own_header() {
         let mut d = csv(ErrorPolicyWire::Fail, |c| c.header = true)
             .with_framing(CsvFraming::Document)
-            .build_serde::<Ev>();
+            .serde_deserializer::<Ev>();
         let (r, first) = run(&mut d, b"id,name\n1,a\n");
         r.unwrap();
         let (r, second) = run(&mut d, b"name,id\nb,2\n");
@@ -619,51 +613,90 @@ mod tests {
     }
 
     /// A `Document` under a source that frames each record is refused, and so
-    /// is a header under `Single` when each payload is one record.
+    /// is a header under `Single` when each payload is one record. The
+    /// refusal starts at the format's path: its component type for a format
+    /// built in code.
     #[test]
     fn framings_that_cannot_work_are_refused() {
         use FramingContract::{PerRecord, WholePayload};
         let doc = csv(ErrorPolicyWire::Skip, |_| ()).with_framing(CsvFraming::Document);
-        let err = doc.build_row().check_source_framing(PerRecord).unwrap_err();
+        let err = doc
+            .row_deserializer()
+            .check_source_framing(PerRecord)
+            .unwrap_err();
         assert!(
-            err.to_string()
-                .starts_with("deserializer.csv: splits each payload"),
+            err.to_string().starts_with("csv: splits each payload"),
             "{err}"
         );
-        doc.build_row().check_source_framing(WholePayload).unwrap();
+        doc.row_deserializer()
+            .check_source_framing(WholePayload)
+            .unwrap();
 
         let header = csv(ErrorPolicyWire::Skip, |c| c.header = true);
         let err = header
-            .build_row()
+            .row_deserializer()
             .check_source_framing(WholePayload)
             .unwrap_err();
         assert!(
-            err.to_string()
-                .starts_with("deserializer.csv: has `header: true`"),
+            err.to_string().starts_with("csv: has `header: true`"),
             "{err}"
         );
-        header.build_row().check_source_framing(PerRecord).unwrap();
+        header
+            .row_deserializer()
+            .check_source_framing(PerRecord)
+            .unwrap();
         header
             .with_framing(CsvFraming::Document)
-            .build_row()
+            .row_deserializer()
             .check_source_framing(WholePayload)
             .unwrap();
         csv(ErrorPolicyWire::Skip, |_| ())
-            .build_serde::<Ev>()
+            .serde_deserializer::<Ev>()
             .check_source_framing(WholePayload)
             .unwrap();
-        let typed = doc.build_serde::<Ev>();
+        let typed = doc.serde_deserializer::<Ev>();
         assert!(typed.check_source_framing(PerRecord).is_err());
         assert!(
             format!("{typed:?}").starts_with("CsvSerdeDeserializer { core: "),
             "{typed:?}"
         );
 
-        let tsv = TsvDeserializerBuilder::new(TsvDeserializerConfig::default())
+        let tsv = TsvFormat::new(TsvFormatConfig::default())
             .unwrap()
             .with_framing(CsvFraming::Document);
-        let err = tsv.build_row().check_source_framing(PerRecord).unwrap_err();
-        assert!(err.to_string().starts_with("deserializer.tsv: "), "{err}");
+        let err = tsv
+            .row_deserializer()
+            .check_source_framing(PerRecord)
+            .unwrap_err();
+        assert!(
+            err.to_string().starts_with("tsv: splits each payload"),
+            "{err}"
+        );
+    }
+
+    /// A format read from a section in a pipeline config refuses a framing
+    /// under that section's path.
+    #[test]
+    fn a_framing_refusal_names_the_sections_path() {
+        use spate_core::config::PipelineConfig;
+
+        let cfg = PipelineConfig::from_str(
+            "pipeline: { name: csv-framing-path, threads: 1, io_threads: 1 }\n\
+             source: { memory: {} }\nsink: { memory: {} }\n\
+             deserializer: { csv: { header: true } }\n",
+        )
+        .unwrap();
+        let section = cfg.deserializer.as_ref().expect("a deserializer section");
+        let err = CsvFormat::from_component_config(section)
+            .unwrap()
+            .row_deserializer()
+            .check_source_framing(FramingContract::WholePayload)
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .starts_with("deserializer.csv: has `header: true`"),
+            "{err}"
+        );
     }
 
     /// Each key reports its own component type, and so its own family.
@@ -672,14 +705,14 @@ mod tests {
         const PIPELINE: &str = "component-types";
         assert_eq!(
             csv(ErrorPolicyWire::Skip, |_| ())
-                .build_row()
+                .row_deserializer()
                 .component_type(),
             CSV
         );
-        let tsv = TsvDeserializerBuilder::new(TsvDeserializerConfig::default()).unwrap();
-        assert_eq!(tsv.build_serde::<Ev>().component_type(), TSV);
+        let tsv = TsvFormat::new(TsvFormatConfig::default()).unwrap();
+        assert_eq!(tsv.serde_deserializer::<Ev>().component_type(), TSV);
         let rendered = render_metrics(|| {
-            let mut d = tsv.build_row();
+            let mut d = tsv.row_deserializer();
             d.attach_metrics(metrics(TSV, PIPELINE));
             run(&mut d, b"a\\x4\tb").0.unwrap();
         });
@@ -737,7 +770,7 @@ mod tests {
         let mut big = b"\"".to_vec();
         big.extend(std::iter::repeat_n(b"a\"\"".as_slice(), 1 << 18).flatten());
         big.extend_from_slice(b"\",1");
-        let mut d = csv(ErrorPolicyWire::Fail, |_| ()).build_row();
+        let mut d = csv(ErrorPolicyWire::Fail, |_| ()).row_deserializer();
         run(&mut d, &big).0.unwrap();
         let caps = |d: &CsvRowDeserializer| {
             (
@@ -762,7 +795,7 @@ mod tests {
             c.columns = Some(vec!["a".into(), "b".into(), "c".into(), "d".into()]);
             c.ragged = crate::config::CsvRagged::Pad;
         })
-        .build_row();
+        .row_deserializer();
         let (r, rows) = run(&mut d, b"\\N,,\"x\"\"y\"");
         r.unwrap();
         let row = &rows[0];
@@ -787,7 +820,7 @@ mod tests {
         let mut d = csv(ErrorPolicyWire::Fail, |c| {
             c.empty_as = crate::config::CsvEmptyAs::EmptyString
         })
-        .build_row();
+        .row_deserializer();
         let (r, rows) = run(&mut d, b",\xFF");
         r.unwrap();
         assert_eq!(rows[0].get(0), Some(CsvField::Value(b"")));
@@ -802,9 +835,9 @@ mod tests {
     /// TSV decodes its escapes, `\N` and empty text by default.
     #[test]
     fn tsv_decodes_escapes_null_and_empty_text() {
-        let mut d = TsvDeserializerBuilder::new(TsvDeserializerConfig::default())
+        let mut d = TsvFormat::new(TsvFormatConfig::default())
             .unwrap()
-            .build_serde::<(String, Option<String>, String, String)>();
+            .serde_deserializer::<(String, Option<String>, String, String)>();
         let (r, got) = run(&mut d, b"a\\tb\\nc\t\\N\t\tO\\'Neil\n");
         r.unwrap();
         assert_eq!(

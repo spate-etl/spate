@@ -13,6 +13,7 @@
 //! disagree.
 
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 use spate_core::config::{ComponentConfig, ConfigError, SectionPath};
 use std::time::Duration;
 
@@ -168,11 +169,16 @@ impl DatagenSourceConfig {
     ///
     /// # Errors
     ///
-    /// [`ConfigError::Component`] at the section's `store` key when the
-    /// section names a store, since this source connects to nothing. Also
-    /// when the section does not deserialize into this type, or when
-    /// [`validate`](Self::validate) refuses it.
+    /// [`ConfigError::Component`] at the section's path when the section
+    /// names a component other than `datagen`. Then at the section's `store`
+    /// key when the section names a store, since this source connects to
+    /// nothing. Then when the section does not deserialize into this type,
+    /// or when [`validate`](Self::validate) refuses it.
     pub fn from_component_config(section: &ComponentConfig) -> Result<Self, ConfigError> {
+        // The kind is checked apart from the decode, so a section for another
+        // component, which may name a store, is refused for its kind, and a
+        // store is still refused ahead of any error in the body.
+        let _: IgnoredAny = section.deserialize_kind(COMPONENT_TYPE)?;
         section.refuse_store()?;
         let cfg: DatagenSourceConfig = section.deserialize_into()?;
         cfg.validate()?;
@@ -419,6 +425,32 @@ mod tests {
                 "{body}"
             );
         }
+    }
+
+    /// A section that names another component is refused at its path.
+    #[test]
+    fn a_section_for_another_component_is_refused() {
+        let other = spate_test::component_config("kafka", "{}");
+        assert_eq!(
+            refusal(DatagenSourceConfig::from_component_config(&other)),
+            "kafka: names `kafka`, but the component reading it takes `datagen`; name it `datagen:`"
+        );
+    }
+
+    /// A Kafka source section, which always names a store, is refused for
+    /// its kind ahead of the store, through the source's own constructor.
+    #[test]
+    fn a_kafka_source_section_is_refused_for_its_kind() {
+        let pipeline = spate_core::config::PipelineConfig::from_str(
+            "pipeline: { name: demo }\nstores:\n  cluster:\n    kafka: { brokers: \"localhost:9092\" }\n\
+             source:\n  store: cluster\n  kafka: { topic: orders, group_id: g }\nsink: { memory: {} }\n",
+        )
+        .expect("loads");
+        assert_eq!(
+            refusal(crate::DatagenSource::from_component_config(&pipeline.source).map(|_| ())),
+            "source.kafka: names `kafka`, but the component reading it takes `datagen`; \
+             name it `datagen:`"
+        );
     }
 
     /// A section loaded from a pipeline file and a config built in code

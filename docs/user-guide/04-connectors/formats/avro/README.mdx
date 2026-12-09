@@ -177,29 +177,27 @@ generic model.
 
 `AvroFormat` hands out these deserializers:
 
-- `serde_datum_deserializer::<T>()` (and the record-family form `datum_deserializer::<F>()`)
-  — decodes each datum **directly** into `T` in a single pass, driven by the
-  writer schema, never materializing an intermediate value tree. This is the
-  throughput path. With a borrowed record family, string and bytes fields
-  point straight into the payload buffer (zero-copy;
+- `serde_datum_deserializer::<T>()` (and the record-family form
+  `datum_deserializer::<F>()`) — decodes each datum **directly** into `T` in a
+  single pass, driven by the writer schema, never materializing an intermediate
+  value tree. This is the throughput path. With a borrowed record family, string
+  and bytes fields point straight into the payload buffer (zero-copy;
   [`spate-avro/tests/zero_copy_flat_map.rs`](repo:crates/spate-avro/tests/zero_copy_flat_map.rs)
-  is the worked example).
-  The constraints: no `reader_schema` (rejected at build time, since records
-  decode in the writer schema's shape; additive evolution works through
-  `#[serde(default)]`/`#[serde(alias)]`, and unknown fields are skipped),
-  and no `duration`/`big-decimal` logical types. A fixed schema breaks the
-  logical-type rule at build time; in registry mode the writer schema only
-  arrives at runtime, so an incompatible schema id surfaces **per record**
-  as `SchemaUnavailable`, dropped and counted under the Skip policy and fatal
-  under Fail, while the same id stays fully decodable on the paths
-  below.
+  is the worked example). The constraints: no `reader_schema` (rejected at build
+  time, since records decode in the writer schema's shape; additive evolution
+  works through `#[serde(default)]`/`#[serde(alias)]`, and unknown fields are
+  skipped), and no `duration`/`big-decimal` logical types. A fixed schema breaks
+  the logical-type rule at build time; in registry mode the writer schema only
+  arrives at runtime, so an incompatible schema id surfaces **per record** as
+  `SchemaUnavailable`, dropped and counted under the Skip policy and fatal under
+  Fail, while the same id stays fully decodable on the paths below.
 - `serde_deserializer::<T>()` — decodes each datum into a
   `T: serde::de::DeserializeOwned` struct via an intermediate `AvroValue`,
   applying Avro's schema-resolution rules when a `reader_schema` is
   configured (field reordering, type promotions, defaults).
   This is the flavor the construction snippet above builds.
-- `value_deserializer()` — decodes into dynamically-typed `AvroValue` records, for
-  pipelines that inspect or route on structure not known at compile time.
+- `value_deserializer()` — decodes into dynamically-typed `AvroValue` records,
+  for pipelines that inspect or route on structure not known at compile time.
 
 ## Schema fetching never blocks a pipeline thread
 
@@ -262,47 +260,47 @@ Every deserializer also refuses a datum past the bounds below, as a malformed
 record under the same policy. The bounds keep one record from exhausting the
 pipeline thread's stack or memory:
 
-- **Nesting.** `value_deserializer` and `serde_deserializer` accept 32 levels. A level is a
-  record field, an array or map item, a union branch, a named-type reference,
-  or the bytes of a `decimal` or `big-decimal`. A list whose `next` field is
-  `["null", "Node"]` takes three levels per node, so 10 nodes is the deepest
-  these two accept. `datum_deserializer` accepts 128 levels. Where the target reads
-  the list, it does not count a named-type reference as a level, so it
-  accepts 64 nodes. Where the target ignores the field, it counts all three,
+- **Nesting.** `value_deserializer` and `serde_deserializer` accept 32 levels. A
+  level is a record field, an array or map item, a union branch, a named-type
+  reference, or the bytes of a `decimal` or `big-decimal`. A list whose `next`
+  field is `["null", "Node"]` takes three levels per node, so 10 nodes is the
+  deepest these two accept. `datum_deserializer` accepts 128 levels. Where the
+  target reads the list, it does not count a named-type reference as a level, so
+  it accepts 64 nodes. Where the target ignores the field, it counts all three,
   so it accepts 42.
-- **Resolution depth.** With a `reader_schema`, `value_deserializer` and `serde_deserializer`
-  resolve each datum into it, and resolution allows 32 levels. Each union the
-  reader schema adds is a level of its own. Under a reader schema that makes
-  each nested record optional, 16 records nested in one another fit in 32 levels
-  and 17 do not. This count is separate from the resolution limit in
-  [Schema evolution](#schema-evolution), which refuses a small datum under such
-  a reader at fewer records. Spate counts the levels before it resolves a datum,
-  and refuses one past the limit with a reason that names it. It counts fewer
-  levels than apache-avro in three places: at a union with two record branches
-  the datum could take, where it counts the shallower; at a named type inside a
-  union; and at a field filled from its default. A datum past the limit only
-  through one of those passes the count, and apache-avro refuses it as
-  `avro datum decode failed`. The reason names the limit when apache-avro
-  reports it.
-- **Collection items.** The arrays and maps of one datum may claim as many
-  items as the payload has bytes, or 65,536 if that is more. An item that
-  takes no bytes on the wire, such as a `null` or an empty record, counts like
-  any other. In a field the target ignores, `datum_deserializer` skips a block that
-  gives its size in bytes, and does not count its items.
-- **Decoded size.** `value_deserializer` and `serde_deserializer` build the whole decoded
-  tree in memory. They refuse a datum whose tree would take more than 1,024
-  bytes for each payload byte, or 64 MiB if that is more. The estimate counts
-  each value, the field names copied into every record, enum symbols, and
-  string, bytes and map key contents. With a `reader_schema` it also counts
-  the fields and defaults that resolution into it adds. A record of long
-  strings takes about 3 bytes per payload byte, and one of many `null` fields
-  with long names about 240. `datum_deserializer` builds no such tree.
-- **Allocation budget.** `value_deserializer` and `serde_deserializer` decode with
-  apache-avro, which refuses a datum when its collections, strings and field
-  names claim more than 512 MiB in total. apache-avro counts each collection
-  item at the size of the value it decodes to. On a 64-bit target that is 56
-  bytes for a small `long` that takes one payload byte, so about 10 MB of such
-  items reaches the budget. The refusal names the budget.
+- **Resolution depth.** With a `reader_schema`, `value_deserializer` and
+  `serde_deserializer` resolve each datum into it, and resolution allows 32
+  levels. Each union the reader schema adds is a level of its own. Under a
+  reader schema that makes each nested record optional, 16 records nested in one
+  another fit in 32 levels and 17 do not. This count is separate from the
+  resolution limit in [Schema evolution](#schema-evolution), which refuses a
+  small datum under such a reader at fewer records. Spate counts the levels
+  before it resolves a datum, and refuses one past the limit with a reason that
+  names it. It counts fewer levels than apache-avro in three places: at a union
+  with two record branches the datum could take, where it counts the shallower;
+  at a named type inside a union; and at a field filled from its default. A
+  datum past the limit only through one of those passes the count, and
+  apache-avro refuses it as `avro datum decode failed`. The reason names the
+  limit when apache-avro reports it.
+- **Collection items.** The arrays and maps of one datum may claim as many items
+  as the payload has bytes, or 65,536 if that is more. An item that takes no
+  bytes on the wire, such as a `null` or an empty record, counts like any other.
+  In a field the target ignores, `datum_deserializer` skips a block that gives
+  its size in bytes, and does not count its items.
+- **Decoded size.** `value_deserializer` and `serde_deserializer` build the
+  whole decoded tree in memory. They refuse a datum whose tree would take more
+  than 1,024 bytes for each payload byte, or 64 MiB if that is more. The
+  estimate counts each value, the field names copied into every record, enum
+  symbols, and string, bytes and map key contents. With a `reader_schema` it
+  also counts the fields and defaults that resolution into it adds. A record of
+  long strings takes about 3 bytes per payload byte, and one of many `null`
+  fields with long names about 240. `datum_deserializer` builds no such tree.
+- **Allocation budget.** `value_deserializer` and `serde_deserializer` decode
+  with apache-avro, which refuses a datum when its collections, strings and
+  field names claim more than 512 MiB in total. apache-avro counts each
+  collection item at the size of the value it decodes to. On a 64-bit target
+  that is 56 bytes for a small `long` that takes one payload byte, so about 10
+  MB of such items reaches the budget. The refusal names the budget.
 
 A datum past the resolution limit of a `reader_schema` is also a malformed
 record, and follows the same policy.

@@ -200,10 +200,10 @@ Such a payload takes the deserializer stage's error policy, which
 `with_deser_error_policy` on the chain sets:
 
 - **Skip** is the default for the deserializer stage. The payload is dropped, a
-  rate-limited `WARN` is logged with an error text that quotes no string,
-  bytes or field value from the record, and the chain moves on. A refusal by
-  the decode bounds names the count, length or index it read from the payload. The source commits past
-  it, and it does not replay.
+  rate-limited `WARN` is logged with an error text that quotes no string, bytes
+  or field value from the record, and the chain moves on. A refusal by the
+  decode bounds names the count, length or index it read from the payload. The
+  source commits past it, and it does not replay.
 - **Fail** stops the pipeline at that payload. The batch's acknowledgement
   fails, so the source does not commit past it, and the payload replays after a
   restart.

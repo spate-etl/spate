@@ -93,15 +93,8 @@ impl S3StoreConfig {
     /// body does not deserialize into this type, or when a rule of
     /// [`validate`](Self::validate) refuses it.
     pub fn from_component_config(store: &ComponentConfig) -> Result<Self, ConfigError> {
-        let at = store.path();
-        if store.component_type() != STORE_KIND {
-            return Err(at.error(format!(
-                "is a `{}` store; the S3 client reads an `{STORE_KIND}` store",
-                store.component_type()
-            )));
-        }
-        let cfg: S3StoreConfig = store.deserialize_into()?;
-        cfg.check(&at)?;
+        let cfg: S3StoreConfig = store.deserialize_kind(STORE_KIND)?;
+        cfg.check(&store.path())?;
         Ok(cfg)
     }
 

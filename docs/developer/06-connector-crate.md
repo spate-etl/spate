@@ -343,7 +343,8 @@ A role whose system needs no connection for some inputs, such as a local `file:/
 It gives no store when the section names none, and refuses a named store it cannot use as `store_of` does.
 
 Declare the store's body as `<Vendor>StoreConfig` in the vendor's module.
-Its `from_component_config` reads the store `store_of` returned and refuses one of another kind, so its errors name the store's keys at `stores.<name>.<kind>`.
+Its `from_component_config` reads the store `store_of` returned, so its errors name the store's keys at `stores.<name>.<kind>`.
+It decodes the store with `ComponentConfig::deserialize_kind` and its store kind, so a store of another kind is refused.
 A role built in code takes the store config in `new`, beside its own config, and `new` validates both.
 
 Call `ComponentConfig::refuse_store` in a role that reaches no remote system.

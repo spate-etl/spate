@@ -124,7 +124,7 @@ fn a_store_of_another_kind_is_refused() {
     let store = cfg.source.store().expect("attached");
     assert_eq!(
         refusal(S3StoreConfig::from_component_config(store)),
-        "stores.data.kafka: is a `kafka` store; the S3 client reads an `s3` store"
+        "stores.data.kafka: names `kafka`, but the component reading it takes `s3`; name it `s3:`"
     );
 }
 

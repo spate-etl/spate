@@ -110,8 +110,8 @@ pub use feed::config::KafkaFeedConfig;
 pub use feed::{KafkaFeed, KafkaFeedPublisher};
 pub use lane::{KafkaBatch, KafkaLane};
 pub use sink::{
-    BytesKeyFn, KafkaBytesEncoder, KafkaCompression, KafkaEncoder, KafkaEndpoint, KafkaJsonEncoder,
-    KafkaMessage, KafkaSink, KafkaSinkConfig, KafkaWriter, KeyFn, MessageEncoder,
+    BytesKeyFn, KafkaCompression, KafkaEncoder, KafkaEndpoint, KafkaFormatEncoder,
+    KafkaJsonEncoder, KafkaMessage, KafkaSink, KafkaSinkConfig, KafkaWriter, KeyFn, MessageEncoder,
 };
 pub use source::KafkaSource;
 pub use store::KafkaStoreConfig;

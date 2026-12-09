@@ -7,13 +7,16 @@
 
 use bytes::BytesMut;
 use spate_core::checkpoint::AckRef;
-use spate_core::deser::Owned;
+use spate_core::deser::{BytesPassthrough, Owned};
 use spate_core::record::{PartitionId, Record, RecordMeta};
 use spate_core::sink::ChunkEncoder;
-use spate_kafka::{KafkaBytesEncoder, KafkaEncoder, KafkaJsonEncoder, MessageEncoder};
+use spate_kafka::{KafkaEncoder, KafkaFormatEncoder, KafkaJsonEncoder, MessageEncoder};
 use std::hint::black_box;
 
 use crate::messages::{self, Article, Event, HeaderStamp, RECORDS};
+
+/// The message encoder of the `bytes_*` cases: payloads passed through.
+pub(crate) type BytesEncoder = KafkaFormatEncoder<Owned<Vec<u8>>, BytesPassthrough>;
 
 /// One encoder with the records it encodes and a buffer sized to hold the
 /// result, so the measurement is the encode path's work rather than the
@@ -98,16 +101,18 @@ fn rig<T: Send + 'static, M>(enc: KafkaEncoder<Owned<T>, M>, payloads: Vec<T>) -
     }
 }
 
-pub(crate) fn bytes_keyless() -> Rig<Vec<u8>, KafkaBytesEncoder> {
+pub(crate) fn bytes_keyless() -> Rig<Vec<u8>, BytesEncoder> {
     rig(
-        KafkaEncoder::new(KafkaBytesEncoder::new()),
+        KafkaEncoder::new(KafkaFormatEncoder::new(BytesPassthrough)),
         messages::payloads(RECORDS),
     )
 }
 
-pub(crate) fn bytes_keyed() -> Rig<Vec<u8>, KafkaBytesEncoder> {
+pub(crate) fn bytes_keyed() -> Rig<Vec<u8>, BytesEncoder> {
     rig(
-        KafkaEncoder::new(KafkaBytesEncoder::new().with_key_fn(messages::key_prefix)),
+        KafkaEncoder::new(
+            KafkaFormatEncoder::new(BytesPassthrough).with_bytes_key_fn(messages::key_prefix),
+        ),
         messages::payloads(RECORDS),
     )
 }

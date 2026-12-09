@@ -26,7 +26,7 @@ use spate_core::clock::tokio::{
     Clock as IoClock, SharedClock as IoSharedClock, Sleep, TestClock as IoTestClock,
 };
 use spate_core::config::PipelineConfig;
-use spate_core::deser::Owned;
+use spate_core::deser::{BytesPassthrough, Owned};
 use spate_core::error::{ErrorClass, SinkError};
 use spate_core::pipeline::{Pipeline, RuntimeOptions};
 use spate_core::record::{PartitionId, Record};
@@ -175,7 +175,7 @@ fn spawn_pipeline(
     PipelineRun,
 ) {
     let (source, handle) = scripted_source();
-    let encoder = sink.encoder_bytes();
+    let encoder = sink.encoder(BytesPassthrough);
     let pipeline = Pipeline::from_config(
         PipelineConfig::from_str(&pipeline_config(sink_keys)).expect("config"),
     )
@@ -357,7 +357,7 @@ async fn delivery_failure_maps_to_retryable() {
     let sink = sink(&brokers, "delivery_timeout: 2s\n");
     cluster.broker_down(1).expect("broker down");
 
-    let batch = sealed(&mut sink.encoder_bytes(), [b"doomed".as_slice()]);
+    let batch = sealed(&mut sink.encoder(BytesPassthrough), [b"doomed".as_slice()]);
 
     let err = sink
         .writer
@@ -520,7 +520,7 @@ fn sink_on(brokers: &str, extra: &str, io_clock: IoSharedClock) -> KafkaSink {
 /// A batch of `rows` one-byte payloads.
 fn rows_batch(sink: &KafkaSink, rows: u64) -> SealedBatch {
     sealed(
-        &mut sink.encoder_bytes(),
+        &mut sink.encoder(BytesPassthrough),
         (0..rows).map(|_| b"x".as_slice()),
     )
 }

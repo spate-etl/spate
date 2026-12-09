@@ -9,6 +9,7 @@ mod sink;
 
 use mock::MockKafka;
 use sink::sealed;
+use spate_core::deser::BytesPassthrough;
 use spate_core::sink::ShardWriter;
 use spate_kafka::{KafkaSink, KafkaSinkConfig, KafkaStoreConfig};
 use spate_test::LogCapture;
@@ -30,7 +31,7 @@ async fn producer_debug_logs_reach_tracing() {
     let sink = KafkaSink::new(cfg, KafkaStoreConfig::new(cluster.bootstrap_servers()))
         .expect("sink build");
 
-    let batch = sealed(&mut sink.encoder_bytes(), [b"payload".as_slice()]);
+    let batch = sealed(&mut sink.encoder(BytesPassthrough), [b"payload".as_slice()]);
     sink.writer
         .write_batch(&sink.endpoints[0][0], &batch)
         .await

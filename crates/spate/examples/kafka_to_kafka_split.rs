@@ -25,8 +25,8 @@
 //!
 //! Source message keys do not survive deserialization (records carry only
 //! the key hash), so this example re-derives the produce key from the
-//! payload. [`KafkaBytesEncoder::with_key_fn`] extracts the order segment,
-//! keeping an order's events in order within each output topic.
+//! payload. [`KafkaFormatEncoder::with_bytes_key_fn`] extracts the order
+//! segment, keeping an order's events in order within each output topic.
 //!
 //! # Run it
 //!
@@ -48,8 +48,7 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use spate::deser::BytesPassthrough;
-use spate::kafka::KafkaBytesEncoder;
-use spate::kafka::{self, KafkaSource};
+use spate::kafka::{self, KafkaFormatEncoder, KafkaSource};
 use spate::prelude::*;
 use std::path::Path;
 
@@ -75,12 +74,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // ── Sinks: one Kafka producer per destination topic ─────────────────
     // Each `sinks:` entry is a full `kafka:` sink section (topic, tuning,
     // rdkafka passthrough). `encoder_with` bakes the sink's configured
-    // `max_message_bytes` guard into the encoder.
+    // `max_message_bytes` guard into a keyed encoder.
     // ANCHOR: encoder
     let eu_sink = kafka::KafkaSink::from_component_config(pipeline.config().sink_config("eu")?)?;
     let us_sink = kafka::KafkaSink::from_component_config(pipeline.config().sink_config("us")?)?;
-    let eu_enc = eu_sink.encoder_with(KafkaBytesEncoder::new().with_key_fn(order_key));
-    let us_enc = us_sink.encoder_with(KafkaBytesEncoder::new().with_key_fn(order_key));
+    let keyed = KafkaFormatEncoder::new(BytesPassthrough).with_bytes_key_fn(order_key);
+    let eu_enc = eu_sink.encoder_with(keyed.clone());
+    let us_enc = us_sink.encoder_with(keyed);
     // ANCHOR_END: encoder
 
     // ── The chain, and run ──────────────────────────────────────────────

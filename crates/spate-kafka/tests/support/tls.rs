@@ -7,6 +7,7 @@ use super::sink::sealed;
 use rdkafka::ClientConfig;
 use rdkafka::producer::{BaseProducer, Producer as _};
 use spate_core::checkpoint::Checkpointer;
+use spate_core::deser::BytesPassthrough;
 use spate_core::sink::ShardWriter;
 use spate_core::source::{Source, SourceCtx, SourceEvent};
 use spate_core::tls::TlsSection;
@@ -59,7 +60,7 @@ pub(crate) fn connector_clients(
     sink_cfg.statistics_interval = Duration::ZERO;
     let sink = KafkaSink::new(sink_cfg, store(brokers, rdkafka, tls)).expect("sink build");
     let batch = sealed(
-        &mut sink.encoder_bytes(),
+        &mut sink.encoder(BytesPassthrough),
         (0..RECORDS).map(|i| format!("tls-{i}")),
     );
     let rt = tokio::runtime::Builder::new_current_thread()

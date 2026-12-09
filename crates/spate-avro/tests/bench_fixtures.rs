@@ -16,10 +16,7 @@
 //! its case is named for, including the field-alias rule, which does not
 //! work and is pinned as such.
 
-use spate_avro::{
-    AvroDeserializerBuilder, AvroDeserializerConfig, AvroRegistrySection, AvroSchemaSection,
-    AvroValue,
-};
+use spate_avro::{AvroFormat, AvroFormatConfig, AvroRegistrySection, AvroSchemaSection, AvroValue};
 use spate_core::checkpoint::AckRef;
 use spate_core::deser::{Deserializer, EmitRecord, RecFamily};
 use spate_core::record::{Flow, Record};
@@ -55,15 +52,12 @@ fn runtime() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
-fn builder(
-    settings: &AvroDeserializerConfig,
-    rt: &tokio::runtime::Runtime,
-) -> AvroDeserializerBuilder {
-    AvroDeserializerBuilder::new(settings.clone(), rt.handle()).unwrap()
+fn builder(settings: &AvroFormatConfig, rt: &tokio::runtime::Runtime) -> AvroFormat {
+    AvroFormat::new(settings.clone(), rt.handle()).unwrap()
 }
 
-fn raw_settings(schema: &str, reader: Option<&str>) -> AvroDeserializerConfig {
-    let mut config = AvroDeserializerConfig::raw(AvroSchemaSection::inline(schema));
+fn raw_settings(schema: &str, reader: Option<&str>) -> AvroFormatConfig {
+    let mut config = AvroFormatConfig::raw(AvroSchemaSection::inline(schema));
     config.reader_schema = reader.map(AvroSchemaSection::inline);
     config
 }
@@ -99,7 +93,7 @@ where
 {
     let rt = runtime();
     let mut deser = builder(&raw_settings(schema, None), &rt)
-        .build_serde_datum::<T>()
+        .serde_datum_deserializer::<T>()
         .unwrap();
     let (ack, _rx) = AckRef::test_pair();
     let mut out = EmitCollector::<T>::new();
@@ -114,7 +108,7 @@ where
 /// optionally resolved into a reader schema.
 fn decode_one_value(schema: &str, reader: Option<&str>, payload: &[u8]) -> AvroValue {
     let rt = runtime();
-    let mut deser = builder(&raw_settings(schema, reader), &rt).build_value();
+    let mut deser = builder(&raw_settings(schema, reader), &rt).value_deserializer();
     let (ack, _rx) = AckRef::test_pair();
     let mut out = EmitCollector::<AvroValue>::new();
     deser
@@ -259,7 +253,7 @@ fn the_decoding_corpora_decode_in_full() {
         Some(corpora::EVENT_DEFAULTED),
     ] {
         let deser = builder(&raw_settings(corpora::EVENT_WRITER, reader), &rt)
-            .build_serde::<corpora::Evolved>();
+            .serde_deserializer::<corpora::Evolved>();
         assert_eq!(
             outcomes(deser, &events),
             (corpora::BATCH, 0),
@@ -271,7 +265,7 @@ fn the_decoding_corpora_decode_in_full() {
         &raw_settings(corpora::NESTED_WRITER, Some(corpora::NESTED_OPTIONAL)),
         &rt,
     )
-    .build_value();
+    .value_deserializer();
     assert_eq!(
         outcomes(deser, &corpora::nested_datums()),
         (corpora::BATCH, 0),
@@ -280,7 +274,7 @@ fn the_decoding_corpora_decode_in_full() {
 
     let shapes_schema = corpora::shapes_schema();
     let deser = builder(&raw_settings(&shapes_schema, None), &rt)
-        .build_serde_datum::<corpora::Shapes>()
+        .serde_datum_deserializer::<corpora::Shapes>()
         .unwrap();
     assert_eq!(
         outcomes(deser, &corpora::shapes_datums()),
@@ -288,7 +282,7 @@ fn the_decoding_corpora_decode_in_full() {
     );
 
     let deser = builder(&raw_settings(corpora::LONG_LIST, None), &rt)
-        .build_serde_datum::<corpora::LongList>()
+        .serde_datum_deserializer::<corpora::LongList>()
         .unwrap();
     assert_eq!(
         outcomes(deser, &corpora::long_list_datums()),
@@ -299,7 +293,7 @@ fn the_decoding_corpora_decode_in_full() {
     );
 
     let deser = builder(&raw_settings(corpora::LONG_TEXT, None), &rt)
-        .build_serde_datum::<corpora::LongText>()
+        .serde_datum_deserializer::<corpora::LongText>()
         .unwrap();
     assert_eq!(
         outcomes(deser, &corpora::long_text_datums()),
@@ -308,7 +302,7 @@ fn the_decoding_corpora_decode_in_full() {
 }
 
 /// The batch corpus decodes on every path a case drives it through, including
-/// the borrowed one, which is the only target that reaches `build_datum`.
+/// the borrowed one, which is the only target that reaches `datum_deserializer`.
 #[test]
 fn the_batch_corpus_decodes_on_every_path() {
     let rt = runtime();
@@ -319,19 +313,19 @@ fn the_batch_corpus_decodes_on_every_path() {
         0,
     );
 
-    let deser = builder(&settings, &rt).build_value();
+    let deser = builder(&settings, &rt).value_deserializer();
     assert_eq!(outcomes(deser, &payloads), want, "the value path");
 
-    let deser = builder(&settings, &rt).build_serde::<batches::OrderPlaced>();
+    let deser = builder(&settings, &rt).serde_deserializer::<batches::OrderPlaced>();
     assert_eq!(outcomes(deser, &payloads), want, "the two-pass typed path");
 
     let deser = builder(&settings, &rt)
-        .build_serde_datum::<batches::OrderPlaced>()
+        .serde_datum_deserializer::<batches::OrderPlaced>()
         .unwrap();
     assert_eq!(outcomes(deser, &payloads), want, "the single-pass path");
 
     let deser = builder(&settings, &rt)
-        .build_datum::<batches::BatchRefFam>()
+        .datum_deserializer::<batches::BatchRefFam>()
         .unwrap();
     assert_eq!(outcomes(deser, &payloads), want, "the borrowed path");
 }
@@ -401,7 +395,7 @@ fn both_flattens_emit_the_same_rows() {
     }
 
     let mut deser = builder(&settings, &rt)
-        .build_datum::<batches::BatchRefFam>()
+        .datum_deserializer::<batches::BatchRefFam>()
         .unwrap();
     let (ack, _rx) = AckRef::test_pair();
     struct Count(u64);
@@ -438,16 +432,16 @@ fn the_poison_corpora_fail_on_every_payload() {
     let truncated = corpora::truncated_order_datums();
 
     let deser = builder(&raw_settings(orders::SCHEMA, None), &rt)
-        .build_serde_datum::<orders::Order>()
+        .serde_datum_deserializer::<orders::Order>()
         .unwrap();
     assert_eq!(outcomes(deser, &truncated), (0, corpora::BATCH));
 
-    let deser = builder(&raw_settings(orders::SCHEMA, None), &rt).build_serde::<orders::Order>();
+    let deser =
+        builder(&raw_settings(orders::SCHEMA, None), &rt).serde_deserializer::<orders::Order>();
     assert_eq!(outcomes(deser, &truncated), (0, corpora::BATCH));
 
-    let single_object =
-        AvroDeserializerConfig::single_object(AvroSchemaSection::inline(orders::SCHEMA));
-    let deser = builder(&single_object, &rt).build_value();
+    let single_object = AvroFormatConfig::single_object(AvroSchemaSection::inline(orders::SCHEMA));
+    let deser = builder(&single_object, &rt).value_deserializer();
     assert_eq!(
         outcomes(deser, &corpora::stale_single_object()),
         (0, corpora::BATCH),
@@ -462,9 +456,12 @@ fn the_poison_corpora_fail_on_every_payload() {
 fn the_single_payload_fixtures_still_decode_and_fail_as_documented() {
     let rt = runtime();
     let b = builder(&raw_settings(orders::SCHEMA, None), &rt);
-    assert_eq!(outcomes(b.build_value(), &[orders::order_datum()]), (1, 0));
     assert_eq!(
-        outcomes(b.build_value(), &[orders::malformed_datum()]),
+        outcomes(b.value_deserializer(), &[orders::order_datum()]),
+        (1, 0)
+    );
+    assert_eq!(
+        outcomes(b.value_deserializer(), &[orders::malformed_datum()]),
         (0, 1),
         "the malformed fixture decodes cleanly, so the error-path case is \
          counting the happy path"
@@ -544,7 +541,7 @@ fn the_map_heavy_corpus_decodes_one_block_of_distinct_entries() {
     }
     let rt = runtime();
     let deser = builder(&raw_settings(corpora::MAP_HEAVY, None), &rt)
-        .build_serde_datum::<corpora::MapHeavy>()
+        .serde_datum_deserializer::<corpora::MapHeavy>()
         .unwrap();
     assert_eq!(outcomes(deser, &datums), (corpora::BATCH, 0));
 }
@@ -731,7 +728,7 @@ fn a_reader_field_alias_does_not_resolve() {
         &raw_settings(corpora::EVENT_WRITER, Some(corpora::EVENT_ALIASED)),
         &rt,
     )
-    .build_value();
+    .value_deserializer();
     let (ack, _rx) = AckRef::test_pair();
     let mut out = EmitCollector::<AvroValue>::new();
     let err = deser
@@ -763,21 +760,21 @@ fn the_confluent_corpus_carries_the_wire_header() {
 #[test]
 fn the_stub_registry_warms_a_ready_and_a_poisoned_id() {
     let stub = StubRegistry::start(&[(corpora::READY_ID, orders::SCHEMA)]);
-    let mut settings = AvroDeserializerConfig::confluent(AvroRegistrySection::new(stub.url()));
+    let mut settings = AvroFormatConfig::confluent(AvroRegistrySection::new(stub.url()));
     settings.negative_cache_ttl = Duration::from_secs(3_600);
     let rt = io_runtime();
     let b = builder(&settings, &rt);
     let (ack, _rx) = AckRef::test_pair();
 
     let ready = corpora::confluent_orders(corpora::READY_ID);
-    let mut deser = b.build_value();
+    let mut deser = b.value_deserializer();
     let mut sink = orders::Sink(0);
     registry_stub::warm(&mut deser, &rt, &ack, &mut sink, &ready[0], Warm::Ready);
     // Warmed: the whole corpus now decodes without the runtime running again.
     assert_eq!(outcomes(deser, &ready[..64]), (64, 0));
 
     let poisoned = corpora::confluent_orders(corpora::POISON_ID);
-    let mut deser = b.build_value();
+    let mut deser = b.value_deserializer();
     registry_stub::warm(
         &mut deser,
         &rt,
@@ -797,14 +794,13 @@ fn the_stub_registry_warms_a_ready_and_a_poisoned_id() {
 /// no fetch is ever attempted.
 #[test]
 fn an_undriven_runtime_leaves_every_id_missing() {
-    let mut settings = AvroDeserializerConfig::confluent(AvroRegistrySection::new(
-        "http://127.0.0.1:1".to_owned(),
-    ));
+    let mut settings =
+        AvroFormatConfig::confluent(AvroRegistrySection::new("http://127.0.0.1:1".to_owned()));
     settings.negative_cache_ttl = Duration::from_secs(3_600);
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
-    let deser = builder(&settings, &rt).build_value();
+    let deser = builder(&settings, &rt).value_deserializer();
     let payloads = corpora::confluent_orders(corpora::UNKNOWN_ID);
     assert_eq!(outcomes(deser, &payloads[..64]), (0, 64));
 }

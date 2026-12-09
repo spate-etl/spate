@@ -33,13 +33,12 @@
 //! preserved across the concurrency.
 
 use crate::cache::{CompiledSchema, Lookup, SchemaCache};
-use crate::config::section_path;
 use reqwest::{StatusCode, Url};
 use rustls::AlertDescription;
 use serde::Deserialize;
 use spate_core::backoff::{Backoff, DEFAULT_JITTER};
 use spate_core::clock::SyncClock;
-use spate_core::config::{ConfigError, UrlRule};
+use spate_core::config::{ConfigError, SectionPath, UrlRule};
 use spate_core::error::{DeserError, REPLY_TEXT_MAX_CHARS, chain, cut_text, cut_to};
 use spate_core::hash::{QualityMap, QualitySet};
 use spate_core::telemetry::{Decision, RateLimit};
@@ -158,12 +157,12 @@ const REGISTRY_URL: UrlRule<'static> =
 ///
 /// # Errors
 ///
-/// [`ConfigError::Component`] at `deserializer.avro.registry.url` when it is
-/// not an `http` or `https` URL, or carries userinfo.
-pub(crate) fn registry_url(url: &str) -> Result<Url, ConfigError> {
+/// [`ConfigError::Component`] at `registry.url` under `at` when it is not an
+/// `http` or `https` URL, or carries userinfo.
+pub(crate) fn registry_url(url: &str, at: &SectionPath) -> Result<Url, ConfigError> {
     REGISTRY_URL
         .check(url)
-        .map_err(|e| section_path().invalid("registry.url", e.to_string()))
+        .map_err(|e| at.invalid("registry.url", e.to_string()))
 }
 
 /// Where one schema registry is and how to authenticate to it. Requests go
@@ -370,20 +369,22 @@ fn body_text(body: &[u8], complete: bool) -> String {
 pub(crate) fn http_client(
     root_ca: Option<&Path>,
     scheme: &str,
+    at: &SectionPath,
 ) -> Result<reqwest::Client, ConfigError> {
-    http_client_with(root_ca, scheme, SystemRoots::load)
+    http_client_with(root_ca, scheme, at, SystemRoots::load)
 }
 
 fn http_client_with(
     root_ca: Option<&Path>,
     scheme: &str,
+    at: &SectionPath,
     system: impl FnOnce() -> SystemRoots,
 ) -> Result<reqwest::Client, ConfigError> {
-    client_builder(system, root_ca, scheme)?
+    client_builder(system, root_ca, scheme, at)?
         .timeout(REQUEST_TIMEOUT)
         .build()
         .map_err(|e| {
-            section_path().invalid(
+            at.invalid(
                 "registry",
                 format!("the registry client could not be built: {}", chain(&e)),
             )
@@ -397,29 +398,32 @@ fn client_builder(
     system: impl FnOnce() -> SystemRoots,
     root_ca: Option<&Path>,
     scheme: &str,
+    at: &SectionPath,
 ) -> Result<reqwest::ClientBuilder, ConfigError> {
     // An `http://` registry needs these roots too: a redirect to `https://`
     // or an `https://` proxy connects over TLS.
-    let roots = client_roots(system, root_ca, scheme == "https").map_err(root_ca_error)?;
+    let roots =
+        client_roots(system, root_ca, scheme == "https").map_err(|e| root_ca_error(at, e))?;
     let builder = reqwest::Client::builder();
     Ok(match roots {
-        ClientRoots::Add(certs) => builder.tls_certs_merge(certificates(certs)?),
-        ClientRoots::Only(certs) => builder.tls_certs_only(certificates(certs)?),
+        ClientRoots::Add(certs) => builder.tls_certs_merge(certificates(certs, at)?),
+        ClientRoots::Only(certs) => builder.tls_certs_only(certificates(certs, at)?),
     })
 }
 
 fn certificates(
     certs: Vec<CertificateDer<'static>>,
+    at: &SectionPath,
 ) -> Result<Vec<reqwest::Certificate>, ConfigError> {
     certs
         .iter()
         .map(|cert| reqwest::Certificate::from_der(cert))
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| section_path().invalid("registry.tls.root_ca", e.to_string()))
+        .map_err(|e| at.invalid("registry.tls.root_ca", e.to_string()))
 }
 
-fn root_ca_error(e: TrustError) -> ConfigError {
-    section_path().invalid("registry.tls.root_ca", e.to_string())
+fn root_ca_error(at: &SectionPath, e: TrustError) -> ConfigError {
+    at.invalid("registry.tls.root_ca", e.to_string())
 }
 
 /// The limits on the fetcher's per-id log lines, on the fetcher's clock.
@@ -765,6 +769,12 @@ pub(crate) async fn prewarm(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The section path the unit tests hand in, so an error that names it
+    /// came from the caller's path.
+    fn test_path() -> SectionPath {
+        SectionPath::deserializer("avro")
+    }
     use http_body_util::Full;
     use hyper::body::Bytes;
     use hyper::server::conn::http1;
@@ -775,7 +785,7 @@ mod tests {
 
     /// The endpoint at `url`, which must pass `registry_url`.
     fn endpoint(url: &str) -> Endpoint {
-        Endpoint::new(registry_url(url).unwrap(), None)
+        Endpoint::new(registry_url(url, &test_path()).unwrap(), None)
     }
 
     /// The fetch delays of one id over seven transient failures a second
@@ -914,7 +924,10 @@ mod tests {
         system: Vec<CertificateDer<'static>>,
     ) -> Result<String, Failure> {
         let scheme = url.split(':').next().unwrap();
-        let http = http_client_with(root_ca, scheme, || SystemRoots::from_certs(system)).unwrap();
+        let http = http_client_with(root_ca, scheme, &test_path(), || {
+            SystemRoots::from_certs(system)
+        })
+        .unwrap();
         let endpoint = endpoint(url);
         endpoint
             .get(&http, endpoint.schema_url(1))
@@ -1247,7 +1260,7 @@ mod tests {
                     )
                     .await;
                     let handle = spawn_fetcher(
-                        http_client(None, "http").unwrap(),
+                        http_client(None, "http", &test_path()).unwrap(),
                         Arc::new(endpoint(&url)),
                         Rejection::default(),
                         Duration::from_secs(60),
@@ -1290,7 +1303,7 @@ mod tests {
     /// its backoff and negative cache on `clock`.
     fn fetcher_at(addr: std::net::SocketAddr, clock: &Arc<TestClock>) -> RegistryHandle {
         spawn_fetcher(
-            http_client(None, "http").unwrap(),
+            http_client(None, "http", &test_path()).unwrap(),
             Arc::new(endpoint(&format!("http://{addr}"))),
             Rejection::default(),
             Duration::from_secs(600),
@@ -1491,7 +1504,7 @@ mod tests {
                 )
                 .await;
                 spawn_fetcher(
-                    http_client(None, "http").unwrap(),
+                    http_client(None, "http", &test_path()).unwrap(),
                     Arc::new(endpoint(&url)),
                     Rejection::default(),
                     Duration::from_secs(60),
@@ -1599,7 +1612,7 @@ mod tests {
                  `registry.password`",
             ),
         ] {
-            let err = registry_url(url)
+            let err = registry_url(url, &test_path())
                 .expect_err("the URL is rejected")
                 .to_string();
             assert_eq!(
@@ -1623,8 +1636,10 @@ mod tests {
     fn an_http_registry_builds_with_an_empty_system_store() {
         let unparsable = CertificateDer::from(vec![0u8; 8]);
         for system in [Vec::new(), vec![unparsable]] {
-            http_client_with(None, "http", || SystemRoots::from_certs(system))
-                .expect("an http registry needs no root");
+            http_client_with(None, "http", &test_path(), || {
+                SystemRoots::from_certs(system)
+            })
+            .expect("an http registry needs no root");
         }
     }
 
@@ -1638,10 +1653,11 @@ mod tests {
         let malformed = dir.path().join("malformed.pem");
         std::fs::write(&malformed, pem("CERTIFICATE", b"not DER")).unwrap();
         for path in [dir.path().join("missing.pem"), empty, malformed] {
-            let err =
-                http_client_with(Some(&path), "https", || SystemRoots::from_certs(Vec::new()))
-                    .expect_err("the root CA is rejected")
-                    .to_string();
+            let err = http_client_with(Some(&path), "https", &test_path(), || {
+                SystemRoots::from_certs(Vec::new())
+            })
+            .expect_err("the root CA is rejected")
+            .to_string();
             assert!(err.contains("registry.tls.root_ca"), "{err}");
             assert!(err.contains(&path.display().to_string()), "{err}");
         }
@@ -1677,12 +1693,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (registry, other) = (TestCa::new("registry"), TestCa::new("other"));
         let url = serve(&registry, None).await;
-        let http = http_client_with(Some(&other.write(dir.path())), "https", || {
-            SystemRoots::from_certs(vec![])
-        })
+        let http = http_client_with(
+            Some(&other.write(dir.path())),
+            "https",
+            &test_path(),
+            || SystemRoots::from_certs(vec![]),
+        )
         .unwrap();
         let endpoint = Endpoint::new(
-            registry_url(&format!("{url}/?token=hunter2")).unwrap(),
+            registry_url(&format!("{url}/?token=hunter2"), &test_path()).unwrap(),
             Some(("spate".to_owned(), Some("hunter2".to_owned()))),
         );
         let Err(Failure::Rejected(error)) = endpoint.get(&http, endpoint.schema_url(1)).await
@@ -1831,7 +1850,9 @@ mod tests {
                     "none of the 1 certificates in the system trust store parsed",
                 ),
             ] {
-                let built = http_client_with(None, "https", || SystemRoots::from_certs(system));
+                let built = http_client_with(None, "https", &test_path(), || {
+                    SystemRoots::from_certs(system)
+                });
                 if PLATFORM_VERIFIER {
                     built.expect("the platform verifier reads the OS store");
                     continue;

@@ -27,7 +27,7 @@ use rdkafka::admin::{NewTopic, TopicReplication};
 use rdkafka::consumer::BaseConsumer;
 use rdkafka::producer::{BaseRecord, Producer};
 use serde::{Deserialize, Serialize};
-use spate::avro::AvroDeserializerBuilder;
+use spate::avro::AvroFormat;
 use spate::clickhouse::ClickHouseSinkBuilder;
 use spate::config::PipelineConfig;
 use spate::error::ErrorPolicy;
@@ -493,10 +493,9 @@ impl Harness {
             .deserializer
             .as_ref()
             .expect("deserializer section");
-        let deserializer =
-            AvroDeserializerBuilder::from_component_config(deser_section, &pipeline.io_handle())
-                .expect("avro")
-                .build_serde::<Event>();
+        let deserializer = AvroFormat::from_component_config(deser_section, &pipeline.io_handle())
+            .expect("avro")
+            .serde_deserializer::<Event>();
         let sink = pipeline.block_on(
             ClickHouseSinkBuilder::from_component_config(
                 pipeline

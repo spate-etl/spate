@@ -1,6 +1,6 @@
 //! Differential parity suite: every payload the two-pass path
-//! (`build_serde`: a `Value` decode, then `from_value`) decodes, the
-//! single-pass path (`build_serde_datum`) must decode to the **same
+//! (`serde_deserializer`: a `Value` decode, then `from_value`) decodes, the
+//! single-pass path (`serde_datum_deserializer`) must decode to the **same
 //! value**. Payloads are encoded with apache-avro itself, so the reference
 //! semantics come from the reference implementation, not from this suite's
 //! opinion of the spec.
@@ -14,7 +14,7 @@
 use apache_avro::Schema;
 use apache_avro::types::Value;
 use proptest::prelude::*;
-use spate_avro::{AvroDeserializerBuilder, AvroDeserializerConfig, AvroSchemaSection};
+use spate_avro::{AvroFormat, AvroFormatConfig, AvroSchemaSection};
 use spate_core::checkpoint::AckRef;
 use spate_core::deser::Deserializer;
 use spate_test::{EmitCollector, raw_payload};
@@ -23,14 +23,14 @@ use std::collections::HashMap;
 use std::f32::consts::PI;
 use std::fmt::Debug;
 
-fn builder(schema_json: &str) -> AvroDeserializerBuilder {
-    let settings = AvroDeserializerConfig::raw(AvroSchemaSection::inline(schema_json));
+fn builder(schema_json: &str) -> AvroFormat {
+    let settings = AvroFormatConfig::raw(AvroSchemaSection::inline(schema_json));
     let rt = Box::leak(Box::new(
         tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap(),
     ));
-    AvroDeserializerBuilder::new(settings, rt.handle()).unwrap()
+    AvroFormat::new(settings, rt.handle()).unwrap()
 }
 
 /// Decode `datum` through both typed paths and assert byte-identical
@@ -43,11 +43,11 @@ where
     let (ack, _rx) = AckRef::test_pair();
 
     let mut two_pass = EmitCollector::<T>::new();
-    b.build_serde::<T>()
+    b.serde_deserializer::<T>()
         .deserialize(&raw_payload(datum), &ack, &mut two_pass)
         .expect("two-pass decode");
     let mut single_pass = EmitCollector::<T>::new();
-    b.build_serde_datum::<T>()
+    b.serde_datum_deserializer::<T>()
         .unwrap()
         .deserialize(&raw_payload(datum), &ack, &mut single_pass)
         .expect("single-pass decode");
@@ -586,11 +586,11 @@ fn truncated_trailing_option_is_malformed_on_both_paths() {
     }
     let b = builder(SCH);
     for bytes in [&[18][..], &[18, 128][..]] {
-        let mut value = b.build_value();
+        let mut value = b.value_deserializer();
         assert_malformed(&mut value, bytes);
-        let mut two = b.build_serde::<T>();
+        let mut two = b.serde_deserializer::<T>();
         assert_malformed(&mut two, bytes);
-        let mut single = b.build_serde_datum::<T>().unwrap();
+        let mut single = b.serde_datum_deserializer::<T>().unwrap();
         assert_malformed(&mut single, bytes);
     }
 }
@@ -622,7 +622,7 @@ fn value_rejects_truncated_string_body() {
     const SCH: &str = r#"{"type":"record","name":"R","fields":[{"name":"s","type":"string"}]}"#;
     for bytes in [&[0x22][..], &[4, b'a'][..]] {
         for warm in [false, true] {
-            let mut deser = builder(SCH).build_value();
+            let mut deser = builder(SCH).value_deserializer();
             if warm {
                 let mut out = EmitCollector::new();
                 deser
@@ -645,7 +645,7 @@ fn value_rejects_truncated_boolean() {
     let b = builder(
         r#"{"type":"record","name":"R","fields":[{"name":"a","type":"long"},{"name":"b","type":"boolean"}]}"#,
     );
-    assert_malformed(&mut b.build_value(), &[18]);
+    assert_malformed(&mut b.value_deserializer(), &[18]);
 }
 
 /// Complete datums retain empty strings, booleans, unions and trailing bytes; empty payloads are tombstones.
@@ -668,7 +668,7 @@ fn complete_datums_keep_value_backend_semantics() {
     ] {
         let schema =
             format!(r#"{{"type":"record","name":"R","fields":[{{"name":"b","type":{field}}}]}}"#);
-        let mut deser = builder(&schema).build_value();
+        let mut deser = builder(&schema).value_deserializer();
         for trailing in [false, true] {
             let mut datum = bytes.clone();
             if trailing {
@@ -699,7 +699,7 @@ fn value_big_decimal_round_trip() {
     let bytes = avro_datum(&Schema::parse_str(sch).unwrap(), expected.clone());
     let mut out = EmitCollector::new();
     builder(sch)
-        .build_value()
+        .value_deserializer()
         .deserialize(&raw_payload(&bytes), &spate_test::ack_ref(), &mut out)
         .unwrap();
     assert_eq!(out.records[0].payload, expected);
@@ -749,13 +749,13 @@ fn invalid_utf8_in_a_skipped_field_diverges_by_design() {
     let (ack, _rx) = AckRef::test_pair();
 
     let mut two_pass = EmitCollector::<T>::new();
-    b.build_serde::<T>()
+    b.serde_deserializer::<T>()
         .deserialize(&raw_payload(&datum), &ack, &mut two_pass)
         .unwrap_err();
     assert!(two_pass.records.is_empty());
 
     let mut single_pass = EmitCollector::<T>::new();
-    b.build_serde_datum::<T>()
+    b.serde_datum_deserializer::<T>()
         .unwrap()
         .deserialize(&raw_payload(&datum), &ack, &mut single_pass)
         .expect("the single-pass path skips the field structurally");
@@ -773,8 +773,11 @@ fn zero_width_item_bomb_is_refused_on_both_paths() {
     );
 
     let b = builder(SCH);
-    assert_malformed(&mut b.build_serde::<Vec<()>>(), &datum);
-    assert_malformed(&mut b.build_serde_datum::<Vec<()>>().unwrap(), &datum);
+    assert_malformed(&mut b.serde_deserializer::<Vec<()>>(), &datum);
+    assert_malformed(
+        &mut b.serde_datum_deserializer::<Vec<()>>().unwrap(),
+        &datum,
+    );
 }
 
 #[test]
@@ -795,12 +798,12 @@ fn union_into_map_target_diverges_by_design() {
     let (ack, _rx) = AckRef::test_pair();
 
     let mut two_pass = EmitCollector::<HashMap<String, i64>>::new();
-    b.build_serde::<HashMap<String, i64>>()
+    b.serde_deserializer::<HashMap<String, i64>>()
         .deserialize(&raw_payload(&datum), &ack, &mut two_pass)
         .unwrap_err();
 
     let mut single_pass = EmitCollector::<HashMap<String, i64>>::new();
-    b.build_serde_datum::<HashMap<String, i64>>()
+    b.serde_datum_deserializer::<HashMap<String, i64>>()
         .unwrap()
         .deserialize(&raw_payload(&datum), &ack, &mut single_pass)
         .expect("the single-pass path unwraps the union");
@@ -816,10 +819,10 @@ fn garbage_errors_on_both_paths() {
     let (ack, _rx) = AckRef::test_pair();
     let garbage = [0xFF, 0xFF, 0xFF, 0xFF, 0x0F];
     let mut out = EmitCollector::<SensorBatch>::new();
-    b.build_serde::<SensorBatch>()
+    b.serde_deserializer::<SensorBatch>()
         .deserialize(&raw_payload(&garbage), &ack, &mut out)
         .unwrap_err();
-    b.build_serde_datum::<SensorBatch>()
+    b.serde_datum_deserializer::<SensorBatch>()
         .unwrap()
         .deserialize(&raw_payload(&garbage), &ack, &mut out)
         .unwrap_err();
@@ -897,14 +900,14 @@ fn char_and_wide_integer_targets_diverge_by_design() {
         let (ack, _rx) = AckRef::test_pair();
 
         let mut two_pass = EmitCollector::<T>::new();
-        b.build_serde::<T>()
+        b.serde_deserializer::<T>()
             .deserialize(&raw_payload(datum), &ack, &mut two_pass)
             .expect("the two-pass path decodes this target");
         assert_eq!(two_pass.records.len(), 1);
 
         let mut single_pass = EmitCollector::<T>::new();
         let err = b
-            .build_serde_datum::<T>()
+            .serde_datum_deserializer::<T>()
             .unwrap()
             .deserialize(&raw_payload(datum), &ack, &mut single_pass)
             .unwrap_err();

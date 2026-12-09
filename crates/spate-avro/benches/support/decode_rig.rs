@@ -31,8 +31,8 @@
 #![allow(dead_code, reason = "each bench target uses a different subset")]
 
 use spate_avro::{
-    AvroDatumDeserializer, AvroDeserializerBuilder, AvroDeserializerConfig, AvroRegistrySection,
-    AvroSchemaSection, AvroSerdeDeserializer, AvroValueDeserializer,
+    AvroDatumDeserializer, AvroFormat, AvroFormatConfig, AvroRegistrySection, AvroSchemaSection,
+    AvroSerdeDeserializer, AvroValueDeserializer,
 };
 use spate_core::checkpoint::AckRef;
 use spate_core::deser::{Deserializer, EmitRecord, Owned, RecFamily};
@@ -164,13 +164,13 @@ where
 pub(crate) fn rig<D>(
     schema: &str,
     payload: Vec<u8>,
-    build: impl FnOnce(&AvroDeserializerBuilder) -> D,
+    build: impl FnOnce(&AvroFormat) -> D,
 ) -> Rig<D> {
-    let settings = AvroDeserializerConfig::raw(AvroSchemaSection::inline(schema));
+    let settings = AvroFormatConfig::raw(AvroSchemaSection::inline(schema));
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
-    let builder = AvroDeserializerBuilder::new(settings, rt.handle()).unwrap();
+    let builder = AvroFormat::new(settings, rt.handle()).unwrap();
     let deser = build(&builder);
     // The rig holds the only `AckRef`, so the batch never resolves and no
     // message is ever sent, so the receiver has nothing to keep alive.
@@ -188,15 +188,15 @@ pub(crate) fn rig<D>(
 /// and its reader schema. The runtime is never driven, so a Confluent rig
 /// built this way never performs a fetch.
 pub(crate) fn batch_rig<D>(
-    settings: &AvroDeserializerConfig,
+    settings: &AvroFormatConfig,
     payloads: Vec<Vec<u8>>,
     decodes: bool,
-    build: impl FnOnce(&AvroDeserializerBuilder) -> D,
+    build: impl FnOnce(&AvroFormat) -> D,
 ) -> BatchRig<D> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
-    let builder = AvroDeserializerBuilder::new(settings.clone(), rt.handle()).unwrap();
+    let builder = AvroFormat::new(settings.clone(), rt.handle()).unwrap();
     let deser = build(&builder);
     let (ack, _ack_rx) = AckRef::test_pair();
     BatchRig {
@@ -211,8 +211,8 @@ pub(crate) fn batch_rig<D>(
 
 /// Raw-mode settings over one inline schema, optionally resolved into a
 /// reader schema.
-pub(crate) fn raw_settings(schema: &str, reader: Option<&str>) -> AvroDeserializerConfig {
-    let mut config = AvroDeserializerConfig::raw(AvroSchemaSection::inline(schema));
+pub(crate) fn raw_settings(schema: &str, reader: Option<&str>) -> AvroFormatConfig {
+    let mut config = AvroFormatConfig::raw(AvroSchemaSection::inline(schema));
     config.reader_schema = reader.map(AvroSchemaSection::inline);
     config
 }
@@ -222,37 +222,39 @@ pub(crate) fn raw_settings(schema: &str, reader: Option<&str>) -> AvroDeserializ
 // ---------------------------------------------------------------------------
 
 pub(crate) fn flat_value_rig() -> Rig<AvroValueDeserializer> {
-    rig(orders::SCHEMA, orders::order_datum(), |b| b.build_value())
+    rig(orders::SCHEMA, orders::order_datum(), |b| {
+        b.value_deserializer()
+    })
 }
 
 pub(crate) fn flat_serde_rig() -> Rig<AvroSerdeDeserializer<orders::Order>> {
     rig(orders::SCHEMA, orders::order_datum(), |b| {
-        b.build_serde::<orders::Order>()
+        b.serde_deserializer::<orders::Order>()
     })
 }
 
 pub(crate) fn flat_datum_rig() -> Rig<AvroDatumDeserializer<Owned<orders::Order>>> {
     rig(orders::SCHEMA, orders::order_datum(), |b| {
-        b.build_serde_datum::<orders::Order>()
+        b.serde_datum_deserializer::<orders::Order>()
             .expect("datum builder")
     })
 }
 
 pub(crate) fn flat_value_malformed_rig() -> Rig<AvroValueDeserializer> {
     rig(orders::SCHEMA, orders::malformed_datum(), |b| {
-        b.build_value()
+        b.value_deserializer()
     })
 }
 
 pub(crate) fn batch_value_rig() -> Rig<AvroValueDeserializer> {
     rig(orders::BATCH_SCHEMA, orders::batch_datum(), |b| {
-        b.build_value()
+        b.value_deserializer()
     })
 }
 
 pub(crate) fn batch_datum_rig() -> Rig<AvroDatumDeserializer<Owned<orders::PlacedOrder>>> {
     rig(orders::BATCH_SCHEMA, orders::batch_datum(), |b| {
-        b.build_serde_datum::<orders::PlacedOrder>()
+        b.serde_datum_deserializer::<orders::PlacedOrder>()
             .expect("datum builder")
     })
 }
@@ -261,21 +263,21 @@ pub(crate) fn batch_datum_rig() -> Rig<AvroDatumDeserializer<Owned<orders::Place
 pub(crate) fn flat_corpus_value_rig() -> BatchRig<AvroValueDeserializer> {
     let settings = raw_settings(orders::SCHEMA, None);
     batch_rig(&settings, corpora::order_datums(), true, |b| {
-        b.build_value()
+        b.value_deserializer()
     })
 }
 
 pub(crate) fn flat_corpus_serde_rig() -> BatchRig<AvroSerdeDeserializer<orders::Order>> {
     let settings = raw_settings(orders::SCHEMA, None);
     batch_rig(&settings, corpora::order_datums(), true, |b| {
-        b.build_serde::<orders::Order>()
+        b.serde_deserializer::<orders::Order>()
     })
 }
 
 pub(crate) fn flat_corpus_datum_rig() -> BatchRig<AvroDatumDeserializer<Owned<orders::Order>>> {
     let settings = raw_settings(orders::SCHEMA, None);
     batch_rig(&settings, corpora::order_datums(), true, |b| {
-        b.build_serde_datum::<orders::Order>()
+        b.serde_datum_deserializer::<orders::Order>()
             .expect("datum builder")
     })
 }
@@ -287,14 +289,14 @@ pub(crate) fn flat_corpus_datum_rig() -> BatchRig<AvroDatumDeserializer<Owned<or
 pub(crate) fn order_batch_value_rig() -> BatchRig<AvroValueDeserializer> {
     let settings = raw_settings(batches::BATCH_SCHEMA, None);
     batch_rig(&settings, batches::order_batches(), true, |b| {
-        b.build_value()
+        b.value_deserializer()
     })
 }
 
 pub(crate) fn order_batch_serde_rig() -> BatchRig<AvroSerdeDeserializer<batches::OrderPlaced>> {
     let settings = raw_settings(batches::BATCH_SCHEMA, None);
     batch_rig(&settings, batches::order_batches(), true, |b| {
-        b.build_serde::<batches::OrderPlaced>()
+        b.serde_deserializer::<batches::OrderPlaced>()
     })
 }
 
@@ -302,7 +304,7 @@ pub(crate) fn order_batch_datum_rig() -> BatchRig<AvroDatumDeserializer<Owned<ba
 {
     let settings = raw_settings(batches::BATCH_SCHEMA, None);
     batch_rig(&settings, batches::order_batches(), true, |b| {
-        b.build_serde_datum::<batches::OrderPlaced>()
+        b.serde_datum_deserializer::<batches::OrderPlaced>()
             .expect("datum builder")
     })
 }
@@ -310,7 +312,7 @@ pub(crate) fn order_batch_datum_rig() -> BatchRig<AvroDatumDeserializer<Owned<ba
 pub(crate) fn order_batch_borrowed_rig() -> BatchRig<AvroDatumDeserializer<batches::BatchRefFam>> {
     let settings = raw_settings(batches::BATCH_SCHEMA, None);
     batch_rig(&settings, batches::order_batches(), true, |b| {
-        b.build_datum::<batches::BatchRefFam>()
+        b.datum_deserializer::<batches::BatchRefFam>()
             .expect("datum builder")
     })
 }
@@ -405,13 +407,13 @@ where
 fn flatten_rig<D, S>(
     payloads: Vec<Vec<u8>>,
     sink: S,
-    build: impl FnOnce(&AvroDeserializerBuilder) -> D,
+    build: impl FnOnce(&AvroFormat) -> D,
 ) -> FlattenRig<D, S> {
     let settings = raw_settings(batches::BATCH_SCHEMA, None);
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
-    let builder = AvroDeserializerBuilder::new(settings, rt.handle()).unwrap();
+    let builder = AvroFormat::new(settings, rt.handle()).unwrap();
     let deser = build(&builder);
     let (ack, _ack_rx) = AckRef::test_pair();
     FlattenRig {
@@ -425,14 +427,14 @@ fn flatten_rig<D, S>(
 
 pub(crate) fn value_flatten_rig() -> FlattenRig<AvroValueDeserializer, ValueFlattenSink> {
     flatten_rig(batches::order_batches(), ValueFlattenSink(0), |b| {
-        b.build_value()
+        b.value_deserializer()
     })
 }
 
 pub(crate) fn typed_flatten_rig()
 -> FlattenRig<AvroDatumDeserializer<batches::BatchRefFam>, TypedFlattenSink> {
     flatten_rig(batches::order_batches(), TypedFlattenSink(0), |b| {
-        b.build_datum::<batches::BatchRefFam>()
+        b.datum_deserializer::<batches::BatchRefFam>()
             .expect("datum builder")
     })
 }
@@ -441,8 +443,8 @@ pub(crate) fn typed_flatten_rig()
 // Confluent framing and schema-cache lookup
 // ---------------------------------------------------------------------------
 
-pub(crate) fn confluent_settings(url: String) -> AvroDeserializerConfig {
-    let mut config = AvroDeserializerConfig::confluent(AvroRegistrySection::new(url));
+pub(crate) fn confluent_settings(url: String) -> AvroFormatConfig {
+    let mut config = AvroFormatConfig::confluent(AvroRegistrySection::new(url));
     config.negative_cache_ttl = NEGATIVE_TTL;
     config
 }
@@ -459,8 +461,8 @@ pub(crate) fn warmed_confluent_rig(id: u32, want: Warm) -> BatchRig<AvroValueDes
         .enable_all()
         .build()
         .unwrap();
-    let builder = AvroDeserializerBuilder::new(settings, rt.handle()).unwrap();
-    let mut deser = builder.build_value();
+    let builder = AvroFormat::new(settings, rt.handle()).unwrap();
+    let mut deser = builder.value_deserializer();
     let payloads = corpora::confluent_orders(id);
     let (ack, _ack_rx) = AckRef::test_pair();
     let mut sink = orders::Sink(0);
@@ -497,8 +499,8 @@ pub(crate) fn confluent_mixed_rig() -> BatchRig<AvroValueDeserializer> {
         .enable_all()
         .build()
         .unwrap();
-    let builder = AvroDeserializerBuilder::new(settings, rt.handle()).unwrap();
-    let mut deser = builder.build_value();
+    let builder = AvroFormat::new(settings, rt.handle()).unwrap();
+    let mut deser = builder.value_deserializer();
     let (ack, _ack_rx) = AckRef::test_pair();
     let mut sink = orders::Sink(0);
     // One payload per id, so every id is Ready in the memo before the walk.
@@ -532,16 +534,16 @@ pub(crate) fn confluent_unknown_rig() -> BatchRig<AvroValueDeserializer> {
         &settings,
         corpora::confluent_orders(corpora::UNKNOWN_ID),
         false,
-        |b| b.build_value(),
+        |b| b.value_deserializer(),
     )
 }
 
 /// Single-object framing whose fingerprint matches the configured schema, so
 /// every payload resolves and decodes.
 pub(crate) fn single_object_rig() -> BatchRig<AvroValueDeserializer> {
-    let settings = AvroDeserializerConfig::single_object(AvroSchemaSection::inline(orders::SCHEMA));
+    let settings = AvroFormatConfig::single_object(AvroSchemaSection::inline(orders::SCHEMA));
     batch_rig(&settings, corpora::matching_single_object(), true, |b| {
-        b.build_value()
+        b.value_deserializer()
     })
 }
 
@@ -554,7 +556,7 @@ pub(crate) fn evolution_rig(
 ) -> BatchRig<AvroSerdeDeserializer<corpora::Evolved>> {
     let settings = raw_settings(corpora::EVENT_WRITER, reader);
     batch_rig(&settings, corpora::event_datums(), true, |b| {
-        b.build_serde::<corpora::Evolved>()
+        b.serde_deserializer::<corpora::Evolved>()
     })
 }
 
@@ -563,7 +565,7 @@ pub(crate) fn evolution_rig(
 pub(crate) fn nested_optional_rig() -> BatchRig<AvroValueDeserializer> {
     let settings = raw_settings(corpora::NESTED_WRITER, Some(corpora::NESTED_OPTIONAL));
     batch_rig(&settings, corpora::nested_datums(), true, |b| {
-        b.build_value()
+        b.value_deserializer()
     })
 }
 
@@ -574,7 +576,7 @@ pub(crate) fn nested_optional_rig() -> BatchRig<AvroValueDeserializer> {
 pub(crate) fn shapes_rig() -> BatchRig<AvroDatumDeserializer<Owned<corpora::Shapes>>> {
     let settings = raw_settings(&corpora::shapes_schema(), None);
     batch_rig(&settings, corpora::shapes_datums(), true, |b| {
-        b.build_serde_datum::<corpora::Shapes>()
+        b.serde_datum_deserializer::<corpora::Shapes>()
             .expect("datum builder")
     })
 }
@@ -582,7 +584,7 @@ pub(crate) fn shapes_rig() -> BatchRig<AvroDatumDeserializer<Owned<corpora::Shap
 pub(crate) fn map_heavy_rig() -> BatchRig<AvroDatumDeserializer<Owned<corpora::MapHeavy>>> {
     let settings = raw_settings(corpora::MAP_HEAVY, None);
     batch_rig(&settings, corpora::map_heavy_datums(), true, |b| {
-        b.build_serde_datum::<corpora::MapHeavy>()
+        b.serde_datum_deserializer::<corpora::MapHeavy>()
             .expect("datum builder")
     })
 }
@@ -590,7 +592,7 @@ pub(crate) fn map_heavy_rig() -> BatchRig<AvroDatumDeserializer<Owned<corpora::M
 pub(crate) fn recursive_rig() -> BatchRig<AvroDatumDeserializer<Owned<corpora::LongList>>> {
     let settings = raw_settings(corpora::LONG_LIST, None);
     batch_rig(&settings, corpora::long_list_datums(), true, |b| {
-        b.build_serde_datum::<corpora::LongList>()
+        b.serde_datum_deserializer::<corpora::LongList>()
             .expect("datum builder")
     })
 }
@@ -598,7 +600,7 @@ pub(crate) fn recursive_rig() -> BatchRig<AvroDatumDeserializer<Owned<corpora::L
 pub(crate) fn long_text_rig() -> BatchRig<AvroDatumDeserializer<Owned<corpora::LongText>>> {
     let settings = raw_settings(corpora::LONG_TEXT, None);
     batch_rig(&settings, corpora::long_text_datums(), true, |b| {
-        b.build_serde_datum::<corpora::LongText>()
+        b.serde_datum_deserializer::<corpora::LongText>()
             .expect("datum builder")
     })
 }
@@ -610,14 +612,14 @@ pub(crate) fn long_text_rig() -> BatchRig<AvroDatumDeserializer<Owned<corpora::L
 pub(crate) fn truncated_value_rig() -> BatchRig<AvroValueDeserializer> {
     let settings = raw_settings(orders::SCHEMA, None);
     batch_rig(&settings, corpora::truncated_order_datums(), false, |b| {
-        b.build_value()
+        b.value_deserializer()
     })
 }
 
 pub(crate) fn truncated_datum_rig() -> BatchRig<AvroDatumDeserializer<Owned<orders::Order>>> {
     let settings = raw_settings(orders::SCHEMA, None);
     batch_rig(&settings, corpora::truncated_order_datums(), false, |b| {
-        b.build_serde_datum::<orders::Order>()
+        b.serde_datum_deserializer::<orders::Order>()
             .expect("datum builder")
     })
 }
@@ -625,13 +627,13 @@ pub(crate) fn truncated_datum_rig() -> BatchRig<AvroDatumDeserializer<Owned<orde
 pub(crate) fn truncated_serde_rig() -> BatchRig<AvroSerdeDeserializer<orders::Order>> {
     let settings = raw_settings(orders::SCHEMA, None);
     batch_rig(&settings, corpora::truncated_order_datums(), false, |b| {
-        b.build_serde::<orders::Order>()
+        b.serde_deserializer::<orders::Order>()
     })
 }
 
 pub(crate) fn stale_fingerprint_rig() -> BatchRig<AvroValueDeserializer> {
-    let settings = AvroDeserializerConfig::single_object(AvroSchemaSection::inline(orders::SCHEMA));
+    let settings = AvroFormatConfig::single_object(AvroSchemaSection::inline(orders::SCHEMA));
     batch_rig(&settings, corpora::stale_single_object(), false, |b| {
-        b.build_value()
+        b.value_deserializer()
     })
 }

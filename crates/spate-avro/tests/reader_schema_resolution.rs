@@ -6,7 +6,7 @@
 use apache_avro::Schema;
 use apache_avro::reader::datum::GenericDatumReader;
 use apache_avro::types::Value;
-use spate_avro::{AvroDeserializerBuilder, AvroDeserializerConfig, AvroSchemaSection, AvroValue};
+use spate_avro::{AvroFormat, AvroFormatConfig, AvroSchemaSection, AvroValue};
 use spate_core::config::PipelineConfig;
 use spate_core::deser::{Deserializer, Owned};
 use spate_core::ops::chain_owned;
@@ -97,7 +97,7 @@ fn serde_nodes(node: &Node) -> u64 {
 fn run<T, D>(
     avro: &str,
     reader: &str,
-    build: impl FnOnce(&AvroDeserializerBuilder) -> D,
+    build: impl FnOnce(&AvroFormat) -> D,
     nodes: fn(&T) -> u64,
     payloads: &[Vec<u8>],
 ) -> (Vec<u64>, Option<f64>)
@@ -122,9 +122,7 @@ where
     let pipeline = Pipeline::from_config(PipelineConfig::from_str(&yaml).unwrap()).unwrap();
     let render = pipeline.metrics().render_fn();
     let section = pipeline.config().deserializer.clone().unwrap();
-    let deser = build(
-        &AvroDeserializerBuilder::from_component_config(&section, &pipeline.io_handle()).unwrap(),
-    );
+    let deser = build(&AvroFormat::from_component_config(&section, &pipeline.io_handle()).unwrap());
     let (source, handle) = scripted_source();
     let (sink, script) = capture_sink(1, 1);
     let runtime = pipeline
@@ -186,7 +184,7 @@ fn a_list_past_the_resolution_limit_is_dropped_on_the_value_path() {
     let (counts, dropped) = run(
         &raw(),
         LIST,
-        |b| b.build_value(),
+        |b| b.value_deserializer(),
         value_nodes,
         &[list(1), list(DEEP), list(2)],
     );
@@ -203,7 +201,7 @@ fn a_list_past_the_resolution_limit_is_dropped_on_the_serde_path() {
     let (counts, dropped) = run(
         &raw(),
         LIST,
-        |b| b.build_serde::<Node>(),
+        |b| b.serde_deserializer::<Node>(),
         serde_nodes,
         &[list(1), list(DEEP), list(2)],
     );
@@ -230,7 +228,7 @@ fn nested_maps_from_a_registry_schema_are_dropped_past_the_resolution_limit() {
     let (counts, dropped) = run(
         &avro,
         LIST,
-        |b| b.build_value(),
+        |b| b.value_deserializer(),
         value_nodes,
         &[frame(1), frame(DEEP), frame(2)],
     );
@@ -244,14 +242,14 @@ fn nested_maps_from_a_registry_schema_are_dropped_past_the_resolution_limit() {
 
 /// `datum` through the value deserializer.
 fn spate(writer: &str, reader: &str, datum: &[u8]) -> Result<AvroValue, String> {
-    let mut settings = AvroDeserializerConfig::raw(AvroSchemaSection::inline(writer));
+    let mut settings = AvroFormatConfig::raw(AvroSchemaSection::inline(writer));
     settings.reader_schema = Some(AvroSchemaSection::inline(reader));
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
-    let mut deser = AvroDeserializerBuilder::new(settings, rt.handle())
+    let mut deser = AvroFormat::new(settings, rt.handle())
         .unwrap()
-        .build_value();
+        .value_deserializer();
     let mut out = EmitCollector::<AvroValue>::new();
     deser
         .deserialize(&raw_payload(datum), &ack_ref(), &mut out)
@@ -587,7 +585,7 @@ fn nested_optional_records_past_the_limit_are_dropped_in_a_pipeline() {
     let (counts, dropped) = run(
         &avro,
         &nested_records(22, true),
-        |b| b.build_value(),
+        |b| b.value_deserializer(),
         nested_depth,
         &payloads,
     );
@@ -628,14 +626,14 @@ const DEPTH_REFUSED: &str = "malformed payload: avro datum refused: resolving it
 
 /// `datum` through the serde deserializer, into any shape.
 fn spate_serde(writer: &str, reader: &str, datum: &[u8]) -> Result<(), String> {
-    let mut settings = AvroDeserializerConfig::raw(AvroSchemaSection::inline(writer));
+    let mut settings = AvroFormatConfig::raw(AvroSchemaSection::inline(writer));
     settings.reader_schema = Some(AvroSchemaSection::inline(reader));
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
-    let mut deser = AvroDeserializerBuilder::new(settings, rt.handle())
+    let mut deser = AvroFormat::new(settings, rt.handle())
         .unwrap()
-        .build_serde::<serde::de::IgnoredAny>();
+        .serde_deserializer::<serde::de::IgnoredAny>();
     let mut out = EmitCollector::<serde::de::IgnoredAny>::new();
     deser
         .deserialize(&raw_payload(datum), &ack_ref(), &mut out)
@@ -844,14 +842,14 @@ fn a_decimal_under_a_reader_schema_is_held_to_its_precision_in_digits() {
         spate(decimal, decimal, &over).unwrap_err(),
         "malformed payload: avro datum decode failed"
     );
-    let mut settings = AvroDeserializerConfig::raw(AvroSchemaSection::inline(decimal));
+    let mut settings = AvroFormatConfig::raw(AvroSchemaSection::inline(decimal));
     settings.reader_schema = None;
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
-    let mut deser = AvroDeserializerBuilder::new(settings, rt.handle())
+    let mut deser = AvroFormat::new(settings, rt.handle())
         .unwrap()
-        .build_value();
+        .value_deserializer();
     let mut out = EmitCollector::<AvroValue>::new();
     deser
         .deserialize(&raw_payload(&over), &ack_ref(), &mut out)

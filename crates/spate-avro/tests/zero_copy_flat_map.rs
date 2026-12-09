@@ -13,7 +13,7 @@
 use apache_avro::Schema;
 use apache_avro::types::Value;
 use apache_avro::writer::datum::GenericDatumWriter;
-use spate_avro::{AvroDeserializerBuilder, AvroDeserializerConfig, AvroSchemaSection};
+use spate_avro::{AvroFormat, AvroFormatConfig, AvroSchemaSection};
 use spate_core::backpressure::InflightBudget;
 use spate_core::checkpoint::{AckRef, Checkpointer};
 use spate_core::deser::{DeserMetricsCtx, Deserializer, EmitRecord, RecFamily};
@@ -192,13 +192,13 @@ fn borrowed_batch_explodes_zero_copy_through_the_chain() {
 
     // The borrowed datum deserializer, from ordinary settings (raw framing:
     // the whole payload is one datum for the fixed schema).
-    let settings = AvroDeserializerConfig::raw(AvroSchemaSection::inline(SCHEMA));
+    let settings = AvroFormatConfig::raw(AvroSchemaSection::inline(SCHEMA));
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
-    let deser = AvroDeserializerBuilder::new(settings, rt.handle())
+    let deser = AvroFormat::new(settings, rt.handle())
         .unwrap()
-        .build_datum::<BatchFam>()
+        .datum_deserializer::<BatchFam>()
         .unwrap();
 
     // Chain: borrowed decode → flat_map explode → provenance-checking sink.

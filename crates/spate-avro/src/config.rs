@@ -38,13 +38,8 @@ use spate_core::tls::TlsSection;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// The deserializer's component type, and the key its section sits under.
+/// The format's component type, and the key its section sits under.
 pub(crate) const COMPONENT_TYPE: &str = "avro";
-
-/// The path every refusal of this section starts at, `deserializer.avro`.
-pub(crate) fn section_path() -> SectionPath {
-    SectionPath::deserializer(COMPONENT_TYPE)
-}
 
 /// Payload framing mode.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -91,10 +86,10 @@ impl AvroSchemaSection {
     }
 
     /// Refuses a source with both `inline` and `path` set, or neither, at
-    /// `field`.
-    fn check_shape(&self, field: &str) -> Result<(), ConfigError> {
+    /// `field` under `at`.
+    fn check_shape(&self, at: &SectionPath, field: &str) -> Result<(), ConfigError> {
         if self.inline.is_some() == self.path.is_some() {
-            return Err(section_path().invalid(field, "needs exactly one of `inline` or `path`"));
+            return Err(at.invalid(field, "needs exactly one of `inline` or `path`"));
         }
         Ok(())
     }
@@ -102,20 +97,19 @@ impl AvroSchemaSection {
     /// Load the schema's original JSON source (`CompiledSchema::compile`
     /// needs the source text, not a re-rendered canonical form). The caller
     /// has run [`check_shape`](Self::check_shape), so one field is set.
-    fn load_text(&self, field: &str) -> Result<String, ConfigError> {
+    fn load_text(&self, at: &SectionPath, field: &str) -> Result<String, ConfigError> {
         match &self.path {
             Some(path) => std::fs::read_to_string(path)
-                .map_err(|e| section_path().invalid(field, format!("{}: {e}", path.display()))),
+                .map_err(|e| at.invalid(field, format!("{}: {e}", path.display()))),
             None => Ok(self.inline.clone().unwrap_or_default()),
         }
     }
 
     /// Load and parse the schema with `apache-avro` (used for the optional
     /// `reader_schema`).
-    fn load(&self, field: &str) -> Result<Schema, ConfigError> {
-        let text = self.load_text(field)?;
-        Schema::parse_str(&text)
-            .map_err(|e| section_path().invalid(field, format!("failed to parse: {e}")))
+    fn load(&self, at: &SectionPath, field: &str) -> Result<Schema, ConfigError> {
+        let text = self.load_text(at, field)?;
+        Schema::parse_str(&text).map_err(|e| at.invalid(field, format!("failed to parse: {e}")))
     }
 }
 
@@ -129,7 +123,7 @@ impl AvroSchemaSection {
 #[non_exhaustive]
 pub struct AvroRegistrySection {
     /// Base URL of the Confluent-compatible schema registry, without credentials.
-    /// [`AvroDeserializerConfig::validate`] refuses a URL that carries
+    /// [`AvroFormatConfig::validate`] refuses a URL that carries
     /// credentials.
     pub url: String,
     /// Basic-auth username (optional).
@@ -185,7 +179,7 @@ impl std::fmt::Debug for AvroRegistrySection {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 #[non_exhaustive]
-pub struct AvroDeserializerConfig {
+pub struct AvroFormatConfig {
     /// Payload framing mode.
     pub mode: AvroMode,
     /// Registry connection (required in `confluent` mode).
@@ -214,9 +208,9 @@ pub struct AvroDeserializerConfig {
 /// The shortest `negative_cache_ttl` a build accepts.
 const MIN_NEGATIVE_CACHE_TTL: Duration = Duration::from_millis(100);
 
-impl Default for AvroDeserializerConfig {
+impl Default for AvroFormatConfig {
     fn default() -> Self {
-        AvroDeserializerConfig {
+        AvroFormatConfig {
             mode: AvroMode::Confluent,
             registry: None,
             prewarm_subjects: Vec::new(),
@@ -238,24 +232,24 @@ enum Checked<'a> {
     Fixed { schema: &'a AvroSchemaSection },
 }
 
-impl AvroDeserializerConfig {
+impl AvroFormatConfig {
     /// A `confluent` section reading writer schemas from `registry`.
     #[must_use]
     pub fn confluent(registry: AvroRegistrySection) -> Self {
         // The default mode is `confluent`.
-        AvroDeserializerConfig {
+        AvroFormatConfig {
             registry: Some(registry),
-            ..AvroDeserializerConfig::default()
+            ..AvroFormatConfig::default()
         }
     }
 
     /// A `raw` section decoding bare datums with `schema`.
     #[must_use]
     pub fn raw(schema: AvroSchemaSection) -> Self {
-        AvroDeserializerConfig {
+        AvroFormatConfig {
             mode: AvroMode::Raw,
             schema: Some(schema),
-            ..AvroDeserializerConfig::default()
+            ..AvroFormatConfig::default()
         }
     }
 
@@ -263,33 +257,37 @@ impl AvroDeserializerConfig {
     /// `schema`.
     #[must_use]
     pub fn single_object(schema: AvroSchemaSection) -> Self {
-        AvroDeserializerConfig {
+        AvroFormatConfig {
             mode: AvroMode::SingleObject,
             schema: Some(schema),
-            ..AvroDeserializerConfig::default()
+            ..AvroFormatConfig::default()
         }
     }
 
-    /// Deserialize and validate from the pipeline's opaque component section.
+    /// Deserialize and validate an `avro` section of the pipeline config.
+    /// Errors name the keys under the section's
+    /// [`path`](ComponentConfig::path), such as `deserializer.avro.registry`.
     ///
     /// # Errors
     ///
-    /// [`ConfigError::Component`] when the section does not deserialize into
-    /// this type, or when [`validate`](Self::validate) refuses it.
+    /// [`ConfigError::Component`] when the section names a component other
+    /// than `avro`, when its body does not deserialize into this type, or
+    /// when a rule of [`validate`](Self::validate) refuses it.
     pub fn from_component_config(section: &ComponentConfig) -> Result<Self, ConfigError> {
-        let cfg: AvroDeserializerConfig = section.deserialize_into()?;
-        cfg.validate()?;
+        let cfg: AvroFormatConfig = section.deserialize_kind(COMPONENT_TYPE)?;
+        cfg.checked(&section.path())?;
         Ok(cfg)
     }
 
     /// Checks every rule that reads no file, parses no schema and makes no
-    /// network call. [`AvroDeserializerBuilder::new`] runs it before loading
+    /// network call. [`AvroFormat::new`] runs it before loading
     /// and parsing schemas and building the registry client.
     ///
     /// # Errors
     ///
-    /// [`ConfigError::Component`] at `deserializer.avro` for the first rule
-    /// the section breaks: in `confluent` mode a `registry.url` that is not
+    /// [`ConfigError::Component`] for the first rule the config breaks, naming
+    /// the key under `avro`, as a config that no section holds has no
+    /// position, such as `avro.registry`: in `confluent` mode a `registry.url` that is not
     /// an `http` or `https` URL or carries userinfo, or a `registry.password`
     /// without a `registry.username`; a `negative_cache_ttl` under `100ms`;
     /// a `registry.tls.root_ca` beside a `registry.url` that is not
@@ -297,14 +295,15 @@ impl AvroDeserializerConfig {
     /// and a `schema` or `reader_schema` with both `inline` and `path`, or
     /// neither.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        self.checked().map(|_| ())
+        self.checked(&SectionPath::unplaced(COMPONENT_TYPE))
+            .map(|_| ())
     }
 
-    fn checked(&self) -> Result<Checked<'_>, ConfigError> {
-        let at = section_path();
+    /// The rules of [`validate`](Self::validate), with errors under `at`.
+    fn checked(&self, at: &SectionPath) -> Result<Checked<'_>, ConfigError> {
         let confluent = match self.registry.as_ref() {
             Some(registry) if self.mode == AvroMode::Confluent => {
-                let url = registry_url(&registry.url)?;
+                let url = registry_url(&registry.url, at)?;
                 if registry.password.is_some() && registry.username.is_none() {
                     return Err(at.invalid(
                         "registry.password",
@@ -381,56 +380,67 @@ impl AvroDeserializerConfig {
             ("reader_schema", &self.reader_schema),
         ] {
             if let Some(source) = source {
-                source.check_shape(field)?;
+                source.check_shape(at, field)?;
             }
         }
         Ok(checked)
     }
 }
 
-/// Builder produced from the config section; hands out either the
-/// dynamically-typed or the serde-typed deserializer.
+/// The Avro format, built from its config section. It hands out the
+/// value, serde and datum deserializers, which share its schema cache and
+/// registry client.
 #[derive(Clone, Debug)]
-pub struct AvroDeserializerBuilder {
+pub struct AvroFormat {
     core: DecoderCore,
+    /// Where the section sits, for a refusal when a deserializer is handed
+    /// out.
+    at: SectionPath,
 }
 
-impl AvroDeserializerBuilder {
+impl AvroFormat {
     /// Build from a config.
     ///
     /// `io` hosts the registry fetcher task and the startup pre-warm
     /// (Confluent mode); pass the pipeline's I/O runtime handle. In
     /// `confluent` mode this reads `registry.tls.root_ca`, and on Linux and
-    /// other non-Apple Unix the system trust store. Unlike the JSON builder,
-    /// this one can fail after [`AvroDeserializerConfig::validate`] passes,
-    /// because it reads and parses the schemas and builds an HTTP client.
+    /// other non-Apple Unix the system trust store. It can fail after
+    /// [`AvroFormatConfig::validate`] passes, because it reads and parses the
+    /// schemas and builds an HTTP client.
     ///
     /// # Errors
     ///
-    /// [`ConfigError::Component`] at `deserializer.avro` for every refusal of
-    /// [`AvroDeserializerConfig::validate`], a `schema` or `reader_schema`
+    /// [`ConfigError::Component`] naming the key under `avro`, for every
+    /// refusal of [`AvroFormatConfig::validate`], a `schema` or `reader_schema`
     /// that cannot be read or parsed or whose named types do not resolve, and
     /// a registry client that cannot be built, which on Linux and other
     /// non-Apple Unix includes an `https://` registry when neither the system
     /// trust store nor `registry.tls.root_ca` holds a usable certificate.
     pub fn new(
-        config: AvroDeserializerConfig,
+        config: AvroFormatConfig,
         io: &tokio::runtime::Handle,
-    ) -> Result<AvroDeserializerBuilder, ConfigError> {
-        Self::construct(&config, io, SyncClock::system())
+    ) -> Result<AvroFormat, ConfigError> {
+        Self::construct(
+            &config,
+            &SectionPath::unplaced(COMPONENT_TYPE),
+            io,
+            SyncClock::system(),
+        )
     }
 
-    /// Build from the pipeline's `deserializer` component section.
+    /// Build from an `avro` section of the pipeline config. Errors name the
+    /// keys under the section's [`path`](ComponentConfig::path).
     ///
     /// # Errors
     ///
-    /// As [`AvroDeserializerConfig::from_component_config`] and
+    /// As [`AvroFormatConfig::from_component_config`] and
     /// [`new`](Self::new).
     pub fn from_component_config(
         section: &ComponentConfig,
         io: &tokio::runtime::Handle,
-    ) -> Result<AvroDeserializerBuilder, ConfigError> {
-        Self::new(AvroDeserializerConfig::from_component_config(section)?, io)
+    ) -> Result<AvroFormat, ConfigError> {
+        let config = AvroFormatConfig::from_component_config(section)?;
+        Self::construct(&config, &section.path(), io, SyncClock::system())
     }
 
     /// Test seam: time the negative cache, the fetch backoff and the
@@ -447,25 +457,30 @@ impl AvroDeserializerBuilder {
     #[cfg(feature = "testing")]
     #[doc(hidden)]
     pub fn new_on_clock(
-        config: AvroDeserializerConfig,
+        config: AvroFormatConfig,
         io: &tokio::runtime::Handle,
         clock: spate_core::clock::SharedClock,
-    ) -> Result<AvroDeserializerBuilder, ConfigError> {
-        Self::construct(&config, io, SyncClock::new(clock))
+    ) -> Result<AvroFormat, ConfigError> {
+        Self::construct(
+            &config,
+            &SectionPath::unplaced(COMPONENT_TYPE),
+            io,
+            SyncClock::new(clock),
+        )
     }
 
     fn construct(
-        config: &AvroDeserializerConfig,
+        config: &AvroFormatConfig,
+        at: &SectionPath,
         io: &tokio::runtime::Handle,
         clock: SyncClock,
-    ) -> Result<AvroDeserializerBuilder, ConfigError> {
-        let checked = config.checked()?;
-        let at = section_path();
+    ) -> Result<AvroFormat, ConfigError> {
+        let checked = config.checked(at)?;
         let reader_side = config
             .reader_schema
             .as_ref()
             .map(|s| {
-                let schema = Arc::new(s.load("reader_schema")?);
+                let schema = Arc::new(s.load(at, "reader_schema")?);
                 ReaderSide::compile(schema)
                     .map(Arc::new)
                     .map_err(|e| at.invalid("reader_schema", e))
@@ -483,7 +498,7 @@ impl AvroDeserializerBuilder {
                     at.warn_cleartext_credential("registry.password", "registry.url uses http://");
                 }
                 let rejection = Rejection::default();
-                let http = http_client(registry.tls.root_ca.as_deref(), url.scheme())?;
+                let http = http_client(registry.tls.root_ca.as_deref(), url.scheme(), at)?;
                 let endpoint = Arc::new(Endpoint::new(url, basic_auth));
                 let handle = spawn_fetcher(
                     http.clone(),
@@ -509,7 +524,7 @@ impl AvroDeserializerBuilder {
                 }
             }
             Checked::Fixed { schema } => {
-                let schema = Self::fixed_schema(schema)?;
+                let schema = Self::fixed_schema(schema, at)?;
                 if config.mode == AvroMode::SingleObject {
                     // The single-object header fingerprint is computed from
                     // the parsed schema, which `fixed_schema` has confirmed.
@@ -536,8 +551,9 @@ impl AvroDeserializerBuilder {
                 }
             }
         };
-        Ok(AvroDeserializerBuilder {
+        Ok(AvroFormat {
             core: DecoderCore::new(mode, reader_side),
+            at: at.clone(),
         })
     }
 
@@ -545,12 +561,15 @@ impl AvroDeserializerBuilder {
     /// compile is refused here: built anyway, every record would surface as
     /// `SchemaUnavailable`, which under the default Skip policy drops and
     /// acks 100% of the input while watermarks advance.
-    fn fixed_schema(source: &AvroSchemaSection) -> Result<Arc<CompiledSchema>, ConfigError> {
-        let json = source.load_text("schema")?;
+    fn fixed_schema(
+        source: &AvroSchemaSection,
+        at: &SectionPath,
+    ) -> Result<Arc<CompiledSchema>, ConfigError> {
+        let json = source.load_text(at, "schema")?;
         // Compiled with apache-avro's parse panic caught.
         let compiled = CompiledSchema::compile(0, &json);
         if let Some(reason) = compiled.unusable_reason() {
-            return Err(section_path().invalid("schema", reason));
+            return Err(at.invalid("schema", reason));
         }
         Ok(Arc::new(compiled))
     }
@@ -558,14 +577,14 @@ impl AvroDeserializerBuilder {
     /// The dynamically-typed deserializer (emits [`crate::AvroValue`]).
     /// It refuses a datum past the limits on [`AvroValueDeserializer`].
     #[must_use]
-    pub fn build_value(&self) -> AvroValueDeserializer {
+    pub fn value_deserializer(&self) -> AvroValueDeserializer {
         AvroValueDeserializer::new(self.core.clone())
     }
 
     /// The serde-typed deserializer (emits `T`). It refuses a datum past the
     /// limits on [`AvroValueDeserializer`].
     #[must_use]
-    pub fn build_serde<T>(&self) -> AvroSerdeDeserializer<T>
+    pub fn serde_deserializer<T>(&self) -> AvroSerdeDeserializer<T>
     where
         T: serde::de::DeserializeOwned + Send + 'static,
     {
@@ -586,50 +605,51 @@ impl AvroDeserializerBuilder {
 
     /// The single-pass datum deserializer for any record family, owned or
     /// borrowed (see [`AvroDatumDeserializer`]'s zero-copy notes). For a
-    /// plain owned `T`, [`Self::build_serde_datum`] reads better.
+    /// plain owned `T`, [`Self::serde_datum_deserializer`] reads better.
     ///
     /// # Errors
     ///
-    /// [`ConfigError::Component`] for a configured `reader_schema`, because
+    /// [`ConfigError::Component`] under the format's path for a configured
+    /// `reader_schema`, because
     /// this path decodes in the writer schema's shape only (use
     /// `#[serde(default)]`/`#[serde(alias)]` on the record type for additive
-    /// evolution, or [`Self::build_serde`] for Avro's full resolution rules),
+    /// evolution, or [`Self::serde_deserializer`] for Avro's full resolution rules),
     /// and for a fixed schema the datum path cannot decode
     /// (`duration`/`big-decimal` logical types). Deferring either would
     /// surface every record as `SchemaUnavailable` and drop the whole stream
     /// under the default Skip policy.
-    pub fn build_datum<F>(&self) -> Result<AvroDatumDeserializer<F>, ConfigError>
+    pub fn datum_deserializer<F>(&self) -> Result<AvroDatumDeserializer<F>, ConfigError>
     where
         F: spate_core::deser::RecFamily,
         for<'buf> F::Rec<'buf>: serde::Deserialize<'buf>,
     {
         if self.core.reader_schema.is_some() {
-            return Err(section_path().invalid(
+            return Err(self.at.invalid(
                 "reader_schema",
                 "is not applied by the datum deserializer (records decode in the writer \
                  schema's shape; use `#[serde(default)]`/`#[serde(alias)]` on the record type, \
-                 or `build_serde` for Avro schema resolution)",
+                 or `serde_deserializer` for Avro schema resolution)",
             ));
         }
         if let Some(reason) = self.fixed_datum_error() {
-            return Err(section_path().invalid("schema", reason));
+            return Err(self.at.invalid("schema", reason));
         }
         Ok(AvroDatumDeserializer::new(self.core.clone()))
     }
 
     /// The single-pass datum deserializer emitting an owned `T`, the
-    /// convenience form of [`Self::build_datum`] for the common case.
+    /// convenience form of [`Self::datum_deserializer`] for the common case.
     ///
     /// # Errors
     ///
-    /// As [`Self::build_datum`].
-    pub fn build_serde_datum<T>(
+    /// As [`Self::datum_deserializer`].
+    pub fn serde_datum_deserializer<T>(
         &self,
     ) -> Result<AvroDatumDeserializer<spate_core::deser::Owned<T>>, ConfigError>
     where
         T: serde::de::DeserializeOwned + Send + 'static,
     {
-        self.build_datum::<spate_core::deser::Owned<T>>()
+        self.datum_deserializer::<spate_core::deser::Owned<T>>()
     }
 }
 
@@ -645,7 +665,7 @@ mod tests {
     }
 
     /// The section as serde reads it, before `validate`.
-    fn parsed(yaml: &str) -> AvroDeserializerConfig {
+    fn parsed(yaml: &str) -> AvroFormatConfig {
         component(yaml).deserialize_into().unwrap()
     }
 
@@ -657,20 +677,17 @@ mod tests {
     }
 
     fn build(
-        config: &AvroDeserializerConfig,
+        config: &AvroFormatConfig,
         rt: &tokio::runtime::Runtime,
-    ) -> Result<AvroDeserializerBuilder, ConfigError> {
-        AvroDeserializerBuilder::new(config.clone(), rt.handle())
+    ) -> Result<AvroFormat, ConfigError> {
+        AvroFormat::new(config.clone(), rt.handle())
     }
 
-    fn build_yaml(
-        yaml: &str,
-        rt: &tokio::runtime::Runtime,
-    ) -> Result<AvroDeserializerBuilder, ConfigError> {
-        AvroDeserializerBuilder::from_component_config(&component(yaml), rt.handle())
+    fn build_yaml(yaml: &str, rt: &tokio::runtime::Runtime) -> Result<AvroFormat, ConfigError> {
+        AvroFormat::from_component_config(&component(yaml), rt.handle())
     }
 
-    fn refusal(result: Result<AvroDeserializerBuilder, ConfigError>) -> String {
+    fn refusal(result: Result<AvroFormat, ConfigError>) -> String {
         result.map(|_| ()).unwrap_err().to_string()
     }
 
@@ -714,7 +731,7 @@ mod tests {
                     registry.username = Some("svc".into());
                     registry.password = Some("configuredsecret".into());
                 }
-                let config = AvroDeserializerConfig::confluent(registry);
+                let config = AvroFormatConfig::confluent(registry);
                 assert_credential_error(&config.validate().unwrap_err());
                 assert_credential_error(&build(&config, &rt).map(|_| ()).unwrap_err());
             }
@@ -762,7 +779,7 @@ mod tests {
         let config = |password: &str| {
             let mut registry = AvroRegistrySection::new("http://127.0.0.1:1");
             registry.password = Some(password.into());
-            AvroDeserializerConfig::confluent(registry)
+            AvroFormatConfig::confluent(registry)
         };
         let yaml = "registry: {url: 'https://sr', password: s3cret, \
                     tls: {root_ca: /nonexistent-spate-1034/ca.pem}}\n\
@@ -774,7 +791,7 @@ mod tests {
         ] {
             assert_eq!(
                 error.to_string(),
-                "deserializer.avro.registry.password: is set, but `registry.username` is not"
+                "avro.registry.password: is set, but `registry.username` is not"
             );
             assert!(!format!("{error:?}").contains("s3cret"), "{error:?}");
         }
@@ -795,7 +812,7 @@ mod tests {
                 format!("mode: {mode}\nschema: {{inline: '{SCHEMA}'}}\nregistry: {registry}");
             assert_eq!(
                 refusal(build_yaml(&yaml, &rt)),
-                format!("deserializer.avro.registry: is not used in mode `{mode}`"),
+                format!("avro.registry: is not used in mode `{mode}`"),
             );
         }
     }
@@ -821,7 +838,7 @@ mod tests {
                     registry.username = Some("svc".into());
                     registry.password = Some("configuredsecret".into());
                 }
-                build(&AvroDeserializerConfig::confluent(registry), &rt).unwrap();
+                build(&AvroFormatConfig::confluent(registry), &rt).unwrap();
             }
         }
     }
@@ -839,11 +856,11 @@ mod tests {
         (cleartext, lines)
     }
 
-    fn registry_config(url: &str, password: Option<&str>) -> AvroDeserializerConfig {
+    fn registry_config(url: &str, password: Option<&str>) -> AvroFormatConfig {
         let mut registry = AvroRegistrySection::new(url);
         registry.username = Some("svc".into());
         registry.password = password.map(Into::into);
-        AvroDeserializerConfig::confluent(registry)
+        AvroFormatConfig::confluent(registry)
     }
 
     /// A registry password sent to an `http://` registry logs one warning that
@@ -869,10 +886,8 @@ mod tests {
                 build(&config, &rt).unwrap();
             });
             let expected: &[&str] = if warns {
-                &[
-                    "deserializer.avro.registry.password: registry.url uses http://; \
-                   the credential is sent without TLS",
-                ]
+                &["avro.registry.password: registry.url uses http://; \
+                   the credential is sent without TLS"]
             } else {
                 &[]
             };
@@ -884,7 +899,7 @@ mod tests {
         }
     }
 
-    /// A config the builder refuses logs no warning, even when its password
+    /// A config the format refuses logs no warning, even when its password
     /// would cross `http://`: the warning follows the section's own checks.
     #[test]
     fn a_refused_registry_logs_no_cleartext_warning() {
@@ -930,7 +945,7 @@ mod tests {
               inline: '{"type":"record","name":"E","fields":[{"name":"id","type":"long"}]}'
             "#,
         );
-        let config = AvroDeserializerConfig::from_component_config(&section).unwrap();
+        let config = AvroFormatConfig::from_component_config(&section).unwrap();
         assert_eq!(config.mode, AvroMode::Confluent);
         assert_eq!(config.prewarm_subjects.len(), 2);
         assert_eq!(config.negative_cache_ttl, Duration::from_secs(45));
@@ -950,7 +965,7 @@ mod tests {
         );
 
         let err = component("registry: {url: https://sr, tls: {bogus: 1}}")
-            .deserialize_into::<AvroDeserializerConfig>()
+            .deserialize_into::<AvroFormatConfig>()
             .unwrap_err();
         assert!(err.to_string().contains("bogus"), "{err}");
 
@@ -958,12 +973,12 @@ mod tests {
         let rt = runtime();
         assert_eq!(
             refusal(build(&config, &rt)),
-            "deserializer.avro.registry.tls.root_ca: is set, but `registry.url` is not https://"
+            "avro.registry.tls.root_ca: is set, but `registry.url` is not https://"
         );
     }
 
     #[test]
-    fn build_datum_rejects_a_reader_schema_at_build_time() {
+    fn datum_deserializer_refuses_a_reader_schema() {
         let rt = runtime();
         let yaml = format!(
             "mode: raw\nschema: {{inline: '{SCHEMA}'}}\nreader_schema: {{inline: '{SCHEMA}'}}"
@@ -971,57 +986,57 @@ mod tests {
         let builder = build_yaml(&yaml, &rt).unwrap();
         // The Value/serde paths accept a reader schema; the datum path
         // gates it at build time, not per record.
-        let _ = builder.build_value();
+        let _ = builder.value_deserializer();
         let err = builder
-            .build_serde_datum::<TestRec>()
+            .serde_datum_deserializer::<TestRec>()
             .map(|_| ())
             .unwrap_err();
         assert_eq!(
             err.to_string(),
-            "deserializer.avro.reader_schema: is not applied by the datum deserializer \
+            "avro.reader_schema: is not applied by the datum deserializer \
              (records decode in the writer schema's shape; use \
-             `#[serde(default)]`/`#[serde(alias)]` on the record type, or `build_serde` for \
+             `#[serde(default)]`/`#[serde(alias)]` on the record type, or `serde_deserializer` for \
              Avro schema resolution)"
         );
     }
 
     #[test]
-    fn build_datum_rejects_a_duration_schema_the_other_paths_accept() {
+    fn datum_deserializer_refuses_a_duration_schema_the_other_paths_accept() {
         let rt = runtime();
         let duration = r#"{"type":"record","name":"R","fields":[{"name":"d",
             "type":{"type":"fixed","name":"F","size":12,"logicalType":"duration"}}]}"#
             .replace('\n', " ");
         let builder =
             build_yaml(&format!("mode: raw\nschema: {{inline: '{duration}'}}"), &rt).unwrap();
-        let _ = builder.build_value();
+        let _ = builder.value_deserializer();
         let err = builder
-            .build_serde_datum::<TestRec>()
+            .serde_datum_deserializer::<TestRec>()
             .map(|_| ())
             .unwrap_err();
         let err = err.to_string();
         assert!(
-            err.starts_with("deserializer.avro.schema: schema 0 is not usable on the datum path: "),
+            err.starts_with("avro.schema: schema 0 is not usable on the datum path: "),
             "{err}"
         );
         assert!(err.contains("does not support"), "{err}");
     }
 
     #[test]
-    fn build_serde_datum_happy_path() {
+    fn serde_datum_deserializer_happy_path() {
         let rt = runtime();
         let builder = build(
-            &AvroDeserializerConfig::raw(AvroSchemaSection::inline(SCHEMA)),
+            &AvroFormatConfig::raw(AvroSchemaSection::inline(SCHEMA)),
             &rt,
         )
         .unwrap();
-        builder.build_serde_datum::<TestRec>().unwrap();
+        builder.serde_datum_deserializer::<TestRec>().unwrap();
         builder
-            .build_datum::<spate_core::deser::Owned<TestRec>>()
+            .datum_deserializer::<spate_core::deser::Owned<TestRec>>()
             .unwrap();
     }
 
     #[derive(Debug, serde::Deserialize)]
-    #[expect(dead_code, reason = "builder-gate shape only")]
+    #[expect(dead_code, reason = "datum-gate shape only")]
     struct TestRec {
         id: i64,
     }
@@ -1029,7 +1044,7 @@ mod tests {
     #[test]
     fn unknown_fields_are_rejected() {
         let section = component("mode: raw\nschema: {inline: '\"long\"'}\nturbo: true\n");
-        let err = AvroDeserializerConfig::from_component_config(&section).unwrap_err();
+        let err = AvroFormatConfig::from_component_config(&section).unwrap_err();
         assert_eq!(
             err.to_string(),
             "avro.turbo: unknown field `turbo`, expected one of `mode`, `registry`, \
@@ -1050,126 +1065,126 @@ mod tests {
         password_only.password = Some("s3cret".into());
         let mut http_root_ca = AvroRegistrySection::new("http://sr");
         http_root_ca.tls.root_ca = Some("/etc/ca.pem".into());
-        let fixed = |mode: AvroMode| AvroDeserializerConfig {
+        let fixed = |mode: AvroMode| AvroFormatConfig {
             mode,
-            ..AvroDeserializerConfig::raw(schema())
+            ..AvroFormatConfig::raw(schema())
         };
-        let cases: Vec<(&str, AvroDeserializerConfig, &str)> = vec![
+        let cases: Vec<(&str, AvroFormatConfig, &str)> = vec![
             (
                 "url userinfo",
-                AvroDeserializerConfig::confluent(AvroRegistrySection::new("http://u:p@sr")),
-                "deserializer.avro.registry.url: carries userinfo; set them in \
+                AvroFormatConfig::confluent(AvroRegistrySection::new("http://u:p@sr")),
+                "avro.registry.url: carries userinfo; set them in \
                  `registry.username` and `registry.password`",
             ),
             (
                 "password without username",
-                AvroDeserializerConfig::confluent(password_only),
-                "deserializer.avro.registry.password: is set, but `registry.username` is not",
+                AvroFormatConfig::confluent(password_only),
+                "avro.registry.password: is set, but `registry.username` is not",
             ),
             (
                 "ttl floor",
-                AvroDeserializerConfig {
+                AvroFormatConfig {
                     negative_cache_ttl: Duration::from_millis(99),
-                    ..AvroDeserializerConfig::raw(schema())
+                    ..AvroFormatConfig::raw(schema())
                 },
-                "deserializer.avro.negative_cache_ttl: must be at least 100ms; found 99ms: a \
+                "avro.negative_cache_ttl: must be at least 100ms; found 99ms: a \
                  shorter entry can expire before the blocked record is replayed, and each \
                  replay then fetches the schema id again",
             ),
             (
                 "confluent without registry",
-                AvroDeserializerConfig::default(),
-                "deserializer.avro.registry: is required in mode `confluent`",
+                AvroFormatConfig::default(),
+                "avro.registry: is required in mode `confluent`",
             ),
             (
                 "confluent with schema",
-                AvroDeserializerConfig {
+                AvroFormatConfig {
                     schema: Some(schema()),
-                    ..AvroDeserializerConfig::confluent(AvroRegistrySection::new("http://sr"))
+                    ..AvroFormatConfig::confluent(AvroRegistrySection::new("http://sr"))
                 },
-                "deserializer.avro.schema: is only used in modes `raw` and `single_object`; in \
+                "avro.schema: is only used in modes `raw` and `single_object`; in \
                  mode `confluent` writer schemas come from the registry (use `reader_schema` to \
                  pin the resolved shape)",
             ),
             (
                 "root_ca over http",
-                AvroDeserializerConfig::confluent(http_root_ca),
-                "deserializer.avro.registry.tls.root_ca: is set, but `registry.url` is not https://",
+                AvroFormatConfig::confluent(http_root_ca),
+                "avro.registry.tls.root_ca: is set, but `registry.url` is not https://",
             ),
             (
                 "raw without schema",
-                AvroDeserializerConfig {
+                AvroFormatConfig {
                     schema: None,
                     ..fixed(AvroMode::Raw)
                 },
-                "deserializer.avro.schema: is required in mode `raw` (`inline` or `path`)",
+                "avro.schema: is required in mode `raw` (`inline` or `path`)",
             ),
             (
                 "single_object without schema",
-                AvroDeserializerConfig {
+                AvroFormatConfig {
                     schema: None,
                     ..fixed(AvroMode::SingleObject)
                 },
-                "deserializer.avro.schema: is required in mode `single_object` (`inline` or `path`)",
+                "avro.schema: is required in mode `single_object` (`inline` or `path`)",
             ),
             (
                 "raw with registry",
-                AvroDeserializerConfig {
+                AvroFormatConfig {
                     registry: Some(AvroRegistrySection::new("http://sr")),
                     ..fixed(AvroMode::Raw)
                 },
-                "deserializer.avro.registry: is not used in mode `raw`",
+                "avro.registry: is not used in mode `raw`",
             ),
             (
                 "raw with prewarm",
-                AvroDeserializerConfig {
+                AvroFormatConfig {
                     prewarm_subjects: vec!["x".into()],
                     ..fixed(AvroMode::Raw)
                 },
-                "deserializer.avro.prewarm_subjects: requires mode `confluent`",
+                "avro.prewarm_subjects: requires mode `confluent`",
             ),
             (
                 "single_object with prewarm",
-                AvroDeserializerConfig {
+                AvroFormatConfig {
                     prewarm_subjects: vec!["x".into()],
                     ..fixed(AvroMode::SingleObject)
                 },
-                "deserializer.avro.prewarm_subjects: requires mode `confluent`",
+                "avro.prewarm_subjects: requires mode `confluent`",
             ),
             (
                 "single_object with reader_schema",
-                AvroDeserializerConfig {
+                AvroFormatConfig {
                     reader_schema: Some(schema()),
                     ..fixed(AvroMode::SingleObject)
                 },
-                "deserializer.avro.reader_schema: is not supported in mode `single_object`, \
+                "avro.reader_schema: is not supported in mode `single_object`, \
                  which decodes with the configured `schema` directly",
             ),
             (
                 "schema with both",
-                AvroDeserializerConfig::raw(both.clone()),
-                "deserializer.avro.schema: needs exactly one of `inline` or `path`",
+                AvroFormatConfig::raw(both.clone()),
+                "avro.schema: needs exactly one of `inline` or `path`",
             ),
             (
                 "schema with neither",
-                AvroDeserializerConfig::raw(AvroSchemaSection::default()),
-                "deserializer.avro.schema: needs exactly one of `inline` or `path`",
+                AvroFormatConfig::raw(AvroSchemaSection::default()),
+                "avro.schema: needs exactly one of `inline` or `path`",
             ),
             (
                 "reader_schema with both",
-                AvroDeserializerConfig {
+                AvroFormatConfig {
                     reader_schema: Some(both),
                     ..fixed(AvroMode::Raw)
                 },
-                "deserializer.avro.reader_schema: needs exactly one of `inline` or `path`",
+                "avro.reader_schema: needs exactly one of `inline` or `path`",
             ),
             (
                 "reader_schema with neither",
-                AvroDeserializerConfig {
+                AvroFormatConfig {
                     reader_schema: Some(AvroSchemaSection::default()),
                     ..fixed(AvroMode::Raw)
                 },
-                "deserializer.avro.reader_schema: needs exactly one of `inline` or `path`",
+                "avro.reader_schema: needs exactly one of `inline` or `path`",
             ),
         ];
         for (case, config, expected) in cases {
@@ -1185,35 +1200,34 @@ mod tests {
         for (yaml, expected) in [
             (
                 "mode: raw\nschema: {}",
-                "deserializer.avro.schema: needs exactly one of `inline` or `path`",
+                "avro.schema: needs exactly one of `inline` or `path`",
             ),
             (
                 "mode: raw\nschema: {inline: x, path: /etc/e.avsc}",
-                "deserializer.avro.schema: needs exactly one of `inline` or `path`",
+                "avro.schema: needs exactly one of `inline` or `path`",
             ),
             (
                 "mode: raw\nschema: {inline: x}\nreader_schema: {}",
-                "deserializer.avro.reader_schema: needs exactly one of `inline` or `path`",
+                "avro.reader_schema: needs exactly one of `inline` or `path`",
             ),
             (
                 "mode: raw\nschema: {inline: x}\nreader_schema: {inline: x, path: /etc/e.avsc}",
-                "deserializer.avro.reader_schema: needs exactly one of `inline` or `path`",
+                "avro.reader_schema: needs exactly one of `inline` or `path`",
             ),
         ] {
-            let err = AvroDeserializerConfig::from_component_config(&component(yaml)).unwrap_err();
+            let err = AvroFormatConfig::from_component_config(&component(yaml)).unwrap_err();
             assert_eq!(err.to_string(), expected, "{yaml}");
         }
     }
 
-    /// The config's own constructor validates: the builder validating again
+    /// The config's own constructor validates: the format validating again
     /// would hide a constructor that skipped it.
     #[test]
     fn config_from_component_config_validates() {
-        let err =
-            AvroDeserializerConfig::from_component_config(&component("mode: raw")).unwrap_err();
+        let err = AvroFormatConfig::from_component_config(&component("mode: raw")).unwrap_err();
         assert_eq!(
             err.to_string(),
-            "deserializer.avro.schema: is required in mode `raw` (`inline` or `path`)"
+            "avro.schema: is required in mode `raw` (`inline` or `path`)"
         );
     }
 
@@ -1222,7 +1236,7 @@ mod tests {
     #[test]
     fn new_applies_validate() {
         let rt = runtime();
-        let config = AvroDeserializerConfig::raw(AvroSchemaSection::default());
+        let config = AvroFormatConfig::raw(AvroSchemaSection::default());
         assert_eq!(
             refusal(build(&config, &rt)),
             config.validate().unwrap_err().to_string()
@@ -1234,20 +1248,19 @@ mod tests {
     #[test]
     fn mode_constructors_set_their_required_field() {
         let rt = runtime();
-        let raw = AvroDeserializerConfig::raw(AvroSchemaSection::inline(SCHEMA));
+        let raw = AvroFormatConfig::raw(AvroSchemaSection::inline(SCHEMA));
         assert_eq!(raw.mode, AvroMode::Raw);
         assert_eq!(
             raw.schema.as_ref().and_then(|s| s.inline.as_deref()),
             Some(SCHEMA)
         );
-        let single = AvroDeserializerConfig::single_object(AvroSchemaSection::inline(SCHEMA));
+        let single = AvroFormatConfig::single_object(AvroSchemaSection::inline(SCHEMA));
         assert_eq!(single.mode, AvroMode::SingleObject);
         assert_eq!(
             single.schema.as_ref().and_then(|s| s.inline.as_deref()),
             Some(SCHEMA)
         );
-        let confluent =
-            AvroDeserializerConfig::confluent(AvroRegistrySection::new("http://127.0.0.1:1"));
+        let confluent = AvroFormatConfig::confluent(AvroRegistrySection::new("http://127.0.0.1:1"));
         assert_eq!(confluent.mode, AvroMode::Confluent);
         assert_eq!(
             confluent.registry.as_ref().map(|r| r.url.as_str()),
@@ -1274,16 +1287,16 @@ mod tests {
     #[test]
     fn mode_checks_precede_the_reader_schema_load() {
         let rt = runtime();
-        let config = AvroDeserializerConfig {
+        let config = AvroFormatConfig {
             mode: AvroMode::Raw,
             reader_schema: Some(AvroSchemaSection::path(
                 "/nonexistent-spate-1600/reader.avsc",
             )),
-            ..AvroDeserializerConfig::default()
+            ..AvroFormatConfig::default()
         };
         assert_eq!(
             refusal(build(&config, &rt)),
-            "deserializer.avro.schema: is required in mode `raw` (`inline` or `path`)"
+            "avro.schema: is required in mode `raw` (`inline` or `path`)"
         );
     }
 
@@ -1293,28 +1306,28 @@ mod tests {
     fn fixed_mode_rules_precede_the_schema_load() {
         let rt = runtime();
         let missing = || AvroSchemaSection::path("/nonexistent-spate-1600/writer.avsc");
-        let prewarm = AvroDeserializerConfig {
+        let prewarm = AvroFormatConfig {
             prewarm_subjects: vec!["orders-value".into()],
-            ..AvroDeserializerConfig::raw(missing())
+            ..AvroFormatConfig::raw(missing())
         };
         assert_eq!(
             refusal(build(&prewarm, &rt)),
-            "deserializer.avro.prewarm_subjects: requires mode `confluent`"
+            "avro.prewarm_subjects: requires mode `confluent`"
         );
-        let reader = AvroDeserializerConfig {
+        let reader = AvroFormatConfig {
             reader_schema: Some(AvroSchemaSection::inline(SCHEMA)),
-            ..AvroDeserializerConfig::single_object(missing())
+            ..AvroFormatConfig::single_object(missing())
         };
         assert_eq!(
             refusal(build(&reader, &rt)),
-            "deserializer.avro.reader_schema: is not supported in mode `single_object`, which \
+            "avro.reader_schema: is not supported in mode `single_object`, which \
              decodes with the configured `schema` directly"
         );
     }
 
     fn ttl_refusal(found: &str) -> String {
         format!(
-            "deserializer.avro.negative_cache_ttl: must be at least 100ms; found {found}: \
+            "avro.negative_cache_ttl: must be at least 100ms; found {found}: \
              a shorter entry can expire before the blocked record is replayed, and each \
              replay then fetches the schema id again"
         )
@@ -1338,9 +1351,9 @@ mod tests {
                 assert_eq!(refusal(build(ttl)), ttl_refusal(found), "{mode}");
             }
         }
-        let raw = |ttl: Duration| AvroDeserializerConfig {
+        let raw = |ttl: Duration| AvroFormatConfig {
             negative_cache_ttl: ttl,
-            ..AvroDeserializerConfig::raw(AvroSchemaSection::inline(SCHEMA))
+            ..AvroFormatConfig::raw(AvroSchemaSection::inline(SCHEMA))
         };
         assert_eq!(
             refusal(build(
@@ -1380,21 +1393,21 @@ mod tests {
     #[test]
     fn credential_refusals_precede_the_ttl_floor() {
         let rt = runtime();
-        let with_registry = |registry: AvroRegistrySection| AvroDeserializerConfig {
+        let with_registry = |registry: AvroRegistrySection| AvroFormatConfig {
             negative_cache_ttl: Duration::ZERO,
-            ..AvroDeserializerConfig::confluent(registry)
+            ..AvroFormatConfig::confluent(registry)
         };
         let mut password_only = AvroRegistrySection::new("http://sr");
         password_only.password = Some("s3cret".into());
         for (config, expected) in [
             (
                 with_registry(AvroRegistrySection::new("http://urluser:urlsecret@sr")),
-                "deserializer.avro.registry.url: carries userinfo; set them in \
+                "avro.registry.url: carries userinfo; set them in \
                  `registry.username` and `registry.password`",
             ),
             (
                 with_registry(password_only),
-                "deserializer.avro.registry.password: is set, but `registry.username` is not",
+                "avro.registry.password: is set, but `registry.username` is not",
             ),
         ] {
             assert_eq!(refusal(build(&config, &rt)), expected);
@@ -1410,19 +1423,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("e.avsc");
         std::fs::write(&path, SCHEMA).unwrap();
-        build(
-            &AvroDeserializerConfig::raw(AvroSchemaSection::path(&path)),
-            &rt,
-        )
-        .unwrap();
+        build(&AvroFormatConfig::raw(AvroSchemaSection::path(&path)), &rt).unwrap();
 
         for config in [
-            AvroDeserializerConfig::raw(AvroSchemaSection::inline("not json")),
-            AvroDeserializerConfig::single_object(AvroSchemaSection::inline("not json")),
+            AvroFormatConfig::raw(AvroSchemaSection::inline("not json")),
+            AvroFormatConfig::single_object(AvroSchemaSection::inline("not json")),
         ] {
             assert_eq!(
                 refusal(build(&config, &rt)),
-                "deserializer.avro.schema: schema 0 is not usable: Failed to parse schema from JSON"
+                "avro.schema: schema 0 is not usable: Failed to parse schema from JSON"
             );
         }
     }
@@ -1434,12 +1443,12 @@ mod tests {
         let rt = runtime();
         let schema = || AvroSchemaSection::inline(crate::cache::DUPLICATE_NAME_SCHEMA);
         for config in [
-            AvroDeserializerConfig::raw(schema()),
-            AvroDeserializerConfig::single_object(schema()),
+            AvroFormatConfig::raw(schema()),
+            AvroFormatConfig::single_object(schema()),
         ] {
             assert_eq!(
                 refusal(build(&config, &rt)),
-                "deserializer.avro.schema: schema 0 is not usable: schema references cannot be \
+                "avro.schema: schema 0 is not usable: schema references cannot be \
                  resolved: Two named schema defined for same fullname: F."
             );
         }

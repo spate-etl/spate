@@ -48,7 +48,7 @@
 
 // ANCHOR: imports
 use serde::{Deserialize, Serialize};
-use spate::avro::AvroDeserializerBuilder;
+use spate::avro::AvroFormat;
 use spate::clickhouse::{self, ClickHouseRow, DateTime64Millis};
 use spate::kafka::KafkaSource;
 use spate::prelude::*;
@@ -74,9 +74,9 @@ struct OrderPlaced {
 /// A target type declares the fields it reads, not the whole record, so the
 /// writer schema's `sku` needs no field here.
 ///
-/// `build_serde` decodes the datum into an intermediate value and then reads
+/// `serde_deserializer` decodes the datum into an intermediate value and then reads
 /// the target out of it by name, so an undeclared field is still decoded
-/// before it is discarded. `build_serde_datum` skips it without
+/// before it is discarded. `serde_datum_deserializer` skips it without
 /// materializing it.
 #[derive(Debug, Deserialize)]
 struct OrderLine {
@@ -124,9 +124,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .deserializer
         .as_ref()
         .ok_or("this pipeline requires a `deserializer` section")?;
-    let deserializer =
-        AvroDeserializerBuilder::from_component_config(deser_section, &pipeline.io_handle())?
-            .build_serde::<OrderPlaced>();
+    let deserializer = AvroFormat::from_component_config(deser_section, &pipeline.io_handle())?
+        .serde_deserializer::<OrderPlaced>();
     // ANCHOR_END: deserializer
 
     // ── Sink: sharded ClickHouse ────────────────────────────────────────

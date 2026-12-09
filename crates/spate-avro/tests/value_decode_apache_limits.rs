@@ -6,7 +6,7 @@
 //! anything, and no other test binary sets them.
 
 use apache_avro::util::{max_allocation_bytes, max_decode_recursion_depth};
-use spate_avro::{AvroDeserializerBuilder, AvroDeserializerConfig, AvroSchemaSection};
+use spate_avro::{AvroFormat, AvroFormatConfig, AvroSchemaSection};
 use spate_core::deser::{Deserializer, Owned};
 use spate_core::error::DeserErrorKind;
 use spate_test::{EmitCollector, ack_ref, raw_payload};
@@ -28,11 +28,14 @@ fn refusal(schema: &str, datum: &[u8]) -> String {
         .build()
         .unwrap();
     let builder = || {
-        let settings = AvroDeserializerConfig::raw(AvroSchemaSection::inline(schema));
-        AvroDeserializerBuilder::new(settings, rt.handle()).unwrap()
+        let settings = AvroFormatConfig::raw(AvroSchemaSection::inline(schema));
+        AvroFormat::new(settings, rt.handle()).unwrap()
     };
-    let value = reason(&mut builder().build_value(), datum);
-    let serde = reason(&mut builder().build_serde::<serde::de::IgnoredAny>(), datum);
+    let value = reason(&mut builder().value_deserializer(), datum);
+    let serde = reason(
+        &mut builder().serde_deserializer::<serde::de::IgnoredAny>(),
+        datum,
+    );
     assert_eq!(value, serde, "the value and serde paths disagree");
     value
 }

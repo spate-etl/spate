@@ -64,7 +64,7 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use serde::{Deserialize, Serialize};
-use spate::avro::{AvroDeserializerBuilder, AvroDeserializerConfig, AvroSchemaSection};
+use spate::avro::{AvroFormat, AvroFormatConfig, AvroSchemaSection};
 use spate::clickhouse::{
     self, ClickHouseCompression, ClickHouseRow, ClickHouseSinkConfig, DateTime64Millis, ShardKey,
 };
@@ -137,9 +137,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // The decoder reads against the schema the source writes, taken from the
     // same constant, so the two cannot drift.
-    let avro = AvroDeserializerConfig::raw(AvroSchemaSection::inline(EVENT_SCHEMA_JSON));
+    let avro = AvroFormatConfig::raw(AvroSchemaSection::inline(EVENT_SCHEMA_JSON));
     let deserializer =
-        AvroDeserializerBuilder::new(avro, &pipeline.io_handle())?.build_serde::<StorefrontEvent>();
+        AvroFormat::new(avro, &pipeline.io_handle())?.serde_deserializer::<StorefrontEvent>();
 
     let sink_config =
         ClickHouseSinkConfig::from_component_config(pipeline.config().sink_config("default")?)?;

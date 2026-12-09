@@ -70,7 +70,7 @@ use apache_avro::reader::datum::GenericDatumReader;
 use apache_avro::writer::datum::GenericDatumWriter;
 use apache_avro::{Schema, types::Value as AvroRecordValue};
 use serde::Deserialize;
-use spate::avro::{AvroDeserializerBuilder, AvroDeserializerConfig, AvroSchemaSection, AvroValue};
+use spate::avro::{AvroFormat, AvroFormatConfig, AvroSchemaSection, AvroValue};
 use spate::prelude::*;
 use spate::source::LaneId;
 use spate_test::{PipelineRun, TestEncoder, capture_sink, scripted_source};
@@ -215,14 +215,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // ── The pipeline: § 1, § 2 and § 3 in one decode ────────────────────
     // `mode: raw` with both schemas inline, so the payload carries no schema
-    // id and nothing contacts a registry. `build_serde` applies resolution;
-    // the single-pass `build_serde_datum` rejects a reader schema at build
+    // id and nothing contacts a registry. `serde_deserializer` applies resolution;
+    // the single-pass `serde_datum_deserializer` rejects a reader schema at build
     // time, because it decodes in the writer's shape.
     let pipeline = Pipeline::from_config(PipelineConfig::from_str(CONFIG)?)?;
-    let mut settings = AvroDeserializerConfig::raw(AvroSchemaSection::inline(WRITER_V1));
+    let mut settings = AvroFormatConfig::raw(AvroSchemaSection::inline(WRITER_V1));
     settings.reader_schema = Some(AvroSchemaSection::inline(READER_V2));
     let deserializer =
-        AvroDeserializerBuilder::new(settings, &pipeline.io_handle())?.build_serde::<Order>();
+        AvroFormat::new(settings, &pipeline.io_handle())?.serde_deserializer::<Order>();
 
     let (source, handle) = scripted_source();
     let (sink, script) = capture_sink(1, 1);

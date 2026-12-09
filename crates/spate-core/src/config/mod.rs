@@ -32,7 +32,7 @@
 //!     topic: orders
 //!     group_id: orders-etl                   # required (no default)
 //! deserializer:
-//!   avro:                                    # AvroDeserializerConfig (confluent mode)
+//!   avro:                                    # AvroFormatConfig (confluent mode)
 //!     registry:
 //!       url: ${SCHEMA_REGISTRY_URL:?schema registry required}
 //! sink:

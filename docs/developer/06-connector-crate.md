@@ -128,7 +128,7 @@ The program picks the role and hands it a section, and nothing else compares the
 
 **Follow:** [`crates/spate-kafka/src/sink/config.rs`](repo:crates/spate-kafka/src/sink/config.rs), and [`crates/spate-sqs/src/config.rs`](repo:crates/spate-sqs/src/config.rs) for a feed backend.
 
-**Departs:** the datagen source ([#2665](https://github.com/spate-etl/spate/issues/2665)), and the JSON, Avro, CSV and TSV deserializers ([#2644](https://github.com/spate-etl/spate/issues/2644), [#2647](https://github.com/spate-etl/spate/issues/2647), [#2648](https://github.com/spate-etl/spate/issues/2648)), which decode their section with `deserialize_into` and read a section that names another component.
+**Departs:** the datagen source ([#2665](https://github.com/spate-etl/spate/issues/2665)), and the JSON, CSV and TSV deserializers ([#2644](https://github.com/spate-etl/spate/issues/2644), [#2648](https://github.com/spate-etl/spate/issues/2648)), which decode their section with `deserialize_into` and read a section that names another component.
 
 **Checked by:** review.
 
@@ -151,8 +151,8 @@ A config built in code sits in no section, so its errors name the format alone.
 
 **Follow:** [`crates/spate-csv/src/config.rs`](repo:crates/spate-csv/src/config.rs).
 
-**Departs:** spate-json's `JsonDeserializerBuilder` and `JsonDeserializerConfig` ([#2644](https://github.com/spate-etl/spate/issues/2644)), and spate-avro's `AvroDeserializerBuilder` and `AvroDeserializerConfig` ([#2647](https://github.com/spate-etl/spate/issues/2647)).
-Each config decodes its section with `deserialize_into` and starts its validation errors at a fixed `deserializer.` path.
+**Departs:** spate-json's `JsonDeserializerBuilder` and `JsonDeserializerConfig` ([#2644](https://github.com/spate-etl/spate/issues/2644)).
+Its config decodes its section with `deserialize_into` and starts its validation errors at a fixed `deserializer.` path.
 
 **Checked by:** review.
 
@@ -170,7 +170,7 @@ When a required part reads what an earlier step installed, a staged builder take
 
 **Follow:** `Pipeline::with_feed` in [`crates/spate-core/src/pipeline/builder.rs`](repo:crates/spate-core/src/pipeline/builder.rs).
 
-**Departs:** spate-json's `build_serde` and `build_value` ([#2644](https://github.com/spate-etl/spate/issues/2644)), and spate-avro's `build_value`, `build_serde`, `build_datum` and `build_serde_datum` ([#2647](https://github.com/spate-etl/spate/issues/2647)).
+**Departs:** spate-json's `build_serde` and `build_value` ([#2644](https://github.com/spate-etl/spate/issues/2644)).
 
 **Checked by:** review.
 

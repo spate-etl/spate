@@ -1,8 +1,8 @@
 //! A bounded S3 backfill whose work arrives through an SQS queue: the
-//! pipeline file names the queue and a job location in its `feed:` section,
-//! `main()` builds the feed from that section, a lister run publishes the
-//! listed objects, small ones sharing a unit, and the S3 source reads each
-//! unit the queue hands it.
+//! pipeline file declares the `sqs` store the feed connects through and names
+//! the queue and a job location in its `feed:` section. `main()` builds the
+//! feed from that section, a lister run publishes the listed objects, small
+//! ones sharing a unit, and the S3 source reads each unit the queue hands it.
 //!
 //! The objects are a local directory (`file://`), so the only thing to stand
 //! up is the queue. A unit is deleted from the queue only once every record
@@ -45,7 +45,7 @@ use spate::feed::Feed;
 use spate::json::JsonFormat;
 use spate::prelude::*;
 use spate::s3::S3Source;
-use spate::sqs::{SqsFeed, SqsFeedConfig};
+use spate::sqs::SqsFeed;
 use spate_test::{TestDeserializer, TestEncoder, capture_sink, decode_rows};
 use std::path::Path;
 use std::sync::Arc;
@@ -53,11 +53,15 @@ use std::sync::Arc;
 const OBJECTS: usize = 12;
 const RECORDS_PER_OBJECT: usize = 20;
 
-/// The `feed:` section, kept out of `format!` so the page that transcludes it
-/// shows the text a pipeline file holds.
+/// The `stores:` and `feed:` sections, kept out of `format!` so the page
+/// that transcludes them shows the text a pipeline file holds.
 const FEED: &str = r#"
 # ANCHOR: feed
+stores:
+  work-queue:
+    sqs: {}
 feed:
+  store: work-queue
   sqs:
     queue_url: "${SQS_QUEUE_URL}"
     visibility: 60s
@@ -104,10 +108,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .clone()
         .ok_or("the file names no feed")?;
     let feed = match section.backend().component_type() {
-        "sqs" => Arc::new(SqsFeed::connect(
-            SqsFeedConfig::from_section(&section)?,
-            &pipeline.io_handle(),
-        )?),
+        "sqs" => Arc::new(SqsFeed::from_section(&section, &pipeline.io_handle())?),
         other => return Err(format!("this binary builds the `sqs` feed, not `{other}`").into()),
     };
     let pipeline = pipeline.with_feed(Arc::clone(&feed) as Arc<dyn Feed>);

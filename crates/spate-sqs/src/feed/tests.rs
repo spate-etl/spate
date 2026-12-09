@@ -22,13 +22,17 @@ const QUEUE_URL: &str = "https://sqs.eu-west-2.amazonaws.com/111122223333/jobs";
 const DEAD_URL: &str = "https://sqs.eu-west-2.amazonaws.com/111122223333/jobs-dlq";
 
 fn config(visibility: Duration) -> SqsFeedConfig {
-    SqsFeedConfig {
-        queue_url: QUEUE_URL.to_owned(),
-        visibility,
-        region: None,
-        endpoint: None,
-        tls: spate_core::tls::TlsSection::default(),
-    }
+    let mut config = SqsFeedConfig::new(QUEUE_URL);
+    config.visibility = visibility;
+    config
+}
+
+/// A store calling the server at `addr` over plain HTTP in `eu-west-2`.
+fn store_calling(addr: std::net::SocketAddr) -> SqsStoreConfig {
+    let mut store = SqsStoreConfig::new();
+    store.region = Some("eu-west-2".to_owned());
+    store.endpoint = Some(format!("http://{addr}"));
+    store
 }
 
 fn start(visibility: Duration) -> (SqsFeed, Arc<ScriptedQueue>) {
@@ -1657,11 +1661,8 @@ impl startup::QueueAttributes for Hangs {
 #[test]
 fn connect_ends_at_the_bound_on_the_clock_it_is_given() {
     let addr = spate_test_support::silent_server();
-    let section: FeedSection = serde_yaml::from_str(&format!(
-        "sqs: {{ queue_url: \"http://{addr}/000000000000/jobs\", \
-         region: eu-west-2, endpoint: \"http://{addr}\" }}"
-    ))
-    .unwrap();
+    let config = SqsFeedConfig::new(format!("http://{addr}/000000000000/jobs"));
+    let store = store_calling(addr);
     let io = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -1674,7 +1675,9 @@ fn connect_ends_at_the_bound_on_the_clock_it_is_given() {
         let credentials = aws_sdk_sqs::config::Credentials::new("x", "x", None, None, "test");
         let _ = tx.send(
             SqsFeed::connect_with(
-                SqsFeedConfig::from_section(&section).unwrap(),
+                config,
+                &store,
+                &SectionPath::unplaced("sqs"),
                 &handle,
                 Some(aws_sdk_sqs::config::SharedCredentialsProvider::new(
                     credentials,
@@ -1711,9 +1714,8 @@ fn connect_ends_at_the_bound_on_the_clock_it_is_given() {
 fn connect_refuses_a_config_validate_refuses() {
     let addr = spate_test_support::silent_server();
     let mut config = SqsFeedConfig::new(format!("http://{addr}/000000000000/jobs"));
-    config.region = Some("eu-west-2".to_owned());
-    config.endpoint = Some(format!("http://{addr}"));
     config.visibility = Duration::from_secs(2);
+    let store = store_calling(addr);
     let io = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -1727,6 +1729,8 @@ fn connect_refuses_a_config_validate_refuses() {
         let _ = tx.send(
             SqsFeed::connect_with(
                 config,
+                &store,
+                &SectionPath::unplaced("sqs"),
                 &handle,
                 Some(aws_sdk_sqs::config::SharedCredentialsProvider::new(
                     credentials,
@@ -1751,6 +1755,149 @@ fn connect_refuses_a_config_validate_refuses() {
         }
         other => panic!("expected a config error, got {other:?}"),
     }
+}
+
+/// Pins that `connect` and `connect_with_static_credentials` check the store
+/// they are given before any request: a `tls.root_ca` beside an `http://`
+/// endpoint is refused at `sqs.tls.root_ca` by its rule. Without the check,
+/// the missing file would be read and refused with another text.
+#[test]
+fn connect_refuses_a_store_validate_refuses() {
+    let addr = spate_test_support::silent_server();
+    let config = SqsFeedConfig::new(format!("http://{addr}/000000000000/jobs"));
+    let mut store = store_calling(addr);
+    store.tls.root_ca = Some("/nonexistent/ca.pem".into());
+    let io = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let want = "sqs.tls.root_ca: is set, but `endpoint` is not https://";
+    for (path, got) in [
+        (
+            "connect",
+            SqsFeed::connect(config.clone(), store.clone(), io.handle()).map(drop),
+        ),
+        (
+            "connect_with_static_credentials",
+            SqsFeed::connect_with_static_credentials(config, store, io.handle(), "x", "x")
+                .map(drop),
+        ),
+    ] {
+        match got {
+            Err(e) if e.kind() == ConnectErrorKind::Config => {
+                assert_eq!(e.to_string(), want, "{path}");
+            }
+            other => panic!("{path}: expected a config error, got {other:?}"),
+        }
+    }
+}
+
+/// A pipeline file holding `stores` and a `feed:` section with `feed`
+/// under it, loaded.
+fn loaded_feed(stores: &str, feed: &str) -> FeedSection {
+    let cfg = spate_core::config::PipelineConfig::from_str(&format!(
+        "pipeline: {{ name: demo }}\nsource: {{ memory: {{}} }}\nsink: {{ memory: {{}} }}\n\
+         {stores}feed:\n{feed}"
+    ))
+    .expect("loads");
+    cfg.feed.expect("declared")
+}
+
+/// Pins that `from_section` needs the section to name an `sqs` store, and
+/// refuses at `feed.store` when it names none or one of another kind. The
+/// section is read without a connection.
+#[test]
+fn from_section_needs_an_sqs_store() {
+    let body = "  sqs: { queue_url: \"https://sqs.eu-west-2.amazonaws.com/1/q\" }\n";
+    for (stores, store, want) in [
+        (
+            "",
+            "",
+            "feed.store: names no store; add `store:` naming a `sqs` store",
+        ),
+        (
+            "stores: { exports: { s3: {} } }\n",
+            "  store: exports\n",
+            "feed.store: store \"exports\" is a `s3` store; this section needs a `sqs` store",
+        ),
+    ] {
+        let section = loaded_feed(stores, &format!("{store}{body}"));
+        match read_section(&section) {
+            Err(e) if e.kind() == ConnectErrorKind::Config => {
+                assert_eq!(e.to_string(), want);
+            }
+            other => panic!("expected a config error, got {other:?}"),
+        }
+    }
+}
+
+/// Pins that `from_section` reads the store the section names and connects
+/// with that store's position, so the store's errors name its keys under
+/// `stores.q.sqs`.
+#[test]
+fn from_section_reads_the_store_at_its_position() {
+    let section = loaded_feed(
+        "stores: { q: { sqs: { region: us-east-1, endpoint: \"http://127.0.0.1:1\" } } }\n",
+        "  store: q\n  sqs: { queue_url: \"https://sqs.eu-west-2.amazonaws.com/1/q\" }\n",
+    );
+    let (config, store, at) = read_section(&section).unwrap();
+    assert_eq!(config.queue_url, "https://sqs.eu-west-2.amazonaws.com/1/q");
+    assert_eq!(store.region.as_deref(), Some("us-east-1"));
+    assert_eq!(store.endpoint.as_deref(), Some("http://127.0.0.1:1"));
+    assert_eq!(
+        at.invalid("region", "x").to_string(),
+        "stores.q.sqs.region: x"
+    );
+}
+
+/// Pins that `from_section` connects with the store's position: a store
+/// whose `tls.root_ca` names a missing file fails at
+/// `stores.q.sqs.tls.root_ca` while the trust roots load, before any request.
+#[test]
+fn from_section_names_the_root_ca_under_the_store() {
+    let io = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    // A closed local port, so a connect that got past the trust roots fails
+    // fast without leaving the machine.
+    let section = loaded_feed(
+        "stores:\n  q:\n    sqs:\n      region: eu-west-2\n      \
+         endpoint: \"https://127.0.0.1:1\"\n      tls: { root_ca: /nonexistent/ca.pem }\n",
+        "  store: q\n  sqs: { queue_url: \"https://127.0.0.1:1/000000000000/q\" }\n",
+    );
+    let err = SqsFeed::from_section(&section, io.handle())
+        .map(drop)
+        .expect_err("a missing root_ca fails");
+    let Some(ConfigError::Component { context, .. }) = err.config_error() else {
+        panic!("expected a config error, got {err}");
+    };
+    assert_eq!(context, "stores.q.sqs.tls.root_ca");
+}
+
+/// Pins that `connect` reports the store's keys under `sqs`: a `tls.root_ca`
+/// that names a missing file fails at `sqs.tls.root_ca` while the trust roots
+/// load, before any request.
+#[test]
+fn connect_names_the_root_ca_under_sqs() {
+    let io = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut store = SqsStoreConfig::new();
+    store.region = Some("eu-west-2".to_owned());
+    // A closed local port, so a connect that got past the trust roots fails
+    // fast without leaving the machine.
+    store.endpoint = Some("https://127.0.0.1:1".to_owned());
+    store.tls.root_ca = Some("/nonexistent/ca.pem".into());
+    let config = SqsFeedConfig::new("https://127.0.0.1:1/000000000000/q");
+    let err = SqsFeed::connect(config, store, io.handle())
+        .map(drop)
+        .expect_err("a missing root_ca fails");
+    let Some(ConfigError::Component { context, .. }) = err.config_error() else {
+        panic!("expected a config error, got {err}");
+    };
+    assert_eq!(context, "sqs.tls.root_ca");
 }
 
 /// Pins that the feed refuses the keys beside `sqs:` when the runtime or a
@@ -3676,13 +3823,14 @@ fn an_unlisted_sender_error_refuses_connect() {
                 });
             }
         });
-        let section: FeedSection = serde_yaml::from_str(&format!(
-            "sqs: {{ queue_url: \"http://{addr}/000000000000/jobs\", \
-             region: eu-west-2, endpoint: \"http://{addr}\" }}"
-        ))
-        .unwrap();
-        let config = SqsFeedConfig::from_section(&section).unwrap();
-        match SqsFeed::connect_with_static_credentials(config, io.handle(), "x", "x") {
+        let config = SqsFeedConfig::new(format!("http://{addr}/000000000000/jobs"));
+        match SqsFeed::connect_with_static_credentials(
+            config,
+            store_calling(addr),
+            io.handle(),
+            "x",
+            "x",
+        ) {
             Err(e) if e.kind() == ConnectErrorKind::Refused => {
                 let m = chain(&e);
                 assert!(m.contains("InvalidAction"), "{header}: {m}")

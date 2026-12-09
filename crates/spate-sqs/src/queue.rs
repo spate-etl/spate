@@ -365,6 +365,7 @@ mod tests {
     }
     use crate::config::SqsFeedConfig;
     use crate::config::tests::{PARTITION_REGIONS, sdk_host};
+    use crate::store::SqsStoreConfig;
     use crate::test_stub::{ScriptedCredentials, queue_with, sqs_stub};
     use aws_credential_types::provider::error::CredentialsError;
     use aws_sdk_sqs::config::interceptors::BeforeTransmitInterceptorContextRef;
@@ -376,19 +377,23 @@ mod tests {
     };
     use aws_sdk_sqs::error::BoxError;
     use aws_smithy_types::retry::RetrySpec;
-    use spate_core::tls::{SystemRoots, TlsSection, TrustRoots};
+    use spate_core::config::SectionPath;
+    use spate_core::tls::{SystemRoots, TrustRoots};
     use spate_test_support::{TestCa, serve_tls, silent_server};
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
     use std::time::Duration;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-    /// An [`SdkQueue`] over `config`, with a static access key.
-    async fn queue_for(config: &SqsFeedConfig) -> SdkQueue {
+    /// An [`SdkQueue`] over `config` through `store`, with a static access
+    /// key.
+    async fn queue_for(config: &SqsFeedConfig, store: &SqsStoreConfig) -> SdkQueue {
         let credentials = Credentials::new("x", "x", None, None, "test");
         let step = std::sync::Mutex::new("starting");
         crate::client::sdk_queue(
             config,
+            store,
+            &SectionPath::unplaced("sqs"),
             Some(SharedCredentialsProvider::new(credentials)),
             &step,
         )
@@ -396,15 +401,20 @@ mod tests {
         .unwrap()
     }
 
+    /// A store calling `endpoint` in `region`.
+    fn store_at(region: Option<&str>, endpoint: &str) -> SqsStoreConfig {
+        let mut store = SqsStoreConfig::new();
+        store.region = region.map(str::to_owned);
+        store.endpoint = Some(endpoint.to_owned());
+        store
+    }
+
     /// An [`SdkQueue`] over `endpoint`, with a static access key.
     async fn queue_at(endpoint: &str) -> SdkQueue {
-        queue_for(&SqsFeedConfig {
-            queue_url: format!("{endpoint}/000000000000/jobs"),
-            visibility: Duration::from_secs(60),
-            region: Some("eu-west-2".to_owned()),
-            endpoint: Some(endpoint.to_owned()),
-            tls: TlsSection::default(),
-        })
+        queue_for(
+            &SqsFeedConfig::new(format!("{endpoint}/000000000000/jobs")),
+            &store_at(Some("eu-west-2"), endpoint),
+        )
         .await
     }
 
@@ -505,13 +515,10 @@ mod tests {
     async fn the_client_takes_its_region_from_the_queue_url_host() {
         for region in PARTITION_REGIONS {
             let host = sdk_host(region, false, false).await;
-            let queue = queue_for(&SqsFeedConfig {
-                queue_url: format!("https://{host}/000000000000/jobs"),
-                visibility: Duration::from_secs(60),
-                region: None,
-                endpoint: Some("http://127.0.0.1:1".to_owned()),
-                tls: TlsSection::default(),
-            })
+            let queue = queue_for(
+                &SqsFeedConfig::new(format!("https://{host}/000000000000/jobs")),
+                &store_at(None, "http://127.0.0.1:1"),
+            )
             .await;
             assert_eq!(
                 queue.client.config().region(),
@@ -519,6 +526,21 @@ mod tests {
                 "{host}"
             );
         }
+    }
+
+    /// Pins that the store's `region` wins over the region the queue URL's
+    /// host names.
+    #[tokio::test]
+    async fn the_client_takes_the_stores_region() {
+        let queue = queue_for(
+            &SqsFeedConfig::new("https://sqs.eu-west-2.amazonaws.com/000000000000/jobs"),
+            &store_at(Some("us-east-1"), "http://127.0.0.1:1"),
+        )
+        .await;
+        assert_eq!(
+            queue.client.config().region(),
+            Some(&Region::new("us-east-1"))
+        );
     }
 
     /// Pins that a private CA the system trust store yields is trusted: a
@@ -798,20 +820,21 @@ mod tests {
     /// [`SharedLoad`]: crate::credentials::SharedLoad
     #[tokio::test]
     async fn the_default_chain_is_wrapped_too() {
-        let config = SqsFeedConfig {
-            queue_url: "http://127.0.0.1:1/000000000000/jobs".to_owned(),
-            visibility: Duration::from_secs(60),
-            region: Some("eu-west-2".to_owned()),
-            endpoint: Some("http://127.0.0.1:1".to_owned()),
-            tls: TlsSection::default(),
-        };
+        let config = SqsFeedConfig::new("http://127.0.0.1:1/000000000000/jobs");
+        let store = store_at(Some("eu-west-2"), "http://127.0.0.1:1");
         let step = std::sync::Mutex::new("starting");
         let given = Credentials::new("x", "x", None, None, "test");
         for credentials in [None, Some(SharedCredentialsProvider::new(given))] {
             let explicit = credentials.is_some();
-            let queue = crate::client::sdk_queue(&config, credentials, &step)
-                .await
-                .unwrap();
+            let queue = crate::client::sdk_queue(
+                &config,
+                &store,
+                &SectionPath::unplaced("sqs"),
+                credentials,
+                &step,
+            )
+            .await
+            .unwrap();
             // The SDK's config has no getter for the provider it signs with;
             // its `Debug` prints the identity resolvers.
             let printed = format!("{:?}", queue.client.config());

@@ -1,10 +1,11 @@
 //! The SDK client the feed talks through: its trust store, proxy, region,
 //! credentials, timeouts and retries.
 
+use crate::config::COMPONENT;
 use crate::config::SqsFeedConfig;
-use crate::config::{COMPONENT, COMPONENT_TYPE};
 use crate::credentials::SharedLoad;
 use crate::queue::SdkQueue;
+use crate::store::SqsStoreConfig;
 use aws_config::environment::region::EnvironmentVariableRegionProvider;
 use aws_config::imds::region::ImdsRegionProvider;
 use aws_config::meta::region::{ProvideRegion, RegionProviderChain};
@@ -37,19 +38,24 @@ pub(crate) const RECEIVE_OPERATION_TIMEOUT: Duration = Duration::from_secs(60);
 
 const MAX_ATTEMPTS: u32 = 3;
 
-/// The client over `config`'s queue. `credentials` replaces the AWS provider
-/// chain. `step` names the step under way, for a caller's timeout message.
+/// The client over `config`'s queue through `store`, whose errors name its
+/// keys under `at`. `credentials` replaces the AWS provider chain. `step`
+/// names the step under way, for a caller's timeout message.
 pub(crate) async fn sdk_queue(
     config: &SqsFeedConfig,
+    store: &SqsStoreConfig,
+    at: &SectionPath,
     credentials: Option<SharedCredentialsProvider>,
     step: &std::sync::Mutex<&'static str>,
 ) -> Result<SdkQueue, ConnectError> {
-    sdk_queue_with(config, credentials, step, SystemRoots::load).await
+    sdk_queue_with(config, store, at, credentials, step, SystemRoots::load).await
 }
 
 /// [`sdk_queue`], trusting what `system` yields as the system trust store.
 async fn sdk_queue_with(
     config: &SqsFeedConfig,
+    store: &SqsStoreConfig,
+    at: &SectionPath,
     credentials: Option<SharedCredentialsProvider>,
     step: &std::sync::Mutex<&'static str>,
     system: impl FnOnce() -> SystemRoots + Send + 'static,
@@ -60,16 +66,16 @@ async fn sdk_queue_with(
             .unwrap_or_else(std::sync::PoisonError::into_inner) = s
     };
     set("loading the trust roots");
-    let roots = trust_roots(system, config.tls.root_ca.clone()).await?;
+    let roots = trust_roots(system, store.tls.root_ca.clone(), at).await?;
     let http = http_client(&roots)?;
     set("resolving the AWS region");
-    let region = match config.region.clone() {
+    let region = match store.region.clone() {
         Some(region) => Some(region),
         None => config.region_from_url().await,
     };
     let region = match region {
         Some(region) => Region::new(region),
-        None => chain_region(&http).await?,
+        None => chain_region(&http, at).await?,
     };
     // A retry after a 5xx reconnects, so it can reach another host; this
     // behavior version would otherwise keep the connection.
@@ -91,17 +97,17 @@ async fn sdk_queue_with(
         sdk.credentials_provider()
             .map(|p| SharedCredentialsProvider::new(SharedLoad::new(p))),
     );
-    if let Some(endpoint) = &config.endpoint {
+    if let Some(endpoint) = &store.endpoint {
         builder = builder.endpoint_url(endpoint);
     }
-    let endpoint = endpoint_called(config, &sdk);
-    require_roots(roots, endpoint.as_deref().is_none_or(is_https))?;
+    let endpoint = endpoint_called(store, &sdk);
+    require_roots(roots, endpoint.as_deref().is_none_or(is_https), at)?;
     Ok(SdkQueue {
         client: Client::from_conf(builder.build()),
         queue_url: config.queue_url.clone(),
         receive_timeouts: aws_sdk_sqs::config::Builder::default()
             .timeout_config(timeouts(RECEIVE_READ_TIMEOUT, RECEIVE_OPERATION_TIMEOUT)),
-        root_ca_key: config.uses_https().then_some("tls.root_ca"),
+        root_ca_key: store.uses_https().then_some("tls.root_ca"),
     })
 }
 
@@ -115,11 +121,12 @@ pub(crate) fn timeouts(read: Duration, operation: Duration) -> TimeoutConfig {
 }
 
 /// The region the environment, the shared config file or instance metadata
-/// names, looked up over `http`.
+/// names, looked up over `http`, or the error at `at` that lists where to set
+/// one.
 ///
 /// The SDK's default region chain builds its own HTTP client, which reads the
 /// system trust store on the calling thread.
-async fn chain_region(http: &SharedHttpClient) -> Result<Region, ConnectError> {
+async fn chain_region(http: &SharedHttpClient, at: &SectionPath) -> Result<Region, ConnectError> {
     let conf = ProviderConfig::default().with_http_client(http.clone());
     let chain = RegionProviderChain::first_try(EnvironmentVariableRegionProvider::new())
         .or_else(
@@ -128,13 +135,17 @@ async fn chain_region(http: &SharedHttpClient) -> Result<Region, ConnectError> {
                 .build(),
         )
         .or_else(ImdsRegionProvider::builder().configure(&conf).build());
-    first_region(&chain).await
+    first_region(&chain, at).await
 }
 
-/// The region `chain` names, or the error that lists where to set one.
-async fn first_region(chain: &impl ProvideRegion) -> Result<Region, ConnectError> {
+/// The region `chain` names, or the error at `at` that lists where to set
+/// one.
+async fn first_region(
+    chain: &impl ProvideRegion,
+    at: &SectionPath,
+) -> Result<Region, ConnectError> {
     chain.region().await.ok_or_else(|| {
-        ConnectError::from(SectionPath::feed(COMPONENT_TYPE).invalid(
+        ConnectError::from(at.invalid(
             "region",
             "no AWS region: set `region`, set AWS_REGION in the environment, or set `region` in \
              the shared config file's profile",
@@ -143,10 +154,12 @@ async fn first_region(chain: &impl ProvideRegion) -> Result<Region, ConnectError
 }
 
 /// The usable certificates `system` yields and every certificate in
-/// `root_ca`. Reading them blocks, so it runs off the async workers.
+/// `root_ca`, whose errors name `tls.root_ca` under `at`. Reading them
+/// blocks, so it runs off the async workers.
 async fn trust_roots(
     system: impl FnOnce() -> SystemRoots + Send + 'static,
     root_ca: Option<PathBuf>,
+    at: &SectionPath,
 ) -> Result<TrustRoots, ConnectError> {
     #[expect(
         clippy::disallowed_methods,
@@ -158,30 +171,28 @@ async fn trust_roots(
             .map_err(|e| {
                 ConnectError::unavailable(COMPONENT, "loading the trust roots").with_source(e)
             })?;
-    loaded.map_err(root_ca_error)
+    loaded.map_err(|e| root_ca_error(at, &e))
 }
 
 /// `Ok` when `roots` holds a certificate or the feed does not call SQS over
-/// TLS, and otherwise the error that names the fixes.
-fn require_roots(roots: TrustRoots, https: bool) -> Result<(), ConnectError> {
+/// TLS, and otherwise the error at `at` that names the fixes.
+fn require_roots(roots: TrustRoots, https: bool, at: &SectionPath) -> Result<(), ConnectError> {
     if https {
-        roots.require_any().map_err(root_ca_error)?;
+        roots.require_any().map_err(|e| root_ca_error(at, &e))?;
     }
     Ok(())
 }
 
-fn root_ca_error(e: TrustError) -> ConnectError {
-    SectionPath::feed(COMPONENT_TYPE)
-        .invalid("tls.root_ca", e.to_string())
-        .into()
+fn root_ca_error(at: &SectionPath, e: &TrustError) -> ConnectError {
+    at.invalid("tls.root_ca", e.to_string()).into()
 }
 
-/// The endpoint the client calls in place of the region's: `endpoint`, then
-/// the one `sdk` names, read as the SQS client config reads it:
-/// `AWS_ENDPOINT_URL_SQS`, then `AWS_ENDPOINT_URL`, then the shared config
-/// file's SQS and shared `endpoint_url`.
-fn endpoint_called(config: &SqsFeedConfig, sdk: &aws_config::SdkConfig) -> Option<String> {
-    if let Some(endpoint) = &config.endpoint {
+/// The endpoint the client calls in place of the region's: the store's
+/// `endpoint`, then the one `sdk` names, read as the SQS client config reads
+/// it: `AWS_ENDPOINT_URL_SQS`, then `AWS_ENDPOINT_URL`, then the shared
+/// config file's SQS and shared `endpoint_url`.
+fn endpoint_called(store: &SqsStoreConfig, sdk: &aws_config::SdkConfig) -> Option<String> {
+    if let Some(endpoint) = &store.endpoint {
         return Some(endpoint.clone());
     }
     let key = ServiceConfigKey::builder()
@@ -234,14 +245,26 @@ mod tests {
     use spate_core::tls::CertificateDer;
     use spate_test_support::{TestCa, pem};
 
+    /// The position of the `sqs` store named `q`, as a placed store's errors
+    /// name it.
+    fn store_at() -> SectionPath {
+        let cfg = spate_core::config::PipelineConfig::from_str(
+            "pipeline: { name: demo }\nsource: { memory: {} }\nsink: { memory: {} }\n\
+             stores: { q: { sqs: {} } }\n",
+        )
+        .expect("loads");
+        cfg.stores.expect("declared")["q"].path()
+    }
+
     /// The config error loading `system` and `root_ca` for an `https://`
     /// feed fails with, as its context and message.
     async fn refusal(
         system: Vec<CertificateDer<'static>>,
         root_ca: Option<PathBuf>,
     ) -> (String, String) {
-        let loaded = trust_roots(move || SystemRoots::from_certs(system), root_ca).await;
-        match loaded.and_then(|roots| require_roots(roots, true)) {
+        let at = store_at();
+        let loaded = trust_roots(move || SystemRoots::from_certs(system), root_ca, &at).await;
+        match loaded.and_then(|roots| require_roots(roots, true, &at)) {
             Err(e) => match e.config_error() {
                 Some(ConfigError::Component { context, message }) => {
                     (context.clone(), message.clone())
@@ -253,7 +276,7 @@ mod tests {
     }
 
     /// An `https://` feed with no usable system root and no `root_ca` fails
-    /// at `tls.root_ca`, with the fixes named.
+    /// at the store's `tls.root_ca`, with the fixes named.
     #[tokio::test]
     async fn an_https_feed_with_no_trust_root_fails_at_root_ca() {
         let unparsable = CertificateDer::from(vec![0u8; 8]);
@@ -267,7 +290,7 @@ mod tests {
             assert_eq!(
                 refusal(system, None).await,
                 (
-                    "feed.sqs.tls.root_ca".to_owned(),
+                    "stores.q.sqs.tls.root_ca".to_owned(),
                     format!(
                         "{problem}; install a CA bundle, point SSL_CERT_FILE at one, or set \
                          this key to the issuing CA"
@@ -281,11 +304,12 @@ mod tests {
     /// its client on an image with no CA bundle.
     #[tokio::test]
     async fn a_feed_off_tls_needs_no_root() {
-        let roots = trust_roots(|| SystemRoots::from_certs(Vec::new()), None)
+        let at = store_at();
+        let roots = trust_roots(|| SystemRoots::from_certs(Vec::new()), None, &at)
             .await
             .unwrap();
         http_client(&roots).expect("an empty trust store builds");
-        require_roots(roots, false).expect("no TLS endpoint, no root needed");
+        require_roots(roots, false, &at).expect("no TLS endpoint, no root needed");
     }
 
     /// The client trusts the usable system certificates, then `root_ca`'s,
@@ -300,6 +324,7 @@ mod tests {
         let roots = trust_roots(
             move || SystemRoots::from_certs(store),
             Some(extra.write(dir.path())),
+            &store_at(),
         )
         .await
         .unwrap();
@@ -318,15 +343,16 @@ mod tests {
         let roots = trust_roots(
             || SystemRoots::from_certs(Vec::new()),
             Some(ca.write(dir.path())),
+            &store_at(),
         )
         .await
         .unwrap();
         assert_eq!(roots.to_pem(), pem("CERTIFICATE", &ca.der()));
-        require_roots(roots, true).expect("root_ca is a root");
+        require_roots(roots, true, &store_at()).expect("root_ca is a root");
     }
 
     /// A `root_ca` that is missing, holds no certificate or holds a malformed
-    /// one fails at `tls.root_ca` with its path, and does not reach the SDK,
+    /// one fails at the store's `tls.root_ca` with its path, and does not reach the SDK,
     /// which panics on a certificate it cannot parse.
     #[tokio::test]
     async fn an_unusable_root_ca_fails_at_its_key() {
@@ -338,7 +364,7 @@ mod tests {
         std::fs::write(&malformed, pem("CERTIFICATE", &[0u8; 8])).unwrap();
         for path in [dir.path().join("missing.pem"), empty, malformed] {
             let (context, message) = refusal(vec![system.der()], Some(path.clone())).await;
-            assert_eq!(context, "feed.sqs.tls.root_ca");
+            assert_eq!(context, "stores.q.sqs.tls.root_ca");
             assert!(
                 message.starts_with(&format!("`{}`: ", path.display())),
                 "{message}"
@@ -348,23 +374,23 @@ mod tests {
 
     /// The check for a usable root reads the endpoint the feed calls: an
     /// `http://` `endpoint` connects on an empty store, and the region's
-    /// endpoint, which is `https://`, fails at `tls.root_ca`.
+    /// endpoint, which is `https://`, fails at the store's `tls.root_ca`.
     #[tokio::test]
     async fn the_root_check_follows_the_endpoint_called() {
         let connect = |endpoint: Option<&str>| {
-            let config = SqsFeedConfig {
-                queue_url: "https://sqs.eu-west-2.amazonaws.com/000000000000/jobs".to_owned(),
-                visibility: Duration::from_secs(60),
-                region: Some("eu-west-2".to_owned()),
-                endpoint: endpoint.map(str::to_owned),
-                tls: spate_core::tls::TlsSection::default(),
-            };
+            let config =
+                SqsFeedConfig::new("https://sqs.eu-west-2.amazonaws.com/000000000000/jobs");
+            let mut store = SqsStoreConfig::new();
+            store.region = Some("eu-west-2".to_owned());
+            store.endpoint = endpoint.map(str::to_owned);
             async move {
                 let step = std::sync::Mutex::new("starting");
                 let credentials =
                     aws_sdk_sqs::config::Credentials::new("x", "x", None, None, "test");
                 sdk_queue_with(
                     &config,
+                    &store,
+                    &store_at(),
                     Some(SharedCredentialsProvider::new(credentials)),
                     &step,
                     || SystemRoots::from_certs(Vec::new()),
@@ -378,7 +404,7 @@ mod tests {
         let Some(ConfigError::Component { context, .. }) = err.config_error() else {
             panic!("expected a config error, got {err}");
         };
-        assert_eq!(context, "feed.sqs.tls.root_ca");
+        assert_eq!(context, "stores.q.sqs.tls.root_ca");
     }
 
     /// Service config that answers only the SQS endpoint key, with `sqs`.
@@ -393,21 +419,16 @@ mod tests {
         }
     }
 
-    /// Pins the order the endpoint is read in: `endpoint`, then the SDK
+    /// Pins the order the endpoint is read in: the store's `endpoint`, then the SDK
     /// configuration's SQS one, then its shared one.
     #[test]
     fn the_endpoint_called_is_read_in_order() {
         let called = |own: Option<&str>, sqs, shared: Option<&str>| {
-            let config = SqsFeedConfig {
-                queue_url: "https://sqs.eu-west-2.amazonaws.com/000000000000/jobs".to_owned(),
-                visibility: Duration::from_secs(60),
-                region: None,
-                endpoint: own.map(str::to_owned),
-                tls: spate_core::tls::TlsSection::default(),
-            };
+            let mut store = SqsStoreConfig::new();
+            store.endpoint = own.map(str::to_owned);
             let mut builder = aws_config::SdkConfig::builder().service_config(SqsEndpoint(sqs));
             builder.set_endpoint_url(shared.map(str::to_owned));
-            endpoint_called(&config, &builder.build())
+            endpoint_called(&store, &builder.build())
         };
         assert_eq!(called(None, None, None), None);
         assert_eq!(
@@ -429,23 +450,74 @@ mod tests {
         );
     }
 
-    /// Pins the missing-region error: its context, and a message naming the
-    /// three places an operator sets a region.
+    /// Pins the missing-region error: its context, the position it is given,
+    /// and a message naming the three places an operator sets a region.
     #[tokio::test]
     async fn a_missing_region_names_each_way_to_give_one() {
-        let err = first_region(&None::<Region>)
+        let err = first_region(&None::<Region>, &store_at())
             .await
             .expect_err("expected a config error");
         let Some(ConfigError::Component { context, message }) = err.config_error() else {
             panic!("expected a config error, got {err}");
         };
-        assert_eq!(context, "feed.sqs.region");
+        assert_eq!(context, "stores.q.sqs.region");
         assert_eq!(
             message,
             "no AWS region: set `region`, set AWS_REGION in the environment, or set `region` in \
              the shared config file's profile"
         );
-        let region = first_region(&Some(Region::new("eu-west-2"))).await.unwrap();
+        let region = first_region(&Some(Region::new("eu-west-2")), &store_at())
+            .await
+            .unwrap();
         assert_eq!(region.as_ref(), "eu-west-2");
+    }
+
+    /// Pins that a client whose store, queue URL and region chain name no
+    /// region fails at the store's `region`. It runs in a child process with
+    /// no region in its environment, no shared config or credentials file,
+    /// and instance metadata off, so the chain finds nothing and makes no
+    /// call.
+    #[test]
+    fn a_missing_region_names_the_stores_key() {
+        const NAME: &str = "client::tests::a_missing_region_names_the_stores_key";
+        const CHILD: &str = "SPATE_SQS_TEST_NO_REGION";
+        if std::env::var_os(CHILD).is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            let missing = dir.path().join("missing");
+            spate_test_support::run_in_child(NAME, |child| {
+                child
+                    .env(CHILD, "1")
+                    .env_remove("AWS_REGION")
+                    .env_remove("AWS_DEFAULT_REGION")
+                    .env_remove("AWS_PROFILE")
+                    .env("AWS_CONFIG_FILE", &missing)
+                    .env("AWS_SHARED_CREDENTIALS_FILE", &missing)
+                    .env("AWS_EC2_METADATA_DISABLED", "true")
+            });
+            return;
+        }
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let config = SqsFeedConfig::new("http://127.0.0.1:1/000000000000/jobs");
+        let mut store = SqsStoreConfig::new();
+        store.endpoint = Some("http://127.0.0.1:1".to_owned());
+        let step = std::sync::Mutex::new("starting");
+        let credentials = aws_sdk_sqs::config::Credentials::new("x", "x", None, None, "test");
+        let err = rt
+            .block_on(sdk_queue_with(
+                &config,
+                &store,
+                &store_at(),
+                Some(SharedCredentialsProvider::new(credentials)),
+                &step,
+                || SystemRoots::from_certs(Vec::new()),
+            ))
+            .expect_err("expected a config error");
+        let Some(ConfigError::Component { context, .. }) = err.config_error() else {
+            panic!("expected a config error, got {err}");
+        };
+        assert_eq!(context, "stores.q.sqs.region");
     }
 }

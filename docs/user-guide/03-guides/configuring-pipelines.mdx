@@ -167,9 +167,9 @@ sink:
 ```
 
 A connector that takes a store says so on its page, with the kind it reads,
-as the [S3 source](../04-connectors/sources/s3/README.mdx#the-s3-store) and
-the [Kafka source](../04-connectors/sources/kafka/README.mdx#the-kafka-store)
-do.
+as the [S3 source](../04-connectors/sources/s3/README.mdx#the-s3-store), the
+[Kafka source](../04-connectors/sources/kafka/README.mdx#the-kafka-store) and
+the [SQS feed](../04-connectors/feeds/sqs/README.mdx#the-sqs-store) do.
 It reads the store with `ComponentConfig::store_of`, which refuses a store of
 another kind. Several sections may name one store.
 Code that reads a store from a place the framework does not read, such as a

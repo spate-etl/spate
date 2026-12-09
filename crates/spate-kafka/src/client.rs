@@ -1675,6 +1675,129 @@ mod tests {
         );
     }
 
+    /// A property set in the store's map and the component's, under any
+    /// spelling librdkafka reads as one, is refused at the component's key,
+    /// naming the store's spelling. One row per alias the overlap check
+    /// folds.
+    #[test]
+    fn a_property_in_both_maps_is_refused_under_each_alias() {
+        let store_at = crate::store::unplaced();
+        let at = spate_core::config::SectionPath::sink(COMPONENT_TYPE);
+        for (theirs, ours) in [
+            ("queue.buffering.max.ms", "linger.ms"),
+            ("message.send.max.retries", "retries"),
+            ("max.in.flight.requests.per.connection", "max.in.flight"),
+            ("fetch.message.max.bytes", "max.partition.fetch.bytes"),
+            ("client.id", "client.id"),
+            ("debug", "topic.debug"),
+        ] {
+            let err =
+                merge_passthrough(&map(&[(theirs, "1")]), &store_at, &map(&[(ours, "1")]), &at)
+                    .expect_err("overlap");
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "sink.kafka.rdkafka.\"{ours}\": sets the same property as \
+                     `kafka.rdkafka.\"{theirs}\"`; set it in one place"
+                ),
+                "{ours}"
+            );
+        }
+    }
+
+    /// Two maps with no property in common merge into one holding both.
+    #[test]
+    fn disjoint_maps_merge_into_one() {
+        let merged = merge_passthrough(
+            &map(&[("fetch.min.bytes", "1")]),
+            &crate::store::unplaced(),
+            &map(&[("linger.ms", "5")]),
+            &spate_core::config::SectionPath::sink(COMPONENT_TYPE),
+        )
+        .expect("disjoint");
+        assert_eq!(merged, map(&[("fetch.min.bytes", "1"), ("linger.ms", "5")]));
+    }
+
+    /// A store's property and a component's both reach the client, and an
+    /// owned property is set over the passthrough.
+    #[test]
+    fn a_store_property_and_a_component_property_both_reach_the_client() {
+        let mut store = KafkaStoreConfig::new("broker-a:9092");
+        store.rdkafka = map(&[("socket.timeout.ms", "1234")]);
+        let mut source = KafkaSourceConfig::new("orders", "spate");
+        source.rdkafka = map(&[("fetch.min.bytes", "7")]);
+        let source = source
+            .resolve(&store, &crate::store::unplaced())
+            .expect("resolves");
+        let cc = source.client_config(&store);
+        assert_eq!(cc.get("socket.timeout.ms"), Some("1234"));
+        assert_eq!(cc.get("fetch.min.bytes"), Some("7"));
+        assert_eq!(cc.get("bootstrap.servers"), Some("broker-a:9092"));
+        assert_eq!(cc.get("enable.auto.commit"), Some("true"));
+    }
+
+    /// A store's `client.id` is the consumers' id, suffixed per consumer.
+    #[test]
+    fn a_store_client_id_is_suffixed_per_consumer() {
+        let mut store = KafkaStoreConfig::new("localhost:9092");
+        store.rdkafka = map(&[("client.id", "etl")]);
+        let mut source = KafkaSourceConfig::new("orders", "spate");
+        source.consumers = 2;
+        let source = source
+            .resolve(&store, &crate::store::unplaced())
+            .expect("resolves");
+        let base = source.base(&store, false);
+        assert_eq!(
+            base.config(&Consumer::member(&source, 1)).get("client.id"),
+            Some("etl-1")
+        );
+    }
+
+    /// `Base`'s `Debug` prints no value of the merged passthrough, from
+    /// either map.
+    #[test]
+    fn base_debug_prints_no_value_from_either_map() {
+        let mut store = KafkaStoreConfig::new("localhost:9092");
+        store.rdkafka = map(&[("sasl.password", "hunter2")]);
+        let mut source = KafkaSourceConfig::new("orders", "spate");
+        source.rdkafka = map(&[("client.id", "hunter3")]);
+        let source = source
+            .resolve(&store, &crate::store::unplaced())
+            .expect("resolves");
+        let printed = format!("{:?}", source.base(&store, false));
+        assert!(!printed.contains("hunter2"), "{printed}");
+        assert!(!printed.contains("hunter3"), "{printed}");
+        assert!(
+            printed.contains("\"sasl.password\": <redacted>"),
+            "{printed}"
+        );
+    }
+
+    /// A producer property in the store, read by the source's consumer, is
+    /// ignored by librdkafka with a warning that names it, logged at `warn`
+    /// under the `librdkafka` target when the consumer is first polled.
+    #[test]
+    fn a_producer_property_in_the_store_is_warned_by_the_consumer() {
+        let mut store = KafkaStoreConfig::new(crate::testutil::refused_broker());
+        store.rdkafka = map(&[("queue.buffering.max.messages", "1000")]);
+        let source = KafkaSourceConfig::new("orders", "spate")
+            .resolve(&store, &crate::store::unplaced())
+            .expect("resolves");
+        let lines = spate_test::capture_logs(tracing::Level::WARN, || {
+            let consumer: BaseConsumer<crate::context::SourceContext> = source
+                .base(&store, false)
+                .create(&Consumer(&source, None), SourceHooks::default())
+                .expect("consumer");
+            drop(consumer.poll(Duration::ZERO));
+        });
+        assert!(
+            lines.iter().any(|line| line.contains("WARN")
+                && line.contains("librdkafka")
+                && line.contains("queue.buffering.max.messages")),
+            "{lines:#?}"
+        );
+    }
+
     /// each error event as a warning under the `librdkafka` target.
     #[test]
     fn the_default_error_hook_logs_a_warning() {

@@ -2855,11 +2855,20 @@ mod tests {
     /// A source of `consumers` from `open`, against a broker that refuses
     /// connections, on a frozen clock, with no assignment yet.
     fn opened_unassigned(
+        cfg: KafkaSourceConfig,
+        consumers: usize,
+    ) -> (KafkaSource, Arc<TestClock>) {
+        let store = KafkaStoreConfig::new(crate::testutil::refused_broker());
+        opened_unassigned_over(cfg, store, consumers)
+    }
+
+    /// [`opened_unassigned`] over `store`, whose brokers refuse connections.
+    fn opened_unassigned_over(
         mut cfg: KafkaSourceConfig,
+        store: KafkaStoreConfig,
         consumers: usize,
     ) -> (KafkaSource, Arc<TestClock>) {
         cfg.consumers = consumers;
-        let store = KafkaStoreConfig::new(crate::testutil::refused_broker());
         let mut source = KafkaSource::new(cfg, store).expect("the config validates");
         let clock = freeze(&mut source);
         let cp = Checkpointer::new();
@@ -2870,7 +2879,17 @@ mod tests {
     /// An opened source with one consumer per entry of `lanes`, each with
     /// its entry's lanes pre-seeded and its assignment accepted.
     fn opened_consumers(cfg: KafkaSourceConfig, lanes: &[&[(u32, i32)]]) -> KafkaSource {
-        let (mut source, _) = opened_unassigned(cfg, lanes.len());
+        let store = KafkaStoreConfig::new(crate::testutil::refused_broker());
+        opened_consumers_over(cfg, store, lanes)
+    }
+
+    /// [`opened_consumers`] over `store`, whose brokers refuse connections.
+    fn opened_consumers_over(
+        cfg: KafkaSourceConfig,
+        store: KafkaStoreConfig,
+        lanes: &[&[(u32, i32)]],
+    ) -> KafkaSource {
+        let (mut source, _) = opened_unassigned_over(cfg, store, lanes.len());
         // A source that has had an assignment: past the startup window, so
         // `assignment_timeout` governs what follows.
         source.saw_first_assignment = true;
@@ -7127,14 +7146,26 @@ mod tests {
         use std::ffi::CStr;
 
         /// A static member librdkafka fences fails the source, and the error
-        /// carries librdkafka's text and the member's `group.instance.id`.
-        /// Regression for #727.
+        /// carries librdkafka's text and the member's `group.instance.id`,
+        /// set in the source's map or the store's. Regression for #727.
         #[test]
         fn a_fenced_static_member_is_fatal() {
-            let mut cfg = test_config();
-            cfg.rdkafka
-                .insert("group.instance.id".into(), "worker-a".into());
-            let mut source = opened_source_with(cfg, &[]);
+            for in_store in [false, true] {
+                let mut cfg = test_config();
+                let mut store = KafkaStoreConfig::new(crate::testutil::refused_broker());
+                let map = if in_store {
+                    &mut store.rdkafka
+                } else {
+                    &mut cfg.rdkafka
+                };
+                map.insert("group.instance.id".into(), "worker-a".into());
+                assert_fenced(opened_consumers_over(cfg, store, &[&[]]));
+            }
+        }
+
+        /// Fence `source`'s only consumer, and assert the fatal error names
+        /// the member as `worker-a`.
+        fn assert_fenced(mut source: KafkaSource) {
             raise_fatal(
                 &source,
                 0,

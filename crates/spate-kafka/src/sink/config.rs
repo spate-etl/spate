@@ -1571,3 +1571,165 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod store_tests {
+    use super::*;
+    use spate_core::config::PipelineConfig;
+
+    /// The `eu` sink of a config whose `cluster` store holds `store` and
+    /// whose sink holds `sink`, both as flow mappings.
+    fn load(store: &str, sink: &str) -> Result<KafkaSink, ConfigError> {
+        let yaml = format!(
+            "pipeline: {{ name: demo }}\nsource: {{ memory: {{}} }}\n\
+             stores: {{ cluster: {{ kafka: {store} }} }}\n\
+             sinks: {{ eu: {{ store: cluster, kafka: {sink} }} }}\n"
+        );
+        let cfg = PipelineConfig::from_str(&yaml)?;
+        KafkaSink::from_component_config(cfg.sink_config("eu")?)
+    }
+
+    fn refusal<T>(result: Result<T, ConfigError>) -> String {
+        match result {
+            Ok(_) => panic!("must be refused"),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    /// The sink's config resolved over a store built from `store`.
+    fn resolved(store: KafkaStoreConfig, sink: KafkaSinkConfig) -> KafkaSinkConfig {
+        sink.resolve(
+            &store,
+            &crate::store::unplaced(),
+            &SectionPath::sink(COMPONENT_TYPE),
+        )
+        .expect("resolves")
+    }
+
+    /// Each connection property in the sink's own `rdkafka` is refused at
+    /// its key, in every build.
+    #[test]
+    fn each_connection_property_in_the_sink_map_is_refused() {
+        for key in [
+            "security.protocol",
+            "ssl.certificate.location",
+            "sasl.mechanism",
+            "enable.ssl.certificate.verification",
+            "enable.sasl.oauthbearer.unsecure.jwt",
+            "https.ca.pem",
+            "enable_sasl_queue",
+            "topic.sasl.username",
+        ] {
+            let mut cfg = KafkaSinkConfig::new("t");
+            cfg.rdkafka.insert(key.into(), "x".into());
+            assert_eq!(
+                refusal(cfg.validate()),
+                format!(
+                    "sink.kafka.rdkafka.\"{key}\": is a connection property, which a Kafka \
+                     component \
+                     reads only from its store's `rdkafka`"
+                ),
+                "{key}"
+            );
+        }
+    }
+
+    /// A property set in the store's map and the sink's is refused at the
+    /// sink's key, naming the store's.
+    #[test]
+    fn a_property_in_both_maps_is_refused() {
+        assert_eq!(
+            refusal(load(
+                "{ brokers: b:9092, rdkafka: { queue.buffering.max.ms: \"5\" } }",
+                "{ topic: t, rdkafka: { linger.ms: \"5\" } }"
+            )),
+            "sinks.eu.kafka.rdkafka.\"linger.ms\": sets the same property as \
+             `stores.cluster.kafka.rdkafka.\"queue.buffering.max.ms\"`; set it in one place"
+        );
+    }
+
+    /// A property the producers own is refused in the store's map when a
+    /// sink reads it, and a consumer's owned property loads there.
+    #[test]
+    fn the_sink_refuses_its_own_properties_in_the_store_and_no_others() {
+        let err = refusal(load(
+            "{ brokers: b:9092, rdkafka: { acks: \"1\" } }",
+            "{ topic: t }",
+        ));
+        assert!(
+            err.starts_with(
+                "stores.cluster.kafka: rdkafka.\"acks\" cannot be overridden: forced to `all`"
+            ),
+            "{err}"
+        );
+        load(
+            "{ brokers: b:9092, rdkafka: { group.id: other } }",
+            "{ topic: t }",
+        )
+        .expect("a consumer property in the store loads under a sink");
+    }
+
+    /// The typed `compression` refuses a `compression.codec` in the store.
+    #[test]
+    fn compression_refuses_a_codec_in_the_store() {
+        assert_eq!(
+            refusal(load(
+                "{ brokers: b:9092, rdkafka: { compression.codec: zstd } }",
+                "{ topic: t, compression: lz4 }"
+            )),
+            "stores.cluster.kafka.rdkafka.\"compression.codec\": conflicts with the typed \
+             `compression` field; set one, not both"
+        );
+    }
+
+    /// The store's `reconnect.backoff.max.ms` sets the rejection window.
+    #[test]
+    fn the_store_sets_the_rejection_window() {
+        let mut store = KafkaStoreConfig::new("b:9092");
+        store
+            .rdkafka
+            .insert("reconnect.backoff.max.ms".into(), "1000".into());
+        let cfg = resolved(store, KafkaSinkConfig::new("t"));
+        assert_eq!(
+            cfg.rejection_window(),
+            cfg.delivery_timeout
+                + DELIVERY_GRACE
+                + REPEATED_ERROR_INTERVAL
+                + Duration::from_secs(1)
+        );
+    }
+
+    /// `brokers` in the sink's body is serde's unknown field, read before
+    /// the store.
+    #[test]
+    fn brokers_in_the_sink_body_is_an_unknown_field() {
+        let err = refusal(load("{ brokers: b:9092 }", "{ brokers: b:9092, topic: t }"));
+        assert!(
+            err.starts_with("sinks.eu.kafka.brokers: unknown field `brokers`"),
+            "{err}"
+        );
+    }
+
+    /// A sink section that names no store is refused at its `store` key.
+    #[test]
+    fn a_sink_reads_only_a_named_store() {
+        let yaml = "pipeline: { name: demo }\nsource: { memory: {} }\n\
+                    sinks: { eu: { kafka: { topic: t } } }\n";
+        let cfg = PipelineConfig::from_str(yaml).expect("loads");
+        let err = refusal(KafkaSink::from_component_config(
+            cfg.sink_config("eu").unwrap(),
+        ));
+        assert!(err.starts_with("sinks.eu.store: names no store"), "{err}");
+    }
+
+    /// The sink config's loader refuses a section that names another
+    /// component.
+    #[test]
+    fn the_sink_config_refuses_a_section_for_another_component() {
+        let other = spate_test::component_config("csv", "  topic: t\n");
+        assert_eq!(
+            refusal(KafkaSinkConfig::from_component_config(&other)),
+            "csv: names `csv`, but the component reading it takes `kafka`; name it `kafka:`"
+        );
+    }
+}

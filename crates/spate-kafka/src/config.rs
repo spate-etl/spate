@@ -1198,3 +1198,219 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod store_tests {
+    use super::*;
+    use crate::KafkaSource;
+    use spate_core::config::PipelineConfig;
+
+    /// The source of a config whose `cluster` store holds `store` and whose
+    /// source holds `source`, both as flow mappings.
+    fn load(store: &str, source: &str) -> Result<KafkaSource, ConfigError> {
+        let yaml = format!(
+            "pipeline: {{ name: demo }}\nsink: {{ memory: {{}} }}\n\
+             stores: {{ cluster: {{ kafka: {store} }} }}\n\
+             source: {{ store: cluster, kafka: {source} }}\n"
+        );
+        KafkaSource::from_component_config(&PipelineConfig::from_str(&yaml)?.source)
+    }
+
+    const SOURCE: &str = "topic: orders, group_id: g";
+
+    fn refusal<T>(result: Result<T, ConfigError>) -> String {
+        match result {
+            Ok(_) => panic!("must be refused"),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    /// Each connection property in the source's own `rdkafka` is refused at
+    /// its key, under the store-only rule, in every build.
+    #[test]
+    fn each_connection_property_in_the_source_map_is_refused() {
+        for key in [
+            "security.protocol",
+            "ssl.key.location",
+            "sasl.username",
+            "enable.ssl.certificate.verification",
+            "enable.sasl.oauthbearer.unsecure.jwt",
+            "https.ca.location",
+            "enable_sasl_queue",
+            "topic.sasl.username",
+        ] {
+            let mut cfg = KafkaSourceConfig::new("orders", "g");
+            cfg.rdkafka.insert(key.into(), "x".into());
+            assert_eq!(
+                refusal(cfg.validate()),
+                format!(
+                    "source.kafka.rdkafka.\"{key}\": is a connection property, which a Kafka \
+                     component reads only from its store's `rdkafka`"
+                ),
+                "{key}"
+            );
+        }
+    }
+
+    /// A build without the `tls` feature refuses an OpenSSL feature in the
+    /// source's own `builtin.features` at load.
+    #[cfg(not(feature = "tls"))]
+    #[test]
+    fn a_build_without_tls_refuses_an_openssl_feature_in_the_source_map() {
+        let mut cfg = KafkaSourceConfig::new("orders", "g");
+        cfg.rdkafka.insert("builtin.features".into(), "ssl".into());
+        assert!(refusal(cfg.validate()).starts_with("source.kafka.rdkafka: requests TLS/SASL"),);
+    }
+
+    /// A property the consumers own is refused in the store's map, at the
+    /// store's path.
+    #[test]
+    fn a_property_the_consumers_own_is_refused_in_the_store() {
+        assert_eq!(
+            refusal(load(
+                "{ brokers: b:9092, rdkafka: { group.id: other } }",
+                &format!("{{ {SOURCE} }}")
+            )),
+            "stores.cluster.kafka: rdkafka.\"group.id\" cannot be overridden: owned by the \
+             typed `group_id` field"
+        );
+    }
+
+    /// A property set in the store's map and the source's is refused.
+    #[test]
+    fn a_property_in_both_maps_is_refused() {
+        assert_eq!(
+            refusal(load(
+                "{ brokers: b:9092, rdkafka: { fetch.min.bytes: \"1\" } }",
+                &format!("{{ {SOURCE}, rdkafka: {{ fetch.min.bytes: \"2\" }} }}")
+            )),
+            "source.kafka.rdkafka.\"fetch.min.bytes\": sets the same property as \
+             `stores.cluster.kafka.rdkafka.\"fetch.min.bytes\"`; set it in one place"
+        );
+    }
+
+    /// The store's `auto.offset.reset` decides where an uncommitted
+    /// partition starts, and its `isolation.level` how lag is measured.
+    #[test]
+    fn the_store_map_sets_the_reset_policy_and_the_isolation_level() {
+        let store = || {
+            let mut store = KafkaStoreConfig::new("b:9092");
+            store
+                .rdkafka
+                .insert("auto.offset.reset".into(), "earliest".into());
+            store
+                .rdkafka
+                .insert("isolation.level".into(), "read_uncommitted".into());
+            store
+        };
+        let cfg = KafkaSourceConfig::new("orders", "g")
+            .resolve(&store(), &crate::store::unplaced())
+            .expect("resolves");
+        assert_eq!(cfg.uncommitted_start(), Some(rdkafka::Offset::Beginning));
+        assert!(!cfg.reads_committed());
+    }
+
+    /// The source's rules over a passthrough apply to the store's map, at
+    /// the store's path: a static member id above one consumer, cooperative
+    /// assignment, and both spellings of `auto.offset.reset`.
+    #[test]
+    fn the_source_rules_read_the_store_map() {
+        assert_eq!(
+            refusal(load(
+                "{ brokers: b:9092, rdkafka: { group.instance.id: m } }",
+                &format!("{{ {SOURCE}, consumers: 2 }}")
+            )),
+            "source.kafka.consumers: above 1 cannot be combined with \
+             `stores.cluster.kafka.rdkafka.\"group.instance.id\"`: every consumer would join \
+             as the same static member and fence the others; set `consumers` to 1 or remove \
+             the static member id"
+        );
+        assert_eq!(
+            refusal(load(
+                "{ brokers: b:9092, rdkafka: { partition.assignment.strategy: cooperative-sticky } }",
+                &format!("{{ {SOURCE} }}")
+            )),
+            "stores.cluster.kafka.rdkafka.\"partition.assignment.strategy\": cooperative \
+             assignment is not supported today; the framework relies on eager (full) rebalances"
+        );
+        assert_eq!(
+            refusal(load(
+                "{ brokers: b:9092, rdkafka: { auto.offset.reset: earliest, \
+                 topic.auto.offset.reset: latest } }",
+                &format!("{{ {SOURCE} }}")
+            )),
+            "stores.cluster.kafka.rdkafka: sets both `auto.offset.reset` and \
+             `topic.auto.offset.reset`: librdkafka reads them as one property and applies them \
+             in no set order; set one"
+        );
+    }
+
+    /// A source section that names no store, or a store of another kind, is
+    /// refused at `source.store`.
+    #[test]
+    fn a_source_reads_only_a_kafka_store() {
+        let yaml = format!(
+            "pipeline: {{ name: demo }}\nsink: {{ memory: {{}} }}\n\
+             source: {{ kafka: {{ {SOURCE} }} }}\n"
+        );
+        let cfg = PipelineConfig::from_str(&yaml).expect("loads");
+        let err = refusal(KafkaSource::from_component_config(&cfg.source));
+        assert!(err.starts_with("source.store: names no store"), "{err}");
+
+        let yaml = format!(
+            "pipeline: {{ name: demo }}\nsink: {{ memory: {{}} }}\n\
+             stores: {{ data: {{ s3: {{}} }} }}\n\
+             source: {{ store: data, kafka: {{ {SOURCE} }} }}\n"
+        );
+        let cfg = PipelineConfig::from_str(&yaml).expect("loads");
+        let err = refusal(KafkaSource::from_component_config(&cfg.source));
+        assert!(err.starts_with("source.store: "), "{err}");
+        assert!(err.contains("`s3`"), "{err}");
+    }
+
+    /// `brokers` in the source's body is serde's unknown field, read before
+    /// the store, so a file with no store reports the field.
+    #[test]
+    fn brokers_in_the_source_body_is_an_unknown_field() {
+        let yaml = format!(
+            "pipeline: {{ name: demo }}\nsink: {{ memory: {{}} }}\n\
+             source: {{ kafka: {{ brokers: b:9092, {SOURCE} }} }}\n"
+        );
+        let cfg = PipelineConfig::from_str(&yaml).expect("loads");
+        let serde = cfg
+            .source
+            .deserialize_into::<KafkaSourceConfig>()
+            .expect_err("unknown field");
+        assert_eq!(
+            refusal(KafkaSource::from_component_config(&cfg.source)),
+            serde.to_string()
+        );
+        assert!(
+            serde.to_string().contains("unknown field `brokers`"),
+            "{serde}"
+        );
+    }
+
+    /// The source config's loader refuses a section that names another
+    /// component.
+    #[test]
+    fn the_source_config_refuses_a_section_for_another_component() {
+        let other = spate_test::component_config("csv", "  topic: orders\n  group_id: g\n");
+        assert_eq!(
+            refusal(KafkaSourceConfig::from_component_config(&other)),
+            "csv: names `csv`, but the component reading it takes `kafka`; name it `kafka:`"
+        );
+    }
+
+    /// A store built in code is checked by the source, at `kafka`.
+    #[test]
+    fn the_source_checks_a_store_built_in_code() {
+        assert_eq!(
+            refusal(KafkaSource::new(
+                KafkaSourceConfig::new("orders", "g"),
+                KafkaStoreConfig::new("")
+            )),
+            "kafka.brokers: must not be empty"
+        );
+    }
+}

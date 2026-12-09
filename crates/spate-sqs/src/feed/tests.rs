@@ -1850,6 +1850,31 @@ fn from_section_reads_the_store_at_its_position() {
     );
 }
 
+/// Pins that `from_section` connects with the store's position: a store
+/// whose `tls.root_ca` names a missing file fails at
+/// `stores.q.sqs.tls.root_ca` while the trust roots load, before any request.
+#[test]
+fn from_section_names_the_root_ca_under_the_store() {
+    let io = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    // A closed local port, so a connect that got past the trust roots fails
+    // fast without leaving the machine.
+    let section = loaded_feed(
+        "stores:\n  q:\n    sqs:\n      region: eu-west-2\n      \
+         endpoint: \"https://127.0.0.1:1\"\n      tls: { root_ca: /nonexistent/ca.pem }\n",
+        "  store: q\n  sqs: { queue_url: \"https://127.0.0.1:1/000000000000/q\" }\n",
+    );
+    let err = SqsFeed::from_section(&section, io.handle())
+        .map(drop)
+        .expect_err("a missing root_ca fails");
+    let Some(ConfigError::Component { context, .. }) = err.config_error() else {
+        panic!("expected a config error, got {err}");
+    };
+    assert_eq!(context, "stores.q.sqs.tls.root_ca");
+}
+
 /// Pins that `connect` reports the store's keys under `sqs`: a `tls.root_ca`
 /// that names a missing file fails at `sqs.tls.root_ca` while the trust roots
 /// load, before any request.

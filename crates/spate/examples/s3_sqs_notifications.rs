@@ -71,10 +71,15 @@ const OBJECTS: usize = 12;
 const RECORDS_PER_OBJECT: usize = 20;
 const PREFIX: &str = "events";
 
-/// The `feed:` section, kept out of `format!` so the page that transcludes it
-/// shows the text a pipeline file holds.
+/// The `stores:` and `feed:` sections, kept out of `format!` so the page
+/// that transcludes them shows the text a pipeline file holds.
 const FEED: &str = r#"
 # ANCHOR: feed
+stores:
+  data:
+    s3: {}
+  work-queue:
+    sqs: {}
 feed:
   store: work-queue
   sqs:
@@ -91,11 +96,6 @@ pipeline: {{ name: s3-sqs-notifications-demo, threads: 2 }}
 admin: {{ listen: none }}
 metrics: {{ exporter: none }}
 checkpoint: {{ interval: 200ms }}
-stores:
-  data:
-    s3: {{}}
-  work-queue:
-    sqs: {{}}
 source:
   s3:
     url: "s3://${{S3_BUCKET}}/{PREFIX}/"

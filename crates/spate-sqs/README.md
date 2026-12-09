@@ -22,8 +22,8 @@ store the section names with `store:`, which holds the region, the endpoint and
 the trust roots. `main()` builds the feed from both with `SqsFeed::from_section`
 and passes it to `Pipeline::with_feed`. Code without a pipeline file starts from
 `SqsFeedConfig::new(queue_url)` and `SqsStoreConfig::new()` instead, and passes
-both to `SqsFeed::connect`. Only `queue_url` is required, and an unknown key is
-rejected in the section and in the store.
+both to `SqsFeed::connect`. Only `queue_url` and the section's `store:` are
+required, and an unknown key is rejected in the section and in the store.
 
 ```yaml
 stores:
@@ -57,8 +57,8 @@ feed:
   endpoint. It takes an `http` or `https` URL with no user or password.
 - The store's `tls.root_ca` names a PEM bundle trusted in addition to the
   system trust store. It is refused when `endpoint` is set and not `https://`. With an
-  `https://` endpoint, connecting fails when neither the store nor `tls.root_ca`
-  holds a usable certificate.
+  `https://` endpoint, connecting fails when neither the system trust store nor
+  the store's `tls.root_ca` holds a usable certificate.
 - `attempt_cap` is refused on `sqs`, because the queue's `maxReceiveCount`
   counts deliveries. A `settling_window` below `1m` is refused too, because
   AWS documents SQS's message counts as taking at least a minute to settle.

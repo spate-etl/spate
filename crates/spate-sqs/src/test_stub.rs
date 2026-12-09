@@ -235,17 +235,21 @@ pub(crate) async fn queue_with(
     credentials: SharedCredentialsProvider,
 ) -> (SdkQueue, SqsFeedConfig) {
     let endpoint = "http://sqs.test";
-    let config = SqsFeedConfig {
-        queue_url: format!("{endpoint}/000000000000/jobs"),
-        visibility,
-        region: Some("eu-west-2".to_owned()),
-        endpoint: Some(endpoint.to_owned()),
-        tls: spate_core::tls::TlsSection::default(),
-    };
+    let mut config = SqsFeedConfig::new(format!("{endpoint}/000000000000/jobs"));
+    config.visibility = visibility;
+    let mut store = crate::SqsStoreConfig::new();
+    store.region = Some("eu-west-2".to_owned());
+    store.endpoint = Some(endpoint.to_owned());
     let step = std::sync::Mutex::new("starting");
-    let mut queue = crate::client::sdk_queue(&config, Some(credentials), &step)
-        .await
-        .unwrap();
+    let mut queue = crate::client::sdk_queue(
+        &config,
+        &store,
+        &spate_core::config::SectionPath::unplaced("sqs"),
+        Some(credentials),
+        &step,
+    )
+    .await
+    .unwrap();
     queue.client = aws_sdk_sqs::Client::from_conf(
         queue.client.config().to_builder().http_client(http).build(),
     );

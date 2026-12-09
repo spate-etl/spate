@@ -13,8 +13,9 @@ queue's redrive policy moves a unit that keeps failing to the dead-letter queue.
 The backend lives in its own crate so that a source names no backend
 ([ADR-0069](../../../../adr/0069-feed-backends-live-in-their-own-crates.md)).
 
-Decode the pipeline's `feed:` section into an `SqsFeedConfig`, connect the feed
-with the I/O runtime handle, and pass it to `Pipeline::with_feed`:
+Build the feed from the pipeline's `feed:` section and the `sqs` store it names
+with `SqsFeed::from_section`, which takes the I/O runtime handle, and pass it to
+`Pipeline::with_feed`:
 
 ```rust file=crates/spate/examples/s3_sqs_backfill.rs region=connect
 ```
@@ -31,11 +32,13 @@ JOB_LOCATION="file://$(mktemp -d)/" \
 
 Code that builds its pipeline without a file starts from
 `SqsFeedConfig::new(queue_url)`, sets the public fields it needs, and passes the
-config to `SqsFeed::connect` in the same way. The config has the keys and
-defaults of the table under [Configuration](#configuration).
+config to `SqsFeed::connect` with an `SqsStoreConfig` for the connection and the
+I/O runtime handle. The config has the keys and defaults of the table under
+[Configuration](#configuration), and the store those under
+[The `sqs` store](#the-sqs-store).
 
-`SqsFeed::connect` first checks the config, and fails as a configuration error
-on a value the table refuses. It then reads the queue and its dead-letter queue
+`SqsFeed::connect` first checks the config and the store, and fails as a
+configuration error on a value either refuses. It then reads the queue and its dead-letter queue
 once and runs the [startup checks](#startup-checks), so a missing queue, a
 refused credential or a queue the feed cannot dead-letter from fails there,
 before the pipeline starts. Connecting takes at most 30 seconds, every step
@@ -43,9 +46,12 @@ included; past that it fails as unavailable, naming the step it was on.
 
 ## Configuration
 
-The `feed: { sqs: ... }` section deserializes into `SqsFeedConfig`
+`SqsFeedConfig::from_section` decodes the `feed: { sqs: ... }` section into an
+`SqsFeedConfig`
 ([`spate-sqs/src/config.rs`](repo:crates/spate-sqs/src/config.rs)); unknown
-fields are rejected with the offending key.
+fields are rejected with the offending key. The region, the endpoint and the
+trust roots come from the [`sqs` store](#the-sqs-store) the section names with
+`store:` beside `sqs:`.
 
 ```yaml file=crates/spate/examples/s3_sqs_backfill.rs region=feed
 ```
@@ -54,9 +60,6 @@ fields are rejected with the offending key.
 |---|---|---|---|
 | `queue_url` | string | `required` | The queue's URL, as `GetQueueUrl` returns it. An `http` or `https` URL with no user or password. A FIFO queue, whose URL ends in `.fifo`, is refused. |
 | `visibility` | duration | `60s` | How long a received unit stays hidden from other workers without a renewal. Whole seconds from `3s` to `12h`. |
-| `region` | string | `none` | The AWS region. Unset, the region in the queue URL's host applies when the AWS SDK builds that host for the region (`sqs.<region>.amazonaws.com` and its FIPS and dual-stack forms, in every AWS partition the SDK lists), then `AWS_REGION`, the shared config file and instance metadata. |
-| `endpoint` | string | `none` | An endpoint in place of the region's, such as a local emulator or a VPC endpoint. An `http` or `https` URL with no user or password. Calls go to this endpoint when it is set, and to the region's otherwise, so a VPC endpoint in `queue_url` is reached only when it is also set here. `AWS_ENDPOINT_URL` in the environment sets one too. |
-| `tls.root_ca` | path | `none` | PEM bundle of root CAs trusted in addition to the system trust store, for the feed's SQS, region and credential calls. Refused when `endpoint` is set and not `https://`. |
 
 `units_held` beside `sqs:` sets how many units a worker holds at once. The
 section's `attempt_cap` is refused on `sqs`, because SQS counts deliveries
@@ -65,13 +68,43 @@ floor under [Ending a bounded job](#ending-a-bounded-job), also apply to a feed
 built from a config in code: the runtime hands it the section before the source
 opens, and a lister run does before it lists.
 
+## The `sqs` store
+
+The SQS feed reads its connection from the `sqs` store its section names: an
+entry under the pipeline's top-level
+[`stores:` section](../../../07-reference/configuration.mdx#stores), named with
+`store:` beside the `sqs:` key. A section that names no store, or names a store
+of another kind, fails with an error at `feed.store`.
+
+The store's body deserializes into `SqsStoreConfig`
+([`spate-sqs/src/store.rs`](repo:crates/spate-sqs/src/store.rs)); unknown fields
+are rejected with the offending key. Every key is optional, so on AWS with the
+region in the queue URL the store is `sqs: {}`. An error in the store names its
+key under the store, such as `stores.work-queue.sqs.endpoint`.
+
+```yaml
+stores:
+  work-queue:
+    sqs:
+      region: eu-west-2
+feed:
+  store: work-queue
+  sqs:
+    queue_url: "https://sqs.eu-west-2.amazonaws.com/111122223333/jobs"
+```
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `region` | string | `none` | The AWS region. Unset, the region in the queue URL's host applies when the AWS SDK builds that host for the region (`sqs.<region>.amazonaws.com` and its FIPS and dual-stack forms, in every AWS partition the SDK lists), then `AWS_REGION`, the shared config file and instance metadata. When none of them names a region, connecting fails at the store's `region`. |
+| `endpoint` | string | `none` | An endpoint in place of the region's, such as a local emulator or a VPC endpoint. An `http` or `https` URL with no user or password. Calls go to this endpoint when it is set, and to the region's otherwise, so a VPC endpoint in `queue_url` is reached only when it is also set here. `AWS_ENDPOINT_URL` in the environment sets one too. |
+| `tls.root_ca` | path | `none` | PEM bundle of root CAs trusted in addition to the system trust store, for the feed's SQS, region and credential calls. Refused when `endpoint` is set and not `https://`. |
+
 In another AWS partition, the feed reads the region from the queue URL's host
 when the SDK's partition table lists that partition. A VPC endpoint host, a
 legacy queue host or a host in a partition the SDK does not list gives no
 region, so set `region`. Calls go to the region's endpoint in the SDK's
 partition table. For a private endpoint, or a partition the SDK does not list,
-set `endpoint` as well. A
-FIPS or dual-stack host gives only the region: `AWS_USE_FIPS_ENDPOINT` and
+set `endpoint` as well. A FIPS or dual-stack host gives only the region: `AWS_USE_FIPS_ENDPOINT` and
 `AWS_USE_DUALSTACK_ENDPOINT` choose those endpoints. With `endpoint` set, leave
 both unset and give the FIPS or dual-stack host as the endpoint.
 
@@ -82,7 +115,7 @@ Credentials come from the AWS SDK's default provider chain: the
 environment variables, a profile in the shared config and credentials files
 (`AWS_PROFILE`, SSO and `credential_process` included), a web identity token
 (IRSA), the container credentials endpoint (ECS task roles, EKS Pod Identity)
-and instance metadata. The section takes no secret of its own. The general
+and instance metadata. Neither the section nor the store takes a secret. The general
 model is on the [securing hub](../../../03-guides/securing-connections.mdx).
 
 The identity a worker runs as needs these actions:
@@ -101,18 +134,18 @@ and the two KMS actions above on a queue a customer-managed key encrypts.
 The client verifies SQS against the system trust store. When `SSL_CERT_FILE`
 or `SSL_CERT_DIR` is set, the certificates they name replace the system store.
 A bundle that `SSL_CERT_FILE` names replaces that store for the feed's SQS,
-region and credential calls, so it holds every root those calls need.
-`tls.root_ca` adds its certificates to the store instead, so a private CA can
-go there alone. A relative path resolves against the working directory. A file
+region and credential calls, so it holds every root those calls need. The
+store's `tls.root_ca` adds its certificates instead, so a private CA can go
+there alone. A relative path resolves against the working directory. A file
 that cannot be read, holds no certificate or holds one that does not parse
 fails connecting.
 
-The endpoint the feed calls is `endpoint`, else one the AWS configuration names
+The endpoint the feed calls is the store's `endpoint`, else one the AWS configuration names
 (`AWS_ENDPOINT_URL_SQS`, `AWS_ENDPOINT_URL` or the shared config file's
 `endpoint_url`), else the region's, which is `https://`. When that endpoint is
 `https://` and neither the store nor `tls.root_ca` holds a certificate the
 client can use, as on a container image without a CA package, connecting fails
-at `tls.root_ca` with an error that names the fixes. With an `http://`
+at the store's `tls.root_ca` with an error that names the fixes. With an `http://`
 endpoint the feed connects without one, and a call over TLS, such as a
 credential call, then fails the handshake.
 

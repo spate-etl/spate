@@ -1,14 +1,20 @@
 //! Amazon SQS work-feed backend for Spate.
 //!
 //! [`SqsFeed`] is a [`Feed`](spate_core::feed::Feed) over one SQS standard
-//! queue. A pipeline names it in its `feed:` section. `main()` decodes that
-//! section into an [`SqsFeedConfig`], builds the feed from it with
-//! [`SqsFeed::connect`], and passes it to
+//! queue. A pipeline names it in its `feed:` section, beside the `sqs` store
+//! the feed connects through, which [`SqsStoreConfig`] reads. `main()` builds
+//! the feed from that section and its store with [`SqsFeed::from_section`],
+//! and passes it to
 //! [`Pipeline::with_feed`](spate_core::pipeline::Pipeline::with_feed). Code that builds
-//! its pipeline without a file starts from [`SqsFeedConfig::new`]:
+//! its pipeline without a file passes an [`SqsFeedConfig::new`] and an
+//! [`SqsStoreConfig::new`] to [`SqsFeed::connect`]:
 //!
 //! ```yaml
+//! stores:
+//!   work-queue:
+//!     sqs: {}
 //! feed:
+//!   store: work-queue
 //!   sqs:
 //!     queue_url: "https://sqs.eu-west-2.amazonaws.com/111122223333/jobs"
 //!     visibility: 60s
@@ -17,13 +23,13 @@
 //! ```no_run
 //! use spate_core::pipeline::Pipeline;
 //! use spate_core::config::PipelineConfig;
-//! use spate_sqs::{SqsFeed, SqsFeedConfig};
+//! use spate_sqs::SqsFeed;
 //! use std::sync::Arc;
 //!
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! let pipeline = Pipeline::from_config(PipelineConfig::from_path("pipeline.yaml".as_ref())?)?;
 //! let section = pipeline.config().feed.clone().expect("the file names a feed");
-//! let feed = SqsFeed::connect(SqsFeedConfig::from_section(&section)?, &pipeline.io_handle())?;
+//! let feed = SqsFeed::from_section(&section, &pipeline.io_handle())?;
 //! let pipeline = pipeline.with_feed(Arc::new(feed));
 //! # Ok(()) }
 //! ```
@@ -69,8 +75,10 @@ mod queue;
 #[cfg(test)]
 mod scripted;
 mod startup;
+mod store;
 #[cfg(test)]
 mod test_stub;
 
 pub use config::SqsFeedConfig;
 pub use feed::SqsFeed;
+pub use store::SqsStoreConfig;

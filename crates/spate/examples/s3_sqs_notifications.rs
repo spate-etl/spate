@@ -63,7 +63,7 @@ use spate::feed::{Feed, Unit};
 use spate::json::JsonFormat;
 use spate::prelude::*;
 use spate::s3::S3Source;
-use spate::sqs::{SqsFeed, SqsFeedConfig};
+use spate::sqs::SqsFeed;
 use spate_test::{TestDeserializer, TestEncoder, capture_sink, decode_rows};
 use std::sync::Arc;
 
@@ -76,6 +76,7 @@ const PREFIX: &str = "events";
 const FEED: &str = r#"
 # ANCHOR: feed
 feed:
+  store: work-queue
   sqs:
     queue_url: "${SQS_QUEUE_URL}"
     visibility: 60s
@@ -93,6 +94,8 @@ checkpoint: {{ interval: 200ms }}
 stores:
   data:
     s3: {{}}
+  work-queue:
+    sqs: {{}}
 source:
   s3:
     url: "s3://${{S3_BUCKET}}/{PREFIX}/"
@@ -148,10 +151,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .clone()
         .ok_or("the file names no feed")?;
     let feed = match section.backend().component_type() {
-        "sqs" => Arc::new(SqsFeed::connect(
-            SqsFeedConfig::from_section(&section)?,
-            &pipeline.io_handle(),
-        )?),
+        "sqs" => Arc::new(SqsFeed::from_section(&section, &pipeline.io_handle())?),
         other => return Err(format!("this binary builds the `sqs` feed, not `{other}`").into()),
     };
     let pipeline = pipeline.with_feed(Arc::clone(&feed) as Arc<dyn Feed>);

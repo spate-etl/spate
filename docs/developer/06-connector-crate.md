@@ -77,7 +77,7 @@ Name the type a component is built from `*Config`, and a block nested inside a Y
 
 Export from the crate root every public type the connector declares that a user of a role names: the role type, its config, every nested config type, and any type a constructor returns.
 A type the connector takes from another Spate crate keeps that crate's path, and the connector does not re-export it.
-The spate-sqs crate exports `SqsFeed` and `SqsFeedConfig` from its root.
+The spate-sqs crate exports `SqsFeed`, `SqsFeedConfig` and `SqsStoreConfig` from its root.
 
 A crate with one connector per backend, each behind a feature named for the backend, exports each backend's types from a public module of the same name, and its root names no backend.
 The types every backend shares are exported from the crate root, once.
@@ -119,7 +119,8 @@ Its two constructors return a builder, and the builder's `connect` does the I/O 
 
 A feed backend builds from the pipeline's `feed:` section, so it has no `from_component_config`.
 Its config's `from_section` decodes the section and refuses the keys beside the body that the backend cannot honor.
-The feed's `connect` takes the config and the I/O runtime's handle, calls `validate` and does the I/O, as `SqsFeed::connect` does.
+The feed's `connect` takes the config, its store and the I/O runtime's handle, calls `validate` on both and does the I/O, as `SqsFeed::connect` does.
+Its `from_section` reads the section and the store the section names, and connects through them, as `SqsFeed::from_section` does.
 A feed with no config and no I/O builds through `from_section` on the feed itself, as `MemoryFeed` does.
 
 **Why:** an application that builds a pipeline in code and one that reads YAML reach the same type and the same checks.
@@ -322,11 +323,11 @@ Under `snake_case` it would read `row_binary`, so give that variant an explicit 
 Name a map of client settings passed through unread for the system whose documentation defines its keys: `rdkafka` for librdkafka properties, `object_store` for object_store options, `settings` for ClickHouse query settings.
 
 A client with a passthrough map takes `region` and `endpoint` through it, as the `s3` store takes them through `object_store`.
-A client with no passthrough map takes them as typed keys named `region` and `endpoint`, as the SQS feed does.
+A client with no passthrough map takes them as typed keys named `region` and `endpoint`, as the `sqs` store does.
 
 **Why:** the key name then tells a user where to look up what goes in the map.
 
-**Follow:** [`crates/spate-kafka/src/config.rs`](repo:crates/spate-kafka/src/config.rs), and [`crates/spate-sqs/src/config.rs`](repo:crates/spate-sqs/src/config.rs) for typed `region` and `endpoint`.
+**Follow:** [`crates/spate-kafka/src/config.rs`](repo:crates/spate-kafka/src/config.rs), and [`crates/spate-sqs/src/store.rs`](repo:crates/spate-sqs/src/store.rs) for typed `region` and `endpoint`.
 
 **Checked by:** review.
 
@@ -347,7 +348,7 @@ When the connector also has a passthrough map, refuse a passthrough key that set
 
 **Why:** a user then sets a private root certificate the same way in every connector, documented once.
 
-**Follow:** [`crates/spate-sqs/src/config.rs`](repo:crates/spate-sqs/src/config.rs).
+**Follow:** [`crates/spate-sqs/src/store.rs`](repo:crates/spate-sqs/src/store.rs).
 
 **Checked by:** review.
 

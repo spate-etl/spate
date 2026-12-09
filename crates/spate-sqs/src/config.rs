@@ -5,12 +5,12 @@ use serde::Deserialize;
 use spate_core::config::{
     ConfigError, DurationBounds, FeedSection, SectionPath, UrlRule, check_duration, redact,
 };
-use spate_core::tls::{TlsSection, is_https};
 use std::fmt;
 use std::time::Duration;
 use url::Url;
 
-/// The key that names this backend in a `feed:` section.
+/// The key that names this backend in a `feed:` section and the store kind
+/// it reads.
 pub(crate) const COMPONENT_TYPE: &str = "sqs";
 
 /// The component a startup error names, as in "the SQS feed cannot start".
@@ -36,9 +36,10 @@ fn default_visibility() -> Duration {
     Duration::from_secs(60)
 }
 
-/// The rule `queue_url` and `endpoint` meet. The SDK signs each request with
-/// credentials from its provider chain, so a URL's userinfo is never sent.
-const URL: UrlRule<'static> =
+/// The rule `queue_url` and a store's `endpoint` meet. The SDK signs each
+/// request with credentials from its provider chain, so a URL's userinfo is
+/// never sent.
+pub(crate) const URL: UrlRule<'static> =
     UrlRule::new("credentials come from the AWS SDK's default provider chain")
         .schemes(&["http", "https"]);
 
@@ -53,8 +54,10 @@ pub(crate) fn queue_url(queue_url: &str) -> Result<Url, ConfigError> {
         .map_err(|e| SectionPath::feed(COMPONENT_TYPE).invalid("queue_url", e.to_string()))
 }
 
-/// The keys under `feed: { sqs: … }`: the configuration
-/// [`SqsFeed::connect`](crate::SqsFeed::connect) builds the feed from.
+/// The keys under `feed: { sqs: … }`: the queue
+/// [`SqsFeed::connect`](crate::SqsFeed::connect) reads and how long it holds a
+/// unit. The connection is the [`SqsStoreConfig`](crate::SqsStoreConfig) the
+/// section names with `store:`.
 ///
 /// Build one in code with [`new`](Self::new), or from a pipeline's `feed:`
 /// section with [`from_section`](Self::from_section).
@@ -80,35 +83,19 @@ pub struct SqsFeedConfig {
     /// renewal, in whole seconds from 3 s to 12 h. Defaults to 60 s.
     #[serde(default = "default_visibility", with = "humantime_serde")]
     pub visibility: Duration,
-    /// The AWS region. Unset: the queue URL's host, then the AWS region
-    /// chain.
-    #[serde(default)]
-    pub region: Option<String>,
-    /// An endpoint in place of the region's, such as a local emulator.
-    #[serde(default)]
-    pub endpoint: Option<String>,
-    /// Trust settings: `tls.root_ca`, which requires an `https://` endpoint.
-    #[serde(default)]
-    pub tls: TlsSection,
 }
 
-// A hand-written `Debug`, so the URLs print through `redact::url`. The
+// A hand-written `Debug`, so the URL prints through `redact::url`. The
 // destructure lists every field so a new one cannot reach `Debug` unplaced.
 impl fmt::Debug for SqsFeedConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let SqsFeedConfig {
             queue_url,
             visibility,
-            region,
-            endpoint,
-            tls,
         } = self;
         f.debug_struct("SqsFeedConfig")
             .field("queue_url", &redact::url(queue_url))
             .field("visibility", visibility)
-            .field("region", region)
-            .field("endpoint", &endpoint.as_deref().map(redact::url))
-            .field("tls", tls)
             .finish()
     }
 }
@@ -147,9 +134,6 @@ impl SqsFeedConfig {
         SqsFeedConfig {
             queue_url: queue_url.into(),
             visibility: default_visibility(),
-            region: None,
-            endpoint: None,
-            tls: TlsSection::default(),
         }
     }
 
@@ -176,9 +160,8 @@ impl SqsFeedConfig {
     ///
     /// [`ConfigError::Component`], starting at `feed.sqs`, for a
     /// `visibility` outside 3 s to 12 h or not in whole seconds, a
-    /// `queue_url` or `endpoint` that is not an `http` or `https` URL or
-    /// carries userinfo, a `queue_url` that names a FIFO queue, and a
-    /// `tls.root_ca` with an `endpoint` that is not `https://`.
+    /// `queue_url` that is not an `http` or `https` URL or carries userinfo,
+    /// and a `queue_url` that names a FIFO queue.
     pub fn validate(&self) -> Result<(), ConfigError> {
         let at = SectionPath::feed(COMPONENT_TYPE);
         check_duration(self.visibility, VISIBILITY)
@@ -190,20 +173,7 @@ impl SqsFeedConfig {
                 "names a FIFO queue; the SQS feed reads standard queues only",
             ));
         }
-        if let Some(endpoint) = &self.endpoint {
-            URL.check(endpoint)
-                .map_err(|e| at.invalid("endpoint", e.to_string()))?;
-        }
-        if self.tls.root_ca.is_some() && !self.uses_https() {
-            return Err(at.invalid("tls.root_ca", "is set, but `endpoint` is not https://"));
-        }
         Ok(())
-    }
-
-    /// Whether `tls.root_ca` can apply: the region's endpoint is `https://`,
-    /// and an `endpoint` in its place sets its own scheme.
-    pub(crate) fn uses_https(&self) -> bool {
-        self.endpoint.as_deref().is_none_or(is_https)
     }
 
     /// How often held units are renewed: a third of the visibility period.
@@ -258,16 +228,12 @@ pub(crate) mod tests {
             parse("sqs: { queue_url: \"https://sqs.eu-west-2.amazonaws.com/1/jobs\" }").unwrap();
         assert_eq!(config.visibility, Duration::from_secs(60));
         assert_eq!(config.renewal_period(), Duration::from_secs(20));
-        assert_eq!(config.region, None);
         assert_eq!(config.region_from_url().await.as_deref(), Some("eu-west-2"));
 
-        let config = parse(
-            "sqs: { queue_url: \"http://127.0.0.1:9324/000000000000/q\", visibility: 6s, \
-             region: us-east-1, endpoint: \"http://127.0.0.1:9324\" }",
-        )
-        .unwrap();
+        let config =
+            parse("sqs: { queue_url: \"http://127.0.0.1:9324/000000000000/q\", visibility: 6s }")
+                .unwrap();
         assert_eq!(config.visibility, Duration::from_secs(6));
-        assert_eq!(config.region.as_deref(), Some("us-east-1"));
         assert_eq!(config.region_from_url().await, None);
     }
 
@@ -490,56 +456,27 @@ pub(crate) mod tests {
                 at("queue_url"),
                 "feed.sqs.queue_url: names a FIFO queue; the SQS feed reads standard queues only",
             ),
-            (
-                "sqs: { queue_url: \"https://sqs.eu-west-2.amazonaws.com/1/q\", endpoint: \"not a url\" }",
-                at("endpoint"),
-                "feed.sqs.endpoint: is not a URL: relative URL without a base",
-            ),
-            (
-                "sqs: { queue_url: \"https://sqs.eu-west-2.amazonaws.com/1/q\", endpoint: \"ftp://localhost:9324\" }",
-                at("endpoint"),
-                "feed.sqs.endpoint: must be a URL with scheme http or https; found ftp",
-            ),
-            (
-                "sqs: { queue_url: \"https://sqs.eu-west-2.amazonaws.com/1/q\", endpoint: \"https://u:hunter2@localhost:9324\" }",
-                at("endpoint"),
-                "feed.sqs.endpoint: carries userinfo; credentials come from the AWS SDK's \
-                 default provider chain",
-            ),
-            (
-                "sqs: { queue_url: \"http://127.0.0.1:9324/000000000000/q\", endpoint: \"http://127.0.0.1:9324\", tls: { root_ca: /etc/ca.pem } }",
-                at("tls.root_ca"),
-                "feed.sqs.tls.root_ca: is set, but `endpoint` is not https://",
-            ),
         ];
         for (yaml, context, text) in cases {
             assert_eq!(refusal(parse(yaml)), (context, text.to_owned()), "{yaml}");
         }
     }
 
-    /// `tls.root_ca` loads with the region's endpoint and with an `https://`
-    /// one, which are the endpoints the feed calls over TLS.
+    /// Pins that the connection keys, which the `sqs` store holds, are
+    /// refused in the feed's body.
     #[test]
-    fn root_ca_loads_with_an_https_endpoint() {
-        let queue = "queue_url: \"https://sqs.eu-west-2.amazonaws.com/1/q\"";
-        for (endpoint, https) in [
-            ("", true),
-            (", endpoint: \"https://sqs.internal:9324\"", true),
-            (", endpoint: \"http://127.0.0.1:9324\"", false),
+    fn the_connection_keys_are_not_read_from_the_body() {
+        for (key, value) in [
+            ("region", "eu-west-2"),
+            ("endpoint", "\"http://127.0.0.1:9324\""),
+            ("tls", "{ root_ca: /etc/ca.pem }"),
         ] {
-            let plain = parse(&format!("sqs: {{ {queue}{endpoint} }}")).unwrap();
-            assert_eq!(plain.uses_https(), https, "{endpoint}");
-            assert_eq!(plain.tls.root_ca, None);
-            if https {
-                let config = parse(&format!(
-                    "sqs: {{ {queue}{endpoint}, tls: {{ root_ca: /etc/ca.pem }} }}"
-                ))
-                .unwrap();
-                assert_eq!(
-                    config.tls.root_ca.as_deref(),
-                    Some(std::path::Path::new("/etc/ca.pem"))
-                );
-            }
+            let yaml = format!(
+                "sqs: {{ queue_url: \"https://sqs.eu-west-2.amazonaws.com/1/q\", {key}: {value} }}"
+            );
+            let (context, text) = refusal(parse(&yaml));
+            assert_eq!(context, format!("feed.sqs.{key}"), "{key}");
+            assert!(text.contains(&format!("unknown field `{key}`")), "{text}");
         }
     }
 
@@ -559,9 +496,6 @@ pub(crate) mod tests {
         let fifo = SqsFeedConfig::new("https://sqs.eu-west-2.amazonaws.com/1/q.fifo");
         let mut short = SqsFeedConfig::new("https://sqs.eu-west-2.amazonaws.com/1/q");
         short.visibility = Duration::from_secs(2);
-        let mut plain_ca = SqsFeedConfig::new("http://127.0.0.1:9324/000000000000/q");
-        plain_ca.endpoint = Some("http://127.0.0.1:9324".to_owned());
-        plain_ca.tls.root_ca = Some("/etc/ca.pem".into());
         let cases = [
             (
                 fifo,
@@ -570,10 +504,6 @@ pub(crate) mod tests {
             (
                 short,
                 "sqs: { queue_url: \"https://sqs.eu-west-2.amazonaws.com/1/q\", visibility: 2s }",
-            ),
-            (
-                plain_ca,
-                "sqs: { queue_url: \"http://127.0.0.1:9324/000000000000/q\", endpoint: \"http://127.0.0.1:9324\", tls: { root_ca: /etc/ca.pem } }",
             ),
         ];
         for (config, yaml) in cases {
@@ -585,14 +515,12 @@ pub(crate) mod tests {
         }
     }
 
-    /// Pins that `Debug` prints both URLs without their query.
+    /// Pins that `Debug` prints the queue URL without its query.
     #[test]
-    fn debug_redacts_the_urls() {
-        let config = parse(
-            "sqs: { queue_url: \"https://sqs.eu-west-2.amazonaws.com/1/q?token=hunter2\", \
-             endpoint: \"http://127.0.0.1:9324/?token=hunter2\" }",
-        )
-        .unwrap();
+    fn debug_redacts_the_queue_url() {
+        let config =
+            parse("sqs: { queue_url: \"https://sqs.eu-west-2.amazonaws.com/1/q?token=hunter2\" }")
+                .unwrap();
         let debug = format!("{config:?}");
         assert!(!debug.contains("hunter2"), "{debug}");
         assert!(

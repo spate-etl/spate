@@ -31,10 +31,11 @@ use crate::queue::{
     VisibilityEntry,
 };
 use crate::startup::{self, COUNT_ATTRIBUTES, QueueAttributes, counts};
+use crate::store::SqsStoreConfig;
 use spate_core::backoff::{Backoff, DEFAULT_JITTER};
 use spate_core::clock::tokio::{Clock, SharedClock, SystemClock, before};
 use spate_core::clock::{SyncClock, deadline_after};
-use spate_core::config::{ConfigError, FeedSection, redact};
+use spate_core::config::{ConfigError, FeedSection, SectionPath, redact};
 use spate_core::error::ErrorClass;
 use spate_core::error::{ConnectError, REPLY_TEXT_MAX_CHARS, cut_to};
 use spate_core::feed::{
@@ -478,8 +479,8 @@ impl std::fmt::Debug for SqsFeed {
 }
 
 impl SqsFeed {
-    /// Check `config`, connect the feed it names, and start its tasks on
-    /// `io`, the pipeline's I/O runtime.
+    /// Check `config` and `store`, connect the feed `config` names through
+    /// `store`, and start its tasks on `io`, the pipeline's I/O runtime.
     ///
     /// Credentials come from the AWS provider chain. Connecting reads the
     /// queue's attributes and its dead-letter queue's once, so a missing
@@ -493,9 +494,12 @@ impl SqsFeed {
     ///
     /// [`ConnectErrorKind::Config`](spate_core::error::ConnectErrorKind::Config) for a config
     /// [`SqsFeedConfig::validate`] refuses, a `queue_url` ending in `.fifo`
-    /// among them, for a `tls.root_ca` that cannot be used, and for an
-    /// `https://` endpoint when neither the system trust store nor
-    /// `tls.root_ca` holds a usable certificate.
+    /// among them, for a store [`SqsStoreConfig::validate`] refuses, for no
+    /// region in the store, the queue URL's host or the AWS region chain,
+    /// for a `tls.root_ca` that cannot be used, and for an `https://`
+    /// endpoint when neither the system trust store nor `tls.root_ca` holds a
+    /// usable certificate. The store's errors name its keys under `sqs`, such
+    /// as `sqs.region`.
     /// [`ConnectErrorKind::Refused`](spate_core::error::ConnectErrorKind::Refused) when SQS refuses the credentials, the queue or a
     /// request no retry can fix, and for a queue the feed cannot dead-letter from: one whose ARN names
     /// a FIFO queue, one with no redrive policy or one the feed cannot read,
@@ -515,32 +519,74 @@ impl SqsFeed {
     ///
     /// # Examples
     ///
-    /// From the pipeline's `feed:` section:
-    ///
-    /// ```no_run
-    /// use spate_core::config::FeedSection;
-    /// use spate_sqs::{SqsFeed, SqsFeedConfig};
-    ///
-    /// # fn run(section: &FeedSection, io: &tokio::runtime::Handle) -> Result<(), Box<dyn std::error::Error>> {
-    /// let feed = SqsFeed::connect(SqsFeedConfig::from_section(section)?, io)?;
-    /// # Ok(()) }
-    /// ```
-    ///
     /// From a config built in code:
     ///
     /// ```no_run
-    /// use spate_sqs::{SqsFeed, SqsFeedConfig};
+    /// use spate_sqs::{SqsFeed, SqsFeedConfig, SqsStoreConfig};
     ///
     /// # fn run(io: &tokio::runtime::Handle) -> Result<(), Box<dyn std::error::Error>> {
     /// let config = SqsFeedConfig::new("https://sqs.eu-west-1.amazonaws.com/123456789012/units");
-    /// let feed = SqsFeed::connect(config, io)?;
+    /// let feed = SqsFeed::connect(config, SqsStoreConfig::new(), io)?;
     /// # Ok(()) }
     /// ```
     pub fn connect(
         config: SqsFeedConfig,
+        store: SqsStoreConfig,
         io: &tokio::runtime::Handle,
     ) -> Result<SqsFeed, ConnectError> {
-        Self::connect_with(config, io, None, SyncClock::system())
+        store.validate()?;
+        Self::connect_with(
+            config,
+            &store,
+            &SectionPath::unplaced(COMPONENT_TYPE),
+            io,
+            None,
+            SyncClock::system(),
+        )
+    }
+
+    /// [`connect`](Self::connect) over the pipeline's `feed:` section and
+    /// the `sqs` store it names with `store:` beside `sqs:`.
+    ///
+    /// # Errors
+    ///
+    /// As [`SqsFeedConfig::from_section`] and
+    /// [`SqsStoreConfig::from_component_config`], with the store's errors at
+    /// its position, such as `stores.work-queue.sqs.region`, and otherwise as
+    /// [`connect`](Self::connect). [`ConnectErrorKind::Config`](spate_core::error::ConnectErrorKind::Config)
+    /// at `feed.store` when the section names no store, or names one that is
+    /// not an `sqs` store or has not been attached, as
+    /// [`ComponentConfig::store_of`](spate_core::config::ComponentConfig::store_of)
+    /// gives them.
+    ///
+    /// # Panics
+    ///
+    /// As [`connect`](Self::connect).
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use spate_core::config::FeedSection;
+    /// use spate_sqs::SqsFeed;
+    ///
+    /// # fn run(section: &FeedSection, io: &tokio::runtime::Handle) -> Result<(), Box<dyn std::error::Error>> {
+    /// let feed = SqsFeed::from_section(section, io)?;
+    /// # Ok(()) }
+    /// ```
+    pub fn from_section(
+        section: &FeedSection,
+        io: &tokio::runtime::Handle,
+    ) -> Result<SqsFeed, ConnectError> {
+        let config = SqsFeedConfig::from_section(section)?;
+        let store = section.backend().store_of(COMPONENT_TYPE)?;
+        Self::connect_with(
+            config,
+            &SqsStoreConfig::from_component_config(store)?,
+            &store.path(),
+            io,
+            None,
+            SyncClock::system(),
+        )
     }
 
     /// [`connect`](Self::connect) with a static access key in place of the
@@ -553,10 +599,12 @@ impl SqsFeed {
     #[doc(hidden)]
     pub fn connect_with_static_credentials(
         config: SqsFeedConfig,
+        store: SqsStoreConfig,
         io: &tokio::runtime::Handle,
         access_key_id: &str,
         secret_access_key: &str,
     ) -> Result<SqsFeed, ConnectError> {
+        store.validate()?;
         let credentials = aws_sdk_sqs::config::Credentials::new(
             access_key_id,
             secret_access_key,
@@ -566,6 +614,8 @@ impl SqsFeed {
         );
         Self::connect_with(
             config,
+            &store,
+            &SectionPath::unplaced(COMPONENT_TYPE),
             io,
             Some(aws_sdk_sqs::config::SharedCredentialsProvider::new(
                 credentials,
@@ -574,10 +624,13 @@ impl SqsFeed {
         )
     }
 
-    /// [`connect`](Self::connect) with `credentials` in place of the provider
-    /// chain when given, and the connect bound timed on `clock`.
+    /// [`connect`](Self::connect) through a checked `store` whose errors name
+    /// its keys under `at`, with `credentials` in place of the provider chain
+    /// when given, and the connect bound timed on `clock`.
     fn connect_with(
         config: SqsFeedConfig,
+        store: &SqsStoreConfig,
+        at: &SectionPath,
         io: &tokio::runtime::Handle,
         credentials: Option<aws_sdk_sqs::config::SharedCredentialsProvider>,
         clock: SyncClock,
@@ -585,7 +638,7 @@ impl SqsFeed {
         config.validate()?;
         let step = Mutex::new("starting");
         let connect = async {
-            let queue = client::sdk_queue(&config, credentials, &step).await?;
+            let queue = client::sdk_queue(&config, store, at, credentials, &step).await?;
             let checked = startup::check(&queue, &config.queue_url, &step).await?;
             Ok::<_, ConnectError>((queue, checked))
         };

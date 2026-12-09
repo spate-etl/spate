@@ -11,7 +11,7 @@ unit again when its reader stops before acknowledging it. The
 
 | Feed | `feed:` key | Feature on `spate` | Summary |
 |---|---|---|---|
-| [Amazon SQS](sqs/README.mdx) | `sqs` | `sqs` | A standard queue shared by every worker. Built in code from an `SqsFeedConfig`, made from the section or field by field, and passed to `Pipeline::with_feed`. |
+| [Amazon SQS](sqs/README.mdx) | `sqs` | `sqs` | A standard queue shared by every worker, reached through an `sqs` store. Built in code from the section and its store with `SqsFeed::from_section`, or from an `SqsFeedConfig` and an `SqsStoreConfig` made field by field, and passed to `Pipeline::with_feed`. |
 | [Kafka](kafka/README.mdx) | `kafka` | `kafka` | A work topic one consumer group reads, with attempt, retry and dead-letter topics. Built in code from a `KafkaFeedConfig`, made from the section or field by field, and passed to `Pipeline::with_feed`. |
 | In-process | `memory` | none | A feed inside one process, never shared between processes. The runtime builds it from `feed: { memory: {} }`, and a source that lists its own input publishes to it; code that publishes to it builds a `MemoryFeed` and passes it to `Pipeline::with_feed`, and that run ends only at a shutdown. Code that fills a `MemoryFeed` before the run and publishes nothing afterwards passes it to `Pipeline::with_seeded_feed`, and a source can then end the run once the feed is read; its page says so. Its body takes no keys. |
 

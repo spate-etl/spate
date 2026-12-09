@@ -229,7 +229,9 @@ the certificates they name replace the system store. The system store or the
 `clickhouse` store's `tls.root_ca` must hold the CA of every replica. If neither
 holds a certificate the client can use, as on a container image without a CA
 package, the sink fails at startup with an error at the store's `tls.root_ca`
-that names the fixes. The sink has no built-in
+that names the fixes. When the only `https://` URL is the sink's
+`distributed_check.endpoint`, the error is at that key instead, because the
+store refuses `tls.root_ca` with no `https://` replica. The sink has no built-in
 root bundle to fall back to.
 
 For a private CA, set the store's `tls.root_ca` to a PEM file. Its certificates

@@ -182,9 +182,9 @@ pub struct ClickHouseWriter {
     end_timeout: Option<Duration>,
 }
 
-// Hand-written: a `settings` value can be a credential, such as a `password`
-// parameter or a schema registry URL with userinfo. The destructure lists
-// every field so a new one cannot reach `Debug` unredacted.
+// Hand-written: a `settings` value can be a credential, such as a
+// `format_avro_schema_registry_url` with userinfo. The destructure lists every
+// field so a new one cannot reach `Debug` unredacted.
 impl fmt::Debug for ClickHouseWriter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let ClickHouseWriter {

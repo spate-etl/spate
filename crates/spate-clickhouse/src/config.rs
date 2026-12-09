@@ -27,7 +27,7 @@ use spate_core::error::ConnectError;
 use spate_core::sink::{
     FrameCodecFactory, SinkBundle, SinkParts, SinkPoolConfig, SinkProbeFn, endpoint_probe,
 };
-use spate_core::tls::SystemRoots;
+use spate_core::tls::{SystemRoots, TrustError};
 use std::collections::BTreeMap;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -438,7 +438,7 @@ impl ClickHouseShardSection {
 }
 
 /// The opt-in `distributed_check:` block, a startup guard verifying that
-/// the sink config, the cluster topology, and the `Distributed` table's
+/// the store's shards, the cluster topology, and the `Distributed` table's
 /// DDL agree. [`ClickHouseSinkBuilder::connect`] runs it after the schema and
 /// settings checks.
 ///
@@ -930,8 +930,20 @@ fn build_with(
 ) -> Result<ClickHouseSinkBuilder, ConfigError> {
     cfg.validate_at(at)?;
     let schemes = Schemes::of(store, &cfg);
-    let roots = crate::http::root_store(&store.tls, schemes.https, system_roots)
-        .map_err(|why| store_at.invalid("tls.root_ca", why.to_string()))?;
+    let roots =
+        crate::http::root_store(&store.tls, schemes.https, system_roots).map_err(|why| {
+            match why {
+                // The store refuses `tls.root_ca` when no replica is https://,
+                // so the system trust store is the only fix left.
+                TrustError::NoRoots { .. } if !schemes.https_replica => at.invalid(
+                    "distributed_check.endpoint",
+                    "is https://, and no replica is, so only the system trust store \
+                     can verify it, and it holds no usable certificate; install a CA \
+                     bundle or point SSL_CERT_FILE at one",
+                ),
+                why => store_at.invalid("tls.root_ca", why.to_string()),
+            }
+        })?;
     warn_cleartext_credentials(store, &schemes, store_at);
     let tls = crate::http::client_config(roots);
     let database = cfg.database.as_deref();
@@ -1043,6 +1055,8 @@ pub(crate) const ENDPOINT: UrlRule<'static> =
 struct Schemes {
     /// Any replica or `distributed_check.endpoint` is `https://`.
     https: bool,
+    /// Any replica is `https://`.
+    https_replica: bool,
     /// Any replica is `http://`.
     http_replica: bool,
     /// `distributed_check.endpoint` is `http://`.
@@ -1065,7 +1079,10 @@ impl Schemes {
                 continue;
             };
             match url.scheme() {
-                "https" => schemes.https = true,
+                "https" => {
+                    schemes.https = true;
+                    schemes.https_replica |= is_replica;
+                }
                 "http" if is_replica => schemes.http_replica = true,
                 "http" => schemes.http_check = true,
                 _ => {}
@@ -2182,6 +2199,28 @@ settings: { insert_quorum: "auto" }
             err,
             "clickhouse.tls.root_ca: the system trust store has no certificates; install \
              a CA bundle, point SSL_CERT_FILE at one, or set this key to the issuing CA"
+        );
+    }
+
+    /// With only the `distributed_check.endpoint` on `https://`, the store
+    /// refuses `tls.root_ca`, so an empty system trust store fails at the
+    /// endpoint and names the system store's fixes alone.
+    #[test]
+    fn an_https_check_endpoint_with_no_trust_root_fails_at_the_endpoint() {
+        let cfg: ClickHouseSinkConfig = serde_yaml::from_str(
+            "table: t\n\
+             distributed_check: {cluster: c, table: d, sharding_key: id, \
+             endpoint: \"https://front\"}\n",
+        )
+        .unwrap();
+        let err = refusal(build(cfg, &store(&["http://a"]), || {
+            SystemRoots::from_certs(Vec::new())
+        }));
+        assert_eq!(
+            err,
+            "sink.clickhouse.distributed_check.endpoint: is https://, and no replica is, so \
+             only the system trust store can verify it, and it holds no usable certificate; \
+             install a CA bundle or point SSL_CERT_FILE at one"
         );
     }
 

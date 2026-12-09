@@ -7,7 +7,7 @@
 //! under `optimize_skip_unused_shards=1` it silently returns wrong results.
 //!
 //! What is verified: shard count, weights, the sharding expression, and
-//! the DDL's cluster argument. What is documented-only: that config shard
+//! the DDL's cluster argument. What is documented-only: that store shard
 //! `i` IS the cluster's `shard_num = i + 1`. HTTP replica URLs
 //! are not reliably mappable onto the cluster's native `host:port`
 //! entries (proxies, DNS aliases, the 8123/9000 port split), so ordering
@@ -180,7 +180,7 @@ impl DistributedCheck {
         for (i, (&configured, &live)) in self.weights.iter().zip(shard_weights.iter()).enumerate() {
             if configured != live {
                 return Err(self.mismatch(format!(
-                    "config shard {i} has weight {configured} but cluster shard_num {} \
+                    "store shard {i} has weight {configured} but cluster shard_num {} \
                      has weight {live}",
                     i + 1
                 )));
@@ -205,9 +205,9 @@ impl DistributedCheck {
                         host,
                         config_shard = i,
                         cluster_shard_nums = ?elsewhere,
-                        "sink.clickhouse.distributed_check: config shard {i} replica host \
-                         appears under a different cluster shard_num — the shards: list \
-                         may not be in remote_servers order",
+                        "sink.clickhouse.distributed_check: store shard {i} replica host \
+                         appears under a different cluster shard_num — the store's shards: \
+                         list may not be in remote_servers order",
                     );
                 }
             }

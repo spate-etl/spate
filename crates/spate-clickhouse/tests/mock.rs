@@ -1079,7 +1079,7 @@ async fn weight_mismatch_names_the_offending_shard() {
     assert_eq!(err.kind(), ConnectErrorKind::Refused, "{err}");
     let msg = err.to_string();
     assert!(
-        msg.contains("config shard 1 has weight 10") && msg.contains("shard_num 2"),
+        msg.contains("store shard 1 has weight 10") && msg.contains("shard_num 2"),
         "names the offending shard in both numberings: {msg}"
     );
 }

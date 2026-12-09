@@ -62,6 +62,7 @@ mod write;
 pub(crate) use config::{FeedRole, KafkaFeedConfig, Trusted};
 pub use publisher::KafkaFeedPublisher;
 
+use crate::KafkaStoreConfig;
 use crate::client::COMPONENT_TYPE;
 use crate::context::SourceHooks;
 use crate::metrics::{KafkaConsumerStatsMetrics, StatsGrowth, StatsTranslator};
@@ -696,8 +697,8 @@ impl std::fmt::Debug for KafkaFeed {
 }
 
 impl KafkaFeed {
-    /// Check `config`, build the feed it names, check its topics, and start
-    /// its threads.
+    /// Check `config` and `store`, build the feed they name, check its
+    /// topics, and start its threads.
     ///
     /// Connecting reads the metadata and configuration of the work, retry,
     /// dead-letter and attempt topics, on the runtime `io`, before any of the
@@ -705,14 +706,17 @@ impl KafkaFeed {
     /// retry or dead-letter topic, an attempt topic that is not compacted
     /// only, or a work topic not stamped with `LogAppendTime`, fails here. The
     /// checks take at most 30 seconds. The feed itself runs on threads of its
-    /// own. With `tls.root_ca` set, connecting first reads the system trust
-    /// store and the file, on the calling thread.
+    /// own. With the store's `tls.root_ca` set, connecting first reads the
+    /// system trust store and the file, on the calling thread.
     ///
     /// # Errors
     ///
     /// [`ConnectErrorKind::Config`](spate_core::error::ConnectErrorKind::Config) for a config
-    /// [`KafkaFeedConfig::validate`] refuses, and for a `tls.root_ca` that
-    /// cannot be read or holds no certificate.
+    /// [`KafkaFeedConfig::validate`] refuses, a store
+    /// [`KafkaStoreConfig::validate`] refuses (at `kafka`), a property of the
+    /// store's `rdkafka` that a feed client owns, a property both `rdkafka`
+    /// maps set, and a `tls.root_ca` that cannot be read or holds no
+    /// certificate.
     /// [`ConnectErrorKind::Refused`](spate_core::error::ConnectErrorKind::Refused) when librdkafka refuses the client
     /// configuration, as for a property value it does not accept; when a
     /// broker rejects the client's credential or either side rejects the
@@ -741,40 +745,75 @@ impl KafkaFeed {
     ///
     /// # Examples
     ///
-    /// From the pipeline's `feed:` section:
-    ///
     /// ```no_run
-    /// use spate_core::config::FeedSection;
-    /// use spate_kafka::{KafkaFeed, KafkaFeedConfig};
-    ///
-    /// # fn run(section: &FeedSection, io: &tokio::runtime::Handle) -> Result<(), Box<dyn std::error::Error>> {
-    /// let feed = KafkaFeed::connect(KafkaFeedConfig::from_section(section)?, io)?;
-    /// # Ok(()) }
-    /// ```
-    ///
-    /// From a config built in code:
-    ///
-    /// ```no_run
-    /// use spate_kafka::{KafkaFeed, KafkaFeedConfig};
+    /// use spate_kafka::{KafkaFeed, KafkaFeedConfig, KafkaStoreConfig};
     ///
     /// # fn run(io: &tokio::runtime::Handle) -> Result<(), Box<dyn std::error::Error>> {
     /// let config = KafkaFeedConfig::new(
-    ///     "kafka-1:9092",
     ///     "workers",
     ///     "units",
     ///     "units-retry",
     ///     "units-dead",
     ///     "units-attempts",
     /// );
-    /// let feed = KafkaFeed::connect(config, io)?;
+    /// let feed = KafkaFeed::connect(config, KafkaStoreConfig::new("kafka-1:9092"), io)?;
     /// # Ok(()) }
     /// ```
     pub fn connect(
         config: KafkaFeedConfig,
+        store: KafkaStoreConfig,
         io: &tokio::runtime::Handle,
     ) -> Result<KafkaFeed, ConnectError> {
+        store.validate()?;
         Self::connect_with(
             config,
+            store,
+            crate::store::unplaced(),
+            io,
+            startup::Scope::All,
+            startup::CONNECT_BOUND,
+            SyncClock::system(),
+        )
+    }
+
+    /// [`connect`](Self::connect) over the pipeline's `feed:` section and
+    /// the `kafka` store it names with `store:` beside `kafka:`.
+    ///
+    /// # Errors
+    ///
+    /// As [`KafkaFeedConfig::from_section`] and
+    /// [`KafkaStoreConfig::from_component_config`], with the store's errors
+    /// at its position, such as `stores.cluster.kafka`, and otherwise as
+    /// [`connect`](Self::connect). [`ConnectErrorKind::Config`](spate_core::error::ConnectErrorKind::Config)
+    /// at `feed.store` when the section names no store, or names one that is
+    /// not a `kafka` store or has not been attached, as
+    /// [`ComponentConfig::store_of`](spate_core::config::ComponentConfig::store_of)
+    /// gives them.
+    ///
+    /// # Panics
+    ///
+    /// As [`connect`](Self::connect).
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use spate_core::config::FeedSection;
+    /// use spate_kafka::KafkaFeed;
+    ///
+    /// # fn run(section: &FeedSection, io: &tokio::runtime::Handle) -> Result<(), Box<dyn std::error::Error>> {
+    /// let feed = KafkaFeed::from_section(section, io)?;
+    /// # Ok(()) }
+    /// ```
+    pub fn from_section(
+        section: &spate_core::config::FeedSection,
+        io: &tokio::runtime::Handle,
+    ) -> Result<KafkaFeed, ConnectError> {
+        let config = KafkaFeedConfig::from_section(section)?;
+        let store = section.backend().store_of(COMPONENT_TYPE)?;
+        Self::connect_with(
+            config,
+            KafkaStoreConfig::from_component_config(store)?,
+            store.path(),
             io,
             startup::Scope::All,
             startup::CONNECT_BOUND,
@@ -793,10 +832,14 @@ impl KafkaFeed {
     #[doc(hidden)]
     pub fn connect_without_config_checks(
         config: KafkaFeedConfig,
+        store: KafkaStoreConfig,
         io: &tokio::runtime::Handle,
     ) -> Result<KafkaFeed, ConnectError> {
+        store.validate()?;
         Self::connect_with(
             config,
+            store,
+            crate::store::unplaced(),
             io,
             startup::Scope::Existence,
             startup::CONNECT_BOUND,
@@ -820,11 +863,15 @@ impl KafkaFeed {
     #[doc(hidden)]
     pub fn connect_without_config_checks_on_clock(
         config: KafkaFeedConfig,
+        store: KafkaStoreConfig,
         io: &tokio::runtime::Handle,
         clock: spate_core::clock::SharedClock,
     ) -> Result<KafkaFeed, ConnectError> {
+        store.validate()?;
         Self::connect_with(
             config,
+            store,
+            crate::store::unplaced(),
             io,
             startup::Scope::Existence,
             startup::CONNECT_BOUND,
@@ -832,19 +879,20 @@ impl KafkaFeed {
         )
     }
 
+    /// The feed over `config` and `store`, the store already validated at
+    /// `store_at`.
     fn connect_with(
         config: KafkaFeedConfig,
+        store: KafkaStoreConfig,
+        store_at: spate_core::config::SectionPath,
         io: &tokio::runtime::Handle,
         scope: startup::Scope,
         bound: Duration,
         clock: SyncClock,
     ) -> Result<KafkaFeed, ConnectError> {
         config.validate()?;
-        let config = Trusted::new(config)?;
-        crate::security::warn_sasl_plaintext(
-            &config.rdkafka,
-            &spate_core::config::SectionPath::feed(COMPONENT_TYPE),
-        );
+        let config = Trusted::new(config, store, store_at, &config::FeedRole::ALL)?;
+        crate::security::warn_sasl_plaintext(&config.store().rdkafka, config.store_at());
         let checked = check_topics(&config, io, scope, bound, clock.clone())?;
         let (core, producer, driver) = parts(&config, checked.attempt_partitions, clock)?;
         let lister = attempt::lister(&config)?;

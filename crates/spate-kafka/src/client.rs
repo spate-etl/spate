@@ -2,9 +2,9 @@
 //! librdkafka configuration, the passthrough denylist derived from it, and
 //! the context every client runs under.
 //!
-//! A client's configuration is built in one order: the `rdkafka:`
-//! passthrough, then the defaults it may replace, then the properties the
-//! framework owns. An owned property wins over the same key string. Its
+//! A client's configuration is built in one order: the defaults the
+//! passthrough may replace, then the passthrough (the store's `rdkafka:`
+//! merged with the component's), then the properties the framework owns. An owned property wins over the same key string. Its
 //! aliases and `topic.`-prefixed twins are refused at load instead, because
 //! `ClientConfig` applies its keys in hash order and either spelling could
 //! land last.
@@ -27,7 +27,9 @@ use rdkafka::types::RDKafkaRespErr;
 use rdkafka::util::IntoOpaque;
 use rdkafka::{ClientConfig, Offset, TopicPartitionList};
 use spate_core::clock::{Clock as _, SystemClock};
-use spate_core::config::{Denylist, DurationBounds, ReservedKeyError, check_duration, redact};
+use spate_core::config::{
+    ConfigError, Denylist, DurationBounds, ReservedKeyError, SectionPath, check_duration, redact,
+};
 use spate_core::error::{REPLY_TEXT_MAX_CHARS, cut_to};
 use spate_core::hash::FastSet;
 use spate_core::task::spawn_thread;
@@ -105,13 +107,17 @@ const GLOBAL_TOPIC_PROPERTIES: [&str; 6] = [
     "topic.blacklist",
 ];
 
-/// librdkafka's aliases of the properties a role owns, each with the name
-/// librdkafka writes it to.
-const ALIASES: [(&str, &str); 4] = [
+/// librdkafka's aliases that a passthrough can set, outside TLS and SASL,
+/// each with the name librdkafka writes it to.
+const ALIASES: [(&str, &str); 8] = [
     ("bootstrap.servers", "metadata.broker.list"),
     ("acks", "request.required.acks"),
     ("delivery.timeout.ms", "message.timeout.ms"),
     ("compression.type", "compression.codec"),
+    ("linger.ms", "queue.buffering.max.ms"),
+    ("retries", "message.send.max.retries"),
+    ("max.in.flight", "max.in.flight.requests.per.connection"),
+    ("max.partition.fetch.bytes", "fetch.message.max.bytes"),
 ];
 
 /// The longest topic name librdkafka takes. It refuses a longer one with a NULL
@@ -235,6 +241,74 @@ impl Keys<'_> {
     }
 }
 
+/// The first key of `rdkafka` that `keys` owns, under any spelling.
+fn check_owned(
+    keys: &Keys<'_>,
+    rdkafka: &BTreeMap<String, String>,
+) -> Result<(), ReservedKeyError> {
+    Denylist::new(&keys.owned)
+        .normalized_by(|key| Cow::Borrowed(canonical(key)), "librdkafka property")
+        .check("rdkafka", rdkafka.keys())
+}
+
+/// The first key of a store's `rdkafka` that every role owns, under any
+/// spelling. `root_ca` is whether the store sets `tls.root_ca`.
+///
+/// # Errors
+///
+/// The [`ReservedKeyError`] naming that key and why the framework owns it.
+pub(crate) fn store_denied(
+    rdkafka: &BTreeMap<String, String>,
+    root_ca: bool,
+) -> Result<(), ReservedKeyError> {
+    let base = Base {
+        section: COMPONENT_TYPE,
+        brokers: "",
+        rdkafka,
+        statistics_interval: Duration::ZERO,
+        openssl_env: false,
+        root_ca,
+        ca_pem: None,
+    };
+    let mut keys = Keys {
+        config: None,
+        owned: Vec::new(),
+    };
+    base.declare_shared(&mut keys, false);
+    check_owned(&keys, rdkafka)
+}
+
+/// The store's `rdkafka` and a component's, merged into one passthrough.
+///
+/// `store_at` is the store's position and `at` the component's, such as
+/// `stores.orders.kafka` and `source.kafka`.
+///
+/// # Errors
+///
+/// [`ConfigError::Component`] at the component's key when the two maps set
+/// one librdkafka property, under any spelling.
+pub(crate) fn merge_passthrough(
+    store: &BTreeMap<String, String>,
+    store_at: &SectionPath,
+    own: &BTreeMap<String, String>,
+    at: &SectionPath,
+) -> Result<BTreeMap<String, String>, ConfigError> {
+    for key in own.keys() {
+        if let Some(theirs) = store.keys().find(|k| canonical(k) == canonical(key)) {
+            return Err(at.invalid(
+                &format!("rdkafka.\"{key}\""),
+                format!(
+                    "sets the same property as `{store_at}.rdkafka.\"{theirs}\"`; \
+                     set it in one place"
+                ),
+            ));
+        }
+    }
+    let mut merged = store.clone();
+    merged.extend(own.iter().map(|(k, v)| (k.clone(), v.clone())));
+    Ok(merged)
+}
+
 /// librdkafka's `statistics.interval.ms` range, with `0s` for off.
 const STATISTICS_INTERVAL: DurationBounds = DurationBounds::at_least(Duration::from_millis(1))
     .at_most(Duration::from_hours(24))
@@ -243,24 +317,27 @@ const STATISTICS_INTERVAL: DurationBounds = DurationBounds::at_least(Duration::f
 /// The key that selects Kafka in a `source:`, `sink:` or `feed:` section.
 pub(crate) const COMPONENT_TYPE: &str = "kafka";
 
-/// What every client of one connector section shares: its brokers, its
-/// passthrough and its statistics interval.
+/// What every client of one connector section shares: its store's brokers,
+/// its passthrough and its statistics interval.
 pub(crate) struct Base<'a> {
     /// The section's path in the pipeline configuration, such as
     /// `source.kafka`.
     pub(crate) section: &'static str,
+    /// The store's `brokers`.
     pub(crate) brokers: &'a str,
+    /// The passthrough: the store's `rdkafka` merged with the component's,
+    /// or one of the two maps alone where a check reads it.
     pub(crate) rdkafka: &'a BTreeMap<String, String>,
     pub(crate) statistics_interval: Duration,
     /// Whether `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, read once by the
     /// caller. On Linux, cargo exports both to every process it runs, so a
     /// test passes the value instead of reading it.
     pub(crate) openssl_env: bool,
-    /// Whether the section sets `tls.root_ca`, which owns librdkafka's CA
+    /// Whether the store sets `tls.root_ca`, which owns librdkafka's CA
     /// properties.
     pub(crate) root_ca: bool,
-    /// The bundle `tls.root_ca` builds, set as `ssl.ca.pem`. `None` where no
-    /// client is built, as in validation.
+    /// The bundle the store's `tls.root_ca` builds, set as `ssl.ca.pem`.
+    /// `None` where no client is built, as in validation.
     pub(crate) ca_pem: Option<&'a str>,
 }
 
@@ -293,17 +370,24 @@ impl fmt::Debug for Base<'_> {
 }
 
 impl<'a> Base<'a> {
-    /// This base with `ca_pem`, the bundle the section's `tls.root_ca`
-    /// built, for each client it creates.
+    /// This base with `ca_pem`, the bundle the store's `tls.root_ca` built,
+    /// for each client it creates.
     pub(crate) fn trusting(self, ca_pem: Option<&'a str>) -> Self {
         Base { ca_pem, ..self }
     }
 
     fn declare(&self, keys: &mut Keys<'_>, role: &dyn Role) {
+        self.declare_shared(keys, role.statistics());
+        role.declare(keys);
+    }
+
+    /// Declare the properties every role owns. `statistics.interval.ms` is
+    /// owned whether or not `statistics` holds, and set only when it does.
+    fn declare_shared(&self, keys: &mut Keys<'_>, statistics: bool) {
         keys.own(
             "bootstrap.servers",
             self.brokers,
-            "owned by the typed `brokers` field",
+            "owned by the store's typed `brokers` field",
         );
         keys.own(
             "allow.auto.create.topics",
@@ -312,10 +396,10 @@ impl<'a> Base<'a> {
              must fail, and never create the topic with the broker's defaults",
         );
         keys.own_if(
-            role.statistics() && !self.statistics_interval.is_zero(),
+            statistics && !self.statistics_interval.is_zero(),
             "statistics.interval.ms",
             || self.statistics_interval.as_millis().to_string(),
-            "owned by the typed `statistics_interval` field",
+            "owned by the component's typed `statistics_interval` field",
         );
         if self.root_ca {
             keys.own_if(
@@ -332,7 +416,6 @@ impl<'a> Base<'a> {
                 keys.forbid(key, ROOT_CA_CONFLICT);
             }
         }
-        role.declare(keys);
     }
 
     /// The librdkafka configuration of `role`'s client.
@@ -389,9 +472,7 @@ impl<'a> Base<'a> {
         for role in roles {
             self.declare(&mut keys, *role);
         }
-        Denylist::new(&keys.owned)
-            .normalized_by(|key| Cow::Borrowed(canonical(key)), "librdkafka property")
-            .check("rdkafka", self.rdkafka.keys())
+        check_owned(&keys, self.rdkafka)
     }
 
     /// Whether `statistics_interval` is `0s` or in librdkafka's range of 1ms
@@ -1426,6 +1507,10 @@ mod tests {
                 "metadata.broker.list" => "broker-a:9092",
                 "request.required.acks" => "-1",
                 "message.timeout.ms" => "12345",
+                "queue.buffering.max.ms" => "20",
+                "message.send.max.retries" => "3",
+                "max.in.flight.requests.per.connection" => "4",
+                "fetch.message.max.bytes" => "1048577",
                 _ => "gzip",
             };
             let mut cc = raw_config();

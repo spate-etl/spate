@@ -112,6 +112,7 @@
 //! [`Source::poll_events`] stands against a librdkafka that stops holding
 //! the contract.
 
+use crate::KafkaStoreConfig;
 use crate::client::{
     CLOSE_WAIT, PendingCommit, check_assignment, close_in_background, epoch_of, list_offsets,
     listed_offset, send_commit, set_epoch,
@@ -136,7 +137,7 @@ use rdkafka::{Offset, TopicPartitionList};
 use spate_core::checkpoint::AckIssuer;
 use spate_core::clock::Stopwatch;
 use spate_core::clock::SyncClock;
-use spate_core::config::SectionPath;
+use spate_core::config::{ComponentConfig, ConfigError, SectionPath};
 use spate_core::error::{ErrorClass, SourceError};
 use spate_core::hash::{FastMap, FastSet};
 use spate_core::metrics::SourceMetrics;
@@ -344,10 +345,16 @@ enum AfterDrain {
 
 /// Kafka source: one or more consumer-group members per process, their
 /// partitions split into per-lane queues polled by pipeline threads.
-/// Constructed from config ([`KafkaSource::new`]) or a pipeline component
-/// section ([`KafkaSource::from_component_config`]).
+/// Constructed from config and a store ([`KafkaSource::new`]) or a pipeline
+/// component section ([`KafkaSource::from_component_config`]).
 pub struct KafkaSource {
+    /// The config, its `rdkafka` merged over the store's.
     config: KafkaSourceConfig,
+    /// The store the source connects through: its brokers and trust roots.
+    store: KafkaStoreConfig,
+    /// The store's position, such as `stores.orders.kafka`, which its errors
+    /// and warnings name.
+    store_at: SectionPath,
     /// One per [`KafkaSourceConfig::consumers`], created at `open`.
     members: Vec<Member>,
     issuer: Option<AckIssuer>,
@@ -502,25 +509,45 @@ fn poll_order(
 }
 
 impl KafkaSource {
-    /// A source over `config`.
+    /// A source over `config`, connecting through `store`.
     ///
     /// # Examples
     ///
     /// ```
-    /// use spate_kafka::{KafkaSource, KafkaSourceConfig};
+    /// use spate_kafka::{KafkaSource, KafkaSourceConfig, KafkaStoreConfig};
     ///
     /// # fn main() -> Result<(), spate_core::config::ConfigError> {
-    /// let source = KafkaSource::new(KafkaSourceConfig::new("localhost:9092", "orders", "orders-etl"))?;
+    /// let source = KafkaSource::new(
+    ///     KafkaSourceConfig::new("orders", "orders-etl"),
+    ///     KafkaStoreConfig::new("localhost:9092"),
+    /// )?;
     /// # Ok(()) }
     /// ```
     ///
     /// # Errors
     ///
-    /// As [`KafkaSourceConfig::validate`].
-    pub fn new(config: KafkaSourceConfig) -> Result<Self, spate_core::config::ConfigError> {
+    /// As [`KafkaSourceConfig::validate`] and [`KafkaStoreConfig::validate`],
+    /// with the store's errors under `kafka`. [`ConfigError::Component`] when
+    /// a rule refuses the store's `rdkafka` beside `config`, such as a
+    /// property the consumers own, or when both maps set one property.
+    pub fn new(config: KafkaSourceConfig, store: KafkaStoreConfig) -> Result<Self, ConfigError> {
         config.validate()?;
+        store.validate()?;
+        Self::assemble(config, store, crate::store::unplaced())
+    }
+
+    /// The source over `config` and `store`, each already validated alone,
+    /// with the store at `store_at`.
+    fn assemble(
+        config: KafkaSourceConfig,
+        store: KafkaStoreConfig,
+        store_at: SectionPath,
+    ) -> Result<Self, ConfigError> {
+        let config = config.resolve(&store, &store_at)?;
         Ok(KafkaSource {
             config,
+            store,
+            store_at,
             members: Vec::new(),
             issuer: None,
             metrics: None,
@@ -561,7 +588,7 @@ impl KafkaSource {
     }
 
     /// Create a source from the pipeline's opaque `source: { kafka: ... }`
-    /// section.
+    /// section and the `kafka` store it names with `store:`.
     ///
     /// # Examples
     ///
@@ -576,11 +603,20 @@ impl KafkaSource {
     ///
     /// # Errors
     ///
-    /// As [`KafkaSourceConfig::from_component_config`].
-    pub fn from_component_config(
-        section: &spate_core::config::ComponentConfig,
-    ) -> Result<Self, spate_core::config::ConfigError> {
-        Self::new(KafkaSourceConfig::from_component_config(section)?)
+    /// As [`KafkaSourceConfig::from_component_config`] and
+    /// [`KafkaStoreConfig::from_component_config`], and as [`new`](Self::new)
+    /// for the rules that read both. [`ConfigError::Component`] at
+    /// `source.store` when the section names no store, or names one that is
+    /// not a `kafka` store or has not been attached, as
+    /// [`ComponentConfig::store_of`] gives them.
+    pub fn from_component_config(section: &ComponentConfig) -> Result<Self, ConfigError> {
+        let config = KafkaSourceConfig::from_component_config(section)?;
+        let store = section.store_of(crate::client::COMPONENT_TYPE)?;
+        Self::assemble(
+            config,
+            KafkaStoreConfig::from_component_config(store)?,
+            store.path(),
+        )
     }
 
     fn opened(&self) -> Result<(), SourceError> {
@@ -1966,6 +2002,7 @@ fn publish_lag(stats: &Statistics, topic: &str, owned: &[PartitionId], metrics: 
 /// same reason `publish_lag` is one.
 fn assignment_deadline_error(
     config: &KafkaSourceConfig,
+    brokers: &str,
     waited: Duration,
     cause: Option<&str>,
     last_error: Option<(Duration, &SourceError)>,
@@ -1981,7 +2018,7 @@ fn assignment_deadline_error(
         None => format!(
             "no partition assignment within {waited:?} \
              (topic {:?}, brokers {:?})",
-            config.topic, config.brokers
+            config.topic, brokers
         ),
         Some(cause) => format!(
             "no partition assignment for {waited:?} after {cause} \
@@ -2142,10 +2179,7 @@ impl Source for KafkaSource {
         if !self.members.is_empty() {
             return Err(SourceError::fatal("open() called twice"));
         }
-        crate::security::warn_sasl_plaintext(
-            &self.config.rdkafka,
-            &SectionPath::source(crate::client::COMPONENT_TYPE),
-        );
+        crate::security::warn_sasl_plaintext(&self.store.rdkafka, &self.store_at);
         if self.config.statistics_interval.is_zero() {
             // Consumer lag is derived from the statistics snapshot and has no
             // other source, so disabling statistics removes a golden signal
@@ -2167,13 +2201,12 @@ impl Source for KafkaSource {
                 let why = format!("{} consumers cannot be allocated", self.config.consumers);
                 SourceError::fatal(at.invalid("consumers", why).to_string())
             })?;
-        let ca_pem = crate::security::ca_bundle(&self.config.tls).map_err(|why| {
-            let at = SectionPath::source(crate::client::COMPONENT_TYPE);
-            SourceError::fatal(at.invalid("tls.root_ca", why).to_string())
+        let ca_pem = crate::security::ca_bundle(&self.store.tls).map_err(|why| {
+            SourceError::fatal(self.store_at.invalid("tls.root_ca", why).to_string())
         })?;
         let base = self
             .config
-            .base(crate::security::openssl_env_overrides())
+            .base(&self.store, crate::security::openssl_env_overrides())
             .trusting(ca_pem.as_deref());
         // Every consumer has the one `rdkafka` passthrough, so the first one's
         // bound is each one's.
@@ -2232,6 +2265,7 @@ impl Source for KafkaSource {
         if let Some(wait) = &self.assignment_wait
             && let Some(e) = assignment_deadline_error(
                 &self.config,
+                &self.store.brokers,
                 self.clock.now().saturating_duration_since(wait.since),
                 wait.cause.as_deref(),
                 self.last_consumer_error

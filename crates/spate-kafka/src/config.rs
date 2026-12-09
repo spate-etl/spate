@@ -1,6 +1,8 @@
 //! Kafka source configuration: typed fields plus a validated raw
-//! librdkafka property passthrough.
+//! librdkafka property passthrough, beside the `kafka` store that holds the
+//! connection.
 
+use crate::KafkaStoreConfig;
 use crate::client::{Base, COMPONENT_TYPE, Keys, Role};
 use serde::Deserialize;
 use spate_core::config::{
@@ -138,8 +140,6 @@ fn default_statistics_interval() -> Duration {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct KafkaSourceConfig {
-    /// Comma-separated bootstrap servers.
-    pub brokers: String,
     /// The topic to consume. One topic per pipeline: the framework's
     /// `PartitionId` is the Kafka partition number, which is only unique
     /// within a single topic. [`validate`](Self::validate) refuses a name with
@@ -215,14 +215,19 @@ pub struct KafkaSourceConfig {
     /// source's queued-bytes metric does not count this memory.
     #[serde(default)]
     pub headers: bool,
-    /// Raw librdkafka properties, applied verbatim after validation, except
-    /// that the consumer reads an `auto.offset.reset` of `latest` as
-    /// `earliest`, since the source settles each start under `latest` itself.
-    /// Framework-owned properties (see crate docs) are rejected. With the
-    /// `tls` feature and vendored OpenSSL, a map naming neither
-    /// `ssl.ca.location` nor `ssl.ca.pem`, in a section without `tls.root_ca`,
-    /// gets `ssl.ca.location: probe` unless `SSL_CERT_FILE` or `SSL_CERT_DIR`
-    /// is set; a build linked against the system OpenSSL keeps librdkafka's
+    /// Raw librdkafka properties for the source's consumers, applied after
+    /// the store's `rdkafka` and verbatim after validation, except that the
+    /// consumer reads an `auto.offset.reset` of `latest` as `earliest`, since
+    /// the source settles each start under `latest` itself. Every rule below
+    /// reads this map and the store's as one. Framework-owned properties (see
+    /// crate docs) are rejected, and so are connection properties
+    /// (`security.protocol`, `ssl.*`, `sasl.*`, `enable.ssl.*`,
+    /// `enable.sasl.*`, `https.ca.*`), which go in the store, and any property
+    /// the store's `rdkafka` also sets. With the `tls` feature and vendored
+    /// OpenSSL, when neither map names `ssl.ca.location` or `ssl.ca.pem` and
+    /// the store sets no `tls.root_ca`, the consumers get
+    /// `ssl.ca.location: probe` unless `SSL_CERT_FILE` or `SSL_CERT_DIR` is
+    /// set; a build linked against the system OpenSSL keeps librdkafka's
     /// native CA default.
     ///
     /// The framework sets no prefetch cap of its own, so
@@ -253,15 +258,6 @@ pub struct KafkaSourceConfig {
     /// this map sets it.
     #[serde(default)]
     pub rdkafka: BTreeMap<String, String>,
-    /// The roots the consumers verify brokers against. Certificates in
-    /// `root_ca` are trusted in addition to the system trust store, which
-    /// `SSL_CERT_FILE` and `SSL_CERT_DIR` replace when set. `root_ca` needs
-    /// the `tls` feature and `rdkafka."security.protocol"` set to `ssl` or
-    /// `sasl_ssl`. While it is set, `rdkafka` may not name `ssl.ca.location`,
-    /// `ssl.ca.pem`, `ssl.ca.certificate.stores` or
-    /// `enable.ssl.certificate.verification`.
-    #[serde(default)]
-    pub tls: TlsSection,
 }
 
 // Hand-written: the `rdkafka` map carries credentials. The destructure lists
@@ -269,7 +265,6 @@ pub struct KafkaSourceConfig {
 impl std::fmt::Debug for KafkaSourceConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let KafkaSourceConfig {
-            brokers,
             topic,
             group_id,
             consumers,
@@ -280,10 +275,8 @@ impl std::fmt::Debug for KafkaSourceConfig {
             statistics_interval,
             headers,
             rdkafka,
-            tls,
         } = self;
         f.debug_struct("KafkaSourceConfig")
-            .field("brokers", brokers)
             .field("topic", topic)
             .field("group_id", group_id)
             .field("consumers", consumers)
@@ -294,22 +287,17 @@ impl std::fmt::Debug for KafkaSourceConfig {
             .field("statistics_interval", statistics_interval)
             .field("headers", headers)
             .field("rdkafka", &redact::map(rdkafka.keys()))
-            .field("tls", tls)
             .finish()
     }
 }
 
 impl KafkaSourceConfig {
-    /// A config for `brokers`, `topic` and `group_id`. Every other field
-    /// starts at its YAML default.
+    /// A config for `topic` and `group_id`. Every other field starts at its
+    /// YAML default. The brokers come from the
+    /// [`KafkaStoreConfig`] the source is built with.
     #[must_use]
-    pub fn new(
-        brokers: impl Into<String>,
-        topic: impl Into<String>,
-        group_id: impl Into<String>,
-    ) -> KafkaSourceConfig {
+    pub fn new(topic: impl Into<String>, group_id: impl Into<String>) -> KafkaSourceConfig {
         KafkaSourceConfig {
-            brokers: brokers.into(),
             topic: topic.into(),
             group_id: group_id.into(),
             consumers: default_consumers(),
@@ -320,7 +308,6 @@ impl KafkaSourceConfig {
             statistics_interval: default_statistics_interval(),
             headers: false,
             rdkafka: BTreeMap::new(),
-            tls: TlsSection::default(),
         }
     }
 
@@ -329,15 +316,18 @@ impl KafkaSourceConfig {
     ///
     /// # Errors
     ///
-    /// [`ConfigError::Component`] when the section does not deserialize into
-    /// this type, or when [`validate`](Self::validate) refuses it.
+    /// [`ConfigError::Component`] when the section names a component other
+    /// than `kafka`, when it does not deserialize into this type, or when
+    /// [`validate`](Self::validate) refuses it.
     pub fn from_component_config(section: &ComponentConfig) -> Result<Self, ConfigError> {
-        let cfg: KafkaSourceConfig = section.deserialize_into()?;
+        let cfg: KafkaSourceConfig = section.deserialize_kind(COMPONENT_TYPE)?;
         cfg.validate()?;
         Ok(cfg)
     }
 
-    /// Cross-field validation, including the passthrough denylist.
+    /// Cross-field validation, including the passthrough denylist. The rules
+    /// that read the store's `rdkafka` too run when the source is built with
+    /// its store.
     ///
     /// # Errors
     ///
@@ -345,9 +335,6 @@ impl KafkaSourceConfig {
     /// at `source.kafka`.
     pub fn validate(&self) -> Result<(), ConfigError> {
         let at = SectionPath::source(COMPONENT_TYPE);
-        if self.brokers.trim().is_empty() {
-            return Err(at.invalid("brokers", "must not be empty"));
-        }
         if self.topic.trim().is_empty() {
             return Err(at.invalid("topic", "must not be empty"));
         }
@@ -365,24 +352,10 @@ impl KafkaSourceConfig {
         if self.consumers == 0 {
             return Err(at.invalid("consumers", "must be at least 1"));
         }
-        // Consumers of one process share the passthrough, so they would all
-        // claim one static member id and fence each other.
-        if self.consumers > 1
-            && let Some((key, _)) = self
-                .rdkafka
-                .iter()
-                .find(|(k, v)| crate::client::canonical(k) == "group.instance.id" && !v.is_empty())
+        if let Err(why) = self
+            .base_over(&self.rdkafka, false)
+            .check_statistics_interval()
         {
-            return Err(at.invalid(
-                "consumers",
-                format!(
-                    "above 1 cannot be combined with `rdkafka.\"{key}\"`: every \
-                     consumer would join as the same static member and fence the \
-                     others; set `consumers` to 1 or remove the static member id"
-                ),
-            ));
-        }
-        if let Err(why) = self.base(false).check_statistics_interval() {
             return Err(at.invalid("statistics_interval", why));
         }
         // librdkafka's `auto.commit.interval.ms` range is 0 to 24h, and 0
@@ -398,34 +371,95 @@ impl KafkaSourceConfig {
                 ),
             ));
         }
-        if let Err(refusal) = self.base(false).denied(&[&Consumer(self, None)]) {
-            return Err(at.error(refusal.to_string()));
+        crate::security::refuse_connection_keys(&self.rdkafka, &at)?;
+        crate::security::check_tls_feature(&self.rdkafka, &TlsSection::default(), &at)?;
+        self.check_passthrough(&self.rdkafka, &at, false)
+    }
+
+    /// The rules that read one passthrough map: `map`, at `map_at`, which is
+    /// `source.kafka` for this config's own map or the store's position for
+    /// the store's. `root_ca` is whether the store sets `tls.root_ca`. Run
+    /// over both maps once they are known not to share a property, the rules
+    /// hold for the two maps read as one.
+    fn check_passthrough(
+        &self,
+        map: &BTreeMap<String, String>,
+        map_at: &SectionPath,
+        root_ca: bool,
+    ) -> Result<(), ConfigError> {
+        let at = SectionPath::source(COMPONENT_TYPE);
+        // Consumers of one process share the passthrough, so they would all
+        // claim one static member id and fence each other.
+        if self.consumers > 1
+            && let Some((key, _)) = map
+                .iter()
+                .find(|(k, v)| crate::client::canonical(k) == "group.instance.id" && !v.is_empty())
+        {
+            let named = if *map_at == at {
+                format!("rdkafka.\"{key}\"")
+            } else {
+                format!("{map_at}.rdkafka.\"{key}\"")
+            };
+            return Err(at.invalid(
+                "consumers",
+                format!(
+                    "above 1 cannot be combined with `{named}`: every \
+                     consumer would join as the same static member and fence the \
+                     others; set `consumers` to 1 or remove the static member id"
+                ),
+            ));
         }
-        if self
-            .rdkafka
+        if let Err(refusal) = self
+            .base_over(map, root_ca)
+            .denied(&[&Consumer(self, None)])
+        {
+            return Err(map_at.error(refusal.to_string()));
+        }
+        if map
             .keys()
             .filter(|key| crate::client::canonical(key) == "auto.offset.reset")
             .count()
             > 1
         {
-            return Err(at.invalid(
+            return Err(map_at.invalid(
                 "rdkafka",
                 "sets both `auto.offset.reset` and `topic.auto.offset.reset`: \
                  librdkafka reads them as one property and applies them in no set \
                  order; set one",
             ));
         }
-        crate::security::check_tls_feature(&self.rdkafka, &self.tls, &at)?;
-        if let Some(strategy) = self.rdkafka.get("partition.assignment.strategy")
+        if let Some(strategy) = map.get("partition.assignment.strategy")
             && strategy.contains("cooperative")
         {
-            return Err(at.invalid(
+            return Err(map_at.invalid(
                 "rdkafka.\"partition.assignment.strategy\"",
                 "cooperative assignment is not supported today; the framework \
                  relies on eager (full) rebalances",
             ));
         }
         Ok(())
+    }
+
+    /// This config with its `rdkafka` merged over `store`'s, once the rules
+    /// that read both maps pass. `store_at` is the store's position.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::Component`] for the first rule that refuses the store's
+    /// `rdkafka` beside this config, or a property both maps set.
+    pub(crate) fn resolve(
+        mut self,
+        store: &KafkaStoreConfig,
+        store_at: &SectionPath,
+    ) -> Result<KafkaSourceConfig, ConfigError> {
+        self.check_passthrough(&store.rdkafka, store_at, store.tls.root_ca.is_some())?;
+        self.rdkafka = crate::client::merge_passthrough(
+            &store.rdkafka,
+            store_at,
+            &self.rdkafka,
+            &SectionPath::source(COMPONENT_TYPE),
+        )?;
+        Ok(self)
     }
 
     /// Where a partition with no committed offset starts under
@@ -459,15 +493,26 @@ impl KafkaSourceConfig {
             .is_none_or(|level| level.eq_ignore_ascii_case("read_committed"))
     }
 
-    /// What the source's consumer shares with every Kafka client.
-    pub(crate) fn base(&self, openssl_env: bool) -> Base<'_> {
+    /// What the source's consumer shares with every Kafka client, over
+    /// `store`. Read on a [`resolve`](Self::resolve)d config, whose `rdkafka`
+    /// holds both maps.
+    pub(crate) fn base<'a>(&'a self, store: &'a KafkaStoreConfig, openssl_env: bool) -> Base<'a> {
+        Base {
+            brokers: &store.brokers,
+            openssl_env,
+            ..self.base_over(&self.rdkafka, store.tls.root_ca.is_some())
+        }
+    }
+
+    /// The base over one passthrough map, with no brokers, for the checks.
+    fn base_over<'a>(&'a self, rdkafka: &'a BTreeMap<String, String>, root_ca: bool) -> Base<'a> {
         Base {
             section: "source.kafka",
-            brokers: &self.brokers,
-            rdkafka: &self.rdkafka,
+            brokers: "",
+            rdkafka,
             statistics_interval: self.statistics_interval,
-            openssl_env,
-            root_ca: self.tls.root_ca.is_some(),
+            openssl_env: false,
+            root_ca,
             ca_pem: None,
         }
     }
@@ -483,13 +528,17 @@ impl KafkaSourceConfig {
     /// every driver thread blocks on the broker; deployments that need memory
     /// bounded set it through `rdkafka`, where the trade is visible.
     #[cfg(test)]
-    pub(crate) fn client_config(&self) -> rdkafka::ClientConfig {
-        self.client_config_with(false)
+    pub(crate) fn client_config(&self, store: &KafkaStoreConfig) -> rdkafka::ClientConfig {
+        self.client_config_with(store, false)
     }
 
     #[cfg(test)]
-    pub(crate) fn client_config_with(&self, openssl_env: bool) -> rdkafka::ClientConfig {
-        self.base(openssl_env).config(&Consumer(self, None))
+    pub(crate) fn client_config_with(
+        &self,
+        store: &KafkaStoreConfig,
+        openssl_env: bool,
+    ) -> rdkafka::ClientConfig {
+        self.base(store, openssl_env).config(&Consumer(self, None))
     }
 }
 

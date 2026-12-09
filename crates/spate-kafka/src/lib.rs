@@ -96,6 +96,7 @@ mod metrics;
 mod security;
 mod sink;
 mod source;
+mod store;
 #[cfg(test)]
 mod testutil;
 
@@ -108,6 +109,7 @@ pub use sink::{
     KafkaMessage, KafkaSink, KafkaSinkConfig, KafkaWriter, KeyFn, MessageEncoder,
 };
 pub use source::KafkaSource;
+pub use store::KafkaStoreConfig;
 
 #[cfg(test)]
 mod tests {

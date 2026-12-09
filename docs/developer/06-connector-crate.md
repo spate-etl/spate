@@ -147,7 +147,8 @@ A config built in code sits in no section, so its errors name the format alone.
 
 **Follow:** [`crates/spate-csv/src/config.rs`](repo:crates/spate-csv/src/config.rs).
 
-**Departs:** spate-json's `JsonDeserializerBuilder` ([#2644](https://github.com/spate-etl/spate/issues/2644)) and spate-avro's `AvroDeserializerBuilder` ([#2647](https://github.com/spate-etl/spate/issues/2647)).
+**Departs:** spate-json's `JsonDeserializerBuilder` and `JsonDeserializerConfig` ([#2644](https://github.com/spate-etl/spate/issues/2644)), and spate-avro's `AvroDeserializerBuilder` and `AvroDeserializerConfig` ([#2647](https://github.com/spate-etl/spate/issues/2647)).
+Each config decodes its section with `deserialize_into` and starts its validation errors at a fixed `deserializer.` path.
 
 **Checked by:** review.
 

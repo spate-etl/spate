@@ -88,7 +88,7 @@ declares the same one.
 The record **format is not a config key**. The S3 source is a transport and
 owns no framing. The format's framer is wired into the source in code (see
 [Decoding records](#decoding-records)); the per-record size bound lives on the
-framer (e.g. `JsonLinesFramer::new(max_record_bytes)`), not in this table.
+framer (e.g. `JsonFormat::framer(max_record_bytes)`), not in this table.
 
 A stale config still carrying `lanes` (read parallelism is the feed's
 `units_held`, one data lane per held unit; see
@@ -1129,12 +1129,14 @@ through a
 [`RecordFramer`](../../../06-extending/custom-source.mdx#framing-turning-bytes-into-records)
 supplied by the caller, and **deserialization stays in the operator chain**.
 Framing a byte stream is a format concern, so the framer is owned by the format
-crate: for NDJSON, that is [`spate-json`](../../formats/json/README.mdx)'s
-`JsonLinesFramer`.
+crate: for NDJSON, that is the `JsonLinesFramer` that
+[`spate-json`](../../formats/json/README.mdx)'s `JsonFormat::framer` hands out.
 
 The constructor takes a factory rather than a framer, because framers are
-per-object stateful and each object gets a fresh one; the bound the framer is
-built with (`64 << 20` here) caps a single record's decoded bytes:
+per-object stateful and each object gets a fresh one. Here the factory opens
+each framer from a clone of the `JsonFormat` built from the `deserializer:`
+section, and the bound it passes (`64 << 20`) caps a single record's decoded
+bytes:
 
 ```rust file=crates/spate/examples/s3_backfill.rs region=framer
 ```
@@ -1148,8 +1150,8 @@ returns an error before the source opens:
 ```rust file=crates/spate/examples/s3_backfill.rs region=deserializer
 ```
 
-`deser_section` is the pipeline's `deserializer:` section, cloned before the
-chain factory so each thread's closure owns it.
+`json` is the `JsonFormat` the framer came from. The chain factory owns it,
+and each thread's chain takes a deserializer from it.
 
 A different object layout needs a different `RecordFramer`, either a custom one
 or another format's framer, given to the constructor in place of

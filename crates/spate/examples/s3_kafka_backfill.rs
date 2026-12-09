@@ -38,7 +38,7 @@ use rdkafka::client::DefaultClientContext;
 use rdkafka::error::RDKafkaErrorCode;
 use spate::NO_EVENT_TIME_MS;
 use spate::feed::{Feed, Unit};
-use spate::json::JsonLinesFramer;
+use spate::json::JsonFormat;
 use spate::kafka::KafkaFeed;
 use spate::object_store::{DescriptorObject, SplitDescriptor};
 use spate::prelude::*;
@@ -175,7 +175,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let source =
         S3Source::from_component_config(&pipeline.config().source, &pipeline.io_handle(), || {
-            Box::new(JsonLinesFramer::new(1 << 20))
+            Box::new(JsonFormat::default().framer(1 << 20))
         })?;
     let (sink, script) = capture_sink(1, 1);
     let runtime = pipeline

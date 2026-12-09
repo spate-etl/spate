@@ -13,7 +13,7 @@ use spate_core::ops::{ChunkConfig, PushOutcome, chain_owned};
 use spate_core::record::PartitionId;
 use spate_core::sink::{KeyHashRouter, shard_queues};
 use spate_core::source::{LaneId, Source, SourceCtx, SourceEvent, SourceLane};
-use spate_json::{JsonDeserializerBuilder, JsonDeserializerConfig, JsonFraming};
+use spate_json::{JsonFormat, JsonFormatConfig, JsonFraming};
 use spate_test::{TestEncoder, decode_rows, scripted_source};
 use std::sync::Arc;
 use std::time::Duration;
@@ -30,12 +30,12 @@ fn ndjson_payload_explodes_and_skips_poison_through_the_chain() {
     const L0: LaneId = LaneId(0);
 
     // Build the deserializer through the public builder, NDJSON with the skip policy.
-    let mut config = JsonDeserializerConfig::default();
+    let mut config = JsonFormatConfig::default();
     config.on_error = ErrorPolicyWire::Skip;
-    let deser = JsonDeserializerBuilder::new(config)
+    let deser = JsonFormat::new(config)
         .expect("the config validates")
         .with_framing(JsonFraming::Lines)
-        .build_serde::<Event>();
+        .serde_deserializer::<Event>();
 
     // Chain: decode → filter → project to a byte row → sink into one shard.
     let (queues, mut rxs) = shard_queues(1, 4096);

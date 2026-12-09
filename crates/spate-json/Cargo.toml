@@ -19,7 +19,7 @@ default = []
 float-roundtrip = ["serde_json/float_roundtrip"]
 arbitrary-precision = ["serde_json/arbitrary_precision"]
 raw-value = ["serde_json/raw_value"]
-# `JsonDeserializerBuilder::with_simd_json`, a per-builder opt-in. Without the
+# `JsonFormat::with_simd_json`, a per-format opt-in. Without the
 # call the deserializer keeps serde_json.
 simd-json = ["dep:simd-json"]
 

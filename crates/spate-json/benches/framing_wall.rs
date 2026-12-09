@@ -46,6 +46,7 @@
 //! [`JsonLinesFramer`]: spate_json::JsonLinesFramer
 
 use spate_bench::{Suite, bench_main};
+use spate_json::JsonFormat;
 
 #[path = "support/frame_rig.rs"]
 mod frame_rig;
@@ -71,6 +72,7 @@ fn input_bytes(rig: &Rig) -> u64 {
 fn standard(eol: Eol, blank_every: usize, chunk_bytes: usize) -> Rig {
     let stream = lines::stream(lines::RECORDS, lines::LINE_BYTES, eol, blank_every);
     Rig {
+        json: JsonFormat::default(),
         chunks: lines::chunks(&stream, chunk_bytes),
         expect_records: lines::RECORDS,
         expect_bytes: lines::expect_bytes(lines::RECORDS, lines::LINE_BYTES),
@@ -80,6 +82,7 @@ fn standard(eol: Eol, blank_every: usize, chunk_bytes: usize) -> Rig {
 fn wide() -> Rig {
     let stream = lines::stream(lines::WIDE_RECORDS, lines::WIDE_LINE_BYTES, Eol::Lf, 0);
     Rig {
+        json: JsonFormat::default(),
         chunks: lines::chunks(&stream, lines::FETCH_CHUNK_BYTES),
         expect_records: lines::WIDE_RECORDS,
         expect_bytes: lines::expect_bytes(lines::WIDE_RECORDS, lines::WIDE_LINE_BYTES),

@@ -17,7 +17,7 @@ use spate_core::ops::chain;
 use spate_core::pipeline::PipelineRuntime;
 use spate_core::pipeline::{ExitReport, ExitState, Pipeline, RuntimeOptions, ShutdownHandle};
 use spate_core::sink::KeyHashRouter;
-use spate_json::JsonLinesFramer;
+use spate_json::{JsonFormat, JsonLinesFramer};
 use spate_object_store::s3::S3Source;
 use spate_object_store::{DescriptorObject, SplitDescriptor, SplitRange};
 use spate_test::{
@@ -186,7 +186,7 @@ impl PipelineYaml {
 /// `spate-json`'s NDJSON framer under a 1 MiB record cap, which no suite
 /// reaches.
 pub(crate) fn ndjson_framer() -> JsonLinesFramer {
-    JsonLinesFramer::new(1 << 20)
+    JsonFormat::default().framer(1 << 20)
 }
 
 /// The default framer every suite gives its source (NDJSON line framing).

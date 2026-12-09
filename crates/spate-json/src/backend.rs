@@ -3,7 +3,7 @@
 //! Every JSON document is decoded from an in-memory `&[u8]` slice, never
 //! `from_reader`, which serde_json's own docs note is slower than reading to a
 //! slice first and cannot borrow. Each deserializer decodes with the
-//! [`Backend`] its builder chose: `serde_json` unless it was built with
+//! [`Backend`] its hub chose: `serde_json` unless the hub called
 //! `with_simd_json`, which the `simd-json` Cargo feature provides. The framing
 //! and emit logic in `deser.rs` is the same for both.
 //!
@@ -32,7 +32,7 @@ use spate_core::hash::QualitySet;
 use std::borrow::Cow;
 use std::fmt;
 
-/// The parser a deserializer decodes with, chosen on its builder.
+/// The parser a deserializer decodes with, chosen on its hub.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Backend {
     /// `serde_json`, the default.

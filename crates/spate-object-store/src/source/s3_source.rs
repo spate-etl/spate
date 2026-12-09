@@ -144,7 +144,7 @@ impl S3Source {
     /// # Examples
     ///
     /// ```
-    /// use spate_json::JsonLinesFramer;
+    /// use spate_json::JsonFormat;
     /// use spate_object_store::ObjectSourceConfig;
     /// use spate_object_store::s3::{S3Source, S3StoreConfig};
     ///
@@ -155,7 +155,7 @@ impl S3Source {
     /// store.object_store.insert("region".into(), "eu-west-2".into());
     /// let config = ObjectSourceConfig::new("s3://bucket/events/");
     /// let source = S3Source::new(config, store, io, || {
-    ///     Box::new(JsonLinesFramer::new(64 << 20))
+    ///     Box::new(JsonFormat::default().framer(64 << 20))
     /// })?;
     /// # Ok(()) }
     /// ```
@@ -227,12 +227,12 @@ impl S3Source {
     ///
     /// ```no_run
     /// use spate_core::config::ComponentConfig;
-    /// use spate_json::JsonLinesFramer;
+    /// use spate_json::JsonFormat;
     /// use spate_object_store::s3::S3Source;
     ///
     /// # fn run(section: &ComponentConfig, io: &tokio::runtime::Handle) -> Result<(), Box<dyn std::error::Error>> {
     /// let source = S3Source::from_component_config(section, io, || {
-    ///     Box::new(JsonLinesFramer::new(64 << 20))
+    ///     Box::new(JsonFormat::default().framer(64 << 20))
     /// })?;
     /// # Ok(()) }
     /// ```

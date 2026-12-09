@@ -21,7 +21,7 @@
 #![allow(dead_code, reason = "each bench target uses a different subset")]
 
 use spate_core::framing::RecordFramer;
-use spate_json::JsonLinesFramer;
+use spate_json::JsonFormat;
 use std::hint::black_box;
 
 /// The framer's per-record cap. Generous relative to every fixture here, so no
@@ -30,6 +30,9 @@ pub(crate) const MAX_RECORD_BYTES: usize = 1 << 20;
 
 /// One stream, already split into the chunks a source would `push`.
 pub(crate) struct Rig {
+    /// The hub `frame_stream` opens its framer from, built outside the
+    /// measured region.
+    pub(crate) json: JsonFormat,
     pub(crate) chunks: Vec<Vec<u8>>,
     /// What the framer must emit, and how many bytes those records must carry.
     /// Asserted rather than returned: a framer that silently stopped
@@ -53,9 +56,9 @@ pub(crate) struct Rig {
 /// a region it opens and closes itself. Keeping one function for both tiers is
 /// worth more than saving a call.
 ///
-/// The framer is built here rather than held on the rig, which is what makes
-/// the function repeatable: it takes the rig by shared reference and leaves
-/// nothing behind, so the wall harness can drive it thousands of times against
+/// The framer is opened here from the rig's hub rather than held on the rig,
+/// which is what makes the function repeatable: it takes the rig by shared
+/// reference and leaves nothing behind, so the wall harness can drive it thousands of times against
 /// one rig and get the same answer every time. Opening a framer is a `VecDeque`
 /// and three scalars, charged identically to every case.
 ///
@@ -70,7 +73,7 @@ pub(crate) struct Rig {
 /// function counts. The caller asserts both totals.
 #[inline(never)]
 pub(crate) fn frame_stream(rig: &Rig) -> (usize, usize) {
-    let mut framer = JsonLinesFramer::new(MAX_RECORD_BYTES);
+    let mut framer = rig.json.framer(MAX_RECORD_BYTES);
     let (mut records, mut bytes) = (0usize, 0usize);
     for chunk in &rig.chunks {
         framer

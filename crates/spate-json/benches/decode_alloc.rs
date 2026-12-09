@@ -59,12 +59,12 @@ fn main() {
 
 fn reference(report: &mut Report) {
     let mut r = rig(JsonFraming::Single, orders::order_document(), 1, |b| {
-        b.build_serde::<Order>()
+        b.serde_deserializer::<Order>()
     });
     report.case("single_typed", || decode_once::<Owned<Order>, _>(&mut r));
 
     let mut r = rig(JsonFraming::Single, orders::order_document(), 1, |b| {
-        b.build_value()
+        b.value_deserializer()
     });
     report.case("single_value", || decode_once::<Owned<Value>, _>(&mut r));
 
@@ -72,14 +72,14 @@ fn reference(report: &mut Report) {
         JsonFraming::Lines,
         orders::lines_ndjson(BATCH),
         BATCH,
-        |b| b.build_serde::<LineItem>(),
+        |b| b.serde_deserializer::<LineItem>(),
     );
     report.case("ndjson_batch50", || {
         decode_once::<Owned<LineItem>, _>(&mut r);
     });
 
     let mut r = rig(JsonFraming::Array, orders::lines_array(BATCH), BATCH, |b| {
-        b.build_serde::<LineItem>()
+        b.serde_deserializer::<LineItem>()
     });
     report.case("array_batch50", || {
         decode_once::<Owned<LineItem>, _>(&mut r);

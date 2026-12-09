@@ -9,7 +9,7 @@ use spate_core::pipeline::{ExitState, Pipeline, RuntimeOptions};
 use spate_core::record::PartitionId;
 use spate_core::sink::KeyHashRouter;
 use spate_core::source::LaneId;
-use spate_json::JsonDeserializerBuilder;
+use spate_json::JsonFormat;
 use spate_test::{HANG, PipelineRun, TestEncoder, capture_sink, scripted_source};
 
 const CONFIG: &str = r#"
@@ -50,20 +50,20 @@ fn an_unknown_variant_fails_the_pipeline_without_quoting_it() {
 #[test]
 fn under_simd_json_an_unknown_variant_fails_the_pipeline_without_quoting_it() {
     assert_eq!(
-        refusal(JsonDeserializerBuilder::with_simd_json),
+        refusal(JsonFormat::with_simd_json),
         "malformed payload: malformed: the document does not match the record type"
     );
 }
 
 /// The failure reason a pipeline stops with after the typed deserializer,
 /// built through `choose`, refuses one record.
-fn refusal(choose: impl FnOnce(JsonDeserializerBuilder) -> JsonDeserializerBuilder) -> String {
+fn refusal(choose: impl FnOnce(JsonFormat) -> JsonFormat) -> String {
     let (source, handle) = scripted_source();
     let (sink, _script) = capture_sink(1, 1);
     let pipeline =
         Pipeline::from_config(PipelineConfig::from_str(CONFIG).expect("config")).expect("builder");
     let deser = choose(
-        JsonDeserializerBuilder::from_component_config(
+        JsonFormat::from_component_config(
             pipeline
                 .config()
                 .deserializer
@@ -72,7 +72,7 @@ fn refusal(choose: impl FnOnce(JsonDeserializerBuilder) -> JsonDeserializerBuild
         )
         .expect("json builder"),
     )
-    .build_serde::<Login>();
+    .serde_deserializer::<Login>();
     let runtime = pipeline
         .sink(sink)
         .expect("sink")

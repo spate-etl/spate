@@ -9,7 +9,7 @@ use aws_lambda_events::event::sqs::{SqsEvent, SqsMessage};
 use spate::clickhouse::ClickHouseSinkConfig;
 use spate::clock::TestClock;
 use spate::feed::Feed;
-use spate::json::JsonLinesFramer;
+use spate::json::JsonFormat;
 use spate::object_store::ObjectSourceConfig;
 use spate::pipeline::ShutdownHandle;
 use spate::prelude::*;
@@ -290,7 +290,7 @@ fn the_function_pipeline_file_parses() {
         .build()
         .unwrap();
     if let Err(e) = S3Source::from_component_config(&config.source, rt.handle(), || {
-        Box::new(JsonLinesFramer::new(MAX_RECORD_BYTES))
+        Box::new(JsonFormat::default().framer(MAX_RECORD_BYTES))
     }) {
         panic!("{e}");
     }

@@ -20,7 +20,7 @@ use spate_core::error::SinkError;
 use spate_core::ops::chain_owned;
 use spate_core::pipeline::{ExitState, Pipeline, PipelineRuntime, RuntimeOptions};
 use spate_core::sink::{KeyHashRouter, SealedBatch, ShardWriter, SinkParts, SinkPoolConfig};
-use spate_json::{JsonDeserializerBuilder, JsonDeserializerConfig, JsonLinesFramer};
+use spate_json::JsonFormat;
 use spate_object_store::s3::S3Source;
 use spate_object_store::s3::bench_seams::pack_members;
 use spate_test::PipelineRun;
@@ -275,12 +275,10 @@ impl Rig {
         let source = S3Source::from_component_config(
             &pipeline.config().source,
             &pipeline.io_handle(),
-            || Box::new(JsonLinesFramer::new(MAX_LINE_BYTES)),
+            || Box::new(JsonFormat::default().framer(MAX_LINE_BYTES)),
         )
         .expect("the source config");
-        let json = JsonDeserializerBuilder::new(JsonDeserializerConfig::default())
-            .expect("the default config validates")
-            .build_serde::<Event>();
+        let json = JsonFormat::default().serde_deserializer::<Event>();
         let schema = NativeSchema::from_columns(COLUMNS).expect("the schema builds");
         let written = Arc::new(Written::default());
         let mut pool = SinkPoolConfig::default();

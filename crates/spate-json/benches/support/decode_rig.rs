@@ -32,7 +32,7 @@ use spate_core::config::ErrorPolicyWire;
 use spate_core::deser::{DeserMetricsCtx, Deserializer, EmitRecord, Owned, RecFamily};
 use spate_core::metrics::Meter;
 use spate_core::record::{Flow, RawPayload, Record};
-use spate_json::{JsonDeserializerBuilder, JsonDeserializerConfig, JsonFraming};
+use spate_json::{JsonFormat, JsonFormatConfig, JsonFraming};
 use std::hint::black_box;
 
 /// A sink that counts records and keeps the key hash of the last one.
@@ -260,11 +260,11 @@ pub(crate) fn install_recorder() {
 /// in one process, and distinct label sets are what keep one rig's counters
 /// from being summed into another's.
 pub(crate) fn warm_rig<F, D>(
-    builder: JsonDeserializerBuilder,
+    builder: JsonFormat,
     payload: Vec<u8>,
     expect: u64,
     labels: (&'static str, &'static str),
-    build: impl FnOnce(&JsonDeserializerBuilder) -> D,
+    build: impl FnOnce(&JsonFormat) -> D,
 ) -> Rig<D>
 where
     F: RecFamily,
@@ -302,11 +302,11 @@ where
 /// under one `cfg`, so the two cannot disagree.
 #[cfg(feature = "simd-json")]
 pub(crate) mod arm {
-    use spate_json::JsonDeserializerBuilder;
+    use spate_json::JsonFormat;
 
     pub(crate) const BACKEND: &str = "simd-json";
 
-    pub(crate) fn pick(builder: JsonDeserializerBuilder) -> JsonDeserializerBuilder {
+    pub(crate) fn pick(builder: JsonFormat) -> JsonFormat {
         builder.with_simd_json()
     }
 }
@@ -314,11 +314,11 @@ pub(crate) mod arm {
 /// See the `simd-json` variant.
 #[cfg(not(feature = "simd-json"))]
 pub(crate) mod arm {
-    use spate_json::JsonDeserializerBuilder;
+    use spate_json::JsonFormat;
 
     pub(crate) const BACKEND: &str = "serde_json";
 
-    pub(crate) fn pick(builder: JsonDeserializerBuilder) -> JsonDeserializerBuilder {
+    pub(crate) fn pick(builder: JsonFormat) -> JsonFormat {
         builder
     }
 }
@@ -329,11 +329,11 @@ fn base(
     framing: JsonFraming,
     on_error: ErrorPolicyWire,
     reject_duplicate_keys: bool,
-) -> JsonDeserializerBuilder {
-    let mut config = JsonDeserializerConfig::default();
+) -> JsonFormat {
+    let mut config = JsonFormatConfig::default();
     config.on_error = on_error;
     config.reject_duplicate_keys = reject_duplicate_keys;
-    JsonDeserializerBuilder::new(config)
+    JsonFormat::new(config)
         .expect("the config validates")
         .with_framing(framing)
 }
@@ -344,7 +344,7 @@ pub(crate) fn full_settings(
     framing: JsonFraming,
     on_error: ErrorPolicyWire,
     reject_duplicate_keys: bool,
-) -> JsonDeserializerBuilder {
+) -> JsonFormat {
     arm::pick(base(framing, on_error, reject_duplicate_keys))
 }
 
@@ -358,14 +358,14 @@ pub(crate) fn full_settings(
 ///
 /// The duplicate-key guard is off: the structural check parses each document
 /// a second time, which would measure the guard rather than the decode.
-pub(crate) fn settings(framing: JsonFraming) -> JsonDeserializerBuilder {
+pub(crate) fn settings(framing: JsonFraming) -> JsonFormat {
     full_settings(framing, ErrorPolicyWire::Skip, false)
 }
 
 /// The default settings with no parser chosen, so `serde_json` decodes in
 /// every arm. Under the `simd` arm this is a build with the `simd-json`
 /// feature on and the call not made.
-pub(crate) fn serde_settings(framing: JsonFraming) -> JsonDeserializerBuilder {
+pub(crate) fn serde_settings(framing: JsonFraming) -> JsonFormat {
     base(framing, ErrorPolicyWire::Skip, false)
 }
 
@@ -375,17 +375,17 @@ pub(crate) fn rig<D>(
     framing: JsonFraming,
     payload: Vec<u8>,
     expect: u64,
-    build: impl FnOnce(&JsonDeserializerBuilder) -> D,
+    build: impl FnOnce(&JsonFormat) -> D,
 ) -> Rig<D> {
     rig_from(&settings(framing), payload, expect, build)
 }
 
 /// [`rig`] over a builder the case chose.
 pub(crate) fn rig_from<D>(
-    builder: &JsonDeserializerBuilder,
+    builder: &JsonFormat,
     payload: Vec<u8>,
     expect: u64,
-    build: impl FnOnce(&JsonDeserializerBuilder) -> D,
+    build: impl FnOnce(&JsonFormat) -> D,
 ) -> Rig<D> {
     let deser = build(builder);
     // The receiver is dropped here, so when the last `AckRef` goes with the rig
@@ -419,7 +419,7 @@ where
         payload,
         expect,
         labels,
-        |b| b.build_serde::<P>(),
+        |b| b.serde_deserializer::<P>(),
     )
 }
 
@@ -436,6 +436,6 @@ pub(crate) fn shape_rig(
         payload,
         expect,
         labels,
-        JsonDeserializerBuilder::build_value,
+        JsonFormat::value_deserializer,
     )
 }

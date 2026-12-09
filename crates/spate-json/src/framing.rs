@@ -4,11 +4,11 @@
 //! [`RecordFramer`](spate_core::framing::RecordFramer): it cuts a byte *stream*
 //! (an object streamed by the S3 source, an HTTP body, a file tail) into
 //! newline-delimited records, so a streaming source can hand the JSON
-//! deserializer one document per payload. Wire it into a streaming source at
-//! assembly time:
+//! deserializer one document per payload. [`JsonFormat::framer`] hands one
+//! out; wire it into a streaming source at assembly time:
 //!
 //! ```no_run
-//! # use spate_json::JsonLinesFramer;
+//! # use spate_json::JsonFormat;
 //! # struct S3Source;
 //! # impl S3Source {
 //! #     fn new<F: Fn() -> Box<dyn spate_core::framing::RecordFramer> + Send + Sync>(
@@ -19,7 +19,7 @@
 //! # let (config, store, io) = ((), (), ());
 //! let max_record_bytes = 64 << 20;
 //! let source = S3Source::new(config, store, &io, move || {
-//!     Box::new(JsonLinesFramer::new(max_record_bytes))
+//!     Box::new(JsonFormat::default().framer(max_record_bytes))
 //! })?;
 //! # Ok(()) }
 //! ```
@@ -31,6 +31,8 @@
 //! frames one record per payload pairs with the deserializer's `Single`
 //! framing (the [`PerRecord`](spate_core::framing::FramingContract::PerRecord)
 //! contract).
+//!
+//! [`JsonFormat::framer`]: crate::JsonFormat::framer
 
 use spate_core::framing::RecordFramer;
 use std::collections::VecDeque;
@@ -72,7 +74,7 @@ impl JsonLinesFramer {
     /// A line framer bounding each line at `max_record_bytes` decoded bytes,
     /// not counting the `\r` of a CRLF line.
     #[must_use]
-    pub fn new(max_record_bytes: usize) -> JsonLinesFramer {
+    pub(crate) fn new(max_record_bytes: usize) -> JsonLinesFramer {
         JsonLinesFramer {
             partial: Vec::new(),
             ready: VecDeque::new(),

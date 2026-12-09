@@ -16,7 +16,7 @@ use spate_core::feed::{
     DEFAULT_SETTLING_WINDOW, Delivery, Depth, DepthOf, Feed, FeedError, FeedErrorKind, Unit,
     wake_channel,
 };
-use spate_json::JsonLinesFramer;
+use spate_json::JsonFormat;
 use spate_kafka::{KafkaFeed, KafkaFeedConfig, KafkaFeedPublisher, KafkaStoreConfig};
 use spate_object_store::s3::S3Source;
 use spate_test::{HANG, SinkScript, WriteOutcome, wait_until};
@@ -731,7 +731,7 @@ pub(crate) fn list_once(
     let source = format!("  s3:\n    url: \"file://{}/\"\n", data.display());
     let config = PipelineConfig::from_str(&pipeline_yaml(&source, section_yaml)).unwrap();
     S3Source::from_component_config(&config.source, io.handle(), || {
-        Box::new(JsonLinesFramer::new(1 << 20))
+        Box::new(JsonFormat::default().framer(1 << 20))
     })
     .unwrap()
     .list_once(config.feed.as_ref().unwrap(), Arc::new(publisher.unwrap()))

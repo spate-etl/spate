@@ -2,7 +2,8 @@
 //! each line into its own payload, stops the pipeline at start.
 
 use serde::Deserialize;
-use spate::json::{JsonDeserializerBuilder, JsonFraming, JsonLinesFramer};
+use spate::framing::RecordFramer;
+use spate::json::{JsonFormat, JsonFraming};
 use spate::prelude::*;
 use spate::s3::S3Source;
 use spate_test::{TestEncoder, capture_sink};
@@ -33,22 +34,25 @@ sink: {{ capture: {{}} }}
         data.display()
     );
     let pipeline = Pipeline::from_config(PipelineConfig::from_str(&yaml).unwrap()).unwrap();
-    let source =
-        S3Source::from_component_config(&pipeline.config().source, &pipeline.io_handle(), || {
-            Box::new(JsonLinesFramer::new(1 << 20))
-        })
+    let json = JsonFormat::from_component_config(pipeline.config().deserializer.as_ref().unwrap())
         .unwrap();
-    let section = pipeline.config().deserializer.clone().unwrap();
+    let framer = {
+        let json = json.clone();
+        move || -> Box<dyn RecordFramer> { Box::new(json.framer(1 << 20)) }
+    };
+    let source =
+        S3Source::from_component_config(&pipeline.config().source, &pipeline.io_handle(), framer)
+            .unwrap();
     let (sink, script) = capture_sink(1, 1);
     let err = pipeline
         .sink(sink)
         .unwrap()
         .chains(move |ctx| {
             let chunk = ctx.chunk();
-            let deser = JsonDeserializerBuilder::from_component_config(&section)
-                .unwrap()
+            let deser = json
+                .clone()
                 .with_framing(JsonFraming::Array)
-                .build_serde::<Rec>();
+                .serde_deserializer::<Rec>();
             chain_owned::<Rec, _>(deser)
                 .map(|_: Rec| b"row".to_vec())
                 .sink(TestEncoder, KeyHashRouter, chunk, ctx.queues, ctx.budget)
@@ -64,7 +68,7 @@ sink: {{ capture: {{}} }}
         err.to_string(),
         "deserializer.json: splits each payload as `JsonFraming::Array`, but the source \
          already frames one record per payload; build \
-         the deserializer with `JsonDeserializerBuilder::with_framing(JsonFraming::Single)`, or use \
+         the deserializer with `JsonFormat::with_framing(JsonFraming::Single)`, or use \
          a source that leaves framing to the deserializer"
     );
     assert!(script.writes().is_empty(), "nothing reaches the sink");

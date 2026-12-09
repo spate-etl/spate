@@ -66,6 +66,9 @@ pub(crate) struct DecoderCore {
     pub(crate) on_error: ErrorPolicy,
     pub(crate) reject_duplicate_keys: bool,
     pub(crate) backend: backend::Backend,
+    /// The path of the section the hub was built from, which the framing
+    /// refusal names. `None` for a hub built in code.
+    pub(crate) section: Option<SectionPath>,
     pub(crate) metrics: Option<JsonDeserMetrics>,
 }
 
@@ -81,11 +84,15 @@ impl DecoderCore {
     fn check_source_framing(&self, source: FramingContract) -> Result<(), ConfigError> {
         match (source, self.framing) {
             (FramingContract::PerRecord, JsonFraming::Lines | JsonFraming::Array) => {
-                Err(SectionPath::deserializer(COMPONENT_TYPE).error(format!(
+                let at = self
+                    .section
+                    .clone()
+                    .unwrap_or_else(|| SectionPath::unplaced(COMPONENT_TYPE));
+                Err(at.error(format!(
                     "splits each payload as `JsonFraming::{:?}`, but the source already frames \
                      one record per payload; build the deserializer with \
-                     `JsonDeserializerBuilder::with_framing(JsonFraming::Single)`, or use a source \
-                     that leaves framing to the deserializer",
+                     `JsonFormat::with_framing(JsonFraming::Single)`, or use a source that \
+                     leaves framing to the deserializer",
                     self.framing
                 )))
             }
@@ -382,11 +389,12 @@ impl Deserializer<Owned<Value>> for JsonValueDeserializer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{JsonDeserializerBuilder, JsonDeserializerConfig};
+    use crate::config::tests::claimed_encoder;
+    use crate::config::{JsonFormat, JsonFormatConfig};
     use crate::framing::tests::arb_stream;
     use proptest::prelude::*;
     use serde::Deserialize;
-    use spate_core::config::ErrorPolicyWire;
+    use spate_core::config::{ErrorPolicyWire, PipelineConfig};
     use spate_core::error::DeserErrorKind;
     use spate_core::metrics::{Meter, MetricRole};
     use spate_core::record::{PartitionId, stable_key_hash};
@@ -416,12 +424,8 @@ mod tests {
 
     use spate_test::{ack_ref, raw_payload, raw_payload_at};
 
-    fn builder(
-        framing: JsonFraming,
-        on_error: ErrorPolicyWire,
-        dup: bool,
-    ) -> JsonDeserializerBuilder {
-        JsonDeserializerBuilder::new(JsonDeserializerConfig {
+    fn json(framing: JsonFraming, on_error: ErrorPolicyWire, dup: bool) -> JsonFormat {
+        JsonFormat::new(JsonFormatConfig {
             on_error,
             reject_duplicate_keys: dup,
         })
@@ -429,15 +433,44 @@ mod tests {
         .with_framing(framing)
     }
 
-    /// The refusal for a framing that splits payloads under a source that
-    /// frames one record per payload.
-    fn refusal(variant: &str) -> String {
+    /// The refusal, at `path`, for a framing that splits payloads under a
+    /// source that frames one record per payload.
+    fn refusal_at(path: &str, variant: &str) -> String {
         format!(
-            "deserializer.json: splits each payload as `JsonFraming::{variant}`, but the source \
-             already frames one record per payload; build the deserializer with \
-             `JsonDeserializerBuilder::with_framing(JsonFraming::Single)`, or use a source that \
-             leaves framing to the deserializer"
+            "{path}: splits each payload as `JsonFraming::{variant}`, but the source already \
+             frames one record per payload; build the deserializer with \
+             `JsonFormat::with_framing(JsonFraming::Single)`, or use a source that leaves \
+             framing to the deserializer"
         )
+    }
+
+    /// The refusal from a hub built in code, which names the kind alone.
+    fn refusal(variant: &str) -> String {
+        refusal_at("json", variant)
+    }
+
+    /// A hub built from a section names that section's path in the framing
+    /// refusal, wherever the section sits.
+    #[test]
+    fn the_framing_refusal_names_the_section_the_hub_was_built_from() {
+        let config = PipelineConfig::from_str(
+            "pipeline: { name: json-framing-path }\nsource: { memory: {} }\n\
+             deserializer: { json: {} }\nsink: { capture: {} }\n",
+        )
+        .unwrap();
+        for (section, path) in [
+            (config.deserializer.clone().unwrap(), "deserializer.json"),
+            (claimed_encoder("json"), "sinks.out.encoder.json"),
+        ] {
+            let json = JsonFormat::from_component_config(&section)
+                .unwrap()
+                .with_framing(JsonFraming::Lines);
+            let err = json
+                .serde_deserializer::<Ev>()
+                .check_source_framing(FramingContract::PerRecord)
+                .unwrap_err();
+            assert_eq!(err.to_string(), refusal_at(path, "Lines"));
+        }
     }
 
     /// Each framing against each source contract, through the typed and the
@@ -449,9 +482,9 @@ mod tests {
             (JsonFraming::Lines, Some("Lines")),
             (JsonFraming::Array, Some("Array")),
         ] {
-            let b = builder(framing, ErrorPolicyWire::Skip, false);
-            let serde = b.build_serde::<Ev>();
-            let value = b.build_value();
+            let b = json(framing, ErrorPolicyWire::Skip, false);
+            let serde = b.serde_deserializer::<Ev>();
+            let value = b.value_deserializer();
             for got in [
                 serde.check_source_framing(FramingContract::PerRecord),
                 value.check_source_framing(FramingContract::PerRecord),
@@ -472,7 +505,8 @@ mod tests {
 
     #[test]
     fn single_round_trip_and_meta() {
-        let mut d = builder(JsonFraming::Single, ErrorPolicyWire::Skip, false).build_serde::<Ev>();
+        let mut d =
+            json(JsonFraming::Single, ErrorPolicyWire::Skip, false).serde_deserializer::<Ev>();
         let mut out = EmitCollector::new();
         d.deserialize(
             &raw_payload_at(br#"{"id":7,"name":"orders"}"#, 42),
@@ -493,7 +527,8 @@ mod tests {
 
     #[test]
     fn ndjson_emits_a_record_per_line() {
-        let mut d = builder(JsonFraming::Lines, ErrorPolicyWire::Skip, false).build_serde::<Ev>();
+        let mut d =
+            json(JsonFraming::Lines, ErrorPolicyWire::Skip, false).serde_deserializer::<Ev>();
         let mut out = EmitCollector::new();
         let payload =
             b"{\"id\":1,\"name\":\"a\"}\n{\"id\":2,\"name\":\"b\"}\n{\"id\":3,\"name\":\"c\"}";
@@ -507,7 +542,8 @@ mod tests {
 
     #[test]
     fn array_explodes_elements() {
-        let mut d = builder(JsonFraming::Array, ErrorPolicyWire::Skip, false).build_serde::<Ev>();
+        let mut d =
+            json(JsonFraming::Array, ErrorPolicyWire::Skip, false).serde_deserializer::<Ev>();
         let mut out = EmitCollector::new();
         d.deserialize(
             &raw_payload(br#"[{"id":1,"name":"a"},{"id":2,"name":"b"}]"#),
@@ -520,7 +556,7 @@ mod tests {
 
     #[test]
     fn empty_and_blank_payloads_are_tombstones() {
-        let mut d = builder(JsonFraming::Single, ErrorPolicyWire::Skip, false).build_value();
+        let mut d = json(JsonFraming::Single, ErrorPolicyWire::Skip, false).value_deserializer();
         let mut out = EmitCollector::new();
         d.deserialize(&raw_payload(b""), &ack_ref(), &mut out)
             .unwrap();
@@ -561,7 +597,7 @@ mod tests {
         for (framing, on_error, bytes, records) in cases {
             let payload =
                 RawPayload::new(bytes, PartitionId(3), 42, 1_700_000_000_000).with_key(Some(key));
-            let mut d = builder(framing, on_error, false).build_serde::<Ev>();
+            let mut d = json(framing, on_error, false).serde_deserializer::<Ev>();
             let mut out = EmitCollector::new();
             d.deserialize(&payload, &ack_ref(), &mut out).unwrap();
             assert_eq!(out.records.len(), records, "{framing:?} {on_error:?}");
@@ -584,7 +620,7 @@ mod tests {
         let rendered = render_metrics(|| {
             for framing in [JsonFraming::Single, JsonFraming::Lines, JsonFraming::Array] {
                 for on_error in [ErrorPolicyWire::Skip, ErrorPolicyWire::Fail] {
-                    let mut d = builder(framing, on_error, false).build_value();
+                    let mut d = json(framing, on_error, false).value_deserializer();
                     d.attach_metrics(test_metrics(PIPELINE));
                     for bytes in [&b""[..], b"  \n  "] {
                         let payload = raw_payload(bytes).with_key(Some(b"user-7"));
@@ -610,14 +646,14 @@ mod tests {
     #[test]
     fn malformed_single_skips_or_fails() {
         let mut skip =
-            builder(JsonFraming::Single, ErrorPolicyWire::Skip, false).build_serde::<Ev>();
+            json(JsonFraming::Single, ErrorPolicyWire::Skip, false).serde_deserializer::<Ev>();
         let mut out = EmitCollector::new();
         skip.deserialize(&raw_payload(b"{not json"), &ack_ref(), &mut out)
             .unwrap();
         assert!(out.records.is_empty(), "skip drops the bad payload");
 
         let mut fail =
-            builder(JsonFraming::Single, ErrorPolicyWire::Fail, false).build_serde::<Ev>();
+            json(JsonFraming::Single, ErrorPolicyWire::Fail, false).serde_deserializer::<Ev>();
         let err = fail
             .deserialize(&raw_payload(b"{not json"), &ack_ref(), &mut out)
             .unwrap_err();
@@ -626,7 +662,8 @@ mod tests {
 
     #[test]
     fn ndjson_skip_isolates_the_bad_line() {
-        let mut d = builder(JsonFraming::Lines, ErrorPolicyWire::Skip, false).build_serde::<Ev>();
+        let mut d =
+            json(JsonFraming::Lines, ErrorPolicyWire::Skip, false).serde_deserializer::<Ev>();
         let mut out = EmitCollector::new();
         let payload = b"{\"id\":1,\"name\":\"a\"}\nGARBAGE\n{\"id\":3,\"name\":\"c\"}";
         d.deserialize(&raw_payload(payload), &ack_ref(), &mut out)
@@ -638,7 +675,8 @@ mod tests {
 
     #[test]
     fn ndjson_fail_stops_on_the_bad_line() {
-        let mut d = builder(JsonFraming::Lines, ErrorPolicyWire::Fail, false).build_serde::<Ev>();
+        let mut d =
+            json(JsonFraming::Lines, ErrorPolicyWire::Fail, false).serde_deserializer::<Ev>();
         let mut out = EmitCollector::new();
         let payload = b"{\"id\":1,\"name\":\"a\"}\nGARBAGE\n{\"id\":3,\"name\":\"c\"}";
         let err = d
@@ -655,7 +693,8 @@ mod tests {
 
     #[test]
     fn array_error_is_atomic() {
-        let mut d = builder(JsonFraming::Array, ErrorPolicyWire::Skip, false).build_serde::<Ev>();
+        let mut d =
+            json(JsonFraming::Array, ErrorPolicyWire::Skip, false).serde_deserializer::<Ev>();
         let mut out = EmitCollector::new();
         // The second element does not match `Ev`; the whole array is dropped.
         d.deserialize(
@@ -669,7 +708,8 @@ mod tests {
 
     #[test]
     fn array_fail_emits_nothing() {
-        let mut d = builder(JsonFraming::Array, ErrorPolicyWire::Fail, false).build_serde::<Ev>();
+        let mut d =
+            json(JsonFraming::Array, ErrorPolicyWire::Fail, false).serde_deserializer::<Ev>();
         let mut out = EmitCollector::new();
         let err = d
             .deserialize(
@@ -686,14 +726,14 @@ mod tests {
         );
     }
 
-    /// The array framing decodes with the builder's parser: `serde_json`
+    /// The array framing decodes with the hub's parser: `serde_json`
     /// words a syntax error by line and column, and `simd-json` by kind and
     /// character index.
     #[cfg(feature = "simd-json")]
     #[test]
-    fn an_array_decodes_with_the_parser_its_builder_chose() {
-        let refusal = |b: JsonDeserializerBuilder| {
-            b.build_serde::<Ev>()
+    fn an_array_decodes_with_the_parser_its_hub_chose() {
+        let refusal = |b: JsonFormat| {
+            b.serde_deserializer::<Ev>()
                 .deserialize(
                     &raw_payload(br#"[{"id":hunter2}]"#),
                     &ack_ref(),
@@ -702,7 +742,7 @@ mod tests {
                 .unwrap_err()
                 .to_string()
         };
-        let base = builder(JsonFraming::Array, ErrorPolicyWire::Fail, false);
+        let base = json(JsonFraming::Array, ErrorPolicyWire::Fail, false);
         assert_eq!(
             refusal(base.clone()),
             "malformed payload: malformed: expected value at line 1 column 8"
@@ -716,7 +756,8 @@ mod tests {
     #[test]
     fn duplicate_keys_last_wins_by_default_reject_when_configured() {
         // Default: serde_json is last-value-wins, one record emitted.
-        let mut allow = builder(JsonFraming::Single, ErrorPolicyWire::Skip, false).build_value();
+        let mut allow =
+            json(JsonFraming::Single, ErrorPolicyWire::Skip, false).value_deserializer();
         let mut out = EmitCollector::new();
         allow
             .deserialize(&raw_payload(br#"{"id":1,"id":2}"#), &ack_ref(), &mut out)
@@ -725,7 +766,8 @@ mod tests {
         assert_eq!(out.records[0].payload["id"], serde_json::json!(2));
 
         // reject_duplicate_keys + fail: hard error, labeled duplicate_key.
-        let mut reject = builder(JsonFraming::Single, ErrorPolicyWire::Fail, true).build_value();
+        let mut reject =
+            json(JsonFraming::Single, ErrorPolicyWire::Fail, true).value_deserializer();
         let err = reject
             .deserialize(&raw_payload(br#"{"id":1,"id":2}"#), &ack_ref(), &mut out)
             .unwrap_err();
@@ -741,7 +783,7 @@ mod tests {
 
     #[test]
     fn nested_duplicate_keys_are_rejected() {
-        let mut d = builder(JsonFraming::Single, ErrorPolicyWire::Fail, true).build_value();
+        let mut d = json(JsonFraming::Single, ErrorPolicyWire::Fail, true).value_deserializer();
         let mut out = EmitCollector::new();
         let err = d
             .deserialize(
@@ -757,7 +799,8 @@ mod tests {
     fn malformed_with_dedup_is_labeled_malformed_not_duplicate_key() {
         // With reject_duplicate_keys on, the structural pass runs first; a plain
         // syntax error (no duplicate key) must still be reported as `malformed`.
-        let mut d = builder(JsonFraming::Single, ErrorPolicyWire::Fail, true).build_serde::<Ev>();
+        let mut d =
+            json(JsonFraming::Single, ErrorPolicyWire::Fail, true).serde_deserializer::<Ev>();
         let mut out = EmitCollector::new();
         let err = d
             .deserialize(&raw_payload(b"{not valid json"), &ack_ref(), &mut out)
@@ -778,7 +821,7 @@ mod tests {
             r#"pipeline="orders",component="main.deserializer",component_type="json""#;
         let rendered = render_metrics(|| {
             let mut d =
-                builder(JsonFraming::Lines, ErrorPolicyWire::Skip, false).build_serde::<Ev>();
+                json(JsonFraming::Lines, ErrorPolicyWire::Skip, false).serde_deserializer::<Ev>();
             d.attach_metrics(test_metrics("orders"));
             let mut out = EmitCollector::new();
             let payload =

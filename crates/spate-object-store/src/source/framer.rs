@@ -301,7 +301,7 @@ mod tests {
     use flate2::Compression as GzLevel;
     use flate2::write::GzEncoder;
     use proptest::prelude::*;
-    use spate_json::JsonLinesFramer;
+    use spate_json::JsonFormat;
 
     /// The records the framer frames from a whole decoded object in one push,
     /// used as the proptest oracle.
@@ -315,7 +315,7 @@ mod tests {
     /// A `JsonLinesFramer` factory bounding each line at `cap`, for the tests
     /// that set the cap.
     fn line_factory(cap: usize) -> FramerFactory {
-        Arc::new(move || Box::new(JsonLinesFramer::new(cap)))
+        Arc::new(move || Box::new(JsonFormat::default().framer(cap)))
     }
 
     /// Push `chunk` and pump it until the codec has consumed it all. Records

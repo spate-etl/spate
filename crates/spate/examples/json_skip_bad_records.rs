@@ -23,7 +23,7 @@
 
 use serde::Deserialize;
 use spate::config::ErrorPolicyWire;
-use spate::json::{JsonDeserializerBuilder, JsonDeserializerConfig, JsonFraming};
+use spate::json::{JsonFormat, JsonFormatConfig, JsonFraming};
 use spate::prelude::*;
 use spate::source::LaneId;
 use spate_test::{TestEncoder, capture_sink, scripted_source};
@@ -65,9 +65,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sink = sink.with_pool_config(pool_cfg);
 
     // ANCHOR: deserializer
-    let mut config = JsonDeserializerConfig::default();
+    let mut config = JsonFormatConfig::default();
     config.on_error = ErrorPolicyWire::Skip;
-    let json = JsonDeserializerBuilder::new(config)?.with_framing(JsonFraming::Lines);
+    let json = JsonFormat::new(config)?.with_framing(JsonFraming::Lines);
     // ANCHOR_END: deserializer
 
     // NDJSON in → typed `Event` → filter → project to a row → capturing sink.
@@ -75,7 +75,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .sink(sink)?
         .chains(move |ctx| {
             let chunk_cfg = ctx.chunk();
-            chain_owned::<Event, _>(json.build_serde::<Event>())
+            chain_owned::<Event, _>(json.serde_deserializer::<Event>())
                 .with_metrics(ctx.pipeline, "main")
                 .filter(|e: &Event| e.value >= 0)
                 .map(|e: Event| format!("{}={}", e.name, e.value).into_bytes())

@@ -19,7 +19,7 @@ use spate_core::config::{FeedSection, PipelineConfig};
 use spate_core::error::{ConnectError, ConnectErrorKind};
 use spate_core::feed::{Feed, STOP_RESERVE, Unit, wake_channel};
 use spate_core::pipeline::ExitState;
-use spate_json::JsonLinesFramer;
+use spate_json::JsonFormat;
 use spate_object_store::s3::S3Source;
 use spate_sqs::{SqsFeed, SqsFeedConfig};
 use spate_test::{HANG, SinkScript, WriteOutcome, wait_for_value, wait_until};
@@ -795,7 +795,7 @@ fn list_once(data: &Path, feed_section: &str) {
     )
     .unwrap();
     S3Source::from_component_config(&config.source, rt.handle(), || {
-        Box::new(JsonLinesFramer::new(1 << 20))
+        Box::new(JsonFormat::default().framer(1 << 20))
     })
     .unwrap()
     .list_once(&section, Arc::new(feed))

@@ -22,7 +22,7 @@ use spate_core::feed::{
 use spate_core::framing::RecordFramer;
 use spate_core::pipeline::{ExitReport, ExitState, Pipeline, RuntimeOptions, ShutdownHandle};
 use spate_core::sink::SinkPoolConfig;
-use spate_json::JsonLinesFramer;
+use spate_json::JsonFormat;
 use spate_object_store::s3::S3Source;
 use spate_object_store::{DescriptorObject, SplitDescriptor};
 use spate_test::{
@@ -287,7 +287,7 @@ pub fn launch_customized<F: Feed + 'static>(
         source_yaml,
         feed_section,
         pre,
-        || Box::new(JsonLinesFramer::new(1 << 20)),
+        || Box::new(JsonFormat::default().framer(1 << 20)),
         customize,
         checkpoint,
         stop_clock,

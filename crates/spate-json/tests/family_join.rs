@@ -11,7 +11,7 @@ use spate_core::ops::{ChunkConfig, PushOutcome, chain_owned};
 use spate_core::record::PartitionId;
 use spate_core::sink::{KeyHashRouter, shard_queues};
 use spate_core::source::{LaneId, Source, SourceCtx, SourceEvent, SourceLane};
-use spate_json::{JsonDeserializerBuilder, JsonDeserializerConfig, JsonFraming};
+use spate_json::{JsonFormat, JsonFormatConfig, JsonFraming};
 use spate_test::{TestEncoder, metric_series, metric_value, render_metrics, scripted_source};
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,11 +22,11 @@ struct Event {
     id: i64,
 }
 
-fn builder() -> JsonDeserializerBuilder {
-    let mut config = JsonDeserializerConfig::default();
+fn builder() -> JsonFormat {
+    let mut config = JsonFormatConfig::default();
     config.on_error = ErrorPolicyWire::Skip;
     config.reject_duplicate_keys = false;
-    JsonDeserializerBuilder::new(config)
+    JsonFormat::new(config)
         .expect("the config validates")
         .with_framing(JsonFraming::Lines)
 }
@@ -94,7 +94,7 @@ fn assert_family_joins_stage(rendered: &str, pipeline: &str) {
 fn a_dynamic_json_drop_joins_the_deser_stage() {
     const PIPELINE: &str = "join-value";
     let rendered = render_metrics(|| {
-        decode_one_poison_line::<serde_json::Value, _>(PIPELINE, builder().build_value());
+        decode_one_poison_line::<serde_json::Value, _>(PIPELINE, builder().value_deserializer());
     });
     assert_family_joins_stage(&rendered, PIPELINE);
 }
@@ -103,7 +103,7 @@ fn a_dynamic_json_drop_joins_the_deser_stage() {
 fn a_typed_json_drop_joins_the_deser_stage() {
     const PIPELINE: &str = "join-serde";
     let rendered = render_metrics(|| {
-        decode_one_poison_line::<Event, _>(PIPELINE, builder().build_serde::<Event>());
+        decode_one_poison_line::<Event, _>(PIPELINE, builder().serde_deserializer::<Event>());
     });
     assert_family_joins_stage(&rendered, PIPELINE);
 }

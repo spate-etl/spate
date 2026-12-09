@@ -16,7 +16,7 @@ use aws_lambda_events::event::sqs::SqsEvent;
 use lambda_runtime::{Error, LambdaEvent};
 use metrics_cloudwatch_embedded::lambda::handler;
 use serde::{Deserialize, Serialize};
-use spate::clickhouse::{self, ClickHouseRow, ClickHouseSinkConfig, DateTime64Millis, ShardKey};
+use spate::clickhouse::{self, ClickHouseRow, DateTime64Millis, ShardKey};
 use spate::json::{JsonDeserializerBuilder, JsonLinesFramer};
 use spate::prelude::*;
 use spate::s3::S3Source;
@@ -50,12 +50,11 @@ fn assemble() -> Result<(Pipeline, S3Source), BoxError> {
         .deserializer
         .clone()
         .ok_or("the pipeline file needs a `deserializer` section")?;
-    let sink_config: ClickHouseSinkConfig = pipeline
-        .config()
-        .sink_config("default")?
-        .deserialize_into()?;
     let sink = pipeline.block_on(
-        clickhouse::ClickHouseSinkBuilder::new(sink_config)?.connect::<Owned<PageViewRow>>(),
+        clickhouse::ClickHouseSinkBuilder::from_component_config(
+            pipeline.config().sink_config("default")?,
+        )?
+        .connect::<Owned<PageViewRow>>(),
     )?;
     let router = sink.router::<Owned<PageViewRow>>(|row| ShardKey::U64(row.user_id));
     let encoder = sink.encoder::<Owned<PageViewRow>>();

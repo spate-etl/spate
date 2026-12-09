@@ -141,10 +141,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let deserializer =
         AvroDeserializerBuilder::new(avro, &pipeline.io_handle())?.build_serde::<StorefrontEvent>();
 
-    let sink_config: ClickHouseSinkConfig = pipeline
-        .config()
-        .sink_config("default")?
-        .deserialize_into()?;
+    let sink_config =
+        ClickHouseSinkConfig::from_component_config(pipeline.config().sink_config("default")?)?;
     let compression = compression_name(sink_config.compression);
     let sink = pipeline.block_on(
         clickhouse::ClickHouseSinkBuilder::new(sink_config)?.connect::<Owned<OrderLineRow>>(),

@@ -283,7 +283,7 @@ fn the_function_pipeline_file_parses() {
         .replace("${CLICKHOUSE_URL}", "http://clickhouse:8123");
     let config = PipelineConfig::from_str(&text).unwrap();
     assert_eq!(config.checkpoint.drain_timeout, Duration::from_secs(10));
-    let source: ObjectSourceConfig = config.source.deserialize_into().unwrap();
+    let source = ObjectSourceConfig::from_component_config(&config.source).unwrap();
     assert_eq!(source.url, "s3://events/page-views/");
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -294,11 +294,11 @@ fn the_function_pipeline_file_parses() {
     }) {
         panic!("{e}");
     }
-    let _: ClickHouseSinkConfig = config
-        .sink_config("default")
-        .unwrap()
-        .deserialize_into()
-        .unwrap();
+    if let Err(e) =
+        ClickHouseSinkConfig::from_component_config(config.sink_config("default").unwrap())
+    {
+        panic!("{e}");
+    }
 }
 
 /// Pins the error a message with no id gives, which Lambda logs.

@@ -111,6 +111,7 @@ The type's own crate already reaches it from every connector.
 Give each role type two constructors.
 The `new` constructor takes its config, calls the config's public `validate`, and returns `Result<Self, ConfigError>`.
 The `from_component_config` constructor takes the role's YAML section, parses the config and goes through the same checks.
+It decodes the section with `ComponentConfig::deserialize_kind` and the role's component type, so a section that names another component fails at its path.
 A role that needs the I/O runtime borrows its handle in both, as `io: &tokio::runtime::Handle`, the way `S3Source::new` does.
 
 A role that needs I/O before it can run, such as the ClickHouse sink reading its table schema, builds in two steps, unless it is a feed backend.
@@ -123,8 +124,11 @@ A feed with no config and no I/O builds through `from_section` on the feed itsel
 
 **Why:** an application that builds a pipeline in code and one that reads YAML reach the same type and the same checks.
 An invalid config fails at construction, as the `ConfigError` the rest of the configuration returns, and never later as text inside a start error.
+The program picks the role and hands it a section, and nothing else compares the two, so the role's constructor is the one place that can refuse a section written for another component.
 
 **Follow:** [`crates/spate-kafka/src/sink/config.rs`](repo:crates/spate-kafka/src/sink/config.rs), and [`crates/spate-sqs/src/config.rs`](repo:crates/spate-sqs/src/config.rs) for a feed backend.
+
+**Departs:** the datagen source ([#2665](https://github.com/spate-etl/spate/issues/2665)), and the JSON, Avro, CSV and TSV deserializers ([#2644](https://github.com/spate-etl/spate/issues/2644), [#2647](https://github.com/spate-etl/spate/issues/2647), [#2648](https://github.com/spate-etl/spate/issues/2648)), which decode their section with `deserialize_into` and read a section that names another component.
 
 **Checked by:** review.
 

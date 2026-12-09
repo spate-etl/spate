@@ -2,7 +2,7 @@
 //! failure reason that holds none of the record.
 
 use serde::Deserialize;
-use spate_avro::{AvroDeserializerBuilder, AvroValue};
+use spate_avro::{AvroFormat, AvroValue};
 use spate_core::config::PipelineConfig;
 use spate_core::deser::{Deserializer, Owned};
 use spate_core::error::ErrorPolicy;
@@ -61,7 +61,7 @@ fn datum() -> Vec<u8> {
 fn failure_reason<T, D>(
     name: &str,
     reader: Option<&str>,
-    build: impl FnOnce(&AvroDeserializerBuilder) -> D,
+    build: impl FnOnce(&AvroFormat) -> D,
 ) -> String
 where
     T: Send + 'static,
@@ -72,7 +72,7 @@ where
     let pipeline =
         Pipeline::from_config(PipelineConfig::from_str(&config(name, reader)).expect("config"))
             .expect("builder");
-    let builder = AvroDeserializerBuilder::from_component_config(
+    let builder = AvroFormat::from_component_config(
         pipeline
             .config()
             .deserializer
@@ -117,7 +117,7 @@ where
 #[test]
 fn the_datum_path_does_not_quote_an_unknown_symbol() {
     let reason = failure_reason::<Login, _>("avro-refusal-datum", None, |b| {
-        b.build_serde_datum::<Login>().expect("datum")
+        b.serde_datum_deserializer::<Login>().expect("datum")
     });
     assert_eq!(
         reason,
@@ -128,8 +128,9 @@ fn the_datum_path_does_not_quote_an_unknown_symbol() {
 /// The two-pass serde deserializer.
 #[test]
 fn the_serde_path_does_not_quote_an_unknown_symbol() {
-    let reason =
-        failure_reason::<Login, _>("avro-refusal-serde", None, |b| b.build_serde::<Login>());
+    let reason = failure_reason::<Login, _>("avro-refusal-serde", None, |b| {
+        b.serde_deserializer::<Login>()
+    });
     assert_eq!(
         reason,
         "malformed payload: avro record does not match the target type"
@@ -142,7 +143,7 @@ fn the_serde_path_does_not_quote_an_unknown_symbol() {
 fn a_missing_reader_field_is_named() {
     let reason =
         failure_reason::<AvroValue, _>("avro-refusal-reader", Some(READER_WITH_REGION), |b| {
-            b.build_value()
+            b.value_deserializer()
         });
     assert_eq!(
         reason,

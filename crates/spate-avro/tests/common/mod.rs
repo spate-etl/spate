@@ -2,7 +2,7 @@
 //! item claims, shared by the items tests of the value and serde paths. Each
 //! of those is a binary of its own, because the allocator is process-wide.
 
-use spate_avro::AvroDeserializerBuilder;
+use spate_avro::AvroFormat;
 use spate_core::config::PipelineConfig;
 use spate_core::deser::{Deserializer, Owned};
 use spate_core::ops::chain_owned;
@@ -103,10 +103,7 @@ pub(crate) struct ItemsRun {
 
 /// Push the two claims and the admitted datum through a pipeline built on
 /// `build`'s deserializer, whose chain maps each record to its tick count.
-pub(crate) fn run<T, D>(
-    build: impl FnOnce(&AvroDeserializerBuilder) -> D,
-    ticks: fn(&T) -> u64,
-) -> ItemsRun
+pub(crate) fn run<T, D>(build: impl FnOnce(&AvroFormat) -> D, ticks: fn(&T) -> u64) -> ItemsRun
 where
     T: Send + 'static,
     D: Deserializer<Owned<T>> + Clone + Send + 'static,
@@ -126,9 +123,7 @@ where
     );
     let pipeline = Pipeline::from_config(PipelineConfig::from_str(&yaml).unwrap()).unwrap();
     let section = pipeline.config().deserializer.clone().unwrap();
-    let deser = build(
-        &AvroDeserializerBuilder::from_component_config(&section, &pipeline.io_handle()).unwrap(),
-    );
+    let deser = build(&AvroFormat::from_component_config(&section, &pipeline.io_handle()).unwrap());
     let (source, handle) = scripted_source();
     let (sink, script) = capture_sink(1, 1);
     let runtime = pipeline

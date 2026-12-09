@@ -61,10 +61,7 @@ pub const MAX_READY_ENTRIES: usize = cache::MAX_READY_ENTRIES;
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub const MAX_READY_BYTES: usize = cache::MAX_READY_BYTES;
-pub use config::{
-    AvroDeserializerBuilder, AvroDeserializerConfig, AvroMode, AvroRegistrySection,
-    AvroSchemaSection,
-};
+pub use config::{AvroFormat, AvroFormatConfig, AvroMode, AvroRegistrySection, AvroSchemaSection};
 pub use datum::AvroDatumDeserializer;
 pub use deser::{AvroSerdeDeserializer, AvroValue, AvroValueDeserializer};
 #[cfg(any(test, feature = "testing"))]
@@ -81,7 +78,7 @@ mod tests {
     #[test]
     fn public_types_keep_their_auto_traits() {
         fn auto_traits<T: Send + Sync + UnwindSafe + RefUnwindSafe>() {}
-        auto_traits::<crate::AvroDeserializerBuilder>();
+        auto_traits::<crate::AvroFormat>();
         auto_traits::<crate::AvroValueDeserializer>();
         auto_traits::<crate::AvroSerdeDeserializer<u8>>();
         auto_traits::<crate::AvroDatumDeserializer<spate_core::deser::Owned<u8>>>();

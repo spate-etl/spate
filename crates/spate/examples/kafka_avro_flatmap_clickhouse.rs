@@ -27,7 +27,7 @@
 //! 1. `Pipeline::from_path` — telemetry, metrics exporter (before any handle),
 //!    the shared I/O runtime, and the inflight budget.
 //! 2. `KafkaSource::from_component_config` — the `source: { kafka: ... }` section.
-//! 3. `AvroDeserializerBuilder::build_serde::<OrderPlaced>()` — the typed
+//! 3. `AvroFormat::serde_deserializer::<OrderPlaced>()` — the typed
 //!    decoder. The YAML uses `mode: raw` with an inline writer schema, so no
 //!    registry is needed.
 //! 4. `sink.encoder()` — the encoder for the sink's `format: native`, built
@@ -96,7 +96,7 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use serde::{Deserialize, Serialize};
-use spate::avro::AvroDeserializerBuilder;
+use spate::avro::AvroFormat;
 use spate::clickhouse::{self, ClickHouseRow, DateTime64Millis, ShardKey};
 use spate::kafka::KafkaSource;
 use spate::prelude::*;
@@ -108,10 +108,10 @@ use std::path::Path;
 /// and region too; a target type declares the fields it reads and the rest are
 /// discarded.
 ///
-/// `build_serde` decodes the datum into an intermediate value and then reads
+/// `serde_deserializer` decodes the datum into an intermediate value and then reads
 /// the target out of it by name, so an undeclared field is decoded and then
 /// discarded rather than stepped over, and still costs what decoding it costs.
-/// [`build_serde_datum`](spate::avro::AvroDeserializerBuilder::build_serde_datum)
+/// [`serde_datum_deserializer`](spate::avro::AvroFormat::serde_datum_deserializer)
 /// steps over it without materializing it.
 #[derive(Debug, Deserialize)]
 struct OrderPlaced {
@@ -173,9 +173,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .deserializer
         .as_ref()
         .ok_or("this pipeline requires a `deserializer` section")?;
-    let deserializer =
-        AvroDeserializerBuilder::from_component_config(deser_section, &pipeline.io_handle())?
-            .build_serde::<OrderPlaced>();
+    let deserializer = AvroFormat::from_component_config(deser_section, &pipeline.io_handle())?
+        .serde_deserializer::<OrderPlaced>();
 
     // ── Sink: ClickHouse Native, sharded by order ───────────────────────
     // `connect` fetches `system.columns`, which is where the encoder's real

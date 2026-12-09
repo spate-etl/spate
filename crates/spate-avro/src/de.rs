@@ -891,7 +891,7 @@ fn scan_supported(schema: &Schema) -> Result<(), String> {
     match schema {
         Schema::Duration(_) | Schema::BigDecimal => Err(format!(
             "the datum deserializer does not support {schema:?} \
-             (use build_value or build_serde for this schema)"
+             (use value_deserializer or serde_deserializer for this schema)"
         )),
         Schema::Record(rec) => {
             for field in &rec.fields {

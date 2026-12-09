@@ -4,7 +4,7 @@
 //! The tests share the process-wide metrics recorder, so each pipeline has a
 //! name of its own.
 
-use spate_avro::{AvroDeserializerBuilder, AvroValue};
+use spate_avro::{AvroFormat, AvroValue};
 use spate_core::config::PipelineConfig;
 use spate_core::deser::Deserializer;
 use spate_core::deser::Owned;
@@ -52,10 +52,7 @@ fn head_of(value: &AvroValue) -> i64 {
 /// Run `list(1, 1)`, a 50,000-node list and `list(1, 2)` through a pipeline
 /// whose chain maps each record to its head value. Return the heads the sink
 /// was written, and the pipeline's count of records the deserializer dropped.
-fn run<T, D>(
-    build: impl FnOnce(&AvroDeserializerBuilder) -> D,
-    head: fn(&T) -> i64,
-) -> (Vec<i64>, Option<f64>)
+fn run<T, D>(build: impl FnOnce(&AvroFormat) -> D, head: fn(&T) -> i64) -> (Vec<i64>, Option<f64>)
 where
     T: Send + 'static,
     D: Deserializer<Owned<T>> + Clone + Send + 'static,
@@ -77,9 +74,7 @@ where
     let pipeline = Pipeline::from_config(PipelineConfig::from_str(&yaml).unwrap()).unwrap();
     let render = pipeline.metrics().render_fn();
     let section = pipeline.config().deserializer.clone().unwrap();
-    let deser = build(
-        &AvroDeserializerBuilder::from_component_config(&section, &pipeline.io_handle()).unwrap(),
-    );
+    let deser = build(&AvroFormat::from_component_config(&section, &pipeline.io_handle()).unwrap());
     let (source, handle) = scripted_source();
     let (sink, script) = capture_sink(1, 1);
     let runtime = pipeline
@@ -129,7 +124,7 @@ where
 
 #[test]
 fn a_datum_past_the_depth_limit_is_dropped_on_the_value_path() {
-    let (heads, dropped) = run(|b| b.build_value(), head_of);
+    let (heads, dropped) = run(|b| b.value_deserializer(), head_of);
     assert_eq!(
         heads,
         [1, 2],
@@ -140,7 +135,7 @@ fn a_datum_past_the_depth_limit_is_dropped_on_the_value_path() {
 
 #[test]
 fn a_datum_past_the_depth_limit_is_dropped_on_the_serde_path() {
-    let (heads, dropped) = run(|b| b.build_serde::<Node>(), |n: &Node| n.value);
+    let (heads, dropped) = run(|b| b.serde_deserializer::<Node>(), |n: &Node| n.value);
     assert_eq!(
         heads,
         [1, 2],

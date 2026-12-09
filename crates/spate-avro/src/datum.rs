@@ -15,9 +15,9 @@ use std::marker::PhantomData;
 /// record family's type via serde, never materialising the intermediate
 /// [`crate::AvroValue`] tree the other two deserializers build.
 ///
-/// Built by [`crate::AvroDeserializerBuilder::build_datum`] (any record
+/// Built by [`crate::AvroFormat::datum_deserializer`] (any record
 /// family, including borrowed ones) or
-/// [`crate::AvroDeserializerBuilder::build_serde_datum`] (the owned-`T`
+/// [`crate::AvroFormat::serde_datum_deserializer`] (the owned-`T`
 /// convenience form).
 ///
 /// # Performance
@@ -41,13 +41,13 @@ use std::marker::PhantomData;
 /// # Schema evolution
 ///
 /// No reader schema: records decode in the writer schema's shape, and
-/// [`crate::AvroDeserializerBuilder::build_datum`] rejects a configured
+/// [`crate::AvroFormat::datum_deserializer`] rejects a configured
 /// `reader_schema` at build time. Additive evolution still works through
 /// serde: `#[serde(default)]` covers fields newer readers expect and old
 /// writers lack, `#[serde(alias)]` covers renames, and unknown fields are
 /// skipped structurally. If you need Avro's resolution rules (field
 /// reordering by name, type promotions, defaults from the schema), use
-/// [`crate::AvroDeserializerBuilder::build_serde`] instead.
+/// [`crate::AvroFormat::serde_deserializer`] instead.
 ///
 /// # Parity and strictness
 ///

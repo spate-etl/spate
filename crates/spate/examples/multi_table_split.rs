@@ -63,7 +63,7 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use serde::{Deserialize, Serialize};
-use spate::avro::AvroDeserializerBuilder;
+use spate::avro::AvroFormat;
 use spate::clickhouse::{self, ClickHouseRow, ShardKey};
 use spate::kafka::KafkaSource;
 use spate::prelude::*;
@@ -80,10 +80,10 @@ enum StorefrontEvent {
     /// no arm reads a placed order, so no field is declared for one. It
     /// exercises the `unmatched` policy below.
     ///
-    /// The branch is still decoded. `build_serde` materializes the datum and
+    /// The branch is still decoded. `serde_deserializer` materializes the datum and
     /// then reads the target out of it, so `IgnoredAny` discards a value that
     /// already exists rather than stepping over the bytes.
-    /// [`build_serde_datum`](spate::avro::AvroDeserializerBuilder::build_serde_datum)
+    /// [`serde_datum_deserializer`](spate::avro::AvroFormat::serde_datum_deserializer)
     /// skips it without materializing it, and this pipeline declares no
     /// `reader_schema`, so it could take that path.
     OrderPlaced(serde::de::IgnoredAny),
@@ -137,9 +137,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .deserializer
         .as_ref()
         .ok_or("this pipeline requires a `deserializer` section")?;
-    let deserializer =
-        AvroDeserializerBuilder::from_component_config(deser_section, &pipeline.io_handle())?
-            .build_serde::<StorefrontEvent>();
+    let deserializer = AvroFormat::from_component_config(deser_section, &pipeline.io_handle())?
+        .serde_deserializer::<StorefrontEvent>();
 
     // ── Sinks: one ClickHouse table per event kind, from the `sinks:` map ─
     // Each sink mints its own Native encoder (its table's column types) and an

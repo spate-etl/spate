@@ -16,7 +16,7 @@ snippet.
 ## Configuration
 
 The deserializer reads the pipeline's `deserializer: { avro: ... }` section into
-`AvroDeserializerConfig`. An unknown key is rejected.
+`AvroFormatConfig`. An unknown key is rejected.
 
 ```yaml
 deserializer:
@@ -44,10 +44,10 @@ when `single_object` sets `reader_schema`. It also fails on a `registry.url`
 that is not `http://` or `https://` or that carries credentials, a `password`
 with no `username`, a `negative_cache_ttl` under `100ms`, and a `tls.root_ca`
 beside a URL that is not `https://`, and on a `schema` or `reader_schema` that
-sets both `inline` and `path`, or neither. `AvroDeserializerConfig::validate`
-runs all of these checks without reading a file or the network.
+sets both `inline` and `path`, or neither. `AvroFormatConfig::validate` runs
+all of these checks without reading a file or the network.
 
-Building the deserializer runs `validate` first, then reads the schema files
+Building the format runs `validate` first, then reads the schema files
 and builds the registry client. On Linux and other Unix systems other than
 macOS it fails on an `https://` registry when neither the system trust store
 nor `tls.root_ca` holds a usable certificate. A fixed `schema` is parsed there.
@@ -57,11 +57,14 @@ not resolve, such as a schema that defines a name twice.
 A non-empty `password` with an `http://` registry URL loads, and logs one
 warning that the credential is sent without TLS.
 
-`AvroDeserializerBuilder::from_component_config` takes the section and the
-pipeline's I/O runtime handle, where the registry fetcher runs. In code, build
-the config with `AvroDeserializerConfig::confluent`, `raw` or `single_object`,
-set any optional fields, and pass it to `AvroDeserializerBuilder::new` with the
-same handle.
+`AvroFormat::from_component_config` takes the section and the pipeline's I/O
+runtime handle, where the registry fetcher runs. It refuses a section written
+under another format's key, such as `json:`. Its errors name each key under the
+section's path, such as `deserializer.avro.registry.url`. In code, build the
+config with `AvroFormatConfig::confluent`, `raw` or `single_object`, set any
+optional fields, and pass it to `AvroFormat::new` with the same handle. A config
+built in code has no section, so its errors name each key under `avro`, such as
+`avro.registry.url`.
 [`kafka_avro_to_clickhouse.rs`](https://github.com/spate-etl/spate/blob/main/crates/spate/examples/kafka_avro_to_clickhouse.rs)
 wires it into a whole pipeline.
 
@@ -91,8 +94,8 @@ In `confluent` mode the writer schema comes from the registry, by the id in each
 payload.
 
 - A task on the pipeline's I/O runtime fetches schemas, so a pipeline thread
-  never makes a request. Each builder keeps one in-memory cache, shared by every
-  deserializer it builds and so by every pipeline thread.
+  never makes a request. Each `AvroFormat` keeps one in-memory cache, shared by
+  every deserializer it hands out and so by every pipeline thread.
 - A payload whose schema id is not cached reports not ready and requests the
   fetch. The chain holds the batch at that payload, and the pipeline thread
   replays the batch from there until the schema is cached. The held payload is
@@ -136,18 +139,18 @@ covers the mechanism.
 
 ## Records and schema evolution
 
-The builder hands out three deserializers:
+`AvroFormat` hands out three deserializers:
 
-- `build_serde_datum::<T>()`, or `build_datum::<F>()` for any record family,
-  gives an `AvroDatumDeserializer`. It decodes each datum straight into the
-  target type in one pass. With a borrowed record family, string and bytes
-  fields point into the payload buffer. Its build refuses a `reader_schema`. A
-  schema with a `duration` or `big-decimal` logical type fails the build in
-  `raw` and `single_object` modes, and fails each payload that names it in
-  `confluent` mode.
-- `build_serde::<T>()` gives an `AvroSerdeDeserializer`. It decodes each datum
-  into an `AvroValue` and then into `T`, and applies a `reader_schema`.
-- `build_value()` gives an `AvroValueDeserializer`. It emits `AvroValue`
+- `serde_datum_deserializer::<T>()`, or `datum_deserializer::<F>()` for any
+  record family, gives an `AvroDatumDeserializer`. It decodes each datum
+  straight into the target type in one pass. With a borrowed record family,
+  string and bytes fields point into the payload buffer. Both methods refuse a
+  `reader_schema`. A schema with a `duration` or `big-decimal` logical type is
+  refused by them in `raw` and `single_object` modes, and fails each payload
+  that names it in `confluent` mode.
+- `serde_deserializer::<T>()` gives an `AvroSerdeDeserializer`. It decodes each
+  datum into an `AvroValue` and then into `T`, and applies a `reader_schema`.
+- `value_deserializer()` gives an `AvroValueDeserializer`. It emits `AvroValue`
   records, and also applies a `reader_schema`.
 
 A `reader_schema` pins the shape records resolve into, under Avro's resolution
@@ -197,10 +200,10 @@ Such a payload takes the deserializer stage's error policy, which
 `with_deser_error_policy` on the chain sets:
 
 - **Skip** is the default for the deserializer stage. The payload is dropped, a
-  rate-limited `WARN` is logged with an error text that quotes no string,
-  bytes or field value from the record, and the chain moves on. A refusal by
-  the decode bounds names the count, length or index it read from the payload. The source commits past
-  it, and it does not replay.
+  rate-limited `WARN` is logged with an error text that quotes no string, bytes
+  or field value from the record, and the chain moves on. A refusal by the
+  decode bounds names the count, length or index it read from the payload. The
+  source commits past it, and it does not replay.
 - **Fail** stops the pipeline at that payload. The batch's acknowledgement
   fails, so the source does not commit past it, and the payload replays after a
   restart.
@@ -247,8 +250,8 @@ names them.
 - [Avro format page](https://spate.kainth.dev/docs/user-guide/connectors/formats/avro)
   — every key, registry TLS and credentials, the three deserializers and the
   resolution rules.
-- [API documentation on docs.rs](https://docs.rs/spate-avro) — the builder, the
-  settings types and the three deserializers.
+- [API documentation on docs.rs](https://docs.rs/spate-avro) — `AvroFormat`, the
+  config types and the three deserializers.
 - [Error handling](https://spate.kainth.dev/docs/user-guide/concepts/error-handling)
   — Skip and Fail for every stage.
 - [`avro_schema_evolution.rs`](https://github.com/spate-etl/spate/blob/main/crates/spate/examples/avro_schema_evolution.rs)

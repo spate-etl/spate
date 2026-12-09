@@ -62,6 +62,7 @@ mod write;
 pub(crate) use config::{FeedRole, KafkaFeedConfig, Trusted};
 pub use publisher::KafkaFeedPublisher;
 
+use crate::KafkaStoreConfig;
 use crate::client::COMPONENT_TYPE;
 use crate::context::SourceHooks;
 use crate::metrics::{KafkaConsumerStatsMetrics, StatsGrowth, StatsTranslator};
@@ -696,8 +697,8 @@ impl std::fmt::Debug for KafkaFeed {
 }
 
 impl KafkaFeed {
-    /// Check `config`, build the feed it names, check its topics, and start
-    /// its threads.
+    /// Check `config` and `store`, build the feed they name, check its
+    /// topics, and start its threads.
     ///
     /// Connecting reads the metadata and configuration of the work, retry,
     /// dead-letter and attempt topics, on the runtime `io`, before any of the
@@ -705,14 +706,17 @@ impl KafkaFeed {
     /// retry or dead-letter topic, an attempt topic that is not compacted
     /// only, or a work topic not stamped with `LogAppendTime`, fails here. The
     /// checks take at most 30 seconds. The feed itself runs on threads of its
-    /// own. With `tls.root_ca` set, connecting first reads the system trust
-    /// store and the file, on the calling thread.
+    /// own. With the store's `tls.root_ca` set, connecting first reads the
+    /// system trust store and the file, on the calling thread.
     ///
     /// # Errors
     ///
     /// [`ConnectErrorKind::Config`](spate_core::error::ConnectErrorKind::Config) for a config
-    /// [`KafkaFeedConfig::validate`] refuses, and for a `tls.root_ca` that
-    /// cannot be read or holds no certificate.
+    /// [`KafkaFeedConfig::validate`] refuses, a store
+    /// [`KafkaStoreConfig::validate`] refuses (at `kafka`), a property of the
+    /// store's `rdkafka` that a feed client owns, a property both `rdkafka`
+    /// maps set, and a `tls.root_ca` that cannot be read or holds no
+    /// certificate.
     /// [`ConnectErrorKind::Refused`](spate_core::error::ConnectErrorKind::Refused) when librdkafka refuses the client
     /// configuration, as for a property value it does not accept; when a
     /// broker rejects the client's credential or either side rejects the
@@ -741,40 +745,75 @@ impl KafkaFeed {
     ///
     /// # Examples
     ///
-    /// From the pipeline's `feed:` section:
-    ///
     /// ```no_run
-    /// use spate_core::config::FeedSection;
-    /// use spate_kafka::{KafkaFeed, KafkaFeedConfig};
-    ///
-    /// # fn run(section: &FeedSection, io: &tokio::runtime::Handle) -> Result<(), Box<dyn std::error::Error>> {
-    /// let feed = KafkaFeed::connect(KafkaFeedConfig::from_section(section)?, io)?;
-    /// # Ok(()) }
-    /// ```
-    ///
-    /// From a config built in code:
-    ///
-    /// ```no_run
-    /// use spate_kafka::{KafkaFeed, KafkaFeedConfig};
+    /// use spate_kafka::{KafkaFeed, KafkaFeedConfig, KafkaStoreConfig};
     ///
     /// # fn run(io: &tokio::runtime::Handle) -> Result<(), Box<dyn std::error::Error>> {
     /// let config = KafkaFeedConfig::new(
-    ///     "kafka-1:9092",
     ///     "workers",
     ///     "units",
     ///     "units-retry",
     ///     "units-dead",
     ///     "units-attempts",
     /// );
-    /// let feed = KafkaFeed::connect(config, io)?;
+    /// let feed = KafkaFeed::connect(config, KafkaStoreConfig::new("kafka-1:9092"), io)?;
     /// # Ok(()) }
     /// ```
     pub fn connect(
         config: KafkaFeedConfig,
+        store: KafkaStoreConfig,
         io: &tokio::runtime::Handle,
     ) -> Result<KafkaFeed, ConnectError> {
+        store.validate()?;
         Self::connect_with(
             config,
+            store,
+            spate_core::config::SectionPath::unplaced(COMPONENT_TYPE),
+            io,
+            startup::Scope::All,
+            startup::CONNECT_BOUND,
+            SyncClock::system(),
+        )
+    }
+
+    /// [`connect`](Self::connect) over the pipeline's `feed:` section and
+    /// the `kafka` store it names with `store:` beside `kafka:`.
+    ///
+    /// # Errors
+    ///
+    /// As [`KafkaFeedConfig::from_section`] and
+    /// [`KafkaStoreConfig::from_component_config`], with the store's errors
+    /// at its position, such as `stores.cluster.kafka`, and otherwise as
+    /// [`connect`](Self::connect). [`ConnectErrorKind::Config`](spate_core::error::ConnectErrorKind::Config)
+    /// at `feed.store` when the section names no store, or names one that is
+    /// not a `kafka` store or has not been attached, as
+    /// [`ComponentConfig::store_of`](spate_core::config::ComponentConfig::store_of)
+    /// gives them.
+    ///
+    /// # Panics
+    ///
+    /// As [`connect`](Self::connect).
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use spate_core::config::FeedSection;
+    /// use spate_kafka::KafkaFeed;
+    ///
+    /// # fn run(section: &FeedSection, io: &tokio::runtime::Handle) -> Result<(), Box<dyn std::error::Error>> {
+    /// let feed = KafkaFeed::from_section(section, io)?;
+    /// # Ok(()) }
+    /// ```
+    pub fn from_section(
+        section: &spate_core::config::FeedSection,
+        io: &tokio::runtime::Handle,
+    ) -> Result<KafkaFeed, ConnectError> {
+        let config = KafkaFeedConfig::from_section(section)?;
+        let store = section.backend().store_of(COMPONENT_TYPE)?;
+        Self::connect_with(
+            config,
+            KafkaStoreConfig::from_component_config(store)?,
+            store.path(),
             io,
             startup::Scope::All,
             startup::CONNECT_BOUND,
@@ -793,10 +832,14 @@ impl KafkaFeed {
     #[doc(hidden)]
     pub fn connect_without_config_checks(
         config: KafkaFeedConfig,
+        store: KafkaStoreConfig,
         io: &tokio::runtime::Handle,
     ) -> Result<KafkaFeed, ConnectError> {
+        store.validate()?;
         Self::connect_with(
             config,
+            store,
+            spate_core::config::SectionPath::unplaced(COMPONENT_TYPE),
             io,
             startup::Scope::Existence,
             startup::CONNECT_BOUND,
@@ -820,11 +863,15 @@ impl KafkaFeed {
     #[doc(hidden)]
     pub fn connect_without_config_checks_on_clock(
         config: KafkaFeedConfig,
+        store: KafkaStoreConfig,
         io: &tokio::runtime::Handle,
         clock: spate_core::clock::SharedClock,
     ) -> Result<KafkaFeed, ConnectError> {
+        store.validate()?;
         Self::connect_with(
             config,
+            store,
+            spate_core::config::SectionPath::unplaced(COMPONENT_TYPE),
             io,
             startup::Scope::Existence,
             startup::CONNECT_BOUND,
@@ -832,19 +879,20 @@ impl KafkaFeed {
         )
     }
 
+    /// The feed over `config` and `store`, the store already validated at
+    /// `store_at`.
     fn connect_with(
         config: KafkaFeedConfig,
+        store: KafkaStoreConfig,
+        store_at: spate_core::config::SectionPath,
         io: &tokio::runtime::Handle,
         scope: startup::Scope,
         bound: Duration,
         clock: SyncClock,
     ) -> Result<KafkaFeed, ConnectError> {
         config.validate()?;
-        let config = Trusted::new(config)?;
-        crate::security::warn_sasl_plaintext(
-            &config.rdkafka,
-            &spate_core::config::SectionPath::feed(COMPONENT_TYPE),
-        );
+        let config = Trusted::new(config, store, store_at, &config::FeedRole::ALL)?;
+        crate::security::warn_sasl_plaintext(&config.store().rdkafka, config.store_at());
         let checked = check_topics(&config, io, scope, bound, clock.clone())?;
         let (core, producer, driver) = parts(&config, checked.attempt_partitions, clock)?;
         let lister = attempt::lister(&config)?;
@@ -1354,4 +1402,171 @@ fn publish_unit(core: &Core, producer: &Producer, unit: &Unit) -> Confirmation {
         Box::new(Write::Publish { message, confirmer }),
     );
     confirmation
+}
+
+#[cfg(test)]
+mod store_tests {
+    use super::*;
+    use spate_core::config::PipelineConfig;
+
+    /// A runtime for the connect calls. Each case here is refused before the
+    /// feed sends a request.
+    fn io() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime")
+    }
+
+    /// A config whose `cluster` store holds `store` and whose feed holds
+    /// `body`, both as flow mappings.
+    fn config(store: &str, body: &str) -> PipelineConfig {
+        PipelineConfig::from_str(&format!(
+            "pipeline: {{ name: demo }}\nsource: {{ memory: {{}} }}\nsink: {{ memory: {{}} }}\n\
+             stores: {{ cluster: {{ kafka: {store} }} }}\n\
+             feed: {{ store: cluster, kafka: {body} }}\n"
+        ))
+        .expect("loads")
+    }
+
+    const BODY: &str = "group_id: g, topic: u, retry_topic: r, dead_letter_topic: d, \
+                        attempt_topic: a";
+
+    /// The text of the error the feed worker's `from_section` returns.
+    fn worker_refusal(store: &str, extra: &str) -> String {
+        let cfg = config(store, &format!("{{ {BODY}{extra} }}"));
+        match KafkaFeed::from_section(cfg.feed.as_ref().expect("feed"), io().handle()) {
+            Ok(_) => panic!("the feed must be refused"),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    /// The text of the error the publisher's `from_section` returns.
+    fn publisher_refusal(store: &str, extra: &str) -> String {
+        let cfg = config(store, &format!("{{ {BODY}{extra} }}"));
+        match KafkaFeedPublisher::from_section(cfg.feed.as_ref().expect("feed"), io().handle()) {
+            Ok(_) => panic!("the publisher must be refused"),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    /// Both entry points' errors for one store and body.
+    fn refusals(store: &str, extra: &str) -> (String, String) {
+        (
+            worker_refusal(store, extra),
+            publisher_refusal(store, extra),
+        )
+    }
+
+    /// Each connection property in the feed's own `rdkafka` is refused at
+    /// its key, in every build.
+    #[test]
+    fn each_connection_property_in_the_feed_map_is_refused() {
+        for key in [
+            "security.protocol",
+            "ssl.key.pem",
+            "sasl.oauthbearer.client.id",
+            "enable.ssl.certificate.verification",
+            "enable.sasl.oauthbearer.unsecure.jwt",
+            "https.ca.location",
+            "enable_sasl_queue",
+            "topic.sasl.username",
+        ] {
+            let mut cfg = KafkaFeedConfig::new("g", "u", "r", "d", "a");
+            cfg.rdkafka.insert(key.into(), "x".into());
+            assert_eq!(
+                cfg.validate().expect_err("refused").to_string(),
+                format!(
+                    "feed.kafka.rdkafka.\"{key}\": is a connection property, which a Kafka \
+                     component reads only from its store's `rdkafka`"
+                ),
+                "{key}"
+            );
+        }
+    }
+
+    /// A property set in the store's map and the feed's is refused by both
+    /// entry points at the feed's key.
+    #[test]
+    fn a_property_in_both_maps_is_refused_by_the_feed_and_the_publisher() {
+        let want = "feed.kafka.rdkafka.\"retries\": sets the same property as \
+                    `stores.cluster.kafka.rdkafka.\"message.send.max.retries\"`; set it in one place";
+        let (worker, publisher) = refusals(
+            "{ brokers: b:9092, rdkafka: { message.send.max.retries: \"3\" } }",
+            ", rdkafka: { retries: \"3\" }",
+        );
+        assert!(worker.contains(want), "{worker}");
+        assert!(publisher.contains(want), "{publisher}");
+    }
+
+    /// A property the feed's clients own is refused in the store's map by
+    /// both entry points: `group.id` by the worker, which runs consumers,
+    /// and `acks` by both, which run producers.
+    #[test]
+    fn a_property_the_feed_clients_own_is_refused_in_the_store() {
+        let worker = worker_refusal("{ brokers: b:9092, rdkafka: { group.id: x } }", "");
+        assert!(
+            worker.contains("stores.cluster.kafka: rdkafka.\"group.id\" cannot be overridden"),
+            "{worker}"
+        );
+        let (worker, publisher) = refusals("{ brokers: b:9092, rdkafka: { acks: \"1\" } }", "");
+        for err in [worker, publisher] {
+            assert!(
+                err.contains("stores.cluster.kafka: rdkafka.\"acks\" cannot be overridden"),
+                "{err}"
+            );
+        }
+    }
+
+    /// A feed section that names no store is refused at `feed.store` by
+    /// both entry points.
+    #[test]
+    fn the_feed_and_the_publisher_read_only_a_named_store() {
+        let cfg = PipelineConfig::from_str(&format!(
+            "pipeline: {{ name: demo }}\nsource: {{ memory: {{}} }}\nsink: {{ memory: {{}} }}\n\
+             feed: {{ kafka: {{ {BODY} }} }}\n"
+        ))
+        .expect("loads");
+        let section = cfg.feed.as_ref().expect("feed");
+        let io = io();
+        let worker = KafkaFeed::from_section(section, io.handle())
+            .expect_err("refused")
+            .to_string();
+        let publisher = KafkaFeedPublisher::from_section(section, io.handle())
+            .expect_err("refused")
+            .to_string();
+        for err in [worker, publisher] {
+            assert!(err.contains("feed.store: names no store"), "{err}");
+        }
+    }
+
+    /// `brokers` in the feed's body is serde's unknown field.
+    #[test]
+    fn brokers_in_the_feed_body_is_an_unknown_field() {
+        let (worker, publisher) = refusals("{ brokers: b:9092 }", ", brokers: b:9092");
+        for err in [worker, publisher] {
+            assert!(
+                err.contains("feed.kafka.brokers: unknown field `brokers`"),
+                "{err}"
+            );
+        }
+    }
+
+    /// A store built in code with an empty `brokers` is refused by both
+    /// `connect` calls at `kafka.brokers`.
+    #[test]
+    fn connect_checks_a_store_built_in_code() {
+        let io = io();
+        let config = || KafkaFeedConfig::new("g", "u", "r", "d", "a");
+        let worker = KafkaFeed::connect(config(), KafkaStoreConfig::new(""), io.handle())
+            .expect_err("refused")
+            .to_string();
+        let publisher =
+            KafkaFeedPublisher::connect(config(), KafkaStoreConfig::new(""), io.handle())
+                .expect_err("refused")
+                .to_string();
+        for err in [worker, publisher] {
+            assert!(err.contains("kafka.brokers: must not be empty"), "{err}");
+        }
+    }
 }

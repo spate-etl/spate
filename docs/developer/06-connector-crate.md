@@ -362,7 +362,22 @@ The datagen source is one: its keys describe what it generates, so it has nothin
 A role that ignored a named store would leave its settings unread with no error, and the store would still count as used.
 
 **Follow:** `S3Source::from_component_config` in [`crates/spate-object-store/src/source/s3_source.rs`](repo:crates/spate-object-store/src/source/s3_source.rs) and `S3StoreConfig` in [`crates/spate-object-store/src/s3/config.rs`](repo:crates/spate-object-store/src/s3/config.rs) for a role that reads a store.
+`KafkaSource::from_component_config` in [`crates/spate-kafka/src/source.rs`](repo:crates/spate-kafka/src/source.rs) and `KafkaStoreConfig` in [`crates/spate-kafka/src/store.rs`](repo:crates/spate-kafka/src/store.rs) for a store that several roles read.
 `DatagenSourceConfig::from_component_config` in [`crates/spate-datagen/src/config.rs`](repo:crates/spate-datagen/src/config.rs), or `refuse_section_keys` in [`crates/spate-core/src/feed/memory.rs`](repo:crates/spate-core/src/feed/memory.rs), for a role that refuses a store.
+
+**Checked by:** review.
+
+### Split a passthrough between the store and the role by what it configures
+
+When the store and the role each take a passthrough map, take connection properties in the store's map alone, and refuse them in the role's.
+Refuse a property that both maps set, comparing keys under every name the client reads as one property.
+Apply the store's map, then the role's, then the properties the role owns.
+
+**Why:** a connection setting then has one home, shared by every section that names the store.
+A property set twice would reach the client in an order the user cannot see.
+The role's own properties, applied last, keep their values whatever either map holds.
+
+**Follow:** `merge_passthrough` in [`crates/spate-kafka/src/client.rs`](repo:crates/spate-kafka/src/client.rs) and `refuse_connection_keys` in [`crates/spate-kafka/src/security.rs`](repo:crates/spate-kafka/src/security.rs).
 
 **Checked by:** review.
 

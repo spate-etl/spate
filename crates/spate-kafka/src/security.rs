@@ -1,12 +1,13 @@
 //! TLS/SASL handling shared by every Kafka client: the load-time guard for
-//! the opt-in transport, the CA bundle a section's `tls.root_ca` builds, and
+//! the opt-in transport, the CA bundle a store's `tls.root_ca` builds, and
 //! the CA default the client factory applies.
 //!
-//! TLS/mTLS and SASL are configured through each connector's raw `rdkafka`
-//! property passthrough (`security.protocol`, `ssl.*`, `sasl.*`). The one typed
-//! key is `tls.root_ca`, core's [`TlsSection`], which adds a private CA to the
-//! system roots. Those settings only do anything when librdkafka was compiled
-//! with SSL/SASL support, which is the crate's off-by-default `tls` feature.
+//! TLS/mTLS and SASL are configured through the `kafka` store's raw `rdkafka`
+//! property passthrough (`security.protocol`, `ssl.*`, `sasl.*`), and a
+//! component's own `rdkafka` refuses them. The one typed key is the store's
+//! `tls.root_ca`, core's [`TlsSection`], which adds a private CA to the system
+//! roots. Those settings only do anything when librdkafka was compiled with
+//! SSL/SASL support, which is the crate's off-by-default `tls` feature.
 //!
 //! Without the feature, librdkafka rejects a security request only when the
 //! client is created: the sink eagerly in its constructors, the source in
@@ -19,6 +20,41 @@ use spate_core::config::{ConfigError, SectionPath};
 use spate_core::tls::TlsSection;
 use std::collections::BTreeMap;
 
+/// The prefixes of librdkafka's TLS and SASL properties.
+const SECURITY_PREFIXES: [&str; 4] = ["ssl.", "sasl.", "enable.ssl.", "enable.sasl."];
+
+/// Whether `key` sets a connection property, which a Kafka component reads
+/// only from its store: `security.protocol`, a TLS or SASL property, or
+/// `https.ca.*`. Matched after [`canonical`](crate::client::canonical), so a
+/// `topic.` spelling counts too.
+fn is_connection_key(key: &str) -> bool {
+    let key = crate::client::canonical(key);
+    // `enable_sasl_queue` is a hidden SASL property outside the prefixes.
+    ["security.protocol", "enable_sasl_queue"].contains(&key)
+        || key.starts_with("https.ca.")
+        || SECURITY_PREFIXES.iter().any(|p| key.starts_with(p))
+}
+
+/// Refuse a connection property in a component's own `rdkafka`, at `at`, the
+/// component's path.
+///
+/// # Errors
+///
+/// [`ConfigError::Component`] at `<at>.rdkafka."<key>"` for the first one.
+pub(crate) fn refuse_connection_keys(
+    rdkafka: &BTreeMap<String, String>,
+    at: &SectionPath,
+) -> Result<(), ConfigError> {
+    match rdkafka.keys().find(|key| is_connection_key(key)) {
+        Some(key) => Err(at.invalid(
+            &format!("rdkafka.\"{key}\""),
+            "is a connection property, which a Kafka component reads only from \
+             its store's `rdkafka`",
+        )),
+        None => Ok(()),
+    }
+}
+
 /// What a build without the `tls` feature says to a request for TLS or SASL.
 const REBUILD: &str = "requests TLS/SASL, but this build was compiled without it; rebuild \
                        with the `kafka-tls` feature (spate = { features = [\"kafka-tls\"] })";
@@ -27,8 +63,8 @@ const REBUILD: &str = "requests TLS/SASL, but this build was compiled without it
 /// build lacks the transport, and a `tls.root_ca` under a protocol that does
 /// not verify the broker.
 ///
-/// Each error starts at `at`, the path of the section that holds `rdkafka`
-/// and `tls`.
+/// Each error starts at `at`, the path of the store or component that holds
+/// `rdkafka` and `tls`. A component holds no `tls` and passes the default.
 pub(crate) fn check_tls_feature(
     rdkafka: &BTreeMap<String, String>,
     tls_section: &TlsSection,
@@ -68,11 +104,9 @@ fn check(
         || rdkafka
             .get("builtin.features")
             .is_some_and(|v| names_openssl_feature(v))
-        || rdkafka.keys().any(|k| {
-            ["ssl.", "sasl.", "enable.ssl.", "enable.sasl."]
-                .iter()
-                .any(|p| k.starts_with(p))
-        });
+        || rdkafka
+            .keys()
+            .any(|k| SECURITY_PREFIXES.iter().any(|p| k.starts_with(p)));
 
     if wants_security {
         return Err(at.invalid("rdkafka", REBUILD));

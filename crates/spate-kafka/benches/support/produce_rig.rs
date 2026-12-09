@@ -8,7 +8,7 @@
 //! preparation benches parse.
 
 use spate_core::sink::{SealedBatch, ShardWriter as _};
-use spate_kafka::{KafkaSink, KafkaSinkConfig};
+use spate_kafka::{KafkaSink, KafkaSinkConfig, KafkaStoreConfig};
 use std::time::Duration;
 use tokio::runtime::Runtime;
 
@@ -67,12 +67,13 @@ impl Rig {
     pub(crate) fn new(batch: Batch) -> Rig {
         let cluster = MockKafka::new();
         cluster.create_topic(TOPIC, 1, 1).expect("create topic");
-        let mut config = KafkaSinkConfig::new(cluster.bootstrap_servers(), TOPIC);
+        let mut config = KafkaSinkConfig::new(TOPIC);
         config.statistics_interval = Duration::ZERO;
         config
             .rdkafka
             .insert("linger.ms".to_owned(), "0".to_owned());
-        let sink = KafkaSink::new(config).expect("sink build");
+        let sink = KafkaSink::new(config, KafkaStoreConfig::new(cluster.bootstrap_servers()))
+            .expect("sink build");
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

@@ -751,10 +751,11 @@ mod tests {
     /// partition the lane polls.
     #[test]
     fn a_lane_poll_error_is_fatal_and_names_its_partition() {
-        let cfg = KafkaSourceConfig::new(crate::testutil::refused_broker(), "orders", "g");
+        let cfg = KafkaSourceConfig::new("orders", "g");
+        let store = crate::KafkaStoreConfig::new(crate::testutil::refused_broker());
         let role = crate::config::Consumer::member(&cfg, 0);
         let consumer: BaseConsumer<SourceContext> = cfg
-            .base(false)
+            .base(&store, false)
             .create(&role, SourceHooks::default())
             .expect("consumer");
         let consumer = Arc::new(consumer);

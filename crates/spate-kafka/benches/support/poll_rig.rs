@@ -9,7 +9,7 @@
 use spate_core::checkpoint::Checkpointer;
 use spate_core::record::RawPayload;
 use spate_core::source::{PayloadBatch as _, Source as _, SourceCtx, SourceLane as _};
-use spate_kafka::{KafkaLane, KafkaSource, KafkaSourceConfig};
+use spate_kafka::{KafkaLane, KafkaSource, KafkaSourceConfig, KafkaStoreConfig};
 use spate_test::HANG;
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -135,7 +135,7 @@ impl Rig {
         let cluster = MockKafka::new();
         cluster.create_topic(TOPIC, 1, 1).expect("create topic");
         let brokers = cluster.bootstrap_servers();
-        let mut config = KafkaSourceConfig::new(&brokers, TOPIC, "bench-poll");
+        let mut config = KafkaSourceConfig::new(TOPIC, "bench-poll");
         config.statistics_interval = Duration::ZERO;
         config.headers = shape == Shape::Headers;
         config.rdkafka = BTreeMap::from([
@@ -143,7 +143,8 @@ impl Rig {
             ("fetch.wait.max.ms".to_owned(), "1".to_owned()),
         ]);
         let mut checkpointer = Checkpointer::new();
-        let mut source = KafkaSource::new(config).expect("the config validates");
+        let mut source = KafkaSource::new(config, KafkaStoreConfig::new(&brokers))
+            .expect("the config validates");
         source
             .open(SourceCtx::new(checkpointer.handle()))
             .expect("open");

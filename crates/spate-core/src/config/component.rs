@@ -53,8 +53,8 @@ pub struct ComponentConfig {
 /// ```
 /// use spate_core::config::SectionPath;
 ///
-/// let err = SectionPath::source("kafka").invalid("brokers", "must not be empty");
-/// assert_eq!(err.to_string(), "source.kafka.brokers: must not be empty");
+/// let err = SectionPath::source("kafka").invalid("group_id", "must not be empty");
+/// assert_eq!(err.to_string(), "source.kafka.group_id: must not be empty");
 ///
 /// let err = SectionPath::sink("kafka").invalid("topic", "must not be empty");
 /// assert_eq!(err.to_string(), "sink.kafka.topic: must not be empty");
@@ -94,6 +94,21 @@ impl SectionPath {
         SectionPath(format!("deserializer.{tag}"))
     }
 
+    /// The path of a `kind` section that no config holds, such as a store
+    /// built in code: the kind alone, as [`ComponentConfig::path`] gives a
+    /// section that was never placed.
+    ///
+    /// ```
+    /// use spate_core::config::SectionPath;
+    ///
+    /// let err = SectionPath::unplaced("kafka").invalid("brokers", "must not be empty");
+    /// assert_eq!(err.to_string(), "kafka.brokers: must not be empty");
+    /// ```
+    #[must_use]
+    pub fn unplaced(kind: &str) -> SectionPath {
+        SectionPath(kind.to_owned())
+    }
+
     /// The path `path` from the config root, such as `sinks.eu`.
     pub(crate) fn at(path: impl Into<String>) -> SectionPath {
         SectionPath(path.into())
@@ -101,7 +116,7 @@ impl SectionPath {
 
     /// A [`ConfigError::Component`] for a rule `field` breaks, with context
     /// `<path>.<field>`. `field` is the key's path inside the section, such as
-    /// `brokers` or `chunk.target_bytes`.
+    /// `topic` or `chunk.target_bytes`.
     #[must_use]
     pub fn invalid(&self, field: &str, message: impl Into<String>) -> ConfigError {
         ConfigError::Component {
@@ -215,7 +230,7 @@ impl ComponentConfig {
     /// Deserialize the opaque body into the component's typed config.
     ///
     /// Errors carry the full dotted path from the pipeline config root,
-    /// e.g. `source.kafka.brokers: missing field \`brokers\``, and name the
+    /// e.g. `source.kafka: missing field \`topic\``, and name the
     /// expected type without the value.
     ///
     /// # Errors
@@ -276,7 +291,7 @@ impl ComponentConfig {
     pub fn path(&self) -> SectionPath {
         match &self.section {
             Some(section) => SectionPath(format!("{section}.{}", self.component_type)),
-            None => SectionPath(self.component_type.clone()),
+            None => SectionPath::unplaced(&self.component_type),
         }
     }
 

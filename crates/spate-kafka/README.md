@@ -14,17 +14,60 @@ Feature `kafka-tls` adds TLS, mTLS and SASL without GSSAPI or OIDC, and implies
 `kafka`. Feature `kafka-json-simd` adds `KafkaJsonEncoder::with_simd_json`, and
 implies `kafka`. The facade README has the Cargo snippet.
 
+## Store
+
+The source, the sink and the feed read their connection from a `kafka` store:
+an entry of the pipeline's `stores:` section, which each section names with
+`store:` beside `kafka:`. Several sections can name one store. The store's
+body reads into `KafkaStoreConfig`, and an unknown key is rejected.
+
+```yaml
+stores:
+  cluster:
+    kafka:
+      brokers: ${KAFKA_BROKERS:-localhost:9092}  # required
+      rdkafka: {}             # librdkafka properties every client of the store sets
+      tls: {}                 # root_ca: a CA file trusted beside the system roots
+```
+
+- Connection properties go in the store's `rdkafka:` map: `security.protocol`,
+  `ssl.*`, `sasl.*`, `enable.ssl.*`, `enable.sasl.*`, `https.ca.*` and
+  `enable_sasl_queue`. A component's own `rdkafka:` map refuses them.
+- Any other property can go in either map. A property set in both maps is
+  refused, also when the two maps spell it with two names librdkafka reads as
+  one property.
+- Loading refuses an empty `brokers`, and in the store's `rdkafka:` each
+  property that a component reading the store owns, with the reason. While
+  `tls.root_ca` is set, the store's map also refuses `ssl.ca.location`,
+  `ssl.ca.pem`, `ssl.ca.certificate.stores` and
+  `enable.ssl.certificate.verification`, and `security.protocol` has to be
+  `ssl` or `sasl_ssl`.
+- A property that one client role reads, such as the producer property
+  `linger.ms`, set in a store that a source also names, is ignored by the
+  source's consumers. Each of them logs a librdkafka warning once, on its first
+  poll, naming the property under the name librdkafka writes, such as
+  `queue.buffering.max.ms` for `linger.ms`.
+- A store's errors name its keys, such as `stores.cluster.kafka.brokers`.
+  `KafkaSource::new`, `KafkaSink::new`, `KafkaFeed::connect` and
+  `KafkaFeedPublisher::connect` take the store as a `KafkaStoreConfig`, whose
+  errors start at `kafka`, such as `kafka.brokers`.
+
+The
+[Kafka store section](https://spate.kainth.dev/docs/user-guide/connectors/sources/kafka#the-kafka-store)
+of the source page has the full key table.
+
 ## Source
 
 ### Configuration
 
 The source reads the pipeline's `source: { kafka: ... }` section into
-`KafkaSourceConfig`. An unknown key is rejected.
+`KafkaSourceConfig`, and its connection from the store the section names. An
+unknown key is rejected.
 
 ```yaml
 source:
+  store: cluster              # required; a kafka store under stores:
   kafka:
-    brokers: ${KAFKA_BROKERS:-localhost:9092}  # required
     topic: orders             # required; one topic per pipeline
     group_id: orders-etl      # required
     consumers: 1              # group members this process runs
@@ -35,7 +78,6 @@ source:
     statistics_interval: 5s   # librdkafka statistics; 0s turns them off
     headers: false            # report each message's headers as attributes
     rdkafka: {}               # raw librdkafka properties, checked at load
-    tls: {}                   # root_ca: a CA file trusted beside the system roots
 ```
 
 Each value after `group_id` is the default.
@@ -46,10 +88,7 @@ outside 1ms to 24h, and a non-zero `statistics_interval` outside the same
 range. A static member id (`group.instance.id`) needs `consumers: 1`. A
 passthrough that sets both `auto.offset.reset` and `topic.auto.offset.reset` is
 refused too. The `rdkafka:` map refuses each property the source owns, with the
-reason, and any cooperative assignment strategy. While `tls.root_ca` is set, it also refuses
-`ssl.ca.location`, `ssl.ca.pem`, `ssl.ca.certificate.stores` and
-`enable.ssl.certificate.verification`, and `security.protocol` has to be `ssl`
-or `sasl_ssl`.
+reason, and any cooperative assignment strategy.
 
 The
 [Kafka source page](https://spate.kainth.dev/docs/user-guide/connectors/sources/kafka#configuration)
@@ -108,12 +147,13 @@ says when a second consumer helps.
 ### Configuration
 
 The sink reads the pipeline's `sink: { kafka: ... }` section into
-`KafkaSinkConfig`. An unknown key is rejected.
+`KafkaSinkConfig`, and its connection from the store the section names. An
+unknown key is rejected.
 
 ```yaml
 sink:
+  store: cluster              # required; a kafka store under stores:
   kafka:
-    brokers: ${KAFKA_BROKERS:-localhost:9092}  # required
     topic: orders-enriched    # required; one topic per sink
     shards: 1                 # workers, all sharing one producer
     delivery_timeout: 30s     # how long a batch waits for its delivery reports
@@ -121,7 +161,6 @@ sink:
     statistics_interval: 5s   # librdkafka statistics; 0s turns them off
     compression: lz4          # none | gzip | snappy | lz4 | zstd; unset by default
     rdkafka: {}               # raw librdkafka producer properties
-    tls: {}                   # root_ca: a CA file trusted beside the system roots
 ```
 
 Each value after `topic` except `compression` is the default. The framework's
@@ -133,10 +172,7 @@ under 1ms or above about 24.8 days, a `max_message_bytes` outside 1000 to
 `compression.codec`. Every shard writes through the one producer, so raising
 `shards` adds writers that contend on that client. Batch size is the throughput
 lever. The `rdkafka:` map refuses each property the sink owns, with the reason,
-and the properties the framework owns for every client. While `tls.root_ca` is set, it also refuses
-`ssl.ca.location`, `ssl.ca.pem`, `ssl.ca.certificate.stores` and
-`enable.ssl.certificate.verification`, and `security.protocol` has to be `ssl`
-or `sasl_ssl`.
+and the properties the framework owns for every client.
 
 The
 [Kafka sink page](https://spate.kainth.dev/docs/user-guide/connectors/sinks/kafka#configuration)
@@ -195,15 +231,16 @@ on the sink page cover each case.
 
 ### Configuration
 
-The feed reads the `kafka:` body of the pipeline's `feed:` section. `main()`
-decodes it with `KafkaFeedConfig::from_section`, builds the feed with
-`KafkaFeed::connect` and passes it to `Pipeline::with_feed`. Code without a pipeline
-file starts from `KafkaFeedConfig::new` instead. An unknown key is rejected.
+The feed reads the `kafka:` body of the pipeline's `feed:` section, and its
+connection from the store the section names. `main()` builds the feed with
+`KafkaFeed::from_section` and passes it to `Pipeline::with_feed`. Code without a
+pipeline file starts from `KafkaFeedConfig::new` and a `KafkaStoreConfig`, and
+builds the feed with `KafkaFeed::connect`. An unknown key is rejected.
 
 ```yaml
 feed:
+  store: cluster                    # required; a kafka store under stores:
   kafka:
-    brokers: ${KAFKA_BROKERS:-localhost:9092}  # required
     group_id: orders-feed           # required; every worker joins it
     topic: orders-work              # required; publishes write units here
     retry_topic: orders-retry       # required; failed units below the cap
@@ -212,22 +249,17 @@ feed:
     delivery_timeout: 30s           # bound on each write's delivery report
     statistics_interval: 5s         # librdkafka statistics; 0s turns them off
     rdkafka: {}                     # raw properties for every feed client
-    tls: {}                         # root_ca: a CA file trusted beside the system roots
   attempt_cap: 10                   # a key of feed: itself, beside kafka:
 ```
 
 Each value after `attempt_topic` is the default. `units_held`, beside `kafka:`,
-sets how many units a worker holds at once. An `attempt_cap` inside the
-`kafka:` body is refused.
+sets how many units a worker holds at once.
 
-Loading refuses an empty topic, group or broker list. The retry topic has to
+Loading refuses an empty topic or group. The retry topic has to
 differ from the work topic, the dead-letter topic from both, and the attempt
 topic from the other three. `delivery_timeout` runs from 1ms to about 24.8
-days. One `rdkafka:` map configures all seven of the feed's clients, and it
-refuses each property any of them owns. While `tls.root_ca` is set, it also refuses
-`ssl.ca.location`, `ssl.ca.pem`, `ssl.ca.certificate.stores` and
-`enable.ssl.certificate.verification`, and `security.protocol` has to be `ssl`
-or `sasl_ssl`.
+days. The feed's `rdkafka:` map configures all seven of the feed's clients,
+after the store's, and it refuses each property any of them owns.
 
 The
 [Kafka feed page](https://spate.kainth.dev/docs/user-guide/connectors/feeds/kafka#configuration)
@@ -271,7 +303,7 @@ cover each case.
 - The S3 source reads its work units from a feed, and fails at start when the
   pipeline has no `feed:` section.
 - A process that only publishes, such as a lister run, builds a
-  `KafkaFeedPublisher` from the same config. It joins no group and records no
+  `KafkaFeedPublisher` from the same config and store. It joins no group and records no
   attempts, so it takes no partition from the workers.
 - A job is bounded when its `feed:` section names a `location`. Its workers read
   the group's lag on the work and retry topics as the feed's depth, and the job
@@ -296,11 +328,13 @@ states when a worker ends the job.
 - On the source, `statistics_interval: 0s` also removes consumer lag. The lag
   comes from librdkafka's statistics and has no other input. See the
   [source's configuration](https://spate.kainth.dev/docs/user-guide/connectors/sources/kafka#configuration).
-- Without `kafka-tls`, each role refuses a TLS or SASL property in its
-  `rdkafka:` map, and a `tls.root_ca`, at load. See
+- Without `kafka-tls`, a store refuses a TLS or SASL request in its `rdkafka:`
+  map, and a `tls.root_ca`, at load. See
   [Security](https://spate.kainth.dev/docs/user-guide/connectors/sources/kafka#security-tls-mtls-sasl).
-- A non-empty `sasl.password` with `security.protocol: sasl_plaintext` loads,
-  and logs one warning that the credential is sent without TLS. See
+- A store with a non-empty `sasl.password` and
+  `security.protocol: sasl_plaintext` loads. Each component that reads it logs
+  one warning that the credential is sent without TLS, naming the store's
+  position, such as `stores.cluster.kafka`. See
   [Security](https://spate.kainth.dev/docs/user-guide/connectors/sources/kafka#security-tls-mtls-sasl).
 - The feed never creates a topic. Create all four before the first worker
   starts: the attempt topic compacted and nothing else, the other three not

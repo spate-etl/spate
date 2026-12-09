@@ -10,15 +10,14 @@ use rdkafka::message::Message;
 use rdkafka::producer::{BaseProducer, BaseRecord, Producer};
 use spate_core::clock::TestClock;
 use spate_core::clock::tokio::TestClock as IoTestClock;
-use spate_core::config::{FeedSection, PipelineConfig};
+use spate_core::config::{ConfigError, FeedSection, PipelineConfig};
 use spate_core::error::ConnectError;
 use spate_core::feed::{
     DEFAULT_SETTLING_WINDOW, Delivery, Depth, DepthOf, Feed, FeedError, FeedErrorKind, Unit,
     wake_channel,
 };
 use spate_json::JsonLinesFramer;
-use spate_kafka::KafkaFeedConfig;
-use spate_kafka::{KafkaFeed, KafkaFeedPublisher};
+use spate_kafka::{KafkaFeed, KafkaFeedConfig, KafkaFeedPublisher, KafkaStoreConfig};
 use spate_object_store::s3::S3Source;
 use spate_test::{HANG, SinkScript, WriteOutcome, wait_until};
 use std::path::{Path, PathBuf};
@@ -26,7 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::runtime::Handle;
 
-use spate_test_s3_feed::{CHECKPOINT, PipelineConfigFeed, STEP, data_dir, recs, stage};
+use spate_test_s3_feed::{CHECKPOINT, STEP, data_dir, recs, stage};
 
 #[allow(unused_imports, reason = "each target uses a different subset")]
 pub(crate) use super::topics::{ATTEMPT, ATTEMPT_PARTITIONS, DEAD, RETRY, WORK};
@@ -125,11 +124,12 @@ impl spate_core::clock::Clock for FeedClock {
     }
 }
 
-/// A `feed:` section for `group` on `brokers`, with `body` appended to the
-/// `kafka:` body and `section` to the section.
+/// A `kafka` store on `brokers` and a `feed:` section for `group` that names
+/// it, with `body` appended to the `kafka:` body and `section` to the section.
 pub(crate) fn feed_yaml(brokers: &str, group: &str, section: &str, body: &str) -> String {
     format!(
-        "feed:\n{section}  kafka:\n    brokers: \"{brokers}\"\n    group_id: {group}\n    \
+        "stores:\n  cluster:\n    kafka:\n      brokers: \"{brokers}\"\n\
+         feed:\n  store: cluster\n{section}  kafka:\n    group_id: {group}\n    \
          topic: {WORK}\n    retry_topic: {RETRY}\n    dead_letter_topic: {DEAD}\n    \
          attempt_topic: {ATTEMPT}\n    statistics_interval: 0s\n    rdkafka:\n      session.timeout.ms: \"6000\"\n      \
          heartbeat.interval.ms: \"2000\"\n{body}"
@@ -152,12 +152,20 @@ pub(crate) type Connect = fn(&FeedSection, &Handle) -> Result<KafkaFeed, Connect
 /// Connect as on rdkafka's MockCluster, which answers no request for a
 /// topic's configuration: only the topics' existence is checked.
 pub(crate) const ON_MOCK: Connect = |section, io| {
-    KafkaFeed::connect_without_config_checks(KafkaFeedConfig::from_section(section)?, io)
+    KafkaFeed::connect_without_config_checks(
+        KafkaFeedConfig::from_section(section)?,
+        store_of(section)?,
+        io,
+    )
 };
 
 /// Connect with every startup check, as on a broker that answers them.
-pub(crate) const ON_BROKER: Connect =
-    |section, io| KafkaFeed::connect(KafkaFeedConfig::from_section(section)?, io);
+pub(crate) const ON_BROKER: Connect = KafkaFeed::from_section;
+
+/// The `kafka` store `section` names.
+pub(crate) fn store_of(section: &FeedSection) -> Result<KafkaStoreConfig, ConfigError> {
+    KafkaStoreConfig::from_component_config(section.backend().store_of("kafka")?)
+}
 
 /// [`launch_with`] connecting as on the MockCluster.
 pub(crate) fn launch(data: &Path, feed_section: &str, pre: impl FnOnce(&SinkScript)) -> Worker {
@@ -213,7 +221,8 @@ pub(crate) fn launch_on(
     launch_customized(
         move |section, io| {
             KafkaFeed::connect_without_config_checks_on_clock(
-                spate_kafka::KafkaFeedConfig::from_section(section).unwrap(),
+                KafkaFeedConfig::from_section(section).unwrap(),
+                store_of(section).unwrap(),
                 io,
                 clock,
             )
@@ -365,8 +374,10 @@ pub(crate) fn publisher_on_mock(
         .enable_all()
         .build()
         .unwrap();
+    let section = section(yaml);
     let publisher = KafkaFeedPublisher::connect_without_config_checks(
-        spate_kafka::KafkaFeedConfig::from_section(&section(yaml)).unwrap(),
+        KafkaFeedConfig::from_section(&section).unwrap(),
+        store_of(&section).unwrap(),
         io.handle(),
     );
     (publisher, io)
@@ -441,11 +452,13 @@ pub(crate) struct Direct {
     pub(crate) _io: tokio::runtime::Runtime,
 }
 
-/// The `feed:` section of `yaml`, a pipeline file's `feed:` key alone.
+/// The `feed:` section of `yaml`, a pipeline file's `stores:` and `feed:` keys,
+/// with the store it names attached.
 pub(crate) fn section(yaml: &str) -> FeedSection {
-    serde_yaml::from_str::<PipelineConfigFeed>(yaml)
+    PipelineConfig::from_str(&pipeline_yaml("  memory: {}\n", yaml))
         .unwrap()
         .feed
+        .unwrap()
 }
 
 pub(crate) fn direct(yaml: &str) -> Direct {
@@ -458,7 +471,8 @@ pub(crate) fn direct_on(clock: &Arc<FeedClock>, yaml: &str) -> Direct {
     direct_with(
         move |section, io| {
             KafkaFeed::connect_without_config_checks_on_clock(
-                spate_kafka::KafkaFeedConfig::from_section(section).unwrap(),
+                KafkaFeedConfig::from_section(section).unwrap(),
+                store_of(section).unwrap(),
                 io,
                 clock,
             )
@@ -610,10 +624,7 @@ pub(crate) fn publisher_on(section_yaml: &str) -> Publisher {
         .enable_all()
         .build()
         .unwrap();
-    let publisher = KafkaFeedPublisher::connect(
-        spate_kafka::KafkaFeedConfig::from_section(&section(section_yaml)).unwrap(),
-        io.handle(),
-    );
+    let publisher = KafkaFeedPublisher::from_section(&section(section_yaml), io.handle());
     (publisher, io)
 }
 

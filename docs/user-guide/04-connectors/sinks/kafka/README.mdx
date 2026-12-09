@@ -44,14 +44,21 @@ The `sink: { kafka: ... }` section deserializes into `KafkaSinkConfig`
 ([`spate-kafka/src/sink/config.rs`](repo:crates/spate-kafka/src/sink/config.rs));
 unknown fields are rejected with the offending key. The framework's sink keys,
 such as `batch` and `queue`, sit beside `kafka:` in the
-[sink section](../../../07-reference/configuration.mdx#sink-section).
+[sink section](../../../07-reference/configuration.mdx#sink-section). The
+brokers, the TLS and SASL settings and the trust roots come from the
+[`kafka` store](../../sources/kafka/README.mdx#the-kafka-store) the section
+names with `store:` beside `kafka:`, which the source page documents.
 
 ```yaml
+stores:
+  cluster:
+    kafka:
+      brokers: ${KAFKA_BROKERS:-localhost:9092}
 sink:
   batch:
     linger: 250ms
+  store: cluster
   kafka:
-    brokers: ${KAFKA_BROKERS:-localhost:9092}
     topic: orders-enriched
     delivery_timeout: 30s
     max_message_bytes: 1MB
@@ -62,30 +69,48 @@ sink:
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `brokers` | string | `required` | Comma-separated bootstrap servers. |
 | `topic` | string | `required` | The topic to produce to. A name over 512 bytes, the client's limit, fails at load. Brokers set a lower limit: Apache Kafka and Redpanda refuse a name over 249 characters when the sink first writes. One topic per sink instance; multi-topic is the `split` terminal. |
 | `shards` | int | `1` | Framework worker parallelism. All shards share the single producer, so raising this adds contention on that one client, not parallelism — keep `shards = 1` and use batch size as the throughput lever. |
-| `delivery_timeout` | duration | `30s` | librdkafka `delivery.timeout.ms`, and the bound on how long a batch write awaits its delivery reports before failing. The failure is retryable unless a broker rejected the connection, as described under [Security](#security-tls-mtls-sasl). From `1ms` to about 24.8 days, and above `linger.ms` when `rdkafka` sets it. |
+| `delivery_timeout` | duration | `30s` | librdkafka `delivery.timeout.ms`, and the bound on how long a batch write awaits its delivery reports before failing. The failure is retryable unless a broker rejected the connection, as described under [Security](#security-tls-mtls-sasl). From `1ms` to about 24.8 days, and above `linger.ms` when either `rdkafka` map sets it. |
 | `max_message_bytes` | bytes | `1MB` | Per-message limit (key + payload + headers), enforced at **encode time** as a record-level error (Skip/Fail policy) and applied to the producer as `message.max.bytes`. `1MB` decodes to 1,000,000 bytes. Keep aligned with the topic/broker limit — a message passing this guard but rejected by the broker fails the batch fatally instead. |
 | `statistics_interval` | duration | `5s` | librdkafka statistics interval, feeding the `spate_kafka_sink_*` families; `0s` disables statistics and those families with it. A non-zero value under `1ms` or above `24h` is refused. |
 | `compression` | `none\|gzip\|snappy\|lz4\|zstd` | `none` | Producer compression (`compression.codec`). |
-| `rdkafka` | string map | `{}` | Raw librdkafka producer properties, applied verbatim after validation — see below. |
-| `tls.root_ca` | path | unset | A PEM file of CA certificates trusted in addition to the system roots. Needs the `kafka-tls` feature and `security.protocol` set to `ssl` or `sasl_ssl`. See [Security](#security-tls-mtls-sasl). |
+| `rdkafka` | string map | `{}` | Raw librdkafka producer properties, applied after the store's `rdkafka` and verbatim after validation — see below. |
 
 ## The `rdkafka` passthrough and the denylist
 
 The passthrough exists to reach anything librdkafka exposes (client-side
-batching via `linger.ms` / `batch.num.messages`, buffer sizing, security)
-without waiting for a typed field. Properties the sink owns for correctness are
-**rejected at load time with an explanation**, under their own name and under
-`topic.<name>`. librdkafka reads `topic.<name>` as `<name>` when `<name>` is a
-topic-level property, as `acks` and `message.timeout.ms` are. Every name
-librdkafka accepts for the same setting is denied (passthrough and framework
-values apply in unspecified order).
+batching via `linger.ms` / `batch.num.messages`, buffer sizing) without
+waiting for a typed field. It is two maps: the `rdkafka` of the
+[`kafka` store](../../sources/kafka/README.mdx#the-kafka-store), which every
+section naming the store shares, and the sink's own `rdkafka`, which only its
+producers read. The store's map is applied first, then the sink's.
+
+Connection properties go in the store's map: `security.protocol`, `ssl.*`,
+`sasl.*`, `enable.ssl.*`, `enable.sasl.*`, `https.ca.*` and
+`enable_sasl_queue`. The sink's own map refuses each of them, also under a
+`topic.` prefix.
+
+Any other property can go in either map. A property set in both maps fails at
+load, at the sink's key, including when the two maps spell it with two names
+librdkafka reads as one property.
+
+A property in the store that only consumers read, such as `fetch.min.bytes`, is
+ignored by the sink's producers. Each producer logs a librdkafka warning naming
+it, as [The `kafka` store](../../sources/kafka/README.mdx#the-kafka-store)
+describes.
+
+Properties the sink owns for correctness are
+**rejected at load time with an explanation** in either map, under their own
+name and under `topic.<name>`. A refusal in the store's map starts at the
+store's position, such as `stores.cluster.kafka`. librdkafka reads
+`topic.<name>` as `<name>` when `<name>` is a topic-level property, as `acks`
+and `message.timeout.ms` are. Every name librdkafka accepts for the same setting
+is denied (passthrough and framework values apply in unspecified order).
 
 | Denied property | Why |
 |---|---|
-| `bootstrap.servers`, `metadata.broker.list` | One librdkafka property, owned by the typed `brokers` field. |
+| `bootstrap.servers`, `metadata.broker.list` | One librdkafka property, owned by the store's typed `brokers` field. |
 | `statistics.interval.ms` | Owned by the typed `statistics_interval` field. |
 | `delivery.timeout.ms`, `message.timeout.ms` | Owned by the typed `delivery_timeout` field, which also bounds the batch-write await. |
 | `message.max.bytes` | Owned by the typed `max_message_bytes` field, keeping the client limit aligned with the encode-time guard. |
@@ -95,7 +120,7 @@ values apply in unspecified order).
 | `delivery.report.only.error` | The sink counts every report to acknowledge a batch; suppressing success reports would hang every write. |
 | `enable.gapless.guarantee` | Raises librdkafka fatal errors on any gap, conflicting with the framework's retry-and-replay model. |
 | `allow.auto.create.topics` | **Forced off.** A write to a missing topic, or the readiness probe's read of one, fails, and never creates the topic with the broker's defaults. |
-| `ssl.ca.location`, `ssl.ca.pem`, `ssl.ca.certificate.stores`, `enable.ssl.certificate.verification` | Refused only while `tls.root_ca` is set, which then sets the CA. |
+| `ssl.ca.location`, `ssl.ca.pem`, `ssl.ca.certificate.stores`, `enable.ssl.certificate.verification` | Refused in the store's map only while the store's `tls.root_ca` is set, which then sets the CA. The sink's own map refuses them as connection properties. |
 
 The producer is created **at startup**, so a passthrough that conflicts
 with the forced durability settings (e.g. `max.in.flight` > 5 or

@@ -17,7 +17,7 @@ use spate_core::checkpoint::Checkpointer;
 use spate_core::metrics::names;
 use spate_core::record::PartitionId;
 use spate_core::source::{Source, SourceCtx, SourceEvent, SourceLane, SourceMetricsCtx};
-use spate_kafka::{KafkaSource, KafkaSourceConfig};
+use spate_kafka::{KafkaSource, KafkaSourceConfig, KafkaStoreConfig};
 use spate_test::HANG;
 use spate_test_support::{
     Broker, CLUSTER_NODES, KafkaBroker, KafkaCluster, SingleBroker, docker_name,
@@ -33,8 +33,8 @@ use support::{
 
 const TOPIC: &str = "orders";
 
-fn config(brokers: &str, group: &str) -> KafkaSourceConfig {
-    let mut cfg = KafkaSourceConfig::new(brokers, TOPIC, group);
+fn config(group: &str) -> KafkaSourceConfig {
+    let mut cfg = KafkaSourceConfig::new(TOPIC, group);
     cfg.commit_interval = Duration::from_millis(200);
     // Out of real time's reach, so that only a wait's `HANG` ends a hung start.
     cfg.startup_timeout = Duration::from_hours(1);
@@ -57,7 +57,8 @@ fn real_broker_full_lifecycle() {
     produce(&brokers, TOPIC, 100, 1, "real");
 
     let mut cp = Checkpointer::new();
-    let mut source = KafkaSource::new(config(&brokers, "real-life")).expect("the config validates");
+    let mut source = KafkaSource::new(config("real-life"), KafkaStoreConfig::new(&brokers))
+        .expect("the config validates");
     source.open(SourceCtx::new(cp.handle())).expect("open");
 
     // Await assignment.
@@ -106,10 +107,11 @@ fn real_broker_revocation_commit_persists_revoked_offsets() {
     produce(&brokers, TOPIC, 50, 1, "rev");
 
     let mut cp = Checkpointer::new();
-    let mut cfg = config(&brokers, "rev-commit");
+    let mut cfg = config("rev-commit");
     // No interval commit, so only the flush can commit before `unassign` does.
     cfg.commit_interval = Duration::from_hours(1);
-    let mut source = KafkaSource::new(cfg).expect("the config validates");
+    let mut source =
+        KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers)).expect("the config validates");
     source.open(SourceCtx::new(cp.handle())).expect("open");
 
     // Await assignment and drain all 50 records, producing a watermark at
@@ -216,8 +218,8 @@ fn real_broker_backlog_reports_summable_lag() {
             &spate_core::metrics::ComponentLabels::new("backlog", "source", "kafka"),
         ));
         let mut cp = Checkpointer::new();
-        let mut source =
-            KafkaSource::new(config(&brokers, "backlog")).expect("the config validates");
+        let mut source = KafkaSource::new(config("backlog"), KafkaStoreConfig::new(&brokers))
+            .expect("the config validates");
         source.attach_metrics(SourceMetricsCtx::new(None).with_stage_metrics(metrics));
         source.open(SourceCtx::new(cp.handle())).expect("open");
 
@@ -296,10 +298,11 @@ fn real_broker_revocation_commits_every_consumers_offsets() {
     support::create_topic(&brokers, TOPIC, 2);
     produce(&brokers, TOPIC, 25, 2, "both");
 
-    let mut cfg = config(&brokers, "rev-each");
+    let mut cfg = config("rev-each");
     cfg.consumers = 2;
     let mut cp = Checkpointer::new();
-    let mut source = KafkaSource::new(cfg).expect("the config validates");
+    let mut source =
+        KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers)).expect("the config validates");
     let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
     let statistics = recorder.handle();
     let meter = runtime_meter(MetricRole::Source, "rev-each", "source");
@@ -454,7 +457,7 @@ fn real_broker_a_partition_at_the_ceiling_stops_fetching() {
             ..spate_core::pipeline::RuntimeOptions::default()
         })
         .into_runtime(
-            KafkaSource::new(config(&brokers, &group))
+            KafkaSource::new(config(&group), KafkaStoreConfig::new(&brokers))
                 .expect("the config validates")
                 .with_clock(Arc::clone(&clock) as _),
         )
@@ -540,8 +543,8 @@ fn real_broker_a_partition_at_the_ceiling_stops_fetching() {
 }
 
 /// [`config`] on `topic`.
-fn topic_config(brokers: &str, topic: &str, group: &str) -> KafkaSourceConfig {
-    let mut cfg = config(brokers, group);
+fn topic_config(topic: &str, group: &str) -> KafkaSourceConfig {
+    let mut cfg = config(group);
     cfg.topic = topic.to_owned();
     cfg
 }
@@ -556,7 +559,7 @@ fn lag_reaches_zero_across_a_restart(
 ) {
     let topic = cfg.topic.clone();
     let group = cfg.group_id.clone();
-    let mut watched = Watched::open(cfg.clone());
+    let mut watched = Watched::open(cfg.clone(), brokers);
     assert_eq!(watched.read(0, records).len(), records);
     watched.poll_until_committed(0, 0, committed);
     watched.wait_lag(0, 0.0);
@@ -564,7 +567,7 @@ fn lag_reaches_zero_across_a_restart(
     let offset = rdkafka::Offset::Offset(committed);
     assert_eq!(support::committed_by(brokers, &group, &topic, 1), [offset]);
 
-    let mut second = Watched::open(cfg);
+    let mut second = Watched::open(cfg, brokers);
     second.serve();
     assert_eq!(second.poll(0), None, "nothing to deliver or retire");
     second.wait_lag(0, 0.0);
@@ -580,17 +583,12 @@ fn real_broker_lag_reaches_zero_after_a_committed_transaction() {
     let kafka = start_transactional_broker();
     let brokers = kafka.bootstrap().to_owned();
     produce(&brokers, "plain", 100, 1, "plain");
-    lag_reaches_zero_across_a_restart(
-        &brokers,
-        topic_config(&brokers, "plain", "plain-group"),
-        100,
-        100,
-    );
+    lag_reaches_zero_across_a_restart(&brokers, topic_config("plain", "plain-group"), 100, 100);
 
     let _ = produce_transaction(&brokers, "txn", 100, "only", Transaction::Commit);
     lag_reaches_zero_across_a_restart(
         &brokers,
-        topic_config(&brokers, "txn", "txn-group"),
+        topic_config("txn", "txn-group"),
         100,
         settled_end(&brokers, "txn", 0),
     );
@@ -606,7 +604,7 @@ fn real_broker_lag_reaches_zero_after_an_aborted_transaction() {
     let _ = produce_transaction(&brokers, TOPIC, 100, "kept", Transaction::Commit);
     let _ = produce_transaction(&brokers, TOPIC, 100, "dropped", Transaction::Abort);
     let end = settled_end(&brokers, TOPIC, 0);
-    lag_reaches_zero_across_a_restart(&brokers, config(&brokers, "aborted"), 100, end);
+    lag_reaches_zero_across_a_restart(&brokers, config("aborted"), 100, end);
 }
 
 /// Under `read_uncommitted` aborted records are delivered, and only the markers
@@ -618,7 +616,7 @@ fn real_broker_lag_reaches_zero_reading_uncommitted() {
     let brokers = kafka.bootstrap().to_owned();
     let _ = produce_transaction(&brokers, TOPIC, 100, "kept", Transaction::Commit);
     let _ = produce_transaction(&brokers, TOPIC, 100, "dropped", Transaction::Abort);
-    let mut cfg = config(&brokers, "uncommitted");
+    let mut cfg = config("uncommitted");
     cfg.rdkafka
         .insert("isolation.level".into(), "read_uncommitted".into());
     lag_reaches_zero_across_a_restart(&brokers, cfg, 200, settled_end(&brokers, TOPIC, 0));
@@ -636,7 +634,7 @@ fn real_broker_an_open_transaction_holds_lag_at_the_last_stable_offset() {
     let open = produce_transaction(&brokers, TOPIC, 50, "open", Transaction::Open);
     let _ = produce_transaction(&brokers, TOPIC, 10, "behind", Transaction::Commit);
 
-    let mut watched = Watched::open(config(&brokers, "open"));
+    let mut watched = Watched::open(config("open"), &brokers);
     assert_eq!(watched.read(0, 100), (0..100).collect::<Vec<i64>>());
     assert_eq!(watched.commit(), [(PartitionId(0), 100)]);
     watched.wait_lag(0, 0.0);
@@ -668,7 +666,7 @@ fn real_broker_alternating_writes_settle_at_zero() {
     let kafka = start_transactional_broker();
     let brokers = kafka.bootstrap().to_owned();
     produce(&brokers, TOPIC, 1, 1, "first");
-    let mut watched = Watched::open(config(&brokers, "alternating"));
+    let mut watched = Watched::open(config("alternating"), &brokers);
     watched.read(0, 1);
     let mut seen = Vec::new();
     for round in 0..3 {
@@ -699,17 +697,17 @@ fn real_broker_a_commit_past_a_marker_restarts_at_the_next_record() {
     let kafka = start_transactional_broker();
     let brokers = kafka.bootstrap().to_owned();
     let _ = produce_transaction(&brokers, TOPIC, 10, "kept", Transaction::Commit);
-    let mut watched = Watched::open(config(&brokers, "restarts"));
+    let mut watched = Watched::open(config("restarts"), &brokers);
     watched.read(0, 10);
     let end = settled_end(&brokers, TOPIC, 0);
     watched.poll_until_committed(0, 0, end);
     drop(watched);
 
     produce(&brokers, TOPIC, 5, 1, "next");
-    let mut cfg = config(&brokers, "restarts");
+    let mut cfg = config("restarts");
     cfg.rdkafka
         .insert("auto.offset.reset".into(), "latest".into());
-    let mut restarted = Watched::open(cfg);
+    let mut restarted = Watched::open(cfg, &brokers);
     assert_eq!(restarted.read(0, 5), (end..end + 5).collect::<Vec<i64>>());
 }
 
@@ -722,10 +720,10 @@ fn real_broker_latest_on_a_marker_only_partition_retires_nothing() {
     let kafka = start_transactional_broker();
     let brokers = kafka.bootstrap().to_owned();
     let _ = produce_transaction(&brokers, TOPIC, 5, "kept", Transaction::Commit);
-    let mut cfg = config(&brokers, "latest");
+    let mut cfg = config("latest");
     cfg.rdkafka
         .insert("auto.offset.reset".into(), "latest".into());
-    let mut watched = Watched::open(cfg);
+    let mut watched = Watched::open(cfg, &brokers);
     for _ in 0..5 {
         watched.serve();
         assert_eq!(watched.poll(0), None);
@@ -748,7 +746,7 @@ fn real_broker_earliest_on_an_aborted_only_partition_commits_past_its_marker() {
     let kafka = start_transactional_broker();
     let brokers = kafka.bootstrap().to_owned();
     let _ = produce_transaction(&brokers, TOPIC, 100, "dropped", Transaction::Abort);
-    let mut watched = Watched::open(config(&brokers, "aborted-only"));
+    let mut watched = Watched::open(config("aborted-only"), &brokers);
     let end = settled_end(&brokers, TOPIC, 0);
     assert_eq!(watched.poll_until_committed(0, 0, end), [end]);
     watched.wait_lag(0, 0.0);
@@ -771,7 +769,7 @@ fn real_broker_a_source_commit_carries_the_epoch_of_the_record_before_it() {
     let epoch = support::record_epoch(&brokers, TOPIC, 4);
     assert!(epoch >= 0, "the broker sends an epoch with each record");
 
-    let mut watched = Watched::open(config(&brokers, "epoch-earliest"));
+    let mut watched = Watched::open(config("epoch-earliest"), &brokers);
     assert_eq!(watched.read(0, 5).len(), 5);
     watched.poll_until_committed(0, 0, 5);
     assert_eq!(
@@ -780,10 +778,10 @@ fn real_broker_a_source_commit_carries_the_epoch_of_the_record_before_it() {
     );
     drop(watched);
 
-    let mut cfg = config(&brokers, "epoch-latest");
+    let mut cfg = config("epoch-latest");
     cfg.rdkafka
         .insert("auto.offset.reset".into(), "latest".into());
-    let mut watched = Watched::open(cfg);
+    let mut watched = Watched::open(cfg, &brokers);
     assert_eq!(
         support::committed_epoch(&brokers, "epoch-latest", TOPIC),
         (rdkafka::Offset::Offset(5), epoch),
@@ -813,9 +811,9 @@ fn real_broker_a_source_reads_below_a_commit_the_leader_answers_lower() {
         // An epoch the leader never had: the leader answers it with an offset
         // below the commit.
         support::commit_with_epoch(&brokers, &group, TOPIC, 3, 7);
-        let mut cfg = config(&brokers, &group);
+        let mut cfg = config(&group);
         cfg.rdkafka.insert("auto.offset.reset".into(), reset.into());
-        let mut watched = Watched::open(cfg);
+        let mut watched = Watched::open(cfg, &brokers);
         let read = watched.read(0, 1);
         assert!(read[0] < 3, "{reset}: the first record read is {}", read[0]);
     }
@@ -853,7 +851,7 @@ fn real_broker_an_error_source_starts_at_its_commit_after_a_clean_leader_move() 
     produce(&brokers, TOPIC, 5, 1, "before");
     let first = support::record_epoch(&brokers, TOPIC, 4);
     for group in ["moved", "retained"] {
-        let mut watched = Watched::open(config(&brokers, group));
+        let mut watched = Watched::open(config(group), &brokers);
         assert_eq!(watched.read(0, 5).len(), 5);
         watched.poll_until_committed(0, 0, 5);
         assert_eq!(
@@ -969,7 +967,7 @@ fn real_broker_a_leadership_transfer_moves_the_leader() {
 /// source serves its control plane, so the source is served until both lines
 /// arrive.
 fn starts_under_error(brokers: &str, group: &str, epoch: i32) -> Vec<i64> {
-    let mut cfg = config(brokers, group);
+    let mut cfg = config(group);
     cfg.rdkafka
         .insert("auto.offset.reset".into(), "error".into());
     cfg.rdkafka.insert("debug".into(), "fetch".into());
@@ -977,7 +975,7 @@ fn starts_under_error(brokers: &str, group: &str, epoch: i32) -> Vec<i64> {
         format!("querying broker for epoch validation of offset 5 (leader epoch {epoch})");
     let capture = spate_test::LogCapture::new();
     capture.during(tracing::Level::DEBUG, || {
-        let mut watched = Watched::open(cfg);
+        let mut watched = Watched::open(cfg, brokers);
         let read = watched.read(0, 3);
         capture.wait_for(HANG, "the commit's validation", || {
             watched.serve();
@@ -998,16 +996,16 @@ fn real_broker_a_switch_to_read_uncommitted_delivers_nothing_it_passed() {
     let kafka = start_transactional_broker();
     let brokers = kafka.bootstrap().to_owned();
     let _ = produce_transaction(&brokers, TOPIC, 5, "dropped", Transaction::Abort);
-    let mut watched = Watched::open(config(&brokers, "switch"));
+    let mut watched = Watched::open(config("switch"), &brokers);
     let end = settled_end(&brokers, TOPIC, 0);
     assert_eq!(watched.poll_until_committed(0, 0, end), [end]);
     drop(watched);
 
     produce(&brokers, TOPIC, 1, 1, "next");
-    let mut cfg = config(&brokers, "switch");
+    let mut cfg = config("switch");
     cfg.rdkafka
         .insert("isolation.level".into(), "read_uncommitted".into());
-    let mut switched = Watched::open(cfg);
+    let mut switched = Watched::open(cfg, &brokers);
     assert_eq!(switched.read(0, 1), [end]);
 }
 
@@ -1035,8 +1033,8 @@ fn real_broker_revocation_before_a_marker_loses_nothing() {
     let _ = produce_transaction(&brokers, "unserved", 5, "kept", Transaction::Commit);
     // The marker takes the last offset, so the last record ends one short.
     let end = settled_end(&brokers, "unserved", 0);
-    let cfg = topic_config(&brokers, "unserved", "unserved-group");
-    let mut watched = Watched::open(cfg.clone());
+    let cfg = topic_config("unserved", "unserved-group");
+    let mut watched = Watched::open(cfg.clone(), &brokers);
     // Stops at the fifth record, ahead of the marker: the lane fills a batch only
     // up to what it is asked for, and a poll that returns a record reads nothing.
     let mut read = 0;
@@ -1060,13 +1058,13 @@ fn real_broker_revocation_before_a_marker_loses_nothing() {
         [rdkafka::Offset::Offset(end - 1)]
     );
     drop(watched);
-    let mut owner = Watched::open(cfg);
+    let mut owner = Watched::open(cfg, &brokers);
     assert_eq!(owner.poll_until_committed(0, 0, end), [end]);
     owner.wait_lag(0, 0.0);
 
     let _ = produce_transaction(&brokers, "served", 5, "kept", Transaction::Commit);
     let end = settled_end(&brokers, "served", 0);
-    let mut watched = Watched::open(topic_config(&brokers, "served", "served-group"));
+    let mut watched = Watched::open(topic_config("served", "served-group"), &brokers);
     watched.read(0, 5);
     assert_eq!(watched.commit(), [(PartitionId(0), end - 1)]);
     spate_test::wait_until(HANG, "the marker's batch", || {
@@ -1160,12 +1158,12 @@ mod latest_start {
     fn a_partition_added_to_a_running_group_starts_at_its_end() {
         on_a_broker(1, |brokers, topic| {
             let group = spate_test::unique_name("expansion");
-            let mut cfg = latest::config(brokers, topic, &group, "latest");
+            let mut cfg = latest::config(topic, &group, "latest");
             cfg.rdkafka.insert(
                 "topic.metadata.refresh.interval.ms".to_string(),
                 "1000".to_string(),
             );
-            let run = latest::Run::start(cfg);
+            let run = latest::Run::start(cfg, brokers);
             let mut sentinel = 0;
             spate_test::wait_until(HANG, "the run to read", || {
                 support::produce_to(brokers, topic, 0, sentinel..sentinel + 1);
@@ -1235,8 +1233,11 @@ mod latest_start {
             support::produce_to(brokers, topic, 0, 0..3);
             let accept = || {
                 let cp = Checkpointer::new();
-                let mut source = KafkaSource::new(latest::config(brokers, topic, &group, "latest"))
-                    .expect("the config validates");
+                let mut source = KafkaSource::new(
+                    latest::config(topic, &group, "latest"),
+                    KafkaStoreConfig::new(brokers),
+                )
+                .expect("the config validates");
                 source.open(SourceCtx::new(cp.handle())).expect("open");
                 let lanes = await_assignment(&mut source, HANG);
                 (source, cp, lanes)
@@ -1283,11 +1284,12 @@ mod latest_start {
         let high = support::log_end(&brokers, TOPIC, 0);
 
         let start = |level: &str, group: &str| {
-            let mut cfg = latest::config(&brokers, TOPIC, group, "latest");
+            let mut cfg = latest::config(TOPIC, group, "latest");
             cfg.rdkafka
                 .insert("isolation.level".to_string(), level.to_string());
             let cp = Checkpointer::new();
-            let mut source = KafkaSource::new(cfg).expect("the config validates");
+            let mut source = KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers))
+                .expect("the config validates");
             source.open(SourceCtx::new(cp.handle())).expect("open");
             let lanes = await_assignment(&mut source, HANG);
             let at = support::committed_by(&brokers, group, TOPIC, 1)[0];
@@ -1334,10 +1336,10 @@ fn real_broker_headers_and_topic_reach_the_payload() {
     spate_test_support::send(&producer, record, Instant::now() + HANG).expect("enqueue");
     producer.flush(Duration::from_secs(60)).expect("flush");
 
-    let mut cfg = config(&brokers, "headers");
+    let mut cfg = config("headers");
     cfg.topic = topic.to_owned();
     cfg.headers = true;
-    let mut watched = Watched::open(cfg);
+    let mut watched = Watched::open(cfg, &brokers);
     let (source, lane) = (&mut watched.source, &mut watched.lanes[0]);
     let read = support::drain_lane_with(source, lane, 1, HANG, |raw| {
         let headers: Vec<(Vec<u8>, Option<Vec<u8>>)> = raw

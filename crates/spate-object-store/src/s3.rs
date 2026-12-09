@@ -123,8 +123,6 @@ mod config;
 #[doc(hidden)]
 pub use crate::source::{bench_seams, fuzz_seams};
 pub use config::S3StoreConfig;
-#[cfg(feature = "source")]
-pub(crate) use config::unplaced;
 
 use crate::build::{BuiltStore, StoreSpec, store_roots};
 use crate::connector::{StoreConnector, TrustHint, UnaddressableKeys};

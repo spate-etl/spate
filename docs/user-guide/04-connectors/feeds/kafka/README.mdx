@@ -23,8 +23,9 @@ partition moves to. The backend lives in the Kafka connector's crate, so a
 source names no backend
 ([ADR-0069](../../../../adr/0069-feed-backends-live-in-their-own-crates.md)).
 
-Decode the pipeline's `feed:` section into a `KafkaFeedConfig`, connect the feed
-with the I/O runtime handle, and pass it to `Pipeline::with_feed`:
+Build the feed from the pipeline's `feed:` section and the `kafka` store it
+names with `KafkaFeed::from_section`, which takes the I/O runtime handle, and
+pass it to `Pipeline::with_feed`:
 
 ```rust file=crates/spate/examples/s3_kafka_backfill.rs region=connect
 ```
@@ -40,21 +41,20 @@ KAFKA_BROKERS=localhost:9092 \
 
 Code that builds its pipeline without a file starts from `KafkaFeedConfig::new`,
 sets the public fields it needs, and passes the config to `KafkaFeed::connect`
-in the same way. `new` takes the brokers, the group and the four topics in the
-order the table lists them. The config has the keys and defaults of
-the table under [Configuration](#configuration), and an `attempt_cap` field.
+with a `KafkaStoreConfig` for the connection and the I/O runtime handle. `new`
+takes the group and the four topics in the order the table lists them. The
+config has the keys and defaults of the table under
+[Configuration](#configuration), and an `attempt_cap` field.
 
-`KafkaFeed::connect` first checks the config, and fails as a configuration
-error on a value the table refuses. It then checks the feed's topics (see
-[Startup checks](#startup-checks)), then builds the feed's clients and starts
-its threads: the consumer thread, which polls the group member and
-translates its statistics; the
-follower thread, which reads the attempt topic; the gate thread, which
-records each unit's attempt before the unit is read (see
+`KafkaFeed::connect` first checks the config and the store, and fails as a
+configuration error on a value either refuses. It then checks the feed's topics
+(see [Startup checks](#startup-checks)), then builds the feed's clients and
+starts its threads: the consumer thread, which polls the group member and
+translates its statistics; the follower thread, which reads the attempt topic;
+the gate thread, which records each unit's attempt before the unit is read (see
 [Counting deliveries](#counting-deliveries)); the refetch thread, which reads
 back the units the gate parked (see [Backpressure](#backpressure)); and the
-depth thread, which
-answers a bounded job's end check (see
+depth thread, which answers a bounded job's end check (see
 [Ending a bounded job](#ending-a-bounded-job)) and the runtime's dead-letter
 reads (see [Metrics](#metrics)). The checks read from the brokers, so an
 unreachable broker fails the call within 30 seconds.
@@ -65,14 +65,15 @@ unreachable broker fails the call within 30 seconds.
 into a `KafkaFeedConfig`
 ([`spate-kafka/src/feed/config.rs`](repo:crates/spate-kafka/src/feed/config.rs)),
 with the section's `attempt_cap`; unknown fields are rejected with the offending
-key.
+key. The brokers, the TLS and SASL settings and the trust roots come from the
+[`kafka` store](../../sources/kafka/README.mdx#the-kafka-store) the section
+names with `store:` beside `kafka:`, which the source page documents.
 
 ```yaml file=crates/spate/examples/s3_kafka_backfill.rs region=feed
 ```
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `brokers` | string | `required` | Comma-separated bootstrap servers. |
 | `group_id` | string | `required` | The consumer group every worker of the pipeline joins. |
 | `topic` | string | `required` | The work topic, where a publish writes a unit. |
 | `retry_topic` | string | `required` | Where a unit failed below the attempt cap is written again. The group reads it beside the work topic. Must differ from `topic`. |
@@ -80,27 +81,42 @@ key.
 | `attempt_topic` | string | `required` | The compacted topic each unit's attempt is recorded on before the unit is read (see [Topics](#topics)). Must differ from `topic`, `retry_topic` and `dead_letter_topic`. |
 | `delivery_timeout` | duration | `30s` | How long one write waits for its delivery report (librdkafka `message.timeout.ms`), and the bound on how long one gate pass waits for the attempt follower, which can run up to 2 s past it. A pass reads a lagging attempt partition, and each one with parked units, outside that bound. An attempt, tombstone, retry or dead-letter write that times out is sent again, and a publish that times out is reported to its caller as retryable. From `1ms` to about 24.8 days. |
 | `statistics_interval` | duration | `5s` | librdkafka's statistics interval for the feed's consumer and producer, feeding the feed's [client statistics](#client-statistics). The attempt follower and the refetch reader send no statistics. `0s` disables statistics and those families with it; the feed's other families stay. A non-zero value under `1ms` or above `24h` is refused. |
-| `rdkafka` | string map | `{}` | Raw librdkafka properties for every client of the feed, applied after validation — see below. |
-| `tls.root_ca` | path | unset | A PEM file of CA certificates trusted in addition to the system roots. Needs the `kafka-tls` feature and `security.protocol` set to `ssl` or `sasl_ssl`. See [Security](#security-tls-mtls-sasl). |
+| `rdkafka` | string map | `{}` | Raw librdkafka properties for every client of the feed, applied after the store's `rdkafka` and after validation — see below. |
 
 `units_held` beside `kafka:` sets how many units a worker holds at once, and
 `attempt_cap` the attempt at which a unit goes to the dead-letter topic: a
 unit its reader fails on that attempt or later, and a unit whose recorded
 attempts have reached it, which moves without being read (see
-[Counting deliveries](#counting-deliveries)). `attempt_cap` inside the
-`kafka:` body is refused. A config built in code sets the cap in its
-`attempt_cap` field.
+[Counting deliveries](#counting-deliveries)). A config built in code sets the
+cap in its `attempt_cap` field.
 
 ## The `rdkafka` passthrough and the denylist
 
-One map configures the feed's consumer, its attempt follower, the gate's reader
+Two maps configure the feed's consumer, its attempt follower, the gate's reader
 of the attempt topic's ends, its refetch reader, its depth reader, its
-producer, and the two clients its startup checks read the topics with. A
-property that applies to one client only draws a warning from librdkafka in the
-others. A `client.id` in the map puts every one of these clients under one
-identity, and so in one broker quota.
-Properties the feed owns are **rejected at load time with an explanation**,
-under their own name and under `topic.<name>`. librdkafka reads
+producer, and the two clients its startup checks read the topics with: the
+`rdkafka` of the
+[`kafka` store](../../sources/kafka/README.mdx#the-kafka-store), which every
+section naming the store shares, and the feed's own `rdkafka`. The store's map
+is applied first, then the feed's. A property that applies to one client only
+draws a warning from librdkafka in the others, as
+[The `kafka` store](../../sources/kafka/README.mdx#the-kafka-store) describes.
+A `client.id` in either map puts
+every one of these clients under one identity, and so in one broker quota.
+
+Connection properties go in the store's map: `security.protocol`, `ssl.*`,
+`sasl.*`, `enable.ssl.*`, `enable.sasl.*`, `https.ca.*` and
+`enable_sasl_queue`. The feed's own map refuses each of them, also under a
+`topic.` prefix.
+
+Any other property can go in either map. A property set in both maps fails
+when the feed connects, at the feed's key, including when the two maps spell it
+with two names librdkafka reads as one property.
+
+Properties the feed owns are **rejected with an explanation** in either map,
+under their own name and under `topic.<name>`. `KafkaFeedConfig::validate`
+checks the feed's own map. Connecting checks the store's map, with an error that
+starts at the store's position, such as `stores.cluster.kafka`. librdkafka reads
 `topic.<name>` as `<name>` when `<name>` is a topic-level property, as `acks`
 and `message.timeout.ms` are. Every name librdkafka accepts for the same setting
 is denied, because passthrough and feed values apply in unspecified order.
@@ -124,9 +140,9 @@ is denied, because passthrough and feed values apply in unspecified order.
 | `delivery.report.only.error` | A unit is read only once its attempt write is confirmed, and its offset finishes only once its tombstone or retry write is, both by their delivery reports. |
 | `allow.auto.create.topics` | Forced off: a write to a missing topic, or a startup check's read of one, fails, and never creates the topic with the broker's defaults. |
 | `statistics.interval.ms` | Owned by the typed `statistics_interval` field. |
-| `bootstrap.servers`, `metadata.broker.list` | One librdkafka property, owned by the typed `brokers` field. |
+| `bootstrap.servers`, `metadata.broker.list` | One librdkafka property, owned by the store's typed `brokers` field. |
 | `enable.gapless.guarantee` | Raises a fatal producer error on any gap, which stops the feed. |
-| `ssl.ca.location`, `ssl.ca.pem`, `ssl.ca.certificate.stores`, `enable.ssl.certificate.verification` | Refused only while `tls.root_ca` is set, which then sets the CA. |
+| `ssl.ca.location`, `ssl.ca.pem`, `ssl.ca.certificate.stores`, `enable.ssl.certificate.verification` | Refused in the store's map only while the store's `tls.root_ca` is set, which then sets the CA. The feed's own map refuses them as connection properties. |
 
 The attempt follower and the refetch reader set the same group, offset and
 commit properties the consumer does, so the denylist covers them too.
@@ -169,11 +185,13 @@ tombstone, retry or dead-letter write that times out is sent again.
 
 `KafkaFeedPublisher::connect` builds a handle that writes units to the work
 topic and reads none, for a process that only publishes, such as a lister run
-(see [The lister run](../../sources/s3/README.mdx#the-lister-run)).
-It takes the workers' own `KafkaFeedConfig` and refuses any config a worker
-refuses, so every key stays required. Its writes use `brokers`,
-`topic`, `delivery_timeout`, `statistics_interval`, `tls` and the `rdkafka`
-passthrough, and the other three topic names serve its checks. Connecting runs
+(see [The lister run](../../sources/s3/README.mdx#the-lister-run)). It takes
+the workers' own `KafkaFeedConfig` and a `KafkaStoreConfig`, and refuses any
+config a worker refuses, so every key stays required.
+`KafkaFeedPublisher::from_section` builds the handle from the `feed:` section
+and the `kafka` store it names. Its writes use the store, `topic`,
+`delivery_timeout`, `statistics_interval` and the `rdkafka` passthrough, and
+the other three topic names serve its checks. Connecting runs
 the [startup checks](#startup-checks) a worker runs, then builds one producer
 with the settings the feed owns. The handle joins no group, starts none of the
 feed's threads and writes no attempt record, so it takes no partition
@@ -333,7 +351,7 @@ the feed's clients joins the group, and refuse topics the feed cannot run on:
 - a work topic whose `message.timestamp.type` is anything but `LogAppendTime`.
 
 The attempt topic's partition count, read here, places each attempt record. The
-checks read through two clients built from `brokers` and the `rdkafka`
+checks read through two clients built from the store and the `rdkafka`
 passthrough, one for metadata and an admin client for configuration, with
 `allow.auto.create.topics` off, so reading a missing topic does not create it.
 The client's identity needs the `Describe` and `DescribeConfigs` operations on

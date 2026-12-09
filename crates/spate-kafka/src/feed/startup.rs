@@ -759,11 +759,11 @@ mod tests {
     /// The section the topics above come from.
     fn config() -> Trusted {
         let section = serde_yaml::from_str(&format!(
-            "kafka:\n  brokers: localhost:9092\n  group_id: workers\n  topic: {WORK}\n  \
+            "kafka:\n  group_id: workers\n  topic: {WORK}\n  \
              retry_topic: {RETRY}\n  dead_letter_topic: {DEAD}\n  attempt_topic: {ATTEMPTS}\n"
         ))
         .unwrap();
-        Trusted::from_section(&section).unwrap()
+        Trusted::from_section(&section, "localhost:9092").unwrap()
     }
 
     fn run(admin: &Scripted) -> Result<Checked, ConnectError> {
@@ -1514,7 +1514,7 @@ mod tests {
     fn the_connect_bound_runs_on_the_clock_connect_is_given() {
         let brokers = spate_test_support::silent_server().to_string();
         let section: spate_core::config::FeedSection = serde_yaml::from_str(&format!(
-            "kafka:\n  brokers: \"{brokers}\"\n  group_id: workers\n  topic: {WORK}\n  \
+            "kafka:\n  group_id: workers\n  topic: {WORK}\n  \
              retry_topic: {RETRY}\n  dead_letter_topic: {DEAD}\n  attempt_topic: {ATTEMPTS}\n  \
              statistics_interval: 0s\n"
         ))
@@ -1527,6 +1527,8 @@ mod tests {
             let io = multi_thread();
             let connected = crate::feed::KafkaFeed::connect_with(
                 crate::KafkaFeedConfig::from_section(&section).unwrap(),
+                crate::KafkaStoreConfig::new(brokers),
+                spate_core::config::SectionPath::unplaced(crate::client::COMPONENT_TYPE),
                 io.handle(),
                 Scope::Existence,
                 limit,
@@ -1554,16 +1556,18 @@ mod tests {
         }
     }
 
-    /// `KafkaFeed::connect` against `brokers` with the passthrough
-    /// `rdkafka`, under a bound of `limit`, on a thread of its own. `None`
-    /// when nothing came back within [`HANG`].
+    /// `KafkaFeed::connect` against a store for `brokers` with the
+    /// passthrough `rdkafka`, under a bound of `limit`, on a thread of its
+    /// own. `None` when nothing came back within [`HANG`].
     ///
     /// On the system clock: the tests that use it pin what librdkafka does
     /// in real time inside the bound.
     fn connect_to(brokers: &str, rdkafka: &str, limit: Duration) -> Option<ConnectError> {
-        connect_with_to(brokers, rdkafka, limit, |section, io, limit| {
+        connect_with_to(brokers, rdkafka, limit, |section, store, io, limit| {
             crate::feed::KafkaFeed::connect_with(
                 crate::KafkaFeedConfig::from_section(section).unwrap(),
+                store,
+                spate_core::config::SectionPath::unplaced(crate::client::COMPONENT_TYPE),
                 io,
                 Scope::All,
                 limit,
@@ -1576,9 +1580,11 @@ mod tests {
     /// `KafkaFeedPublisher::connect` as [`connect_to`] runs the feed's.
     #[cfg(feature = "tls")]
     fn connect_publisher_to(brokers: &str, rdkafka: &str, limit: Duration) -> Option<ConnectError> {
-        connect_with_to(brokers, rdkafka, limit, |section, io, limit| {
+        connect_with_to(brokers, rdkafka, limit, |section, store, io, limit| {
             crate::feed::KafkaFeedPublisher::connect_with(
                 crate::KafkaFeedConfig::from_section(section).unwrap(),
+                store,
+                spate_core::config::SectionPath::unplaced(crate::client::COMPONENT_TYPE),
                 io,
                 Scope::All,
                 limit,
@@ -1587,14 +1593,27 @@ mod tests {
         })
     }
 
-    /// A feed section for `brokers`, with the passthrough `rdkafka`.
-    fn feed_section(brokers: &str, rdkafka: &str) -> spate_core::config::FeedSection {
-        serde_yaml::from_str(&format!(
-            "kafka:\n  brokers: \"{brokers}\"\n  group_id: workers\n  topic: {WORK}\n  \
-             retry_topic: {RETRY}\n  dead_letter_topic: {DEAD}\n  attempt_topic: {ATTEMPTS}\n  \
-             statistics_interval: 0s\n  rdkafka:\n{rdkafka}"
-        ))
-        .unwrap()
+    /// The feed's `kafka:` body, with no passthrough of its own.
+    fn feed_body() -> String {
+        format!(
+            "  group_id: workers\n  topic: {WORK}\n  retry_topic: {RETRY}\n  \
+             dead_letter_topic: {DEAD}\n  attempt_topic: {ATTEMPTS}\n  statistics_interval: 0s\n"
+        )
+    }
+
+    /// A feed section with no passthrough of its own.
+    fn feed_section() -> spate_core::config::FeedSection {
+        serde_yaml::from_str(&format!("kafka:\n{}", feed_body())).unwrap()
+    }
+
+    /// The `kafka` store body for `brokers`, with `rdkafka`, its lines
+    /// indented four spaces, as the passthrough.
+    fn store_body(brokers: &str, rdkafka: &str) -> String {
+        if rdkafka.is_empty() {
+            format!("brokers: \"{brokers}\"\n")
+        } else {
+            format!("brokers: \"{brokers}\"\nrdkafka:\n{rdkafka}")
+        }
     }
 
     /// [`connect_to`] with the constructor `connect`.
@@ -1604,15 +1623,17 @@ mod tests {
         limit: Duration,
         connect: fn(
             &spate_core::config::FeedSection,
+            crate::KafkaStoreConfig,
             &tokio::runtime::Handle,
             Duration,
         ) -> Option<ConnectError>,
     ) -> Option<ConnectError> {
-        let section = feed_section(brokers, rdkafka);
+        let section = feed_section();
+        let store = serde_yaml::from_str(&store_body(brokers, rdkafka)).unwrap();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let io = multi_thread();
-            let _ = tx.send(connect(&section, io.handle(), limit));
+            let _ = tx.send(connect(&section, store, io.handle(), limit));
         });
         rx.recv_timeout(HANG)
             .unwrap_or_else(|_| panic!("connect did not return within {:?}", HANG))
@@ -1922,8 +1943,10 @@ mod tests {
         }
 
         /// The log lines of `connect` against a broker that refuses the SASL
-        /// login, over `sasl_plaintext`. The call runs on the test thread,
-        /// where the capture listens, and must return the broker's refusal.
+        /// login, over `sasl_plaintext`, on the `feed:` section of a config
+        /// whose `cluster` store holds the login. The call runs on the test
+        /// thread, where the capture listens, and must return the broker's
+        /// refusal.
         fn sasl_plaintext_connect_lines(
             connect: impl FnOnce(
                 &spate_core::config::FeedSection,
@@ -1931,7 +1954,21 @@ mod tests {
             ) -> Option<ConnectError>,
         ) -> Vec<String> {
             let brokers = crate::testutil::refuses_sasl_login().to_string();
-            let section = feed_section(&brokers, &SASL_PLAIN.replace("wrong", "hunter2"));
+            let store: String = store_body(&brokers, &SASL_PLAIN.replace("wrong", "hunter2"))
+                .lines()
+                .map(|line| format!("      {line}\n"))
+                .collect();
+            let cfg = spate_core::config::PipelineConfig::from_str(&format!(
+                "pipeline: {{ name: demo }}\nstores:\n  cluster:\n    kafka:\n{store}\
+                 source: {{ memory: {{}} }}\nsink: {{ memory: {{}} }}\n\
+                 feed:\n  store: cluster\n  kafka:\n{}",
+                feed_body()
+                    .lines()
+                    .map(|line| format!("  {line}\n"))
+                    .collect::<String>()
+            ))
+            .unwrap();
+            let section = cfg.feed.unwrap();
             let io = multi_thread();
             spate_test::capture_logs(tracing::Level::INFO, || {
                 let got = connect(&section, io.handle());
@@ -1944,36 +1981,23 @@ mod tests {
         }
 
         /// Connecting the feed over `sasl_plaintext` logs one warning naming
-        /// its `sasl.password` key.
+        /// the store's `sasl.password` key.
         #[test]
         fn a_sasl_plaintext_feed_logs_one_cleartext_warning() {
             let lines = sasl_plaintext_connect_lines(|section, io| {
-                crate::feed::KafkaFeed::connect_with(
-                    crate::KafkaFeedConfig::from_section(section).unwrap(),
-                    io,
-                    Scope::All,
-                    LONG,
-                    SyncClock::system(),
-                )
-                .err()
+                crate::feed::KafkaFeed::from_section(section, io).err()
             });
-            crate::testutil::assert_one_cleartext_warning(&lines, "feed.kafka");
+            crate::testutil::assert_one_cleartext_warning(&lines, "stores.cluster.kafka");
         }
 
         /// Connecting the publisher over `sasl_plaintext` logs one warning
-        /// naming its `sasl.password` key.
+        /// naming the store's `sasl.password` key.
         #[test]
         fn a_sasl_plaintext_publisher_logs_one_cleartext_warning() {
             let lines = sasl_plaintext_connect_lines(|section, io| {
-                crate::feed::KafkaFeedPublisher::connect_with(
-                    crate::KafkaFeedConfig::from_section(section).unwrap(),
-                    io,
-                    Scope::All,
-                    LONG,
-                )
-                .err()
+                crate::feed::KafkaFeedPublisher::from_section(section, io).err()
             });
-            crate::testutil::assert_one_cleartext_warning(&lines, "feed.kafka");
+            crate::testutil::assert_one_cleartext_warning(&lines, "stores.cluster.kafka");
         }
 
         /// Pins that a broker refusing the SASL login refuses connecting the
@@ -2004,9 +2028,10 @@ mod tests {
                 &brokers,
                 SASL_PLAIN,
                 LONG,
-                |section, io, _| {
+                |section, store, io, _| {
                     crate::feed::KafkaFeedPublisher::connect(
                         crate::KafkaFeedConfig::from_section(section).unwrap(),
+                        store,
                         io,
                     )
                     .err()

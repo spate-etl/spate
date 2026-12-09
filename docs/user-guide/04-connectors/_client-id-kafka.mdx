@@ -2,6 +2,9 @@
 
 Each Kafka client sends a `client.id` of `spate-<section>-<role>`, such as
 `spate-source-consumer` or `spate-sink-probe`, so broker logs and metrics name
-the client. A `client.id` in the `rdkafka` map replaces it on every client the
-section builds. A broker quota matches the value exactly, so a quota set on
-that value covers every client that sends it.
+the client. A `client.id` in the store's or the component's `rdkafka` map
+replaces it on every client the section builds, and a configuration that sets
+it in both maps fails at load. A `client.id` in the store applies to every
+section that names the store, so their clients share one identity. A broker
+quota matches the value exactly, so a quota set on that value covers every
+client that sends it.

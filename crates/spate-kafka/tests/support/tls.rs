@@ -10,8 +10,7 @@ use spate_core::checkpoint::Checkpointer;
 use spate_core::sink::ShardWriter;
 use spate_core::source::{Source, SourceCtx, SourceEvent};
 use spate_core::tls::TlsSection;
-use spate_kafka::KafkaSinkConfig;
-use spate_kafka::{KafkaSink, KafkaSource, KafkaSourceConfig};
+use spate_kafka::{KafkaSink, KafkaSinkConfig, KafkaSource, KafkaSourceConfig, KafkaStoreConfig};
 use spate_test::HANG;
 use spate_test_support::{KafkaBroker, SingleBroker, TestCa, pem};
 use std::collections::BTreeMap;
@@ -49,18 +48,16 @@ pub(crate) fn start_tls_broker() -> (String, SingleBroker) {
 }
 
 /// Runs a sink, its readiness probe and a source over TLS on `topic`, each
-/// with `rdkafka` as its passthrough and `tls` as its typed section.
+/// through a store on `brokers` with `rdkafka` and `tls`.
 pub(crate) fn connector_clients(
     brokers: &str,
     topic: &str,
     rdkafka: &BTreeMap<String, String>,
     tls: &TlsSection,
 ) {
-    let mut sink_cfg = KafkaSinkConfig::new(brokers, topic);
+    let mut sink_cfg = KafkaSinkConfig::new(topic);
     sink_cfg.statistics_interval = Duration::ZERO;
-    sink_cfg.rdkafka = rdkafka.clone();
-    sink_cfg.tls = tls.clone();
-    let sink = KafkaSink::new(sink_cfg).expect("sink build");
+    let sink = KafkaSink::new(sink_cfg, store(brokers, rdkafka, tls)).expect("sink build");
     let batch = sealed(
         &mut sink.encoder_bytes(),
         (0..RECORDS).map(|i| format!("tls-{i}")),
@@ -92,22 +89,28 @@ pub(crate) fn connector_clients(
     assert_eq!(rows.len(), RECORDS);
 }
 
-/// A source of `topic` from its start, in a group named for the topic, with
-/// `rdkafka` as its passthrough and `tls` as its typed section.
+/// A source of `topic` from its start, in a group named for the topic, through
+/// a store on `brokers` with `rdkafka` and `tls`.
 pub(crate) fn tls_source(
     brokers: &str,
     topic: &str,
     rdkafka: &BTreeMap<String, String>,
     tls: &TlsSection,
 ) -> KafkaSource {
-    let mut source_cfg = KafkaSourceConfig::new(brokers, topic, topic);
+    let mut source_cfg = KafkaSourceConfig::new(topic, topic);
     source_cfg.startup_timeout = Duration::from_secs(60);
-    source_cfg.rdkafka = rdkafka.clone();
     source_cfg
         .rdkafka
         .insert("auto.offset.reset".to_string(), "earliest".to_string());
-    source_cfg.tls = tls.clone();
-    KafkaSource::new(source_cfg).expect("the config validates")
+    KafkaSource::new(source_cfg, store(brokers, rdkafka, tls)).expect("the config validates")
+}
+
+/// A store on `brokers` with `rdkafka` and `tls`.
+fn store(brokers: &str, rdkafka: &BTreeMap<String, String>, tls: &TlsSection) -> KafkaStoreConfig {
+    let mut store = KafkaStoreConfig::new(brokers);
+    store.rdkafka = rdkafka.clone();
+    store.tls = tls.clone();
+    store
 }
 
 /// Create `topic`. The sink never creates a topic, so a producer's metadata

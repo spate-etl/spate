@@ -6,4 +6,4 @@ An attempt write that fails and waits to be sent again counts against a bound of
 
 A parked unit whose message retention deletes before the feed reads it back is never read. The feed logs a `warn` line and counts its offset in `spate_kafka_feed_offsets_skipped_total`.
 
-The feed runs one more client, with `client.id` `spate-feed-refetch` unless the `rdkafka` map sets one, and one more thread, `spate-kafka-feed-refetch`.
+The feed runs one more client, with `client.id` `spate-feed-refetch` unless the store's or the feed's `rdkafka` map sets one, and one more thread, `spate-kafka-feed-refetch`.

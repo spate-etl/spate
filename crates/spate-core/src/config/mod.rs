@@ -22,9 +22,13 @@
 //! pipeline: { name: orders, threads: 4, io_threads: 2 }
 //! checkpoint: { interval: 5s, max_pending_batches: 1024 }
 //! backpressure: { max_inflight_bytes: 256MiB }
+//! stores:
+//!   cluster:
+//!     kafka:                                 # KafkaStoreConfig
+//!       brokers: ${KAFKA_BROKERS:-localhost:9092}
 //! source:
+//!   store: cluster
 //!   kafka:                                   # KafkaSourceConfig
-//!     brokers: ${KAFKA_BROKERS:-localhost:9092}
 //!     topic: orders
 //!     group_id: orders-etl                   # required (no default)
 //! deserializer:

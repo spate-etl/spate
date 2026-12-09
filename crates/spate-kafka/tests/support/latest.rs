@@ -15,7 +15,7 @@ use spate_core::ops::chain_owned;
 use spate_core::pipeline::{Pipeline, PipelineRuntime, RuntimeOptions, ShutdownHandle};
 use spate_core::sink::{KeyHashRouter, SinkPoolConfig};
 use spate_core::source::{PayloadBatch, Source, SourceCtx, SourceLane};
-use spate_kafka::{KafkaSource, KafkaSourceConfig};
+use spate_kafka::{KafkaSource, KafkaSourceConfig, KafkaStoreConfig};
 use spate_test::{
     BytesPassthrough, CaptureSink, HANG, PipelineRun, ScriptedResult, SinkScript, TestEncoder,
     WriteOutcome, capture_sink, decode_rows, passthrough_runtime, unique_name, wait_for_value,
@@ -33,8 +33,8 @@ const ROUND: i64 = 20;
 const DOWN_WRITES: usize = 100_000;
 
 /// A source on `policy` whose group gives up on a stalled member at 6 s.
-pub(crate) fn config(brokers: &str, topic: &str, group: &str, policy: &str) -> KafkaSourceConfig {
-    let mut cfg = KafkaSourceConfig::new(brokers, topic, group);
+pub(crate) fn config(topic: &str, group: &str, policy: &str) -> KafkaSourceConfig {
+    let mut cfg = KafkaSourceConfig::new(topic, group);
     cfg.commit_interval = Duration::from_millis(200);
     cfg.startup_timeout = STARTUP;
     cfg.statistics_interval = Duration::ZERO;
@@ -92,27 +92,29 @@ impl Run {
     }
 
     /// A run whose sink acknowledges every write.
-    pub(crate) fn start(cfg: KafkaSourceConfig) -> Run {
+    pub(crate) fn start(cfg: KafkaSourceConfig, brokers: &str) -> Run {
         let (pipeline, sink, script) = pipeline();
-        let source = KafkaSource::new(cfg).expect("the config validates");
+        let source =
+            KafkaSource::new(cfg, KafkaStoreConfig::new(brokers)).expect("the config validates");
         let runtime = passthrough_runtime(pipeline, source, sink, TestEncoder, options());
         Run::spawn(runtime, script)
     }
 
     /// A run whose sink refuses every write, so no watermark moves.
-    pub(crate) fn start_with_sink_down(cfg: KafkaSourceConfig) -> Run {
+    pub(crate) fn start_with_sink_down(cfg: KafkaSourceConfig, brokers: &str) -> Run {
         let (pipeline, sink, script) = pipeline();
         for _ in 0..DOWN_WRITES {
             script.enqueue_global(WriteOutcome::retryable("sink down"));
         }
-        let source = KafkaSource::new(cfg).expect("the config validates");
+        let source =
+            KafkaSource::new(cfg, KafkaStoreConfig::new(brokers)).expect("the config validates");
         let runtime = passthrough_runtime(pipeline, source, sink, TestEncoder, options());
         Run::spawn(runtime, script)
     }
 
     /// A run whose operator stops the pipeline on a record whose payload begins
     /// with `poison`.
-    pub(crate) fn start_stopping_on_poison(cfg: KafkaSourceConfig) -> Run {
+    pub(crate) fn start_stopping_on_poison(cfg: KafkaSourceConfig, brokers: &str) -> Run {
         let (pipeline, sink, script) = pipeline();
         let runtime = pipeline
             .sink(sink)
@@ -137,7 +139,10 @@ impl Run {
                 handle_signals: false,
                 ..options()
             })
-            .into_runtime(KafkaSource::new(cfg).expect("the config validates"))
+            .into_runtime(
+                KafkaSource::new(cfg, KafkaStoreConfig::new(brokers))
+                    .expect("the config validates"),
+            )
             .expect("runtime");
         Run::spawn(runtime, script)
     }
@@ -250,13 +255,13 @@ fn await_commit(
 pub(crate) fn a_quiet_partition_across_a_restart(brokers: &str, topic: &str, policy: &str) {
     let group = unique_name("quiet");
     let mut sentinel = 0;
-    let first = Run::start(config(brokers, topic, &group, policy));
+    let first = Run::start(config(topic, &group, policy), brokers);
     await_reading(&first, brokers, topic, 1, &mut sentinel);
     first.stop();
 
     produce_to(brokers, topic, 0, 0..ROUND);
 
-    let second = Run::start(config(brokers, topic, &group, policy));
+    let second = Run::start(config(topic, &group, policy), brokers);
     await_reading(&second, brokers, topic, 1, &mut sentinel);
     produce_to(brokers, topic, 0, ROUND..2 * ROUND);
     let upto = await_commit(brokers, &group, topic, 2, 0, 2 * ROUND);
@@ -277,14 +282,14 @@ pub(crate) fn a_commit_below_the_log_start_across_a_restart(
     let mut sentinel = 0;
     produce_to(brokers, topic, 0, 0..ROUND);
     // `earliest` reads the first round, so the group has a commit to fall behind.
-    let first = Run::start(config(brokers, topic, &group, "earliest"));
+    let first = Run::start(config(topic, &group, "earliest"), brokers);
     await_commit(brokers, &group, topic, 2, 0, ROUND);
     first.stop();
 
     produce_to(brokers, topic, 0, ROUND..3 * ROUND);
     delete_records_below(brokers, topic, 0, 2 * ROUND);
 
-    let second = Run::start(config(brokers, topic, &group, policy));
+    let second = Run::start(config(topic, &group, policy), brokers);
     await_reading(&second, brokers, topic, 1, &mut sentinel);
     // Producing until the commit moves lets a start at the end commit too, so
     // it fails on the gap and not on the deadline.
@@ -314,7 +319,7 @@ pub(crate) fn a_commit_below_the_log_start_across_a_restart(
 pub(crate) fn a_sink_down_across_a_restart(brokers: &str, topic: &str, policy: &str) {
     let group = unique_name("sinkdown");
     let mut sentinel = 0;
-    let first = Run::start_with_sink_down(config(brokers, topic, &group, policy));
+    let first = Run::start_with_sink_down(config(topic, &group, policy), brokers);
     await_reading(&first, brokers, topic, 1, &mut sentinel);
     produce_to(brokers, topic, 0, 0..ROUND);
     first.stop();
@@ -326,7 +331,7 @@ pub(crate) fn a_sink_down_across_a_restart(brokers: &str, topic: &str, policy: &
         );
     }
 
-    let second = Run::start(config(brokers, topic, &group, policy));
+    let second = Run::start(config(topic, &group, policy), brokers);
     await_reading(&second, brokers, topic, 1, &mut sentinel);
     produce_to(brokers, topic, 0, ROUND..2 * ROUND);
     let upto = await_commit(brokers, &group, topic, 2, 0, 2 * ROUND);
@@ -340,7 +345,7 @@ pub(crate) fn a_sink_down_across_a_restart(brokers: &str, topic: &str, policy: &
 pub(crate) fn a_second_process_joining(brokers: &str, topic: &str, policy: &str) {
     let group = unique_name("joining");
     let mut next = [0_i64; 2];
-    let first = Run::start_with_sink_down(config(brokers, topic, &group, policy));
+    let first = Run::start_with_sink_down(config(topic, &group, policy), brokers);
     // Partition 0 shows the run reads. Records produced before its start are
     // what `latest` skips, so its first attempt is the bound below. Partition 1
     // has none, since the run has started by now.
@@ -359,7 +364,7 @@ pub(crate) fn a_second_process_joining(brokers: &str, topic: &str, policy: &str)
         *next += ROUND;
     }
 
-    let second = Run::start(config(brokers, topic, &group, policy));
+    let second = Run::start(config(topic, &group, policy), brokers);
     let mut moved = None;
     let mut tick = 0;
     wait_until(
@@ -430,16 +435,22 @@ pub(crate) fn a_removed_single_consumer(brokers: &str, topic: &str, policy: &str
     let group = unique_name("removed");
     let mut next = 0;
     let first_cp = Checkpointer::new();
-    let mut first =
-        KafkaSource::new(config(brokers, topic, &group, policy)).expect("the config validates");
+    let mut first = KafkaSource::new(
+        config(topic, &group, policy),
+        KafkaStoreConfig::new(brokers),
+    )
+    .expect("the config validates");
     first.open(SourceCtx::new(first_cp.handle())).expect("open");
     let mut first_lanes = await_assignment(&mut first, HANG);
     let first_at = first_read(&mut first, &mut first_lanes[0], brokers, topic, &mut next);
 
     // The first member polls no more from here.
     let second_cp = Checkpointer::new();
-    let mut second =
-        KafkaSource::new(config(brokers, topic, &group, policy)).expect("the config validates");
+    let mut second = KafkaSource::new(
+        config(topic, &group, policy),
+        KafkaStoreConfig::new(brokers),
+    )
+    .expect("the config validates");
     second
         .open(SourceCtx::new(second_cp.handle()))
         .expect("open");
@@ -461,14 +472,14 @@ pub(crate) fn a_removed_single_consumer(brokers: &str, topic: &str, policy: &str
 pub(crate) fn a_failing_record_across_a_restart(brokers: &str, topic: &str) {
     let group = unique_name("failing");
     let mut sentinel = 0;
-    let first = Run::start_stopping_on_poison(config(brokers, topic, &group, "latest"));
+    let first = Run::start_stopping_on_poison(config(topic, &group, "latest"), brokers);
     await_reading(&first, brokers, topic, 1, &mut sentinel);
 
     super::produce_payload(brokers, topic, 0, b"poison");
     produce_to(brokers, topic, 0, 1..1 + ROUND);
     wait_until(HANG, "the first run to stop", || first.stopped());
 
-    let second = Run::start_stopping_on_poison(config(brokers, topic, &group, "latest"));
+    let second = Run::start_stopping_on_poison(config(topic, &group, "latest"), brokers);
     wait_until(HANG, "the second run to stop at the record", || {
         second.stopped()
     });

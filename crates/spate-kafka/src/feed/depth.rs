@@ -1385,12 +1385,11 @@ mod tests {
         ] {
             cluster.create_topic(topic, partitions, 1).unwrap();
         }
-        let section: spate_core::config::FeedSection = serde_yaml::from_str(&format!(
-            "attempt_cap: 3\nkafka:\n  brokers: \"{}\"\n  group_id: workers\n  topic: units\n  \
+        let section: spate_core::config::FeedSection = serde_yaml::from_str(
+            "attempt_cap: 3\nkafka:\n  group_id: workers\n  topic: units\n  \
              retry_topic: units-retry\n  dead_letter_topic: units-dead\n  attempt_topic: \
              units-attempts\n  statistics_interval: 0s\n",
-            cluster.bootstrap_servers()
-        ))
+        )
         .unwrap();
         let io = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
@@ -1399,6 +1398,7 @@ mod tests {
             .unwrap();
         let feed = KafkaFeed::connect_without_config_checks(
             crate::KafkaFeedConfig::from_section(&section).unwrap(),
+            crate::KafkaStoreConfig::new(cluster.bootstrap_servers()),
             io.handle(),
         )
         .unwrap();

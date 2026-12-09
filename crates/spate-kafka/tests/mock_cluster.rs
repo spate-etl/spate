@@ -16,7 +16,7 @@ use spate_core::record::{NO_EVENT_TIME_MS, PartitionId};
 use spate_core::source::{
     PayloadBatch, Source, SourceCtx, SourceEvent, SourceLane, SourceMetricsCtx,
 };
-use spate_kafka::{KafkaSource, KafkaSourceConfig};
+use spate_kafka::{KafkaSource, KafkaSourceConfig, KafkaStoreConfig};
 use spate_test::{HANG, metric_series, wait_for_value, wait_until};
 use spate_test_support::assert_returns;
 use std::collections::BTreeMap;
@@ -31,8 +31,8 @@ use support::{
 
 const TOPIC: &str = "orders";
 
-fn config(brokers: &str, group: &str) -> KafkaSourceConfig {
-    let mut cfg = KafkaSourceConfig::new(brokers, TOPIC, group);
+fn config(group: &str) -> KafkaSourceConfig {
+    let mut cfg = KafkaSourceConfig::new(TOPIC, group);
     cfg.commit_interval = Duration::from_millis(200);
     cfg.startup_timeout = Duration::from_secs(30);
     // Statistics off: deterministic tests.
@@ -62,12 +62,14 @@ fn config(brokers: &str, group: &str) -> KafkaSourceConfig {
 fn consumer_debug_logs_continue_through_group_join() {
     let cluster = MockKafka::new();
     cluster.create_topic(TOPIC, 1, 1).expect("create topic");
-    let mut cfg = config(&cluster.bootstrap_servers(), "log-level-source");
+    let brokers = cluster.bootstrap_servers();
+    let mut cfg = config("log-level-source");
     cfg.rdkafka.insert("debug".into(), "cgrp".into());
 
     let lines = spate_test::capture_logs(tracing::Level::DEBUG, || {
         let cp = Checkpointer::new();
-        let mut source = KafkaSource::new(cfg).expect("the config validates");
+        let mut source =
+            KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers)).expect("the config validates");
         source.open(SourceCtx::new(cp.handle())).expect("open");
         let _lanes = await_assignment(&mut source, HANG);
     });
@@ -90,7 +92,8 @@ fn full_lifecycle_polls_acks_and_commits() {
     produce(&brokers, TOPIC, 10, 3, "a");
 
     let mut cp = Checkpointer::new();
-    let mut source = KafkaSource::new(config(&brokers, "life")).expect("the config validates");
+    let mut source = KafkaSource::new(config("life"), KafkaStoreConfig::new(&brokers))
+        .expect("the config validates");
     source.open(SourceCtx::new(cp.handle())).expect("open");
 
     let mut lanes = await_assignment(&mut source, HANG);
@@ -138,7 +141,8 @@ fn a_lane_releases_its_messages_when_its_batch_is_finished() {
     produce(&brokers, TOPIC, 5, 1, "r");
 
     let mut cp = Checkpointer::new();
-    let mut source = KafkaSource::new(config(&brokers, "release")).expect("the config validates");
+    let mut source = KafkaSource::new(config("release"), KafkaStoreConfig::new(&brokers))
+        .expect("the config validates");
     source.open(SourceCtx::new(cp.handle())).expect("open");
     let mut lanes = await_assignment(&mut source, HANG);
     cp.begin_epoch(&[PartitionId(0)], 1);
@@ -172,12 +176,12 @@ fn pause_stops_delivery_and_resume_recovers_gapless() {
     cluster.track_requests();
     let brokers = cluster.bootstrap_servers();
 
-    let mut cfg = config(&brokers, "pause");
+    let mut cfg = config("pause");
     // Statistics feed the warning for a held partition that stops fetching.
     cfg.statistics_interval = Duration::from_millis(250);
     let mut cp = Checkpointer::new();
     let clock = TestClock::frozen();
-    let mut source = KafkaSource::new(cfg)
+    let mut source = KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers))
         .expect("the config validates")
         .with_clock(Arc::clone(&clock) as _);
     let meter = runtime_meter(MetricRole::Source, "pause", "source");
@@ -258,11 +262,11 @@ fn the_fetcher_starts_before_the_lane_is_handed_out() {
         .broker_round_trip_time(1, Duration::from_millis(300))
         .expect("round trip time");
 
-    let mut cfg = config(&brokers, "fetch-start");
+    let mut cfg = config("fetch-start");
     cfg.rdkafka.insert("debug".into(), "topic".into());
     let cp = Checkpointer::new();
     let clock = TestClock::frozen();
-    let mut source = KafkaSource::new(cfg)
+    let mut source = KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers))
         .expect("the config validates")
         .with_clock(Arc::clone(&clock) as _);
 
@@ -338,12 +342,13 @@ fn a_topic_prefixed_reset_policy_reads_a_new_group_from_the_start() {
     let brokers = cluster.bootstrap_servers();
     produce(&brokers, TOPIC, 3, 1, "t");
 
-    let mut cfg = config(&brokers, "topic-prefixed-reset");
+    let mut cfg = config("topic-prefixed-reset");
     cfg.rdkafka.remove("auto.offset.reset");
     cfg.rdkafka
         .insert("topic.auto.offset.reset".into(), "earliest".into());
     let cp = Checkpointer::new();
-    let mut source = KafkaSource::new(cfg).expect("the config validates");
+    let mut source =
+        KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers)).expect("the config validates");
     source.open(SourceCtx::new(cp.handle())).expect("open");
     let mut lanes = await_assignment(&mut source, HANG);
     let rows = drain_lane(&mut source, &mut lanes[0], 3, HANG);
@@ -377,9 +382,10 @@ fn a_failed_offset_lookup_starts_from_the_committed_offset() {
     errors.extend([LOAD_IN_PROGRESS; HELD_REPLIES]);
     cluster.request_errors(rdkafka::types::RDKafkaApiKey::OffsetFetch, &errors);
 
-    let cfg = config(&brokers, "lookup-error");
+    let cfg = config("lookup-error");
     let cp = Checkpointer::new();
-    let mut source = KafkaSource::new(cfg).expect("the config validates");
+    let mut source =
+        KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers)).expect("the config validates");
 
     let lines = spate_test::capture_logs(tracing::Level::WARN, || {
         source.open(SourceCtx::new(cp.handle())).expect("open");
@@ -407,7 +413,7 @@ fn a_restarted_member_publishes_lag_before_committing() {
     produce(&brokers, TOPIC, 10, 1, "e");
     commit_as(&brokers, "restart", 3);
 
-    let mut cfg = config(&brokers, "restart");
+    let mut cfg = config("restart");
     cfg.statistics_interval = Duration::from_millis(100);
     let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
     let handle = recorder.handle();
@@ -416,7 +422,8 @@ fn a_restarted_member_publishes_lag_before_committing() {
             &spate_core::metrics::ComponentLabels::new("restart", "source", "kafka"),
         ));
         let cp = Checkpointer::new();
-        let mut source = KafkaSource::new(cfg).expect("the config validates");
+        let mut source =
+            KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers)).expect("the config validates");
         source.attach_metrics(SourceMetricsCtx::new(None).with_stage_metrics(metrics));
         source.open(SourceCtx::new(cp.handle())).expect("open");
         let _lanes = await_assignment(&mut source, HANG);
@@ -439,7 +446,8 @@ fn second_member_triggers_revoke_then_fresh_assignment() {
     let brokers = cluster.bootstrap_servers();
 
     let cp = Checkpointer::new();
-    let mut source = KafkaSource::new(config(&brokers, "grp")).expect("the config validates");
+    let mut source = KafkaSource::new(config("grp"), KafkaStoreConfig::new(&brokers))
+        .expect("the config validates");
     source.open(SourceCtx::new(cp.handle())).expect("open");
     let lanes = await_assignment(&mut source, HANG);
     assert_eq!(lanes.len(), 4, "sole member owns everything");
@@ -512,12 +520,12 @@ fn second_member_triggers_revoke_then_fresh_assignment() {
 
 #[test]
 fn startup_without_brokers_times_out_fatally() {
-    let mut cfg = config("127.0.0.1:1", "nope");
+    let mut cfg = config("nope");
     // Out of real time's reach, so only the injected clock can end it.
     cfg.startup_timeout = Duration::from_secs(300);
     let cp = Checkpointer::new();
     let clock = TestClock::frozen();
-    let mut source = KafkaSource::new(cfg)
+    let mut source = KafkaSource::new(cfg, KafkaStoreConfig::new("127.0.0.1:1"))
         .expect("the config validates")
         .with_clock(Arc::clone(&clock) as _);
     source.open(SourceCtx::new(cp.handle())).expect("open");
@@ -587,7 +595,8 @@ fn empty_assignment_completes_rebalance_protocol() {
 
     let member = |pipeline: &str| {
         Driver::open_watched(
-            KafkaSource::new(watched_config(&brokers, "empty", 1)).expect("the config validates"),
+            KafkaSource::new(watched_config("empty", 1), KafkaStoreConfig::new(&brokers))
+                .expect("the config validates"),
             pipeline,
         )
     };
@@ -641,10 +650,10 @@ fn an_empty_member_survives_the_assignment_deadline() {
 
     let clock = TestClock::frozen();
     let member = |pipeline: &str| {
-        let mut cfg = watched_config(&brokers, "empty-deadline", 1);
+        let mut cfg = watched_config("empty-deadline", 1);
         cfg.assignment_timeout = DEADLINE;
         Driver::open_watched(
-            KafkaSource::new(cfg)
+            KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers))
                 .expect("the config validates")
                 .with_clock(Arc::clone(&clock) as _),
             pipeline,
@@ -682,14 +691,15 @@ fn statistics_populate_kafka_source_metrics() {
     // MockCluster runs real librdkafka, so a non-zero interval fires the
     // stats callback; field values are environment-dependent, so this test
     // asserts series presence (the plumbing), not values.
-    let mut cfg = config(&brokers, "stats");
+    let mut cfg = config("stats");
     cfg.statistics_interval = Duration::from_millis(100);
 
     let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
     let handle = recorder.handle();
     metrics::with_local_recorder(&recorder, || {
         let cp = Checkpointer::new();
-        let mut source = KafkaSource::new(cfg).expect("the config validates");
+        let mut source =
+            KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers)).expect("the config validates");
         let meter = runtime_meter(MetricRole::Source, "stats", "source");
         source.attach_metrics(SourceMetricsCtx::new(Some(meter)).with_partition_detail(true));
         source.open(SourceCtx::new(cp.handle())).expect("open");
@@ -785,14 +795,15 @@ fn statistics_disabled_registers_no_families() {
     cluster.create_topic(TOPIC, 2, 1).expect("create topic");
     let brokers = cluster.bootstrap_servers();
 
-    let cfg = config(&brokers, "no-stats"); // config() leaves statistics off
+    let cfg = config("no-stats"); // config() leaves statistics off
     assert!(cfg.statistics_interval.is_zero());
 
     let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
     let handle = recorder.handle();
     metrics::with_local_recorder(&recorder, || {
         let cp = Checkpointer::new();
-        let mut source = KafkaSource::new(cfg).expect("the config validates");
+        let mut source =
+            KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers)).expect("the config validates");
         // A Meter is present (the runtime always mints one from a declared
         // `component_type`); only the disabled interval should suppress the
         // families.
@@ -841,7 +852,7 @@ fn a_backlogged_consumer_publishes_its_lag() {
     let brokers = cluster.bootstrap_servers();
     produce(&brokers, TOPIC, PRODUCED, PARTITIONS, "lag");
 
-    let mut cfg = config(&brokers, "lag");
+    let mut cfg = config("lag");
     cfg.statistics_interval = Duration::from_millis(100);
 
     let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
@@ -858,7 +869,8 @@ fn a_backlogged_consumer_publishes_its_lag() {
         ));
 
         let mut cp = Checkpointer::new();
-        let mut source = KafkaSource::new(cfg).expect("the config validates");
+        let mut source =
+            KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers)).expect("the config validates");
         source.attach_metrics(SourceMetricsCtx::new(None).with_stage_metrics(metrics));
         source.open(SourceCtx::new(cp.handle())).expect("open");
 
@@ -1040,7 +1052,8 @@ fn zstd_batches_are_read() {
     producer.flush(Duration::from_secs(30)).expect("flush");
 
     let mut cp = Checkpointer::new();
-    let mut source = KafkaSource::new(config(&brokers, "zstd")).expect("the config validates");
+    let mut source = KafkaSource::new(config("zstd"), KafkaStoreConfig::new(&brokers))
+        .expect("the config validates");
     source.open(SourceCtx::new(cp.handle())).expect("open");
     let mut lanes = await_assignment(&mut source, HANG);
     cp.begin_epoch(&[lanes[0].partition()], 1);
@@ -1068,14 +1081,15 @@ fn a_corrupt_batch_fails_the_lane() {
     );
     produce(&brokers, TOPIC, 1, 1, "after");
 
-    let mut cfg = config(&brokers, "corrupt-batch");
+    let mut cfg = config("corrupt-batch");
     cfg.rdkafka.insert("check.crcs".into(), "true".into());
     cfg.statistics_interval = Duration::from_millis(50);
     let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
     let handle = recorder.handle();
     metrics::with_local_recorder(&recorder, || {
         let mut cp = Checkpointer::new();
-        let mut source = KafkaSource::new(cfg).expect("the config validates");
+        let mut source =
+            KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers)).expect("the config validates");
         let meter = runtime_meter(MetricRole::Source, "corrupt-batch", "source");
         source.attach_metrics(SourceMetricsCtx::new(Some(meter)).with_partition_detail(true));
         source.open(SourceCtx::new(cp.handle())).expect("open");
@@ -1137,10 +1151,11 @@ fn a_skipped_v1_message_fails_the_lane() {
     payload.extend(v1_message(2, b"after", b"body", false));
     assert_eq!(produce_batch(&brokers, TOPIC, 0, &payload), 0);
 
-    let mut cfg = config(&brokers, "skipped-v1");
+    let mut cfg = config("skipped-v1");
     cfg.rdkafka.insert("check.crcs".into(), "true".into());
     let mut cp = Checkpointer::new();
-    let mut source = KafkaSource::new(cfg).expect("the config validates");
+    let mut source =
+        KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers)).expect("the config validates");
     source.open(SourceCtx::new(cp.handle())).expect("open");
     let mut lanes = await_assignment(&mut source, HANG);
     cp.begin_epoch(&[PartitionId(0)], 1);
@@ -1186,13 +1201,14 @@ fn a_mid_batch_authorization_failure_fails_the_lane() {
     let brokers = cluster.bootstrap_servers();
     produce(&brokers, TOPIC, 2, 1, "rec");
 
-    let mut cfg = config(&brokers, "mid-batch-auth");
+    let mut cfg = config("mid-batch-auth");
     cfg.statistics_interval = Duration::from_millis(50);
     let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
     let handle = recorder.handle();
     metrics::with_local_recorder(&recorder, || {
         let mut cp = Checkpointer::new();
-        let mut source = KafkaSource::new(cfg).expect("the config validates");
+        let mut source =
+            KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers)).expect("the config validates");
         let meter = runtime_meter(MetricRole::Source, "mid-batch-auth", "source");
         source.attach_metrics(SourceMetricsCtx::new(Some(meter)).with_partition_detail(true));
         source.open(SourceCtx::new(cp.handle())).expect("open");
@@ -1259,8 +1275,10 @@ struct Driver {
 }
 
 impl Driver {
-    fn open(cfg: KafkaSourceConfig) -> Driver {
-        Driver::open_with(KafkaSource::new(cfg).expect("the config validates"))
+    fn open(cfg: KafkaSourceConfig, brokers: &str) -> Driver {
+        Driver::open_with(
+            KafkaSource::new(cfg, KafkaStoreConfig::new(brokers)).expect("the config validates"),
+        )
     }
 
     /// [`Driver::open_with`] after handing `source` its metrics.
@@ -1487,16 +1505,16 @@ impl Driver {
     }
 }
 
-fn consumers_config(brokers: &str, group: &str, consumers: usize) -> KafkaSourceConfig {
-    let mut cfg = config(brokers, group);
+fn consumers_config(group: &str, consumers: usize) -> KafkaSourceConfig {
+    let mut cfg = config(group);
     cfg.consumers = consumers;
     cfg
 }
 
 /// [`consumers_config`] publishing statistics fast enough for
 /// [`Driver::settle_group`] to wait on.
-fn watched_config(brokers: &str, group: &str, consumers: usize) -> KafkaSourceConfig {
-    let mut cfg = consumers_config(brokers, group, consumers);
+fn watched_config(group: &str, consumers: usize) -> KafkaSourceConfig {
+    let mut cfg = consumers_config(group, consumers);
     cfg.statistics_interval = Duration::from_millis(100);
     cfg
 }
@@ -1526,7 +1544,7 @@ fn consumers_share_one_epoch() {
     let brokers = cluster.bootstrap_servers();
     produce(&brokers, TOPIC, 5, 4, "s");
 
-    let mut driver = Driver::open(consumers_config(&brokers, "share", 2));
+    let mut driver = Driver::open(consumers_config("share", 2), &brokers);
     driver.settle(4);
     driver.read(5);
 }
@@ -1542,10 +1560,10 @@ fn two_consumers_poll_ack_and_commit_every_partition() {
     let brokers = cluster.bootstrap_servers();
     produce(&brokers, TOPIC, 10, 4, "c");
 
-    let mut cfg = watched_config(&brokers, "commit-each", 2);
+    let mut cfg = watched_config("commit-each", 2);
     cfg.commit_interval = Duration::from_hours(1);
     let mut driver = Driver::open_watched(
-        KafkaSource::new(cfg).expect("the config validates"),
+        KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers)).expect("the config validates"),
         "commit-each",
     );
     driver.settle_group(2, 4);
@@ -1578,12 +1596,12 @@ fn pause_reaches_the_owning_consumer() {
     cluster.track_requests();
     let brokers = cluster.bootstrap_servers();
 
-    let mut cfg = consumers_config(&brokers, "pause-owner", 2);
+    let mut cfg = consumers_config("pause-owner", 2);
     cfg.rdkafka
         .insert("partition.assignment.strategy".into(), "range".into());
     let clock = TestClock::frozen();
     let mut driver = Driver::open_with(
-        KafkaSource::new(cfg)
+        KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers))
             .expect("the config validates")
             .with_clock(Arc::clone(&clock) as _),
     );
@@ -1644,7 +1662,11 @@ fn an_outside_member_rebalances_every_in_process_consumer() {
     let brokers = cluster.bootstrap_servers();
 
     let mut driver = Driver::open_watched(
-        KafkaSource::new(watched_config(&brokers, "outside", 2)).expect("the config validates"),
+        KafkaSource::new(
+            watched_config("outside", 2),
+            KafkaStoreConfig::new(&brokers),
+        )
+        .expect("the config validates"),
         "outside",
     );
     driver.settle_group(2, 4);
@@ -1688,9 +1710,9 @@ fn more_consumers_than_partitions_keeps_running() {
     let brokers = cluster.bootstrap_servers();
 
     let clock = TestClock::frozen();
-    let cfg = watched_config(&brokers, "idle-consumer", 2);
+    let cfg = watched_config("idle-consumer", 2);
     let deadlines = cfg.startup_timeout + cfg.assignment_timeout;
-    let source = KafkaSource::new(cfg)
+    let source = KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers))
         .expect("the config validates")
         .with_clock(Arc::clone(&clock) as _);
     let mut driver = Driver::open_watched(source, "idle-consumer");
@@ -1722,9 +1744,11 @@ fn a_lost_assignment_fails_the_flush_and_the_source_recovers() {
         produce(&brokers, TOPIC, 5, 4, "l");
 
         let group = format!("lost-{consumers}");
-        let cfg = watched_config(&brokers, &group, consumers);
-        let mut driver =
-            Driver::open_watched(KafkaSource::new(cfg).expect("the config validates"), &group);
+        let cfg = watched_config(&group, consumers);
+        let mut driver = Driver::open_watched(
+            KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers)).expect("the config validates"),
+            &group,
+        );
         driver.settle_group(consumers, 4);
 
         let failures = driver.lose_a_member(&cluster);
@@ -1768,8 +1792,8 @@ fn on_a_mock_electing_at_once(partitions: i32, body: impl FnOnce(&MockKafka)) {
 fn a_held_offer_the_group_has_left_is_not_fatal() {
     on_a_cluster_electing_at_once(1, |brokers| {
         let clock = TestClock::frozen();
-        let cfg = watched_config(brokers, "stale-held", 2);
-        let source = KafkaSource::new(cfg)
+        let cfg = watched_config("stale-held", 2);
+        let source = KafkaSource::new(cfg, KafkaStoreConfig::new(brokers))
             .expect("the config validates")
             .with_clock(Arc::clone(&clock) as _);
         let mut driver = Driver::open_watched(source, "stale-held");
@@ -1792,8 +1816,8 @@ fn a_late_consumer_ends_up_sharing_every_partition() {
     on_a_cluster_electing_at_once(4, |brokers| {
         produce(brokers, TOPIC, 5, 4, "l");
         let clock = TestClock::frozen();
-        let cfg = watched_config(brokers, "late-share", 2);
-        let source = KafkaSource::new(cfg)
+        let cfg = watched_config("late-share", 2);
+        let source = KafkaSource::new(cfg, KafkaStoreConfig::new(brokers))
             .expect("the config validates")
             .with_clock(Arc::clone(&clock) as _);
         let mut driver = Driver::open_watched(source, "late-share");
@@ -1818,8 +1842,8 @@ fn a_late_consumer_ends_up_sharing_every_partition() {
 fn dropping_after_a_discard_returns() {
     on_a_cluster_electing_at_once(1, |brokers| {
         let clock = TestClock::frozen();
-        let cfg = watched_config(brokers, "drop-discard", 2);
-        let source = KafkaSource::new(cfg)
+        let cfg = watched_config("drop-discard", 2);
+        let source = KafkaSource::new(cfg, KafkaStoreConfig::new(brokers))
             .expect("the config validates")
             .with_clock(Arc::clone(&clock) as _);
         let mut driver = Driver::open_watched(source, "drop-discard");
@@ -1835,8 +1859,8 @@ fn dropping_after_a_discard_returns() {
 fn dropping_in_the_pass_after_a_discard_returns() {
     on_a_cluster_electing_at_once(4, |brokers| {
         let clock = TestClock::frozen();
-        let cfg = consumers_config(brokers, "drop-pass", 2);
-        let mut source = KafkaSource::new(cfg)
+        let cfg = consumers_config("drop-pass", 2);
+        let mut source = KafkaSource::new(cfg, KafkaStoreConfig::new(brokers))
             .expect("the config validates")
             .with_clock(Arc::clone(&clock) as _);
         let cp = Checkpointer::new();
@@ -1868,10 +1892,10 @@ fn a_consumer_joining_after_the_hold_ended_starts_a_new_epoch() {
         cluster.hold_back_the_second_join();
         let brokers = cluster.bootstrap_servers();
         let clock = TestClock::frozen();
-        let mut cfg = watched_config(&brokers, "hold-ended", 2);
+        let mut cfg = watched_config("hold-ended", 2);
         // This test advances the frozen clock while the group forms.
         cfg.startup_timeout = Duration::from_hours(1);
-        let source = KafkaSource::new(cfg)
+        let source = KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers))
             .expect("the config validates")
             .with_clock(Arc::clone(&clock) as _);
         let mut driver = Driver::open_watched(source, "hold-ended");
@@ -1923,10 +1947,12 @@ fn a_lost_member_keeps_its_peers_commit_and_loses_no_record() {
         let brokers = cluster.bootstrap_servers();
         produce(&brokers, TOPIC, 10, 4, "k");
 
-        let mut cfg = watched_config(&brokers, group, 2);
+        let mut cfg = watched_config(group, 2);
         cfg.commit_interval = Duration::from_hours(1);
-        let mut driver =
-            Driver::open_watched(KafkaSource::new(cfg).expect("the config validates"), group);
+        let mut driver = Driver::open_watched(
+            KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers)).expect("the config validates"),
+            group,
+        );
         driver.settle_group(2, 4);
         if earlier_loss {
             driver.lose_a_member(&cluster);
@@ -1987,7 +2013,7 @@ fn two_consumers_publish_lag_before_committing() {
         .expect("commit");
     drop(probe);
 
-    let mut cfg = consumers_config(&brokers, "lag-each", 2);
+    let mut cfg = consumers_config("lag-each", 2);
     cfg.statistics_interval = Duration::from_millis(100);
     let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
     let handle = recorder.handle();
@@ -1996,7 +2022,7 @@ fn two_consumers_publish_lag_before_committing() {
             &spate_core::metrics::ComponentLabels::new("lag-each", "source", "kafka"),
         ));
         let mut driver = Driver::open_attached(
-            KafkaSource::new(cfg).expect("the config validates"),
+            KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers)).expect("the config validates"),
             SourceMetricsCtx::new(None).with_stage_metrics(metrics),
         );
         driver.settle(2);
@@ -2036,12 +2062,13 @@ fn two_consumers_publish_their_own_statistics() {
     produce(&brokers, TOPIC, 5, 2, "st");
 
     let run = |interval: Duration, group: &'static str| -> String {
-        let mut cfg = consumers_config(&brokers, group, 2);
+        let mut cfg = consumers_config(group, 2);
         cfg.statistics_interval = interval;
         let (recorder, handle, meter) = support::recorded_meter(group);
         metrics::with_local_recorder(&recorder, || {
             let mut driver = Driver::open_attached(
-                KafkaSource::new(cfg).expect("the config validates"),
+                KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers))
+                    .expect("the config validates"),
                 SourceMetricsCtx::new(Some(meter)).with_partition_detail(true),
             );
             driver.settle(2);
@@ -2095,13 +2122,14 @@ fn consumer_series_carry_no_passthrough_value() {
     cluster.create_topic(TOPIC, 2, 1).expect("create topic");
     let brokers = cluster.bootstrap_servers();
 
-    let mut cfg = watched_config(&brokers, "no-secret", 2);
+    let mut cfg = watched_config("no-secret", 2);
     cfg.rdkafka.insert("client.id".into(), "hunter2".into());
     let (recorder, handle, meter) = support::recorded_meter("no-secret");
     let lines = spate_test::capture_logs(tracing::Level::DEBUG, || {
         metrics::with_local_recorder(&recorder, || {
             let mut driver = Driver::open_attached(
-                KafkaSource::new(cfg).expect("the config validates"),
+                KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers))
+                    .expect("the config validates"),
                 SourceMetricsCtx::new(Some(meter)),
             );
             driver.settle(2);
@@ -2144,7 +2172,7 @@ fn dropping_mid_revoke_returns() {
     cluster.create_topic(TOPIC, 4, 1).expect("create topic");
     let brokers = cluster.bootstrap_servers();
 
-    let mut driver = Driver::open(config(&brokers, "drop-revoke"));
+    let mut driver = Driver::open(config("drop-revoke"), &brokers);
     driver.settle(4);
     let stop = Arc::new(AtomicBool::new(false));
     let joiner = {
@@ -2181,9 +2209,10 @@ fn dropping_mid_lost_revoke_returns() {
     use rdkafka::types::{RDKafkaApiKey, RDKafkaRespErr};
     let cluster = MockKafka::new();
     cluster.create_topic(TOPIC, 2, 1).expect("create topic");
-    let mut cfg = config(&cluster.bootstrap_servers(), "drop-lost-revoke");
+    let brokers = cluster.bootstrap_servers();
+    let mut cfg = config("drop-lost-revoke");
     cfg.rdkafka.insert("debug".into(), "cgrp".into());
-    let mut driver = Driver::open(cfg);
+    let mut driver = Driver::open(cfg, &brokers);
     driver.settle(2);
     let Driver {
         mut source, lanes, ..
@@ -2215,7 +2244,7 @@ fn dropping_the_source_before_its_lanes_completes() {
     cluster.create_topic(TOPIC, 2, 1).expect("create topic");
     let brokers = cluster.bootstrap_servers();
 
-    let mut driver = Driver::open(config(&brokers, "drop-order"));
+    let mut driver = Driver::open(config("drop-order"), &brokers);
     driver.settle(2);
     let Driver { source, lanes, .. } = driver;
     assert_returns((), HANG, "dropping the source, then its lanes", move || {
@@ -2233,7 +2262,7 @@ fn dropping_an_unpolled_source_with_a_backlog_returns() {
     let brokers = cluster.bootstrap_servers();
     produce(&brokers, TOPIC, 100, 2, "b");
 
-    let Driver { source, .. } = Driver::open(config(&brokers, "drop-unpolled"));
+    let Driver { source, .. } = Driver::open(config("drop-unpolled"), &brokers);
     assert_returns((), HANG, "dropping an unpolled source", move || {
         drop(source)
     });
@@ -2248,9 +2277,9 @@ fn a_partial_refusal_stores_the_owned_offsets() {
     let brokers = cluster.bootstrap_servers();
     produce(&brokers, TOPIC, 10, 4, "r");
 
-    let mut cfg = config(&brokers, "partial-refusal");
+    let mut cfg = config("partial-refusal");
     cfg.commit_interval = Duration::from_hours(1);
-    let mut driver = Driver::open(cfg);
+    let mut driver = Driver::open(cfg, &brokers);
     driver.settle(4);
     driver.read(10);
     driver.cp.drain();
@@ -2282,9 +2311,11 @@ fn one_assignment_starts_while_the_coordinator_loads_offsets() {
             100_000
         ],
     );
-    let mut cfg = config(&cluster.bootstrap_servers(), "slow-lookup");
+    let brokers = cluster.bootstrap_servers();
+    let mut cfg = config("slow-lookup");
     cfg.startup_timeout = Duration::from_secs(120);
-    let mut source = KafkaSource::new(cfg).expect("the config validates");
+    let mut source =
+        KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers)).expect("the config validates");
     let cp = Checkpointer::new();
     source.open(SourceCtx::new(cp.handle())).expect("open");
 
@@ -2370,7 +2401,7 @@ fn a_marker_at_the_tail_leaves_no_lag() {
         write_marker(&brokers, 0, marker);
 
         let group = spate_test::unique_name("tail");
-        let mut watched = Watched::open(config(&brokers, &group));
+        let mut watched = Watched::open(config(&group), &brokers);
         assert_eq!(watched.read(0, 5), [0, 1, 2, 3, 4]);
         watched.poll_until_committed(0, 0, 6);
         watched.wait_lag(0, 0.0);
@@ -2400,7 +2431,7 @@ fn a_marker_read_after_the_last_commit_leaves_no_lag() {
     let cluster = marker_cluster(1);
     let brokers = cluster.bootstrap_servers();
     produce(&brokers, TOPIC, 3, 1, "before");
-    let mut watched = Watched::open(config(&brokers, &spate_test::unique_name("late")));
+    let mut watched = Watched::open(config(&spate_test::unique_name("late")), &brokers);
     watched.read(0, 3);
     watched.poll_until_committed(0, 0, 3);
     watched.wait_lag(0, 0.0);
@@ -2422,7 +2453,7 @@ fn a_restarted_member_past_a_marker_leaves_no_lag() {
     let group = spate_test::unique_name("restart");
     commit_as(&brokers, &group, 3);
 
-    let mut watched = Watched::open(config(&brokers, &group));
+    let mut watched = Watched::open(config(&group), &brokers);
     watched.wait_lag(0, 1.0);
     assert_eq!(watched.poll_until_committed(0, 0, 4), [4]);
     watched.wait_lag(0, 0.0);
@@ -2436,7 +2467,7 @@ fn a_marker_right_behind_a_retired_one_leaves_no_lag() {
     let brokers = cluster.bootstrap_servers();
     produce(&brokers, TOPIC, 1, 1, "before");
     write_marker(&brokers, 0, Marker::Commit);
-    let mut watched = Watched::open(config(&brokers, &spate_test::unique_name("behind")));
+    let mut watched = Watched::open(config(&spate_test::unique_name("behind")), &brokers);
     watched.read(0, 1);
     watched.poll_until_committed(0, 0, 2);
 
@@ -2454,7 +2485,7 @@ fn consecutive_markers_leave_no_lag() {
     produce(&brokers, TOPIC, 3, 1, "before");
     write_marker(&brokers, 0, Marker::Commit);
     write_marker(&brokers, 0, Marker::Abort);
-    let mut watched = Watched::open(config(&brokers, &spate_test::unique_name("two")));
+    let mut watched = Watched::open(config(&spate_test::unique_name("two")), &brokers);
     watched.read(0, 3);
     watched.poll_until_committed(0, 0, 5);
     watched.wait_lag(0, 0.0);
@@ -2473,13 +2504,13 @@ fn records_after_a_marker_are_delivered_and_committed() {
     write_marker(&brokers, 0, Marker::Commit);
 
     let group = spate_test::unique_name("around");
-    let mut watched = Watched::open(config(&brokers, &group));
+    let mut watched = Watched::open(config(&group), &brokers);
     assert_eq!(watched.read(0, 5), [0, 1, 2, 4, 5]);
     let seen = watched.poll_until_committed(0, 0, 7);
     assert!(seen.is_sorted(), "watermarks fell: {seen:?}");
     drop(watched);
 
-    let mut second = Watched::open(config(&brokers, &group));
+    let mut second = Watched::open(config(&group), &brokers);
     second.wait_lag(0, 0.0);
     for _ in 0..3 {
         second.serve();
@@ -2496,7 +2527,7 @@ fn a_marker_advances_once() {
     let brokers = cluster.bootstrap_servers();
     produce(&brokers, TOPIC, 2, 1, "before");
     write_marker(&brokers, 0, Marker::Commit);
-    let mut watched = Watched::open(config(&brokers, &spate_test::unique_name("once")));
+    let mut watched = Watched::open(config(&spate_test::unique_name("once")), &brokers);
     watched.read(0, 2);
     watched.poll_until_committed(0, 0, 3);
     for _ in 0..2 {
@@ -2515,7 +2546,7 @@ fn a_zero_timeout_poll_reads_the_position_in_turn() {
     let brokers = cluster.bootstrap_servers();
     produce(&brokers, TOPIC, 1, 1, "before");
     write_marker(&brokers, 0, Marker::Commit);
-    let mut watched = Watched::open(config(&brokers, &spate_test::unique_name("turn")));
+    let mut watched = Watched::open(config(&spate_test::unique_name("turn")), &brokers);
     let pipeline = watched.pipeline.clone();
     // One version barrier, the record and the marker.
     wait_until(HANG, "the fetcher runs ahead", || {
@@ -2541,7 +2572,7 @@ fn an_idle_plain_lane_issues_no_ack() {
     let cluster = marker_cluster(1);
     let brokers = cluster.bootstrap_servers();
     produce(&brokers, TOPIC, 2, 1, "before");
-    let mut watched = Watched::open(config(&brokers, &spate_test::unique_name("plain")));
+    let mut watched = Watched::open(config(&spate_test::unique_name("plain")), &brokers);
     watched.read(0, 2);
     assert_eq!(watched.commit(), [(PartitionId(0), 2)]);
     for _ in 0..3 {
@@ -2595,7 +2626,7 @@ fn an_acknowledgement_held_past_its_batch_holds_the_marker_back() {
     produce(&brokers, TOPIC, 1, 1, "before");
     write_marker(&brokers, 0, Marker::Commit);
     let group = spate_test::unique_name("held");
-    let mut watched = Watched::open(config(&brokers, &group));
+    let mut watched = Watched::open(config(&group), &brokers);
     let ack = hold_a_record_past_its_marker(&mut watched);
 
     assert!(watched.commit().is_empty(), "a watermark passed a live ack");
@@ -2619,7 +2650,7 @@ fn a_rewind_below_the_watermark_holds_markers_back() {
     write_marker(&brokers, 0, Marker::Commit);
     write_marker(&brokers, 0, Marker::Abort);
     let group = spate_test::unique_name("rewind");
-    let mut watched = Watched::open(config(&brokers, &group));
+    let mut watched = Watched::open(config(&group), &brokers);
     assert_eq!(watched.read(0, 1), [0]);
     watched.poll_until_committed(0, 0, 3);
 
@@ -2645,7 +2676,7 @@ fn a_watermark_past_what_the_lane_issued_waits_for_the_next_store() {
     produce(&brokers, TOPIC, 1, 1, "before");
     write_marker(&brokers, 0, Marker::Commit);
     let group = spate_test::unique_name("past");
-    let mut watched = Watched::open(config(&brokers, &group));
+    let mut watched = Watched::open(config(&group), &brokers);
     let ack = hold_a_record_past_its_marker(&mut watched);
 
     watched
@@ -2667,7 +2698,7 @@ fn a_failed_batch_before_a_marker_holds_the_commit() {
     let brokers = cluster.bootstrap_servers();
     produce(&brokers, TOPIC, 1, 1, "first");
     let group = spate_test::unique_name("failed");
-    let mut watched = Watched::open(config(&brokers, &group));
+    let mut watched = Watched::open(config(&group), &brokers);
     watched.read(0, 1);
     assert_eq!(watched.commit(), [(PartitionId(0), 1)]);
 
@@ -2692,7 +2723,7 @@ fn each_partition_advances_past_its_own_marker() {
     write_marker(&brokers, 0, Marker::Commit);
     write_marker(&brokers, 1, Marker::Commit);
     let group = spate_test::unique_name("each");
-    let mut watched = Watched::open(config(&brokers, &group));
+    let mut watched = Watched::open(config(&group), &brokers);
     let index_of = |watched: &Watched, p: u32| {
         watched
             .lanes
@@ -2724,7 +2755,8 @@ fn two_consumers_each_advance_past_their_own_marker() {
     write_marker(&brokers, 1, Marker::Commit);
     let group = spate_test::unique_name("two-consumers");
     let mut driver = Driver::open_watched(
-        KafkaSource::new(watched_config(&brokers, &group, 2)).expect("the config validates"),
+        KafkaSource::new(watched_config(&group, 2), KafkaStoreConfig::new(&brokers))
+            .expect("the config validates"),
         &group,
     );
     driver.settle_group(2, 2);
@@ -2759,7 +2791,7 @@ fn lag_stays_above_zero_over_a_compacted_gap() {
         ..RawBatch::default()
     };
     assert_eq!(produce_batch(&brokers, TOPIC, 0, &batch.encode()), 0);
-    let mut watched = Watched::open(config(&brokers, &spate_test::unique_name("gap")));
+    let mut watched = Watched::open(config(&spate_test::unique_name("gap")), &brokers);
     assert_eq!(watched.read(0, 1), [0]);
     assert_eq!(watched.commit(), [(PartitionId(0), 1)]);
     watched.wait_lag(0, 1.0);
@@ -2776,7 +2808,7 @@ fn a_flush_with_nothing_stored_succeeds() {
     produce(&brokers, TOPIC, 2, 1, "before");
     let group = spate_test::unique_name("nothing-stored");
     commit_as(&brokers, &group, 2);
-    let mut watched = Watched::open(config(&brokers, &group));
+    let mut watched = Watched::open(config(&group), &brokers);
     assert_eq!(watched.poll(0), None);
     assert!(watched.commit().is_empty());
     watched.source.flush_commits().expect("flush");
@@ -2815,13 +2847,13 @@ fn run_marker_pipeline(
         e2e_basis: spate_core::metrics::E2eBasis::Ingest,
     })
     .expect("install the exporter");
-    let mut cfg = self::config(brokers, group);
+    let mut cfg = self::config(group);
     cfg.statistics_interval = Duration::from_millis(100);
     let (sink, script) = spate_test::capture_sink(1, 1);
     pre(&script);
     let runtime = spate_test::passthrough_runtime(
         spate_core::pipeline::Pipeline::from_config(config).expect("pipeline"),
-        KafkaSource::new(cfg).expect("the config validates"),
+        KafkaSource::new(cfg, KafkaStoreConfig::new(brokers)).expect("the config validates"),
         sink,
         spate_test::TestEncoder,
         spate_core::pipeline::RuntimeOptions::default(),
@@ -3047,8 +3079,8 @@ mod latest_start {
 
     /// `config` under `latest`, whose interval commit never fires in a test, and
     /// whose startup deadline is out of reach of a test advancing a frozen clock.
-    fn latest_config(brokers: &str, group: &str, consumers: usize) -> KafkaSourceConfig {
-        let mut cfg = watched_config(brokers, group, consumers);
+    fn latest_config(group: &str, consumers: usize) -> KafkaSourceConfig {
+        let mut cfg = watched_config(group, consumers);
         cfg.commit_interval = Duration::from_hours(1);
         cfg.startup_timeout = Duration::from_hours(1);
         cfg.rdkafka
@@ -3057,8 +3089,8 @@ mod latest_start {
     }
 
     /// [`latest_config`] for one consumer with statistics off.
-    fn quiet_latest(brokers: &str, group: &str) -> KafkaSourceConfig {
-        let mut cfg = latest_config(brokers, group, 1);
+    fn quiet_latest(group: &str) -> KafkaSourceConfig {
+        let mut cfg = latest_config(group, 1);
         cfg.statistics_interval = Duration::ZERO;
         cfg
     }
@@ -3084,9 +3116,10 @@ mod latest_start {
     }
 
     /// Lanes for a source on `cfg`, opened and assigned.
-    fn accepted(cfg: KafkaSourceConfig) -> (KafkaSource, Checkpointer, Vec<Lane>) {
+    fn accepted(cfg: KafkaSourceConfig, brokers: &str) -> (KafkaSource, Checkpointer, Vec<Lane>) {
         let cp = Checkpointer::new();
-        let mut source = KafkaSource::new(cfg).expect("the config validates");
+        let mut source =
+            KafkaSource::new(cfg, KafkaStoreConfig::new(brokers)).expect("the config validates");
         source.open(SourceCtx::new(cp.handle())).expect("open");
         let lanes = await_assignment(&mut source, HANG);
         (source, cp, lanes)
@@ -3122,7 +3155,7 @@ mod latest_start {
     fn a_new_partition_is_committed_before_its_lane_is_handed_out() {
         let (_cluster, brokers) = cluster_with_records(1);
         let lines = spate_test::capture_logs(tracing::Level::INFO, || {
-            let _accepted = accepted(quiet_latest(&brokers, "start-commit"));
+            let _accepted = accepted(quiet_latest("start-commit"), &brokers);
             assert_eq!(
                 committed(&brokers, "start-commit", 1),
                 [rdkafka::Offset::Offset(3)]
@@ -3141,7 +3174,7 @@ mod latest_start {
     #[test]
     fn a_record_produced_after_the_start_is_read() {
         let (_cluster, brokers) = cluster_with_records(1);
-        let mut driver = Driver::open(quiet_latest(&brokers, "start-read"));
+        let mut driver = Driver::open(quiet_latest("start-read"), &brokers);
         driver.settle(1);
         let start = committed(&brokers, "start-read", 1)[0];
         let first = driver.read_from_end(produce_round(&brokers, 1));
@@ -3182,7 +3215,8 @@ mod latest_start {
             capture.during(tracing::Level::WARN, || {
                 let cp = Checkpointer::new();
                 let mut source =
-                    KafkaSource::new(quiet_latest(&brokers, group)).expect("the config validates");
+                    KafkaSource::new(quiet_latest(group), KafkaStoreConfig::new(&brokers))
+                        .expect("the config validates");
                 source.open(SourceCtx::new(cp.handle())).expect("open");
                 let mut scripted = false;
                 let mut lanes = None;
@@ -3226,9 +3260,10 @@ mod latest_start {
             &[RDKafkaRespErr::RD_KAFKA_RESP_ERR_UNKNOWN],
         );
         let clock = TestClock::frozen();
-        let mut source = KafkaSource::new(quiet_latest(&brokers, "start-retry"))
-            .expect("the config validates")
-            .with_clock(Arc::clone(&clock) as _);
+        let mut source =
+            KafkaSource::new(quiet_latest("start-retry"), KafkaStoreConfig::new(&brokers))
+                .expect("the config validates")
+                .with_clock(Arc::clone(&clock) as _);
         let cp = Checkpointer::new();
         let capture = spate_test::LogCapture::new();
         let attempts = || {
@@ -3280,9 +3315,12 @@ mod latest_start {
             cluster.hold_back_the_second_join();
             let brokers = cluster.bootstrap_servers();
             let clock = TestClock::frozen();
-            let source = KafkaSource::new(latest_config(&brokers, "retried-epoch", 2))
-                .expect("the config validates")
-                .with_clock(Arc::clone(&clock) as _);
+            let source = KafkaSource::new(
+                latest_config("retried-epoch", 2),
+                KafkaStoreConfig::new(&brokers),
+            )
+            .expect("the config validates")
+            .with_clock(Arc::clone(&clock) as _);
             let capture = spate_test::LogCapture::new();
             let attempts = || {
                 capture
@@ -3331,9 +3369,12 @@ mod latest_start {
         let clock = TestClock::frozen();
         let capture = spate_test::LogCapture::new();
         capture.during(tracing::Level::WARN, || {
-            let first = KafkaSource::new(quiet_latest(&brokers, "retry-revoked"))
-                .expect("the config validates")
-                .with_clock(Arc::clone(&clock) as _);
+            let first = KafkaSource::new(
+                quiet_latest("retry-revoked"),
+                KafkaStoreConfig::new(&brokers),
+            )
+            .expect("the config validates")
+            .with_clock(Arc::clone(&clock) as _);
             let mut first = Driver::open_with(first);
             wait_until(HANG, "the failed start", || {
                 first.step(Duration::from_millis(50));
@@ -3342,7 +3383,7 @@ mod latest_start {
                     .iter()
                     .any(|l| l.contains("could not settle a start position"))
             });
-            let mut second = Driver::open(quiet_latest(&brokers, "retry-revoked"));
+            let mut second = Driver::open(quiet_latest("retry-revoked"), &brokers);
             wait_until(HANG, "a lane on either member", || {
                 clock.advance(Duration::from_secs(1));
                 first.step(Duration::from_millis(20));
@@ -3374,7 +3415,7 @@ mod latest_start {
         cluster.track_requests();
         let joins = || cluster.received(RDKafkaApiKey::JoinGroup);
         let config = || {
-            let mut cfg = quiet_latest(&brokers, "held-rebalance");
+            let mut cfg = quiet_latest("held-rebalance");
             cfg.rdkafka
                 .insert("session.timeout.ms".into(), "120000".into());
             cfg
@@ -3386,7 +3427,7 @@ mod latest_start {
         let clock = TestClock::frozen();
         let capture = spate_test::LogCapture::new();
         capture.during(tracing::Level::WARN, || {
-            let first = KafkaSource::new(config())
+            let first = KafkaSource::new(config(), KafkaStoreConfig::new(&brokers))
                 .expect("the config validates")
                 .with_clock(Arc::clone(&clock) as _);
             let mut first = Driver::open_with(first);
@@ -3400,7 +3441,7 @@ mod latest_start {
             // The frozen clock keeps the retry back until the join has started the
             // rebalance.
             let before = joins();
-            let mut second = Driver::open(config());
+            let mut second = Driver::open(config(), &brokers);
             wait_until(HANG, "the second member's join", || {
                 second.step(Duration::from_millis(20));
                 joins() > before
@@ -3429,9 +3470,9 @@ mod latest_start {
     fn a_start_commit_that_keeps_failing_ends_at_the_assignment_deadline() {
         let (cluster, brokers) = cluster_with_records(1);
         let clock = TestClock::frozen();
-        let mut cfg = quiet_latest(&brokers, "start-deadline");
+        let mut cfg = quiet_latest("start-deadline");
         cfg.assignment_timeout = Duration::from_secs(5);
-        let source = KafkaSource::new(cfg)
+        let source = KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers))
             .expect("the config validates")
             .with_clock(Arc::clone(&clock) as _);
         let mut driver = Driver::open_with(source);
@@ -3476,13 +3517,13 @@ mod latest_start {
     #[test]
     fn a_read_with_no_acknowledgment_replays_from_the_start_commit() {
         let (_cluster, brokers) = cluster_with_records(1);
-        let cfg = quiet_latest(&brokers, "crash");
+        let cfg = quiet_latest("crash");
         let first_at = {
-            let mut driver = Driver::open(cfg.clone());
+            let mut driver = Driver::open(cfg.clone(), &brokers);
             driver.settle(1);
             driver.read_from_end(produce_round(&brokers, 1))[&0]
         };
-        let mut driver = Driver::open(cfg);
+        let mut driver = Driver::open(cfg, &brokers);
         driver.settle(1);
         let second_at = driver.read_from_end(produce_round(&brokers, 1))[&0];
         assert_eq!(second_at, first_at, "the new process reads from the start");
@@ -3504,8 +3545,11 @@ mod latest_start {
                 "removed-two"
             };
             let mut driver = Driver::open_watched(
-                KafkaSource::new(latest_config(&brokers, group, consumers))
-                    .expect("the config validates"),
+                KafkaSource::new(
+                    latest_config(group, consumers),
+                    KafkaStoreConfig::new(&brokers),
+                )
+                .expect("the config validates"),
                 group,
             );
             driver.settle_group(consumers, 2);
@@ -3536,9 +3580,12 @@ mod latest_start {
     fn a_reassign_with_no_commit_loses_no_record() {
         on_a_cluster_electing_at_once(4, |brokers| {
             let clock = TestClock::frozen();
-            let source = KafkaSource::new(latest_config(brokers, "reassign-start", 2))
-                .expect("the config validates")
-                .with_clock(Arc::clone(&clock) as _);
+            let source = KafkaSource::new(
+                latest_config("reassign-start", 2),
+                KafkaStoreConfig::new(brokers),
+            )
+            .expect("the config validates")
+            .with_clock(Arc::clone(&clock) as _);
             let mut driver = Driver::open_watched(source, "reassign-start");
             past_the_hold(&mut driver, &clock);
             assert_no_gap_across_epochs(&mut driver, brokers);
@@ -3551,9 +3598,12 @@ mod latest_start {
     fn a_member_accepted_alone_then_removed_loses_no_record() {
         on_a_cluster_electing_at_once(4, |brokers| {
             let clock = TestClock::frozen();
-            let source = KafkaSource::new(latest_config(brokers, "alone-removed", 2))
-                .expect("the config validates")
-                .with_clock(Arc::clone(&clock) as _);
+            let source = KafkaSource::new(
+                latest_config("alone-removed", 2),
+                KafkaStoreConfig::new(brokers),
+            )
+            .expect("the config validates")
+            .with_clock(Arc::clone(&clock) as _);
             let mut driver = Driver::open_watched(source, "alone-removed");
             past_the_hold(&mut driver, &clock);
             assert_no_gap_across_epochs(&mut driver, brokers);
@@ -3566,9 +3616,12 @@ mod latest_start {
     fn a_discarded_offer_under_latest_loses_no_record() {
         on_a_cluster_electing_at_once(4, |brokers| {
             let clock = TestClock::frozen();
-            let source = KafkaSource::new(latest_config(brokers, "discard-latest", 2))
-                .expect("the config validates")
-                .with_clock(Arc::clone(&clock) as _);
+            let source = KafkaSource::new(
+                latest_config("discard-latest", 2),
+                KafkaStoreConfig::new(brokers),
+            )
+            .expect("the config validates")
+            .with_clock(Arc::clone(&clock) as _);
             let mut driver = Driver::open_watched(source, "discard-latest");
             driver.settle_group(2, 4);
             let first = driver.read_from_end(produce_round(brokers, 4));
@@ -3596,10 +3649,10 @@ mod latest_start {
                 RDKafkaRespErr::RD_KAFKA_RESP_ERR_ILLEGAL_GENERATION,
             ],
         );
-        let mut cfg = latest_config(&brokers, "stale-beside-settled", 2);
+        let mut cfg = latest_config("stale-beside-settled", 2);
         cfg.statistics_interval = Duration::ZERO;
         let lines = spate_test::capture_logs(tracing::Level::INFO, || {
-            let mut driver = Driver::open(cfg);
+            let mut driver = Driver::open(cfg, &brokers);
             wait_until(HANG, "the settled consumer's lanes", || {
                 driver.step(Duration::from_millis(50));
                 !driver.lanes.is_empty()
@@ -3632,7 +3685,7 @@ mod latest_start {
             RDKafkaApiKey::OffsetFetch,
             &[RDKafkaRespErr::RD_KAFKA_RESP_ERR_UNKNOWN],
         );
-        let mut driver = Driver::open(quiet_latest(&brokers, "lookup-latest"));
+        let mut driver = Driver::open(quiet_latest("lookup-latest"), &brokers);
         driver.settle(1);
         assert_eq!(
             committed(&brokers, "lookup-latest", 1),
@@ -3654,7 +3707,7 @@ mod latest_start {
             RDKafkaApiKey::OffsetFetch,
             &[RDKafkaRespErr::RD_KAFKA_RESP_ERR_UNKNOWN; 3],
         );
-        let (mut source, _cp, mut lanes) = accepted(quiet_latest(&brokers, "keeps-commit"));
+        let (mut source, _cp, mut lanes) = accepted(quiet_latest("keeps-commit"), &brokers);
         let rows = drain_lane(&mut source, &mut lanes[0], 3, HANG);
         let offsets: Vec<i64> = rows.iter().map(|(_, _, o)| *o).collect();
         assert_eq!(offsets, vec![3, 4, 5]);
@@ -3688,10 +3741,10 @@ mod latest_start {
             let (cluster, brokers) = cluster_with_records(4);
             let _leader = cluster.lead_group(group, TOPIC, 4);
             cluster.request_errors(api, errors);
-            let mut cfg = latest_config(&brokers, group, 2);
+            let mut cfg = latest_config(group, 2);
             cfg.statistics_interval = Duration::ZERO;
             let lines = spate_test::capture_logs(tracing::Level::INFO, || {
-                let mut driver = Driver::open(cfg);
+                let mut driver = Driver::open(cfg, &brokers);
                 driver.settle(4);
             });
             // The failure holds both offers, and the retry accepts both.
@@ -3728,7 +3781,7 @@ mod latest_start {
             &[RDKafkaRespErr::RD_KAFKA_RESP_ERR_UNKNOWN],
         );
         let lines = spate_test::capture_logs(tracing::Level::WARN, || {
-            let _accepted = accepted(quiet_latest(&brokers, "failed-list"));
+            let _accepted = accepted(quiet_latest("failed-list"), &brokers);
             assert_eq!(
                 committed(&brokers, "failed-list", 1),
                 [rdkafka::Offset::Offset(3)]
@@ -3751,7 +3804,7 @@ mod latest_start {
             RDKafkaApiKey::ListOffsets,
             &[RDKafkaRespErr::RD_KAFKA_RESP_ERR_UNKNOWN_TOPIC_OR_PART],
         );
-        let _accepted = accepted(quiet_latest(&brokers, "not-known-yet"));
+        let _accepted = accepted(quiet_latest("not-known-yet"), &brokers);
         assert_eq!(
             committed(&brokers, "not-known-yet", 1),
             [rdkafka::Offset::Offset(3)]
@@ -3771,12 +3824,12 @@ mod latest_start {
             (None, ""),
         ] {
             let (_cluster, brokers) = cluster_with_records(1);
-            let mut cfg = quiet_latest(&brokers, "spelling");
+            let mut cfg = quiet_latest("spelling");
             cfg.rdkafka.remove("auto.offset.reset");
             if let Some(key) = key {
                 cfg.rdkafka.insert(key.into(), policy.into());
             }
-            let _accepted = accepted(cfg);
+            let _accepted = accepted(cfg, &brokers);
             assert_eq!(
                 committed(&brokers, "spelling", 1),
                 [rdkafka::Offset::Offset(3)],
@@ -3789,10 +3842,10 @@ mod latest_start {
     #[test]
     fn an_error_policy_partition_is_left_to_librdkafka() {
         let (_cluster, brokers) = cluster_with_records(1);
-        let mut cfg = quiet_latest(&brokers, "error-policy");
+        let mut cfg = quiet_latest("error-policy");
         cfg.rdkafka
             .insert("auto.offset.reset".into(), "error".into());
-        let _accepted = accepted(cfg);
+        let _accepted = accepted(cfg, &brokers);
         assert_eq!(
             committed(&brokers, "error-policy", 1),
             [rdkafka::Offset::Invalid]
@@ -3805,11 +3858,11 @@ mod latest_start {
     fn a_new_group_under_latest_skips_what_was_produced_before_it_joined() {
         for unset in [false, true] {
             let (_cluster, brokers) = cluster_with_records(1);
-            let mut cfg = quiet_latest(&brokers, "first-start");
+            let mut cfg = quiet_latest("first-start");
             if unset {
                 cfg.rdkafka.remove("auto.offset.reset");
             }
-            let mut driver = Driver::open(cfg);
+            let mut driver = Driver::open(cfg, &brokers);
             driver.settle(1);
             let first = driver.read_from_end(produce_round(&brokers, 1))[&0];
             assert!(first >= 3, "read {first}");
@@ -3823,7 +3876,7 @@ mod latest_start {
     fn a_partition_with_no_commit_beside_a_committed_one() {
         let (_cluster, brokers) = cluster_with_records(2);
         commit_as(&brokers, "upgrade", 1);
-        let _accepted = accepted(quiet_latest(&brokers, "upgrade"));
+        let _accepted = accepted(quiet_latest("upgrade"), &brokers);
         assert_eq!(
             committed(&brokers, "upgrade", 2),
             [rdkafka::Offset::Offset(1), rdkafka::Offset::Offset(3)]
@@ -3836,9 +3889,9 @@ mod latest_start {
     #[test]
     fn an_unacknowledged_batch_is_not_committed_by_the_interval() {
         let (_cluster, brokers) = cluster_with_records(2);
-        let mut cfg = quiet_latest(&brokers, "interval");
+        let mut cfg = quiet_latest("interval");
         cfg.commit_interval = Duration::from_millis(200);
-        let mut driver = Driver::open(cfg);
+        let mut driver = Driver::open(cfg, &brokers);
         driver.settle(2);
         let at = driver
             .lanes
@@ -3884,7 +3937,7 @@ mod latest_start {
     #[test]
     fn a_new_partition_publishes_lag_before_its_first_commit() {
         let (_cluster, brokers) = cluster_with_records(1);
-        let mut cfg = quiet_latest(&brokers, "lag-start");
+        let mut cfg = quiet_latest("lag-start");
         cfg.statistics_interval = Duration::from_millis(100);
         let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
         let handle = recorder.handle();
@@ -3893,7 +3946,8 @@ mod latest_start {
                 &spate_core::metrics::ComponentLabels::new("lag-start", "source", "kafka"),
             ));
             let cp = Checkpointer::new();
-            let mut source = KafkaSource::new(cfg).expect("the config validates");
+            let mut source = KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers))
+                .expect("the config validates");
             source.attach_metrics(SourceMetricsCtx::new(None).with_stage_metrics(metrics));
             source.open(SourceCtx::new(cp.handle())).expect("open");
             let _lanes = await_assignment(&mut source, HANG);
@@ -3910,9 +3964,10 @@ mod latest_start {
             RDKafkaApiKey::ListOffsets,
             &[RDKafkaRespErr::RD_KAFKA_RESP_ERR_NOT_LEADER_FOR_PARTITION; 3],
         );
-        let mut cfg = latest_config(&brokers, "slow-list", 1);
+        let mut cfg = latest_config("slow-list", 1);
         cfg.statistics_interval = Duration::ZERO;
-        let mut source = KafkaSource::new(cfg).expect("the config validates");
+        let mut source =
+            KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers)).expect("the config validates");
         let cp = Checkpointer::new();
         source.open(SourceCtx::new(cp.handle())).expect("open");
         wait_until(HANG, "every lane", || {
@@ -3928,10 +3983,11 @@ mod latest_start {
     #[test]
     fn a_start_commit_settles_under_a_short_socket_timeout() {
         let (_cluster, brokers) = cluster_with_records(1);
-        let mut cfg = quiet_latest(&brokers, "commit-bound");
+        let mut cfg = quiet_latest("commit-bound");
         cfg.rdkafka
             .insert("socket.timeout.ms".into(), "2000".into());
-        let mut source = KafkaSource::new(cfg).expect("the config validates");
+        let mut source =
+            KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers)).expect("the config validates");
         let cp = Checkpointer::new();
         source.open(SourceCtx::new(cp.handle())).expect("open");
         wait_until(HANG, "an assignment", || {
@@ -3958,8 +4014,11 @@ fn a_dynamic_member_fenced_on_join_still_drops() {
             &[RDKafkaRespErr::RD_KAFKA_RESP_ERR_FENCED_INSTANCE_ID],
         );
         let cp = Checkpointer::new();
-        let mut source = KafkaSource::new(config(&cluster.bootstrap_servers(), "fenced"))
-            .expect("the config validates");
+        let mut source = KafkaSource::new(
+            config("fenced"),
+            KafkaStoreConfig::new(cluster.bootstrap_servers()),
+        )
+        .expect("the config validates");
         source.open(SourceCtx::new(cp.handle())).expect("open");
         let mut fatal = None;
         wait_until(HANG, "the fenced join's fatal error", || {
@@ -4008,7 +4067,7 @@ fn a_message_with_no_timestamp_reports_no_event_time() {
         };
         assert_eq!(produce_batch(&brokers, TOPIC, 0, &batch.encode()), 0);
     }
-    let mut watched = Watched::open(config(&brokers, &spate_test::unique_name("no-timestamp")));
+    let mut watched = Watched::open(config(&spate_test::unique_name("no-timestamp")), &brokers);
     let mut seen = Vec::new();
     wait_until(HANG, "both messages", || {
         if let Some(mut batch) = watched.lanes[0]
@@ -4038,7 +4097,8 @@ fn a_poll_between_short_pauses_keeps_the_prefetch() {
     produce(&brokers, TOPIC, RECORDS, 1, "p");
     let clock = TestClock::frozen();
     let mut w = Watched::open_on(
-        config(&brokers, "poll-between-pauses"),
+        config("poll-between-pauses"),
+        &brokers,
         Some(Arc::clone(&clock) as _),
     );
     let first = w.read(0, 1);
@@ -4091,7 +4151,8 @@ fn a_short_pause_keeps_the_prefetch() {
     let brokers = cluster.bootstrap_servers();
     produce(&brokers, TOPIC, RECORDS, 1, "p");
     let mut w = Watched::open_on(
-        config(&brokers, "short-pause"),
+        config("short-pause"),
+        &brokers,
         Some(TestClock::frozen() as _),
     );
     let first = w.read(0, 1);
@@ -4138,9 +4199,9 @@ fn read_headers_of(batch: &RawBatch<'_>) -> (Vec<u8>, OwnedHeaders) {
     let cluster = marker_cluster(1);
     let brokers = cluster.bootstrap_servers();
     assert_eq!(produce_batch(&brokers, TOPIC, 0, &batch.encode()), 0);
-    let mut cfg = config(&brokers, &spate_test::unique_name("headers"));
+    let mut cfg = config(&spate_test::unique_name("headers"));
     cfg.headers = true;
-    let mut watched = Watched::open(cfg);
+    let mut watched = Watched::open(cfg, &brokers);
     let (source, lane) = (&mut watched.source, &mut watched.lanes[0]);
     let mut read = drain_lane_with(source, lane, 1, HANG, |raw| {
         let headers = raw

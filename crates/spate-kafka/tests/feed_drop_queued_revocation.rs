@@ -129,7 +129,7 @@ fn the_drop_answers_a_revocation_queued_after_the_last_poll() {
     // The mock answers a rebalance 44 s after a member joins. librdkafka's
     // group lines carry the close and the revocation's answer.
     let section = section(&format!(
-        "feed:\n  kafka:\n    brokers: \"{brokers}\"\n    group_id: {group}\n    \
+        "feed:\n  kafka:\n    group_id: {group}\n    \
          topic: {WORK}\n    retry_topic: {RETRY}\n    dead_letter_topic: {DEAD}\n    \
          attempt_topic: {ATTEMPT}\n    statistics_interval: 0s\n    rdkafka:\n      \
          session.timeout.ms: \"45000\"\n      heartbeat.interval.ms: \"1000\"\n      \
@@ -142,6 +142,7 @@ fn the_drop_answers_a_revocation_queued_after_the_last_poll() {
         .unwrap();
     let feed = KafkaFeed::connect_without_config_checks(
         spate_kafka::KafkaFeedConfig::from_section(&section).unwrap(),
+        spate_kafka::KafkaStoreConfig::new(&brokers),
         io.handle(),
     )
     .unwrap();

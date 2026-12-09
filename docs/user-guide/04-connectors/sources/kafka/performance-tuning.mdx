@@ -86,9 +86,13 @@ overhead is what runs out first, so the smaller your messages, the more of them
 you must buffer to keep the fetch loop busy.
 
 ```yaml
+stores:
+  cluster:
+    kafka:
+      brokers: ${KAFKA_BROKERS}
 source:
+  store: cluster
   kafka:
-    brokers: ${KAFKA_BROKERS}
     topic: events
     group_id: events-etl
     rdkafka:

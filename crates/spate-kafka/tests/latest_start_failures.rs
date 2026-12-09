@@ -16,7 +16,7 @@ mod another_topic {
     use rdkafka::{Offset, TopicPartitionList};
     use spate_core::config::PipelineConfig;
     use spate_core::pipeline::{Pipeline, RuntimeOptions};
-    use spate_kafka::{KafkaSource, KafkaSourceConfig};
+    use spate_kafka::{KafkaSource, KafkaSourceConfig, KafkaStoreConfig};
     use spate_test::{
         HANG, PipelineRun, TestEncoder, capture_sink, passthrough_runtime, unique_name,
     };
@@ -98,7 +98,7 @@ mod another_topic {
         let pipeline = Pipeline::from_config(PipelineConfig::from_str(&yaml).expect("config"))
             .expect("builder");
         let (sink, script) = capture_sink(1, 1);
-        let mut cfg = KafkaSourceConfig::new(brokers, TOPIC, GROUP);
+        let mut cfg = KafkaSourceConfig::new(TOPIC, GROUP);
         cfg.startup_timeout = Duration::from_secs(60);
         cfg.statistics_interval = Duration::ZERO;
         cfg.rdkafka = BTreeMap::from([
@@ -108,7 +108,7 @@ mod another_topic {
         ]);
         let runtime = passthrough_runtime(
             pipeline,
-            KafkaSource::new(cfg).expect("the config validates"),
+            KafkaSource::new(cfg, KafkaStoreConfig::new(brokers)).expect("the config validates"),
             sink,
             TestEncoder,
             RuntimeOptions::default(),
@@ -143,7 +143,7 @@ mod slow_commits {
     use spate_core::checkpoint::Checkpointer;
     use spate_core::error::ErrorClass;
     use spate_core::source::{Source, SourceCtx, SourceEvent};
-    use spate_kafka::{KafkaSource, KafkaSourceConfig};
+    use spate_kafka::{KafkaSource, KafkaSourceConfig, KafkaStoreConfig};
     use spate_test::{HANG, wait_until};
     use std::collections::BTreeMap;
     use std::time::Duration;
@@ -168,12 +168,13 @@ mod slow_commits {
             )
         };
         assert_eq!(err, RDKafkaRespErr::RD_KAFKA_RESP_ERR_NO_ERROR);
-        let mut cfg = KafkaSourceConfig::new(cluster.bootstrap_servers(), TOPIC, "series");
+        let mut cfg = KafkaSourceConfig::new(TOPIC, "series");
         cfg.statistics_interval = Duration::ZERO;
         // Far past `HANG`, so a slow runner fails on the test's wait, which names it.
         cfg.startup_timeout = Duration::from_secs(300);
         cfg.rdkafka = BTreeMap::from([("auto.offset.reset".to_string(), "latest".to_string())]);
-        let mut source = KafkaSource::new(cfg).expect("the config validates");
+        let mut source = KafkaSource::new(cfg, KafkaStoreConfig::new(cluster.bootstrap_servers()))
+            .expect("the config validates");
         let cp = Checkpointer::new();
         source.open(SourceCtx::new(cp.handle())).expect("open");
         wait_until(HANG, "lanes", || {
@@ -194,7 +195,7 @@ mod policy_spelling {
     use rdkafka::Offset;
     use spate_core::checkpoint::Checkpointer;
     use spate_core::source::{Source, SourceCtx};
-    use spate_kafka::{KafkaSource, KafkaSourceConfig};
+    use spate_kafka::{KafkaSource, KafkaSourceConfig, KafkaStoreConfig};
     use spate_test::HANG;
     use std::time::Duration;
 
@@ -208,13 +209,14 @@ mod policy_spelling {
         cluster.create_topic(TOPIC, 1, 1).expect("create topic");
         let brokers = cluster.bootstrap_servers();
         support::produce(&brokers, TOPIC, 3, 1, "before");
-        let mut cfg = KafkaSourceConfig::new(brokers.clone(), TOPIC, "spaced");
+        let mut cfg = KafkaSourceConfig::new(TOPIC, "spaced");
         cfg.statistics_interval = Duration::ZERO;
         cfg.rdkafka
             .insert("auto.offset.reset".into(), " latest".into());
         cfg.validate().expect("the value loads");
         let checkpointer = Checkpointer::new();
-        let mut source = KafkaSource::new(cfg).expect("the config validates");
+        let mut source =
+            KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers)).expect("the config validates");
         source
             .open(SourceCtx::new(checkpointer.handle()))
             .expect("librdkafka accepts the value");
@@ -234,7 +236,7 @@ mod named_failure {
     use spate_core::clock::TestClock;
     use spate_core::error::ErrorClass;
     use spate_core::source::{Source, SourceCtx};
-    use spate_kafka::{KafkaSource, KafkaSourceConfig};
+    use spate_kafka::{KafkaSource, KafkaSourceConfig, KafkaStoreConfig};
     use spate_test::{HANG, wait_until};
     use std::sync::Arc;
     use std::time::Duration;
@@ -251,13 +253,12 @@ mod named_failure {
             RDKafkaApiKey::OffsetCommit,
             &vec![RDKafkaRespErr::RD_KAFKA_RESP_ERR_UNKNOWN; 100_000],
         );
-        let mut cfg =
-            KafkaSourceConfig::new(cluster.bootstrap_servers(), TOPIC, "startup-deadline");
+        let mut cfg = KafkaSourceConfig::new(TOPIC, "startup-deadline");
         cfg.startup_timeout = Duration::from_secs(5);
         cfg.statistics_interval = Duration::ZERO;
         let clock = TestClock::frozen();
         let checkpointer = Checkpointer::new();
-        let mut source = KafkaSource::new(cfg)
+        let mut source = KafkaSource::new(cfg, KafkaStoreConfig::new(cluster.bootstrap_servers()))
             .expect("the config validates")
             .with_clock(Arc::clone(&clock) as _);
         source
@@ -303,7 +304,7 @@ mod permanent_codes {
     use spate_core::checkpoint::Checkpointer;
     use spate_core::error::ErrorClass;
     use spate_core::source::{Source, SourceCtx, SourceEvent};
-    use spate_kafka::{KafkaSource, KafkaSourceConfig};
+    use spate_kafka::{KafkaSource, KafkaSourceConfig, KafkaStoreConfig};
     use spate_test::{HANG, wait_until};
     use std::time::Duration;
 
@@ -319,13 +320,15 @@ mod permanent_codes {
             let cluster = MockKafka::new();
             cluster.create_topic("orders", 1, 1).expect("create topic");
             cluster.request_errors(api, &[code; 1000]);
-            let mut cfg = KafkaSourceConfig::new(cluster.bootstrap_servers(), "orders", "denied");
+            let mut cfg = KafkaSourceConfig::new("orders", "denied");
             cfg.statistics_interval = Duration::ZERO;
             // Out of real time's reach: the startup deadline's error names the
             // failing request too, so only the classification may end the run.
             cfg.startup_timeout = Duration::from_hours(1);
             let cp = Checkpointer::new();
-            let mut source = KafkaSource::new(cfg).expect("the config validates");
+            let mut source =
+                KafkaSource::new(cfg, KafkaStoreConfig::new(cluster.bootstrap_servers()))
+                    .expect("the config validates");
             source.open(SourceCtx::new(cp.handle())).expect("open");
             let mut stopped = None;
             wait_until(HANG, "the run to stop", || {
@@ -358,7 +361,7 @@ mod startup_deadline {
     use spate_core::clock::TestClock;
     use spate_core::error::ErrorClass;
     use spate_core::source::{Source, SourceCtx};
-    use spate_kafka::{KafkaSource, KafkaSourceConfig};
+    use spate_kafka::{KafkaSource, KafkaSourceConfig, KafkaStoreConfig};
     use spate_test::{HANG, wait_until};
     use std::sync::Arc;
     use std::time::Duration;
@@ -370,11 +373,11 @@ mod startup_deadline {
         let cluster = MockKafka::new();
         cluster.create_topic("orders", 1, 1).expect("create topic");
         cluster.request_errors(Api::OffsetFetch, &vec![UNKNOWN; 100_000]);
-        let mut cfg = KafkaSourceConfig::new(cluster.bootstrap_servers(), "orders", "start-hold");
+        let mut cfg = KafkaSourceConfig::new("orders", "start-hold");
         cfg.statistics_interval = Duration::ZERO;
         cfg.startup_timeout = Duration::from_secs(5);
         let clock = TestClock::frozen();
-        let mut source = KafkaSource::new(cfg)
+        let mut source = KafkaSource::new(cfg, KafkaStoreConfig::new(cluster.bootstrap_servers()))
             .expect("the config validates")
             .with_clock(Arc::clone(&clock) as _);
         let cp = Checkpointer::new();
@@ -407,7 +410,7 @@ mod slow_listing {
     use rdkafka::types::RDKafkaRespErr::RD_KAFKA_RESP_ERR_NO_ERROR as NO_ERROR;
     use spate_core::checkpoint::Checkpointer;
     use spate_core::source::{Source, SourceCtx, SourceEvent};
-    use spate_kafka::{KafkaSource, KafkaSourceConfig};
+    use spate_kafka::{KafkaSource, KafkaSourceConfig, KafkaStoreConfig};
     use spate_test::wait_until;
     use std::time::Duration;
     use support::MockKafka;
@@ -450,11 +453,12 @@ mod slow_listing {
             );
             assert_eq!(code, NO_ERROR);
         }
-        let mut cfg = KafkaSourceConfig::new(cluster.bootstrap_servers(), "orders", "slow-list");
+        let mut cfg = KafkaSourceConfig::new("orders", "slow-list");
         cfg.statistics_interval = Duration::ZERO;
         cfg.startup_timeout = Duration::from_secs(120);
         let cp = Checkpointer::new();
-        let mut source = KafkaSource::new(cfg).expect("the config validates");
+        let mut source = KafkaSource::new(cfg, KafkaStoreConfig::new(cluster.bootstrap_servers()))
+            .expect("the config validates");
         source.open(SourceCtx::new(cp.handle())).expect("open");
         // Three listings wait 20 s each, so this sits above `HANG` and under the
         // nextest kill.
@@ -479,7 +483,7 @@ mod silent_coordinator {
     use spate_core::error::ErrorClass;
     use spate_core::pipeline::ExitState;
     use spate_core::source::{Source, SourceCtx, SourceEvent};
-    use spate_kafka::{KafkaSource, KafkaSourceConfig};
+    use spate_kafka::{KafkaSource, KafkaSourceConfig, KafkaStoreConfig};
     use spate_test::HANG;
     use spate_test_support::{KafkaBroker, SingleBroker};
     use std::io::{Read as _, Write as _};
@@ -597,8 +601,8 @@ mod silent_coordinator {
     }
 
     /// A source whose client gives up on a silent broker in seconds.
-    fn short_timeouts(brokers: &str, group: &str) -> KafkaSourceConfig {
-        let mut cfg = latest::config(brokers, TOPIC, group, "latest");
+    fn short_timeouts(group: &str) -> KafkaSourceConfig {
+        let mut cfg = latest::config(TOPIC, group, "latest");
         cfg.startup_timeout = Duration::from_secs(15);
         cfg.rdkafka
             .insert("socket.timeout.ms".to_string(), "5000".to_string());
@@ -612,13 +616,14 @@ mod silent_coordinator {
         let (_container, proxy) = start_broker_behind_a_proxy();
         let brokers = proxy.addr.clone();
         support::create_topic(&brokers, TOPIC, 1);
-        let cfg = short_timeouts(&brokers, "deadline");
+        let cfg = short_timeouts("deadline");
         proxy.trigger.store(trigger, Ordering::SeqCst);
         proxy.armed.store(true, Ordering::SeqCst);
         let (tx, rx) = mpsc::channel();
         let driver = std::thread::spawn(move || {
             let cp = Checkpointer::new();
-            let mut source = KafkaSource::new(cfg).expect("the config validates");
+            let mut source = KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers))
+                .expect("the config validates");
             source.open(SourceCtx::new(cp.handle())).expect("open");
             loop {
                 match source.poll_events(Duration::from_millis(200)) {
@@ -683,9 +688,9 @@ mod silent_coordinator {
         let (_container, proxy) = start_broker_behind_a_proxy();
         let brokers = proxy.addr.clone();
         support::create_topic(&brokers, TOPIC, 1);
-        let cfg = short_timeouts(&brokers, "pipeline");
+        let cfg = short_timeouts("pipeline");
         proxy.armed.store(true, Ordering::SeqCst);
-        let run = latest::Run::start(cfg);
+        let run = latest::Run::start(cfg, &brokers);
         let exit = run.wait_exit(HANG);
         let silent = proxy.silent.load(Ordering::SeqCst);
         proxy.release_frames();
@@ -704,12 +709,12 @@ mod silent_coordinator {
         let brokers = proxy.addr.clone();
         support::create_topic(&brokers, TOPIC, 1);
         support::produce_to(&brokers, TOPIC, 0, 0..10);
-        let mut cfg = latest::config(&brokers, TOPIC, "stop", "earliest");
+        let mut cfg = latest::config(TOPIC, "stop", "earliest");
         // Only the stop's flush commits.
         cfg.commit_interval = Duration::from_secs(3600);
         cfg.rdkafka
             .insert("socket.timeout.ms".to_string(), "5000".to_string());
-        let run = latest::Run::start(cfg);
+        let run = latest::Run::start(cfg, &brokers);
         spate_test::wait_until(HANG, "all ten written", || run.written(0).len() == 10);
         proxy.armed.store(true, Ordering::SeqCst);
         run.trigger_stop();
@@ -736,8 +741,8 @@ mod silent_coordinator {
         let brokers = proxy.addr.clone();
         support::create_topic(&brokers, TOPIC, 1);
         support::produce_to(&brokers, TOPIC, 0, 0..10);
-        let cfg = latest::config(&brokers, TOPIC, "idle", "earliest");
-        let run = latest::Run::start(cfg);
+        let cfg = latest::config(TOPIC, "idle", "earliest");
+        let run = latest::Run::start(cfg, &brokers);
         spate_test::wait_for_value(
             HANG,
             "all ten committed",
@@ -772,12 +777,13 @@ mod silent_coordinator {
         let (kafka, proxy) = start_broker_behind_a_proxy();
         let brokers = proxy.addr.clone();
         support::create_topic(&brokers, TOPIC, 1);
-        let cfg = short_timeouts(&brokers, "killed");
+        let cfg = short_timeouts("killed");
         proxy.armed.store(true, Ordering::SeqCst);
         let (tx, rx) = mpsc::channel();
         let driver = std::thread::spawn(move || {
             let cp = Checkpointer::new();
-            let mut source = KafkaSource::new(cfg).expect("the config validates");
+            let mut source = KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers))
+                .expect("the config validates");
             source.open(SourceCtx::new(cp.handle())).expect("open");
             loop {
                 match source.poll_events(Duration::from_millis(200)) {
@@ -836,7 +842,7 @@ mod silent_coordinator {
         let group = spate_test::unique_name("feed-silent");
         // A group-call bound of 2 s, a quarter of `max.poll.interval.ms`.
         let section: spate_core::config::FeedSection = serde_yaml::from_str(&format!(
-            "kafka:\n  brokers: \"{brokers}\"\n  group_id: {group}\n  topic: units\n  \
+            "kafka:\n  group_id: {group}\n  topic: units\n  \
              retry_topic: units-retry\n  dead_letter_topic: units-dead\n  \
              attempt_topic: units-attempts\n  statistics_interval: 0s\n  rdkafka:\n    \
              session.timeout.ms: \"6000\"\n    heartbeat.interval.ms: \"2000\"\n    \
@@ -849,6 +855,7 @@ mod silent_coordinator {
             .expect("io");
         let feed = spate_kafka::KafkaFeed::connect(
             spate_kafka::KafkaFeedConfig::from_section(&section).unwrap(),
+            spate_kafka::KafkaStoreConfig::new(&brokers),
             io.handle(),
         )
         .expect("connect");
@@ -943,7 +950,7 @@ mod logical_committed_offset {
     use spate_core::error::ErrorClass;
     use spate_core::pipeline::{ExitState, Pipeline, RuntimeOptions};
     use spate_core::source::{Source, SourceCtx};
-    use spate_kafka::{KafkaSource, KafkaSourceConfig};
+    use spate_kafka::{KafkaSource, KafkaSourceConfig, KafkaStoreConfig};
     use spate_test::{
         HANG, PipelineRun, TestEncoder, capture_sink, passthrough_runtime, unique_name, wait_until,
     };
@@ -999,13 +1006,13 @@ mod logical_committed_offset {
         cluster.create_topic(TOPIC, 1, 1).unwrap();
         let brokers = cluster.bootstrap_servers();
         raw_commit(&brokers, -2);
-        let mut cfg = KafkaSourceConfig::new(&brokers, TOPIC, GROUP);
+        let mut cfg = KafkaSourceConfig::new(TOPIC, GROUP);
         cfg.startup_timeout = Duration::from_secs(8);
         cfg.statistics_interval = Duration::ZERO;
         cfg.rdkafka = BTreeMap::from([("auto.offset.reset".to_string(), "latest".to_string())]);
         let clock = TestClock::frozen();
         let checkpointer = Checkpointer::new();
-        let mut source = KafkaSource::new(cfg)
+        let mut source = KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers))
             .expect("the config validates")
             .with_clock(Arc::clone(&clock) as _);
         source.open(SourceCtx::new(checkpointer.handle())).unwrap();
@@ -1077,13 +1084,13 @@ mod logical_committed_offset {
         let pipeline = Pipeline::from_config(PipelineConfig::from_str(&yaml).expect("config"))
             .expect("builder");
         let (sink, script) = capture_sink(1, 1);
-        let mut cfg = KafkaSourceConfig::new(&brokers, TOPIC, GROUP);
+        let mut cfg = KafkaSourceConfig::new(TOPIC, GROUP);
         cfg.startup_timeout = Duration::from_secs(60);
         cfg.statistics_interval = Duration::ZERO;
         cfg.rdkafka = BTreeMap::from([("auto.offset.reset".to_string(), "latest".to_string())]);
         let runtime = passthrough_runtime(
             pipeline,
-            KafkaSource::new(cfg).expect("the config validates"),
+            KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers)).expect("the config validates"),
             sink,
             TestEncoder,
             RuntimeOptions::default(),
@@ -1127,7 +1134,7 @@ mod refused_starts {
     use spate_core::checkpoint::Checkpointer;
     use spate_core::error::ErrorClass;
     use spate_core::source::{Source, SourceCtx};
-    use spate_kafka::{KafkaSource, KafkaSourceConfig};
+    use spate_kafka::{KafkaSource, KafkaSourceConfig, KafkaStoreConfig};
     use spate_test::{HANG, wait_until};
     use std::collections::BTreeMap;
     use std::time::Duration;
@@ -1145,7 +1152,7 @@ mod refused_starts {
         let brokers = cluster.bootstrap_servers();
         cluster.request_errors(RDKafkaApiKey::OffsetCommit, &[REFUSED; 1000]);
         cluster.request_errors(RDKafkaApiKey::Heartbeat, &[REFUSED; 1000]);
-        let mut cfg = KafkaSourceConfig::new(&brokers, TOPIC, "refused");
+        let mut cfg = KafkaSourceConfig::new(TOPIC, "refused");
         cfg.consumers = consumers;
         cfg.startup_timeout = Duration::from_secs(8);
         cfg.assignment_timeout = Duration::from_secs(8);
@@ -1156,7 +1163,8 @@ mod refused_starts {
             ("heartbeat.interval.ms".to_string(), "500".to_string()),
         ]);
         let checkpointer = Checkpointer::new();
-        let mut source = KafkaSource::new(cfg).expect("the config validates");
+        let mut source =
+            KafkaSource::new(cfg, KafkaStoreConfig::new(&brokers)).expect("the config validates");
         source
             .open(SourceCtx::new(checkpointer.handle()))
             .expect("open");

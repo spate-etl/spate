@@ -26,13 +26,12 @@ fn feed_producer_debug_logs_reach_tracing() {
     ] {
         cluster.create_topic(topic, 1, 1).expect("create topic");
     }
-    let section: FeedSection = serde_yaml::from_str(&format!(
-        "kafka:\n  brokers: {}\n  group_id: log-workers\n  topic: log-units\n  \
+    let section: FeedSection = serde_yaml::from_str(
+        "kafka:\n  group_id: log-workers\n  topic: log-units\n  \
          retry_topic: log-units-retry\n  dead_letter_topic: log-units-dead\n  \
          attempt_topic: log-units-attempts\n  statistics_interval: 0s\n  \
          rdkafka:\n    debug: msg\n",
-        cluster.bootstrap_servers()
-    ))
+    )
     .expect("feed section");
     let io = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
@@ -41,6 +40,7 @@ fn feed_producer_debug_logs_reach_tracing() {
         .expect("runtime");
     let publisher = KafkaFeedPublisher::connect_without_config_checks(
         spate_kafka::KafkaFeedConfig::from_section(&section).unwrap(),
+        spate_kafka::KafkaStoreConfig::new(cluster.bootstrap_servers()),
         io.handle(),
     )
     .expect("publisher");

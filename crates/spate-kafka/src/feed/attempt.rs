@@ -806,12 +806,12 @@ mod tests {
 
     fn config() -> Trusted {
         let section: spate_core::config::FeedSection = serde_yaml::from_str(
-            "kafka:\n  brokers: 127.0.0.1:1\n  group_id: workers\n  topic: units\n  \
+            "kafka:\n  group_id: workers\n  topic: units\n  \
              retry_topic: units-retry\n  dead_letter_topic: units-dead\n  \
              attempt_topic: units-attempts\n",
         )
         .unwrap();
-        Trusted::from_section(&section).unwrap()
+        Trusted::from_section(&section, "127.0.0.1:1").unwrap()
     }
 
     fn follower(config: &Trusted) -> Result<Follower, ConnectError> {
@@ -936,13 +936,13 @@ mod tests {
                 .build()
                 .unwrap();
             let section: FeedSection = serde_yaml::from_str(&format!(
-                "kafka:\n  brokers: \"{brokers}\"\n  group_id: {}\n  topic: units\n  \
+                "kafka:\n  group_id: {}\n  topic: units\n  \
                  retry_topic: units-retry\n  dead_letter_topic: units-dead\n  \
                  attempt_topic: {ATTEMPTS}\n",
                 spate_test::unique_name("follower")
             ))
             .unwrap();
-            let config = Trusted::from_section(&section).unwrap();
+            let config = Trusted::from_section(&section, &brokers).unwrap();
             Rig {
                 producer,
                 config,

@@ -1192,12 +1192,12 @@ mod tests {
     )]
     fn the_wait_after_a_partial_pass_is_skipped_once_the_feed_ends() {
         let section: spate_core::config::FeedSection = serde_yaml::from_str(
-            "kafka:\n  brokers: 127.0.0.1:1\n  group_id: workers\n  topic: units\n  \
+            "kafka:\n  group_id: workers\n  topic: units\n  \
              retry_topic: units-retry\n  dead_letter_topic: units-dead\n  \
              attempt_topic: units-attempts\n  statistics_interval: 0s\n",
         )
         .unwrap();
-        let config = Trusted::from_section(&section).unwrap();
+        let config = Trusted::from_section(&section, "127.0.0.1:1").unwrap();
         for how in ["stopped", "latched"] {
             let core = Arc::new(Core::new(&config, NonZeroU32::MIN, SyncClock::system()));
             let producer = config
@@ -1239,15 +1239,14 @@ mod tests {
     fn a_pass_drains_what_the_listings_queued() {
         let cluster = MockKafka::new();
         cluster.create_topic("units-attempts", 1, 1).unwrap();
-        let section: spate_core::config::FeedSection = serde_yaml::from_str(&format!(
-            "kafka:\n  brokers: \"{}\"\n  group_id: workers\n  topic: units\n  \
+        let section: spate_core::config::FeedSection = serde_yaml::from_str(
+            "kafka:\n  group_id: workers\n  topic: units\n  \
              retry_topic: units-retry\n  dead_letter_topic: units-dead\n  \
              attempt_topic: units-attempts\n  statistics_interval: 0s\n  \
              rdkafka:\n    debug: broker,topic\n",
-            cluster.bootstrap_servers()
-        ))
+        )
         .unwrap();
-        let config = Trusted::from_section(&section).unwrap();
+        let config = Trusted::from_section(&section, &cluster.bootstrap_servers()).unwrap();
         let core = Arc::new(Core::new(&config, NonZeroU32::MIN, SyncClock::system()));
         let producer = config
             .base(false)
@@ -1291,12 +1290,12 @@ mod tests {
     #[test]
     fn a_latched_feeds_gate_takes_nothing() {
         let section: spate_core::config::FeedSection = serde_yaml::from_str(
-            "kafka:\n  brokers: 127.0.0.1:1\n  group_id: workers\n  topic: units\n  \
+            "kafka:\n  group_id: workers\n  topic: units\n  \
              retry_topic: units-retry\n  dead_letter_topic: units-dead\n  \
              attempt_topic: units-attempts\n  statistics_interval: 0s\n",
         )
         .unwrap();
-        let config = Trusted::from_section(&section).unwrap();
+        let config = Trusted::from_section(&section, "127.0.0.1:1").unwrap();
         let core = Arc::new(Core::new(&config, NonZeroU32::MIN, SyncClock::system()));
         let producer = config
             .base(false)
@@ -1329,12 +1328,12 @@ mod tests {
     #[test]
     fn only_a_refused_watermark_read_stops_the_feed() {
         let section: spate_core::config::FeedSection = serde_yaml::from_str(
-            "kafka:\n  brokers: 127.0.0.1:1\n  group_id: workers\n  topic: units\n  \
+            "kafka:\n  group_id: workers\n  topic: units\n  \
              retry_topic: units-retry\n  dead_letter_topic: units-dead\n  \
              attempt_topic: units-attempts\n  statistics_interval: 0s\n",
         )
         .unwrap();
-        let config = Trusted::from_section(&section).unwrap();
+        let config = Trusted::from_section(&section, "127.0.0.1:1").unwrap();
         let core = Arc::new(Core::new(&config, NonZeroU32::MIN, SyncClock::system()));
         let producer = config
             .base(false)

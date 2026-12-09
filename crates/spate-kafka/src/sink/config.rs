@@ -2,9 +2,13 @@
 //! passthrough, and the assembled [`KafkaSink`] bundle.
 //!
 //! ```yaml
+//! stores:
+//!   cluster:
+//!     kafka:
+//!       brokers: ${KAFKA_BROKERS:-localhost:9092}
 //! sink:
+//!   store: cluster
 //!   kafka:
-//!     brokers: ${KAFKA_BROKERS:-localhost:9092}
 //!     topic: orders-enriched
 //!     delivery_timeout: 30s
 //!     max_message_bytes: 1MB
@@ -26,6 +30,7 @@
 //! source offsets past it. Weaker settings would silently turn
 //! at-least-once into at-most-once.
 
+use crate::KafkaStoreConfig;
 use crate::client::{
     Base, COMPONENT_TYPE, Keys, Role, canonical, check_message_timeout, check_topic_name,
 };
@@ -182,8 +187,6 @@ impl KafkaCompression {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct KafkaSinkConfig {
-    /// Comma-separated bootstrap servers.
-    pub brokers: String,
     /// The topic to produce to. [`validate`](Self::validate) refuses a name
     /// over the client's limit of 512 bytes, and brokers set a lower limit of
     /// their own. One topic per sink instance: multi-topic fan-out is the
@@ -201,7 +204,8 @@ pub struct KafkaSinkConfig {
     /// retryable unless a broker rejected the connection with a SASL or TLS
     /// failure at most `delivery_timeout` + 35s + `reconnect.backoff.max.ms`
     /// earlier. Whole milliseconds, from `1ms` to `i32::MAX` milliseconds
-    /// (about 24.8 days), and above `linger.ms` when `rdkafka` sets it.
+    /// (about 24.8 days), and above `linger.ms` when either `rdkafka` map
+    /// sets it.
     #[serde(with = "humantime_serde", default = "default_delivery_timeout")]
     pub delivery_timeout: Duration,
     /// Per-message size limit (key + payload + headers), enforced at encode
@@ -220,26 +224,21 @@ pub struct KafkaSinkConfig {
     /// Producer compression codec (librdkafka `compression.codec`).
     #[serde(default)]
     pub compression: Option<KafkaCompression>,
-    /// Raw librdkafka producer properties, applied verbatim after
-    /// validation. Sink-owned properties (see [`KafkaSinkConfig`] docs and
-    /// the connector guide) are rejected; batching knobs like `linger.ms`
-    /// and `batch.num.messages` may be tuned here. With the `tls` feature and
-    /// vendored OpenSSL, a map naming neither `ssl.ca.location` nor
-    /// `ssl.ca.pem`, in a section without `tls.root_ca`, gets
-    /// `ssl.ca.location: probe` unless `SSL_CERT_FILE` or `SSL_CERT_DIR` is
-    /// set; a build linked against the system OpenSSL keeps librdkafka's
-    /// native CA default.
+    /// Raw librdkafka producer properties, applied after the store's
+    /// `rdkafka` and verbatim after validation. Every rule below reads this
+    /// map and the store's as one. Sink-owned properties (see
+    /// [`KafkaSinkConfig`] docs and the connector guide) are rejected, and so
+    /// are connection properties (`security.protocol`, `ssl.*`, `sasl.*`,
+    /// `enable.ssl.*`, `enable.sasl.*`, `https.ca.*`), which go in the store,
+    /// and any property the store's `rdkafka` also sets. Batching knobs like
+    /// `linger.ms` and `batch.num.messages` may be tuned here. With the `tls`
+    /// feature and vendored OpenSSL, when neither map names
+    /// `ssl.ca.location` or `ssl.ca.pem` and the store sets no
+    /// `tls.root_ca`, the producers get `ssl.ca.location: probe` unless
+    /// `SSL_CERT_FILE` or `SSL_CERT_DIR` is set; a build linked against the
+    /// system OpenSSL keeps librdkafka's native CA default.
     #[serde(default)]
     pub rdkafka: BTreeMap<String, String>,
-    /// The roots the producers verify brokers against. Certificates in
-    /// `root_ca` are trusted in addition to the system trust store, which
-    /// `SSL_CERT_FILE` and `SSL_CERT_DIR` replace when set. `root_ca` needs
-    /// the `tls` feature and `rdkafka."security.protocol"` set to `ssl` or
-    /// `sasl_ssl`. While it is set, `rdkafka` may not name `ssl.ca.location`,
-    /// `ssl.ca.pem`, `ssl.ca.certificate.stores` or
-    /// `enable.ssl.certificate.verification`.
-    #[serde(default)]
-    pub tls: TlsSection,
 }
 
 // Hand-written: the `rdkafka` map carries credentials. The destructure lists
@@ -247,7 +246,6 @@ pub struct KafkaSinkConfig {
 impl std::fmt::Debug for KafkaSinkConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let KafkaSinkConfig {
-            brokers,
             topic,
             shards,
             delivery_timeout,
@@ -255,10 +253,8 @@ impl std::fmt::Debug for KafkaSinkConfig {
             statistics_interval,
             compression,
             rdkafka,
-            tls,
         } = self;
         f.debug_struct("KafkaSinkConfig")
-            .field("brokers", brokers)
             .field("topic", topic)
             .field("shards", shards)
             .field("delivery_timeout", delivery_timeout)
@@ -266,18 +262,16 @@ impl std::fmt::Debug for KafkaSinkConfig {
             .field("statistics_interval", statistics_interval)
             .field("compression", compression)
             .field("rdkafka", &redact::map(rdkafka.keys()))
-            .field("tls", tls)
             .finish()
     }
 }
 
 impl KafkaSinkConfig {
-    /// A config for `brokers` and `topic`. Every other field starts at its
-    /// YAML default.
+    /// A config for `topic`. Every other field starts at its YAML default.
+    /// The brokers come from the [`KafkaStoreConfig`] the sink is built with.
     #[must_use]
-    pub fn new(brokers: impl Into<String>, topic: impl Into<String>) -> KafkaSinkConfig {
+    pub fn new(topic: impl Into<String>) -> KafkaSinkConfig {
         KafkaSinkConfig {
-            brokers: brokers.into(),
             topic: topic.into(),
             shards: default_shards(),
             delivery_timeout: default_delivery_timeout(),
@@ -285,7 +279,6 @@ impl KafkaSinkConfig {
             statistics_interval: default_statistics_interval(),
             compression: None,
             rdkafka: BTreeMap::new(),
-            tls: TlsSection::default(),
         }
     }
 
@@ -293,19 +286,22 @@ impl KafkaSinkConfig {
     ///
     /// # Errors
     ///
-    /// [`ConfigError::Component`] when the section does not deserialize into
-    /// this type, or when [`validate`](Self::validate) refuses it. Every error
+    /// [`ConfigError::Component`] when the section names a component other
+    /// than `kafka`, when it does not deserialize into this type, or when
+    /// [`validate`](Self::validate) refuses it. Every error
     /// starts at the section's [`path`](ComponentConfig::path), such as
     /// `sinks.eu.kafka` for a `sinks:` entry named `eu`, or `kafka` for a
     /// section built with [`ComponentConfig::new`] and never placed in a
     /// pipeline config.
     pub fn from_component_config(section: &ComponentConfig) -> Result<Self, ConfigError> {
-        let cfg: KafkaSinkConfig = section.deserialize_into()?;
+        let cfg: KafkaSinkConfig = section.deserialize_kind(COMPONENT_TYPE)?;
         cfg.validate_at(&section.path())?;
         Ok(cfg)
     }
 
-    /// Cross-field validation, including the passthrough denylist.
+    /// Cross-field validation, including the passthrough denylist. The rules
+    /// that read the store's `rdkafka` too run when the sink is built with
+    /// its store.
     ///
     /// # Errors
     ///
@@ -317,9 +313,6 @@ impl KafkaSinkConfig {
 
     /// [`validate`](Self::validate), with each error starting at `at`.
     fn validate_at(&self, at: &SectionPath) -> Result<(), ConfigError> {
-        if self.brokers.trim().is_empty() {
-            return Err(at.invalid("brokers", "must not be empty"));
-        }
         if self.topic.trim().is_empty() {
             return Err(at.invalid("topic", "must not be empty"));
         }
@@ -343,10 +336,28 @@ impl KafkaSinkConfig {
                 ),
             ));
         }
-        if let Err(why) = self.base(false).check_statistics_interval() {
+        if let Err(why) = self
+            .base_over(&self.rdkafka, false)
+            .check_statistics_interval()
+        {
             return Err(at.invalid("statistics_interval", why));
         }
+        crate::security::refuse_connection_keys(&self.rdkafka, at)?;
+        crate::security::check_tls_feature(&self.rdkafka, &TlsSection::default(), at)?;
+        self.check_passthrough(&self.rdkafka, at, false)
+    }
 
+    /// The rules that read one passthrough map: `map`, at `map_at`, which is
+    /// the section's path for this config's own map or the store's position
+    /// for the store's. `root_ca` is whether the store sets `tls.root_ca`.
+    /// Run over both maps once they are known not to share a property, the
+    /// rules hold for the two maps read as one.
+    fn check_passthrough(
+        &self,
+        map: &BTreeMap<String, String>,
+        map_at: &SectionPath,
+        root_ca: bool,
+    ) -> Result<(), ConfigError> {
         let roles = [
             &Producer {
                 config: self,
@@ -357,14 +368,13 @@ impl KafkaSinkConfig {
                 probe: true,
             },
         ];
-        if let Err(refusal) = self.base(false).denied(&roles) {
-            return Err(at.error(refusal.to_string()));
+        if let Err(refusal) = self.base_over(map, root_ca).denied(&roles) {
+            return Err(map_at.error(refusal.to_string()));
         }
-        crate::security::check_tls_feature(&self.rdkafka, &self.tls, at)?;
         if self.compression.is_some() {
-            for key in self.rdkafka.keys() {
+            for key in map.keys() {
                 if canonical(key) == "compression.codec" {
-                    return Err(at.invalid(
+                    return Err(map_at.invalid(
                         &format!("rdkafka.\"{key}\""),
                         "conflicts with the typed `compression` field; set one, not both",
                     ));
@@ -372,6 +382,26 @@ impl KafkaSinkConfig {
             }
         }
         Ok(())
+    }
+
+    /// This config with its `rdkafka` merged over `store`'s, once the rules
+    /// that read both maps pass. `store_at` is the store's position and `at`
+    /// the section's.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::Component`] for the first rule that refuses the store's
+    /// `rdkafka` beside this config, or a property both maps set.
+    fn resolve(
+        mut self,
+        store: &KafkaStoreConfig,
+        store_at: &SectionPath,
+        at: &SectionPath,
+    ) -> Result<KafkaSinkConfig, ConfigError> {
+        self.check_passthrough(&store.rdkafka, store_at, store.tls.root_ca.is_some())?;
+        self.rdkafka =
+            crate::client::merge_passthrough(&store.rdkafka, store_at, &self.rdkafka, at)?;
+        Ok(self)
     }
 
     /// How long a rejection by a broker makes a timed-out delivery fatal:
@@ -391,23 +421,33 @@ impl KafkaSinkConfig {
         self.delivery_timeout + DELIVERY_GRACE + REPEATED_ERROR_INTERVAL + reconnect_backoff_max
     }
 
-    /// What the sink's producers share with every Kafka client.
-    pub(crate) fn base(&self, openssl_env: bool) -> Base<'_> {
+    /// What the sink's producers share with every Kafka client, over
+    /// `store`. Read on a resolved config, whose `rdkafka` holds both maps.
+    pub(crate) fn base<'a>(&'a self, store: &'a KafkaStoreConfig, openssl_env: bool) -> Base<'a> {
+        Base {
+            brokers: &store.brokers,
+            openssl_env,
+            ..self.base_over(&self.rdkafka, store.tls.root_ca.is_some())
+        }
+    }
+
+    /// The base over one passthrough map, with no brokers, for the checks.
+    fn base_over<'a>(&'a self, rdkafka: &'a BTreeMap<String, String>, root_ca: bool) -> Base<'a> {
         Base {
             section: "sink.kafka",
-            brokers: &self.brokers,
-            rdkafka: &self.rdkafka,
+            brokers: "",
+            rdkafka,
             statistics_interval: self.statistics_interval,
-            openssl_env,
-            root_ca: self.tls.root_ca.is_some(),
+            openssl_env: false,
+            root_ca,
             ca_pem: None,
         }
     }
 
     /// The main producer's librdkafka configuration.
     #[cfg(test)]
-    pub(crate) fn client_config(&self) -> rdkafka::ClientConfig {
-        self.base(false).config(&Producer {
+    pub(crate) fn client_config(&self, store: &KafkaStoreConfig) -> rdkafka::ClientConfig {
+        self.base(store, false).config(&Producer {
             config: self,
             probe: false,
         })
@@ -415,8 +455,8 @@ impl KafkaSinkConfig {
 
     /// The probe producer's librdkafka configuration.
     #[cfg(test)]
-    fn probe_client_config(&self) -> rdkafka::ClientConfig {
-        self.base(false).config(&Producer {
+    fn probe_client_config(&self, store: &KafkaStoreConfig) -> rdkafka::ClientConfig {
+        self.base(store, false).config(&Producer {
             config: self,
             probe: true,
         })
@@ -505,35 +545,44 @@ impl KafkaSink {
     /// creation, so a passthrough that conflicts with the forced durability
     /// settings fails at startup here rather than on the first batch.
     ///
-    /// With `tls.root_ca` set, it first reads the system trust store and the
-    /// file, on the calling thread.
+    /// With the store's `tls.root_ca` set, it first reads the system trust
+    /// store and the file, on the calling thread.
     ///
     /// # Examples
     ///
     /// ```no_run
-    /// use spate_kafka::{KafkaSink, KafkaSinkConfig};
+    /// use spate_kafka::{KafkaSink, KafkaSinkConfig, KafkaStoreConfig};
     ///
     /// # fn run() -> Result<(), Box<dyn std::error::Error>> {
-    /// let sink = KafkaSink::new(KafkaSinkConfig::new("localhost:9092", "orders"))?;
+    /// let sink = KafkaSink::new(
+    ///     KafkaSinkConfig::new("orders"),
+    ///     KafkaStoreConfig::new("localhost:9092"),
+    /// )?;
     /// # Ok(()) }
     /// ```
     ///
     /// # Errors
     ///
     /// [`ConfigError::Component`], starting at `sink.kafka`, when `cfg` breaks a
-    /// configuration rule, when `tls.root_ca` cannot be read or holds no
-    /// certificate, or when librdkafka refuses to create the producer or the
-    /// probe producer.
-    pub fn new(cfg: KafkaSinkConfig) -> Result<KafkaSink, ConfigError> {
+    /// configuration rule, and at `kafka` when `store` does. Also when a rule
+    /// refuses the store's `rdkafka` beside `cfg`, such as a property the
+    /// producers own, when both maps set one property, when `tls.root_ca`
+    /// cannot be read or holds no certificate, or when librdkafka refuses to
+    /// create the producer or the probe producer.
+    pub fn new(cfg: KafkaSinkConfig, store: KafkaStoreConfig) -> Result<KafkaSink, ConfigError> {
+        store.validate()?;
         construct(
             cfg,
             &SectionPath::sink(COMPONENT_TYPE),
+            store,
+            &SectionPath::unplaced(crate::client::COMPONENT_TYPE),
             SyncClock::system(),
             Arc::new(IoSystemClock),
         )
     }
 
-    /// Build a sink from the opaque `sink: { kafka: ... }` component section.
+    /// Build a sink from the opaque `sink: { kafka: ... }` component section
+    /// and the `kafka` store it names with `store:`.
     ///
     /// # Examples
     ///
@@ -548,13 +597,21 @@ impl KafkaSink {
     ///
     /// # Errors
     ///
-    /// As [`KafkaSinkConfig::from_component_config`], and otherwise as
-    /// [`new`](Self::new). Every error starts at the section's
-    /// [`path`](ComponentConfig::path).
+    /// As [`KafkaSinkConfig::from_component_config`] and
+    /// [`KafkaStoreConfig::from_component_config`], and otherwise as
+    /// [`new`](Self::new). [`ConfigError::Component`] at the section's
+    /// `store` key when it names no store, or names one that is not a
+    /// `kafka` store or has not been attached, as
+    /// [`ComponentConfig::store_of`] gives them. Every error starts at the
+    /// section's [`path`](ComponentConfig::path) or the store's.
     pub fn from_component_config(section: &ComponentConfig) -> Result<KafkaSink, ConfigError> {
+        let cfg = KafkaSinkConfig::from_component_config(section)?;
+        let store = section.store_of(COMPONENT_TYPE)?;
         construct(
-            KafkaSinkConfig::from_component_config(section)?,
+            cfg,
             &section.path(),
+            KafkaStoreConfig::from_component_config(store)?,
+            &store.path(),
             SyncClock::system(),
             Arc::new(IoSystemClock),
         )
@@ -572,35 +629,44 @@ impl KafkaSink {
     #[doc(hidden)]
     pub fn new_on_clocks(
         cfg: KafkaSinkConfig,
+        store: KafkaStoreConfig,
         clock: spate_core::clock::SharedClock,
         io_clock: IoSharedClock,
     ) -> Result<KafkaSink, ConfigError> {
+        store.validate()?;
         construct(
             cfg,
             &SectionPath::sink(COMPONENT_TYPE),
+            store,
+            &SectionPath::unplaced(crate::client::COMPONENT_TYPE),
             SyncClock::new(clock),
             io_clock,
         )
     }
 }
 
+/// The sink over `cfg`, at `at`, and `store`, already validated, at
+/// `store_at`.
 fn construct(
     cfg: KafkaSinkConfig,
     at: &SectionPath,
+    store: KafkaStoreConfig,
+    store_at: &SectionPath,
     clock: SyncClock,
     io_clock: IoSharedClock,
 ) -> Result<KafkaSink, ConfigError> {
     cfg.validate_at(at)?;
-    crate::security::warn_sasl_plaintext(&cfg.rdkafka, at);
+    let cfg = cfg.resolve(&store, store_at, at)?;
+    crate::security::warn_sasl_plaintext(&store.rdkafka, store_at);
 
     // The statistics slot connects the writer (whose `attach_metrics`
     // fills it) to the main producer's context (whose `stats` callback
     // publishes through it).
     let stats_slot = Arc::new(Mutex::new(None));
-    let ca_pem =
-        crate::security::ca_bundle(&cfg.tls).map_err(|why| at.invalid("tls.root_ca", why))?;
+    let ca_pem = crate::security::ca_bundle(&store.tls)
+        .map_err(|why| store_at.invalid("tls.root_ca", why))?;
     let base = cfg
-        .base(crate::security::openssl_env_overrides())
+        .base(&store, crate::security::openssl_env_overrides())
         .trusting(ca_pem.as_deref());
     let producer: ThreadedProducer<SinkContext> = base
         .create(
@@ -611,7 +677,7 @@ fn construct(
             SinkHooks::new(Arc::clone(&stats_slot), clock.clone()),
         )
         .map_err(|reason| at.error(format!("producer creation failed: {reason}")))?;
-    let label = format!("{}/{}", cfg.brokers, cfg.topic);
+    let label = format!("{}/{}", store.brokers, cfg.topic);
     let endpoint = KafkaEndpoint::new(producer, label.clone());
     let endpoints: Vec<Vec<KafkaEndpoint>> =
         (0..cfg.shards).map(|_| vec![endpoint.clone()]).collect();
@@ -654,7 +720,28 @@ mod tests {
     }
 
     fn minimal() -> String {
-        "  brokers: localhost:9092\n  topic: orders\n".to_string()
+        "  topic: orders\n".to_string()
+    }
+
+    fn store() -> KafkaStoreConfig {
+        KafkaStoreConfig::new("localhost:9092")
+    }
+
+    /// [`store`] with the passthrough `rdkafka`, lines indented four spaces.
+    fn store_with(rdkafka: &str) -> KafkaStoreConfig {
+        serde_yaml::from_str(&format!("brokers: localhost:9092\nrdkafka:\n{rdkafka}"))
+            .expect("store")
+    }
+
+    /// `cfg` with its `rdkafka` merged over `store`'s, as a built sink holds
+    /// it.
+    fn resolved(cfg: KafkaSinkConfig, store: &KafkaStoreConfig) -> KafkaSinkConfig {
+        cfg.resolve(
+            store,
+            &SectionPath::unplaced(crate::client::COMPONENT_TYPE),
+            &SectionPath::sink(COMPONENT_TYPE),
+        )
+        .expect("resolves")
     }
 
     fn parse(body: &str) -> Result<KafkaSinkConfig, ConfigError> {
@@ -671,35 +758,51 @@ mod tests {
         }
     }
 
-    /// The `eu` entry of a `sinks:` map holding `body` under `kafka:`.
+    /// The `eu` entry of a `sinks:` map holding `body` under `kafka:`, over
+    /// a `cluster` store for `localhost:9092`.
     fn sinks_entry(body: &str) -> spate_core::config::PipelineConfig {
+        sinks_entry_over("brokers: localhost:9092\n", body)
+    }
+
+    /// [`sinks_entry`] over a `cluster` store holding `store` under `kafka:`.
+    fn sinks_entry_over(store: &str, body: &str) -> spate_core::config::PipelineConfig {
+        let indent = |text: &str, by: &str| -> String {
+            text.lines().map(|l| format!("{by}{l}\n")).collect()
+        };
         spate_core::config::PipelineConfig::from_str(&format!(
-            "pipeline: {{ name: demo }}\nsource: {{ memory: {{}} }}\nsinks:\n  eu:\n    kafka:\n{}",
-            body.lines()
-                .map(|l| format!("    {l}\n"))
-                .collect::<String>()
+            "pipeline: {{ name: demo }}\nsource: {{ memory: {{}} }}\n\
+             stores:\n  cluster:\n    kafka:\n{}\
+             sinks:\n  eu:\n    store: cluster\n    kafka:\n{}",
+            indent(store, "      "),
+            indent(body, "    "),
         ))
         .expect("loads")
     }
 
-    /// A `tls.root_ca` the sink cannot read, missing or holding no
-    /// certificate, is refused at the entry's key with core's reason, before
+    /// A store `tls.root_ca` the sink cannot read, missing or holding no
+    /// certificate, is refused at the store's key with core's reason, before
     /// any producer is built.
     #[cfg(feature = "tls")]
     #[test]
-    fn an_unreadable_root_ca_in_a_sinks_entry_names_the_entry() {
+    fn an_unreadable_root_ca_in_the_store_names_the_store() {
         let dir = tempfile::tempdir().unwrap();
         let not_pem = dir.path().join("not.pem");
         std::fs::write(&not_pem, "not a certificate").unwrap();
         for root_ca in [dir.path().join("missing.pem"), not_pem] {
-            let cfg = sinks_entry(&format!(
-                "{}  rdkafka:\n    security.protocol: ssl\n  tls:\n    root_ca: {}\n",
-                minimal(),
-                root_ca.display()
-            ));
+            let cfg = sinks_entry_over(
+                &format!(
+                    "brokers: localhost:9092\nrdkafka:\n  security.protocol: ssl\n\
+                     tls:\n  root_ca: {}\n",
+                    root_ca.display()
+                ),
+                &minimal(),
+            );
             let section = cfg.sink_config("eu").expect("declared");
             let msg = refusal(KafkaSink::from_component_config(section).map(drop));
-            assert!(msg.starts_with("sinks.eu.kafka.tls.root_ca: "), "{msg}");
+            assert!(
+                msg.starts_with("stores.cluster.kafka.tls.root_ca: "),
+                "{msg}"
+            );
             let name = root_ca.file_name().unwrap().to_str().unwrap();
             assert!(msg.contains(name), "{msg}");
         }
@@ -737,12 +840,7 @@ mod tests {
     /// as its decode errors do.
     #[test]
     fn an_unplaced_section_reports_at_its_tag() {
-        let msg = refusal(
-            KafkaSink::from_component_config(&section(
-                "  brokers: localhost:9092\n  topic: \"\"\n",
-            ))
-            .map(drop),
-        );
+        let msg = refusal(KafkaSink::from_component_config(&section("  topic: \"\"\n")).map(drop));
         assert_eq!(msg, "kafka.topic: must not be empty");
     }
 
@@ -764,8 +862,8 @@ mod tests {
     /// single sink's path.
     #[test]
     fn new_reports_at_the_single_sink_path() {
-        let cfg = KafkaSinkConfig::new("localhost:9092", "");
-        let msg = refusal(KafkaSink::new(cfg).map(drop));
+        let cfg = KafkaSinkConfig::new("");
+        let msg = refusal(KafkaSink::new(cfg, store()).map(drop));
         assert_eq!(msg, "sink.kafka.topic: must not be empty");
     }
 
@@ -788,7 +886,7 @@ mod tests {
     #[test]
     fn rejection_window_follows_the_reconnect_backoff() {
         let window = |backoff: Option<&str>| {
-            let mut cfg = KafkaSinkConfig::new("localhost:9092", "orders");
+            let mut cfg = KafkaSinkConfig::new("orders");
             if let Some(ms) = backoff {
                 cfg.rdkafka
                     .insert("reconnect.backoff.max.ms".into(), ms.into());
@@ -799,7 +897,7 @@ mod tests {
         assert_eq!(window(Some("2000")), Duration::from_secs(67));
         assert_eq!(window(Some("2s")), Duration::from_secs(75));
 
-        let mut short = KafkaSinkConfig::new("localhost:9092", "orders");
+        let mut short = KafkaSinkConfig::new("orders");
         short.delivery_timeout = Duration::from_secs(1);
         assert_eq!(short.rejection_window(), Duration::from_secs(46));
     }
@@ -811,7 +909,7 @@ mod tests {
     fn a_topic_name_past_the_client_limit_is_refused() {
         let with_topic = |len: usize| {
             let topic = "u".repeat(len);
-            parse(&format!("  brokers: localhost:9092\n  topic: {topic}\n"))
+            parse(&format!("  topic: {topic}\n"))
         };
         with_topic(512).expect("the limit passes");
         let err = with_topic(513).expect_err("one byte past the limit");
@@ -834,10 +932,7 @@ mod tests {
     /// knob added to the struct has to reach both.
     #[test]
     fn new_matches_the_yaml_defaults() {
-        assert_eq!(
-            KafkaSinkConfig::new("localhost:9092", "orders"),
-            parse(&minimal()).unwrap()
-        );
+        assert_eq!(KafkaSinkConfig::new("orders"), parse(&minimal()).unwrap());
     }
 
     /// Pins that every owned property and every alias is refused by name,
@@ -881,10 +976,10 @@ mod tests {
     /// the sink owns is refused there too.
     #[test]
     fn new_refuses_an_owned_key_in_a_programmatic_config() {
-        let mut cfg = KafkaSinkConfig::new("localhost:9092", "orders");
+        let mut cfg = KafkaSinkConfig::new("orders");
         cfg.rdkafka
             .insert("allow.auto.create.topics".to_owned(), "true".to_owned());
-        let msg = refusal(KafkaSink::new(cfg).map(drop));
+        let msg = refusal(KafkaSink::new(cfg, store()).map(drop));
         assert!(msg.contains("allow.auto.create.topics"), "{msg}");
     }
 
@@ -892,9 +987,9 @@ mod tests {
     /// creating a producer. Regression for #1208.
     #[test]
     fn new_refuses_a_sub_millisecond_delivery_timeout_in_a_programmatic_config() {
-        let mut cfg = KafkaSinkConfig::new("localhost:9092", "orders");
+        let mut cfg = KafkaSinkConfig::new("orders");
         cfg.delivery_timeout = Duration::from_micros(999);
-        let msg = refusal(KafkaSink::new(cfg).map(drop));
+        let msg = refusal(KafkaSink::new(cfg, store()).map(drop));
         assert!(msg.contains("delivery_timeout"), "{msg}");
     }
 
@@ -917,7 +1012,7 @@ mod tests {
             let cfg = parse(&format!("{}  delivery_timeout: {timeout}\n", minimal()))
                 .unwrap_or_else(|err| panic!("{timeout}: {err}"));
             assert_eq!(
-                cfg.client_config().get("message.timeout.ms"),
+                cfg.client_config(&store()).get("message.timeout.ms"),
                 Some("1"),
                 "{timeout}"
             );
@@ -931,7 +1026,7 @@ mod tests {
         for key in ["compression.type", "compression.codec"] {
             let body = format!("{}  rdkafka:\n    {key}: gzip\n", minimal());
             let cfg = parse(&body).expect("loads");
-            assert_eq!(cfg.client_config().get(key), Some("gzip"));
+            assert_eq!(cfg.client_config(&store()).get(key), Some("gzip"));
         }
     }
 
@@ -990,7 +1085,7 @@ mod tests {
             minimal()
         );
         let cfg = parse(&body).unwrap();
-        let cc = cfg.client_config();
+        let cc = cfg.client_config(&store());
         assert_eq!(cc.get("linger.ms"), Some("20"), "passthrough applies");
         assert_eq!(cc.get("batch.num.messages"), Some("5000"));
         assert_eq!(cc.get("bootstrap.servers"), Some("localhost:9092"));
@@ -1001,31 +1096,54 @@ mod tests {
         assert_eq!(cc.get("statistics.interval.ms"), Some("5000"));
         assert_eq!(cc.get("allow.auto.create.topics"), Some("false"));
         assert_eq!(
-            cfg.probe_client_config().get("allow.auto.create.topics"),
+            cfg.probe_client_config(&store())
+                .get("allow.auto.create.topics"),
             Some("false")
         );
     }
 
-    /// Sink counterpart to the source's TLS/SASL capability probe: a security
-    /// passthrough is accepted (and the producer creates, which validates the
-    /// build's SSL/SASL capability without connecting) only with the `tls`
-    /// feature; otherwise it is rejected at load with an actionable message.
+    /// Sink counterpart to the source's TLS/SASL capability probe: a store's
+    /// security passthrough is accepted (and the producer creates, which
+    /// validates the build's SSL/SASL capability without connecting) only
+    /// with the `tls` feature; otherwise it is rejected with an actionable
+    /// message. The sink's own `rdkafka` refuses it in every build.
     #[test]
     fn tls_config_matches_build_capability() {
-        for sec in [
-            "    security.protocol: ssl\n",
-            "    security.protocol: sasl_ssl\n    sasl.mechanism: PLAIN\n    \
-             sasl.username: svc\n    sasl.password: secret\n",
-            "    security.protocol: sasl_ssl\n    sasl.mechanism: SCRAM-SHA-256\n    \
-             sasl.username: svc\n    sasl.password: secret\n",
-            "    security.protocol: sasl_ssl\n    sasl.mechanism: SCRAM-SHA-512\n    \
-             sasl.username: svc\n    sasl.password: secret\n",
+        // `first` is the connection property that sorts first in the map.
+        for (sec, first) in [
+            ("    security.protocol: ssl\n", "security.protocol"),
+            (
+                "    security.protocol: sasl_ssl\n    sasl.mechanism: PLAIN\n    \
+                 sasl.username: svc\n    sasl.password: secret\n",
+                "sasl.mechanism",
+            ),
+            (
+                "    security.protocol: sasl_ssl\n    sasl.mechanism: SCRAM-SHA-256\n    \
+                 sasl.username: svc\n    sasl.password: secret\n",
+                "sasl.mechanism",
+            ),
+            (
+                "    security.protocol: sasl_ssl\n    sasl.mechanism: SCRAM-SHA-512\n    \
+                 sasl.username: svc\n    sasl.password: secret\n",
+                "sasl.mechanism",
+            ),
         ] {
-            let body = format!("{}  rdkafka:\n{sec}", minimal());
-            let parsed = parse(&body);
+            let msg = parse(&format!("{}  rdkafka:\n{sec}", minimal()))
+                .unwrap_err()
+                .to_string();
+            assert_eq!(
+                msg,
+                format!(
+                    "sink.kafka.rdkafka.\"{first}\": is a connection property, which a Kafka \
+                     component reads only from its store's `rdkafka`"
+                )
+            );
+
+            let store = store_with(sec);
+            let checked = store.validate();
             if cfg!(feature = "tls") {
-                let cfg = parsed.expect("tls build accepts a security config");
-                let cc = cfg.client_config();
+                checked.expect("tls build accepts a security config");
+                let cc = resolved(parse(&minimal()).unwrap(), &store).client_config(&store);
                 assert!(
                     cc.get("security.protocol").is_some(),
                     "security passthrough survives into the client (not denylisted)"
@@ -1035,26 +1153,25 @@ mod tests {
                     .expect("SSL/SASL compiled in: producer creation succeeds");
                 drop(producer);
             } else {
-                let msg = parsed
+                let msg = checked
                     .expect_err("non-tls build rejects a security config")
                     .to_string();
                 assert!(msg.contains("kafka-tls"), "actionable: {msg}");
-                assert!(msg.contains("sink.kafka.rdkafka"), "scoped: {msg}");
+                assert!(msg.starts_with("kafka.rdkafka: "), "scoped: {msg}");
             }
         }
     }
 
-    /// `KafkaSink::new` runs the TLS guard on a config made with
-    /// `KafkaSinkConfig::new`: without the
-    /// `tls` feature it rejects a security passthrough, and with it the
-    /// producer is created.
+    /// `KafkaSink::new` runs the TLS guard on a store made with
+    /// `KafkaStoreConfig::new`: without the `tls` feature it rejects a
+    /// security passthrough, and with it the producer is created.
     #[test]
     fn new_enforces_tls_guard_on_programmatic_sink() {
-        let mut config = KafkaSinkConfig::new("localhost:9092", "orders");
-        config
+        let mut store = store();
+        store
             .rdkafka
             .insert("security.protocol".into(), "ssl".into());
-        let result = KafkaSink::new(config);
+        let result = KafkaSink::new(KafkaSinkConfig::new("orders"), store);
         if cfg!(feature = "tls") {
             result.expect("tls build: build succeeds");
         } else {
@@ -1062,7 +1179,7 @@ mod tests {
                 .expect_err("non-tls build: build rejects the security config")
                 .to_string();
             assert!(msg.contains("kafka-tls"), "actionable: {msg}");
-            assert!(msg.contains("sink.kafka.rdkafka"), "scoped: {msg}");
+            assert!(msg.starts_with("kafka.rdkafka: "), "scoped: {msg}");
         }
     }
 
@@ -1081,13 +1198,12 @@ mod tests {
                 "not supported in this build",
             ),
         ] {
-            let body = format!(
-                "{}  rdkafka:\n    security.protocol: sasl_ssl\n{sasl}",
-                minimal()
-            );
-            let cfg = parse(&body).expect("config load does not check the mechanism");
-            let Err(err) = cfg
-                .client_config()
+            let store = store_with(&format!("    security.protocol: sasl_ssl\n{sasl}"));
+            store
+                .validate()
+                .expect("config load does not check the mechanism");
+            let Err(err) = resolved(parse(&minimal()).unwrap(), &store)
+                .client_config(&store)
                 .build::<rdkafka::producer::BaseProducer>()
             else {
                 panic!("producer creation succeeded with {sasl:?}");
@@ -1098,14 +1214,14 @@ mod tests {
 
     /// Both producers of a vendored-OpenSSL `tls` build get `probe` when the
     /// passthrough names no CA and no OpenSSL env override is set, and keep a
-    /// CA it names.
+    /// CA the store names.
     #[cfg(feature = "tls")]
     #[test]
     fn tls_build_ca_default_yields_to_env_and_named_ca() {
         let cfg = parse(&minimal()).unwrap();
         for with_statistics in [true, false] {
             let ca = |env| {
-                cfg.base(env)
+                cfg.base(&store(), env)
                     .config(&Producer {
                         config: &cfg,
                         probe: !with_statistics,
@@ -1120,13 +1236,12 @@ mod tests {
             assert_eq!(ca(true), None);
         }
 
-        let body = format!(
-            "{}  rdkafka:\n    ssl.ca.location: /etc/kafka/ca.pem\n",
-            minimal()
-        );
-        let cfg = parse(&body).unwrap();
+        let store = store_with("    ssl.ca.location: /etc/kafka/ca.pem\n");
+        store.validate().unwrap();
         assert_eq!(
-            cfg.client_config().get("ssl.ca.location"),
+            resolved(parse(&minimal()).unwrap(), &store)
+                .client_config(&store)
+                .get("ssl.ca.location"),
             Some("/etc/kafka/ca.pem")
         );
     }
@@ -1135,10 +1250,15 @@ mod tests {
     fn statistics_can_be_disabled_and_probe_config_never_emits() {
         let body = format!("{}  statistics_interval: 0s\n", minimal());
         let cfg = parse(&body).unwrap();
-        assert_eq!(cfg.client_config().get("statistics.interval.ms"), None);
+        assert_eq!(
+            cfg.client_config(&store()).get("statistics.interval.ms"),
+            None
+        );
         let enabled = parse(&minimal()).unwrap();
         assert_eq!(
-            enabled.probe_client_config().get("statistics.interval.ms"),
+            enabled
+                .probe_client_config(&store())
+                .get("statistics.interval.ms"),
             None,
             "probe producers never emit statistics"
         );
@@ -1148,7 +1268,10 @@ mod tests {
     fn compression_field_maps_and_conflicts_with_passthrough() {
         let body = format!("{}  compression: lz4\n", minimal());
         let cfg = parse(&body).unwrap();
-        assert_eq!(cfg.client_config().get("compression.codec"), Some("lz4"));
+        assert_eq!(
+            cfg.client_config(&store()).get("compression.codec"),
+            Some("lz4")
+        );
 
         for key in [
             "compression.codec",
@@ -1268,7 +1391,7 @@ mod tests {
         for codec in ["none", "gzip", "snappy", "lz4", "zstd"] {
             let cfg = parse(&format!("{}  compression: {codec}\n", minimal())).unwrap();
             let producer: rdkafka::producer::BaseProducer = cfg
-                .client_config()
+                .client_config(&store())
                 .build()
                 .unwrap_or_else(|e| panic!("{codec}: {e}"));
             drop(producer);
@@ -1320,7 +1443,7 @@ mod tests {
     #[test]
     fn each_shard_gets_one_endpoint() {
         let body = format!("{}  shards: 3\n", minimal());
-        let sink = KafkaSink::new(parse(&body).unwrap()).unwrap();
+        let sink = KafkaSink::new(parse(&body).unwrap(), store()).unwrap();
         assert_eq!(sink.endpoints.len(), 3, "one worker per shard");
         assert!(
             sink.endpoints.iter().all(|shard| shard.len() == 1),
@@ -1330,7 +1453,7 @@ mod tests {
 
     #[test]
     fn bundle_exposes_kafka_component_type_and_labels() {
-        let sink = KafkaSink::new(parse(&minimal()).unwrap()).unwrap();
+        let sink = KafkaSink::new(parse(&minimal()).unwrap(), store()).unwrap();
         let parts = sink.into_parts();
         assert_eq!(parts.component_type, "kafka");
         assert_eq!(
@@ -1347,7 +1470,7 @@ mod tests {
     #[test]
     fn idempotence_incompatible_passthrough_fails_at_build() {
         let body = format!("{}  rdkafka:\n    max.in.flight: \"10\"\n", minimal());
-        let err = KafkaSink::new(parse(&body).unwrap()).unwrap_err();
+        let err = KafkaSink::new(parse(&body).unwrap(), store()).unwrap_err();
         let msg = err.to_string();
         assert!(
             msg.contains("producer creation failed"),
@@ -1360,7 +1483,7 @@ mod tests {
     #[test]
     fn rejected_passthrough_value_is_not_printed() {
         let body = format!("{}  rdkafka:\n    compression.type: hunter2\n", minimal());
-        let err = KafkaSink::new(parse(&body).unwrap())
+        let err = KafkaSink::new(parse(&body).unwrap(), store())
             .unwrap_err()
             .to_string();
         assert!(!err.contains("hunter2"), "{err}");
@@ -1379,12 +1502,8 @@ mod tests {
 
     #[test]
     fn empty_required_fields_error_clearly() {
-        for body in [
-            "  brokers: \"\"\n  topic: t\n",
-            "  brokers: b\n  topic: \"\"\n",
-        ] {
-            assert!(parse(body).is_err());
-        }
+        assert!(parse("  topic: \"\"\n").is_err());
+        assert!(KafkaSink::new(KafkaSinkConfig::new("t"), KafkaStoreConfig::new("")).is_err());
     }
 
     /// Pins that a non-zero `statistics_interval` under 1ms or above 24h is
@@ -1431,7 +1550,7 @@ mod tests {
             let cfg = parse(&format!("{}  statistics_interval: {interval}\n", minimal()))
                 .unwrap_or_else(|err| panic!("{interval}: {err}"));
             assert_eq!(
-                cfg.client_config().get("statistics.interval.ms"),
+                cfg.client_config(&store()).get("statistics.interval.ms"),
                 written,
                 "{interval}"
             );
@@ -1443,12 +1562,174 @@ mod tests {
     /// Regression for #1528.
     #[test]
     fn new_refuses_a_sub_millisecond_statistics_interval() {
-        let mut cfg = KafkaSinkConfig::new("localhost:9092", "orders-out");
+        let mut cfg = KafkaSinkConfig::new("orders-out");
         cfg.statistics_interval = Duration::from_micros(500);
-        let msg = refusal(KafkaSink::new(cfg).map(drop));
+        let msg = refusal(KafkaSink::new(cfg, store()).map(drop));
         assert!(
             msg.starts_with("sink.kafka.statistics_interval: must be"),
             "{msg}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod store_tests {
+    use super::*;
+    use spate_core::config::PipelineConfig;
+
+    /// The `eu` sink of a config whose `cluster` store holds `store` and
+    /// whose sink holds `sink`, both as flow mappings.
+    fn load(store: &str, sink: &str) -> Result<KafkaSink, ConfigError> {
+        let yaml = format!(
+            "pipeline: {{ name: demo }}\nsource: {{ memory: {{}} }}\n\
+             stores: {{ cluster: {{ kafka: {store} }} }}\n\
+             sinks: {{ eu: {{ store: cluster, kafka: {sink} }} }}\n"
+        );
+        let cfg = PipelineConfig::from_str(&yaml)?;
+        KafkaSink::from_component_config(cfg.sink_config("eu")?)
+    }
+
+    fn refusal<T>(result: Result<T, ConfigError>) -> String {
+        match result {
+            Ok(_) => panic!("must be refused"),
+            Err(e) => e.to_string(),
+        }
+    }
+
+    /// The sink's config resolved over a store built from `store`.
+    fn resolved(store: KafkaStoreConfig, sink: KafkaSinkConfig) -> KafkaSinkConfig {
+        sink.resolve(
+            &store,
+            &SectionPath::unplaced(crate::client::COMPONENT_TYPE),
+            &SectionPath::sink(COMPONENT_TYPE),
+        )
+        .expect("resolves")
+    }
+
+    /// Each connection property in the sink's own `rdkafka` is refused at
+    /// its key, in every build.
+    #[test]
+    fn each_connection_property_in_the_sink_map_is_refused() {
+        for key in [
+            "security.protocol",
+            "ssl.certificate.location",
+            "sasl.mechanism",
+            "enable.ssl.certificate.verification",
+            "enable.sasl.oauthbearer.unsecure.jwt",
+            "https.ca.pem",
+            "enable_sasl_queue",
+            "topic.sasl.username",
+        ] {
+            let mut cfg = KafkaSinkConfig::new("t");
+            cfg.rdkafka.insert(key.into(), "x".into());
+            assert_eq!(
+                refusal(cfg.validate()),
+                format!(
+                    "sink.kafka.rdkafka.\"{key}\": is a connection property, which a Kafka \
+                     component \
+                     reads only from its store's `rdkafka`"
+                ),
+                "{key}"
+            );
+        }
+    }
+
+    /// A property set in the store's map and the sink's is refused at the
+    /// sink's key, naming the store's.
+    #[test]
+    fn a_property_in_both_maps_is_refused() {
+        assert_eq!(
+            refusal(load(
+                "{ brokers: b:9092, rdkafka: { queue.buffering.max.ms: \"5\" } }",
+                "{ topic: t, rdkafka: { linger.ms: \"5\" } }"
+            )),
+            "sinks.eu.kafka.rdkafka.\"linger.ms\": sets the same property as \
+             `stores.cluster.kafka.rdkafka.\"queue.buffering.max.ms\"`; set it in one place"
+        );
+    }
+
+    /// A property the producers own is refused in the store's map when a
+    /// sink reads it, and a consumer's owned property loads there.
+    #[test]
+    fn the_sink_refuses_its_own_properties_in_the_store_and_no_others() {
+        let err = refusal(load(
+            "{ brokers: b:9092, rdkafka: { acks: \"1\" } }",
+            "{ topic: t }",
+        ));
+        assert!(
+            err.starts_with(
+                "stores.cluster.kafka: rdkafka.\"acks\" cannot be overridden: forced to `all`"
+            ),
+            "{err}"
+        );
+        load(
+            "{ brokers: b:9092, rdkafka: { group.id: other } }",
+            "{ topic: t }",
+        )
+        .expect("a consumer property in the store loads under a sink");
+    }
+
+    /// The typed `compression` refuses a `compression.codec` in the store.
+    #[test]
+    fn compression_refuses_a_codec_in_the_store() {
+        assert_eq!(
+            refusal(load(
+                "{ brokers: b:9092, rdkafka: { compression.codec: zstd } }",
+                "{ topic: t, compression: lz4 }"
+            )),
+            "stores.cluster.kafka.rdkafka.\"compression.codec\": conflicts with the typed \
+             `compression` field; set one, not both"
+        );
+    }
+
+    /// The store's `reconnect.backoff.max.ms` sets the rejection window.
+    #[test]
+    fn the_store_sets_the_rejection_window() {
+        let mut store = KafkaStoreConfig::new("b:9092");
+        store
+            .rdkafka
+            .insert("reconnect.backoff.max.ms".into(), "1000".into());
+        let cfg = resolved(store, KafkaSinkConfig::new("t"));
+        assert_eq!(
+            cfg.rejection_window(),
+            cfg.delivery_timeout
+                + DELIVERY_GRACE
+                + REPEATED_ERROR_INTERVAL
+                + Duration::from_secs(1)
+        );
+    }
+
+    /// `brokers` in the sink's body is serde's unknown field, read before
+    /// the store.
+    #[test]
+    fn brokers_in_the_sink_body_is_an_unknown_field() {
+        let err = refusal(load("{ brokers: b:9092 }", "{ brokers: b:9092, topic: t }"));
+        assert!(
+            err.starts_with("sinks.eu.kafka.brokers: unknown field `brokers`"),
+            "{err}"
+        );
+    }
+
+    /// A sink section that names no store is refused at its `store` key.
+    #[test]
+    fn a_sink_reads_only_a_named_store() {
+        let yaml = "pipeline: { name: demo }\nsource: { memory: {} }\n\
+                    sinks: { eu: { kafka: { topic: t } } }\n";
+        let cfg = PipelineConfig::from_str(yaml).expect("loads");
+        let err = refusal(KafkaSink::from_component_config(
+            cfg.sink_config("eu").unwrap(),
+        ));
+        assert!(err.starts_with("sinks.eu.store: names no store"), "{err}");
+    }
+
+    /// The sink config's loader refuses a section that names another
+    /// component.
+    #[test]
+    fn the_sink_config_refuses_a_section_for_another_component() {
+        let other = spate_test::component_config("csv", "  topic: t\n");
+        assert_eq!(
+            refusal(KafkaSinkConfig::from_component_config(&other)),
+            "csv: names `csv`, but the component reading it takes `kafka`; name it `kafka:`"
         );
     }
 }

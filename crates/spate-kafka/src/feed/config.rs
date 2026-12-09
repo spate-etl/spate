@@ -1,6 +1,8 @@
 //! The Kafka feed's config, decoded from a `feed:` section or built in code,
-//! and the holder that carries its CA bundle to every client.
+//! and the holder that carries it, its store and the store's CA bundle to
+//! every client.
 
+use crate::KafkaStoreConfig;
 use crate::client::{Base, COMPONENT_TYPE, Keys, Role, check_message_timeout};
 use serde::Deserialize;
 use spate_core::config::{ConfigError, FeedSection, SectionPath, redact};
@@ -50,9 +52,9 @@ impl FeedRole {
 }
 
 /// A feed client, and the properties it owns beyond the base in
-/// [`crate::client`]. One passthrough map feeds every client, so the
-/// passthrough refuses the union of what any of them owns, each with the
-/// reason given here.
+/// [`crate::client`]. One passthrough, the store's `rdkafka` merged with the
+/// feed's, feeds every client, so the feed's map refuses the union of what
+/// any of them owns, each with the reason given here.
 pub(crate) struct Client<'a> {
     pub(crate) config: &'a KafkaFeedConfig,
     pub(crate) role: FeedRole,
@@ -223,7 +225,6 @@ fn default_statistics_interval() -> Duration {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Body {
-    brokers: String,
     group_id: String,
     topic: String,
     retry_topic: String,
@@ -235,17 +236,12 @@ struct Body {
     statistics_interval: Duration,
     #[serde(default)]
     rdkafka: BTreeMap<String, String>,
-    #[serde(default)]
-    tls: TlsSection,
-    /// Read only to refuse it with a pointer to the section key.
-    #[serde(default)]
-    attempt_cap: Option<serde::de::IgnoredAny>,
 }
 
 /// The keys under `feed: { kafka: … }`, with the section's `attempt_cap`:
 /// the configuration [`KafkaFeed::connect`](crate::feed::KafkaFeed::connect)
 /// and [`KafkaFeedPublisher::connect`](crate::feed::KafkaFeedPublisher::connect)
-/// build from.
+/// build from, beside the [`KafkaStoreConfig`] that holds the connection.
 ///
 /// Build one in code with [`new`](Self::new), or from a pipeline's `feed:`
 /// section with [`from_section`](Self::from_section).
@@ -255,7 +251,6 @@ struct Body {
 /// use std::time::Duration;
 ///
 /// let mut config = KafkaFeedConfig::new(
-///     "localhost:9092",
 ///     "workers",
 ///     "units",
 ///     "units-retry",
@@ -269,8 +264,6 @@ struct Body {
 #[derive(Clone, PartialEq)]
 #[non_exhaustive]
 pub struct KafkaFeedConfig {
-    /// Comma-separated bootstrap servers.
-    pub brokers: String,
     /// The consumer group every worker of the feed joins.
     pub group_id: String,
     /// The work topic: where a publish writes a unit.
@@ -294,11 +287,11 @@ pub struct KafkaFeedConfig {
     /// librdkafka's statistics interval. Zero disables statistics. Defaults
     /// to 5 s.
     pub statistics_interval: Duration,
-    /// Raw librdkafka properties for every feed client.
+    /// Raw librdkafka properties for every feed client, applied after the
+    /// store's `rdkafka`. Connection properties (`security.protocol`,
+    /// `ssl.*`, `sasl.*`, `enable.ssl.*`, `enable.sasl.*`, `https.ca.*`) go in
+    /// the store, and a property the store's `rdkafka` also sets is refused.
     pub rdkafka: BTreeMap<String, String>,
-    /// The roots every feed client verifies brokers against: the system
-    /// roots, and the certificates in `root_ca` beside them.
-    pub tls: TlsSection,
     /// The attempt at which a unit moves to the dead-letter topic: a unit
     /// failed on this attempt or later, or a unit whose recorded attempts
     /// have reached it, unread. [`from_section`](Self::from_section) reads it
@@ -312,7 +305,6 @@ pub struct KafkaFeedConfig {
 impl std::fmt::Debug for KafkaFeedConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let KafkaFeedConfig {
-            brokers,
             group_id,
             topic,
             retry_topic,
@@ -321,11 +313,9 @@ impl std::fmt::Debug for KafkaFeedConfig {
             delivery_timeout,
             statistics_interval,
             rdkafka,
-            tls,
             attempt_cap,
         } = self;
         f.debug_struct("KafkaFeedConfig")
-            .field("brokers", brokers)
             .field("group_id", group_id)
             .field("topic", topic)
             .field("retry_topic", retry_topic)
@@ -334,20 +324,19 @@ impl std::fmt::Debug for KafkaFeedConfig {
             .field("delivery_timeout", delivery_timeout)
             .field("statistics_interval", statistics_interval)
             .field("rdkafka", &redact::map(rdkafka.keys()))
-            .field("tls", tls)
             .field("attempt_cap", attempt_cap)
             .finish()
     }
 }
 
 impl KafkaFeedConfig {
-    /// A config for the feed over `brokers` whose workers join `group_id`,
-    /// with its four topics in the order the YAML lists them: the work topic,
-    /// then the retry, dead-letter and attempt topics. Every other field
-    /// starts at its YAML default.
+    /// A config for the feed whose workers join `group_id`, with its four
+    /// topics in the order the YAML lists them: the work topic, then the
+    /// retry, dead-letter and attempt topics. Every other field starts at its
+    /// YAML default. The brokers come from the [`KafkaStoreConfig`] the feed
+    /// connects through.
     #[must_use]
     pub fn new(
-        brokers: impl Into<String>,
         group_id: impl Into<String>,
         topic: impl Into<String>,
         retry_topic: impl Into<String>,
@@ -355,7 +344,6 @@ impl KafkaFeedConfig {
         attempt_topic: impl Into<String>,
     ) -> KafkaFeedConfig {
         KafkaFeedConfig {
-            brokers: brokers.into(),
             group_id: group_id.into(),
             topic: topic.into(),
             retry_topic: retry_topic.into(),
@@ -364,7 +352,6 @@ impl KafkaFeedConfig {
             delivery_timeout: default_delivery_timeout(),
             statistics_interval: default_statistics_interval(),
             rdkafka: BTreeMap::new(),
-            tls: TlsSection::default(),
             attempt_cap: spate_core::feed::DEFAULT_ATTEMPT_CAP,
         }
     }
@@ -378,16 +365,11 @@ impl KafkaFeedConfig {
     /// [`ConfigError::Component`] at `feed.<backend>` for a section that names
     /// another backend. [`ConfigError::Component`], starting at `feed.kafka`, for a
     /// body that does not decode, such as one missing a required key, holding
-    /// an unknown key or a value of the wrong type, for an `attempt_cap` under
-    /// `kafka:`, and for a body [`validate`](Self::validate) refuses.
+    /// an unknown key or a value of the wrong type, and for a body
+    /// [`validate`](Self::validate) refuses.
     pub fn from_section(section: &FeedSection) -> Result<KafkaFeedConfig, ConfigError> {
         let body: Body = section.backend_body(COMPONENT_TYPE)?;
-        if body.attempt_cap.is_some() {
-            return Err(SectionPath::feed(COMPONENT_TYPE)
-                .invalid("attempt_cap", "is a key of `feed:` itself, beside `kafka:`"));
-        }
         let config = KafkaFeedConfig {
-            brokers: body.brokers,
             group_id: body.group_id,
             topic: body.topic,
             retry_topic: body.retry_topic,
@@ -396,7 +378,6 @@ impl KafkaFeedConfig {
             delivery_timeout: body.delivery_timeout,
             statistics_interval: body.statistics_interval,
             rdkafka: body.rdkafka,
-            tls: body.tls,
             attempt_cap: section.attempt_cap_or_default(),
         };
         config.validate()?;
@@ -409,17 +390,17 @@ impl KafkaFeedConfig {
     /// # Errors
     ///
     /// [`ConfigError::Component`], starting at `feed.kafka`, for an empty
-    /// broker list, group or topic name, a `retry_topic` equal to `topic`, a
+    /// group or topic name, a `retry_topic` equal to `topic`, a
     /// `dead_letter_topic` equal to either, an `attempt_topic` equal to any of
     /// the three, a `delivery_timeout` librdkafka refuses as
     /// `message.timeout.ms`, a `statistics_interval` it refuses, an `rdkafka`
-    /// property the feed owns or forbids, a security setting that a build
-    /// without the `tls` feature cannot honor, and a `tls.root_ca` without
-    /// `rdkafka."security.protocol"` set to `ssl` or `sasl_ssl`.
+    /// property the feed owns or forbids, a connection property in `rdkafka`,
+    /// and a `builtin.features` that a build without the `tls` feature cannot
+    /// honor. The rules that read the store's `rdkafka` too run when the feed
+    /// connects.
     pub fn validate(&self) -> Result<(), ConfigError> {
         let at = SectionPath::feed(COMPONENT_TYPE);
         for (key, value) in [
-            ("brokers", &self.brokers),
             ("group_id", &self.group_id),
             ("topic", &self.topic),
             ("retry_topic", &self.retry_topic),
@@ -457,32 +438,45 @@ impl KafkaFeedConfig {
         if let Err(why) = check_message_timeout(self.delivery_timeout) {
             return Err(at.invalid("delivery_timeout", why));
         }
-        if let Err(why) = self.base(false).check_statistics_interval() {
+        if let Err(why) = self
+            .base_over(&self.rdkafka, false)
+            .check_statistics_interval()
+        {
             return Err(at.invalid("statistics_interval", why));
         }
-        let clients = FeedRole::ALL.map(|role| Client { config: self, role });
-        let roles: Vec<&dyn Role> = clients.iter().map(|c| c as &dyn Role).collect();
-        if let Err(refusal) = self.base(false).denied(&roles) {
-            return Err(at.error(refusal.to_string()));
-        }
-        crate::security::check_tls_feature(&self.rdkafka, &self.tls, &at)
+        crate::security::refuse_connection_keys(&self.rdkafka, &at)?;
+        crate::security::check_tls_feature(&self.rdkafka, &TlsSection::default(), &at)?;
+        self.check_passthrough(&self.rdkafka, &at, false, &FeedRole::ALL)
     }
 
-    /// What the feed's clients share with every Kafka client, without the
-    /// bundle `tls.root_ca` builds: for the checks [`validate`](Self::validate)
-    /// runs. A client takes [`Trusted::base`].
-    ///
-    /// Takes the OpenSSL env check as an argument: on Linux, cargo exports
-    /// `SSL_CERT_FILE` and `SSL_CERT_DIR` to every process it runs, so a test
-    /// reading them always sees them set.
-    fn base(&self, openssl_env: bool) -> Base<'_> {
+    /// The rule that reads one passthrough map: `map`, at `map_at`, refuses
+    /// a property any of `roles` owns. `map_at` is `feed.kafka` for this
+    /// config's own map or the store's position for the store's, and
+    /// `root_ca` is whether the store sets `tls.root_ca`.
+    fn check_passthrough(
+        &self,
+        map: &BTreeMap<String, String>,
+        map_at: &SectionPath,
+        root_ca: bool,
+        roles: &[FeedRole],
+    ) -> Result<(), ConfigError> {
+        let clients: Vec<Client<'_>> = roles.iter().map(|role| self.client(*role)).collect();
+        let roles: Vec<&dyn Role> = clients.iter().map(|c| c as &dyn Role).collect();
+        self.base_over(map, root_ca)
+            .denied(&roles)
+            .map_err(|refusal| map_at.error(refusal.to_string()))
+    }
+
+    /// The base over one passthrough map, with no brokers and no bundle, for
+    /// the checks. A client takes [`Trusted::base`].
+    fn base_over<'a>(&'a self, rdkafka: &'a BTreeMap<String, String>, root_ca: bool) -> Base<'a> {
         Base {
             section: "feed.kafka",
-            brokers: &self.brokers,
-            rdkafka: &self.rdkafka,
+            brokers: "",
+            rdkafka,
             statistics_interval: self.statistics_interval,
-            openssl_env,
-            root_ca: self.tls.root_ca.is_some(),
+            openssl_env: false,
+            root_ca,
             ca_pem: None,
         }
     }
@@ -493,59 +487,116 @@ impl KafkaFeedConfig {
     }
 }
 
-/// A [`KafkaFeedConfig`] with the bundle its `tls.root_ca` builds, read once
-/// for every client the feed or the publisher creates. Its
-/// [`base`](Self::base) is the one way to a feed client's [`Base`], so no
-/// client is created without the bundle.
+/// A [`KafkaFeedConfig`] with its `rdkafka` merged over its store's, the
+/// store, and the bundle the store's `tls.root_ca` builds, read once for
+/// every client the feed or the publisher creates. Its [`base`](Self::base)
+/// is the one way to a feed client's [`Base`], so no client is created
+/// without the bundle.
 pub(crate) struct Trusted {
     config: KafkaFeedConfig,
+    store: KafkaStoreConfig,
+    store_at: SectionPath,
     ca_pem: Option<String>,
 }
 
 impl Trusted {
-    /// `config` with the bundle its `tls.root_ca` builds.
+    /// `config`, already validated, over `store`, already validated at
+    /// `store_at`, for clients in `roles`, with the bundle the store's
+    /// `tls.root_ca` builds.
     ///
     /// # Errors
     ///
     /// [`ConnectErrorKind::Config`](spate_core::error::ConnectErrorKind::Config)
-    /// at `feed.kafka.tls.root_ca` when `root_ca` cannot be read or holds no
-    /// certificate.
-    pub(crate) fn new(config: KafkaFeedConfig) -> Result<Trusted, ConnectError> {
-        Self::with_bundle(config, crate::security::ca_bundle)
+    /// for a property of the store's `rdkafka` that any of `roles` owns, a
+    /// property both maps set, and a `root_ca` that cannot be read or holds
+    /// no certificate.
+    pub(crate) fn new(
+        config: KafkaFeedConfig,
+        store: KafkaStoreConfig,
+        store_at: SectionPath,
+        roles: &[FeedRole],
+    ) -> Result<Trusted, ConnectError> {
+        Self::with_bundle(config, store, store_at, roles, crate::security::ca_bundle)
     }
 
-    /// `config` with the bundle `bundle` builds from its `tls`.
+    /// [`new`](Self::new), with the bundle `bundle` builds from the store's
+    /// `tls`.
     fn with_bundle(
-        config: KafkaFeedConfig,
+        mut config: KafkaFeedConfig,
+        store: KafkaStoreConfig,
+        store_at: SectionPath,
+        roles: &[FeedRole],
         bundle: impl FnOnce(&TlsSection) -> Result<Option<String>, String>,
     ) -> Result<Trusted, ConnectError> {
-        let ca_pem = bundle(&config.tls)
-            .map_err(|why| SectionPath::feed(COMPONENT_TYPE).invalid("tls.root_ca", why))?;
-        Ok(Trusted { config, ca_pem })
+        config.check_passthrough(
+            &store.rdkafka,
+            &store_at,
+            store.tls.root_ca.is_some(),
+            roles,
+        )?;
+        config.rdkafka = crate::client::merge_passthrough(
+            &store.rdkafka,
+            &store_at,
+            &config.rdkafka,
+            &SectionPath::feed(COMPONENT_TYPE),
+        )?;
+        let ca_pem = bundle(&store.tls).map_err(|why| store_at.invalid("tls.root_ca", why))?;
+        Ok(Trusted {
+            config,
+            store,
+            store_at,
+            ca_pem,
+        })
+    }
+
+    /// The store the clients connect through.
+    pub(crate) fn store(&self) -> &KafkaStoreConfig {
+        &self.store
+    }
+
+    /// The store's position, such as `stores.cluster.kafka`.
+    pub(crate) fn store_at(&self) -> &SectionPath {
+        &self.store_at
     }
 
     /// What the feed's clients share with every Kafka client, the bundle
     /// included.
+    ///
+    /// Takes the OpenSSL env check as an argument: on Linux, cargo exports
+    /// `SSL_CERT_FILE` and `SSL_CERT_DIR` to every process it runs, so a test
+    /// reading them always sees them set.
     pub(crate) fn base(&self, openssl_env: bool) -> Base<'_> {
-        self.config
-            .base(openssl_env)
-            .trusting(self.ca_pem.as_deref())
+        Base {
+            brokers: &self.store.brokers,
+            openssl_env,
+            ..self
+                .config
+                .base_over(&self.config.rdkafka, self.store.tls.root_ca.is_some())
+        }
+        .trusting(self.ca_pem.as_deref())
     }
 
-    /// The config decoded from `section`, with no bundle, for a test that
+    /// The config decoded from `section`, over a store for `brokers`, with
+    /// no bundle, for a test that creates feed clients.
+    #[cfg(test)]
+    pub(crate) fn from_section(
+        section: &FeedSection,
+        brokers: &str,
+    ) -> Result<Trusted, ConfigError> {
+        Ok(Self::without_bundle(
+            KafkaFeedConfig::from_section(section)?,
+            KafkaStoreConfig::new(brokers),
+        ))
+    }
+
+    /// `config` over `store`, with no bundle and no merge, for a test that
     /// creates feed clients.
     #[cfg(test)]
-    pub(crate) fn from_section(section: &FeedSection) -> Result<Trusted, ConfigError> {
-        Ok(Self::without_bundle(KafkaFeedConfig::from_section(
-            section,
-        )?))
-    }
-
-    /// `config` with no bundle, for a test that creates feed clients.
-    #[cfg(test)]
-    pub(crate) fn without_bundle(config: KafkaFeedConfig) -> Trusted {
+    pub(crate) fn without_bundle(config: KafkaFeedConfig, store: KafkaStoreConfig) -> Trusted {
         Trusted {
             config,
+            store,
+            store_at: SectionPath::unplaced(crate::client::COMPONENT_TYPE),
             ca_pem: None,
         }
     }
@@ -579,29 +630,40 @@ mod tests {
     use super::*;
     use spate_core::error::ConnectErrorKind;
 
-    const MINIMAL: &str = "kafka:\n  brokers: localhost:9092\n  group_id: workers\n  \
-                           topic: units\n  retry_topic: units-retry\n  \
-                           dead_letter_topic: units-dead\n  \
+    const MINIMAL: &str = "kafka:\n  group_id: workers\n  topic: units\n  \
+                           retry_topic: units-retry\n  dead_letter_topic: units-dead\n  \
                            attempt_topic: units-attempts\n";
 
     /// The bundle a feed resolves reaches every role's client as
     /// `ssl.ca.pem`, and a bundle that cannot be built is a config error at
-    /// `feed.kafka.tls.root_ca`.
+    /// the store's `tls.root_ca`.
     #[test]
     fn every_feed_role_takes_the_resolved_bundle() {
         const BUNDLE: &str = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
-        let mut config = KafkaFeedConfig::from_section(&section(MINIMAL)).unwrap();
-        config.tls.root_ca = Some("/etc/spate/private-ca.pem".into());
-        let Err(refused) = Trusted::with_bundle(config.clone(), |_| Err("unreadable".to_owned()))
-        else {
+        let config = KafkaFeedConfig::from_section(&section(MINIMAL)).unwrap();
+        let mut store = KafkaStoreConfig::new("localhost:9092");
+        store.tls.root_ca = Some("/etc/spate/private-ca.pem".into());
+        let Err(refused) = Trusted::with_bundle(
+            config.clone(),
+            store.clone(),
+            SectionPath::unplaced(crate::client::COMPONENT_TYPE),
+            &FeedRole::ALL,
+            |_| Err("unreadable".to_owned()),
+        ) else {
             panic!("an unreadable bundle is refused");
         };
         assert_eq!(refused.kind(), ConnectErrorKind::Config, "{refused}");
-        assert_eq!(refused.to_string(), "feed.kafka.tls.root_ca: unreadable");
-        let Ok(config) = Trusted::with_bundle(config, |tls| {
-            assert_eq!(tls.root_ca, Some("/etc/spate/private-ca.pem".into()));
-            Ok(Some(BUNDLE.to_owned()))
-        }) else {
+        assert_eq!(refused.to_string(), "kafka.tls.root_ca: unreadable");
+        let Ok(config) = Trusted::with_bundle(
+            config,
+            store,
+            SectionPath::unplaced(crate::client::COMPONENT_TYPE),
+            &FeedRole::ALL,
+            |tls| {
+                assert_eq!(tls.root_ca, Some("/etc/spate/private-ca.pem".into()));
+                Ok(Some(BUNDLE.to_owned()))
+            },
+        ) else {
             panic!("a readable bundle is accepted");
         };
         for role in FeedRole::ALL {
@@ -624,7 +686,10 @@ mod tests {
     /// The config `yaml` decodes to, with no bundle, to read its clients'
     /// settings.
     fn trusted(yaml: &str) -> Trusted {
-        Trusted::without_bundle(parse(yaml).unwrap())
+        Trusted::without_bundle(
+            parse(yaml).unwrap(),
+            KafkaStoreConfig::new("localhost:9092"),
+        )
     }
 
     fn with_rdkafka(key: &str, value: &str) -> Result<KafkaFeedConfig, ConfigError> {
@@ -637,7 +702,6 @@ mod tests {
     #[test]
     fn the_body_is_read_with_its_defaults() {
         let config = parse(MINIMAL).unwrap();
-        assert_eq!(config.brokers, "localhost:9092");
         assert_eq!(config.group_id, "workers");
         assert_eq!(config.topic, "units");
         assert_eq!(config.retry_topic, "units-retry");
@@ -749,7 +813,6 @@ mod tests {
     #[test]
     fn new_matches_a_section_holding_only_the_required_keys() {
         let mut built = KafkaFeedConfig::new(
-            "localhost:9092",
             "workers",
             "units",
             "units-retry",
@@ -761,8 +824,8 @@ mod tests {
         assert_eq!(built, parse(&format!("attempt_cap: 3\n{MINIMAL}")).unwrap());
     }
 
-    /// Pins that the attempt cap is read from the section, and refused in
-    /// the `kafka:` body.
+    /// Pins that the attempt cap is read from the section, and is an
+    /// unknown field in the `kafka:` body.
     #[test]
     fn the_attempt_cap_is_a_section_key() {
         let config = parse(&format!("attempt_cap: 3\n{MINIMAL}")).unwrap();
@@ -773,7 +836,9 @@ mod tests {
             .to_string();
         assert_eq!(
             err,
-            "feed.kafka.attempt_cap: is a key of `feed:` itself, beside `kafka:`"
+            "feed.kafka.attempt_cap: unknown field `attempt_cap`, expected one of `group_id`, \
+             `topic`, `retry_topic`, `dead_letter_topic`, `attempt_topic`, `delivery_timeout`, \
+             `statistics_interval`, `rdkafka`"
         );
     }
 
@@ -1018,16 +1083,11 @@ mod tests {
     /// Pins that `Debug` shows every `rdkafka` key and none of the values.
     #[test]
     fn debug_never_prints_rdkafka_values() {
-        let config = with_rdkafka("sasl.password", "hunter2");
-        // A build without `tls` refuses the key; the redaction is checked on
-        // a config built by hand there.
-        let config = config.unwrap_or_else(|_| {
-            let mut config = parse(MINIMAL).unwrap();
-            config
-                .rdkafka
-                .insert("sasl.password".to_owned(), "hunter2".to_owned());
-            config
-        });
+        // Built by hand: validation refuses a connection property here.
+        let mut config = parse(MINIMAL).unwrap();
+        config
+            .rdkafka
+            .insert("sasl.password".to_owned(), "hunter2".to_owned());
         let printed = format!("{config:?}");
         assert!(!printed.contains("hunter2"), "{printed}");
         assert!(
@@ -1036,11 +1096,22 @@ mod tests {
         );
     }
 
-    /// Pins that a TLS or SASL passthrough is refused only in a build
+    /// Pins that a connection property is refused in every build, and that
+    /// an OpenSSL `builtin.features` request is refused only in a build
     /// without the `tls` feature, scoped to `feed.kafka`.
     #[test]
     fn a_security_passthrough_follows_the_build() {
-        let got = with_rdkafka("security.protocol", "ssl");
+        for key in ["security.protocol", "topic.sasl.mechanism"] {
+            let err = with_rdkafka(key, "ssl").unwrap_err().to_string();
+            assert_eq!(
+                err,
+                format!(
+                    "feed.kafka.rdkafka.\"{key}\": is a connection property, which a Kafka \
+                     component reads only from its store's `rdkafka`"
+                )
+            );
+        }
+        let got = with_rdkafka("builtin.features", "ssl");
         if cfg!(feature = "tls") {
             got.unwrap();
         } else {

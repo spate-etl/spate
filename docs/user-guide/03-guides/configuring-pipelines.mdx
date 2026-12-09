@@ -38,9 +38,14 @@ admin:
 metrics:
   exporter: prometheus
 
+stores:
+  cluster:
+    kafka:
+      brokers: ${KAFKA_BROKERS:-localhost:9092}
+
 source:
+  store: cluster
   kafka:
-    brokers: ${KAFKA_BROKERS:-localhost:9092}
     topic: ${KAFKA_TOPIC:-orders}
     group_id: ${KAFKA_GROUP:-orders-etl}
 
@@ -125,9 +130,9 @@ key, and the framework's sink keys sit beside it (below):
 
 ```yaml
 source:
+  store: cluster         # names a `stores:` entry (below)
   kafka:                 # type tag — selects the component
-    brokers: localhost:9092   # body — KafkaSourceConfig's schema, not the framework's
-    topic: orders
+    topic: orders        # body — KafkaSourceConfig's schema, not the framework's
     group_id: orders-etl
 ```
 
@@ -162,7 +167,9 @@ sink:
 ```
 
 A connector that takes a store says so on its page, with the kind it reads,
-as the [S3 source](../04-connectors/sources/s3/README.mdx#the-s3-store) does.
+as the [S3 source](../04-connectors/sources/s3/README.mdx#the-s3-store) and
+the [Kafka source](../04-connectors/sources/kafka/README.mdx#the-kafka-store)
+do.
 It reads the store with `ComponentConfig::store_of`, which refuses a store of
 another kind. Several sections may name one store.
 Code that reads a store from a place the framework does not read, such as a

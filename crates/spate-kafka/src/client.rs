@@ -2,9 +2,9 @@
 //! librdkafka configuration, the passthrough denylist derived from it, and
 //! the context every client runs under.
 //!
-//! A client's configuration is built in one order: the `rdkafka:`
-//! passthrough, then the defaults it may replace, then the properties the
-//! framework owns. An owned property wins over the same key string. Its
+//! A client's configuration is built in one order: the defaults the
+//! passthrough may replace, then the passthrough (the store's `rdkafka:`
+//! merged with the component's), then the properties the framework owns. An owned property wins over the same key string. Its
 //! aliases and `topic.`-prefixed twins are refused at load instead, because
 //! `ClientConfig` applies its keys in hash order and either spelling could
 //! land last.
@@ -27,7 +27,9 @@ use rdkafka::types::RDKafkaRespErr;
 use rdkafka::util::IntoOpaque;
 use rdkafka::{ClientConfig, Offset, TopicPartitionList};
 use spate_core::clock::{Clock as _, SystemClock};
-use spate_core::config::{Denylist, DurationBounds, ReservedKeyError, check_duration, redact};
+use spate_core::config::{
+    ConfigError, Denylist, DurationBounds, ReservedKeyError, SectionPath, check_duration, redact,
+};
 use spate_core::error::{REPLY_TEXT_MAX_CHARS, cut_to};
 use spate_core::hash::FastSet;
 use spate_core::task::spawn_thread;
@@ -105,13 +107,17 @@ const GLOBAL_TOPIC_PROPERTIES: [&str; 6] = [
     "topic.blacklist",
 ];
 
-/// librdkafka's aliases of the properties a role owns, each with the name
-/// librdkafka writes it to.
-const ALIASES: [(&str, &str); 4] = [
+/// librdkafka's aliases that a passthrough can set, outside TLS and SASL,
+/// each with the name librdkafka writes it to.
+const ALIASES: [(&str, &str); 8] = [
     ("bootstrap.servers", "metadata.broker.list"),
     ("acks", "request.required.acks"),
     ("delivery.timeout.ms", "message.timeout.ms"),
     ("compression.type", "compression.codec"),
+    ("linger.ms", "queue.buffering.max.ms"),
+    ("retries", "message.send.max.retries"),
+    ("max.in.flight", "max.in.flight.requests.per.connection"),
+    ("max.partition.fetch.bytes", "fetch.message.max.bytes"),
 ];
 
 /// The longest topic name librdkafka takes. It refuses a longer one with a NULL
@@ -235,6 +241,74 @@ impl Keys<'_> {
     }
 }
 
+/// The first key of `rdkafka` that `keys` owns, under any spelling.
+fn check_owned(
+    keys: &Keys<'_>,
+    rdkafka: &BTreeMap<String, String>,
+) -> Result<(), ReservedKeyError> {
+    Denylist::new(&keys.owned)
+        .normalized_by(|key| Cow::Borrowed(canonical(key)), "librdkafka property")
+        .check("rdkafka", rdkafka.keys())
+}
+
+/// The first key of a store's `rdkafka` that every role owns, under any
+/// spelling. `root_ca` is whether the store sets `tls.root_ca`.
+///
+/// # Errors
+///
+/// The [`ReservedKeyError`] naming that key and why the framework owns it.
+pub(crate) fn store_denied(
+    rdkafka: &BTreeMap<String, String>,
+    root_ca: bool,
+) -> Result<(), ReservedKeyError> {
+    let base = Base {
+        section: COMPONENT_TYPE,
+        brokers: "",
+        rdkafka,
+        statistics_interval: Duration::ZERO,
+        openssl_env: false,
+        root_ca,
+        ca_pem: None,
+    };
+    let mut keys = Keys {
+        config: None,
+        owned: Vec::new(),
+    };
+    base.declare_shared(&mut keys, false);
+    check_owned(&keys, rdkafka)
+}
+
+/// The store's `rdkafka` and a component's, merged into one passthrough.
+///
+/// `store_at` is the store's position and `at` the component's, such as
+/// `stores.orders.kafka` and `source.kafka`.
+///
+/// # Errors
+///
+/// [`ConfigError::Component`] at the component's key when the two maps set
+/// one librdkafka property, under any spelling.
+pub(crate) fn merge_passthrough(
+    store: &BTreeMap<String, String>,
+    store_at: &SectionPath,
+    own: &BTreeMap<String, String>,
+    at: &SectionPath,
+) -> Result<BTreeMap<String, String>, ConfigError> {
+    for key in own.keys() {
+        if let Some(theirs) = store.keys().find(|k| canonical(k) == canonical(key)) {
+            return Err(at.invalid(
+                &format!("rdkafka.\"{key}\""),
+                format!(
+                    "sets the same property as `{store_at}.rdkafka.\"{theirs}\"`; \
+                     set it in one place"
+                ),
+            ));
+        }
+    }
+    let mut merged = store.clone();
+    merged.extend(own.iter().map(|(k, v)| (k.clone(), v.clone())));
+    Ok(merged)
+}
+
 /// librdkafka's `statistics.interval.ms` range, with `0s` for off.
 const STATISTICS_INTERVAL: DurationBounds = DurationBounds::at_least(Duration::from_millis(1))
     .at_most(Duration::from_hours(24))
@@ -243,24 +317,27 @@ const STATISTICS_INTERVAL: DurationBounds = DurationBounds::at_least(Duration::f
 /// The key that selects Kafka in a `source:`, `sink:` or `feed:` section.
 pub(crate) const COMPONENT_TYPE: &str = "kafka";
 
-/// What every client of one connector section shares: its brokers, its
-/// passthrough and its statistics interval.
+/// What every client of one connector section shares: its store's brokers,
+/// its passthrough and its statistics interval.
 pub(crate) struct Base<'a> {
     /// The section's path in the pipeline configuration, such as
     /// `source.kafka`.
     pub(crate) section: &'static str,
+    /// The store's `brokers`.
     pub(crate) brokers: &'a str,
+    /// The passthrough: the store's `rdkafka` merged with the component's,
+    /// or one of the two maps alone where a check reads it.
     pub(crate) rdkafka: &'a BTreeMap<String, String>,
     pub(crate) statistics_interval: Duration,
     /// Whether `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, read once by the
     /// caller. On Linux, cargo exports both to every process it runs, so a
     /// test passes the value instead of reading it.
     pub(crate) openssl_env: bool,
-    /// Whether the section sets `tls.root_ca`, which owns librdkafka's CA
+    /// Whether the store sets `tls.root_ca`, which owns librdkafka's CA
     /// properties.
     pub(crate) root_ca: bool,
-    /// The bundle `tls.root_ca` builds, set as `ssl.ca.pem`. `None` where no
-    /// client is built, as in validation.
+    /// The bundle the store's `tls.root_ca` builds, set as `ssl.ca.pem`.
+    /// `None` where no client is built, as in validation.
     pub(crate) ca_pem: Option<&'a str>,
 }
 
@@ -293,17 +370,24 @@ impl fmt::Debug for Base<'_> {
 }
 
 impl<'a> Base<'a> {
-    /// This base with `ca_pem`, the bundle the section's `tls.root_ca`
-    /// built, for each client it creates.
+    /// This base with `ca_pem`, the bundle the store's `tls.root_ca` built,
+    /// for each client it creates.
     pub(crate) fn trusting(self, ca_pem: Option<&'a str>) -> Self {
         Base { ca_pem, ..self }
     }
 
     fn declare(&self, keys: &mut Keys<'_>, role: &dyn Role) {
+        self.declare_shared(keys, role.statistics());
+        role.declare(keys);
+    }
+
+    /// Declare the properties every role owns. `statistics.interval.ms` is
+    /// owned whether or not `statistics` holds, and set only when it does.
+    fn declare_shared(&self, keys: &mut Keys<'_>, statistics: bool) {
         keys.own(
             "bootstrap.servers",
             self.brokers,
-            "owned by the typed `brokers` field",
+            "owned by the store's typed `brokers` field",
         );
         keys.own(
             "allow.auto.create.topics",
@@ -312,10 +396,10 @@ impl<'a> Base<'a> {
              must fail, and never create the topic with the broker's defaults",
         );
         keys.own_if(
-            role.statistics() && !self.statistics_interval.is_zero(),
+            statistics && !self.statistics_interval.is_zero(),
             "statistics.interval.ms",
             || self.statistics_interval.as_millis().to_string(),
-            "owned by the typed `statistics_interval` field",
+            "owned by the component's typed `statistics_interval` field",
         );
         if self.root_ca {
             keys.own_if(
@@ -332,7 +416,6 @@ impl<'a> Base<'a> {
                 keys.forbid(key, ROOT_CA_CONFLICT);
             }
         }
-        role.declare(keys);
     }
 
     /// The librdkafka configuration of `role`'s client.
@@ -389,9 +472,7 @@ impl<'a> Base<'a> {
         for role in roles {
             self.declare(&mut keys, *role);
         }
-        Denylist::new(&keys.owned)
-            .normalized_by(|key| Cow::Borrowed(canonical(key)), "librdkafka property")
-            .check("rdkafka", self.rdkafka.keys())
+        check_owned(&keys, self.rdkafka)
     }
 
     /// Whether `statistics_interval` is `0s` or in librdkafka's range of 1ms
@@ -1064,13 +1145,13 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::KafkaSourceConfig;
     use crate::config::Consumer;
     use crate::context::SourceHooks;
     use crate::feed::{FeedRole, KafkaFeedConfig, Trusted};
     use crate::security::tests::assert_ca_cases;
     use crate::sink::{KafkaSinkConfig, SinkRole};
     use crate::testutil::raw::raw_config;
+    use crate::{KafkaSourceConfig, KafkaStoreConfig};
     use rdkafka::admin::AdminClient;
     use rdkafka::consumer::BaseConsumer;
     use rdkafka::producer::BaseProducer;
@@ -1280,8 +1361,10 @@ mod tests {
         }
     }
 
-    /// One config per section, each over `rdkafka`, unvalidated.
+    /// One config per section, each over `rdkafka`, unvalidated, and the
+    /// store they share.
     struct Sections {
+        store: KafkaStoreConfig,
         source: KafkaSourceConfig,
         sink: KafkaSinkConfig,
         feed: Trusted,
@@ -1296,12 +1379,13 @@ mod tests {
 
     impl Sections {
         fn over(rdkafka: &BTreeMap<String, String>) -> Sections {
-            let mut source = KafkaSourceConfig::new("localhost:9092", "orders", "spate");
+            let store = KafkaStoreConfig::new("localhost:9092");
+            let mut source = KafkaSourceConfig::new("orders", "spate");
             source.rdkafka = rdkafka.clone();
-            let mut sink = KafkaSinkConfig::new("localhost:9092", "orders-out");
+            let mut sink = KafkaSinkConfig::new("orders-out");
             sink.rdkafka = rdkafka.clone();
             let section: spate_core::config::FeedSection = serde_yaml::from_str(
-                "kafka:\n  brokers: localhost:9092\n  group_id: workers\n  topic: units\n  \
+                "kafka:\n  group_id: workers\n  topic: units\n  \
                  retry_topic: units-retry\n  dead_letter_topic: units-dead\n  \
                  attempt_topic: units-attempts\n",
             )
@@ -1309,9 +1393,10 @@ mod tests {
             let mut feed = KafkaFeedConfig::from_section(&section).unwrap();
             feed.rdkafka = rdkafka.clone();
             Sections {
+                feed: Trusted::without_bundle(feed, store.clone()),
+                store,
                 source,
                 sink,
-                feed: Trusted::without_bundle(feed),
             }
         }
 
@@ -1320,12 +1405,12 @@ mod tests {
             let mut roles: Vec<(Section, Base<'_>, Box<dyn Role + '_>)> = vec![
                 (
                     Section::Source,
-                    self.source.base(openssl_env),
+                    self.source.base(&self.store, openssl_env),
                     Box::new(Consumer(&self.source, None)),
                 ),
                 (
                     Section::Sink,
-                    self.sink.base(openssl_env),
+                    self.sink.base(&self.store, openssl_env),
                     Box::new(SinkRole {
                         config: &self.sink,
                         probe: false,
@@ -1333,7 +1418,7 @@ mod tests {
                 ),
                 (
                     Section::Sink,
-                    self.sink.base(openssl_env),
+                    self.sink.base(&self.store, openssl_env),
                     Box::new(SinkRole {
                         config: &self.sink,
                         probe: true,
@@ -1361,12 +1446,10 @@ mod tests {
                 .collect()
         }
 
-        /// Set `tls.root_ca` in every section.
+        /// Set the store's `tls.root_ca`.
         fn set_root_ca(&mut self) {
-            let root_ca = Some(std::path::PathBuf::from("/etc/spate/private-ca.pem"));
-            self.source.tls.root_ca.clone_from(&root_ca);
-            self.sink.tls.root_ca.clone_from(&root_ca);
-            self.feed.tls.root_ca = root_ca;
+            self.store.tls.root_ca = Some(std::path::PathBuf::from("/etc/spate/private-ca.pem"));
+            self.feed = Trusted::without_bundle((*self.feed).clone(), self.store.clone());
         }
 
         fn validate(&self, section: Section) -> Result<(), ConfigError> {
@@ -1426,6 +1509,10 @@ mod tests {
                 "metadata.broker.list" => "broker-a:9092",
                 "request.required.acks" => "-1",
                 "message.timeout.ms" => "12345",
+                "queue.buffering.max.ms" => "20",
+                "message.send.max.retries" => "3",
+                "max.in.flight.requests.per.connection" => "4",
+                "fetch.message.max.bytes" => "1048577",
                 _ => "gzip",
             };
             let mut cc = raw_config();
@@ -1588,6 +1675,141 @@ mod tests {
         );
     }
 
+    /// A property set in the store's map and the component's, under any
+    /// spelling librdkafka reads as one, is refused at the component's key,
+    /// naming the store's spelling. One row per alias the overlap check
+    /// folds.
+    #[test]
+    fn a_property_in_both_maps_is_refused_under_each_alias() {
+        let store_at = SectionPath::unplaced(crate::client::COMPONENT_TYPE);
+        let at = spate_core::config::SectionPath::sink(COMPONENT_TYPE);
+        for (theirs, ours) in [
+            ("queue.buffering.max.ms", "linger.ms"),
+            ("message.send.max.retries", "retries"),
+            ("max.in.flight.requests.per.connection", "max.in.flight"),
+            ("fetch.message.max.bytes", "max.partition.fetch.bytes"),
+            ("client.id", "client.id"),
+            ("debug", "topic.debug"),
+        ] {
+            let err =
+                merge_passthrough(&map(&[(theirs, "1")]), &store_at, &map(&[(ours, "1")]), &at)
+                    .expect_err("overlap");
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "sink.kafka.rdkafka.\"{ours}\": sets the same property as \
+                     `kafka.rdkafka.\"{theirs}\"`; set it in one place"
+                ),
+                "{ours}"
+            );
+        }
+    }
+
+    /// Two maps with no property in common merge into one holding both.
+    #[test]
+    fn disjoint_maps_merge_into_one() {
+        let merged = merge_passthrough(
+            &map(&[("fetch.min.bytes", "1")]),
+            &SectionPath::unplaced(crate::client::COMPONENT_TYPE),
+            &map(&[("linger.ms", "5")]),
+            &spate_core::config::SectionPath::sink(COMPONENT_TYPE),
+        )
+        .expect("disjoint");
+        assert_eq!(merged, map(&[("fetch.min.bytes", "1"), ("linger.ms", "5")]));
+    }
+
+    /// A store's property and a component's both reach the client, and an
+    /// owned property is set over the passthrough.
+    #[test]
+    fn a_store_property_and_a_component_property_both_reach_the_client() {
+        let mut store = KafkaStoreConfig::new("broker-a:9092");
+        store.rdkafka = map(&[("socket.timeout.ms", "1234")]);
+        let mut source = KafkaSourceConfig::new("orders", "spate");
+        source.rdkafka = map(&[("fetch.min.bytes", "7")]);
+        let source = source
+            .resolve(
+                &store,
+                &SectionPath::unplaced(crate::client::COMPONENT_TYPE),
+            )
+            .expect("resolves");
+        let cc = source.client_config(&store);
+        assert_eq!(cc.get("socket.timeout.ms"), Some("1234"));
+        assert_eq!(cc.get("fetch.min.bytes"), Some("7"));
+        assert_eq!(cc.get("bootstrap.servers"), Some("broker-a:9092"));
+        assert_eq!(cc.get("enable.auto.commit"), Some("true"));
+    }
+
+    /// A store's `client.id` is the consumers' id, suffixed per consumer.
+    #[test]
+    fn a_store_client_id_is_suffixed_per_consumer() {
+        let mut store = KafkaStoreConfig::new("localhost:9092");
+        store.rdkafka = map(&[("client.id", "etl")]);
+        let mut source = KafkaSourceConfig::new("orders", "spate");
+        source.consumers = 2;
+        let source = source
+            .resolve(
+                &store,
+                &SectionPath::unplaced(crate::client::COMPONENT_TYPE),
+            )
+            .expect("resolves");
+        let base = source.base(&store, false);
+        assert_eq!(
+            base.config(&Consumer::member(&source, 1)).get("client.id"),
+            Some("etl-1")
+        );
+    }
+
+    /// `Base`'s `Debug` prints no value of the merged passthrough, from
+    /// either map.
+    #[test]
+    fn base_debug_prints_no_value_from_either_map() {
+        let mut store = KafkaStoreConfig::new("localhost:9092");
+        store.rdkafka = map(&[("sasl.password", "hunter2")]);
+        let mut source = KafkaSourceConfig::new("orders", "spate");
+        source.rdkafka = map(&[("client.id", "hunter3")]);
+        let source = source
+            .resolve(
+                &store,
+                &SectionPath::unplaced(crate::client::COMPONENT_TYPE),
+            )
+            .expect("resolves");
+        let printed = format!("{:?}", source.base(&store, false));
+        assert!(!printed.contains("hunter2"), "{printed}");
+        assert!(!printed.contains("hunter3"), "{printed}");
+        assert!(
+            printed.contains("\"sasl.password\": <redacted>"),
+            "{printed}"
+        );
+    }
+
+    /// A producer property in the store, read by the source's consumer, is
+    /// ignored by librdkafka with a warning that names it, logged at `warn`
+    /// under the `librdkafka` target when the consumer is first polled.
+    #[test]
+    fn a_producer_property_in_the_store_is_warned_by_the_consumer() {
+        let mut store = KafkaStoreConfig::new(crate::testutil::refused_broker());
+        store.rdkafka = map(&[("queue.buffering.max.messages", "1000")]);
+        let source = KafkaSourceConfig::new("orders", "spate")
+            .resolve(
+                &store,
+                &SectionPath::unplaced(crate::client::COMPONENT_TYPE),
+            )
+            .expect("resolves");
+        let lines = spate_test::capture_logs(tracing::Level::WARN, || {
+            let consumer: BaseConsumer<crate::context::SourceContext> = source
+                .base(&store, false)
+                .create(&Consumer(&source, None), SourceHooks::default())
+                .expect("consumer");
+            drop(consumer.poll(Duration::ZERO));
+        });
+        assert!(
+            lines.iter().any(|line| line.contains("WARN")
+                && line.contains("librdkafka")
+                && line.contains("queue.buffering.max.messages")),
+            "{lines:#?}"
+        );
+    }
+
     /// each error event as a warning under the `librdkafka` target.
     #[test]
     fn the_default_error_hook_logs_a_warning() {
@@ -1626,13 +1848,25 @@ mod tests {
     /// else. One consumer keeps the unsuffixed id.
     #[test]
     fn consumer_client_ids_are_suffixed_above_one() {
-        let configs = |count: usize, pairs: &[(&str, &str)]| -> Vec<ClientConfig> {
-            let mut source = KafkaSourceConfig::new("localhost:9092", "orders", "spate");
+        let configs = |count: usize, shared: &[(&str, &str)], own: &[(&str, &str)]| {
+            let mut store = KafkaStoreConfig::new("localhost:9092");
+            store.rdkafka = map(shared);
+            let mut source = KafkaSourceConfig::new("orders", "spate");
             source.consumers = count;
-            source.rdkafka = map(pairs);
+            source.rdkafka = map(own);
+            let source = source
+                .resolve(
+                    &store,
+                    &SectionPath::unplaced(crate::client::COMPONENT_TYPE),
+                )
+                .expect("resolves");
             (0..count)
-                .map(|k| source.base(false).config(&Consumer::member(&source, k)))
-                .collect()
+                .map(|k| {
+                    source
+                        .base(&store, false)
+                        .config(&Consumer::member(&source, k))
+                })
+                .collect::<Vec<ClientConfig>>()
         };
         let ids = |configs: &[ClientConfig]| -> Vec<String> {
             configs
@@ -1645,8 +1879,8 @@ mod tests {
             ("ssl.ca.location", "/etc/ca.pem"),
         ];
 
-        assert_eq!(ids(&configs(1, &tls)), ["spate-source-consumer"]);
-        let three = configs(3, &tls);
+        assert_eq!(ids(&configs(1, &tls, &[])), ["spate-source-consumer"]);
+        let three = configs(3, &tls, &[]);
         assert_eq!(
             ids(&three),
             [
@@ -1672,9 +1906,9 @@ mod tests {
             "{rest:#?}"
         );
 
-        assert_eq!(ids(&configs(1, &[("client.id", "app")])), ["app"]);
+        assert_eq!(ids(&configs(1, &[], &[("client.id", "app")])), ["app"]);
         assert_eq!(
-            ids(&configs(3, &[("client.id", "app")])),
+            ids(&configs(3, &[], &[("client.id", "app")])),
             ["app-0", "app-1", "app-2"]
         );
     }
@@ -1820,9 +2054,10 @@ mod tests {
     /// A PEM bundle as an entry builds it from `tls.root_ca`.
     const BUNDLE: &str = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
 
-    /// With `tls.root_ca` set, every role's client takes the entry's bundle as
-    /// `ssl.ca.pem` and gets no `ssl.ca.location`, the `probe` default
-    /// included. A base with no bundle, as validation builds, sets neither.
+    /// With the store's `tls.root_ca` set, every role's client takes the
+    /// entry's bundle as `ssl.ca.pem` and gets no `ssl.ca.location`, the
+    /// `probe` default included. A base with no bundle, as validation builds,
+    /// sets neither.
     #[test]
     fn every_role_takes_the_root_ca_bundle() {
         let mut sections = Sections::over(&BTreeMap::new());
@@ -1838,9 +2073,9 @@ mod tests {
         }
     }
 
-    /// While `tls.root_ca` is set, the passthrough may not name a CA property
-    /// or turn certificate verification off, under any spelling. Without it,
-    /// it may.
+    /// While the store sets `tls.root_ca`, the passthrough may not name a CA
+    /// property or turn certificate verification off, under any spelling.
+    /// Without it, it may.
     #[test]
     fn root_ca_refuses_the_passthrough_ca_keys() {
         for key in [
@@ -1871,47 +2106,42 @@ mod tests {
         }
     }
 
-    /// Each section loaded from YAML with `tls.root_ca` and, when given,
-    /// `security.protocol`, through its own loader, with the path its errors
-    /// start at: `source.kafka`, the sink component's own path (`kafka`
-    /// here), and `feed.kafka`.
-    fn load_with_root_ca(protocol: Option<&str>) -> [(&'static str, Result<(), ConfigError>); 3] {
-        let mut extra = "  tls:\n    root_ca: /etc/spate/private-ca.pem\n".to_owned();
+    /// A store with `tls.root_ca` and, when given, `security.protocol`, read
+    /// two ways, with the path its errors start at: the `stores:` entry a
+    /// source names, at `stores.cluster.kafka`, and a store built in code, at
+    /// `kafka`.
+    fn load_with_root_ca(protocol: Option<&str>) -> [(&'static str, Result<(), ConfigError>); 2] {
+        let mut body = "      brokers: localhost:9092\n      \
+                        tls:\n        root_ca: /etc/spate/private-ca.pem\n"
+            .to_owned();
+        let mut store = KafkaStoreConfig::new("localhost:9092");
+        store.tls.root_ca = Some(std::path::PathBuf::from("/etc/spate/private-ca.pem"));
         if let Some(protocol) = protocol {
-            extra.push_str(&format!(
-                "  rdkafka:\n    security.protocol: \"{protocol}\"\n"
+            body.push_str(&format!(
+                "      rdkafka:\n        security.protocol: \"{protocol}\"\n"
             ));
+            store
+                .rdkafka
+                .insert("security.protocol".to_owned(), protocol.to_owned());
         }
-        let source = spate_test::component_config(
-            "kafka",
-            &format!("  brokers: localhost:9092\n  topic: orders\n  group_id: spate\n{extra}"),
+        let yaml = format!(
+            "pipeline: {{ name: demo }}\nstores:\n  cluster:\n    kafka:\n{body}\
+             source:\n  store: cluster\n  kafka: {{ topic: orders, group_id: spate }}\n\
+             sink: {{ memory: {{}} }}\n"
         );
-        let sink = spate_test::component_config(
-            "kafka",
-            &format!("  brokers: localhost:9092\n  topic: orders\n{extra}"),
-        );
-        let feed: spate_core::config::FeedSection = serde_yaml::from_str(&format!(
-            "kafka:\n  brokers: localhost:9092\n  group_id: workers\n  topic: units\n  \
-             retry_topic: units-retry\n  dead_letter_topic: units-dead\n  \
-             attempt_topic: units-attempts\n{extra}"
-        ))
-        .unwrap();
+        let cfg = spate_core::config::PipelineConfig::from_str(&yaml).expect("loads");
         [
             (
-                "source.kafka",
-                KafkaSourceConfig::from_component_config(&source).map(drop),
+                "stores.cluster.kafka",
+                crate::KafkaSource::from_component_config(&cfg.source).map(drop),
             ),
-            (
-                "kafka",
-                KafkaSinkConfig::from_component_config(&sink).map(drop),
-            ),
-            ("feed.kafka", KafkaFeedConfig::from_section(&feed).map(drop)),
+            ("kafka", store.validate()),
         ]
     }
 
-    /// `tls.root_ca` loads only under `ssl` or `sasl_ssl`, which librdkafka
-    /// reads after leading whitespace and in any case, and is refused at the
-    /// key under any other protocol or none.
+    /// A store's `tls.root_ca` loads only under `ssl` or `sasl_ssl`, which
+    /// librdkafka reads after leading whitespace and in any case, and is
+    /// refused at the key under any other protocol or none.
     #[cfg(feature = "tls")]
     #[test]
     fn root_ca_needs_a_protocol_that_verifies_the_broker() {
@@ -1943,7 +2173,7 @@ mod tests {
     }
 
     /// Without the `tls` feature, `tls.root_ca` is refused at the key with
-    /// the rebuild instruction, in every section.
+    /// the rebuild instruction, in a store read either way.
     #[cfg(not(feature = "tls"))]
     #[test]
     fn root_ca_needs_the_tls_feature() {

@@ -6,7 +6,6 @@ These four blocks tune the framework's sink pool, so they now sit in the sink se
 # before
 sink:
   kafka:
-    brokers: localhost:9092
     topic: orders
     batch: { linger: 250ms }
 
@@ -14,7 +13,6 @@ sink:
 sink:
   batch: { linger: 250ms }
   kafka:
-    brokers: localhost:9092
     topic: orders
 ```
 

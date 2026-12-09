@@ -92,7 +92,7 @@
 //!
 //! Every case above decodes with the parser of the arm it runs in:
 //! `serde_json` in the default arm, `simd-json` in the `simd` arm, whose build
-//! turns on the `simd-json` feature and calls `with_simd_json` on the builder.
+//! turns on the `simd-json` feature and calls `with_simd_json` on the format.
 //! These two never make the call:
 //!
 //! - `single_typed_serde` and `ndjson_clean_serde` — `single_typed` and
@@ -217,7 +217,7 @@ fn shape(payload: Vec<u8>, guard: bool, expect: u64) -> Rig<spate_json::JsonValu
 
 fn single_typed_rig() -> Rig<spate_json::JsonSerdeDeserializer<Order>> {
     rig(JsonFraming::Single, orders::order_document(), 1, |b| {
-        b.build_serde::<Order>()
+        b.serde_deserializer::<Order>()
     })
 }
 
@@ -226,13 +226,13 @@ fn single_typed_serde_rig() -> Rig<spate_json::JsonSerdeDeserializer<Order>> {
         &serde_settings(JsonFraming::Single),
         orders::order_document(),
         1,
-        |b| b.build_serde::<Order>(),
+        |b| b.serde_deserializer::<Order>(),
     )
 }
 
 fn single_value_rig() -> Rig<spate_json::JsonValueDeserializer> {
     rig(JsonFraming::Single, orders::order_document(), 1, |b| {
-        b.build_value()
+        b.value_deserializer()
     })
 }
 
@@ -241,13 +241,13 @@ fn ndjson_batch_rig() -> Rig<spate_json::JsonSerdeDeserializer<LineItem>> {
         JsonFraming::Lines,
         orders::lines_ndjson(BATCH),
         BATCH,
-        |b| b.build_serde::<LineItem>(),
+        |b| b.serde_deserializer::<LineItem>(),
     )
 }
 
 fn array_batch_rig() -> Rig<spate_json::JsonSerdeDeserializer<LineItem>> {
     rig(JsonFraming::Array, orders::lines_array(BATCH), BATCH, |b| {
-        b.build_serde::<LineItem>()
+        b.serde_deserializer::<LineItem>()
     })
 }
 
@@ -266,7 +266,7 @@ fn ndjson_clean_serde_rig() -> Rig<spate_json::JsonSerdeDeserializer<LineItem>> 
         orders::lines_ndjson(RECORDS),
         RECORDS,
         LABELS,
-        |b| b.build_serde::<LineItem>(),
+        |b| b.serde_deserializer::<LineItem>(),
     )
 }
 

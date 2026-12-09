@@ -4,7 +4,8 @@
 #![allow(dead_code, reason = "each test binary uses a different subset")]
 
 use serde::Deserialize;
-use spate::json::{JsonDeserializerBuilder, JsonLinesFramer};
+use spate::framing::RecordFramer;
+use spate::json::JsonFormat;
 use spate::object_store::{DescriptorObject, SplitDescriptor};
 use spate::prelude::*;
 use spate::s3::S3Source;
@@ -79,21 +80,25 @@ pub(crate) fn assemble(
 ) -> impl FnOnce() -> Result<(Pipeline, S3Source), BoxError> + Send + 'static {
     move || {
         let pipeline = Pipeline::from_config(PipelineConfig::from_str(&yaml)?)?;
+        let json = JsonFormat::from_component_config(
+            pipeline
+                .config()
+                .deserializer
+                .as_ref()
+                .ok_or("deserializer")?,
+        )?;
+        let framer = {
+            let json = json.clone();
+            move || -> Box<dyn RecordFramer> { Box::new(json.framer(MAX_RECORD_BYTES)) }
+        };
         let source = S3Source::from_component_config(
             &pipeline.config().source,
             &pipeline.io_handle(),
-            || Box::new(JsonLinesFramer::new(MAX_RECORD_BYTES)),
+            framer,
         )?;
-        let section = pipeline
-            .config()
-            .deserializer
-            .clone()
-            .ok_or("deserializer")?;
         let pipeline = pipeline.sink(sink)?.chains(move |ctx| {
             let chunk = ctx.chunk();
-            let deser = JsonDeserializerBuilder::from_component_config(&section)
-                .expect("deserializer section")
-                .build_serde::<Rec>();
+            let deser = json.serde_deserializer::<Rec>();
             chain_owned::<Rec, _>(deser)
                 .try_map(
                     |r: Rec| match r.id.as_str() {

@@ -25,7 +25,7 @@ use flate2::Compression as GzLevel;
 use flate2::write::GzEncoder;
 use libfuzzer_sys::fuzz_target;
 use spate_core::framing::RecordFramer;
-use spate_json::JsonLinesFramer;
+use spate_json::{JsonFormat, JsonLinesFramer};
 use spate_object_store::ObjectCompression;
 use spate_object_store::s3::fuzz_seams::frame_object;
 use std::io::{self, Write};
@@ -109,7 +109,7 @@ fn frame(policy: ObjectCompression, key: &str, cap: usize, chunks: &[&[u8]]) -> 
     let (hash_out, bytes_out) = (Arc::clone(&hash), Arc::clone(&bytes));
     let (records, outcome) = frame_object(policy, key, chunks, move || {
         Box::new(Recording {
-            inner: JsonLinesFramer::new(cap),
+            inner: JsonFormat::default().framer(cap),
             hash: Arc::clone(&hash),
             bytes: Arc::clone(&bytes),
         })

@@ -5,13 +5,13 @@ use crate::source::config::COMPONENT_TYPE;
 use crate::source::metrics::S3SourceMetrics;
 use spate_core::framing::RecordFramer;
 use spate_core::metrics::{Meter, MetricRole, SharedString};
-use spate_json::JsonLinesFramer;
+use spate_json::JsonFormat;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// `spate-json`'s NDJSON framer under a 1 MiB record cap, which no unit test
 /// reaches.
 pub(crate) fn ndjson_framer() -> Box<dyn RecordFramer> {
-    Box::new(JsonLinesFramer::new(1 << 20))
+    Box::new(JsonFormat::default().framer(1 << 20))
 }
 
 /// The source's metrics over the `Meter` the runtime hands the source,

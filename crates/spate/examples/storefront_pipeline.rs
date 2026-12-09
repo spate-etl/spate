@@ -57,7 +57,7 @@ use spate::prelude::*;
 use spate::record::stable_key_hash;
 use spate_datagen::StorefrontEvent;
 use spate_datagen::{DatagenSource, DatagenSourceConfig};
-use spate_json::JsonDeserializerBuilder;
+use spate_json::JsonFormat;
 use spate_test::{TestEncoder, capture_sink, decode_rows};
 use std::time::Duration;
 
@@ -167,9 +167,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .chains(move |ctx| {
             // The generator frames one event per payload, so the deserializer
             // keeps the default `JsonFraming::Single`.
-            let deser = JsonDeserializerBuilder::from_component_config(&deser_section)
+            let deser = JsonFormat::from_component_config(&deser_section)
                 .expect("deserializer config")
-                .build_serde::<StorefrontEvent>();
+                .serde_deserializer::<StorefrontEvent>();
 
             let mut split = chain_owned::<StorefrontEvent, _>(deser)
                 // Clone: `ctx.sink(...)` below borrows `ctx`, so `ctx.pipeline`

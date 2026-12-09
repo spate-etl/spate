@@ -3,9 +3,9 @@
 //! Decodes JSON payloads carried by a source (a Kafka message, a file line,
 //! an HTTP body) into either your own serde types ([`JsonSerdeDeserializer`])
 //! or dynamically-typed [`JsonValue`] records ([`JsonValueDeserializer`]).
-//! Three framings, set with
-//! [`JsonDeserializerBuilder::with_framing`], map onto the framework's "one
-//! payload → 0..N records" contract:
+//! [`JsonFormat`] hands out both, and the stream framer. Three framings, set
+//! with [`JsonFormat::with_framing`], map onto the framework's "one payload →
+//! 0..N records" contract:
 //!
 //! - **`Single`** — the whole payload is one JSON document → one record (the
 //!   Kafka-message default). An empty or whitespace-only payload is a
@@ -16,15 +16,15 @@
 //!   isolation.
 //! - **`Array`** — a top-level JSON array → one record per element, decoded in
 //!   a single pass. A malformed array is handled atomically by the configured
-//!   [error policy](JsonDeserializerConfig); use `Lines` with `on_error: skip` when you
+//!   [error policy](JsonFormatConfig); use `Lines` with `on_error: skip` when you
 //!   need per-record isolation.
 //!
 //! Those three frame a payload already resident in memory (a Kafka message).
 //! For a **streaming** source that delivers an object in chunks (an
 //! S3 object, an HTTP body) the connector also owns the byte-stream
-//! framer: [`JsonLinesFramer`] is a chunk-fed, bounded
-//! [`RecordFramer`](spate_core::framing::RecordFramer) the source runs to cut the
-//! stream into records, then hands each to the deserializer under `Single`.
+//! framer: [`JsonFormat::framer`] hands out a [`JsonLinesFramer`], a
+//! chunk-fed, bounded [`RecordFramer`](spate_core::framing::RecordFramer) the
+//! source runs to cut the stream into records, then hands each to the deserializer under `Single`.
 //! The deserializer refuses `Lines` and `Array` under such a source when the
 //! pipeline starts.
 //! Framing this way is a format concern, so it lives here rather than in the
@@ -61,10 +61,9 @@
 //! # Backends
 //!
 //! Decoding uses `serde_json` (stable 1.x) by default. With the `simd-json`
-//! Cargo feature, `JsonDeserializerBuilder::with_simd_json` makes the
-//! deserializers built from that builder decode with `simd-json`
-//! (SIMD-accelerated parsing) instead. The feature alone changes nothing: each
-//! builder chooses, because `simd-json` is faster on some payloads and slower
+//! Cargo feature, `JsonFormat::with_simd_json` makes the deserializers that
+//! hub hands out decode with `simd-json` (SIMD-accelerated parsing) instead.
+//! The feature alone changes nothing: each hub chooses, because `simd-json` is faster on some payloads and slower
 //! on others, depending on the payload and the CPU. The JSON connector guide's
 //! Backends section gives the measured figures, and the method's
 //! documentation lists where the two parsers differ. `from_reader` is never
@@ -77,7 +76,7 @@ mod deser;
 mod framing;
 mod metrics;
 
-pub use config::{JsonDeserializerBuilder, JsonDeserializerConfig, JsonFraming};
+pub use config::{JsonFormat, JsonFormatConfig, JsonFraming};
 pub use deser::{JsonSerdeDeserializer, JsonValueDeserializer};
 pub use framing::JsonLinesFramer;
 

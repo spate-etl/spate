@@ -9,7 +9,7 @@
 //!
 //! Generation borrows: a region or a SKU is an entry in [`crate::dims`], so
 //! producing an event copies no bytes. Consumption owns: an example decodes
-//! these types back out of JSON with `build_serde::<StorefrontEvent>()`, and
+//! these types back out of JSON with `serde_deserializer::<StorefrontEvent>()`, and
 //! `&'static str` has no `Deserialize` impl to decode *into*. `Cow` is the one
 //! spelling that serves both, with `Cow::Borrowed` on the way out and
 //! `Cow::Owned` on the way back in. `PartialEq` compares the strings either way, so a

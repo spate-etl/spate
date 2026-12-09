@@ -21,7 +21,7 @@ use spate_core::feed::{Confirmation, Delivery, Feed, FeedError, FeedWaker, Recei
 use spate_core::ops::chain_owned;
 use spate_core::pipeline::{ExitState, Pipeline, PipelineRuntime, RuntimeOptions, ShutdownHandle};
 use spate_core::sink::{KeyHashRouter, SealedBatch, ShardWriter, SinkParts, SinkPoolConfig};
-use spate_json::JsonLinesFramer;
+use spate_json::JsonFormat;
 use spate_object_store::s3::S3Source;
 use spate_object_store::{DescriptorObject, SplitDescriptor};
 use spate_test::{BytesPassthrough, PipelineRun, TestEncoder};
@@ -131,7 +131,7 @@ impl Rig {
             hold: self.hold,
         });
         let source = S3Source::from_component_config(&pipeline.config().source, &io, || {
-            Box::new(JsonLinesFramer::new(LINE_BYTES))
+            Box::new(JsonFormat::default().framer(LINE_BYTES))
         })
         .expect("the source config")
         .with_store(store)

@@ -20,7 +20,7 @@ use spate_core::config::ErrorPolicyWire;
 use spate_core::deser::{Deserializer, Owned};
 use spate_core::framing::RecordFramer;
 use spate_core::record::stable_key_hash;
-use spate_json::{JsonDeserializerBuilder, JsonFraming, JsonLinesFramer};
+use spate_json::{JsonFormat, JsonFraming};
 use spate_test::{EmitCollector, raw_payload};
 use spate_test_support::pin;
 
@@ -42,8 +42,8 @@ use orders::{BAD_EVERY, Corruption, Event, LineItem, RECORDS};
 /// What one payload through one deserializer produced: whether the call
 /// failed, and how many records reached the sink. The same two quantities
 /// every bench case asserts.
-fn drive(settings: JsonDeserializerBuilder, payload: &[u8]) -> (bool, u64) {
-    let mut deser = settings.build_serde::<LineItem>();
+fn drive(settings: JsonFormat, payload: &[u8]) -> (bool, u64) {
+    let mut deser = settings.serde_deserializer::<LineItem>();
     let (ack, _rx) = AckRef::test_pair();
     let mut sink = Sink::default();
     let failed = deser
@@ -52,8 +52,8 @@ fn drive(settings: JsonDeserializerBuilder, payload: &[u8]) -> (bool, u64) {
     (failed, sink.count)
 }
 
-fn drive_value(settings: JsonDeserializerBuilder, payload: &[u8]) -> (bool, u64) {
-    let mut deser = settings.build_value();
+fn drive_value(settings: JsonFormat, payload: &[u8]) -> (bool, u64) {
+    let mut deser = settings.value_deserializer();
     let (ack, _rx) = AckRef::test_pair();
     let mut sink = Sink::default();
     let failed = deser
@@ -66,7 +66,7 @@ fn drive_value(settings: JsonDeserializerBuilder, payload: &[u8]) -> (bool, u64)
 /// source does, and return the record count and the framed byte total, the
 /// pair `framing_gungraun.rs` asserts.
 fn frame(stream: &[u8], chunk: usize) -> (usize, usize) {
-    let mut framer = JsonLinesFramer::new(frame_rig::MAX_RECORD_BYTES);
+    let mut framer = JsonFormat::default().framer(frame_rig::MAX_RECORD_BYTES);
     let (mut records, mut bytes) = (0usize, 0usize);
     for piece in stream.chunks(chunk) {
         framer.push(piece).expect("inside the record cap");
@@ -306,8 +306,8 @@ const STRING_SHARE_PCT: usize = 55;
 /// and still emit the same record count the bench asserts.
 #[test]
 fn the_event_corpus_decodes_to_its_samples() {
-    let mut deser =
-        full_settings(JsonFraming::Lines, ErrorPolicyWire::Fail, false).build_serde::<Event>();
+    let mut deser = full_settings(JsonFraming::Lines, ErrorPolicyWire::Fail, false)
+        .serde_deserializer::<Event>();
     let (ack, _rx) = AckRef::test_pair();
     let mut sink = EmitCollector::new();
     deser
@@ -556,7 +556,7 @@ fn the_two_corruptions_fail_for_different_reasons() {
     // And both still fail the decode, whichever backend the arm chose.
     let one = |bytes: &[u8]| {
         let mut deser = full_settings(JsonFraming::Single, ErrorPolicyWire::Fail, false)
-            .build_serde::<LineItem>();
+            .serde_deserializer::<LineItem>();
         let (ack, _rx) = AckRef::test_pair();
         let mut sink = Sink::default();
         deser
@@ -762,7 +762,7 @@ fn every_framed_line_is_a_json_document_of_the_declared_width() {
         (lines::WIDE_RECORDS, lines::WIDE_LINE_BYTES),
     ] {
         let stream = lines::stream(records, width, Eol::Lf, 0);
-        let mut framer = JsonLinesFramer::new(frame_rig::MAX_RECORD_BYTES);
+        let mut framer = JsonFormat::default().framer(frame_rig::MAX_RECORD_BYTES);
         framer.push(&stream).unwrap();
         framer.finish().unwrap();
         let mut seen = 0;
@@ -947,6 +947,7 @@ fn a_second_drive_emits_what_the_first_did() {
     // returns the identical pair.
     let stream = lines::stream(lines::RECORDS, lines::LINE_BYTES, Eol::Lf, 0);
     let rig = frame_rig::Rig {
+        json: JsonFormat::default(),
         chunks: lines::chunks(&stream, lines::FETCH_CHUNK_BYTES),
         expect_records: lines::RECORDS,
         expect_bytes: lines::expect_bytes(lines::RECORDS, lines::LINE_BYTES),
@@ -1073,8 +1074,8 @@ fn a_keyed_rig_decodes_with_its_key() {
 #[cfg(feature = "simd-json")]
 #[test]
 fn the_simd_arm_decodes_through_simd_json() {
-    let mut deser =
-        full_settings(JsonFraming::Lines, ErrorPolicyWire::Fail, false).build_serde::<LineItem>();
+    let mut deser = full_settings(JsonFraming::Lines, ErrorPolicyWire::Fail, false)
+        .serde_deserializer::<LineItem>();
     let (ack, _rx) = AckRef::test_pair();
     let err = deser
         .deserialize(
@@ -1101,13 +1102,14 @@ fn the_simd_arm_decodes_through_simd_json() {
 fn the_serde_cases_decode_through_serde_json_in_the_simd_arm() {
     let payload = raw_payload(br#"{"n":18446744073709551616}"#);
     let (ack, _rx) = AckRef::test_pair();
-    let mut serde = decode_rig::serde_settings(JsonFraming::Lines).build_value();
+    let mut serde = decode_rig::serde_settings(JsonFraming::Lines).value_deserializer();
     let mut emitted = Sink::default();
     serde
         .deserialize(&payload, &ack, &mut emitted)
         .expect("serde_json reads the integer as a float");
     assert_eq!(emitted.count, 1);
-    let mut arm = full_settings(JsonFraming::Lines, ErrorPolicyWire::Skip, false).build_value();
+    let mut arm =
+        full_settings(JsonFraming::Lines, ErrorPolicyWire::Skip, false).value_deserializer();
     let mut emitted = Sink::default();
     arm.deserialize(&payload, &ack, &mut emitted)
         .expect("a refused line is skipped");

@@ -6,7 +6,7 @@ use spate_core::config::{FeedSection, PipelineConfig};
 use spate_core::feed::memory::MemoryFeed;
 use spate_core::feed::{DepthOf, Feed, FeedErrorKind, Unit, wake_channel};
 use spate_core::pipeline::{ExitReport, ExitState};
-use spate_json::JsonLinesFramer;
+use spate_json::JsonFormat;
 use spate_object_store::SplitDescriptor;
 use spate_object_store::s3::S3Source;
 use spate_test::{FeedScript, HANG, ScriptedFeed, WriteOutcome, scripted_feed, wait_until};
@@ -235,7 +235,7 @@ fn pre_and_customize_reach_the_worker() {
         &file_source(&data, ""),
         SCRIPTED,
         |_| {},
-        || Box::new(JsonLinesFramer::new(16)),
+        || Box::new(JsonFormat::default().framer(16)),
         |source| source,
         CHECKPOINT,
         None,
@@ -324,7 +324,7 @@ fn stalled_report() -> ExitReport {
         .unwrap();
     let (lister, _) = scripted_feed();
     S3Source::from_component_config(&config.source, rt.handle(), || {
-        Box::new(JsonLinesFramer::new(1 << 20))
+        Box::new(JsonFormat::default().framer(1 << 20))
     })
     .unwrap()
     .list_once(config.feed.as_ref().unwrap(), Arc::new(lister))

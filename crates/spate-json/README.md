@@ -4,7 +4,7 @@ The JSON format (`spate-json`, feature `json` on the `spate` facade) decodes
 JSON payloads from a source into records, either your own serde types or
 dynamically-typed `serde_json::Value`s. One payload yields zero or more records,
 depending on its framing. Parsing uses `serde_json` by default, or `simd-json`
-for a deserializer whose builder chooses it.
+for a deserializer whose format chooses it.
 
 ## Enable
 
@@ -12,8 +12,8 @@ Turn on feature `json` on the [`spate`](https://crates.io/crates/spate) facade.
 The facade README has the Cargo snippet.
 
 Four more facade features each turn on `json`, and all are off by default.
-`json-simd` adds `JsonDeserializerBuilder::with_simd_json`, which makes the
-deserializers that builder builds parse with `simd-json`. `json-float-roundtrip`,
+`json-simd` adds `JsonFormat::with_simd_json`, which makes the deserializers
+that format hands out parse with `simd-json`. `json-float-roundtrip`,
 `json-arbitrary-precision` and `json-raw-value` turn on the `serde_json`
 features `float_roundtrip`, `arbitrary_precision` and `raw_value`.
 
@@ -22,8 +22,8 @@ calls `from_reader`.
 
 ## Configuration
 
-The deserializer reads the pipeline's `deserializer: { json: ... }` section into
-`JsonDeserializerConfig`. Every key has a default, so `json: {}` is a complete
+The format reads the pipeline's `deserializer: { json: ... }` section into
+`JsonFormatConfig`. Every key has a default, so `json: {}` is a complete
 section. An unknown key is rejected.
 
 ```yaml
@@ -34,20 +34,25 @@ deserializer:
 ```
 
 Each value above is the default. Framing is set in code, with
-`JsonDeserializerBuilder::with_framing`. A `framing` key in the section is rejected
+`JsonFormat::with_framing`. A `framing` key in the section is rejected
 as an unknown key.
 
-With `reject_duplicate_keys: false`, `build_value()` keeps the last value of a
-repeated key. A `#[derive(Deserialize)]` struct rejects a repeated field on its
-own, so under `build_serde` that document is a `malformed` record error even
-with the check off. With `true`, a repeated key at any depth makes the document
-an error for `on_error` to handle. The check parses each document a second time.
+With `reject_duplicate_keys: false`, `value_deserializer()` keeps the last
+value of a repeated key. A `#[derive(Deserialize)]` struct rejects a repeated
+field on its own, so under `serde_deserializer` that document is a `malformed`
+record error even with the check off. With `true`, a repeated key at any depth
+makes the document an error for `on_error` to handle. The check parses each
+document a second time.
 
-`JsonDeserializerBuilder::from_component_config` reads the section, and
-`JsonDeserializerBuilder::new` takes a `JsonDeserializerConfig` built in code
-from its `Default`. Both return a `Result` and run the config's `validate`.
-`build_serde::<T>()` decodes each document into your own `T: DeserializeOwned`,
-and `build_value()` into `serde_json::Value`.
+`JsonFormat` hands out each part of the format.
+`JsonFormat::from_component_config` reads the section, `JsonFormat::new` takes
+a `JsonFormatConfig` built in code from its `Default`, and
+`JsonFormat::default()` uses the default config. `new` and
+`from_component_config` return a `Result` and run the config's `validate`, and
+`from_component_config` refuses a section that names another component, such as
+`csv:`. `serde_deserializer::<T>()` decodes each document into your own
+`T: DeserializeOwned`, `value_deserializer()` into `serde_json::Value`, and
+`framer(max_record_bytes)` hands out the framer a streaming source runs.
 [`json_skip_bad_records.rs`](https://github.com/spate-etl/spate/blob/main/crates/spate/examples/json_skip_bad_records.rs)
 builds one from a config in code, and
 [`s3_backfill.rs`](https://github.com/spate-etl/spate/blob/main/crates/spate/examples/s3_backfill.rs)
@@ -59,7 +64,7 @@ has the full key table.
 
 ## Framings
 
-`JsonDeserializerBuilder::with_framing` takes a `JsonFraming`, which decides how many
+`JsonFormat::with_framing` takes a `JsonFraming`, which decides how many
 records one payload yields. The default is `Single`.
 
 - `Single` — the whole payload is one document and yields one record.
@@ -72,18 +77,19 @@ Under every framing, an empty or whitespace-only payload is a tombstone: it
 yields no records and no error. Every record decoded from one payload carries
 that payload's offset.
 
-A source that frames its own byte stream, such as the S3 source, takes this
-crate's `JsonLinesFramer`. It is a bounded, chunk-fed framer: the source feeds it
-an object in chunks, and it cuts a record at each `\n`, strips one trailing `\r`
-and skips blank lines. A line longer than the bound it is built with, not
-counting that `\r`, is an error. `S3Source::new` takes a factory that builds one per object, and
-`s3_backfill.rs` wires one in.
+A source that frames its own byte stream, such as the S3 source, takes the
+`JsonLinesFramer` that `JsonFormat::framer` hands out. It is a bounded,
+chunk-fed framer: the source feeds it an object in chunks, and it cuts a record
+at each `\n`, strips one trailing `\r` and skips blank lines. A line longer than
+the `max_record_bytes` it is opened with, not counting that `\r`, is an error.
+`S3Source::new` takes a factory that opens one per object, and `s3_backfill.rs`
+wires one in.
 
 Exactly one side frames. A source with a framer hands over one record per
 payload, and under it the deserializer refuses `Lines` and `Array` when the
 pipeline starts, so the run returns an error before the source opens. A source
 that hands over whole payloads, such as the Kafka source, leaves the framing set
-on the builder in force.
+on the format in force.
 [Framing vs deserialization](https://spate.kainth.dev/docs/user-guide/connectors/formats#framing-vs-deserialization)
 explains the split.
 
@@ -154,8 +160,8 @@ their labels.
   on, with the Cargo snippet.
 - [JSON format page](https://spate.kainth.dev/docs/user-guide/connectors/formats/json)
   — every key, the framings, both backends and the metric family.
-- [API documentation on docs.rs](https://docs.rs/spate-json) — the builder, both
-  deserializers, the config types and `JsonLinesFramer`.
+- [API documentation on docs.rs](https://docs.rs/spate-json) — the format hub,
+  both deserializers, the config types and `JsonLinesFramer`.
 - [`json_skip_bad_records.rs`](https://github.com/spate-etl/spate/blob/main/crates/spate/examples/json_skip_bad_records.rs)
   — one JSON Lines payload with a malformed line skipped and counted, with
   nothing installed

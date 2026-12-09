@@ -13,9 +13,9 @@
 //! Object storage here is a local directory (`file://`); against real S3
 //! swap the URLs (`s3://bucket/prefix/`), and name an `s3` store under
 //! `stores:` whose `object_store` map holds the credentials and region. The S3 source is format-agnostic: we wire the
-//! format's framer into it in code, here `spate-json`'s [`JsonLinesFramer`], so
-//! it hands each line to the chain as one payload, and the JSON
-//! deserializer keeps its default `JsonFraming::Single`.
+//! format's framer into it in code, here the one [`JsonFormat::framer`] hands
+//! out, so it hands each line to the chain as one payload, and the JSON
+//! deserializer from the same hub keeps its default `JsonFraming::Single`.
 //!
 //! ```sh
 //! cargo run -p spate --features s3,json --example s3_backfill
@@ -32,7 +32,7 @@
 
 use serde::Deserialize;
 use spate::framing::RecordFramer;
-use spate::json::{JsonDeserializerBuilder, JsonLinesFramer};
+use spate::json::JsonFormat;
 use spate::prelude::*;
 use spate::s3::S3Source;
 use spate_test::{TestEncoder, capture_sink};
@@ -77,24 +77,28 @@ sink: {{ capture: {{}} }}
 
 /// One full pipeline run; returns the rows the sink durably wrote.
 fn run_once(yaml: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    // The S3 source is a transport; the format supplies the framer. Wire in
-    // `spate-json`'s JSON Lines framer (bounded at 64 MiB per record) so each
-    // line becomes one payload. The `deserializer: { json: {} }` section
-    // carries only decode knobs.
+    // The S3 source is a transport; the format supplies the framer. One
+    // `JsonFormat` built from the `deserializer: { json: {} }` section hands
+    // out both the JSON Lines framer (bounded at 64 MiB per record), so each
+    // line becomes one payload, and the deserializer. The section carries only
+    // decode knobs.
     // ANCHOR: source
     let pipeline = Pipeline::from_config(PipelineConfig::from_str(yaml)?)?;
     // ANCHOR: framer
-    let framer = || -> Box<dyn RecordFramer> { Box::new(JsonLinesFramer::new(64 << 20)) };
-    // ANCHOR_END: framer
-    let source =
-        S3Source::from_component_config(&pipeline.config().source, &pipeline.io_handle(), framer)?;
-    // ANCHOR_END: source
     let deser_section = pipeline
         .config()
         .deserializer
         .as_ref()
-        .ok_or("this pipeline requires a `deserializer` section")?
-        .clone();
+        .ok_or("this pipeline requires a `deserializer` section")?;
+    let json = JsonFormat::from_component_config(deser_section)?;
+    let framer = {
+        let json = json.clone();
+        move || -> Box<dyn RecordFramer> { Box::new(json.framer(64 << 20)) }
+    };
+    // ANCHOR_END: framer
+    let source =
+        S3Source::from_component_config(&pipeline.config().source, &pipeline.io_handle(), framer)?;
+    // ANCHOR_END: source
     let (sink, script) = capture_sink(1, 1);
     let sink = sink.with_pool_config({
         let mut cfg = SinkPoolConfig::default();
@@ -109,9 +113,7 @@ fn run_once(yaml: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> {
             // The S3 lane already frames JSON Lines (one line = one payload),
             // so the deserializer keeps the default `JsonFraming::Single`.
             // ANCHOR: deserializer
-            let deser = JsonDeserializerBuilder::from_component_config(&deser_section)
-                .expect("deserializer config")
-                .build_serde::<PaymentCaptured>();
+            let deser = json.serde_deserializer::<PaymentCaptured>();
             // ANCHOR_END: deserializer
             chain_owned::<PaymentCaptured, _>(deser)
                 .with_metrics(ctx.pipeline, "main")

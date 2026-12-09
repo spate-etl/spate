@@ -17,7 +17,8 @@ use lambda_runtime::{Error, LambdaEvent};
 use metrics_cloudwatch_embedded::lambda::handler;
 use serde::{Deserialize, Serialize};
 use spate::clickhouse::{self, ClickHouseRow, DateTime64Millis, ShardKey};
-use spate::json::{JsonDeserializerBuilder, JsonLinesFramer};
+use spate::framing::RecordFramer;
+use spate::json::JsonFormat;
 use spate::prelude::*;
 use spate::s3::S3Source;
 use spate_example_lambda_s3::{BoxError, CONFIG, LOG_FILTER, MAX_RECORD_BYTES, handle_batch};
@@ -41,15 +42,19 @@ struct PageViewRow {
 /// The pipeline and source for one batch.
 fn assemble() -> Result<(Pipeline, S3Source), BoxError> {
     let pipeline = Pipeline::from_config(PipelineConfig::from_str(CONFIG)?)?;
+    let json = JsonFormat::from_component_config(
+        pipeline
+            .config()
+            .deserializer
+            .as_ref()
+            .ok_or("the pipeline file needs a `deserializer` section")?,
+    )?;
+    let framer = {
+        let json = json.clone();
+        move || -> Box<dyn RecordFramer> { Box::new(json.framer(MAX_RECORD_BYTES)) }
+    };
     let source =
-        S3Source::from_component_config(&pipeline.config().source, &pipeline.io_handle(), || {
-            Box::new(JsonLinesFramer::new(MAX_RECORD_BYTES))
-        })?;
-    let deserializer = pipeline
-        .config()
-        .deserializer
-        .clone()
-        .ok_or("the pipeline file needs a `deserializer` section")?;
+        S3Source::from_component_config(&pipeline.config().source, &pipeline.io_handle(), framer)?;
     let sink = pipeline.block_on(
         clickhouse::ClickHouseSinkBuilder::from_component_config(
             pipeline.config().sink_config("default")?,
@@ -60,9 +65,7 @@ fn assemble() -> Result<(Pipeline, S3Source), BoxError> {
     let encoder = sink.encoder::<Owned<PageViewRow>>();
     let pipeline = pipeline.sink(sink)?.chains(move |ctx| {
         let chunk = ctx.chunk();
-        let deser = JsonDeserializerBuilder::from_component_config(&deserializer)
-            .expect("the deserializer section was validated with the pipeline file")
-            .build_serde::<PageView>();
+        let deser = json.serde_deserializer::<PageView>();
         chain_owned::<PageView, _>(deser)
             .map(|view: PageView| PageViewRow {
                 user_id: view.user_id,

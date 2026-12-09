@@ -9,11 +9,13 @@ decodes JSON payloads carried by a source into records, either serde types or
 dynamically-typed values. The framings map onto the framework's "one payload →
 0..N records" contract, and `serde_json` (stable 1.x) parses by default.
 
-Construct it from the pipeline's opaque section with
-`JsonDeserializerBuilder::from_component_config`, or from a
-`JsonDeserializerConfig` built in code with `JsonDeserializerBuilder::new`. Its
-`on_error` field is a `spate::config::ErrorPolicyWire`. The runnable JSON Lines
-example builds one in code, starting from the config's `Default`:
+`JsonFormat` hands out each part of the format: the typed and the untyped
+deserializer, and the framer a streaming source runs. Build it from the
+pipeline's opaque section with `JsonFormat::from_component_config`, from a
+`JsonFormatConfig` built in code with `JsonFormat::new`, or with
+`JsonFormat::default()` for the default config. The config's `on_error` field
+is a `spate::config::ErrorPolicyWire`. The runnable JSON Lines example builds
+one in code, starting from the config's `Default`:
 
 ```rust file=crates/spate/examples/json_skip_bad_records.rs region=deserializer
 ```
@@ -23,14 +25,16 @@ That example is
 one payload of four lines, one of them malformed, over the in-memory
 connectors, so it needs nothing running:
 `cargo run -p spate --features json --example json_skip_bad_records`.
-Both `new` and `from_component_config` return the builder behind a `Result`
-and run `JsonDeserializerConfig::validate`. The chain's `with_metrics` scopes
-the families under [Metrics](#metrics).
+Both `new` and `from_component_config` return the format behind a `Result`
+and run `JsonFormatConfig::validate`. `from_component_config` also refuses a
+section that names another component, such as `csv:`, and the error starts
+with the section's path. The chain's `with_metrics` scopes the families under
+[Metrics](#metrics).
 
 ## Configuration
 
 The `deserializer: { json: ... }` section deserializes into
-`JsonDeserializerConfig`
+`JsonFormatConfig`
 ([`spate-json/src/config.rs`](repo:crates/spate-json/src/config.rs)); unknown
 fields are rejected with the offending key.
 
@@ -48,9 +52,8 @@ deserializer:
 
 ## The three framings
 
-`JsonDeserializerBuilder::with_framing` sets the framing in code, with a
-`JsonFraming`. The section has no `framing` key, and one there is rejected as
-an unknown field.
+`JsonFormat::with_framing` sets the framing in code, with a `JsonFraming`. The
+section has no `framing` key, and one there is rejected as an unknown field.
 
 - **`Single`** — the whole payload is one JSON document → one record. The
   default, and what a source emitting whole payloads produces. An empty or
@@ -64,20 +67,24 @@ an unknown field.
   single pass. Error handling is **atomic**: one malformed element drops the
   whole array, or fails it as one payload.
 
-A source that frames its own byte stream supplies this crate's `JsonLinesFramer`
-instead. The deserializer then keeps `Single`: under such a source it refuses
-`Lines` and `Array` when the pipeline starts, and the run returns an error
-before the source opens. See
+A source that frames its own byte stream runs the framer
+`JsonFormat::framer(max_record_bytes)` hands out instead, a `JsonLinesFramer`
+that holds each line to `max_record_bytes` bytes. The deserializer then keeps
+`Single`: under such a source it refuses `Lines` and `Array` when the pipeline
+starts, and the run returns an error before the source opens. The error starts
+with the path of the section the format was built from, or with `json` for a
+format built in code. See
 [Framing vs deserialization](../README.mdx#framing-vs-deserialization).
 
 ## Typed or dynamic records
 
-- `build_serde::<T>()` — decodes each document into a
+- `serde_deserializer::<T>()` — decodes each document into a
   `T: serde::de::DeserializeOwned` struct. No `serde_json` types leak into the
   pipeline. This is the flagship path, and the one the example on this page
   takes.
-- `build_value()` — decodes into dynamically-typed `serde_json::Value` records,
-  for pipelines that inspect or route on structure not known at compile time.
+- `value_deserializer()` — decodes into dynamically-typed `serde_json::Value`
+  records, for pipelines that inspect or route on structure not known at
+  compile time.
 
 ## Error handling
 
@@ -140,14 +147,15 @@ rejected.
 
 Decoding uses `serde_json` (stable 1.x) by default. Cargo feature `simd-json`
 (`json-simd` on the `spate` facade) adds
-`JsonDeserializerBuilder::with_simd_json`. Each deserializer built from a
-builder that calls it decodes with
+`JsonFormat::with_simd_json`. Each deserializer a format hands out after the
+call decodes with
 [`simd-json`](https://github.com/simd-lite/simd-json), a SIMD-accelerated
 parser. The feature alone changes no deserializer, so two deserializers in one
 binary can use different parsers.
-`build_serde` and `build_value` are the same for both parsers. `from_reader` is
-never used on the hot path. Decoding always operates on the in-memory payload
-slice, which is both faster and lets the parser see the whole document at once.
+`serde_deserializer` and `value_deserializer` are the same for both parsers.
+`from_reader` is never used on the hot path. Decoding always operates on the
+in-memory payload slice, which is both faster and lets the parser see the whole
+document at once.
 
 `simd-json` is faster than `serde_json` on some payloads and slower on others,
 and the difference depends on the CPU. The table gives the change in decode

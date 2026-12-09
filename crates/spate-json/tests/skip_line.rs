@@ -12,7 +12,7 @@ use spate_core::pipeline::{Pipeline, RuntimeOptions};
 use spate_core::record::PartitionId;
 use spate_core::sink::KeyHashRouter;
 use spate_core::source::LaneId;
-use spate_json::{JsonDeserializerBuilder, JsonDeserializerConfig};
+use spate_json::{JsonFormat, JsonFormatConfig};
 use spate_test::{HANG, LogCapture, PipelineRun, TestEncoder, capture_sink, scripted_source};
 use tracing::Level;
 
@@ -51,11 +51,11 @@ struct Strict {
     n: u32,
 }
 
-fn builder(reject_duplicate_keys: bool) -> JsonDeserializerBuilder {
-    let mut config = JsonDeserializerConfig::default();
+fn json(reject_duplicate_keys: bool) -> JsonFormat {
+    let mut config = JsonFormatConfig::default();
     config.on_error = ErrorPolicyWire::Skip;
     config.reject_duplicate_keys = reject_duplicate_keys;
-    JsonDeserializerBuilder::new(config).expect("the config validates")
+    JsonFormat::new(config).expect("the config validates")
 }
 
 /// Runs `good` and then `refused` through a pipeline on partition 3, so the
@@ -68,7 +68,7 @@ where
     let (source, handle) = scripted_source();
     let (sink, _script) = capture_sink(1, 1);
     let runtime = Pipeline::from_config(PipelineConfig::from_str(&config(name)).expect("config"))
-        .expect("builder")
+        .expect("json format")
         .sink(sink)
         .expect("sink")
         .chains(move |ctx| {
@@ -106,25 +106,25 @@ fn the_skip_line_locates_the_record_and_omits_its_content() {
 
     run::<Typed, _>(
         "skip-wrong-type",
-        builder(false).build_serde::<Typed>(),
+        json(false).serde_deserializer::<Typed>(),
         br#"{"n":1}"#,
         br#"{"n":"hunter2"}"#,
     );
     run::<Typed, _>(
         "skip-unknown-variant",
-        builder(false).build_serde::<Typed>(),
+        json(false).serde_deserializer::<Typed>(),
         br#"{"n":1}"#,
         br#"{"n":1,"status":"hunter2"}"#,
     );
     run::<Strict, _>(
         "skip-unknown-field",
-        builder(false).build_serde::<Strict>(),
+        json(false).serde_deserializer::<Strict>(),
         br#"{"n":1}"#,
         br#"{"n":1,"hunter2":2}"#,
     );
     run::<serde_json::Value, _>(
         "skip-duplicate-key",
-        builder(true).build_value(),
+        json(true).value_deserializer(),
         br#"{"n":1}"#,
         br#"{"hunter2":1,"hunter2":2}"#,
     );

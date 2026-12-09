@@ -296,14 +296,15 @@ impl ClickHouseSinkConfig {
     ///
     /// # Errors
     ///
-    /// [`ConfigError::Component`] when the section does not deserialize into
-    /// this type, or when [`validate`](Self::validate) refuses it. Every error
-    /// starts at the section's [`path`](ComponentConfig::path), such as
+    /// [`ConfigError::Component`] when the section names a component other
+    /// than `clickhouse`, when it does not deserialize into this type, or when
+    /// [`validate`](Self::validate) refuses it. Every error starts at the
+    /// section's [`path`](ComponentConfig::path), such as
     /// `sinks.eu.clickhouse` for a `sinks:` entry named `eu`, or `clickhouse`
     /// for a section built with [`ComponentConfig::new`] and never placed in a
     /// pipeline config.
     pub fn from_component_config(section: &ComponentConfig) -> Result<Self, ConfigError> {
-        let cfg: ClickHouseSinkConfig = section.deserialize_into()?;
+        let cfg: ClickHouseSinkConfig = section.deserialize_kind(COMPONENT_TYPE)?;
         cfg.validate_at(&section.path())?;
         Ok(cfg)
     }
@@ -2445,6 +2446,23 @@ settings: { insert_quorum: "auto" }
                 "table: t\nshards: []\n"
             ))),
             "sinks.eu.clickhouse.shards: must not be empty"
+        );
+    }
+
+    /// The config and the builder refuse a section that names another
+    /// component, at the section's path.
+    #[test]
+    fn a_section_for_another_component_is_refused() {
+        let other = spate_test::component_config("kafka", MINIMAL);
+        let want = "kafka: names `kafka`, but the component reading it takes `clickhouse`; \
+                    name it `clickhouse:`";
+        assert_eq!(
+            refusal(ClickHouseSinkConfig::from_component_config(&other)),
+            want
+        );
+        assert_eq!(
+            refusal(ClickHouseSinkBuilder::from_component_config(&other)),
+            want
         );
     }
 

@@ -9,7 +9,7 @@ use spate_clickhouse::ClickHouseRow;
 use spate_clickhouse::ClickHouseSinkBuilder;
 use spate_clickhouse::ClickHouseSinkConfig;
 use spate_clickhouse::testing::{
-    ClickHouseRowBinaryEncoder, rowbinary_format_encoder, system_columns,
+    ClickHouseRowBinaryEncoder, rowbinary_format_encoder, store, system_columns,
 };
 use spate_core::deser::Owned;
 use spate_core::record::Record;
@@ -52,12 +52,9 @@ async fn a_checked_rowbinary_encoder_allocates_what_the_unchecked_one_does() {
     ])));
     // The settings check that follows the schema read.
     mock.add(handlers::provide::<u8>([1u8]));
-    let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
-        "table: orders\ncompression: none\nshards:\n  - replicas: [\"{}\"]\n",
-        mock.url()
-    ))
-    .unwrap();
-    let sink = ClickHouseSinkBuilder::new(cfg)
+    let cfg: ClickHouseSinkConfig =
+        serde_yaml::from_str("table: orders\ncompression: none\n").unwrap();
+    let sink = ClickHouseSinkBuilder::new(cfg, store(&[&[mock.url()]]))
         .unwrap()
         .connect::<Owned<TestRow>>()
         .await

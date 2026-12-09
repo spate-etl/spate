@@ -23,7 +23,16 @@ source:
   # section only has to parse. A Kafka source would carry its own config.
   scripted: {}
 
+stores:
+  warehouse:
+    clickhouse:
+      shards:
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+      username: ${CLICKHOUSE_USER:-default}
+      password: ${CLICKHOUSE_PASSWORD:-}
+
 sink:
+  store: warehouse
   batch:
     # Larger blocks let the MV pre-aggregate more per insert (fewer partial
     # state parts). Kept modest here so the demo flushes promptly.
@@ -32,10 +41,6 @@ sink:
     linger: 200ms
   clickhouse:
     table: ${CLICKHOUSE_TABLE:-orders_null}
-    shards:
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-    username: ${CLICKHOUSE_USER:-default}
-    password: ${CLICKHOUSE_PASSWORD:-}
     # Repointing this at the AggregatingMergeTree fails fast when the sink is
     # built: it cannot write aggregate states directly.
     # Exactly-once through the Materialized View (ClickHouse >= 26.1): the

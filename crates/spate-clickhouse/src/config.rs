@@ -1,9 +1,10 @@
 //! Opaque-section configuration and the sink factory.
 //!
 //! The `sink: { clickhouse: { ... } }` YAML section deserializes into
-//! [`ClickHouseSinkConfig`];
-//! [`ClickHouseSinkBuilder::from_component_config`] validates it and produces
-//! a [`ClickHouseSinkBuilder`] holding per-shard replica endpoints.
+//! [`ClickHouseSinkConfig`], and the `clickhouse` store it names into
+//! [`ClickHouseStoreConfig`];
+//! [`ClickHouseSinkBuilder::from_component_config`] validates both and
+//! produces a [`ClickHouseSinkBuilder`] holding per-shard replica endpoints.
 //! [`ClickHouseSinkBuilder::connect`] supplies
 //! the row type and produces the runnable [`ClickHouseSink`], including its
 //! writer.
@@ -15,6 +16,7 @@ use crate::http::{Classed, StartupBound};
 use crate::native::NativeSchema;
 use crate::router::{ClickHouseDistributedRouter, KeyExtractor};
 use crate::schema::{self, RowSchema, SchemaError};
+use crate::store::ClickHouseStoreConfig;
 use crate::writer::{ClickHouseEndpoint, ClickHouseWriter};
 use bytes::Bytes;
 use rustls::ClientConfig;
@@ -25,7 +27,7 @@ use spate_core::error::ConnectError;
 use spate_core::sink::{
     FrameCodecFactory, SinkBundle, SinkParts, SinkPoolConfig, SinkProbeFn, endpoint_probe,
 };
-use spate_core::tls::{SystemRoots, TlsSection};
+use spate_core::tls::{SystemRoots, TrustError};
 use std::collections::BTreeMap;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -38,17 +40,21 @@ pub(crate) const COMPONENT_TYPE: &str = "clickhouse";
 /// start".
 const COMPONENT: &str = "ClickHouse sink";
 
-/// The `clickhouse` sink section.
+/// The `clickhouse` sink section. The cluster and login come from the
+/// `clickhouse` store the section names (see [`ClickHouseStoreConfig`]).
 ///
 /// ```yaml
+/// stores:
+///   warehouse:
+///     clickhouse:
+///       shards:
+///         - replicas: ["https://ch-0-0:8443", "https://ch-0-1:8443"]
+///       username: default
+///       password: ${CLICKHOUSE_PASSWORD}
 /// sink:
+///   store: warehouse
 ///   clickhouse:
 ///     table: orders_local            # or db.orders_local
-///     shards:
-///       - replicas: ["https://ch-0-0:8443", "https://ch-0-1:8443"]
-///       - replicas: ["https://ch-1-0:8443", "https://ch-1-1:8443"]
-///     username: default
-///     password: ${CLICKHOUSE_PASSWORD}
 ///     send_timeout: 30s              # 0s turns a timeout off
 ///     end_timeout: 180s
 ///     startup_timeout: 30s
@@ -65,25 +71,12 @@ const COMPONENT: &str = "ClickHouse sink";
 pub struct ClickHouseSinkConfig {
     /// Target table, optionally `database.table`-qualified.
     pub table: String,
-    /// Shard topology: one entry per shard, each with its replica URLs.
-    /// Writes go directly to shard-local tables; replicas of a shard are
-    /// rotated per batch.
-    pub shards: Vec<ClickHouseShardSection>,
     /// Default database for unqualified tables.
     #[serde(default)]
     pub database: Option<String>,
-    /// Username (interpolate secrets upstream via `${VAR}`).
-    #[serde(default)]
-    pub username: Option<String>,
-    /// Password (interpolate secrets upstream via `${VAR}`).
-    #[serde(default)]
-    pub password: Option<String>,
-    /// Trust settings: `tls.root_ca`, which requires at least one `https://`
-    /// URL. The URL scheme decides whether a connection uses TLS.
-    #[serde(default)]
-    pub tls: TlsSection,
     /// Extra per-insert ClickHouse settings (beyond the deduplication
-    /// settings this sink always sets).
+    /// settings this sink always sets). `user` and `password` are refused
+    /// in any case: the store's `username` and `password` are the login.
     #[serde(default)]
     pub settings: BTreeMap<String, String>,
     /// How long one frame of an insert may take to reach the socket. `0s`
@@ -115,19 +108,14 @@ pub struct ClickHouseSinkConfig {
     pub distributed_check: Option<ClickHouseDistributedCheckSection>,
 }
 
-// Hand-written: `password` is a credential, and a `settings` value can be one.
-// ClickHouse reads `user` and `password` URL parameters as a login, and
-// `format_avro_schema_registry_url` can carry userinfo. The destructure lists
-// every field so a new one cannot reach `Debug` unredacted.
+// Hand-written: a `settings` value can be a credential, such as a
+// `format_avro_schema_registry_url` with userinfo. The destructure lists every
+// field so a new one cannot reach `Debug` unredacted.
 impl std::fmt::Debug for ClickHouseSinkConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let ClickHouseSinkConfig {
             table,
-            shards,
             database,
-            username,
-            password,
-            tls,
             settings,
             send_timeout,
             end_timeout,
@@ -138,11 +126,7 @@ impl std::fmt::Debug for ClickHouseSinkConfig {
         } = self;
         f.debug_struct("ClickHouseSinkConfig")
             .field("table", table)
-            .field("shards", shards)
             .field("database", database)
-            .field("username", username)
-            .field("password", &redact::option(password))
-            .field("tls", tls)
             .field("settings", &redact::map(settings.keys()))
             .field("send_timeout", send_timeout)
             .field("end_timeout", end_timeout)
@@ -268,20 +252,12 @@ impl<'de> Deserialize<'de> for ClickHouseCompression {
 }
 
 impl ClickHouseSinkConfig {
-    /// A config for `table` and the shard topology. Every other field
-    /// starts at its YAML default.
+    /// A config for `table`. Every other field starts at its YAML default.
     #[must_use]
-    pub fn new(
-        table: impl Into<String>,
-        shards: Vec<ClickHouseShardSection>,
-    ) -> ClickHouseSinkConfig {
+    pub fn new(table: impl Into<String>) -> ClickHouseSinkConfig {
         ClickHouseSinkConfig {
             table: table.into(),
-            shards,
             database: None,
-            username: None,
-            password: None,
-            tls: TlsSection::default(),
             settings: BTreeMap::new(),
             send_timeout: default_send_timeout(),
             end_timeout: default_end_timeout(),
@@ -309,12 +285,10 @@ impl ClickHouseSinkConfig {
         Ok(cfg)
     }
 
-    /// Checks the configuration rules: the shard topology, each replica URL's
-    /// scheme and credentials, identifiers, the compression level, reserved
-    /// settings, `distributed_check`, and a `tls.root_ca` set with no
-    /// `https://` URL to use it. It reads no file and builds no client, so a
-    /// `tls.root_ca` file that cannot be loaded is refused by
-    /// [`ClickHouseSinkBuilder::new`].
+    /// Checks the configuration rules: identifiers, the compression level,
+    /// reserved settings and the login parameters in `settings`, and
+    /// `distributed_check`. The store's rules are
+    /// [`ClickHouseStoreConfig::validate`]'s. It builds no client.
     ///
     /// # Errors
     ///
@@ -326,25 +300,6 @@ impl ClickHouseSinkConfig {
 
     /// [`validate`](Self::validate), with each error starting at `at`.
     fn validate_at(&self, at: &SectionPath) -> Result<(), ConfigError> {
-        if self.shards.is_empty() {
-            return Err(at.invalid("shards", "must not be empty"));
-        }
-        for (i, shard) in self.shards.iter().enumerate() {
-            if shard.replicas.is_empty() {
-                return Err(at.invalid(&format!("shards[{i}].replicas"), "must not be empty"));
-            }
-            for (j, url) in shard.replicas.iter().enumerate() {
-                ENDPOINT.check(url).map_err(|e| {
-                    at.invalid(&format!("shards[{i}].replicas[{j}]"), e.to_string())
-                })?;
-            }
-            // Weights are ClickHouse interval widths: a zero-weight shard
-            // receives nothing under Distributed parity and breaks the
-            // prefix-sum selection.
-            if shard.weight == 0 {
-                return Err(at.invalid(&format!("shards[{i}].weight"), "must be at least 1"));
-            }
-        }
         let table_parts: Vec<&str> = self.table.split('.').collect();
         if self.table.is_empty()
             || table_parts.len() > 2
@@ -380,8 +335,10 @@ impl ClickHouseSinkConfig {
             ));
         }
 
-        if let Err(e) = crate::writer::RESERVED.check("settings", self.settings.keys()) {
-            return Err(at.error(e.to_string()));
+        for denied in [crate::writer::RESERVED, crate::writer::LOGIN] {
+            if let Err(e) = denied.check("settings", self.settings.keys()) {
+                return Err(at.error(e.to_string()));
+            }
         }
 
         if let Some(check) = &self.distributed_check {
@@ -426,17 +383,11 @@ impl ClickHouseSinkConfig {
                     .map_err(|e| at.invalid("distributed_check.endpoint", e.to_string()))?;
             }
         }
-        if self.tls.root_ca.is_some() && !Schemes::of(self).https {
-            return Err(at.invalid(
-                "tls.root_ca",
-                "is set, but no replica or `distributed_check.endpoint` is https://",
-            ));
-        }
         Ok(())
     }
 }
 
-/// One shard's replica endpoints.
+/// One shard's replica endpoints, in a [`ClickHouseStoreConfig`].
 ///
 /// Construct with [`ClickHouseShardSection::new`] and set the optional fields. The
 /// struct is `#[non_exhaustive]` so new knobs can be added without breaking
@@ -446,7 +397,7 @@ impl ClickHouseSinkConfig {
 #[non_exhaustive]
 pub struct ClickHouseShardSection {
     /// HTTP(S) URLs of this shard's replicas. A URL with credentials is
-    /// rejected; set them in `username` and `password`.
+    /// rejected; set them in the store's `username` and `password`.
     pub replicas: Vec<String>,
     /// Distributed-parity weight: must equal this shard's `<weight>` in
     /// the cluster's `remote_servers` entry (ClickHouse's default is 1).
@@ -487,7 +438,7 @@ impl ClickHouseShardSection {
 }
 
 /// The opt-in `distributed_check:` block, a startup guard verifying that
-/// the sink config, the cluster topology, and the `Distributed` table's
+/// the store's shards, the cluster topology, and the `Distributed` table's
 /// DDL agree. [`ClickHouseSinkBuilder::connect`] runs it after the schema and
 /// settings checks.
 ///
@@ -524,9 +475,10 @@ pub struct ClickHouseDistributedCheckSection {
     #[serde(default)]
     pub sharding_expr: Option<String>,
     /// Endpoint to query for `system.clusters` / `system.tables`. The
-    /// `Distributed` table may live on a front node outside the `shards:`
-    /// list; defaults to the first replica of shard 0. Rejected like a replica
-    /// URL when it carries credentials.
+    /// `Distributed` table may live on a front node outside the store's
+    /// `shards:` list; defaults to the first replica of the store's shard 0.
+    /// It uses the store's login and trust roots. Rejected like a replica URL
+    /// when it carries credentials.
     #[serde(default)]
     pub endpoint: Option<String>,
 }
@@ -611,33 +563,49 @@ pub struct ClickHouseSinkBuilder {
 }
 
 impl ClickHouseSinkBuilder {
-    /// A builder from a config made in code.
+    /// A builder from a config and a store made in code.
     ///
-    /// Reads the system trust store and `tls.root_ca` when any replica or
-    /// `distributed_check.endpoint` is `https://`.
+    /// Reads the system trust store and the store's `tls.root_ca` when any
+    /// replica or `distributed_check.endpoint` is `https://`.
     ///
     /// # Examples
     ///
     /// ```no_run
-    /// use spate_clickhouse::{ClickHouseShardSection, ClickHouseSinkBuilder, ClickHouseSinkConfig};
+    /// use spate_clickhouse::{
+    ///     ClickHouseShardSection, ClickHouseSinkBuilder, ClickHouseSinkConfig, ClickHouseStoreConfig,
+    /// };
     ///
     /// # fn run() -> Result<(), Box<dyn std::error::Error>> {
-    /// let shards = vec![ClickHouseShardSection::new(vec!["http://ch-0-0:8123".into()])];
-    /// let builder = ClickHouseSinkBuilder::new(ClickHouseSinkConfig::new("orders_local", shards))?;
+    /// let store = ClickHouseStoreConfig::new(vec![ClickHouseShardSection::new(vec![
+    ///     "http://ch-0-0:8123".into(),
+    /// ])]);
+    /// let builder = ClickHouseSinkBuilder::new(ClickHouseSinkConfig::new("orders_local"), store)?;
     /// # Ok(()) }
     /// ```
     ///
     /// # Errors
     ///
-    /// [`ConfigError::Component`], starting at `sink.clickhouse`, when `cfg`
-    /// breaks a configuration rule, when `tls.root_ca` cannot be loaded, or
-    /// when a URL is `https://` and neither the system trust store nor
-    /// `tls.root_ca` holds a usable certificate.
-    pub fn new(cfg: ClickHouseSinkConfig) -> Result<ClickHouseSinkBuilder, ConfigError> {
-        build_with(cfg, &SectionPath::sink(COMPONENT_TYPE), SystemRoots::load)
+    /// [`ConfigError::Component`], starting at `clickhouse` when `store`
+    /// breaks a configuration rule or its `tls.root_ca` cannot be loaded, and
+    /// at `sink.clickhouse` when `cfg` breaks one. Also when a URL is
+    /// `https://` and neither the system trust store nor `tls.root_ca` holds
+    /// a usable certificate.
+    pub fn new(
+        cfg: ClickHouseSinkConfig,
+        store: ClickHouseStoreConfig,
+    ) -> Result<ClickHouseSinkBuilder, ConfigError> {
+        store.validate()?;
+        build_with(
+            cfg,
+            &SectionPath::sink(COMPONENT_TYPE),
+            &store,
+            &SectionPath::unplaced(COMPONENT_TYPE),
+            SystemRoots::load,
+        )
     }
 
-    /// A builder from the opaque `sink: { clickhouse: ... }` component section.
+    /// A builder from the opaque `sink: { clickhouse: ... }` component section
+    /// and the `clickhouse` store it names with `store:`.
     ///
     /// # Examples
     ///
@@ -652,15 +620,23 @@ impl ClickHouseSinkBuilder {
     ///
     /// # Errors
     ///
-    /// As [`ClickHouseSinkConfig::from_component_config`], and otherwise as
-    /// [`new`](Self::new). Every error starts at the section's
-    /// [`path`](ComponentConfig::path).
+    /// As [`ClickHouseSinkConfig::from_component_config`] and
+    /// [`ClickHouseStoreConfig::from_component_config`], and otherwise as
+    /// [`new`](Self::new). [`ConfigError::Component`] at the section's
+    /// `store` key when it names no store, or names one that is not a
+    /// `clickhouse` store or has not been attached, as
+    /// [`ComponentConfig::store_of`] gives them. Every error starts at the
+    /// section's [`path`](ComponentConfig::path) or the store's.
     pub fn from_component_config(
         section: &ComponentConfig,
     ) -> Result<ClickHouseSinkBuilder, ConfigError> {
+        let cfg = ClickHouseSinkConfig::from_component_config(section)?;
+        let store = section.store_of(COMPONENT_TYPE)?;
         build_with(
-            ClickHouseSinkConfig::from_component_config(section)?,
+            cfg,
             &section.path(),
+            &ClickHouseStoreConfig::from_component_config(store)?,
+            &store.path(),
             SystemRoots::load,
         )
     }
@@ -903,8 +879,8 @@ impl ClickHouseSink {
 
     /// A [`ClickHouseDistributedRouter`] over this sink's shard topology and
     /// configured weights. Its placement matches a `Distributed` table with
-    /// sharding expression `xxHash64(<key column>)`. Infallible: the weights
-    /// were validated at [`ClickHouseSinkBuilder::new`].
+    /// sharding expression `xxHash64(<key column>)`. Infallible: the store's
+    /// weights were validated at [`ClickHouseSinkBuilder::new`].
     ///
     /// `F` is not inferable from the extractor fn item (`Rec<'buf>`
     /// projections are not injective), so name it:
@@ -943,31 +919,48 @@ impl SinkBundle for ClickHouseSink {
 }
 // ANCHOR_END: bundle
 
+/// The builder for `cfg`, whose errors start at `at`, over `store`, already
+/// checked, whose errors start at `store_at`.
 fn build_with(
     cfg: ClickHouseSinkConfig,
     at: &SectionPath,
+    store: &ClickHouseStoreConfig,
+    store_at: &SectionPath,
     system_roots: impl FnOnce() -> SystemRoots,
 ) -> Result<ClickHouseSinkBuilder, ConfigError> {
     cfg.validate_at(at)?;
-    let schemes = Schemes::of(&cfg);
-    let roots = crate::http::root_store(&cfg.tls, schemes.https, system_roots)
-        .map_err(|why| at.invalid("tls.root_ca", why.to_string()))?;
-    warn_cleartext_credentials(&cfg, &schemes, at);
+    let schemes = Schemes::of(store, &cfg);
+    let roots =
+        crate::http::root_store(&store.tls, schemes.https, system_roots).map_err(|why| {
+            match why {
+                // The store refuses `tls.root_ca` when no replica is https://,
+                // so the system trust store is the only fix left.
+                TrustError::NoRoots { .. } if !schemes.https_replica => at.invalid(
+                    "distributed_check.endpoint",
+                    "is https://, and no replica is, so only the system trust store \
+                     can verify it, and it holds no usable certificate; install a CA \
+                     bundle or point SSL_CERT_FILE at one",
+                ),
+                why => store_at.invalid("tls.root_ca", why.to_string()),
+            }
+        })?;
+    warn_cleartext_credentials(store, &schemes, store_at);
     let tls = crate::http::client_config(roots);
+    let database = cfg.database.as_deref();
 
     // Two independent client sets: inserts and readiness probes must not
     // share connection pools (see `ClickHouseSink::probe_endpoints`).
-    let endpoints = make_endpoints(&cfg, &tls);
-    let probe_endpoints = Arc::new(make_endpoints(&cfg, &tls));
+    let endpoints = make_endpoints(store, database, &tls);
+    let probe_endpoints = Arc::new(make_endpoints(store, database, &tls));
 
-    let shard_weights: Arc<[u32]> = cfg.shards.iter().map(|s| s.weight).collect();
+    let shard_weights: Arc<[u32]> = store.shards.iter().map(|s| s.weight).collect();
     let startup = StartupBound::new(off_at_zero(cfg.startup_timeout));
     let distributed = cfg.distributed_check.as_ref().map(|section| {
         let url = section
             .endpoint
             .clone()
-            .unwrap_or_else(|| cfg.shards[0].replicas[0].clone());
-        let endpoint = ClickHouseEndpoint::new(client_for(&url, &cfg, &tls), url);
+            .unwrap_or_else(|| store.shards[0].replicas[0].clone());
+        let endpoint = ClickHouseEndpoint::new(client_for(&url, store, database, &tls), url);
         let expected_expr = match (&section.sharding_key, &section.sharding_expr) {
             (Some(key), None) => format!("xxHash64({key})"),
             (None, Some(expr)) => distributed::normalize(expr),
@@ -981,7 +974,7 @@ fn build_with(
             table: section.table.clone(),
             expected_expr,
             weights: Arc::clone(&shard_weights),
-            replica_hosts: cfg
+            replica_hosts: store
                 .shards
                 .iter()
                 .map(|s| {
@@ -1004,17 +997,23 @@ fn build_with(
     })
 }
 
-/// One configured client for `url`. Private: the `clickhouse` crate's 0.x
-/// `Client` type must never surface in this crate's public API.
-fn client_for(url: &str, cfg: &ClickHouseSinkConfig, tls: &ClientConfig) -> clickhouse::Client {
+/// One configured client for `url`, logged in with `store`'s login and
+/// reading `database`. Private: the `clickhouse` crate's 0.x `Client` type
+/// must never surface in this crate's public API.
+fn client_for(
+    url: &str,
+    store: &ClickHouseStoreConfig,
+    database: Option<&str>,
+    tls: &ClientConfig,
+) -> clickhouse::Client {
     let mut client = crate::http::client(tls).with_url(url);
-    if let Some(db) = &cfg.database {
+    if let Some(db) = database {
         client = client.with_database(db);
     }
-    if let Some(username) = &cfg.username {
+    if let Some(username) = &store.username {
         client = client.with_user(username);
     }
-    if let Some(password) = &cfg.password {
+    if let Some(password) = &store.password {
         client = client.with_password(password);
     }
     // The sink's frame codec compresses insert bodies itself. Explicit because
@@ -1023,15 +1022,22 @@ fn client_for(url: &str, cfg: &ClickHouseSinkConfig, tls: &ClientConfig) -> clic
     client.with_compression(clickhouse::Compression::None)
 }
 
-/// One connected client per replica, `[shard][replica]`.
-fn make_endpoints(cfg: &ClickHouseSinkConfig, tls: &ClientConfig) -> Vec<Vec<ClickHouseEndpoint>> {
-    cfg.shards
+/// One connected client per replica of `store`, `[shard][replica]`.
+fn make_endpoints(
+    store: &ClickHouseStoreConfig,
+    database: Option<&str>,
+    tls: &ClientConfig,
+) -> Vec<Vec<ClickHouseEndpoint>> {
+    store
+        .shards
         .iter()
         .map(|shard| {
             shard
                 .replicas
                 .iter()
-                .map(|url| ClickHouseEndpoint::new(client_for(url, cfg, tls), url.clone()))
+                .map(|url| {
+                    ClickHouseEndpoint::new(client_for(url, store, database, tls), url.clone())
+                })
                 .collect()
         })
         .collect()
@@ -1039,8 +1045,8 @@ fn make_endpoints(cfg: &ClickHouseSinkConfig, tls: &ClientConfig) -> Vec<Vec<Cli
 
 /// The rule each replica and `distributed_check.endpoint` URL meets. The
 /// `clickhouse` client parses its URL with the same parser.
-const ENDPOINT: UrlRule<'static> =
-    UrlRule::new("set them in `username` and `password`").schemes(&["http", "https"]);
+pub(crate) const ENDPOINT: UrlRule<'static> =
+    UrlRule::new("set them in the store's `username` and `password`").schemes(&["http", "https"]);
 
 /// The schemes of the replica and `distributed_check.endpoint` URLs, in any
 /// case. A `distributed_check` with no endpoint queries the first replica,
@@ -1049,6 +1055,8 @@ const ENDPOINT: UrlRule<'static> =
 struct Schemes {
     /// Any replica or `distributed_check.endpoint` is `https://`.
     https: bool,
+    /// Any replica is `https://`.
+    https_replica: bool,
     /// Any replica is `http://`.
     http_replica: bool,
     /// `distributed_check.endpoint` is `http://`.
@@ -1056,9 +1064,9 @@ struct Schemes {
 }
 
 impl Schemes {
-    fn of(cfg: &ClickHouseSinkConfig) -> Self {
+    fn of(store: &ClickHouseStoreConfig, cfg: &ClickHouseSinkConfig) -> Self {
         let mut schemes = Schemes::default();
-        let replicas = cfg.shards.iter().flat_map(|shard| &shard.replicas);
+        let replicas = store.shards.iter().flat_map(|shard| &shard.replicas);
         let check = cfg
             .distributed_check
             .as_ref()
@@ -1071,7 +1079,10 @@ impl Schemes {
                 continue;
             };
             match url.scheme() {
-                "https" => schemes.https = true,
+                "https" => {
+                    schemes.https = true;
+                    schemes.https_replica |= is_replica;
+                }
                 "http" if is_replica => schemes.http_replica = true,
                 "http" => schemes.http_check = true,
                 _ => {}
@@ -1081,20 +1092,16 @@ impl Schemes {
     }
 }
 
-/// Logs one warning per credential setting that crosses an `http://`
-/// connection. `password` goes to every replica and to
-/// `distributed_check.endpoint` in a header; `settings` go to replicas only,
-/// as URL parameters, and ClickHouse reads a `password` parameter as a login.
-fn warn_cleartext_credentials(cfg: &ClickHouseSinkConfig, schemes: &Schemes, at: &SectionPath) {
-    let set = |value: Option<&String>| value.is_some_and(|v| !v.is_empty());
-    if set(cfg.password.as_ref()) && (schemes.http_replica || schemes.http_check) {
+/// Logs one warning, at the store's `password`, when the password crosses an
+/// `http://` connection: it goes to every replica and to
+/// `distributed_check.endpoint` in a header.
+fn warn_cleartext_credentials(store: &ClickHouseStoreConfig, schemes: &Schemes, at: &SectionPath) {
+    let set = store.password.as_ref().is_some_and(|v| !v.is_empty());
+    if set && (schemes.http_replica || schemes.http_check) {
         at.warn_cleartext_credential(
             "password",
             "a replica or distributed_check.endpoint uses http://",
         );
-    }
-    if set(cfg.settings.get("password")) && schemes.http_replica {
-        at.warn_cleartext_credential("settings.password", "a replica uses http://");
     }
 }
 
@@ -1169,30 +1176,92 @@ mod tests {
     use spate_core::deser::Owned;
     use spate_core::error::{ConnectErrorKind, find_source};
 
+    /// The `clickhouse` store most sections name: one `http://` replica.
+    const STORE: &str = "shards: [{replicas: [\"http://a:8123\"]}]\n";
+
     /// `body` as the `sink: { clickhouse: ... }` section of a loaded
-    /// pipeline config, so its errors start at `sink.clickhouse`.
+    /// pipeline config, naming a `ch` store holding [`STORE`], so its errors
+    /// start at `sink.clickhouse`.
     fn component(body: &str) -> ComponentConfig {
-        loaded("sink:\n  clickhouse:\n", "    ", body)
+        placed(STORE, body)
+    }
+
+    /// `body` as the `sink:` section, naming a `ch` store holding `store`.
+    fn placed(store: &str, body: &str) -> ComponentConfig {
+        loaded(store, "sink:\n  store: ch\n  clickhouse:\n", "    ", body)
             .sink_config("default")
             .expect("declared")
             .clone()
     }
 
     /// `body` as the `sinks: { eu: { clickhouse: ... } }` entry of a loaded
-    /// pipeline config.
+    /// pipeline config, naming a `ch` store holding [`STORE`].
     fn sinks_entry(body: &str) -> ComponentConfig {
-        loaded("sinks:\n  eu:\n    clickhouse:\n", "      ", body)
-            .sink_config("eu")
-            .expect("declared")
-            .clone()
+        sinks_entry_over(STORE, body)
     }
 
-    fn loaded(header: &str, indent: &str, body: &str) -> spate_core::config::PipelineConfig {
-        let body: String = body.lines().map(|l| format!("{indent}{l}\n")).collect();
+    /// [`sinks_entry`] over a `ch` store holding `store`.
+    fn sinks_entry_over(store: &str, body: &str) -> ComponentConfig {
+        loaded(
+            store,
+            "sinks:\n  eu:\n    store: ch\n    clickhouse:\n",
+            "      ",
+            body,
+        )
+        .sink_config("eu")
+        .expect("declared")
+        .clone()
+    }
+
+    fn loaded(
+        store: &str,
+        header: &str,
+        indent: &str,
+        body: &str,
+    ) -> spate_core::config::PipelineConfig {
+        let indent_by = |text: &str, by: &str| -> String {
+            text.lines().map(|l| format!("{by}{l}\n")).collect()
+        };
         spate_core::config::PipelineConfig::from_str(&format!(
-            "pipeline: {{ name: demo }}\nsource: {{ memory: {{}} }}\n{header}{body}"
+            "pipeline: {{ name: demo }}\nsource: {{ memory: {{}} }}\n\
+             stores:\n  ch:\n    clickhouse:\n{}{header}{}",
+            indent_by(store, "      "),
+            indent_by(body, indent),
         ))
         .expect("loads")
+    }
+
+    /// A store built in code over one shard of `urls`.
+    fn store(urls: &[&str]) -> ClickHouseStoreConfig {
+        shards(&[urls])
+    }
+
+    /// A store built in code with one shard per entry of `urls`.
+    fn shards(urls: &[&[&str]]) -> ClickHouseStoreConfig {
+        ClickHouseStoreConfig::new(
+            urls.iter()
+                .map(|replicas| {
+                    ClickHouseShardSection::new(replicas.iter().map(|&u| u.into()).collect())
+                })
+                .collect(),
+        )
+    }
+
+    /// [`ClickHouseSinkBuilder::new`] with `system_roots` standing in for the
+    /// host's trust store.
+    fn build(
+        cfg: ClickHouseSinkConfig,
+        store: &ClickHouseStoreConfig,
+        system_roots: impl FnOnce() -> SystemRoots,
+    ) -> Result<ClickHouseSinkBuilder, ConfigError> {
+        store.validate()?;
+        build_with(
+            cfg,
+            &SectionPath::sink(COMPONENT_TYPE),
+            store,
+            &SectionPath::unplaced(COMPONENT_TYPE),
+            system_roots,
+        )
     }
 
     /// The text of a refusal, which must be a [`ConfigError::Component`].
@@ -1222,18 +1291,14 @@ mod tests {
         tags_value: Vec<String>,
     }
 
-    const MINIMAL: &str = r#"
-table: orders
-shards:
-  - replicas: ["http://a:8123"]
-"#;
+    const MINIMAL: &str = "table: orders\n";
 
     /// Replica and distributed-check endpoint URLs print without userinfo
     /// or query, in `Debug` and in the scheme error.
     #[test]
     fn replica_url_credentials_never_reach_debug_or_config_errors() {
         let cfg: ClickHouseSinkConfig = component(
-            "table: orders\nshards: [{replicas: ['http://svc:hunter2@a:8123/?password=hunter2']}]\n\
+            "table: orders\n\
              distributed_check: {cluster: c, table: d, sharding_key: id, endpoint: 'http://svc:hunter2@a:8123'}\n",
         )
         .deserialize_into()
@@ -1241,95 +1306,102 @@ shards:
         let printed = format!("{cfg:?}");
         assert!(!printed.contains("hunter2"), "{printed}");
         assert!(
-            printed.contains("http://<redacted>@a:8123/?<redacted>"),
-            "{printed}"
-        );
-        assert!(
             printed.contains(r#"endpoint: Some("http://<redacted>@a:8123")"#),
             "{printed}"
         );
 
-        let builder = ClickHouseSinkBuilder::from_component_config(&component(
-            "table: orders\nshards: [{replicas: ['http://a:8123/?password=hunter2']}]\n",
+        let builder = ClickHouseSinkBuilder::from_component_config(&placed(
+            "shards: [{replicas: ['http://a:8123/?password=hunter2']}]\n",
+            MINIMAL,
         ))
         .unwrap();
         let printed = format!("{builder:?}");
         assert!(!printed.contains("hunter2"), "{printed}");
         assert!(printed.contains("http://a:8123/?<redacted>"), "{printed}");
 
-        let err = refusal(ClickHouseSinkBuilder::from_component_config(&component(
-            "table: orders\nshards: [{replicas: ['svc:hunter2@a:8123']}]\n",
+        let err = refusal(ClickHouseSinkBuilder::from_component_config(&placed(
+            "shards: [{replicas: ['svc:hunter2@a:8123']}]\n",
+            MINIMAL,
         )));
         assert_eq!(
             err,
-            "sink.clickhouse.shards[0].replicas[0]: has no `//` after its scheme"
+            "stores.ch.clickhouse.shards[0].replicas[0]: has no `//` after its scheme"
         );
     }
 
     /// A replica or `distributed_check.endpoint` URL with userinfo fails at load
-    /// with an error that names `username` and `password` and omits the secret.
-    /// Regression for #765.
+    /// with an error that names the store's `username` and `password` and
+    /// omits the secret. Regression for #765.
     #[test]
     fn url_credentials_are_rejected_at_load() {
-        let check = "distributed_check: {cluster: c, table: d, sharding_key: id, endpoint: ";
+        let check = "distributed_check: {cluster: c, table: d, sharding_key: id, endpoint: \
+                     'http://svc:hunter2@b'}\n";
+        let replica = |urls: &str| (format!("shards: [{{replicas: [{urls}]}}]\n"), String::new());
         let cases = [
             (
-                "shards: [{replicas: ['http://svc:hunter2@a:8123']}]\n".to_owned(),
-                "shards[0].replicas[0]",
+                replica("'http://svc:hunter2@a:8123'"),
+                "stores.ch.clickhouse.shards[0].replicas[0]",
             ),
             (
-                "shards: [{replicas: ['HTTP://svc:hunter2@a:8123']}]\n".to_owned(),
-                "shards[0].replicas[0]",
+                replica("'HTTP://svc:hunter2@a:8123'"),
+                "stores.ch.clickhouse.shards[0].replicas[0]",
             ),
             (
-                "shards: [{replicas: ['http://a', 'https://svc@b']}]\n".to_owned(),
-                "shards[0].replicas[1]",
+                replica("'http://a', 'https://svc@b'"),
+                "stores.ch.clickhouse.shards[0].replicas[1]",
             ),
             (
-                "shards: [{replicas: ['http:///svc:hunter2@a:8123']}]\n".to_owned(),
-                "shards[0].replicas[0]",
+                replica("'http:///svc:hunter2@a:8123'"),
+                "stores.ch.clickhouse.shards[0].replicas[0]",
             ),
             (
-                "shards: [{replicas: ['http://:hunter2@a:8123']}]\n".to_owned(),
-                "shards[0].replicas[0]",
+                replica("'http://:hunter2@a:8123'"),
+                "stores.ch.clickhouse.shards[0].replicas[0]",
             ),
             (
-                format!("shards: [{{replicas: ['http://a']}}]\n{check}'http://svc:hunter2@b'}}\n"),
-                "distributed_check.endpoint",
+                (STORE.to_owned(), check.to_owned()),
+                "sink.clickhouse.distributed_check.endpoint",
             ),
         ];
-        for (yaml, key) in cases {
-            let err = refusal(ClickHouseSinkBuilder::from_component_config(&component(
-                &format!("table: orders\n{yaml}"),
+        for ((store, extra), key) in cases {
+            let err = refusal(ClickHouseSinkBuilder::from_component_config(&placed(
+                &store,
+                &format!("table: orders\n{extra}"),
             )));
             assert_eq!(
                 err,
                 format!(
-                    "sink.clickhouse.{key}: carries userinfo; set them in `username` and `password`"
+                    "{key}: carries userinfo; set them in the store's `username` and `password`"
                 )
             );
         }
 
-        let builder = ClickHouseSinkBuilder::from_component_config(&component(
-            "table: orders\nshards: [{replicas: ['http://a:8123/?x=a@b']}]\n",
+        let builder = ClickHouseSinkBuilder::from_component_config(&placed(
+            "shards: [{replicas: ['http://a:8123/?x=a@b']}]\n",
+            MINIMAL,
         ))
         .expect("an `@` after the host is not userinfo");
         assert_eq!(builder.endpoints[0][0].url(), "http://a:8123/?x=a@b");
     }
 
-    /// `Debug` on the builder hides the password and every `settings` value
-    /// and keeps the user and setting names. Regression for #754.
+    /// `Debug` on the builder hides every `settings` value and keeps the
+    /// setting names, and never prints the store's password. Regression for
+    /// #754.
     #[test]
     fn debug_never_prints_password_or_settings_values() {
-        let yaml = format!(
-            "{MINIMAL}username: svc\npassword: hunter2\nsettings: {{ password: hunter2 }}\n"
-        );
-        let builder = ClickHouseSinkBuilder::from_component_config(&component(&yaml)).unwrap();
+        let builder = ClickHouseSinkBuilder::from_component_config(&placed(
+            &format!("{STORE}username: svc\npassword: hunter2\n"),
+            &format!(
+                "{MINIMAL}settings: {{ format_avro_schema_registry_url: 'http://svc:hunter2@r' }}\n"
+            ),
+        ))
+        .unwrap();
         let printed = format!("{builder:?}");
         assert!(!printed.contains("hunter2"), "{printed}");
-        for visible in ["\"svc\"", "Some(<redacted>)", "\"password\": <redacted>"] {
-            assert!(printed.contains(visible), "{visible}: {printed}");
-        }
+        assert!(
+            printed.contains("\"format_avro_schema_registry_url\": <redacted>"),
+            "{printed}"
+        );
         let writer = ClickHouseWriter::new(
             "INSERT".into(),
             None,
@@ -1354,12 +1426,14 @@ shards:
 
     #[test]
     fn qualified_table_and_knobs_map_through() {
-        let sink = ClickHouseSinkBuilder::from_component_config(&component(
+        let sink = ClickHouseSinkBuilder::from_component_config(&placed(
             r#"
-table: analytics.orders
 shards:
   - replicas: ["http://a:8123", "http://b:8123"]
   - replicas: ["http://c:8123"]
+"#,
+            r#"
+table: analytics.orders
 send_timeout: 5s
 end_timeout: 60s
 settings: { insert_quorum: "auto" }
@@ -1438,30 +1512,127 @@ settings: { insert_quorum: "auto" }
     #[test]
     fn validation_rejects_bad_configs() {
         let cases = [
-            ("table: orders\nshards: []", "shard"),
-            ("table: orders\nshards: [{replicas: []}]", "replicas"),
-            ("table: orders\nshards: [{replicas: [\"tcp://x\"]}]", "http"),
+            ("shards: []", MINIMAL, "shard"),
+            ("shards: [{replicas: []}]", MINIMAL, "replicas"),
+            ("shards: [{replicas: [\"tcp://x\"]}]", MINIMAL, "http"),
+            (STORE, "table: \"or`ders\"", "identifier"),
+            (STORE, "table: a.b.c", "identifier"),
             (
-                "table: \"or`ders\"\nshards: [{replicas: [\"http://a\"]}]",
-                "identifier",
-            ),
-            (
-                "table: a.b.c\nshards: [{replicas: [\"http://a\"]}]",
-                "identifier",
-            ),
-            (
-                "table: orders\nshards: [{replicas: [\"http://a\"]}]\nsettings: {insert_deduplication_token: \"x\"}",
+                STORE,
+                "table: orders\nsettings: {insert_deduplication_token: \"x\"}",
                 "settings.\"insert_deduplication_token\" cannot be overridden",
             ),
         ];
-        for (yaml, needle) in cases {
-            let err = ClickHouseSinkBuilder::from_component_config(&component(yaml)).unwrap_err();
+        for (store, body, needle) in cases {
+            let err =
+                ClickHouseSinkBuilder::from_component_config(&placed(store, body)).unwrap_err();
             let msg = err.to_string();
             assert!(
                 msg.contains(needle),
-                "expected `{needle}` in error for {yaml}: {msg}"
+                "expected `{needle}` for {store} {body}: {msg}"
             );
         }
+    }
+
+    /// `user` and `password` in `settings` are refused in any case, each
+    /// naming the store field that owns the login.
+    #[test]
+    fn a_login_in_settings_is_refused_in_any_case() {
+        for (key, why) in [
+            ("user", "owned by the store's `username` field"),
+            ("password", "owned by the store's `password` field"),
+            (
+                "USER",
+                "owned by the store's `username` field (`USER` sets the same login parameter \
+                 as `user`)",
+            ),
+            (
+                "Password",
+                "owned by the store's `password` field (`Password` sets the same login \
+                 parameter as `password`)",
+            ),
+        ] {
+            let err = refusal(ClickHouseSinkBuilder::from_component_config(&component(
+                &format!("{MINIMAL}settings: {{ {key}: hunter2 }}\n"),
+            )));
+            assert_eq!(
+                err,
+                format!("sink.clickhouse: settings.\"{key}\" cannot be overridden: {why}")
+            );
+        }
+    }
+
+    /// `role` and `quota_key` choose among the store login's roles and
+    /// quotas, so `settings` takes them.
+    #[test]
+    fn role_and_quota_key_are_taken_in_settings() {
+        if let Err(e) = ClickHouseSinkBuilder::from_component_config(&component(&format!(
+            "{MINIMAL}settings: {{ role: writer, quota_key: k }}\n"
+        ))) {
+            panic!("role and quota_key must load: {e}");
+        }
+    }
+
+    /// A section naming a store of another kind, or no store, is refused at
+    /// its `store` key.
+    #[test]
+    fn a_section_needs_a_clickhouse_store() {
+        let config = |stores: &str, sink: &str| {
+            spate_core::config::PipelineConfig::from_str(&format!(
+                "pipeline: {{ name: demo }}\nsource: {{ memory: {{}} }}\n{stores}{sink}"
+            ))
+            .expect("loads")
+        };
+        let kafka = config(
+            "stores: { events: { kafka: { brokers: \"k:9092\" } } }\n",
+            "sink: { store: events, clickhouse: { table: t } }\n",
+        );
+        assert_eq!(
+            refusal(ClickHouseSinkBuilder::from_component_config(
+                kafka.sink_config("default").unwrap()
+            )),
+            "sink.store: store \"events\" is a `kafka` store; this section needs a \
+             `clickhouse` store"
+        );
+        let none = config("", "sink: { clickhouse: { table: t } }\n");
+        assert_eq!(
+            refusal(ClickHouseSinkBuilder::from_component_config(
+                none.sink_config("default").unwrap()
+            )),
+            "sink.store: names no store; add `store:` naming a `clickhouse` store"
+        );
+    }
+
+    /// A section written for the sink before stores, with its cluster in the
+    /// body and no `store:`, fails at the first moved key, before the
+    /// missing store.
+    #[test]
+    fn a_section_with_its_cluster_in_the_body_fails_at_the_moved_key() {
+        let cfg = spate_core::config::PipelineConfig::from_str(
+            "pipeline: { name: demo }\nsource: { memory: {} }\n\
+             sink: { clickhouse: { table: t, shards: [{ replicas: [\"http://a\"] }] } }\n",
+        )
+        .expect("loads");
+        let err = refusal(ClickHouseSinkBuilder::from_component_config(
+            cfg.sink_config("default").unwrap(),
+        ));
+        assert!(
+            err.starts_with("sink.clickhouse.shards: unknown field `shards`"),
+            "{err}"
+        );
+    }
+
+    /// A store built in code is checked before the sink is built, at
+    /// `clickhouse`.
+    #[test]
+    fn new_refuses_a_store_that_breaks_a_rule() {
+        assert_eq!(
+            refusal(ClickHouseSinkBuilder::new(
+                ClickHouseSinkConfig::new("t"),
+                ClickHouseStoreConfig::new(Vec::new()),
+            )),
+            "clickhouse.shards: must not be empty"
+        );
     }
 
     #[test]
@@ -1487,10 +1658,12 @@ settings: { insert_quorum: "auto" }
     /// A builder for table `t` on one replica at `url`, with a 7 s startup
     /// bound on `clock` and `extra` appended to its section.
     fn bounded_builder(url: &str, clock: &SyncClock, extra: &str) -> ClickHouseSinkBuilder {
-        let section =
-            format!("table: t\nshards: [{{replicas: [\"{url}\"]}}]\nstartup_timeout: 7s\n{extra}");
+        let section = placed(
+            &format!("shards: [{{replicas: [\"{url}\"]}}]"),
+            &format!("table: t\nstartup_timeout: 7s\n{extra}"),
+        );
         on_clock(
-            ClickHouseSinkBuilder::from_component_config(&component(&section)).unwrap(),
+            ClickHouseSinkBuilder::from_component_config(&section).unwrap(),
             clock,
         )
     }
@@ -1605,10 +1778,13 @@ settings: { insert_quorum: "auto" }
             .enable_io()
             .build()
             .unwrap();
-        let section = format!("table: t\nshards: [{{replicas: [\"http://{addr}\"]}}]");
+        let section = placed(
+            &format!("shards: [{{replicas: [\"http://{addr}\"]}}]"),
+            "table: t",
+        );
         let err = io
             .block_on(
-                ClickHouseSinkBuilder::from_component_config(&component(&section))
+                ClickHouseSinkBuilder::from_component_config(&section)
                     .unwrap()
                     .connect::<spate_core::deser::Owned<IdOnly>>(),
             )
@@ -1626,11 +1802,11 @@ settings: { insert_quorum: "auto" }
         let mock = Mock::new();
         mock.add(handlers::provide(id_column()));
         mock.add(handlers::provide::<u8>([1u8]));
-        let section = format!(
-            "table: t\nshards: [{{replicas: [\"{}\"]}}]\n{extra}",
-            mock.url()
+        let section = placed(
+            &format!("shards: [{{replicas: [\"{}\"]}}]", mock.url()),
+            &format!("table: t\n{extra}"),
         );
-        let sink = ClickHouseSinkBuilder::from_component_config(&component(&section))
+        let sink = ClickHouseSinkBuilder::from_component_config(&section)
             .unwrap()
             .connect::<spate_core::deser::Owned<IdOnly>>()
             .await
@@ -1643,7 +1819,7 @@ settings: { insert_quorum: "auto" }
     #[tokio::test]
     async fn the_timeouts_default_to_30s_180s_and_30s() {
         let loaded = ClickHouseSinkBuilder::from_component_config(&component(MINIMAL)).unwrap();
-        let built = ClickHouseSinkConfig::new("t", Vec::new());
+        let built = ClickHouseSinkConfig::new("t");
         for cfg in [&loaded.cfg, &built] {
             assert_eq!(
                 (cfg.send_timeout, cfg.end_timeout, cfg.startup_timeout),
@@ -1667,10 +1843,9 @@ settings: { insert_quorum: "auto" }
     #[tokio::test]
     async fn a_zero_timeout_turns_it_off() {
         let off = "send_timeout: 0s\nend_timeout: 0s\nstartup_timeout: 0s\n";
-        let builder = ClickHouseSinkBuilder::from_component_config(&component(&format!(
-            "table: t\nshards: [{{replicas: [\"http://a:8123\"]}}]\n{off}"
-        )))
-        .unwrap();
+        let builder =
+            ClickHouseSinkBuilder::from_component_config(&component(&format!("table: t\n{off}")))
+                .unwrap();
         assert_eq!(builder.startup.limit, None);
         let writer = connected_writer(off).await;
         assert!(
@@ -1679,13 +1854,18 @@ settings: { insert_quorum: "auto" }
         );
     }
 
-    /// The `timeouts:` block and the `user` key are refused as unknown
-    /// fields, so a section written for an earlier version fails at load.
+    /// The `timeouts:` block, the `user` key, and the keys that moved to the
+    /// store are refused as unknown fields, so a section written for an
+    /// earlier version fails at load.
     #[test]
-    fn the_earlier_timeouts_block_and_user_key_are_refused() {
+    fn the_earlier_timeouts_block_user_key_and_store_keys_are_refused() {
         for (key, line) in [
             ("timeouts", "timeouts: { send: 5s }"),
             ("user", "user: svc"),
+            ("shards", "shards: [{ replicas: [\"http://a\"] }]"),
+            ("username", "username: svc"),
+            ("password", "password: hunter2"),
+            ("tls", "tls: { root_ca: /ca.pem }"),
         ] {
             let err = ClickHouseSinkConfig::from_component_config(&component(&format!(
                 "{MINIMAL}{line}\n"
@@ -1715,8 +1895,9 @@ settings: { insert_quorum: "auto" }
         }
 
         // The replica is unroutable, so reaching it would surface as `Fetch`.
-        let err = ClickHouseSinkBuilder::from_component_config(&component(
-            "table: t\nshards: [{replicas: [\"http://127.0.0.1:1\"]}]",
+        let err = ClickHouseSinkBuilder::from_component_config(&placed(
+            "shards: [{replicas: [\"http://127.0.0.1:1\"]}]",
+            "table: t",
         ))
         .unwrap()
         .connect::<BadColumns>()
@@ -1748,7 +1929,7 @@ settings: { insert_quorum: "auto" }
     /// quietly ignored.
     #[test]
     fn a_stale_validate_schema_key_fails_to_parse() {
-        let base = "table: t\nshards: [{replicas: [\"http://a\"]}]\n";
+        let base = "table: t\n";
         for stale in ["off", "names", "full"] {
             let err = serde_yaml::from_str::<ClickHouseSinkConfig>(&format!(
                 "{base}validate_schema: {stale}\n"
@@ -1765,7 +1946,7 @@ settings: { insert_quorum: "auto" }
     /// cannot turn off the check the wire format exists for.
     #[test]
     fn the_header_settings_cannot_be_overridden() {
-        let base = "table: t\nshards: [{replicas: [\"http://a\"]}]\n";
+        let base = "table: t\n";
         for key in [
             "input_format_with_names_use_header",
             "input_format_with_types_use_header",
@@ -1780,13 +1961,14 @@ settings: { insert_quorum: "auto" }
 
     #[test]
     fn unknown_fields_are_rejected_with_a_path() {
-        let err = ClickHouseSinkBuilder::from_component_config(&component(
-            "table: orders\nshards: [{replicas: [\"http://a\"]}]\ntls: {root_caa: ca.pem}",
+        let err = ClickHouseSinkBuilder::from_component_config(&placed(
+            "shards: [{replicas: [\"https://a\"]}]\ntls: {root_caa: ca.pem}",
+            MINIMAL,
         ))
         .unwrap_err();
         assert!(
             err.to_string()
-                .starts_with("sink.clickhouse.tls.root_caa: unknown field `root_caa`"),
+                .starts_with("stores.ch.clickhouse.tls.root_caa: unknown field `root_caa`"),
             "{err}"
         );
     }
@@ -1797,7 +1979,7 @@ settings: { insert_quorum: "auto" }
     #[test]
     fn a_stale_columns_key_is_rejected_with_a_path() {
         let err = ClickHouseSinkBuilder::from_component_config(&component(
-            "table: orders\ncolumns: [id]\nshards: [{replicas: [\"http://a\"]}]",
+            "table: orders\ncolumns: [id]",
         ))
         .unwrap_err();
         assert!(err.to_string().contains("columns"), "{err}");
@@ -1805,7 +1987,7 @@ settings: { insert_quorum: "auto" }
 
     #[test]
     fn compression_parses_and_defaults_to_lz4() {
-        let base = "table: t\nshards: [{replicas: [\"http://a\"]}]\n";
+        let base = "table: t\n";
         for (yaml, expected) in [
             ("", ClickHouseCompression::Lz4),
             ("compression: none\n", ClickHouseCompression::None),
@@ -1828,7 +2010,7 @@ settings: { insert_quorum: "auto" }
 
     #[test]
     fn compression_rejects_invalid_strings_with_a_path() {
-        let base = "table: t\nshards: [{replicas: [\"http://a\"]}]\n";
+        let base = "table: t\n";
         for (value, input, needle) in [
             ("gzip", "gzip", "unknown compression"),
             // The off value is `none`, as for every other key that turns a
@@ -1857,7 +2039,7 @@ settings: { insert_quorum: "auto" }
 
     #[test]
     fn format_parses_and_defaults_to_rowbinary() {
-        let base = "table: t\nshards: [{replicas: [\"http://a\"]}]\n";
+        let base = "table: t\n";
         for (yaml, expected) in [
             ("", ClickHouseFormat::RowBinary),
             ("format: rowbinary\n", ClickHouseFormat::RowBinary),
@@ -1884,12 +2066,9 @@ settings: { insert_quorum: "auto" }
 
     #[test]
     fn validation_rejects_out_of_range_programmatic_zstd_level() {
-        let mut cfg = ClickHouseSinkConfig::new(
-            "t",
-            vec![ClickHouseShardSection::new(vec!["http://a".into()])],
-        );
+        let mut cfg = ClickHouseSinkConfig::new("t");
         cfg.compression = ClickHouseCompression::Zstd(99);
-        let err = ClickHouseSinkBuilder::new(cfg).unwrap_err();
+        let err = ClickHouseSinkBuilder::new(cfg, store(&["http://a"])).unwrap_err();
         assert!(err.to_string().contains("[1, 22]"), "{err}");
     }
 
@@ -1898,20 +2077,20 @@ settings: { insert_quorum: "auto" }
     #[test]
     fn new_accepts_zstd_levels_one_through_twenty_two_only() {
         let zstd = |level| {
-            let mut cfg = ClickHouseSinkConfig::new(
-                "t",
-                vec![ClickHouseShardSection::new(vec!["http://a".into()])],
-            );
+            let mut cfg = ClickHouseSinkConfig::new("t");
             cfg.compression = ClickHouseCompression::Zstd(level);
             cfg
         };
         for level in [1, 22] {
-            if let Err(e) = ClickHouseSinkBuilder::new(zstd(level)) {
+            if let Err(e) = ClickHouseSinkBuilder::new(zstd(level), store(&["http://a"])) {
                 panic!("zstd level {level} must build: {e}");
             }
         }
         for level in [0, 23] {
-            let msg = refusal(ClickHouseSinkBuilder::new(zstd(level)));
+            let msg = refusal(ClickHouseSinkBuilder::new(
+                zstd(level),
+                store(&["http://a"]),
+            ));
             assert_eq!(
                 msg,
                 format!("sink.clickhouse.compression: zstd level must be in [1, 22] (got {level})")
@@ -1924,13 +2103,7 @@ settings: { insert_quorum: "auto" }
     #[test]
     fn new_matches_the_yaml_defaults() {
         let from_yaml: ClickHouseSinkConfig = serde_yaml::from_str(MINIMAL).unwrap();
-        assert_eq!(
-            ClickHouseSinkConfig::new(
-                "orders",
-                vec![ClickHouseShardSection::new(vec!["http://a:8123".into()])],
-            ),
-            from_yaml
-        );
+        assert_eq!(ClickHouseSinkConfig::new("orders"), from_yaml);
     }
 
     /// The nested section has the same two spellings, and `new` must
@@ -1945,16 +2118,13 @@ settings: { insert_quorum: "auto" }
             from_yaml
         );
 
-        let mut cfg = ClickHouseSinkConfig::new(
-            "t",
-            vec![ClickHouseShardSection::new(vec!["http://a:8123".into()])],
-        );
+        let mut cfg = ClickHouseSinkConfig::new("t");
         cfg.distributed_check = Some(ClickHouseDistributedCheckSection::new(
             "prod",
             "db.t_dist",
             "id",
         ));
-        let _ = ClickHouseSinkBuilder::new(cfg)
+        let _ = ClickHouseSinkBuilder::new(cfg, store(&["http://a:8123"]))
             .expect("a config built entirely from `new` passes validation");
     }
 
@@ -1965,11 +2135,8 @@ settings: { insert_quorum: "auto" }
         const NAME: &str = "config::tests::new_trusts_a_ca_from_the_system_trust_store";
         const URL: &str = "SPATE_TEST_CLICKHOUSE_TLS_URL";
         if let Ok(url) = std::env::var(URL) {
-            let builder = ClickHouseSinkBuilder::new(ClickHouseSinkConfig::new(
-                "t",
-                vec![ClickHouseShardSection::new(vec![url])],
-            ))
-            .unwrap();
+            let builder =
+                ClickHouseSinkBuilder::new(ClickHouseSinkConfig::new("t"), store(&[&url])).unwrap();
             builder.endpoints[0][0]
                 .client()
                 .query("SELECT 1")
@@ -1996,27 +2163,20 @@ settings: { insert_quorum: "auto" }
     /// endpoint is `https://`, and only then.
     #[test]
     fn the_trust_store_is_read_only_for_https() {
-        let http = ClickHouseSinkConfig::new(
-            "t",
-            vec![ClickHouseShardSection::new(vec!["http://a".into()])],
-        );
-        let _ = build_with(http.clone(), &SectionPath::sink(COMPONENT_TYPE), || {
+        let http = store(&["http://a"]);
+        let _ = build(ClickHouseSinkConfig::new("t"), &http, || {
             panic!("the trust store was read")
         })
         .unwrap();
 
-        let mut front = http;
-        let mut check = ClickHouseDistributedCheckSection::new("prod", "db.t_dist", "id");
-        check.endpoint = Some("https://front:8443".into());
-        front.distributed_check = Some(check);
-        let https = ClickHouseSinkConfig::new(
-            "t",
-            vec![ClickHouseShardSection::new(vec!["https://a".into()])],
-        );
+        let front = with_check_endpoint(ClickHouseSinkConfig::new("t"), "https://front:8443");
         let system = crate::test_tls::TestCa::new("system");
-        for cfg in [front, https] {
+        for (cfg, store) in [
+            (front, http),
+            (ClickHouseSinkConfig::new("t"), store(&["https://a"])),
+        ] {
             let mut read = false;
-            let _ = build_with(cfg, &SectionPath::sink(COMPONENT_TYPE), || {
+            let _ = build(cfg, &store, || {
                 read = true;
                 SystemRoots::from_certs(vec![system.der()])
             })
@@ -2026,36 +2186,56 @@ settings: { insert_quorum: "auto" }
     }
 
     /// An `https://` sink whose system trust store holds no usable root, and
-    /// with no `tls.root_ca`, fails at that key with the fixes named.
+    /// with no `tls.root_ca` in its store, fails at the store's key with the
+    /// fixes named.
     #[test]
     fn an_https_sink_with_no_trust_root_fails_at_root_ca() {
-        let https = ClickHouseSinkConfig::new(
-            "t",
-            vec![ClickHouseShardSection::new(vec!["https://a".into()])],
-        );
-        let err = refusal(build_with(
-            https,
-            &SectionPath::sink(COMPONENT_TYPE),
+        let err = refusal(build(
+            ClickHouseSinkConfig::new("t"),
+            &store(&["https://a"]),
             || SystemRoots::from_certs(Vec::new()),
         ));
         assert_eq!(
             err,
-            "sink.clickhouse.tls.root_ca: the system trust store has no certificates; install \
+            "clickhouse.tls.root_ca: the system trust store has no certificates; install \
              a CA bundle, point SSL_CERT_FILE at one, or set this key to the issuing CA"
+        );
+    }
+
+    /// With only the `distributed_check.endpoint` on `https://`, the store
+    /// refuses `tls.root_ca`, so an empty system trust store fails at the
+    /// endpoint and names the system store's fixes alone.
+    #[test]
+    fn an_https_check_endpoint_with_no_trust_root_fails_at_the_endpoint() {
+        let cfg: ClickHouseSinkConfig = serde_yaml::from_str(
+            "table: t\n\
+             distributed_check: {cluster: c, table: d, sharding_key: id, \
+             endpoint: \"https://front\"}\n",
+        )
+        .unwrap();
+        let err = refusal(build(cfg, &store(&["http://a"]), || {
+            SystemRoots::from_certs(Vec::new())
+        }));
+        assert_eq!(
+            err,
+            "sink.clickhouse.distributed_check.endpoint: is https://, and no replica is, so \
+             only the system trust store can verify it, and it holds no usable certificate; \
+             install a CA bundle or point SSL_CERT_FILE at one"
         );
     }
 
     const CLEARTEXT: &str = "the credential is sent without TLS";
 
-    /// The cleartext-credential lines building `cfg` logs, and every line it
-    /// logs. The trust store is a stub, so no host store adds a line.
-    fn cleartext_lines(cfg: ClickHouseSinkConfig) -> (Vec<String>, Vec<String>) {
+    /// The cleartext-credential lines building `cfg` over `store` logs, and
+    /// every line it logs. The trust store is a stub, so no host store adds a
+    /// line.
+    fn cleartext_lines(
+        cfg: ClickHouseSinkConfig,
+        store: &ClickHouseStoreConfig,
+    ) -> (Vec<String>, Vec<String>) {
         let system = crate::test_tls::TestCa::new("system");
         let lines = spate_test::capture_logs(tracing::Level::INFO, || {
-            let _ = build_with(cfg, &SectionPath::sink(COMPONENT_TYPE), || {
-                SystemRoots::from_certs(vec![system.der()])
-            })
-            .unwrap();
+            let _ = build(cfg, store, || SystemRoots::from_certs(vec![system.der()])).unwrap();
         });
         let cleartext = lines
             .iter()
@@ -2065,16 +2245,6 @@ settings: { insert_quorum: "auto" }
         (cleartext, lines)
     }
 
-    fn shards(urls: &[&[&str]]) -> ClickHouseSinkConfig {
-        let shards = urls
-            .iter()
-            .map(|replicas| {
-                ClickHouseShardSection::new(replicas.iter().map(|&u| u.into()).collect())
-            })
-            .collect();
-        ClickHouseSinkConfig::new("t", shards)
-    }
-
     fn with_check_endpoint(mut cfg: ClickHouseSinkConfig, url: &str) -> ClickHouseSinkConfig {
         let mut check = ClickHouseDistributedCheckSection::new("prod", "db.t_dist", "id");
         check.endpoint = Some(url.into());
@@ -2082,45 +2252,56 @@ settings: { insert_quorum: "auto" }
         cfg
     }
 
-    /// `password` sent over an `http://` replica or `distributed_check`
-    /// endpoint logs one warning however many URLs it crosses. All-`https`
-    /// URLs, an empty password and no password log none.
+    /// The store's `password` sent over an `http://` replica or
+    /// `distributed_check` endpoint logs one warning at the store's key
+    /// however many URLs it crosses. All-`https` URLs, an empty password and
+    /// no password log none.
     #[test]
     fn a_password_over_http_logs_one_warning() {
-        const LINE: &str = "sink.clickhouse.password: a replica or distributed_check.endpoint \
+        const LINE: &str = "clickhouse.password: a replica or distributed_check.endpoint \
                             uses http://; the credential is sent without TLS";
-        let https = || shards(&[&["https://a"]]);
+        let sink = || ClickHouseSinkConfig::new("t");
+        let https = || store(&["https://a"]);
         let four_http = || shards(&[&["http://a", "http://b"], &["http://c", "HTTP://d"]]);
-        for (case, cfg, secret, warns) in [
+        for (case, cfg, store, secret, warns) in [
             (
                 "one http replica",
-                shards(&[&["http://a"]]),
+                sink(),
+                store(&["http://a"]),
                 Some("hunter2"),
                 true,
             ),
-            ("four http replicas", four_http(), Some("hunter2"), true),
+            (
+                "four http replicas",
+                sink(),
+                four_http(),
+                Some("hunter2"),
+                true,
+            ),
             (
                 "http check endpoint",
-                with_check_endpoint(https(), "http://front"),
+                with_check_endpoint(sink(), "http://front"),
+                https(),
                 Some("hunter2"),
                 true,
             ),
             (
                 "all https",
-                with_check_endpoint(https(), "https://front"),
+                with_check_endpoint(sink(), "https://front"),
+                https(),
                 Some("hunter2"),
                 false,
             ),
-            ("empty", four_http(), Some(""), false),
-            ("absent", four_http(), None, false),
+            ("empty", sink(), four_http(), Some(""), false),
+            ("absent", sink(), four_http(), None, false),
         ] {
-            let mut cfg = cfg;
-            cfg.password = secret.map(Into::into);
-            let (cleartext, lines) = cleartext_lines(cfg);
+            let mut store = store;
+            store.password = secret.map(Into::into);
+            let (cleartext, lines) = cleartext_lines(cfg, &store);
             assert_eq!(cleartext.len(), usize::from(warns), "{case}: {lines:?}");
             for line in &cleartext {
                 assert!(
-                    line.contains("WARN") && line.contains(LINE),
+                    line.contains("WARN") && line.contains(&format!(" {LINE}")),
                     "{case}: {line}"
                 );
             }
@@ -2131,75 +2312,34 @@ settings: { insert_quorum: "auto" }
         }
     }
 
-    /// `settings.password` sent to an `http://` replica logs one warning.
-    /// Settings never reach `distributed_check.endpoint`, so an `http://`
-    /// endpoint in front of `https://` replicas logs none for it.
+    /// A store read from a `stores:` entry names its own path in the
+    /// warning, whichever sink reads it.
     #[test]
-    fn a_settings_password_over_an_http_replica_logs_one_warning() {
-        const LINE: &str = "sink.clickhouse.settings.password: a replica uses http://; \
-                            the credential is sent without TLS";
-        let https = || shards(&[&["https://a"]]);
-        for (case, cfg, secret, warns) in [
-            (
-                "http replicas",
-                shards(&[&["http://a", "http://b"]]),
-                "hunter2",
-                true,
-            ),
-            ("empty", shards(&[&["http://a"]]), "", false),
-            ("all https", https(), "hunter2", false),
-            (
-                "http check endpoint only",
-                with_check_endpoint(https(), "http://front"),
-                "hunter2",
-                false,
-            ),
-        ] {
-            let mut cfg = cfg;
-            cfg.settings.insert("password".into(), secret.into());
-            let (cleartext, lines) = cleartext_lines(cfg);
-            assert_eq!(cleartext.len(), usize::from(warns), "{case}: {lines:?}");
-            for line in &cleartext {
-                assert!(
-                    line.contains("WARN") && line.contains(LINE),
-                    "{case}: {line}"
-                );
-            }
-            assert!(
-                !lines.iter().any(|l| l.contains("hunter2")),
-                "{case}: {lines:?}"
-            );
-        }
-    }
-
-    /// A `sinks:` entry names its own path in the warning.
-    #[test]
-    fn a_sinks_entry_names_its_path_in_the_warning() {
-        let section =
-            sinks_entry("table: t\nshards: [{ replicas: [\"http://a\"] }]\npassword: hunter2\n");
+    fn a_store_entry_names_its_path_in_the_warning() {
+        let section = sinks_entry_over(&format!("{STORE}password: hunter2\n"), "table: t\n");
         let lines = spate_test::capture_logs(tracing::Level::INFO, || {
             let _ = ClickHouseSinkBuilder::from_component_config(&section).unwrap();
         });
         let cleartext: Vec<_> = lines.iter().filter(|l| l.contains(CLEARTEXT)).collect();
         assert_eq!(cleartext.len(), 1, "{lines:?}");
         assert!(
-            cleartext[0].contains("sinks.eu.clickhouse.password: "),
+            cleartext[0].contains("stores.ch.clickhouse.password: "),
             "{cleartext:?}"
         );
     }
 
     /// A config the builder refuses logs no warning, even when its password
-    /// would cross `http://`: the warning follows the section's own checks.
+    /// would cross `http://`: the warning follows the store's own checks.
     #[test]
     fn a_refused_config_logs_no_cleartext_warning() {
         let system = crate::test_tls::TestCa::new("system");
-        // Refused by `validate`, then by the trust-store load.
+        // Refused by the store's `validate`, then by the trust-store load.
         for replicas in [&["http://a"][..], &["http://a", "https://b"]] {
-            let mut cfg = shards(&[replicas]);
-            cfg.password = Some("hunter2".into());
-            cfg.tls.root_ca = Some("/nonexistent-spate-1647/ca.pem".into());
+            let mut store = store(replicas);
+            store.password = Some("hunter2".into());
+            store.tls.root_ca = Some("/nonexistent-spate-1647/ca.pem".into());
             let lines = spate_test::capture_logs(tracing::Level::INFO, || {
-                let err = refusal(build_with(cfg, &SectionPath::sink(COMPONENT_TYPE), || {
+                let err = refusal(build(ClickHouseSinkConfig::new("t"), &store, || {
                     SystemRoots::from_certs(vec![system.der()])
                 }));
                 assert!(err.contains("tls.root_ca"), "{err}");
@@ -2211,32 +2351,26 @@ settings: { insert_quorum: "auto" }
         }
     }
 
+    /// The store's `tls.root_ca` needs an `https://` replica, whatever the
+    /// sink's `distributed_check.endpoint` is: the store's rule reads only
+    /// the store.
     #[test]
-    fn tls_root_ca_parses_and_requires_an_https_url() {
-        // The scheme is read in any case, as the client reads it.
-        let upper =
-            "table: t\nshards: [{replicas: [\"HTTPS://a\"]}]\ntls: {root_ca: /etc/ca.pem}\n";
-        let cfg: ClickHouseSinkConfig = serde_yaml::from_str(upper).unwrap();
-        cfg.validate().expect("an HTTPS:// replica is https");
-
-        let yaml = "table: t\nshards: [{replicas: [\"https://a\"]}]\ntls: {root_ca: /etc/ca.pem}\n";
-        let cfg: ClickHouseSinkConfig = serde_yaml::from_str(yaml).unwrap();
+    fn a_store_root_ca_with_only_an_https_check_endpoint_is_refused() {
+        let err = refusal(ClickHouseSinkBuilder::from_component_config(&placed(
+            "shards: [{replicas: [\"http://a\"]}]\ntls: {root_ca: /etc/ca.pem}\n",
+            "table: t\ndistributed_check: {cluster: c, table: d, sharding_key: id, \
+             endpoint: \"https://front\"}\n",
+        )));
         assert_eq!(
-            cfg.tls.root_ca,
-            Some(std::path::PathBuf::from("/etc/ca.pem"))
+            err,
+            "stores.ch.clickhouse.tls.root_ca: is set, but no replica is https://"
         );
-
-        let err = ClickHouseSinkBuilder::from_component_config(&component(
-            &yaml.replace("https", "http"),
-        ))
-        .unwrap_err();
-        assert!(err.to_string().contains("tls.root_ca"), "{err}");
     }
 
     #[test]
     fn shard_weights_parse_and_default_to_one() {
-        let cfg: ClickHouseSinkConfig = serde_yaml::from_str(
-            "table: t\nshards:\n\
+        let cfg: ClickHouseStoreConfig = serde_yaml::from_str(
+            "shards:\n\
              \x20 - replicas: [\"http://a\"]\n\
              \x20 - replicas: [\"http://b\"]\n\
              \x20   weight: 9\n",
@@ -2248,8 +2382,9 @@ settings: { insert_quorum: "auto" }
 
     #[test]
     fn zero_shard_weight_is_rejected() {
-        let err = ClickHouseSinkBuilder::from_component_config(&component(
-            "table: t\nshards: [{replicas: [\"http://a\"], weight: 0}]",
+        let err = ClickHouseSinkBuilder::from_component_config(&placed(
+            "shards: [{replicas: [\"http://a\"], weight: 0}]",
+            "table: t",
         ))
         .unwrap_err();
         assert!(err.to_string().contains("weight"), "{err}");
@@ -2259,12 +2394,13 @@ settings: { insert_quorum: "auto" }
     fn sink_router_captures_config_weights_in_order() {
         use crate::router::ShardKey;
 
-        let sink = ClickHouseSinkBuilder::from_component_config(&component(
-            "table: t\nshards:\n\
+        let sink = ClickHouseSinkBuilder::from_component_config(&placed(
+            "shards:\n\
              \x20 - replicas: [\"http://a\"]\n\
              \x20   weight: 9\n\
              \x20 - replicas: [\"http://b\"]\n\
              \x20   weight: 10\n",
+            "table: t",
         ))
         .unwrap();
         // `&Vec<u8>` (not `&[u8]`) is forced by the KeyExtractor fn-pointer
@@ -2280,10 +2416,15 @@ settings: { insert_quorum: "auto" }
         assert_eq!(router.shard_for_hash(9), 1);
     }
 
+    /// With no `endpoint`, the check queries the store's first replica of
+    /// shard 0.
     #[test]
     fn distributed_check_parses_with_endpoint_defaulting_to_first_replica() {
-        let sink = ClickHouseSinkBuilder::from_component_config(&component(
-            "table: t\nshards: [{replicas: [\"http://a:8123\"]}]\n\
+        let sink = ClickHouseSinkBuilder::from_component_config(&placed(
+            "shards:\n\
+             \x20 - replicas: [\"http://a:8123\", \"http://b:8123\"]\n\
+             \x20 - replicas: [\"http://c:8123\", \"http://d:8123\"]\n",
+            "table: t\n\
              distributed_check: { cluster: prod, table: db.t_dist, sharding_key: id }",
         ))
         .unwrap();
@@ -2294,9 +2435,32 @@ settings: { insert_quorum: "auto" }
         assert_eq!(check.endpoint.url(), "http://a:8123");
     }
 
+    /// The write and probe endpoints are the store's replicas, in its
+    /// `[shard][replica]` order.
+    #[test]
+    fn the_endpoints_are_the_store_replicas_in_order() {
+        let sink = build(
+            ClickHouseSinkConfig::new("t"),
+            &shards(&[&["http://a:8123", "http://b:8123"], &["http://c:8123"]]),
+            || SystemRoots::from_certs(Vec::new()),
+        )
+        .unwrap();
+        let urls = |set: &[Vec<ClickHouseEndpoint>]| -> Vec<Vec<String>> {
+            set.iter()
+                .map(|shard| shard.iter().map(|e| e.url().to_owned()).collect())
+                .collect()
+        };
+        let want = vec![
+            vec!["http://a:8123".to_owned(), "http://b:8123".to_owned()],
+            vec!["http://c:8123".to_owned()],
+        ];
+        assert_eq!(urls(&sink.endpoints), want);
+        assert_eq!(urls(&sink.probe_endpoints), want);
+    }
+
     #[test]
     fn distributed_check_requires_exactly_one_of_key_or_expr() {
-        let base = "table: t\nshards: [{replicas: [\"http://a\"]}]\n";
+        let base = "table: t\n";
         for check in [
             "distributed_check: { cluster: c, table: t_dist }",
             "distributed_check: { cluster: c, table: t_dist, sharding_key: id, sharding_expr: \"xxHash64(id)\" }",
@@ -2313,7 +2477,7 @@ settings: { insert_quorum: "auto" }
 
     #[test]
     fn distributed_check_rejects_bad_cluster_table_key_and_endpoint() {
-        let base = "table: t\nshards: [{replicas: [\"http://a\"]}]\n";
+        let base = "table: t\n";
         let cases = [
             (
                 "distributed_check: { cluster: \"pr od\", table: t_dist, sharding_key: id }",
@@ -2372,9 +2536,9 @@ settings: { insert_quorum: "auto" }
                 .unwrap();
             String::from_utf8(head).unwrap().to_ascii_lowercase()
         });
-        let mut cfg = ClickHouseSinkConfig::new("t", vec![ClickHouseShardSection::new(vec![url])]);
+        let mut cfg = ClickHouseSinkConfig::new("t");
         cfg.compression = ClickHouseCompression::Zstd(3);
-        let builder = ClickHouseSinkBuilder::new(cfg).unwrap();
+        let builder = ClickHouseSinkBuilder::new(cfg, store(&[&url])).unwrap();
         builder.endpoints[0][0]
             .client()
             .query("SELECT 1")
@@ -2391,9 +2555,13 @@ settings: { insert_quorum: "auto" }
     #[test]
     fn an_error_in_a_sinks_entry_names_the_entry() {
         let err = refusal(ClickHouseSinkBuilder::from_component_config(&sinks_entry(
-            "table: t\nshards: []\n",
+            "table: a.b.c\n",
         )));
-        assert_eq!(err, "sinks.eu.clickhouse.shards: must not be empty");
+        assert_eq!(
+            err,
+            "sinks.eu.clickhouse.table: `a.b.c` is not a valid (optionally database-qualified) \
+             identifier"
+        );
 
         let err = refusal(ClickHouseSinkBuilder::from_component_config(&sinks_entry(
             &format!("{MINIMAL}settings: {{insert_deduplicate: \"0\"}}\n"),
@@ -2406,29 +2574,34 @@ settings: { insert_quorum: "auto" }
         );
     }
 
-    /// An unusable `tls.root_ca` is refused at that key of the section it
-    /// came from. The config constructor does not load the file, so only the
-    /// builder's own path reaches this refusal.
+    /// An unusable `tls.root_ca` is refused at that key of the store it came
+    /// from. The store's own check does not load the file, so only the
+    /// builder reaches this refusal.
     #[test]
-    fn an_unusable_root_ca_in_a_sinks_entry_names_the_entry() {
-        let section = sinks_entry(
-            "table: t\nshards: [{replicas: [\"https://a\"]}]\ntls: {root_ca: /nonexistent/ca.pem}\n",
+    fn an_unusable_root_ca_names_the_store() {
+        let section = sinks_entry_over(
+            "shards: [{replicas: [\"https://a\"]}]\ntls: {root_ca: /nonexistent/ca.pem}\n",
+            "table: t\n",
         );
         let err = refusal(ClickHouseSinkBuilder::from_component_config(&section));
         assert!(
-            err.starts_with("sinks.eu.clickhouse.tls.root_ca: `/nonexistent/ca.pem`: "),
+            err.starts_with("stores.ch.clickhouse.tls.root_ca: `/nonexistent/ca.pem`: "),
             "{err}"
         );
     }
+
+    const BAD_TABLE: &str = "table: a.b.c\n";
+    const BAD_TABLE_WHY: &str =
+        "table: `a.b.c` is not a valid (optionally database-qualified) identifier";
 
     /// A section built with `ComponentConfig::new` and never placed reports
     /// at its tag alone.
     #[test]
     fn an_unplaced_section_reports_at_its_tag() {
-        let section = spate_test::component_config(COMPONENT_TYPE, "table: t\nshards: []\n");
+        let section = spate_test::component_config(COMPONENT_TYPE, BAD_TABLE);
         assert_eq!(
             refusal(ClickHouseSinkBuilder::from_component_config(&section)),
-            "clickhouse.shards: must not be empty"
+            format!("clickhouse.{BAD_TABLE_WHY}")
         );
     }
 
@@ -2436,16 +2609,16 @@ settings: { insert_quorum: "auto" }
     /// as the builder does.
     #[test]
     fn config_from_component_config_refuses_at_the_section_path() {
-        let unplaced = spate_test::component_config(COMPONENT_TYPE, "table: t\nshards: []\n");
+        let unplaced = spate_test::component_config(COMPONENT_TYPE, BAD_TABLE);
         assert_eq!(
             refusal(ClickHouseSinkConfig::from_component_config(&unplaced)),
-            "clickhouse.shards: must not be empty"
+            format!("clickhouse.{BAD_TABLE_WHY}")
         );
         assert_eq!(
             refusal(ClickHouseSinkConfig::from_component_config(&sinks_entry(
-                "table: t\nshards: []\n"
+                BAD_TABLE
             ))),
-            "sinks.eu.clickhouse.shards: must not be empty"
+            format!("sinks.eu.clickhouse.{BAD_TABLE_WHY}")
         );
     }
 
@@ -2466,27 +2639,26 @@ settings: { insert_quorum: "auto" }
         );
     }
 
-    /// `validate` checks the configuration rules at `sink.clickhouse` and
-    /// leaves the CA file to the builder.
+    /// `validate` checks the configuration rules at `sink.clickhouse`, and
+    /// the store's leaves the CA file to the builder.
     #[test]
     fn validate_refuses_without_building() {
-        let no_shards = ClickHouseSinkConfig::new("t", Vec::new());
         assert_eq!(
-            refusal(no_shards.validate()),
-            "sink.clickhouse.shards: must not be empty"
+            refusal(ClickHouseSinkConfig::new("a.b.c").validate()),
+            format!("sink.clickhouse.{BAD_TABLE_WHY}")
         );
 
-        let mut missing_ca = ClickHouseSinkConfig::new(
-            "t",
-            vec![ClickHouseShardSection::new(vec!["https://a".into()])],
-        );
+        let mut missing_ca = store(&["https://a"]);
         missing_ca.tls.root_ca = Some("/nonexistent/ca.pem".into());
         missing_ca
             .validate()
             .expect("the CA file is the builder's to load");
         assert!(
-            refusal(ClickHouseSinkBuilder::new(missing_ca))
-                .starts_with("sink.clickhouse.tls.root_ca: `/nonexistent/ca.pem`: "),
+            refusal(ClickHouseSinkBuilder::new(
+                ClickHouseSinkConfig::new("t"),
+                missing_ca
+            ))
+            .starts_with("clickhouse.tls.root_ca: `/nonexistent/ca.pem`: "),
         );
     }
 
@@ -2494,26 +2666,10 @@ settings: { insert_quorum: "auto" }
     /// in the form decode errors use.
     #[test]
     fn each_rule_names_the_key_it_refuses() {
-        let check = |rest: &str| {
-            format!("shards: [{{replicas: [\"http://a\"]}}]\ndistributed_check: {{{rest}}}\n")
-        };
+        let check = |rest: &str| format!("distributed_check: {{{rest}}}\n");
         let cases = [
             (
-                "shards:\n  - replicas: [\"http://a\"]\n  - replicas: []\n".to_owned(),
-                "shards[1].replicas: must not be empty",
-            ),
-            (
-                "shards:\n  - replicas: [\"http://a\"]\n  - replicas: [\"http://b\", \"ftp://c\"]\n"
-                    .to_owned(),
-                "shards[1].replicas[1]: must be a URL with scheme http or https; found ftp",
-            ),
-            (
-                "shards:\n  - replicas: [\"http://a\"]\n  - replicas: [\"http://b\"]\n    weight: 0\n"
-                    .to_owned(),
-                "shards[1].weight: must be at least 1",
-            ),
-            (
-                "shards: [{replicas: [\"http://a\"]}]\ndatabase: \"bad-db\"\n".to_owned(),
+                "database: \"bad-db\"\n".to_owned(),
                 "database: `bad-db` is not a valid identifier",
             ),
             (
@@ -2540,14 +2696,6 @@ settings: { insert_quorum: "auto" }
                 check("cluster: c, table: d, sharding_key: id, endpoint: \"ftp://e\""),
                 "distributed_check.endpoint: must be a URL with scheme http or https; found ftp",
             ),
-            (
-                "shards: [{replicas: [\"http://a\"]}]\ntls: {root_ca: /etc/ca.pem}\n".to_owned(),
-                "tls.root_ca: is set, but no replica or `distributed_check.endpoint` is https://",
-            ),
-            (
-                "shards: [{replicas: [\"http://u:hunter2@exa mple:8123\"]}]\n".to_owned(),
-                "shards[0].replicas[0]: is not a URL: invalid international domain name",
-            ),
         ];
         for (body, want) in cases {
             let err = refusal(ClickHouseSinkBuilder::from_component_config(&component(
@@ -2562,7 +2710,7 @@ settings: { insert_quorum: "auto" }
             panic!("a non-empty sharding_expr must build: {e}");
         }
         let err = refusal(ClickHouseSinkBuilder::from_component_config(&component(
-            "table: \"a.b.c\"\nshards: [{replicas: [\"http://a\"]}]\n",
+            "table: \"a.b.c\"\n",
         )));
         assert_eq!(
             err,

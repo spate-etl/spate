@@ -42,6 +42,7 @@ async fn a_same_width_alter_is_rejected_rather_than_silently_miswritten() {
         &srv.url,
         "drifting",
         "username: default\npassword: drift-secret\n",
+        "",
     )
     .await;
     let mut encoder = sink.encoder::<Owned<DriftRow>>();

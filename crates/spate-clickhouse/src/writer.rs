@@ -6,6 +6,7 @@ use bytes::Bytes;
 use spate_core::config::{Denylist, redact};
 use spate_core::error::{ClientError, ErrorClass, SinkError};
 use spate_core::sink::{SealedBatch, ShardWriter};
+use std::borrow::Cow;
 use std::fmt;
 use std::time::Duration;
 
@@ -108,10 +109,25 @@ const OWNED: [(&str, &str); 8] = [
     ),
 ];
 
-/// The settings passthrough's denylist. ClickHouse has no alias of any of
-/// these names and fails a request that spells one otherwise, so they compare
-/// exactly.
+/// The request parameters the sink sets, refused in `settings` by exact
+/// spelling. ClickHouse has no alias of any of these names and fails a
+/// request that spells one otherwise as an unknown setting, so another
+/// spelling carries nothing past the server.
 pub(crate) const RESERVED: Denylist<'static> = Denylist::new(&OWNED);
+
+/// The login parameters, refused in `settings` in any case. ClickHouse reads
+/// a `user` or `password` URL parameter as a login whatever its case, so a
+/// value under another spelling reaches the login check before the request
+/// fails. The store's `username` and `password` are the sink's one login.
+pub(crate) const LOGIN: Denylist<'static> = Denylist::new(&[
+    ("user", "owned by the store's `username` field"),
+    ("password", "owned by the store's `password` field"),
+])
+.normalized_by(ascii_lowercase, "login parameter");
+
+fn ascii_lowercase(key: &str) -> Cow<'_, str> {
+    Cow::Owned(key.to_ascii_lowercase())
+}
 
 /// The names [`RESERVED`] refuses, each from [`OWNED`].
 #[cfg(any(test, feature = "testing"))]
@@ -166,9 +182,9 @@ pub struct ClickHouseWriter {
     end_timeout: Option<Duration>,
 }
 
-// Hand-written: a `settings` value can be a credential, such as a `password`
-// parameter or a schema registry URL with userinfo. The destructure lists
-// every field so a new one cannot reach `Debug` unredacted.
+// Hand-written: a `settings` value can be a credential, such as a
+// `format_avro_schema_registry_url` with userinfo. The destructure lists every
+// field so a new one cannot reach `Debug` unredacted.
 impl fmt::Debug for ClickHouseWriter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let ClickHouseWriter {

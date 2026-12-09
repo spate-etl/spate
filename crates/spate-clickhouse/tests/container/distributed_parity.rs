@@ -407,28 +407,31 @@ async fn create_weighted_tables(c: &Cluster) {
     }
 }
 
-/// The `clickhouse:` body of a sink over the given `(url, weight)` shards in
-/// order, writing the given shard-local table as RowBinary, with an optional
-/// `distributed_check:` block appended verbatim.
-fn sink_body(table: &str, shards: &[(&str, u32)], pw: &str, check: Option<&str>) -> String {
+/// A sink's `clickhouse:` bodies: the store's and the section's.
+struct Parity {
+    store: String,
+    sink: String,
+}
+
+/// The store over the given `(url, weight)` shards in order, logged in as
+/// `default`, and a sink writing the given shard-local table as RowBinary,
+/// with an optional `distributed_check:` block appended verbatim.
+fn parity(table: &str, shards: &[(&str, u32)], pw: &str, check: Option<&str>) -> Parity {
     let shard_lines: String = shards
         .iter()
         .map(|(url, weight)| format!("  - replicas: [\"{url}\"]\n    weight: {weight}\n"))
         .collect();
-    format!(
-        "table: {table}\n\
-         shards:\n{shard_lines}\
-         username: default\n\
-         password: {pw}\n\
-         {check}",
-        check = check.unwrap_or_default(),
-    )
+    Parity {
+        store: format!("shards:\n{shard_lines}username: default\npassword: {pw}\n"),
+        sink: format!("table: {table}\n{check}", check = check.unwrap_or_default()),
+    }
 }
 
-/// Connect a sink over `body` outside any pipeline.
-async fn try_parity_sink(body: &str) -> Result<ClickHouseSink, ConnectError> {
-    let cfg: ClickHouseSinkConfig = serde_yaml::from_str(body).expect("sink config yaml");
-    ClickHouseSinkBuilder::new(cfg)
+/// Connect a sink over `bodies` outside any pipeline.
+async fn try_parity_sink(bodies: &Parity) -> Result<ClickHouseSink, ConnectError> {
+    let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&bodies.sink).expect("sink config yaml");
+    let store: ClickHouseStoreConfig = serde_yaml::from_str(&bodies.store).expect("store yaml");
+    ClickHouseSinkBuilder::new(cfg, store)
         .expect("valid sink config")
         .connect::<Owned<LineRow>>()
         .await
@@ -436,20 +439,27 @@ async fn try_parity_sink(body: &str) -> Result<ClickHouseSink, ConnectError> {
 
 /// Drive one full pipeline through the builder: scripted source ->
 /// `BatchDeser` -> `flat_map` explode -> ClickHouse sink (record-routed by
-/// `sku`) -> the servers, with the sink connected from `body`. Returns once
+/// `sku`) -> the servers, with the sink connected from `bodies`. Returns once
 /// every payload is committed and the pipeline has stopped, with the sink's
 /// drain report.
-fn run_pipeline(body: &str, payloads: &[String]) -> DrainReport {
-    let sink_section: String = body.lines().map(|l| format!("    {l}\n")).collect();
+fn run_pipeline(bodies: &Parity, payloads: &[String]) -> DrainReport {
+    let indent =
+        |text: &str, by: &str| -> String { text.lines().map(|l| format!("{by}{l}\n")).collect() };
     let config = format!(
         "pipeline: {{ name: {PIPELINE}, threads: 1, io_threads: 1 }}\n\
          admin: {{ listen: none }}\n\
          metrics: {{ exporter: none }}\n\
          checkpoint: {{ interval: 100ms }}\n\
          source: {{ scripted: {{}} }}\n\
+         stores:\n\
+         \x20 cluster:\n\
+         \x20   clickhouse:\n{}\
          sink:\n\
+         \x20 store: cluster\n\
          \x20 batch: {{ max_rows: 100000, max_bytes: 64MiB, linger: 100ms }}\n\
-         \x20 clickhouse:\n{sink_section}"
+         \x20 clickhouse:\n{}",
+        indent(&bodies.store, "      "),
+        indent(&bodies.sink, "    "),
     );
     // The builder refuses a thread that is inside a runtime context, and the
     // test body runs on one, so the pipeline is built on a thread of its own.
@@ -590,13 +600,13 @@ async fn distributed_insert_and_sink_place_rows_identically() {
     );
 
     // Run the real pipeline: rows land directly in each node's lines_local.
-    let body = sink_body(
+    let bodies = parity(
         "lines_local",
         &[(&c.node0.url, 1), (&c.node1.url, 1)],
         pw,
         None,
     );
-    let report = run_pipeline(&body, &payloads);
+    let report = run_pipeline(&bodies, &payloads);
     assert_eq!(
         report.abandoned, 0,
         "every routed batch must durably land — none may be abandoned"
@@ -811,7 +821,7 @@ async fn weighted_distributed_insert_and_sink_place_rows_identically() {
     // config (1/1) fails before writing, and the matching config passes it
     // when the pipeline below connects. system.clusters really carries
     // shard_weight 9/10 and the check reads it.
-    let err = try_parity_sink(&sink_body(
+    let err = try_parity_sink(&parity(
         "lines_w_local",
         &[(&c.node0.url, 1), (&c.node1.url, 1)],
         pw,
@@ -827,13 +837,13 @@ async fn weighted_distributed_insert_and_sink_place_rows_identically() {
 
     // Run the real pipeline with the weighted router: rows land directly in
     // each node's lines_w_local.
-    let body = sink_body(
+    let bodies = parity(
         "lines_w_local",
         &[(&c.node0.url, 9), (&c.node1.url, 10)],
         pw,
         Some(WEIGHTED_CHECK),
     );
-    let report = run_pipeline(&body, &payloads);
+    let report = run_pipeline(&bodies, &payloads);
     assert_eq!(report.abandoned, 0, "no batch may be abandoned");
     assert!(report.flushed >= 1, "the pool must have flushed");
 

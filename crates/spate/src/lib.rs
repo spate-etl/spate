@@ -14,7 +14,7 @@
 //! | `kafka-json-simd` | `KafkaJsonEncoder::with_simd_json` for the [`kafka`] sink: a sink that calls it serializes with `simd-json`, which pays on records carrying long text. Other sinks keep `serde_json` |
 //! | `s3` | [`s3`] and [`object_store`] — object-storage (S3) source that reads work units and storage notifications from the feed a `feed:` section names; a pipeline with no `feed:` section fails to start. A bounded job ends on its own only when the section names a `location` or the run lists into the in-process feed; `S3Source::list_once` is the lister run that publishes a bounded job's units to a durable feed. [`object_store`] holds the types every object-storage source shares, such as `ObjectSourceConfig` |
 //! | `sqs` | [`sqs`] — the Amazon SQS feed backend, connecting through an `sqs` store (`SqsStoreConfig`) named in `stores:` or built in code. The feed is built from a `feed: { sqs: … }` section with `SqsFeed::from_section`, or from an `SqsFeedConfig` in code, and passed to `Pipeline::with_feed` |
-//! | `clickhouse` | [`clickhouse`] — ClickHouse sink (RowBinary, dedup tokens, replica rotation) |
+//! | `clickhouse` | [`clickhouse`] — ClickHouse sink (RowBinary, dedup tokens, replica rotation), connecting through a `clickhouse` store (`ClickHouseStoreConfig`) named in `stores:` or built in code |
 //! | `clickhouse-uuid` | `uuid::Uuid` fields for `UUID` columns (`clickhouse::serde::uuid`) |
 //! | `clickhouse-chrono` | `chrono` fields for `Date`/`DateTime`/`DateTime64`/`Time` columns |
 //! | `clickhouse-time` | `time` crate fields for the same date/time columns |
@@ -206,13 +206,22 @@ pub use spate_datagen as datagen;
 #[doc = include_str!("../../../README.md")]
 pub struct ReadmeDoctests;
 
-#[cfg(all(test, feature = "s3"))]
+#[cfg(test)]
 mod tests {
+    /// The ClickHouse sink's store is reachable at its facade path.
+    #[cfg(feature = "clickhouse")]
+    #[test]
+    fn the_clickhouse_store_is_at_the_facade_path() {
+        fn named<T: ?Sized>() {}
+        named::<crate::clickhouse::ClickHouseStoreConfig>();
+    }
+
     /// Each S3 source item an application names is reachable at its facade
     /// path: the shared types at `spate::object_store`, and the S3 role, its
     /// store and its unit ids at `spate::s3`. It fails to build when the `s3` feature
     /// leaves out the source, which a run of this package alone shows: in a
     /// workspace run another member's dev-dependency can turn the source on.
+    #[cfg(feature = "s3")]
     #[test]
     fn the_s3_source_items_are_at_the_facade_path() {
         use crate::object_store::{

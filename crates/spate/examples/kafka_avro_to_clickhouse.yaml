@@ -32,6 +32,12 @@ stores:
   cluster:
     kafka:
       brokers: ${KAFKA_BROKERS:-localhost:9092}
+  warehouse:
+    clickhouse:
+      shards:
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+      username: ${CLICKHOUSE_USER:-default}
+      password: ${CLICKHOUSE_PASSWORD:-}
 
 source:
   store: cluster
@@ -52,6 +58,7 @@ deserializer:
     prewarm_subjects: ["${KAFKA_TOPIC:-orders}-value"]
 
 sink:
+  store: warehouse
   batch:
     max_rows: 500000
     max_bytes: 128MiB
@@ -69,7 +76,3 @@ sink:
   #   encode_policy: skip
   clickhouse:
     table: ${CLICKHOUSE_TABLE:-orders}
-    shards:
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-    username: ${CLICKHOUSE_USER:-default}
-    password: ${CLICKHOUSE_PASSWORD:-}

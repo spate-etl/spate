@@ -16,7 +16,7 @@ async fn schema_validation_startup_scenarios() {
     }
 
     // Happy path: the fetch against the real system.columns.
-    sink_with::<Owned<Order>>(&srv.url, "orders", SERVER_CREDENTIALS).await;
+    sink_with::<Owned<Order>>(&srv.url, "orders", SERVER_CREDENTIALS, "").await;
 
     // A declared column the table does not have.
     #[derive(Clone, Serialize, ClickHouseRow)]
@@ -24,7 +24,7 @@ async fn schema_validation_startup_scenarios() {
         id: u64,
         nope: u64,
     }
-    let err = try_sink_with::<Owned<IdNope>>(&srv.url, "orders", SERVER_CREDENTIALS)
+    let err = try_sink_with::<Owned<IdNope>>(&srv.url, "orders", SERVER_CREDENTIALS, "")
         .await
         .expect_err("missing column");
     assert!(err.to_string().contains("`nope` does not exist"), "{err}");
@@ -35,7 +35,7 @@ async fn schema_validation_startup_scenarios() {
         id: u64,
         twice: u64,
     }
-    let err = try_sink_with::<Owned<IdTwice>>(&srv.url, "mat", SERVER_CREDENTIALS)
+    let err = try_sink_with::<Owned<IdTwice>>(&srv.url, "mat", SERVER_CREDENTIALS, "")
         .await
         .expect_err("non-insertable column");
     assert!(err.to_string().contains("MATERIALIZED"), "twice: {err}");
@@ -45,7 +45,7 @@ async fn schema_validation_startup_scenarios() {
         id: u64,
         al: u64,
     }
-    let err = try_sink_with::<Owned<IdAl>>(&srv.url, "mat", SERVER_CREDENTIALS)
+    let err = try_sink_with::<Owned<IdAl>>(&srv.url, "mat", SERVER_CREDENTIALS, "")
         .await
         .expect_err("non-insertable column");
     assert!(err.to_string().contains("ALIAS"), "al: {err}");
@@ -55,7 +55,7 @@ async fn schema_validation_startup_scenarios() {
     struct IdOnly {
         id: u64,
     }
-    let err = try_sink_with::<Owned<IdOnly>>(&srv.url, "no_such_table", SERVER_CREDENTIALS)
+    let err = try_sink_with::<Owned<IdOnly>>(&srv.url, "no_such_table", SERVER_CREDENTIALS, "")
         .await
         .expect_err("missing table");
     assert!(err.to_string().contains("not found"), "{err}");
@@ -63,7 +63,7 @@ async fn schema_validation_startup_scenarios() {
     // Unconfigured table columns warn but pass; the server fills the
     // DEFAULT and the type default on insert. The insert column list is
     // narrower than the table, so the header describes a subset of it.
-    let sink = sink_with::<Owned<IdOnly>>(&srv.url, "extras", SERVER_CREDENTIALS).await;
+    let sink = sink_with::<Owned<IdOnly>>(&srv.url, "extras", SERVER_CREDENTIALS, "").await;
     let mut encoder = sink.encoder::<Owned<IdOnly>>();
     let batch = encode_batch(&mut encoder, vec![IdOnly { id: 1 }], "extras-1").expect("encode");
     sink.writer
@@ -111,7 +111,7 @@ async fn schema_validation_first_record_scenarios() {
         id: u64,
         amount: Option<f64>,
     }
-    let sink = sink_with::<Owned<Reordered>>(&srv.url, "orders", SERVER_CREDENTIALS).await;
+    let sink = sink_with::<Owned<Reordered>>(&srv.url, "orders", SERVER_CREDENTIALS, "").await;
     let mut encoder = sink.encoder::<Owned<Reordered>>();
     let batch = encode_batch(
         &mut encoder,
@@ -137,7 +137,7 @@ async fn schema_validation_first_record_scenarios() {
 
     // The same struct against declared order [id, name, amount]: the
     // positional wire contract breaks, and the first record says so.
-    let sink = sink_with::<Owned<Order>>(&srv.url, "orders", SERVER_CREDENTIALS).await;
+    let sink = sink_with::<Owned<Order>>(&srv.url, "orders", SERVER_CREDENTIALS, "").await;
     let mut encoder = sink.encoder::<Owned<Reordered>>();
     let err = encode_batch(
         &mut encoder,
@@ -162,7 +162,7 @@ async fn schema_validation_first_record_scenarios() {
         id: u64,
         x: i32,
     }
-    let sink = sink_with::<Owned<I32X>>(&srv.url, "dt_col", SERVER_CREDENTIALS).await;
+    let sink = sink_with::<Owned<I32X>>(&srv.url, "dt_col", SERVER_CREDENTIALS, "").await;
     let mut encoder = sink.encoder::<Owned<I32X>>();
     let err = encode_batch(&mut encoder, vec![I32X { id: 1, x: 100 }], "dt-1")
         .expect_err("i32 vs DateTime");
@@ -180,7 +180,7 @@ async fn schema_validation_first_record_scenarios() {
         name: String,
         amount: f64, // column is Nullable(Float64)
     }
-    let sink = sink_with::<Owned<PlainAmount>>(&srv.url, "orders", SERVER_CREDENTIALS).await;
+    let sink = sink_with::<Owned<PlainAmount>>(&srv.url, "orders", SERVER_CREDENTIALS, "").await;
     let mut encoder = sink.encoder::<Owned<PlainAmount>>();
     let err = encode_batch(
         &mut encoder,
@@ -199,7 +199,7 @@ async fn schema_validation_first_record_scenarios() {
         id: u64,
         s: Option<String>, // column is plain String
     }
-    let sink = sink_with::<Owned<OptS>>(&srv.url, "plain_s", SERVER_CREDENTIALS).await;
+    let sink = sink_with::<Owned<OptS>>(&srv.url, "plain_s", SERVER_CREDENTIALS, "").await;
     let mut encoder = sink.encoder::<Owned<OptS>>();
     let err = encode_batch(
         &mut encoder,
@@ -219,7 +219,7 @@ async fn schema_validation_first_record_scenarios() {
         id: u64,
         lc: String,
     }
-    let sink = sink_with::<Owned<LcRow>>(&srv.url, "lowcard", SERVER_CREDENTIALS).await;
+    let sink = sink_with::<Owned<LcRow>>(&srv.url, "lowcard", SERVER_CREDENTIALS, "").await;
     let mut encoder = sink.encoder::<Owned<LcRow>>();
     let batch = encode_batch(
         &mut encoder,
@@ -264,7 +264,7 @@ async fn schema_validation_first_record_scenarios() {
             .expect("read back")
     };
 
-    let sink = sink_with::<Owned<Scale4>>(&srv.url, "dec_col", SERVER_CREDENTIALS).await;
+    let sink = sink_with::<Owned<Scale4>>(&srv.url, "dec_col", SERVER_CREDENTIALS, "").await;
     let mut encoder = sink.encoder::<Owned<Scale4>>();
     let err = encode_batch(
         &mut encoder,
@@ -284,7 +284,7 @@ async fn schema_validation_first_record_scenarios() {
     // The agreeing scale encodes and stores the value. Without the check
     // above, the same row against a scale-2 column stores 150 rather than
     // 1.5: same width, so nothing on the wire objects.
-    let sink = sink_with::<Owned<Scale2>>(&srv.url, "dec_col", SERVER_CREDENTIALS).await;
+    let sink = sink_with::<Owned<Scale2>>(&srv.url, "dec_col", SERVER_CREDENTIALS, "").await;
     let mut encoder = sink.encoder::<Owned<Scale2>>();
     let batch = encode_batch(
         &mut encoder,

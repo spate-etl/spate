@@ -59,7 +59,7 @@
 //! sharding expression `xxHash64(<key column>)` would, so SELECTs through the
 //! Distributed table can prune shards (`optimize_skip_unused_shards=1`)
 //! while inserts keep going direct-to-local. The ordering contract is the
-//! operator's: `shards[i]` in the sink config must be the cluster's
+//! operator's: `shards[i]` in the sink's store must be the cluster's
 //! `shard_num = i + 1` (the `remote_servers` order), with matching
 //! `weight`s. The opt-in `distributed_check` config block verifies shard
 //! count, weights, and the DDL's sharding expression in
@@ -82,12 +82,16 @@
 //! # Wiring
 //!
 //! ```yaml
+//! stores:
+//!   warehouse:
+//!     clickhouse:
+//!       shards:
+//!         - replicas: ["http://ch-0-0:8123", "http://ch-0-1:8123"]
+//!         - replicas: ["http://ch-1-0:8123", "http://ch-1-1:8123"]
 //! sink:
+//!   store: warehouse
 //!   clickhouse:
 //!     table: orders_local
-//!     shards:
-//!       - replicas: ["http://ch-0-0:8123", "http://ch-0-1:8123"]
-//!       - replicas: ["http://ch-1-0:8123", "http://ch-1-1:8123"]
 //!     # Only when inserting into JSON columns (as String fields of JSON
 //!     # text; see the row type table below):
 //!     settings: { input_format_binary_read_json_as_string: "1" }
@@ -104,8 +108,8 @@
 //! let encoder = sink.encoder::<Owned<OrderRow>>();
 //! ```
 //!
-//! [`ClickHouseSinkBuilder::from_component_config`] turns that section into a
-//! [`ClickHouseSinkBuilder`], holding per-shard
+//! [`ClickHouseSinkBuilder::from_component_config`] turns that section and the
+//! store it names into a [`ClickHouseSinkBuilder`], holding per-shard
 //! [`ClickHouseEndpoint`]s but no row type yet; [`ClickHouseSinkBuilder::connect`] supplies it, reads the
 //! table's columns from every replica, and generates the
 //! [`ClickHouseWriter`] (the framework's `ShardWriter`) from both.
@@ -251,6 +255,7 @@ mod row;
 mod rowbinary;
 mod schema;
 pub mod serde;
+mod store;
 #[cfg(test)]
 mod test_startup;
 #[cfg(test)]
@@ -271,5 +276,6 @@ pub use router::{ClickHouseDistributedRouter, KeyExtractor, ShardKey};
 pub use row::{ClickHouseRow, ClickHouseRowFamily};
 pub use schema::SchemaError;
 pub use spate_clickhouse_derive::ClickHouseRow;
+pub use store::ClickHouseStoreConfig;
 pub use types::*;
 pub use writer::{ClickHouseEndpoint, ClickHouseWriter};

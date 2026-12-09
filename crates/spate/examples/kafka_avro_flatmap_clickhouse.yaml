@@ -29,6 +29,22 @@ stores:
   cluster:
     kafka:
       brokers: ${KAFKA_BROKERS:-localhost:9092}
+  warehouse:
+    clickhouse:
+      shards:
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+      # Scale-out: list shards in the cluster's remote_servers order (shard i
+      # here = shard_num i+1 there), weights matching the cluster config, and
+      # let startup verify parity against the Distributed table's DDL with the
+      # sink's distributed_check — the example's router already shards by
+      # xxHash64(order_id):
+      # shards:
+      #   - replicas: ["http://ch-0:8123"]
+      #     weight: 1
+      #   - replicas: ["http://ch-1:8123"]
+      #     weight: 1
+      username: ${CLICKHOUSE_USER:-default}
+      password: ${CLICKHOUSE_PASSWORD:-}
 
 source:
   store: cluster
@@ -64,6 +80,7 @@ deserializer:
               {"name":"unit_cents","type":"int"}]}}}]}
 
 sink:
+  store: warehouse
   batch:
     max_rows: 500000
     max_bytes: 128MiB
@@ -80,20 +97,8 @@ sink:
     # OrderLineRow struct's DateTime64Millis wrapper against the column's
     # declared DateTime64(3) precision, so a milli/micro scale mismatch fails
     # fatally instead of landing 1970-era timestamps.
-    shards:
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-    # Scale-out: list shards in the cluster's remote_servers order (shard i
-    # here = shard_num i+1 there), weights matching the cluster config, and
-    # let startup verify parity against the Distributed table's DDL — the
-    # example's router already shards by xxHash64(order_id):
-    # shards:
-    #   - replicas: ["http://ch-0:8123"]
-    #     weight: 1
-    #   - replicas: ["http://ch-1:8123"]
-    #     weight: 1
+    # With the store's shards scaled out, check parity at startup:
     # distributed_check:
     #   cluster: storefront
     #   table: order_lines_dist
     #   sharding_key: order_id
-    username: ${CLICKHOUSE_USER:-default}
-    password: ${CLICKHOUSE_PASSWORD:-}

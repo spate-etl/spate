@@ -6,7 +6,7 @@
 //! object it names and the S3 test event is acknowledged with nothing read.
 
 use aws_lambda_events::event::sqs::{SqsEvent, SqsMessage};
-use spate::clickhouse::ClickHouseSinkConfig;
+use spate::clickhouse::{ClickHouseSinkConfig, ClickHouseStoreConfig};
 use spate::clock::TestClock;
 use spate::feed::Feed;
 use spate::json::JsonFormat;
@@ -274,8 +274,8 @@ fn an_invocation_past_its_deadline_is_refused() {
 }
 
 /// Pins that the function's pipeline file parses, with its source and sink
-/// sections, once the environment fills its `${VAR}` forms, and that its
-/// source builds as `main.rs` builds it, with the store it names.
+/// sections and the stores they name, once the environment fills its `${VAR}`
+/// forms, and that its source builds as `main.rs` builds it.
 #[test]
 fn the_function_pipeline_file_parses() {
     let text = CONFIG
@@ -294,8 +294,12 @@ fn the_function_pipeline_file_parses() {
     }) {
         panic!("{e}");
     }
+    let sink = config.sink_config("default").unwrap();
+    if let Err(e) = ClickHouseSinkConfig::from_component_config(sink) {
+        panic!("{e}");
+    }
     if let Err(e) =
-        ClickHouseSinkConfig::from_component_config(config.sink_config("default").unwrap())
+        ClickHouseStoreConfig::from_component_config(sink.store_of("clickhouse").unwrap())
     {
         panic!("{e}");
     }

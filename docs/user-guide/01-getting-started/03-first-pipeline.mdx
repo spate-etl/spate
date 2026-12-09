@@ -111,8 +111,9 @@ Tuning lives in YAML next to the binary; the operator graph never does.
 Every `${VAR:-default}` interpolates from the environment (in Kubernetes:
 ConfigMap/Secret env). Framework sections (`pipeline`, `admin`, `checkpoint`,
 `backpressure`, `metrics`) are typed and validated; the `source`,
-`deserializer`, and `sink` bodies belong to their connectors. The Kafka
-connection lives in a `stores:` entry, which the source names with `store:`.
+`deserializer`, and `sink` bodies belong to their connectors. The Kafka and
+ClickHouse connections live in `stores:` entries, which the source and the sink
+name with `store:`.
 The `batch` and `inflight` blocks beside `clickhouse:` tune the framework's
 sink pool:
 
@@ -142,6 +143,12 @@ stores:
   cluster:
     kafka:
       brokers: ${KAFKA_BROKERS:-localhost:9092}
+  warehouse:
+    clickhouse:
+      shards:
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+      username: ${CLICKHOUSE_USER:-default}
+      password: ${CLICKHOUSE_PASSWORD:-}
 
 source:
   store: cluster
@@ -168,12 +175,9 @@ sink:
     linger: 1s
   inflight:
     max_per_shard: 2
+  store: warehouse
   clickhouse:
     table: ${CLICKHOUSE_TABLE:-orders}
-    shards:
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-    username: ${CLICKHOUSE_USER:-default}
-    password: ${CLICKHOUSE_PASSWORD:-}
 ```
 
 With a saturated source, an undersized budget collapses throughput. The

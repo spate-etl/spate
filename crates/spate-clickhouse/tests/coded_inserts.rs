@@ -6,7 +6,8 @@
 //! request is the one a compressing `clickhouse` client sends for the raw
 //! frames, that a sink hands its codec to the pipeline only when it
 //! compresses, and that a frame the codec did not make never reaches the
-//! server.
+//! server. It also pins that every request a sink sends logs in with its
+//! store's login and reads its section's database.
 
 mod support;
 
@@ -23,7 +24,11 @@ mod http_server;
 use bytes::{BufMut, Bytes, BytesMut};
 use http_server::{BenchServer, Recorded};
 use spate_clickhouse::testing::insert_settings;
-use spate_clickhouse::{ClickHouseCompression, ClickHouseSink};
+use spate_clickhouse::{
+    ClickHouseCompression, ClickHouseFormat, ClickHouseSink, ClickHouseSinkBuilder,
+    ClickHouseSinkConfig,
+};
+use spate_core::deser::Owned;
 use spate_core::error::ErrorClass;
 use spate_core::sink::{SealedBatch, ShardWriter, SinkBundle};
 
@@ -342,5 +347,60 @@ fn a_server_side_decode_failure_fails_fatal_only_from_a_coding_writer() {
         let reason = spate_core::error::chain(&err);
         assert_eq!(err.class(), expected, "{compression}: {reason}");
         assert!(reason.contains("Code: 271."), "{compression}: {reason}");
+    }
+}
+
+/// Every request a sink sends, its startup reads and its inserts, logs in
+/// with the store's `username` and `password` and reads the section's
+/// `database`.
+#[test]
+fn every_request_carries_the_store_login_and_the_section_database() {
+    let runtime = runtime();
+    let server = BenchServer::recording(&rows::event_columns());
+    let mut cfg = ClickHouseSinkConfig::new("events");
+    cfg.database = Some("analytics".into());
+    cfg.format = ClickHouseFormat::Native;
+    cfg.compression = ClickHouseCompression::None;
+    let mut store = spate_clickhouse::testing::store(&[&[server.url()]]);
+    store.username = Some("writer".into());
+    store.password = Some("hunter2".into());
+    let sink = runtime
+        .block_on(
+            ClickHouseSinkBuilder::new(cfg, store)
+                .expect("valid sink config")
+                .connect::<Owned<rows::EventRow>>(),
+        )
+        .expect("the schema fetch");
+    let (raw, rows) = raw_frames("native");
+    let batch = support::coded_batch(ClickHouseCompression::None, raw, rows, TOKEN);
+    runtime
+        .block_on(sink.writer.write_batch(&sink.endpoints[0][0], &batch))
+        .expect("the write");
+
+    let requests = server.requests();
+    assert!(
+        requests
+            .iter()
+            .any(|r| r.param("insert_deduplication_token") == Some(TOKEN)),
+        "the write reached the server: {requests:?}"
+    );
+    for request in &requests {
+        let header = |name: &str| {
+            request
+                .headers
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(
+            (
+                header("x-clickhouse-user"),
+                header("x-clickhouse-key"),
+                request.param("database"),
+            ),
+            (Some("writer"), Some("hunter2"), Some("analytics")),
+            "{:?}",
+            request.query
+        );
     }
 }

@@ -42,6 +42,10 @@ stores:
   cluster:
     kafka:
       brokers: ${KAFKA_BROKERS:-localhost:9092}
+  warehouse:
+    clickhouse:
+      shards:
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
 
 source:
   store: cluster
@@ -56,10 +60,9 @@ deserializer:
       url: ${SCHEMA_REGISTRY_URL:-http://localhost:8081}
 
 sink:
+  store: warehouse
   clickhouse:
     table: ${CLICKHOUSE_TABLE:-orders}
-    shards:
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
 ```
 
 Load it with `Pipeline::from_path`, or parse a string with
@@ -168,8 +171,10 @@ sink:
 
 A connector that takes a store says so on its page, with the kind it reads,
 as the [S3 source](../04-connectors/sources/s3/README.mdx#the-s3-store), the
-[Kafka source](../04-connectors/sources/kafka/README.mdx#the-kafka-store) and
-the [SQS feed](../04-connectors/feeds/sqs/README.mdx#the-sqs-store) do.
+[Kafka source](../04-connectors/sources/kafka/README.mdx#the-kafka-store), the
+[SQS feed](../04-connectors/feeds/sqs/README.mdx#the-sqs-store) and the
+[ClickHouse sink](../04-connectors/sinks/clickhouse/README.mdx#the-clickhouse-store)
+do.
 It reads the store with `ComponentConfig::store_of`, which refuses a store of
 another kind. Several sections may name one store.
 Code that reads a store from a place the framework does not read, such as a
@@ -190,9 +195,9 @@ framework reads them itself, so they mean the same thing for every sink:
 sink:
   queue: { max_bytes: 8MiB }
   batch: { linger: 2s }
+  store: warehouse
   clickhouse:
     table: orders
-    shards: [{ replicas: ["http://localhost:8123"] }]
 ```
 
 A pool block (`batch`, `inflight`, `retry`, `breaker`) overlays the
@@ -226,10 +231,12 @@ load error). Each entry is a sink section with its own full configuration:
 sinks:
   type_a:
     batch: { linger: 1s }
-    clickhouse: { table: events_a, shards: [...], ... }
+    store: warehouse
+    clickhouse: { table: events_a, ... }
   type_b:
     batch: { linger: 5s }
-    clickhouse: { table: events_b, shards: [...], ... }
+    store: warehouse
+    clickhouse: { table: events_b, ... }
 ```
 
 An error in an entry starts at the entry's name. For example,

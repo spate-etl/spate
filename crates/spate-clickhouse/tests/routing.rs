@@ -14,8 +14,8 @@
 
 use bytes::BytesMut;
 use spate_clickhouse::ClickHouseSinkBuilder;
-use spate_clickhouse::ClickHouseSinkConfig;
 use spate_clickhouse::{ClickHouseDistributedRouter, ClickHouseRow, ShardKey};
+use spate_clickhouse::{ClickHouseSinkConfig, ClickHouseStoreConfig};
 use spate_core::backpressure::InflightBudget;
 use spate_core::checkpoint::AckRef;
 use spate_core::deser::{Deserializer, EmitRecord, Owned};
@@ -124,6 +124,11 @@ fn sink_minted_router_places_rows_by_payload_key_through_the_terminal_stage() {
     let cfg: ClickHouseSinkConfig = serde_yaml::from_str(
         r#"
 table: t
+"#,
+    )
+    .expect("config yaml");
+    let store: ClickHouseStoreConfig = serde_yaml::from_str(
+        r#"
 shards:
   - replicas: ["http://ch-0:8123"]
     weight: 9
@@ -131,8 +136,8 @@ shards:
     weight: 10
 "#,
     )
-    .expect("config yaml");
-    let builder = ClickHouseSinkBuilder::new(cfg).expect("valid sink config");
+    .expect("store yaml");
+    let builder = ClickHouseSinkBuilder::new(cfg, store).expect("valid sink config");
     let router = builder.router::<Owned<SkuRow>>(sku_key);
 
     let (queues, mut rxs) = shard_queues(2, 64);

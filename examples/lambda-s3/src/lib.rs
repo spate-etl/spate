@@ -36,6 +36,12 @@ feed: { memory: {} }
 stores:
   data:
     s3: {}
+  warehouse:
+    clickhouse:
+      shards:
+        - replicas: ["${CLICKHOUSE_URL}"]
+      username: ${CLICKHOUSE_USER:-default}
+      password: ${CLICKHOUSE_PASSWORD:-}
 source:
   s3:
     url: "${SPATE_S3_URL}"
@@ -43,13 +49,10 @@ source:
 deserializer:
   json: {}
 sink:
+  store: warehouse
   clickhouse:
     table: ${CLICKHOUSE_TABLE:-page_views}
     format: native
-    shards:
-      - replicas: ["${CLICKHOUSE_URL}"]
-    username: ${CLICKHOUSE_USER:-default}
-    password: ${CLICKHOUSE_PASSWORD:-}
 # ANCHOR_END: config
 "#;
 

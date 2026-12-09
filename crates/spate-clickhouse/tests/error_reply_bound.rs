@@ -22,12 +22,16 @@ pipeline: {{ name: error-reply-bound, threads: 1, io_threads: 1 }}
 admin: {{ listen: none }}
 metrics: {{ exporter: none }}
 source: {{ scripted: {{}} }}
+stores:
+  warehouse:
+    clickhouse:
+      shards:
+        - replicas: ["{url}"]
 sink:
+  store: warehouse
   clickhouse:
     table: orders
     compression: none
-    shards:
-      - replicas: ["{url}"]
 "#
     );
     let pipeline =

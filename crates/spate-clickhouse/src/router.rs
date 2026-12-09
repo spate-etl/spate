@@ -85,7 +85,7 @@ pub type KeyExtractor<F> = for<'a, 'buf> fn(&'a <F as RecFamily>::Rec<'buf>) -> 
 /// `[9, 10]` → shard 0 owns `[0, 9)`, shard 1 owns `[9, 19)`).
 ///
 /// **Ordering contract (documented, not verifiable by the framework):**
-/// `shards[i]` in the sink config must be the cluster's `shard_num = i + 1`,
+/// `shards[i]` in the sink's store must be the cluster's `shard_num = i + 1`,
 /// the same order as the `remote_servers` entry the Distributed DDL
 /// names. Weights must match the cluster's `<weight>`s. The opt-in
 /// `distributed_check` config block verifies counts, weights, and the

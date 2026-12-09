@@ -19,20 +19,26 @@ wrappers. Each of the four turns on `clickhouse`.
 ## Configuration
 
 The sink reads the pipeline's `sink: { clickhouse: ... }` section into
-`ClickHouseSinkConfig`. `table` and `shards` are required, and an unknown key is
-rejected.
+`ClickHouseSinkConfig`, and the `clickhouse` store the section names with
+`store:` into `ClickHouseStoreConfig`. The store holds the cluster, the login
+and the trust roots, and the section holds the rest. `table` and the store's
+`shards` are required, and an unknown key is rejected in either.
 
 ```yaml
+stores:
+  warehouse:
+    clickhouse:
+      shards:                      # one entry per shard
+        - replicas: ["https://ch-0-0:8443", "https://ch-0-1:8443"]
+          weight: 1                # Distributed-parity weight, at least 1
+        - replicas: ["https://ch-1-0:8443", "https://ch-1-1:8443"]
+      username: spate
+      password: ${CLICKHOUSE_PASSWORD}
 sink:
+  store: warehouse
   clickhouse:
     table: orders_local            # or analytics.orders_local
     database: analytics            # for an unqualified table
-    shards:                        # one entry per shard
-      - replicas: ["https://ch-0-0:8443", "https://ch-0-1:8443"]
-        weight: 1                  # Distributed-parity weight, at least 1
-      - replicas: ["https://ch-1-0:8443", "https://ch-1-1:8443"]
-    username: spate
-    password: ${CLICKHOUSE_PASSWORD}
     compression: lz4               # none | lz4 | zstd | zstd:<1-22>
     format: rowbinary              # rowbinary | native
     send_timeout: 30s              # 0s turns a timeout off
@@ -47,19 +53,24 @@ in the sink section, and the
 [sink section reference](https://spate.kainth.dev/docs/user-guide/reference/configuration#sink-section)
 lists them.
 
-Loading fails when a shard has no replicas, a replica or
-`distributed_check.endpoint` URL does not parse, has a scheme other than `http`
-or `https` in any case, or carries credentials, a `weight` is 0, or `table` or
-`database` is not a plain identifier. It also fails when `settings` names a
-setting the sink manages (listed under
-[Writes and retries](#writes-and-retries)), when `tls.root_ca` is set and no URL
-is `https://`, and when a URL is `https://` and neither the system trust store
-nor `tls.root_ca` holds a usable certificate. `tls.root_ca` names a PEM bundle
-of CAs trusted beside the system store.
+Loading the store fails when it lists no shards, a shard has no replicas, a
+replica URL does not parse, has a scheme other than `http` or `https` in any
+case, or carries credentials, or a `weight` is 0. It also fails when
+`tls.root_ca` is set and no replica is `https://`. Its errors name the store's
+keys, such as `stores.warehouse.clickhouse.shards`. `tls.root_ca` names a PEM
+bundle of CAs trusted beside the system store.
 
-A non-empty `password` with an `http://` replica or `distributed_check.endpoint`
-loads, and logs one warning that the credential is sent without TLS. So does a
-non-empty `password` under `settings` with an `http://` replica.
+Loading the section fails when `table` or `database` is not a plain identifier,
+or when a `distributed_check.endpoint` URL breaks a replica URL's rules. It also
+fails when `settings` names a setting the sink manages (listed under
+[Writes and retries](#writes-and-retries)), or names `user` or `password` in any
+case. Building the sink fails when a URL is `https://` and neither the system
+trust store nor the store's `tls.root_ca` holds a usable certificate.
+
+A non-empty store `password` with an `http://` replica or
+`distributed_check.endpoint` loads, and logs one warning that the credential is
+sent without TLS. The warning names the store's `password`, and each sink that
+reads the store logs its own.
 
 `compression` applies to the wire only. The sink compresses insert bodies on the
 pipeline threads as each chunk seals, and the table's column `CODEC`s are
@@ -67,8 +78,8 @@ separate. `zstd` alone means level 3.
 
 The insert column list is not a key. `#[derive(ClickHouseRow)]` generates it
 from the row struct, as [Column contract](#column-contract) describes.
-`ClickHouseSinkBuilder::from_component_config` turns the section into a
-builder, and its `connect` supplies the row type and fetches the table's
+`ClickHouseSinkBuilder::from_component_config` turns the section and its store
+into a builder, and its `connect` supplies the row type and fetches the table's
 schema.
 [`kafka_avro_to_clickhouse.rs`](https://github.com/spate-etl/spate/blob/main/crates/spate/examples/kafka_avro_to_clickhouse.rs)
 wires the sink into a whole pipeline.
@@ -131,7 +142,9 @@ The sink sets `deduplicate_insert`, `insert_deduplicate`,
 `input_format_with_names_use_header` and `input_format_with_types_use_header`
 on every insert, and `decompress` on a compressed one. `settings` cannot
 override them, and cannot name `database`, which the typed `database` field
-owns. A replica that refuses `deduplicate_insert = 'enable'`, such as a server
+owns. It also refuses `user` and `password` in any case, because ClickHouse
+reads either as a login whatever its case, and the store's `username` and
+`password` are the sink's one login. A replica that refuses `deduplicate_insert = 'enable'`, such as a server
 older than ClickHouse 26.2, fails the sink's startup.
 
 [Deduplication tokens and the window warning](https://spate.kainth.dev/docs/user-guide/connectors/sinks/clickhouse#deduplication-tokens-and-the-window-warning)

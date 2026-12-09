@@ -26,6 +26,10 @@
 //!   cluster:
 //!     kafka:                                 # KafkaStoreConfig
 //!       brokers: ${KAFKA_BROKERS:-localhost:9092}
+//!   warehouse:
+//!     clickhouse:                            # ClickHouseStoreConfig
+//!       shards:
+//!         - { replicas: ["http://ch-0-0:8123", "http://ch-0-1:8123"] }
 //! source:
 //!   store: cluster
 //!   kafka:                                   # KafkaSourceConfig
@@ -36,10 +40,9 @@
 //!     registry:
 //!       url: ${SCHEMA_REGISTRY_URL:?schema registry required}
 //! sink:
+//!   store: warehouse
 //!   clickhouse:                              # ClickHouseSinkConfig
 //!     table: orders_local
-//!     shards:
-//!       - { replicas: ["http://ch-0-0:8123", "http://ch-0-1:8123"] }
 //! admin: { listen: 0.0.0.0:9090 }           # /metrics, /healthz, /readyz
 //! metrics: { exporter: prometheus }
 //! ```

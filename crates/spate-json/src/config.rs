@@ -110,6 +110,23 @@ pub(crate) const COMPONENT_TYPE: &str = "json";
 
 /// The JSON format: hands out its typed and untyped deserializers and its
 /// stream framer, all under one config.
+///
+/// ```
+/// use serde::Deserialize;
+/// use spate_core::framing::RecordFramer;
+/// use spate_json::{JsonFormat, JsonFormatConfig, JsonFraming};
+///
+/// #[derive(Deserialize)]
+/// struct Event {
+///     id: u64,
+/// }
+///
+/// let json = JsonFormat::new(JsonFormatConfig::default())?;
+/// let events = json.clone().with_framing(JsonFraming::Lines).serde_deserializer::<Event>();
+/// let framer: Box<dyn RecordFramer> = Box::new(json.framer(1 << 20));
+/// # let _ = (events, framer);
+/// # Ok::<(), spate_core::config::ConfigError>(())
+/// ```
 #[derive(Clone, Debug)]
 pub struct JsonFormat {
     config: JsonFormatConfig,

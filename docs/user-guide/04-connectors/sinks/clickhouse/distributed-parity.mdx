@@ -26,8 +26,9 @@ ClickHouse behavior. The opt-in startup check below is the guard.
 
 ## The topology contract
 
-Shards are matched to the cluster by **position**. The sink's `shards:` list
-must be in the same order as the `<shard>` entries in the cluster's
+Shards are matched to the cluster by **position**. The `shards` list of the
+sink's [`clickhouse` store](./README.mdx#the-clickhouse-store) must be in the
+same order as the `<shard>` entries in the cluster's
 `remote_servers` config:
 
 ```text
@@ -102,18 +103,23 @@ sharding expression the sink must reproduce exactly.
 ### 3. The sink
 
 `table:` names the **local** table; the sink never inserts through the
-`Distributed` one. Weights must equal the cluster's `<weight>` values, and
-`distributed_check` names the `Distributed` table for the startup guard:
+`Distributed` one. The store's weights must equal the cluster's `<weight>`
+values, and the sink's `distributed_check` names the `Distributed` table for the
+startup guard:
 
 ```yaml
+stores:
+  storefront:
+    clickhouse:
+      shards:
+        - replicas: ["http://ch-0:8123"]
+          weight: 1
+        - replicas: ["http://ch-1:8123"]
+          weight: 1
 sink:
+  store: storefront
   clickhouse:
     table: analytics.order_lines        # the LOCAL table, never the Distributed one
-    shards:
-      - replicas: ["http://ch-0:8123"]
-        weight: 1
-      - replicas: ["http://ch-1:8123"]
-        weight: 1
     distributed_check:
       cluster: storefront
       table: analytics.order_lines_dist
@@ -125,8 +131,9 @@ sink:
 `distributed_check` takes **exactly one** of `sharding_key` (the shipped,
 verified form, where the check builds `xxHash64(<key>)` for you) or
 `sharding_expr` (a raw-expression escape hatch, compared textually and therefore
-brittle). `endpoint` defaults to the first replica of shard 0; override it when
-the `Distributed` table lives on a front node outside the `shards` list.
+brittle). `endpoint` defaults to the first replica of the store's shard 0;
+override it when the `Distributed` table lives on a front node outside the
+store's `shards` list.
 
 The guard reads `system.clusters` and `system.tables` from that endpoint. The
 sink account needs `SELECT ON system.clusters` there, plus `SHOW COLUMNS` on

@@ -18,10 +18,9 @@ use spate_core::error::ErrorClass;
 use spate_core::rng::SplitMix64;
 use std::sync::{Arc, Mutex};
 
-/// The sink settings for `format` and `compression`, with the fixture's
-/// credentials.
+/// The sink settings for `format` and `compression`.
 fn settings(format: &str, compression: &str) -> String {
-    format!("format: {format}\ncompression: \"{compression}\"\n{SERVER_CREDENTIALS}")
+    format!("format: {format}\ncompression: \"{compression}\"\n")
 }
 
 /// `chunks` of `rows`, each encoded in the sink's format as one frame, then
@@ -82,8 +81,13 @@ async fn coded_frames_insert_under_every_compression() {
         for compression in ["lz4", "zstd", "zstd:1", "zstd:19", "none"] {
             let case = format!("{format} {compression}");
             truncate(&srv.admin, "orders").await;
-            let sink =
-                sink_with::<Owned<Order>>(&srv.url, "orders", &settings(format, compression)).await;
+            let sink = sink_with::<Owned<Order>>(
+                &srv.url,
+                "orders",
+                SERVER_CREDENTIALS,
+                &settings(format, compression),
+            )
+            .await;
             let batch = coded(&sink, compression, &chunks, &format!("every-{case}"));
             sink.writer
                 .write_batch(&sink.endpoints[0][0], &batch)
@@ -108,8 +112,13 @@ async fn a_block_the_server_rejects_is_fatal() {
     let lane = std::env::var("SPATE_CLICKHOUSE_LANE").unwrap_or_else(|_| "primary".into());
     let rows = orders(0..100);
     for compression in ["lz4", "zstd"] {
-        let sink =
-            sink_with::<Owned<Order>>(&srv.url, "orders", &settings("native", compression)).await;
+        let sink = sink_with::<Owned<Order>>(
+            &srv.url,
+            "orders",
+            SERVER_CREDENTIALS,
+            &settings("native", compression),
+        )
+        .await;
         let mut batch = coded(&sink, compression, &[&rows], &format!("flip-{compression}"));
         let mut block = batch.frames[0].to_vec();
         // Past the 16-byte checksum and the 9-byte header: the payload.
@@ -149,7 +158,13 @@ async fn a_block_the_server_rejects_is_fatal() {
 async fn a_block_header_the_server_cannot_read_fails_fatally() {
     let srv = Server::start().await;
     let lane = std::env::var("SPATE_CLICKHOUSE_LANE").unwrap_or_else(|_| "primary".into());
-    let sink = sink_with::<Owned<Order>>(&srv.url, "orders", &settings("native", "none")).await;
+    let sink = sink_with::<Owned<Order>>(
+        &srv.url,
+        "orders",
+        SERVER_CREDENTIALS,
+        &settings("native", "none"),
+    )
+    .await;
     // Block header: the column and row counts as varints, then per column its
     // name and type name, each with a varint length.
     let cases: [(&str, &'static [u8], u32); 4] = [
@@ -190,7 +205,7 @@ async fn a_value_over_the_binary_string_cap_fails_fatally() {
         "{}settings: {{ format_binary_max_string_size: \"4\" }}\n",
         settings("rowbinary", "none")
     );
-    let sink = sink_with::<Owned<Order>>(&srv.url, "orders", &capped).await;
+    let sink = sink_with::<Owned<Order>>(&srv.url, "orders", SERVER_CREDENTIALS, &capped).await;
     let row = Order {
         id: 1,
         name: "sixteen bytes ok".into(),
@@ -228,8 +243,13 @@ async fn one_insert_carries_blocks_of_very_different_sizes() {
         for compression in ["lz4", "zstd"] {
             let case = format!("{format} {compression}");
             truncate(&srv.admin, "orders").await;
-            let sink =
-                sink_with::<Owned<Order>>(&srv.url, "orders", &settings(format, compression)).await;
+            let sink = sink_with::<Owned<Order>>(
+                &srv.url,
+                "orders",
+                SERVER_CREDENTIALS,
+                &settings(format, compression),
+            )
+            .await;
             let batch = coded(&sink, compression, &chunks, &format!("sizes-{case}"));
             assert_eq!(batch.frames.len(), 6, "{case}: one big block, five small");
             sink.writer
@@ -282,8 +302,13 @@ async fn incompressible_rows_insert_and_read_back() {
         for compression in ["lz4", "zstd"] {
             let case = format!("{format} {compression}");
             truncate(&srv.admin, "noise").await;
-            let sink =
-                sink_with::<Owned<Noise>>(&srv.url, "noise", &settings(format, compression)).await;
+            let sink = sink_with::<Owned<Noise>>(
+                &srv.url,
+                "noise",
+                SERVER_CREDENTIALS,
+                &settings(format, compression),
+            )
+            .await;
             let batch = coded(&sink, compression, &[&expected], &format!("noise-{case}"));
             if compression == "lz4" {
                 let block = batch.frames[0].len() - 25;
@@ -320,9 +345,13 @@ async fn empty_and_one_row_batches() {
         for compression in ["lz4", "zstd", "none"] {
             let case = format!("{format} {compression}");
             truncate(&srv.admin, "orders").await;
-            let sink =
-                sink_with::<Owned<Order>>(proxy.url(), "orders", &settings(format, compression))
-                    .await;
+            let sink = sink_with::<Owned<Order>>(
+                proxy.url(),
+                "orders",
+                SERVER_CREDENTIALS,
+                &settings(format, compression),
+            )
+            .await;
             let before = proxy.inserts().len();
             let empty = SealedBatch {
                 frames: Vec::new(),
@@ -358,7 +387,13 @@ async fn empty_and_one_row_batches() {
 async fn a_retry_resends_identical_bytes_and_inserts_once() {
     let srv = Server::start().await;
     let proxy = Proxy::start(&srv.url, true).await;
-    let sink = sink_with::<Owned<Order>>(proxy.url(), "orders", &settings("native", "lz4")).await;
+    let sink = sink_with::<Owned<Order>>(
+        proxy.url(),
+        "orders",
+        SERVER_CREDENTIALS,
+        &settings("native", "lz4"),
+    )
+    .await;
     let rows = orders(0..500);
     let (first, second) = rows.split_at(250);
     let batch = coded(&sink, "lz4", &[first, second], "retry-1");

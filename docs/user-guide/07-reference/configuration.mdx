@@ -148,9 +148,9 @@ sinks:
     chunk: { target_bytes: 512KiB }
     batch: { max_rows: 1000000, linger: 2s }
     inflight: { max_per_shard: 4 }
+    store: warehouse
     clickhouse:
       table: orders
-      shards: [{ replicas: ["http://clickhouse-0:8123"] }]
 ```
 
 Any other key beside the component key is refused at load as a second
@@ -443,8 +443,11 @@ region. What a component reads or writes stays in the component's own body. Each
 entry holds one key that names the store kind, and its body belongs to the
 connector that reads the store. A connector that reads a store says which kind
 on its page, as the
-[S3 source](../04-connectors/sources/s3/README.mdx#the-s3-store) and the
-[Kafka source](../04-connectors/sources/kafka/README.mdx#the-kafka-store) do.
+[S3 source](../04-connectors/sources/s3/README.mdx#the-s3-store), the
+[Kafka source](../04-connectors/sources/kafka/README.mdx#the-kafka-store) and
+the
+[ClickHouse sink](../04-connectors/sinks/clickhouse/README.mdx#the-clickhouse-store)
+do.
 
 The `source`, a sink section and `feed` name a store with `store:` beside their
 component key:

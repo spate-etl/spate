@@ -31,11 +31,11 @@ use std::fmt;
 ///
 /// ```yaml
 /// sink:
+///   store: warehouse
 ///   queue: { max_bytes: 8MiB }
 ///   batch: { max_rows: 1000000 }
 ///   clickhouse:
 ///     table: events
-///     shards: [{ replicas: ["http://ch-0:8123"] }]
 /// ```
 ///
 /// A section built in code with [`SinkSection::new`] has no framework keys.

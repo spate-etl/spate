@@ -21,7 +21,9 @@ pub use crate::encoder::ClickHouseRowBinaryEncoder;
 pub use crate::native::{ClickHouseNativeEncoder, NativeError, NativeSchema};
 pub use crate::rowbinary::{RowBinaryError, serialize_row};
 pub use crate::schema::ColumnRow;
-use crate::{ClickHouseCompression, ClickHouseFormatEncoder};
+use crate::{
+    ClickHouseCompression, ClickHouseFormatEncoder, ClickHouseShardSection, ClickHouseStoreConfig,
+};
 
 /// The format encoder over a Native encoder, as the sink hands it out under
 /// `format: native`.
@@ -72,7 +74,23 @@ pub fn system_columns(specs: &[(&str, &str, &str)]) -> Vec<ColumnRow> {
         .collect()
 }
 
-/// The names the `settings` passthrough refuses.
+/// A `clickhouse` store with one shard per entry of `shards`, each listing
+/// its replica URLs, for a sink built in code.
+#[must_use]
+pub fn store(shards: &[&[&str]]) -> ClickHouseStoreConfig {
+    ClickHouseStoreConfig::new(
+        shards
+            .iter()
+            .map(|replicas| {
+                ClickHouseShardSection::new(replicas.iter().map(|&u| u.to_owned()).collect())
+            })
+            .collect(),
+    )
+}
+
+/// The names the `settings` passthrough refuses by exact spelling: every
+/// request parameter the sink sets. The login parameters, refused in any
+/// spelling, are not among them.
 #[must_use]
 pub fn reserved_settings() -> Vec<&'static str> {
     crate::writer::reserved_names().collect()

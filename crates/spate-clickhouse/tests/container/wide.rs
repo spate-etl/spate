@@ -219,8 +219,8 @@ async fn wide_type_table_round_trips() {
     let sink = sink_with::<Owned<WideRow>>(
         &srv.url,
         "wide",
-        "username: default\npassword: wide-secret\n\
-             settings: { input_format_binary_read_json_as_string: \"1\" }",
+        "username: default\npassword: wide-secret\n",
+        "settings: { input_format_binary_read_json_as_string: \"1\" }",
     )
     .await;
     let mut encoder = sink.encoder::<Owned<WideRow>>();

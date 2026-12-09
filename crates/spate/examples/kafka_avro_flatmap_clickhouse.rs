@@ -43,7 +43,7 @@
 //!    order's lines on the shard a ClickHouse `Distributed` table with sharding
 //!    key `xxHash64(order_id)` would pick. With the YAML's single shard it routes
 //!    identically to the default; scaling out is a YAML change (see the
-//!    `shards:` comment there).
+//!    comment on the `warehouse` store's `shards:` there).
 //! 7. `.run(source)` — the runtime, reusing the builder's I/O runtime.
 //!
 //! # Run it

@@ -72,6 +72,7 @@ async fn a_server_default_cannot_turn_deduplication_off() {
         &srv.url,
         "orders",
         "username: writer\npassword: writer-secret\n",
+        "",
     )
     .await;
     let batch = sealed(&orders(0..100), "server-default", 2);
@@ -101,6 +102,7 @@ async fn a_replica_that_pins_deduplication_off_fails_the_build() {
         &srv.url,
         "orders",
         "username: writer\npassword: writer-secret\n",
+        "",
     )
     .await
     .expect_err("a replica that refuses deduplicate_insert");
@@ -162,7 +164,8 @@ async fn a_refused_setting_fails_the_build() {
         let err = try_sink_with::<Owned<Order>>(
             &srv.url,
             "orders",
-            &format!("{SERVER_CREDENTIALS}settings: {{ {setting} }}\n"),
+            SERVER_CREDENTIALS,
+            &format!("settings: {{ {setting} }}\n"),
         )
         .await
         .expect_err(&format!("{setting} must not build"));
@@ -188,7 +191,8 @@ async fn a_setting_that_empties_select_one_builds() {
     let sink = sink_with::<Owned<Order>>(
         &srv.url,
         "orders",
-        &format!("{SERVER_CREDENTIALS}settings: {{ offset: \"5\" }}\n"),
+        SERVER_CREDENTIALS,
+        "settings: { offset: \"5\" }\n",
     )
     .await;
     sink.writer

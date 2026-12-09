@@ -18,31 +18,36 @@ CPU and part control against server-side fan-out.
 ## Configuration: a `sinks:` map
 
 Replace the single `sink:` section with a `sinks:` map keyed by name. Each entry
-is a full, ordinary ClickHouse sink section with its own `table`,
-`format`, `shards`, and `batch`/`inflight`, so per-table part sizing is tuned
-independently. The map key is the name the chain resolves with `ctx.sink(...)`.
-Each table's own insert columns come from its own row struct, via
-`#[derive(ClickHouseRow)]`.
+is a full, ordinary ClickHouse sink section with its own `table`, `format` and
+`batch`/`inflight`, so per-table part sizing is tuned independently. The entries
+can name one [`clickhouse` store](./README.mdx#the-clickhouse-store), which
+holds the cluster and the login for both. The map key is the name the chain
+resolves with `ctx.sink(...)`. Each table's own insert columns come from its
+own row struct, via `#[derive(ClickHouseRow)]`.
 
 ```yaml
+stores:
+  warehouse:
+    clickhouse:
+      shards:
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+
 sinks:
   payments:
     batch: { max_rows: 500000, linger: 1s }
+    store: warehouse
     clickhouse:
       table: payments
       format: native
-      shards:
-        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
 
   refunds:
     # A low-volume table: linger longer to build bigger parts (at the cost of
     # checkpoint lag — see the tuning note below).
     batch: { max_rows: 500000, linger: 5s }
+    store: warehouse
     clickhouse:
       table: refunds
       format: native
-      shards:
-        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
 ```
 
 `sink:` and `sinks:` are mutually exclusive; a single-sink pipeline keeps using
@@ -73,9 +78,10 @@ from its own fetched schema, and a `ClickHouseDistributedRouter` over the same
 family from the `ShardKey` extractors `payment_key` and `refund_key`, which
 shard both tables on `order_id`. Sharding both on the same key is what keeps an
 order's payment and its refund on one shard, so a join across the two tables
-stays local, but only while the two sinks also carry the same `shards` topology.
-Placement is the key's hash over the shard weights, so scaling one table's shard
-list without the other separates the rows the shared key was chosen to keep
+stays local, but only while the two sinks also read the same `shards` topology.
+Naming one store from both entries keeps it the same. Placement is the key's
+hash over the shard weights, so scaling one table's shard list without the
+other separates the rows the shared key was chosen to keep
 together. The split's input family is `Owned<StorefrontEvent>`, the sum type the
 chain decodes the union into. See the concept page for the
 [routing DSL walkthrough](../../../02-concepts/06-multi-sink.mdx#the-routing-dsl).

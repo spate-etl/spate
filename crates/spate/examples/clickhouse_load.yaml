@@ -37,7 +37,50 @@ source:
     # Events across all lanes; each order fans out to one to five rows.
     count: ${SPATE_LOAD_COUNT:-10000000}
 
+stores:
+  warehouse:
+    clickhouse:
+      # 32 entries against one server: the shard count sets how many batches
+      # build and send in parallel. Point each at its own server to load a
+      # cluster.
+      shards:
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+      username: ${CLICKHOUSE_USER:-default}
+      password: ${CLICKHOUSE_PASSWORD:-}
+
 sink:
+  store: warehouse
   inflight:
     max_per_shard: 4
   batch:
@@ -51,41 +94,3 @@ sink:
     # small insert through its async buffer, so a batch's size would pick
     # the write path.
     settings: { async_insert: "0" }
-    # 32 entries against one server: the shard count sets how many batches
-    # build and send in parallel. Point each at its own server to load a
-    # cluster.
-    shards:
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-    username: ${CLICKHOUSE_USER:-default}
-    password: ${CLICKHOUSE_PASSWORD:-}

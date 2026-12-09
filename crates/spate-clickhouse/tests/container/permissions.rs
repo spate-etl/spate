@@ -34,6 +34,7 @@ async fn insert_alone_reaches_system_columns() {
             &srv.url,
             table,
             "username: writer\npassword: writer-secret\n",
+            "",
         )
         .await
     };
@@ -134,10 +135,9 @@ async fn distributed_check_sees_the_table_through_a_grant_on_it() {
         try_sink_with::<Owned<Order>>(
             &srv.url,
             "orders",
+            &format!("username: {user}\npassword: {user}-secret\n"),
             &format!(
                 r#"
-username: {user}
-password: {user}-secret
 distributed_check:
   cluster: {cluster}
   table: orders_dist
@@ -208,7 +208,8 @@ async fn insert_alone_passes_the_settings_check() {
     try_sink_with::<Owned<Order>>(
         &srv.url,
         "orders",
-        "username: writer\npassword: writer-secret\nsettings: { insert_quorum: \"0\" }\n",
+        "username: writer\npassword: writer-secret\n",
+        "settings: { insert_quorum: \"0\" }\n",
     )
     .await
     .expect("INSERT alone passes the settings check");

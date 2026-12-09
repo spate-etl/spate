@@ -43,10 +43,6 @@ async fn checked_sink(
     let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
         r#"
 table: orders
-shards:
-  - replicas: ["{url}"]
-username: default
-password: {PW}
 distributed_check:
   cluster: {cluster}
   table: {dist_table}
@@ -54,10 +50,13 @@ distributed_check:
 "#
     ))
     .expect("config yaml");
-    ClickHouseSinkBuilder::new(cfg)
-        .expect("valid sink config")
-        .connect::<Owned<IdName>>()
-        .await
+    ClickHouseSinkBuilder::new(
+        cfg,
+        store(url, &format!("username: default\npassword: {PW}\n")),
+    )
+    .expect("valid sink config")
+    .connect::<Owned<IdName>>()
+    .await
 }
 
 /// The live oracle: the server's `xxHash64` over strings and both integer

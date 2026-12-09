@@ -20,7 +20,7 @@ use spate_clickhouse::ClickHouseRow;
 use spate_clickhouse::ClickHouseSinkBuilder;
 use spate_clickhouse::SchemaError;
 use spate_clickhouse::testing::serialize_row;
-use spate_clickhouse::testing::{ColumnRow, system_columns};
+use spate_clickhouse::testing::{ColumnRow, store, system_columns};
 use spate_clickhouse::{ClickHouseFormat, ClickHouseSink, ClickHouseSinkConfig};
 use spate_core::deser::Owned;
 use spate_core::error::{ConnectError, ConnectErrorKind, ErrorClass, SinkError, find_source};
@@ -62,12 +62,10 @@ async fn sink_for_table(url: &str, table: &str) -> ClickHouseSink {
         r#"
 table: {table}
 compression: none
-shards:
-  - replicas: ["{url}"]
 "#
     ))
     .expect("config yaml");
-    ClickHouseSinkBuilder::new(cfg)
+    ClickHouseSinkBuilder::new(cfg, store(&[&[url]]))
         .expect("valid sink config")
         .connect::<Owned<TestRow>>()
         .await
@@ -194,12 +192,10 @@ async fn failed_sink_as(url: &str, format: &str) -> ConnectError {
 table: orders
 format: {format}
 compression: none
-shards:
-  - replicas: ["{url}"]
 "#
     ))
     .expect("config yaml");
-    ClickHouseSinkBuilder::new(cfg)
+    ClickHouseSinkBuilder::new(cfg, store(&[&[url]]))
         .expect("valid sink config")
         .connect::<Owned<TestRow>>()
         .await
@@ -316,17 +312,15 @@ async fn the_native_encoder_checks_wrapper_scale_against_the_fetched_precision()
     };
 
     async fn native_sink(url: &str) -> ClickHouseSink {
-        let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
+        let cfg: ClickHouseSinkConfig = serde_yaml::from_str(
             r#"
 table: events
 format: native
 compression: none
-shards:
-  - replicas: ["{url}"]
-"#
-        ))
+"#,
+        )
         .expect("config yaml");
-        ClickHouseSinkBuilder::new(cfg)
+        ClickHouseSinkBuilder::new(cfg, store(&[&[url]]))
             .expect("valid sink config")
             .connect::<Owned<EventRow>>()
             .await
@@ -386,12 +380,10 @@ async fn both_encoders_check_decimal_scale_against_the_fetched_column() {
 table: events
 format: {format}
 compression: none
-shards:
-  - replicas: ["{url}"]
 "#
         ))
         .expect("config yaml");
-        ClickHouseSinkBuilder::new(cfg)
+        ClickHouseSinkBuilder::new(cfg, store(&[&[url]]))
             .expect("valid sink config")
             .connect::<Owned<PriceRow>>()
             .await
@@ -578,10 +570,10 @@ async fn native_refusal_cuts_a_long_type() {
 
 async fn sink_with_format(url: &str, format: &str) -> ClickHouseSink {
     let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
-        "table: orders\nformat: {format}\ncompression: none\nshards:\n  - replicas: [\"{url}\"]\n"
+        "table: orders\nformat: {format}\ncompression: none\n"
     ))
     .expect("config yaml");
-    ClickHouseSinkBuilder::new(cfg)
+    ClickHouseSinkBuilder::new(cfg, store(&[&[url]]))
         .expect("valid sink config")
         .connect::<Owned<TestRow>>()
         .await
@@ -674,11 +666,10 @@ async fn the_deepest_accepted_column_type_builds_the_sink() {
                 ]),
             );
             let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
-                "table: orders\nformat: {format}\ncompression: none\nshards:\n  - replicas: [\"{}\"]\n",
-                mock.url()
+                "table: orders\nformat: {format}\ncompression: none\n"
             ))
             .expect("config yaml");
-            ClickHouseSinkBuilder::new(cfg)
+            ClickHouseSinkBuilder::new(cfg, store(&[&[mock.url()]]))
                 .expect("valid sink config")
                 .connect::<Owned<TestRow>>()
                 .await
@@ -721,19 +712,15 @@ async fn a_replica_refusing_a_setting_fails_startup() {
     accepts.add(handlers::provide::<u8>([1u8]));
     // 115 = UNKNOWN_SETTING.
     refuses.add(handlers::exception(115));
-    let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
+    let cfg: ClickHouseSinkConfig = serde_yaml::from_str(
         r#"
 table: orders
 compression: none
-shards:
-  - replicas: ["{}", "{}"]
-settings: {{ insert_qourum: "2" }}
+settings: { insert_qourum: "2" }
 "#,
-        accepts.url(),
-        refuses.url(),
-    ))
+    )
     .expect("config yaml");
-    let err = ClickHouseSinkBuilder::new(cfg)
+    let err = ClickHouseSinkBuilder::new(cfg, store(&[&[accepts.url(), refuses.url()]]))
         .expect("valid sink config")
         .connect::<Owned<TestRow>>()
         .await
@@ -759,18 +746,14 @@ async fn replica_disagreement_fails_startup() {
         ("name", "String", ""),
         ("score", "Float64", ""), // drifted: no longer Nullable
     ])));
-    let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
+    let cfg: ClickHouseSinkConfig = serde_yaml::from_str(
         r#"
 table: orders
 compression: none
-shards:
-  - replicas: ["{}", "{}"]
 "#,
-        a.url(),
-        b.url()
-    ))
+    )
     .unwrap();
-    let err = ClickHouseSinkBuilder::new(cfg)
+    let err = ClickHouseSinkBuilder::new(cfg, store(&[&[a.url(), b.url()]]))
         .unwrap()
         .connect::<Owned<TestRow>>()
         .await
@@ -1017,15 +1000,15 @@ fn checked_builder(mock: &Mock, weights: &[u32], check: &str) -> ClickHouseSinkB
     for _ in weights {
         mock.add(handlers::provide::<u8>([1u8]));
     }
-    let shards: String = weights
-        .iter()
-        .map(|w| format!("  - replicas: [\"{url}\"]\n    weight: {w}\n"))
-        .collect();
-    let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
-        "table: orders\ncompression: none\nshards:\n{shards}{check}\n"
-    ))
-    .expect("config yaml");
-    ClickHouseSinkBuilder::new(cfg).expect("valid sink config")
+    let replicas = [url];
+    let mut store = store(&vec![&replicas[..]; weights.len()]);
+    for (shard, &weight) in store.shards.iter_mut().zip(weights) {
+        shard.weight = weight;
+    }
+    let cfg: ClickHouseSinkConfig =
+        serde_yaml::from_str(&format!("table: orders\ncompression: none\n{check}\n"))
+            .expect("config yaml");
+    ClickHouseSinkBuilder::new(cfg, store).expect("valid sink config")
 }
 
 async fn connect(builder: ClickHouseSinkBuilder) -> Result<ClickHouseSink, ConnectError> {
@@ -1407,11 +1390,11 @@ async fn each_startup_request_classes_its_failure() {
                 mock.add(handlers::exception(192));
             }
             let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
-                "table: orders\ncompression: none\nshards:\n  - replicas: [\"{}\"]\n{CHECK_ON_ID}\n",
-                mock.url()
+                "table: orders\ncompression: none\n{CHECK_ON_ID}\n"
             ))
             .expect("config yaml");
-            let builder = ClickHouseSinkBuilder::new(cfg).expect("valid sink config");
+            let builder = ClickHouseSinkBuilder::new(cfg, store(&[&[mock.url()]]))
+                .expect("valid sink config");
             let err = connect(builder).await.unwrap_err();
             assert_eq!(err.kind(), kind, "{site}, {failure}: {err}");
             let failed = match site {
@@ -1440,19 +1423,17 @@ async fn a_refused_startup_carries_the_client_error_without_the_password() {
     let mock = Mock::new();
     // 194 = REQUIRED_PASSWORD.
     mock.add(handlers::exception(194));
-    let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
+    let cfg: ClickHouseSinkConfig = serde_yaml::from_str(
         r#"
 table: orders
 compression: none
-username: spate
-password: hunter2
-shards:
-  - replicas: ["{}"]
 "#,
-        mock.url(),
-    ))
+    )
     .expect("config yaml");
-    let err = ClickHouseSinkBuilder::new(cfg)
+    let mut store = store(&[&[mock.url()]]);
+    store.username = Some("spate".into());
+    store.password = Some("hunter2".into());
+    let err = ClickHouseSinkBuilder::new(cfg, store)
         .expect("valid sink config")
         .connect::<Owned<TestRow>>()
         .await

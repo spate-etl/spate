@@ -385,6 +385,7 @@ A role that ignored a named store would leave its settings unread with no error,
 
 **Follow:** `S3Source::from_component_config` in [`crates/spate-object-store/src/source/s3_source.rs`](repo:crates/spate-object-store/src/source/s3_source.rs) and `S3StoreConfig` in [`crates/spate-object-store/src/s3/config.rs`](repo:crates/spate-object-store/src/s3/config.rs) for a role that reads a store.
 `KafkaSource::from_component_config` in [`crates/spate-kafka/src/source.rs`](repo:crates/spate-kafka/src/source.rs) and `KafkaStoreConfig` in [`crates/spate-kafka/src/store.rs`](repo:crates/spate-kafka/src/store.rs) for a store that several roles read.
+`ClickHouseSinkBuilder::from_component_config` in [`crates/spate-clickhouse/src/config.rs`](repo:crates/spate-clickhouse/src/config.rs) and `ClickHouseStoreConfig` in [`crates/spate-clickhouse/src/store.rs`](repo:crates/spate-clickhouse/src/store.rs) for a store that holds a cluster's layout.
 `DatagenSourceConfig::from_component_config` in [`crates/spate-datagen/src/config.rs`](repo:crates/spate-datagen/src/config.rs), or `refuse_section_keys` in [`crates/spate-core/src/feed/memory.rs`](repo:crates/spate-core/src/feed/memory.rs), for a role that refuses a store.
 
 **Checked by:** review.
@@ -395,11 +396,15 @@ When the store and the role each take a passthrough map, take connection propert
 Refuse a property that both maps set, comparing keys under every name the client reads as one property.
 Apply the store's map, then the role's, then the properties the role owns.
 
+When only the role takes a passthrough map, refuse in it each property the store owns.
+Compare keys under every name the client or the server reads as that property, so a login is refused in each spelling the server accepts as one.
+
 **Why:** a connection setting then has one home, shared by every section that names the store.
 A property set twice would reach the client in an order the user cannot see.
 The role's own properties, applied last, keep their values whatever either map holds.
 
 **Follow:** `merge_passthrough` in [`crates/spate-kafka/src/client.rs`](repo:crates/spate-kafka/src/client.rs) and `refuse_connection_keys` in [`crates/spate-kafka/src/security.rs`](repo:crates/spate-kafka/src/security.rs).
+`LOGIN` in [`crates/spate-clickhouse/src/writer.rs`](repo:crates/spate-clickhouse/src/writer.rs) for a role's map with no store map beside it.
 
 **Checked by:** review.
 
@@ -426,11 +431,12 @@ A lister run calls it on the feed it publishes to, so a backend with a separate 
 ### Name a sink's shard key `shards`
 
 Name the key that sets a sink's shards `shards`.
-Make it a count when the store has no shard layout of its own, as the Kafka sink does, and a list when each shard is one of the store's own, as the ClickHouse sink does.
+Make it a count in the sink's body when the system has no shard layout of its own, as the Kafka sink does.
+Make it a list in the connector's store when each shard is one of the system's own, as the `clickhouse` store does, so every role that reaches the cluster reads one layout.
 
 **Why:** each shard is one of core's shard workers, the unit that `inflight.max_per_shard` and `spate_sink_shard_healthy` count ([Sink sharding](../user-guide/02-concepts/05-sink-sharding.mdx)).
 
-**Follow:** `shards` in [`crates/spate-kafka/src/sink/config.rs`](repo:crates/spate-kafka/src/sink/config.rs) for a count, and in [`crates/spate-clickhouse/src/config.rs`](repo:crates/spate-clickhouse/src/config.rs) for a list.
+**Follow:** `shards` in [`crates/spate-kafka/src/sink/config.rs`](repo:crates/spate-kafka/src/sink/config.rs) for a count, and in [`crates/spate-clickhouse/src/store.rs`](repo:crates/spate-clickhouse/src/store.rs) for a list.
 
 **Checked by:** review.
 

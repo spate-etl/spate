@@ -8,7 +8,7 @@ mod support;
 use bytes::BytesMut;
 use spate_clickhouse::ClickHouseSinkBuilder;
 use spate_clickhouse::{ClickHouseCompression, ClickHouseRow, ClickHouseRowFamily};
-use spate_clickhouse::{ClickHouseSink, ClickHouseSinkConfig};
+use spate_clickhouse::{ClickHouseSink, ClickHouseSinkConfig, ClickHouseStoreConfig};
 use spate_core::deser::Owned;
 use spate_core::error::{ConnectError, ConnectErrorKind, find_source};
 use spate_core::sink::SealedBatch;
@@ -89,8 +89,8 @@ const START_TIMEOUT: Duration = Duration::from_secs(60);
 /// The password every fixture in this binary gives the `default` user.
 const SERVER_PASSWORD: &str = "container-secret";
 
-/// The `settings` fragment naming [`SERVER_PASSWORD`], for the helpers that
-/// take one.
+/// The store fragment logging in as `default` with [`SERVER_PASSWORD`], for
+/// the helpers that take one.
 const SERVER_CREDENTIALS: &str = "username: default\npassword: container-secret\n";
 
 /// The image pinned by the lane in `SPATE_CLICKHOUSE_LANE`, as `name` and
@@ -192,16 +192,8 @@ fn sealed<T: Serialize>(rows: &[T], token: &str, frames: usize) -> SealedBatch {
 }
 
 async fn sink_for(url: &str) -> ClickHouseSink {
-    let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
-        r#"
-table: orders
-shards:
-  - replicas: ["{url}"]
-{SERVER_CREDENTIALS}
-"#
-    ))
-    .expect("config yaml");
-    ClickHouseSinkBuilder::new(cfg)
+    let cfg: ClickHouseSinkConfig = serde_yaml::from_str("table: orders\n").expect("config yaml");
+    ClickHouseSinkBuilder::new(cfg, store(url, SERVER_CREDENTIALS))
         .expect("valid sink config")
         .connect::<Owned<Order>>()
         .await
@@ -228,12 +220,15 @@ async fn count(admin: &clickhouse::Client) -> u64 {
 
 // ---- helpers for encoder-path and schema-validation tests --------------------
 
+/// A sink on `table` over one replica at `url`, with `store` added to its
+/// store's text and `sink` to its section's.
 async fn sink_with<F: ClickHouseRowFamily>(
     url: &str,
     table: &str,
-    settings: &str,
+    store: &str,
+    sink: &str,
 ) -> ClickHouseSink {
-    try_sink_with::<F>(url, table, settings)
+    try_sink_with::<F>(url, table, store, sink)
         .await
         .expect("schema fetch and column check")
 }
@@ -243,21 +238,21 @@ async fn sink_with<F: ClickHouseRowFamily>(
 async fn try_sink_with<F: ClickHouseRowFamily>(
     url: &str,
     table: &str,
-    settings: &str,
+    store_text: &str,
+    sink: &str,
 ) -> Result<ClickHouseSink, ConnectError> {
-    let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
-        r#"
-table: {table}
-shards:
-  - replicas: ["{url}"]
-{settings}
-"#
-    ))
-    .expect("config yaml");
-    ClickHouseSinkBuilder::new(cfg)
+    let cfg: ClickHouseSinkConfig =
+        serde_yaml::from_str(&format!("table: {table}\n{sink}\n")).expect("config yaml");
+    ClickHouseSinkBuilder::new(cfg, store(url, store_text))
         .expect("valid sink config")
         .connect::<F>()
         .await
+}
+
+/// A store over one replica at `url`, with `extra` added to its text.
+fn store(url: &str, extra: &str) -> ClickHouseStoreConfig {
+    serde_yaml::from_str(&format!("shards: [{{ replicas: [\"{url}\"] }}]\n{extra}"))
+        .expect("store yaml")
 }
 
 /// Encode `rows` through a (possibly schema-checked) encoder into one

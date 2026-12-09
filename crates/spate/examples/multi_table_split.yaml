@@ -25,6 +25,13 @@ stores:
   cluster:
     kafka:
       brokers: ${KAFKA_BROKERS:-localhost:9092}
+  # One ClickHouse connection, which both sinks below name.
+  warehouse:
+    clickhouse:
+      shards:
+        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+      username: ${CLICKHOUSE_USER:-default}
+      password: ${CLICKHOUSE_PASSWORD:-}
 
 source:
   store: cluster
@@ -64,10 +71,11 @@ deserializer:
         ]
 
 # One sink per destination table. Each is a full ClickHouse sink section — its
-# own format, shards, and batch/linger — so per-table part sizing is tuned
-# independently.
+# own format and batch/linger over the shared store — so per-table part sizing
+# is tuned independently.
 sinks:
   payments:
+    store: warehouse
     batch:
       max_rows: 500000
       max_bytes: 128MiB
@@ -77,12 +85,9 @@ sinks:
     clickhouse:
       table: ${CLICKHOUSE_PAYMENTS_TABLE:-payments}
       format: native
-      shards:
-        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      username: ${CLICKHOUSE_USER:-default}
-      password: ${CLICKHOUSE_PASSWORD:-}
 
   refunds:
+    store: warehouse
     # A low-volume table: linger longer to build bigger parts. The cost is
     # checkpoint lag — a Kafka batch with even one refund in it holds its
     # offsets until this fires (docs/user-guide/02-concepts/06-multi-sink.md).
@@ -95,7 +100,3 @@ sinks:
     clickhouse:
       table: ${CLICKHOUSE_REFUNDS_TABLE:-refunds}
       format: native
-      shards:
-        - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
-      username: ${CLICKHOUSE_USER:-default}
-      password: ${CLICKHOUSE_PASSWORD:-}

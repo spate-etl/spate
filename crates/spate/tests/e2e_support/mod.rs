@@ -628,7 +628,7 @@ impl PipelineParams {
 
     fn yaml(&self, h: &Harness) -> String {
         let shard_lines: String = (0..self.shards)
-            .map(|_| format!("      - replicas: [\"{}\"]\n", h.ch_url))
+            .map(|_| format!("        - replicas: [\"{}\"]\n", h.ch_url))
             .collect();
         let rdkafka: String = self
             .rdkafka
@@ -655,6 +655,11 @@ stores:
   cluster:
     kafka:
       brokers: {brokers}
+  warehouse:
+    clickhouse:
+      shards:
+{shards_yaml}      username: default
+      password: {password}
 source:
   store: cluster
   kafka:
@@ -670,6 +675,7 @@ source:
     registry:
       url: {registry}
 sink:
+  store: warehouse
   batch:
     max_rows: {max_rows}
     max_bytes: 8MiB
@@ -678,9 +684,6 @@ sink:
     max_per_shard: {inflight}
   clickhouse:
     table: {table}
-    shards:
-{shards_yaml}    username: default
-    password: {password}
 "#,
             name = self.name,
             threads = self.threads,

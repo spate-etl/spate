@@ -7,7 +7,8 @@
 
 use super::*;
 
-/// The settings and HTTP parameters the sink refuses in `settings`.
+/// The settings and HTTP parameters the sink refuses in `settings` by exact
+/// name.
 fn reserved() -> Vec<&'static str> {
     spate_clickhouse::testing::reserved_settings()
 }

@@ -38,7 +38,7 @@ use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use spate_clickhouse::ClickHouseSinkBuilder;
 use spate_clickhouse::testing::serialize_row;
-use spate_clickhouse::testing::{ColumnRow, system_columns};
+use spate_clickhouse::testing::{ColumnRow, store, system_columns};
 use spate_clickhouse::{ClickHouseEndpoint, ClickHouseWriter};
 use spate_clickhouse::{ClickHouseSink, ClickHouseSinkConfig};
 use spate_core::deser::Owned;
@@ -213,12 +213,10 @@ pub(crate) async fn events_sink_in(url: &str, compression: &str, format: &str) -
 table: events
 format: {format}
 compression: "{compression}"
-shards:
-  - replicas: ["{url}"]
 "#
     ))
     .expect("config yaml");
-    ClickHouseSinkBuilder::new(cfg)
+    ClickHouseSinkBuilder::new(cfg, store(&[&[url]]))
         .expect("valid sink config")
         .connect::<Owned<EventRow>>()
         .await

@@ -69,13 +69,18 @@ bounds staleness on a quiet stream; set it to the freshness your consumers need.
 ## Writer parallelism: shards and in-flight
 
 ```yaml
+stores:
+  warehouse:
+    clickhouse:
+      shards:
+        - replicas: ["http://ch-1:8123"]
+        - replicas: ["http://ch-2:8123"]
 sink:
   inflight:
     max_per_shard: 2
+  store: warehouse
   clickhouse:
-    shards:
-      - replicas: ["http://ch-1:8123"]
-      - replicas: ["http://ch-2:8123"]
+    table: events
 ```
 
 Each shard is one **writer** with its own insert stream;
@@ -305,14 +310,18 @@ pipeline:
   io_threads: 2              # the default; raise only if the sends saturate it
 backpressure:
   max_inflight_bytes: 3GiB   # sized to the rule — see the note below
+stores:
+  warehouse:
+    clickhouse:
+      shards:
+        - replicas: ["http://clickhouse:8123"]
 sink:
   batch: { max_rows: 1000000, max_bytes: 256MiB, linger: 1s }
   inflight: { max_per_shard: 2 }
+  store: warehouse
   clickhouse:
     format: rowbinary          # native if the server is CPU-bound or egress is metered
     compression: lz4
-    shards:
-      - replicas: ["http://clickhouse:8123"]
     settings:
       async_insert: "0"        # already batching large blocks client-side
 ```

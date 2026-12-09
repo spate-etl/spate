@@ -1,5 +1,5 @@
 //! TLS/SASL handling shared by every Kafka client: the load-time guard for
-//! the opt-in transport, the CA bundle a section's `tls.root_ca` builds, and
+//! the opt-in transport, the CA bundle a store's `tls.root_ca` builds, and
 //! the CA default the client factory applies.
 //!
 //! TLS/mTLS and SASL are configured through the `kafka` store's raw `rdkafka`

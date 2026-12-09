@@ -189,26 +189,7 @@ impl DecoderCore {
             )
         };
         match dialect.on_error {
-            ErrorPolicy::Fail => {
-                // All or nothing: decode every record before emitting any, so
-                // a bad record returns the error with nothing emitted. A
-                // prefix emitted before the error would let the chain's Skip
-                // policy commit past the records after it.
-                let mut decoded = Vec::with_capacity(rows.len());
-                for (i, &r) in rows.iter().enumerate() {
-                    let payload = decode(r, scratch)
-                        .map_err(|e| failed(*framing, REASON_MALFORMED, i, &e))?;
-                    decoded.push(payload);
-                }
-                for payload in decoded {
-                    let _ = out.emit(Record {
-                        payload,
-                        meta,
-                        ack: ack.clone(),
-                    });
-                }
-            }
-            _ => {
+            ErrorPolicy::Skip => {
                 for (i, &r) in rows.iter().enumerate() {
                     match decode(r, scratch) {
                         Ok(payload) => {
@@ -235,13 +216,32 @@ impl DecoderCore {
                     }
                 }
             }
+            _ => {
+                // All or nothing: decode every record before emitting any, so
+                // a bad record returns the error with nothing emitted. A
+                // prefix emitted before the error would let the chain's Skip
+                // policy commit past the records after it.
+                let mut decoded = Vec::with_capacity(rows.len());
+                for (i, &r) in rows.iter().enumerate() {
+                    let payload = decode(r, scratch)
+                        .map_err(|e| failed(*framing, REASON_MALFORMED, i, &e))?;
+                    decoded.push(payload);
+                }
+                for payload in decoded {
+                    let _ = out.emit(Record {
+                        payload,
+                        meta,
+                        ack: ack.clone(),
+                    });
+                }
+            }
         }
         Ok(())
     }
 }
 
-/// The error for a payload failed under `on_error: fail`. A `Document`
-/// payload's error names the record.
+/// The error for a payload failed under any policy but `on_error: skip`. A
+/// `Document` payload's error names the record.
 fn failed(framing: CsvFraming, reason: &str, record: usize, e: &dyn fmt::Display) -> DeserError {
     match framing {
         CsvFraming::Single => DeserError::malformed(format!("{reason}: {e}")),
@@ -251,14 +251,14 @@ fn failed(framing: CsvFraming, reason: &str, record: usize, e: &dyn fmt::Display
 
 /// A `Document` payload whose header is malformed, not UTF-8 text, or
 /// different from `columns`: counted once and its records dropped under
-/// `on_error: skip`, and the payload failed under `fail`.
+/// `on_error: skip`, and the payload failed under any other policy.
 fn header_fault(
     dialect: &Dialect,
     metrics: Option<&CsvDeserMetrics>,
     meta: &RecordMeta,
     fault: &HeaderFault,
 ) -> Result<(), DeserError> {
-    if dialect.on_error == ErrorPolicy::Fail {
+    if dialect.on_error != ErrorPolicy::Skip {
         return Err(DeserError::malformed(format!("{REASON_HEADER}: {fault}")));
     }
     if let Some(m) = metrics {

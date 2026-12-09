@@ -71,7 +71,8 @@ across lanes, so the last lanes would be born exhausted.
 The source connects to nothing, so it takes no
 [store](../../../07-reference/configuration.mdx#stores). A `store:` beside
 `datagen:` is refused at `source.store` when the source is built from its
-section, before the pipeline starts.
+section, before the pipeline starts. A section that names another component,
+such as `kafka:`, is refused at its path in the same way.
 
 ## What it generates
 

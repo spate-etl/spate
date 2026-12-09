@@ -211,8 +211,7 @@ Let serde's unknown-field error refuse a key that moved, was removed, or sits in
 Add no code that names where the setting goes.
 The changelog fragment records the move, and the docs describe the keys the config reads.
 
-The exception is a name the framework reserves in every body, such as `chunk`.
-Core refuses it with text that states the reservation and names no other section.
+The exception is a name the framework reserves in every body, such as `chunk`, which core refuses.
 
 **Why:** code that points to a key's new place serves one upgrade, and someone has to find it and delete it later.
 

@@ -1039,40 +1039,24 @@ impl PipelineConfig {
         Ok(())
     }
 
-    /// Reject a `chunk:` key inside any component body. `chunk:` sits beside
-    /// a sink's backend key, and the name is reserved, so no component reads
-    /// it from its body; a sink that decodes no body would otherwise ignore
-    /// it.
+    /// Reject a `chunk:` key inside any component body. The name is
+    /// reserved, so no component reads it from its body; a sink that decodes
+    /// no body would otherwise ignore it.
     fn reject_body_chunk(&self) -> Result<(), ConfigError> {
-        let others = std::iter::once(&self.source)
+        let sinks = self
+            .sink_sections()
+            .flat_map(|(_, section)| std::iter::once(section.backend()).chain(section.encoder()));
+        let components = std::iter::once(&self.source)
             .chain(self.deserializer.as_ref())
             .chain(self.feed.as_ref().map(FeedSection::backend))
             .chain(self.lookups.iter().flat_map(BTreeMap::values))
-            .chain(self.stores.iter().flat_map(BTreeMap::values));
-        for component in others {
+            .chain(self.stores.iter().flat_map(BTreeMap::values))
+            .chain(sinks);
+        for component in components {
             if component.has_body_key("chunk") {
-                return Err(component
-                    .path()
-                    .invalid("chunk", "`chunk:` is only valid on a sink section"));
-            }
-        }
-        for (_, section) in self.sink_sections() {
-            if let Some(encoder) = section.encoder()
-                && encoder.has_body_key("chunk")
-            {
-                return Err(encoder.path().invalid(
+                return Err(component.path().invalid(
                     "chunk",
-                    "`chunk:` sits beside the sink's component key, not inside `encoder:`",
-                ));
-            }
-            let backend = section.backend();
-            if backend.has_body_key("chunk") {
-                return Err(backend.path().invalid(
-                    "chunk",
-                    format!(
-                        "`chunk:` sits beside `{}:` in the sink section, not inside it",
-                        backend.component_type()
-                    ),
+                    "is reserved, and no component reads it from its body",
                 ));
             }
         }
@@ -1507,8 +1491,7 @@ sink: { memory: {} }
             load("sinks:\n  out: { memory: {}, encoder: { lines: { chunk: {} } } }\n").unwrap_err();
         assert_eq!(
             err,
-            "sinks.out.encoder.lines.chunk: `chunk:` sits beside the sink's component key, not \
-             inside `encoder:`"
+            "sinks.out.encoder.lines.chunk: is reserved, and no component reads it from its body"
         );
 
         let err = load("sink: { memory: {}, encoder: hunter2 }\n").unwrap_err();
@@ -1612,41 +1595,47 @@ sink: { memory: {} }
         assert_eq!(chunk.encode_policy, crate::error::ErrorPolicy::Skip);
     }
 
-    /// A `chunk:` inside any component body is refused at load, naming where
-    /// it belongs.
+    /// A `chunk:` inside any component body is refused at load with the
+    /// same text.
     #[test]
     fn chunk_inside_a_body_is_rejected() {
         let chunk = "chunk: { target_bytes: 64KiB }";
         for (sections, want) in [
             (
                 format!("source: {{ memory: {{ {chunk} }} }}\nsink: {{ memory: {{}} }}\n"),
-                "source.memory.chunk: `chunk:` is only valid on a sink section",
+                "source.memory.chunk: is reserved, and no component reads it from its body",
             ),
             (
                 format!(
                     "source: {{ memory: {{}} }}\ndeserializer: {{ json: {{ {chunk} }} }}\n\
                      sink: {{ memory: {{}} }}\n"
                 ),
-                "deserializer.json.chunk: `chunk:` is only valid on a sink section",
+                "deserializer.json.chunk: is reserved, and no component reads it from its body",
             ),
             (
                 format!(
                     "source: {{ memory: {{}} }}\nsink: {{ memory: {{}} }}\n\
                      feed: {{ memory: {{ {chunk} }} }}\n"
                 ),
-                "feed.memory.chunk: `chunk:` is only valid on a sink section",
+                "feed.memory.chunk: is reserved, and no component reads it from its body",
             ),
             (
                 format!("source: {{ memory: {{}} }}\nsinks:\n  eu: {{ capture: {{ {chunk} }} }}\n"),
-                "sinks.eu.capture.chunk: `chunk:` sits beside `capture:` in the sink section, \
-                 not inside it",
+                "sinks.eu.capture.chunk: is reserved, and no component reads it from its body",
             ),
             (
                 format!(
                     "source: {{ memory: {{}} }}\nsink: {{ memory: {{}} }}\n\
                      lookups: {{ geo: {{ ip: {{ {chunk} }} }} }}\n"
                 ),
-                "lookups.geo.ip.chunk: `chunk:` is only valid on a sink section",
+                "lookups.geo.ip.chunk: is reserved, and no component reads it from its body",
+            ),
+            (
+                format!(
+                    "source: {{ memory: {{}} }}\nsink: {{ memory: {{}} }}\n\
+                     stores: {{ main: {{ s3: {{ {chunk} }} }} }}\n"
+                ),
+                "stores.main.s3.chunk: is reserved, and no component reads it from its body",
             ),
         ] {
             let yaml = format!("pipeline: {{ name: demo }}\n{sections}");

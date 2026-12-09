@@ -189,7 +189,7 @@ where
 /// against it is the atomic add production pays.
 ///
 /// Metric handles are resolved at build time (INV-8), so this has to run
-/// before the builder is asked for them. Only counters are registered here, so
+/// before the format is asked for them. Only counters are registered here, so
 /// nothing claims a gauge series and INV-10 has nothing to arbitrate.
 pub(crate) fn install_recorder() {
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -260,7 +260,7 @@ pub(crate) fn install_recorder() {
 /// in one process, and distinct label sets are what keep one rig's counters
 /// from being summed into another's.
 pub(crate) fn warm_rig<F, D>(
-    builder: JsonFormat,
+    json: JsonFormat,
     payload: Vec<u8>,
     expect: u64,
     labels: (&'static str, &'static str),
@@ -271,7 +271,7 @@ where
     D: Deserializer<F>,
 {
     install_recorder();
-    let mut deser = build(&builder);
+    let mut deser = build(&json);
     let component_type = deser.component_type().to_owned();
     let meter = Meter::new(labels.0, labels.1, component_type).with_namespace("json_bench");
     deser.attach_metrics(DeserMetricsCtx::new(Some(meter)));
@@ -298,7 +298,7 @@ where
 
 /// The parser the cases decode with: `simd-json` in a build with the
 /// `simd-json` feature, which the counter matrix's `simd` arm turns on, and
-/// `serde_json` otherwise. The name the cases declare and the builder call sit
+/// `serde_json` otherwise. The name the cases declare and the format call sit
 /// under one `cfg`, so the two cannot disagree.
 #[cfg(feature = "simd-json")]
 pub(crate) mod arm {
@@ -306,8 +306,8 @@ pub(crate) mod arm {
 
     pub(crate) const BACKEND: &str = "simd-json";
 
-    pub(crate) fn pick(builder: JsonFormat) -> JsonFormat {
-        builder.with_simd_json()
+    pub(crate) fn pick(json: JsonFormat) -> JsonFormat {
+        json.with_simd_json()
     }
 }
 
@@ -318,12 +318,12 @@ pub(crate) mod arm {
 
     pub(crate) const BACKEND: &str = "serde_json";
 
-    pub(crate) fn pick(builder: JsonFormat) -> JsonFormat {
-        builder
+    pub(crate) fn pick(json: JsonFormat) -> JsonFormat {
+        json
     }
 }
 
-/// A builder with the three knobs set and no parser chosen, so it decodes
+/// A format with the three knobs set and no parser chosen, so it decodes
 /// with `serde_json` in every build.
 fn base(
     framing: JsonFraming,
@@ -380,14 +380,14 @@ pub(crate) fn rig<D>(
     rig_from(&settings(framing), payload, expect, build)
 }
 
-/// [`rig`] over a builder the case chose.
+/// [`rig`] over a format the case chose.
 pub(crate) fn rig_from<D>(
-    builder: &JsonFormat,
+    json: &JsonFormat,
     payload: Vec<u8>,
     expect: u64,
     build: impl FnOnce(&JsonFormat) -> D,
 ) -> Rig<D> {
-    let deser = build(builder);
+    let deser = build(json);
     // The receiver is dropped here, so when the last `AckRef` goes with the rig
     // the batch resolves into a disconnected channel and the send is discarded.
     // That happens in teardown, outside the collected region, which is why the

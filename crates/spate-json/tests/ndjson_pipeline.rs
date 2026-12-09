@@ -29,7 +29,7 @@ fn ndjson_payload_explodes_and_skips_poison_through_the_chain() {
     const P0: PartitionId = PartitionId(0);
     const L0: LaneId = LaneId(0);
 
-    // Build the deserializer through the public builder, NDJSON with the skip policy.
+    // Build the deserializer through the public format hub, NDJSON with the skip policy.
     let mut config = JsonFormatConfig::default();
     config.on_error = ErrorPolicyWire::Skip;
     let deser = JsonFormat::new(config)

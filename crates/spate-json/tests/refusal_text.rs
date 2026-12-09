@@ -34,7 +34,7 @@ struct Login {
     status: Status,
 }
 
-/// `serde_json` decodes unless the builder calls `with_simd_json`, whatever
+/// `serde_json` decodes unless the format calls `with_simd_json`, whatever
 /// features the build turns on.
 #[test]
 fn an_unknown_variant_fails_the_pipeline_without_quoting_it() {
@@ -70,7 +70,7 @@ fn refusal(choose: impl FnOnce(JsonFormat) -> JsonFormat) -> String {
                 .as_ref()
                 .expect("deserializer"),
         )
-        .expect("json builder"),
+        .expect("json format"),
     )
     .serde_deserializer::<Login>();
     let runtime = pipeline

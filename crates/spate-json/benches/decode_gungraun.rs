@@ -92,7 +92,7 @@
 //!
 //! Every case above decodes with the parser of the arm it runs in:
 //! `serde_json` in the default arm, `simd-json` in the `simd` arm, whose build
-//! turns on the `simd-json` feature and calls `with_simd_json` on the builder.
+//! turns on the `simd-json` feature and calls `with_simd_json` on the format.
 //! These two never make the call:
 //!
 //! - `single_typed_serde` and `ndjson_clean_serde` — `single_typed` and

@@ -22,7 +22,7 @@ struct Event {
     id: i64,
 }
 
-fn builder() -> JsonFormat {
+fn json() -> JsonFormat {
     let mut config = JsonFormatConfig::default();
     config.on_error = ErrorPolicyWire::Skip;
     config.reject_duplicate_keys = false;
@@ -94,7 +94,7 @@ fn assert_family_joins_stage(rendered: &str, pipeline: &str) {
 fn a_dynamic_json_drop_joins_the_deser_stage() {
     const PIPELINE: &str = "join-value";
     let rendered = render_metrics(|| {
-        decode_one_poison_line::<serde_json::Value, _>(PIPELINE, builder().value_deserializer());
+        decode_one_poison_line::<serde_json::Value, _>(PIPELINE, json().value_deserializer());
     });
     assert_family_joins_stage(&rendered, PIPELINE);
 }
@@ -103,7 +103,7 @@ fn a_dynamic_json_drop_joins_the_deser_stage() {
 fn a_typed_json_drop_joins_the_deser_stage() {
     const PIPELINE: &str = "join-serde";
     let rendered = render_metrics(|| {
-        decode_one_poison_line::<Event, _>(PIPELINE, builder().serde_deserializer::<Event>());
+        decode_one_poison_line::<Event, _>(PIPELINE, json().serde_deserializer::<Event>());
     });
     assert_family_joins_stage(&rendered, PIPELINE);
 }

@@ -291,7 +291,7 @@ impl ComponentConfig {
     pub fn path(&self) -> SectionPath {
         match &self.section {
             Some(section) => SectionPath(format!("{section}.{}", self.component_type)),
-            None => SectionPath(self.component_type.clone()),
+            None => SectionPath::unplaced(&self.component_type),
         }
     }
 

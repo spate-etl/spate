@@ -121,7 +121,7 @@ position, such as `stores.cluster.kafka`:
 - under a source, a `cooperative` `partition.assignment.strategy`, or both
   `auto.offset.reset` and `topic.auto.offset.reset`;
 - under a sink that sets `compression`, `compression.codec` or
-  `compression.type`;
+  `compression.type` in `rdkafka`, also under a `topic.` prefix;
 - `ssl.ca.location`, `ssl.ca.pem`, `ssl.ca.certificate.stores` or
   `enable.ssl.certificate.verification` in `rdkafka` while `tls.root_ca` is
   set;

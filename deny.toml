@@ -8,6 +8,9 @@ yanked = "deny"
 # The default reports an unsound advisory only against a direct dependency of a
 # workspace member.
 unsound = "all"
+# cargo-deny 0.22 gave unmaintained advisories the same default, and CI
+# installs the newest release.
+unmaintained = "all"
 ignore = [
     # astral-tokio-tar has no patched release, and testcontainers, a dev-dependency,
     # is its only path. Remove this entry in the change that moves testcontainers to

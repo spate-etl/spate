@@ -37,18 +37,20 @@ Each value above is the default. Framing is set in code, with
 `JsonFormat::with_framing`. A `framing` key in the section is rejected
 as an unknown key.
 
-With `reject_duplicate_keys: false`, `value_deserializer()` keeps the last value of a
-repeated key. A `#[derive(Deserialize)]` struct rejects a repeated field on its
-own, so under `serde_deserializer` that document is a `malformed` record error even
-with the check off. With `true`, a repeated key at any depth makes the document
-an error for `on_error` to handle. The check parses each document a second time.
+With `reject_duplicate_keys: false`, `value_deserializer()` keeps the last
+value of a repeated key. A `#[derive(Deserialize)]` struct rejects a repeated
+field on its own, so under `serde_deserializer` that document is a `malformed`
+record error even with the check off. With `true`, a repeated key at any depth
+makes the document an error for `on_error` to handle. The check parses each
+document a second time.
 
-`JsonFormat` hands out each part of the format. `JsonFormat::from_component_config`
-reads the section, `JsonFormat::new` takes a `JsonFormatConfig` built in code
-from its `Default`, and `JsonFormat::default()` uses the default config. `new`
-and `from_component_config` return a `Result` and run the config's `validate`,
-and `from_component_config` refuses a section that names another component,
-such as `csv:`. `serde_deserializer::<T>()` decodes each document into your own
+`JsonFormat` hands out each part of the format.
+`JsonFormat::from_component_config` reads the section, `JsonFormat::new` takes
+a `JsonFormatConfig` built in code from its `Default`, and
+`JsonFormat::default()` uses the default config. `new` and
+`from_component_config` return a `Result` and run the config's `validate`, and
+`from_component_config` refuses a section that names another component, such as
+`csv:`. `serde_deserializer::<T>()` decodes each document into your own
 `T: DeserializeOwned`, `value_deserializer()` into `serde_json::Value`, and
 `framer(max_record_bytes)` hands out the framer a streaming source runs.
 [`json_skip_bad_records.rs`](https://github.com/spate-etl/spate/blob/main/crates/spate/examples/json_skip_bad_records.rs)
@@ -158,8 +160,8 @@ their labels.
   on, with the Cargo snippet.
 - [JSON format page](https://spate.kainth.dev/docs/user-guide/connectors/formats/json)
   — every key, the framings, both backends and the metric family.
-- [API documentation on docs.rs](https://docs.rs/spate-json) — the format hub, both
-  deserializers, the config types and `JsonLinesFramer`.
+- [API documentation on docs.rs](https://docs.rs/spate-json) — the format hub,
+  both deserializers, the config types and `JsonLinesFramer`.
 - [`json_skip_bad_records.rs`](https://github.com/spate-etl/spate/blob/main/crates/spate/examples/json_skip_bad_records.rs)
   — one JSON Lines payload with a malformed line skipped and counted, with
   nothing installed

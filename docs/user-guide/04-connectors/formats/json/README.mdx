@@ -52,8 +52,8 @@ deserializer:
 
 ## The three framings
 
-`JsonFormat::with_framing` sets the framing in code, with a `JsonFraming`. The section has no `framing` key, and one there is rejected as
-an unknown field.
+`JsonFormat::with_framing` sets the framing in code, with a `JsonFraming`. The
+section has no `framing` key, and one there is rejected as an unknown field.
 
 - **`Single`** — the whole payload is one JSON document → one record. The
   default, and what a source emitting whole payloads produces. An empty or
@@ -82,8 +82,9 @@ format built in code. See
   `T: serde::de::DeserializeOwned` struct. No `serde_json` types leak into the
   pipeline. This is the flagship path, and the one the example on this page
   takes.
-- `value_deserializer()` — decodes into dynamically-typed `serde_json::Value` records,
-  for pipelines that inspect or route on structure not known at compile time.
+- `value_deserializer()` — decodes into dynamically-typed `serde_json::Value`
+  records, for pipelines that inspect or route on structure not known at
+  compile time.
 
 ## Error handling
 
@@ -151,9 +152,10 @@ call decodes with
 [`simd-json`](https://github.com/simd-lite/simd-json), a SIMD-accelerated
 parser. The feature alone changes no deserializer, so two deserializers in one
 binary can use different parsers.
-`serde_deserializer` and `value_deserializer` are the same for both parsers. `from_reader` is
-never used on the hot path. Decoding always operates on the in-memory payload
-slice, which is both faster and lets the parser see the whole document at once.
+`serde_deserializer` and `value_deserializer` are the same for both parsers.
+`from_reader` is never used on the hot path. Decoding always operates on the
+in-memory payload slice, which is both faster and lets the parser see the whole
+document at once.
 
 `simd-json` is faster than `serde_json` on some payloads and slower on others,
 and the difference depends on the CPU. The table gives the change in decode

@@ -1,14 +1,15 @@
 ---
-description: "The CSV and TSV format decodes delimited text into typed or untyped records, one record per payload or many, and frames objects for streaming sources."
+description: "The CSV and TSV format decodes delimited text into typed or untyped records, frames objects for streaming sources, and writes one line per payload."
 ---
 
 # CSV and TSV format
 
 The CSV and TSV format (`spate-csv`, feature `csv` on the `spate` facade)
 decodes delimited text carried by a source into records, either serde types or
-untyped `CsvRow` records. Two deserializer sections share the crate:
-`deserializer: { csv: ... }` for comma-separated values with quoting, and
-`deserializer: { tsv: ... }` for tab-separated values with backslash escapes.
+untyped `CsvRow` records, and writes serde types as payloads for a sink. Two
+sections share the crate: `csv:` for comma-separated values with quoting, and
+`tsv:` for tab-separated values with backslash escapes. A section sits under
+`deserializer:` for reading, or under a sink's `encoder:` for writing.
 The framing rules are recorded in
 [ADR-0123](../../../../adr/0123-csv-tsv-framing-rules.md).
 
@@ -22,6 +23,8 @@ config's checks. A format hands out each part that reads the section:
 - `row_deserializer()` decodes each record into an untyped `CsvRow`.
 - `framer(max_record_bytes)` cuts a byte stream into records. See
   [Framings](#framings).
+- `encoder::<F>()` writes each record of family `F` as one payload. See
+  [Writing](#writing).
 
 The parts it hands out read the same settings, so the dialect is declared
 once. The runnable example reads its section from the pipeline YAML:
@@ -44,7 +47,8 @@ The `deserializer: { csv: ... }` section deserializes into
 fields are rejected with the offending key. `CsvFormat` refuses a section
 under any key but `csv:`, and `TsvFormat` any key but `tsv:`, so a section
 written for another format fails at startup. An error names the key by its
-path from the config root, such as `deserializer.csv.delimiter`. A config
+path from the config root, such as `deserializer.csv.delimiter` or
+`sinks.out.encoder.csv.delimiter`. A config
 built in code sits in no section, so its errors start at the format's key,
 such as `csv.delimiter`.
 
@@ -70,15 +74,15 @@ deserializer:
 | `delimiter` | char | `,` | The field delimiter: one ASCII character other than CR, LF and the quote. |
 | `quote` | char | `"` | The quote character, or `none`, which makes every byte data. A quote opens a quoted field only as the field's first byte. Inside a quoted field two quotes are one. |
 | `escape` | char | `none` | A character that, inside a quoted field, takes the next byte as data, such as `\`. It needs a quote, and differs from the quote and the delimiter. Outside a quoted field it is data. |
-| `header` | bool | `false` | The first record is a header and is not data. See [Names and the header](#names-and-the-header). |
-| `columns` | list of strings | `none` | The column names, by position. With them a struct field binds to the column of its name, and a header is checked against them. The list names at least one column, and no name may repeat. |
+| `header` | bool | `false` | The first record is a header and is not data. See [Names and the header](#names-and-the-header). Read only: see [Keys only reading uses](#keys-only-reading-uses). |
+| `columns` | list of strings | `none` | The column names, by position. With them a struct field binds to the column of its name, and a header is checked against them. The list names at least one column, and no name may repeat. Read only: see [Keys only reading uses](#keys-only-reading-uses). |
 | `null_marker` | string | `\N` | An unquoted field equal to this is null, or `none` for no null marker. A quoted field is never null. It must not be empty: `empty_as` decides an empty field. |
 | `empty_as` | string | `null` | What an unquoted empty field is: `null`, `default` or `empty_string`. See [Empty and null fields](#empty-and-null-fields). In YAML, `empty_as: null` and `empty_as: "null"` mean the same. |
 | `quoted_newlines` | bool | `true` | A quoted field may hold a line feed. With `false`, every line feed ends a record, which lets the S3 source split an object. See [Splitting objects](#splitting-objects). |
-| `ragged` | string | `strict` | A record with a different number of fields than expected: `strict` makes it a bad record, and `pad` fills missing trailing fields with null. Extra fields are a bad record under both. |
+| `ragged` | string | `strict` | A record with a different number of fields than expected: `strict` makes it a bad record, and `pad` fills missing trailing fields with null. Extra fields are a bad record under both. Read only: see [Keys only reading uses](#keys-only-reading-uses). |
 | `trim` | bool | `false` | Drop spaces and tabs around each field, outside any quotes. Refused with a space or tab delimiter. |
-| `lazy_quotes` | bool | `false` | A quote inside an unquoted field is data. With `false` it makes the record bad. |
-| `on_error` | string | `skip` | Per-record policy for a bad record: `skip` or `fail`. See [Error handling](#error-handling). |
+| `lazy_quotes` | bool | `false` | A quote inside an unquoted field is data. With `false` it makes the record bad. Read only: see [Keys only reading uses](#keys-only-reading-uses). |
+| `on_error` | string | `skip` | Per-record policy for a bad record: `skip` or `fail`. See [Error handling](#error-handling). Read only: see [Keys only reading uses](#keys-only-reading-uses). |
 
 ```yaml
 deserializer:
@@ -97,7 +101,7 @@ deserializer:
 |---|---|---|---|
 | `delimiter` | char | `\t` | The field delimiter: one ASCII character other than CR, LF and a backslash. |
 | `escapes` | bool | `true` | Read backslash escapes. With `false` every byte is data. See [TSV escapes](#tsv-escapes). |
-| `escaped_newlines` | bool | `false` | A backslash before a line feed puts the line feed in the field. With `false` the line feed ends the record. Needs `escapes: true`. |
+| `escaped_newlines` | bool | `false` | A backslash before a line feed puts the line feed in the field. With `false` the line feed ends the record. Needs `escapes: true`. Read only: see [Keys only reading uses](#keys-only-reading-uses). |
 | `header` | bool | `false` | As in the CSV table. |
 | `columns` | list of strings | `none` | As in the CSV table. |
 | `null_marker` | string | `\N` | As in the CSV table. |
@@ -107,6 +111,8 @@ deserializer:
 
 `null_marker` takes a quoted string in YAML: an unquoted `NULL` or `null` is
 YAML's null, and the section refuses it.
+
+Every key without a read-only mark applies to writing as well as reading.
 
 ## Framings
 
@@ -251,10 +257,116 @@ record, and the line after it decodes as a record of its own. Set
 `escaped_newlines: true` for data written with a backslash before each line
 feed inside a field.
 
+## Writing
+
+`encoder::<F>()` returns a `CsvEncoder<F>`, a payload encoder for any record
+family whose records implement `Serialize`. A message sink takes it as its
+payload encoder; the [Kafka sink](../../sinks/kafka/README.mdx) takes it
+through `KafkaSink::encoder`. Its options come from the sink's `encoder:`
+block, which `Pipeline::claim_encoder` hands to `from_component_config`:
+
+```yaml file=crates/spate/examples/csv_to_kafka.yaml region=sink
+```
+
+```rust file=crates/spate/examples/csv_to_kafka.rs region=encoder
+```
+
+That example is
+[`csv_to_kafka.rs`](repo:crates/spate/examples/csv_to_kafka.rs). It reads JSON
+payments from Kafka and writes each one as a CSV line, so it needs Kafka:
+`cargo run -p spate --features csv,json,kafka --example csv_to_kafka`.
+
+Each record is one payload holding one line, with no line feed and no header.
+A deserializer built from the same section with the default `Single` framing
+reads it back to the same values. A consumer that wants a file joins the
+payloads with line feeds.
+
+### The record's fields
+
+A struct, tuple or sequence is a record of one field per element, in order.
+Any other value is a record of one field. Within a field:
+
+- Text and `char` are written as text. A field of bytes is written as its
+  bytes, which needs `#[serde(with = "serde_bytes")]` on a `Vec<u8>`, since
+  serde otherwise serializes it as a sequence.
+- Integers are written in full. Floats are written in the shortest form that
+  reads back to the same value, such as `1.5` or `1e300`, and a non-finite one
+  as `NaN`, `inf` or `-inf`. A `serde_json` number is written as its text,
+  with or without `serde_json`'s `arbitrary_precision` feature.
+- A `bool` is written as `true` or `false`, and a unit enum variant as its
+  name.
+- `None` is written as `null_marker`. With no `null_marker`, it is written as
+  an empty field when an empty field reads back as null.
+- A unit value is written as an empty field. `Some(None)` is written as
+  `None` is, so it reads back as `None`. `Some(())` is written as an empty
+  field, which reads back as `None` unless `empty_as` is `empty_string`.
+- Text that starts with `=`, `+`, `-` or `@` is written as given. The encoder
+  writes for machine readers, and changing the text would change the data.
+
+### Quoting and escapes
+
+CSV quotes a field only where its plain bytes would read back as something
+else: text holding the delimiter, the quote, a CR or a line feed; text equal
+to `null_marker`; and text starting with a UTF-8 byte-order mark in the first
+field. Inside quotes a quote is doubled, and so is the `escape` character. CSV
+also quotes text that starts or ends with a space or tab, because a reader
+that trims unquoted fields, this section under `trim: true` included, would
+drop them. Empty text is written as `""`.
+
+TSV with `escapes: true` writes backslash escapes the deserializer reads:
+`\\`, `\t`, `\n`, `\r`, `\0`, `\b`, `\f` and `\'`. A delimiter other than a tab
+is written as `\xHH`. Text whose escaped form equals `null_marker`, or that
+starts with a byte-order mark in the first field, has its first byte written
+as `\xHH`.
+
+### Records that fail
+
+A record that cannot be written fails. Its error names the rule, and the
+column when one field is to blame. No error carries the record's content.
+
+- **A record whose shape has no columns** stops the pipeline when it is the
+  first record an encoder sees, and fails that record alone after. That is a
+  record that serializes as a map (a `#[serde(flatten)]` struct does), a field
+  holding a nested value such as a list or a struct, or an enum variant with
+  data. Each clone of the encoder, one per pipeline thread, checks its own
+  first record.
+- **A field the section cannot write so it reads back** fails its record,
+  which the sink stage's error policy then skips and counts or stops on. Under
+  `quote: none`, or TSV with `escapes: false`, text holding the delimiter, a CR
+  or a line feed has no form. Neither does text equal to `null_marker`, text
+  starting with a byte-order mark in the first field, or, under `trim: true`,
+  text with outer spaces or tabs. In CSV under `quoted_newlines: false` a line
+  feed has no form. Empty text has none where an empty field reads back as
+  null, unless CSV can quote it. A `None` has none when there is no
+  `null_marker` and an empty field reads back as text, and none in the first
+  field when `null_marker` starts with a byte-order mark.
+- **A record that writes no bytes**, such as an empty struct, fails its
+  record, because an empty payload reads back as a tombstone.
+- **A record whose `Serialize` returns an error** fails that record. The
+  error's own message is dropped, since it may hold the record's content.
+
+### Keys only reading uses
+
+`encoder()` refuses at startup a key only reading uses when it is set away
+from its default: `header`, `columns`, `ragged`, `on_error`, and CSV's
+`lazy_quotes` or TSV's `escaped_newlines`. A key at its default is accepted,
+since a default cannot be told from an absent key. The check applies to any
+section the format was built from, so a dialect read with `header: true` takes
+a second config to write.
+
+`encoder()` also refuses a `null_marker` it cannot write so that it reads back
+as null: one holding the delimiter, a CR or a line feed; for CSV, one holding
+the quote, or one with outer spaces or tabs under `trim: true`; for TSV with
+`escapes: true`, one that ends in an odd number of backslashes.
+
+For CSV, `encoder()` refuses a `quote` that is a space or tab under
+`trim: true`. The reader removes that quote with the blanks around a field, so
+no quoted field would read back.
+
 ## Error handling
 
-A record that is malformed, or does not match the record type, is a
-record-level error, handled by `on_error`:
+When reading, a record that is malformed, or does not match the record type,
+is a record-level error, handled by `on_error`:
 
 - **`skip`** (default) — drop the record, count it in
   `spate_csv_deser_records_dropped_total{reason}` (or the `spate_tsv_deser_*`
@@ -299,6 +411,8 @@ wrap every decoder. See [Metrics](../../../../METRICS.md).
 
 ## Related
 
+- [Kafka sink](../../sinks/kafka/README.mdx) — a message sink that takes
+  `CsvEncoder` as its payload encoder.
 - [S3 source](../../sources/s3/README.mdx) — a streaming source, which takes
   this crate's framers to cut objects into records.
 - [Kafka source](../../sources/kafka/README.mdx) — a common source of the

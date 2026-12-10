@@ -1,0 +1,121 @@
+---
+description: "Writing a format that a message sink writes: one config and hub, a payload encoder, refusing keys only reading uses, and a round-trip test."
+---
+
+# Custom formats
+
+A format that writes turns each record into one message body for a message
+sink, and its deserializer reads that body back. You implement
+`PayloadEncoder<F>`, whose shape
+[The v1 contracts](contracts.mdx#sinks) gives, beside the
+`Deserializer<F>` that [Custom deserializers](custom-deserializer.mdx) covers.
+A message sink takes any `PayloadEncoder` and adds the key and headers itself.
+
+Every Rust block below comes from
+[`custom_format.rs`](repo:crates/spate/examples/custom_format.rs). It writes
+storefront payments as one `order_id=… amount_cents=… currency=…` line per
+payload, and needs no infrastructure and no facade feature beyond the default:
+
+```sh
+cargo run -p spate --example custom_format
+```
+
+## Read one config for both directions
+
+A format's section sits under `deserializer:` for reading, or under a sink's
+`encoder:` block for writing. Both hold the same keys, so give the format one
+config type and decode it with `ComponentConfig::deserialize_kind`, which
+refuses a section under another format's key:
+
+```yaml file=crates/spate/examples/custom_format.rs region=section
+```
+
+Keep the section's path beside the config, so an error you raise later names
+the key where the user wrote it, such as `sink.encoder.kv.separator`:
+
+```rust file=crates/spate/examples/custom_format.rs region=config
+```
+
+## Hand out each part from one hub
+
+The format type is a hub: it hands out the deserializer and the encoder, and
+both read the same config, so a writer and a reader cannot disagree on a
+separator.
+
+Build the encoder through a method that returns `Result<_, ConfigError>`.
+Refuse there each key only reading uses when it is set away from its default,
+with `SectionPath::read_only`. The key would change nothing the encoder writes,
+so a user who set it under `encoder:` meant something else. A key at its
+default is accepted, because serde cannot tell it from an absent key:
+
+```rust file=crates/spate/examples/custom_format.rs region=hub
+```
+
+Your program reads the sink's block with `Pipeline::claim_encoder` and builds
+the format from it. A sink whose `encoder:` block nothing claims fails the
+pipeline at start:
+
+```rust file=crates/spate/examples/custom_format.rs region=claim
+```
+
+## Write one self-contained payload per record
+
+`encode` appends one payload to `out`, after any bytes already there. The
+payload holds no delimiter between records, no key and no headers. A reader
+decodes it on its own, so end it without a line feed.
+
+A message sink clones the encoder once per pipeline thread, so the encoder is
+`Clone + 'static`. A clone that keeps state, such as a check on its first
+record, starts that state afresh.
+
+```rust file=crates/spate/examples/custom_format.rs region=encoder
+```
+
+## Class each error by what it says about later records
+
+Return a record-level `SinkError` for a record that cannot be written while
+others can. The sink stage's error policy then skips and counts it, or stops
+the pipeline. Return a fatal one only when the encoder can tell that later
+records would fail the same way, because a fatal error stops the pipeline
+under every policy. One way is to class an error by the row's type on the
+first record each clone encodes: a row type the format can never write then
+stops the pipeline at once, and later failures of a type that writes some
+values are skipped and counted. The caller discards what a failed call wrote
+to `out`.
+
+Keep the record's content out of the error's text. Spate logs that text when
+it skips a record and uses it as the pipeline's failure reason, and logs are
+often read by people who may not read the data. Name the field and the rule
+instead.
+
+## Test the round trip
+
+Encode each record and decode the payload with the same section's
+deserializer. The record that comes back is the one written. Drive both
+directly with the `spate-test` helpers: `record` builds the record to encode,
+and `raw_payload`, `ack_ref` and `EmitCollector` decode the payload:
+
+```rust file=crates/spate/examples/custom_format.rs region=round_trip
+```
+
+Test each refusal too: a record the encoder fails, with an error that holds
+none of its content, and each read-only key away from its default.
+
+## Worked references
+
+- [`spate-csv/src/encoder.rs`](repo:crates/spate-csv/src/encoder.rs) — one
+  encoder for two dialects, its read-only keys, and fatal errors on a clone's
+  first record only
+- [`spate-csv/tests/round_trip.rs`](repo:crates/spate-csv/tests/round_trip.rs)
+  — a property test of the round trip over arbitrary dialects and records
+
+## Related
+
+- [The v1 contracts](contracts.mdx) — the `PayloadEncoder` trait beside the
+  sink's own contracts
+- [Custom deserializers](custom-deserializer.mdx) — the reading half of a
+  format
+- [CSV and TSV](../04-connectors/formats/csv/README.mdx) — a shipped format
+  that reads and writes
+- [Kafka sink](../04-connectors/sinks/kafka/README.mdx) — a message sink that
+  takes any payload encoder

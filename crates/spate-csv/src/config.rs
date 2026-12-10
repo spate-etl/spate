@@ -22,16 +22,18 @@
 //! ```
 //!
 //! [`CsvFormat`] and [`TsvFormat`] read a section and hand out its
-//! deserializers and its framer. How a payload splits into records is set in
+//! deserializers, its framer and its encoder. How a payload splits into records is set in
 //! code, with [`CsvFormat::with_framing`], since it follows the producer and
 //! the source the pipeline is built with.
 
 use crate::deser::{CsvRowDeserializer, CsvSerdeDeserializer, DecoderCore};
+use crate::encoder::CsvEncoder;
 use crate::framer::{CsvFramer, Framer, TsvFramer};
 use crate::scan::{CsvSyntax, RecordCutter, Syntax, TsvSyntax};
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use spate_core::config::{ComponentConfig, ConfigError, ErrorPolicyWire, SectionPath};
+use spate_core::deser::RecFamily;
 use spate_core::error::ErrorPolicy;
 use std::sync::Arc;
 
@@ -114,10 +116,14 @@ pub enum CsvRagged {
     Pad,
 }
 
-/// The `deserializer: { csv: ... }` section.
+/// The `csv:` section, under `deserializer:` or a sink's `encoder:`.
 ///
 /// Every key has a default, so `csv: {}` is a complete section. Build one in
 /// code from [`Default`] and set the fields you need.
+///
+/// Only reading uses `header`, `columns`, `ragged`, `lazy_quotes` and
+/// `on_error`. [`CsvFormat::encoder`] refuses each of them away from its
+/// default.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 #[non_exhaustive]
@@ -181,10 +187,14 @@ impl Default for CsvFormatConfig {
     }
 }
 
-/// The `deserializer: { tsv: ... }` section.
+/// The `tsv:` section, under `deserializer:` or a sink's `encoder:`.
 ///
 /// Every key has a default, so `tsv: {}` is a complete section. Build one in
 /// code from [`Default`] and set the fields you need.
+///
+/// Only reading uses `header`, `columns`, `ragged`, `escaped_newlines` and
+/// `on_error`. [`TsvFormat::encoder`] refuses each of them away from its
+/// default.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 #[non_exhaustive]
@@ -453,8 +463,8 @@ struct RecordKeys<'a> {
     on_error: ErrorPolicyWire,
 }
 
-/// Everything a framer and a deserializer read from one section, settled
-/// once.
+/// Everything a framer, a deserializer and an encoder read from one
+/// section, settled once.
 #[derive(Debug)]
 pub(crate) struct Dialect {
     /// `csv` or `tsv`.
@@ -532,11 +542,14 @@ impl Hub {
 }
 
 /// Declares a format type over a [`Hub`]: `$config` is its config, `$framer`
-/// its framer type and `$kind` its component type. The halves it hands out
+/// its framer type and `$kind` its component type. The parts it hands out
 /// are the same for every section key, so both formats take their methods
 /// from here.
 macro_rules! format_hub {
-    ($(#[$doc:meta])* $name:ident, $config:ident, $framer:ident, $kind:ident) => {
+    (
+        $(#[$doc:meta])* $name:ident, $config:ident, $framer:ident, $kind:ident,
+        $own_read_only:literal, $marker_rules:literal, $example_out:literal
+    ) => {
         $(#[$doc])*
         #[derive(Clone, Debug)]
         pub struct $name(pub(crate) Hub);
@@ -600,6 +613,45 @@ macro_rules! format_hub {
             pub fn framer(&self, max_record_bytes: usize) -> $framer {
                 $framer(self.0.framer(max_record_bytes))
             }
+
+            /// A payload encoder that writes each record as one line under
+            /// this section's rules, with no line feed, for a message sink.
+            /// This section's serde deserializer reads each payload back.
+            /// Framing does not apply to it.
+            ///
+            /// # Errors
+            ///
+            /// A key only reading uses set away from its default:
+            #[doc = concat!("`header`, `columns`, `ragged`, `on_error`, and ", $own_read_only, ".")]
+            /// The section reads the same whether it sits under a sink's
+            /// `encoder:`, a `deserializer:`, or was built in code, so a
+            /// dialect read with a header takes a second config to write.
+            ///
+            /// A `null_marker` that holds the delimiter, a CR or a line feed;
+            #[doc = $marker_rules]
+            ///
+            /// # Examples
+            ///
+            /// ```
+            #[doc = concat!("use spate_csv::", stringify!($name), ";")]
+            /// use spate_core::bytes::BytesMut;
+            /// use spate_core::deser::Owned;
+            /// use spate_core::sink::PayloadEncoder;
+            ///
+            #[doc = concat!("let mut encoder = ", stringify!($name), "::default().encoder::<Owned<(&str, Option<i64>)>>()?;")]
+            /// # let record = spate_test::record(("a,b", None));
+            /// let mut out = BytesMut::new();
+            /// encoder.encode(&record, &mut out)?;
+            #[doc = concat!("assert_eq!(&out[..], ", $example_out, ");")]
+            /// # Ok::<(), Box<dyn std::error::Error>>(())
+            /// ```
+            pub fn encoder<F>(&self) -> Result<CsvEncoder<F>, ConfigError>
+            where
+                F: RecFamily,
+                for<'b> F::Rec<'b>: Serialize,
+            {
+                CsvEncoder::new(&self.0.dialect)
+            }
         }
 
         /// The format of the default config, with [`CsvFraming::Single`]
@@ -614,10 +666,10 @@ macro_rules! format_hub {
 
 format_hub!(
     /// The CSV format, read from a `csv:` section: hands out the section's
-    /// deserializers and its stream framer.
+    /// deserializers, its stream framer and its encoder.
     ///
-    /// The deserializers and the framer it hands out read the same settings,
-    /// so a pipeline declares its dialect once.
+    /// The parts it hands out read the same settings, so a pipeline declares
+    /// its dialect once.
     ///
     /// ```
     /// use spate_csv::{CsvFormat, CsvFormatConfig, CsvFraming, CsvRow};
@@ -632,16 +684,24 @@ format_hub!(
     CsvFormat,
     CsvFormatConfig,
     CsvFramer,
-    CSV
+    CSV,
+    "`lazy_quotes`",
+    "one that holds the quote; or one that starts or ends with a space or tab under `trim`. \
+     A `quote` that is a space or tab under `trim`, which removes it before the reader sees it.",
+    "br#\"\"a,b\",\\N\"#"
 );
 
 format_hub!(
     /// The TSV format, read from a `tsv:` section: hands out the section's
-    /// deserializers and its stream framer, as [`CsvFormat`] does for CSV.
+    /// deserializers, its stream framer and its encoder, as [`CsvFormat`]
+    /// does for CSV.
     TsvFormat,
     TsvFormatConfig,
     TsvFramer,
-    TSV
+    TSV,
+    "`escaped_newlines`",
+    "or, with `escapes`, one that ends in an odd number of backslashes.",
+    "b\"a,b\\t\\\\N\""
 );
 
 #[cfg(test)]

@@ -186,7 +186,8 @@ call wrote. `BytesPassthrough` implements it and writes each payload as it came.
 A serializer that takes an `io::Write`, such as `serde_json::to_writer`, writes
 into a `PayloadEncoder`'s or a `ChunkEncoder`'s buffer through `PayloadWriter`.
 Worked reference: [`spate-kafka`](repo:crates/spate-kafka/src/sink/encoder.rs)
-and its `KafkaSink::encoder`.
+and its `KafkaSink::encoder`. [Custom formats](custom-format.mdx) covers
+writing one.
 
 ## Related
 
@@ -198,6 +199,8 @@ and its `KafkaSink::encoder`.
   borrowing family reaches for `map_rec` instead of `map`
 - [Custom deserializers](custom-deserializer.mdx) — a deserializer that splits
   a payload, handles a bad item and waits for a dependency
+- [Custom formats](custom-format.mdx) — a `PayloadEncoder` and the
+  deserializer that reads its payloads back
 - [Custom feed backends](custom-feed.mdx) — the `Feed` trait from the
   backend's side
 - [Delivery guarantees](../02-concepts/02-delivery-guarantees.mdx) — what an

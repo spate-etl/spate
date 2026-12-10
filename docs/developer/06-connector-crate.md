@@ -144,11 +144,18 @@ Start the errors of a config built in code, from `new`, `validate` or `Default`,
 
 When one deserializer type serves several section keys, as `CsvSerdeDeserializer` serves `csv:` and `tsv:`, give each key its own config and hub, and let the hubs share one inner type.
 
+A format that writes hands out its `PayloadEncoder` from `encoder::<F>()`, which returns `Result<_, ConfigError>`.
+It refuses each key only reading uses when the key is set away from its default, through `SectionPath::read_only` at the section's path.
+A key at its default is accepted, since serde cannot tell it from an absent key.
+
 **Why:** a pipeline declares a format's options once, and every part it uses reads them, so a framer and a deserializer cannot disagree on a delimiter.
 A format section can sit under `deserializer:` or under a sink's `encoder:`, so the section's own path tells the user which one is wrong.
 A config built in code sits in no section, so its errors name the format alone.
+One config type holds every key of a format, so a key only reading uses deserializes under `encoder:` too, and `encoder()` is where it is refused.
 
 **Follow:** [`crates/spate-csv/src/config.rs`](repo:crates/spate-csv/src/config.rs).
+
+**Departs:** `JsonFormat`, which hands out no encoder ([#2646](https://github.com/spate-etl/spate/issues/2646)).
 
 **Checked by:** review.
 
@@ -682,6 +689,7 @@ See [`changelog.d/README.md`](repo:changelog.d/README.md) for how to write a fra
 
 - [Custom sources](../user-guide/06-extending/custom-source.mdx) — the contracts a connector implements, for a user writing one outside this repository.
 - [Custom deserializers](../user-guide/06-extending/custom-deserializer.mdx) — the deserializer contracts, for a format crate.
+- [Custom formats](../user-guide/06-extending/custom-format.mdx) — a format's config, hub and payload encoder, for a format crate that writes.
 - [Custom feed backends](../user-guide/06-extending/custom-feed.mdx) — the feed backend contracts, for a feed crate.
 - [Instrumenting connectors](../user-guide/06-extending/instrumenting-connectors.mdx) — the metric contracts any connector meets, which the metric sections above build on.
 - [Commands and CI](03-commands.md) — the commands that build, test and select the suites named here.

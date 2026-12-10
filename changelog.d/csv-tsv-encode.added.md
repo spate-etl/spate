@@ -1,0 +1,5 @@
+**CSV and TSV payloads are written from serde types** (`spate-csv`)
+
+`CsvFormat::encoder::<F>()` and `TsvFormat::encoder::<F>()` return a `CsvEncoder<F>`, a payload encoder that a message sink such as Kafka's takes through `KafkaSink::encoder`. Its options come from the sink's `encoder: { csv: ... }` or `encoder: { tsv: ... }` block. Each record is one line with no line feed and no header, and the same section's deserializer reads it back. CSV quotes a field only where it must, and also quotes text with outer spaces or tabs. TSV escapes as it reads. `None` is written as `null_marker`, `\N` by default. Floats are written in their shortest exact form.
+
+`encoder()` refuses at startup a key only reading uses (`header`, `columns`, `ragged`, `on_error`, and `lazy_quotes` or `escaped_newlines`) set away from its default, a `null_marker` it cannot write, and a CSV `quote` that `trim` would remove. A record that serializes as a map, holds a nested value or is an enum variant with data stops the pipeline when it is the first record an encoder sees, and fails that record alone after. A field that cannot be written so it reads back fails its record.

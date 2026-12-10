@@ -1,5 +1,5 @@
 ---
-description: "Formats decode raw source payloads into typed records, covering Avro, CSV, TSV and JSON and the split between framing and deserialization."
+description: "Formats decode raw source payloads into typed records, and some write records for a sink, covering Avro, CSV, TSV and JSON and framing."
 ---
 
 # Formats
@@ -9,10 +9,13 @@ before they reach the operator chain. It is optional; a source that already
 emits ready-made records needs none. Configure one with a single-key
 `deserializer:` section in the pipeline YAML.
 
+A format that writes also hands out a payload encoder, which a message sink
+takes to write each record's body. Its section is the sink's `encoder:` block.
+
 | Format | Config tag | Summary |
 |---|---|---|
 | [Avro](avro/README.mdx) | `deserializer: { avro: ... }` | Confluent/schema-registry and single-object Avro; non-blocking schema fetches, Skip/Fail on undecodable payloads. |
-| [CSV and TSV](csv/README.mdx) | `deserializer: { csv: ... }`, `deserializer: { tsv: ... }` | One record per payload, or many per `Document` payload; quote- and escape-aware framers for object sources; typed or untyped records, per-record Skip/Fail with `spate_csv_deser_*` and `spate_tsv_deser_*` metrics. |
+| [CSV and TSV](csv/README.mdx) | `deserializer: { csv: ... }`, `deserializer: { tsv: ... }`, `encoder: { csv: ... }`, `encoder: { tsv: ... }` | One record per payload, or many per `Document` payload; quote- and escape-aware framers for object sources; typed or untyped records, per-record Skip/Fail with `spate_csv_deser_*` and `spate_tsv_deser_*` metrics; a payload encoder that writes one line per record. |
 | [JSON](json/README.mdx) | `deserializer: { json: ... }` | `serde_json`-backed single-document, NDJSON, and top-level-array framings; typed or dynamic records, per-record Skip/Fail with `spate_json_deser_*` metrics. |
 
 ## Framing vs deserialization
@@ -58,7 +61,9 @@ before the source opens. A source that emits *whole* payloads (Kafka, or any
 other source that does not frame) instead lets the deserializer frame, so
 `Lines` and `Array` then apply. The rule is: exactly one side frames.
 
-Writing your own format is one trait (`Deserializer`); see
-[Custom deserializers](../../06-extending/custom-deserializer.mdx). The framing
+Reading your own format is one trait (`Deserializer`); see
+[Custom deserializers](../../06-extending/custom-deserializer.mdx). Writing it
+for a message sink is one more (`PayloadEncoder`); see
+[Custom formats](../../06-extending/custom-format.mdx). The framing
 seam (`RecordFramer`) that sits in front of it is in
 [Custom sources](../../06-extending/custom-source.mdx#framing-turning-bytes-into-records).

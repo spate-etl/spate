@@ -208,8 +208,8 @@ on the sink page cover each case.
 ### Keys and message size
 
 - Each record becomes one message of key, headers and payload. `encoder`
-  writes the payload with any `PayloadEncoder`, such as `BytesPassthrough`,
-  `encoder_json` serializes the record with `serde_json`, and `encoder_with`
+  writes the payload with any `PayloadEncoder`, such as `BytesPassthrough` or
+  `spate-csv`'s `CsvEncoder`, `encoder_json` serializes the record with `serde_json`, and `encoder_with`
   wraps any `MessageEncoder`. A custom encoder can set a key, headers or a
   tombstone, and can write the payload with a `PayloadEncoder` through
   `KafkaMessage::payload_mut`.

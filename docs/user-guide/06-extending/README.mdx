@@ -43,6 +43,13 @@ Covers emitting every record of a payload, handling a bad item inside a
 payload under `on_error: skip` or `fail`, waiting for a dependency with
 `NotReady`, and refusing a source that already frames its records.
 
+## [Custom formats](custom-format.mdx)
+
+Implement `PayloadEncoder` to write each record as one message body for a
+message sink. Covers one config and hub for reading and writing, refusing a key
+only reading uses, classing an error, and testing the round trip through the
+format's own deserializer.
+
 ## [Custom feed backends](custom-feed.mdx)
 
 Implement `Feed` to store the work units a feed-reading source receives.

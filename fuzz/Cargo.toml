@@ -69,6 +69,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "csv_encode"
+path = "fuzz_targets/csv_encode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "csv_framing"
 path = "fuzz_targets/csv_framing.rs"
 test = false
@@ -141,6 +148,13 @@ bench = false
 [[bin]]
 name = "tsv_deser"
 path = "fuzz_targets/tsv_deser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tsv_encode"
+path = "fuzz_targets/tsv_encode.rs"
 test = false
 doc = false
 bench = false

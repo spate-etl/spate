@@ -1,6 +1,6 @@
 [package]
 name = "spate-csv"
-description = "CSV and TSV for the Spate framework: stream framers, and deserializers into serde types or untyped rows. Applications should depend on the `spate` facade crate with the `csv` feature."
+description = "CSV and TSV for the Spate framework: stream framers, deserializers into serde types or untyped rows, and a payload encoder. Applications should depend on the `spate` facade crate with the `csv` feature."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -18,7 +18,9 @@ testing = []
 
 [dependencies]
 spate-core = { workspace = true }
+itoa = { workspace = true }
 memchr = { workspace = true }
+ryu = { workspace = true }
 serde = { workspace = true }
 tracing = { workspace = true }
 
@@ -34,6 +36,7 @@ csv-core = { workspace = true }
 spate-core = { workspace = true, features = ["testing"] }
 spate-test = { workspace = true }
 proptest = { workspace = true }
+serde_json = { workspace = true }
 gungraun = { workspace = true }
 spate-bench = { workspace = true }
 spate-test-support = { workspace = true }
@@ -44,6 +47,10 @@ harness = false
 
 [[bench]]
 name = "framing_gungraun"
+harness = false
+
+[[bench]]
+name = "encode_gungraun"
 harness = false
 
 # The wall-clock A/B tier, driven by `cargo xtask bench ab`.
@@ -58,6 +65,10 @@ harness = false
 # The allocation snapshot, driven by `cargo xtask bench alloc`.
 [[bench]]
 name = "decode_alloc"
+harness = false
+
+[[bench]]
+name = "encode_alloc"
 harness = false
 
 [lints]

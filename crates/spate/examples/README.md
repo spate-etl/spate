@@ -81,6 +81,7 @@ The shapes a real deployment takes.
 |---|---|---|---|
 | [`avro_schema_evolution`](avro_schema_evolution.rs) | How to add a field to a producer's schema without breaking a running pipeline with **Avro** | `avro` | nothing |
 | [`clickhouse_aggregating_mv`](clickhouse_aggregating_mv.rs) | How to roll orders up per region through a Null landing table into an AggregatingMergeTree with **ClickHouse** | `clickhouse` | ClickHouse |
+| [`csv_to_kafka`](csv_to_kafka.rs) | How to re-encode a JSON topic as CSV for a delimited-text reader with **Kafka, JSON, CSV** | `csv,json,kafka` | Kafka |
 | [`kafka_avro_flatmap_clickhouse`](kafka_avro_flatmap_clickhouse.rs) | How to fan an order's lines into a row each and shard them by order with **Kafka, Avro and ClickHouse Native** | `kafka,clickhouse,avro` | Kafka and ClickHouse |
 | [`kafka_avro_to_clickhouse`](kafka_avro_to_clickhouse.rs) | How to load an Avro order stream from Kafka into ClickHouse with **Kafka, Avro and ClickHouse** | `kafka,clickhouse,avro` | Kafka, a schema registry and ClickHouse |
 | [`kafka_to_kafka_split`](kafka_to_kafka_split.rs) | How to fan an order stream out to per-region topics with **Kafka** | `kafka` | Kafka |
@@ -116,6 +117,7 @@ Writing your own components against the v1 contracts.
 |---|---|---|---|
 | [`custom_deserializer`](custom_deserializer.rs) | How to write a deserializer that splits a payload, handles a bad line and waits for a lookup table with **no infrastructure** | — | nothing |
 | [`custom_feed`](custom_feed.rs) | How to write a work-feed backend that keeps its units in a directory with **no infrastructure** | — | nothing |
+| [`custom_format`](custom_format.rs) | How to write a format that a message sink writes and its own deserializer reads back with **no infrastructure** | — | nothing |
 | [`custom_operator`](custom_operator.rs) | How to drive a chain of stateful operators and a user stage over owned and borrowed records by hand with **no infrastructure** | — | nothing |
 | [`custom_source_sink`](custom_source_sink.rs) | How to write a source, a payload-aware router and a sink from scratch with **no infrastructure** | — | nothing |
 

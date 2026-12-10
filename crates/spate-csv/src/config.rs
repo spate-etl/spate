@@ -293,18 +293,33 @@ fn check_names(
     Ok(())
 }
 
+/// The config of kind `kind` in `section`, and the dialect `dialect` settles
+/// from it, with each error at the section's path. A section that names a
+/// store is refused, since neither format reads a remote system.
+fn decode<C: DeserializeOwned>(
+    section: &ComponentConfig,
+    kind: &str,
+    dialect: fn(&C, SectionPath) -> Result<Dialect, ConfigError>,
+) -> Result<(C, Dialect), ConfigError> {
+    let cfg: C = section.deserialize_kind(kind)?;
+    section.refuse_store()?;
+    let dialect = dialect(&cfg, section.path())?;
+    Ok((cfg, dialect))
+}
+
 impl CsvFormatConfig {
     /// Deserialize and validate from the pipeline's opaque component section.
     ///
     /// # Errors
     ///
     /// [`ConfigError::Component`] when the section names a component other
-    /// than `csv`, when it does not deserialize into this type, or when it
-    /// breaks a rule [`validate`](Self::validate) checks. Every error starts
+    /// than `csv`, when it does not deserialize into this type, when it names
+    /// a store, since the format reads no remote system, or when it breaks a
+    /// rule [`validate`](Self::validate) checks. Every error starts
     /// at the section's [`path`](ComponentConfig::path), such as
     /// `deserializer.csv` or `sinks.out.encoder.csv`.
     pub fn from_component_config(section: &ComponentConfig) -> Result<Self, ConfigError> {
-        Self::decode(section).map(|(cfg, _)| cfg)
+        decode(section, CSV, Self::dialect).map(|(cfg, _)| cfg)
     }
 
     /// Cross-field validation.
@@ -318,14 +333,6 @@ impl CsvFormatConfig {
     /// starts at `csv`, as the config sits in no section.
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.dialect(SectionPath::unplaced(CSV)).map(|_| ())
-    }
-
-    /// The config in `section`, and the dialect it settles, with each error
-    /// at the section's path.
-    fn decode(section: &ComponentConfig) -> Result<(Self, Dialect), ConfigError> {
-        let cfg: CsvFormatConfig = section.deserialize_kind(CSV)?;
-        let dialect = cfg.dialect(section.path())?;
-        Ok((cfg, dialect))
     }
 
     /// Validate at `at`, and settle the dialect.
@@ -390,12 +397,13 @@ impl TsvFormatConfig {
     /// # Errors
     ///
     /// [`ConfigError::Component`] when the section names a component other
-    /// than `tsv`, when it does not deserialize into this type, or when it
-    /// breaks a rule [`validate`](Self::validate) checks. Every error starts
+    /// than `tsv`, when it does not deserialize into this type, when it names
+    /// a store, since the format reads no remote system, or when it breaks a
+    /// rule [`validate`](Self::validate) checks. Every error starts
     /// at the section's [`path`](ComponentConfig::path), such as
     /// `deserializer.tsv` or `sinks.out.encoder.tsv`.
     pub fn from_component_config(section: &ComponentConfig) -> Result<Self, ConfigError> {
-        Self::decode(section).map(|(cfg, _)| cfg)
+        decode(section, TSV, Self::dialect).map(|(cfg, _)| cfg)
     }
 
     /// Cross-field validation.
@@ -408,14 +416,6 @@ impl TsvFormatConfig {
     /// starts at `tsv`, as the config sits in no section.
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.dialect(SectionPath::unplaced(TSV)).map(|_| ())
-    }
-
-    /// The config in `section`, and the dialect it settles, with each error
-    /// at the section's path.
-    fn decode(section: &ComponentConfig) -> Result<(Self, Dialect), ConfigError> {
-        let cfg: TsvFormatConfig = section.deserialize_kind(TSV)?;
-        let dialect = cfg.dialect(section.path())?;
-        Ok((cfg, dialect))
     }
 
     /// Validate at `at`, and settle the dialect.
@@ -573,7 +573,7 @@ macro_rules! format_hub {
             ///
             #[doc = concat!("As [`", stringify!($config), "::from_component_config`].")]
             pub fn from_component_config(section: &ComponentConfig) -> Result<$name, ConfigError> {
-                let (_, dialect) = $config::decode(section)?;
+                let (_, dialect) = decode(section, $kind, $config::dialect)?;
                 Ok($name(Hub::new(dialect)))
             }
 
@@ -976,6 +976,46 @@ mod tests {
         assert_eq!(err.to_string(), refusal(CSV, TSV));
         let err = TsvFormatConfig::from_component_config(&section).unwrap_err();
         assert_eq!(err.to_string(), refusal(CSV, TSV));
+    }
+
+    /// A section that names a store is refused at its `store` key, through
+    /// the formats and the configs of each kind alike.
+    #[test]
+    fn a_section_naming_a_store_is_refused() {
+        let refusal = |kind: &str| {
+            format!(
+                "{kind}.store: this component reaches no remote system and takes no store; \
+                 remove `store:`"
+            )
+        };
+        let csv = component_config(CSV, "{}\n").with_store_name("files");
+        let err = CsvFormat::from_component_config(&csv).unwrap_err();
+        assert_eq!(err.to_string(), refusal(CSV));
+        let err = CsvFormatConfig::from_component_config(&csv).unwrap_err();
+        assert_eq!(err.to_string(), refusal(CSV));
+        let tsv = component_config(TSV, "{}\n").with_store_name("files");
+        let err = TsvFormat::from_component_config(&tsv).unwrap_err();
+        assert_eq!(err.to_string(), refusal(TSV));
+        let err = TsvFormatConfig::from_component_config(&tsv).unwrap_err();
+        assert_eq!(err.to_string(), refusal(TSV));
+    }
+
+    /// A section for another format that also names a store is refused for
+    /// its kind, ahead of the store.
+    #[test]
+    fn a_section_naming_another_format_and_a_store_is_refused_for_its_kind() {
+        let tsv = component_config(TSV, "{}\n").with_store_name("files");
+        let err = CsvFormatConfig::from_component_config(&tsv).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "tsv: names `tsv`, but the component reading it takes `csv`; name it `csv:`"
+        );
+        let csv = component_config(CSV, "{}\n").with_store_name("files");
+        let err = TsvFormatConfig::from_component_config(&csv).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "csv: names `csv`, but the component reading it takes `tsv`; name it `tsv:`"
+        );
     }
 
     /// An error from a section in a pipeline config starts at that section's

@@ -52,6 +52,11 @@ path from the config root, such as `deserializer.csv.delimiter` or
 built in code sits in no section, so its errors start at the format's key,
 such as `csv.delimiter`.
 
+Neither format reads a remote system, so neither takes a
+[store](../../../07-reference/configuration.mdx#stores).
+`from_component_config` refuses a section that names one, at the section's
+`store` key.
+
 ```yaml
 deserializer:
   csv:

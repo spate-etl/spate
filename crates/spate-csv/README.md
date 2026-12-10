@@ -45,7 +45,8 @@ lists every key with its default.
 `from_component_config`, or `new` for a config built in code. A format hands
 out `serde_deserializer::<T>()` for your own serde types, `row_deserializer()`
 for untyped rows, `framer(max_record_bytes)`, and `encoder::<F>()`. A section
-under another format's key is refused.
+under another format's key is refused, and so is a section that names a store,
+since neither format reads a remote system.
 
 ## Framings
 

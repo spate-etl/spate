@@ -12,12 +12,12 @@ also writes each record as one JSON payload for a message sink, such as the
 Kafka sink.
 
 `JsonFormat` hands out each part of the format: the typed and the untyped
-deserializer, the framer a streaming source runs, and the encoder. Build it from the
-pipeline's opaque section with `JsonFormat::from_component_config`, from a
+deserializer, the framer a streaming source runs, and the encoder. Build it from
+the pipeline's opaque section with `JsonFormat::from_component_config`, from a
 `JsonFormatConfig` built in code with `JsonFormat::new`, or with
-`JsonFormat::default()` for the default config. The config's `on_error` field
-is a `spate::config::ErrorPolicyWire`. The runnable JSON Lines example builds
-one in code, starting from the config's `Default`:
+`JsonFormat::default()` for the default config. The config's `on_error` field is
+a `spate::config::ErrorPolicyWire`. The runnable JSON Lines example builds one
+in code, starting from the config's `Default`:
 
 ```rust file=crates/spate/examples/json_skip_bad_records.rs region=deserializer
 ```

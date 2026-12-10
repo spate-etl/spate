@@ -191,16 +191,16 @@ of the stream; it only dedupes librdkafka's own in-session retries.
 
 ## Keys, headers, tombstones
 
-A produce message is (key, headers, payload). Source message keys do
-**not** survive deserialization (a record carries only the key *hash* in
-its metadata), so a Kafka→Kafka pipeline that must preserve keys derives
-them again or carries them in its record type. `KafkaFormatEncoder` takes a
-key function over the record with `with_key_fn`, or over a record that is
-bytes with `with_bytes_key_fn`. A custom `MessageEncoder` can also set headers and mark tombstones
-(null payloads, distinct from empty), and can write the payload with any
-`PayloadEncoder` through `KafkaMessage::payload_mut`. Kafka partition placement
-follows librdkafka's partitioner on the message key; the framework's `shards`
-are producer-side worker parallelism, not Kafka partitions.
+A produce message is (key, headers, payload). Source message keys do **not**
+survive deserialization (a record carries only the key *hash* in its metadata),
+so a Kafka→Kafka pipeline that must preserve keys derives them again or carries
+them in its record type. `KafkaFormatEncoder` takes a key function over the
+record with `with_key_fn`, or over a record that is bytes with
+`with_bytes_key_fn`. A custom `MessageEncoder` can also set headers and mark
+tombstones (null payloads, distinct from empty), and can write the payload with
+any `PayloadEncoder` through `KafkaMessage::payload_mut`. Kafka partition
+placement follows librdkafka's partitioner on the message key; the framework's
+`shards` are producer-side worker parallelism, not Kafka partitions.
 
 `MessageEncoder` writes a header name as a string and has no form for a null
 value. A chain that copies a header from the

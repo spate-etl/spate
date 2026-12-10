@@ -947,14 +947,15 @@ mod tests {
         assert_eq!(ok(&w, &("a", None::<i64>)), "a\t\\N");
     }
 
-    /// Under `quote: none` and `trim`, outer blanks in a later column are
-    /// refused for the blanks, and a byte-order mark there is data.
+    /// Under `quote: none` and `trim`, outer blanks are refused for the
+    /// blanks in any column, and a byte-order mark after the first is data.
     #[test]
     fn a_later_column_is_refused_for_its_own_rule() {
         let w = csv(|c| {
             c.quote = None;
             c.trim = true;
         });
+        assert_eq!(refused(&w, &(" a", "b")), (Some(0), BLANKS));
         assert_eq!(refused(&w, &("a", " b")), (Some(1), BLANKS));
         assert_eq!(ok(&w, &("a", "\u{feff}b")), "a,\u{feff}b");
     }

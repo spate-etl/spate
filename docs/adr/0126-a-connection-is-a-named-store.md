@@ -1,11 +1,11 @@
 ---
-description: "A connection is declared once as a named store in stores:, and every component that reaches a remote system names one. Each crate builds its own client from it."
+description: "A connection is declared once as a named store in stores:, and each source, sink and feed that reaches a remote system names one, with nothing inline."
 ---
 
-# ADR-0126 — A connection is declared once as a named store, and every component that reaches a remote system names one
+# ADR-0126 — A connection is declared once as a named store, and every source, sink and feed that reaches a remote system names one
 
 - **Status:** accepted
-- **Date:** 2026-12-10
+- **Date:** 2026-12-09 (recorded 2026-12-10)
 - **Supersedes:** —
 - **Superseded by:** —
 
@@ -24,8 +24,8 @@ connection to a remote system, and how the components that use it find it.
 ## Considered options
 
 - A `stores:` section of named connections, each of one kind, which every
-  component that reaches a remote system names, with no connection settings
-  inline
+  source, sink and feed that reaches a remote system names, with no connection
+  settings inline
 - Named stores, with inline connection settings still allowed beside them
 - A shared live client per store, which `spate-core` builds and hands to each
   component
@@ -43,8 +43,17 @@ A store is a config block. `spate-core` parses the section and hands a store's
 body to the crate that reads it, which checks the kind and builds its own
 client. A store holds where a system is and who the pipeline is when it reaches
 it. What a component reads or writes, and how, stays in the component's body.
-Where `store:` sits in a section follows
-[ADR-0109](0109-framework-sink-keys-sit-beside-the-component-key.md).
+`store:` sits beside the component key, as a sink's framework keys do under
+[ADR-0109](0109-framework-sink-keys-sit-beside-the-component-key.md). This
+extends that rule to sources and feeds.
+
+The decision covers sources, sinks and feeds, and lookup sources when they land
+([#2597](https://github.com/spate-etl/spate/issues/2597)). The schema registry
+that the Avro deserializer reaches still takes its connection inline, and
+[#2689](https://github.com/spate-etl/spate/issues/2689) moves it onto a store
+in v0.6.0. The ClickHouse sink's `distributed_check.endpoint` names a host on
+the sink, which may sit outside the store's `shards`, and reaches it with the
+store's login and TLS settings.
 
 The other options were set aside for these reasons:
 
@@ -74,12 +83,14 @@ The other options were set aside for these reasons:
 - Good, because each mistake fails startup: a store that no section names and
   no code claims, a section that names an undeclared store, and a store of the
   wrong kind.
-- Bad, because every pipeline file that reached a remote system broke in
-  v0.6.0.
+- Bad, because v0.6.0 breaks every pipeline file that reaches a remote
+  system.
 - Bad, because kinds are per system, so an S3 source fed by SQS declares two
   stores for one AWS account.
 - Bad, because a pipeline with one remote component writes two sections where
   it wrote one.
+- Bad, because a schema registry credential sits outside `stores:` until
+  [#2689](https://github.com/spate-etl/spate/issues/2689) lands.
 
 ### Confirmation
 

@@ -3,8 +3,9 @@
 The JSON format (`spate-json`, feature `json` on the `spate` facade) decodes
 JSON payloads from a source into records, either your own serde types or
 dynamically-typed `serde_json::Value`s. One payload yields zero or more records,
-depending on its framing. Parsing uses `serde_json` by default, or `simd-json`
-for a deserializer whose format chooses it.
+depending on its framing. It also writes each record as one JSON payload for a
+message sink. Parsing and writing use `serde_json` by default, or `simd-json`
+for a deserializer or encoder whose format chooses it.
 
 ## Enable
 
@@ -13,7 +14,7 @@ The facade README has the Cargo snippet.
 
 Four more facade features each turn on `json`, and all are off by default.
 `json-simd` adds `JsonFormat::with_simd_json`, which makes the deserializers
-that format hands out parse with `simd-json`. `json-float-roundtrip`,
+and the encoder that format hands out use `simd-json`. `json-float-roundtrip`,
 `json-arbitrary-precision` and `json-raw-value` turn on the `serde_json`
 features `float_roundtrip`, `arbitrary_precision` and `raw_value`.
 
@@ -52,8 +53,9 @@ a `JsonFormatConfig` built in code from its `Default`, and
 `from_component_config` refuses a section that names another component, such as
 `csv:`, or names a store, since the format reads no remote system.
 `serde_deserializer::<T>()` decodes each document into your own
-`T: DeserializeOwned`, `value_deserializer()` into `serde_json::Value`, and
-`framer(max_record_bytes)` hands out the framer a streaming source runs.
+`T: DeserializeOwned`, `value_deserializer()` into `serde_json::Value`,
+`framer(max_record_bytes)` hands out the framer a streaming source runs, and
+`encoder::<F>()` hands out the encoder a message sink takes.
 [`json_skip_bad_records.rs`](https://github.com/spate-etl/spate/blob/main/crates/spate/examples/json_skip_bad_records.rs)
 builds one from a config in code, and
 [`s3_backfill.rs`](https://github.com/spate-etl/spate/blob/main/crates/spate/examples/s3_backfill.rs)
@@ -62,6 +64,12 @@ builds one from the section.
 The
 [Configuration section of the JSON format page](https://spate.kainth.dev/docs/user-guide/connectors/formats/json#configuration)
 has the full key table.
+
+Only reading uses `on_error` and `reject_duplicate_keys`. `encoder()` refuses
+either key when it is set away from its default, whatever section the format
+was built from. The
+[Writing JSON section](https://spate.kainth.dev/docs/user-guide/connectors/formats/json#writing-json)
+covers the encoder.
 
 ## Framings
 
@@ -143,9 +151,11 @@ cover both policies.
   feature across the dependency graph, and it interacts with
   `#[serde(flatten)]`, `#[serde(untagged)]` and `RawValue`. See
   [Fidelity & features](https://spate.kainth.dev/docs/user-guide/connectors/formats/json#fidelity--features).
-- **`with_simd_json` is a different parser.** The three `serde_json` features
-  do not apply to it, and the two parsers differ on some numbers and on nesting
-  limits. The duplicate-key check always runs on `serde_json`. See
+- **`with_simd_json` is a different parser and serializer.** The three
+  `serde_json` features do not apply to it, and the two parsers differ on some
+  numbers and on nesting limits. The duplicate-key check always runs on
+  `serde_json`. The encoder writes an `f32` as the `f64` it widens to, and
+  writes a `RawValue` wrong with no error. See
   [Backends](https://spate.kainth.dev/docs/user-guide/connectors/formats/json#backends).
 
 ## Metrics

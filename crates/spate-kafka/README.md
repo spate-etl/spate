@@ -11,8 +11,7 @@ letter and attempts.
 
 Turn on feature `kafka` on the [`spate`](https://crates.io/crates/spate) facade.
 Feature `kafka-tls` adds TLS, mTLS and SASL without GSSAPI or OIDC, and implies
-`kafka`. Feature `kafka-json-simd` adds `KafkaJsonEncoder::with_simd_json`, and
-implies `kafka`. The facade README has the Cargo snippet.
+`kafka`. The facade README has the Cargo snippet.
 
 ## Store
 
@@ -208,19 +207,17 @@ on the sink page cover each case.
 ### Keys and message size
 
 - Each record becomes one message of key, headers and payload. `encoder`
-  writes the payload with any `PayloadEncoder`, such as `BytesPassthrough` or
-  `spate-csv`'s `CsvEncoder`, `encoder_json` serializes the record with `serde_json`, and `encoder_with`
-  wraps any `MessageEncoder`. A custom encoder can set a key, headers or a
-  tombstone, and can write the payload with a `PayloadEncoder` through
-  `KafkaMessage::payload_mut`.
-- `KafkaJsonEncoder::with_simd_json` serializes with `simd-json`, which spends
-  fewer instructions on records that carry long text. The
-  [sink page](https://spate.kainth.dev/docs/user-guide/connectors/sinks/kafka#json-encoding-with-simd-json)
-  lists where its output differs from `serde_json`'s.
+  writes the payload with any `PayloadEncoder`, such as `BytesPassthrough`,
+  `spate-csv`'s `CsvEncoder` or the JSON encoder from `spate-json`'s
+  `JsonFormat::encoder`, and `encoder_with` wraps any `MessageEncoder`. A
+  custom encoder can set a key, headers or a tombstone, and can write the
+  payload with a `PayloadEncoder` through `KafkaMessage::payload_mut`. The
+  [JSON format page](https://spate.kainth.dev/docs/user-guide/connectors/formats/json#writing-json)
+  covers writing JSON.
 - A record carries only a hash of its source message key. A Kafka-to-Kafka
   pipeline that keeps keys derives them again with `with_key_fn` or
-  `with_bytes_key_fn` on `KafkaFormatEncoder`, with
-  `KafkaJsonEncoder::with_key_fn`, or in its own `MessageEncoder`.
+  `with_bytes_key_fn` on `KafkaFormatEncoder`, or in its own
+  `MessageEncoder`.
 - The sink writes a header name as a string and has no form for a null value.
   A pipeline that copies a source header keeps it in its record type, and
   checks that the name is UTF-8 and the value is present.

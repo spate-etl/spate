@@ -1,16 +1,18 @@
 ---
-description: "The JSON deserializer decodes single, JSON Lines, and array framings into records. Only JSON Lines with on_error skip keeps the good records around a bad one."
+description: "The JSON format decodes single, JSON Lines, and array framings into records, and writes each record as one JSON payload for a message sink. Only JSON Lines with on_error skip keeps the good records around a bad one."
 ---
 
 # JSON format
 
-The JSON deserializer (`spate-json`, feature `json` on the `spate` facade)
-decodes JSON payloads carried by a source into records, either serde types or
+The JSON format (`spate-json`, feature `json` on the `spate` facade) decodes
+JSON payloads carried by a source into records, either serde types or
 dynamically-typed values. The framings map onto the framework's "one payload →
-0..N records" contract, and `serde_json` (stable 1.x) parses by default.
+0..N records" contract, and `serde_json` (stable 1.x) parses by default. It
+also writes each record as one JSON payload for a message sink, such as the
+Kafka sink.
 
 `JsonFormat` hands out each part of the format: the typed and the untyped
-deserializer, and the framer a streaming source runs. Build it from the
+deserializer, the framer a streaming source runs, and the encoder. Build it from the
 pipeline's opaque section with `JsonFormat::from_component_config`, from a
 `JsonFormatConfig` built in code with `JsonFormat::new`, or with
 `JsonFormat::default()` for the default config. The config's `on_error` field
@@ -126,6 +128,51 @@ no position for a document that does not match the record type.
 Under `Lines` framing the position counts within the refused line, so the line
 is always 1. The text does not say which line of the payload was refused.
 
+## Writing JSON
+
+`JsonFormat::encoder` hands out a `JsonEncoder`, which writes each record as
+one JSON document. The record type implements `serde::Serialize`, as an owned
+type through `Owned<T>` or a type that borrows from the polled buffer. A
+message sink takes the encoder as its payload encoder, and the key and headers
+stay with the sink. Ending a chain in the Kafka sink:
+
+```rust
+let json = JsonFormat::default();
+let encoder = sink.encoder(json.encoder()?);
+```
+
+The chain the encoder ends gives it the record type. To key each message,
+wrap the encoder in a `KafkaFormatEncoder` with a key function, and name the
+record type at `encoder`, since the key function needs it first:
+
+```rust
+let keyed = KafkaFormatEncoder::new(json.encoder::<Owned<Order>>()?).with_key_fn(order_id);
+let encoder = sink.encoder_with(keyed);
+```
+
+The [Kafka sink page](../../sinks/kafka/README.mdx#keys-headers-tombstones)
+covers keys and headers.
+
+A sink's [`encoder:` block](../../../07-reference/configuration.mdx#encoder)
+holds the format's options when the program builds the format from it with
+`JsonFormat::from_component_config`. Only reading uses `on_error` and
+`reject_duplicate_keys`. `encoder` refuses either key when it is set away from
+its default, with an error at `<path>.on_error` or
+`<path>.reject_duplicate_keys`. The refusal applies to a format built from any
+section or in code, so a pipeline that reads with `on_error: fail` and also
+writes JSON builds a second `JsonFormat` for writing. The framing set with
+`with_framing` does not change what the encoder writes: each payload is one
+document.
+
+A record that fails to serialize is a record-level error, and the sink stage's
+error policy decides it. Under `Skip`, the default, a chain built with
+`with_metrics` counts the record in
+`spate_operator_records_dropped_total{reason="skip_policy"}` and
+`spate_operator_errors_total{error_type="record_level"}`. The error text is
+`JSON encoding failed:` followed by the serializer's message. A message that a
+record type's own `Serialize` implementation returns is logged as written, so
+it should hold no field value.
+
 ## Fidelity & features
 
 - `reject_duplicate_keys` (config) turns `serde_json`'s silent last-value-wins
@@ -150,13 +197,15 @@ rejected.
 
 ## Backends
 
-Decoding uses `serde_json` (stable 1.x) by default. Cargo feature `simd-json`
-(`json-simd` on the `spate` facade) adds
+Decoding and encoding use `serde_json` (stable 1.x) by default. Cargo feature
+`simd-json` (`json-simd` on the `spate` facade) adds
 `JsonFormat::with_simd_json`. Each deserializer a format hands out after the
 call decodes with
 [`simd-json`](https://github.com/simd-lite/simd-json), a SIMD-accelerated
-parser. The feature alone changes no deserializer, so two deserializers in one
-binary can use different parsers.
+parser, and each encoder it hands out writes with `simd-json` (see
+[Encoding with `simd-json`](#encoding-with-simd-json)). The feature alone
+changes no deserializer or encoder, so two of them in one binary can use
+different backends.
 `serde_deserializer` and `value_deserializer` are the same for both parsers.
 `from_reader` is never used on the hot path. Decoding always operates on the
 in-memory payload slice, which is both faster and lets the parser see the whole
@@ -221,6 +270,40 @@ and `json-raw-value` do **not** apply to a deserializer that decodes with it
 (arbitrary precision is silently lost; `RawValue` capture is unsupported).
 Benchmark **and** validate against real data before switching.
 
+### Encoding with `simd-json`
+
+An encoder from a format that called `with_simd_json` writes with `simd-json`,
+whose string escaping checks 16 or 32 bytes per step: NEON on aarch64, and AVX2
+or SSE2 chosen at run time on x86_64.
+
+`simd-json` spends fewer instructions than `serde_json` on records that carry
+long text, and more on records of short strings and numbers. The
+`json_text_simd` and `json_typed_simd` cases of the Kafka sink's encode bench
+([`encode_gungraun.rs`](repo:crates/spate-kafka/benches/encode_gungraun.rs))
+measure each shape against its `serde_json` case. Measure the topic's own
+records before switching.
+
+The payload is valid JSON and decodes to the same Rust value. Its bytes differ
+from `serde_json`'s in two places:
+
+- An `f32` is written as the `f64` it widens to, so `0.1_f32` becomes
+  `0.10000000149011612`.
+- An exponent carries no `+`, so `serde_json`'s `1e+300` is written `1e300`.
+
+A map whose keys are `bool`, `f32`, `f64` or `Option` values fails the record,
+and the sink stage's error policy applies to it. A serialization error carries
+`simd-json`'s message after `JSON encoding failed:`.
+
+:::danger
+A record type that holds `serde_json::value::RawValue` is written wrong by an
+encoder that uses `simd-json`, with no error: each `RawValue` becomes an object
+with one private marker key. The same happens to every number in a
+`serde_json::Value` while `serde_json`'s `arbitrary_precision` feature is on.
+Any dependency can turn that feature on for the whole build, feature
+`json-arbitrary-precision` on the facade included. Encode such a record type
+with a format that keeps `serde_json`.
+:::
+
 ## Metrics
 
 Registered through the `Meter` the chain hands the deserializer (component type
@@ -252,6 +335,8 @@ wrap every decoder. See [Metrics](../../../../METRICS.md).
   payloads this format decodes.
 - [S3 source](../../sources/s3/README.mdx) — a streaming source, which takes
   this crate's `JsonLinesFramer` to cut objects into records.
+- [Kafka sink](../../sinks/kafka/README.mdx) — a message sink, which takes
+  this format's encoder to write each record as a message.
 - [Error handling](../../../02-concepts/04-error-handling.mdx) — Skip vs Fail
   for undecodable payloads.
 - [Backpressure](../../../02-concepts/03-backpressure.mdx) — how a held batch

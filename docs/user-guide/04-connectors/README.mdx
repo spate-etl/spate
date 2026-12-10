@@ -33,7 +33,7 @@ Connectors are grouped by role:
 | [ClickHouse](sinks/clickhouse/README.mdx) | Sink | `spate-clickhouse` | `clickhouse` | `sink: { clickhouse: ... }` (or [`sinks:` for multi-table](sinks/clickhouse/multi-table.mdx)) |
 | [Avro](formats/avro/README.mdx) | Format (deserializer) | `spate-avro` | `avro` | `deserializer: { avro: ... }` |
 | [CSV and TSV](formats/csv/README.mdx) | Format (deserializer, framer, encoder) | `spate-csv` | `csv` | `deserializer: { csv: ... }`, `deserializer: { tsv: ... }`, `encoder: { csv: ... }`, `encoder: { tsv: ... }` |
-| [JSON](formats/json/README.mdx) | Format (deserializer) | `spate-json` | `json` | `deserializer: { json: ... }` |
+| [JSON](formats/json/README.mdx) | Format (deserializer, framer, encoder) | `spate-json` | `json` | `deserializer: { json: ... }`, `encoder: { json: ... }` |
 | [Amazon SQS](feeds/sqs/README.mdx) | Feed | `spate-sqs` | `sqs` | `feed: { sqs: ... }` |
 | [Kafka](feeds/kafka/README.mdx) | Feed | `spate-kafka` | `kafka` | `feed: { kafka: ... }` |
 | [Scripted / Capture](memory.mdx) | Test source + sink | `spate-test` | — (separate dev-dependency) | `source: { scripted: {} }` / `sink: { capture: {} }` (informational) |

@@ -25,7 +25,7 @@ use spate_core::deser::{BytesPassthrough, Owned};
 use spate_core::error::{ErrorClass, SinkError};
 use spate_core::hash::FastSet;
 use spate_core::sink::ChunkEncoder;
-use spate_kafka::{KafkaEncoder, KafkaFormatEncoder, KafkaJsonEncoder, MessageEncoder};
+use spate_kafka::{KafkaEncoder, KafkaFormatEncoder, MessageEncoder};
 use spate_test::record;
 use spate_test_support::fnv1a;
 
@@ -117,20 +117,58 @@ fn keyed() -> KafkaEncoder<Owned<Vec<u8>>, encode_rig::BytesEncoder> {
     )
 }
 
-fn json() -> KafkaEncoder<Owned<Event>, KafkaJsonEncoder<Owned<Event>>> {
-    KafkaEncoder::new(KafkaJsonEncoder::<Owned<Event>>::new())
+fn json() -> KafkaEncoder<Owned<Event>, encode_rig::JsonMessages<Event>> {
+    KafkaEncoder::new(encode_rig::json_typed_encoder())
 }
 
-fn json_simd() -> KafkaEncoder<Owned<Event>, KafkaJsonEncoder<Owned<Event>>> {
-    KafkaEncoder::new(KafkaJsonEncoder::<Owned<Event>>::new().with_simd_json())
+fn json_simd() -> KafkaEncoder<Owned<Event>, encode_rig::JsonMessages<Event>> {
+    KafkaEncoder::new(encode_rig::json_typed_simd_encoder())
 }
 
-fn text() -> KafkaEncoder<Owned<Article>, KafkaJsonEncoder<Owned<Article>>> {
-    KafkaEncoder::new(KafkaJsonEncoder::<Owned<Article>>::new())
+fn text() -> KafkaEncoder<Owned<Article>, encode_rig::JsonMessages<Article>> {
+    KafkaEncoder::new(encode_rig::json_text_encoder())
 }
 
-fn text_simd() -> KafkaEncoder<Owned<Article>, KafkaJsonEncoder<Owned<Article>>> {
-    KafkaEncoder::new(KafkaJsonEncoder::<Owned<Article>>::new().with_simd_json())
+fn text_simd() -> KafkaEncoder<Owned<Article>, encode_rig::JsonMessages<Article>> {
+    KafkaEncoder::new(encode_rig::json_text_simd_encoder())
+}
+
+/// The two serializers write the same bytes for both corpora, so the pinned
+/// digests cannot tell which one a case ran. Each case's encoder names its
+/// serializer instead.
+#[test]
+fn the_simd_cases_serialize_with_simd_json() {
+    let serializer = |shown: String| {
+        ["SerdeJson", "SimdJson"]
+            .into_iter()
+            .find(|name| shown.contains(&format!("backend: {name}")))
+            .unwrap_or_else(|| panic!("no serializer in {shown}"))
+    };
+    let cases = [
+        (
+            "json_typed",
+            format!("{:?}", encode_rig::json_typed_encoder()),
+            "SerdeJson",
+        ),
+        (
+            "json_typed_simd",
+            format!("{:?}", encode_rig::json_typed_simd_encoder()),
+            "SimdJson",
+        ),
+        (
+            "json_text",
+            format!("{:?}", encode_rig::json_text_encoder()),
+            "SerdeJson",
+        ),
+        (
+            "json_text_simd",
+            format!("{:?}", encode_rig::json_text_simd_encoder()),
+            "SimdJson",
+        ),
+    ];
+    for (case, shown, want) in cases {
+        assert_eq!(serializer(shown), want, "{case}");
+    }
 }
 
 #[test]
@@ -342,9 +380,7 @@ fn the_typed_corpus_carries_a_key() {
     assert_eq!(events.len(), RECORDS);
     assert!(
         framed(
-            KafkaEncoder::new(
-                KafkaJsonEncoder::<Owned<Event>>::new().with_key_fn(messages::event_key)
-            ),
+            KafkaEncoder::new(encode_rig::json_typed_encoder().with_key_fn(messages::event_key)),
             events
         )
         .0 > 0

@@ -16,7 +16,7 @@ takes to write each record's body. Its section is the sink's `encoder:` block.
 |---|---|---|
 | [Avro](avro/README.mdx) | `deserializer: { avro: ... }` | Confluent/schema-registry and single-object Avro; non-blocking schema fetches, Skip/Fail on undecodable payloads. |
 | [CSV and TSV](csv/README.mdx) | `deserializer: { csv: ... }`, `deserializer: { tsv: ... }`, `encoder: { csv: ... }`, `encoder: { tsv: ... }` | One record per payload, or many per `Document` payload; quote- and escape-aware framers for object sources; typed or untyped records, per-record Skip/Fail with `spate_csv_deser_*` and `spate_tsv_deser_*` metrics; a payload encoder that writes one line per record. |
-| [JSON](json/README.mdx) | `deserializer: { json: ... }` | `serde_json`-backed single-document, NDJSON, and top-level-array framings; typed or dynamic records, per-record Skip/Fail with `spate_json_deser_*` metrics. |
+| [JSON](json/README.mdx) | `deserializer: { json: ... }`, `encoder: { json: ... }` | `serde_json`-backed single-document, NDJSON, and top-level-array framings; typed or dynamic records, per-record Skip/Fail with `spate_json_deser_*` metrics; a payload encoder that writes each record as one document. |
 
 ## Framing vs deserialization
 

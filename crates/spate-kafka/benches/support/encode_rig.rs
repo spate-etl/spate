@@ -10,13 +10,17 @@ use spate_core::checkpoint::AckRef;
 use spate_core::deser::{BytesPassthrough, Owned};
 use spate_core::record::{PartitionId, Record, RecordMeta};
 use spate_core::sink::ChunkEncoder;
-use spate_kafka::{KafkaEncoder, KafkaFormatEncoder, KafkaJsonEncoder, MessageEncoder};
+use spate_json::{JsonEncoder, JsonFormat};
+use spate_kafka::{KafkaEncoder, KafkaFormatEncoder, MessageEncoder};
 use std::hint::black_box;
 
 use crate::messages::{self, Article, Event, HeaderStamp, RECORDS};
 
 /// The message encoder of the `bytes_*` cases: payloads passed through.
 pub(crate) type BytesEncoder = KafkaFormatEncoder<Owned<Vec<u8>>, BytesPassthrough>;
+
+/// The message encoder of the `json_*` cases: each record written as JSON.
+pub(crate) type JsonMessages<T> = KafkaFormatEncoder<Owned<T>, JsonEncoder<Owned<T>>>;
 
 /// One encoder with the records it encodes and a buffer sized to hold the
 /// result, so the measurement is the encode path's work rather than the
@@ -129,30 +133,58 @@ pub(crate) fn stamped_over_limit() -> Rig<Vec<u8>, HeaderStamp> {
     )
 }
 
-pub(crate) fn json_typed() -> Rig<Event, KafkaJsonEncoder<Owned<Event>>> {
+/// Keyless messages whose payloads `json`'s encoder writes.
+fn json_messages<T: serde::Serialize + Send + 'static>(json: &JsonFormat) -> JsonMessages<T> {
+    KafkaFormatEncoder::new(
+        json.encoder()
+            .expect("the default config builds an encoder"),
+    )
+}
+
+/// The encoder of `json_typed`, through `serde_json`.
+pub(crate) fn json_typed_encoder() -> JsonMessages<Event> {
+    json_messages(&JsonFormat::default())
+}
+
+/// The encoder of `json_typed_simd`, through `simd-json`.
+pub(crate) fn json_typed_simd_encoder() -> JsonMessages<Event> {
+    json_messages(&JsonFormat::default().with_simd_json())
+}
+
+/// The encoder of `json_text`, through `serde_json`.
+pub(crate) fn json_text_encoder() -> JsonMessages<Article> {
+    json_messages(&JsonFormat::default())
+}
+
+/// The encoder of `json_text_simd`, through `simd-json`.
+pub(crate) fn json_text_simd_encoder() -> JsonMessages<Article> {
+    json_messages(&JsonFormat::default().with_simd_json())
+}
+
+pub(crate) fn json_typed() -> Rig<Event, JsonMessages<Event>> {
     rig(
-        KafkaEncoder::new(KafkaJsonEncoder::<Owned<Event>>::new()),
+        KafkaEncoder::new(json_typed_encoder()),
         messages::events(RECORDS),
     )
 }
 
-pub(crate) fn json_typed_simd() -> Rig<Event, KafkaJsonEncoder<Owned<Event>>> {
+pub(crate) fn json_typed_simd() -> Rig<Event, JsonMessages<Event>> {
     rig(
-        KafkaEncoder::new(KafkaJsonEncoder::<Owned<Event>>::new().with_simd_json()),
+        KafkaEncoder::new(json_typed_simd_encoder()),
         messages::events(RECORDS),
     )
 }
 
-pub(crate) fn json_text() -> Rig<Article, KafkaJsonEncoder<Owned<Article>>> {
+pub(crate) fn json_text() -> Rig<Article, JsonMessages<Article>> {
     rig(
-        KafkaEncoder::new(KafkaJsonEncoder::<Owned<Article>>::new()),
+        KafkaEncoder::new(json_text_encoder()),
         messages::articles(RECORDS),
     )
 }
 
-pub(crate) fn json_text_simd() -> Rig<Article, KafkaJsonEncoder<Owned<Article>>> {
+pub(crate) fn json_text_simd() -> Rig<Article, JsonMessages<Article>> {
     rig(
-        KafkaEncoder::new(KafkaJsonEncoder::<Owned<Article>>::new().with_simd_json()),
+        KafkaEncoder::new(json_text_simd_encoder()),
         messages::articles(RECORDS),
     )
 }

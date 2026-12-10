@@ -185,9 +185,11 @@ are classed as a `ChunkEncoder`'s are, and the caller discards what a failed
 call wrote. `BytesPassthrough` implements it and writes each payload as it came.
 A serializer that takes an `io::Write`, such as `serde_json::to_writer`, writes
 into a `PayloadEncoder`'s or a `ChunkEncoder`'s buffer through `PayloadWriter`.
-Worked reference: [`spate-kafka`](repo:crates/spate-kafka/src/sink/encoder.rs)
-and its `KafkaSink::encoder`. [Custom formats](custom-format.mdx) covers
-writing one.
+Worked references: [`spate-json`](repo:crates/spate-json/src/encoder.rs), a
+format's encoder, and
+[`spate-kafka`](repo:crates/spate-kafka/src/sink/encoder.rs) with its
+`KafkaSink::encoder`, a message sink that takes one.
+[Custom formats](custom-format.mdx) covers writing one.
 
 ## Related
 

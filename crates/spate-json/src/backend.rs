@@ -1,11 +1,14 @@
-//! The byte-slice → value decode seam.
+//! The parser and serializer seam: byte slice to value, and value to bytes.
+//!
+//! Each deserializer and encoder works with the [`Backend`] its hub chose:
+//! `serde_json` unless the hub called `with_simd_json`, which the `simd-json`
+//! Cargo feature provides. An encoder appends each value to the payload buffer
+//! through `PayloadWriter`, so neither serializer copies a finished document.
 //!
 //! Every JSON document is decoded from an in-memory `&[u8]` slice, never
 //! `from_reader`, which serde_json's own docs note is slower than reading to a
-//! slice first and cannot borrow. Each deserializer decodes with the
-//! [`Backend`] its hub chose: `serde_json` unless the hub called
-//! `with_simd_json`, which the `simd-json` Cargo feature provides. The framing
-//! and emit logic in `deser.rs` is the same for both.
+//! slice first and cannot borrow. The framing and emit logic in `deser.rs` is
+//! the same for both parsers.
 //!
 //! `simd-json` parses a *mutable* buffer in place (it unescapes strings into the
 //! buffer), so the borrowed payload is copied into a reused thread-local scratch
@@ -27,12 +30,16 @@
 //!
 //! [`Buffers`]: https://docs.rs/simd-json
 
+use serde::Serialize;
 use serde::de::{self, DeserializeOwned, Deserializer, MapAccess, SeqAccess, Visitor};
+use spate_core::bytes::BytesMut;
 use spate_core::hash::QualitySet;
+use spate_core::sink::PayloadWriter;
 use std::borrow::Cow;
 use std::fmt;
 
-/// The parser a deserializer decodes with, chosen on its hub.
+/// The parser a deserializer decodes with, and the serializer an encoder
+/// writes with, chosen on their hub.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Backend {
     /// `serde_json`, the default.
@@ -51,6 +58,24 @@ impl Backend {
             Backend::SerdeJson => decode_serde_json(bytes),
             #[cfg(feature = "simd-json")]
             Backend::SimdJson => decode_simd_json(bytes),
+        }
+    }
+
+    /// Append `value` to `out` as one JSON document. The error is the
+    /// serializer's own text.
+    #[inline]
+    pub(crate) fn encode<T: Serialize + ?Sized>(
+        self,
+        value: &T,
+        out: &mut BytesMut,
+    ) -> Result<(), String> {
+        let writer = PayloadWriter::new(out);
+        match self {
+            Backend::SerdeJson => serde_json::to_writer(writer, value).map_err(|e| e.to_string()),
+            #[cfg(feature = "simd-json")]
+            Backend::SimdJson => {
+                simd_json::serde::to_writer(writer, value).map_err(|e| e.to_string())
+            }
         }
     }
 }

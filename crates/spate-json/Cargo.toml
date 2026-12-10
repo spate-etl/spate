@@ -1,6 +1,6 @@
 [package]
 name = "spate-json"
-description = "JSON deserialization for the Spate framework: single-document, NDJSON, and top-level-array framings decoded into serde types or dynamically-typed values. Applications should depend on the `spate` facade crate with the `json` feature."
+description = "JSON for the Spate framework: single-document, NDJSON, and top-level-array framings decoded into serde types or dynamically-typed values, and records encoded as JSON payloads for message sinks. Applications should depend on the `spate` facade crate with the `json` feature."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -20,7 +20,7 @@ float-roundtrip = ["serde_json/float_roundtrip"]
 arbitrary-precision = ["serde_json/arbitrary_precision"]
 raw-value = ["serde_json/raw_value"]
 # `JsonFormat::with_simd_json`, a per-format opt-in. Without the
-# call the deserializer keeps serde_json.
+# call the format's deserializers and encoder keep serde_json.
 simd-json = ["dep:simd-json"]
 
 [dependencies]
@@ -44,6 +44,8 @@ spate-test = { workspace = true }
 metrics = { workspace = true }
 metrics-exporter-prometheus = { workspace = true }
 proptest = { workspace = true }
+# `raw_value`: pins how `with_simd_json` writes a `RawValue`.
+serde_json = { workspace = true, features = ["raw_value"] }
 spate-bench = { workspace = true }
 spate-test-support = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

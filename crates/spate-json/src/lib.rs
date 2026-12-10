@@ -1,9 +1,11 @@
-//! JSON deserialization for the Spate framework.
+//! JSON for the Spate framework.
 //!
 //! Decodes JSON payloads carried by a source (a Kafka message, a file line,
 //! an HTTP body) into either your own serde types ([`JsonSerdeDeserializer`])
-//! or dynamically-typed [`JsonValue`] records ([`JsonValueDeserializer`]).
-//! [`JsonFormat`] hands out both, and the stream framer. Three framings, set
+//! or dynamically-typed [`JsonValue`] records ([`JsonValueDeserializer`]),
+//! and writes each record as one JSON payload for a message sink
+//! ([`JsonEncoder`]). [`JsonFormat`] hands out all three, and the stream
+//! framer. Three framings, set
 //! with [`JsonFormat::with_framing`], map onto the framework's "one payload →
 //! 0..N records" contract:
 //!
@@ -60,24 +62,27 @@
 //!
 //! # Backends
 //!
-//! Decoding uses `serde_json` (stable 1.x) by default. With the `simd-json`
-//! Cargo feature, `JsonFormat::with_simd_json` makes the deserializers that
-//! hub hands out decode with `simd-json` (SIMD-accelerated parsing) instead.
+//! Decoding and encoding use `serde_json` (stable 1.x) by default. With the
+//! `simd-json` Cargo feature, `JsonFormat::with_simd_json` makes the
+//! deserializers and the encoder that hub hands out use `simd-json`
+//! (SIMD-accelerated parsing and string escaping) instead.
 //! The feature alone changes nothing: each hub chooses, because `simd-json` is faster on some payloads and slower
 //! on others, depending on the payload and the CPU. The JSON connector guide's
 //! Backends section gives the measured figures, and the method's
-//! documentation lists where the two parsers differ. `from_reader` is never
+//! documentation lists where the two backends differ. `from_reader` is never
 //! used on the hot path, and decoding always operates on the in-memory payload
 //! slice.
 
 mod backend;
 mod config;
 mod deser;
+mod encoder;
 mod framing;
 mod metrics;
 
 pub use config::{JsonFormat, JsonFormatConfig, JsonFraming};
 pub use deser::{JsonSerdeDeserializer, JsonValueDeserializer};
+pub use encoder::JsonEncoder;
 pub use framing::JsonLinesFramer;
 
 /// Dynamically-typed JSON record, re-exported for the [`JsonValueDeserializer`]

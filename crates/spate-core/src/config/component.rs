@@ -128,9 +128,10 @@ impl SectionPath {
     /// A [`ConfigError::Component`] at `<path>.<field>` for a key that only
     /// reading uses, set where an encoder is built.
     ///
-    /// A format's `encoder()` calls it for each key only its deserializers
-    /// read, when that key differs from its default. A key at its default is
-    /// accepted, since a defaulted field cannot be told from one left out.
+    /// Return it from a format's `encoder()` for each key only its
+    /// deserializers read, when that key differs from its default. Accept a
+    /// key at its default, since a defaulted field cannot be told from one
+    /// left out.
     /// The text holds for any section the encoder was built from, so it
     /// names no other section.
     ///

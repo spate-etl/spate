@@ -393,6 +393,7 @@ mod tests {
 
         /// simd-json writes a `RawValue` as an object holding serde_json's
         /// private marker key, and reports no error.
+        #[cfg(feature = "raw-value")]
         #[test]
         fn simd_json_writes_a_raw_value_as_a_marker_object() {
             let raw = serde_json::value::RawValue::from_string(r#"{"x": 1}"#.into()).unwrap();

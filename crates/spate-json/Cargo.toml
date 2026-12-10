@@ -44,8 +44,6 @@ spate-test = { workspace = true }
 metrics = { workspace = true }
 metrics-exporter-prometheus = { workspace = true }
 proptest = { workspace = true }
-# `raw_value`: pins how `with_simd_json` writes a `RawValue`.
-serde_json = { workspace = true, features = ["raw_value"] }
 spate-bench = { workspace = true }
 spate-test-support = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

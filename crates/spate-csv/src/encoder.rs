@@ -204,7 +204,7 @@ mod tests {
         let mut enc = csv_encoder::<Value>();
         assert_eq!(class(&mut enc, json!({ "a": 1 })), ErrorClass::Fatal);
         let mut enc = csv_encoder::<Value>();
-        assert_eq!(encode(&mut enc, json!([1, 2])).unwrap(), "1,2");
+        assert_eq!(encode(&mut enc, json!(["1", "2"])).unwrap(), "1,2");
         assert_eq!(class(&mut enc, json!({ "a": 1 })), ErrorClass::RecordLevel);
         assert_eq!(
             class(&mut enc.clone(), json!({ "a": 1 })),

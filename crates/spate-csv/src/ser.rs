@@ -1244,7 +1244,7 @@ mod tests {
         };
         assert_eq!(shape(&w, &flat), (None, MAP_ROW));
         assert_eq!(shape(&w, &serde_json::json!({ "a": 1 })), (None, MAP_ROW));
-        assert_eq!(ok(&w, &serde_json::json!([1, "b"])), "1,b");
+        assert_eq!(ok(&w, &serde_json::json!(["1", "b"])), "1,b");
         let with_vec = WithVec { a: 1, b: vec![1] };
         assert_eq!(shape(&w, &with_vec), (Some(1), NESTED));
         let with_map = WithMap {

@@ -130,11 +130,11 @@ Unix systems the client reads the system store, and when `SSL_CERT_FILE` or
 `https://` registry fails the deserializer at startup when neither the trust
 store nor the registry store's `tls.root_ca` holds a certificate the client can
 use, as on a container image without a CA package. The error is at the store's
-`tls.root_ca` and names the fixes. An `http://` registry starts without one, and a redirect or proxy that
-takes it to `https://` then fails the handshake.
+`tls.root_ca` and names the fixes. An `http://` registry starts without one,
+and a redirect or proxy that takes it to `https://` then fails the handshake.
 
-For a private CA, set the store's `tls.root_ca` to a PEM file. Its certificates are
-trusted in addition to the system store, and on Linux and other Unix systems
+For a private CA, set the store's `tls.root_ca` to a PEM file. Its certificates
+are trusted in addition to the system store, and on Linux and other Unix systems
 also when `SSL_CERT_FILE` or `SSL_CERT_DIR` replace that store. A relative path
 resolves against the working directory. A file that cannot be read, holds no
 certificate or holds one that does not parse fails the deserializer at startup,

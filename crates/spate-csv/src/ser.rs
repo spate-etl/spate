@@ -660,6 +660,40 @@ impl ser::SerializeStruct for Fields<'_> {
     }
 }
 
+/// The struct `serde_json` writes a `Number` as under its
+/// `arbitrary_precision` feature: one field holding the number's text.
+const JSON_NUMBER: &str = "$serde_json::private::Number";
+
+/// A `serde_json` number's one field, written as the number's text.
+struct JsonNumber<'o, 'a> {
+    out: &'o mut Out<'a>,
+    written: bool,
+}
+
+impl ser::SerializeStruct for JsonNumber<'_, '_> {
+    type Ok = ();
+    type Error = SerError;
+
+    fn serialize_field<T: Serialize + ?Sized>(
+        &mut self,
+        _key: &'static str,
+        v: &T,
+    ) -> Result<(), SerError> {
+        if self.written {
+            return Err(SerError::shape(Some(self.out.column), NESTED));
+        }
+        self.written = true;
+        v.serialize(FieldSer {
+            out: &mut *self.out,
+            in_option: false,
+        })
+    }
+
+    fn end(self) -> Result<(), SerError> {
+        Ok(())
+    }
+}
+
 /// One field.
 struct FieldSer<'o, 'a> {
     out: &'o mut Out<'a>,
@@ -682,7 +716,7 @@ macro_rules! number_field {
     };
 }
 
-impl ser::Serializer for FieldSer<'_, '_> {
+impl<'o, 'a> ser::Serializer for FieldSer<'o, 'a> {
     type Ok = ();
     type Error = SerError;
     type SerializeSeq = Impossible<(), SerError>;
@@ -690,7 +724,7 @@ impl ser::Serializer for FieldSer<'_, '_> {
     type SerializeTupleStruct = Impossible<(), SerError>;
     type SerializeTupleVariant = Impossible<(), SerError>;
     type SerializeMap = Impossible<(), SerError>;
-    type SerializeStruct = Impossible<(), SerError>;
+    type SerializeStruct = JsonNumber<'o, 'a>;
     type SerializeStructVariant = Impossible<(), SerError>;
 
     number_field! {
@@ -803,10 +837,17 @@ impl ser::Serializer for FieldSer<'_, '_> {
 
     fn serialize_struct(
         self,
-        _name: &'static str,
+        name: &'static str,
         _len: usize,
     ) -> Result<Self::SerializeStruct, SerError> {
-        Err(self.nested())
+        if name == JSON_NUMBER {
+            Ok(JsonNumber {
+                out: self.out,
+                written: false,
+            })
+        } else {
+            Err(self.nested())
+        }
     }
 
     fn serialize_struct_variant(
@@ -935,6 +976,43 @@ mod tests {
             "q,\"a,b\",Red,4"
         );
         assert_eq!(shape(&w, &(1, Color::Tagged(2))), (Some(1), NESTED));
+    }
+
+    /// A `serde_json` number writes as its text whether or not
+    /// `arbitrary_precision` is on, which writes it as a one-field struct.
+    /// Any other struct inside a field is nested, and so is that struct with
+    /// a second field.
+    #[test]
+    fn a_json_number_writes_as_its_text() {
+        struct Precise(&'static str, usize);
+        impl Serialize for Precise {
+            fn serialize<S: ser::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                use ser::SerializeStruct;
+                let mut st = s.serialize_struct(JSON_NUMBER, self.1)?;
+                for _ in 0..self.1 {
+                    st.serialize_field(JSON_NUMBER, self.0)?;
+                }
+                st.end()
+            }
+        }
+        #[derive(Serialize)]
+        struct Other {
+            a: i64,
+        }
+        let w = csv(|_| {});
+        assert_eq!(ok(&w, &serde_json::json!([1, 2.5, -3])), "1,2.5,-3");
+        assert_eq!(
+            ok(&w, &(Precise("1.50", 1), Some(Precise("7", 1)))),
+            "1.50,7"
+        );
+        assert_eq!(
+            ok(&w, &Precise("12345678901234567890123", 1)),
+            "12345678901234567890123"
+        );
+        assert_eq!(shape(&w, &(1, Precise("1", 2))), (Some(1), NESTED));
+        assert_eq!(shape(&w, &(1, Other { a: 1 })), (Some(1), NESTED));
+        let w = csv(|c| c.delimiter = '.');
+        assert_eq!(ok(&w, &(Precise("1.5", 1), 2)), "\"1.5\".2");
     }
 
     /// The default TSV section writes `None` as its `\N` marker, which the

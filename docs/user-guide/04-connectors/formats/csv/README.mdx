@@ -297,7 +297,8 @@ Any other value is a record of one field. Within a field:
   serde otherwise serializes it as a sequence.
 - Integers are written in full. Floats are written in the shortest form that
   reads back to the same value, such as `1.5` or `1e300`, and a non-finite one
-  as `NaN`, `inf` or `-inf`.
+  as `NaN`, `inf` or `-inf`. A `serde_json` number is written as its text,
+  with or without `serde_json`'s `arbitrary_precision` feature.
 - A `bool` is written as `true` or `false`, and a unit enum variant as its
   name.
 - `None` is written as `null_marker`. With no `null_marker`, it is written as

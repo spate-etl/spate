@@ -362,7 +362,6 @@ impl Out<'_> {
         if !quoted_newlines && memchr::memchr(b'\n', t).is_some() {
             return Err(self.err(LINE_FEED));
         }
-        self.buf.reserve(t.len() + 2);
         self.buf.extend_from_slice(&[q]);
         let mut rest = t;
         // A quote is doubled, and the escape byte escapes itself.
@@ -862,6 +861,82 @@ mod tests {
         (e.column, e.text)
     }
 
+    /// Each byte TSV names an escape for is written as that escape, byte for
+    /// byte; the delimiter, when it is not a tab, as `\xHH`.
+    #[test]
+    fn tsv_writes_each_named_escape() {
+        let w = tsv(|_| {});
+        assert_eq!(
+            ok(&w, &("a\\b\tc\nd\re\0f\u{8}g\u{c}h'i",)),
+            "a\\\\b\\tc\\nd\\re\\0f\\bg\\fh\\'i"
+        );
+        let w = tsv(|c| c.delimiter = '|');
+        assert_eq!(ok(&w, &("a|b\tc", 1)), "a\\x7Cb\\tc|1");
+    }
+
+    /// Each serde shape a record or a field can take writes the bytes the
+    /// reader reads back: a bare `Option` or newtype as a record of one
+    /// field, a tuple struct, a skipped field as null, and a `char`, bytes,
+    /// a unit variant and a newtype inside a field. A newtype variant inside
+    /// a field is a nested value.
+    #[test]
+    fn each_serde_shape_writes() {
+        #[derive(Serialize)]
+        struct Id(i64);
+        #[derive(Serialize)]
+        struct Pair(i64, &'static str);
+        #[derive(Serialize)]
+        struct Sparse {
+            a: i64,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            b: Option<i64>,
+            c: i64,
+        }
+        #[derive(Serialize)]
+        enum Color {
+            Red,
+            Tagged(i64),
+        }
+        struct Raw(&'static [u8]);
+        impl Serialize for Raw {
+            fn serialize<S: ser::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                s.serialize_bytes(self.0)
+            }
+        }
+        let w = csv(|_| {});
+        assert_eq!(ok(&w, &None::<i64>), "\\N");
+        assert_eq!(ok(&w, &Some(5)), "5");
+        assert_eq!(ok(&w, &Id(7)), "7");
+        assert_eq!(ok(&w, &Pair(1, "x")), "1,x");
+        assert_eq!(
+            ok(
+                &w,
+                &Sparse {
+                    a: 1,
+                    b: None,
+                    c: 3
+                }
+            ),
+            "1,\\N,3"
+        );
+        assert_eq!(
+            ok(
+                &w,
+                &Sparse {
+                    a: 1,
+                    b: Some(2),
+                    c: 3
+                }
+            ),
+            "1,2,3"
+        );
+        assert_eq!(
+            ok(&w, &('q', Raw(b"a,b"), Color::Red, Id(4))),
+            "q,\"a,b\",Red,4"
+        );
+        assert_eq!(shape(&w, &(1, Color::Tagged(2))), (Some(1), NESTED));
+    }
+
     /// The default TSV section writes `None` as its `\N` marker, which the
     /// reader compares before undoing escapes, and no record ends in a line
     /// feed.
@@ -870,6 +945,18 @@ mod tests {
         let w = tsv(|_| {});
         assert_eq!(ok(&w, &(None::<String>, 1)), "\\N\t1");
         assert_eq!(ok(&w, &("a", None::<i64>)), "a\t\\N");
+    }
+
+    /// Under `quote: none` and `trim`, outer blanks in a later column are
+    /// refused for the blanks, and a byte-order mark there is data.
+    #[test]
+    fn a_later_column_is_refused_for_its_own_rule() {
+        let w = csv(|c| {
+            c.quote = None;
+            c.trim = true;
+        });
+        assert_eq!(refused(&w, &("a", " b")), (Some(1), BLANKS));
+        assert_eq!(ok(&w, &("a", "\u{feff}b")), "a,\u{feff}b");
     }
 
     /// CSV quotes text with outer spaces or tabs whatever `trim` says, since a

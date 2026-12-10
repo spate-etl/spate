@@ -306,7 +306,13 @@ impl<'de> Deserialize<'de> for SinkSection {
                 encoder,
             ],
             backend,
-        ) = split_backend::<D::Error, 8>(keys, "a sink section", FRAMEWORK_KEYS, "`memory: {}`")?;
+        ) = split_backend::<D::Error, 8>(
+            keys,
+            "a sink section",
+            "backend",
+            FRAMEWORK_KEYS,
+            "`memory: {}`",
+        )?;
         // A null names no encoder, as a null `store` names no store.
         let encoder = encoder
             .filter(|value| !value.is_null())

@@ -127,8 +127,8 @@ like `p@ss #1` cannot turn into a YAML comment.
 ## Opaque connector sections
 
 `source` and `deserializer` each hold **one key** that selects the component
-type, and the body under it belongs entirely to that component. `source` may
-also [name a store](#stores) beside that key. A `sink` section holds the same
+type, and the body under it belongs entirely to that component. Each may also
+[name a store](#stores) beside that key. A `sink` section holds the same
 key, and the framework's sink keys sit beside it (below):
 
 ```yaml
@@ -155,7 +155,8 @@ not declare its own `chunk` field
 
 Put a system's connection settings in a `stores:` entry, and name the entry
 with `store:` beside the component key of each section that connects to that
-system. The `source`, a sink section and `feed` take `store:`. A store holds
+system. The `source`, `deserializer`, a sink section and `feed` take `store:`.
+A store holds
 where the system is and who the pipeline is when it reaches it: endpoints,
 credentials, TLS settings and a region. What the component reads or writes
 stays in its own body.

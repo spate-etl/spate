@@ -15,8 +15,8 @@
 //! source reads. The optional `lookups` section maps a name to a component
 //! section for each lookup table, which the program's code claims by name.
 //! The optional `stores` section maps a name to a store: a component section
-//! holding a system's connection settings. The `source`, sink and `feed`
-//! sections name one with `store:` beside their kind key.
+//! holding a system's connection settings. The `source`, `deserializer`,
+//! sink and `feed` sections name one with `store:` beside their kind key.
 //!
 //! ```yaml
 //! pipeline: { name: orders, threads: 4, io_threads: 2 }
@@ -179,8 +179,9 @@ pub struct PipelineConfig {
     #[serde(deserialize_with = "component::deserialize_source")]
     pub source: ComponentConfig,
     /// Optional deserializer component (opaque body). Sources that emit
-    /// ready-made records need none.
-    #[serde(default)]
+    /// ready-made records need none. It may name a store with `store:`
+    /// beside its format key.
+    #[serde(default, deserialize_with = "component::deserialize_deserializer")]
     pub deserializer: Option<ComponentConfig>,
     /// Single sink, sugar for the common one-sink case, addressed as
     /// `"default"`. Mutually exclusive with `sinks`. Resolve its backend via
@@ -206,10 +207,11 @@ pub struct PipelineConfig {
     pub lookups: Option<BTreeMap<String, ComponentConfig>>,
     /// Named stores: a `name -> section` map, each section selecting a
     /// store kind with one key and holding that system's connection
-    /// settings. The `source`, sink and `feed` sections name one with
-    /// `store:` beside their kind key, and a connector reads it through
-    /// [`ComponentConfig::store_of`]. Code reaches a store from elsewhere
-    /// with [`Pipeline::claim_store`](crate::pipeline::Pipeline::claim_store).
+    /// settings. The `source`, `deserializer`, sink and `feed` sections name
+    /// one with `store:` beside their kind key, and a connector reads it
+    /// through [`ComponentConfig::store_of`]. Code reaches a store from
+    /// elsewhere with
+    /// [`Pipeline::claim_store`](crate::pipeline::Pipeline::claim_store).
     /// Starting a pipeline with a store that no section names and no code
     /// claimed fails. Add one in code with [`with_store`](Self::with_store).
     #[serde(default)]
@@ -543,6 +545,7 @@ pub(crate) const STORES: &str = "stores";
 macro_rules! store_sections {
     ($cfg:expr, $iter:ident, $values:ident, $backend:ident, $($borrow:tt)+) => {
         std::iter::once($($borrow)+ $cfg.source)
+            .chain($cfg.deserializer.$iter())
             .chain($cfg.sink.$iter().map(SinkSection::$backend))
             .chain(
                 $cfg.sinks
@@ -780,7 +783,8 @@ impl PipelineConfig {
         }
     }
 
-    /// The names the `source`, sink and `feed` sections give with `store:`,
+    /// The names the `source`, `deserializer`, sink and `feed` sections give
+    /// with `store:`,
     /// one per section that names one.
     pub(crate) fn named_stores(&self) -> impl Iterator<Item = &str> {
         store_sections!(self, iter, values, backend, &).filter_map(ComponentConfig::store_name)
@@ -906,8 +910,8 @@ impl PipelineConfig {
     /// - [`ConfigError::Component`] for a `chunk:` key inside a component or
     ///   encoder body, for a malformed `chunk`, `queue`, `batch`, `inflight`,
     ///   `retry` or `breaker` block on any declared sink, for a `store:`
-    ///   naming no declared store, for a store named on the deserializer, a
-    ///   sink's encoder, a lookup or a store, and for a `feed.store` on a
+    ///   naming no declared store, for a store named on a sink's encoder, a
+    ///   lookup or a store, and for a `feed.store` on a
     ///   `memory` feed.
     pub fn validate(&self) -> Result<(), ConfigError> {
         // The commit loop fires once `interval` has passed since the last
@@ -1023,7 +1027,7 @@ impl PipelineConfig {
     }
 
     /// Reject a `store:` naming no declared store, and one on a section that
-    /// takes none: the deserializer, a sink's encoder, a lookup or a store.
+    /// takes none: a sink's encoder, a lookup or a store.
     /// Only code can set the second, since the file refuses `store:` beside
     /// those sections' kind keys.
     fn reject_bad_store_names(&self) -> Result<(), ConfigError> {
@@ -1035,9 +1039,8 @@ impl PipelineConfig {
             }
         }
         let others = self
-            .deserializer
-            .iter()
-            .chain(self.sink_sections().filter_map(|(_, s)| s.encoder()))
+            .sink_sections()
+            .filter_map(|(_, s)| s.encoder())
             .chain(self.lookups.iter().flat_map(BTreeMap::values))
             .chain(self.stores.iter().flat_map(BTreeMap::values));
         for section in others {
@@ -2284,14 +2287,16 @@ sinks:
     const STORES_YAML: &str = "stores:\n  events: { kafka: { brokers: k1 } }\n  \
                                warehouse: { clickhouse: { username: etl } }\n";
 
-    /// `store:` beside the kind key on `source`, `sink`, a `sinks:` entry
-    /// and `feed` names a `stores:` entry, which each section carries, and
-    /// sections naming one store share it. A section naming none has none.
+    /// `store:` beside the kind key on `source`, `deserializer`, `sink`, a
+    /// `sinks:` entry and `feed` names a `stores:` entry, which each section
+    /// carries, and sections naming one store share it. A section naming
+    /// none has none.
     #[test]
     fn a_store_beside_the_kind_key_resolves_on_each_section() {
         let single = PipelineConfig::from_str(&format!(
             "pipeline: {{ name: demo }}\n{STORES_YAML}\
              source: {{ store: events, kafka: {{ topic: t }} }}\n\
+             deserializer: {{ store: events, json: {{}} }}\n\
              sink: {{ store: warehouse, clickhouse: {{ table: t }} }}\n\
              feed: {{ store: events, kafka: {{}} }}\n"
         ))
@@ -2304,8 +2309,11 @@ sinks:
         .expect("loads");
         let feed = single.feed.as_ref().expect("feed").backend();
         let sink = single.sink_config("default").expect("sink");
+        let deserializer = single.deserializer.as_ref().expect("deserializer");
+        assert_eq!(deserializer.component_type(), "json");
         for (section, kind) in [
             (&single.source, "kafka"),
+            (deserializer, "kafka"),
             (feed, "kafka"),
             (sink, "clickhouse"),
             (multi.sink_config("eu").expect("eu"), "clickhouse"),
@@ -2327,7 +2335,7 @@ sinks:
         assert_eq!(multi.sink_config("us").expect("us").store(), None);
         assert_eq!(
             single.named_stores().collect::<Vec<_>>(),
-            ["events", "warehouse", "events"]
+            ["events", "events", "warehouse", "events"]
         );
     }
 
@@ -2360,8 +2368,10 @@ sinks:
     }
 
     /// `store` beside a kind key is a store name, so a section whose one key
-    /// is a kind named `store` names no backend, on every section that takes
-    /// a store. The source refuses two kinds and a store given as a map.
+    /// is a kind named `store` names no backend, or no format on
+    /// `deserializer:`, on every section that takes a store. The source and
+    /// the deserializer refuse two kinds, and the source a store given as a
+    /// map.
     #[test]
     fn a_kind_named_store_alone_names_no_backend() {
         let load = |sections: &str| {
@@ -2387,6 +2397,22 @@ sinks:
             assert!(err.contains(&format!("{role} names no backend")), "{err}");
         }
 
+        let deserializer = |section: &str| {
+            load(&format!(
+                "source: {{ memory: {{}} }}\ndeserializer: {section}\nsink: {{ memory: {{}} }}\n"
+            ))
+            .unwrap_err()
+        };
+        let err = deserializer("{ store: {} }");
+        assert!(err.contains("`deserializer:` names no format"), "{err}");
+        let err = deserializer("{ json: {}, csv: {} }");
+        assert!(
+            err.contains(
+                "`deserializer:` must name exactly one format beside `store`; found `json`, `csv`"
+            ),
+            "{err}"
+        );
+
         let err = load("source: { kafka: {}, memory: {} }\nsink: { memory: {} }\n").unwrap_err();
         assert!(
             err.contains(
@@ -2400,6 +2426,15 @@ sinks:
             err.contains("store: invalid type: map, expected a string"),
             "{err}"
         );
+    }
+
+    /// A null `deserializer:` and a missing one both name no deserializer.
+    #[test]
+    fn a_null_or_missing_deserializer_names_none() {
+        let missing = PipelineConfig::from_str(MINIMAL).expect("loads");
+        assert!(missing.deserializer.is_none());
+        let null = PipelineConfig::from_str(&format!("{MINIMAL}deserializer: ~\n")).expect("loads");
+        assert!(null.deserializer.is_none());
     }
 
     /// A `store:` naming no declared store fails at that section's `store`
@@ -2422,6 +2457,11 @@ sinks:
             (
                 "source: { memory: {} }\nsink: { memory: {} }\nfeed: { store: event, queue: {} }\n",
                 "feed",
+            ),
+            (
+                "source: { memory: {} }\ndeserializer: { store: event, json: {} }\n\
+                 sink: { memory: {} }\n",
+                "deserializer",
             ),
         ] {
             let err = PipelineConfig::from_str(&format!(
@@ -2539,7 +2579,6 @@ sink: { memory: {} }
         };
         let named = || ComponentConfig::new("json", body()).with_store_name("events");
         for (cfg, at) in [
-            (base().with_deserializer(named()), "deserializer.store"),
             (base().with_lookup("geo", named()), "lookups.geo.store"),
             (base().with_store("other", named()), "stores.other.store"),
             (
@@ -2555,7 +2594,6 @@ sink: { memory: {} }
         }
 
         for yaml in [
-            format!("{MINIMAL}deserializer: {{ store: events, json: {{}} }}\n"),
             format!("{MINIMAL}lookups: {{ geo: {{ store: events, ip: {{}} }} }}\n"),
             format!("{MINIMAL}stores: {{ events: {{ store: other, kafka: {{}} }} }}\n"),
             "pipeline: { name: demo }\nsource: { memory: {} }\n\

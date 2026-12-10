@@ -102,9 +102,12 @@ struct KvPaymentsConfig {
 
 impl KvPaymentsConfig {
     /// Read the `deserializer:` section, refusing one that names another
-    /// deserializer.
+    /// deserializer. The format reads no remote system, so it refuses a
+    /// section that names a store.
     fn from_component_config(section: &ComponentConfig) -> Result<Self, ConfigError> {
-        section.deserialize_kind(COMPONENT_TYPE)
+        let config = section.deserialize_kind(COMPONENT_TYPE)?;
+        section.refuse_store()?;
+        Ok(config)
     }
 }
 // ANCHOR_END: config
@@ -535,6 +538,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let refused = KvPaymentsConfig::from_component_config(&component_config(component, body));
         assert!(refused.is_err(), "{component}: {body} must be refused");
     }
+
+    // A section naming a store is refused, since the format reads no remote
+    // system.
+    let stored = component_config(COMPONENT_TYPE, "{}").with_store_name("payments");
+    assert!(KvPaymentsConfig::from_component_config(&stored).is_err());
 
     // The loader filled the table and returned, so this does not wait on it.
     drop((strict, load));

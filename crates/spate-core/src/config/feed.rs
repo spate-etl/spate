@@ -190,6 +190,7 @@ impl<'de> Deserialize<'de> for FeedSection {
             super::component::split_backend::<D::Error, 5>(
                 keys,
                 "`feed:`",
+                "backend",
                 [
                     "units_held",
                     "attempt_cap",

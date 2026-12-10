@@ -23,7 +23,7 @@ own factory. The optional [`feed`](#feed) section names the work feed a
 feed-reading source reads. The optional [`lookups`](#lookups) section declares
 lookup tables by name, each built by the code that claims it. The optional
 [`stores`](#stores) section declares named connections, which the `source`,
-sink and `feed` sections name with `store:`.
+`deserializer`, sink and `feed` sections name with `store:`.
 
 ```yaml
 pipeline: { name: orders, threads: 4, io_threads: 2 }
@@ -330,8 +330,8 @@ figures.
 
 Each holds one key that selects the component, and the body belongs to it. A
 sink section also holds the framework's [sink keys](#sink-section) beside that
-key. `source` and a sink section may name a [store](#stores) with `store:`
-beside the component key, and `deserializer` takes none. The framework
+key. Each may name a [store](#stores) with `store:` beside the component key.
+The framework
 requires exactly one `source`, exactly one of `sink` **or** `sinks`, and treats
 `deserializer` as optional. A sink's [`encoder:`](#encoder) block is the
 writing side of `deserializer`: it holds the options of the format the sink
@@ -452,8 +452,8 @@ on its page, as the
 [ClickHouse sink](../04-connectors/sinks/clickhouse/README.mdx#the-clickhouse-store)
 do.
 
-The `source`, a sink section and `feed` name a store with `store:` beside their
-component key:
+The `source`, `deserializer`, a sink section and `feed` name a store with
+`store:` beside their component key:
 
 ```yaml
 stores:
@@ -466,12 +466,12 @@ sink:
 
 | Rule | Behavior |
 |---|---|
-| Naming | `store: <name>` sits beside the component key of `source`, `sink`, a `sinks:` entry or `feed`. `deserializer`, a sink's `encoder:` block, a `lookups:` entry and a `stores:` entry take none. |
+| Naming | `store: <name>` sits beside the component key of `source`, `deserializer`, `sink`, a `sinks:` entry or `feed`. A sink's `encoder:` block, a `lookups:` entry and a `stores:` entry take none. |
 | Sharing | Several sections may name one store. |
 | Kind | A connector that reads a store refuses one of another kind, with an error at `<section>.store`. |
 | Claim | Code that reads a store from a place the framework does not read, such as a lookup table's source, claims it by name with `Pipeline::claim_store`. One store may be claimed any number of times. |
 | Undeclared name | Rejected at load, with an error at `<section>.store` that lists the declared stores. |
 | Unused store | The pipeline refuses to start, with an error at `stores.<name>`, when no section names the store and no code claimed it. |
-| No connection | A component that reaches no remote system, such as the datagen source or the in-process feed, refuses `store:` at `<section>.store`. |
+| No connection | A component that reaches no remote system, such as the datagen source, the in-process feed or the JSON format, refuses `store:` at `<section>.store`. |
 | Names | The empty string is rejected at load. |
 | Body | Exactly one key naming the kind. A `chunk` key inside the body is rejected at load. |

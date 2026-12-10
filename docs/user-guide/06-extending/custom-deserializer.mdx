@@ -29,7 +29,10 @@ section from `Pipeline::config` and builds its deserializer from it:
 
 Decode the section with `ComponentConfig::deserialize_kind`, which refuses a
 section whose key is not yours, into a struct that refuses an unknown key. Give
-every key a default, so an empty section is complete:
+every key a default, so an empty section is complete. The section may name a
+[store](../07-reference/configuration.mdx#stores) beside your key. This
+deserializer reads no remote system, so it refuses one with
+`ComponentConfig::refuse_store`:
 
 ```rust file=crates/spate/examples/custom_deserializer.rs region=config
 ```

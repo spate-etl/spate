@@ -1812,13 +1812,14 @@ mod tests {
             let backend = || ComponentConfig::new("fake", Null).with_store_name("events");
             match section {
                 "source" => cfg.source = backend(),
+                "deserializer" => cfg.deserializer = Some(backend()),
                 "sink" => cfg.sink = Some(SinkSection::new(backend())),
                 "feed" => cfg.feed = Some(FeedSection::new(backend())),
                 _ => unreachable!(),
             }
             cfg
         };
-        for section in ["source", "sink", "feed"] {
+        for section in ["source", "deserializer", "sink", "feed"] {
             let result = into_runtime(named(section), &[]);
             assert!(
                 !matches!(&result, Err(e) if e.to_string().starts_with("stores.")),

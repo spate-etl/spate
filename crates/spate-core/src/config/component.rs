@@ -125,6 +125,32 @@ impl SectionPath {
         }
     }
 
+    /// A [`ConfigError::Component`] at `<path>.<field>` for a key that only
+    /// reading uses, set where an encoder is built.
+    ///
+    /// A format's `encoder()` calls it for each key only its deserializers
+    /// read, when that key differs from its default. A key at its default is
+    /// accepted, since a defaulted field cannot be told from one left out.
+    /// The text holds for any section the encoder was built from, so it
+    /// names no other section.
+    ///
+    /// ```
+    /// use spate_core::config::SectionPath;
+    ///
+    /// let err = SectionPath::unplaced("csv").read_only("header");
+    /// assert_eq!(
+    ///     err.to_string(),
+    ///     "csv.header: only reading uses this key; leave it at its default to build an encoder",
+    /// );
+    /// ```
+    #[must_use]
+    pub fn read_only(&self, field: &str) -> ConfigError {
+        self.invalid(
+            field,
+            "only reading uses this key; leave it at its default to build an encoder",
+        )
+    }
+
     /// A [`ConfigError::Component`] about the whole section, with context
     /// `<path>`. It serves an error no single field owns, and an error whose
     /// text already starts at its field, such as a
@@ -666,6 +692,29 @@ mod tests {
                 "{err:?}"
             );
             assert_eq!(err.to_string(), format!("{want}: must not be empty"));
+        }
+    }
+
+    /// A read-only refusal is a `Component` error at the key, with the same
+    /// sentence wherever the section came from.
+    #[test]
+    fn a_read_only_key_is_refused_at_its_path() {
+        const SENTENCE: &str =
+            "only reading uses this key; leave it at its default to build an encoder";
+        for (path, want) in [
+            (
+                SectionPath::at("sinks.out.encoder.csv"),
+                "sinks.out.encoder.csv.header",
+            ),
+            (SectionPath::deserializer("csv"), "deserializer.csv.header"),
+            (SectionPath::unplaced("csv"), "csv.header"),
+        ] {
+            let err = path.read_only("header");
+            assert!(
+                matches!(&err, ConfigError::Component { context, message }
+                    if context == want && message == SENTENCE),
+                "{err:?}"
+            );
         }
     }
 

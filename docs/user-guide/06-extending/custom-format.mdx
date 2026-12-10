@@ -25,7 +25,9 @@ cargo run -p spate --example custom_format
 A format's section sits under `deserializer:` for reading, or under a sink's
 `encoder:` block for writing. Both hold the same keys, so give the format one
 config type and decode it with `ComponentConfig::deserialize_kind`, which
-refuses a section under another format's key:
+refuses a section under another format's key. A `deserializer:` section may
+also name a [store](../07-reference/configuration.mdx#stores). This format
+reads no remote system, so it refuses one with `ComponentConfig::refuse_store`:
 
 ```yaml file=crates/spate/examples/custom_format.rs region=section
 ```

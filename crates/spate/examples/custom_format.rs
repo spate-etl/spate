@@ -107,9 +107,12 @@ struct KvFormat {
 }
 
 impl KvFormat {
-    /// Read a `kv` section, refusing one under another format's key.
+    /// Read a `kv` section, refusing one under another format's key. The
+    /// format reads no remote system, so it refuses a section that names a
+    /// store.
     fn from_component_config(section: &ComponentConfig) -> Result<KvFormat, ConfigError> {
         let config: KvFormatConfig = section.deserialize_kind(COMPONENT_TYPE)?;
+        section.refuse_store()?;
         let at = section.path();
         let separator = u8::try_from(config.separator)
             .ok()
@@ -282,6 +285,18 @@ mod tests {
     #[test]
     fn runs_to_completion() {
         super::main().expect("the example must run clean");
+    }
+
+    /// A section that names a store is refused at its `store` key.
+    #[test]
+    fn a_section_naming_a_store_is_refused() {
+        let stored = spate_test::component_config(COMPONENT_TYPE, "{}").with_store_name("files");
+        let err = KvFormat::from_component_config(&stored).expect_err("a store is refused");
+        assert_eq!(
+            err.to_string(),
+            "kv.store: this component reaches no remote system and takes no store; \
+             remove `store:`"
+        );
     }
 
     // ANCHOR: round_trip

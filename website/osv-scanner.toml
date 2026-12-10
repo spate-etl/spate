@@ -1,5 +1,8 @@
 # Advisories OSV reports against `package-lock.json` that the site cannot clear.
 #
-# An entry stops applying on its `ignoreUntil` date, and osv-scanner reports the
-# advisory again from that day. The date is the review point.
+# An entry stops applying on its `effectiveUntil` date, and osv-scanner reports
+# the advisory again from that day. The date is the review point.
+#
+# `effectiveUntil` needs osv-scanner 2.7.1 or later. osv-scanner 2.7.0 rejects a
+# file that uses it and reports every advisory the file would ignore.
 

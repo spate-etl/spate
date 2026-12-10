@@ -11,7 +11,6 @@
 //! |---|---|
 //! | `kafka` | [`kafka`] — Kafka source built on `rdkafka` (one consumer per process by default, partition-queue lanes), producer sink, and the Kafka feed backend, each connecting through a `kafka` store (`KafkaStoreConfig`) named in `stores:` or built in code. The feed is built from a `KafkaFeedConfig`, made from a `feed: { kafka: … }` section or in code, and passed to `Pipeline::with_feed` |
 //! | `kafka-tls` | TLS, mTLS and SASL for [`kafka`]; librdkafka is built with a vendored OpenSSL. The [Kafka security section] lists the SASL mechanisms the feature supports. A `kafka` store's `tls.root_ca` adds a private CA to the system roots. Without the feature, a security property in the store's `rdkafka` passthrough or a `tls.root_ca` fails config validation |
-//! | `kafka-json-simd` | `KafkaJsonEncoder::with_simd_json` for the [`kafka`] sink: a sink that calls it serializes with `simd-json`, which pays on records carrying long text. Other sinks keep `serde_json` |
 //! | `s3` | [`s3`] and [`object_store`] — object-storage (S3) source that reads work units and storage notifications from the feed a `feed:` section names; a pipeline with no `feed:` section fails to start. A bounded job ends on its own only when the section names a `location` or the run lists into the in-process feed; `S3Source::list_once` is the lister run that publishes a bounded job's units to a durable feed. [`object_store`] holds the types every object-storage source shares, such as `ObjectSourceConfig` |
 //! | `sqs` | [`sqs`] — the Amazon SQS feed backend, connecting through an `sqs` store (`SqsStoreConfig`) named in `stores:` or built in code. The feed is built from a `feed: { sqs: … }` section with `SqsFeed::from_section`, or from an `SqsFeedConfig` in code, and passed to `Pipeline::with_feed` |
 //! | `clickhouse` | [`clickhouse`] — ClickHouse sink (RowBinary, dedup tokens, replica rotation), connecting through a `clickhouse` store (`ClickHouseStoreConfig`) named in `stores:` or built in code |
@@ -21,9 +20,9 @@
 //! | `clickhouse-rust-decimal` | `rust_decimal::Decimal` conversions for `Decimal` columns |
 //! | `avro` | [`avro`] — Avro deserialization (Confluent wire format, schema registry) |
 //! | `csv` | [`csv`] — CSV and TSV: stream framers, deserializers into serde types or untyped rows, and a payload encoder |
-//! | `json` | [`json`] — JSON deserialization (single-document, NDJSON, top-level array) |
+//! | `json` | [`json`] — JSON deserialization (single-document, NDJSON, top-level array), and an encoder that writes each record as a JSON payload for a message sink such as [`kafka`] |
 //! | `json-float-roundtrip`, `json-arbitrary-precision`, `json-raw-value` | Opt-in `serde_json` fidelity knobs for [`json`]. `arbitrary-precision` is crate-wide |
-//! | `json-simd` | `JsonFormat::with_simd_json` for [`json`]: a deserializer handed out by a format that calls it decodes with `simd-json`. Others keep `serde_json`. The fidelity knobs above do not apply to `simd-json` |
+//! | `json-simd` | `JsonFormat::with_simd_json` for [`json`]: a deserializer or encoder handed out by a format that calls it decodes or encodes with `simd-json`. Others keep `serde_json`. The fidelity knobs above do not apply to `simd-json` |
 //! | `datagen` | [`datagen`] — synthetic storefront-event source (orders, payments, refunds) for a pipeline that needs no broker or bucket. A demo and test source: it keeps no durable progress |
 //! | `datagen-apache-avro` | Avro payloads from [`datagen`] instead of JSON (implies `datagen`) |
 //! | `tls-roots` | The loader in [`tls`]: the trust roots a TLS client in a third-party connector verifies servers against, from the system trust store and a `root_ca` file, how a reqwest-based client takes them, and whether an endpoint is `https://`. `tls::TlsSection`, the `tls:` key itself, is there without the feature |
@@ -165,7 +164,8 @@ pub use spate_avro as avro;
 #[cfg(feature = "csv")]
 pub use spate_csv as csv;
 
-/// JSON deserialization support (single-document, NDJSON, top-level array).
+/// JSON deserialization (single-document, NDJSON, top-level array) and
+/// encoding.
 #[cfg(feature = "json")]
 pub use spate_json as json;
 

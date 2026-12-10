@@ -12,7 +12,7 @@
 //! downstream is full.
 
 use crate::backend;
-use crate::config::{COMPONENT_TYPE, JsonFraming};
+use crate::config::{COMPONENT_TYPE, JsonFraming, refusal_path};
 use crate::metrics::JsonDeserMetrics;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -84,10 +84,7 @@ impl DecoderCore {
     fn check_source_framing(&self, source: FramingContract) -> Result<(), ConfigError> {
         match (source, self.framing) {
             (FramingContract::PerRecord, JsonFraming::Lines | JsonFraming::Array) => {
-                let at = self
-                    .section
-                    .clone()
-                    .unwrap_or_else(|| SectionPath::unplaced(COMPONENT_TYPE));
+                let at = refusal_path(self.section.as_ref());
                 Err(at.error(format!(
                     "splits each payload as `JsonFraming::{:?}`, but the source already frames \
                      one record per payload; build the deserializer with \
@@ -460,7 +457,7 @@ mod tests {
         .unwrap();
         for (section, path) in [
             (config.deserializer.clone().unwrap(), "deserializer.json"),
-            (claimed_encoder("json"), "sinks.out.encoder.json"),
+            (claimed_encoder("json", "{}"), "sinks.out.encoder.json"),
         ] {
             let json = JsonFormat::from_component_config(&section)
                 .unwrap()

@@ -170,7 +170,7 @@ ClickHouse pattern).
 | [`spate-sqs`](https://crates.io/crates/spate-sqs) | `sqs` | Amazon SQS work feed: units in a standard queue, renewed while a worker reads them and deleted once every record is written. |
 | [`spate-avro`](https://crates.io/crates/spate-avro) | `avro` | Avro deserialization: Confluent wire format, async schema-registry fetching that never blocks a pipeline thread. |
 | [`spate-csv`](https://crates.io/crates/spate-csv) | `csv` | CSV and TSV: quote- and escape-aware stream framers, deserializers into serde types or untyped rows, and a payload encoder. |
-| [`spate-json`](https://crates.io/crates/spate-json) | `json` | JSON deserialization: single, NDJSON and array framings, with an optional SIMD backend. |
+| [`spate-json`](https://crates.io/crates/spate-json) | `json` | JSON deserialization: single, NDJSON and array framings, and a payload encoder, with an optional SIMD backend. |
 | [`spate-datagen`](https://crates.io/crates/spate-datagen) | `datagen` | Synthetic storefront-event source: referentially consistent orders, payments and refunds, with no broker or bucket to stand up first. A demo and test source; it keeps no durable progress. |
 
 And the framework itself:

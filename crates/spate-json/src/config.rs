@@ -10,9 +10,10 @@
 //!     reject_duplicate_keys: false
 //! ```
 //!
-//! [`JsonFormat`] is built from that section, from a [`JsonFormatConfig`] made
-//! in code, or from its [`Default`], and hands out each part of the format:
-//! the typed and the untyped deserializer, and the stream framer.
+//! [`JsonFormat`] is built from that section, from a sink's `encoder: { json:
+//! ... }` block, from a [`JsonFormatConfig`] made in code, or from its
+//! [`Default`], and hands out each part of the format: the typed and the
+//! untyped deserializer, the stream framer and the encoder.
 //!
 //! How a payload splits into documents is set in code, with
 //! [`JsonFormat::with_framing`], since it follows the producer's format and
@@ -20,10 +21,12 @@
 
 use crate::backend::Backend;
 use crate::deser::{DecoderCore, JsonSerdeDeserializer, JsonValueDeserializer};
+use crate::encoder::JsonEncoder;
 use crate::framing::JsonLinesFramer;
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use spate_core::config::{ComponentConfig, ConfigError, ErrorPolicyWire, SectionPath};
+use spate_core::deser::RecFamily;
 
 /// How one payload is split into JSON documents, set with
 /// [`JsonFormat::with_framing`].
@@ -54,6 +57,9 @@ pub enum JsonFraming {
 pub struct JsonFormatConfig {
     /// What a document that does not parse or match the target type does.
     ///
+    /// Only reading uses it. [`JsonFormat::encoder`] refuses a value other
+    /// than `skip`.
+    ///
     /// `skip`, the default, drops the record and continues. A chain built with
     /// `with_metrics` counts it in
     /// `spate_json_deser_records_dropped_total{reason}`. Under
@@ -68,6 +74,8 @@ pub struct JsonFormatConfig {
     /// Reject (rather than silently last-value-wins) any JSON object with a
     /// duplicate key, at any depth. Off by default; enabling it parses each
     /// document a second time for the structural check.
+    ///
+    /// Only reading uses it. [`JsonFormat::encoder`] refuses `true`.
     pub reject_duplicate_keys: bool,
 }
 
@@ -110,8 +118,8 @@ impl JsonFormatConfig {
 /// The format's component type, and the key its section sits under.
 pub(crate) const COMPONENT_TYPE: &str = "json";
 
-/// The JSON format: hands out its typed and untyped deserializers and its
-/// stream framer, all under one config.
+/// The JSON format: hands out its typed and untyped deserializers, its
+/// stream framer and its encoder, all under one config.
 ///
 /// ```
 /// use serde::Deserialize;
@@ -137,6 +145,14 @@ pub struct JsonFormat {
     /// The path of the section this hub was built from, which its refusals
     /// name. `None` for a hub built in code, whose refusals name `json`.
     section: Option<SectionPath>,
+}
+
+/// Where a refusal from a hub's part starts: the section the hub was built
+/// from, or `json` for a hub built in code.
+pub(crate) fn refusal_path(section: Option<&SectionPath>) -> SectionPath {
+    section
+        .cloned()
+        .unwrap_or_else(|| SectionPath::unplaced(COMPONENT_TYPE))
 }
 
 impl JsonFormat {
@@ -184,13 +200,16 @@ impl JsonFormat {
         self
     }
 
-    /// Decode with `simd-json`, which chooses its SIMD code at run time from
-    /// the CPU's features. Each deserializer this hub hands out after the
-    /// call uses it; any other keeps `serde_json`.
+    /// Decode and encode with `simd-json`, which chooses its SIMD code at run
+    /// time from the CPU's features. Each deserializer and encoder this hub
+    /// hands out after the call uses it; any other keeps `serde_json`.
     ///
-    /// It is faster on documents carrying long strings and slower on
-    /// number-heavy ones, by an amount that depends on the CPU. The JSON
-    /// connector guide's Backends section gives the measured figures.
+    /// It decodes faster on documents carrying long strings and slower on
+    /// number-heavy ones, by an amount that depends on the CPU. Its string
+    /// escaping scans 16 or 32 bytes per step, so it encodes records carrying
+    /// long text in fewer instructions than `serde_json`, and records of short
+    /// strings and numbers in more. The JSON connector guide's Backends section
+    /// gives the measured figures.
     ///
     /// It accepts the same documents as `serde_json` and decodes them to the
     /// same values, with these differences:
@@ -205,6 +224,20 @@ impl JsonFormat {
     /// - A refused document's error gives a character index for a syntax
     ///   error and no position for a document that does not match the record
     ///   type, where `serde_json` gives a line and column.
+    ///
+    /// It writes valid JSON that decodes to the same Rust value, with these
+    /// differences:
+    ///
+    /// - An `f32` is written as the `f64` it widens to, so `0.1_f32` becomes
+    ///   `0.10000000149011612`. An exponent carries no `+`: `1e300`.
+    /// - A map key that is a `bool`, an `f32`, an `f64` or a `Some` fails
+    ///   the record.
+    /// - `serde_json::value::RawValue`, and `serde_json::Number` when
+    ///   `serde_json`'s `arbitrary_precision` feature is on anywhere in the
+    ///   build, are written as an object holding a private marker key, with
+    ///   no error. A record type that holds either is encoded by a hub that
+    ///   keeps `serde_json`.
+    /// - A serialization error carries `simd-json`'s message.
     #[cfg(feature = "simd-json")]
     #[must_use]
     pub fn with_simd_json(mut self) -> Self {
@@ -236,6 +269,46 @@ impl JsonFormat {
         JsonLinesFramer::new(max_record_bytes)
     }
 
+    /// An encoder that writes each record as one JSON document, for a message
+    /// sink, with this hub's serializer. The hub's framing does not apply: a
+    /// payload is always one document.
+    ///
+    /// ```
+    /// use serde::Serialize;
+    /// use spate_core::deser::Owned;
+    /// use spate_json::JsonFormat;
+    ///
+    /// #[derive(Serialize)]
+    /// struct Order {
+    ///     id: String,
+    /// }
+    ///
+    /// let encoder = JsonFormat::default().encoder::<Owned<Order>>()?;
+    /// # let _ = encoder;
+    /// # Ok::<(), spate_core::config::ConfigError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::Component`] at `<path>.on_error` when `on_error` is not
+    /// `skip`, or else at `<path>.reject_duplicate_keys` when that key is
+    /// `true`. Only reading uses either key. `<path>` is the section the hub
+    /// was built from, or `json` for a hub built in code.
+    pub fn encoder<F>(&self) -> Result<JsonEncoder<F>, ConfigError>
+    where
+        F: RecFamily,
+        for<'b> F::Rec<'b>: Serialize,
+    {
+        let at = || refusal_path(self.section.as_ref());
+        if self.config.on_error != ErrorPolicyWire::Skip {
+            return Err(at().read_only("on_error"));
+        }
+        if self.config.reject_duplicate_keys {
+            return Err(at().read_only("reject_duplicate_keys"));
+        }
+        Ok(JsonEncoder::new(self.backend))
+    }
+
     fn core(&self) -> DecoderCore {
         DecoderCore {
             framing: self.framing,
@@ -260,6 +333,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::JsonLinesFramer;
     use spate_core::config::{ComponentConfig, PipelineConfig, YamlValue};
+    use spate_core::deser::Owned;
     use spate_core::framing::RecordFramer;
     use spate_core::pipeline::Pipeline;
 
@@ -275,15 +349,16 @@ pub(crate) mod tests {
         JsonFormat::from_component_config(&component(yaml)).unwrap()
     }
 
-    /// The `encoder:` block `<kind>: {}` of the sink `out`, as the pipeline
-    /// hands it to the code that claims it, at `sinks.out.encoder.<kind>`.
-    pub(crate) fn claimed_encoder(kind: &str) -> ComponentConfig {
+    /// The `encoder:` block `<kind>: <body>` of the sink `out`, as the
+    /// pipeline hands it to the code that claims it, at
+    /// `sinks.out.encoder.<kind>`. `body` is flow YAML, such as `{}`.
+    pub(crate) fn claimed_encoder(kind: &str, body: &str) -> ComponentConfig {
         let yaml = format!(
             "pipeline: {{ name: {}, threads: 1 }}\n\
              admin: {{ listen: none }}\n\
              metrics: {{ exporter: none }}\n\
              source: {{ memory: {{}} }}\n\
-             sinks:\n  out:\n    capture: {{}}\n    encoder: {{ {kind}: {{}} }}\n",
+             sinks:\n  out:\n    capture: {{}}\n    encoder: {{ {kind}: {body} }}\n",
             spate_test::unique_name("json-encoder-section")
         );
         let pipeline = Pipeline::from_config(PipelineConfig::from_str(&yaml).unwrap()).unwrap();
@@ -348,7 +423,7 @@ pub(crate) mod tests {
                                name it `json:`";
         for (section, path) in [
             (spate_test::component_config("csv", "{}"), "csv"),
-            (claimed_encoder("csv"), "sinks.out.encoder.csv"),
+            (claimed_encoder("csv", "{}"), "sinks.out.encoder.csv"),
         ] {
             let want = format!("{path}: {REFUSAL}");
             let err = JsonFormatConfig::from_component_config(&section).unwrap_err();
@@ -426,5 +501,74 @@ pub(crate) mod tests {
             "json.framing: unknown field `framing`, expected `on_error` or \
              `reject_duplicate_keys`"
         );
+    }
+
+    /// The `deserializer:` section `json: <body>`, at `deserializer.json`.
+    fn deserializer_section(body: &str) -> ComponentConfig {
+        let yaml = format!(
+            "pipeline: {{ name: json-read-only }}\nsource: {{ memory: {{}} }}\n\
+             deserializer: {{ json: {body} }}\nsink: {{ capture: {{}} }}\n"
+        );
+        PipelineConfig::from_str(&yaml)
+            .unwrap()
+            .deserializer
+            .expect("the pipeline declares a deserializer")
+    }
+
+    /// The hubs `body` builds, each with the path its refusals start at: an
+    /// `encoder:` block, a `deserializer:` section, and the same config built
+    /// in code.
+    fn hubs(body: &str) -> Vec<(JsonFormat, &'static str)> {
+        let in_code = JsonFormatConfig::from_component_config(&component(body)).unwrap();
+        vec![
+            (
+                JsonFormat::from_component_config(&claimed_encoder("json", body)).unwrap(),
+                "sinks.out.encoder.json",
+            ),
+            (
+                JsonFormat::from_component_config(&deserializer_section(body)).unwrap(),
+                "deserializer.json",
+            ),
+            (JsonFormat::new(in_code).unwrap(), "json"),
+        ]
+    }
+
+    fn encoder_refusal(json: &JsonFormat) -> String {
+        json.encoder::<Owned<u8>>().unwrap_err().to_string()
+    }
+
+    const READ_ONLY: &str =
+        "only reading uses this key; leave it at its default to build an encoder";
+
+    /// A key only reading uses is refused at its own path, wherever the hub's
+    /// config came from.
+    #[test]
+    fn encoder_refuses_a_read_only_key_set_away_from_its_default() {
+        for (body, key) in [
+            ("{ on_error: fail }", "on_error"),
+            ("{ reject_duplicate_keys: true }", "reject_duplicate_keys"),
+        ] {
+            for (json, path) in hubs(body) {
+                assert_eq!(encoder_refusal(&json), format!("{path}.{key}: {READ_ONLY}"));
+            }
+        }
+    }
+
+    #[test]
+    fn with_both_read_only_keys_set_the_encoder_names_on_error() {
+        let json = format("{ on_error: fail, reject_duplicate_keys: true }");
+        assert_eq!(
+            encoder_refusal(&json),
+            format!("json.on_error: {READ_ONLY}")
+        );
+    }
+
+    /// A key written out at its default is accepted, since it cannot be told
+    /// from one left out.
+    #[test]
+    fn encoder_accepts_the_read_only_keys_at_their_defaults() {
+        for (json, path) in hubs("{ on_error: skip, reject_duplicate_keys: false }") {
+            assert!(json.encoder::<Owned<u8>>().is_ok(), "{path}");
+        }
     }
 }

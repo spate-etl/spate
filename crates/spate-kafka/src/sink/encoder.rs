@@ -6,18 +6,16 @@
 //! accumulator, and [`KafkaEncoder`] adapts any `MessageEncoder` to the
 //! framework's [`ChunkEncoder`] contract, enforcing the `max_message_bytes`
 //! guard and writing the connector's internal frame format. Ship-with
-//! implementations: [`KafkaFormatEncoder`] (any [`PayloadEncoder`], such as
-//! [`BytesPassthrough`](spate_core::deser::BytesPassthrough)) and
-//! [`KafkaJsonEncoder`] (serde_json, or simd-json for an encoder built with
-//! `with_simd_json` under the `simd-json` feature).
+//! implementation: [`KafkaFormatEncoder`], over any [`PayloadEncoder`], such as
+//! [`BytesPassthrough`](spate_core::deser::BytesPassthrough) or the JSON
+//! encoder `spate_json::JsonFormat::encoder` hands out.
 
 use crate::sink::frame;
 use bytes::BytesMut;
-use serde::Serialize;
 use spate_core::deser::RecFamily;
 use spate_core::error::SinkError;
 use spate_core::record::Record;
-use spate_core::sink::{ChunkEncoder, PayloadEncoder, PayloadWriter};
+use spate_core::sink::{ChunkEncoder, PayloadEncoder};
 use std::fmt;
 use std::marker::PhantomData;
 
@@ -93,7 +91,7 @@ impl KafkaMessage {
 
     /// Write the payload in place, as a [`PayloadEncoder`] does. Code that
     /// needs `io::Write`, such as `serde_json::to_writer`, wraps it in a
-    /// [`PayloadWriter`]. Clears any tombstone mark; whatever is in the buffer
+    /// [`PayloadWriter`](spate_core::sink::PayloadWriter). Clears any tombstone mark; whatever is in the buffer
     /// when the encoder returns is the payload.
     pub fn payload_mut(&mut self) -> &mut BytesMut {
         self.tombstone = false;
@@ -186,8 +184,8 @@ pub trait MessageEncoder<F: RecFamily>: Send + Clone + 'static {
 /// passing this guard but exceeding the broker's limit fails the whole
 /// batch fatally at the writer instead.
 ///
-/// Construct via [`KafkaSink`](crate::KafkaSink)'s `encoder`, `encoder_json`
-/// and `encoder_with` (which bake the configured limit in) or directly with
+/// Construct via [`KafkaSink`](crate::KafkaSink)'s `encoder` and
+/// `encoder_with` (which bake the configured limit in) or directly with
 /// [`new`](Self::new), setting another limit with
 /// [`with_max_message_bytes`](Self::with_max_message_bytes).
 ///
@@ -269,9 +267,8 @@ impl<F: RecFamily, M: MessageEncoder<F>> ChunkEncoder<F> for KafkaEncoder<F, M> 
 /// `fn` item, so it is `Copy` and needs no allocation.
 pub type BytesKeyFn = for<'r> fn(&'r [u8]) -> Option<&'r [u8]>;
 
-/// Key extractor over a record, for [`KafkaFormatEncoder::with_key_fn`] and
-/// [`KafkaJsonEncoder::with_key_fn`]: derives an optional message key from the
-/// record payload. A plain `fn` item, because borrowing families hit the same
+/// Key extractor over a record, for [`KafkaFormatEncoder::with_key_fn`]:
+/// derives an optional message key from the record payload. A plain `fn` item, because borrowing families hit the same
 /// closure-inference limit as `map_rec` (ADR-0004) and `fn` items are naturally
 /// higher-ranked.
 pub type KeyFn<F> = for<'r, 'buf> fn(&'r <F as RecFamily>::Rec<'buf>) -> Option<&'r [u8]>;
@@ -428,140 +425,14 @@ where
     }
 }
 
-/// JSON encoder: serializes each record's payload with `serde_json` as the
-/// message payload. Works for any family whose records implement
-/// [`Serialize`] at every lifetime (owned structs via
-/// [`Owned`](spate_core::deser::Owned), or borrowed zero-copy families).
-/// Keyless by default; [`with_key_fn`](Self::with_key_fn) derives a key from
-/// the record.
-#[derive(Debug)]
-pub struct KafkaJsonEncoder<F: RecFamily> {
-    key: Key<F>,
-    backend: Backend,
-    _family: PhantomData<fn(F)>,
-}
-
-/// The serializer a [`KafkaJsonEncoder`] writes payloads with.
-#[derive(Debug, Clone, Copy)]
-enum Backend {
-    SerdeJson,
-    #[cfg(feature = "simd-json")]
-    SimdJson,
-}
-
-impl<F: RecFamily> KafkaJsonEncoder<F> {
-    /// Keyless JSON encoding.
-    #[must_use]
-    pub fn new() -> Self {
-        KafkaJsonEncoder {
-            key: Key::None,
-            backend: Backend::SerdeJson,
-            _family: PhantomData,
-        }
-    }
-
-    /// Derive each message's key from the record with `key_fn`. The
-    /// serializer stays as set.
-    ///
-    /// ```
-    /// use serde::Serialize;
-    /// use spate_core::deser::Owned;
-    /// use spate_kafka::{KafkaJsonEncoder, KeyFn};
-    ///
-    /// #[derive(Serialize)]
-    /// struct Order {
-    ///     id: String,
-    /// }
-    ///
-    /// fn order_id(order: &Order) -> Option<&[u8]> {
-    ///     Some(order.id.as_bytes())
-    /// }
-    ///
-    /// let key: KeyFn<Owned<Order>> = order_id;
-    /// let encoder = KafkaJsonEncoder::<Owned<Order>>::new().with_key_fn(key);
-    /// ```
-    #[must_use]
-    pub fn with_key_fn(mut self, key_fn: KeyFn<F>) -> Self {
-        self.key = Key::Record(key_fn);
-        self
-    }
-
-    /// Serialize with `simd-json`, whose string escaping scans 16 or 32
-    /// bytes per step (NEON on aarch64, AVX2 or SSE2 chosen at run time on
-    /// x86_64). It pays on records carrying long text and costs more than
-    /// `serde_json` on records of short strings and numbers.
-    ///
-    /// The output is valid JSON and decodes to the same Rust value, with
-    /// these differences from `serde_json`:
-    ///
-    /// - An `f32` is written as the `f64` it widens to, so `0.1_f32` becomes
-    ///   `0.10000000149011612`. An exponent carries no `+`: `1e300`.
-    /// - A map key that is a `bool`, an `f32`, an `f64` or a `Some` fails
-    ///   the record.
-    /// - `serde_json::value::RawValue`, and `serde_json::Number` when
-    ///   `serde_json`'s `arbitrary_precision` feature is on anywhere in the
-    ///   build, are written as an object holding a private marker key, with
-    ///   no error. A record type that holds either stays on the default.
-    ///
-    /// A serialization error carries `simd-json`'s message.
-    #[cfg(feature = "simd-json")]
-    #[must_use]
-    pub fn with_simd_json(mut self) -> Self {
-        self.backend = Backend::SimdJson;
-        self
-    }
-}
-
-impl<F: RecFamily> Default for KafkaJsonEncoder<F> {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl<F: RecFamily> Clone for KafkaJsonEncoder<F> {
-    fn clone(&self) -> Self {
-        KafkaJsonEncoder {
-            key: self.key,
-            backend: self.backend,
-            _family: PhantomData,
-        }
-    }
-}
-
-impl<F> MessageEncoder<F> for KafkaJsonEncoder<F>
-where
-    F: RecFamily,
-    for<'b> F::Rec<'b>: Serialize,
-{
-    fn encode<'buf>(
-        &mut self,
-        rec: &Record<F::Rec<'buf>>,
-        msg: &mut KafkaMessage,
-    ) -> Result<(), SinkError> {
-        self.key.set(&rec.payload, msg);
-        let payload = PayloadWriter::new(msg.payload_mut());
-        let encoded = match self.backend {
-            Backend::SerdeJson => {
-                serde_json::to_writer(payload, &rec.payload).map_err(|e| e.to_string())
-            }
-            #[cfg(feature = "simd-json")]
-            Backend::SimdJson => {
-                simd_json::serde::to_writer(payload, &rec.payload).map_err(|e| e.to_string())
-            }
-        };
-        encoded.map_err(|e| SinkError::record_level(format!("JSON encoding failed: {e}")))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::sink::frame::FrameParser;
-    use proptest::prelude::*;
     use spate_core::deser::{BytesPassthrough, Owned};
     use spate_core::error::ErrorClass;
+    use spate_json::{JsonEncoder, JsonFormat};
     use spate_test::record;
-    use std::collections::BTreeMap;
 
     fn single_message(buf: &[u8]) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
         let messages: Vec<_> = FrameParser::new(buf).map(|m| m.unwrap()).collect();
@@ -633,34 +504,12 @@ mod tests {
     }
 
     /// Writes each record as JSON, for any family that serializes.
-    struct Json<F>(PhantomData<fn(F)>);
-    impl<F> Json<F> {
-        fn new() -> Self {
-            Json(PhantomData)
-        }
-    }
-    impl<F> Clone for Json<F> {
-        fn clone(&self) -> Self {
-            Json::new()
-        }
-    }
-    impl<F> fmt::Debug for Json<F> {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("Json")
-        }
-    }
-    impl<F: RecFamily> PayloadEncoder<F> for Json<F>
+    fn json<F>() -> JsonEncoder<F>
     where
-        for<'b> F::Rec<'b>: Serialize,
+        F: RecFamily,
+        for<'b> F::Rec<'b>: serde::Serialize,
     {
-        fn encode<'buf>(
-            &mut self,
-            rec: &Record<F::Rec<'buf>>,
-            out: &mut BytesMut,
-        ) -> Result<(), SinkError> {
-            serde_json::to_writer(PayloadWriter::new(out), &rec.payload)
-                .map_err(|e| SinkError::record_level(e.to_string()))
-        }
+        JsonFormat::default().encoder().unwrap()
     }
 
     #[derive(serde::Serialize)]
@@ -676,7 +525,7 @@ mod tests {
     #[test]
     fn with_key_fn_keys_from_the_record() {
         let (key, payload) = framed(
-            KafkaFormatEncoder::new(Json::<Owned<Order>>::new()).with_key_fn(order_id),
+            KafkaFormatEncoder::new(json::<Owned<Order>>()).with_key_fn(order_id),
             &record(Order { id: "o-1".into() }),
         );
         assert_eq!(key, Some(b"o-1".to_vec()));
@@ -755,7 +604,7 @@ mod tests {
             format!("{keyed:?}"),
             "KafkaFormatEncoder { inner: BytesPassthrough, key: Bytes }"
         );
-        let keyed = KafkaFormatEncoder::new(Json::<Owned<Order>>::new()).with_key_fn(order_id);
+        let keyed = KafkaFormatEncoder::new(json::<Owned<Order>>()).with_key_fn(order_id);
         assert!(format!("{keyed:?}").ends_with("key: Record }"), "{keyed:?}");
         let keyless = KafkaFormatEncoder::new(BytesPassthrough);
         assert!(
@@ -803,334 +652,6 @@ mod tests {
             ),
             "{shown}"
         );
-    }
-
-    #[test]
-    fn json_encoder_serializes_and_extracts_key() {
-        #[derive(serde::Serialize)]
-        struct Event {
-            user: String,
-            n: u32,
-        }
-        fn key_of(event: &Event) -> Option<&[u8]> {
-            Some(event.user.as_bytes())
-        }
-        let mut enc =
-            KafkaEncoder::new(KafkaJsonEncoder::<Owned<Event>>::new().with_key_fn(key_of));
-        let mut buf = BytesMut::new();
-        enc.encode(
-            &record(Event {
-                user: "ada".into(),
-                n: 7,
-            }),
-            &mut buf,
-        )
-        .unwrap();
-        let (key, payload) = single_message(&buf);
-        assert_eq!(key, Some(b"ada".to_vec()));
-        assert_eq!(payload, Some(br#"{"user":"ada","n":7}"#.to_vec()));
-    }
-
-    /// A payload that fails to serialize is a record-level error.
-    #[test]
-    fn a_json_encoding_failure_is_record_level() {
-        struct Refused;
-        impl serde::Serialize for Refused {
-            fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
-                Err(serde::ser::Error::custom("refused"))
-            }
-        }
-        let mut enc = KafkaEncoder::new(KafkaJsonEncoder::<Owned<Refused>>::new());
-        let err = enc
-            .encode(&record(Refused), &mut BytesMut::new())
-            .unwrap_err();
-        assert_eq!(err.class(), ErrorClass::RecordLevel, "{err}");
-        assert!(err.reason().starts_with("JSON encoding failed: "), "{err}");
-    }
-
-    /// The payload `inner` writes for `value`, framed and parsed back.
-    fn json_payload<T: Serialize + Send + 'static>(
-        inner: KafkaJsonEncoder<Owned<T>>,
-        value: T,
-    ) -> Result<Vec<u8>, SinkError> {
-        let mut buf = BytesMut::new();
-        KafkaEncoder::new(inner).encode(&record(value), &mut buf)?;
-        Ok(single_message(&buf).1.expect("a JSON record has a payload"))
-    }
-
-    /// Both encoders' payloads, serde_json first.
-    fn both_payloads<T: Serialize + Send + Clone + 'static>(
-        value: &T,
-    ) -> (Result<Vec<u8>, SinkError>, Result<Vec<u8>, SinkError>) {
-        (
-            json_payload(KafkaJsonEncoder::new(), value.clone()),
-            json_payload(KafkaJsonEncoder::new().with_simd_json(), value.clone()),
-        )
-    }
-
-    /// A string drawn from any `char`, weighted toward the characters JSON
-    /// escapes and the multi-byte ones beside them, and long enough to cross
-    /// the 16- and 32-byte steps of the SIMD scan.
-    fn escapable_string() -> impl Strategy<Value = String> {
-        let special = proptest::sample::select(vec![
-            '"', '\\', '\n', '\r', '\t', '\u{0}', '\u{1f}', '\u{7f}', '\u{2028}', 'é', '😀',
-        ]);
-        proptest::collection::vec(prop_oneof![any::<char>(), special], 0..200)
-            .prop_map(String::from_iter)
-    }
-
-    #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-    enum Kind {
-        Unit,
-        New(u8),
-        Pair(i8, i8),
-        Named { x: String },
-    }
-
-    #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-    struct Mixed {
-        i: i64,
-        u: u64,
-        wide: i128,
-        uwide: u128,
-        f: f64,
-        g: f32,
-        ok: bool,
-        maybe: Option<u32>,
-        list: Vec<i16>,
-        by_name: BTreeMap<String, f64>,
-        by_id: BTreeMap<i64, String>,
-        kind: Kind,
-    }
-
-    fn finite_f64() -> impl Strategy<Value = f64> {
-        use proptest::num::f64::{NEGATIVE, NORMAL, POSITIVE, SUBNORMAL, ZERO};
-        POSITIVE | NEGATIVE | NORMAL | SUBNORMAL | ZERO
-    }
-
-    fn finite_f32() -> impl Strategy<Value = f32> {
-        use proptest::num::f32::{NEGATIVE, NORMAL, POSITIVE, SUBNORMAL, ZERO};
-        POSITIVE | NEGATIVE | NORMAL | SUBNORMAL | ZERO
-    }
-
-    fn mixed() -> impl Strategy<Value = Mixed> {
-        let kind = prop_oneof![
-            Just(Kind::Unit),
-            any::<u8>().prop_map(Kind::New),
-            any::<(i8, i8)>().prop_map(|(a, b)| Kind::Pair(a, b)),
-            escapable_string().prop_map(|x| Kind::Named { x }),
-        ];
-        let numbers = (
-            any::<i64>(),
-            any::<u64>(),
-            any::<i128>(),
-            any::<u128>(),
-            finite_f64(),
-            finite_f32(),
-        );
-        let rest = (
-            any::<bool>(),
-            any::<Option<u32>>(),
-            proptest::collection::vec(any::<i16>(), 0..8),
-            proptest::collection::btree_map(escapable_string(), finite_f64(), 0..4),
-            proptest::collection::btree_map(any::<i64>(), escapable_string(), 0..4),
-            kind,
-        );
-        (numbers, rest).prop_map(
-            |((i, u, wide, uwide, f, g), (ok, maybe, list, by_name, by_id, kind))| Mixed {
-                i,
-                u,
-                wide,
-                uwide,
-                f,
-                g,
-                ok,
-                maybe,
-                list,
-                by_name,
-                by_id,
-                kind,
-            },
-        )
-    }
-
-    proptest! {
-        /// simd-json escapes every string byte for byte as serde_json does.
-        #[test]
-        fn simd_json_strings_match_serde_json_bytes(
-            body in escapable_string(),
-            lines in proptest::collection::vec(escapable_string(), 0..4),
-            fields in proptest::collection::btree_map(escapable_string(), escapable_string(), 0..4),
-        ) {
-            let (serde, simd) = both_payloads(&(body, lines, fields));
-            prop_assert_eq!(simd.unwrap(), serde.unwrap());
-        }
-
-        /// simd-json's payload decodes to the same record as serde_json's.
-        #[test]
-        fn simd_json_payload_decodes_to_the_same_record(value in mixed()) {
-            let (serde, simd) = both_payloads(&value);
-            let serde: Mixed = serde_json::from_slice(&serde.unwrap()).unwrap();
-            let simd: Mixed = serde_json::from_slice(&simd.unwrap()).unwrap();
-            prop_assert_eq!(simd, serde);
-        }
-    }
-
-    /// simd-json widens an `f32` to `f64` and writes an exponent with no
-    /// `+`; both encoders write a non-finite float as `null`.
-    #[test]
-    fn simd_json_writes_floats_in_its_own_form() {
-        let (serde, simd) = both_payloads(&(1e300_f64, 0.1_f32, f64::NAN));
-        assert_eq!(serde.unwrap(), b"[1e+300,0.1,null]");
-        assert_eq!(simd.unwrap(), b"[1e300,0.10000000149011612,null]");
-    }
-
-    /// A sequence whose length is unknown until it ends is closed under both
-    /// encoders when no element is written.
-    #[test]
-    fn simd_json_closes_an_empty_sequence_of_unknown_length() {
-        #[derive(Clone)]
-        struct Above(Vec<u8>);
-        impl serde::Serialize for Above {
-            fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-                s.collect_seq(self.0.iter().filter(|&&n| n > 10))
-            }
-        }
-        let (serde, simd) = both_payloads(&Above(vec![1, 2]));
-        assert_eq!(serde.unwrap(), b"[]");
-        assert_eq!(simd.unwrap(), b"[]");
-    }
-
-    /// simd-json fails a record whose map has a `bool`, float or `Some` key,
-    /// each of which serde_json writes as a string.
-    #[test]
-    fn simd_json_fails_bool_float_and_some_map_keys() {
-        #[derive(Clone)]
-        struct FloatKeyed;
-        impl serde::Serialize for FloatKeyed {
-            fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-                s.collect_map([(1.5_f64, 1_u8)])
-            }
-        }
-        let cases = [
-            both_payloads(&BTreeMap::from([(true, 1_u8)])),
-            both_payloads(&FloatKeyed),
-            both_payloads(&BTreeMap::from([(Some("a"), 1_u8)])),
-        ];
-        let written = [&br#"{"true":1}"#[..], br#"{"1.5":1}"#, br#"{"a":1}"#];
-        for ((serde, simd), want) in cases.into_iter().zip(written) {
-            assert_eq!(serde.unwrap(), want);
-            let err = simd.unwrap_err();
-            assert_eq!(err.class(), ErrorClass::RecordLevel, "{err}");
-            assert!(err.reason().starts_with("JSON encoding failed: "), "{err}");
-        }
-    }
-
-    /// A `Serialize` error under simd-json is record-level and keeps the
-    /// value's own message.
-    #[test]
-    fn simd_json_failure_is_record_level() {
-        #[derive(Clone)]
-        struct Refused;
-        impl serde::Serialize for Refused {
-            fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
-                Err(serde::ser::Error::custom("refused"))
-            }
-        }
-        let err = both_payloads(&Refused).1.unwrap_err();
-        assert_eq!(err.class(), ErrorClass::RecordLevel, "{err}");
-        assert!(err.reason().starts_with("JSON encoding failed: "), "{err}");
-        assert!(err.reason().contains("refused"), "{err}");
-    }
-
-    /// simd-json writes a `RawValue` as an object holding serde_json's
-    /// private marker key, and reports no error.
-    #[test]
-    fn simd_json_writes_a_raw_value_as_a_marker_object() {
-        let raw = serde_json::value::RawValue::from_string(r#"{"x": 1}"#.into()).unwrap();
-        let (serde, simd) = both_payloads(&raw);
-        assert_eq!(serde.unwrap(), br#"{"x": 1}"#);
-        assert_eq!(
-            simd.unwrap(),
-            br#"{"$serde_json::private::RawValue":"{\"x\": 1}"}"#
-        );
-    }
-
-    /// A clone, as the `split` terminal makes per branch, keeps the key
-    /// function and the serializer.
-    #[test]
-    fn a_cloned_encoder_keeps_its_key_and_serializer() {
-        #[derive(serde::Serialize)]
-        struct Reading {
-            user: String,
-            value: f64,
-        }
-        fn key_of(reading: &Reading) -> Option<&[u8]> {
-            Some(reading.user.as_bytes())
-        }
-        let original = KafkaJsonEncoder::<Owned<Reading>>::new()
-            .with_key_fn(key_of)
-            .with_simd_json();
-        let mut enc = KafkaEncoder::new(original.clone());
-        let mut buf = BytesMut::new();
-        let reading = Reading {
-            user: "ada".into(),
-            value: 1e300,
-        };
-        enc.encode(&record(reading), &mut buf).unwrap();
-        let (key, payload) = single_message(&buf);
-        assert_eq!(key, Some(b"ada".to_vec()));
-        assert_eq!(payload, Some(br#"{"user":"ada","value":1e300}"#.to_vec()));
-    }
-
-    #[test]
-    fn simd_json_keeps_the_record_key() {
-        #[derive(serde::Serialize)]
-        struct Event {
-            user: String,
-        }
-        fn key_of(event: &Event) -> Option<&[u8]> {
-            Some(event.user.as_bytes())
-        }
-        let mut enc = KafkaEncoder::new(
-            KafkaJsonEncoder::<Owned<Event>>::new()
-                .with_key_fn(key_of)
-                .with_simd_json(),
-        );
-        let mut buf = BytesMut::new();
-        enc.encode(&record(Event { user: "ada".into() }), &mut buf)
-            .unwrap();
-        let (key, payload) = single_message(&buf);
-        assert_eq!(key, Some(b"ada".to_vec()));
-        assert_eq!(payload, Some(br#"{"user":"ada"}"#.to_vec()));
-    }
-
-    /// A key function set after `with_simd_json` leaves the serializer as
-    /// set; `1e300` is written without the `+` serde_json gives it.
-    #[test]
-    fn a_key_fn_set_after_simd_json_keeps_simd_json() {
-        #[derive(serde::Serialize)]
-        struct Reading {
-            user: String,
-            value: f64,
-        }
-        fn key_of(reading: &Reading) -> Option<&[u8]> {
-            Some(reading.user.as_bytes())
-        }
-        let mut enc = KafkaEncoder::new(
-            KafkaJsonEncoder::<Owned<Reading>>::new()
-                .with_simd_json()
-                .with_key_fn(key_of),
-        );
-        let mut buf = BytesMut::new();
-        let reading = Reading {
-            user: "ada".into(),
-            value: 1e300,
-        };
-        enc.encode(&record(reading), &mut buf).unwrap();
-        let (key, payload) = single_message(&buf);
-        assert_eq!(key, Some(b"ada".to_vec()));
-        assert_eq!(payload, Some(br#"{"user":"ada","value":1e300}"#.to_vec()));
     }
 
     #[test]
@@ -1224,7 +745,7 @@ mod tests {
         // The split terminal boxes branch encoders as
         // `dyn ChunkEncoder<F> + Clone + 'static`; assert the concrete
         // adapter satisfies both halves.
-        let enc = KafkaEncoder::new(KafkaJsonEncoder::<Owned<Vec<u8>>>::new());
+        let enc = KafkaEncoder::new(KafkaFormatEncoder::new(json::<Owned<Vec<u8>>>()));
         let cloned = enc.clone();
         let _boxed: Box<dyn ChunkEncoder<Owned<Vec<u8>>>> = Box::new(cloned);
         let enc = KafkaEncoder::new(KafkaFormatEncoder::new(BytesPassthrough));

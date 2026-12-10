@@ -218,7 +218,6 @@ datagen-apache-avro = ["datagen", "spate-datagen/apache-avro"]
 # `spate-test-support/kafka-tls` reaches test builds only: packaging drops a
 # dev-dependency's feature.
 kafka-tls = ["kafka", "spate-kafka/tls", "spate-test-support/kafka-tls"]
-kafka-json-simd = ["kafka", "spate-kafka/simd-json"]
 clickhouse-uuid = ["clickhouse", "spate-clickhouse/uuid"]
 clickhouse-chrono = ["clickhouse", "spate-clickhouse/chrono"]
 clickhouse-time = ["clickhouse", "spate-clickhouse/time"]

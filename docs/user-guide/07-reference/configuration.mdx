@@ -203,6 +203,7 @@ sinks:
 | In code | `PipelineConfig::with_encoder("archive", section)` sets the block, with the same paths as the file, and replaces a block the file set. A sink name the config does not declare fails at load, with the declared names. |
 | Body | Exactly one key naming the format. A bare `encoder:` declares none. A `store` on the block and a `chunk` key inside its body are rejected at load. |
 | Paths | Errors inside the body start at `sinks.<name>.encoder.<format>`, or `sink.encoder.<format>` for the single sink. |
+| Keys only reading uses | A format has one config for reading and writing. Building an encoder refuses a key only its deserializers use when the key is set away from its default, with an error at `<path>.<key>`. A key written at its default is accepted. The [JSON format](../04-connectors/formats/json/README.mdx#writing-json) refuses `on_error` and `reject_duplicate_keys`, and the [CSV and TSV format](../04-connectors/formats/csv/README.mdx#keys-only-reading-uses) lists its own. |
 
 ## Sink pool (`batch` / `inflight` / `retry` / `breaker`) {#sink-pool}
 

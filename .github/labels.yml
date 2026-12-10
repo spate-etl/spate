@@ -54,7 +54,7 @@
 
 - name: "crate: spate-json"
   color: "0052cc"
-  description: "The JSON deserializer"
+  description: "The JSON format"
 
 - name: "crate: spate-avro"
   color: "0052cc"

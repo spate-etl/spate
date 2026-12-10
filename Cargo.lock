@@ -4458,7 +4458,6 @@ dependencies = [
  "rdkafka",
  "serde",
  "serde_json",
- "simd-json",
  "spate-bench",
  "spate-core",
  "spate-json",

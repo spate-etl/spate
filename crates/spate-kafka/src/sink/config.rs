@@ -36,7 +36,7 @@ use crate::client::{
 };
 use crate::sink::context::{SinkContext, SinkHooks};
 use crate::sink::encoder::{
-    DEFAULT_MAX_MESSAGE_BYTES, KafkaEncoder, KafkaFormatEncoder, KafkaJsonEncoder, MessageEncoder,
+    DEFAULT_MAX_MESSAGE_BYTES, KafkaEncoder, KafkaFormatEncoder, MessageEncoder,
 };
 use crate::sink::writer::{DELIVERY_GRACE, KafkaEndpoint, KafkaWriter};
 use bytesize::ByteSize;
@@ -468,9 +468,8 @@ impl KafkaSinkConfig {
 /// Everything the framework needs to run this sink. Build with
 /// [`from_component_config`](Self::from_component_config) or
 /// [`new`](Self::new); terminate a chain with the encoder from
-/// [`encoder`](Self::encoder), [`encoder_json`](Self::encoder_json) or
-/// [`encoder_with`](Self::encoder_with), each of which bakes the configured
-/// message-size guard in.
+/// [`encoder`](Self::encoder) or [`encoder_with`](Self::encoder_with), each of
+/// which bakes the configured message-size guard in.
 #[derive(Debug)]
 pub struct KafkaSink {
     /// The `ShardWriter` implementation.
@@ -490,7 +489,8 @@ impl KafkaSink {
     /// A keyless encoder whose message payloads `payload` writes, in any
     /// format, with this sink's `max_message_bytes` guard baked in.
     /// [`BytesPassthrough`](spate_core::deser::BytesPassthrough) passes
-    /// owned byte records through. For a key, pass a [`KafkaFormatEncoder`]
+    /// owned byte records through, and `spate_json::JsonFormat::encoder`
+    /// writes each record as JSON. For a key, pass a [`KafkaFormatEncoder`]
     /// with a key function to [`encoder_with`](Self::encoder_with).
     #[must_use]
     pub fn encoder<F, P>(&self, payload: P) -> KafkaEncoder<F, KafkaFormatEncoder<F, P>>
@@ -499,17 +499,6 @@ impl KafkaSink {
         P: PayloadEncoder<F> + Clone + 'static,
     {
         self.encoder_with(KafkaFormatEncoder::new(payload))
-    }
-
-    /// A JSON encoder for any family whose records implement `Serialize`,
-    /// with this sink's `max_message_bytes` guard baked in.
-    #[must_use]
-    pub fn encoder_json<F>(&self) -> KafkaEncoder<F, KafkaJsonEncoder<F>>
-    where
-        F: RecFamily,
-        for<'b> F::Rec<'b>: serde::Serialize,
-    {
-        self.encoder_with(KafkaJsonEncoder::new())
     }
 
     /// Wrap any [`MessageEncoder`] with this sink's `max_message_bytes` guard:
@@ -1766,5 +1755,33 @@ mod store_tests {
             .encode(&spate_test::record(vec![0_u8; 1001]), &mut buf)
             .unwrap_err();
         assert_eq!(err.class(), ErrorClass::RecordLevel, "{err}");
+    }
+
+    /// A JSON encoder from its format takes the record family from the chain
+    /// the sink's encoder terminates, with no type named at the call.
+    #[test]
+    fn the_sink_writes_json_from_the_format_encoder() {
+        use crate::sink::frame::FrameParser;
+        use spate_core::deser::Owned;
+        use spate_core::sink::ChunkEncoder;
+
+        #[derive(serde::Serialize)]
+        struct Order {
+            id: String,
+        }
+
+        /// Stands in for a chain whose records are `Order`s.
+        fn terminate<E: ChunkEncoder<Owned<Order>>>(mut enc: E) -> Vec<u8> {
+            let mut buf = bytes::BytesMut::new();
+            enc.encode(&spate_test::record(Order { id: "o-1".into() }), &mut buf)
+                .expect("the record is framed");
+            let message = FrameParser::new(&buf).next().unwrap().unwrap();
+            message.payload.unwrap().to_vec()
+        }
+
+        let sink = load("{ brokers: b:9092 }", "{ topic: t }").expect("loads");
+        let json = spate_json::JsonFormat::default();
+        let payload = terminate(sink.encoder(json.encoder().unwrap()));
+        assert_eq!(payload, br#"{"id":"o-1"}"#);
     }
 }

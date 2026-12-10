@@ -134,7 +134,7 @@ The program picks the role and hands it a section, and nothing else compares the
 ### Give a format a config and a hub
 
 Name a format's config `<Format>FormatConfig` and the type built from it `<Format>Format`, such as `CsvFormatConfig` and `CsvFormat`.
-The format type is a hub: it hands out each part that reads its section, from a method named for the part, such as `serde_deserializer::<T>()`, `row_deserializer()` or `framer(max_record_bytes)`.
+The format type is a hub: it hands out each part that reads its section, from a method named for the part, such as `serde_deserializer::<T>()`, `row_deserializer()`, `framer(max_record_bytes)` or `encoder::<F>()`.
 Build it through `new` and `from_component_config`, as a role is built.
 Beside them, a hub whose default config passes `validate` implements `Default`.
 
@@ -145,17 +145,17 @@ Start the errors of a config built in code, from `new`, `validate` or `Default`,
 When one deserializer type serves several section keys, as `CsvSerdeDeserializer` serves `csv:` and `tsv:`, give each key its own config and hub, and let the hubs share one inner type.
 
 A format that writes hands out its `PayloadEncoder` from `encoder::<F>()`, which returns `Result<_, ConfigError>`.
-It refuses each key only reading uses when the key is set away from its default, through `SectionPath::read_only` at the section's path.
+It refuses each key only reading uses when the key is set away from its default, through `SectionPath::read_only` at the section's path, or the unplaced one for a format built in code.
 A key at its default is accepted, since serde cannot tell it from an absent key.
+A reading setting made in code, such as framing, does not change what the encoder writes.
 
 **Why:** a pipeline declares a format's options once, and every part it uses reads them, so a framer and a deserializer cannot disagree on a delimiter.
+An encoder that accepted a reading key would take a setting it cannot honour without telling the user.
 A format section can sit under `deserializer:` or under a sink's `encoder:`, so the section's own path tells the user which one is wrong.
 A config built in code sits in no section, so its errors name the format alone.
 One config type holds every key of a format, so a key only reading uses deserializes under `encoder:` too, and `encoder()` is where it is refused.
 
 **Follow:** [`crates/spate-csv/src/config.rs`](repo:crates/spate-csv/src/config.rs).
-
-**Departs:** `JsonFormat`, which hands out no encoder ([#2646](https://github.com/spate-etl/spate/issues/2646)).
 
 **Checked by:** review.
 
@@ -171,8 +171,6 @@ A type per format and sink pair grows with each new format and each new sink.
 The key and headers stay with the sink, which knows its protocol's form for them.
 
 **Follow:** [`crates/spate-kafka/src/sink/encoder.rs`](repo:crates/spate-kafka/src/sink/encoder.rs).
-
-**Departs:** `KafkaJsonEncoder` and `KafkaSink::encoder_json`, which write JSON through a Kafka type of their own ([#2646](https://github.com/spate-etl/spate/issues/2646)).
 
 **Checked by:** review.
 
@@ -479,13 +477,13 @@ Name any other feature in kebab-case.
 The `spate` crate exposes a connector's feature as `<connector>-<name>`, such as `clickhouse-rust-decimal`.
 
 A feature makes an optional backend available.
-When the backend is faster for some data and slower for other data, each component chooses it, as the Kafka encoder does with `with_simd_json()`.
+When the backend is faster for some data and slower for other data, each component chooses it, as the JSON format does with `with_simd_json()`.
 
 **Why:** a user turning on a dependency already knows its name, and a choice that depends on the data sits where the data is known.
 
 **Follow:** [`crates/spate-clickhouse/Cargo.toml`](repo:crates/spate-clickhouse/Cargo.toml).
 
-**Departs:** the `spate` crate's `json-simd` and `kafka-json-simd`, which expose each crate's `simd-json` feature under the names they shipped with ([#2321](https://github.com/spate-etl/spate/issues/2321#issuecomment-7063720478)).
+**Departs:** the `spate` crate's `json-simd`, which exposes spate-json's `simd-json` feature under the name it shipped with ([#2321](https://github.com/spate-etl/spate/issues/2321#issuecomment-7063720478)).
 
 **Checked by:** review.
 

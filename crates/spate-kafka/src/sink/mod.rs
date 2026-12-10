@@ -13,8 +13,7 @@ pub(crate) use config::Producer as SinkRole;
 pub use config::{KafkaCompression, KafkaSink, KafkaSinkConfig};
 pub(crate) use context::{SinkContext, SinkHooks};
 pub use encoder::{
-    BytesKeyFn, KafkaEncoder, KafkaFormatEncoder, KafkaJsonEncoder, KafkaMessage, KeyFn,
-    MessageEncoder,
+    BytesKeyFn, KafkaEncoder, KafkaFormatEncoder, KafkaMessage, KeyFn, MessageEncoder,
 };
 pub(crate) use writer::owned_headers;
 pub use writer::{KafkaEndpoint, KafkaWriter};

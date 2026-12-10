@@ -20,6 +20,7 @@ const MARKER_QUOTE: &str = "must not hold the quote to build an encoder";
 const MARKER_TRIMMED: &str =
     "must not start or end with a space or tab under `trim` to build an encoder";
 const MARKER_DANGLING: &str = "must not end in an odd number of backslashes to build an encoder";
+const QUOTE_TRIMMED: &str = "must not be a space or tab under `trim`, which removes it before the reader sees it, to build an encoder";
 
 /// Writes each record as one CSV or TSV line, with no line feed, for a
 /// message sink. [`CsvFormat::encoder`](crate::CsvFormat::encoder) and
@@ -44,6 +45,7 @@ impl<F> CsvEncoder<F> {
     /// Check that `dialect` can be written, and settle its write rules.
     pub(crate) fn new(dialect: &Dialect) -> Result<CsvEncoder<F>, ConfigError> {
         check_read_only(dialect)?;
+        check_quote(dialect)?;
         check_null_marker(dialect)?;
         Ok(CsvEncoder {
             writer: Arc::new(Writer::new(dialect)),
@@ -115,6 +117,18 @@ fn check_read_only(d: &Dialect) -> Result<(), ConfigError> {
     match shared.into_iter().chain([own]).find(|&(_, set)| set) {
         Some((key, _)) => Err(d.at.read_only(key)),
         None => Ok(()),
+    }
+}
+
+/// Refuse a CSV quote that `trim` removes: the reader drops a quoted
+/// field's opening quote with the blanks before it, so no quoted field
+/// reads back, and the writer must quote empty text and outer blanks.
+fn check_quote(d: &Dialect) -> Result<(), ConfigError> {
+    match d.syntax {
+        Syntax::Csv(s) if s.trim && matches!(s.quote, Some(b' ' | b'\t')) => {
+            Err(d.at.invalid("quote", QUOTE_TRIMMED))
+        }
+        Syntax::Csv(_) | Syntax::Tsv(_) => Ok(()),
     }
 }
 
@@ -369,5 +383,20 @@ mod tests {
         assert_eq!(tsv_err("null_marker: 'N\\\\\\'"), refused(MARKER_DANGLING));
         assert_eq!(tsv_err("null_marker: 'N\\\\'"), None);
         assert_eq!(tsv_err("null_marker: 'N\\'\nescapes: false"), None);
+    }
+
+    /// A quote that `trim` removes is refused; the same quote without
+    /// `trim`, and another quote under it, write.
+    #[test]
+    fn a_quote_that_trim_removes_is_refused() {
+        let refused = Some(format!("csv.quote: {QUOTE_TRIMMED}"));
+        assert_eq!(csv_err("quote: ' '\ntrim: true"), refused);
+        assert_eq!(csv_err("quote: \"\\t\"\ntrim: true"), refused);
+        assert_eq!(csv_err("quote: ' '"), None);
+        assert_eq!(csv_err("quote: \"'\"\ntrim: true"), None);
+        let mut enc = CsvFormat::from_component_config(&component_config(CSV, "quote: ' '"))
+            .and_then(|f| f.encoder::<Owned<(&str, &str)>>())
+            .expect("a space quote without trim writes");
+        assert_eq!(encode(&mut enc, ("", "a b")).unwrap(), "  , a  b ");
     }
 }

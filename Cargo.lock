@@ -4356,9 +4356,12 @@ version = "0.5.0"
 dependencies = [
  "csv-core",
  "gungraun",
+ "itoa",
  "memchr",
  "proptest",
+ "ryu",
  "serde",
+ "serde_json",
  "spate-bench",
  "spate-core",
  "spate-csv",

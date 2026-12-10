@@ -17,7 +17,8 @@ Connectors are grouped by role:
 
 - **[Sources](sources/README.mdx)** — feed the pipeline.
 - **[Sinks](sinks/README.mdx)** — write records out.
-- **[Formats](formats/README.mdx)** — deserialize payloads into records.
+- **[Formats](formats/README.mdx)** — deserialize payloads into records, and
+  write records as payloads for a sink.
 - **[Feeds](feeds/README.mdx)** — carry work units to a source that reads
   them.
 
@@ -31,7 +32,7 @@ Connectors are grouped by role:
 | [Kafka](sinks/kafka/README.mdx) | Sink (producer) | `spate-kafka` | `kafka` | `sink: { kafka: ... }` (or `sinks:` for multi-topic fan-out) |
 | [ClickHouse](sinks/clickhouse/README.mdx) | Sink | `spate-clickhouse` | `clickhouse` | `sink: { clickhouse: ... }` (or [`sinks:` for multi-table](sinks/clickhouse/multi-table.mdx)) |
 | [Avro](formats/avro/README.mdx) | Format (deserializer) | `spate-avro` | `avro` | `deserializer: { avro: ... }` |
-| [CSV and TSV](formats/csv/README.mdx) | Format (deserializer, framer) | `spate-csv` | `csv` | `deserializer: { csv: ... }`, `deserializer: { tsv: ... }` |
+| [CSV and TSV](formats/csv/README.mdx) | Format (deserializer, framer, encoder) | `spate-csv` | `csv` | `deserializer: { csv: ... }`, `deserializer: { tsv: ... }`, `encoder: { csv: ... }`, `encoder: { tsv: ... }` |
 | [JSON](formats/json/README.mdx) | Format (deserializer) | `spate-json` | `json` | `deserializer: { json: ... }` |
 | [Amazon SQS](feeds/sqs/README.mdx) | Feed | `spate-sqs` | `sqs` | `feed: { sqs: ... }` |
 | [Kafka](feeds/kafka/README.mdx) | Feed | `spate-kafka` | `kafka` | `feed: { kafka: ... }` |
@@ -88,6 +89,9 @@ other sources.
   ack. A bad record follows the per-record Skip/Fail policy (counted in
   `spate_csv_deser_records_dropped_total` or the `spate_tsv_deser_*` family on
   a chain built with `with_metrics`). Under Fail, a payload emits nothing.
+  As an encoder, a record it cannot write fails alone and follows the sink
+  stage's error policy. A record whose shape has no columns, such as a map,
+  stops the pipeline when it is the first record an encoder sees.
 - **JSON (format)** — one payload decodes to 0..N records across the
   single-document, NDJSON, and array framings; every derived record shares the
   payload's ack, so the source offset commits only after all of them are

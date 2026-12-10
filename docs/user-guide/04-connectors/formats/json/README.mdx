@@ -31,6 +31,11 @@ section that names another component, such as `csv:`, and the error starts
 with the section's path. The chain's `with_metrics` scopes the families under
 [Metrics](#metrics).
 
+The format reads no remote system, so it takes no
+[store](../../../07-reference/configuration.mdx#stores).
+`from_component_config` refuses a section that names one, at the section's
+`store` key.
+
 ## Configuration
 
 The `deserializer: { json: ... }` section deserializes into

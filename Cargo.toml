@@ -88,6 +88,9 @@ bytes = "1.12.2"
 core_affinity = "0.8"
 foldhash = "0.2"
 hashbrown = { version = "0.17.1", default-features = false }
+# Integers and shortest round-trip floats written as text, with no allocation.
+itoa = "1.0.18"
+ryu = "1.0.23"
 # The floor is 2.7.2 because testcontainers requires it; the aarch64 NEON
 # search arrived in 2.6. Default features carry `std`, which the runtime AVX2
 # check on x86_64 needs.

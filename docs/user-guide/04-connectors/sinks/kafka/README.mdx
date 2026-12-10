@@ -18,7 +18,8 @@ wiring are in [ADR-0016](../../../../adr/0016-kafka-sink-ack-wiring.md).
 
 Construct it from the pipeline's opaque section, and terminate the chain
 with one of the sink's encoder helpers. `encoder(payload)` writes each message
-body with any `PayloadEncoder`, such as `BytesPassthrough` for byte records.
+body with any `PayloadEncoder`, such as `BytesPassthrough` for byte records or
+the [CSV and TSV format](../../formats/csv/README.mdx#writing)'s `CsvEncoder`.
 `encoder_json::<Owned<MyRow>>` serializes with `serde_json`. `encoder_with`
 takes any `MessageEncoder`, such as a `KafkaFormatEncoder` with a key function,
 or a custom encoder that sets headers or tombstones. All of them bake the

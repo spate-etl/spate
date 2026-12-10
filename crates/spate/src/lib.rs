@@ -20,7 +20,7 @@
 //! | `clickhouse-time` | `time` crate fields for the same date/time columns |
 //! | `clickhouse-rust-decimal` | `rust_decimal::Decimal` conversions for `Decimal` columns |
 //! | `avro` | [`avro`] — Avro deserialization (Confluent wire format, schema registry) |
-//! | `csv` | [`csv`] — CSV and TSV: stream framers, and deserializers into serde types or untyped rows |
+//! | `csv` | [`csv`] — CSV and TSV: stream framers, deserializers into serde types or untyped rows, and a payload encoder |
 //! | `json` | [`json`] — JSON deserialization (single-document, NDJSON, top-level array) |
 //! | `json-float-roundtrip`, `json-arbitrary-precision`, `json-raw-value` | Opt-in `serde_json` fidelity knobs for [`json`]. `arbitrary-precision` is crate-wide |
 //! | `json-simd` | `JsonFormat::with_simd_json` for [`json`]: a deserializer handed out by a format that calls it decodes with `simd-json`. Others keep `serde_json`. The fidelity knobs above do not apply to `simd-json` |
@@ -160,8 +160,8 @@ pub mod prelude {
 #[cfg(feature = "avro")]
 pub use spate_avro as avro;
 
-/// CSV and TSV support: stream framers, and deserializers into serde types or
-/// untyped rows.
+/// CSV and TSV support: stream framers, deserializers into serde types or
+/// untyped rows, and a payload encoder.
 #[cfg(feature = "csv")]
 pub use spate_csv as csv;
 

@@ -26,9 +26,9 @@ use std::marker::PhantomData;
 ///
 /// # Panics
 ///
-/// Under `serde_json`, when a record type serializes a value through
-/// `collect_str` and that value's `Display` returns an error, as
-/// `serde_json` itself does. Record content cannot cause it.
+/// When a record type serializes a value through `collect_str` and that
+/// value's `Display` returns an error, under either serializer: `serde_json`
+/// and `simd-json` both panic there. Record content cannot cause it.
 pub struct JsonEncoder<F: RecFamily> {
     backend: Backend,
     _family: PhantomData<fn(F)>,
@@ -165,6 +165,33 @@ mod tests {
     impl Serialize for Refused {
         fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
             Err(serde::ser::Error::custom("refused"))
+        }
+    }
+
+    /// A value written through `collect_str` whose `Display` fails.
+    struct BrokenDisplay;
+    impl fmt::Display for BrokenDisplay {
+        fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
+            Err(fmt::Error)
+        }
+    }
+    impl Serialize for BrokenDisplay {
+        fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            s.collect_str(self)
+        }
+    }
+
+    /// Each serializer panics on a `Display` that fails inside
+    /// `collect_str`, as the type's `# Panics` section states.
+    #[test]
+    fn a_failing_display_in_collect_str_panics_under_each_serializer() {
+        #[cfg_attr(not(feature = "simd-json"), expect(unused_mut))]
+        let mut formats = vec![JsonFormat::default()];
+        #[cfg(feature = "simd-json")]
+        formats.push(JsonFormat::default().with_simd_json());
+        for json in formats {
+            let encode = std::panic::AssertUnwindSafe(|| written(&json, b"", BrokenDisplay));
+            assert!(std::panic::catch_unwind(encode).is_err(), "{json:?}");
         }
     }
 

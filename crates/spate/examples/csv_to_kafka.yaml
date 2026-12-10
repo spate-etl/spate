@@ -33,6 +33,7 @@ source:
 deserializer:
   json: {}
 
+# ANCHOR: sink
 sink:
   batch:
     linger: 250ms
@@ -46,3 +47,4 @@ sink:
     csv:
       delimiter: ";"
       null_marker: "\\N"
+# ANCHOR_END: sink

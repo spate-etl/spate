@@ -265,13 +265,7 @@ payload encoder; the [Kafka sink](../../sinks/kafka/README.mdx) takes it
 through `KafkaSink::encoder`. Its options come from the sink's `encoder:`
 block, which `Pipeline::claim_encoder` hands to `from_component_config`:
 
-```yaml
-sink:
-  kafka:
-    topic: payments-csv
-  encoder:
-    csv:
-      delimiter: ";"
+```yaml file=crates/spate/examples/csv_to_kafka.yaml region=sink
 ```
 
 ```rust file=crates/spate/examples/csv_to_kafka.rs region=encoder
@@ -327,8 +321,8 @@ as `\xHH`.
 
 ### Records that fail
 
-A record that cannot be written fails, and its error names the column and the
-rule. No error carries the record's content.
+A record that cannot be written fails. Its error names the rule, and the
+column when one field is to blame. No error carries the record's content.
 
 - **A record whose shape has no columns** stops the pipeline when it is the
   first record an encoder sees, and fails that record alone after. That is a
@@ -343,10 +337,13 @@ rule. No error carries the record's content.
   starting with a byte-order mark in the first field, or, under `trim: true`,
   text with outer spaces or tabs. In CSV under `quoted_newlines: false` a line
   feed has no form. Empty text has none where an empty field reads back as
-  null, unless CSV can quote it. A `None` in the first field has none when
-  `null_marker` starts with a byte-order mark.
+  null, unless CSV can quote it. A `None` has none when there is no
+  `null_marker` and an empty field reads back as text, and none in the first
+  field when `null_marker` starts with a byte-order mark.
 - **A record that writes no bytes**, such as an empty struct, fails its
   record, because an empty payload reads back as a tombstone.
+- **A record whose `Serialize` returns an error** fails that record. The
+  error's own message is dropped, since it may hold the record's content.
 
 ### Keys only reading uses
 

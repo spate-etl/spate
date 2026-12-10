@@ -406,7 +406,8 @@ fn record<F: Find + ?Sized>(
     }
 }
 
-fn is_blank_byte(b: u8) -> bool {
+/// A byte `trim` strips from a field's ends.
+pub(crate) fn is_blank_byte(b: u8) -> bool {
     b == b' ' || b == b'\t'
 }
 

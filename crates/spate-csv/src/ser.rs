@@ -9,7 +9,7 @@
 //! and holds nothing from the record.
 
 use crate::config::{CsvEmptyAs, Dialect};
-use crate::scan::{BOM, Syntax};
+use crate::scan::{BOM, Syntax, is_blank_byte};
 use serde::ser::{self, Impossible, Serialize};
 use spate_core::bytes::BytesMut;
 use std::fmt;
@@ -133,9 +133,9 @@ fn hex_escape(b: u8, delimiter: u8) -> Option<[u8; 4]> {
     })
 }
 
-/// Text is never trimmed of anything but spaces and tabs.
+/// Whether `trim` would strip a byte from the text's ends.
 pub(crate) fn has_outer_blanks(t: &[u8]) -> bool {
-    let blank = |b: Option<&u8>| matches!(b, Some(b' ' | b'\t'));
+    let blank = |b: Option<&u8>| b.is_some_and(|&b| is_blank_byte(b));
     blank(t.first()) || blank(t.last())
 }
 

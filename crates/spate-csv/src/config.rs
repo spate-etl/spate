@@ -22,7 +22,7 @@
 //! ```
 //!
 //! [`CsvFormat`] and [`TsvFormat`] read a section and hand out its
-//! deserializers and its framer. How a payload splits into records is set in
+//! deserializers, its framer and its encoder. How a payload splits into records is set in
 //! code, with [`CsvFormat::with_framing`], since it follows the producer and
 //! the source the pipeline is built with.
 
@@ -463,8 +463,8 @@ struct RecordKeys<'a> {
     on_error: ErrorPolicyWire,
 }
 
-/// Everything a framer and a deserializer read from one section, settled
-/// once.
+/// Everything a framer, a deserializer and an encoder read from one
+/// section, settled once.
 #[derive(Debug)]
 pub(crate) struct Dialect {
     /// `csv` or `tsv`.
@@ -542,7 +542,7 @@ impl Hub {
 }
 
 /// Declares a format type over a [`Hub`]: `$config` is its config, `$framer`
-/// its framer type and `$kind` its component type. The halves it hands out
+/// its framer type and `$kind` its component type. The parts it hands out
 /// are the same for every section key, so both formats take their methods
 /// from here.
 macro_rules! format_hub {

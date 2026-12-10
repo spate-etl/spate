@@ -242,7 +242,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pipeline = Pipeline::from_config(PipelineConfig::from_str(&config_yaml())?)?;
 
     // ANCHOR: claim
-    // The sink's `encoder:` block, or the default config when it has none.
+    // The sink's `encoder:` block, which this pipeline declares.
     let section = pipeline
         .claim_encoder("default")?
         .ok_or("this pipeline's sink declares an `encoder:` block")?;

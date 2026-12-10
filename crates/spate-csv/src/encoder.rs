@@ -2,7 +2,7 @@
 //! payload, on one line, read back by the same section's deserializer.
 
 use crate::config::{CsvFormatConfig, Dialect, TsvFormatConfig};
-use crate::scan::Syntax;
+use crate::scan::{Syntax, is_blank_byte};
 use crate::ser::{Writer, has_outer_blanks};
 use serde::Serialize;
 use spate_core::bytes::BytesMut;
@@ -125,7 +125,7 @@ fn check_read_only(d: &Dialect) -> Result<(), ConfigError> {
 /// reads back, and the writer must quote empty text and outer blanks.
 fn check_quote(d: &Dialect) -> Result<(), ConfigError> {
     match d.syntax {
-        Syntax::Csv(s) if s.trim && matches!(s.quote, Some(b' ' | b'\t')) => {
+        Syntax::Csv(s) if s.trim && s.quote.is_some_and(is_blank_byte) => {
             Err(d.at.invalid("quote", QUOTE_TRIMMED))
         }
         Syntax::Csv(_) | Syntax::Tsv(_) => Ok(()),

@@ -90,7 +90,8 @@ other sources.
   `spate_csv_deser_records_dropped_total` or the `spate_tsv_deser_*` family on
   a chain built with `with_metrics`). Under Fail, a payload emits nothing.
   As an encoder, a record it cannot write fails alone and follows the sink
-  stage's error policy.
+  stage's error policy. A record whose shape has no columns, such as a map,
+  stops the pipeline when it is the first record an encoder sees.
 - **JSON (format)** — one payload decodes to 0..N records across the
   single-document, NDJSON, and array framings; every derived record shares the
   payload's ack, so the source offset commits only after all of them are

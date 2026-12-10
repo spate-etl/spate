@@ -75,9 +75,13 @@ record, starts that state afresh.
 
 Return a record-level `SinkError` for a record that cannot be written while
 others can. The sink stage's error policy then skips and counts it, or stops
-the pipeline. Return a fatal one only when every later record would fail the
-same way, because a fatal error stops the pipeline under every policy. The
-caller discards what a failed call wrote to `out`.
+the pipeline. Return a fatal one only when the encoder can tell that later
+records would fail the same way, because a fatal error stops the pipeline
+under every policy. One way is to class an error by the row's type on the
+first record each clone encodes: a row type the format can never write then
+stops the pipeline at once, and later failures of a type that writes some
+values are skipped and counted. The caller discards what a failed call wrote
+to `out`.
 
 Keep the record's content out of the error's text. Spate logs that text when
 it skips a record and uses it as the pipeline's failure reason, and logs are

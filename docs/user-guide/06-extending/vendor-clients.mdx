@@ -165,13 +165,26 @@ logging hook, use it. Worked reference:
 
 ## Redaction
 
-Write the config type's `Debug` by hand, destructuring every field so that a
-new field fails to compile until it is placed. Print every passthrough map
-through `spate::config::redact::map` and every URL through
-`spate::config::redact::url`:
+Hold each credential in `spate::config::Secret`. A password is an
+`Option<Secret>`, and a passthrough map whose keys can name a credential holds
+`Secret` values:
 
 ```rust
-.field("settings", &redact::map(settings.keys()))
+pub password: Option<Secret>,
+pub settings: BTreeMap<String, Secret>,
+```
+
+A `Secret` prints as `<redacted>` under `Debug` and implements neither
+`Display` nor `Serialize`. A config type holding one can derive `Debug`, which
+shows each map key and redacts each value, and fails to compile if it derives
+`Serialize`. Read the value with `Secret::expose` where the client takes it.
+
+A config type with a URL field writes its `Debug` by hand, destructuring every
+field so that a new field fails to compile until it is placed. It prints each
+URL through `spate::config::redact::url`:
+
+```rust
+.field("endpoint", &redact::url(endpoint))
 ```
 
 Check each URL key at load with `spate::config::UrlRule`. Give `UrlRule::new`

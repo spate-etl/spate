@@ -83,6 +83,7 @@ mod interpolate;
 mod policy;
 pub mod redact;
 mod reserved;
+mod secret;
 mod sink;
 mod url_rule;
 
@@ -92,6 +93,7 @@ pub use error::ConfigError;
 pub use feed::FeedSection;
 pub use policy::ErrorPolicyWire;
 pub use reserved::{Denylist, ReservedKeyError};
+pub use secret::Secret;
 pub use sink::SinkSection;
 pub use url_rule::{UrlRule, UrlRuleError};
 

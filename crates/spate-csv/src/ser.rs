@@ -960,6 +960,16 @@ mod tests {
         assert_eq!(ok(&w, &("a", "\u{feff}b")), "a,\u{feff}b");
     }
 
+    /// Inside quotes CSV doubles each quote byte, and the escape byte when
+    /// one is set.
+    #[test]
+    fn csv_doubles_quotes_and_the_escape_byte() {
+        let w = csv(|_| {});
+        assert_eq!(ok(&w, &("a\"b\"\"", 1)), "\"a\"\"b\"\"\"\"\",1");
+        let w = csv(|c| c.escape = Some('\\'));
+        assert_eq!(ok(&w, &("a\\b\"c", 1)), "\"a\\\\b\"\"c\",1");
+    }
+
     /// CSV quotes text with outer spaces or tabs whatever `trim` says, since a
     /// reader that trims would drop them. Without quoting they are written
     /// plain when `trim` is off and refused when it is on.

@@ -116,10 +116,14 @@ pub enum CsvRagged {
     Pad,
 }
 
-/// The `deserializer: { csv: ... }` section.
+/// The `csv:` section, under `deserializer:` or a sink's `encoder:`.
 ///
 /// Every key has a default, so `csv: {}` is a complete section. Build one in
 /// code from [`Default`] and set the fields you need.
+///
+/// Only reading uses `header`, `columns`, `ragged`, `lazy_quotes` and
+/// `on_error`. [`CsvFormat::encoder`] refuses each of them away from its
+/// default.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 #[non_exhaustive]
@@ -183,10 +187,14 @@ impl Default for CsvFormatConfig {
     }
 }
 
-/// The `deserializer: { tsv: ... }` section.
+/// The `tsv:` section, under `deserializer:` or a sink's `encoder:`.
 ///
 /// Every key has a default, so `tsv: {}` is a complete section. Build one in
 /// code from [`Default`] and set the fields you need.
+///
+/// Only reading uses `header`, `columns`, `ragged`, `escaped_newlines` and
+/// `on_error`. [`TsvFormat::encoder`] refuses each of them away from its
+/// default.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields, default)]
 #[non_exhaustive]
@@ -540,7 +548,7 @@ impl Hub {
 macro_rules! format_hub {
     (
         $(#[$doc:meta])* $name:ident, $config:ident, $framer:ident, $kind:ident,
-        $own_read_only:literal, $marker_rules:literal
+        $own_read_only:literal, $marker_rules:literal, $example_out:literal
     ) => {
         $(#[$doc])*
         #[derive(Clone, Debug)]
@@ -621,6 +629,22 @@ macro_rules! format_hub {
             ///
             /// A `null_marker` that holds the delimiter, a CR or a line feed;
             #[doc = $marker_rules]
+            ///
+            /// # Examples
+            ///
+            /// ```
+            #[doc = concat!("use spate_csv::", stringify!($name), ";")]
+            /// use spate_core::bytes::BytesMut;
+            /// use spate_core::deser::Owned;
+            /// use spate_core::sink::PayloadEncoder;
+            ///
+            #[doc = concat!("let mut encoder = ", stringify!($name), "::default().encoder::<Owned<(&str, Option<i64>)>>()?;")]
+            /// # let record = spate_test::record(("a,b", None));
+            /// let mut out = BytesMut::new();
+            /// encoder.encode(&record, &mut out)?;
+            #[doc = concat!("assert_eq!(&out[..], ", $example_out, ");")]
+            /// # Ok::<(), Box<dyn std::error::Error>>(())
+            /// ```
             pub fn encoder<F>(&self) -> Result<CsvEncoder<F>, ConfigError>
             where
                 F: RecFamily,
@@ -642,10 +666,10 @@ macro_rules! format_hub {
 
 format_hub!(
     /// The CSV format, read from a `csv:` section: hands out the section's
-    /// deserializers and its stream framer.
+    /// deserializers, its stream framer and its encoder.
     ///
-    /// The deserializers and the framer it hands out read the same settings,
-    /// so a pipeline declares its dialect once.
+    /// The parts it hands out read the same settings, so a pipeline declares
+    /// its dialect once.
     ///
     /// ```
     /// use spate_csv::{CsvFormat, CsvFormatConfig, CsvFraming, CsvRow};
@@ -662,18 +686,22 @@ format_hub!(
     CsvFramer,
     CSV,
     "`lazy_quotes`",
-    "one that holds the quote; or one that starts or ends with a space or tab under `trim`."
+    "one that holds the quote; or one that starts or ends with a space or tab under `trim`. \
+     A `quote` that is a space or tab under `trim`, which removes it before the reader sees it.",
+    "br#\"\"a,b\",\\N\"#"
 );
 
 format_hub!(
     /// The TSV format, read from a `tsv:` section: hands out the section's
-    /// deserializers and its stream framer, as [`CsvFormat`] does for CSV.
+    /// deserializers, its stream framer and its encoder, as [`CsvFormat`]
+    /// does for CSV.
     TsvFormat,
     TsvFormatConfig,
     TsvFramer,
     TSV,
     "`escaped_newlines`",
-    "or, with `escapes`, one that ends in an odd number of backslashes."
+    "or, with `escapes`, one that ends in an odd number of backslashes.",
+    "b\"a,b\\t\\\\N\""
 );
 
 #[cfg(test)]

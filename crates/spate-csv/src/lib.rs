@@ -3,9 +3,10 @@
 //! Two sections, `csv:` and `tsv:`, each read by a format: [`CsvFormat`] or
 //! [`TsvFormat`]. A format hands out a deserializer that decodes the records
 //! a source carries into your own serde types ([`CsvSerdeDeserializer`]) or
-//! untyped [`CsvRow`] records ([`CsvRowDeserializer`]), and a framer for a
-//! source that streams its bytes. The CSV and TSV connector guide states the
-//! field rules.
+//! untyped [`CsvRow`] records ([`CsvRowDeserializer`]), a framer for a
+//! source that streams its bytes, and a [`CsvEncoder`] that writes serde
+//! types as payloads for a message sink. The CSV and TSV connector guide
+//! states the field rules for reading and writing.
 //!
 //! Two framings, set with [`CsvFormat::with_framing`] or
 //! [`TsvFormat::with_framing`], map onto the framework's
@@ -21,10 +22,13 @@
 //! [`CsvFramer`] or [`TsvFramer`], from the same format, cuts the
 //! stream into records and hands each to the deserializer under `Single`.
 //!
+//! The encoder writes each record as one line with no line feed, which the
+//! same section's deserializer reads back under `Single`.
+//!
 //! # Errors and metrics
 //!
-//! A record that is malformed, or does not match the record type, is a
-//! record-level error. Under `on_error: skip` (the default) it is dropped,
+//! On reading, a record that is malformed, or does not match the record
+//! type, is a record-level error. Under `on_error: skip` (the default) it is dropped,
 //! counted in `spate_csv_deser_records_dropped_total{reason="malformed"}`
 //! (or the `spate_tsv_deser_*` family) on a chain built with
 //! `with_metrics`, and the decode continues. Under `on_error: fail` the

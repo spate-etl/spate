@@ -175,7 +175,8 @@ installs is logged as a warning at startup, since nothing reads it.
 Optional, in a sink section. The `encoder:` block holds the options of the
 format the sink writes, as one key naming the format, in the same shape as
 `deserializer:`. The program's code chooses the format, and reads the block
-with `Pipeline::claim_encoder` when it builds the sink's encoder.
+with `Pipeline::claim_encoder` when it builds the sink's encoder. A format's
+page states which of its keys its encoder refuses.
 
 A sink writes its output in one of two ways:
 

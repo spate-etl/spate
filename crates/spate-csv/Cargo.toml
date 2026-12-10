@@ -49,6 +49,10 @@ harness = false
 name = "framing_gungraun"
 harness = false
 
+[[bench]]
+name = "encode_gungraun"
+harness = false
+
 # The wall-clock A/B tier, driven by `cargo xtask bench ab`.
 [[bench]]
 name = "decode_wall"
@@ -61,6 +65,10 @@ harness = false
 # The allocation snapshot, driven by `cargo xtask bench alloc`.
 [[bench]]
 name = "decode_alloc"
+harness = false
+
+[[bench]]
+name = "encode_alloc"
 harness = false
 
 [lints]

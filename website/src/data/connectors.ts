@@ -54,7 +54,7 @@ export const CONNECTORS: Connector[] = [
     role: 'format',
     crate: 'spate-csv',
     feature: 'csv',
-    summary: 'Quote- and escape-aware framers, and typed or untyped rows.',
+    summary: 'Quote- and escape-aware framers, typed or untyped rows, and a payload encoder.',
     docs: '/docs/user-guide/connectors/formats/csv',
   },
   {

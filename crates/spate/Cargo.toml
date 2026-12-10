@@ -94,7 +94,7 @@ required-features = ["kafka", "clickhouse", "avro"]
 
 [[test]]
 name = "e2e_examples"
-required-features = ["kafka", "clickhouse", "avro", "datagen-apache-avro", "s3", "json", "sqs"]
+required-features = ["kafka", "clickhouse", "avro", "datagen-apache-avro", "s3", "json", "sqs", "csv"]
 
 [[example]]
 name = "memory_pipeline"
@@ -118,6 +118,10 @@ test = true
 
 [[example]]
 name = "custom_deserializer"
+test = true
+
+[[example]]
+name = "custom_format"
 test = true
 
 [[example]]
@@ -164,6 +168,10 @@ required-features = ["clickhouse"]
 [[example]]
 name = "clickhouse_load"
 required-features = ["datagen-apache-avro", "avro", "clickhouse"]
+
+[[example]]
+name = "csv_to_kafka"
+required-features = ["csv", "json", "kafka"]
 
 [[example]]
 name = "csv_document_records"

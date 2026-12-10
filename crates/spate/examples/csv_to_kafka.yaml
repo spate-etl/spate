@@ -1,0 +1,48 @@
+# Kafka JSON → Kafka CSV. The code picks the formats; this file sets their
+# options. The sink's `encoder:` block is the CSV dialect each message is
+# written in.
+
+pipeline:
+  name: csv-to-kafka
+  io_threads: 2
+
+checkpoint:
+  interval: 5s
+  drain_timeout: 25s
+
+admin:
+  listen: 0.0.0.0:9090  # /metrics, /healthz, /readyz
+
+metrics:
+  exporter: prometheus
+
+stores:
+  cluster:
+    kafka:
+      brokers: ${KAFKA_BROKERS:-localhost:9092}
+
+source:
+  store: cluster
+  kafka:
+    topic: ${KAFKA_TOPIC:-payments}
+    group_id: ${KAFKA_GROUP:-payments-csv-etl}
+    commit_interval: 5s
+    rdkafka:
+      auto.offset.reset: earliest
+
+deserializer:
+  json: {}
+
+sink:
+  batch:
+    linger: 250ms
+  store: cluster
+  kafka:
+    topic: ${KAFKA_OUT_TOPIC:-payments-csv}
+    delivery_timeout: 30s
+  # Only writing keys belong here: a key only reading uses, such as
+  # `header`, fails startup.
+  encoder:
+    csv:
+      delimiter: ";"
+      null_marker: "\\N"

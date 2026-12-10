@@ -39,8 +39,8 @@ use apache_avro::types::Value;
 use rdkafka::producer::{BaseRecord, Producer};
 use spate_test::{HANG, metric_sum, wait_for_value};
 use spate_test_support::{
-    ACCESS_KEY, ElasticMq, REGION, S3Store, SECRET_KEY, avro_datum, producer, reported_executable,
-    send, topic_partitions_once,
+    ACCESS_KEY, ElasticMq, REGION, S3Store, SECRET_KEY, avro_datum, from_start, producer,
+    reported_executable, send, topic_partitions_once,
 };
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -893,6 +893,140 @@ fn kafka_to_kafka_split_example_fans_out_and_drains() {
     assert_eq!(
         committed,
         i64::try_from(payloads.len()).expect("produced"),
+        "the drain committed a watermark covering every source record"
+    );
+}
+
+/// A payment as `csv_to_kafka` reads it from JSON and writes it as CSV.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+struct Payment {
+    id: u64,
+    account: String,
+    amount_cents: i64,
+    currency: String,
+    note: Option<String>,
+}
+
+/// The first `n` payloads on `topic`, read from the start of each of its
+/// `partitions` within [`HANG`].
+fn topic_payloads(brokers: &str, topic: &str, partitions: i32, n: usize) -> Vec<Vec<u8>> {
+    use rdkafka::consumer::Consumer as _;
+    use rdkafka::message::Message as _;
+    let all: Vec<i32> = (0..partitions).collect();
+    // librdkafka refuses an assignment from a consumer with no group, though
+    // nothing here joins or commits to it.
+    let group = format!("read-{topic}-{}", std::process::id());
+    let settings = [
+        ("group.id", group.as_str()),
+        ("enable.auto.commit", "false"),
+    ];
+    let reader = from_start(brokers, topic, &all, &settings).unwrap_or_else(|e| panic!("{e}"));
+    let deadline = Instant::now() + HANG;
+    let mut out = Vec::new();
+    while out.len() < n {
+        assert!(
+            Instant::now() < deadline,
+            "read {} of {n} messages on {topic}",
+            out.len()
+        );
+        match reader.poll(Duration::from_millis(200)) {
+            Some(Ok(message)) => out.push(message.payload().unwrap_or_default().to_vec()),
+            Some(Err(e)) => panic!("read {topic}: {e}"),
+            None => {}
+        }
+    }
+    reader.unassign().expect("unassign");
+    out
+}
+
+/// `csv_to_kafka`: JSON payments re-encoded as one CSV line per message in
+/// the dialect the YAML's `encoder:` block sets, each read back by that
+/// dialect's deserializer.
+#[test]
+#[ignore = "requires Docker"]
+fn csv_to_kafka_example_writes_csv_and_drains() {
+    use spate::csv::{CsvFormat, CsvFormatConfig};
+    use spate::deser::Deserializer as _;
+    use spate_test::{EmitCollector, ack_ref, raw_payload};
+
+    // The shared harness boots ClickHouse too; this example does not use it.
+    let h = Harness::start();
+    for topic in ["payments", "payments-csv"] {
+        h.create_topic(topic, 2);
+    }
+    // Text that needs quoting under `;`, and a `None` written as the marker.
+    let notes = [
+        None,
+        Some("refund; partial"),
+        Some("say \"hi\""),
+        Some(" padded "),
+        Some("two\nlines"),
+    ];
+    let sent: Vec<Payment> = (0..100_u64)
+        .map(|id| Payment {
+            id,
+            account: format!("acct-{}", id % 7),
+            amount_cents: i64::try_from(id).expect("small") * 125 - 3000,
+            currency: if id % 2 == 0 { "EUR" } else { "USD" }.to_owned(),
+            note: notes[usize::try_from(id).expect("small") % notes.len()].map(str::to_owned),
+        })
+        .collect();
+    let payloads: Vec<_> = sent
+        .iter()
+        .map(|p| {
+            (
+                format!("k{}", p.id).into_bytes(),
+                serde_json::to_vec(p).expect("json"),
+            )
+        })
+        .collect();
+    produce_raw(&h.brokers, "payments", &payloads);
+
+    let config = render_config("csv_to_kafka");
+    let env = vec![("KAFKA_BROKERS", h.brokers.clone())];
+    let mut example = spawn("csv_to_kafka", Some(&config.path), &env);
+    example
+        .wait_for(
+            "the csv topic",
+            || topic_count_once(&h.brokers, "payments-csv"),
+            |read| read.as_ref().is_ok_and(|&n| n >= sent.len()),
+        )
+        .expect("the wait ends on a read");
+    example.terminate();
+    assert_eq!(
+        topic_count(&h.brokers, "payments-csv"),
+        sent.len(),
+        "one message per payment"
+    );
+
+    // The dialect the YAML's `encoder:` block sets.
+    let mut dialect = CsvFormatConfig::default();
+    dialect.delimiter = ';';
+    let mut reader = CsvFormat::new(dialect)
+        .expect("the dialect validates")
+        .serde_deserializer::<Payment>();
+    let mut got: Vec<Payment> = topic_payloads(&h.brokers, "payments-csv", 2, sent.len())
+        .iter()
+        .map(|payload| {
+            assert!(
+                !payload.ends_with(b"\n"),
+                "no line feed after a record: {payload:?}"
+            );
+            let mut out = EmitCollector::new();
+            reader
+                .deserialize(&raw_payload(payload), &ack_ref(), &mut out)
+                .unwrap_or_else(|e| panic!("{payload:?} reads back: {}", e.reason()));
+            assert_eq!(out.records.len(), 1, "one record per message");
+            out.records.remove(0).payload
+        })
+        .collect();
+    got.sort_by_key(|p| p.id);
+    assert_eq!(got, sent, "every payment reads back as it was sent");
+
+    let committed = committed_total(&h.committed("payments", "payments-csv-etl", 2));
+    assert_eq!(
+        committed,
+        i64::try_from(sent.len()).expect("produced"),
         "the drain committed a watermark covering every source record"
     );
 }

@@ -49,6 +49,7 @@ mod de;
 mod deser;
 mod registry;
 mod resolve;
+mod store;
 mod wire;
 
 #[cfg(feature = "testing")]
@@ -61,9 +62,10 @@ pub const MAX_READY_ENTRIES: usize = cache::MAX_READY_ENTRIES;
 #[cfg(feature = "testing")]
 #[doc(hidden)]
 pub const MAX_READY_BYTES: usize = cache::MAX_READY_BYTES;
-pub use config::{AvroFormat, AvroFormatConfig, AvroMode, AvroRegistrySection, AvroSchemaSection};
+pub use config::{AvroFormat, AvroFormatConfig, AvroMode, AvroSchemaSection};
 pub use datum::AvroDatumDeserializer;
 pub use deser::{AvroSerdeDeserializer, AvroValue, AvroValueDeserializer};
+pub use store::SchemaRegistryStoreConfig;
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub use wire::single_object_frame;

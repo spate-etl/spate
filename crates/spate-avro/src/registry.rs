@@ -38,7 +38,7 @@ use rustls::AlertDescription;
 use serde::Deserialize;
 use spate_core::backoff::{Backoff, DEFAULT_JITTER};
 use spate_core::clock::SyncClock;
-use spate_core::config::{ConfigError, SectionPath, UrlRule};
+use spate_core::config::{ConfigError, Secret, SectionPath, UrlRule};
 use spate_core::error::{DeserError, REPLY_TEXT_MAX_CHARS, chain, cut_text, cut_to};
 use spate_core::hash::{QualityMap, QualitySet};
 use spate_core::telemetry::{Decision, RateLimit};
@@ -148,21 +148,20 @@ impl Pending {
     }
 }
 
-/// The rule `registry.url` meets.
+/// The rule a `schema_registry` store's `url` meets.
 const REGISTRY_URL: UrlRule<'static> =
-    UrlRule::new("set them in `registry.username` and `registry.password`")
-        .schemes(&["http", "https"]);
+    UrlRule::new("set them in the store's `username` and `password`").schemes(&["http", "https"]);
 
-/// `registry.url` parsed and checked.
+/// A store's `url` parsed and checked.
 ///
 /// # Errors
 ///
-/// [`ConfigError::Component`] at `registry.url` under `at` when it is not an
-/// `http` or `https` URL, or carries userinfo.
+/// [`ConfigError::Component`] at `url` under `at`, the store's path, when it
+/// is not an `http` or `https` URL, or carries userinfo.
 pub(crate) fn registry_url(url: &str, at: &SectionPath) -> Result<Url, ConfigError> {
     REGISTRY_URL
         .check(url)
-        .map_err(|e| at.invalid("registry.url", e.to_string()))
+        .map_err(|e| at.invalid("url", e.to_string()))
 }
 
 /// Where one schema registry is and how to authenticate to it. Requests go
@@ -170,7 +169,7 @@ pub(crate) fn registry_url(url: &str, at: &SectionPath) -> Result<Url, ConfigErr
 pub(crate) struct Endpoint {
     /// The configured base URL used for registry requests.
     base: Url,
-    basic_auth: Option<(String, Option<String>)>,
+    basic_auth: Option<(String, Option<Secret>)>,
     /// The URL without credentials, for messages.
     registry: Arc<str>,
 }
@@ -236,7 +235,7 @@ impl std::fmt::Display for Failure {
 
 impl Endpoint {
     /// The endpoint at `base`, a URL [`registry_url`] returned.
-    pub(crate) fn new(base: Url, basic_auth: Option<(String, Option<String>)>) -> Endpoint {
+    pub(crate) fn new(base: Url, basic_auth: Option<(String, Option<Secret>)>) -> Endpoint {
         // `registry_url` refused userinfo, so only the query and fragment
         // stay out of messages.
         let mut registry = base.clone();
@@ -283,7 +282,7 @@ impl Endpoint {
     async fn get(&self, http: &reqwest::Client, url: Url) -> Result<RegistrySchema, Failure> {
         let mut request = http.get(url);
         if let Some((user, password)) = &self.basic_auth {
-            request = request.basic_auth(user, password.as_deref());
+            request = request.basic_auth(user, password.as_ref().map(Secret::expose));
         }
         let mut response = request.send().await.map_err(|e| self.client_error(e))?;
         let status = response.status();
@@ -340,7 +339,7 @@ fn tls_reason(registry: &str, scheme: &str, tls: &rustls::Error) -> String {
         rustls::Error::InvalidCertificate(_) => {
             // The key is refused unless the registry URL is `https://`; an
             // `http://` registry reaches TLS through a redirect or a proxy.
-            let key = (scheme == "https").then_some("registry.tls.root_ca");
+            let key = (scheme == "https").then_some("tls.root_ca");
             let rejects =
                 format!("schema registry {registry} presented a certificate the client rejects");
             spate_core::error::with_hint(rejects, spate_core::tls_hint!(rustls, tls, key))
@@ -384,10 +383,10 @@ fn http_client_with(
         .timeout(REQUEST_TIMEOUT)
         .build()
         .map_err(|e| {
-            at.invalid(
-                "registry",
-                format!("the registry client could not be built: {}", chain(&e)),
-            )
+            at.error(format!(
+                "the registry client could not be built: {}",
+                chain(&e)
+            ))
         })
 }
 
@@ -419,11 +418,11 @@ fn certificates(
         .iter()
         .map(|cert| reqwest::Certificate::from_der(cert))
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| at.invalid("registry.tls.root_ca", e.to_string()))
+        .map_err(|e| at.invalid("tls.root_ca", e.to_string()))
 }
 
 fn root_ca_error(at: &SectionPath, e: TrustError) -> ConfigError {
-    at.invalid("registry.tls.root_ca", e.to_string())
+    at.invalid("tls.root_ca", e.to_string())
 }
 
 /// The limits on the fetcher's per-id log lines, on the fetcher's clock.
@@ -770,10 +769,10 @@ pub(crate) async fn prewarm(
 mod tests {
     use super::*;
 
-    /// The section path the unit tests hand in, so an error that names it
-    /// came from the caller's path.
+    /// The store path the unit tests hand in, so an error that names it came
+    /// from the caller's path.
     fn test_path() -> SectionPath {
-        SectionPath::deserializer("avro")
+        SectionPath::unplaced("schema_registry")
     }
     use http_body_util::Full;
     use hyper::body::Bytes;
@@ -1591,7 +1590,8 @@ mod tests {
         }
     }
 
-    /// Pins each refusal of `registry.url` by its text, none echoing the URL.
+    /// Pins each refusal of the store's `url` by its text, none echoing the
+    /// URL.
     #[test]
     fn an_unusable_url_fails() {
         for (url, expected) in [
@@ -1608,18 +1608,13 @@ mod tests {
             ),
             (
                 "https://user:secret@sr",
-                "carries userinfo; set them in `registry.username` and \
-                 `registry.password`",
+                "carries userinfo; set them in the store's `username` and `password`",
             ),
         ] {
             let err = registry_url(url, &test_path())
                 .expect_err("the URL is rejected")
                 .to_string();
-            assert_eq!(
-                err,
-                format!("deserializer.avro.registry.url: {expected}"),
-                "{url}"
-            );
+            assert_eq!(err, format!("schema_registry.url: {expected}"), "{url}");
         }
     }
 
@@ -1658,7 +1653,7 @@ mod tests {
             })
             .expect_err("the root CA is rejected")
             .to_string();
-            assert!(err.contains("registry.tls.root_ca"), "{err}");
+            assert!(err.contains("schema_registry.tls.root_ca"), "{err}");
             assert!(err.contains(&path.display().to_string()), "{err}");
         }
     }
@@ -1675,14 +1670,14 @@ mod tests {
     }
 
     /// A registry whose CA is in neither the system store nor `root_ca` is
-    /// rejected, and the reason names `registry.tls.root_ca`.
+    /// rejected, and the reason names `tls.root_ca`.
     #[tokio::test]
     async fn an_unknown_ca_is_rejected_with_the_root_ca_hint() {
         let dir = tempfile::tempdir().unwrap();
         let (registry, other) = (TestCa::new("registry"), TestCa::new("other"));
         let url = serve(&registry, None).await;
         let reason = rejected(fetch(&url, Some(&other.write(dir.path())), vec![]).await);
-        assert!(reason.contains("registry.tls.root_ca"), "{reason}");
+        assert!(reason.contains("`tls.root_ca`"), "{reason}");
     }
 
     /// A rejection's source is the client's error, the reason names the
@@ -1702,7 +1697,7 @@ mod tests {
         .unwrap();
         let endpoint = Endpoint::new(
             registry_url(&format!("{url}/?token=hunter2"), &test_path()).unwrap(),
-            Some(("spate".to_owned(), Some("hunter2".to_owned()))),
+            Some(("spate".to_owned(), Some(Secret::from("hunter2")))),
         );
         let Err(Failure::Rejected(error)) = endpoint.get(&http, endpoint.schema_url(1)).await
         else {
@@ -1712,7 +1707,7 @@ mod tests {
             error.reason(),
             format!(
                 "schema registry {url}/ presented a certificate the client rejects; add the \
-                 issuing CA to the system trust store or `registry.tls.root_ca`"
+                 issuing CA to the system trust store or `tls.root_ca`"
             )
         );
         assert!(
@@ -1837,7 +1832,7 @@ mod tests {
         }
 
         /// An `https://` registry with no usable system root and no `root_ca`
-        /// fails at client build, at `registry.tls.root_ca`, with the fixes
+        /// fails at client build, at the store's `tls.root_ca`, with the fixes
         /// named. With the platform verifier it builds, because that verifier
         /// reads the OS store.
         #[test]
@@ -1861,7 +1856,7 @@ mod tests {
                 assert_eq!(
                     err,
                     format!(
-                        "deserializer.avro.registry.tls.root_ca: {problem}; install a \
+                        "schema_registry.tls.root_ca: {problem}; install a \
                          CA bundle, point SSL_CERT_FILE at one, or set this key to the issuing CA"
                     )
                 );
@@ -1870,7 +1865,7 @@ mod tests {
 
         /// An `http://` registry redirected to an `https://` one whose CA is
         /// not trusted, whether the system store holds another CA or none, is
-        /// rejected with a hint that leaves out `registry.tls.root_ca`, which
+        /// rejected with a hint that leaves out `tls.root_ca`, which
         /// an `http://` URL refuses.
         #[tokio::test]
         async fn a_redirect_to_an_unknown_ca_omits_the_root_ca_hint() {

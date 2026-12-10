@@ -29,7 +29,7 @@ fn refusal(schema: &str, datum: &[u8]) -> String {
         .unwrap();
     let builder = || {
         let settings = AvroFormatConfig::raw(AvroSchemaSection::inline(schema));
-        AvroFormat::new(settings, rt.handle()).unwrap()
+        AvroFormat::new(settings, None, rt.handle()).unwrap()
     };
     let value = reason(&mut builder().value_deserializer(), datum);
     let serde = reason(

@@ -196,7 +196,7 @@ fn borrowed_batch_explodes_zero_copy_through_the_chain() {
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
-    let deser = AvroFormat::new(settings, rt.handle())
+    let deser = AvroFormat::new(settings, None, rt.handle())
         .unwrap()
         .datum_deserializer::<BatchFam>()
         .unwrap();

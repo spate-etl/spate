@@ -7,7 +7,7 @@
 
 #![allow(clippy::print_stderr, reason = "the run's readings are the output")]
 
-use spate_avro::{AvroFormat, AvroFormatConfig, AvroRegistrySection, AvroValue};
+use spate_avro::{AvroFormat, AvroFormatConfig, AvroValue, SchemaRegistryStoreConfig};
 use spate_core::config::PipelineConfig;
 use spate_core::ops::chain_owned;
 use spate_core::pipeline::{Pipeline, RuntimeOptions};
@@ -61,10 +61,14 @@ fn holds_flat_memory(name: &str, n: u32, longs: usize, schema: impl Fn(u32) -> S
     );
     let pipeline =
         Pipeline::from_config(PipelineConfig::from_str(&config).expect("config")).expect("builder");
-    let settings = AvroFormatConfig::confluent(AvroRegistrySection::new(stub.endpoint()));
-    let deserializer = AvroFormat::new(settings, &pipeline.io_handle())
-        .expect("builder")
-        .value_deserializer();
+    let registry = SchemaRegistryStoreConfig::new(stub.endpoint());
+    let deserializer = AvroFormat::new(
+        AvroFormatConfig::confluent(),
+        Some(registry),
+        &pipeline.io_handle(),
+    )
+    .expect("builder")
+    .value_deserializer();
 
     let (source, handle) = scripted_source();
     let (sink, _script) = capture_sink(1, 1);

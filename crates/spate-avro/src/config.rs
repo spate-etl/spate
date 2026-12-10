@@ -2,18 +2,23 @@
 //!
 //! The `deserializer: { avro: { ... } }` section of the pipeline YAML is
 //! handed here as an opaque
-//! [`ComponentConfig`](spate_core::config::ComponentConfig):
+//! [`ComponentConfig`](spate_core::config::ComponentConfig). In mode
+//! `confluent` the section names a `schema_registry` store, read by
+//! [`SchemaRegistryStoreConfig`]:
 //!
 //! ```yaml
-//! deserializer:
-//!   avro:
-//!     mode: confluent                # confluent | raw | single_object
-//!     registry:                      # required for confluent
+//! stores:
+//!   registry:
+//!     schema_registry:
 //!       url: ${SCHEMA_REGISTRY_URL}
 //!       username: ${SR_USER}         # optional basic auth
 //!       password: ${SR_PASSWORD}
 //!       tls:
 //!         root_ca: /etc/spate/registry-ca.pem  # optional: a private CA
+//! deserializer:
+//!   store: registry                  # required for confluent
+//!   avro:
+//!     mode: confluent                # confluent | raw | single_object
 //!     prewarm_subjects: [orders-value]
 //!     negative_cache_ttl: 30s
 //!     reader_schema:                 # optional: pin the resolved shape
@@ -25,16 +30,15 @@ use crate::cache::CompiledSchema;
 use crate::datum::AvroDatumDeserializer;
 use crate::de::ReaderSide;
 use crate::deser::{AvroSerdeDeserializer, AvroValueDeserializer, DecoderCore, SchemaSourceMode};
-use crate::registry::{Endpoint, Rejection, http_client, registry_url, spawn_fetcher};
+use crate::registry::{Endpoint, Rejection, http_client, spawn_fetcher};
+use crate::store::{STORE_KIND, SchemaRegistryStoreConfig};
 use apache_avro::Schema;
 use apache_avro::rabin::Rabin;
-use reqwest::Url;
 use serde::Deserialize;
 use spate_core::clock::SyncClock;
 use spate_core::config::{
-    ComponentConfig, ConfigError, DurationBounds, SectionPath, check_duration, redact,
+    ComponentConfig, ConfigError, DurationBounds, SectionPath, check_duration,
 };
-use spate_core::tls::TlsSection;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -113,64 +117,6 @@ impl AvroSchemaSection {
     }
 }
 
-/// Registry connection section.
-///
-/// Construct with [`AvroRegistrySection::new`] and set the optional fields. The
-/// struct is `#[non_exhaustive]` so new knobs can be added without breaking
-/// callers.
-#[derive(Clone, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-#[non_exhaustive]
-pub struct AvroRegistrySection {
-    /// Base URL of the Confluent-compatible schema registry, without credentials.
-    /// [`AvroFormatConfig::validate`] refuses a URL that carries
-    /// credentials.
-    pub url: String,
-    /// Basic-auth username (optional).
-    #[serde(default)]
-    pub username: Option<String>,
-    /// Basic-auth password (optional; use `${VAR}` interpolation). Requires
-    /// `username`.
-    #[serde(default)]
-    pub password: Option<String>,
-    /// Trust settings: `registry.tls.root_ca`, which requires an `https://`
-    /// URL.
-    #[serde(default)]
-    pub tls: TlsSection,
-}
-
-impl AvroRegistrySection {
-    /// A registry at `url`, without basic auth or extra trust roots.
-    #[must_use]
-    pub fn new(url: impl Into<String>) -> Self {
-        AvroRegistrySection {
-            url: url.into(),
-            username: None,
-            password: None,
-            tls: TlsSection::default(),
-        }
-    }
-}
-
-// Hand-written: `password` and the URL userinfo are credentials. The
-// destructure lists every field so a new one cannot reach `Debug` unredacted.
-impl std::fmt::Debug for AvroRegistrySection {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let AvroRegistrySection {
-            url,
-            username,
-            password,
-            tls,
-        } = self;
-        f.debug_struct("AvroRegistrySection")
-            .field("url", &redact::url(url))
-            .field("username", username)
-            .field("password", &redact::option(password))
-            .field("tls", tls)
-            .finish()
-    }
-}
-
 /// The `deserializer: { avro: ... }` section.
 ///
 /// Build one in code with the constructor for its mode,
@@ -180,10 +126,9 @@ impl std::fmt::Debug for AvroRegistrySection {
 #[serde(deny_unknown_fields, default)]
 #[non_exhaustive]
 pub struct AvroFormatConfig {
-    /// Payload framing mode.
+    /// Payload framing mode. Mode `confluent` reads writer schemas from a
+    /// [`SchemaRegistryStoreConfig`].
     pub mode: AvroMode,
-    /// Registry connection (required in `confluent` mode).
-    pub registry: Option<AvroRegistrySection>,
     /// Subjects whose latest schemas are fetched at startup. The schema cache
     /// holds at most 1,024 compiled schemas and an estimated 64 MiB of them,
     /// so a list above either bound keeps the subjects listed last. An evicted
@@ -212,7 +157,6 @@ impl Default for AvroFormatConfig {
     fn default() -> Self {
         AvroFormatConfig {
             mode: AvroMode::Confluent,
-            registry: None,
             prewarm_subjects: Vec::new(),
             negative_cache_ttl: Duration::from_secs(30),
             reader_schema: None,
@@ -221,26 +165,34 @@ impl Default for AvroFormatConfig {
     }
 }
 
+/// A valid section and the store it was built with, before anything is
+/// loaded.
+enum Resolved<'a> {
+    /// `confluent`, with the registry's store, its path and checked URL.
+    Confluent(&'a SchemaRegistryStoreConfig, SectionPath, reqwest::Url),
+    /// `raw` or `single_object`, with the writer schema's source.
+    Fixed(&'a AvroSchemaSection),
+}
+
 /// What a valid section resolves to before anything is loaded.
 enum Checked<'a> {
-    /// `confluent`, with the registry and its checked URL.
-    Confluent {
-        registry: &'a AvroRegistrySection,
-        url: Url,
+    /// `confluent`, which reads writer schemas from a registry.
+    Confluent,
+    /// `raw` or `single_object`, named `mode`, with the writer schema's
+    /// source.
+    Fixed {
+        mode: &'static str,
+        schema: &'a AvroSchemaSection,
     },
-    /// `raw` or `single_object`, with the writer schema's source.
-    Fixed { schema: &'a AvroSchemaSection },
 }
 
 impl AvroFormatConfig {
-    /// A `confluent` section reading writer schemas from `registry`.
+    /// A `confluent` section, which reads writer schemas from the
+    /// [`SchemaRegistryStoreConfig`] the format is built with.
     #[must_use]
-    pub fn confluent(registry: AvroRegistrySection) -> Self {
+    pub fn confluent() -> Self {
         // The default mode is `confluent`.
-        AvroFormatConfig {
-            registry: Some(registry),
-            ..AvroFormatConfig::default()
-        }
+        AvroFormatConfig::default()
     }
 
     /// A `raw` section decoding bare datums with `schema`.
@@ -266,16 +218,22 @@ impl AvroFormatConfig {
 
     /// Deserialize and validate an `avro` section of the pipeline config.
     /// Errors name the keys under the section's
-    /// [`path`](ComponentConfig::path), such as `deserializer.avro.registry`.
+    /// [`path`](ComponentConfig::path), such as `deserializer.avro.schema`.
+    /// The store a `confluent` section names is read by
+    /// [`AvroFormat::from_component_config`].
     ///
     /// # Errors
     ///
     /// [`ConfigError::Component`] when the section names a component other
-    /// than `avro`, when its body does not deserialize into this type, or
-    /// when a rule of [`validate`](Self::validate) refuses it.
+    /// than `avro`, when its body does not deserialize into this type, when
+    /// a rule of [`validate`](Self::validate) refuses it, or at the section's
+    /// `store` key when a `raw` or `single_object` section names a store,
+    /// since those modes read no remote system.
     pub fn from_component_config(section: &ComponentConfig) -> Result<Self, ConfigError> {
         let cfg: AvroFormatConfig = section.deserialize_kind(COMPONENT_TYPE)?;
-        cfg.checked(&section.path())?;
+        if let Checked::Fixed { .. } = cfg.checked(&section.path())? {
+            section.refuse_store()?;
+        }
         Ok(cfg)
     }
 
@@ -287,13 +245,10 @@ impl AvroFormatConfig {
     ///
     /// [`ConfigError::Component`] for the first rule the config breaks, naming
     /// the key under `avro`, as a config that no section holds has no
-    /// position, such as `avro.registry`: in `confluent` mode a `registry.url` that is not
-    /// an `http` or `https` URL or carries userinfo, or a `registry.password`
-    /// without a `registry.username`; a `negative_cache_ttl` under `100ms`;
-    /// a `registry.tls.root_ca` beside a `registry.url` that is not
-    /// `https://`; a section the mode does not use or a missing one it needs;
-    /// and a `schema` or `reader_schema` with both `inline` and `path`, or
-    /// neither.
+    /// position, such as `avro.schema`: a `negative_cache_ttl` under `100ms`;
+    /// a section the mode does not use or a missing one it needs; and a
+    /// `schema` or `reader_schema` with both `inline` and `path`, or neither.
+    /// The registry's rules are [`SchemaRegistryStoreConfig::validate`].
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.checked(&SectionPath::unplaced(COMPONENT_TYPE))
             .map(|_| ())
@@ -301,19 +256,6 @@ impl AvroFormatConfig {
 
     /// The rules of [`validate`](Self::validate), with errors under `at`.
     fn checked(&self, at: &SectionPath) -> Result<Checked<'_>, ConfigError> {
-        let confluent = match self.registry.as_ref() {
-            Some(registry) if self.mode == AvroMode::Confluent => {
-                let url = registry_url(&registry.url, at)?;
-                if registry.password.is_some() && registry.username.is_none() {
-                    return Err(at.invalid(
-                        "registry.password",
-                        "is set, but `registry.username` is not",
-                    ));
-                }
-                Some((registry, url))
-            }
-            _ => None,
-        };
         // A negative entry has to outlive the replay of the record it blocks, or
         // each replay refetches the id and the record never reaches its policy.
         const NEGATIVE_CACHE_TTL: DurationBounds = DurationBounds::at_least(MIN_NEGATIVE_CACHE_TTL);
@@ -328,9 +270,6 @@ impl AvroFormatConfig {
         })?;
         let checked = match self.mode {
             AvroMode::Confluent => {
-                let Some((registry, url)) = confluent else {
-                    return Err(at.invalid("registry", "is required in mode `confluent`"));
-                };
                 if self.schema.is_some() {
                     return Err(at.invalid(
                         "schema",
@@ -339,13 +278,7 @@ impl AvroFormatConfig {
                          resolved shape)",
                     ));
                 }
-                if registry.tls.root_ca.is_some() && url.scheme() != "https" {
-                    return Err(at.invalid(
-                        "registry.tls.root_ca",
-                        "is set, but `registry.url` is not https://",
-                    ));
-                }
-                Checked::Confluent { registry, url }
+                Checked::Confluent
             }
             AvroMode::Raw | AvroMode::SingleObject => {
                 let mode = if self.mode == AvroMode::Raw {
@@ -359,9 +292,6 @@ impl AvroFormatConfig {
                         format!("is required in mode `{mode}` (`inline` or `path`)"),
                     ));
                 };
-                if self.registry.is_some() {
-                    return Err(at.invalid("registry", format!("is not used in mode `{mode}`")));
-                }
                 if !self.prewarm_subjects.is_empty() {
                     return Err(at.invalid("prewarm_subjects", "requires mode `confluent`"));
                 }
@@ -372,7 +302,7 @@ impl AvroFormatConfig {
                          configured `schema` directly",
                     ));
                 }
-                Checked::Fixed { schema }
+                Checked::Fixed { mode, schema }
             }
         };
         for (field, source) in [
@@ -408,7 +338,7 @@ impl AvroFormatConfig {
 ///     .enable_all()
 ///     .build()?;
 /// let config = AvroFormatConfig::raw(AvroSchemaSection::inline(SCHEMA));
-/// let avro = AvroFormat::new(config, runtime.handle())?;
+/// let avro = AvroFormat::new(config, None, runtime.handle())?;
 /// let orders = avro.serde_deserializer::<Order>();
 /// let fast_orders = avro.serde_datum_deserializer::<Order>()?;
 /// # let _ = (orders, fast_orders);
@@ -423,48 +353,74 @@ pub struct AvroFormat {
 }
 
 impl AvroFormat {
-    /// Build from a config.
+    /// Build from a config and, in mode `confluent`, the registry's store.
+    /// Pass `None` for `registry` in modes `raw` and `single_object`.
     ///
     /// `io` hosts the registry fetcher task and the startup pre-warm
     /// (Confluent mode); pass the pipeline's I/O runtime handle. In
-    /// `confluent` mode this reads `registry.tls.root_ca`, and on Linux and
+    /// `confluent` mode this reads the store's `tls.root_ca`, and on Linux and
     /// other non-Apple Unix the system trust store. It can fail after
-    /// [`AvroFormatConfig::validate`] passes, because it reads and parses the
-    /// schemas and builds an HTTP client.
+    /// [`AvroFormatConfig::validate`] and
+    /// [`SchemaRegistryStoreConfig::validate`] pass, because it reads and
+    /// parses the schemas and builds an HTTP client.
     ///
     /// # Errors
     ///
     /// [`ConfigError::Component`] naming the key under `avro`, for every
-    /// refusal of [`AvroFormatConfig::validate`], a `schema` or `reader_schema`
-    /// that cannot be read or parsed or whose named types do not resolve, and
-    /// a registry client that cannot be built, which on Linux and other
+    /// refusal of [`AvroFormatConfig::validate`], a `registry` of `None` in
+    /// mode `confluent` or of `Some` in another mode, at `avro.store`, and a
+    /// `schema` or `reader_schema` that cannot be read or parsed or whose
+    /// named types do not resolve. Naming the key under `schema_registry`,
+    /// for every refusal of [`SchemaRegistryStoreConfig::validate`] and a
+    /// registry client that cannot be built, which on Linux and other
     /// non-Apple Unix includes an `https://` registry when neither the system
-    /// trust store nor `registry.tls.root_ca` holds a usable certificate.
+    /// trust store nor `tls.root_ca` holds a usable certificate.
     pub fn new(
         config: AvroFormatConfig,
+        registry: Option<SchemaRegistryStoreConfig>,
         io: &tokio::runtime::Handle,
     ) -> Result<AvroFormat, ConfigError> {
+        let store_at = SectionPath::unplaced(STORE_KIND);
         Self::construct(
             &config,
+            registry.as_ref().map(|r| (r, &store_at)),
             &SectionPath::unplaced(COMPONENT_TYPE),
             io,
             SyncClock::system(),
         )
     }
 
-    /// Build from an `avro` section of the pipeline config. Errors name the
-    /// keys under the section's [`path`](ComponentConfig::path).
+    /// Build from an `avro` section of the pipeline config, reading in mode
+    /// `confluent` the `schema_registry` store the section names. Errors name
+    /// the keys under the section's [`path`](ComponentConfig::path), and
+    /// under the store's, such as `stores.registry.schema_registry.url`.
     ///
     /// # Errors
     ///
-    /// As [`AvroFormatConfig::from_component_config`] and
-    /// [`new`](Self::new).
+    /// As [`AvroFormatConfig::from_component_config`],
+    /// [`SchemaRegistryStoreConfig::from_component_config`] and
+    /// [`new`](Self::new), and at the section's `store` key when a
+    /// `confluent` section names no store.
     pub fn from_component_config(
         section: &ComponentConfig,
         io: &tokio::runtime::Handle,
     ) -> Result<AvroFormat, ConfigError> {
         let config = AvroFormatConfig::from_component_config(section)?;
-        Self::construct(&config, &section.path(), io, SyncClock::system())
+        let registry = match config.mode {
+            AvroMode::Confluent => {
+                let store = section.store_of(STORE_KIND)?;
+                let registry = SchemaRegistryStoreConfig::from_component_config(store)?;
+                Some((registry, store.path()))
+            }
+            AvroMode::Raw | AvroMode::SingleObject => None,
+        };
+        Self::construct(
+            &config,
+            registry.as_ref().map(|(r, at)| (r, at)),
+            &section.path(),
+            io,
+            SyncClock::system(),
+        )
     }
 
     /// Test seam: time the negative cache, the fetch backoff and the
@@ -482,24 +438,41 @@ impl AvroFormat {
     #[doc(hidden)]
     pub fn new_on_clock(
         config: AvroFormatConfig,
+        registry: Option<SchemaRegistryStoreConfig>,
         io: &tokio::runtime::Handle,
         clock: spate_core::clock::SharedClock,
     ) -> Result<AvroFormat, ConfigError> {
+        let store_at = SectionPath::unplaced(STORE_KIND);
         Self::construct(
             &config,
+            registry.as_ref().map(|r| (r, &store_at)),
             &SectionPath::unplaced(COMPONENT_TYPE),
             io,
             SyncClock::new(clock),
         )
     }
 
+    /// Builds the format from `config` under `at` and, in mode `confluent`,
+    /// the registry's store under its own path.
     fn construct(
         config: &AvroFormatConfig,
+        registry: Option<(&SchemaRegistryStoreConfig, &SectionPath)>,
         at: &SectionPath,
         io: &tokio::runtime::Handle,
         clock: SyncClock,
     ) -> Result<AvroFormat, ConfigError> {
-        let checked = config.checked(at)?;
+        let checked = match (config.checked(at)?, registry) {
+            (Checked::Confluent, Some((store, store_at))) => {
+                Resolved::Confluent(store, store_at.clone(), store.check(store_at)?)
+            }
+            (Checked::Confluent, None) => {
+                return Err(at.invalid("store", "is required in mode `confluent`"));
+            }
+            (Checked::Fixed { mode, .. }, Some(_)) => {
+                return Err(at.invalid("store", format!("is not used in mode `{mode}`")));
+            }
+            (Checked::Fixed { schema, .. }, None) => Resolved::Fixed(schema),
+        };
         let reader_side = config
             .reader_schema
             .as_ref()
@@ -511,18 +484,21 @@ impl AvroFormat {
             })
             .transpose()?;
         let mode = match checked {
-            Checked::Confluent { registry, url } => {
-                let basic_auth = registry
+            Resolved::Confluent(store, store_at, url) => {
+                let basic_auth = store
                     .username
                     .as_ref()
-                    .map(|u| (u.clone(), registry.password.clone()));
+                    .map(|u| (u.clone(), store.password.clone()));
                 if url.scheme() == "http"
-                    && registry.password.as_ref().is_some_and(|p| !p.is_empty())
+                    && store
+                        .password
+                        .as_ref()
+                        .is_some_and(|p| !p.expose().is_empty())
                 {
-                    at.warn_cleartext_credential("registry.password", "registry.url uses http://");
+                    store_at.warn_cleartext_credential("password", "url uses http://");
                 }
                 let rejection = Rejection::default();
-                let http = http_client(registry.tls.root_ca.as_deref(), url.scheme(), at)?;
+                let http = http_client(store.tls.root_ca.as_deref(), url.scheme(), &store_at)?;
                 let endpoint = Arc::new(Endpoint::new(url, basic_auth));
                 let handle = spawn_fetcher(
                     http.clone(),
@@ -547,7 +523,7 @@ impl AvroFormat {
                     memo: crate::cache::SchemaCache::empty_snapshot(),
                 }
             }
-            Checked::Fixed { schema } => {
+            Resolved::Fixed(schema) => {
                 let schema = Self::fixed_schema(schema, at)?;
                 if config.mode == AvroMode::SingleObject {
                     // The single-object header fingerprint is computed from
@@ -680,7 +656,7 @@ impl AvroFormat {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use spate_core::config::ComponentConfig;
+    use spate_core::config::{ComponentConfig, PipelineConfig};
 
     const SCHEMA: &str = r#"{"type":"record","name":"E","fields":[{"name":"id","type":"long"}]}"#;
 
@@ -704,11 +680,52 @@ mod tests {
         config: &AvroFormatConfig,
         rt: &tokio::runtime::Runtime,
     ) -> Result<AvroFormat, ConfigError> {
-        AvroFormat::new(config.clone(), rt.handle())
+        AvroFormat::new(config.clone(), None, rt.handle())
+    }
+
+    fn build_with(
+        config: &AvroFormatConfig,
+        store: &SchemaRegistryStoreConfig,
+        rt: &tokio::runtime::Runtime,
+    ) -> Result<AvroFormat, ConfigError> {
+        AvroFormat::new(config.clone(), Some(store.clone()), rt.handle())
     }
 
     fn build_yaml(yaml: &str, rt: &tokio::runtime::Runtime) -> Result<AvroFormat, ConfigError> {
         AvroFormat::from_component_config(&component(yaml), rt.handle())
+    }
+
+    /// The `deserializer:` section of a loaded pipeline whose `avro` body is
+    /// `avro`, naming the store `sr` whose body is `store` when one is given.
+    fn placed(avro: &str, store: Option<&str>) -> ComponentConfig {
+        let avro = avro.replace('\n', "\n    ");
+        let yaml = match store {
+            Some(store) => format!(
+                "pipeline: {{ name: demo }}\nsource: {{ memory: {{}} }}\nsink: {{ memory: {{}} }}\n\
+                 stores:\n  sr:\n    {store}\ndeserializer:\n  store: sr\n  avro:\n    {avro}\n"
+            ),
+            None => format!(
+                "pipeline: {{ name: demo }}\nsource: {{ memory: {{}} }}\nsink: {{ memory: {{}} }}\n\
+                 deserializer:\n  avro:\n    {avro}\n"
+            ),
+        };
+        let cfg = PipelineConfig::from_str(&yaml).expect("loads");
+        cfg.deserializer.expect("declared")
+    }
+
+    /// A format built from `avro` under a pipeline whose `schema_registry`
+    /// store `sr` has the body `registry`.
+    fn build_placed(
+        avro: &str,
+        registry: &str,
+        rt: &tokio::runtime::Runtime,
+    ) -> Result<AvroFormat, ConfigError> {
+        let section = placed(avro, Some(&format!("schema_registry: {registry}")));
+        AvroFormat::from_component_config(&section, rt.handle())
+    }
+
+    fn store(url: &str) -> SchemaRegistryStoreConfig {
+        SchemaRegistryStoreConfig::new(url)
     }
 
     fn refusal(result: Result<AvroFormat, ConfigError>) -> String {
@@ -717,7 +734,7 @@ mod tests {
 
     fn assert_credential_error(error: &ConfigError) {
         for printed in [error.to_string(), format!("{error:?}")] {
-            for field in ["registry.url", "registry.username", "registry.password"] {
+            for field in ["schema_registry.url", "`username`", "`password`"] {
                 assert!(printed.contains(field), "{printed}");
             }
             for secret in ["urluser", "urlsecret", "configuredsecret", "https://"] {
@@ -750,26 +767,28 @@ mod tests {
                 assert_eq!(parsed.password(), Some("urlsecret"));
             }
             for configured in [false, true] {
-                let mut registry = AvroRegistrySection::new(url);
+                let mut registry = store(url);
                 if configured {
                     registry.username = Some("svc".into());
                     registry.password = Some("configuredsecret".into());
                 }
-                let config = AvroFormatConfig::confluent(registry);
-                assert_credential_error(&config.validate().unwrap_err());
-                assert_credential_error(&build(&config, &rt).map(|_| ()).unwrap_err());
+                assert_credential_error(&registry.validate().unwrap_err());
+                let config = AvroFormatConfig::confluent();
+                assert_credential_error(
+                    &build_with(&config, &registry, &rt).map(|_| ()).unwrap_err(),
+                );
             }
         }
     }
 
-    /// Opaque component loading rejects both URL-only and dual-source credentials.
-    /// Regression for #876.
+    /// A store read from a pipeline file rejects both URL-only and
+    /// dual-source credentials. Regression for #876.
     #[test]
     fn registry_url_credentials_are_rejected_from_component() {
         let rt = runtime();
         for fields in ["", ", username: svc, password: configuredsecret"] {
-            let yaml = format!("registry: {{url: 'https://urluser:urlsecret@sr'{fields}}}");
-            assert_credential_error(&build_yaml(&yaml, &rt).map(|_| ()).unwrap_err());
+            let registry = format!("{{url: 'https://urluser:urlsecret@sr'{fields}}}");
+            assert_credential_error(&build_placed("{}", &registry, &rt).map(|_| ()).unwrap_err());
         }
     }
 
@@ -778,9 +797,9 @@ mod tests {
     #[test]
     fn registry_url_credentials_reject_before_reader_schema() {
         let rt = runtime();
-        let yaml = "registry: {url: 'https://urluser:urlsecret@sr'}\n\
-                    reader_schema: {inline: invalid-schema}\nprewarm_subjects: [orders-value]";
-        assert_credential_error(&build_yaml(yaml, &rt).map(|_| ()).unwrap_err());
+        let avro = "reader_schema: {inline: invalid-schema}\nprewarm_subjects: [orders-value]";
+        let registry = "{url: 'https://urluser:urlsecret@sr'}";
+        assert_credential_error(&build_placed(avro, registry, &rt).map(|_| ()).unwrap_err());
     }
 
     /// Credential rejection precedes TLS/client construction with prewarm enabled.
@@ -788,10 +807,10 @@ mod tests {
     #[test]
     fn registry_url_credentials_reject_before_tls_client() {
         let rt = runtime();
-        let yaml = "registry: {url: 'https://urluser:urlsecret@sr', \
-                    tls: {root_ca: /nonexistent-spate-876/ca.pem}}\n\
-                    prewarm_subjects: [orders-value]";
-        assert_credential_error(&build_yaml(yaml, &rt).map(|_| ()).unwrap_err());
+        let registry = "{url: 'https://urluser:urlsecret@sr', \
+                        tls: {root_ca: /nonexistent-spate-876/ca.pem}}";
+        let avro = "prewarm_subjects: [orders-value]";
+        assert_credential_error(&build_placed(avro, registry, &rt).map(|_| ()).unwrap_err());
     }
 
     /// A password without a username, an empty one included, fails ahead of
@@ -800,45 +819,119 @@ mod tests {
     #[test]
     fn a_registry_password_without_a_username_is_rejected() {
         let rt = runtime();
-        let config = |password: &str| {
-            let mut registry = AvroRegistrySection::new("http://127.0.0.1:1");
+        let password_only = |password: &str| {
+            let mut registry = store("http://127.0.0.1:1");
             registry.password = Some(password.into());
-            AvroFormatConfig::confluent(registry)
+            registry
         };
-        let yaml = "registry: {url: 'https://sr', password: s3cret, \
-                    tls: {root_ca: /nonexistent-spate-1034/ca.pem}}\n\
-                    reader_schema: {inline: invalid-schema}\nprewarm_subjects: [orders-value]";
-        for error in [
-            build(&config("s3cret"), &rt).map(|_| ()).unwrap_err(),
-            build(&config(""), &rt).map(|_| ()).unwrap_err(),
-            build_yaml(yaml, &rt).map(|_| ()).unwrap_err(),
+        let config = AvroFormatConfig::confluent();
+        let registry = "{url: 'https://sr', password: s3cret, \
+                        tls: {root_ca: /nonexistent-spate-1034/ca.pem}}";
+        let avro = "reader_schema: {inline: invalid-schema}\nprewarm_subjects: [orders-value]";
+        for (error, at) in [
+            (
+                build_with(&config, &password_only("s3cret"), &rt)
+                    .map(|_| ())
+                    .unwrap_err(),
+                "schema_registry",
+            ),
+            (
+                build_with(&config, &password_only(""), &rt)
+                    .map(|_| ())
+                    .unwrap_err(),
+                "schema_registry",
+            ),
+            (
+                build_placed(avro, registry, &rt).map(|_| ()).unwrap_err(),
+                "stores.sr.schema_registry",
+            ),
         ] {
             assert_eq!(
                 error.to_string(),
-                "avro.registry.password: is set, but `registry.username` is not"
+                format!("{at}.password: is set, but `username` is not")
             );
             assert!(!format!("{error:?}").contains("s3cret"), "{error:?}");
         }
     }
 
-    /// A fixed-schema mode rejects a password-only `registry` section, or one
-    /// whose URL carries userinfo, as a section the mode does not use.
+    /// A fixed-schema section that names a store is refused at its `store`
+    /// key before the store is read, through both readers, so a store whose
+    /// URL carries a password is not echoed.
     #[test]
-    fn a_fixed_schema_mode_rejects_a_password_only_registry_as_unused() {
+    fn a_fixed_schema_mode_refuses_a_store() {
         let rt = runtime();
         for (mode, registry) in [
             ("raw", "{url: http://sr, password: s3cret}"),
-            ("single_object", "{url: http://sr, password: s3cret}"),
-            ("raw", "{url: 'http://u:s3cret@sr'}"),
             ("single_object", "{url: 'http://u:s3cret@sr'}"),
         ] {
-            let yaml =
-                format!("mode: {mode}\nschema: {{inline: '{SCHEMA}'}}\nregistry: {registry}");
+            let avro = format!("mode: {mode}\nschema: {{inline: '{SCHEMA}'}}");
+            let section = placed(&avro, Some(&format!("schema_registry: {registry}")));
+            let expected = "deserializer.store: this component reaches no remote system and \
+                            takes no store; remove `store:`";
+            let err = AvroFormatConfig::from_component_config(&section).unwrap_err();
+            assert_eq!(err.to_string(), expected, "{mode}");
+            let err = refusal(AvroFormat::from_component_config(&section, rt.handle()));
+            assert_eq!(err, expected, "{mode}");
+        }
+    }
+
+    /// A format built in code is refused at `avro.store` when its mode and
+    /// the store passed disagree.
+    #[test]
+    fn new_refuses_a_store_its_mode_does_not_take() {
+        let rt = runtime();
+        assert_eq!(
+            refusal(build(&AvroFormatConfig::confluent(), &rt)),
+            "avro.store: is required in mode `confluent`"
+        );
+        let registry = store("http://u:s3cret@sr");
+        for (mode, config) in [
+            (
+                "raw",
+                AvroFormatConfig::raw(AvroSchemaSection::inline(SCHEMA)),
+            ),
+            (
+                "single_object",
+                AvroFormatConfig::single_object(AvroSchemaSection::inline(SCHEMA)),
+            ),
+        ] {
             assert_eq!(
-                refusal(build_yaml(&yaml, &rt)),
-                format!("avro.registry: is not used in mode `{mode}`"),
+                refusal(build_with(&config, &registry, &rt)),
+                format!("avro.store: is not used in mode `{mode}`")
             );
         }
+    }
+
+    /// A `confluent` section that names no store, or a store of another
+    /// kind, is refused at its `store` key.
+    #[test]
+    fn a_confluent_section_needs_a_schema_registry_store() {
+        let rt = runtime();
+        let none = placed("{}", None);
+        assert_eq!(
+            refusal(AvroFormat::from_component_config(&none, rt.handle())),
+            "deserializer.store: names no store; add `store:` naming a `schema_registry` store"
+        );
+        let kafka = placed("{}", Some("kafka: { brokers: \"k:9092\" }"));
+        assert_eq!(
+            refusal(AvroFormat::from_component_config(&kafka, rt.handle())),
+            "deserializer.store: store \"sr\" is a `kafka` store; this section needs a \
+             `schema_registry` store"
+        );
+    }
+
+    /// The registry's settings are store keys, so a `registry` key in the
+    /// section is an unknown field.
+    #[test]
+    fn a_registry_key_in_the_section_is_an_unknown_field() {
+        let err = component("registry: {url: 'http://sr'}")
+            .deserialize_kind::<AvroFormatConfig>("avro")
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .starts_with("avro.registry: unknown field `registry`"),
+            "{err}"
+        );
     }
 
     /// Credential-free parsed URLs accept configured auth and `@` in path/query data.
@@ -857,12 +950,12 @@ mod tests {
                 assert_eq!(parsed.password(), None);
             }
             for configured in [false, true] {
-                let mut registry = AvroRegistrySection::new(url);
+                let mut registry = store(url);
                 if configured {
                     registry.username = Some("svc".into());
                     registry.password = Some("configuredsecret".into());
                 }
-                build(&AvroFormatConfig::confluent(registry), &rt).unwrap();
+                build_with(&AvroFormatConfig::confluent(), &registry, &rt).unwrap();
             }
         }
     }
@@ -880,16 +973,16 @@ mod tests {
         (cleartext, lines)
     }
 
-    fn registry_config(url: &str, password: Option<&str>) -> AvroFormatConfig {
-        let mut registry = AvroRegistrySection::new(url);
+    fn registry_store(url: &str, password: Option<&str>) -> SchemaRegistryStoreConfig {
+        let mut registry = store(url);
         registry.username = Some("svc".into());
         registry.password = password.map(Into::into);
-        AvroFormatConfig::confluent(registry)
+        registry
     }
 
     /// A registry password sent to an `http://` registry logs one warning that
-    /// names the key and never the password. An `https://` registry, an empty
-    /// password and no password log none.
+    /// names the store's key and never the password. An `https://` registry,
+    /// an empty password and no password log none.
     #[test]
     fn a_registry_password_over_http_logs_one_warning() {
         let rt = runtime();
@@ -905,12 +998,12 @@ mod tests {
             ("empty", "http://127.0.0.1:1", Some(""), false),
             ("absent", "http://127.0.0.1:1", None, false),
         ] {
-            let config = registry_config(url, secret);
+            let registry = registry_store(url, secret);
             let (cleartext, lines) = cleartext_lines(|| {
-                build(&config, &rt).unwrap();
+                build_with(&AvroFormatConfig::confluent(), &registry, &rt).unwrap();
             });
             let expected: &[&str] = if warns {
-                &["avro.registry.password: registry.url uses http://; \
+                &["schema_registry.password: url uses http://; \
                    the credential is sent without TLS"]
             } else {
                 &[]
@@ -923,82 +1016,36 @@ mod tests {
         }
     }
 
-    /// A config the format refuses logs no warning, even when its password
-    /// would cross `http://`: the warning follows the section's own checks.
+    /// A store the format refuses logs no warning, even when its password
+    /// would cross `http://`: the warning follows the store's own checks.
     #[test]
     fn a_refused_registry_logs_no_cleartext_warning() {
         let rt = runtime();
-        let mut config = registry_config("http://127.0.0.1:1", Some("hunter2"));
-        if let Some(registry) = config.registry.as_mut() {
-            registry.tls.root_ca = Some(std::path::PathBuf::from("/nonexistent-spate-1647/ca.pem"));
-        }
+        let mut registry = registry_store("http://127.0.0.1:1", Some("hunter2"));
+        registry.tls.root_ca = Some(std::path::PathBuf::from("/nonexistent-spate-1647/ca.pem"));
         let (cleartext, lines) = cleartext_lines(|| {
-            let err = refusal(build(&config, &rt));
-            assert!(err.contains("registry.tls.root_ca"), "{err}");
+            let err = refusal(build_with(&AvroFormatConfig::confluent(), &registry, &rt));
+            assert!(err.contains("schema_registry.tls.root_ca"), "{err}");
         });
         assert!(cleartext.is_empty(), "{lines:?}");
     }
 
-    /// `Debug` on the config hides the registry password and URL userinfo
-    /// and keeps the host and username. Regression for #754.
-    #[test]
-    fn debug_never_prints_registry_credentials() {
-        let config = parsed(
-            "registry: {url: 'https://svc:hunter2@sr:8081', username: svc, password: hunter2, \
-             tls: {root_ca: /etc/ca.pem}}",
-        );
-        let printed = format!("{config:?}");
-        assert!(!printed.contains("hunter2"), "{printed}");
-        for visible in ["sr:8081", "\"svc\"", "Some(<redacted>)", "/etc/ca.pem"] {
-            assert!(printed.contains(visible), "{visible}: {printed}");
-        }
-    }
-
     #[test]
     fn full_confluent_section_parses() {
-        let section = component(
-            r#"
-            mode: confluent
-            registry:
-              url: http://sr:8081
-              username: svc
-              password: secret
-            prewarm_subjects: [orders-value, users-value]
-            negative_cache_ttl: 45s
-            reader_schema:
-              inline: '{"type":"record","name":"E","fields":[{"name":"id","type":"long"}]}'
-            "#,
+        let section = placed(
+            r#"mode: confluent
+prewarm_subjects: [orders-value, users-value]
+negative_cache_ttl: 45s
+reader_schema:
+  inline: '{"type":"record","name":"E","fields":[{"name":"id","type":"long"}]}'"#,
+            Some("schema_registry: {url: 'http://sr:8081', username: svc, password: secret}"),
         );
         let config = AvroFormatConfig::from_component_config(&section).unwrap();
         assert_eq!(config.mode, AvroMode::Confluent);
         assert_eq!(config.prewarm_subjects.len(), 2);
         assert_eq!(config.negative_cache_ttl, Duration::from_secs(45));
         let rt = runtime();
-        build(&config, &rt).unwrap();
-    }
-
-    /// `registry.tls.root_ca` parses, rejects unknown keys beside it, and
-    /// requires an `https://` registry URL.
-    #[test]
-    fn registry_tls_root_ca_parses_and_requires_https() {
-        let config = parsed("registry: {url: https://sr, tls: {root_ca: /etc/ca.pem}}");
-        let registry = config.registry.unwrap();
-        assert_eq!(
-            registry.tls.root_ca,
-            Some(std::path::PathBuf::from("/etc/ca.pem"))
-        );
-
-        let err = component("registry: {url: https://sr, tls: {bogus: 1}}")
-            .deserialize_into::<AvroFormatConfig>()
-            .unwrap_err();
-        assert!(err.to_string().contains("bogus"), "{err}");
-
-        let config = parsed("registry: {url: http://sr, tls: {root_ca: /etc/ca.pem}}");
-        let rt = runtime();
-        assert_eq!(
-            refusal(build(&config, &rt)),
-            "avro.registry.tls.root_ca: is set, but `registry.url` is not https://"
-        );
+        AvroFormat::from_component_config(&section, rt.handle()).unwrap();
     }
 
     #[test]
@@ -1071,8 +1118,8 @@ mod tests {
         let err = AvroFormatConfig::from_component_config(&section).unwrap_err();
         assert_eq!(
             err.to_string(),
-            "avro.turbo: unknown field `turbo`, expected one of `mode`, `registry`, \
-             `prewarm_subjects`, `negative_cache_ttl`, `reader_schema`, `schema`"
+            "avro.turbo: unknown field `turbo`, expected one of `mode`, `prewarm_subjects`, \
+             `negative_cache_ttl`, `reader_schema`, `schema`"
         );
     }
 
@@ -1085,26 +1132,11 @@ mod tests {
             inline: Some(SCHEMA.into()),
             path: Some("/etc/e.avsc".into()),
         };
-        let mut password_only = AvroRegistrySection::new("http://sr");
-        password_only.password = Some("s3cret".into());
-        let mut http_root_ca = AvroRegistrySection::new("http://sr");
-        http_root_ca.tls.root_ca = Some("/etc/ca.pem".into());
         let fixed = |mode: AvroMode| AvroFormatConfig {
             mode,
             ..AvroFormatConfig::raw(schema())
         };
         let cases: Vec<(&str, AvroFormatConfig, &str)> = vec![
-            (
-                "url userinfo",
-                AvroFormatConfig::confluent(AvroRegistrySection::new("http://u:p@sr")),
-                "avro.registry.url: carries userinfo; set them in \
-                 `registry.username` and `registry.password`",
-            ),
-            (
-                "password without username",
-                AvroFormatConfig::confluent(password_only),
-                "avro.registry.password: is set, but `registry.username` is not",
-            ),
             (
                 "ttl floor",
                 AvroFormatConfig {
@@ -1116,24 +1148,14 @@ mod tests {
                  replay then fetches the schema id again",
             ),
             (
-                "confluent without registry",
-                AvroFormatConfig::default(),
-                "avro.registry: is required in mode `confluent`",
-            ),
-            (
                 "confluent with schema",
                 AvroFormatConfig {
                     schema: Some(schema()),
-                    ..AvroFormatConfig::confluent(AvroRegistrySection::new("http://sr"))
+                    ..AvroFormatConfig::confluent()
                 },
                 "avro.schema: is only used in modes `raw` and `single_object`; in \
                  mode `confluent` writer schemas come from the registry (use `reader_schema` to \
                  pin the resolved shape)",
-            ),
-            (
-                "root_ca over http",
-                AvroFormatConfig::confluent(http_root_ca),
-                "avro.registry.tls.root_ca: is set, but `registry.url` is not https://",
             ),
             (
                 "raw without schema",
@@ -1150,14 +1172,6 @@ mod tests {
                     ..fixed(AvroMode::SingleObject)
                 },
                 "avro.schema: is required in mode `single_object` (`inline` or `path`)",
-            ),
-            (
-                "raw with registry",
-                AvroFormatConfig {
-                    registry: Some(AvroRegistrySection::new("http://sr")),
-                    ..fixed(AvroMode::Raw)
-                },
-                "avro.registry: is not used in mode `raw`",
             ),
             (
                 "raw with prewarm",
@@ -1284,12 +1298,8 @@ mod tests {
             single.schema.as_ref().and_then(|s| s.inline.as_deref()),
             Some(SCHEMA)
         );
-        let confluent = AvroFormatConfig::confluent(AvroRegistrySection::new("http://127.0.0.1:1"));
+        let confluent = AvroFormatConfig::confluent();
         assert_eq!(confluent.mode, AvroMode::Confluent);
-        assert_eq!(
-            confluent.registry.as_ref().map(|r| r.url.as_str()),
-            Some("http://127.0.0.1:1")
-        );
         assert_eq!(
             parsed(&format!("mode: raw\nschema: {{inline: '{SCHEMA}'}}")),
             raw
@@ -1300,11 +1310,13 @@ mod tests {
             )),
             single
         );
-        assert_eq!(parsed("registry: {url: 'http://127.0.0.1:1'}"), confluent);
-        for config in [raw, single, confluent] {
+        assert_eq!(parsed("mode: confluent"), confluent);
+        for config in [&raw, &single, &confluent] {
             config.validate().unwrap();
-            build(&config, &rt).unwrap();
         }
+        build(&raw, &rt).unwrap();
+        build(&single, &rt).unwrap();
+        build_with(&confluent, &store("http://127.0.0.1:1"), &rt).unwrap();
     }
 
     /// The mode checks run before the reader schema is read.
@@ -1364,15 +1376,29 @@ mod tests {
     fn negative_cache_ttl_loads_at_its_floor_and_is_refused_a_nanosecond_under() {
         let rt = runtime();
         let modes = [
-            "registry: {url: http://sr}".to_owned(),
+            "mode: confluent".to_owned(),
             format!("mode: raw\nschema: {{inline: '{SCHEMA}'}}"),
             format!("mode: single_object\nschema: {{inline: '{SCHEMA}'}}"),
         ];
         for mode in &modes {
-            let build = |ttl: &str| build_yaml(&format!("{mode}\nnegative_cache_ttl: {ttl}"), &rt);
+            let build = |ttl: &str| {
+                let avro = format!("{mode}\nnegative_cache_ttl: {ttl}");
+                if mode == "mode: confluent" {
+                    build_placed(&avro, "{url: 'http://sr'}", &rt)
+                } else {
+                    build_yaml(&avro, &rt)
+                }
+            };
             build("100ms").unwrap_or_else(|err| panic!("{mode}: the floor builds: {err}"));
+            // The section is placed under `deserializer:` in mode `confluent`.
+            let prefix = if mode == "mode: confluent" {
+                "deserializer."
+            } else {
+                ""
+            };
             for (ttl, found) in [("0s", "0s"), ("99ms 999us 999ns", "99ms 999us 999ns")] {
-                assert_eq!(refusal(build(ttl)), ttl_refusal(found), "{mode}");
+                let expected = format!("{prefix}{}", ttl_refusal(found));
+                assert_eq!(refusal(build(ttl)), expected, "{mode}");
             }
         }
         let raw = |ttl: Duration| AvroFormatConfig {
@@ -1394,9 +1420,7 @@ mod tests {
     #[test]
     fn negative_cache_ttl_is_refused_before_the_mode_checks() {
         let rt = runtime();
-        let yaml = format!(
-            "registry: {{url: http://sr}}\nschema: {{inline: '{SCHEMA}'}}\nnegative_cache_ttl: 0s"
-        );
+        let yaml = format!("schema: {{inline: '{SCHEMA}'}}\nnegative_cache_ttl: 0s");
         assert_eq!(refusal(build_yaml(&yaml, &rt)), ttl_refusal("0s"));
     }
 
@@ -1412,30 +1436,23 @@ mod tests {
         );
     }
 
-    /// Pins that the two credential refusals come before the TTL floor, so a
-    /// section wrong in both ways names its credentials first.
+    /// Pins that the section's own rules are checked before its store's, so
+    /// a section and store wrong in both ways name the section first.
     #[test]
-    fn credential_refusals_precede_the_ttl_floor() {
+    fn the_section_is_checked_before_its_store() {
         let rt = runtime();
-        let with_registry = |registry: AvroRegistrySection| AvroFormatConfig {
+        let config = AvroFormatConfig {
             negative_cache_ttl: Duration::ZERO,
-            ..AvroFormatConfig::confluent(registry)
+            ..AvroFormatConfig::confluent()
         };
-        let mut password_only = AvroRegistrySection::new("http://sr");
-        password_only.password = Some("s3cret".into());
-        for (config, expected) in [
-            (
-                with_registry(AvroRegistrySection::new("http://urluser:urlsecret@sr")),
-                "avro.registry.url: carries userinfo; set them in \
-                 `registry.username` and `registry.password`",
-            ),
-            (
-                with_registry(password_only),
-                "avro.registry.password: is set, but `registry.username` is not",
-            ),
-        ] {
-            assert_eq!(refusal(build(&config, &rt)), expected);
-        }
+        assert_eq!(
+            refusal(build_with(
+                &config,
+                &store("http://urluser:urlsecret@sr"),
+                &rt
+            )),
+            ttl_refusal("0s")
+        );
     }
 
     /// A fixed schema that does not compile fails the build in both fixed

@@ -149,6 +149,9 @@ stores:
         - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
       username: ${CLICKHOUSE_USER:-default}
       password: ${CLICKHOUSE_PASSWORD:-}
+  registry:
+    schema_registry:
+      url: ${SCHEMA_REGISTRY_URL:-http://localhost:8081}
 
 source:
   store: cluster
@@ -162,10 +165,9 @@ source:
       auto.offset.reset: earliest
 
 deserializer:
+  store: registry
   avro:
     mode: confluent
-    registry:
-      url: ${SCHEMA_REGISTRY_URL:-http://localhost:8081}
     prewarm_subjects: ["${KAFKA_TOPIC:-orders}-value"]
 
 sink:

@@ -91,11 +91,13 @@ fn serde_nodes(node: &Node) -> u64 {
     1 + node.next.as_deref().map_or(0, serde_nodes)
 }
 
-/// Run `payloads` through a pipeline whose chain maps each record to its node
-/// count. Return the counts the sink was written, and the pipeline's count of
-/// records the deserializer dropped.
+/// Run `payloads` through a pipeline whose `avro` section holds `avro`, and
+/// whose chain maps each record to its node count. A `confluent` section
+/// reads the registry at the URL `registry` names. Return the counts the sink
+/// was written, and the pipeline's count of records the deserializer dropped.
 fn run<T, D>(
     avro: &str,
+    registry: Option<&str>,
     reader: &str,
     build: impl FnOnce(&AvroFormat) -> D,
     nodes: fn(&T) -> u64,
@@ -106,13 +108,27 @@ where
     D: Deserializer<Owned<T>> + Clone + Send + 'static,
 {
     let name = unique_name("reader-resolution");
+    let store = registry.map_or(String::new(), |url| {
+        format!(
+            "stores:\n\
+             \x20 registry:\n\
+             \x20   schema_registry: {{ url: '{url}' }}\n"
+        )
+    });
+    let named = if registry.is_some() {
+        "\x20 store: registry\n"
+    } else {
+        ""
+    };
     let yaml = format!(
         "pipeline: {{ name: {name}, threads: 1, io_threads: 1 }}\n\
          admin: {{ listen: none }}\n\
          metrics: {{ exporter: prometheus }}\n\
          checkpoint: {{ interval: 100ms }}\n\
          source: {{ scripted: {{}} }}\n\
+         {store}\
          deserializer:\n\
+         {named}\
          \x20 avro:\n\
          {avro}\
          \x20   reader_schema:\n\
@@ -183,6 +199,7 @@ fn raw() -> String {
 fn a_list_past_the_resolution_limit_is_dropped_on_the_value_path() {
     let (counts, dropped) = run(
         &raw(),
+        None,
         LIST,
         |b| b.value_deserializer(),
         value_nodes,
@@ -200,6 +217,7 @@ fn a_list_past_the_resolution_limit_is_dropped_on_the_value_path() {
 fn a_list_past_the_resolution_limit_is_dropped_on_the_serde_path() {
     let (counts, dropped) = run(
         &raw(),
+        None,
         LIST,
         |b| b.serde_deserializer::<Node>(),
         serde_nodes,
@@ -218,15 +236,12 @@ fn nested_maps_from_a_registry_schema_are_dropped_past_the_resolution_limit() {
     let stub = RegistryStub::start();
     let body = serde_json::json!({ "schema": maps_schema(DEEP) }).to_string();
     stub.script("/schemas/ids/7", 200, body, 0);
-    let avro = format!(
-        "\x20   mode: confluent\n\
-         \x20   registry:\n\
-         \x20     url: http://{}\n",
-        stub.addr()
-    );
+    let registry = format!("http://{}", stub.addr());
+    let avro = "\x20   mode: confluent\n";
     let frame = |nodes| confluent_frame(7, &maps(nodes));
     let (counts, dropped) = run(
-        &avro,
+        avro,
+        Some(&registry),
         LIST,
         |b| b.value_deserializer(),
         value_nodes,
@@ -247,7 +262,7 @@ fn spate(writer: &str, reader: &str, datum: &[u8]) -> Result<AvroValue, String> 
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
-    let mut deser = AvroFormat::new(settings, rt.handle())
+    let mut deser = AvroFormat::new(settings, None, rt.handle())
         .unwrap()
         .value_deserializer();
     let mut out = EmitCollector::<AvroValue>::new();
@@ -573,17 +588,14 @@ fn nested_optional_records_past_the_limit_are_dropped_in_a_pipeline() {
         let body = serde_json::json!({ "schema": nested_records(depth, false) }).to_string();
         stub.script(&format!("/schemas/ids/{depth}"), 200, body, 0);
     }
-    let avro = format!(
-        "\x20   mode: confluent\n\
-         \x20   registry:\n\
-         \x20     url: http://{}\n",
-        stub.addr()
-    );
+    let registry = format!("http://{}", stub.addr());
+    let avro = "\x20   mode: confluent\n";
     let payloads: Vec<Vec<u8>> = (2..=22u32)
         .map(|depth| confluent_frame(depth, &vec![0; depth as usize]))
         .collect();
     let (counts, dropped) = run(
-        &avro,
+        avro,
+        Some(&registry),
         &nested_records(22, true),
         |b| b.value_deserializer(),
         nested_depth,
@@ -631,7 +643,7 @@ fn spate_serde(writer: &str, reader: &str, datum: &[u8]) -> Result<(), String> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
-    let mut deser = AvroFormat::new(settings, rt.handle())
+    let mut deser = AvroFormat::new(settings, None, rt.handle())
         .unwrap()
         .serde_deserializer::<serde::de::IgnoredAny>();
     let mut out = EmitCollector::<serde::de::IgnoredAny>::new();
@@ -847,7 +859,7 @@ fn a_decimal_under_a_reader_schema_is_held_to_its_precision_in_digits() {
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
-    let mut deser = AvroFormat::new(settings, rt.handle())
+    let mut deser = AvroFormat::new(settings, None, rt.handle())
         .unwrap()
         .value_deserializer();
     let mut out = EmitCollector::<AvroValue>::new();

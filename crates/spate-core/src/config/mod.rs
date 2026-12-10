@@ -30,15 +30,17 @@
 //!     clickhouse:                            # ClickHouseStoreConfig
 //!       shards:
 //!         - { replicas: ["http://ch-0-0:8123", "http://ch-0-1:8123"] }
+//!   registry:
+//!     schema_registry:                       # SchemaRegistryStoreConfig
+//!       url: ${SCHEMA_REGISTRY_URL:?schema registry required}
 //! source:
 //!   store: cluster
 //!   kafka:                                   # KafkaSourceConfig
 //!     topic: orders
 //!     group_id: orders-etl                   # required (no default)
 //! deserializer:
-//!   avro:                                    # AvroFormatConfig (confluent mode)
-//!     registry:
-//!       url: ${SCHEMA_REGISTRY_URL:?schema registry required}
+//!   store: registry
+//!   avro: {}                                 # AvroFormatConfig (confluent mode)
 //! sink:
 //!   store: warehouse
 //!   clickhouse:                              # ClickHouseSinkConfig
@@ -1211,7 +1213,8 @@ sink: { memory: {} }
         let cfg = PipelineConfig::from_str(
             "pipeline: { name: demo }\n\
              source: { kafka: { rdkafka: { sasl.password: hunter2 } } }\n\
-             deserializer: { avro: { registry: { url: https://sr, password: hunter2 } } }\n\
+             stores: { sr: { schema_registry: { url: https://sr, password: hunter2 } } }\n\
+             deserializer: { store: sr, avro: {} }\n\
              sink: { clickhouse: { password: hunter2 } }\n\
              lookups: { geo: { ip: { token: hunter2 } } }\n",
         )
@@ -1771,11 +1774,14 @@ source:
     topic: orders
     group_id: orders-etl
     rdkafka: { fetch.message.max.bytes: "1048576" }
+stores:
+  registry:
+    schema_registry:
+      url: "${SCHEMA_REGISTRY_URL:-http://sr:8081}"
 deserializer:
+  store: registry
   avro:
     mode: confluent
-    registry:
-      url: "${SCHEMA_REGISTRY_URL:-http://sr:8081}"
 sink:
   batch: { max_rows: 500000, max_bytes: 128MiB, linger: 1s }
   inflight: { max_per_shard: 2 }
@@ -1810,23 +1816,21 @@ metrics: { exporter: prometheus }
         assert_eq!(kafka.brokers, "localhost:9092");
         assert_eq!(kafka.group_id, "orders-etl");
 
-        // The avro body uses the nested `registry.url` shape, and the
-        // clickhouse body carries its nested `shards` topology.
-        #[derive(Debug, serde::Deserialize)]
-        struct AvroProbe {
-            registry: RegistryProbe,
-        }
+        // The deserializer's store body carries the interpolated URL, and
+        // the clickhouse body carries its nested `shards` topology.
         #[derive(Debug, serde::Deserialize)]
         struct RegistryProbe {
             url: String,
         }
-        let avro: AvroProbe = cfg
+        let registry: RegistryProbe = cfg
             .deserializer
             .as_ref()
             .unwrap()
+            .store_of("schema_registry")
+            .unwrap()
             .deserialize_into()
             .unwrap();
-        assert_eq!(avro.registry.url, "http://sr:8081");
+        assert_eq!(registry.url, "http://sr:8081");
 
         #[derive(Debug, serde::Deserialize)]
         struct ChProbe {

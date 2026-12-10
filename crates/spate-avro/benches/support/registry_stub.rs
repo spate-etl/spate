@@ -7,7 +7,7 @@
 //! schema (and, for the poison case, a negative entry). Both states are
 //! reachable only through a registry fetch: `insert_ready` and
 //! `insert_failed` are private to the crate and the fetcher task is the only
-//! caller. The public API can express it by pointing `registry.url` at a
+//! caller. The public API can express it by pointing a store's `url` at a
 //! socket this process owns, which is what `tests/registry_flow.rs` already
 //! does, so the benches stay on the public API rather than growing a seam.
 //!

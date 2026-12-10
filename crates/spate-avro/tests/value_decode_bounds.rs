@@ -16,7 +16,7 @@ fn builder(schema: &str, reader: Option<&str>) -> AvroFormat {
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
-    AvroFormat::new(settings, rt.handle()).unwrap()
+    AvroFormat::new(settings, None, rt.handle()).unwrap()
 }
 
 /// Decode one payload, returning the records or the error.

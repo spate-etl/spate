@@ -30,7 +30,7 @@ fn builder(schema_json: &str) -> AvroFormat {
             .build()
             .unwrap(),
     ));
-    AvroFormat::new(settings, rt.handle()).unwrap()
+    AvroFormat::new(settings, None, rt.handle()).unwrap()
 }
 
 /// Decode `datum` through both typed paths and assert byte-identical

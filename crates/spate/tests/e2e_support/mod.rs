@@ -660,6 +660,9 @@ stores:
       shards:
 {shards_yaml}      username: default
       password: {password}
+  registry:
+    schema_registry:
+      url: {registry}
 source:
   store: cluster
   kafka:
@@ -670,10 +673,9 @@ source:
     rdkafka:
       auto.offset.reset: earliest
 {rdkafka}deserializer:
+  store: registry
   avro:
     mode: confluent
-    registry:
-      url: {registry}
 sink:
   store: warehouse
   batch:

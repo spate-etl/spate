@@ -364,9 +364,7 @@ Name the typed keys that carry a login `username` and `password`, and hold `pass
 **Why:** a user then sets a login with the same two keys in every connector.
 A `Secret` prints as `<redacted>`, implements neither `Display` nor `Serialize`, and gives its value only through `expose`, so no formatting or serializing of the config prints it.
 
-**Follow:** `ClickHouseStoreConfig` in [`crates/spate-clickhouse/src/store.rs`](repo:crates/spate-clickhouse/src/store.rs).
-
-**Departs:** `AvroRegistrySection::password`, which holds an `Option<String>` ([#2689](https://github.com/spate-etl/spate/issues/2689)).
+**Follow:** `ClickHouseStoreConfig` in [`crates/spate-clickhouse/src/store.rs`](repo:crates/spate-clickhouse/src/store.rs), and `SchemaRegistryStoreConfig` in [`crates/spate-avro/src/store.rs`](repo:crates/spate-avro/src/store.rs).
 
 **Checked by:** review.
 
@@ -406,10 +404,12 @@ Declare the store's body as `<Vendor>StoreConfig` in the vendor's module.
 Its `from_component_config` reads the store `store_of` returned, so its errors name the store's keys at `stores.<name>.<kind>`.
 It decodes the store with `ComponentConfig::deserialize_kind` and its store kind, so a store of another kind is refused.
 A role built in code takes the store config in `new`, beside its own config, and `new` validates both.
+A role that runs with no store in some modes, and whose store has a required field, takes `Option<store>` in `new`, and `new` refuses a store its mode does not take or a missing one it needs.
 
 Call `ComponentConfig::refuse_store` in a role that reaches no remote system.
 The datagen source is one: its keys describe what it generates, so it has nothing to put in a store.
 A format follows the same rule for its `deserializer:` section: it reads the section's store when it reaches a remote system, and refuses one when it does not, as the JSON, CSV and TSV formats do.
+The Avro format does both by mode: it reads a `schema_registry` store in mode `confluent` and refuses a store in the others.
 
 **Why:** a user then configures one system once, in one place, for every component that reaches it, and grants each store only what its components need.
 A role that ignored a named store would leave its settings unread with no error, and the store would still count as used.
@@ -417,6 +417,7 @@ A role that ignored a named store would leave its settings unread with no error,
 **Follow:** `S3Source::from_component_config` in [`crates/spate-object-store/src/source/s3_source.rs`](repo:crates/spate-object-store/src/source/s3_source.rs) and `S3StoreConfig` in [`crates/spate-object-store/src/s3/config.rs`](repo:crates/spate-object-store/src/s3/config.rs) for a role that reads a store.
 `KafkaSource::from_component_config` in [`crates/spate-kafka/src/source.rs`](repo:crates/spate-kafka/src/source.rs) and `KafkaStoreConfig` in [`crates/spate-kafka/src/store.rs`](repo:crates/spate-kafka/src/store.rs) for a store that several roles read.
 `ClickHouseSinkBuilder::from_component_config` in [`crates/spate-clickhouse/src/config.rs`](repo:crates/spate-clickhouse/src/config.rs) and `ClickHouseStoreConfig` in [`crates/spate-clickhouse/src/store.rs`](repo:crates/spate-clickhouse/src/store.rs) for a store that holds a cluster's layout.
+`AvroFormat::new` and `AvroFormat::from_component_config` in [`crates/spate-avro/src/config.rs`](repo:crates/spate-avro/src/config.rs) and `SchemaRegistryStoreConfig` in [`crates/spate-avro/src/store.rs`](repo:crates/spate-avro/src/store.rs) for a role whose store depends on its mode.
 `DatagenSourceConfig::from_component_config` in [`crates/spate-datagen/src/config.rs`](repo:crates/spate-datagen/src/config.rs), `JsonFormatConfig::from_component_config` in [`crates/spate-json/src/config.rs`](repo:crates/spate-json/src/config.rs), or `refuse_section_keys` in [`crates/spate-core/src/feed/memory.rs`](repo:crates/spate-core/src/feed/memory.rs), for a role that refuses a store.
 
 **Checked by:** review.

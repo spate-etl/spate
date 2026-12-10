@@ -87,9 +87,11 @@ impl JsonFormatConfig {
     ///
     /// [`ConfigError::Component`] at the section's path when the section
     /// names a component other than `json`, or when its body does not
-    /// deserialize into this type.
+    /// deserialize into this type. Then at the section's `store` key when the
+    /// section names a store, since the format reads no remote system.
     pub fn from_component_config(section: &ComponentConfig) -> Result<Self, ConfigError> {
         let cfg: JsonFormatConfig = section.deserialize_kind(COMPONENT_TYPE)?;
+        section.refuse_store()?;
         cfg.validate()?;
         Ok(cfg)
     }
@@ -354,6 +356,31 @@ pub(crate) mod tests {
             let err = JsonFormat::from_component_config(&section).unwrap_err();
             assert_eq!(err.to_string(), want);
         }
+    }
+
+    /// A store named on a `json` section is refused at the section's `store`
+    /// key, through the config and through the hub.
+    #[test]
+    fn a_section_naming_a_store_is_refused() {
+        const REFUSAL: &str = "json.store: this component reaches no remote system and \
+                               takes no store; remove `store:`";
+        let section = component("{}").with_store_name("registry");
+        let err = JsonFormatConfig::from_component_config(&section).unwrap_err();
+        assert_eq!(err.to_string(), REFUSAL);
+        let err = JsonFormat::from_component_config(&section).unwrap_err();
+        assert_eq!(err.to_string(), REFUSAL);
+    }
+
+    /// A section for another component that also names a store is refused
+    /// for its kind, ahead of the store.
+    #[test]
+    fn a_section_for_another_component_naming_a_store_is_refused_for_its_kind() {
+        let section = spate_test::component_config("csv", "{}").with_store_name("registry");
+        let err = JsonFormatConfig::from_component_config(&section).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "csv: names `csv`, but the component reading it takes `json`; name it `json:`"
+        );
     }
 
     /// The framer bounds each line at the size it is handed.

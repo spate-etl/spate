@@ -50,7 +50,8 @@ a `JsonFormatConfig` built in code from its `Default`, and
 `JsonFormat::default()` uses the default config. `new` and
 `from_component_config` return a `Result` and run the config's `validate`, and
 `from_component_config` refuses a section that names another component, such as
-`csv:`. `serde_deserializer::<T>()` decodes each document into your own
+`csv:`, or names a store, since the format reads no remote system.
+`serde_deserializer::<T>()` decodes each document into your own
 `T: DeserializeOwned`, `value_deserializer()` into `serde_json::Value`, and
 `framer(max_record_bytes)` hands out the framer a streaming source runs.
 [`json_skip_bad_records.rs`](https://github.com/spate-etl/spate/blob/main/crates/spate/examples/json_skip_bad_records.rs)

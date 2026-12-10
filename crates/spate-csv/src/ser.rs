@@ -1088,9 +1088,9 @@ mod tests {
         );
     }
 
-    /// A unit writes an empty field. `Some(None)` and `Some(())` write as
-    /// `None` does, so they read back as `None`. A record that writes no bytes
-    /// is refused, since it would read back as a blank line.
+    /// A unit writes an empty field. `Some(None)` writes as `None` does, and
+    /// `Some(())` as an empty field. A record that writes no bytes is refused,
+    /// since it would read back as a blank line.
     #[test]
     fn units_and_nested_options() {
         let w = csv(|_| {});

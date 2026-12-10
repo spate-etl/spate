@@ -1,5 +1,5 @@
 ---
-description: "The CSV and TSV format decodes delimited text into typed or untyped records, frames objects for streaming sources, and writes serde types as one line per payload."
+description: "The CSV and TSV format decodes delimited text into typed or untyped records, frames objects for streaming sources, and writes one line per payload."
 ---
 
 # CSV and TSV format
@@ -302,8 +302,9 @@ Any other value is a record of one field. Within a field:
   name.
 - `None` is written as `null_marker`. With no `null_marker`, it is written as
   an empty field when an empty field reads back as null.
-- A unit value is written as an empty field. `Some(None)` and `Some(())` are
-  written as `None` is, so they read back as `None`.
+- A unit value is written as an empty field. `Some(None)` is written as
+  `None` is, so it reads back as `None`. `Some(())` is written as an empty
+  field, which reads back as `None` unless `empty_as` is `empty_string`.
 - Text that starts with `=`, `+`, `-` or `@` is written as given. The encoder
   writes for machine readers, and changing the text would change the data.
 

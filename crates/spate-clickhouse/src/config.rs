@@ -21,7 +21,7 @@ use crate::writer::{ClickHouseEndpoint, ClickHouseWriter};
 use bytes::Bytes;
 use rustls::ClientConfig;
 use serde::{Deserialize, Deserializer, de};
-use spate_core::config::{ComponentConfig, ConfigError, SectionPath, UrlRule, redact};
+use spate_core::config::{ComponentConfig, ConfigError, Secret, SectionPath, UrlRule, redact};
 use spate_core::deser::RecFamily;
 use spate_core::error::ConnectError;
 use spate_core::sink::{
@@ -65,7 +65,7 @@ const COMPONENT: &str = "ClickHouse sink";
 /// Construct with [`ClickHouseSinkConfig::new`] and set the optional
 /// fields. The struct is `#[non_exhaustive]` so new knobs can be added
 /// without breaking callers.
-#[derive(Clone, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct ClickHouseSinkConfig {
@@ -78,7 +78,7 @@ pub struct ClickHouseSinkConfig {
     /// settings this sink always sets). `user` and `password` are refused
     /// in any case: the store's `username` and `password` are the login.
     #[serde(default)]
-    pub settings: BTreeMap<String, String>,
+    pub settings: BTreeMap<String, Secret>,
     /// How long one frame of an insert may take to reach the socket. `0s`
     /// turns the timeout off.
     #[serde(with = "humantime_serde", default = "default_send_timeout")]
@@ -106,36 +106,6 @@ pub struct ClickHouseSinkConfig {
     /// Absent by default: no queries issued.
     #[serde(default)]
     pub distributed_check: Option<ClickHouseDistributedCheckSection>,
-}
-
-// Hand-written: a `settings` value can be a credential, such as a
-// `format_avro_schema_registry_url` with userinfo. The destructure lists every
-// field so a new one cannot reach `Debug` unredacted.
-impl std::fmt::Debug for ClickHouseSinkConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let ClickHouseSinkConfig {
-            table,
-            database,
-            settings,
-            send_timeout,
-            end_timeout,
-            startup_timeout,
-            compression,
-            format,
-            distributed_check,
-        } = self;
-        f.debug_struct("ClickHouseSinkConfig")
-            .field("table", table)
-            .field("database", database)
-            .field("settings", &redact::map(settings.keys()))
-            .field("send_timeout", send_timeout)
-            .field("end_timeout", end_timeout)
-            .field("startup_timeout", startup_timeout)
-            .field("compression", compression)
-            .field("format", format)
-            .field("distributed_check", distributed_check)
-            .finish()
-    }
 }
 
 /// The `INSERT` wire format.
@@ -736,7 +706,7 @@ impl ClickHouseSinkBuilder {
             insert_sql,
             header,
             BlockMethod::of(self.cfg.compression),
-            self.cfg.settings.clone().into_iter().collect(),
+            self.cfg.settings.clone(),
             off_at_zero(self.cfg.send_timeout),
             off_at_zero(self.cfg.end_timeout),
         );
@@ -1014,7 +984,7 @@ fn client_for(
         client = client.with_user(username);
     }
     if let Some(password) = &store.password {
-        client = client.with_password(password);
+        client = client.with_password(password.expose());
     }
     // The sink's frame codec compresses insert bodies itself. Explicit because
     // the client's default codec follows its features, and another crate in
@@ -1096,7 +1066,10 @@ impl Schemes {
 /// `http://` connection: it goes to every replica and to
 /// `distributed_check.endpoint` in a header.
 fn warn_cleartext_credentials(store: &ClickHouseStoreConfig, schemes: &Schemes, at: &SectionPath) {
-    let set = store.password.as_ref().is_some_and(|v| !v.is_empty());
+    let set = store
+        .password
+        .as_ref()
+        .is_some_and(|v| !v.expose().is_empty());
     if set && (schemes.http_replica || schemes.http_check) {
         at.warn_cleartext_credential(
             "password",
@@ -1406,7 +1379,7 @@ mod tests {
             "INSERT".into(),
             None,
             None,
-            vec![("password".into(), "hunter2".into())],
+            BTreeMap::from([("password".into(), "hunter2".into())]),
             None,
             None,
         );

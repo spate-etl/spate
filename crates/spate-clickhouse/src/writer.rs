@@ -3,10 +3,11 @@
 use crate::codec::BlockMethod;
 use crate::error::{CANNOT_DECOMPRESS, classify_client_error, exception_code};
 use bytes::Bytes;
-use spate_core::config::{Denylist, redact};
+use spate_core::config::{Denylist, Secret, redact};
 use spate_core::error::{ClientError, ErrorClass, SinkError};
 use spate_core::sink::{SealedBatch, ShardWriter};
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
@@ -169,7 +170,7 @@ pub(crate) fn owned_settings(
 /// nothing itself. A frame that is not a block of the configured method fails
 /// the write `Fatal` before any request is made. Under `none`, frames are sent
 /// as the encoder wrote them.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct ClickHouseWriter {
     insert_sql: String,
     /// The RowBinary header, coded as one block when `coded` is set.
@@ -177,33 +178,9 @@ pub struct ClickHouseWriter {
     /// The block method every frame carries, or `None` under
     /// `compression: none`.
     coded: Option<BlockMethod>,
-    settings: Vec<(String, String)>,
+    settings: BTreeMap<String, Secret>,
     send_timeout: Option<Duration>,
     end_timeout: Option<Duration>,
-}
-
-// Hand-written: a `settings` value can be a credential, such as a
-// `format_avro_schema_registry_url` with userinfo. The destructure lists every
-// field so a new one cannot reach `Debug` unredacted.
-impl fmt::Debug for ClickHouseWriter {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let ClickHouseWriter {
-            insert_sql,
-            header,
-            coded,
-            settings,
-            send_timeout,
-            end_timeout,
-        } = self;
-        f.debug_struct("ClickHouseWriter")
-            .field("insert_sql", insert_sql)
-            .field("header", header)
-            .field("coded", coded)
-            .field("settings", &redact::map(settings.iter().map(|(k, _)| k)))
-            .field("send_timeout", send_timeout)
-            .field("end_timeout", end_timeout)
-            .finish()
-    }
 }
 
 impl ClickHouseWriter {
@@ -211,7 +188,7 @@ impl ClickHouseWriter {
         insert_sql: String,
         header: Option<Bytes>,
         coded: Option<BlockMethod>,
-        settings: Vec<(String, String)>,
+        settings: BTreeMap<String, Secret>,
         send_timeout: Option<Duration>,
         end_timeout: Option<Duration>,
     ) -> Self {
@@ -246,7 +223,7 @@ impl ClickHouseWriter {
             .query("SELECT 1")
             .with_setting(DEDUPLICATE_INSERT, DEDUPLICATE_INSERT_ON);
         for (name, value) in &self.settings {
-            query = query.with_setting(name.clone(), value.clone());
+            query = query.with_setting(name.clone(), value.expose());
         }
         query.execute().await
     }
@@ -272,7 +249,7 @@ impl ShardWriter for ClickHouseWriter {
             insert = insert.with_setting(name, value);
         }
         for (name, value) in &self.settings {
-            insert = insert.with_setting(name.clone(), value.clone());
+            insert = insert.with_setting(name.clone(), value.expose());
         }
         let error = |err| insert_error(err, coded);
         // Once per request body, ahead of the rows, so a retry re-sends
@@ -560,7 +537,7 @@ mod tests {
             "INSERT INTO t FORMAT RowBinaryWithNamesAndTypes".into(),
             Some(Bytes::from_static(b"header")),
             None,
-            Vec::new(),
+            BTreeMap::new(),
             None,
             None,
         );
@@ -667,7 +644,7 @@ mod tests {
             "INSERT INTO t FORMAT RowBinaryWithNamesAndTypes".into(),
             None,
             None,
-            Vec::new(),
+            BTreeMap::new(),
             None,
             None,
         );

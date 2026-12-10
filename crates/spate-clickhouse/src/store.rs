@@ -3,7 +3,7 @@
 
 use crate::config::{COMPONENT_TYPE, ClickHouseShardSection, ENDPOINT};
 use serde::Deserialize;
-use spate_core::config::{ComponentConfig, ConfigError, SectionPath, redact};
+use spate_core::config::{ComponentConfig, ConfigError, Secret, SectionPath};
 use spate_core::tls::TlsSection;
 
 /// A `clickhouse` store's settings: the shards and replicas every client of
@@ -38,7 +38,7 @@ use spate_core::tls::TlsSection;
 /// store.validate()?;
 /// # Ok::<(), spate_core::config::ConfigError>(())
 /// ```
-#[derive(Clone, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct ClickHouseStoreConfig {
@@ -53,31 +53,11 @@ pub struct ClickHouseStoreConfig {
     /// The password for `username` (interpolate secrets upstream via
     /// `${VAR}`).
     #[serde(default)]
-    pub password: Option<String>,
+    pub password: Option<Secret>,
     /// Trust settings: `tls.root_ca`, which requires at least one `https://`
     /// replica. The URL scheme decides whether a connection uses TLS.
     #[serde(default)]
     pub tls: TlsSection,
-}
-
-// Hand-written: `password` is a credential, and a replica URL can carry one.
-// The destructure lists every field so a new one cannot reach `Debug`
-// unredacted.
-impl std::fmt::Debug for ClickHouseStoreConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let ClickHouseStoreConfig {
-            shards,
-            username,
-            password,
-            tls,
-        } = self;
-        f.debug_struct("ClickHouseStoreConfig")
-            .field("shards", shards)
-            .field("username", username)
-            .field("password", &redact::option(password))
-            .field("tls", tls)
-            .finish()
-    }
 }
 
 impl ClickHouseStoreConfig {

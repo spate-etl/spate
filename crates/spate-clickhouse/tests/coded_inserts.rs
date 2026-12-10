@@ -352,13 +352,16 @@ fn a_server_side_decode_failure_fails_fatal_only_from_a_coding_writer() {
 
 /// Every request a sink sends, its startup reads and its inserts, logs in
 /// with the store's `username` and `password` and reads the section's
-/// `database`.
+/// `database`. The settings check and the insert each carry the section's
+/// `settings` values as configured.
 #[test]
-fn every_request_carries_the_store_login_and_the_section_database() {
+fn every_request_carries_the_store_login_the_section_database_and_its_settings() {
     let runtime = runtime();
     let server = BenchServer::recording(&rows::event_columns());
     let mut cfg = ClickHouseSinkConfig::new("events");
     cfg.database = Some("analytics".into());
+    cfg.settings
+        .insert("quota_key".into(), "hunter2-quota".into());
     cfg.format = ClickHouseFormat::Native;
     cfg.compression = ClickHouseCompression::None;
     let mut store = spate_clickhouse::testing::store(&[&[server.url()]]);
@@ -400,6 +403,25 @@ fn every_request_carries_the_store_login_and_the_section_database() {
             ),
             (Some("writer"), Some("hunter2"), Some("analytics")),
             "{:?}",
+            request.query
+        );
+    }
+    let check = requests
+        .iter()
+        .find(|r| {
+            r.param("deduplicate_insert").is_some()
+                && r.param("insert_deduplication_token").is_none()
+        })
+        .expect("the settings check reached the server");
+    let insert = requests
+        .iter()
+        .find(|r| r.param("insert_deduplication_token") == Some(TOKEN))
+        .expect("the insert reached the server");
+    for (request, which) in [(check, "settings check"), (insert, "insert")] {
+        assert_eq!(
+            request.param("quota_key"),
+            Some("hunter2-quota"),
+            "{which}: {:?}",
             request.query
         );
     }

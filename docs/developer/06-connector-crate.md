@@ -355,7 +355,7 @@ A passthrough map whose keys can name a credential holds `spate_core::config::Se
 
 **Follow:** [`crates/spate-kafka/src/config.rs`](repo:crates/spate-kafka/src/config.rs), and [`crates/spate-sqs/src/store.rs`](repo:crates/spate-sqs/src/store.rs) for typed `region` and `endpoint`.
 
-**Departs:** `KafkaStoreConfig::rdkafka`, `S3StoreConfig::object_store` and `ClickHouseSinkConfig::settings`, which hold `String` values ([#2682](https://github.com/spate-etl/spate/issues/2682)).
+**Departs:** `KafkaStoreConfig::rdkafka` and `S3StoreConfig::object_store`, which hold `String` values ([#2682](https://github.com/spate-etl/spate/issues/2682)).
 
 **Checked by:** review.
 
@@ -366,9 +366,9 @@ Name the typed keys that carry a login `username` and `password`, and hold `pass
 **Why:** a user then sets a login with the same two keys in every connector.
 A `Secret` prints as `<redacted>`, implements neither `Display` nor `Serialize`, and gives its value only through `expose`, so no formatting or serializing of the config prints it.
 
-**Follow:** `Secret` in [`crates/spate-core/src/config/secret.rs`](repo:crates/spate-core/src/config/secret.rs).
+**Follow:** `ClickHouseStoreConfig` in [`crates/spate-clickhouse/src/store.rs`](repo:crates/spate-clickhouse/src/store.rs).
 
-**Departs:** `ClickHouseStoreConfig::password` ([#2682](https://github.com/spate-etl/spate/issues/2682)) and `AvroRegistrySection::password` ([#2689](https://github.com/spate-etl/spate/issues/2689)), which hold an `Option<String>`.
+**Departs:** `AvroRegistrySection::password`, which holds an `Option<String>` ([#2689](https://github.com/spate-etl/spate/issues/2689)).
 
 **Checked by:** review.
 

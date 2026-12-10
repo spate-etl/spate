@@ -35,6 +35,7 @@
 mod config;
 mod de;
 mod deser;
+mod encoder;
 mod field;
 mod framer;
 #[cfg(feature = "testing")]
@@ -43,10 +44,12 @@ pub mod fuzz_seams;
 mod metrics;
 mod row;
 mod scan;
+mod ser;
 
 pub use config::{
     CsvEmptyAs, CsvFormat, CsvFormatConfig, CsvFraming, CsvRagged, TsvFormat, TsvFormatConfig,
 };
 pub use deser::{CsvRowDeserializer, CsvSerdeDeserializer};
+pub use encoder::CsvEncoder;
 pub use framer::{CsvFramer, TsvFramer};
 pub use row::{CsvField, CsvRow};

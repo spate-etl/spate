@@ -27,11 +27,13 @@
 //! the source the pipeline is built with.
 
 use crate::deser::{CsvRowDeserializer, CsvSerdeDeserializer, DecoderCore};
+use crate::encoder::CsvEncoder;
 use crate::framer::{CsvFramer, Framer, TsvFramer};
 use crate::scan::{CsvSyntax, RecordCutter, Syntax, TsvSyntax};
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use spate_core::config::{ComponentConfig, ConfigError, ErrorPolicyWire, SectionPath};
+use spate_core::deser::RecFamily;
 use spate_core::error::ErrorPolicy;
 use std::sync::Arc;
 
@@ -536,7 +538,10 @@ impl Hub {
 /// are the same for every section key, so both formats take their methods
 /// from here.
 macro_rules! format_hub {
-    ($(#[$doc:meta])* $name:ident, $config:ident, $framer:ident, $kind:ident) => {
+    (
+        $(#[$doc:meta])* $name:ident, $config:ident, $framer:ident, $kind:ident,
+        $own_read_only:literal, $marker_rules:literal
+    ) => {
         $(#[$doc])*
         #[derive(Clone, Debug)]
         pub struct $name(pub(crate) Hub);
@@ -600,6 +605,29 @@ macro_rules! format_hub {
             pub fn framer(&self, max_record_bytes: usize) -> $framer {
                 $framer(self.0.framer(max_record_bytes))
             }
+
+            /// A payload encoder that writes each record as one line under
+            /// this section's rules, with no line feed, for a message sink.
+            /// This section's serde deserializer reads each payload back.
+            /// Framing does not apply to it.
+            ///
+            /// # Errors
+            ///
+            /// A key only reading uses set away from its default:
+            #[doc = concat!("`header`, `columns`, `ragged`, `on_error`, and ", $own_read_only, ".")]
+            /// The section reads the same whether it sits under a sink's
+            /// `encoder:`, a `deserializer:`, or was built in code, so a
+            /// dialect read with a header takes a second config to write.
+            ///
+            /// A `null_marker` that holds the delimiter, a CR or a line feed;
+            #[doc = $marker_rules]
+            pub fn encoder<F>(&self) -> Result<CsvEncoder<F>, ConfigError>
+            where
+                F: RecFamily,
+                for<'b> F::Rec<'b>: Serialize,
+            {
+                CsvEncoder::new(&self.0.dialect)
+            }
         }
 
         /// The format of the default config, with [`CsvFraming::Single`]
@@ -632,7 +660,9 @@ format_hub!(
     CsvFormat,
     CsvFormatConfig,
     CsvFramer,
-    CSV
+    CSV,
+    "`lazy_quotes`",
+    "one that holds the quote; or one that starts or ends with a space or tab under `trim`."
 );
 
 format_hub!(
@@ -641,7 +671,9 @@ format_hub!(
     TsvFormat,
     TsvFormatConfig,
     TsvFramer,
-    TSV
+    TSV,
+    "`escaped_newlines`",
+    "or, with `escapes`, one that ends in an odd number of backslashes."
 );
 
 #[cfg(test)]

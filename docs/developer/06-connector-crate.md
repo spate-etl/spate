@@ -342,6 +342,8 @@ Name a map of client settings passed through unread for the system whose documen
 A client with a passthrough map takes `region` and `endpoint` through it, as the `s3` store takes them through `object_store`.
 A client with no passthrough map takes them as typed keys named `region` and `endpoint`, as the `sqs` store does.
 
+A passthrough map whose keys can name a credential holds `spate_core::config::Secret` values, so every value prints as `<redacted>`.
+
 **Why:** the key name then tells a user where to look up what goes in the map.
 
 **Follow:** [`crates/spate-kafka/src/config.rs`](repo:crates/spate-kafka/src/config.rs), and [`crates/spate-sqs/src/store.rs`](repo:crates/spate-sqs/src/store.rs) for typed `region` and `endpoint`.
@@ -350,11 +352,12 @@ A client with no passthrough map takes them as typed keys named `region` and `en
 
 ### Spell a login `username` and `password`
 
-Name the typed keys that carry a login `username` and `password`, and print `password` redacted in the config's `Debug`.
+Name the typed keys that carry a login `username` and `password`, and hold `password` as `Option<spate_core::config::Secret>`.
 
 **Why:** a user then sets a login with the same two keys in every connector.
+A `Secret` prints as `<redacted>`, implements neither `Display` nor `Serialize`, and gives its value only through `expose`, so no formatting or serializing of the config prints it.
 
-**Follow:** `AvroRegistrySection` in [`crates/spate-avro/src/config.rs`](repo:crates/spate-avro/src/config.rs).
+**Follow:** `Secret` in [`crates/spate-core/src/config/secret.rs`](repo:crates/spate-core/src/config/secret.rs).
 
 **Checked by:** review.
 

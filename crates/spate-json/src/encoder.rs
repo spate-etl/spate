@@ -23,6 +23,12 @@ use std::marker::PhantomData;
 /// stage's error policy. The error text is `JSON encoding failed:` and the
 /// serializer's message, which is the record type's own message when its
 /// `Serialize` implementation returns one.
+///
+/// # Panics
+///
+/// Under `serde_json`, when a record type serializes a value through
+/// `collect_str` and that value's `Display` returns an error, as
+/// `serde_json` itself does. Record content cannot cause it.
 pub struct JsonEncoder<F: RecFamily> {
     backend: Backend,
     _family: PhantomData<fn(F)>,

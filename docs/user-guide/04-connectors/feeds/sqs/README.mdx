@@ -97,7 +97,7 @@ feed:
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `region` | string | `none` | The AWS region. Unset, the region in the queue URL's host applies when the AWS SDK builds that host for the region (`sqs.<region>.amazonaws.com` and its FIPS and dual-stack forms, in every AWS partition the SDK lists), then `AWS_REGION`, the shared config file and instance metadata. When none of them names a region, connecting fails at the store's `region`. |
-| `endpoint` | string | `none` | An endpoint in place of the region's, such as a local emulator or a VPC endpoint. An `http` or `https` URL with no user, password or query. Calls go to this endpoint when it is set, and to the region's otherwise, so a VPC endpoint in `queue_url` is reached only when it is also set here. `AWS_ENDPOINT_URL` in the environment sets one too. |
+| `endpoint` | string | `none` | An endpoint in place of the region's, such as a local emulator or a VPC endpoint. An `http` or `https` URL with no user, password or query. Calls go to this endpoint when it is set, and to the region's otherwise, so a VPC endpoint in `queue_url` is reached only when it is also set here. Unset, an endpoint that `AWS_ENDPOINT_URL_SQS`, `AWS_ENDPOINT_URL` or the shared config file's `endpoint_url` sets applies under the same rule, and connecting fails at the store when it breaks the rule. |
 | `tls.root_ca` | path | `none` | PEM bundle of root CAs trusted in addition to the system trust store, for the feed's SQS, region and credential calls. Refused when `endpoint` is set and not `https://`. |
 
 In another AWS partition, the feed reads the region from the queue URL's host
@@ -144,12 +144,16 @@ fails connecting.
 
 The endpoint the feed calls is the store's `endpoint`, else one the AWS
 configuration names (`AWS_ENDPOINT_URL_SQS`, `AWS_ENDPOINT_URL` or the shared
-config file's `endpoint_url`), else the region's, which is `https://`. When that
-endpoint is `https://` and neither the system trust store nor the store's
-`tls.root_ca` holds a certificate the client can use, as on a container image
-without a CA package, connecting fails at the store's `tls.root_ca` with an
-error that names the fixes. With an `http://` endpoint the feed connects without
-one, and a call over TLS, such as a credential call, then fails the handshake.
+config file's `endpoint_url`), else the region's, which is `https://`. An
+endpoint the AWS configuration names meets the rule the store's `endpoint`
+meets: connecting fails at the store when it is empty, is not an `http` or
+`https` URL, or carries userinfo or a query. The error lists those three places
+and quotes no part of the value except a refused scheme. When that endpoint is
+`https://` and neither the system trust store nor the store's `tls.root_ca`
+holds a certificate the client can use, as on a container image without a CA
+package, connecting fails at the store's `tls.root_ca` with an error that names
+the fixes. With an `http://` endpoint the feed connects without one, and a call
+over TLS, such as a credential call, then fails the handshake.
 
 A server whose certificate comes from an unknown issuer fails the call with a
 hint to add the issuing CA to the system trust store, or to `tls.root_ca` when

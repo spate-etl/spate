@@ -328,6 +328,7 @@ mod tests {
         store.external_id = Some("spate-external-hunter3".into());
         let role = assume_role(&store, "arn:aws:iam::111122223333:role/reader", &sdk).await;
         let printed = format!("{role:?}");
+        assert!(printed.contains("AssumedRole"), "{printed}");
         assert!(!printed.contains("hunter3"), "{printed}");
     }
 

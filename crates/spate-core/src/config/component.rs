@@ -21,8 +21,8 @@ use std::sync::Arc;
 /// tree keep `deny_unknown_fields`. A flattened shape would disable that
 /// check.
 ///
-/// The `source`, sink and `feed` sections may name a store beside the kind
-/// key, `store: <name>`, which picks an entry of the config's `stores:`
+/// The `source`, `deserializer`, sink and `feed` sections may name a store
+/// beside the kind key, `store: <name>`, which picks an entry of the config's `stores:`
 /// section. The connector reads that store's body with
 /// [`store_of`](Self::store_of) and builds its client from it.
 #[derive(Clone, PartialEq)]
@@ -563,18 +563,36 @@ where
 {
     let keys = serde_yaml::Mapping::deserialize(deserializer)?;
     let ([store], backend) =
-        split_backend::<D::Error, 1>(keys, "`source:`", ["store"], "`memory: {}`")?;
+        split_backend::<D::Error, 1>(keys, "`source:`", "backend", ["store"], "`memory: {}`")?;
     backend.named_by(store)
+}
+
+/// Deserialize the `deserializer:` section: one format key, and `store`
+/// beside it. A null section names no deserializer.
+pub(super) fn deserialize_deserializer<'de, D>(
+    deserializer: D,
+) -> Result<Option<ComponentConfig>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let Some(keys) = Option::<serde_yaml::Mapping>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    let ([store], format) =
+        split_backend::<D::Error, 1>(keys, "`deserializer:`", "format", ["store"], "`json: {}`")?;
+    format.named_by(store).map(Some)
 }
 
 /// Split a role section (`feed:`, a sink section) into the values of its
 /// `common` keys, in order, and its one backend. Every key left after the
 /// common ones names a backend, so a misspelled common key shows up as a
-/// second backend. `role` names the section in an error, and `example`
-/// shows a backend key.
+/// second backend. `role` names the section in an error, `noun` what its
+/// kind key selects, such as `backend` or `format`, and `example` shows a
+/// kind key.
 pub(super) fn split_backend<E: serde::de::Error, const N: usize>(
     mut keys: serde_yaml::Mapping,
     role: &str,
+    noun: &str,
     common: [&str; N],
     example: &str,
 ) -> Result<([Option<serde_yaml::Value>; N], ComponentConfig), E> {
@@ -588,10 +606,10 @@ pub(super) fn split_backend<E: serde::de::Error, const N: usize>(
             })
             .collect();
         return Err(E::custom(if found.is_empty() {
-            format!("{role} names no backend; add one, e.g. {example}")
+            format!("{role} names no {noun}; add one, e.g. {example}")
         } else {
             format!(
-                "{role} must name exactly one backend beside {}; found {}",
+                "{role} must name exactly one {noun} beside {}; found {}",
                 key_list(&common),
                 found.join(", ")
             )

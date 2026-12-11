@@ -1,6 +1,6 @@
 **Breaking:** **The SQS feed reads its connection from an `sqs` store** (`spate-sqs`)
 
-An `sqs` store under `stores:` holds the SQS feed's connection: `region`, `endpoint` and `tls`, with the meanings and defaults they had in the feed's body. Every key is optional, so on AWS with the region in the queue URL the store is `sqs: {}`. Credentials still come from the AWS SDK's default provider chain. The `feed:` section names the store with `store:` beside `sqs:`. A section that names no store, or a store of another kind, fails with an error at `feed.store`. `region`, `endpoint` and `tls` are no longer keys of the `sqs:` body, and a body that keeps one fails as an unknown field. Move them into a store:
+An `sqs` store under `stores:` holds the SQS feed's connection: `region`, `endpoint` and `tls`, with the meanings and defaults they had in the feed's body. Every key is optional, so on AWS with the region in the queue URL the store is `sqs: {}`. With none of the store's identity keys set, credentials still come from the AWS SDK's default provider chain. The `feed:` section names the store with `store:` beside `sqs:`. A section that names no store, or a store of another kind, fails with an error at `feed.store`. `region`, `endpoint` and `tls` are no longer keys of the `sqs:` body, and a body that keeps one fails as an unknown field. Move them into a store:
 
 ```yaml
 # before

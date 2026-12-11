@@ -50,9 +50,9 @@ on.
 `SqsFeedConfig::from_section` decodes the `feed: { sqs: ... }` section into an
 `SqsFeedConfig`
 ([`spate-sqs/src/config.rs`](repo:crates/spate-sqs/src/config.rs)); unknown
-fields are rejected with the offending key. The region, the endpoint and the
-trust roots come from the [`sqs` store](#the-sqs-store) the section names with
-`store:` beside `sqs:`.
+fields are rejected with the offending key. The region, the endpoint, the AWS
+identity and the trust roots come from the [`sqs` store](#the-sqs-store) the
+section names with `store:` beside `sqs:`.
 
 ```yaml file=crates/spate/examples/s3_sqs_backfill.rs region=feed
 ```
@@ -96,9 +96,13 @@ feed:
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `region` | string | `none` | The AWS region. Unset, the region in the queue URL's host applies when the AWS SDK builds that host for the region (`sqs.<region>.amazonaws.com` and its FIPS and dual-stack forms, in every AWS partition the SDK lists), then `AWS_REGION`, the shared config file and instance metadata. When none of them names a region, connecting fails at the store's `region`. |
+| `region` | string | `none` | The AWS region. Unset, the region in the queue URL's host applies when the AWS SDK builds that host for the region (`sqs.<region>.amazonaws.com` and its FIPS and dual-stack forms, in every AWS partition the SDK lists), then `AWS_REGION`, the shared config file's profile (`profile` when set) and instance metadata. When none of them names a region, connecting fails at the store's `region`. |
 | `endpoint` | string | `none` | An endpoint in place of the region's, such as a local emulator or a VPC endpoint. An `http` or `https` URL with no user, password or query. Calls go to this endpoint when it is set, and to the region's otherwise, so a VPC endpoint in `queue_url` is reached only when it is also set here. Unset, an endpoint that `AWS_ENDPOINT_URL_SQS`, `AWS_ENDPOINT_URL` or the shared config file's `endpoint_url` sets applies under the same rule, and connecting fails at the store when it breaks the rule. |
-| `tls.root_ca` | path | `none` | PEM bundle of root CAs trusted in addition to the system trust store, for the feed's SQS, region and credential calls. Refused when `endpoint` is set and not `https://`. |
+| `profile` | string | `none` | A profile in the AWS shared config and credentials files, the only source of the store's credentials. Environment keys, a web identity token and instance metadata are not tried. A profile that is missing or holds no credentials fails connecting with an error that names it. The profile's `region` and `endpoint_url` apply where the shared config file's do. Unset, credentials come from the default provider chain. |
+| `role_arn` | string | `none` | An IAM role, `arn:<partition>:iam::<account>:role/<name>`, that the store assumes through STS. The role is assumed with the credentials of `profile`, or of the default provider chain when `profile` is unset. The `s3` store's `object_store` map also takes a `role_arn`, which [means a web identity role there](../../sources/s3/README.mdx#security-credentials-and-region). |
+| `external_id` | string | `none` | The external ID the role's trust policy requires: 2 to 1224 letters, digits and `_+=,.@:/-`. Requires `role_arn`. A store's `Debug` output renders it as `<redacted>`. |
+| `role_session_name` | string | `none` | The name of the role's session, which CloudTrail records: 2 to 64 letters, digits and `_+=,.@-`. Requires `role_arn`. Unset, the AWS SDK names it `assume-role-provider-<milliseconds>`. |
+| `tls.root_ca` | path | `none` | PEM bundle of root CAs trusted in addition to the system trust store, for the feed's SQS, region and credential calls, STS included. Refused when `endpoint` is set and not `https://` and `role_arn` is not set. |
 
 In another AWS partition, the feed reads the region from the queue URL's host
 when the SDK's partition table lists that partition. A VPC endpoint host, a
@@ -112,13 +116,36 @@ the endpoint.
 
 ## Security (credentials, permissions and TLS)
 
-Credentials come from the AWS SDK's default provider chain: the
-`AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN` environment
-variables, a profile in the shared config and credentials files (`AWS_PROFILE`,
-SSO and `credential_process` included), a web identity token (IRSA), the
-container credentials endpoint (ECS task roles, EKS Pod Identity) and instance
-metadata. Neither the section nor the store takes a secret. The general model is
-on the [securing hub](../../../03-guides/securing-connections.mdx).
+With no identity key set on the store, credentials come from the AWS SDK's
+default provider chain: the `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` /
+`AWS_SESSION_TOKEN` environment variables, a profile in the shared config and
+credentials files (`AWS_PROFILE`, SSO and `credential_process` included), a web
+identity token (IRSA), the container credentials endpoint (ECS task roles, EKS
+Pod Identity) and instance metadata. Neither the section nor the store takes a
+credential, and the store holds `external_id` as a secret. The general model is
+on the
+[securing hub](../../../03-guides/securing-connections.mdx).
+
+A store with `profile` takes its credentials from that profile alone, so two
+stores in one process can act as two identities. The profile can hold keys or
+name a role, a web identity token, an SSO login or a `credential_process`, as
+the AWS shared config file allows. The profile's `region` and `endpoint_url`
+apply after the store's `region` and `endpoint` and the environment's
+`AWS_REGION` and `AWS_ENDPOINT_URL`.
+
+A store with `role_arn` assumes that role through STS, in the store's region,
+with the credentials of `profile` or of the default provider chain. The feed
+calls SQS with the role's temporary credentials and assumes the role again
+before they expire. For a queue in another account, the role belongs to the
+queue's account and needs the actions below. `external_id` and
+`role_session_name` go with the `AssumeRole` call.
+
+STS is called through the same client as SQS, with the same trust store,
+`tls.root_ca`, proxy, timeouts and retries. The store's `endpoint` does not
+apply to STS. `AWS_ENDPOINT_URL_STS`, `AWS_ENDPOINT_URL` and a profile's
+`endpoint_url` do. An `http://` STS endpoint carries the `AssumeRole` call and
+the temporary credentials in its reply in the clear, and the feed logs no
+warning for it.
 
 The identity a worker runs as needs these actions:
 
@@ -154,6 +181,9 @@ holds a certificate the client can use, as on a container image without a CA
 package, connecting fails at the store's `tls.root_ca` with an error that names
 the fixes. With an `http://` endpoint the feed connects without one, and a call
 over TLS, such as a credential call, then fails the handshake.
+With `role_arn` set, the trust-root check also covers the STS endpoint, which is
+`https://` unless `AWS_ENDPOINT_URL_STS`, `AWS_ENDPOINT_URL` or the profile's
+`endpoint_url` names another.
 
 A server whose certificate comes from an unknown issuer fails the call with a
 hint to add the issuing CA to the system trust store, or to `tls.root_ca` when
@@ -172,6 +202,11 @@ Throttling, KMS throttling included, and the in-flight message limit are
 retried at 400 or 403, and so are a 5xx answer, a 400 with no error code,
 any other 4xx answer such as a 408 or 429, a timeout and a failure to load
 credentials.
+
+STS refusing the store's role, or a role the provider chain assumes, with a
+401 or 403 that is not throttling is fatal in the same way. Any other STS
+answer is retried, a 400 such as an expired web identity token included, and
+so is an STS endpoint that does not answer.
 
 Inside each call other than a publish, the AWS SDK makes up to three attempts
 before the feed sees an error. A publish makes one attempt, as

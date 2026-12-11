@@ -31,8 +31,12 @@ stores:
     sqs:
       # region: eu-west-2  # unset: from the queue URL's host, then the AWS chain
       # endpoint: "http://127.0.0.1:9324"  # unset: AWS_ENDPOINT_URL if set, else the region's endpoint
+      # profile: queue-reader              # unset: credentials from the AWS default provider chain
+      # role_arn: "arn:aws:iam::111122223333:role/spate-queue-reader"  # assumed through STS
+      # external_id: "${QUEUE_EXTERNAL_ID}"  # needs role_arn
+      # role_session_name: spate-feed      # needs role_arn
       # tls:
-      #   root_ca: /etc/spate/sqs-ca.pem    # extra trusted CAs; refused with an http endpoint
+      #   root_ca: /etc/spate/sqs-ca.pem    # extra trusted CAs; refused with an http endpoint and no role_arn
 feed:
   store: work-queue      # required: the sqs store the feed connects through
   sqs:
@@ -52,15 +56,22 @@ feed:
   only.
 - Unset, the store's `region` comes from the queue URL's host when the AWS SDK builds that
   host for the region. Otherwise it comes from `AWS_REGION`, the shared config
-  file or instance metadata, and connecting fails when none of them names one.
+  file's profile (`profile` when set) or instance metadata, and connecting
+  fails when none of them names one.
 - The store's `endpoint` replaces the region's endpoint, for a local emulator or a VPC
   endpoint. It takes an `http` or `https` URL with no user, password or query. Unset, an
   endpoint from `AWS_ENDPOINT_URL_SQS`, `AWS_ENDPOINT_URL` or the shared config file meets
   the same rule when the feed connects.
+- The store's `profile` is the only source of its credentials. With
+  `role_arn`, the store assumes that role through STS from the profile's
+  credentials, or from the default provider chain's when `profile` is unset.
+  `external_id` and `role_session_name` require `role_arn`.
 - The store's `tls.root_ca` names a PEM bundle trusted in addition to the
-  system trust store. It is refused when `endpoint` is set and not `https://`. With an
-  `https://` endpoint, connecting fails when neither the system trust store nor
-  the store's `tls.root_ca` holds a usable certificate.
+  system trust store. It is refused when `endpoint` is set and not `https://`
+  and `role_arn` is not set, since STS is called over TLS. With an
+  `https://` endpoint, or with `role_arn` and an `https://` STS endpoint,
+  connecting fails when neither the system trust store nor the store's
+  `tls.root_ca` holds a usable certificate.
 - `attempt_cap` is refused on `sqs`, because the queue's `maxReceiveCount`
   counts deliveries. A `settling_window` below `1m` is refused too, because
   AWS documents SQS's message counts as taking at least a minute to settle.
@@ -75,7 +86,7 @@ are read by the source. Unset, `units_held` leaves the source's own default.
 reads the queue's attributes and its dead-letter queue's once, and takes at
 most 30 seconds. It refuses a FIFO queue, a queue with no redrive policy, a
 dead-letter queue it cannot read or that keeps messages no longer than the
-queue, and a queue of the two that does not report its message counts. Credentials come from the AWS SDK's default provider chain.
+queue, and a queue of the two that does not report its message counts. With no identity key set, credentials come from the AWS SDK's default provider chain.
 
 The
 [Configuration section of the SQS feed page](https://spate.kainth.dev/docs/user-guide/connectors/feeds/sqs#configuration)

@@ -255,3 +255,157 @@ pub(crate) async fn queue_with(
     );
     (queue, config)
 }
+
+/// A request an [`aws_server`] received: its head and its body, as text.
+#[derive(Clone, Debug)]
+pub(crate) struct Received {
+    pub(crate) head: String,
+    pub(crate) body: String,
+}
+
+impl Received {
+    /// Whether the request is STS `AssumeRole`.
+    pub(crate) fn is_assume_role(&self) -> bool {
+        self.body.contains("Action=AssumeRole")
+    }
+
+    /// The SigV4 credential the request was signed with:
+    /// `<key id>/<date>/<region>/<service>/aws4_request`.
+    pub(crate) fn credential(&self) -> &str {
+        self.head
+            .split_once("Credential=")
+            .and_then(|(_, rest)| rest.split(',').next())
+            .unwrap_or_default()
+    }
+}
+
+/// The access key id and session token an [`aws_server`] grants for a role.
+pub(crate) const ROLE_KEY: &str = "ASIAROLEKEY";
+pub(crate) const ROLE_TOKEN: &str = "ROLESESSIONTOKEN";
+
+/// The requests a server received, in order.
+pub(crate) type Seen = Arc<std::sync::Mutex<Vec<Received>>>;
+
+/// A local HTTP server that answers STS `AssumeRole` with [`ROLE_KEY`] and
+/// [`ROLE_TOKEN`], or with 403 `AccessDenied` when `refuse` is set, and any
+/// other request with an empty SQS reply. It records every request.
+pub(crate) fn aws_server(refuse: bool) -> (std::net::SocketAddr, Seen) {
+    let seen = Seen::default();
+    let recorded = Arc::clone(&seen);
+    let addr = spate_test_support::serve_each(move |tcp| serve_aws(tcp, refuse, &recorded));
+    (addr, seen)
+}
+
+/// [`aws_server`] over TLS with `config`, granting every role.
+pub(crate) fn aws_server_tls(config: Arc<rustls::ServerConfig>) -> (std::net::SocketAddr, Seen) {
+    let seen = Seen::default();
+    let recorded = Arc::clone(&seen);
+    let addr = spate_test_support::serve_each(move |tcp| {
+        if let Ok(conn) = rustls::ServerConnection::new(Arc::clone(&config)) {
+            serve_aws(rustls::StreamOwned::new(conn, tcp), false, &recorded);
+        }
+    });
+    (addr, seen)
+}
+
+/// Answers each request on `stream` until the client closes it.
+fn serve_aws(stream: impl std::io::Read + std::io::Write, refuse: bool, seen: &Seen) {
+    use std::io::{BufRead as _, Read as _};
+    const ASSUMED: &str = "<AssumeRoleResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\">\
+        <AssumeRoleResult><Credentials><AccessKeyId>ASIAROLEKEY</AccessKeyId>\
+        <SecretAccessKey>rolesecret</SecretAccessKey><SessionToken>ROLESESSIONTOKEN</SessionToken>\
+        <Expiration>2099-01-01T00:00:00Z</Expiration></Credentials><AssumedRoleUser>\
+        <AssumedRoleId>AROAEXAMPLE:spate</AssumedRoleId>\
+        <Arn>arn:aws:sts::111122223333:assumed-role/reader/spate</Arn></AssumedRoleUser>\
+        </AssumeRoleResult><ResponseMetadata><RequestId>r</RequestId></ResponseMetadata>\
+        </AssumeRoleResponse>";
+    const REFUSED: &str = "<ErrorResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\">\
+        <Error><Type>Sender</Type><Code>AccessDenied</Code>\
+        <Message>not authorized to perform sts:AssumeRole</Message></Error>\
+        <RequestId>r</RequestId></ErrorResponse>";
+    let mut reader = std::io::BufReader::new(stream);
+    loop {
+        let mut head = String::new();
+        loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => return,
+                Ok(_) if line == "\r\n" => break,
+                Ok(_) => head.push_str(&line),
+            }
+        }
+        let length = head
+            .lines()
+            .filter_map(|line| line.split_once(':'))
+            .find(|(name, _)| name.trim().eq_ignore_ascii_case("content-length"))
+            .and_then(|(_, value)| value.trim().parse().ok())
+            .unwrap_or(0);
+        let mut body = vec![0; length];
+        if reader.read_exact(&mut body).is_err() {
+            return;
+        }
+        let received = Received {
+            head,
+            body: String::from_utf8_lossy(&body).into_owned(),
+        };
+        let (status, content_type, reply) = match (received.is_assume_role(), refuse) {
+            (true, false) => ("200 OK", "text/xml", ASSUMED),
+            (true, true) => ("403 Forbidden", "text/xml", REFUSED),
+            (false, _) => ("200 OK", "application/x-amz-json-1.0", "{}"),
+        };
+        seen.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(received);
+        let out = format!(
+            "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\n\r\n{reply}",
+            reply.len()
+        );
+        let stream = reader.get_mut();
+        if stream
+            .write_all(out.as_bytes())
+            .and_then(|()| stream.flush())
+            .is_err()
+        {
+            return;
+        }
+    }
+}
+
+/// The environment variables the AWS SDK reads credentials, a region, a
+/// profile or an endpoint from.
+const AWS_ENV: &[&str] = &[
+    "AWS_REGION",
+    "AWS_DEFAULT_REGION",
+    "AWS_PROFILE",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_ROLE_ARN",
+    "AWS_WEB_IDENTITY_TOKEN_FILE",
+    "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+    "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+    "AWS_ENDPOINT_URL",
+    "AWS_ENDPOINT_URL_SQS",
+    "AWS_ENDPOINT_URL_STS",
+];
+
+/// `child` with no AWS setting in its environment but the shared config
+/// file `config`, the environment keys `AKIDENV`, and instance metadata
+/// off.
+pub(crate) fn aws_child<'c>(
+    child: &'c mut std::process::Command,
+    config: &std::path::Path,
+) -> &'c mut std::process::Command {
+    for name in AWS_ENV {
+        child.env_remove(name);
+    }
+    child
+        .env("AWS_CONFIG_FILE", config)
+        .env(
+            "AWS_SHARED_CREDENTIALS_FILE",
+            config.with_extension("missing"),
+        )
+        .env("AWS_ACCESS_KEY_ID", "AKIDENV")
+        .env("AWS_SECRET_ACCESS_KEY", "envsecret")
+        .env("AWS_EC2_METADATA_DISABLED", "true")
+}

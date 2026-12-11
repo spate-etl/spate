@@ -368,6 +368,7 @@ mod tests {
     use crate::store::SqsStoreConfig;
     use crate::test_stub::{ScriptedCredentials, queue_with, sqs_stub};
     use aws_credential_types::provider::error::CredentialsError;
+    use aws_sdk_sqs::config::http::HttpResponse;
     use aws_sdk_sqs::config::interceptors::BeforeTransmitInterceptorContextRef;
     use aws_sdk_sqs::config::retry::{ReconnectMode, RetryConfig};
     use aws_sdk_sqs::config::timeout::TimeoutConfig;
@@ -375,7 +376,7 @@ mod tests {
         BehaviorVersion, ConfigBag, Credentials, Intercept, Region, RuntimeComponents,
         SharedCredentialsProvider,
     };
-    use aws_sdk_sqs::error::BoxError;
+    use aws_sdk_sqs::error::{BoxError, SdkError};
     use aws_smithy_types::retry::RetrySpec;
     use spate_core::config::SectionPath;
     use spate_core::tls::{SystemRoots, TrustRoots};
@@ -776,6 +777,122 @@ mod tests {
         assert_eq!(e.class, ErrorClass::Retryable, "{}", e.message);
         let shown = spate_core::error::chain(&e);
         assert!(shown.contains("no profile named ops"), "{shown}");
+    }
+
+    /// An STS answer with `status` and `code`, as an `E` the credentials
+    /// load's error carries.
+    fn sts_answer<E>(
+        status: u16,
+        code: &str,
+        generic: fn(aws_smithy_types::error::ErrorMetadata) -> E,
+    ) -> SdkError<E, HttpResponse> {
+        let meta = aws_smithy_types::error::ErrorMetadata::builder()
+            .code(code)
+            .message("from STS")
+            .build();
+        let raw = HttpResponse::new(
+            status.try_into().unwrap(),
+            aws_smithy_types::body::SdkBody::empty(),
+        );
+        SdkError::service_error(generic(meta), raw)
+    }
+
+    /// Pins that a credentials load STS refused with a 401 or 403 fails the
+    /// call as Fatal, and that every other STS answer, a 400 included,
+    /// leaves it Retryable.
+    #[tokio::test]
+    async fn an_sts_refusal_in_a_credentials_load_is_fatal() {
+        use aws_sdk_sts::operation::assume_role::AssumeRoleError;
+        use aws_sdk_sts::operation::assume_role_with_web_identity::AssumeRoleWithWebIdentityError;
+        type Answer = fn() -> CredentialsError;
+        let cases: [(&str, Answer, ErrorClass); 7] = [
+            (
+                "403 AccessDenied",
+                || {
+                    CredentialsError::provider_error(sts_answer(
+                        403,
+                        "AccessDenied",
+                        AssumeRoleError::generic,
+                    ))
+                },
+                ErrorClass::Fatal,
+            ),
+            (
+                "401 InvalidClientTokenId",
+                || {
+                    CredentialsError::provider_error(sts_answer(
+                        401,
+                        "InvalidClientTokenId",
+                        AssumeRoleError::generic,
+                    ))
+                },
+                ErrorClass::Fatal,
+            ),
+            (
+                "403 Throttling",
+                || {
+                    CredentialsError::provider_error(sts_answer(
+                        403,
+                        "Throttling",
+                        AssumeRoleError::generic,
+                    ))
+                },
+                ErrorClass::Retryable,
+            ),
+            (
+                "400 ExpiredToken",
+                || {
+                    CredentialsError::provider_error(sts_answer(
+                        400,
+                        "ExpiredToken",
+                        AssumeRoleError::generic,
+                    ))
+                },
+                ErrorClass::Retryable,
+            ),
+            (
+                "500 InternalFailure",
+                || {
+                    CredentialsError::provider_error(sts_answer(
+                        500,
+                        "InternalFailure",
+                        AssumeRoleError::generic,
+                    ))
+                },
+                ErrorClass::Retryable,
+            ),
+            (
+                "web identity 403 AccessDenied",
+                || {
+                    CredentialsError::provider_error(sts_answer(
+                        403,
+                        "AccessDenied",
+                        AssumeRoleWithWebIdentityError::generic,
+                    ))
+                },
+                ErrorClass::Fatal,
+            ),
+            (
+                "web identity 400 IDPCommunicationError",
+                || {
+                    CredentialsError::provider_error(sts_answer(
+                        400,
+                        "IDPCommunicationError",
+                        AssumeRoleWithWebIdentityError::generic,
+                    ))
+                },
+                ErrorClass::Retryable,
+            ),
+        ];
+        for (name, answer, class) in cases {
+            let queue = failing_credentials(answer).await;
+            let e = one_entry(&queue, "visibility", Some(Duration::from_secs(1)))
+                .await
+                .unwrap_err();
+            assert_eq!(e.class, class, "{name}: {}", e.message);
+            let shown = spate_core::error::chain(&e);
+            assert!(shown.contains("from STS"), "{name}: {shown}");
+        }
     }
 
     /// Pins that a credentials load the TLS layer rejected fails the call

@@ -200,17 +200,6 @@ fn parse_url(at: &SectionPath, field: &str, value: &str) -> Result<Url, ConfigEr
     let url = STORE_URL
         .check(value)
         .map_err(|e| at.invalid(field, e.to_string()))?;
-    // The store reads no query, and its errors quote the URL whole.
-    if url.query().is_some() {
-        return Err(at.invalid(
-            field,
-            format!(
-                "{} carries a query, which the store does not read; set credentials under \
-                 the `s3` store's `object_store` or the environment",
-                redact::url(value)
-            ),
-        ));
-    }
     // `memory://` builds a fresh empty store on every parse, so the source
     // and any test setup would each see a different store.
     if url.scheme() == "memory" {
@@ -405,11 +394,9 @@ mod tests {
             ),
             (
                 "  url: \"s3://bucket/data/?token=t\"\n".to_owned(),
-                format!(
-                    "url: {} carries a query, which the store does not read; set credentials \
-                     under the `s3` store's `object_store` or the environment",
-                    redact::url("s3://bucket/data/?token=t")
-                ),
+                "url: carries a query; the store does not read it; set credentials under the \
+                 `s3` store's `object_store` or the environment"
+                    .to_owned(),
             ),
             (
                 "  url: \"s3://u:p@bucket/data/\"\n".to_owned(),

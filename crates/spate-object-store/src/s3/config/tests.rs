@@ -35,6 +35,16 @@ fn each_rule_names_the_key_it_refuses() {
              credentials under the `s3` store's `object_store` or the environment",
         ),
         (
+            "object_store:\n  endpoint: \"http://127.0.0.1:9000/?token=t\"\n",
+            "object_store.\"endpoint\": carries a query; the store does not read it; set \
+             credentials under the `s3` store's `object_store` or the environment",
+        ),
+        (
+            "object_store:\n  aws_endpoint_url_s3: \"http://127.0.0.1:9000?\"\n",
+            "object_store.\"aws_endpoint_url_s3\": carries a query; the store does not read it; \
+             set credentials under the `s3` store's `object_store` or the environment",
+        ),
+        (
             "object_store:\n  endpoint: \"http://u:p@exa mple:9000\"\n",
             "object_store.\"endpoint\": is not a URL: invalid international domain name",
         ),
@@ -70,8 +80,8 @@ fn each_rule_names_the_key_it_refuses() {
     }
 }
 
-/// An endpoint's credentials stay out of the error that refuses them, under
-/// every endpoint key.
+/// An endpoint's credentials, in its userinfo or its query, stay out of the
+/// error that refuses them, under every endpoint key.
 #[test]
 fn an_endpoints_credentials_stay_out_of_its_refusal() {
     for key in [
@@ -80,13 +90,18 @@ fn an_endpoints_credentials_stay_out_of_its_refusal() {
         "AWS_ENDPOINT_URL",
         "aws_endpoint_url_s3",
     ] {
-        let body = format!("object_store:\n  {key}: \"http://u:urlsecret@127.0.0.1:9000\"\n");
-        let err = refusal(loaded(&body));
-        assert!(
-            err.starts_with(&format!("stores.data.s3.object_store.\"{key}\"")),
-            "{key}: {err}"
-        );
-        assert!(!err.contains("urlsecret"), "{key}: {err}");
+        for url in [
+            "http://u:urlsecret@127.0.0.1:9000",
+            "http://127.0.0.1:9000/?token=urlsecret",
+        ] {
+            let body = format!("object_store:\n  {key}: \"{url}\"\n");
+            let err = refusal(loaded(&body));
+            assert!(
+                err.starts_with(&format!("stores.data.s3.object_store.\"{key}\"")),
+                "{key}: {err}"
+            );
+            assert!(!err.contains("urlsecret"), "{key}: {err}");
+        }
     }
     loaded("object_store:\n  endpoint: \"http://127.0.0.1:9000\"\n").unwrap();
 }

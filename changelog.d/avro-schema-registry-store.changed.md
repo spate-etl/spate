@@ -1,6 +1,6 @@
 **Breaking:** **The Avro format reads its schema registry from a `schema_registry` store** (`spate-avro`)
 
-A `schema_registry` store under `stores:` holds a schema registry's connection: `url`, `username`, `password` and `tls`. An Avro section in mode `confluent` names the store with `store:` beside `avro:`, and several sections can name one store. A `confluent` section that names no store, or a store of another kind, fails with an error at `deserializer.store`. A `raw` or `single_object` section that names a store fails at the same key, since those modes read no remote system. `registry` is no longer a key of the `avro:` body, and a body that keeps it fails at load as an unknown field. Move the registry into a store:
+A `schema_registry` store under `stores:` holds a schema registry's connection: `url`, `username`, `password` and `tls`. An Avro section in mode `confluent` names the store with `store:` beside `avro:`. A `confluent` section that names no store, or a store of another kind, fails with an error at `deserializer.store`. A `raw` or `single_object` section that names a store fails at the same key, since those modes read no remote system. `registry` is no longer a key of the `avro:` body, and a body that keeps it fails at startup as an unknown field. Move the registry into a store:
 
 ```yaml
 # before

@@ -100,12 +100,12 @@ fields are rejected with the offending key.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `url` | string | `required` | Base URL of a Confluent-compatible schema registry. Credentials in the URL are rejected at configuration load. |
+| `url` | string | `required` | Base URL of a Confluent-compatible schema registry. Credentials in the URL are rejected at startup. |
 | `username` | string | `none` | Basic-auth user (interpolate secrets via `${VAR}`). |
 | `password` | string | `none` | Basic-auth password (interpolate secrets via `${VAR}`). Requires `username`. The password and any userinfo in `url` render `<redacted>` in `Debug` output. |
 | `tls.root_ca` | path | `none` | PEM bundle of root CAs trusted in addition to the system trust store. Requires an `https://` URL. See [Security](#security-tls-and-registry-credentials). |
 
-A `url` that is not an `http://` or `https://` URL fails at configuration load.
+A `url` that is not an `http://` or `https://` URL fails at startup.
 So does a `url` with a parsed nonempty username or a password, before schema
 loading, TLS client construction or prewarm. Credentials belong in the store's
 `username` and `password`, including when no separate credentials are
@@ -116,7 +116,7 @@ A store's errors name its keys, such as
 `stores.registry.schema_registry.url`. A store built in code names them under
 `schema_registry`, such as `schema_registry.url`.
 
-Each of these fails at load, at `deserializer.store`:
+Each of these fails at startup, at `deserializer.store`:
 
 - a `confluent` section that names no store;
 - a section naming a store of another kind, such as a `kafka` store.

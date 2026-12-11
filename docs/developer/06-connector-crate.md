@@ -45,6 +45,9 @@ A datagen `Clock` would otherwise share its name with core's `Clock` trait.
 
 **Follow:** `JsonFraming` in [`crates/spate-json/src/config.rs`](repo:crates/spate-json/src/config.rs).
 
+**Departs:** spate-avro's `SchemaRegistryStoreConfig`, a registry's connection that a Protobuf format will read too.
+It moves with the registry client, which [#1186](https://github.com/spate-etl/spate/issues/1186) extracts into a crate both formats share.
+
 **Checked by:** review.
 
 ### Name each type a role uses for the trait it implements

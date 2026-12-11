@@ -400,7 +400,8 @@ impl AvroFormat {
     /// As [`AvroFormatConfig::from_component_config`],
     /// [`SchemaRegistryStoreConfig::from_component_config`] and
     /// [`new`](Self::new), and at the section's `store` key when a
-    /// `confluent` section names no store.
+    /// `confluent` section names no store or a store of another kind, or
+    /// when a `raw` or `single_object` section names one.
     pub fn from_component_config(
         section: &ComponentConfig,
         io: &tokio::runtime::Handle,

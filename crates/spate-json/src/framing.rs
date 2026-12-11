@@ -1,62 +1,31 @@
 //! Streaming JSON Lines record framing.
 //!
 //! [`JsonLinesFramer`] is the JSON connector's
-//! [`RecordFramer`](spate_core::framing::RecordFramer): it cuts a byte *stream*
-//! (an object streamed by the S3 source, an HTTP body, a file tail) into
-//! newline-delimited records, so a streaming source can hand the JSON
-//! deserializer one document per payload. [`JsonFormat::framer`] hands one
-//! out; wire it into a streaming source at assembly time:
-//!
-//! ```no_run
-//! # use spate_json::JsonFormat;
-//! # struct S3Source;
-//! # impl S3Source {
-//! #     fn new<F: Fn() -> Box<dyn spate_core::framing::RecordFramer> + Send + Sync>(
-//! #         _: (), _: (), _: &(), _: F,
-//! #     ) -> Result<Self, ()> { Ok(S3Source) }
-//! # }
-//! # fn main() -> Result<(), ()> {
-//! # let (config, store, io) = ((), (), ());
-//! let max_record_bytes = 64 << 20;
-//! let source = S3Source::new(config, store, &io, move || {
-//!     Box::new(JsonFormat::default().framer(max_record_bytes))
-//! })?;
-//! # Ok(()) }
-//! ```
+//! [`RecordFramer`](spate_core::framing::RecordFramer): it cuts a byte stream
+//! into newline-delimited records, so a streaming source can hand the JSON
+//! deserializer one document per payload.
+//! [`JsonFormat::framer_factory`](crate::JsonFormat::framer_factory) opens one
+//! per call and states the framing rules.
 //!
 //! This is the source-side counterpart to the deserializer's in-memory
 //! [`Lines`](crate::JsonFraming::Lines) framing, which splits a whole payload
-//! already resident in RAM (a Kafka message). `JsonLinesFramer` is bounded and
+//! already in memory, such as a Kafka message. `JsonLinesFramer` is bounded and
 //! chunk-fed instead, for byte streams that never fit in memory. A source that
 //! frames one record per payload pairs with the deserializer's `Single`
 //! framing (the [`PerRecord`](spate_core::framing::FramingContract::PerRecord)
 //! contract).
-//!
-//! [`JsonFormat::framer`]: crate::JsonFormat::framer
 
 use spate_core::framing::RecordFramer;
 use std::collections::VecDeque;
 use std::io;
 
-/// Newline-delimited record framing (NDJSON / JSON Lines) as a streaming
-/// [`RecordFramer`].
-///
-/// The framer knows nothing about JSON beyond the newline convention NDJSON
-/// guarantees: a JSON document never contains an unescaped newline, so every
-/// `\n` is an unambiguous record boundary.
-///
-/// Framing rules (pinned; changing any of them changes record indexes, which
-/// is a resume-compatibility break for sources that checkpoint by index):
-///
-/// - Records are split on `\n`. Exactly one trailing `\r` is stripped (CRLF
-///   input); nothing else is trimmed.
-/// - Lines that are empty or all-ASCII-whitespace are skipped and do not
-///   consume a record index.
-/// - An unterminated final line (no closing `\n`) is a record.
-/// - Every line, blank or not, is held to `max_record_bytes` after its one
-///   trailing `\r` is stripped.
+/// Newline-delimited record framing (JSON Lines) as a streaming
+/// [`RecordFramer`], under the rules
+/// [`JsonFormat::framer_factory`](crate::JsonFormat::framer_factory) states.
+/// Changing a rule changes record indexes, which breaks resume for a source
+/// that checkpoints by index.
 #[derive(Debug)]
-pub struct JsonLinesFramer {
+pub(crate) struct JsonLinesFramer {
     /// Bytes of the current, not-yet-terminated line.
     partial: Vec<u8>,
     /// Completed records, in order.

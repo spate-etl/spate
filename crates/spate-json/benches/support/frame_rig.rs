@@ -97,6 +97,5 @@ pub(crate) fn frame_stream(rig: &Rig) -> (usize, usize) {
 /// `black_box` takes the boxed trait object, so the vtable is hidden too: the
 /// optimizer would otherwise read the concrete type and call it directly.
 fn open_framer(rig: &Rig) -> Box<dyn RecordFramer> {
-    let framer: Box<dyn RecordFramer> = Box::new(rig.json.framer(MAX_RECORD_BYTES));
-    black_box(framer)
+    black_box(rig.json.framer_factory(MAX_RECORD_BYTES)())
 }

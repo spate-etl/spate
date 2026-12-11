@@ -18,7 +18,6 @@
 use spate_core::checkpoint::AckRef;
 use spate_core::config::ErrorPolicyWire;
 use spate_core::deser::{Deserializer, Owned};
-use spate_core::framing::RecordFramer;
 use spate_core::record::stable_key_hash;
 use spate_json::{JsonFormat, JsonFraming};
 use spate_test::{EmitCollector, raw_payload};
@@ -66,7 +65,7 @@ fn drive_value(settings: JsonFormat, payload: &[u8]) -> (bool, u64) {
 /// source does, and return the record count and the framed byte total, the
 /// pair `framing_gungraun.rs` asserts.
 fn frame(stream: &[u8], chunk: usize) -> (usize, usize) {
-    let mut framer = JsonFormat::default().framer(frame_rig::MAX_RECORD_BYTES);
+    let mut framer = JsonFormat::default().framer_factory(frame_rig::MAX_RECORD_BYTES)();
     let (mut records, mut bytes) = (0usize, 0usize);
     for piece in stream.chunks(chunk) {
         framer.push(piece).expect("inside the record cap");
@@ -762,7 +761,7 @@ fn every_framed_line_is_a_json_document_of_the_declared_width() {
         (lines::WIDE_RECORDS, lines::WIDE_LINE_BYTES),
     ] {
         let stream = lines::stream(records, width, Eol::Lf, 0);
-        let mut framer = JsonFormat::default().framer(frame_rig::MAX_RECORD_BYTES);
+        let mut framer = JsonFormat::default().framer_factory(frame_rig::MAX_RECORD_BYTES)();
         framer.push(&stream).unwrap();
         framer.finish().unwrap();
         let mut seen = 0;

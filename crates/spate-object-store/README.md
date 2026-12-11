@@ -18,8 +18,8 @@ module, which holds `S3Source`, and `spate::object_store` is this crate, whose
 root holds the config, lane and work-unit types every backend shares. A crate that depends on `spate-object-store` directly turns on the
 same two features.
 
-The source also needs a record framer from a format crate, such as
-`JsonLinesFramer` behind the `json` feature. A fleet of workers shares a durable
+The source also needs a record framer factory from a format crate, such as
+`JsonFormat::framer_factory` behind the `json` feature. A fleet of workers shares a durable
 feed, from the `sqs` or `kafka` feature. The in-process feed needs no feature.
 
 ## Configuration
@@ -264,7 +264,7 @@ crate's hidden items, which are outside semver.
   — a continuous job on a bucket's storage notifications.
 - [Examples index](https://github.com/spate-etl/spate/blob/main/crates/spate/examples/README.md)
   — every example, with the features and infrastructure each needs.
-- [`spate-json`](https://crates.io/crates/spate-json) — `JsonLinesFramer`, the
-  framer for NDJSON objects.
+- [`spate-json`](https://crates.io/crates/spate-json) — the framer factory for
+  JSON Lines objects.
 - [`spate-test`](https://crates.io/crates/spate-test) — in-memory sources and
   sinks, for a test with no infrastructure.

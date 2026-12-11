@@ -24,9 +24,10 @@
 //! Those three frame a payload already resident in memory (a Kafka message).
 //! For a **streaming** source that delivers an object in chunks (an
 //! S3 object, an HTTP body) the connector also owns the byte-stream
-//! framer: [`JsonFormat::framer`] hands out a [`JsonLinesFramer`], a
-//! chunk-fed, bounded [`RecordFramer`](spate_core::framing::RecordFramer) the
-//! source runs to cut the stream into records, then hands each to the deserializer under `Single`.
+//! framer: [`JsonFormat::framer_factory`] opens a chunk-fed, bounded
+//! [`RecordFramer`](spate_core::framing::RecordFramer) per object, which the
+//! source runs to cut the stream into records, then hands each to the
+//! deserializer under `Single`.
 //! The deserializer refuses `Lines` and `Array` under such a source when the
 //! pipeline starts.
 //! Framing this way is a format concern, so it lives here rather than in the
@@ -83,7 +84,6 @@ mod metrics;
 pub use config::{JsonFormat, JsonFormatConfig, JsonFraming};
 pub use deser::{JsonSerdeDeserializer, JsonValueDeserializer};
 pub use encoder::JsonEncoder;
-pub use framing::JsonLinesFramer;
 
 /// Dynamically-typed JSON record, re-exported for the [`JsonValueDeserializer`]
 /// path. Unlike Avro's value type this is a stable 1.x dependency, so it does

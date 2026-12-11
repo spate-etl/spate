@@ -289,9 +289,11 @@ fn the_function_pipeline_file_parses() {
         .enable_all()
         .build()
         .unwrap();
-    if let Err(e) = S3Source::from_component_config(&config.source, rt.handle(), || {
-        Box::new(JsonFormat::default().framer(MAX_RECORD_BYTES))
-    }) {
+    if let Err(e) = S3Source::from_component_config(
+        &config.source,
+        rt.handle(),
+        JsonFormat::default().framer_factory(MAX_RECORD_BYTES),
+    ) {
         panic!("{e}");
     }
     let sink = config.sink_config("default").unwrap();

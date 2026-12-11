@@ -4,7 +4,6 @@
 #![allow(dead_code, reason = "each test binary uses a different subset")]
 
 use serde::Deserialize;
-use spate::framing::RecordFramer;
 use spate::json::JsonFormat;
 use spate::object_store::{DescriptorObject, SplitDescriptor};
 use spate::prelude::*;
@@ -81,14 +80,10 @@ pub(crate) fn assemble(
     move || {
         let pipeline = Pipeline::from_config(PipelineConfig::from_str(&yaml)?)?;
         let json = JsonFormat::from_component_config(pipeline.config().deserializer_config()?)?;
-        let framer = {
-            let json = json.clone();
-            move || -> Box<dyn RecordFramer> { Box::new(json.framer(MAX_RECORD_BYTES)) }
-        };
         let source = S3Source::from_component_config(
             &pipeline.config().source,
             &pipeline.io_handle(),
-            framer,
+            json.framer_factory(MAX_RECORD_BYTES),
         )?;
         let pipeline = pipeline.sink(sink)?.chains(move |ctx| {
             let chunk = ctx.chunk();

@@ -13,7 +13,7 @@
 //! [`JsonFormat`] is built from that section, from a sink's `encoder: { json:
 //! ... }` block, from a [`JsonFormatConfig`] made in code, or from its
 //! [`Default`], and hands out each part of the format: the typed and the
-//! untyped deserializer, the stream framer and the encoder.
+//! untyped deserializer, the stream framer factory and the encoder.
 //!
 //! How a payload splits into documents is set in code, with
 //! [`JsonFormat::with_framing`], since it follows the producer's format and
@@ -27,6 +27,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use spate_core::config::{ComponentConfig, ConfigError, ErrorPolicyWire, SectionPath};
 use spate_core::deser::RecFamily;
+use spate_core::framing::RecordFramer;
 
 /// How one payload is split into JSON documents, set with
 /// [`JsonFormat::with_framing`].
@@ -119,11 +120,10 @@ impl JsonFormatConfig {
 pub(crate) const COMPONENT_TYPE: &str = "json";
 
 /// The JSON format: hands out its typed and untyped deserializers, its
-/// stream framer and its encoder, all under one config.
+/// stream framer factory and its encoder, all under one config.
 ///
 /// ```
 /// use serde::Deserialize;
-/// use spate_core::framing::RecordFramer;
 /// use spate_json::{JsonFormat, JsonFormatConfig, JsonFraming};
 ///
 /// #[derive(Deserialize)]
@@ -133,8 +133,8 @@ pub(crate) const COMPONENT_TYPE: &str = "json";
 ///
 /// let json = JsonFormat::new(JsonFormatConfig::default())?;
 /// let events = json.clone().with_framing(JsonFraming::Lines).serde_deserializer::<Event>();
-/// let framer: Box<dyn RecordFramer> = Box::new(json.framer(1 << 20));
-/// # let _ = (events, framer);
+/// let framers = json.framer_factory(1 << 20);
+/// # let _ = (events, framers);
 /// # Ok::<(), spate_core::config::ConfigError>(())
 /// ```
 #[derive(Clone, Debug)]
@@ -191,7 +191,8 @@ impl JsonFormat {
     /// decodes each payload as one document.
     ///
     /// A source that frames one record per payload, such as an S3 source
-    /// running [`framer`](Self::framer), has split the payload already. The
+    /// running a [`framer_factory`](Self::framer_factory) framer, has split
+    /// the payload already. The
     /// deserializer then refuses any framing but `Single` when the pipeline
     /// starts.
     #[must_use]
@@ -260,13 +261,44 @@ impl JsonFormat {
         JsonValueDeserializer::new(self.core())
     }
 
-    /// A framer that cuts a byte stream into JSON Lines records, each at most
-    /// `max_record_bytes` bytes before its line ending, for a source that
-    /// frames its own stream, such as the S3 source. Each record then
-    /// decodes under [`JsonFraming::Single`].
-    #[must_use]
-    pub fn framer(&self, max_record_bytes: usize) -> JsonLinesFramer {
-        JsonLinesFramer::new(max_record_bytes)
+    /// A factory for a source that frames its own byte stream, such as the S3
+    /// source: each call opens a fresh framer that cuts a stream into JSON
+    /// Lines records, so no state carries from one object to the next. Each
+    /// record then decodes under [`JsonFraming::Single`].
+    ///
+    /// ```
+    /// use spate_json::JsonFormat;
+    ///
+    /// let open = JsonFormat::default().framer_factory(64 << 20);
+    /// let mut framer = open();
+    /// framer.push(b"{\"id\":1}\r\n\n{\"id\":2}")?;
+    /// framer.finish()?;
+    /// assert_eq!(framer.pop(), Some(br#"{"id":1}"#.to_vec()));
+    /// assert_eq!(framer.pop(), Some(br#"{"id":2}"#.to_vec()));
+    /// assert_eq!(framer.pop(), None);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    ///
+    /// The framer knows nothing about JSON beyond the newline convention JSON
+    /// Lines guarantees: a JSON document never holds an unescaped newline, so
+    /// every `\n` ends a record. Its rules fix each record's index, which a
+    /// source that checkpoints by index resumes from:
+    ///
+    /// - Records split on `\n`. Exactly one trailing `\r` is stripped;
+    ///   nothing else is trimmed.
+    /// - A line that is empty or all ASCII whitespace is skipped and takes no
+    ///   record index.
+    /// - An unterminated final line is a record.
+    /// - Every line, blank or not, is held to `max_record_bytes` after its one
+    ///   trailing `\r` is stripped. A longer line fails the framer with
+    ///   [`std::io::ErrorKind::InvalidData`].
+    /// - `\n` is the resync byte, so a source can start framing a stream
+    ///   after any line feed.
+    pub fn framer_factory(
+        &self,
+        max_record_bytes: usize,
+    ) -> impl Fn() -> Box<dyn RecordFramer> + Send + Sync + 'static {
+        move || Box::new(JsonLinesFramer::new(max_record_bytes))
     }
 
     /// An encoder that writes each record as one JSON document, for a message
@@ -331,7 +363,6 @@ impl Default for JsonFormat {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::JsonLinesFramer;
     use spate_core::config::{ComponentConfig, PipelineConfig, YamlValue};
     use spate_core::deser::Owned;
     use spate_core::framing::RecordFramer;
@@ -458,17 +489,33 @@ pub(crate) mod tests {
         );
     }
 
-    /// The framer bounds each line at the size it is handed.
+    /// A factory's framers bound each line at the size the factory is handed.
     #[test]
-    fn the_framer_bounds_a_line_at_max_record_bytes() {
-        fn frame(mut framer: JsonLinesFramer, line: &[u8]) -> std::io::Result<()> {
+    fn the_factory_bounds_a_line_at_max_record_bytes() {
+        fn frame(mut framer: Box<dyn RecordFramer>, line: &[u8]) -> std::io::Result<()> {
             framer.push(line)?;
             framer.finish()
         }
         let json = JsonFormat::default();
-        frame(json.framer(8), b"12345678\n").expect("a line at the cap frames");
-        let err = frame(json.framer(8), b"123456789\n").unwrap_err();
+        let at_8 = json.framer_factory(8);
+        frame(at_8(), b"12345678\n").expect("a line at the cap frames");
+        let err = frame(at_8(), b"123456789\n").unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        frame(json.framer_factory(16)(), b"123456789012\n").expect("a wider cap frames it");
+    }
+
+    /// Each call opens a fresh framer: a line one framer holds open does not
+    /// reach the next, as one object's tail must not reach the next object.
+    #[test]
+    fn the_factory_opens_a_fresh_framer_per_call() {
+        let open = JsonFormat::default().framer_factory(1 << 20);
+        let mut first = open();
+        first.push(b"{\"a\":1}\n{\"b\"").unwrap();
+        let mut second = open();
+        second.push(b"{\"c\":3}\n").unwrap();
+        assert_eq!(second.pop(), Some(br#"{"c":3}"#.to_vec()));
+        assert_eq!(second.pop(), None);
+        assert_eq!(first.pop(), Some(br#"{"a":1}"#.to_vec()));
     }
 
     #[test]

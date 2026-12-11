@@ -9,7 +9,7 @@
 //!
 //! The record-boundary logic itself lives behind
 //! [`spate_core::framing::RecordFramer`], whose concrete impl is supplied by the
-//! chosen format (e.g. `spate-json`'s `JsonLinesFramer`) to
+//! chosen format (e.g. `spate-json`'s JSON Lines framer) to
 //! [`S3Source::new`](crate::source::S3Source::new); the source owns no
 //! framing of its own. This module owns only the S3-specific parts:
 //! compression codec resolution by object-key extension, streaming
@@ -312,10 +312,10 @@ mod tests {
         std::iter::from_fn(|| framer.pop()).collect()
     }
 
-    /// A `JsonLinesFramer` factory bounding each line at `cap`, for the tests
+    /// A JSON Lines framer factory bounding each line at `cap`, for the tests
     /// that set the cap.
     fn line_factory(cap: usize) -> FramerFactory {
-        Arc::new(move || Box::new(JsonFormat::default().framer(cap)))
+        Arc::new(JsonFormat::default().framer_factory(cap))
     }
 
     /// Push `chunk` and pump it until the codec has consumed it all. Records

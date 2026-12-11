@@ -2,7 +2,6 @@
 //! each line into its own payload, stops the pipeline at start.
 
 use serde::Deserialize;
-use spate::framing::RecordFramer;
 use spate::json::{JsonFormat, JsonFraming};
 use spate::prelude::*;
 use spate::s3::S3Source;
@@ -36,13 +35,12 @@ sink: {{ capture: {{}} }}
     let pipeline = Pipeline::from_config(PipelineConfig::from_str(&yaml).unwrap()).unwrap();
     let json = JsonFormat::from_component_config(pipeline.config().deserializer.as_ref().unwrap())
         .unwrap();
-    let framer = {
-        let json = json.clone();
-        move || -> Box<dyn RecordFramer> { Box::new(json.framer(1 << 20)) }
-    };
-    let source =
-        S3Source::from_component_config(&pipeline.config().source, &pipeline.io_handle(), framer)
-            .unwrap();
+    let source = S3Source::from_component_config(
+        &pipeline.config().source,
+        &pipeline.io_handle(),
+        json.framer_factory(1 << 20),
+    )
+    .unwrap();
     let (sink, script) = capture_sink(1, 1);
     let err = pipeline
         .sink(sink)

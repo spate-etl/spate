@@ -34,7 +34,7 @@ pub(crate) struct Rig {
 }
 
 pub(crate) fn make_framer() -> MakeFramer {
-    Arc::new(|| Box::new(JsonFormat::default().framer(ndjson::MAX_RECORD_BYTES)))
+    Arc::new(JsonFormat::default().framer_factory(ndjson::MAX_RECORD_BYTES))
 }
 
 /// One object whose body is transformed by `store` (identity for plain, a

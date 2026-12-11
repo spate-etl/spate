@@ -87,12 +87,12 @@ yields no records and no error. Every record decoded from one payload carries
 that payload's offset.
 
 A source that frames its own byte stream, such as the S3 source, takes the
-`JsonLinesFramer` that `JsonFormat::framer` hands out. It is a bounded,
-chunk-fed framer: the source feeds it an object in chunks, and it cuts a record
-at each `\n`, strips one trailing `\r` and skips blank lines. A line longer than
-the `max_record_bytes` it is opened with, not counting that `\r`, is an error.
-`S3Source::new` takes a factory that opens one per object, and `s3_backfill.rs`
-wires one in.
+factory `JsonFormat::framer_factory(max_record_bytes)` returns. Each call opens
+a bounded, chunk-fed framer: the source feeds it an object in chunks, and it
+cuts a record at each `\n`, strips one trailing `\r` and skips blank lines. A
+line longer than `max_record_bytes`, not counting that `\r`, is an error.
+`S3Source::new` opens one framer per object, and `s3_backfill.rs` wires the
+factory in.
 
 Exactly one side frames. A source with a framer hands over one record per
 payload, and under it the deserializer refuses `Lines` and `Array` when the
@@ -172,13 +172,13 @@ their labels.
 - [JSON format page](https://spate.kainth.dev/docs/user-guide/connectors/formats/json)
   — every key, the framings, both backends and the metric family.
 - [API documentation on docs.rs](https://docs.rs/spate-json) — the format hub,
-  both deserializers, the config types and `JsonLinesFramer`.
+  both deserializers, the config types and the framer factory.
 - [`json_skip_bad_records.rs`](https://github.com/spate-etl/spate/blob/main/crates/spate/examples/json_skip_bad_records.rs)
   — one JSON Lines payload with a malformed line skipped and counted, with
   nothing installed
   (`cargo run -p spate --features json --example json_skip_bad_records`).
 - [`s3_backfill.rs`](https://github.com/spate-etl/spate/blob/main/crates/spate/examples/s3_backfill.rs)
-  — `JsonLinesFramer` wired into the S3 source over a staged local directory
+  — the JSON framer factory wired into the S3 source over a staged local directory
   (`cargo run -p spate --features s3,json --example s3_backfill`).
 - [Decoding records](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3#decoding-records)
   — how the S3 source runs a format's framer.

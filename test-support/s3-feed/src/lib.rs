@@ -287,7 +287,7 @@ pub fn launch_customized<F: Feed + 'static>(
         source_yaml,
         feed_section,
         pre,
-        || Box::new(JsonFormat::default().framer(1 << 20)),
+        JsonFormat::default().framer_factory(1 << 20),
         customize,
         checkpoint,
         stop_clock,

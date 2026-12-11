@@ -467,7 +467,7 @@ fn renew_held_renews_the_unit_the_source_holds() {
 }
 
 /// A framer that declares no resync delimiter.
-struct NoResync(spate_json::JsonLinesFramer);
+struct NoResync(Box<dyn spate_core::framing::RecordFramer>);
 
 impl spate_core::framing::RecordFramer for NoResync {
     fn push(&mut self, bytes: &[u8]) -> std::io::Result<()> {
@@ -503,7 +503,7 @@ fn a_framer_with_no_delimiter_is_reported_when_the_feed_path_opens() {
             S3Source::from_component_config(&config.source, rt.handle(), line_framer)
         } else {
             S3Source::from_component_config(&config.source, rt.handle(), || {
-                Box::new(NoResync(support::ndjson_framer()))
+                Box::new(NoResync(line_framer()))
             })
         };
         let mut source = source.unwrap().with_feed(Arc::new(MemoryFeed::new()));

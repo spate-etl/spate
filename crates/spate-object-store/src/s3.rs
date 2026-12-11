@@ -86,9 +86,9 @@ the source's URL names, through its attributes.
   format-agnostic: it streams object bytes (after gzip/zstd decompression)
   through a [`RecordFramer`](spate_core::framing::RecordFramer) *you supply*
   for the objects' format to
-  [`S3Source::new`](S3Source::new) (e.g.
-  `spate-json`'s `JsonLinesFramer` for NDJSON), emitting one raw payload per
-  framed record. Deserialization then stays in the operator chain
+  [`S3Source::new`](S3Source::new), such as the factory `spate-json`'s
+  `JsonFormat::framer_factory` returns for JSON Lines, emitting one raw
+  payload per framed record. Deserialization then stays in the operator chain
   (`spate-json` etc.), as with the Kafka source.
 
 # Unit identity and drift

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// `spate-json`'s NDJSON framer under a 1 MiB record cap, which no unit test
 /// reaches.
 pub(crate) fn ndjson_framer() -> Box<dyn RecordFramer> {
-    Box::new(JsonFormat::default().framer(1 << 20))
+    JsonFormat::default().framer_factory(1 << 20)()
 }
 
 /// The source's metrics over the `Meter` the runtime hands the source,

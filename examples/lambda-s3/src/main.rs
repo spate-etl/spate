@@ -17,7 +17,6 @@ use lambda_runtime::{Error, LambdaEvent};
 use metrics_cloudwatch_embedded::lambda::handler;
 use serde::{Deserialize, Serialize};
 use spate::clickhouse::{self, ClickHouseRow, DateTime64Millis, ShardKey};
-use spate::framing::RecordFramer;
 use spate::json::JsonFormat;
 use spate::prelude::*;
 use spate::s3::S3Source;
@@ -43,12 +42,11 @@ struct PageViewRow {
 fn assemble() -> Result<(Pipeline, S3Source), BoxError> {
     let pipeline = Pipeline::from_config(PipelineConfig::from_str(CONFIG)?)?;
     let json = JsonFormat::from_component_config(pipeline.config().deserializer_config()?)?;
-    let framer = {
-        let json = json.clone();
-        move || -> Box<dyn RecordFramer> { Box::new(json.framer(MAX_RECORD_BYTES)) }
-    };
-    let source =
-        S3Source::from_component_config(&pipeline.config().source, &pipeline.io_handle(), framer)?;
+    let source = S3Source::from_component_config(
+        &pipeline.config().source,
+        &pipeline.io_handle(),
+        json.framer_factory(MAX_RECORD_BYTES),
+    )?;
     let sink = pipeline.block_on(
         clickhouse::ClickHouseSinkBuilder::from_component_config(
             pipeline.config().sink_config("default")?,

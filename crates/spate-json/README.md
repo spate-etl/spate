@@ -54,8 +54,8 @@ a `JsonFormatConfig` built in code from its `Default`, and
 `csv:`, or names a store, since the format reads no remote system.
 `serde_deserializer::<T>()` decodes each document into your own
 `T: DeserializeOwned`, `value_deserializer()` into `serde_json::Value`,
-`framer(max_record_bytes)` hands out the framer a streaming source runs, and
-`encoder::<F>()` hands out the encoder a message sink takes.
+`framer_factory(max_record_bytes)` returns the factory a streaming source takes,
+and `encoder::<F>()` hands out the encoder a message sink takes.
 [`json_skip_bad_records.rs`](https://github.com/spate-etl/spate/blob/main/crates/spate/examples/json_skip_bad_records.rs)
 builds one from a config in code, and
 [`s3_backfill.rs`](https://github.com/spate-etl/spate/blob/main/crates/spate/examples/s3_backfill.rs)

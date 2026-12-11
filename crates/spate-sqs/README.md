@@ -67,8 +67,9 @@ feed:
 - The store's `tls.root_ca` names a PEM bundle trusted in addition to the
   system trust store. It is refused when `endpoint` is set and not `https://`
   and `role_arn` is not set, since STS is called over TLS. With an
-  `https://` endpoint, connecting fails when neither the system trust store nor
-  the store's `tls.root_ca` holds a usable certificate.
+  `https://` endpoint, or with `role_arn` and an `https://` STS endpoint,
+  connecting fails when neither the system trust store nor the store's
+  `tls.root_ca` holds a usable certificate.
 - `attempt_cap` is refused on `sqs`, because the queue's `maxReceiveCount`
   counts deliveries. A `settling_window` below `1m` is refused too, because
   AWS documents SQS's message counts as taking at least a minute to settle.

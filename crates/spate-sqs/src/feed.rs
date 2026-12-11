@@ -512,8 +512,8 @@ impl SqsFeed {
     /// among them, for a store [`SqsStoreConfig::validate`] refuses, for no
     /// region in the store, the queue URL's host or the AWS region chain,
     /// for a `tls.root_ca` that cannot be used, and for an `https://`
-    /// endpoint when neither the system trust store nor `tls.root_ca` holds a
-    /// usable certificate. The store's errors name its keys under `sqs`, such
+    /// endpoint, or a `role_arn` with an `https://` STS endpoint, when neither
+    /// the system trust store nor `tls.root_ca` holds a usable certificate. The store's errors name its keys under `sqs`, such
     /// as `sqs.region`.
     /// [`ConnectErrorKind::Refused`](spate_core::error::ConnectErrorKind::Refused) when SQS refuses the credentials, the queue or a
     /// request no retry can fix, when STS refuses the store's role with a

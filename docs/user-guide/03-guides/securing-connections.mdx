@@ -57,9 +57,9 @@ quoting rules are in
 
 A pipeline config's `Debug` output shows its keys and renders every value
 inside a connector body as `<redacted>`. A bundled connector's own config
-renders its passwords, the values of its passthrough option maps, and any
-userinfo, query or fragment in its URLs as `<redacted>`. Other fields print as
-configured, including usernames.
+renders its passwords and other secret keys, the values of its passthrough
+option maps, and any userinfo, query or fragment in its URLs as `<redacted>`.
+Other fields print as configured, including usernames.
 
 A config error names the field and the type it expected, and does not print
 the value it rejected.
@@ -94,8 +94,8 @@ A rejection is fatal:
 - a `401` or `403` from the service, unless its error code names throttling
   or a limit that clears by itself.
 
-A `401` or `403` from a service the connector obtains credentials from, such
-as AWS STS refusing a role, is a rejection under the same rule.
+A `401` or `403` from a service the connector obtains credentials from is a
+rejection under the same rule.
 
 Any other failure to obtain credentials or reach the server is retryable, and
 so are a connection reset, closed or timed out during the handshake, a

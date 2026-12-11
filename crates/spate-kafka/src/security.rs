@@ -16,6 +16,7 @@
 //! misconfiguration fails identically with an actionable message instead of
 //! late and asymmetrically.
 
+use crate::client::Passthrough;
 use spate_core::config::{ConfigError, SectionPath};
 use spate_core::tls::TlsSection;
 use std::collections::BTreeMap;
@@ -41,8 +42,8 @@ fn is_connection_key(key: &str) -> bool {
 /// # Errors
 ///
 /// [`ConfigError::Component`] at `<at>.rdkafka."<key>"` for the first one.
-pub(crate) fn refuse_connection_keys(
-    rdkafka: &BTreeMap<String, String>,
+pub(crate) fn refuse_connection_keys<V>(
+    rdkafka: &BTreeMap<String, V>,
     at: &SectionPath,
 ) -> Result<(), ConfigError> {
     match rdkafka.keys().find(|key| is_connection_key(key)) {
@@ -66,7 +67,7 @@ const REBUILD: &str = "requests TLS/SASL, but this build was compiled without it
 /// Each error starts at `at`, the path of the store or component that holds
 /// `rdkafka` and `tls`. A component holds no `tls` and passes the default.
 pub(crate) fn check_tls_feature(
-    rdkafka: &BTreeMap<String, String>,
+    rdkafka: &Passthrough,
     tls_section: &TlsSection,
     at: &SectionPath,
 ) -> Result<(), ConfigError> {
@@ -74,7 +75,7 @@ pub(crate) fn check_tls_feature(
 }
 
 fn check(
-    rdkafka: &BTreeMap<String, String>,
+    rdkafka: &Passthrough,
     tls_section: &TlsSection,
     at: &SectionPath,
     tls: bool,
@@ -103,7 +104,7 @@ fn check(
     let wants_security = protocol(rdkafka).is_some_and(|v| !v.eq_ignore_ascii_case("plaintext"))
         || rdkafka
             .get("builtin.features")
-            .is_some_and(|v| names_openssl_feature(v))
+            .is_some_and(|v| names_openssl_feature(v.expose()))
         || rdkafka
             .keys()
             .any(|k| SECURITY_PREFIXES.iter().any(|p| k.starts_with(p)));
@@ -117,16 +118,16 @@ fn check(
 /// `security.protocol` as librdkafka reads it, without leading whitespace,
 /// for a match that ignores ASCII case. `None` when the passthrough does not
 /// set it.
-fn protocol(rdkafka: &BTreeMap<String, String>) -> Option<&str> {
+fn protocol(rdkafka: &Passthrough) -> Option<&str> {
     rdkafka
         .get("security.protocol")
-        .map(|v| v.trim_ascii_start())
+        .map(|v| v.expose().trim_ascii_start())
 }
 
 /// Logs one warning when `rdkafka` sends a non-empty `sasl.password` over
 /// `sasl_plaintext`, which carries the SASL login without TLS. Call it after
 /// the section's checks pass and before the client is created.
-pub(crate) fn warn_sasl_plaintext(rdkafka: &BTreeMap<String, String>, at: &SectionPath) {
+pub(crate) fn warn_sasl_plaintext(rdkafka: &Passthrough, at: &SectionPath) {
     if sends_password_without_tls(rdkafka) {
         at.warn_cleartext_credential(
             r#"rdkafka."sasl.password""#,
@@ -137,9 +138,11 @@ pub(crate) fn warn_sasl_plaintext(rdkafka: &BTreeMap<String, String>, at: &Secti
 
 /// Whether `sasl.password` is non-empty and `security.protocol` is
 /// `sasl_plaintext`. librdkafka matches the protocol in any case.
-fn sends_password_without_tls(rdkafka: &BTreeMap<String, String>) -> bool {
+fn sends_password_without_tls(rdkafka: &Passthrough) -> bool {
     protocol(rdkafka).is_some_and(|v| v.eq_ignore_ascii_case("sasl_plaintext"))
-        && rdkafka.get("sasl.password").is_some_and(|p| !p.is_empty())
+        && rdkafka
+            .get("sasl.password")
+            .is_some_and(|p| !p.expose().is_empty())
 }
 
 /// Whether a `builtin.features` list names a flag librdkafka supports only with OpenSSL.
@@ -205,7 +208,7 @@ fn ca_bundle_from(
 /// default.
 pub(crate) fn apply_ca_default(
     cc: &mut rdkafka::ClientConfig,
-    rdkafka: &BTreeMap<String, String>,
+    rdkafka: &Passthrough,
     root_ca: bool,
     openssl_env: bool,
 ) {
@@ -231,7 +234,7 @@ pub(crate) fn openssl_env_overrides() -> bool {
 }
 
 fn ca_location_default(
-    rdkafka: &BTreeMap<String, String>,
+    rdkafka: &Passthrough,
     root_ca: bool,
     tls: bool,
     vendored: bool,
@@ -340,10 +343,12 @@ pub(crate) mod tests {
         }
     }
 
-    fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    /// `pairs` as a map, of `String` values for a component's `rdkafka` or
+    /// of [`Secret`](spate_core::config::Secret) values for a store's.
+    fn map<V: for<'a> From<&'a str>>(pairs: &[(&str, &str)]) -> BTreeMap<String, V> {
         pairs
             .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .map(|(k, v)| ((*k).to_owned(), V::from(v)))
             .collect()
     }
 
@@ -538,13 +543,13 @@ pub(crate) mod tests {
         .into_iter()
         .enumerate()
         {
-            let rdkafka: BTreeMap<String, String> = [
+            let rdkafka: Passthrough = [
                 protocol.map(|v| ("security.protocol", v)),
                 secret.map(|v| ("sasl.password", v)),
             ]
             .into_iter()
             .flatten()
-            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .map(|(k, v)| (k.to_owned(), v.into()))
             .collect();
             assert_eq!(
                 sends_password_without_tls(&rdkafka),

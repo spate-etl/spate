@@ -3,11 +3,12 @@
 //! every client.
 
 use crate::KafkaStoreConfig;
-use crate::client::{Base, COMPONENT_TYPE, Keys, Role, check_message_timeout};
+use crate::client::{Base, COMPONENT_TYPE, Keys, Passthrough, Role, check_message_timeout};
 use serde::Deserialize;
 use spate_core::config::{ConfigError, FeedSection, SectionPath, redact};
 use spate_core::error::ConnectError;
 use spate_core::tls::TlsSection;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::time::Duration;
@@ -438,15 +439,16 @@ impl KafkaFeedConfig {
         if let Err(why) = check_message_timeout(self.delivery_timeout) {
             return Err(at.invalid("delivery_timeout", why));
         }
+        let own = crate::client::passthrough(&self.rdkafka);
         if let Err(why) = self
-            .base_over(&self.rdkafka, false)
+            .base_over(Cow::Borrowed(&own), false)
             .check_statistics_interval()
         {
             return Err(at.invalid("statistics_interval", why));
         }
         crate::security::refuse_connection_keys(&self.rdkafka, &at)?;
-        crate::security::check_tls_feature(&self.rdkafka, &TlsSection::default(), &at)?;
-        self.check_passthrough(&self.rdkafka, &at, false, &FeedRole::ALL)
+        crate::security::check_tls_feature(&own, &TlsSection::default(), &at)?;
+        self.check_passthrough(&own, &at, false, &FeedRole::ALL)
     }
 
     /// The rule that reads one passthrough map: `map`, at `map_at`, refuses
@@ -455,21 +457,21 @@ impl KafkaFeedConfig {
     /// `root_ca` is whether the store sets `tls.root_ca`.
     fn check_passthrough(
         &self,
-        map: &BTreeMap<String, String>,
+        map: &Passthrough,
         map_at: &SectionPath,
         root_ca: bool,
         roles: &[FeedRole],
     ) -> Result<(), ConfigError> {
         let clients: Vec<Client<'_>> = roles.iter().map(|role| self.client(*role)).collect();
         let roles: Vec<&dyn Role> = clients.iter().map(|c| c as &dyn Role).collect();
-        self.base_over(map, root_ca)
+        self.base_over(Cow::Borrowed(map), root_ca)
             .denied(&roles)
             .map_err(|refusal| map_at.error(refusal.to_string()))
     }
 
     /// The base over one passthrough map, with no brokers and no bundle, for
     /// the checks. A client takes [`Trusted::base`].
-    fn base_over<'a>(&'a self, rdkafka: &'a BTreeMap<String, String>, root_ca: bool) -> Base<'a> {
+    fn base_over<'a>(&'a self, rdkafka: Cow<'a, Passthrough>, root_ca: bool) -> Base<'a> {
         Base {
             section: "feed.kafka",
             brokers: "",
@@ -487,13 +489,17 @@ impl KafkaFeedConfig {
     }
 }
 
-/// A [`KafkaFeedConfig`] with its `rdkafka` merged over its store's, the
-/// store, and the bundle the store's `tls.root_ca` builds, read once for
-/// every client the feed or the publisher creates. Its [`base`](Self::base)
-/// is the one way to a feed client's [`Base`], so no client is created
-/// without the bundle.
+/// A [`KafkaFeedConfig`], the passthrough that merges its `rdkafka` over its
+/// store's, the store, and the bundle the store's `tls.root_ca` builds, read
+/// once for every client the feed or the publisher creates. Its
+/// [`base`](Self::base) is the one way to a feed client's [`Base`], so no
+/// client is created without the bundle.
 pub(crate) struct Trusted {
     config: KafkaFeedConfig,
+    /// The store's `rdkafka` with the config's merged over it. `None` in a
+    /// test that builds one with no merge, whose clients read the config's
+    /// own `rdkafka`.
+    passthrough: Option<Passthrough>,
     store: KafkaStoreConfig,
     store_at: SectionPath,
     ca_pem: Option<String>,
@@ -522,7 +528,7 @@ impl Trusted {
     /// [`new`](Self::new), with the bundle `bundle` builds from the store's
     /// `tls`.
     fn with_bundle(
-        mut config: KafkaFeedConfig,
+        config: KafkaFeedConfig,
         store: KafkaStoreConfig,
         store_at: SectionPath,
         roles: &[FeedRole],
@@ -534,7 +540,7 @@ impl Trusted {
             store.tls.root_ca.is_some(),
             roles,
         )?;
-        config.rdkafka = crate::client::merge_passthrough(
+        let passthrough = crate::client::merge_passthrough(
             &store.rdkafka,
             &store_at,
             &config.rdkafka,
@@ -543,6 +549,7 @@ impl Trusted {
         let ca_pem = bundle(&store.tls).map_err(|why| store_at.invalid("tls.root_ca", why))?;
         Ok(Trusted {
             config,
+            passthrough: Some(passthrough),
             store,
             store_at,
             ca_pem,
@@ -566,12 +573,14 @@ impl Trusted {
     /// `SSL_CERT_FILE` and `SSL_CERT_DIR` to every process it runs, so a test
     /// reading them always sees them set.
     pub(crate) fn base(&self, openssl_env: bool) -> Base<'_> {
+        let rdkafka =
+            crate::client::passthrough_or(self.passthrough.as_ref(), &self.config.rdkafka);
         Base {
             brokers: &self.store.brokers,
             openssl_env,
             ..self
                 .config
-                .base_over(&self.config.rdkafka, self.store.tls.root_ca.is_some())
+                .base_over(rdkafka, self.store.tls.root_ca.is_some())
         }
         .trusting(self.ca_pem.as_deref())
     }
@@ -595,6 +604,7 @@ impl Trusted {
     pub(crate) fn without_bundle(config: KafkaFeedConfig, store: KafkaStoreConfig) -> Trusted {
         Trusted {
             config,
+            passthrough: None,
             store,
             store_at: SectionPath::unplaced(crate::client::COMPONENT_TYPE),
             ca_pem: None,
@@ -673,6 +683,34 @@ mod tests {
                 "{role:?}"
             );
         }
+    }
+
+    /// A store's credential reaches every role's client as written, and the
+    /// merge leaves the feed's own `rdkafka` as configured.
+    #[test]
+    fn a_store_credential_reaches_every_role_and_stays_out_of_the_feed_map() {
+        let yaml = format!("{MINIMAL}  rdkafka:\n    socket.timeout.ms: \"1234\"\n");
+        let mut store = KafkaStoreConfig::new("localhost:9092");
+        store
+            .rdkafka
+            .insert("sasl.password".to_owned(), "hunter2".into());
+        let config = Trusted::with_bundle(
+            parse(&yaml).unwrap(),
+            store,
+            SectionPath::unplaced(crate::client::COMPONENT_TYPE),
+            &FeedRole::ALL,
+            |_| Ok(None),
+        )
+        .unwrap();
+        for role in FeedRole::ALL {
+            let cc = config.config(role, false);
+            assert_eq!(cc.get("sasl.password"), Some("hunter2"), "{role:?}");
+            assert_eq!(cc.get("socket.timeout.ms"), Some("1234"), "{role:?}");
+        }
+        assert_eq!(
+            config.rdkafka,
+            BTreeMap::from([("socket.timeout.ms".to_owned(), "1234".to_owned())])
+        );
     }
 
     fn section(yaml: &str) -> FeedSection {

@@ -3,12 +3,13 @@
 //! connection.
 
 use crate::KafkaStoreConfig;
-use crate::client::{Base, COMPONENT_TYPE, Keys, Role};
+use crate::client::{Base, COMPONENT_TYPE, Keys, Passthrough, Role};
 use serde::Deserialize;
 use spate_core::config::{
     ComponentConfig, ConfigError, DurationBounds, SectionPath, check_duration, redact,
 };
 use spate_core::tls::TlsSection;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -258,6 +259,10 @@ pub struct KafkaSourceConfig {
     /// this map sets it.
     #[serde(default)]
     pub rdkafka: BTreeMap<String, String>,
+    /// The store's `rdkafka` with this one merged over it, which
+    /// [`resolve`](Self::resolve) sets. `None` before.
+    #[serde(skip)]
+    passthrough: Option<Passthrough>,
 }
 
 // Hand-written: the `rdkafka` map carries credentials. The destructure lists
@@ -275,6 +280,9 @@ impl std::fmt::Debug for KafkaSourceConfig {
             statistics_interval,
             headers,
             rdkafka,
+            // The store's map and `rdkafka` again, which `Debug` shows above
+            // and on the store.
+            passthrough: _,
         } = self;
         f.debug_struct("KafkaSourceConfig")
             .field("topic", topic)
@@ -308,6 +316,7 @@ impl KafkaSourceConfig {
             statistics_interval: default_statistics_interval(),
             headers: false,
             rdkafka: BTreeMap::new(),
+            passthrough: None,
         }
     }
 
@@ -352,8 +361,9 @@ impl KafkaSourceConfig {
         if self.consumers == 0 {
             return Err(at.invalid("consumers", "must be at least 1"));
         }
+        let own = crate::client::passthrough(&self.rdkafka);
         if let Err(why) = self
-            .base_over(&self.rdkafka, false)
+            .base_over(Cow::Borrowed(&own), false)
             .check_statistics_interval()
         {
             return Err(at.invalid("statistics_interval", why));
@@ -372,8 +382,8 @@ impl KafkaSourceConfig {
             ));
         }
         crate::security::refuse_connection_keys(&self.rdkafka, &at)?;
-        crate::security::check_tls_feature(&self.rdkafka, &TlsSection::default(), &at)?;
-        self.check_passthrough(&self.rdkafka, &at, false)
+        crate::security::check_tls_feature(&own, &TlsSection::default(), &at)?;
+        self.check_passthrough(&own, &at, false)
     }
 
     /// The rules that read one passthrough map: `map`, at `map_at`, which is
@@ -383,7 +393,7 @@ impl KafkaSourceConfig {
     /// hold for the two maps read as one.
     fn check_passthrough(
         &self,
-        map: &BTreeMap<String, String>,
+        map: &Passthrough,
         map_at: &SectionPath,
         root_ca: bool,
     ) -> Result<(), ConfigError> {
@@ -391,9 +401,9 @@ impl KafkaSourceConfig {
         // Consumers of one process share the passthrough, so they would all
         // claim one static member id and fence each other.
         if self.consumers > 1
-            && let Some((key, _)) = map
-                .iter()
-                .find(|(k, v)| crate::client::canonical(k) == "group.instance.id" && !v.is_empty())
+            && let Some((key, _)) = map.iter().find(|(k, v)| {
+                crate::client::canonical(k) == "group.instance.id" && !v.expose().is_empty()
+            })
         {
             let named = if *map_at == at {
                 format!("rdkafka.\"{key}\"")
@@ -410,7 +420,7 @@ impl KafkaSourceConfig {
             ));
         }
         if let Err(refusal) = self
-            .base_over(map, root_ca)
+            .base_over(Cow::Borrowed(map), root_ca)
             .denied(&[&Consumer(self, None)])
         {
             return Err(map_at.error(refusal.to_string()));
@@ -429,7 +439,7 @@ impl KafkaSourceConfig {
             ));
         }
         if let Some(strategy) = map.get("partition.assignment.strategy")
-            && strategy.contains("cooperative")
+            && strategy.expose().contains("cooperative")
         {
             return Err(map_at.invalid(
                 "rdkafka.\"partition.assignment.strategy\"",
@@ -440,8 +450,9 @@ impl KafkaSourceConfig {
         Ok(())
     }
 
-    /// This config with its `rdkafka` merged over `store`'s, once the rules
-    /// that read both maps pass. `store_at` is the store's position.
+    /// This config with the passthrough its consumers read, `store`'s
+    /// `rdkafka` with this config's merged over it, once the rules that read
+    /// both maps pass. `store_at` is the store's position.
     ///
     /// # Errors
     ///
@@ -453,12 +464,12 @@ impl KafkaSourceConfig {
         store_at: &SectionPath,
     ) -> Result<KafkaSourceConfig, ConfigError> {
         self.check_passthrough(&store.rdkafka, store_at, store.tls.root_ca.is_some())?;
-        self.rdkafka = crate::client::merge_passthrough(
+        self.passthrough = Some(crate::client::merge_passthrough(
             &store.rdkafka,
             store_at,
             &self.rdkafka,
             &SectionPath::source(COMPONENT_TYPE),
-        )?;
+        )?);
         Ok(self)
     }
 
@@ -479,33 +490,36 @@ impl KafkaSourceConfig {
     /// The passthrough key that sets `auto.offset.reset`, under whichever
     /// spelling librdkafka reads as it, and its value.
     fn reset_policy(&self) -> Option<(&str, &str)> {
-        self.rdkafka
-            .iter()
-            .find(|(key, _)| crate::client::canonical(key) == "auto.offset.reset")
-            .map(|(key, value)| (key.as_str(), value.as_str()))
+        self.property(|key| crate::client::canonical(key) == "auto.offset.reset")
+    }
+
+    /// The first property `wanted` matches, and its value: from the merged
+    /// passthrough once [`resolve`](Self::resolve)d, and from `rdkafka` before.
+    pub(crate) fn property(&self, wanted: impl Fn(&str) -> bool) -> Option<(&str, &str)> {
+        crate::client::find_property(self.passthrough.as_ref(), &self.rdkafka, wanted)
     }
 
     /// Whether librdkafka measures lag to the last stable offset rather than
     /// the high watermark (`isolation.level`, `read_committed` by default).
     pub(crate) fn reads_committed(&self) -> bool {
-        self.rdkafka
-            .get("isolation.level")
-            .is_none_or(|level| level.eq_ignore_ascii_case("read_committed"))
+        self.property(|key| key == "isolation.level")
+            .is_none_or(|(_, level)| level.eq_ignore_ascii_case("read_committed"))
     }
 
     /// What the source's consumer shares with every Kafka client, over
-    /// `store`. Read on a [`resolve`](Self::resolve)d config, whose `rdkafka`
-    /// holds both maps.
+    /// `store`. Its passthrough holds both maps once the config is
+    /// [`resolve`](Self::resolve)d, and `rdkafka` alone before.
     pub(crate) fn base<'a>(&'a self, store: &'a KafkaStoreConfig, openssl_env: bool) -> Base<'a> {
+        let rdkafka = crate::client::passthrough_or(self.passthrough.as_ref(), &self.rdkafka);
         Base {
             brokers: &store.brokers,
             openssl_env,
-            ..self.base_over(&self.rdkafka, store.tls.root_ca.is_some())
+            ..self.base_over(rdkafka, store.tls.root_ca.is_some())
         }
     }
 
     /// The base over one passthrough map, with no brokers, for the checks.
-    fn base_over<'a>(&'a self, rdkafka: &'a BTreeMap<String, String>, root_ca: bool) -> Base<'a> {
+    fn base_over<'a>(&'a self, rdkafka: Cow<'a, Passthrough>, root_ca: bool) -> Base<'a> {
         Base {
             section: "source.kafka",
             brokers: "",
@@ -556,10 +570,12 @@ mod tests {
         "  topic: orders\n  group_id: spate\n".to_string()
     }
 
-    fn pairs(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    /// `pairs` as a map, of `String` values for a component's `rdkafka` or
+    /// of [`Secret`](spate_core::config::Secret) values for a store's.
+    fn pairs<V: for<'a> From<&'a str>>(pairs: &[(&str, &str)]) -> BTreeMap<String, V> {
         pairs
             .iter()
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .map(|(k, v)| ((*k).to_owned(), V::from(v)))
             .collect()
     }
 

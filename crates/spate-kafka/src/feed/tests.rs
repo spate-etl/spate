@@ -871,7 +871,7 @@ fn a_publishers_debug_prints_no_rdkafka_value() {
         ("sasl.username", "u"),
         ("sasl.password", "hunter2"),
     ] {
-        store.rdkafka.insert(key.to_owned(), value.to_owned());
+        store.rdkafka.insert(key.to_owned(), value.into());
     }
     let config = Trusted::new(
         config,
@@ -1056,7 +1056,7 @@ fn an_unreadable_root_ca_refuses_the_worker_and_the_publisher() {
         let mut store = crate::KafkaStoreConfig::new("127.0.0.1:1");
         store
             .rdkafka
-            .insert("security.protocol".to_owned(), "ssl".to_owned());
+            .insert("security.protocol".to_owned(), "ssl".into());
         store.tls.root_ca = Some(root_ca.clone());
         let name = root_ca.file_name().unwrap().to_str().unwrap();
         for err in [

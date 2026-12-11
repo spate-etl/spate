@@ -109,7 +109,10 @@ pub(crate) fn tls_source(
 /// A store on `brokers` with `rdkafka` and `tls`.
 fn store(brokers: &str, rdkafka: &BTreeMap<String, String>, tls: &TlsSection) -> KafkaStoreConfig {
     let mut store = KafkaStoreConfig::new(brokers);
-    store.rdkafka = rdkafka.clone();
+    store.rdkafka = rdkafka
+        .iter()
+        .map(|(k, v)| (k.clone(), v.as_str().into()))
+        .collect();
     store.tls = tls.clone();
     store
 }

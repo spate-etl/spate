@@ -28,7 +28,7 @@ use rdkafka::util::IntoOpaque;
 use rdkafka::{ClientConfig, Offset, TopicPartitionList};
 use spate_core::clock::{Clock as _, SystemClock};
 use spate_core::config::{
-    ConfigError, Denylist, DurationBounds, ReservedKeyError, SectionPath, check_duration, redact,
+    ConfigError, Denylist, DurationBounds, ReservedKeyError, Secret, SectionPath, check_duration,
 };
 use spate_core::error::{REPLY_TEXT_MAX_CHARS, cut_to};
 use spate_core::hash::FastSet;
@@ -242,10 +242,7 @@ impl Keys<'_> {
 }
 
 /// The first key of `rdkafka` that `keys` owns, under any spelling.
-fn check_owned(
-    keys: &Keys<'_>,
-    rdkafka: &BTreeMap<String, String>,
-) -> Result<(), ReservedKeyError> {
+fn check_owned(keys: &Keys<'_>, rdkafka: &Passthrough) -> Result<(), ReservedKeyError> {
     Denylist::new(&keys.owned)
         .normalized_by(|key| Cow::Borrowed(canonical(key)), "librdkafka property")
         .check("rdkafka", rdkafka.keys())
@@ -257,14 +254,11 @@ fn check_owned(
 /// # Errors
 ///
 /// The [`ReservedKeyError`] naming that key and why the framework owns it.
-pub(crate) fn store_denied(
-    rdkafka: &BTreeMap<String, String>,
-    root_ca: bool,
-) -> Result<(), ReservedKeyError> {
+pub(crate) fn store_denied(rdkafka: &Passthrough, root_ca: bool) -> Result<(), ReservedKeyError> {
     let base = Base {
         section: COMPONENT_TYPE,
         brokers: "",
-        rdkafka,
+        rdkafka: Cow::Borrowed(rdkafka),
         statistics_interval: Duration::ZERO,
         openssl_env: false,
         root_ca,
@@ -278,6 +272,49 @@ pub(crate) fn store_denied(
     check_owned(&keys, rdkafka)
 }
 
+/// A store's librdkafka properties, or a component's merged over them. Its
+/// values are [`Secret`], as a store's can carry credentials.
+pub(crate) type Passthrough = BTreeMap<String, Secret>;
+
+/// A component's own `rdkafka` as a [`Passthrough`].
+pub(crate) fn passthrough(own: &BTreeMap<String, String>) -> Passthrough {
+    own.iter()
+        .map(|(k, v)| (k.clone(), Secret::from(v.as_str())))
+        .collect()
+}
+
+/// The passthrough a component's clients read: `merged`, the store's map with
+/// the component's merged over it, once it is known, and `own`, the
+/// component's map alone, before.
+pub(crate) fn passthrough_or<'a>(
+    merged: Option<&'a Passthrough>,
+    own: &BTreeMap<String, String>,
+) -> Cow<'a, Passthrough> {
+    match merged {
+        Some(map) => Cow::Borrowed(map),
+        None => Cow::Owned(passthrough(own)),
+    }
+}
+
+/// The first property `wanted` matches and its value, read from `merged` as
+/// [`passthrough_or`] reads it, else from `own`.
+pub(crate) fn find_property<'a>(
+    merged: Option<&'a Passthrough>,
+    own: &'a BTreeMap<String, String>,
+    wanted: impl Fn(&str) -> bool,
+) -> Option<(&'a str, &'a str)> {
+    match merged {
+        Some(map) => map
+            .iter()
+            .find(|(key, _)| wanted(key))
+            .map(|(key, value)| (key.as_str(), value.expose())),
+        None => own
+            .iter()
+            .find(|(key, _)| wanted(key))
+            .map(|(key, value)| (key.as_str(), value.as_str())),
+    }
+}
+
 /// The store's `rdkafka` and a component's, merged into one passthrough.
 ///
 /// `store_at` is the store's position and `at` the component's, such as
@@ -288,11 +325,11 @@ pub(crate) fn store_denied(
 /// [`ConfigError::Component`] at the component's key when the two maps set
 /// one librdkafka property, under any spelling.
 pub(crate) fn merge_passthrough(
-    store: &BTreeMap<String, String>,
+    store: &Passthrough,
     store_at: &SectionPath,
     own: &BTreeMap<String, String>,
     at: &SectionPath,
-) -> Result<BTreeMap<String, String>, ConfigError> {
+) -> Result<Passthrough, ConfigError> {
     for key in own.keys() {
         if let Some(theirs) = store.keys().find(|k| canonical(k) == canonical(key)) {
             return Err(at.invalid(
@@ -305,7 +342,7 @@ pub(crate) fn merge_passthrough(
         }
     }
     let mut merged = store.clone();
-    merged.extend(own.iter().map(|(k, v)| (k.clone(), v.clone())));
+    merged.extend(passthrough(own));
     Ok(merged)
 }
 
@@ -327,7 +364,7 @@ pub(crate) struct Base<'a> {
     pub(crate) brokers: &'a str,
     /// The passthrough: the store's `rdkafka` merged with the component's,
     /// or one of the two maps alone where a check reads it.
-    pub(crate) rdkafka: &'a BTreeMap<String, String>,
+    pub(crate) rdkafka: Cow<'a, Passthrough>,
     pub(crate) statistics_interval: Duration,
     /// Whether `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, read once by the
     /// caller. On Linux, cargo exports both to every process it runs, so a
@@ -344,8 +381,7 @@ pub(crate) struct Base<'a> {
 /// Why the passthrough may not name a CA property while `tls.root_ca` is set.
 const ROOT_CA_CONFLICT: &str = "conflicts with the typed `tls.root_ca` field; set one, not both";
 
-// Hand-written: the `rdkafka` map carries credentials. The destructure lists
-// every field so a new one cannot reach `Debug` unredacted.
+// Hand-written: `ca_pem` prints as its length.
 impl fmt::Debug for Base<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Base {
@@ -360,7 +396,7 @@ impl fmt::Debug for Base<'_> {
         f.debug_struct("Base")
             .field("section", section)
             .field("brokers", brokers)
-            .field("rdkafka", &redact::map(rdkafka.keys()))
+            .field("rdkafka", rdkafka)
             .field("statistics_interval", statistics_interval)
             .field("openssl_env", openssl_env)
             .field("root_ca", root_ca)
@@ -427,12 +463,16 @@ impl<'a> Base<'a> {
         for (key, value) in role.defaults() {
             cc.set(*key, *value);
         }
-        for (k, v) in self.rdkafka {
-            cc.set(k, v);
+        for (k, v) in self.rdkafka.iter() {
+            cc.set(k, v.expose());
         }
-        crate::security::apply_ca_default(&mut cc, self.rdkafka, self.root_ca, self.openssl_env);
+        crate::security::apply_ca_default(&mut cc, &self.rdkafka, self.root_ca, self.openssl_env);
         // librdkafka reads an empty value as unset and sends `rdkafka`.
-        let passed = self.rdkafka.get("client.id").filter(|v| !v.is_empty());
+        let passed = self
+            .rdkafka
+            .get("client.id")
+            .map(Secret::expose)
+            .filter(|v| !v.is_empty());
         let id = match (passed, role.instance()) {
             (Some(_), None) => None,
             (Some(id), Some(k)) => Some(format!("{id}-{k}")),
@@ -472,7 +512,7 @@ impl<'a> Base<'a> {
         for role in roles {
             self.declare(&mut keys, *role);
         }
-        check_owned(&keys, self.rdkafka)
+        check_owned(&keys, &self.rdkafka)
     }
 
     /// Whether `statistics_interval` is `0s` or in librdkafka's range of 1ms
@@ -1324,10 +1364,12 @@ mod tests {
         assert_eq!(group_generation(&consumer), -1);
     }
 
-    fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    /// `pairs` as a map, of `String` values for a component's `rdkafka` or
+    /// of [`Secret`](spate_core::config::Secret) values for a store's.
+    fn map<V: for<'a> From<&'a str>>(pairs: &[(&str, &str)]) -> BTreeMap<String, V> {
         pairs
             .iter()
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .map(|(k, v)| ((*k).to_owned(), V::from(v)))
             .collect()
     }
 
@@ -1739,6 +1781,26 @@ mod tests {
         assert_eq!(cc.get("enable.auto.commit"), Some("true"));
     }
 
+    /// A store's credential reaches the consumer as written, and the merge
+    /// leaves the source's own `rdkafka` as configured.
+    #[test]
+    fn a_store_credential_reaches_the_consumer_and_stays_out_of_the_source_map() {
+        let mut store = KafkaStoreConfig::new("broker-a:9092");
+        store.rdkafka = map(&[("sasl.password", "hunter2")]);
+        let mut source = KafkaSourceConfig::new("orders", "spate");
+        source.rdkafka = map(&[("fetch.min.bytes", "7")]);
+        let source = source
+            .resolve(
+                &store,
+                &SectionPath::unplaced(crate::client::COMPONENT_TYPE),
+            )
+            .expect("resolves");
+        let cc = source.client_config(&store);
+        assert_eq!(cc.get("sasl.password"), Some("hunter2"));
+        assert_eq!(cc.get("fetch.min.bytes"), Some("7"));
+        assert_eq!(source.rdkafka, map(&[("fetch.min.bytes", "7")]));
+    }
+
     /// A store's `client.id` is the consumers' id, suffixed per consumer.
     #[test]
     fn a_store_client_id_is_suffixed_per_consumer() {
@@ -2122,7 +2184,7 @@ mod tests {
             ));
             store
                 .rdkafka
-                .insert("security.protocol".to_owned(), protocol.to_owned());
+                .insert("security.protocol".to_owned(), protocol.into());
         }
         let yaml = format!(
             "pipeline: {{ name: demo }}\nstores:\n  cluster:\n    kafka:\n{body}\
@@ -2201,7 +2263,7 @@ mod tests {
         let base = Base {
             section: "source.kafka",
             brokers: "localhost:9092",
-            rdkafka: &rdkafka,
+            rdkafka: Cow::Owned(rdkafka),
             statistics_interval: Duration::from_secs(5),
             openssl_env: false,
             root_ca: true,

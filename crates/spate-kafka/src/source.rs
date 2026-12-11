@@ -1641,7 +1641,7 @@ impl KafkaSource {
         if let rdkafka::error::KafkaError::MessageConsumptionFatal(
             rdkafka::error::RDKafkaErrorCode::FencedInstanceId,
         ) = e
-            && let Some(id) = self.config.rdkafka.get("group.instance.id")
+            && let Some((_, id)) = self.config.property(|key| key == "group.instance.id")
         {
             error = error.map_reason(|mut reason| {
                 reason.push_str(&format!(" (group.instance.id {id:?})"));
@@ -2676,23 +2676,13 @@ mod tests {
     }
 
     fn test_config() -> KafkaSourceConfig {
-        KafkaSourceConfig {
-            topic: "orders".into(),
-            group_id: "test".into(),
-            consumers: 1,
-            commit_interval: Duration::from_secs(5),
-            startup_timeout: Duration::from_secs(30),
-            assignment_timeout: Duration::from_mins(5),
-            misplaced_partition_timeout: Duration::from_mins(1),
-            statistics_interval: Duration::ZERO,
-            headers: false,
-            // These tests accept offers against a refused broker, which under
-            // the default `latest` would retry its committed offset lookup.
-            rdkafka: std::collections::BTreeMap::from([(
-                "auto.offset.reset".to_string(),
-                "earliest".to_string(),
-            )]),
-        }
+        let mut cfg = KafkaSourceConfig::new("orders", "test");
+        cfg.statistics_interval = Duration::ZERO;
+        // These tests accept offers against a refused broker, which under
+        // the default `latest` would retry its committed offset lookup.
+        cfg.rdkafka
+            .insert("auto.offset.reset".to_string(), "earliest".to_string());
+        cfg
     }
 
     fn test_store() -> KafkaStoreConfig {
@@ -7157,12 +7147,14 @@ mod tests {
             for in_store in [false, true] {
                 let mut cfg = test_config();
                 let mut store = KafkaStoreConfig::new(crate::testutil::refused_broker());
-                let map = if in_store {
-                    &mut store.rdkafka
+                if in_store {
+                    store
+                        .rdkafka
+                        .insert("group.instance.id".into(), "worker-a".into());
                 } else {
-                    &mut cfg.rdkafka
-                };
-                map.insert("group.instance.id".into(), "worker-a".into());
+                    cfg.rdkafka
+                        .insert("group.instance.id".into(), "worker-a".into());
+                }
                 assert_fenced(opened_consumers_over(cfg, store, &[&[]]));
             }
         }
@@ -7789,7 +7781,7 @@ mod tests {
                 ("sasl.username", "spate"),
                 ("sasl.password", "hunter2"),
             ] {
-                store.rdkafka.insert(key.to_owned(), value.to_owned());
+                store.rdkafka.insert(key.to_owned(), value.into());
             }
             let mut failed = None;
             let lines = spate_test::capture_logs(tracing::Level::DEBUG, || {

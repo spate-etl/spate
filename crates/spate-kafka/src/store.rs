@@ -3,7 +3,7 @@
 
 use crate::client::{COMPONENT_TYPE, store_denied};
 use serde::Deserialize;
-use spate_core::config::{ComponentConfig, ConfigError, SectionPath, redact};
+use spate_core::config::{ComponentConfig, ConfigError, Secret, SectionPath};
 use spate_core::tls::TlsSection;
 use std::collections::BTreeMap;
 
@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 /// store.validate()?;
 /// # Ok::<(), spate_core::config::ConfigError>(())
 /// ```
-#[derive(Clone, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct KafkaStoreConfig {
@@ -42,7 +42,7 @@ pub struct KafkaStoreConfig {
     /// source's consumer, is ignored by the other role, and librdkafka logs a
     /// warning naming it once per client.
     #[serde(default)]
-    pub rdkafka: BTreeMap<String, String>,
+    pub rdkafka: BTreeMap<String, Secret>,
     /// The roots the store's clients verify brokers against. Certificates in
     /// `root_ca` are trusted in addition to the system trust store, which
     /// `SSL_CERT_FILE` and `SSL_CERT_DIR` replace when set. `root_ca` needs
@@ -52,23 +52,6 @@ pub struct KafkaStoreConfig {
     /// `enable.ssl.certificate.verification`.
     #[serde(default)]
     pub tls: TlsSection,
-}
-
-// Hand-written: the `rdkafka` map carries credentials. The destructure lists
-// every field so a new one cannot reach `Debug` unredacted.
-impl std::fmt::Debug for KafkaStoreConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let KafkaStoreConfig {
-            brokers,
-            rdkafka,
-            tls,
-        } = self;
-        f.debug_struct("KafkaStoreConfig")
-            .field("brokers", brokers)
-            .field("rdkafka", &redact::map(rdkafka.keys()))
-            .field("tls", tls)
-            .finish()
-    }
 }
 
 impl KafkaStoreConfig {

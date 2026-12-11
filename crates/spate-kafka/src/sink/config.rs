@@ -32,7 +32,8 @@
 
 use crate::KafkaStoreConfig;
 use crate::client::{
-    Base, COMPONENT_TYPE, Keys, Role, canonical, check_message_timeout, check_topic_name,
+    Base, COMPONENT_TYPE, Keys, Passthrough, Role, canonical, check_message_timeout,
+    check_topic_name,
 };
 use crate::sink::context::{SinkContext, SinkHooks};
 use crate::sink::encoder::{
@@ -50,6 +51,7 @@ use spate_core::sink::{
     PayloadEncoder, SinkBundle, SinkParts, SinkPoolConfig, SinkProbeFn, endpoint_probe,
 };
 use spate_core::tls::TlsSection;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -241,6 +243,10 @@ pub struct KafkaSinkConfig {
     /// system OpenSSL keeps librdkafka's native CA default.
     #[serde(default)]
     pub rdkafka: BTreeMap<String, String>,
+    /// The store's `rdkafka` with this one merged over it, which `resolve`
+    /// sets. `None` before.
+    #[serde(skip)]
+    passthrough: Option<Passthrough>,
 }
 
 // Hand-written: the `rdkafka` map carries credentials. The destructure lists
@@ -255,6 +261,9 @@ impl std::fmt::Debug for KafkaSinkConfig {
             statistics_interval,
             compression,
             rdkafka,
+            // The store's map and `rdkafka` again, which `Debug` shows above
+            // and on the store.
+            passthrough: _,
         } = self;
         f.debug_struct("KafkaSinkConfig")
             .field("topic", topic)
@@ -281,6 +290,7 @@ impl KafkaSinkConfig {
             statistics_interval: default_statistics_interval(),
             compression: None,
             rdkafka: BTreeMap::new(),
+            passthrough: None,
         }
     }
 
@@ -338,15 +348,16 @@ impl KafkaSinkConfig {
                 ),
             ));
         }
+        let own = crate::client::passthrough(&self.rdkafka);
         if let Err(why) = self
-            .base_over(&self.rdkafka, false)
+            .base_over(Cow::Borrowed(&own), false)
             .check_statistics_interval()
         {
             return Err(at.invalid("statistics_interval", why));
         }
         crate::security::refuse_connection_keys(&self.rdkafka, at)?;
-        crate::security::check_tls_feature(&self.rdkafka, &TlsSection::default(), at)?;
-        self.check_passthrough(&self.rdkafka, at, false)
+        crate::security::check_tls_feature(&own, &TlsSection::default(), at)?;
+        self.check_passthrough(&own, at, false)
     }
 
     /// The rules that read one passthrough map: `map`, at `map_at`, which is
@@ -356,7 +367,7 @@ impl KafkaSinkConfig {
     /// rules hold for the two maps read as one.
     fn check_passthrough(
         &self,
-        map: &BTreeMap<String, String>,
+        map: &Passthrough,
         map_at: &SectionPath,
         root_ca: bool,
     ) -> Result<(), ConfigError> {
@@ -370,7 +381,7 @@ impl KafkaSinkConfig {
                 probe: true,
             },
         ];
-        if let Err(refusal) = self.base_over(map, root_ca).denied(&roles) {
+        if let Err(refusal) = self.base_over(Cow::Borrowed(map), root_ca).denied(&roles) {
             return Err(map_at.error(refusal.to_string()));
         }
         if self.compression.is_some() {
@@ -401,8 +412,12 @@ impl KafkaSinkConfig {
         at: &SectionPath,
     ) -> Result<KafkaSinkConfig, ConfigError> {
         self.check_passthrough(&store.rdkafka, store_at, store.tls.root_ca.is_some())?;
-        self.rdkafka =
-            crate::client::merge_passthrough(&store.rdkafka, store_at, &self.rdkafka, at)?;
+        self.passthrough = Some(crate::client::merge_passthrough(
+            &store.rdkafka,
+            store_at,
+            &self.rdkafka,
+            at,
+        )?);
         Ok(self)
     }
 
@@ -416,25 +431,33 @@ impl KafkaSinkConfig {
     /// `reconnect.backoff.max.ms`.
     pub(crate) fn rejection_window(&self) -> Duration {
         let reconnect_backoff_max = self
-            .rdkafka
-            .get("reconnect.backoff.max.ms")
+            .property("reconnect.backoff.max.ms")
             .and_then(|ms| ms.trim().parse().ok())
             .map_or(DEFAULT_RECONNECT_BACKOFF_MAX, Duration::from_millis);
         self.delivery_timeout + DELIVERY_GRACE + REPEATED_ERROR_INTERVAL + reconnect_backoff_max
     }
 
+    /// The value of property `key`: from the merged passthrough once
+    /// resolved, and from `rdkafka` before.
+    fn property(&self, key: &str) -> Option<&str> {
+        crate::client::find_property(self.passthrough.as_ref(), &self.rdkafka, |k| k == key)
+            .map(|(_, value)| value)
+    }
+
     /// What the sink's producers share with every Kafka client, over
-    /// `store`. Read on a resolved config, whose `rdkafka` holds both maps.
+    /// `store`. Its passthrough holds both maps once the config is resolved,
+    /// and `rdkafka` alone before.
     pub(crate) fn base<'a>(&'a self, store: &'a KafkaStoreConfig, openssl_env: bool) -> Base<'a> {
+        let rdkafka = crate::client::passthrough_or(self.passthrough.as_ref(), &self.rdkafka);
         Base {
             brokers: &store.brokers,
             openssl_env,
-            ..self.base_over(&self.rdkafka, store.tls.root_ca.is_some())
+            ..self.base_over(rdkafka, store.tls.root_ca.is_some())
         }
     }
 
     /// The base over one passthrough map, with no brokers, for the checks.
-    fn base_over<'a>(&'a self, rdkafka: &'a BTreeMap<String, String>, root_ca: bool) -> Base<'a> {
+    fn base_over<'a>(&'a self, rdkafka: Cow<'a, Passthrough>, root_ca: bool) -> Base<'a> {
         Base {
             section: "sink.kafka",
             brokers: "",
@@ -1244,6 +1267,23 @@ mod tests {
                 .client_config(&store)
                 .get("ssl.ca.location"),
             Some("/etc/kafka/ca.pem")
+        );
+    }
+
+    /// A store's credential reaches the main and probe producers as written,
+    /// and the merge leaves the sink's own `rdkafka` as configured.
+    #[test]
+    fn a_store_credential_reaches_the_producers_and_stays_out_of_the_sink_map() {
+        let store = store_with("    sasl.password: hunter2\n");
+        let body = format!("{}  rdkafka:\n    linger.ms: \"5\"\n", minimal());
+        let cfg = resolved(parse(&body).unwrap(), &store);
+        for cc in [cfg.client_config(&store), cfg.probe_client_config(&store)] {
+            assert_eq!(cc.get("sasl.password"), Some("hunter2"));
+            assert_eq!(cc.get("linger.ms"), Some("5"));
+        }
+        assert_eq!(
+            cfg.rdkafka,
+            BTreeMap::from([("linger.ms".to_owned(), "5".to_owned())])
         );
     }
 

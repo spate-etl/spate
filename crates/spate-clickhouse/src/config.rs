@@ -1022,8 +1022,9 @@ pub(crate) const ENDPOINT: UrlRule<'static> =
     UrlRule::new("set them in the store's `username` and `password`")
         .schemes(&["http", "https"])
         .refuse_query(
-            "the client sends none; set the login in the store's `username` and `password`, \
-             and the database and server settings in the sink's `database` and `settings`",
+            "the client replaces it on every request; set the login in the store's `username` \
+             and `password`, and the database and server settings in the sink's `database` and \
+             `settings`",
         );
 
 /// The schemes of the replica and `distributed_check.endpoint` URLs, in any
@@ -1367,9 +1368,9 @@ mod tests {
     /// from a store built in code, without echoing it.
     #[test]
     fn url_queries_are_rejected_at_load() {
-        const REFUSAL: &str = "carries a query; the client sends none; set the login in the \
-                               store's `username` and `password`, and the database and server \
-                               settings in the sink's `database` and `settings`";
+        const REFUSAL: &str = "carries a query; the client replaces it on every request; set the \
+                               login in the store's `username` and `password`, and the database \
+                               and server settings in the sink's `database` and `settings`";
         for url in [
             "http://a:8123/?password=hunter2",
             "http://a:8123/?user=spate",

@@ -208,7 +208,7 @@ the query on every request. The login goes in the store's `username` and
 its `settings`:
 
 ```text
-stores.warehouse.clickhouse.shards[0].replicas[0]: carries a query; the client sends none; set the login in the store's `username` and `password`, and the database and server settings in the sink's `database` and `settings`
+stores.warehouse.clickhouse.shards[0].replicas[0]: carries a query; the client replaces it on every request; set the login in the store's `username` and `password`, and the database and server settings in the sink's `database` and `settings`
 ```
 
 A non-empty store `password` with an `http://` replica or

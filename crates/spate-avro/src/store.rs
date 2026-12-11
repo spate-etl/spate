@@ -45,8 +45,8 @@ pub(crate) const STORE_KIND: &str = "schema_registry";
 #[non_exhaustive]
 pub struct SchemaRegistryStoreConfig {
     /// Base URL of the Confluent-compatible schema registry, without
-    /// credentials. [`validate`](Self::validate) refuses a URL that carries
-    /// them.
+    /// credentials or a query. [`validate`](Self::validate) refuses a URL
+    /// that carries either.
     pub url: String,
     /// Basic-auth username (optional).
     #[serde(default)]

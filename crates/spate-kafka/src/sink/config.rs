@@ -397,9 +397,10 @@ impl KafkaSinkConfig {
         Ok(())
     }
 
-    /// This config with its `rdkafka` merged over `store`'s, once the rules
-    /// that read both maps pass. `store_at` is the store's position and `at`
-    /// the section's.
+    /// This config with the passthrough its producers read, `store`'s
+    /// `rdkafka` with this config's merged over it, once the rules that read
+    /// both maps pass. `store_at` is the store's position and `at` the
+    /// section's.
     ///
     /// # Errors
     ///
@@ -757,8 +758,7 @@ mod tests {
             .expect("store")
     }
 
-    /// `cfg` with its `rdkafka` merged over `store`'s, as a built sink holds
-    /// it.
+    /// `cfg` resolved over `store`, as a built sink holds it.
     fn resolved(cfg: KafkaSinkConfig, store: &KafkaStoreConfig) -> KafkaSinkConfig {
         cfg.resolve(
             store,

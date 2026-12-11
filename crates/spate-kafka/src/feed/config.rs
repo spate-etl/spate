@@ -489,11 +489,11 @@ impl KafkaFeedConfig {
     }
 }
 
-/// A [`KafkaFeedConfig`], its `rdkafka` merged over its store's, the store,
-/// and the bundle the store's `tls.root_ca` builds, read once for
-/// every client the feed or the publisher creates. Its [`base`](Self::base)
-/// is the one way to a feed client's [`Base`], so no client is created
-/// without the bundle.
+/// A [`KafkaFeedConfig`], the passthrough that merges its `rdkafka` over its
+/// store's, the store, and the bundle the store's `tls.root_ca` builds, read
+/// once for every client the feed or the publisher creates. Its
+/// [`base`](Self::base) is the one way to a feed client's [`Base`], so no
+/// client is created without the bundle.
 pub(crate) struct Trusted {
     config: KafkaFeedConfig,
     /// The store's `rdkafka` with the config's merged over it. `None` in a

@@ -348,7 +348,7 @@ enum AfterDrain {
 /// Constructed from config and a store ([`KafkaSource::new`]) or a pipeline
 /// component section ([`KafkaSource::from_component_config`]).
 pub struct KafkaSource {
-    /// The config, its `rdkafka` merged over the store's.
+    /// The config, resolved over the store.
     config: KafkaSourceConfig,
     /// The store the source connects through: its brokers and trust roots.
     store: KafkaStoreConfig,

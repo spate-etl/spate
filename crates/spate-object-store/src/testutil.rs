@@ -6,7 +6,7 @@
 use crate::build::{BuiltStore, StoreSpec, build};
 use crate::connector::StoreConnector;
 use object_store::aws::AmazonS3Builder;
-use spate_core::config::{ComponentConfig, PipelineConfig};
+use spate_core::config::{ComponentConfig, PipelineConfig, Secret};
 use spate_core::tls::SystemRoots;
 use spate_test_support::TestCa;
 use std::collections::BTreeMap;
@@ -20,7 +20,7 @@ pub(crate) const ROOT_CA_AT: &str = "at.root_ca";
 pub(crate) const ROOT_CA_HINT: &str = "hint.root_ca";
 
 /// A spec for `url` and `options`, with no `root_ca`.
-pub(crate) fn spec<'a>(url: &'a Url, options: &'a BTreeMap<String, String>) -> StoreSpec<'a> {
+pub(crate) fn spec<'a>(url: &'a Url, options: &'a BTreeMap<String, Secret>) -> StoreSpec<'a> {
     StoreSpec {
         url,
         options,
@@ -34,7 +34,7 @@ pub(crate) fn spec<'a>(url: &'a Url, options: &'a BTreeMap<String, String>) -> S
 /// [`build`] with no `root_ca`, over a system trust store of one test CA.
 pub(crate) fn build_at(
     url: &Url,
-    options: &BTreeMap<String, String>,
+    options: &BTreeMap<String, Secret>,
 ) -> Result<BuiltStore, String> {
     build(&spec(url, options), || {
         SystemRoots::from_certs(vec![TestCa::new("system").der()])
@@ -52,10 +52,12 @@ pub(crate) fn unread() -> SystemRoots {
 }
 
 /// `pairs` as a map of options.
-pub(crate) fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+/// `pairs` as a map, of [`Secret`] values for store options or of `String`
+/// values where a test wants plain text.
+pub(crate) fn map<V: for<'a> From<&'a str>>(pairs: &[(&str, &str)]) -> BTreeMap<String, V> {
     pairs
         .iter()
-        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .map(|(k, v)| (k.to_string(), V::from(v)))
         .collect()
 }
 

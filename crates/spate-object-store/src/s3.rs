@@ -128,7 +128,7 @@ use crate::build::{BuiltStore, StoreSpec, store_roots};
 use crate::connector::{StoreConnector, TrustHint, UnaddressableKeys};
 use object_store::ClientConfigKey;
 use object_store::aws::{AmazonS3, AmazonS3Builder, AmazonS3ConfigKey};
-use spate_core::config::UrlRule;
+use spate_core::config::{Secret, UrlRule};
 use spate_core::tls::{SystemRoots, is_https};
 use std::collections::BTreeMap;
 
@@ -209,7 +209,7 @@ pub(crate) fn option_key(key: &str) -> Option<AmazonS3ConfigKey> {
 
 /// The endpoint `options` set, read in [`ENDPOINT_KEYS`] order.
 #[must_use]
-pub(crate) fn endpoint(options: &BTreeMap<String, String>) -> Option<&str> {
+pub(crate) fn endpoint(options: &BTreeMap<String, Secret>) -> Option<&str> {
     ENDPOINT_KEYS
         .iter()
         .find_map(|wanted| {
@@ -217,7 +217,7 @@ pub(crate) fn endpoint(options: &BTreeMap<String, String>) -> Option<&str> {
                 .iter()
                 .find(|(key, _)| option_key(key).as_ref() == Some(wanted))
         })
-        .map(|(_, value)| value.as_str())
+        .map(|(_, value)| value.expose())
 }
 
 /// Whether `builder`'s store is called over `https://`: the S3-specific
@@ -234,7 +234,7 @@ fn calls_https(builder: &AmazonS3Builder) -> bool {
 /// options set an endpoint that is not `https://`, where the connector's
 /// config refuses that key.
 fn trust_hint(
-    options: &BTreeMap<String, String>,
+    options: &BTreeMap<String, Secret>,
     root_ca_hint: &'static str,
     no_system: bool,
 ) -> TrustHint {
@@ -293,7 +293,7 @@ pub(crate) fn bucket(store: &AmazonS3) -> Option<String> {
 /// then `harden_client_defaults` with `user_agent`, then the passthrough
 /// `options`. Every S3 store that sends requests starts here.
 #[must_use]
-pub(crate) fn layered(options: &BTreeMap<String, String>, user_agent: &str) -> AmazonS3Builder {
+pub(crate) fn layered(options: &BTreeMap<String, Secret>, user_agent: &str) -> AmazonS3Builder {
     #[expect(
         clippy::disallowed_methods,
         reason = "the one place an S3 store's settings start"
@@ -344,11 +344,11 @@ fn harden_client_defaults(builder: AmazonS3Builder, user_agent: &str) -> AmazonS
 /// option before it gets here, so none is skipped there.
 fn apply_options(
     mut builder: AmazonS3Builder,
-    options: &BTreeMap<String, String>,
+    options: &BTreeMap<String, Secret>,
 ) -> AmazonS3Builder {
     for (k, v) in options {
         if let Some(key) = option_key(k) {
-            builder = builder.with_config(key, v.clone());
+            builder = builder.with_config(key, v.expose());
         }
     }
     builder

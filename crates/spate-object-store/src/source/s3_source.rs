@@ -1426,7 +1426,7 @@ mod tests {
             );
             store
                 .object_store
-                .extend(set.map(|agent| ("user_agent".to_owned(), agent.to_owned())));
+                .extend(set.map(|agent| ("user_agent".to_owned(), agent.into())));
             let built = data_store_with(&store, SystemRoots::load).unwrap();
             let _ = built.store.list_with_delimiter(None).await;
             let agents: std::collections::BTreeSet<String> =

@@ -236,7 +236,7 @@ fn the_bucket_is_the_built_stores_for_every_s3_url_form() {
 fn only_an_s3_client_without_s3_express_resumes() {
     let built = build_at(&Url::parse("s3://b/data/").unwrap(), &BTreeMap::new()).unwrap();
     assert!(built.resumable);
-    let express = BTreeMap::from([("aws_s3_express".to_owned(), "true".to_owned())]);
+    let express = map(&[("aws_s3_express", "true")]);
     let built = build_at(
         &Url::parse("s3://b--usw2-az1--x-s3/data/").unwrap(),
         &express,
@@ -302,13 +302,49 @@ async fn the_client_sends_the_callers_user_agent() {
             ("access_key_id", "AKIDTEST"),
             ("secret_access_key", "secret"),
         ]);
-        options.extend(set.map(|agent| ("user_agent".to_owned(), agent.to_owned())));
+        options.extend(set.map(|agent| ("user_agent".to_owned(), agent.into())));
         let built = build_at(&Url::parse("s3://b/p/").unwrap(), &options).unwrap();
         let _ = built.store.list_with_delimiter(None).await;
         let agents: std::collections::BTreeSet<String> =
             heads.header("user-agent").into_iter().collect();
         assert_eq!(agents, [want.to_owned()].into(), "{set:?}");
     }
+}
+
+/// Pins that a credential option reaches each request as written: the
+/// access key id in the signature's scope and the session token in its
+/// header. The secret key enters only the signature, which the stub does
+/// not check.
+#[tokio::test]
+async fn a_credential_option_reaches_the_request_as_written() {
+    let (endpoint, heads) = spate_test_support::recording_reply_server(
+        "403 Forbidden",
+        spate_test_support::ACCESS_DENIED,
+    );
+    // Both endpoint keys, so an `AWS_ENDPOINT_URL_S3` the test process
+    // inherits cannot send the request elsewhere.
+    let options = map(&[
+        ("endpoint", &endpoint),
+        ("aws_endpoint_url_s3", &endpoint),
+        ("allow_http", "true"),
+        ("region", "us-east-1"),
+        ("access_key_id", "AKIDTEST"),
+        ("secret_access_key", "secret"),
+        ("token", "hunter2-token"),
+    ]);
+    let built = build_at(&Url::parse("s3://b/p/").unwrap(), &options).unwrap();
+    let _ = built.store.list_with_delimiter(None).await;
+    let tokens = heads.header("x-amz-security-token");
+    assert!(!tokens.is_empty(), "the listing sent no request");
+    assert!(tokens.iter().all(|t| t == "hunter2-token"), "{tokens:?}");
+    let signatures = heads.header("authorization");
+    assert_eq!(signatures.len(), tokens.len(), "{signatures:?}");
+    assert!(
+        signatures
+            .iter()
+            .all(|s| s.contains("Credential=AKIDTEST/")),
+        "{signatures:?}"
+    );
 }
 
 /// Pins ADR-0088's order: the environment, then the client defaults,

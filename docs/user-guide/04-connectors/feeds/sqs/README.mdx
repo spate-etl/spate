@@ -148,12 +148,12 @@ config file's `endpoint_url`), else the region's, which is `https://`. An
 endpoint the AWS configuration names meets the rule the store's `endpoint`
 meets: connecting fails at the store when it is empty, is not an `http` or
 `https` URL, or carries userinfo or a query. The error lists those three places
-and quotes no part of the value. When that endpoint is `https://` and neither
-the system trust store nor the store's `tls.root_ca` holds a certificate the
-client can use, as on a container image without a CA package, connecting fails
-at the store's `tls.root_ca` with an error that names the fixes. With an
-`http://` endpoint the feed connects without one, and a call over TLS, such as a
-credential call, then fails the handshake.
+and quotes no part of the value except a refused scheme. When that endpoint is
+`https://` and neither the system trust store nor the store's `tls.root_ca`
+holds a certificate the client can use, as on a container image without a CA
+package, connecting fails at the store's `tls.root_ca` with an error that names
+the fixes. With an `http://` endpoint the feed connects without one, and a call
+over TLS, such as a credential call, then fails the handshake.
 
 A server whose certificate comes from an unknown issuer fails the call with a
 hint to add the issuing CA to the system trust store, or to `tls.root_ca` when

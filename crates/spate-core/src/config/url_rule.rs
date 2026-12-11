@@ -1,8 +1,9 @@
 //! A load-time check that a URL in a config parses, uses a scheme the
-//! connector reads and carries no userinfo.
+//! connector reads and carries no userinfo, and, where the connector's client
+//! drops it, no query.
 //!
-//! A [`UrlRule`] holds the accepted schemes and where credentials go instead
-//! of the URL. [`UrlRule::check`] returns the parsed [`Url`], or a
+//! A [`UrlRule`] holds the accepted schemes, where credentials go instead of
+//! the URL, and whether a query is refused. [`UrlRule::check`] returns the parsed [`Url`], or a
 //! [`UrlRuleError`] whose message states the problem without the key or the
 //! value. The caller puts the key in front with
 //! [`SectionPath::invalid`](super::SectionPath::invalid), so every connector
@@ -19,10 +20,12 @@ use url::Url;
 pub struct UrlRule<'a> {
     schemes: &'a [&'a str],
     credentials: &'a str,
+    /// Where the settings go instead of a query, when a query is refused.
+    query: Option<&'a str>,
 }
 
 impl<'a> UrlRule<'a> {
-    /// A rule that accepts any scheme and refuses userinfo.
+    /// A rule that accepts any scheme and any query, and refuses userinfo.
     ///
     /// `credentials` tells the user where credentials go instead, such as
     /// `set them in user and password`. The refusal of a URL carrying
@@ -32,6 +35,7 @@ impl<'a> UrlRule<'a> {
         Self {
             schemes: &[],
             credentials,
+            query: None,
         }
     }
 
@@ -49,13 +53,44 @@ impl<'a> UrlRule<'a> {
         Self { schemes, ..self }
     }
 
+    /// This rule, refusing a URL that carries a query, even an empty one.
+    ///
+    /// Use it when the client drops the URL's query. `hint` tells the user
+    /// where those settings go instead, such as `set the login in user and
+    /// password`. The refusal ends with it, and never names a parameter or
+    /// a value.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use spate_core::config::UrlRule;
+    ///
+    /// const ENDPOINT: UrlRule<'static> = UrlRule::new("set them in `username` and `password`")
+    ///     .schemes(&["http", "https"])
+    ///     .refuse_query("the client sends none; set the database in `database`");
+    ///
+    /// assert!(ENDPOINT.check("https://ch-0:8443/").is_ok());
+    /// assert_eq!(
+    ///     ENDPOINT.check("https://ch-0:8443/?database=orders").unwrap_err().to_string(),
+    ///     "carries a query; the client sends none; set the database in `database`"
+    /// );
+    /// ```
+    #[must_use]
+    pub const fn refuse_query(self, hint: &'a str) -> Self {
+        Self {
+            query: Some(hint),
+            ..self
+        }
+    }
+
     /// Parses `value` and checks it against this rule.
     ///
     /// # Errors
     ///
     /// [`UrlRuleError`] when `value` is not a URL, when no `//` follows its
-    /// scheme, when its scheme is not one of the rule's, or when it names a
-    /// user or a password. The checks run in that order.
+    /// scheme, when its scheme is not one of the rule's, when it names a
+    /// user or a password, or when it carries a query and the rule
+    /// [refuses one](Self::refuse_query). The checks run in that order.
     ///
     /// # Examples
     ///
@@ -97,6 +132,13 @@ impl<'a> UrlRule<'a> {
                 credentials: self.credentials.to_owned(),
             }));
         }
+        if let Some(hint) = self.query
+            && url.query().is_some()
+        {
+            return Err(UrlRuleError(Refusal::Query {
+                hint: hint.to_owned(),
+            }));
+        }
         Ok(url)
     }
 }
@@ -122,6 +164,9 @@ enum Refusal {
     Userinfo {
         credentials: String,
     },
+    Query {
+        hint: String,
+    },
 }
 
 impl fmt::Display for Refusal {
@@ -143,6 +188,7 @@ impl fmt::Display for Refusal {
                 write!(f, "; found {found}")
             }
             Refusal::Userinfo { credentials } => write!(f, "carries userinfo; {credentials}"),
+            Refusal::Query { hint } => write!(f, "carries a query; {hint}"),
         }
     }
 }
@@ -240,6 +286,48 @@ mod tests {
         assert_eq!(
             refused(ANY, "mailto:ops@example.com"),
             "has no `//` after its scheme"
+        );
+    }
+
+    const QUERY_HINT: &str = "set the database in database";
+    const NO_QUERY: UrlRule<'static> = HTTP.refuse_query(QUERY_HINT);
+
+    /// An empty query counts: `?` alone is refused too.
+    #[test]
+    fn a_rule_refusing_queries_refuses_any_query() {
+        for value in [
+            "https://ch-0/?password=hunter2",
+            "https://ch-0/?user=spate",
+            "https://ch-0/?database=orders",
+            "https://ch-0/?hunter2",
+            "https://ch-0?",
+        ] {
+            let err = NO_QUERY.check(value).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "carries a query; set the database in database",
+                "{value}"
+            );
+            assert!(!format!("{err:?}").contains("hunter2"), "{err:?}");
+        }
+    }
+
+    #[test]
+    fn a_rule_refusing_queries_accepts_a_url_without_one() {
+        for value in [
+            "https://ch-0",
+            "https://ch-0:8443/orders",
+            "https://ch-0/#f",
+        ] {
+            assert!(NO_QUERY.check(value).is_ok(), "{value}");
+        }
+    }
+
+    #[test]
+    fn userinfo_is_reported_before_the_query() {
+        assert_eq!(
+            refused(NO_QUERY, "https://svc:hunter2@ch-0/?database=orders"),
+            "carries userinfo; set them in user and password"
         );
     }
 

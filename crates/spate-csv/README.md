@@ -44,9 +44,9 @@ lists every key with its default.
 `CsvFormat` reads a `csv:` section and `TsvFormat` a `tsv:` section, through
 `from_component_config`, or `new` for a config built in code. A format hands
 out `serde_deserializer::<T>()` for your own serde types, `row_deserializer()`
-for untyped rows, `framer(max_record_bytes)`, and `encoder::<F>()`. A section
-under another format's key is refused, and so is a section that names a store,
-since neither format reads a remote system.
+for untyped rows, `framer_factory(max_record_bytes)`, and `encoder::<F>()`. A
+section under another format's key is refused, and so is a section that names a
+store, since neither format reads a remote system.
 
 ## Framings
 
@@ -58,10 +58,10 @@ the section is rejected.
 - `CsvFraming::Document`: the payload holds one record per line, with a header
   first when `header: true`.
 
-`framer(max_record_bytes)` on a format returns a `CsvFramer` or `TsvFramer`
-for a source that frames its own stream. It cuts records quote-aware for CSV
-and escape-aware for TSV, skips blank lines and the header, and checks the
-header against `columns`.
+`framer_factory(max_record_bytes)` on a format returns the factory a source
+that frames its own stream takes. Each framer it opens cuts records
+quote-aware for CSV and escape-aware for TSV, skips blank lines and the
+header, and checks the header against `columns`.
 
 ## Writing
 

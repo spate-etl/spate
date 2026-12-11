@@ -21,8 +21,8 @@ config's checks. A format hands out each part that reads the section:
 
 - `serde_deserializer::<T>()` decodes each record into your own serde type.
 - `row_deserializer()` decodes each record into an untyped `CsvRow`.
-- `framer(max_record_bytes)` cuts a byte stream into records. See
-  [Framings](#framings).
+- `framer_factory(max_record_bytes)` opens a framer per object that cuts a
+  byte stream into records. See [Framings](#framings).
 - `encoder::<F>()` writes each record of family `F` as one payload. See
   [Writing](#writing).
 
@@ -134,9 +134,9 @@ The framing is set in code, with a `CsvFraming`, through
   a batched message does. With `header: true` its first record is its header.
 
 A source that frames its own byte stream, such as the
-[S3 source](../../sources/s3/README.mdx), takes this crate's `CsvFramer` or
-`TsvFramer`, from the same format's `framer(max_record_bytes)`. The
-framer cuts the stream into records, quote-aware for CSV and escape-aware for
+[S3 source](../../sources/s3/README.mdx), takes the factory the same format's
+`framer_factory(max_record_bytes)` returns. Each framer it opens cuts the
+stream into records, quote-aware for CSV and escape-aware for
 TSV, and hands each to the deserializer as one payload under `Single`. A
 record over `max_record_bytes`, not counting its line ending, fails the object.
 
@@ -146,7 +146,7 @@ and the run returns an error before the source opens:
 - `Document` under a source that frames one record per payload.
 - `header: true` under `Single` with a source that hands over whole payloads,
   which would read every payload as a header. Frame the stream with the
-  format's `framer`, or build the deserializer with
+  format's `framer_factory`, or build the deserializer with
   `with_framing(CsvFraming::Document)`.
 
 ### What is not a record

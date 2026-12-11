@@ -38,9 +38,9 @@ impl<T> EmitRecord<'_, T> for Count {
 /// A framer for `corpus`, from the default section of its key.
 pub(crate) fn framer(corpus: &Corpus) -> Box<dyn RecordFramer> {
     if corpus.tsv {
-        Box::new(tsv(CsvFraming::Single).framer(MAX_RECORD_BYTES))
+        tsv(CsvFraming::Single).framer_factory(MAX_RECORD_BYTES)()
     } else {
-        Box::new(csv(CsvFraming::Single).framer(MAX_RECORD_BYTES))
+        csv(CsvFraming::Single).framer_factory(MAX_RECORD_BYTES)()
     }
 }
 

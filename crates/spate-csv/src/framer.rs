@@ -1,4 +1,6 @@
-//! Streaming CSV and TSV record framing: [`CsvFramer`] and [`TsvFramer`].
+//! Streaming CSV and TSV record framing, opened by
+//! [`CsvFormat::framer_factory`](crate::CsvFormat::framer_factory) and
+//! [`TsvFormat::framer_factory`](crate::TsvFormat::framer_factory).
 
 use crate::config::Dialect;
 use crate::field;
@@ -8,7 +10,10 @@ use std::collections::VecDeque;
 use std::io;
 use std::sync::Arc;
 
-/// The framer behind [`CsvFramer`] and [`TsvFramer`].
+/// CSV and TSV record framing as a streaming [`RecordFramer`], under the
+/// rules [`CsvFormat::framer_factory`](crate::CsvFormat::framer_factory)
+/// states. Changing a rule changes record indexes, which breaks resume for a
+/// source that checkpoints by index.
 #[derive(Debug)]
 pub(crate) struct Framer {
     dialect: Arc<Dialect>,
@@ -114,7 +119,9 @@ impl Framer {
         self.ready.push_back(record);
         Ok(())
     }
+}
 
+impl RecordFramer for Framer {
     fn push(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.decoded_bytes = self.decoded_bytes.saturating_add(bytes.len() as u64);
         if RecordCutter::every_line_feed_ends_a_record(self.dialect.syntax) {
@@ -150,86 +157,22 @@ impl Framer {
         }
         self.complete()
     }
+
+    fn pop(&mut self) -> Option<Vec<u8>> {
+        self.ready.pop_front()
+    }
+
+    fn decoded_bytes(&self) -> u64 {
+        self.decoded_bytes
+    }
+
+    /// A line feed, when every line feed ends a record and there is no
+    /// header: CSV with `quoted_newlines: false` or `quote: none`, or TSV
+    /// with `escaped_newlines: false`. Otherwise `None`.
+    fn resync_delimiter(&self) -> Option<u8> {
+        self.dialect.resync_delimiter()
+    }
 }
-
-/// CSV record framing as a streaming [`RecordFramer`], built with
-/// [`CsvFormat::framer`](crate::CsvFormat::framer).
-///
-/// [`CsvFramer`] and [`TsvFramer`] cut a byte stream, such as an object an
-/// object source streams, into records, so the source can hand the
-/// deserializer one record per payload. Build one from the section's format,
-/// so the framer and the deserializer read the same settings:
-///
-/// ```
-/// use spate_csv::{CsvFormat, CsvFormatConfig};
-///
-/// let csv = CsvFormat::new(CsvFormatConfig::default())?;
-/// let max_record_bytes = 64 << 20;
-/// let factory = move || {
-///     Box::new(csv.framer(max_record_bytes)) as Box<dyn spate_core::framing::RecordFramer>
-/// };
-/// # let _ = factory();
-/// # Ok::<(), spate_core::config::ConfigError>(())
-/// ```
-///
-/// Framing rules (pinned: changing one changes record indexes, which breaks
-/// resume for a source that checkpoints by index):
-///
-/// - A line feed ends a record unless it sits inside a quoted CSV field with
-///   `quoted_newlines: true`, or follows a TSV backslash with
-///   `escaped_newlines: true`. A quote opens a quoted field only as the
-///   field's first byte.
-/// - A UTF-8 byte-order mark at the start of any record is skipped.
-/// - A record with no bytes before its line ending, after a byte-order mark,
-///   is blank: it is skipped and takes no index.
-/// - With `header: true` the first record is the header. It takes no index.
-///   A header that is malformed or not UTF-8 text fails the stream, and so
-///   does one that differs from `columns` when they are set.
-/// - An unterminated final record is a record.
-/// - Each record keeps its line ending, which the deserializer reads as the
-///   record's own.
-/// - A record is at most `max_record_bytes` bytes, not counting its line
-///   feed or the CR before it.
-#[derive(Debug)]
-pub struct CsvFramer(pub(crate) Framer);
-
-/// TSV record framing as a streaming [`RecordFramer`], built with
-/// [`TsvFormat::framer`](crate::TsvFormat::framer).
-/// It follows the framing rules on [`CsvFramer`].
-#[derive(Debug)]
-pub struct TsvFramer(pub(crate) Framer);
-
-macro_rules! record_framer {
-    ($t:ty) => {
-        impl RecordFramer for $t {
-            fn push(&mut self, bytes: &[u8]) -> io::Result<()> {
-                self.0.push(bytes)
-            }
-
-            fn finish(&mut self) -> io::Result<()> {
-                self.0.finish()
-            }
-
-            fn pop(&mut self) -> Option<Vec<u8>> {
-                self.0.ready.pop_front()
-            }
-
-            fn decoded_bytes(&self) -> u64 {
-                self.0.decoded_bytes
-            }
-
-            /// A line feed, when every line feed ends a record and there is
-            /// no header: CSV with `quoted_newlines: false` or `quote: none`,
-            /// or TSV with `escaped_newlines: false`. Otherwise `None`.
-            fn resync_delimiter(&self) -> Option<u8> {
-                self.0.dialect.resync_delimiter()
-            }
-        }
-    };
-}
-
-record_framer!(CsvFramer);
-record_framer!(TsvFramer);
 
 #[cfg(test)]
 mod tests {
@@ -241,11 +184,11 @@ mod tests {
     const CAP: usize = 1 << 20;
 
     fn csv(cfg: CsvFormatConfig, cap: usize) -> Box<dyn RecordFramer> {
-        Box::new(CsvFormat::new(cfg).unwrap().framer(cap))
+        CsvFormat::new(cfg).unwrap().framer_factory(cap)()
     }
 
     fn tsv(cfg: TsvFormatConfig, cap: usize) -> Box<dyn RecordFramer> {
-        Box::new(TsvFormat::new(cfg).unwrap().framer(cap))
+        TsvFormat::new(cfg).unwrap().framer_factory(cap)()
     }
 
     /// Feed `chunks` through `f` and collect every record, or the error.

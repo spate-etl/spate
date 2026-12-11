@@ -276,7 +276,7 @@ fn halves(d: &Dialect) -> Result<Halves, ConfigError> {
             Halves {
                 encoder: Box::new(f.encoder::<Owned<Rec>>()?),
                 single: Box::new(f.serde_deserializer::<Rec>()),
-                framer: Box::new(f.framer(1 << 20)),
+                framer: f.framer_factory(1 << 20)(),
             }
         }
         Dialect::Tsv(c) => {
@@ -284,7 +284,7 @@ fn halves(d: &Dialect) -> Result<Halves, ConfigError> {
             Halves {
                 encoder: Box::new(f.encoder::<Owned<Rec>>()?),
                 single: Box::new(f.serde_deserializer::<Rec>()),
-                framer: Box::new(f.framer(1 << 20)),
+                framer: f.framer_factory(1 << 20)(),
             }
         }
     })

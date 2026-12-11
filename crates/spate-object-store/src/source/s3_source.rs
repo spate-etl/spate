@@ -1011,7 +1011,6 @@ fn store_named_with(
     named: impl std::fmt::Display,
     system: impl FnOnce() -> SystemRoots,
 ) -> Result<BuiltStore, SourceError> {
-    let root_ca_at = format!("{store_at}.tls.root_ca");
     let spec = StoreSpec {
         url,
         options: &store.object_store,
@@ -1020,7 +1019,7 @@ fn store_named_with(
             .root_ca
             .as_deref()
             .filter(|_| url.scheme() != "file"),
-        root_ca_at: &root_ca_at,
+        store_at,
         root_ca_hint: "tls.root_ca",
         user_agent: USER_AGENT,
     };

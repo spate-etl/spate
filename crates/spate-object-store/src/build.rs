@@ -19,15 +19,22 @@ pub struct StoreSpec<'a> {
     pub options: &'a BTreeMap<String, Secret>,
     /// A CA file the client trusts beside the system trust store.
     pub root_ca: Option<&'a Path>,
-    /// Where `root_ca` sits in the configuration, which its errors name, such
-    /// as `stores.exports.s3.tls.root_ca`.
-    pub root_ca_at: &'a str,
+    /// Where the store's settings sit in the configuration, which its errors
+    /// name, such as `stores.exports.s3`. `root_ca` sits at its `tls.root_ca`.
+    pub store_at: &'a str,
     /// The key the hint for a rejected certificate names, such as
     /// `tls.root_ca`.
     pub root_ca_hint: &'static str,
     /// The `User-Agent` the client sends unless `options` sets one. It names
     /// the connector, so a store's access logs tell its requests apart.
     pub user_agent: &'a str,
+}
+
+impl StoreSpec<'_> {
+    /// Where `root_ca` sits in the configuration, which its errors name.
+    pub(crate) fn root_ca_at(&self) -> String {
+        format!("{}.tls.root_ca", self.store_at)
+    }
 }
 
 // Hand-written: a URL can carry userinfo or a fragment. The destructure lists
@@ -38,7 +45,7 @@ impl std::fmt::Debug for StoreSpec<'_> {
             url,
             options,
             root_ca,
-            root_ca_at,
+            store_at,
             root_ca_hint,
             user_agent,
         } = self;
@@ -46,7 +53,7 @@ impl std::fmt::Debug for StoreSpec<'_> {
             .field("url", &redact::url(url.as_str()))
             .field("options", options)
             .field("root_ca", root_ca)
-            .field("root_ca_at", root_ca_at)
+            .field("store_at", store_at)
             .field("root_ca_hint", root_ca_hint)
             .field("user_agent", user_agent)
             .finish()
@@ -91,8 +98,11 @@ impl std::fmt::Debug for BuiltStore {
 /// - The URL's scheme is neither S3 nor `file://`.
 /// - `root_ca` is set for a `file://` store.
 /// - An S3 store's options name a key the S3 client does not know.
+/// - A URL option of an S3 store, from its options or the `AWS_`
+///   environment, fails the rule that option meets at load. The refusal
+///   names the option or the variables that set it, under `store_at`.
 /// - The text of `object_store`'s error, or of a `store_roots` failure
-///   anchored at `root_ca_at`.
+///   anchored at `root_ca` under `store_at`.
 pub fn build(
     spec: &StoreSpec<'_>,
     system: impl FnOnce() -> SystemRoots,
@@ -121,7 +131,7 @@ fn local(spec: &StoreSpec<'_>) -> Result<BuiltStore, String> {
     if spec.root_ca.is_some() {
         return Err(format!(
             "{}: is set, but the store is not S3",
-            spec.root_ca_at
+            spec.root_ca_at()
         ));
     }
     #[expect(

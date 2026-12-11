@@ -18,7 +18,7 @@ fn bare() -> AmazonS3Builder {
 
 /// An S3 store called over `http://` builds on an empty system trust
 /// store. Without the platform verifier, one called over `https://`
-/// fails at the spec's `root_ca_at`.
+/// fails at the spec's `root_ca` under `store_at`.
 #[test]
 fn an_empty_trust_store_fails_only_an_https_store() {
     let url = Url::parse("s3://b/data/").unwrap();
@@ -34,7 +34,7 @@ fn an_empty_trust_store_fails_only_an_https_store() {
     } else {
         let err = https.expect_err("no root to verify AWS against");
         assert!(
-            err.starts_with("at.root_ca: the system trust store has no certificates"),
+            err.starts_with("at.tls.root_ca: the system trust store has no certificates"),
             "{err}"
         );
     }
@@ -444,5 +444,203 @@ async fn a_built_client_trusts_its_root_ca_and_carries_the_specs_hint() {
             root_ca_key: Some(ROOT_CA_HINT),
             system_roots: true,
         })
+    );
+}
+
+/// The hint every endpoint, metadata and STS refusal ends with.
+const STORE_HINT: &str = "the store does not read it; set credentials under the `s3` store's \
+                          `object_store` or the environment";
+
+/// A value a builder holds, under its option.
+type Held = (AmazonS3ConfigKey, &'static str);
+
+/// An option or a variable, with its value.
+type Pair = (&'static str, &'static str);
+
+/// The values a builder holds, the options, the variables, and the refusal.
+type Case = (&'static [Held], &'static [Pair], &'static [Pair], String);
+
+/// The connect check over a builder holding `held`, with `options` and the
+/// environment `vars`.
+fn connect_check(held: &[Held], options: &[Pair], vars: &[Pair]) -> Result<(), String> {
+    let builder = held
+        .iter()
+        .fold(bare(), |b, (key, value)| b.with_config(*key, *value));
+    let vars: Vec<(String, String)> = map(vars).into_iter().collect();
+    check_urls(&builder, &map(options), "at", || vars)
+}
+
+/// Each URL value the builder holds meets its option's rule. A refusal from
+/// the environment names the variables that set the value: an `AWS_` name
+/// for that option holding the value the builder took, and no other. With no
+/// such variable it names the option, and with an option setting it, the
+/// option's spelling. No refusal quotes the value.
+#[test]
+fn the_connect_check_names_what_set_a_refused_url() {
+    const QUERY: &str = "http://h/?t=urlsecret";
+    let cases: [Case; 6] = [
+        (
+            &[(AmazonS3ConfigKey::Endpoint, QUERY)],
+            &[],
+            &[
+                ("AWS_ENDPOINT_URL", QUERY),
+                ("AWS_ENDPOINT", "http://other"),
+                ("ENDPOINT", QUERY),
+            ],
+            format!("at: the value AWS_ENDPOINT_URL sets carries a query; {STORE_HINT}"),
+        ),
+        (
+            &[(AmazonS3ConfigKey::Endpoint, QUERY)],
+            &[],
+            &[("AWS_ENDPOINT_URL", QUERY), ("AWS_ENDPOINT", QUERY)],
+            format!(
+                "at: the value AWS_ENDPOINT and AWS_ENDPOINT_URL set carries a query; {STORE_HINT}"
+            ),
+        ),
+        (
+            &[(
+                AmazonS3ConfigKey::MetadataEndpoint,
+                "http://u:urlsecret@127.0.0.1",
+            )],
+            &[],
+            &[("AWS_METADATA_ENDPOINT", "http://u:urlsecret@127.0.0.1")],
+            format!("at: the value AWS_METADATA_ENDPOINT sets carries userinfo; {STORE_HINT}"),
+        ),
+        (
+            &[(AmazonS3ConfigKey::StsEndpoint, "")],
+            &[],
+            &[("AWS_ENDPOINT_URL_STS", "")],
+            "at: the value AWS_ENDPOINT_URL_STS sets is not a URL: relative URL without a base"
+                .to_owned(),
+        ),
+        (
+            &[(AmazonS3ConfigKey::Endpoint, QUERY)],
+            &[],
+            &[("AWS_ENDPOINT_URL", "http://changed")],
+            format!(
+                "at: the `aws_endpoint` value from the environment carries a query; {STORE_HINT}"
+            ),
+        ),
+        (
+            &[(AmazonS3ConfigKey::Endpoint, QUERY)],
+            &[("ENDPOINT", QUERY)],
+            &[("AWS_ENDPOINT_URL", QUERY)],
+            format!("at.object_store.\"ENDPOINT\": carries a query; {STORE_HINT}"),
+        ),
+    ];
+    for (held, options, vars, want) in cases {
+        let err = connect_check(held, options, vars).expect_err("refused");
+        assert_eq!(err, want, "{held:?}");
+        assert!(!err.contains("urlsecret"));
+    }
+}
+
+/// The connect check passes what the load check passes: an endpoint with no
+/// userinfo or query, a full URI's query, a proxy's userinfo and a relative
+/// URI.
+#[test]
+fn the_connect_check_passes_the_values_load_passes() {
+    connect_check(
+        &[
+            (AmazonS3ConfigKey::Endpoint, "http://127.0.0.1:9000"),
+            (AmazonS3ConfigKey::S3Endpoint, "https://s3.example"),
+            (
+                AmazonS3ConfigKey::MetadataEndpoint,
+                "http://169.254.169.254",
+            ),
+            (AmazonS3ConfigKey::StsEndpoint, "https://sts.amazonaws.com"),
+            (
+                AmazonS3ConfigKey::ContainerCredentialsFullUri,
+                "http://127.0.0.1/creds?id=1",
+            ),
+            (AmazonS3ConfigKey::ContainerCredentialsRelativeUri, "v2?t=x"),
+            (
+                AmazonS3ConfigKey::Client(ClientConfigKey::ProxyUrl),
+                "http://user:pass@127.0.0.1:3128",
+            ),
+        ],
+        &[],
+        &[],
+    )
+    .expect("every value passes");
+}
+
+/// The variables that set a checked URL, removed from a child so only the
+/// one a test sets reaches its client.
+const URL_VARS: [&str; 7] = [
+    "AWS_ENDPOINT",
+    "AWS_ENDPOINT_URL",
+    "AWS_ENDPOINT_URL_S3",
+    "AWS_METADATA_ENDPOINT",
+    "AWS_ENDPOINT_URL_STS",
+    "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+    "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+];
+
+/// Runs the test `name` in a child whose environment sets `var` to `value`
+/// and no other URL variable, and returns whether this is that child.
+fn in_child_with(name: &str, var: &str, value: &str) -> bool {
+    if std::env::var(var).as_deref() == Ok(value) {
+        return true;
+    }
+    spate_test_support::run_in_child(name, |child| {
+        URL_VARS
+            .iter()
+            .fold(child, |c, v| c.env_remove(v))
+            .env(var, value)
+    });
+    false
+}
+
+/// Building a store refuses an endpoint from the real environment and names
+/// its variable. Runs in a child process, which sets the environment.
+#[test]
+fn building_refuses_an_endpoint_the_environment_sets() {
+    const NAME: &str = "s3::tests::building_refuses_an_endpoint_the_environment_sets";
+    if !in_child_with(NAME, "AWS_ENDPOINT_URL", "http://127.0.0.1:1/?t=urlsecret") {
+        return;
+    }
+    let err = build_at(&Url::parse("s3://b/data/").unwrap(), &BTreeMap::new())
+        .expect_err("the endpoint is refused");
+    assert_eq!(
+        err,
+        format!("at: the value AWS_ENDPOINT_URL sets carries a query; {STORE_HINT}")
+    );
+}
+
+/// Building a store refuses a metadata endpoint from the real environment,
+/// which this store's static keys would never read.
+#[test]
+fn building_refuses_a_metadata_endpoint_the_environment_sets() {
+    const NAME: &str = "s3::tests::building_refuses_a_metadata_endpoint_the_environment_sets";
+    if !in_child_with(
+        NAME,
+        "AWS_METADATA_ENDPOINT",
+        "http://u:urlsecret@127.0.0.1",
+    ) {
+        return;
+    }
+    let options = map(&[
+        ("access_key_id", "AKIDTEST"),
+        ("secret_access_key", "secret"),
+    ]);
+    let err = build_at(&Url::parse("s3://b/data/").unwrap(), &options)
+        .expect_err("the metadata endpoint is refused");
+    assert_eq!(
+        err,
+        format!("at: the value AWS_METADATA_ENDPOINT sets carries userinfo; {STORE_HINT}")
+    );
+}
+
+/// Building from options no load checked refuses a URL option all the same,
+/// naming it as the options spell it.
+#[test]
+fn building_refuses_a_url_option_no_load_checked() {
+    let options = map(&[("metadata_endpoint", "http://u:urlsecret@127.0.0.1")]);
+    let err = build_at(&Url::parse("s3://b/data/").unwrap(), &options)
+        .expect_err("the option is refused");
+    assert_eq!(
+        err,
+        format!("at.object_store.\"metadata_endpoint\": carries userinfo; {STORE_HINT}")
     );
 }

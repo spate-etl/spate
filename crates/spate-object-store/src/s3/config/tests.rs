@@ -57,6 +57,36 @@ fn each_rule_names_the_key_it_refuses() {
             "object_store.\"aws_endpoint_url_s3\": has no `//` after its scheme",
         ),
         (
+            "object_store:\n  metadata_endpoint: \"http://u:p@169.254.169.254\"\n",
+            "object_store.\"metadata_endpoint\": carries userinfo; the store does not read it; \
+             set credentials under the `s3` store's `object_store` or the environment",
+        ),
+        (
+            "object_store:\n  metadata_endpoint: \"http://169.254.169.254/?token=t\"\n",
+            "object_store.\"metadata_endpoint\": carries a query; the store does not read it; \
+             set credentials under the `s3` store's `object_store` or the environment",
+        ),
+        (
+            "object_store:\n  aws_endpoint_url_sts: \"https://u:p@sts.amazonaws.com\"\n",
+            "object_store.\"aws_endpoint_url_sts\": carries userinfo; the store does not read \
+             it; set credentials under the `s3` store's `object_store` or the environment",
+        ),
+        (
+            "object_store:\n  aws_endpoint_url_sts: \"https://sts.amazonaws.com/?token=t\"\n",
+            "object_store.\"aws_endpoint_url_sts\": carries a query; the store does not read \
+             it; set credentials under the `s3` store's `object_store` or the environment",
+        ),
+        (
+            "object_store:\n  container_credentials_full_uri: \"http://u:p@127.0.0.1/creds\"\n",
+            "object_store.\"container_credentials_full_uri\": carries userinfo; the store does \
+             not read it; set credentials under the `s3` store's `object_store` or the environment",
+        ),
+        (
+            "object_store:\n  container_credentials_full_uri: \"\"\n",
+            "object_store.\"container_credentials_full_uri\": is not a URL: relative URL without \
+             a base",
+        ),
+        (
             "object_store:\n  endpont: http://127.0.0.1:9000\n",
             "object_store.\"endpont\": is not an object_store S3 option",
         ),
@@ -104,6 +134,55 @@ fn an_endpoints_credentials_stay_out_of_its_refusal() {
         }
     }
     loaded("object_store:\n  endpoint: \"http://127.0.0.1:9000\"\n").unwrap();
+}
+
+/// The credential URLs' credentials stay out of their refusals too, under
+/// each spelling.
+#[test]
+fn a_credential_urls_credentials_stay_out_of_its_refusal() {
+    let cases = [
+        ("metadata_endpoint", "http://u:urlsecret@169.254.169.254"),
+        (
+            "AWS_METADATA_ENDPOINT",
+            "http://169.254.169.254/?token=urlsecret",
+        ),
+        ("endpoint_url_sts", "https://u:urlsecret@sts.amazonaws.com"),
+        (
+            "aws_endpoint_url_sts",
+            "https://sts.amazonaws.com/?token=urlsecret",
+        ),
+        (
+            "container_credentials_full_uri",
+            "http://u:urlsecret@127.0.0.1/creds",
+        ),
+    ];
+    for (key, url) in cases {
+        let body = format!("object_store:\n  {key}: \"{url}\"\n");
+        let err = refusal(loaded(&body));
+        assert!(
+            err.starts_with(&format!("stores.data.s3.object_store.\"{key}\"")),
+            "{key}: {err}"
+        );
+        assert!(!err.contains("urlsecret"), "{key}: {err}");
+    }
+}
+
+/// The URL options the store leaves to the client load as written: a full
+/// URI's query, which the client sends, a proxy's userinfo, which carries the
+/// proxy's credentials, and a relative URI, which is a path.
+#[test]
+fn the_unchecked_url_parts_load() {
+    for (key, value) in [
+        (
+            "container_credentials_full_uri",
+            "http://127.0.0.1/creds?id=1",
+        ),
+        ("proxy_url", "http://user:pass@127.0.0.1:3128"),
+        ("container_credentials_relative_uri", "/v2/credentials/x"),
+    ] {
+        loaded(&format!("object_store:\n  {key}: \"{value}\"\n"))
+            .unwrap_or_else(|e| panic!("{key} loads: {e}"));
+    }
 }
 
 /// `tls.root_ca` loads when the store is reached over `https://`: AWS's
@@ -244,8 +323,8 @@ fn recognized_option_spellings_load() {
         "aws_container_credentials_full_uri",
         "aws_container_authorization_token_file",
     ] {
-        // An endpoint key is checked as a URL.
-        let value = if key.to_ascii_lowercase().contains("endpoint") {
+        // A URL key is checked as a URL.
+        let value = if url_rule(&option_key(key).unwrap()).is_some() {
             "http://127.0.0.1:9000"
         } else {
             "x"

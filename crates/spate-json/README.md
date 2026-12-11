@@ -178,7 +178,8 @@ their labels.
   nothing installed
   (`cargo run -p spate --features json --example json_skip_bad_records`).
 - [`s3_backfill.rs`](https://github.com/spate-etl/spate/blob/main/crates/spate/examples/s3_backfill.rs)
-  — the JSON framer factory wired into the S3 source over a staged local directory
+  — the JSON framer factory wired into the S3 source over a staged local
+  directory
   (`cargo run -p spate --features s3,json --example s3_backfill`).
 - [Decoding records](https://spate.kainth.dev/docs/user-guide/connectors/sources/s3#decoding-records)
   — how the S3 source runs a format's framer.

@@ -31,7 +31,8 @@ Two distinct steps turn source bytes into records:
   mid-object). A message source like Kafka does no framing, because the message
   boundary is the record boundary. Framing is a *format* concern, so the framer
   is owned by the format crate (`spate-json`'s `JsonFormat::framer_factory`,
-  ...) and wired into a streaming source in code, leaving the source format-agnostic.
+  ...) and wired into a streaming source in code, leaving the source
+  format-agnostic.
 - **Deserialization** — decoding one framed payload into a typed record. This is
   also the *format*, and it is identical whatever the source: the same JSON or
   Avro decoder serves Kafka and S3 alike.

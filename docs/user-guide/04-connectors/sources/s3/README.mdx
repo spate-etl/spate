@@ -1171,8 +1171,8 @@ returns an error before the source opens:
 ```rust file=crates/spate/examples/s3_backfill.rs region=deserializer
 ```
 
-`json` is the `JsonFormat` the framer factory came from. The chain factory owns it,
-and each thread's chain takes a deserializer from it.
+`json` is the `JsonFormat` the framer factory came from. The chain factory owns
+it, and each thread's chain takes a deserializer from it.
 
 A different object layout needs a different `RecordFramer`, either a custom one
 or another format's framer, opened by the factory given to the constructor. No

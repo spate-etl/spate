@@ -19,8 +19,9 @@ root holds the config, lane and work-unit types every backend shares. A crate th
 same two features.
 
 The source also needs a record framer factory from a format crate, such as
-`JsonFormat::framer_factory` behind the `json` feature. A fleet of workers shares a durable
-feed, from the `sqs` or `kafka` feature. The in-process feed needs no feature.
+`JsonFormat::framer_factory` behind the `json` feature. A fleet of workers
+shares a durable feed, from the `sqs` or `kafka` feature. The in-process feed
+needs no feature.
 
 ## Configuration
 

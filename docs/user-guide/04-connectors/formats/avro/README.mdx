@@ -116,7 +116,7 @@ A `url` with a query, even a bare `?`, also fails there, because the registry
 client sends no query from it:
 
 ```text
-stores.registry.schema_registry.url: carries a query; the registry client sends none; set the login in the store's `username` and `password`
+stores.registry.schema_registry.url: carries a query; the registry client does not send it; set the login in the store's `username` and `password`
 ```
 
 A store's errors name its keys, such as

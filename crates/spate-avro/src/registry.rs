@@ -154,7 +154,7 @@ const REGISTRY_URL: UrlRule<'static> =
     UrlRule::new("set them in the store's `username` and `password`")
         .schemes(&["http", "https"])
         .refuse_query(
-            "the registry client sends none; set the login in the store's `username` and \
+            "the registry client does not send it; set the login in the store's `username` and \
              `password`",
         );
 
@@ -1594,8 +1594,8 @@ mod tests {
         }
     }
 
-    const QUERY_REFUSAL: &str = "carries a query; the registry client sends none; set the login \
-                                 in the store's `username` and `password`";
+    const QUERY_REFUSAL: &str = "carries a query; the registry client does not send it; set the \
+                                 login in the store's `username` and `password`";
 
     /// Pins each refusal of the store's `url` by its text, none echoing the
     /// URL.

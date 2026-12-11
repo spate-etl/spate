@@ -188,8 +188,8 @@ mod tests {
             (
                 "url: \"https://sr/?password=hunter2\"",
                 "url",
-                "carries a query; the registry client sends none; set the login in the store's \
-                 `username` and `password`",
+                "carries a query; the registry client does not send it; set the login in the \
+                 store's `username` and `password`",
             ),
             (
                 "url: \"https://sr\", password: hunter2",

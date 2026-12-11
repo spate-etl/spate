@@ -3,11 +3,11 @@
 # arch: x86_64
 # counts: Rust global allocator only; allocations C code makes through malloc (libzstd) are not counted; steady state after one warm pass
 case	allocs	reallocs	bytes
-gzip_multi_member	16052	138	5781978
-gzip_whole	16007	146	4573099
-plain_many_small	3234	102	996716
-plain_mid_offset	7978	22	2336671
-plain_range	7979	22	4582283
-plain_whole	16004	26	4575145
-zstd_multi_frame	16005	142	4547930
-zstd_whole	16005	150	4543971
+gzip_multi_member	16052	138	5781986
+gzip_whole	16007	146	4573107
+plain_many_small	3234	102	996724
+plain_mid_offset	7978	22	2336679
+plain_range	7979	22	4582291
+plain_whole	16004	26	4575153
+zstd_multi_frame	16005	142	4547938
+zstd_whole	16005	150	4543979

@@ -239,6 +239,10 @@ static keys (`AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` /
 configured EKS pod (Pod Identity or IRSA) needs **no** credentials in the
 store at all.
 
+The store's `object_store` map can set the IRSA pair as
+`web_identity_token_file` and `role_arn`. `object_store` reads `role_arn` only
+beside a web identity token file, and assumes a role in no other way.
+
 Only **environment variables** are read, **not** file-based profiles
 (`AWS_PROFILE`, `~/.aws/credentials`, `~/.aws/config`) or SSO token caches;
 `object_store` carries no AWS SDK, so it resolves neither. To authenticate

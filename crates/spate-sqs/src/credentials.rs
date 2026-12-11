@@ -237,7 +237,26 @@ pub(crate) async fn assume_role(
     if let Some(name) = &store.role_session_name {
         role = role.session_name(name);
     }
-    SharedCredentialsProvider::new(role.build().await)
+    SharedCredentialsProvider::new(AssumedRole(role.build().await))
+}
+
+/// An assumed role whose `Debug` omits the request it sends. The SDK's
+/// derived `Debug` prints the `AssumeRole` input, `external_id` included.
+struct AssumedRole(AssumeRoleProvider);
+
+impl fmt::Debug for AssumedRole {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AssumedRole").finish_non_exhaustive()
+    }
+}
+
+impl ProvideCredentials for AssumedRole {
+    fn provide_credentials<'a>(&'a self) -> future::ProvideCredentials<'a>
+    where
+        Self: 'a,
+    {
+        self.0.provide_credentials()
+    }
 }
 
 /// A profile's provider whose error names the profile when the profile
@@ -295,6 +314,22 @@ mod tests {
     use tokio::time::timeout;
 
     const MS: Duration = Duration::from_millis(1);
+
+    /// Pins that an assumed role's `Debug` omits the store's `external_id`,
+    /// which the SDK's own `Debug` prints.
+    #[tokio::test]
+    async fn an_assumed_role_prints_no_external_id() {
+        let sdk = aws_config::defaults(aws_config::BehaviorVersion::latest())
+            .region(aws_config::Region::new("eu-west-2"))
+            .credentials_provider(SharedCredentialsProvider::new(keys(None)))
+            .load()
+            .await;
+        let mut store = SqsStoreConfig::new();
+        store.external_id = Some("spate-external-hunter3".into());
+        let role = assume_role(&store, "arn:aws:iam::111122223333:role/reader", &sdk).await;
+        let printed = format!("{role:?}");
+        assert!(!printed.contains("hunter3"), "{printed}");
+    }
 
     /// Answers each load with keys that never expire after `d`.
     fn every_load_takes(d: Duration) -> Arc<ScriptedCredentials> {

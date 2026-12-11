@@ -97,11 +97,11 @@ A rejection is fatal:
 A `401` or `403` from a service the connector obtains credentials from, such
 as AWS STS refusing a role, is a rejection under the same rule.
 
-Any other failure to obtain credentials or reach the server is retryable, and so are a
-connection reset, closed or timed out during the handshake, a malformed TLS
-message, and any other alert. Some client libraries do not report every
-rejection, and a connector's security section lists the cases that stay
-retryable there.
+Any other failure to obtain credentials or reach the server is retryable, and
+so are a connection reset, closed or timed out during the handshake, a
+malformed TLS message, and any other alert. Some client libraries do not
+report every rejection, and a connector's security section lists the cases
+that stay retryable there.
 
 The class and the stage that meets the failure decide what you see:
 

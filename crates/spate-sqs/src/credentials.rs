@@ -1,6 +1,12 @@
 //! The credentials provider the SDK client loads through: it runs each load
-//! on a task of its own, so a load outlives the call that started it.
+//! on a task of its own, so a load outlives the call that started it. Also
+//! builds the providers an `sqs` store's identity keys name.
 
+use crate::store::SqsStoreConfig;
+use aws_config::SdkConfig;
+use aws_config::profile::ProfileFileCredentialsProvider;
+use aws_config::provider_config::ProviderConfig;
+use aws_config::sts::AssumeRoleProvider;
 use aws_credential_types::Credentials;
 use aws_credential_types::provider::error::CredentialsError;
 use aws_credential_types::provider::{ProvideCredentials, SharedCredentialsProvider, future};
@@ -198,6 +204,69 @@ fn ended(join: tokio::task::JoinError) -> String {
         "the credentials provider panicked: {}",
         task::panic_text(&*payload)
     )
+}
+
+/// The credentials of `profile` alone, loaded over `conf`'s HTTP client,
+/// region, timeouts and retry. A role, web identity or SSO login the profile
+/// names makes its call with those settings.
+pub(crate) fn profile_credentials(
+    profile: &str,
+    conf: &ProviderConfig,
+) -> SharedCredentialsProvider {
+    SharedCredentialsProvider::new(NamedProfile {
+        name: profile.to_owned(),
+        inner: ProfileFileCredentialsProvider::builder()
+            .configure(conf)
+            .profile_name(profile)
+            .build(),
+    })
+}
+
+/// `role_arn` assumed through STS with `store`'s external ID and session
+/// name. The base credentials, HTTP client, region, timeouts, retry and any
+/// shared endpoint come from `sdk`.
+pub(crate) async fn assume_role(
+    store: &SqsStoreConfig,
+    role_arn: &str,
+    sdk: &SdkConfig,
+) -> SharedCredentialsProvider {
+    let mut role = AssumeRoleProvider::builder(role_arn).configure(sdk);
+    if let Some(id) = &store.external_id {
+        role = role.external_id(id.expose());
+    }
+    if let Some(name) = &store.role_session_name {
+        role = role.session_name(name);
+    }
+    SharedCredentialsProvider::new(role.build().await)
+}
+
+/// A profile's provider whose error names the profile when the profile
+/// holds no credentials. The SDK then fails with "the credential provider
+/// was not enabled" and no source, naming neither the profile nor a cause.
+#[derive(Debug)]
+struct NamedProfile {
+    name: String,
+    inner: ProfileFileCredentialsProvider,
+}
+
+impl ProvideCredentials for NamedProfile {
+    fn provide_credentials<'a>(&'a self) -> future::ProvideCredentials<'a>
+    where
+        Self: 'a,
+    {
+        future::ProvideCredentials::new(async move {
+            self.inner.provide_credentials().await.map_err(|e| {
+                if matches!(e, CredentialsError::CredentialsNotLoaded(_)) && e.source().is_none() {
+                    CredentialsError::not_loaded(format!(
+                        "the AWS profile `{}` holds no credentials",
+                        self.name
+                    ))
+                } else {
+                    e
+                }
+            })
+        })
+    }
 }
 
 /// One load's error, handed to each caller that awaited the load. Its text

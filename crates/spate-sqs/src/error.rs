@@ -2,10 +2,11 @@
 //!
 //! A credential, permission or TLS rejection, a KMS key the queue cannot
 //! use, a missing queue, a malformed batch and any other 400 answer that
-//! carries an error code are Fatal: retrying cannot succeed. Throttling, the
-//! in-flight message limit and a request timeout are Retryable whatever
+//! carries an error code are Fatal: retrying cannot succeed. So is STS
+//! answering 401 or 403 to the role a credentials load assumes. Throttling,
+//! the in-flight message limit and a request timeout are Retryable whatever
 //! status carries them, as is everything else: 5xx, timeouts, an answer with
-//! no code and a failure to load credentials.
+//! no code and any other failure to load credentials.
 
 use aws_sdk_sqs::config::http::HttpResponse;
 use aws_sdk_sqs::error::{ProvideErrorMetadata, SdkError};
@@ -14,6 +15,8 @@ use aws_sdk_sqs::operation::delete_message_batch::DeleteMessageBatchError;
 use aws_sdk_sqs::operation::get_queue_attributes::GetQueueAttributesError;
 use aws_sdk_sqs::operation::receive_message::ReceiveMessageError;
 use aws_sdk_sqs::operation::send_message_batch::SendMessageBatchError;
+use aws_sdk_sts::operation::assume_role::AssumeRoleError;
+use aws_sdk_sts::operation::assume_role_with_web_identity::AssumeRoleWithWebIdentityError;
 use spate_core::error::{ClientError, ErrorClass};
 use spate_core::feed::{FeedError, FeedErrorKind};
 use std::error::Error;
@@ -265,7 +268,8 @@ impl TypedFatal for DeleteMessageBatchError {
 }
 
 /// Retryable for a code in [`RETRYABLE`] at any status; otherwise Fatal for a
-/// TLS rejection, a batch-shape code, a 401 or 403 the service answered, a
+/// TLS rejection, a batch-shape code, a 401 or 403 the service answered or
+/// STS answered to the role a credentials load assumes, a
 /// Fatal code in either spelling, or a 400 that carries a code; Retryable for
 /// everything else. The message names the call, and for a
 /// certificate from an unknown issuer how to trust it, naming `root_ca` when
@@ -286,6 +290,27 @@ where
         message,
         source: Some(Arc::new(ClientError::new(e))),
     }
+}
+
+/// Whether an answer with `code` and `status` refuses the caller: a 401 or
+/// 403 that carries no throttling code.
+fn refused(code: &str, status: Option<u16>) -> bool {
+    matches!(status, Some(401 | 403)) && !code_in(code, RETRYABLE)
+}
+
+/// Whether STS refused, in `e`'s source chain, the role a credentials load
+/// assumed. Any other STS answer stays Retryable: a 400 such as
+/// `IDPCommunicationError` or `ExpiredToken` clears on a later load.
+fn sts_refused(e: &(dyn Error + 'static)) -> bool {
+    fn by<E: ProvideErrorMetadata + Error + 'static>(e: &(dyn Error + 'static)) -> bool {
+        spate_core::error::find_source::<SdkError<E, HttpResponse>>(e).is_some_and(|sts| {
+            refused(
+                sts.code().unwrap_or_default(),
+                sts.raw_response().map(|r| r.status().as_u16()),
+            )
+        })
+    }
+    by::<AssumeRoleError>(e) || by::<AssumeRoleWithWebIdentityError>(e)
 }
 
 /// `e`'s class, whether it is a batch-shape failure, and the trust hint for
@@ -316,7 +341,7 @@ where
         return retryable();
     }
     let status = e.raw_response().map(|r| r.status().as_u16());
-    let rejected = matches!(status, Some(401 | 403));
+    let rejected = refused(code, status) || sts_refused(e);
     let sender = status == Some(400) && !code.is_empty();
     if batch_shape
         || rejected

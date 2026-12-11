@@ -496,9 +496,10 @@ impl SqsFeed {
     /// Check `config` and `store`, connect the feed `config` names through
     /// `store`, and start its tasks on `io`, the pipeline's I/O runtime.
     ///
-    /// Credentials come from the AWS provider chain. Connecting reads the
-    /// queue's attributes and its dead-letter queue's once, so a missing
-    /// queue or a refused credential fails here. The whole call takes at
+    /// Credentials come from the store's `profile` and `role_arn`, or the AWS
+    /// provider chain when neither is set. Connecting reads the queue's
+    /// attributes and its dead-letter queue's once, so a missing queue, a
+    /// refused credential or a refused role fails here. The whole call takes at
     /// most 30 seconds on any runtime. On a current-thread runtime, `io`
     /// moves its I/O only while another thread runs
     /// [`Runtime::block_on`](tokio::runtime::Runtime::block_on), so with no
@@ -515,14 +516,16 @@ impl SqsFeed {
     /// usable certificate. The store's errors name its keys under `sqs`, such
     /// as `sqs.region`.
     /// [`ConnectErrorKind::Refused`](spate_core::error::ConnectErrorKind::Refused) when SQS refuses the credentials, the queue or a
-    /// request no retry can fix, and for a queue the feed cannot dead-letter from: one whose ARN names
+    /// request no retry can fix, when STS refuses the store's role with a
+    /// 401 or 403, and for a queue the feed cannot dead-letter from: one whose ARN names
     /// a FIFO queue, one with no redrive policy or one the feed cannot read,
     /// or one whose dead-letter queue cannot be read or keeps messages no
     /// longer than the queue does. Also when the queue or its dead-letter
     /// queue does not report its message counts.
     /// [`ConnectErrorKind::Unavailable`](spate_core::error::ConnectErrorKind::Unavailable) when SQS does not answer in time or keeps
-    /// failing transiently, and when the thread that times the 30-second
-    /// bound cannot be started.
+    /// failing transiently, when no credentials load, such as for a `profile`
+    /// that is missing or holds none or an STS that does not answer, and when
+    /// the thread that times the 30-second bound cannot be started.
     ///
     /// # Panics
     ///
@@ -596,7 +599,8 @@ impl SqsFeed {
     }
 
     /// [`connect`](Self::connect) with a static access key in place of the
-    /// AWS provider chain, for tests against a local emulator.
+    /// store's `profile` or the AWS provider chain, for tests against a local
+    /// emulator.
     ///
     /// # Errors
     ///
@@ -631,8 +635,9 @@ impl SqsFeed {
     }
 
     /// [`connect`](Self::connect) through a checked `store` whose errors name
-    /// its keys under `at`, with `credentials` in place of the provider chain
-    /// when given, and the connect bound timed on `clock`.
+    /// its keys under `at`, with `credentials` in place of the store's
+    /// `profile` or the provider chain when given, and the connect bound
+    /// timed on `clock`.
     fn connect_with(
         config: SqsFeedConfig,
         store: &SqsStoreConfig,

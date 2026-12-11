@@ -1,9 +1,10 @@
 //! The `sqs` store: the connection an SQS feed reads, from a `stores:` entry
 //! that its section names with `store:`.
 
+use crate::arn::Arn;
 use crate::config::{COMPONENT_TYPE, CREDENTIALS, URL};
 use serde::Deserialize;
-use spate_core::config::{ComponentConfig, ConfigError, SectionPath, UrlRule, redact};
+use spate_core::config::{ComponentConfig, ConfigError, Secret, SectionPath, UrlRule, redact};
 use spate_core::tls::{TlsSection, is_https};
 use std::fmt;
 
@@ -12,8 +13,9 @@ use std::fmt;
 const ENDPOINT: UrlRule<'static> = URL.refuse_query(CREDENTIALS);
 
 /// An `sqs` store's settings: the region and endpoint every client of the
-/// store calls, and their trust roots. Credentials come from the AWS SDK's
-/// default provider chain.
+/// store calls, the AWS identity it calls as, and the trust roots. With no
+/// identity key set, credentials come from the AWS SDK's default provider
+/// chain.
 ///
 /// Read one from a `stores:` entry with
 /// [`from_component_config`](Self::from_component_config), or build one in
@@ -38,31 +40,58 @@ pub struct SqsStoreConfig {
     /// An endpoint in place of the region's, such as a local emulator.
     #[serde(default)]
     pub endpoint: Option<String>,
+    /// A profile in the AWS shared config and credentials files, the only
+    /// source of the store's credentials. The profile's region and endpoint
+    /// apply after the store's keys and the environment. Unset: the default
+    /// provider chain.
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// An IAM role the store assumes through STS, from the credentials of
+    /// `profile`, or of the default provider chain when `profile` is unset.
+    #[serde(default)]
+    pub role_arn: Option<String>,
+    /// The external ID the role's trust policy requires. Requires `role_arn`.
+    #[serde(default)]
+    pub external_id: Option<Secret>,
+    /// The name of the assumed role's session, which CloudTrail records.
+    /// Requires `role_arn`. Unset: the SDK names it
+    /// `assume-role-provider-<milliseconds>`.
+    #[serde(default)]
+    pub role_session_name: Option<String>,
     /// Trust settings: `tls.root_ca`, which requires an `https://` endpoint.
     #[serde(default)]
     pub tls: TlsSection,
 }
 
-// A hand-written `Debug`, so the endpoint prints through `redact::url`. The
+// A hand-written `Debug`, so the endpoint prints through `redact::url`, and
+// `external_id` through `Secret`'s redacted `Debug`. The
 // destructure lists every field so a new one cannot reach `Debug` unplaced.
 impl fmt::Debug for SqsStoreConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let SqsStoreConfig {
             region,
             endpoint,
+            profile,
+            role_arn,
+            external_id,
+            role_session_name,
             tls,
         } = self;
         f.debug_struct("SqsStoreConfig")
             .field("region", region)
             .field("endpoint", &endpoint.as_deref().map(redact::url))
+            .field("profile", profile)
+            .field("role_arn", role_arn)
+            .field("external_id", external_id)
+            .field("role_session_name", role_session_name)
             .field("tls", tls)
             .finish()
     }
 }
 
 impl SqsStoreConfig {
-    /// A store with no region, no endpoint and no trust roots of its own, as
-    /// `sqs: {}` reads.
+    /// A store with no region, no endpoint, no identity and no trust roots of
+    /// its own, as `sqs: {}` reads.
     #[must_use]
     pub fn new() -> SqsStoreConfig {
         SqsStoreConfig::default()
@@ -88,9 +117,16 @@ impl SqsStoreConfig {
     ///
     /// # Errors
     ///
-    /// [`ConfigError::Component`] naming the refused key, for an `endpoint`
-    /// that is not an `http` or `https` URL or carries userinfo or a query,
-    /// and for a `tls.root_ca` with an `endpoint` that is not `https://`.
+    /// [`ConfigError::Component`] naming the refused key, for:
+    ///
+    /// - an `endpoint` that is not an `http` or `https` URL or carries
+    ///   userinfo or a query;
+    /// - an empty `profile`;
+    /// - a `role_arn` that is not an IAM role ARN;
+    /// - an `external_id` or `role_session_name` without `role_arn`;
+    /// - a `role_session_name` that is empty or holds a character STS refuses;
+    /// - a `tls.root_ca` when no call goes over TLS: the `endpoint` is not
+    ///   `https://` and no `role_arn` is set.
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.check(&SectionPath::unplaced(COMPONENT_TYPE))
     }
@@ -102,17 +138,77 @@ impl SqsStoreConfig {
                 .check(endpoint)
                 .map_err(|e| at.invalid("endpoint", e.to_string()))?;
         }
+        if self.profile.as_deref() == Some("") {
+            return Err(at.invalid("profile", "is empty"));
+        }
+        if self
+            .role_arn
+            .as_deref()
+            .is_some_and(|arn| !is_role_arn(arn))
+        {
+            return Err(at.invalid(
+                "role_arn",
+                "is not an IAM role ARN (arn:<partition>:iam::<account>:role/<name>)",
+            ));
+        }
+        if self.role_arn.is_none() {
+            for (key, set) in [
+                ("external_id", self.external_id.is_some()),
+                ("role_session_name", self.role_session_name.is_some()),
+            ] {
+                if set {
+                    return Err(at.invalid(key, "is set, but `role_arn` is not"));
+                }
+            }
+        }
+        if self
+            .role_session_name
+            .as_deref()
+            .is_some_and(|name| !is_session_name(name))
+        {
+            return Err(at.invalid(
+                "role_session_name",
+                "must be one or more letters, digits or characters of _+=,.@-",
+            ));
+        }
         if self.tls.root_ca.is_some() && !self.uses_https() {
-            return Err(at.invalid("tls.root_ca", "is set, but `endpoint` is not https://"));
+            return Err(at.invalid(
+                "tls.root_ca",
+                "is set, but `endpoint` is not https:// and no `role_arn` is set",
+            ));
         }
         Ok(())
     }
 
-    /// Whether `tls.root_ca` can apply: the region's endpoint is `https://`,
-    /// and an `endpoint` in its place sets its own scheme.
+    /// Whether the feed makes a call over TLS, so `tls.root_ca` can apply:
+    /// the region's endpoint is `https://`, an `endpoint` in its place sets
+    /// its own scheme, and assuming `role_arn` calls STS, whose endpoint is
+    /// `https://` unless the environment or a profile names another.
     pub(crate) fn uses_https(&self) -> bool {
-        self.endpoint.as_deref().is_none_or(is_https)
+        self.role_arn.is_some() || self.endpoint.as_deref().is_none_or(is_https)
     }
+}
+
+/// Whether `arn` names an IAM role: service `iam`, no region, an account,
+/// and a `role/` resource with a name.
+fn is_role_arn(arn: &str) -> bool {
+    Arn::parse(arn).is_some_and(|arn| {
+        arn.service == "iam"
+            && arn.region.is_empty()
+            && !arn.account.is_empty()
+            && arn
+                .resource
+                .strip_prefix("role/")
+                .is_some_and(|name| !name.is_empty())
+    })
+}
+
+/// Whether STS takes `name` as a `RoleSessionName`. STS checks its length.
+fn is_session_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_+=,.@-".contains(c))
 }
 
 #[cfg(test)]
@@ -162,13 +258,32 @@ mod tests {
         assert_eq!(empty, SqsStoreConfig::new());
         assert_eq!(empty.region, None);
         assert_eq!(empty.endpoint, None);
+        assert_eq!(empty.profile, None);
+        assert_eq!(empty.role_arn, None);
+        assert_eq!(empty.external_id, None);
+        assert_eq!(empty.role_session_name, None);
         assert_eq!(empty.tls.root_ca, None);
 
         let store = placed(
             "    sqs: { region: us-east-1, endpoint: \"https://sqs.internal:9324\", \
+             profile: queue-reader, role_arn: \"arn:aws:iam::111122223333:role/reader\", \
+             external_id: spate-prod, role_session_name: \"spate.feed@prod_1+=,-\", \
              tls: { root_ca: /etc/ca.pem } }\n",
         )
         .unwrap();
+        assert_eq!(store.profile.as_deref(), Some("queue-reader"));
+        assert_eq!(
+            store.role_arn.as_deref(),
+            Some("arn:aws:iam::111122223333:role/reader")
+        );
+        assert_eq!(
+            store.external_id.as_ref().map(Secret::expose),
+            Some("spate-prod")
+        );
+        assert_eq!(
+            store.role_session_name.as_deref(),
+            Some("spate.feed@prod_1+=,-")
+        );
         assert_eq!(store.region.as_deref(), Some("us-east-1"));
         assert_eq!(store.endpoint.as_deref(), Some("https://sqs.internal:9324"));
         assert_eq!(
@@ -176,6 +291,9 @@ mod tests {
             Some(std::path::Path::new("/etc/ca.pem"))
         );
     }
+
+    const NOT_A_ROLE: &str = "is not an IAM role ARN (arn:<partition>:iam::<account>:role/<name>)";
+    const SESSION_NAME: &str = "must be one or more letters, digits or characters of _+=,.@-";
 
     /// Pins each refusal in the store's body by its full text, at the store's
     /// key and, for the same store built in code, at `sqs.<key>`.
@@ -195,17 +313,67 @@ mod tests {
             (
                 "endpoint: \"https://u:hunter2@localhost:9324\"",
                 "endpoint",
-                "carries userinfo; credentials come from the AWS SDK's default provider chain",
+                "carries userinfo; credentials come from the store's identity keys or the AWS SDK's \
+                 default provider chain",
             ),
             (
                 "endpoint: \"http://localhost:9324/?token=hunter2\"",
                 "endpoint",
-                "carries a query; credentials come from the AWS SDK's default provider chain",
+                "carries a query; credentials come from the store's identity keys or the AWS SDK's \
+                 default provider chain",
             ),
             (
                 "endpoint: \"http://127.0.0.1:9324\", tls: { root_ca: /etc/ca.pem }",
                 "tls.root_ca",
-                "is set, but `endpoint` is not https://",
+                "is set, but `endpoint` is not https:// and no `role_arn` is set",
+            ),
+            ("profile: \"\"", "profile", "is empty"),
+            ("role_arn: not-an-arn", "role_arn", NOT_A_ROLE),
+            (
+                "role_arn: \"arn:aws:sqs:eu-west-2:111122223333:jobs\"",
+                "role_arn",
+                NOT_A_ROLE,
+            ),
+            (
+                "role_arn: \"arn:aws:iam::111122223333:user/reader\"",
+                "role_arn",
+                NOT_A_ROLE,
+            ),
+            (
+                "role_arn: \"arn:aws:iam::111122223333:role/\"",
+                "role_arn",
+                NOT_A_ROLE,
+            ),
+            (
+                "role_arn: \"arn:aws:iam:eu-west-2:111122223333:role/reader\"",
+                "role_arn",
+                NOT_A_ROLE,
+            ),
+            (
+                "role_arn: \"arn:aws:iam:::role/reader\"",
+                "role_arn",
+                NOT_A_ROLE,
+            ),
+            (
+                "external_id: spate-prod",
+                "external_id",
+                "is set, but `role_arn` is not",
+            ),
+            (
+                "role_session_name: spate-feed",
+                "role_session_name",
+                "is set, but `role_arn` is not",
+            ),
+            (
+                "role_arn: \"arn:aws:iam::111122223333:role/reader\", role_session_name: \"\"",
+                "role_session_name",
+                SESSION_NAME,
+            ),
+            (
+                "role_arn: \"arn:aws:iam::111122223333:role/reader\", \
+                 role_session_name: \"spate feed\"",
+                "role_session_name",
+                SESSION_NAME,
             ),
         ];
         for (body, key, text) in cases {
@@ -228,14 +396,20 @@ mod tests {
         }
     }
 
-    /// `tls.root_ca` loads with the region's endpoint and with an `https://`
-    /// one, which are the endpoints the feed calls over TLS.
+    /// `tls.root_ca` loads with the region's endpoint, with an `https://`
+    /// one, and with any endpoint beside a `role_arn`, whose STS call goes
+    /// over TLS.
     #[test]
     fn root_ca_loads_with_an_https_endpoint() {
         for (endpoint, https) in [
             ("", true),
             ("endpoint: \"https://sqs.internal:9324\"", true),
             ("endpoint: \"http://127.0.0.1:9324\"", false),
+            (
+                "endpoint: \"http://127.0.0.1:9324\", \
+                 role_arn: \"arn:aws:iam::111122223333:role/reader\"",
+                true,
+            ),
         ] {
             let plain = placed(&format!("    sqs: {{ {endpoint} }}\n")).unwrap();
             assert_eq!(plain.uses_https(), https, "{endpoint}");
@@ -248,13 +422,15 @@ mod tests {
     }
 
     /// Pins that `Debug` prints the endpoint of a store that has not been
-    /// validated without its query.
+    /// validated without its query, and no `external_id`.
     #[test]
     fn debug_redacts_the_endpoint() {
         let mut store = SqsStoreConfig::new();
         store.endpoint = Some("http://127.0.0.1:9324/?token=hunter2".to_owned());
+        store.external_id = Some(Secret::from("spate-external-hunter3"));
         let debug = format!("{store:?}");
         assert!(!debug.contains("hunter2"), "{debug}");
+        assert!(!debug.contains("hunter3"), "{debug}");
         assert!(
             debug.contains("http://127.0.0.1:9324/?<redacted>"),
             "{debug}"

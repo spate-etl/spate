@@ -21,7 +21,7 @@ concrete mechanism.
 | ClickHouse sink | TLS, user/password | none | [ClickHouse → Security](../04-connectors/sinks/clickhouse/README.mdx#security-tls) |
 | S3 source | Ambient cloud credentials, or static keys | none | [S3 source → Security](../04-connectors/sources/s3/README.mdx#security-credentials-and-region) |
 | Avro format | TLS, registry basic auth | none | [Avro → Security](../04-connectors/formats/avro/README.mdx#security-tls-and-registry-credentials) |
-| SQS feed | AWS provider chain, TLS | opt-in `sqs` feature | [SQS → Security](../04-connectors/feeds/sqs/README.mdx#security-credentials-permissions-and-tls) |
+| SQS feed | AWS profile, assumed role or provider chain, TLS | opt-in `sqs` feature | [SQS → Security](../04-connectors/feeds/sqs/README.mdx#security-credentials-permissions-and-tls) |
 
 Connectors that share a client share a matrix; the Kafka source, sink and
 feed render the same one, from the same partial.
@@ -94,7 +94,10 @@ A rejection is fatal:
 - a `401` or `403` from the service, unless its error code names throttling
   or a limit that clears by itself.
 
-A failure to obtain credentials or reach the server is retryable, and so are a
+A `401` or `403` from a service the connector obtains credentials from, such
+as AWS STS refusing a role, is a rejection under the same rule.
+
+Any other failure to obtain credentials or reach the server is retryable, and so are a
 connection reset, closed or timed out during the handshake, a malformed TLS
 message, and any other alert. Some client libraries do not report every
 rejection, and a connector's security section lists the cases that stay

@@ -65,6 +65,7 @@
 //!
 //! No AWS SDK type appears in this crate's public API.
 
+mod arn;
 mod client;
 mod config;
 mod credentials;

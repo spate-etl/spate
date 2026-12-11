@@ -37,11 +37,12 @@ fn default_visibility() -> Duration {
 }
 
 /// Where the feed's credentials come from, which a refused URL names.
-pub(crate) const CREDENTIALS: &str = "credentials come from the AWS SDK's default provider chain";
+pub(crate) const CREDENTIALS: &str =
+    "credentials come from the store's identity keys or the AWS SDK's default provider chain";
 
 /// The rule `queue_url` and a store's `endpoint` meet. The SDK signs each
-/// request with credentials from its provider chain, so a URL's userinfo is
-/// never sent.
+/// request with credentials from the store's identity or its provider chain,
+/// so a URL's userinfo is never sent.
 pub(crate) const URL: UrlRule<'static> = UrlRule::new(CREDENTIALS).schemes(&["http", "https"]);
 
 /// `queue_url` parsed as a URL.
@@ -449,8 +450,8 @@ pub(crate) mod tests {
             (
                 "sqs: { queue_url: \"https://u:hunter2@sqs.eu-west-2.amazonaws.com/1/q\" }",
                 at("queue_url"),
-                "feed.sqs.queue_url: carries userinfo; credentials come from the AWS SDK's \
-                 default provider chain",
+                "feed.sqs.queue_url: carries userinfo; credentials come from the store's \
+                 identity keys or the AWS SDK's default provider chain",
             ),
             (
                 "sqs: { queue_url: \"https://sqs.eu-west-2.amazonaws.com/1/q.fifo\" }",

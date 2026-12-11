@@ -20,6 +20,8 @@ testing = []
 aws-config = { workspace = true }
 aws-credential-types = { workspace = true }
 aws-sdk-sqs = { workspace = true }
+# The STS error types a refused role reaches the client with.
+aws-sdk-sts = { workspace = true }
 aws-smithy-http-client = { workspace = true }
 # `ServiceConfigKey`, to read the endpoint the SDK configuration names.
 aws-types = { workspace = true }

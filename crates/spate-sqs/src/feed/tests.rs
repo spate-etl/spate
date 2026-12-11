@@ -1771,7 +1771,7 @@ fn connect_refuses_a_store_validate_refuses() {
         .enable_all()
         .build()
         .unwrap();
-    let want = "sqs.tls.root_ca: is set, but `endpoint` is not https://";
+    let want = "sqs.tls.root_ca: is set, but `endpoint` is not https:// and no `role_arn` is set";
     for (path, got) in [
         (
             "connect",
@@ -1790,6 +1790,41 @@ fn connect_refuses_a_store_validate_refuses() {
             other => panic!("{path}: expected a config error, got {other:?}"),
         }
     }
+}
+
+/// Pins that STS refusing the store's `role_arn` fails connect as Refused,
+/// with STS's code in the error.
+#[test]
+fn a_refused_role_fails_connect_as_refused() {
+    const NAME: &str = "feed::tests::a_refused_role_fails_connect_as_refused";
+    const CHILD: &str = "SPATE_SQS_TEST_REFUSED_ROLE";
+    if let Some(addr) = std::env::var_os(CHILD) {
+        let addr: std::net::SocketAddr = addr.into_string().unwrap().parse().unwrap();
+        let config = SqsFeedConfig::new(format!("http://{addr}/000000000000/jobs"));
+        let mut store = store_calling(addr);
+        store.role_arn = Some("arn:aws:iam::111122223333:role/reader".to_owned());
+        let io = bound_runtime();
+        match SqsFeed::connect(config, store, io.handle()) {
+            Err(e) if e.kind() == ConnectErrorKind::Refused => {
+                let shown = chain(&e);
+                assert!(shown.contains("AccessDenied"), "{shown}");
+            }
+            other => panic!("expected refused, got {other:?}"),
+        }
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (addr, seen) = crate::test_stub::aws_server(true);
+    spate_test_support::run_in_child(NAME, |child| {
+        crate::test_stub::aws_child(child, &dir.path().join("missing"))
+            .env("AWS_ENDPOINT_URL", format!("http://{addr}"))
+            .env(CHILD, addr.to_string())
+    });
+    let seen = seen.lock().unwrap();
+    assert!(
+        !seen.is_empty() && seen.iter().all(crate::test_stub::Received::is_assume_role),
+        "{seen:?}"
+    );
 }
 
 /// A pipeline file holding `stores` and a `feed:` section with `feed`

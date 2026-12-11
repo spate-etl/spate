@@ -10,6 +10,7 @@
 //! counts. A bounded job's end check reads both, and the runtime reads the
 //! dead-letter queue's on every job. The checks run once, at connect.
 
+use crate::arn::Arn;
 use crate::config::COMPONENT;
 use crate::error::CallError;
 use crate::queue::BoxFuture;
@@ -294,13 +295,11 @@ fn seconds(attributes: &FastMap<String, String>, name: &str) -> Option<u64> {
 /// region, and routes a read by the client's endpoint, so the source's
 /// endpoint serves it and no `sqs:GetQueueUrl` is needed.
 pub(crate) fn dead_letter_url(source: &Url, arn: &str) -> Option<Url> {
-    let fields: Vec<&str> = arn.split(':').collect();
-    let [arn_tag, _partition, service, _region, account, name] = fields.as_slice() else {
-        return None;
-    };
-    if *arn_tag != "arn" || *service != "sqs" || account.is_empty() || name.is_empty() {
+    let arn = Arn::parse(arn)?;
+    if arn.service != "sqs" || arn.account.is_empty() || arn.resource.is_empty() {
         return None;
     }
+    let name = arn.resource;
     // The dead-letter queue shares the source's account, so any account
     // segment ahead of the queue name already names it.
     let mut segments: Vec<&str> = source

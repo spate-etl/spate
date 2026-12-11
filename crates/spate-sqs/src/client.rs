@@ -3,7 +3,7 @@
 
 use crate::config::COMPONENT;
 use crate::config::SqsFeedConfig;
-use crate::credentials::SharedLoad;
+use crate::credentials::{SharedLoad, assume_role, profile_credentials};
 use crate::queue::SdkQueue;
 use crate::store::SqsStoreConfig;
 use aws_config::environment::region::EnvironmentVariableRegionProvider;
@@ -39,7 +39,8 @@ pub(crate) const RECEIVE_OPERATION_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_ATTEMPTS: u32 = 3;
 
 /// The client over `config`'s queue through `store`, whose errors name its
-/// keys under `at`. `credentials` replaces the AWS provider chain. `step`
+/// keys under `at`. `credentials` replaces the store's profile or the AWS
+/// provider chain as the base a `role_arn` is assumed from. `step`
 /// names the step under way, for a caller's timeout message.
 pub(crate) async fn sdk_queue(
     config: &SqsFeedConfig,
@@ -75,33 +76,58 @@ async fn sdk_queue_with(
     };
     let region = match region {
         Some(region) => Region::new(region),
-        None => chain_region(&http, at).await?,
+        None => chain_region(&http, store.profile.as_deref(), at).await?,
     };
     // A retry after a 5xx reconnects, so it can reach another host; this
     // behavior version would otherwise keep the connection.
     let retry = RetryConfig::standard()
         .with_max_attempts(MAX_ATTEMPTS)
         .with_reconnect_mode(ReconnectMode::ReconnectOnTransientError);
+    let timeout = timeouts(READ_TIMEOUT, OPERATION_TIMEOUT);
+    let base = credentials.or_else(|| {
+        let conf = ProviderConfig::default()
+            .with_http_client(http.clone())
+            .with_region(Some(region.clone()))
+            .with_timeout_config(timeout.clone())
+            .with_retry_config(retry.clone());
+        store
+            .profile
+            .as_deref()
+            .map(|profile| profile_credentials(profile, &conf))
+    });
     let mut loader = aws_config::defaults(BehaviorVersion::v2026_11_17())
         .http_client(http)
         .region(region)
-        .timeout_config(timeouts(READ_TIMEOUT, OPERATION_TIMEOUT))
+        .timeout_config(timeout)
         .retry_config(retry);
-    if let Some(credentials) = credentials {
-        loader = loader.credentials_provider(credentials);
+    if let Some(profile) = &store.profile {
+        loader = loader.profile_name(profile);
+    }
+    if let Some(base) = base {
+        loader = loader.credentials_provider(base);
     }
     set("loading the AWS configuration");
     let sdk = loader.load().await;
+    let provider = match &store.role_arn {
+        Some(role_arn) => Some(assume_role(store, role_arn, &sdk).await),
+        None => sdk.credentials_provider(),
+    };
     let mut builder = aws_sdk_sqs::config::Builder::from(&sdk);
     builder.set_credentials_provider(
-        sdk.credentials_provider()
-            .map(|p| SharedCredentialsProvider::new(SharedLoad::new(p))),
+        provider.map(|p| SharedCredentialsProvider::new(SharedLoad::new(p))),
     );
     if let Some(endpoint) = &store.endpoint {
         builder = builder.endpoint_url(endpoint);
     }
     let endpoint = endpoint_called(store, &sdk);
-    require_roots(roots, endpoint.as_deref().is_none_or(is_https), at)?;
+    let sts_https = || {
+        configured_endpoint(&sdk, "STS")
+            .as_deref()
+            .is_none_or(is_https)
+    };
+    let https =
+        endpoint.as_deref().is_none_or(is_https) || (store.role_arn.is_some() && sts_https());
+    require_roots(roots, https, at)?;
     Ok(SdkQueue {
         client: Client::from_conf(builder.build()),
         queue_url: config.queue_url.clone(),
@@ -120,20 +146,24 @@ pub(crate) fn timeouts(read: Duration, operation: Duration) -> TimeoutConfig {
         .build()
 }
 
-/// The region the environment, the shared config file or instance metadata
-/// names, looked up over `http`, or the error at `at` that lists where to set
-/// one.
+/// The region the environment, the shared config file's `profile` (unset:
+/// the default profile) or instance metadata names, looked up over `http`,
+/// or the error at `at` that lists where to set one.
 ///
 /// The SDK's default region chain builds its own HTTP client, which reads the
 /// system trust store on the calling thread.
-async fn chain_region(http: &SharedHttpClient, at: &SectionPath) -> Result<Region, ConnectError> {
+async fn chain_region(
+    http: &SharedHttpClient,
+    profile: Option<&str>,
+    at: &SectionPath,
+) -> Result<Region, ConnectError> {
     let conf = ProviderConfig::default().with_http_client(http.clone());
+    let mut from_profile = ProfileFileRegionProvider::builder().configure(&conf);
+    if let Some(profile) = profile {
+        from_profile = from_profile.profile_name(profile);
+    }
     let chain = RegionProviderChain::first_try(EnvironmentVariableRegionProvider::new())
-        .or_else(
-            ProfileFileRegionProvider::builder()
-                .configure(&conf)
-                .build(),
-        )
+        .or_else(from_profile.build())
         .or_else(ImdsRegionProvider::builder().configure(&conf).build());
     first_region(&chain, at).await
 }
@@ -188,15 +218,21 @@ fn root_ca_error(at: &SectionPath, e: &TrustError) -> ConnectError {
 }
 
 /// The endpoint the client calls in place of the region's: the store's
-/// `endpoint`, then the one `sdk` names, read as the SQS client config reads
-/// it: `AWS_ENDPOINT_URL_SQS`, then `AWS_ENDPOINT_URL`, then the shared
-/// config file's SQS and shared `endpoint_url`.
+/// `endpoint`, then the one `sdk` names for SQS.
 fn endpoint_called(store: &SqsStoreConfig, sdk: &aws_config::SdkConfig) -> Option<String> {
-    if let Some(endpoint) = &store.endpoint {
-        return Some(endpoint.clone());
-    }
+    store
+        .endpoint
+        .clone()
+        .or_else(|| configured_endpoint(sdk, "SQS"))
+}
+
+/// The endpoint `sdk` names for the service `service_id`, read as that
+/// service's client config reads it: `AWS_ENDPOINT_URL_<SERVICE>`, then
+/// `AWS_ENDPOINT_URL`, then the shared config file's service and shared
+/// `endpoint_url`.
+fn configured_endpoint(sdk: &aws_config::SdkConfig, service_id: &str) -> Option<String> {
     let key = ServiceConfigKey::builder()
-        .service_id("SQS")
+        .service_id(service_id)
         .env("AWS_ENDPOINT_URL")
         .profile("endpoint_url")
         .build()
@@ -519,5 +555,257 @@ mod tests {
             panic!("expected a config error, got {err}");
         };
         assert_eq!(context, "stores.q.sqs.region");
+    }
+
+    /// Writes `body` as a shared config file in `dir`.
+    fn config_file(dir: &std::path::Path, body: &str) -> PathBuf {
+        let path = dir.join("config");
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+
+    /// Builds the client for `store` over the queue `queue_url`, trusting no
+    /// system root, and reads the queue's attributes once. The error is the
+    /// whole chain's text.
+    fn read_attributes(queue_url: &str, store: &SqsStoreConfig) -> Result<(), String> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let config = SqsFeedConfig::new(queue_url);
+            let step = std::sync::Mutex::new("starting");
+            let queue = sdk_queue_with(&config, store, &store_at(), None, &step, || {
+                SystemRoots::from_certs(Vec::new())
+            })
+            .await
+            .map_err(|e| spate_core::error::chain(&e))?;
+            queue
+                .client
+                .get_queue_attributes()
+                .queue_url(queue_url)
+                .send()
+                .await
+                .map(drop)
+                .map_err(|e| spate_core::error::chain(&e))
+        })
+    }
+
+    /// The requests `seen` holds.
+    fn taken(seen: &crate::test_stub::Seen) -> Vec<crate::test_stub::Received> {
+        seen.lock().unwrap().clone()
+    }
+
+    const PROFILES: &str = "[profile named]\naws_access_key_id = AKIDPROFILE\n\
+                            aws_secret_access_key = profilesecret\n\
+                            [profile keyless]\nregion = eu-west-2\n";
+
+    /// Pins that `profile` is the only credentials source: a request is
+    /// signed with the profile's key over the environment's, and a profile
+    /// that is missing or holds no keys fails the call naming it, with no
+    /// other source tried.
+    #[test]
+    fn a_named_profile_is_the_only_credentials_source() {
+        const NAME: &str = "client::tests::a_named_profile_is_the_only_credentials_source";
+        const CHILD: &str = "SPATE_SQS_TEST_PROFILE_ONLY";
+        if let Some(addr) = std::env::var_os(CHILD) {
+            let addr = addr.into_string().unwrap();
+            let mut store = SqsStoreConfig::new();
+            store.region = Some("eu-west-2".to_owned());
+            store.endpoint = Some(format!("http://{addr}"));
+            let url = format!("http://{addr}/000000000000/jobs");
+            store.profile = Some("named".to_owned());
+            read_attributes(&url, &store).expect("the profile's keys sign the call");
+            for (profile, names) in [
+                ("missing", "profile `missing` was not defined"),
+                ("keyless", "the AWS profile `keyless` holds no credentials"),
+            ] {
+                store.profile = Some(profile.to_owned());
+                let err = read_attributes(&url, &store).expect_err(profile);
+                assert!(err.contains(names), "{profile}: {err}");
+            }
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let config = config_file(dir.path(), PROFILES);
+        let (addr, seen) = crate::test_stub::aws_server(false);
+        spate_test_support::run_in_child(NAME, |child| {
+            crate::test_stub::aws_child(child, &config).env(CHILD, addr.to_string())
+        });
+        let seen = taken(&seen);
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        assert!(
+            seen[0].credential().starts_with("AKIDPROFILE/"),
+            "{}",
+            seen[0].head
+        );
+    }
+
+    /// Pins that the profile's `region` and `endpoint_url` apply when the
+    /// store and the environment name neither: the call reaches the
+    /// profile's endpoint, signed for its region.
+    #[test]
+    fn a_profile_names_the_region_and_endpoint() {
+        const NAME: &str = "client::tests::a_profile_names_the_region_and_endpoint";
+        const CHILD: &str = "SPATE_SQS_TEST_PROFILE_SETTINGS";
+        if std::env::var_os(CHILD).is_some() {
+            let mut store = SqsStoreConfig::new();
+            store.profile = Some("named".to_owned());
+            read_attributes("http://queue.test/000000000000/jobs", &store)
+                .expect("the profile's endpoint answers");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (addr, seen) = crate::test_stub::aws_server(false);
+        let config = config_file(
+            dir.path(),
+            &format!(
+                "{PROFILES}[profile named]\nregion = ap-southeast-2\nendpoint_url = http://{addr}\n"
+            ),
+        );
+        spate_test_support::run_in_child(NAME, |child| {
+            crate::test_stub::aws_child(child, &config).env(CHILD, "1")
+        });
+        let seen = taken(&seen);
+        assert_eq!(seen.len(), 1, "{seen:?}");
+        let credential = seen[0].credential();
+        assert!(credential.starts_with("AKIDPROFILE/"), "{credential}");
+        assert!(
+            credential.ends_with("/ap-southeast-2/sqs/aws4_request"),
+            "{credential}"
+        );
+    }
+
+    /// Pins that `role_arn` is assumed through STS with `external_id` and
+    /// `role_session_name`, from the environment's keys or, with `profile`,
+    /// the profile's alone, and that the queue is called as the role.
+    #[test]
+    fn a_role_is_assumed_with_its_parameters() {
+        const NAME: &str = "client::tests::a_role_is_assumed_with_its_parameters";
+        const CHILD: &str = "SPATE_SQS_TEST_ROLE";
+        if let Some(addr) = std::env::var_os(CHILD) {
+            let addr = addr.into_string().unwrap();
+            let mut store = SqsStoreConfig::new();
+            store.region = Some("eu-west-2".to_owned());
+            store.endpoint = Some(format!("http://{addr}"));
+            store.role_arn = Some("arn:aws:iam::111122223333:role/reader".to_owned());
+            store.external_id = Some("spate-prod".into());
+            store.role_session_name = Some("spate-feed".to_owned());
+            let url = format!("http://{addr}/000000000000/jobs");
+            read_attributes(&url, &store).expect("the role signs the call");
+            store.external_id = None;
+            store.role_session_name = None;
+            store.profile = Some("named".to_owned());
+            read_attributes(&url, &store).expect("the role signs the call");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let config = config_file(dir.path(), PROFILES);
+        let (addr, seen) = crate::test_stub::aws_server(false);
+        spate_test_support::run_in_child(NAME, |child| {
+            crate::test_stub::aws_child(child, &config)
+                .env("AWS_ENDPOINT_URL", format!("http://{addr}"))
+                .env(CHILD, addr.to_string())
+        });
+        let seen = taken(&seen);
+        let [env_sts, env_sqs, profile_sts, profile_sqs] = seen.as_slice() else {
+            panic!("expected two STS and two SQS requests, got {seen:?}");
+        };
+        for (sts, base) in [(env_sts, "AKIDENV/"), (profile_sts, "AKIDPROFILE/")] {
+            assert!(sts.is_assume_role(), "{sts:?}");
+            let credential = sts.credential();
+            assert!(credential.starts_with(base), "{credential}");
+            assert!(
+                credential.ends_with("/eu-west-2/sts/aws4_request"),
+                "{credential}"
+            );
+            assert!(
+                sts.body
+                    .contains("RoleArn=arn%3Aaws%3Aiam%3A%3A111122223333%3Arole%2Freader"),
+                "{}",
+                sts.body
+            );
+        }
+        assert!(
+            env_sts.body.contains("ExternalId=spate-prod"),
+            "{}",
+            env_sts.body
+        );
+        assert!(
+            env_sts.body.contains("RoleSessionName=spate-feed"),
+            "{}",
+            env_sts.body
+        );
+        assert!(
+            !profile_sts.body.contains("ExternalId"),
+            "{}",
+            profile_sts.body
+        );
+        assert!(
+            profile_sts
+                .body
+                .contains("RoleSessionName=assume-role-provider-"),
+            "{}",
+            profile_sts.body
+        );
+        for sqs in [env_sqs, profile_sqs] {
+            assert!(!sqs.is_assume_role(), "{sqs:?}");
+            assert!(
+                sqs.credential()
+                    .starts_with(&format!("{}/", crate::test_stub::ROLE_KEY)),
+                "{}",
+                sqs.head
+            );
+            assert!(
+                sqs.head.contains(crate::test_stub::ROLE_TOKEN),
+                "{}",
+                sqs.head
+            );
+        }
+    }
+
+    /// Pins that STS is called through the feed's HTTP client and trust
+    /// roots: with `tls.root_ca` beside an `http://` endpoint and no system
+    /// root, the role is assumed from an STS endpoint that CA signed.
+    #[test]
+    fn sts_trusts_the_stores_root_ca() {
+        const NAME: &str = "client::tests::sts_trusts_the_stores_root_ca";
+        const CHILD: &str = "SPATE_SQS_TEST_STS_ROOT_CA";
+        const CA: &str = "SPATE_SQS_TEST_STS_ROOT_CA_FILE";
+        if let Some(addr) = std::env::var_os(CHILD) {
+            let addr = addr.into_string().unwrap();
+            let mut store = SqsStoreConfig::new();
+            store.region = Some("eu-west-2".to_owned());
+            store.endpoint = Some(format!("http://{addr}"));
+            store.role_arn = Some("arn:aws:iam::111122223333:role/reader".to_owned());
+            store.tls.root_ca = Some(std::env::var_os(CA).unwrap().into());
+            store.validate().expect("tls.root_ca applies to STS");
+            let url = format!("http://{addr}/000000000000/jobs");
+            read_attributes(&url, &store).expect("STS answers over the store's roots");
+            // STS is called over TLS, so no trust root fails before a call.
+            store.tls.root_ca = None;
+            let err = read_attributes(&url, &store).expect_err("no trust root");
+            assert!(err.starts_with("stores.q.sqs.tls.root_ca: "), "{err}");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let config = config_file(dir.path(), PROFILES);
+        let ca = TestCa::new("spate test sts");
+        let root_ca = ca.write(dir.path());
+        let (sts, sts_seen) = crate::test_stub::aws_server_tls(ca.server_config(None));
+        let (sqs, sqs_seen) = crate::test_stub::aws_server(false);
+        spate_test_support::run_in_child(NAME, |child| {
+            crate::test_stub::aws_child(child, &config)
+                .env("AWS_ENDPOINT_URL_STS", format!("https://{sts}"))
+                .env(CA, &root_ca)
+                .env(CHILD, sqs.to_string())
+        });
+        assert!(
+            taken(&sts_seen)
+                .iter()
+                .all(crate::test_stub::Received::is_assume_role)
+        );
+        assert_eq!(taken(&sts_seen).len(), 1);
+        assert_eq!(taken(&sqs_seen).len(), 1);
     }
 }

@@ -1,11 +1,15 @@
 //! The `sqs` store: the connection an SQS feed reads, from a `stores:` entry
 //! that its section names with `store:`.
 
-use crate::config::{COMPONENT_TYPE, URL};
+use crate::config::{COMPONENT_TYPE, CREDENTIALS, URL};
 use serde::Deserialize;
-use spate_core::config::{ComponentConfig, ConfigError, SectionPath, redact};
+use spate_core::config::{ComponentConfig, ConfigError, SectionPath, UrlRule, redact};
 use spate_core::tls::{TlsSection, is_https};
 use std::fmt;
+
+/// The rule a store's `endpoint` meets. The SDK sends no query from it and
+/// logs the query it drops on every request.
+const ENDPOINT: UrlRule<'static> = URL.refuse_query(CREDENTIALS);
 
 /// An `sqs` store's settings: the region and endpoint every client of the
 /// store calls, and their trust roots. Credentials come from the AWS SDK's
@@ -85,8 +89,8 @@ impl SqsStoreConfig {
     /// # Errors
     ///
     /// [`ConfigError::Component`] naming the refused key, for an `endpoint`
-    /// that is not an `http` or `https` URL or carries userinfo, and for a
-    /// `tls.root_ca` with an `endpoint` that is not `https://`.
+    /// that is not an `http` or `https` URL or carries userinfo or a query,
+    /// and for a `tls.root_ca` with an `endpoint` that is not `https://`.
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.check(&SectionPath::unplaced(COMPONENT_TYPE))
     }
@@ -94,7 +98,8 @@ impl SqsStoreConfig {
     /// The rules of [`validate`](Self::validate), with errors under `at`.
     pub(crate) fn check(&self, at: &SectionPath) -> Result<(), ConfigError> {
         if let Some(endpoint) = &self.endpoint {
-            URL.check(endpoint)
+            ENDPOINT
+                .check(endpoint)
                 .map_err(|e| at.invalid("endpoint", e.to_string()))?;
         }
         if self.tls.root_ca.is_some() && !self.uses_https() {
@@ -193,6 +198,11 @@ mod tests {
                 "carries userinfo; credentials come from the AWS SDK's default provider chain",
             ),
             (
+                "endpoint: \"http://localhost:9324/?token=hunter2\"",
+                "endpoint",
+                "carries a query; credentials come from the AWS SDK's default provider chain",
+            ),
+            (
                 "endpoint: \"http://127.0.0.1:9324\", tls: { root_ca: /etc/ca.pem }",
                 "tls.root_ca",
                 "is set, but `endpoint` is not https://",
@@ -237,11 +247,12 @@ mod tests {
         }
     }
 
-    /// Pins that `Debug` prints the endpoint without its query.
+    /// Pins that `Debug` prints the endpoint of a store that has not been
+    /// validated without its query.
     #[test]
     fn debug_redacts_the_endpoint() {
-        let store =
-            placed("    sqs: { endpoint: \"http://127.0.0.1:9324/?token=hunter2\" }\n").unwrap();
+        let mut store = SqsStoreConfig::new();
+        store.endpoint = Some("http://127.0.0.1:9324/?token=hunter2".to_owned());
         let debug = format!("{store:?}");
         assert!(!debug.contains("hunter2"), "{debug}");
         assert!(

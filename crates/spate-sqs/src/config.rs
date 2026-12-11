@@ -36,12 +36,13 @@ fn default_visibility() -> Duration {
     Duration::from_secs(60)
 }
 
+/// Where the feed's credentials come from, which a refused URL names.
+pub(crate) const CREDENTIALS: &str = "credentials come from the AWS SDK's default provider chain";
+
 /// The rule `queue_url` and a store's `endpoint` meet. The SDK signs each
 /// request with credentials from its provider chain, so a URL's userinfo is
 /// never sent.
-pub(crate) const URL: UrlRule<'static> =
-    UrlRule::new("credentials come from the AWS SDK's default provider chain")
-        .schemes(&["http", "https"]);
+pub(crate) const URL: UrlRule<'static> = UrlRule::new(CREDENTIALS).schemes(&["http", "https"]);
 
 /// `queue_url` parsed as a URL.
 ///

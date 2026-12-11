@@ -85,11 +85,7 @@ fn run_once(yaml: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     // ANCHOR: source
     let pipeline = Pipeline::from_config(PipelineConfig::from_str(yaml)?)?;
     // ANCHOR: framer
-    let deser_section = pipeline
-        .config()
-        .deserializer
-        .as_ref()
-        .ok_or("this pipeline requires a `deserializer` section")?;
+    let deser_section = pipeline.config().deserializer_config()?;
     let json = JsonFormat::from_component_config(deser_section)?;
     let framer = {
         let json = json.clone();

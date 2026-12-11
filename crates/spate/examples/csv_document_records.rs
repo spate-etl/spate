@@ -59,11 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pipeline = Pipeline::from_config(PipelineConfig::from_str(CONFIG)?)?;
 
     // ANCHOR: deserializer
-    let section = pipeline
-        .config()
-        .deserializer
-        .as_ref()
-        .ok_or("no deserializer")?;
+    let section = pipeline.config().deserializer_config()?;
     let csv = CsvFormat::from_component_config(section)?.with_framing(CsvFraming::Document);
     // ANCHOR_END: deserializer
 

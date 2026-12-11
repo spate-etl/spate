@@ -411,11 +411,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let exposition = pipeline.metrics().clone();
 
     // A bad section stops here, before the pipeline is assembled.
-    let section = pipeline
-        .config()
-        .deserializer
-        .as_ref()
-        .ok_or("this pipeline requires a `deserializer` section")?;
+    let section = pipeline.config().deserializer_config()?;
     let on_error = KvPaymentsConfig::from_component_config(section)?
         .on_error
         .into();

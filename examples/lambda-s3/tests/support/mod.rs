@@ -80,13 +80,7 @@ pub(crate) fn assemble(
 ) -> impl FnOnce() -> Result<(Pipeline, S3Source), BoxError> + Send + 'static {
     move || {
         let pipeline = Pipeline::from_config(PipelineConfig::from_str(&yaml)?)?;
-        let json = JsonFormat::from_component_config(
-            pipeline
-                .config()
-                .deserializer
-                .as_ref()
-                .ok_or("deserializer")?,
-        )?;
+        let json = JsonFormat::from_component_config(pipeline.config().deserializer_config()?)?;
         let framer = {
             let json = json.clone();
             move || -> Box<dyn RecordFramer> { Box::new(json.framer(MAX_RECORD_BYTES)) }

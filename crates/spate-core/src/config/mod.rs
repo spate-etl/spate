@@ -1112,6 +1112,32 @@ impl PipelineConfig {
         self.sink_section(name).map(SinkSection::backend)
     }
 
+    /// The `deserializer:` section, for a pipeline that needs one to build
+    /// its format.
+    ///
+    /// ```
+    /// use spate_core::config::PipelineConfig;
+    ///
+    /// let cfg = PipelineConfig::from_str(
+    ///     "pipeline: { name: demo }\n\
+    ///      source: { memory: {} }\n\
+    ///      deserializer: { json: {} }\n\
+    ///      sink: { memory: {} }\n",
+    /// )?;
+    /// assert_eq!(cfg.deserializer_config()?.component_type(), "json");
+    /// # Ok::<(), spate_core::config::ConfigError>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::Validation`] if the config has no `deserializer:`
+    /// section.
+    pub fn deserializer_config(&self) -> Result<&ComponentConfig, ConfigError> {
+        self.deserializer
+            .as_ref()
+            .ok_or_else(|| ConfigError::Validation("no deserializer configured".into()))
+    }
+
     /// The section for the sink named `name`, framework keys included.
     pub(crate) fn sink_section(&self, name: &str) -> Result<&SinkSection, ConfigError> {
         if let Some(sinks) = &self.sinks {
@@ -1860,6 +1886,34 @@ metrics: { exporter: prometheus }
             "memory"
         );
         assert!(cfg.sink_config("other").is_err());
+    }
+
+    /// `deserializer_config` hands back the section the config holds.
+    #[test]
+    fn deserializer_config_returns_the_declared_section() {
+        let cfg = PipelineConfig::from_str(
+            "pipeline: { name: demo }\n\
+             source: { memory: {} }\n\
+             deserializer: { json: {} }\n\
+             sink: { memory: {} }\n",
+        )
+        .unwrap();
+        let section = cfg.deserializer_config().unwrap();
+        assert!(std::ptr::eq(section, cfg.deserializer.as_ref().unwrap()));
+        assert_eq!(section.path(), SectionPath::deserializer("json"));
+    }
+
+    /// With no `deserializer:` section it refuses as `sink_config` does for a
+    /// missing sink.
+    #[test]
+    fn deserializer_config_refuses_a_missing_section() {
+        let cfg = PipelineConfig::from_str(MINIMAL).unwrap();
+        let err = cfg.deserializer_config().unwrap_err();
+        assert!(matches!(err, ConfigError::Validation(_)), "{err:?}");
+        assert_eq!(
+            err.to_string(),
+            "invalid configuration: no deserializer configured"
+        );
     }
 
     #[test]

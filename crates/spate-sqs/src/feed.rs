@@ -508,7 +508,9 @@ impl SqsFeed {
     ///
     /// [`ConnectErrorKind::Config`](spate_core::error::ConnectErrorKind::Config) for a config
     /// [`SqsFeedConfig::validate`] refuses, a `queue_url` ending in `.fifo`
-    /// among them, for a store [`SqsStoreConfig::validate`] refuses, for no
+    /// among them, for a store [`SqsStoreConfig::validate`] refuses, for an
+    /// endpoint the AWS environment or shared config file sets in place of
+    /// the store's that the store `endpoint`'s rule refuses, for no
     /// region in the store, the queue URL's host or the AWS region chain,
     /// for a `tls.root_ca` that cannot be used, and for an `https://`
     /// endpoint when neither the system trust store nor `tls.root_ca` holds a

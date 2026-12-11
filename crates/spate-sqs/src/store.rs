@@ -1,15 +1,11 @@
 //! The `sqs` store: the connection an SQS feed reads, from a `stores:` entry
 //! that its section names with `store:`.
 
-use crate::config::{COMPONENT_TYPE, CREDENTIALS, URL};
+use crate::config::{COMPONENT_TYPE, ENDPOINT};
 use serde::Deserialize;
-use spate_core::config::{ComponentConfig, ConfigError, SectionPath, UrlRule, redact};
+use spate_core::config::{ComponentConfig, ConfigError, SectionPath, redact};
 use spate_core::tls::{TlsSection, is_https};
 use std::fmt;
-
-/// The rule a store's `endpoint` meets. The SDK sends no query from it and
-/// logs the query it drops on every request.
-const ENDPOINT: UrlRule<'static> = URL.refuse_query(CREDENTIALS);
 
 /// An `sqs` store's settings: the region and endpoint every client of the
 /// store calls, and their trust roots. Credentials come from the AWS SDK's

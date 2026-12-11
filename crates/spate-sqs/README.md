@@ -54,7 +54,9 @@ feed:
   host for the region. Otherwise it comes from `AWS_REGION`, the shared config
   file or instance metadata, and connecting fails when none of them names one.
 - The store's `endpoint` replaces the region's endpoint, for a local emulator or a VPC
-  endpoint. It takes an `http` or `https` URL with no user, password or query.
+  endpoint. It takes an `http` or `https` URL with no user, password or query. Unset, an
+  endpoint from `AWS_ENDPOINT_URL_SQS`, `AWS_ENDPOINT_URL` or the shared config file meets
+  the same rule when the feed connects.
 - The store's `tls.root_ca` names a PEM bundle trusted in addition to the
   system trust store. It is refused when `endpoint` is set and not `https://`. With an
   `https://` endpoint, connecting fails when neither the system trust store nor

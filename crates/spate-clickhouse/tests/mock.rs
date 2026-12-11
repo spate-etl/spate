@@ -799,35 +799,18 @@ async fn probe_fn_covers_every_replica_with_its_own_clients() {
     assert!(sink.probe_fn()().await.is_err());
 }
 
-/// A credential in a replica URL's query never reaches `Debug`, the replica
-/// metric labels or schema errors. Regression for #754.
-#[tokio::test]
-async fn replica_url_credentials_never_reach_debug_labels_or_errors() {
-    use spate_core::sink::SinkBundle;
-
-    let with_query = |url: &str| format!("{url}/?password=hunter2");
-    let redacted = |url: &str| format!("{url}/?<redacted>");
-
-    let mock = Mock::new();
-    answer_build(&mock, matching_columns());
-    let sink = sink_for(&with_query(mock.url())).await;
-    let printed = format!("{sink:?}");
-    assert!(!printed.contains("hunter2"), "{printed}");
-    assert!(printed.contains(&redacted(mock.url())), "{printed}");
-    let parts = sink.into_parts();
-    assert_eq!(parts.replica_labels, vec![vec![redacted(mock.url())]]);
-
-    let missing = Mock::new();
-    missing.add(handlers::provide(Vec::<ColumnRow>::new()));
-    let err = failed_sink(&with_query(missing.url())).await.to_string();
-    assert!(!err.contains("hunter2"), "{err}");
-    assert!(err.contains(&redacted(missing.url())), "{err}");
-
-    let down = Mock::new();
-    down.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
-    let err = failed_sink(&with_query(down.url())).await.to_string();
-    assert!(!err.contains("hunter2"), "{err}");
-    assert!(err.contains(&redacted(down.url())), "{err}");
+/// A replica URL carrying a credential in its query builds no sink, so the
+/// credential never reaches `Debug`, the replica metric labels or schema
+/// errors, and the refusal does not echo it. Regression for #754.
+#[test]
+fn a_replica_url_query_builds_no_sink() {
+    let cfg: ClickHouseSinkConfig = serde_yaml::from_str("table: orders\n").expect("config yaml");
+    let err = ClickHouseSinkBuilder::new(cfg, store(&[&["http://a:8123/?password=hunter2"]]))
+        .expect_err("a replica URL with a query is refused");
+    for text in [err.to_string(), format!("{err:?}")] {
+        assert!(!text.contains("hunter2"), "{text}");
+        assert!(text.contains("carries a query"), "{text}");
+    }
 }
 
 #[tokio::test]
@@ -1279,52 +1262,23 @@ async fn distributed_check_compares_long_values_whole() {
     }
 }
 
-/// A credential in the `distributed_check` endpoint URL never reaches the
-/// check's mismatch or fetch errors. Regression for #754.
-#[tokio::test]
-async fn distributed_check_errors_never_print_endpoint_credentials() {
-    let check = |url: &str| {
-        format!(
-            "distributed_check: {{ cluster: prod, table: orders_dist, sharding_key: id, \
-             endpoint: \"{url}/?password=hunter2\" }}"
-        )
-    };
-
-    let mock = Mock::new();
-    let builder = checked_builder(&mock, &[1], &check(mock.url()));
-    mock.add(handlers::provide::<ClusterRow>(Vec::new()));
-    let err = connect(builder).await.unwrap_err().to_string();
-    assert!(!err.contains("hunter2"), "{err}");
-    assert!(
-        err.contains(&format!("{}/?<redacted>", mock.url())),
-        "{err}"
-    );
-
-    let failing = Mock::new();
-    let builder = checked_builder(&failing, &[1], &check(failing.url()));
-    failing.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
-    let err = connect(builder).await.unwrap_err().to_string();
-    assert!(!err.contains("hunter2"), "{err}");
-    assert!(
-        err.contains(&format!("{}/?<redacted>", failing.url())),
-        "{err}"
-    );
-
-    let hidden = Mock::new();
-    let builder = checked_builder(&hidden, &[1], &check(hidden.url()));
-    hidden.add(handlers::provide::<ClusterRow>(vec![cluster_row(
-        1, 1, "ch-0",
-    )]));
-    hidden.add(handlers::provide::<EngineRow>(vec![engine_row(
-        "Distributed",
-        "",
-    )]));
-    let err = connect(builder).await.unwrap_err().to_string();
-    assert!(!err.contains("hunter2"), "{err}");
-    assert!(
-        err.contains(&format!("{}/?<redacted>", hidden.url())),
-        "{err}"
-    );
+/// A `distributed_check` endpoint URL carrying a credential in its query
+/// builds no sink, so the credential never reaches the check's mismatch or
+/// fetch errors, and the refusal does not echo it. Regression for #754.
+#[test]
+fn a_check_endpoint_query_builds_no_sink() {
+    let cfg: ClickHouseSinkConfig = serde_yaml::from_str(
+        "table: orders\ndistributed_check: { cluster: prod, table: orders_dist, \
+         sharding_key: id, endpoint: \"http://a:8123/?password=hunter2\" }\n",
+    )
+    .expect("config yaml");
+    let err = ClickHouseSinkBuilder::new(cfg, store(&[&["http://a:8123"]]))
+        .expect_err("a check endpoint with a query is refused");
+    for text in [err.to_string(), format!("{err:?}")] {
+        assert!(!text.contains("hunter2"), "{text}");
+        assert!(text.contains("distributed_check.endpoint"), "{text}");
+        assert!(text.contains("carries a query"), "{text}");
+    }
 }
 
 #[tokio::test]

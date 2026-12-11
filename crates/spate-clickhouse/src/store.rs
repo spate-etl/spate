@@ -98,7 +98,7 @@ impl ClickHouseStoreConfig {
     ///
     /// - an empty `shards`, or a shard with no replicas;
     /// - a replica URL that is not `http://` or `https://`, or that carries
-    ///   credentials;
+    ///   credentials or a query;
     /// - a shard `weight` of 0;
     /// - `tls.root_ca` set while no replica is `https://`.
     pub fn validate(&self) -> Result<(), ConfigError> {

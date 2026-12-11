@@ -116,7 +116,7 @@ impl SchemaRegistryStoreConfig {
     /// [`ConfigError::Component`] naming the refused key, for:
     ///
     /// - a `url` that is not `http://` or `https://`, or that carries
-    ///   credentials;
+    ///   credentials or a query;
     /// - a `password` without a `username`;
     /// - `tls.root_ca` set while `url` is not `https://`.
     pub fn validate(&self) -> Result<(), ConfigError> {
@@ -184,6 +184,12 @@ mod tests {
                 "url: \"https://u:hunter2@sr\"",
                 "url",
                 "carries userinfo; set them in the store's `username` and `password`",
+            ),
+            (
+                "url: \"https://sr/?password=hunter2\"",
+                "url",
+                "carries a query; the registry client sends none; set the login in the store's \
+                 `username` and `password`",
             ),
             (
                 "url: \"https://sr\", password: hunter2",

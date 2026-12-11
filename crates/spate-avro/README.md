@@ -49,9 +49,9 @@ and when `single_object` sets `reader_schema`. It also fails on a
 `negative_cache_ttl` under `100ms`, and on a `schema` or `reader_schema` that
 sets both `inline` and `path`, or neither. `AvroFormatConfig::validate` runs
 these checks without reading a file or the network. The store fails on a `url`
-that is not `http://` or `https://` or that carries credentials, a `password`
-with no `username`, and a `tls.root_ca` beside a URL that is not `https://`,
-which `SchemaRegistryStoreConfig::validate` checks the same way.
+that is not `http://` or `https://` or that carries credentials or a query, a
+`password` with no `username`, and a `tls.root_ca` beside a URL that is not
+`https://`, which `SchemaRegistryStoreConfig::validate` checks the same way.
 
 Building the format runs both checks first, then reads the schema files and
 builds the registry client. On Linux and other Unix systems other than macOS it

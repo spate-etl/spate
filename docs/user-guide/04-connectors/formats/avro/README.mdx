@@ -100,7 +100,7 @@ fields are rejected with the offending key.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `url` | string | `required` | Base URL of a Confluent-compatible schema registry. Credentials in the URL are rejected at startup. |
+| `url` | string | `required` | Base URL of a Confluent-compatible schema registry. Credentials or a query in the URL are rejected at startup. |
 | `username` | string | `none` | Basic-auth user (interpolate secrets via `${VAR}`). |
 | `password` | string | `none` | Basic-auth password (interpolate secrets via `${VAR}`). Requires `username`. The password and any userinfo in `url` render `<redacted>` in `Debug` output. |
 | `tls.root_ca` | path | `none` | PEM bundle of root CAs trusted in addition to the system trust store. Requires an `https://` URL. See [Security](#security-tls-and-registry-credentials). |
@@ -111,6 +111,13 @@ loading, TLS client construction or prewarm. Credentials belong in the store's
 `username` and `password`, including when no separate credentials are
 supplied. A `password` without a `username` fails at the same point. A username
 without a password is accepted.
+
+A `url` with a query, even a bare `?`, also fails there, because the registry
+client sends no query from it:
+
+```text
+stores.registry.schema_registry.url: carries a query; the registry client sends none; set the login in the store's `username` and `password`
+```
 
 A store's errors name its keys, such as
 `stores.registry.schema_registry.url`. A store built in code names them under

@@ -354,9 +354,7 @@ A passthrough map whose keys can name a credential holds `spate_core::config::Se
 
 **Why:** the key name then tells a user where to look up what goes in the map.
 
-**Follow:** `KafkaStoreConfig` in [`crates/spate-kafka/src/store.rs`](repo:crates/spate-kafka/src/store.rs), and [`crates/spate-sqs/src/store.rs`](repo:crates/spate-sqs/src/store.rs) for typed `region` and `endpoint`.
-
-**Departs:** `S3StoreConfig::object_store`, which holds `String` values ([#2682](https://github.com/spate-etl/spate/issues/2682)).
+**Follow:** `KafkaStoreConfig` in [`crates/spate-kafka/src/store.rs`](repo:crates/spate-kafka/src/store.rs) and `S3StoreConfig` in [`crates/spate-object-store/src/s3/config.rs`](repo:crates/spate-object-store/src/s3/config.rs), and [`crates/spate-sqs/src/store.rs`](repo:crates/spate-sqs/src/store.rs) for typed `region` and `endpoint`.
 
 **Checked by:** review.
 

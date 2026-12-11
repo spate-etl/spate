@@ -1695,7 +1695,6 @@ mod tests {
         }
     }
 
-    /// A role with no error hook of its own, such as the admin client, logs
     /// An epoch set on an element reads back, and a partition the list does
     /// not hold takes none and reads -1.
     #[test]
@@ -1846,7 +1845,8 @@ mod tests {
 
     /// A producer property in the store, read by the source's consumer, is
     /// ignored by librdkafka with a warning that names it, logged at `warn`
-    /// under the `librdkafka` target when the consumer is first polled.
+    /// under the `librdkafka` target when a poll serves it. A broker's line
+    /// can be queued ahead of it.
     #[test]
     fn a_producer_property_in_the_store_is_warned_by_the_consumer() {
         let mut store = KafkaStoreConfig::new(crate::testutil::refused_broker());
@@ -1857,21 +1857,17 @@ mod tests {
                 &SectionPath::unplaced(crate::client::COMPONENT_TYPE),
             )
             .expect("resolves");
-        let lines = spate_test::capture_logs(tracing::Level::WARN, || {
-            let consumer: BaseConsumer<crate::context::SourceContext> = source
-                .base(&store, false)
-                .create(&Consumer(&source, None), SourceHooks::default())
-                .expect("consumer");
-            drop(consumer.poll(Duration::ZERO));
-        });
-        assert!(
-            lines.iter().any(|line| line.contains("WARN")
-                && line.contains("librdkafka")
-                && line.contains("queue.buffering.max.messages")),
-            "{lines:#?}"
-        );
+        let consumer: BaseConsumer<crate::context::SourceContext> = source
+            .base(&store, false)
+            .create(&Consumer(&source, None), SourceHooks::default())
+            .expect("consumer");
+        let line = crate::testutil::stop_at(&consumer, "queue.buffering.max.messages");
+        // The level and target the formatter writes; a bare `WARN` would
+        // also match the line's `fac="CONFWARN"`.
+        assert!(line.contains("WARN librdkafka:"), "{line}");
     }
 
+    /// A role with no error hook of its own, such as the admin client, logs
     /// each error event as a warning under the `librdkafka` target.
     #[test]
     fn the_default_error_hook_logs_a_warning() {

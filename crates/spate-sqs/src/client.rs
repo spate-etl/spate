@@ -1,8 +1,8 @@
 //! The SDK client the feed talks through: its trust store, proxy, region,
 //! credentials, timeouts and retries.
 
-use crate::config::COMPONENT;
 use crate::config::SqsFeedConfig;
+use crate::config::{COMPONENT, ENDPOINT};
 use crate::credentials::{SharedLoad, assume_role, profile_credentials};
 use crate::queue::SdkQueue;
 use crate::store::SqsStoreConfig;
@@ -119,7 +119,7 @@ async fn sdk_queue_with(
     if let Some(endpoint) = &store.endpoint {
         builder = builder.endpoint_url(endpoint);
     }
-    let endpoint = endpoint_called(store, &sdk);
+    let endpoint = endpoint_called(store, &sdk, at)?;
     let sts_https = || {
         configured_endpoint(&sdk, "STS")
             .as_deref()
@@ -219,11 +219,29 @@ fn root_ca_error(at: &SectionPath, e: &TrustError) -> ConnectError {
 
 /// The endpoint the client calls in place of the region's: the store's
 /// `endpoint`, then the one `sdk` names for SQS.
-fn endpoint_called(store: &SqsStoreConfig, sdk: &aws_config::SdkConfig) -> Option<String> {
-    store
-        .endpoint
-        .clone()
-        .or_else(|| configured_endpoint(sdk, "SQS"))
+///
+/// # Errors
+///
+/// A config error at the store `at` when the endpoint `sdk` names fails
+/// [`ENDPOINT`], the rule the store's own `endpoint` met at load.
+fn endpoint_called(
+    store: &SqsStoreConfig,
+    sdk: &aws_config::SdkConfig,
+    at: &SectionPath,
+) -> Result<Option<String>, ConnectError> {
+    if let Some(endpoint) = &store.endpoint {
+        return Ok(Some(endpoint.clone()));
+    }
+    let endpoint = configured_endpoint(sdk, "SQS");
+    if let Some(endpoint) = &endpoint {
+        ENDPOINT.check(endpoint).map_err(|e| {
+            at.error(format!(
+                "the endpoint AWS_ENDPOINT_URL_SQS, AWS_ENDPOINT_URL or the shared config \
+                 file's `endpoint_url` sets {e}"
+            ))
+        })?;
+    }
+    Ok(endpoint)
 }
 
 /// The endpoint `sdk` names for the service `service_id`, read as that
@@ -464,7 +482,7 @@ mod tests {
             store.endpoint = own.map(str::to_owned);
             let mut builder = aws_config::SdkConfig::builder().service_config(SqsEndpoint(sqs));
             builder.set_endpoint_url(shared.map(str::to_owned));
-            endpoint_called(&store, &builder.build())
+            endpoint_called(&store, &builder.build(), &store_at()).expect("every endpoint is a URL")
         };
         assert_eq!(called(None, None, None), None);
         assert_eq!(
@@ -483,6 +501,117 @@ mod tests {
             )
             .as_deref(),
             Some("https://own")
+        );
+    }
+
+    /// The refusal of an endpoint the SDK configuration sets, as its context
+    /// and its full text.
+    fn sdk_endpoint_refusal(sqs: Option<&'static str>, shared: Option<&str>) -> (String, String) {
+        let mut builder = aws_config::SdkConfig::builder().service_config(SqsEndpoint(sqs));
+        builder.set_endpoint_url(shared.map(str::to_owned));
+        let err = endpoint_called(&SqsStoreConfig::new(), &builder.build(), &store_at())
+            .expect_err("expected the endpoint refused");
+        let Some(ConfigError::Component { context, message }) = err.config_error() else {
+            panic!("expected a config error, got {err}");
+        };
+        (context.clone(), message.clone())
+    }
+
+    /// An endpoint the environment or the shared config file sets meets the
+    /// rule the store's `endpoint` meets, at the store and without its value.
+    /// The store's own `endpoint` replaces it, so a bad one is not checked.
+    #[test]
+    fn an_endpoint_the_sdk_config_sets_meets_the_endpoint_rule() {
+        const SET_BY: &str = "the endpoint AWS_ENDPOINT_URL_SQS, AWS_ENDPOINT_URL or the shared \
+                              config file's `endpoint_url` sets";
+        assert_eq!(
+            sdk_endpoint_refusal(Some("http://elasticmq:9324/?token=hunter2"), None),
+            (
+                "stores.q.sqs".to_owned(),
+                format!(
+                    "{SET_BY} carries a query; credentials come from the store's identity keys or the \
+                     AWS SDK's default provider chain"
+                )
+            )
+        );
+        assert_eq!(
+            sdk_endpoint_refusal(None, Some("http://u:hunter2@elasticmq:9324")),
+            (
+                "stores.q.sqs".to_owned(),
+                format!(
+                    "{SET_BY} carries userinfo; credentials come from the store's identity keys or the \
+                     AWS SDK's default provider chain"
+                )
+            )
+        );
+        assert_eq!(
+            sdk_endpoint_refusal(Some(""), None),
+            (
+                "stores.q.sqs".to_owned(),
+                format!("{SET_BY} is not a URL: relative URL without a base")
+            )
+        );
+        let mut store = SqsStoreConfig::new();
+        store.endpoint = Some("http://own:9324".to_owned());
+        let sdk = aws_config::SdkConfig::builder()
+            .service_config(SqsEndpoint(Some("http://elasticmq:9324/?token=hunter2")))
+            .build();
+        assert_eq!(
+            endpoint_called(&store, &sdk, &store_at())
+                .expect("the store's endpoint replaces the SDK's")
+                .as_deref(),
+            Some("http://own:9324")
+        );
+    }
+
+    /// Connecting reads the endpoint from the real environment and refuses
+    /// one carrying a query. Runs in a child process, which sets the
+    /// environment, with empty shared config files so no profile applies.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn connecting_refuses_an_endpoint_the_environment_sets() {
+        const NAME: &str = "client::tests::connecting_refuses_an_endpoint_the_environment_sets";
+        const ENDPOINT_ENV: &str = "http://127.0.0.1:1/?token=hunter2";
+        if std::env::var("AWS_ENDPOINT_URL_SQS").as_deref() != Ok(ENDPOINT_ENV) {
+            let empty = tempfile::NamedTempFile::new().unwrap();
+            tokio::task::block_in_place(|| {
+                spate_test_support::run_in_child(NAME, |child| {
+                    child
+                        .env_remove("AWS_ENDPOINT_URL")
+                        .env_remove("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS")
+                        .env_remove("AWS_PROFILE")
+                        .env("AWS_ENDPOINT_URL_SQS", ENDPOINT_ENV)
+                        .env("AWS_CONFIG_FILE", empty.path())
+                        .env("AWS_SHARED_CREDENTIALS_FILE", empty.path())
+                });
+            });
+            return;
+        }
+        let config = SqsFeedConfig::new("https://sqs.eu-west-2.amazonaws.com/000000000000/jobs");
+        let mut store = SqsStoreConfig::new();
+        store.region = Some("eu-west-2".to_owned());
+        let step = std::sync::Mutex::new("starting");
+        let credentials = aws_sdk_sqs::config::Credentials::new("x", "x", None, None, "test");
+        let Err(err) = sdk_queue_with(
+            &config,
+            &store,
+            &store_at(),
+            Some(SharedCredentialsProvider::new(credentials)),
+            &step,
+            || SystemRoots::from_certs(Vec::new()),
+        )
+        .await
+        else {
+            panic!("expected the endpoint refused");
+        };
+        let Some(ConfigError::Component { context, message }) = err.config_error() else {
+            panic!("expected a config error, got {err}");
+        };
+        assert_eq!(context, "stores.q.sqs");
+        assert_eq!(
+            message,
+            "the endpoint AWS_ENDPOINT_URL_SQS, AWS_ENDPOINT_URL or the shared config file's \
+             `endpoint_url` sets carries a query; credentials come from the store's identity \
+             keys or the AWS SDK's default provider chain"
         );
     }
 

@@ -59,7 +59,9 @@ feed:
   file's profile (`profile` when set) or instance metadata, and connecting
   fails when none of them names one.
 - The store's `endpoint` replaces the region's endpoint, for a local emulator or a VPC
-  endpoint. It takes an `http` or `https` URL with no user, password or query.
+  endpoint. It takes an `http` or `https` URL with no user, password or query. Unset, an
+  endpoint from `AWS_ENDPOINT_URL_SQS`, `AWS_ENDPOINT_URL` or the shared config file meets
+  the same rule when the feed connects.
 - The store's `profile` is the only source of its credentials. With
   `role_arn`, the store assumes that role through STS from the profile's
   credentials, or from the default provider chain's when `profile` is unset.

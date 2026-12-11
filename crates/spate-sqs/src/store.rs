@@ -2,15 +2,11 @@
 //! that its section names with `store:`.
 
 use crate::arn::Arn;
-use crate::config::{COMPONENT_TYPE, CREDENTIALS, URL};
+use crate::config::{COMPONENT_TYPE, ENDPOINT};
 use serde::Deserialize;
-use spate_core::config::{ComponentConfig, ConfigError, Secret, SectionPath, UrlRule, redact};
+use spate_core::config::{ComponentConfig, ConfigError, Secret, SectionPath, redact};
 use spate_core::tls::{TlsSection, is_https};
 use std::fmt;
-
-/// The rule a store's `endpoint` meets. The SDK sends no query from it and
-/// logs the query it drops on every request.
-const ENDPOINT: UrlRule<'static> = URL.refuse_query(CREDENTIALS);
 
 /// An `sqs` store's settings: the region and endpoint every client of the
 /// store calls, the AWS identity it calls as, and the trust roots. With no

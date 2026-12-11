@@ -135,12 +135,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The same section, read again for the one number the assertions need. A
     // constant here would be free to drift from the YAML above.
     let budget = DatagenSourceConfig::from_component_config(&pipeline.config().source)?.count;
-    let deser_section = pipeline
-        .config()
-        .deserializer
-        .as_ref()
-        .ok_or("this pipeline requires a `deserializer` section")?
-        .clone();
+    let deser_section = pipeline.config().deserializer_config()?.clone();
 
     // Three capturing sinks, one per event kind, each `SHARDS` wide.
     let (orders_sink, orders) = capture_sink(SHARDS, 1);

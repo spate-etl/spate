@@ -119,11 +119,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // runtime; a cache miss never blocks a pipeline thread. The batch
     // retries once the schema lands.
     // ANCHOR: deserializer
-    let deser_section = pipeline
-        .config()
-        .deserializer
-        .as_ref()
-        .ok_or("this pipeline requires a `deserializer` section")?;
+    let deser_section = pipeline.config().deserializer_config()?;
     let deserializer = AvroFormat::from_component_config(deser_section, &pipeline.io_handle())?
         .serde_deserializer::<OrderPlaced>();
     // ANCHOR_END: deserializer

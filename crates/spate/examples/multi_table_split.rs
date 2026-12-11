@@ -132,11 +132,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let source = KafkaSource::from_component_config(&pipeline.config().source)?;
 
     // ── Deserializer: Avro, typed ───────────────────────────────────────
-    let deser_section = pipeline
-        .config()
-        .deserializer
-        .as_ref()
-        .ok_or("this pipeline requires a `deserializer` section")?;
+    let deser_section = pipeline.config().deserializer_config()?;
     let deserializer = AvroFormat::from_component_config(deser_section, &pipeline.io_handle())?
         .serde_deserializer::<StorefrontEvent>();
 

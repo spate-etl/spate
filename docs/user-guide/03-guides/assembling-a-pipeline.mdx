@@ -114,7 +114,9 @@ factories as opaque `ComponentConfig`s:
 ```
 
 A sink section resolves the same way, through `config().sink_config(name)`,
-and the single `sink:` form is addressed as `"default"`.
+and the single `sink:` form is addressed as `"default"`. The `deserializer:`
+section resolves through `config().deserializer_config()`, which returns
+`ConfigError::Validation` when the config has no `deserializer:` section.
 
 Some connectors need async edge work before the pipeline runs. The builder's
 I/O runtime is already alive, so:

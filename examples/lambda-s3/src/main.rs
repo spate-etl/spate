@@ -42,13 +42,7 @@ struct PageViewRow {
 /// The pipeline and source for one batch.
 fn assemble() -> Result<(Pipeline, S3Source), BoxError> {
     let pipeline = Pipeline::from_config(PipelineConfig::from_str(CONFIG)?)?;
-    let json = JsonFormat::from_component_config(
-        pipeline
-            .config()
-            .deserializer
-            .as_ref()
-            .ok_or("the pipeline file needs a `deserializer` section")?,
-    )?;
+    let json = JsonFormat::from_component_config(pipeline.config().deserializer_config()?)?;
     let framer = {
         let json = json.clone();
         move || -> Box<dyn RecordFramer> { Box::new(json.framer(MAX_RECORD_BYTES)) }

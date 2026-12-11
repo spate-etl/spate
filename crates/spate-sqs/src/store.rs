@@ -125,7 +125,8 @@ impl SqsStoreConfig {
     /// - an empty `profile`;
     /// - a `role_arn` that is not an IAM role ARN;
     /// - an `external_id` or `role_session_name` without `role_arn`;
-    /// - a `role_session_name` that is empty or holds a character STS refuses;
+    /// - a `role_session_name` or `external_id` whose length or characters STS
+    ///   refuses;
     /// - a `tls.root_ca` when no call goes over TLS: the `endpoint` is not
     ///   `https://` and no `role_arn` is set.
     pub fn validate(&self) -> Result<(), ConfigError> {
@@ -162,15 +163,27 @@ impl SqsStoreConfig {
                 }
             }
         }
-        if self
-            .role_session_name
-            .as_deref()
-            .is_some_and(|name| !is_session_name(name))
-        {
-            return Err(at.invalid(
+        // STS refuses these with a 400, which a credentials load retries.
+        for (key, value, max, others) in [
+            (
                 "role_session_name",
-                "must be one or more letters, digits or characters of _+=,.@-",
-            ));
+                self.role_session_name.as_deref(),
+                64,
+                "_+=,.@-",
+            ),
+            (
+                "external_id",
+                self.external_id.as_ref().map(Secret::expose),
+                1224,
+                "_+=,.@:/-",
+            ),
+        ] {
+            if value.is_some_and(|value| !sts_takes(value, max, others)) {
+                return Err(at.invalid(
+                    key,
+                    format!("must be 2 to {max} letters, digits or characters of {others}"),
+                ));
+            }
         }
         if self.tls.root_ca.is_some() && !self.uses_https() {
             return Err(at.invalid(
@@ -204,12 +217,13 @@ fn is_role_arn(arn: &str) -> bool {
     })
 }
 
-/// Whether STS takes `name` as a `RoleSessionName`. STS checks its length.
-fn is_session_name(name: &str) -> bool {
-    !name.is_empty()
-        && name
+/// Whether STS takes `value`: 2 to `max` ASCII letters, digits or
+/// characters of `others`.
+fn sts_takes(value: &str, max: usize, others: &str) -> bool {
+    (2..=max).contains(&value.len())
+        && value
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "_+=,.@-".contains(c))
+            .all(|c| c.is_ascii_alphanumeric() || others.contains(c))
 }
 
 #[cfg(test)]
@@ -294,7 +308,8 @@ mod tests {
     }
 
     const NOT_A_ROLE: &str = "is not an IAM role ARN (arn:<partition>:iam::<account>:role/<name>)";
-    const SESSION_NAME: &str = "must be one or more letters, digits or characters of _+=,.@-";
+    const SESSION_NAME: &str = "must be 2 to 64 letters, digits or characters of _+=,.@-";
+    const EXTERNAL_ID: &str = "must be 2 to 1224 letters, digits or characters of _+=,.@:/-";
 
     /// Pins each refusal in the store's body by its full text, at the store's
     /// key and, for the same store built in code, at `sqs.<key>`.
@@ -376,6 +391,28 @@ mod tests {
                 "role_session_name",
                 SESSION_NAME,
             ),
+            (
+                "role_arn: \"arn:aws:iam::111122223333:role/reader\", role_session_name: a",
+                "role_session_name",
+                SESSION_NAME,
+            ),
+            (
+                "role_arn: \"arn:aws:iam::111122223333:role/reader\", \
+                 role_session_name: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "role_session_name",
+                SESSION_NAME,
+            ),
+            (
+                "role_arn: \"arn:aws:iam::111122223333:role/reader\", external_id: x",
+                "external_id",
+                EXTERNAL_ID,
+            ),
+            (
+                "role_arn: \"arn:aws:iam::111122223333:role/reader\", \
+                 external_id: \"spate prod\"",
+                "external_id",
+                EXTERNAL_ID,
+            ),
         ];
         for (body, key, text) in cases {
             let result = placed(&format!("    sqs: {{ {body} }}\n"));
@@ -394,6 +431,22 @@ mod tests {
                 (format!("sqs.{key}"), format!("sqs.{key}: {text}")),
                 "{body}"
             );
+        }
+    }
+
+    /// Pins that `role_session_name` and `external_id` load at the lengths
+    /// STS takes at each end.
+    #[test]
+    fn sts_values_load_at_their_bounds() {
+        for (session, external) in [
+            ("ab", "ab".to_owned()),
+            (&*"a".repeat(64), "a".repeat(1224)),
+        ] {
+            let mut store = SqsStoreConfig::new();
+            store.role_arn = Some("arn:aws:iam::111122223333:role/reader".to_owned());
+            store.role_session_name = Some(session.to_owned());
+            store.external_id = Some(external.into());
+            store.validate().expect("STS takes both");
         }
     }
 

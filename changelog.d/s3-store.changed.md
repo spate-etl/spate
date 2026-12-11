@@ -14,4 +14,4 @@ source:
 
 `store` and `tls` inside the `s3:` body fail at load as unknown fields. A store's errors name its keys, such as `stores.exports.s3.object_store."endpont"`. An `object_store` key the S3 client does not know fails at load whatever URL the source reads; in previous versions it was checked only under an S3 URL. `tls.root_ca` beside a `file://` URL now loads; in previous versions it was refused.
 
-`S3StoreConfig` is exported from `spate::s3`, and from `spate_object_store::s3` with the `s3` feature alone. `ObjectSourceConfig` no longer has the `store` and `tls` fields.
+`S3StoreConfig` is exported from `spate::s3`, and from `spate_object_store::s3` with the `s3` feature alone. Its `object_store` map holds `Secret` values, which print as `<redacted>`: read one with `Secret::expose`, and set one from a `&str` or a `String` with `.into()`. `ObjectSourceConfig` no longer has the `store` and `tls` fields.

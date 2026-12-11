@@ -2,7 +2,7 @@
 
 use crate::connector::{StoreRoots, UnaddressableKeys};
 use object_store::{ObjectStore, ObjectStoreScheme};
-use spate_core::config::redact;
+use spate_core::config::{Secret, redact};
 use spate_core::tls::{CertificateDer, ClientRoots, SystemRoots, client_roots};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -16,7 +16,7 @@ pub struct StoreSpec<'a> {
     pub url: &'a Url,
     /// The `object_store` options, applied over the environment and the
     /// client defaults.
-    pub options: &'a BTreeMap<String, String>,
+    pub options: &'a BTreeMap<String, Secret>,
     /// A CA file the client trusts beside the system trust store.
     pub root_ca: Option<&'a Path>,
     /// Where `root_ca` sits in the configuration, which its errors name, such
@@ -30,9 +30,8 @@ pub struct StoreSpec<'a> {
     pub user_agent: &'a str,
 }
 
-// Hand-written: the options carry credentials, and a URL can carry userinfo
-// or a fragment. The destructure lists every field so a new one cannot reach
-// `Debug` unredacted.
+// Hand-written: a URL can carry userinfo or a fragment. The destructure lists
+// every field so a new one cannot reach `Debug` unredacted.
 impl std::fmt::Debug for StoreSpec<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let StoreSpec {
@@ -45,7 +44,7 @@ impl std::fmt::Debug for StoreSpec<'_> {
         } = self;
         f.debug_struct("StoreSpec")
             .field("url", &redact::url(url.as_str()))
-            .field("options", &redact::map(options.keys()))
+            .field("options", options)
             .field("root_ca", root_ca)
             .field("root_ca_at", root_ca_at)
             .field("root_ca_hint", root_ca_hint)

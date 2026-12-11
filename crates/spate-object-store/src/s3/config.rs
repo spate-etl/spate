@@ -2,7 +2,7 @@
 //! `stores:` entry that a section names with `store:`.
 
 use serde::Deserialize;
-use spate_core::config::{ComponentConfig, ConfigError, Denylist, SectionPath, redact};
+use spate_core::config::{ComponentConfig, ConfigError, Denylist, Secret, SectionPath};
 use spate_core::tls::{TlsSection, is_https};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -48,7 +48,7 @@ fn store_key(key: &str) -> Cow<'_, str> {
 /// store.validate()?;
 /// # Ok::<(), spate_core::config::ConfigError>(())
 /// ```
-#[derive(Clone, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct S3StoreConfig {
@@ -56,23 +56,11 @@ pub struct S3StoreConfig {
     /// the client defaults: credentials, region, endpoint, timeouts and the
     /// like. Bucket keys and keys the S3 client does not know are refused.
     #[serde(default)]
-    pub object_store: BTreeMap<String, String>,
+    pub object_store: BTreeMap<String, Secret>,
     /// Trust settings: `tls.root_ca`, refused when `object_store` sets an
     /// endpoint that is not `https://`.
     #[serde(default)]
     pub tls: TlsSection,
-}
-
-// Hand-written: the `object_store` map carries credentials. The destructure
-// lists every field so a new one cannot reach `Debug` unredacted.
-impl std::fmt::Debug for S3StoreConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let S3StoreConfig { object_store, tls } = self;
-        f.debug_struct("S3StoreConfig")
-            .field("object_store", &redact::map(object_store.keys()))
-            .field("tls", tls)
-            .finish()
-    }
 }
 
 impl S3StoreConfig {
@@ -130,7 +118,7 @@ impl S3StoreConfig {
         for (key, value) in &self.object_store {
             if option_key(key).is_some_and(|k| ENDPOINT_KEYS.contains(&k)) {
                 STORE_URL
-                    .check(value)
+                    .check(value.expose())
                     .map_err(|e| at.invalid(&format!("object_store.\"{key}\""), e.to_string()))?;
             }
         }

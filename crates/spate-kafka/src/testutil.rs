@@ -55,18 +55,22 @@ pub(crate) fn late_tls_rejection() -> (String, String) {
 pub(crate) const ASSIGN_STOP: &str = "-> wait-assign-call";
 
 /// Serve `consumer` up to librdkafka's `line`, and return with every event
-/// logged before it on the queue.
-pub(crate) fn stop_at(consumer: &BaseConsumer<SourceContext>, line: &str) {
+/// logged before it on the queue. Returns the first captured line containing
+/// `line`, as `capture_logs` formats it.
+pub(crate) fn stop_at(consumer: &BaseConsumer<SourceContext>, line: &str) -> String {
+    let mut found = None;
     spate_test::wait_until(HANG, line, || {
-        spate_test::capture_logs(tracing::Level::DEBUG, || {
+        found = spate_test::capture_logs(tracing::Level::DEBUG, || {
             let _ = consumer.poll(Duration::ZERO);
         })
-        .iter()
-        .any(|l| l.contains(line))
+        .into_iter()
+        .find(|l| l.contains(line));
+        found.is_some()
     });
     // A round trip on librdkafka's thread, which has queued what it logged by
     // the time it answers.
     consumer.assignment().expect("assignment");
+    found.expect("the wait returns once a line matches")
 }
 
 /// An `UP` broker entry keyed `name`, with its node name taken from `name`

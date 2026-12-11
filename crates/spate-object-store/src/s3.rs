@@ -276,10 +276,10 @@ fn check_urls(
             .map(|(name, _)| name)
             .collect();
         names.sort_unstable();
-        if names.is_empty() {
-            format!("`{}` from the environment", key.as_ref())
-        } else {
-            names.join(" and ")
+        match names.as_slice() {
+            [] => format!("the `{}` value from the environment", key.as_ref()),
+            [name] => format!("the value {name} sets"),
+            _ => format!("the value {} set", names.join(" and ")),
         }
     };
     Err(format!("{store_at}: {named} {refusal}"))

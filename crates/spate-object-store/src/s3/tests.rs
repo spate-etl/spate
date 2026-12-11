@@ -487,13 +487,15 @@ fn the_connect_check_names_what_set_a_refused_url() {
                 ("AWS_ENDPOINT", "http://other"),
                 ("ENDPOINT", QUERY),
             ],
-            format!("at: AWS_ENDPOINT_URL carries a query; {STORE_HINT}"),
+            format!("at: the value AWS_ENDPOINT_URL sets carries a query; {STORE_HINT}"),
         ),
         (
             &[(AmazonS3ConfigKey::Endpoint, QUERY)],
             &[],
             &[("AWS_ENDPOINT_URL", QUERY), ("AWS_ENDPOINT", QUERY)],
-            format!("at: AWS_ENDPOINT and AWS_ENDPOINT_URL carries a query; {STORE_HINT}"),
+            format!(
+                "at: the value AWS_ENDPOINT and AWS_ENDPOINT_URL set carries a query; {STORE_HINT}"
+            ),
         ),
         (
             &[(
@@ -502,19 +504,22 @@ fn the_connect_check_names_what_set_a_refused_url() {
             )],
             &[],
             &[("AWS_METADATA_ENDPOINT", "http://u:urlsecret@127.0.0.1")],
-            format!("at: AWS_METADATA_ENDPOINT carries userinfo; {STORE_HINT}"),
+            format!("at: the value AWS_METADATA_ENDPOINT sets carries userinfo; {STORE_HINT}"),
         ),
         (
             &[(AmazonS3ConfigKey::StsEndpoint, "")],
             &[],
             &[("AWS_ENDPOINT_URL_STS", "")],
-            "at: AWS_ENDPOINT_URL_STS is not a URL: relative URL without a base".to_owned(),
+            "at: the value AWS_ENDPOINT_URL_STS sets is not a URL: relative URL without a base"
+                .to_owned(),
         ),
         (
             &[(AmazonS3ConfigKey::Endpoint, QUERY)],
             &[],
             &[("AWS_ENDPOINT_URL", "http://changed")],
-            format!("at: `aws_endpoint` from the environment carries a query; {STORE_HINT}"),
+            format!(
+                "at: the `aws_endpoint` value from the environment carries a query; {STORE_HINT}"
+            ),
         ),
         (
             &[(AmazonS3ConfigKey::Endpoint, QUERY)],
@@ -599,7 +604,7 @@ fn building_refuses_an_endpoint_the_environment_sets() {
         .expect_err("the endpoint is refused");
     assert_eq!(
         err,
-        format!("at: AWS_ENDPOINT_URL carries a query; {STORE_HINT}")
+        format!("at: the value AWS_ENDPOINT_URL sets carries a query; {STORE_HINT}")
     );
 }
 
@@ -623,7 +628,7 @@ fn building_refuses_a_metadata_endpoint_the_environment_sets() {
         .expect_err("the metadata endpoint is refused");
     assert_eq!(
         err,
-        format!("at: AWS_METADATA_ENDPOINT carries userinfo; {STORE_HINT}")
+        format!("at: the value AWS_METADATA_ENDPOINT sets carries userinfo; {STORE_HINT}")
     );
 }
 

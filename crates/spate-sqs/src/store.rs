@@ -58,7 +58,8 @@ pub struct SqsStoreConfig {
     /// `assume-role-provider-<milliseconds>`.
     #[serde(default)]
     pub role_session_name: Option<String>,
-    /// Trust settings: `tls.root_ca`, which requires an `https://` endpoint.
+    /// Trust settings: `tls.root_ca`, which requires an `https://` endpoint
+    /// or a `role_arn`.
     #[serde(default)]
     pub tls: TlsSection,
 }

@@ -176,6 +176,9 @@ endpoint is `https://` and neither the system trust store nor the store's
 without a CA package, connecting fails at the store's `tls.root_ca` with an
 error that names the fixes. With an `http://` endpoint the feed connects without
 one, and a call over TLS, such as a credential call, then fails the handshake.
+With `role_arn` set, the same check applies to the STS endpoint, which is
+`https://` unless `AWS_ENDPOINT_URL_STS`, `AWS_ENDPOINT_URL` or the profile's
+`endpoint_url` names another.
 
 A server whose certificate comes from an unknown issuer fails the call with a
 hint to add the issuing CA to the system trust store, or to `tls.root_ca` when

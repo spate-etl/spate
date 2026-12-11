@@ -136,13 +136,15 @@ use std::collections::BTreeMap;
 /// sits under.
 pub(crate) const STORE_KIND: &str = "s3";
 
+/// What a refused URL tells the user: the store does not read the part it
+/// refuses, and where credentials go.
+const CREDENTIALS: &str = "the store does not read it; set credentials under the `s3` store's \
+                           `object_store` or the environment";
+
 /// The rule a source URL, a job location and a store endpoint meet. The
-/// client reads no userinfo, and `object_store` quotes the URL whole in its
-/// errors.
-pub(crate) const STORE_URL: UrlRule<'static> = UrlRule::new(
-    "the store does not read it; set credentials under the `s3` store's `object_store` or the \
-     environment",
-);
+/// client reads neither userinfo nor a query, a signed query is a credential,
+/// and `object_store` quotes each request URI whole in its errors.
+pub(crate) const STORE_URL: UrlRule<'static> = UrlRule::new(CREDENTIALS).refuse_query(CREDENTIALS);
 
 /// The S3 store `spec` names, at the listing prefix `prefix`.
 ///

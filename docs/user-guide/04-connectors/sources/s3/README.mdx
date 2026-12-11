@@ -152,7 +152,7 @@ over a `file://` URL may name one, which then builds the store of an `s3://`
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `object_store` | string map | `{}` | Raw `object_store` S3 options, applied on top of the environment. Bucket keys, keys `object_store` does not recognize, and an endpoint that is not a URL or carries userinfo fail at load. |
+| `object_store` | string map | `{}` | Raw `object_store` S3 options, applied on top of the environment. Bucket keys, keys `object_store` does not recognize, and an endpoint that is not a URL or carries userinfo or a query fail at load. |
 | `tls.root_ca` | path | `none` | PEM bundle of root CAs trusted in addition to the system trust store; see [Trust roots](#trust-roots). Refused when `object_store` sets an endpoint that is not `https://`. |
 
 An empty store, `s3: {}`, takes its credentials and region from the
@@ -174,7 +174,9 @@ from the source's `url`, so anything set here overrides what the environment
 resolved. An `endpoint` or `aws_endpoint_url_s3` that is not a URL fails at
 load, under any spelling of either key, because the client builds each request
 URI from it. So does one carrying userinfo, because the client never reads it
-and its errors quote each request URI.
+and its errors quote each request URI. So does one carrying a query, because
+the client appends each object's path to the endpoint, which would put the
+path inside the query.
 
 The source sets these client options of its own between the environment and
 `object_store`:

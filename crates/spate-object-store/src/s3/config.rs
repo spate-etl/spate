@@ -108,7 +108,8 @@ impl S3StoreConfig {
     ///
     /// - a bucket key in `object_store`, under any spelling;
     /// - a key in `object_store` the S3 client does not know;
-    /// - an endpoint in `object_store` that is not a URL, or carries userinfo;
+    /// - an endpoint in `object_store` that is not a URL, or carries userinfo or
+    ///   a query;
     /// - `tls.root_ca` beside an endpoint that is not `https://`.
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.check(&SectionPath::unplaced(STORE_KIND))

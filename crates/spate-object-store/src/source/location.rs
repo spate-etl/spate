@@ -57,8 +57,8 @@ impl Location {
     /// # Errors
     ///
     /// A [`ConfigError`] naming the key, with the value redacted, for an
-    /// empty value, one [`STORE_URL`](crate::s3::STORE_URL) refuses, one with a query or a
-    /// fragment, any scheme but `s3`, `s3a` and `file`, an `s3` or `s3a`
+    /// empty value, one [`STORE_URL`](crate::s3::STORE_URL) refuses, one with a fragment, any
+    /// scheme but `s3`, `s3a` and `file`, an `s3` or `s3a`
     /// location naming no bucket, a `file` location naming a host, a prefix
     /// with an empty segment, a control character or bytes that are not
     /// UTF-8, and a location at or
@@ -77,17 +77,7 @@ impl Location {
         let url = STORE_URL
             .check(location)
             .map_err(|e| refuse(e.to_string()))?;
-        // The location's store reads neither, `object_store` quotes the whole
-        // URL in its errors, and a fragment would silently name a shorter
-        // prefix. A signed query is a credential, so its refusal says where
-        // credentials go.
-        if url.query().is_some() {
-            return Err(refuse(
-                "carries a query, which the store does not read; set credentials under the \
-                 `s3` store's `object_store` or the environment"
-                    .into(),
-            ));
-        }
+        // A fragment would silently name a shorter prefix.
         if url.fragment().is_some() {
             return Err(refuse(
                 "carries a fragment, which names nothing in the location's store".into(),
@@ -631,8 +621,8 @@ mod tests {
         );
         assert_eq!(
             refused("s3://ops/jobs/a/?X-Amz-Signature=tok3n", SOURCE),
-            "feed: `location` s3://ops/jobs/a/?<redacted>: carries a query, which the store \
-             does not read; set credentials under the `s3` store's `object_store` or the environment"
+            "feed: `location` s3://ops/jobs/a/?<redacted>: carries a query; the store does not \
+             read it; set credentials under the `s3` store's `object_store` or the environment"
         );
         assert_eq!(
             refused("s3://ops/jobs/run#1/", SOURCE),

@@ -199,6 +199,15 @@ with the key. The refusal then reads:
 sink.example.endpoint: carries userinfo; set them in `username` and `password`
 ```
 
+When your client drops the URL's query, add `refuse_query` with a hint that says
+where the query's settings go instead. A URL that carries a query, even a bare
+`?`, then fails at load. The refusal ends with the hint and names no parameter
+or value:
+
+```text
+sink.example.endpoint: carries a query; the client sends none; set the database in `database`
+```
+
 [Securing connections](../03-guides/securing-connections.mdx) describes what
 an operator then sees.
 

@@ -100,7 +100,7 @@ unknown fields are rejected with the offending key.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `shards` | list of `{ replicas: [url], weight }` | `required` | One entry per shard, each with its replica HTTP(S) URLs. A URL that carries credentials fails at load. |
+| `shards` | list of `{ replicas: [url], weight }` | `required` | One entry per shard, each with its replica HTTP(S) URLs. A URL that carries credentials or a query fails at load. |
 | `shards[].weight` | integer | `1` | Distributed-parity weight: must equal this shard's `<weight>` in the cluster's `remote_servers` entry. Rejected at load if zero. Consumed by the router — see [Distributed parity](./distributed-parity.mdx). |
 | `username` | string | `none` | The user every request logs in as (interpolate secrets via `${VAR}`). |
 | `password` | string | `none` | The password for `username` (interpolate secrets via `${VAR}`). Renders `<redacted>` in `Debug` output. |
@@ -201,6 +201,15 @@ file with `${VAR}`
 [interpolation](../../../03-guides/configuring-pipelines.mdx#environment-interpolation).
 A replica or `distributed_check.endpoint` URL that carries credentials is
 rejected at load.
+
+So is one that carries a query, even a bare `?`, because the client replaces
+the query on every request. The login goes in the store's `username` and
+`password`, the database in the sink's `database`, and other server settings in
+its `settings`:
+
+```text
+stores.warehouse.clickhouse.shards[0].replicas[0]: carries a query; the client sends none; set the login in the store's `username` and `password`, and the database and server settings in the sink's `database` and `settings`
+```
 
 A non-empty store `password` with an `http://` replica or
 `distributed_check.endpoint` logs one warning when the sink is built. The

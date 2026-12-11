@@ -366,8 +366,10 @@ impl ClickHouseSinkConfig {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct ClickHouseShardSection {
-    /// HTTP(S) URLs of this shard's replicas. A URL with credentials is
-    /// rejected; set them in the store's `username` and `password`.
+    /// HTTP(S) URLs of this shard's replicas. A URL with credentials or a
+    /// query is rejected; the login goes in the store's `username` and
+    /// `password`, and the database and settings in the sink's `database` and
+    /// `settings`.
     pub replicas: Vec<String>,
     /// Distributed-parity weight: must equal this shard's `<weight>` in
     /// the cluster's `remote_servers` entry (ClickHouse's default is 1).
@@ -448,7 +450,7 @@ pub struct ClickHouseDistributedCheckSection {
     /// `Distributed` table may live on a front node outside the store's
     /// `shards:` list; defaults to the first replica of the store's shard 0.
     /// It uses the store's login and trust roots. Rejected like a replica URL
-    /// when it carries credentials.
+    /// when it carries credentials or a query.
     #[serde(default)]
     pub endpoint: Option<String>,
 }
@@ -1014,9 +1016,15 @@ fn make_endpoints(
 }
 
 /// The rule each replica and `distributed_check.endpoint` URL meets. The
-/// `clickhouse` client parses its URL with the same parser.
+/// `clickhouse` client parses its URL with the same parser, and replaces the
+/// query on every request.
 pub(crate) const ENDPOINT: UrlRule<'static> =
-    UrlRule::new("set them in the store's `username` and `password`").schemes(&["http", "https"]);
+    UrlRule::new("set them in the store's `username` and `password`")
+        .schemes(&["http", "https"])
+        .refuse_query(
+            "the client sends none; set the login in the store's `username` and `password`, \
+             and the database and server settings in the sink's `database` and `settings`",
+        );
 
 /// The schemes of the replica and `distributed_check.endpoint` URLs, in any
 /// case. A `distributed_check` with no endpoint queries the first replica,
@@ -1283,12 +1291,9 @@ mod tests {
             "{printed}"
         );
 
-        let builder = ClickHouseSinkBuilder::from_component_config(&placed(
-            "shards: [{replicas: ['http://a:8123/?password=hunter2']}]\n",
-            MINIMAL,
-        ))
-        .unwrap();
-        let printed = format!("{builder:?}");
+        // A shard built in code is printed before it is validated.
+        let shard = ClickHouseShardSection::new(vec!["http://a:8123/?password=hunter2".into()]);
+        let printed = format!("{shard:?}");
         assert!(!printed.contains("hunter2"), "{printed}");
         assert!(printed.contains("http://a:8123/?<redacted>"), "{printed}");
 
@@ -1350,11 +1355,60 @@ mod tests {
         }
 
         let builder = ClickHouseSinkBuilder::from_component_config(&placed(
-            "shards: [{replicas: ['http://a:8123/?x=a@b']}]\n",
+            "shards: [{replicas: ['http://a:8123/x@y']}]\n",
             MINIMAL,
         ))
         .expect("an `@` after the host is not userinfo");
-        assert_eq!(builder.endpoints[0][0].url(), "http://a:8123/?x=a@b");
+        assert_eq!(builder.endpoints[0][0].url(), "http://a:8123/x@y");
+    }
+
+    /// The client replaces a URL's query on every request, so a replica or
+    /// `distributed_check.endpoint` URL with one fails at load, from YAML and
+    /// from a store built in code, without echoing it.
+    #[test]
+    fn url_queries_are_rejected_at_load() {
+        const REFUSAL: &str = "carries a query; the client sends none; set the login in the \
+                               store's `username` and `password`, and the database and server \
+                               settings in the sink's `database` and `settings`";
+        for url in [
+            "http://a:8123/?password=hunter2",
+            "http://a:8123/?user=spate",
+            "http://a:8123/?database=analytics",
+            "http://a:8123/?",
+        ] {
+            let err = refusal(ClickHouseSinkBuilder::from_component_config(&placed(
+                &format!("shards: [{{replicas: ['{url}']}}]\n"),
+                MINIMAL,
+            )));
+            assert_eq!(
+                err,
+                format!("stores.ch.clickhouse.shards[0].replicas[0]: {REFUSAL}"),
+                "{url}"
+            );
+
+            let check = format!(
+                "table: orders\ndistributed_check: {{cluster: c, table: d, sharding_key: id, \
+                 endpoint: '{url}'}}\n"
+            );
+            let err = refusal(ClickHouseSinkBuilder::from_component_config(&placed(
+                STORE, &check,
+            )));
+            assert_eq!(
+                err,
+                format!("sink.clickhouse.distributed_check.endpoint: {REFUSAL}"),
+                "{url}"
+            );
+
+            let store = crate::ClickHouseStoreConfig::new(vec![ClickHouseShardSection::new(vec![
+                url.to_owned(),
+            ])]);
+            let err = store.validate().unwrap_err().to_string();
+            assert_eq!(
+                err,
+                format!("clickhouse.shards[0].replicas[0]: {REFUSAL}"),
+                "{url}"
+            );
+        }
     }
 
     /// `Debug` on the builder hides every `settings` value and keeps the

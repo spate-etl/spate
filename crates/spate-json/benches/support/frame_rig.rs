@@ -59,8 +59,8 @@ pub(crate) struct Rig {
 /// The framer is opened here from the rig's hub rather than held on the rig,
 /// which is what makes the function repeatable: it takes the rig by shared
 /// reference and leaves nothing behind, so the wall harness can drive it thousands of times against
-/// one rig and get the same answer every time. Opening a framer is a `VecDeque`
-/// and three scalars, charged identically to every case.
+/// one rig and get the same answer every time. Opening a framer is one box
+/// holding two empty buffers and two scalars, charged identically to every case.
 ///
 /// Records are popped inside the loop rather than after `finish`, because that
 /// is what a source does: it hands each framed record onward and keeps the
@@ -73,7 +73,7 @@ pub(crate) struct Rig {
 /// function counts. The caller asserts both totals.
 #[inline(never)]
 pub(crate) fn frame_stream(rig: &Rig) -> (usize, usize) {
-    let mut framer = rig.json.framer(MAX_RECORD_BYTES);
+    let mut framer = open_framer(rig);
     let (mut records, mut bytes) = (0usize, 0usize);
     for chunk in &rig.chunks {
         framer
@@ -90,4 +90,13 @@ pub(crate) fn frame_stream(rig: &Rig) -> (usize, usize) {
         bytes += record.len();
     }
     (records, bytes)
+}
+
+/// The framer `frame_stream` drives, boxed as the S3 source holds it, so the
+/// count includes the indirect call per `push` and `pop` that production pays.
+/// `black_box` takes the boxed trait object, so the vtable is hidden too: the
+/// optimizer would otherwise read the concrete type and call it directly.
+fn open_framer(rig: &Rig) -> Box<dyn RecordFramer> {
+    let framer: Box<dyn RecordFramer> = Box::new(rig.json.framer(MAX_RECORD_BYTES));
+    black_box(framer)
 }

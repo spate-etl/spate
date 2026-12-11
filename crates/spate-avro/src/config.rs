@@ -935,14 +935,14 @@ mod tests {
         );
     }
 
-    /// Credential-free parsed URLs accept configured auth and `@` in path/query data.
+    /// Credential-free parsed URLs accept configured auth and `@` in the path.
     #[test]
     fn credential_free_registry_urls_are_accepted() {
         let rt = runtime();
         for url in [
             "https://sr",
-            "https://sr/path@data?value=@data",
-            "https://sr/path%40data?value=%40data",
+            "https://sr/path@data",
+            "https://sr/path%40data",
             "https://:@sr",
         ] {
             if url == "https://:@sr" {

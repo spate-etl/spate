@@ -45,8 +45,8 @@ pub(crate) const STORE_KIND: &str = "schema_registry";
 #[non_exhaustive]
 pub struct SchemaRegistryStoreConfig {
     /// Base URL of the Confluent-compatible schema registry, without
-    /// credentials. [`validate`](Self::validate) refuses a URL that carries
-    /// them.
+    /// credentials or a query. [`validate`](Self::validate) refuses a URL
+    /// that carries either.
     pub url: String,
     /// Basic-auth username (optional).
     #[serde(default)]
@@ -116,7 +116,7 @@ impl SchemaRegistryStoreConfig {
     /// [`ConfigError::Component`] naming the refused key, for:
     ///
     /// - a `url` that is not `http://` or `https://`, or that carries
-    ///   credentials;
+    ///   credentials or a query;
     /// - a `password` without a `username`;
     /// - `tls.root_ca` set while `url` is not `https://`.
     pub fn validate(&self) -> Result<(), ConfigError> {
@@ -184,6 +184,12 @@ mod tests {
                 "url: \"https://u:hunter2@sr\"",
                 "url",
                 "carries userinfo; set them in the store's `username` and `password`",
+            ),
+            (
+                "url: \"https://sr/?password=hunter2\"",
+                "url",
+                "carries a query; the registry client does not send it; set the login in the \
+                 store's `username` and `password`",
             ),
             (
                 "url: \"https://sr\", password: hunter2",

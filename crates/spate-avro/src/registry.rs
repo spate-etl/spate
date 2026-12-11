@@ -148,16 +148,22 @@ impl Pending {
     }
 }
 
-/// The rule a `schema_registry` store's `url` meets.
+/// The rule a `schema_registry` store's `url` meets. Requests carry only the
+/// query the client sets.
 const REGISTRY_URL: UrlRule<'static> =
-    UrlRule::new("set them in the store's `username` and `password`").schemes(&["http", "https"]);
+    UrlRule::new("set them in the store's `username` and `password`")
+        .schemes(&["http", "https"])
+        .refuse_query(
+            "the registry client does not send it; set the login in the store's `username` and \
+             `password`",
+        );
 
 /// A store's `url` parsed and checked.
 ///
 /// # Errors
 ///
 /// [`ConfigError::Component`] at `url` under `at`, the store's path, when it
-/// is not an `http` or `https` URL, or carries userinfo.
+/// is not an `http` or `https` URL, or carries userinfo or a query.
 pub(crate) fn registry_url(url: &str, at: &SectionPath) -> Result<Url, ConfigError> {
     REGISTRY_URL
         .check(url)
@@ -236,10 +242,9 @@ impl std::fmt::Display for Failure {
 impl Endpoint {
     /// The endpoint at `base`, a URL [`registry_url`] returned.
     pub(crate) fn new(base: Url, basic_auth: Option<(String, Option<Secret>)>) -> Endpoint {
-        // `registry_url` refused userinfo, so only the query and fragment
-        // stay out of messages.
+        // `registry_url` refused userinfo and a query, so only the fragment
+        // stays out of messages.
         let mut registry = base.clone();
-        registry.set_query(None);
         registry.set_fragment(None);
         Endpoint {
             base,
@@ -270,7 +275,6 @@ impl Endpoint {
     /// `segments` appended to the configured URL's path.
     fn url(&self, segments: &[&str]) -> Url {
         let mut url = self.base.clone();
-        url.set_query(None);
         url.set_fragment(None);
         url.path_segments_mut()
             .expect("registry_url admits only http(s) URLs")
@@ -1590,6 +1594,9 @@ mod tests {
         }
     }
 
+    const QUERY_REFUSAL: &str = "carries a query; the registry client does not send it; set the \
+                                 login in the store's `username` and `password`";
+
     /// Pins each refusal of the store's `url` by its text, none echoing the
     /// URL.
     #[test]
@@ -1610,6 +1617,9 @@ mod tests {
                 "https://user:secret@sr",
                 "carries userinfo; set them in the store's `username` and `password`",
             ),
+            ("https://sr/?token=hunter2", QUERY_REFUSAL),
+            ("https://sr/?hunter2", QUERY_REFUSAL),
+            ("https://sr?", QUERY_REFUSAL),
         ] {
             let err = registry_url(url, &test_path())
                 .expect_err("the URL is rejected")
@@ -1618,10 +1628,10 @@ mod tests {
         }
     }
 
-    /// Messages name the registry without the URL's query or fragment.
+    /// Messages name the registry without the URL's fragment.
     #[test]
-    fn the_registry_name_drops_the_query_and_fragment() {
-        let endpoint = endpoint("https://sr:8081/registry?token=t#f");
+    fn the_registry_name_drops_the_fragment() {
+        let endpoint = endpoint("https://sr:8081/registry#f");
         assert_eq!(endpoint.registry(), "https://sr:8081/registry");
     }
 
@@ -1681,8 +1691,8 @@ mod tests {
     }
 
     /// A rejection's source is the client's error, the reason names the
-    /// registry and the fix, and the TLS error prints once. Neither the
-    /// password nor a token in the URL's query reaches the chain or `Debug`.
+    /// registry and the fix, and the TLS error prints once. The password
+    /// reaches neither the chain nor `Debug`.
     #[tokio::test]
     async fn a_rejection_carries_the_client_error_without_credentials() {
         let dir = tempfile::tempdir().unwrap();
@@ -1696,7 +1706,7 @@ mod tests {
         )
         .unwrap();
         let endpoint = Endpoint::new(
-            registry_url(&format!("{url}/?token=hunter2"), &test_path()).unwrap(),
+            registry_url(&format!("{url}/"), &test_path()).unwrap(),
             Some(("spate".to_owned(), Some(Secret::from("hunter2")))),
         );
         let Err(Failure::Rejected(error)) = endpoint.get(&http, endpoint.schema_url(1)).await

@@ -139,7 +139,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // same constant, so the two cannot drift.
     let avro = AvroFormatConfig::raw(AvroSchemaSection::inline(EVENT_SCHEMA_JSON));
     let deserializer =
-        AvroFormat::new(avro, &pipeline.io_handle())?.serde_deserializer::<StorefrontEvent>();
+        AvroFormat::new(avro, None, &pipeline.io_handle())?.serde_deserializer::<StorefrontEvent>();
 
     let section = pipeline.config().sink_config("default")?;
     let compression =

@@ -10,7 +10,7 @@
 
 use apache_avro::Schema;
 use spate_avro::{
-    AvroFormat, AvroFormatConfig, AvroRegistrySection, AvroValue, AvroValueDeserializer,
+    AvroFormat, AvroFormatConfig, AvroValue, AvroValueDeserializer, SchemaRegistryStoreConfig,
 };
 use spate_core::checkpoint::AckRef;
 use spate_core::clock::{Clock, TestClock};
@@ -37,20 +37,39 @@ fn confluent_payload(id: u32, event_id: i64) -> Vec<u8> {
     spate_test::confluent_frame(id, &datum)
 }
 
-fn settings(addr: std::net::SocketAddr, ttl: Duration) -> AvroFormatConfig {
+/// A `confluent` section and the store of the registry it reads.
+struct Settings {
+    avro: AvroFormatConfig,
+    registry: SchemaRegistryStoreConfig,
+}
+
+fn settings(addr: std::net::SocketAddr, ttl: Duration) -> Settings {
     settings_at(format!("http://{addr}"), ttl)
 }
 
-fn settings_at(url: String, ttl: Duration) -> AvroFormatConfig {
-    let mut config = AvroFormatConfig::confluent(AvroRegistrySection::new(url));
-    config.negative_cache_ttl = ttl;
-    config
+fn settings_at(url: String, ttl: Duration) -> Settings {
+    let mut avro = AvroFormatConfig::confluent();
+    avro.negative_cache_ttl = ttl;
+    Settings {
+        avro,
+        registry: SchemaRegistryStoreConfig::new(url),
+    }
+}
+
+/// The format built from `settings`, its fetcher on `io`.
+fn build(
+    settings: Settings,
+    io: &tokio::runtime::Handle,
+) -> Result<AvroFormat, spate_core::config::ConfigError> {
+    AvroFormat::new(settings.avro, Some(settings.registry), io)
 }
 
 /// A builder whose negative cache and fetch backoff read `clock`.
 fn builder_on(addr: std::net::SocketAddr, ttl: Duration, clock: &Arc<TestClock>) -> AvroFormat {
+    let Settings { avro, registry } = settings(addr, ttl);
     AvroFormat::new_on_clock(
-        settings(addr, ttl),
+        avro,
+        Some(registry),
         &tokio::runtime::Handle::current(),
         Arc::clone(clock) as _,
     )
@@ -107,7 +126,7 @@ async fn miss_reports_not_ready_then_decodes_after_fetch() {
     stub.script("/schemas/ids/42", 200, schema_body(SCHEMA_V1), 0);
     let addr = stub.addr();
 
-    let builder = AvroFormat::new(
+    let builder = build(
         settings(addr, Duration::from_secs(30)),
         &tokio::runtime::Handle::current(),
     )
@@ -403,8 +422,10 @@ async fn no_refetch_while_the_backoff_holds() {
         inner: Arc::clone(&test_clock),
         now_calls: AtomicUsize::new(0),
     });
+    let Settings { avro, registry } = settings(addr, Duration::from_secs(30));
     let builder = AvroFormat::new_on_clock(
-        settings(addr, Duration::from_secs(30)),
+        avro,
+        Some(registry),
         &tokio::runtime::Handle::current(),
         Arc::clone(&clock) as _,
     )
@@ -479,8 +500,10 @@ async fn a_transient_failure_is_stamped_on_the_deserializers_clock() {
         inner: Arc::clone(&test_clock),
         now_calls: AtomicUsize::new(0),
     });
+    let Settings { avro, registry } = settings(addr, Duration::from_secs(30));
     let builder = AvroFormat::new_on_clock(
-        settings(addr, Duration::from_secs(30)),
+        avro,
+        Some(registry),
         &tokio::runtime::Handle::current(),
         Arc::clone(&clock) as _,
     )
@@ -595,7 +618,7 @@ async fn slow_fetch_does_not_block_other_ids() {
     stub.hold_requests("/schemas/ids/100");
     let addr = stub.addr();
 
-    let builder = AvroFormat::new(
+    let builder = build(
         settings(addr, Duration::from_secs(30)),
         &tokio::runtime::Handle::current(),
     )
@@ -671,8 +694,8 @@ async fn prewarm_loads_subjects_at_startup() {
     let addr = stub.addr();
 
     let mut cfg = settings(addr, Duration::from_millis(100));
-    cfg.prewarm_subjects = vec!["events-value".into()];
-    let builder = AvroFormat::new(cfg, &tokio::runtime::Handle::current()).unwrap();
+    cfg.avro.prewarm_subjects = vec!["events-value".into()];
+    let builder = build(cfg, &tokio::runtime::Handle::current()).unwrap();
     let mut deser = builder.value_deserializer();
 
     let payload = confluent_payload(42, 7);
@@ -698,7 +721,7 @@ const CHILD_REGISTRY_URL: &str = "SPATE_TEST_AVRO_REGISTRY_URL";
 
 /// With an empty system trust store, an `http://` registry builds and
 /// decodes. An `https://` registry fails at startup with an error that names
-/// `registry.tls.root_ca` and the trust store, except where
+/// the store's `tls.root_ca` and the trust store, except where
 /// `PLATFORM_VERIFIER` is set: there the platform verifier reads the OS store
 /// and `SSL_CERT_FILE` does not empty it. Regression for #624.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -707,7 +730,7 @@ async fn an_empty_trust_store_fails_only_an_https_build() {
     let runtime = tokio::runtime::Handle::current();
     if let Ok(url) = std::env::var(CHILD_REGISTRY_URL) {
         let https = settings_at("https://registry.invalid".into(), Duration::from_secs(30));
-        let built = AvroFormat::new(https, &runtime);
+        let built = build(https, &runtime);
         if spate_core::tls::PLATFORM_VERIFIER {
             built.expect("the platform verifier reads the OS store");
         } else {
@@ -716,12 +739,12 @@ async fn an_empty_trust_store_fails_only_an_https_build() {
             };
             assert_eq!(
                 err.to_string(),
-                "avro.registry.tls.root_ca: the system trust store has no \
+                "schema_registry.tls.root_ca: the system trust store has no \
                  certificates; install a CA bundle, point SSL_CERT_FILE at one, or set this key \
                  to the issuing CA"
             );
         }
-        let builder = AvroFormat::new(settings_at(url, Duration::from_secs(30)), &runtime)
+        let builder = build(settings_at(url, Duration::from_secs(30)), &runtime)
             .expect("http registry builds");
         let mut deser = builder.value_deserializer();
         let payload = confluent_payload(42, 7);
@@ -764,7 +787,7 @@ async fn a_refused_schema_poisons_the_id_rather_than_stalling() {
     stub.script("/schemas/ids/77", 200, schema_body(bad), 0);
     let addr = stub.addr();
 
-    let builder = AvroFormat::new(
+    let builder = build(
         settings(addr, Duration::from_secs(30)),
         &tokio::runtime::Handle::current(),
     )
@@ -793,7 +816,7 @@ async fn a_schema_that_is_not_avro_poisons_the_id() {
     let body = serde_json::json!({ "schema": r#"{"type":"string"}"#, "schemaType": "JSON" });
     stub.script("/schemas/ids/78", 200, body.to_string(), 0);
     let addr = stub.addr();
-    let builder = AvroFormat::new(
+    let builder = build(
         settings(addr, Duration::from_secs(30)),
         &tokio::runtime::Handle::current(),
     )
@@ -827,8 +850,8 @@ async fn prewarm_skips_a_schema_that_is_not_avro() {
     let mut cfg = settings(addr, Duration::from_secs(30));
     // Subjects are pre-warmed in order, so a request for the second subject
     // means the first has been handled. The second answers 404.
-    cfg.prewarm_subjects = vec!["json-value".into(), "sentinel-value".into()];
-    let builder = AvroFormat::new(cfg, &tokio::runtime::Handle::current()).unwrap();
+    cfg.avro.prewarm_subjects = vec!["json-value".into(), "sentinel-value".into()];
+    let builder = build(cfg, &tokio::runtime::Handle::current()).unwrap();
     let mut deser = builder.value_deserializer();
     let hits = stub.clone();
     tokio::task::spawn_blocking(move || {
@@ -862,7 +885,7 @@ async fn an_unknown_id_names_the_registry_error() {
     let stub = RegistryStub::start();
     // Unscripted: the stub answers 404 {"error_code":40403,"message":"Schema not found"}.
     let addr = stub.addr();
-    let builder = AvroFormat::new(
+    let builder = build(
         settings(addr, Duration::from_secs(30)),
         &tokio::runtime::Handle::current(),
     )
@@ -893,8 +916,8 @@ async fn a_prewarm_forbidden_is_not_a_rejection() {
     let mut cfg = settings(addr, Duration::from_secs(30));
     // Pre-warm is sequential and ends on a recorded rejection, so a request
     // for the second subject means the first was handled and not recorded.
-    cfg.prewarm_subjects = vec!["events-value".into(), "sentinel-value".into()];
-    let builder = AvroFormat::new(cfg, &tokio::runtime::Handle::current()).unwrap();
+    cfg.avro.prewarm_subjects = vec!["events-value".into(), "sentinel-value".into()];
+    let builder = build(cfg, &tokio::runtime::Handle::current()).unwrap();
     let mut deser = builder.value_deserializer();
     let hits = stub.clone();
     tokio::task::spawn_blocking(move || {
@@ -943,10 +966,10 @@ async fn a_fetch_sends_basic_auth() {
     ] {
         let stub = recording("/schemas/ids/5");
         let mut cfg = settings_at(stub.endpoint(), Duration::from_secs(30));
-        let registry = cfg.registry.as_mut().unwrap();
+        let registry = &mut cfg.registry;
         registry.username = username.map(Into::into);
         registry.password = password.map(Into::into);
-        let builder = AvroFormat::new(cfg, &tokio::runtime::Handle::current()).unwrap();
+        let builder = build(cfg, &tokio::runtime::Handle::current()).unwrap();
         let mut deser = builder.value_deserializer();
         let payload = confluent_payload(5, 1);
         let records = tokio::task::spawn_blocking(move || {
@@ -980,11 +1003,11 @@ async fn a_prewarm_sends_basic_auth() {
     ] {
         let stub = recording("/subjects/orders-value/versions/latest");
         let mut cfg = settings_at(stub.endpoint(), Duration::from_secs(30));
-        let registry = cfg.registry.as_mut().unwrap();
+        let registry = &mut cfg.registry;
         registry.username = username.map(Into::into);
         registry.password = username.map(|_| "hunter2".into());
-        cfg.prewarm_subjects = vec!["orders-value".into()];
-        let _builder = AvroFormat::new(cfg, &tokio::runtime::Handle::current()).unwrap();
+        cfg.avro.prewarm_subjects = vec!["orders-value".into()];
+        let _builder = build(cfg, &tokio::runtime::Handle::current()).unwrap();
         spate_test::wait_until(spate_test::HANG, "prewarm request is received", || {
             stub.request_calls() > 0
         });
@@ -1032,10 +1055,10 @@ async fn an_auth_rejection_is_fatal() {
         );
         let addr = stub.addr();
         let mut cfg = settings_at(format!("http://{addr}"), Duration::from_secs(30));
-        let registry = cfg.registry.as_mut().unwrap();
+        let registry = &mut cfg.registry;
         registry.username = Some("svc".into());
         registry.password = Some("hunter2".into());
-        let builder = AvroFormat::new(cfg, &tokio::runtime::Handle::current()).unwrap();
+        let builder = build(cfg, &tokio::runtime::Handle::current()).unwrap();
         let reason = fatal_reason(builder.value_deserializer(), confluent_payload(1, 1)).await;
         assert!(reason.contains(&format!("{status}")), "{reason}");
         assert!(reason.contains(&addr.to_string()), "{reason}");
@@ -1058,8 +1081,8 @@ async fn a_prewarm_auth_rejection_is_fatal_at_the_first_miss() {
     stub.script("/schemas/ids/42", 503, "{}", 0);
     let addr = stub.addr();
     let mut cfg = settings(addr, Duration::from_secs(30));
-    cfg.prewarm_subjects = vec!["events-value".into()];
-    let builder = AvroFormat::new(cfg, &tokio::runtime::Handle::current()).unwrap();
+    cfg.avro.prewarm_subjects = vec!["events-value".into()];
+    let builder = build(cfg, &tokio::runtime::Handle::current()).unwrap();
     let reason = fatal_reason(builder.value_deserializer(), confluent_payload(42, 1)).await;
     assert!(reason.contains("401"), "{reason}");
     assert!(reason.contains("40101"), "{reason}");
@@ -1072,7 +1095,7 @@ async fn a_cached_schema_decodes_after_a_rejection() {
     stub.script("/schemas/ids/1", 200, schema_body(SCHEMA_V1), 0);
     stub.script("/schemas/ids/2", 401, "{}", 0);
     let addr = stub.addr();
-    let builder = AvroFormat::new(
+    let builder = build(
         settings(addr, Duration::from_secs(30)),
         &tokio::runtime::Handle::current(),
     )
@@ -1110,7 +1133,7 @@ async fn serve_untrusted_https() -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_untrusted_registry_certificate_is_fatal() {
     let url = serve_untrusted_https().await;
-    let builder = AvroFormat::new(
+    let builder = build(
         settings_at(url, Duration::from_secs(30)),
         &tokio::runtime::Handle::current(),
     )
@@ -1126,7 +1149,7 @@ async fn a_rejecting_tls_alert_is_fatal() {
     use rustls::AlertDescription as A;
     for alert in [A::HandshakeFailure, A::ProtocolVersion] {
         let addr = spate_test::tls_alert_server(b"", u8::from(alert));
-        let builder = AvroFormat::new(
+        let builder = build(
             settings_at(format!("https://{addr}"), Duration::from_secs(30)),
             &tokio::runtime::Handle::current(),
         )
@@ -1148,8 +1171,8 @@ async fn a_refused_client_certificate_is_fatal() {
     let addr =
         spate_test_support::serve_tls(registry.server_config(Some(&clients)), |_| async {}).await;
     let mut cfg = settings_at(format!("https://{addr}"), Duration::from_secs(30));
-    cfg.registry.as_mut().unwrap().tls.root_ca = Some(registry.write(dir.path()));
-    let builder = AvroFormat::new(cfg, &tokio::runtime::Handle::current()).unwrap();
+    cfg.registry.tls.root_ca = Some(registry.write(dir.path()));
+    let builder = build(cfg, &tokio::runtime::Handle::current()).unwrap();
     let reason = fatal_reason(builder.value_deserializer(), confluent_payload(1, 1)).await;
     assert!(reason.contains("CertificateRequired"), "{reason}");
 }
@@ -1173,7 +1196,7 @@ async fn datum_path_not_ready_then_decodes_and_interleaves_ids() {
     stub.script("/schemas/ids/62", 200, schema_body(SCHEMA_V2), 0);
     let addr = stub.addr();
 
-    let builder = AvroFormat::new(
+    let builder = build(
         settings(addr, Duration::from_secs(30)),
         &tokio::runtime::Handle::current(),
     )
@@ -1237,7 +1260,7 @@ async fn duration_schema_gates_only_the_datum_path() {
     );
     let addr = stub.addr();
 
-    let builder = AvroFormat::new(
+    let builder = build(
         settings(addr, Duration::from_secs(30)),
         &tokio::runtime::Handle::current(),
     )
@@ -1294,7 +1317,7 @@ async fn confluent_truncated_string_is_malformed() {
     let stub = RegistryStub::start();
     stub.script("/schemas/ids/83", 200, schema_body(SCH), 0);
     let addr = stub.addr();
-    let b = AvroFormat::new(
+    let b = build(
         settings(addr, Duration::from_secs(30)),
         &tokio::runtime::Handle::current(),
     )
@@ -1336,7 +1359,7 @@ async fn reader_projection_does_not_hide_truncated_writer_string() {
     settings.reader_schema = Some(spate_avro::AvroSchemaSection::inline(
         r#"{"type":"record","name":"R","fields":[{"name":"a","type":"long"}]}"#,
     ));
-    let b = AvroFormat::new(settings, &tokio::runtime::Handle::current()).unwrap();
+    let b = AvroFormat::new(settings, None, &tokio::runtime::Handle::current()).unwrap();
     let mut deser = b.value_deserializer();
     let mut out = EmitCollector::new();
     deser
@@ -1392,7 +1415,7 @@ fn decode_each(deser: &mut AvroValueDeserializer, ids: impl IntoIterator<Item = 
 }
 
 fn value_deserializer(stub: &RegistryStub) -> AvroValueDeserializer {
-    AvroFormat::new(
+    build(
         settings(stub.addr(), Duration::from_secs(30)),
         &tokio::runtime::Handle::current(),
     )
@@ -1530,11 +1553,11 @@ async fn a_prewarm_weighs_the_schema() {
     stub.script(&latest(0), 404, "{}", 0);
 
     let mut cfg = settings(stub.addr(), Duration::from_secs(30));
-    cfg.prewarm_subjects = (1..=COUNT)
+    cfg.avro.prewarm_subjects = (1..=COUNT)
         .chain([0])
         .map(|id| format!("s{id}-value"))
         .collect();
-    let mut deser = AvroFormat::new(cfg, &tokio::runtime::Handle::current())
+    let mut deser = build(cfg, &tokio::runtime::Handle::current())
         .unwrap()
         .value_deserializer();
     let hits = stub.clone();
@@ -1573,8 +1596,8 @@ async fn a_prewarm_refuses_a_schema_above_the_byte_bound() {
     stub.script(&latest("end-value"), 404, "{}", 0);
 
     let mut cfg = settings(stub.addr(), Duration::from_secs(30));
-    cfg.prewarm_subjects = vec!["big-value".into(), "end-value".into()];
-    let mut deser = AvroFormat::new(cfg, &tokio::runtime::Handle::current())
+    cfg.avro.prewarm_subjects = vec!["big-value".into(), "end-value".into()];
+    let mut deser = build(cfg, &tokio::runtime::Handle::current())
         .unwrap()
         .value_deserializer();
     let hits = stub.clone();

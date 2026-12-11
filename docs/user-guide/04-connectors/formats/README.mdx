@@ -6,8 +6,11 @@ description: "Formats decode raw source payloads into typed records, and some wr
 
 A **format** (deserializer) decodes raw source payloads into typed records
 before they reach the operator chain. It is optional; a source that already
-emits ready-made records needs none. Configure one with a single-key
-`deserializer:` section in the pipeline YAML.
+emits ready-made records needs none. Configure one with a `deserializer:`
+section in the pipeline YAML. Its one component key selects the format. A
+format that reads a remote system takes a `store:` beside that key, as Avro
+does in mode `confluent` with a
+[`schema_registry` store](avro/README.mdx#the-schema_registry-store).
 
 A format that writes also hands out a payload encoder, which a message sink
 takes to write each record's body. Its section is the sink's `encoder:` block.

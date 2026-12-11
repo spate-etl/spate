@@ -79,7 +79,7 @@ fn an_error_names_the_section_it_sits_in() {
     let missing = "/nonexistent-spate-2647";
     let duplicate = spate_avro::DUPLICATE_NAME_SCHEMA;
     let fixed = format!("mode: raw\nschema: {{inline: '{SCHEMA}'}}");
-    let build_cases: [(String, String); 8] = [
+    let build_cases: [(String, String); 6] = [
         (
             "mode: raw".into(),
             "schema: is required in mode `raw`".into(),
@@ -103,16 +103,6 @@ fn an_error_names_the_section_it_sits_in() {
         (
             "mode: raw\nschema: {inline: 'not json'}".into(),
             "schema: schema 0 is not usable".into(),
-        ),
-        (
-            "registry: {url: 'ftp://registry'}".into(),
-            "registry.url: ".into(),
-        ),
-        (
-            format!(
-                "registry: {{url: 'https://registry.invalid', tls: {{root_ca: {missing}/ca.pem}}}}"
-            ),
-            "registry.tls.root_ca: ".into(),
         ),
     ];
     for (yaml, want) in build_cases {
@@ -166,25 +156,74 @@ fn a_deserializer_section_refuses_at_deserializer_avro() {
     );
 }
 
-/// The cleartext-password warning names the key under the section's path.
-#[test]
-fn the_cleartext_warning_names_the_section_it_sits_in() {
-    let pipeline = pipeline_with_encoder(
-        "registry: {url: 'http://127.0.0.1:1', username: u, password: hunter2}",
+/// A pipeline loaded from a file whose `deserializer:` section is `avro`
+/// under the store `sr`, a `schema_registry` store whose body is `registry`.
+fn pipeline_with_store(registry: &str) -> Pipeline {
+    let yaml = format!(
+        "pipeline: {{ name: {} }}\n\
+         admin: {{ listen: none }}\n\
+         metrics: {{ exporter: none }}\n\
+         source: {{ memory: {{}} }}\n\
+         sink: {{ memory: {{}} }}\n\
+         stores:\n\
+         \x20 sr:\n\
+         \x20   schema_registry: {registry}\n\
+         deserializer:\n\
+         \x20 store: sr\n\
+         \x20 avro: {{ mode: confluent }}\n",
+        spate_test::unique_name("avro-store-path")
     );
+    Pipeline::from_config(PipelineConfig::from_str(&yaml).unwrap()).unwrap()
+}
+
+/// The `deserializer:` section of `pipeline`.
+fn deserializer(pipeline: &Pipeline) -> &ComponentConfig {
+    pipeline.config().deserializer.as_ref().expect("declared")
+}
+
+/// A refusal of the registry's settings, which only the format's build
+/// reaches, starts at the store's path.
+#[test]
+fn a_store_error_names_the_store_it_sits_in() {
+    let missing = "/nonexistent-spate-2689";
+    for (registry, want) in [
+        ("{url: 'ftp://registry'}".to_owned(), "url: "),
+        (
+            format!("{{url: 'https://registry.invalid', tls: {{root_ca: {missing}/ca.pem}}}}"),
+            "tls.root_ca: ",
+        ),
+    ] {
+        let pipeline = pipeline_with_store(&registry);
+        let err = refusal(AvroFormat::from_component_config(
+            deserializer(&pipeline),
+            &pipeline.io_handle(),
+        ));
+        assert!(
+            err.starts_with(&format!("stores.sr.schema_registry.{want}")),
+            "{registry}: {err}"
+        );
+    }
+}
+
+/// The cleartext-password warning names the key under the store's path, once.
+#[test]
+fn the_cleartext_warning_names_the_store_it_sits_in() {
+    let pipeline =
+        pipeline_with_store("{url: 'http://127.0.0.1:1', username: u, password: hunter2}");
     let lines = spate_test::capture_logs(tracing::Level::INFO, || {
-        AvroFormat::from_component_config(encoder(&pipeline), &pipeline.io_handle()).unwrap();
+        AvroFormat::from_component_config(deserializer(&pipeline), &pipeline.io_handle()).unwrap();
     });
     let warned: Vec<_> = lines
         .iter()
-        .filter(|line| line.contains("WARN") && line.contains("registry.password"))
+        .filter(|line| line.contains("WARN") && line.contains("password"))
         .collect();
     assert_eq!(warned.len(), 1, "{lines:?}");
     assert!(
         warned[0].contains(
-            "sink.encoder.avro.registry.password: registry.url uses http://; \
+            "stores.sr.schema_registry.password: url uses http://; \
              the credential is sent without TLS"
         ),
         "{lines:?}"
     );
+    assert!(!lines.iter().any(|l| l.contains("hunter2")), "{lines:?}");
 }

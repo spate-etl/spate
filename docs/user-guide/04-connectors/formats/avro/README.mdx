@@ -30,18 +30,23 @@ The `deserializer: { avro: ... }` section deserializes into
 `AvroFormatConfig`
 ([`spate-avro/src/config.rs`](repo:crates/spate-avro/src/config.rs)); unknown
 fields are rejected with the offending key. A section written under another
-format's key, such as `json:`, is refused.
+format's key, such as `json:`, is refused. In `confluent` mode the section
+names a [`schema_registry` store](#the-schema_registry-store) with `store:`
+beside the `avro:` key.
 
 ```yaml
-deserializer:
-  avro:
-    mode: confluent                # confluent | raw | single_object
-    registry:                      # required for confluent
+stores:
+  registry:
+    schema_registry:
       url: https://registry.internal:8081
       username: ${SR_USER}         # optional basic auth
       password: ${SR_PASSWORD}
       tls:
         root_ca: /etc/spate/registry-ca.pem  # optional: a private CA
+deserializer:
+  store: registry                  # required for confluent
+  avro:
+    mode: confluent                # confluent | raw | single_object
     prewarm_subjects: [orders-value]
     negative_cache_ttl: 30s
     reader_schema:                 # optional: pin the resolved shape
@@ -52,41 +57,69 @@ deserializer:
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `mode` | string | `confluent` | Payload framing: `confluent`, `raw`, or `single_object`. |
-| `registry.url` | string | `required` | Base URL of a Confluent-compatible schema registry. Required in `confluent` mode; rejected in the others. Credentials in the URL are rejected at configuration load. |
-| `registry.username` / `registry.password` | string | `none` | Basic auth (interpolate secrets via `${VAR}`). A password requires a username. The password and any userinfo in `registry.url` render `<redacted>` in `Debug` output. |
-| `registry.tls.root_ca` | path | `none` | PEM bundle of root CAs trusted in addition to the system trust store. Requires an `https://` URL. |
 | `prewarm_subjects` | string list | `[]` | Subjects whose latest schemas are fetched at startup (`confluent` mode only). |
 | `negative_cache_ttl` | duration | `30s` | The longest a schema id the registry could not serve stays negatively cached before a refetch is allowed. The cache holds at most 1,024 such ids and drops the oldest for a new one, so a dropped id is refetched on its next record. At least `100ms`, so a negative entry outlives the replay of the record it holds; a shorter value fails at startup in every mode. |
 | `reader_schema` | `{ inline }` or `{ path }` | `none` | Reader schema pinning the resolved record shape (`confluent` and `raw` modes; not `single_object`). A reader schema whose unions nest in one another limits how deep a datum may nest; see [Schema evolution](#schema-evolution). |
 | `schema` | `{ inline }` or `{ path }` | `required` | The writer schema. Required in `raw` and `single_object` modes; rejected in `confluent` mode (writer schemas come from the registry there). |
 
 Mode requirements are validated at construction with explicit messages:
-`confluent` without a `registry`, a `registry.url` that is not an `http://` or
-`https://` URL, `raw` without a `schema`, `prewarm_subjects` outside
-`confluent`, and so on all fail fast at startup. A `negative_cache_ttl` under
-`100ms` fails at the same point in every mode, `raw` and `single_object`
-included. Registry URLs with a parsed
-nonempty username or a password fail at configuration load, before schema
-loading, TLS client construction or prewarm. Credentials belong in
-`registry.username` and `registry.password`, including when no separate
-credentials are supplied. A `registry.password` without a `registry.username`
-fails at the same point. A username without a password is accepted. A `schema`
-or `reader_schema` that sets both `inline` and `path`, or neither, fails before
-either is read.
+`confluent` without a store, `raw` without a `schema`, `prewarm_subjects`
+outside `confluent`, and so on all fail fast at startup. A `raw` or
+`single_object` section that names a store fails at the section's `store` key,
+since those modes read no remote system. A `negative_cache_ttl` under `100ms`
+fails at the same point in every mode, `raw` and `single_object` included. A
+`schema` or `reader_schema` that sets both `inline` and `path`, or neither,
+fails before either is read.
 
-`AvroFormatConfig::validate` runs every check in this section that needs
-no file or network access. `AvroFormat::new` runs it first, then
-reads the schema files and builds the registry client, so a config built in
-code meets the same rules as one loaded from YAML. A config built in code
-starts from `AvroFormatConfig::confluent`, `raw` or `single_object`.
+`AvroFormatConfig::validate` runs every check in this section that needs no
+file or network access, and `SchemaRegistryStoreConfig::validate` does the same
+for the store. `AvroFormat::new` runs both first, then reads the schema files
+and builds the registry client, so a config built in code meets the same rules
+as one loaded from YAML. A config built in code starts from
+`AvroFormatConfig::confluent`, `raw` or `single_object`. `AvroFormat::new`
+takes the store as `Some` in `confluent` mode and `None` in the others, and
+refuses a mismatch at `avro.store`.
 
 Each error names the key under the section's path, such as
-`deserializer.avro.registry.url`. A config built in code has no section, so its
-errors name the key under `avro`, such as `avro.registry.url`.
+`deserializer.avro.schema`. A config built in code has no section, so its
+errors name the key under `avro`, such as `avro.schema`.
 
 `AvroFormat` parses a fixed `schema` in `raw` or `single_object` mode once it
 has read it. A schema that does not parse fails at startup. So does a schema
 whose named types do not resolve, such as one that defines a name twice.
+
+## The `schema_registry` store
+
+The format reads its registry from the `schema_registry` store its section
+names: an entry under the pipeline's top-level
+[`stores:` section](../../../07-reference/configuration.mdx#stores), named with
+`store:` beside the `avro:` key. The store deserializes into
+`SchemaRegistryStoreConfig`
+([`spate-avro/src/store.rs`](repo:crates/spate-avro/src/store.rs)); unknown
+fields are rejected with the offending key.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `url` | string | `required` | Base URL of a Confluent-compatible schema registry. Credentials in the URL are rejected at startup. |
+| `username` | string | `none` | Basic-auth user (interpolate secrets via `${VAR}`). |
+| `password` | string | `none` | Basic-auth password (interpolate secrets via `${VAR}`). Requires `username`. The password and any userinfo in `url` render `<redacted>` in `Debug` output. |
+| `tls.root_ca` | path | `none` | PEM bundle of root CAs trusted in addition to the system trust store. Requires an `https://` URL. See [Security](#security-tls-and-registry-credentials). |
+
+A `url` that is not an `http://` or `https://` URL fails at startup.
+So does a `url` with a parsed nonempty username or a password, before schema
+loading, TLS client construction or prewarm. Credentials belong in the store's
+`username` and `password`, including when no separate credentials are
+supplied. A `password` without a `username` fails at the same point. A username
+without a password is accepted.
+
+A store's errors name its keys, such as
+`stores.registry.schema_registry.url`. A store built in code names them under
+`schema_registry`, such as `schema_registry.url`.
+
+Each of these fails at startup, at `deserializer.store`:
+
+- a `confluent` section that names no store;
+- a section naming a store of another kind, such as a `kafka` store.
 
 ## Security (TLS and registry credentials)
 
@@ -94,42 +127,41 @@ An `https://` registry is verified against the system trust store. On macOS
 and Windows the operating system verifies the certificate. On Linux and other
 Unix systems the client reads the system store, and when `SSL_CERT_FILE` or
 `SSL_CERT_DIR` is set, the certificates they name replace it. There, an
-`https://` registry fails the deserializer at startup when neither the store nor
-`registry.tls.root_ca` holds a certificate the client can use, as on a container
-image without a CA package. The error is at `registry.tls.root_ca` and names the
-fixes. An `http://` registry starts without one, and a redirect or proxy that
-takes it to `https://` then fails the handshake.
+`https://` registry fails the deserializer at startup when neither the trust
+store nor the registry store's `tls.root_ca` holds a certificate the client can
+use, as on a container image without a CA package. The error is at the store's
+`tls.root_ca` and names the fixes. An `http://` registry starts without one,
+and a redirect or proxy that takes it to `https://` then fails the handshake.
 
-For a private CA, set `registry.tls.root_ca` to a PEM file. Its certificates are
-trusted in addition to the system store, and on Linux and other Unix systems
+For a private CA, set the store's `tls.root_ca` to a PEM file. Its certificates
+are trusted in addition to the system store, and on Linux and other Unix systems
 also when `SSL_CERT_FILE` or `SSL_CERT_DIR` replace that store. A relative path
 resolves against the working directory. A file that cannot be read, holds no
 certificate or holds one that does not parse fails the deserializer at startup,
-and so does `registry.tls.root_ca` with a registry URL that is not `https://`.
+and so does `tls.root_ca` with a registry URL that is not `https://`.
 Android builds reject the setting.
 
-`registry.username` and `registry.password` carry basic auth to the schema
+The store's `username` and `password` carry basic auth to the schema
 registry. Interpolate them from the environment (`${SR_USER}` /
 `${SR_PASSWORD}`) rather than committing them. The registry URL must omit
 credentials.
 
-A non-empty `registry.password` with an `http://` registry URL logs one warning
+A non-empty `password` with an `http://` registry URL logs one warning
 when the deserializer is built, and the pipeline keeps running. A loopback host
 gets the same warning. Use an `https://` URL to send the password over TLS.
 
 ```text
-deserializer.avro.registry.password: registry.url uses http://; the credential is sent without TLS
+stores.registry.schema_registry.password: url uses http://; the credential is sent without TLS
 ```
 
-A config built in code logs the same line under `avro.registry.password`.
+A store built in code logs the same line under `schema_registry.password`.
 
-For migration, remove userinfo from `registry.url` and set the separate
+For migration, remove userinfo from the store's `url` and set the separate
 credential fields. Percent-encoded URL credentials become decoded text in
-these fields. Username-only URLs need only `registry.username`. If separate
-credentials are already configured alongside URL credentials, retain the
-separate fields and remove the URL userinfo. Programmatic configurations
-using `AvroRegistrySection::new` follow the same requirement when loaded by
-`AvroFormat::new`.
+these fields. Username-only URLs need only `username`. If separate credentials
+are already configured alongside URL credentials, retain the separate fields
+and remove the URL userinfo. A store built with `SchemaRegistryStoreConfig::new`
+follows the same requirement when passed to `AvroFormat::new`.
 
 A registry that answers `401` or `403`, or whose certificate fails
 verification, stops the pipeline whatever the deserializer's `ErrorPolicy`.

@@ -16,18 +16,23 @@ snippet.
 ## Configuration
 
 The deserializer reads the pipeline's `deserializer: { avro: ... }` section into
-`AvroFormatConfig`. An unknown key is rejected.
+`AvroFormatConfig`. In `confluent` mode the section names a `schema_registry`
+store with `store:`, which reads into `SchemaRegistryStoreConfig`. An unknown
+key is rejected in either.
 
 ```yaml
-deserializer:
-  avro:
-    mode: confluent                # confluent | raw | single_object
-    registry:                      # confluent only, and required there
+stores:
+  registry:
+    schema_registry:
       url: https://registry.internal:8081
       username: ${SR_USER}         # optional basic auth
       password: ${SR_PASSWORD}     # needs username
       tls:
         root_ca: /etc/spate/registry-ca.pem  # extra trusted CAs; https only
+deserializer:
+  store: registry                  # confluent only, and required there
+  avro:
+    mode: confluent                # confluent | raw | single_object
     prewarm_subjects: [orders-value]  # confluent only; fetched at startup
     negative_cache_ttl: 30s        # at least 100ms
     reader_schema:                 # optional; confluent and raw only
@@ -38,21 +43,22 @@ deserializer:
 `mode` and `negative_cache_ttl` show their defaults. `prewarm_subjects` is empty
 by default.
 
-Loading fails when `confluent` has no `registry` or sets `schema`, when `raw` or
-`single_object` has no `schema` or sets `registry` or `prewarm_subjects`, and
-when `single_object` sets `reader_schema`. It also fails on a `registry.url`
-that is not `http://` or `https://` or that carries credentials, a `password`
-with no `username`, a `negative_cache_ttl` under `100ms`, and a `tls.root_ca`
-beside a URL that is not `https://`, and on a `schema` or `reader_schema` that
+Loading fails when `confluent` names no store or sets `schema`, when `raw` or
+`single_object` has no `schema` or names a store or sets `prewarm_subjects`,
+and when `single_object` sets `reader_schema`. It also fails on a
+`negative_cache_ttl` under `100ms`, and on a `schema` or `reader_schema` that
 sets both `inline` and `path`, or neither. `AvroFormatConfig::validate` runs
-all of these checks without reading a file or the network.
+these checks without reading a file or the network. The store fails on a `url`
+that is not `http://` or `https://` or that carries credentials, a `password`
+with no `username`, and a `tls.root_ca` beside a URL that is not `https://`,
+which `SchemaRegistryStoreConfig::validate` checks the same way.
 
-Building the format runs `validate` first, then reads the schema files
-and builds the registry client. On Linux and other Unix systems other than
-macOS it fails on an `https://` registry when neither the system trust store
-nor `tls.root_ca` holds a usable certificate. A fixed `schema` is parsed there.
-One that does not parse fails the build, and so does one whose named types do
-not resolve, such as a schema that defines a name twice.
+Building the format runs both checks first, then reads the schema files and
+builds the registry client. On Linux and other Unix systems other than macOS it
+fails on an `https://` registry when neither the system trust store nor the
+store's `tls.root_ca` holds a usable certificate. A fixed `schema` is parsed
+there. One that does not parse fails the build, and so does one whose named
+types do not resolve, such as a schema that defines a name twice.
 
 A non-empty `password` with an `http://` registry URL loads, and logs one
 warning that the credential is sent without TLS.
@@ -60,11 +66,13 @@ warning that the credential is sent without TLS.
 `AvroFormat::from_component_config` takes the section and the pipeline's I/O
 runtime handle, where the registry fetcher runs. It refuses a section written
 under another format's key, such as `json:`. Its errors name each key under the
-section's path, such as `deserializer.avro.registry.url`. In code, build the
-config with `AvroFormatConfig::confluent`, `raw` or `single_object`, set any
-optional fields, and pass it to `AvroFormat::new` with the same handle. A config
-built in code has no section, so its errors name each key under `avro`, such as
-`avro.registry.url`.
+section's path, such as `deserializer.avro.schema`, or under the store's, such
+as `stores.registry.schema_registry.url`. In code, build the config with
+`AvroFormatConfig::confluent`, `raw` or `single_object`, set any optional
+fields, and pass it to `AvroFormat::new` with the store, `Some` in `confluent`
+mode and `None` in the others, and the same handle. A config built in code has
+no section, so its errors name each key under `avro` or `schema_registry`, such
+as `schema_registry.url`.
 [`kafka_avro_to_clickhouse.rs`](https://github.com/spate-etl/spate/blob/main/crates/spate/examples/kafka_avro_to_clickhouse.rs)
 wires it into a whole pipeline.
 

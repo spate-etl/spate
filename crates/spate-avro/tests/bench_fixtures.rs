@@ -16,7 +16,9 @@
 //! its case is named for, including the field-alias rule, which does not
 //! work and is pinned as such.
 
-use spate_avro::{AvroFormat, AvroFormatConfig, AvroRegistrySection, AvroSchemaSection, AvroValue};
+use spate_avro::{
+    AvroFormat, AvroFormatConfig, AvroSchemaSection, AvroValue, SchemaRegistryStoreConfig,
+};
 use spate_core::checkpoint::AckRef;
 use spate_core::deser::{Deserializer, EmitRecord, RecFamily};
 use spate_core::record::{Flow, Record};
@@ -53,7 +55,17 @@ fn runtime() -> tokio::runtime::Runtime {
 }
 
 fn builder(settings: &AvroFormatConfig, rt: &tokio::runtime::Runtime) -> AvroFormat {
-    AvroFormat::new(settings.clone(), rt.handle()).unwrap()
+    AvroFormat::new(settings.clone(), None, rt.handle()).unwrap()
+}
+
+/// A `confluent` builder reading the registry at `url`.
+fn confluent_builder(
+    settings: &AvroFormatConfig,
+    url: &str,
+    rt: &tokio::runtime::Runtime,
+) -> AvroFormat {
+    let registry = SchemaRegistryStoreConfig::new(url);
+    AvroFormat::new(settings.clone(), Some(registry), rt.handle()).unwrap()
 }
 
 fn raw_settings(schema: &str, reader: Option<&str>) -> AvroFormatConfig {
@@ -760,10 +772,10 @@ fn the_confluent_corpus_carries_the_wire_header() {
 #[test]
 fn the_stub_registry_warms_a_ready_and_a_poisoned_id() {
     let stub = StubRegistry::start(&[(corpora::READY_ID, orders::SCHEMA)]);
-    let mut settings = AvroFormatConfig::confluent(AvroRegistrySection::new(stub.url()));
+    let mut settings = AvroFormatConfig::confluent();
     settings.negative_cache_ttl = Duration::from_secs(3_600);
     let rt = io_runtime();
-    let b = builder(&settings, &rt);
+    let b = confluent_builder(&settings, &stub.url(), &rt);
     let (ack, _rx) = AckRef::test_pair();
 
     let ready = corpora::confluent_orders(corpora::READY_ID);
@@ -794,13 +806,12 @@ fn the_stub_registry_warms_a_ready_and_a_poisoned_id() {
 /// no fetch is ever attempted.
 #[test]
 fn an_undriven_runtime_leaves_every_id_missing() {
-    let mut settings =
-        AvroFormatConfig::confluent(AvroRegistrySection::new("http://127.0.0.1:1".to_owned()));
+    let mut settings = AvroFormatConfig::confluent();
     settings.negative_cache_ttl = Duration::from_secs(3_600);
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
-    let deser = builder(&settings, &rt).value_deserializer();
+    let deser = confluent_builder(&settings, "http://127.0.0.1:1", &rt).value_deserializer();
     let payloads = corpora::confluent_orders(corpora::UNKNOWN_ID);
     assert_eq!(outcomes(deser, &payloads[..64]), (0, 64));
 }

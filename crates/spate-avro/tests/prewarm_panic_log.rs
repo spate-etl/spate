@@ -1,6 +1,6 @@
 //! A panic in the registry pre-warm task is logged with the task's name.
 
-use spate_avro::{AvroFormat, AvroFormatConfig, AvroRegistrySection};
+use spate_avro::{AvroFormat, AvroFormatConfig, SchemaRegistryStoreConfig};
 use spate_test_support::RegistryStub;
 use std::fmt::Debug;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -103,11 +103,12 @@ fn a_prewarm_panic_is_logged_with_its_name() {
                     .to_string(),
                     0,
                 );
-                let mut settings =
-                    AvroFormatConfig::confluent(AvroRegistrySection::new(stub.endpoint()));
+                let mut settings = AvroFormatConfig::confluent();
                 settings.prewarm_subjects = vec!["e-value".into()];
+                let registry = SchemaRegistryStoreConfig::new(stub.endpoint());
                 let _builder =
-                    AvroFormat::new(settings, &tokio::runtime::Handle::current()).unwrap();
+                    AvroFormat::new(settings, Some(registry), &tokio::runtime::Handle::current())
+                        .unwrap();
                 tokio::time::timeout(spate_test::HANG, seen.notified())
                     .await
                     .expect("the pre-warm panic is logged");

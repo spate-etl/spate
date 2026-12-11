@@ -46,6 +46,9 @@ stores:
     clickhouse:
       shards:
         - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
+  registry:
+    schema_registry:
+      url: ${SCHEMA_REGISTRY_URL:-http://localhost:8081}
 
 source:
   store: cluster
@@ -54,10 +57,9 @@ source:
     group_id: ${KAFKA_GROUP:-orders-etl}
 
 deserializer:
+  store: registry
   avro:
     mode: confluent
-    registry:
-      url: ${SCHEMA_REGISTRY_URL:-http://localhost:8081}
 
 sink:
   store: warehouse
@@ -173,8 +175,10 @@ sink:
 A connector that takes a store says so on its page, with the kind it reads,
 as the [S3 source](../04-connectors/sources/s3/README.mdx#the-s3-store), the
 [Kafka source](../04-connectors/sources/kafka/README.mdx#the-kafka-store), the
-[SQS feed](../04-connectors/feeds/sqs/README.mdx#the-sqs-store) and the
+[SQS feed](../04-connectors/feeds/sqs/README.mdx#the-sqs-store), the
 [ClickHouse sink](../04-connectors/sinks/clickhouse/README.mdx#the-clickhouse-store)
+and the
+[Avro format](../04-connectors/formats/avro/README.mdx#the-schema_registry-store)
 do.
 It reads the store with `ComponentConfig::store_of`, which refuses a store of
 another kind. Several sections may name one store.

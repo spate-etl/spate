@@ -18,7 +18,7 @@
 //! | `clickhouse-chrono` | `chrono` fields for `Date`/`DateTime`/`DateTime64`/`Time` columns |
 //! | `clickhouse-time` | `time` crate fields for the same date/time columns |
 //! | `clickhouse-rust-decimal` | `rust_decimal::Decimal` conversions for `Decimal` columns |
-//! | `avro` | [`avro`] — Avro deserialization (Confluent wire format, schema registry) |
+//! | `avro` | [`avro`] — Avro deserialization (Confluent wire format, schema registry), reading the registry from a `schema_registry` store (`SchemaRegistryStoreConfig`) named in `stores:` or built in code |
 //! | `csv` | [`csv`] — CSV and TSV: stream framers, deserializers into serde types or untyped rows, and a payload encoder |
 //! | `json` | [`json`] — JSON deserialization (single-document, NDJSON, top-level array), and an encoder that writes each record as a JSON payload for a message sink such as [`kafka`] |
 //! | `json-float-roundtrip`, `json-arbitrary-precision`, `json-raw-value` | Opt-in `serde_json` fidelity knobs for [`json`]. `arbitrary-precision` is crate-wide |
@@ -208,6 +208,14 @@ pub struct ReadmeDoctests;
 
 #[cfg(test)]
 mod tests {
+    /// The Avro format's registry store is reachable at its facade path.
+    #[cfg(feature = "avro")]
+    #[test]
+    fn the_schema_registry_store_is_at_the_facade_path() {
+        fn named<T: ?Sized>() {}
+        named::<crate::avro::SchemaRegistryStoreConfig>();
+    }
+
     /// The ClickHouse sink's store is reachable at its facade path.
     #[cfg(feature = "clickhouse")]
     #[test]

@@ -222,7 +222,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut settings = AvroFormatConfig::raw(AvroSchemaSection::inline(WRITER_V1));
     settings.reader_schema = Some(AvroSchemaSection::inline(READER_V2));
     let deserializer =
-        AvroFormat::new(settings, &pipeline.io_handle())?.serde_deserializer::<Order>();
+        AvroFormat::new(settings, None, &pipeline.io_handle())?.serde_deserializer::<Order>();
 
     let (source, handle) = scripted_source();
     let (sink, script) = capture_sink(1, 1);

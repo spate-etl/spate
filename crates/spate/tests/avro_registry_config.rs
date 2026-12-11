@@ -1,36 +1,40 @@
 //! Avro configuration validation through the facade.
 
 use spate::avro::AvroFormat;
-use spate::config::ComponentConfig;
+use spate::config::PipelineConfig;
 
-/// Facade component loading rejects URL credentials before constructing a deserializer.
-/// Regression for #876.
+/// A registry store whose URL carries credentials is refused when the format
+/// is built from a pipeline file, at the store's `url`, and the error prints
+/// none of them. Regression for #876.
 #[test]
 fn avro_registry_credentials_rejected_at_configuration_load() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
-    for configured in [false, true] {
-        let mut registry = serde_json::json!({"url": "https://urluser:urlsecret@registry.invalid"});
-        if configured {
-            registry["username"] = "svc".into();
-            registry["password"] = "configuredsecret".into();
-        }
-        let component: ComponentConfig =
-            serde_json::from_value(serde_json::json!({"avro": {"registry": registry}})).unwrap();
-        let error = AvroFormat::from_component_config(&component, runtime.handle())
+    for login in ["", ", username: svc, password: configuredsecret"] {
+        let yaml = format!(
+            "pipeline: {{ name: demo }}\n\
+             source: {{ memory: {{}} }}\n\
+             sink: {{ memory: {{}} }}\n\
+             stores:\n\
+             \x20 sr:\n\
+             \x20   schema_registry: {{ url: 'https://urluser:urlsecret@registry.invalid'{login} }}\n\
+             deserializer:\n\
+             \x20 store: sr\n\
+             \x20 avro: {{ mode: confluent }}\n"
+        );
+        let config = PipelineConfig::from_str(&yaml).unwrap();
+        let section = config.deserializer.as_ref().expect("declared");
+        let error = AvroFormat::from_component_config(section, runtime.handle())
             .map(|_| ())
             .unwrap_err();
         assert_eq!(
             error.to_string(),
-            "avro.registry.url: carries userinfo; set them in \
-             `registry.username` and `registry.password`"
+            "stores.sr.schema_registry.url: carries userinfo; set them in the store's \
+             `username` and `password`"
         );
         for printed in [error.to_string(), format!("{error:?}")] {
-            for field in ["registry.url", "registry.username", "registry.password"] {
-                assert!(printed.contains(field), "{printed}");
-            }
             for secret in [
                 "urluser",
                 "urlsecret",

@@ -31,8 +31,8 @@
 #![allow(dead_code, reason = "each bench target uses a different subset")]
 
 use spate_avro::{
-    AvroDatumDeserializer, AvroFormat, AvroFormatConfig, AvroRegistrySection, AvroSchemaSection,
-    AvroSerdeDeserializer, AvroValueDeserializer,
+    AvroDatumDeserializer, AvroFormat, AvroFormatConfig, AvroSchemaSection, AvroSerdeDeserializer,
+    AvroValueDeserializer, SchemaRegistryStoreConfig,
 };
 use spate_core::checkpoint::AckRef;
 use spate_core::deser::{Deserializer, EmitRecord, Owned, RecFamily};
@@ -170,7 +170,7 @@ pub(crate) fn rig<D>(
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
-    let builder = AvroFormat::new(settings, rt.handle()).unwrap();
+    let builder = AvroFormat::new(settings, None, rt.handle()).unwrap();
     let deser = build(&builder);
     // The rig holds the only `AckRef`, so the batch never resolves and no
     // message is ever sent, so the receiver has nothing to keep alive.
@@ -185,10 +185,21 @@ pub(crate) fn rig<D>(
 }
 
 /// The batch equivalent, taking whole settings so a case can choose its mode
-/// and its reader schema. The runtime is never driven, so a Confluent rig
-/// built this way never performs a fetch.
+/// and its reader schema.
 pub(crate) fn batch_rig<D>(
     settings: &AvroFormatConfig,
+    payloads: Vec<Vec<u8>>,
+    decodes: bool,
+    build: impl FnOnce(&AvroFormat) -> D,
+) -> BatchRig<D> {
+    registry_batch_rig(settings, None, payloads, decodes, build)
+}
+
+/// [`batch_rig`] with the registry's store, for a Confluent rig. The runtime
+/// is never driven, so a Confluent rig built this way never performs a fetch.
+fn registry_batch_rig<D>(
+    settings: &AvroFormatConfig,
+    registry: Option<SchemaRegistryStoreConfig>,
     payloads: Vec<Vec<u8>>,
     decodes: bool,
     build: impl FnOnce(&AvroFormat) -> D,
@@ -196,7 +207,7 @@ pub(crate) fn batch_rig<D>(
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
-    let builder = AvroFormat::new(settings.clone(), rt.handle()).unwrap();
+    let builder = AvroFormat::new(settings.clone(), registry, rt.handle()).unwrap();
     let deser = build(&builder);
     let (ack, _ack_rx) = AckRef::test_pair();
     BatchRig {
@@ -413,7 +424,7 @@ fn flatten_rig<D, S>(
     let rt = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
-    let builder = AvroFormat::new(settings, rt.handle()).unwrap();
+    let builder = AvroFormat::new(settings, None, rt.handle()).unwrap();
     let deser = build(&builder);
     let (ack, _ack_rx) = AckRef::test_pair();
     FlattenRig {
@@ -443,10 +454,11 @@ pub(crate) fn typed_flatten_rig()
 // Confluent framing and schema-cache lookup
 // ---------------------------------------------------------------------------
 
-pub(crate) fn confluent_settings(url: String) -> AvroFormatConfig {
-    let mut config = AvroFormatConfig::confluent(AvroRegistrySection::new(url));
+/// A Confluent section and the store for the registry at `url`.
+pub(crate) fn confluent_settings(url: String) -> (AvroFormatConfig, SchemaRegistryStoreConfig) {
+    let mut config = AvroFormatConfig::confluent();
     config.negative_cache_ttl = NEGATIVE_TTL;
-    config
+    (config, SchemaRegistryStoreConfig::new(url))
 }
 
 /// A Confluent rig whose cache the stub registry has already answered for.
@@ -454,14 +466,14 @@ pub(crate) fn confluent_settings(url: String) -> AvroFormatConfig {
 /// negative-caches the id.
 pub(crate) fn warmed_confluent_rig(id: u32, want: Warm) -> BatchRig<AvroValueDeserializer> {
     let stub = StubRegistry::start(&[(corpora::READY_ID, orders::SCHEMA)]);
-    let settings = confluent_settings(stub.url());
+    let (settings, registry) = confluent_settings(stub.url());
     // `enable_all`: this runtime does drive the fetcher, but only inside the
     // warm-up below, and never again once the rig is handed over.
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
-    let builder = AvroFormat::new(settings, rt.handle()).unwrap();
+    let builder = AvroFormat::new(settings, Some(registry), rt.handle()).unwrap();
     let mut deser = builder.value_deserializer();
     let payloads = corpora::confluent_orders(id);
     let (ack, _ack_rx) = AckRef::test_pair();
@@ -494,12 +506,12 @@ pub(crate) fn confluent_mixed_rig() -> BatchRig<AvroValueDeserializer> {
         .map(|id| (*id, orders::SCHEMA))
         .collect();
     let stub = StubRegistry::start(&routes);
-    let settings = confluent_settings(stub.url());
+    let (settings, registry) = confluent_settings(stub.url());
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
-    let builder = AvroFormat::new(settings, rt.handle()).unwrap();
+    let builder = AvroFormat::new(settings, Some(registry), rt.handle()).unwrap();
     let mut deser = builder.value_deserializer();
     let (ack, _ack_rx) = AckRef::test_pair();
     let mut sink = orders::Sink(0);
@@ -529,9 +541,10 @@ pub(crate) fn confluent_poisoned_rig() -> BatchRig<AvroValueDeserializer> {
 /// the request it queues is never read, and the id stays missing for every
 /// payload. Nothing here, setup included, opens a socket.
 pub(crate) fn confluent_unknown_rig() -> BatchRig<AvroValueDeserializer> {
-    let settings = confluent_settings("http://127.0.0.1:1".to_owned());
-    batch_rig(
+    let (settings, registry) = confluent_settings("http://127.0.0.1:1".to_owned());
+    registry_batch_rig(
         &settings,
+        Some(registry),
         corpora::confluent_orders(corpora::UNKNOWN_ID),
         false,
         |b| b.value_deserializer(),

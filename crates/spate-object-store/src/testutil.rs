@@ -15,7 +15,7 @@ use url::Url;
 /// The agent and config keys every spec in these tests names.
 pub(crate) const AGENT: &str = "agent/1";
 
-pub(crate) const ROOT_CA_AT: &str = "at.root_ca";
+pub(crate) const STORE_AT: &str = "at";
 
 pub(crate) const ROOT_CA_HINT: &str = "hint.root_ca";
 
@@ -25,7 +25,7 @@ pub(crate) fn spec<'a>(url: &'a Url, options: &'a BTreeMap<String, Secret>) -> S
         url,
         options,
         root_ca: None,
-        root_ca_at: ROOT_CA_AT,
+        store_at: STORE_AT,
         root_ca_hint: ROOT_CA_HINT,
         user_agent: AGENT,
     }

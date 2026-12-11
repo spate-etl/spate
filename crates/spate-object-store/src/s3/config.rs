@@ -7,7 +7,7 @@ use spate_core::tls::{TlsSection, is_https};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use super::{ENDPOINT_KEYS, STORE_KIND, STORE_URL, endpoint, option_key};
+use super::{STORE_KIND, endpoint, option_key, url_rule};
 
 /// `object_store` option keys the framework owns, refused in the
 /// `object_store` map at load. A client is built from the URL of the component
@@ -96,8 +96,10 @@ impl S3StoreConfig {
     ///
     /// - a bucket key in `object_store`, under any spelling;
     /// - a key in `object_store` the S3 client does not know;
-    /// - an endpoint in `object_store` that is not a URL, or carries userinfo or
-    ///   a query;
+    /// - an endpoint, `metadata_endpoint` or `endpoint_url_sts` in
+    ///   `object_store` that is not a URL, or carries userinfo or a query;
+    /// - a `container_credentials_full_uri` in `object_store` that is not a
+    ///   URL, or carries userinfo;
     /// - `tls.root_ca` beside an endpoint that is not `https://`.
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.check(&SectionPath::unplaced(STORE_KIND))
@@ -114,12 +116,9 @@ impl S3StoreConfig {
                 "is not an object_store S3 option",
             ));
         }
-        // The request URIs `object_store` quotes in its errors start with the
-        // endpoint.
         for (key, value) in &self.object_store {
-            if option_key(key).is_some_and(|k| ENDPOINT_KEYS.contains(&k)) {
-                STORE_URL
-                    .check(value.expose())
+            if let Some(rule) = option_key(key).as_ref().and_then(url_rule) {
+                rule.check(value.expose())
                     .map_err(|e| at.invalid(&format!("object_store.\"{key}\""), e.to_string()))?;
             }
         }

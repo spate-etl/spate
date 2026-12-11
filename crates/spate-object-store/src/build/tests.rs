@@ -160,7 +160,7 @@ fn a_root_ca_on_a_store_that_is_not_s3_fails_the_build() {
         ..spec(&url, &none)
     };
     let err = build(&spec, unread).expect_err("the key is refused");
-    assert_eq!(err, "at.root_ca: is set, but the store is not S3");
+    assert_eq!(err, "at.tls.root_ca: is set, but the store is not S3");
 }
 
 /// A spec's `Debug` shows neither an option's value nor the URL's userinfo

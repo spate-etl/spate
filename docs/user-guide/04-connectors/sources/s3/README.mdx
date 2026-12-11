@@ -152,7 +152,7 @@ over a `file://` URL may name one, which then builds the store of an `s3://`
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `object_store` | string map | `{}` | Raw `object_store` S3 options, applied on top of the environment. Bucket keys, keys `object_store` does not recognize, and an endpoint that is not a URL or carries userinfo or a query fail at load. |
+| `object_store` | string map | `{}` | Raw `object_store` S3 options, applied on top of the environment. Bucket keys, keys `object_store` does not recognize, and a URL option that breaks its rule fail at load; see [The `object_store` options and the denylist](#the-object_store-options-and-the-denylist). |
 | `tls.root_ca` | path | `none` | PEM bundle of root CAs trusted in addition to the system trust store; see [Trust roots](#trust-roots). Refused when `object_store` sets an endpoint that is not `https://`. |
 
 An empty store, `s3: {}`, takes its credentials and region from the
@@ -177,6 +177,24 @@ URI from it. So does one carrying userinfo, because the client never reads it
 and its errors quote each request URI. So does one carrying a query, because
 the client appends each object's path to the endpoint, which would put the
 path inside the query.
+
+The credential URLs meet a rule of their own. A `metadata_endpoint` or
+`endpoint_url_sts` fails at load when it is not a URL or carries userinfo or a
+query: the client never reads userinfo, it appends the metadata path to the
+endpoint, and it replaces an STS endpoint's query with its own. A
+`container_credentials_full_uri` fails when it is not a URL or carries
+userinfo. Its query loads, because the client sends that URI as written and
+quotes it whole in its errors. A `proxy_url` is not checked, because its
+userinfo carries the proxy's credentials. `container_credentials_relative_uri`
+is not checked either: it is a path the client joins onto the ECS credential
+host.
+
+The same rules apply to these options when the `AWS_` environment sets them,
+such as `AWS_ENDPOINT_URL` or `AWS_METADATA_ENDPOINT`. That check runs when the
+source builds its client at connect, and covers every value set, including one
+that the run's credentials never read and an empty one. The refusal starts with
+the store and names the variable, such as `stores.exports.s3:
+AWS_ENDPOINT_URL carries a query`, and quotes no part of the value.
 
 The source sets these client options of its own between the environment and
 `object_store`:

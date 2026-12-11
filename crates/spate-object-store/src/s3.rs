@@ -168,6 +168,7 @@ pub(crate) fn build(
         return Err(format!("`{key}` is not an object_store S3 option"));
     }
     let builder = layered(spec.options, spec.user_agent).with_url(spec.url.as_str());
+    check_urls(&builder, spec.options, spec.store_at, environment)?;
     let unaddressable = UnaddressableKeys::default();
     // `object_store` sends no `start-after` to an S3 directory bucket. It
     // lists the whole prefix and skips the keys at or before the offset,
@@ -178,7 +179,7 @@ pub(crate) fn build(
         AmazonS3ConfigKey::Client(ClientConfigKey::NoSystemCertificates),
     );
     let roots = store_roots(system, spec.root_ca, needs_root(&builder), no_system)
-        .map_err(|e| format!("{}: {e}", spec.root_ca_at))?;
+        .map_err(|e| format!("{}: {e}", spec.root_ca_at()))?;
     let hint = trust_hint(spec.options, spec.root_ca_hint, no_system);
     let store = builder
         .with_http_connector(
@@ -201,6 +202,88 @@ pub(crate) fn build(
 /// them: `aws_endpoint_url_s3` in place of `endpoint`.
 pub(crate) const ENDPOINT_KEYS: [AmazonS3ConfigKey; 2] =
     [AmazonS3ConfigKey::S3Endpoint, AmazonS3ConfigKey::Endpoint];
+
+/// The URL options the client reads besides the endpoint, each with the rule
+/// its value meets. A full URI's query is sent as written, so it is kept.
+///
+/// `proxy_url` is left out, because its userinfo is the proxy's credentials.
+/// So is `container_credentials_relative_uri`, a path the client joins onto
+/// the ECS host and not a URL.
+const CREDENTIAL_URLS: [(AmazonS3ConfigKey, UrlRule<'static>); 3] = [
+    (AmazonS3ConfigKey::MetadataEndpoint, STORE_URL),
+    (AmazonS3ConfigKey::StsEndpoint, STORE_URL),
+    (
+        AmazonS3ConfigKey::ContainerCredentialsFullUri,
+        UrlRule::new(CREDENTIALS),
+    ),
+];
+
+/// Every option that holds a URL the client reads, with the rule its value
+/// meets: the endpoints, then the credential URLs.
+fn url_rules() -> impl Iterator<Item = (AmazonS3ConfigKey, UrlRule<'static>)> {
+    ENDPOINT_KEYS
+        .into_iter()
+        .map(|key| (key, STORE_URL))
+        .chain(CREDENTIAL_URLS)
+}
+
+/// The rule the value of the option `key` meets, or `None` when the option
+/// holds no URL the store checks.
+#[must_use]
+pub(crate) fn url_rule(key: &AmazonS3ConfigKey) -> Option<UrlRule<'static>> {
+    url_rules()
+        .find(|(checked, _)| checked == key)
+        .map(|(_, rule)| rule)
+}
+
+/// The process environment's variables whose names and values are text, as
+/// [`AmazonS3Builder::from_env`] reads them.
+fn environment() -> Vec<(String, String)> {
+    std::env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .collect()
+}
+
+/// Checks each URL option `builder` holds against its rule, whether or not
+/// the client reads it on this run, so a value from the environment meets
+/// the rule an option meets at load. A refusal names the option under
+/// `store_at` when `options` sets it, and otherwise starts with `store_at` and
+/// names each variable in `vars` that set it.
+fn check_urls(
+    builder: &AmazonS3Builder,
+    options: &BTreeMap<String, Secret>,
+    store_at: &str,
+    vars: impl FnOnce() -> Vec<(String, String)>,
+) -> Result<(), String> {
+    let Some((key, value, refusal)) = url_rules().find_map(|(key, rule)| {
+        let value = builder.get_config_value(&key)?;
+        let refusal = rule.check(&value).err()?;
+        Some((key, value, refusal))
+    }) else {
+        return Ok(());
+    };
+    let set_by = |name: &str| option_key(name) == Some(key);
+    if let Some(spelling) = options.keys().find(|k| set_by(k)) {
+        return Err(format!("{store_at}.object_store.\"{spelling}\": {refusal}"));
+    }
+    let named = {
+        // `from_env`'s filter, with the value the builder holds, so of two
+        // variables that set one option only the one whose value it took is
+        // named.
+        let mut names: Vec<String> = vars()
+            .into_iter()
+            .filter(|(name, held)| name.starts_with("AWS_") && *held == value && set_by(name))
+            .map(|(name, _)| name)
+            .collect();
+        names.sort_unstable();
+        if names.is_empty() {
+            format!("`{}` from the environment", key.as_ref())
+        } else {
+            names.join(" and ")
+        }
+    };
+    Err(format!("{store_at}: {named} {refusal}"))
+}
 
 /// The S3 client option an options key names, under any spelling and case
 /// `object_store` accepts.

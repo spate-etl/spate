@@ -14,7 +14,7 @@ use crate::error::DeserError;
 #[cfg(not(loom))]
 use crate::framing::FramingContract;
 use crate::metrics::Meter;
-use crate::record::{Attributes, Flow, RawPayload, Record};
+use crate::record::{Attributes, Flow, RawPayload, Record, RecordMeta};
 
 /// Maps a payload-buffer lifetime to the deserialized record type.
 ///
@@ -62,8 +62,9 @@ pub trait Deserializer<F: RecFamily>: Send {
     ///
     /// The stage handles an error as the trait says. Under the `Skip` policy
     /// only the records not yet emitted are lost, because each emitted record
-    /// has already gone downstream. Return `NotReady` and `Fatal` before
-    /// emitting any record.
+    /// has already gone downstream. A deserializer that splits a payload and
+    /// fails it whole hands its decoded records to [`emit_all_or_none`].
+    /// Return `NotReady` and `Fatal` before emitting any record.
     fn deserialize<'buf>(
         &mut self,
         raw: &RawPayload<'buf>,
@@ -108,6 +109,79 @@ pub trait Deserializer<F: RecFamily>: Send {
     fn check_source_framing(&self, _source: FramingContract) -> Result<(), ConfigError> {
         Ok(())
     }
+}
+
+/// Emit every record of one payload, or none of them.
+///
+/// Reads `decoded` to its end before emitting anything. The first `Err`
+/// returns at once, with no record of the payload emitted and no later item
+/// read. Otherwise each record goes to `out` with `meta` and a clone of `ack`,
+/// whatever `emit` answers.
+///
+/// A deserializer that splits a payload into records uses it where a bad
+/// record fails the whole payload. Under the chain's `Skip` policy a payload
+/// that fails after emitting some of its records loses the rest, because the
+/// chain moves past the payload.
+///
+/// The records of one payload are held until the last one decodes.
+///
+/// # Errors
+///
+/// The first `Err` that `decoded` yields, unchanged.
+///
+/// # Examples
+///
+/// A deserializer for newline-separated text that fails the whole payload on
+/// a line that is not UTF-8.
+///
+/// ```
+/// use spate_core::checkpoint::AckRef;
+/// use spate_core::deser::{Deserializer, EmitRecord, Owned, emit_all_or_none};
+/// use spate_core::error::DeserError;
+/// use spate_core::record::RawPayload;
+///
+/// struct Lines;
+///
+/// impl Deserializer<Owned<String>> for Lines {
+///     fn component_type(&self) -> &str {
+///         "lines"
+///     }
+///
+///     fn deserialize<'buf>(
+///         &mut self,
+///         raw: &RawPayload<'buf>,
+///         ack: &AckRef,
+///         out: &mut dyn EmitRecord<'buf, String>,
+///     ) -> Result<(), DeserError> {
+///         let decoded = raw.bytes.split(|&b| b == b'\n').enumerate().map(|(n, line)| {
+///             String::from_utf8(line.to_vec())
+///                 .map_err(|_| DeserError::malformed(format!("line {n} is not UTF-8")))
+///         });
+///         emit_all_or_none(decoded, raw.meta(), ack, out)
+///     }
+/// }
+/// ```
+pub fn emit_all_or_none<'buf, P>(
+    decoded: impl IntoIterator<Item = Result<P, DeserError>>,
+    meta: RecordMeta,
+    ack: &AckRef,
+    out: &mut dyn EmitRecord<'buf, P>,
+) -> Result<(), DeserError> {
+    let decoded = decoded.into_iter();
+    // `collect::<Result<Vec<_>, _>>()` would size the buffer from a lower
+    // bound of zero.
+    let mut held = Vec::with_capacity(decoded.size_hint().0);
+    for payload in decoded {
+        held.push(payload?);
+    }
+    for payload in held {
+        let _ = out.emit(Record {
+            payload,
+            meta,
+            ack: ack.clone(),
+        });
+    }
+    Ok(())
 }
 
 /// What a chain hands its deserializer for the deserializer's own metric
@@ -276,6 +350,7 @@ impl<F: RecFamily, D: Deserializer<F>> Deserializer<AttributedFamily<F>> for Wit
 mod tests {
     use super::*;
     use crate::record::{OwnedAttributes, PartitionId};
+    use proptest::prelude::*;
 
     struct Sink(Vec<Vec<u8>>);
     impl EmitRecord<'_, Vec<u8>> for Sink {
@@ -449,5 +524,58 @@ mod tests {
     fn attributed_rec_is_send() {
         fn assert_send<T: Send>() {}
         assert_send::<<AttributedFamily<Owned<Vec<u8>>> as RecFamily>::Rec<'_>>();
+    }
+
+    /// Keeps each emitted record's payload and offset, and answers every
+    /// emit with `flow`.
+    struct Kept {
+        flow: Flow,
+        seen: Vec<(u8, i64)>,
+    }
+
+    impl EmitRecord<'_, u8> for Kept {
+        fn emit(&mut self, rec: Record<u8>) -> Flow {
+            self.seen.push((rec.payload, rec.meta.offset));
+            self.flow
+        }
+    }
+
+    proptest! {
+        /// `emit_all_or_none` against a model: with no failing item every
+        /// item is emitted in order with the payload's metadata, whatever the
+        /// sink answers. With one, the first failure is returned, nothing is
+        /// emitted, and no item after it is read. `None` is a failing item.
+        #[test]
+        fn emit_all_or_none_emits_every_record_or_none(
+            items in prop::collection::vec(prop::option::weighted(0.9, any::<u8>()), 0..16),
+            blocked in any::<bool>(),
+        ) {
+            let (ack, _rx) = AckRef::test_pair();
+            let meta = RawPayload::new(b"", PartitionId(1), 42, 0).meta();
+            let flow = if blocked { Flow::Blocked } else { Flow::Continue };
+            let mut sink = Kept { flow, seen: Vec::new() };
+            let mut read = 0;
+            let decoded = items.iter().enumerate().map(|(i, item)| {
+                read += 1;
+                item.ok_or_else(|| DeserError::malformed(format!("item {i}")))
+            });
+            let result = emit_all_or_none(decoded, meta, &ack, &mut sink);
+
+            match items.iter().position(Option::is_none) {
+                None => {
+                    prop_assert!(result.is_ok());
+                    let expected: Vec<(u8, i64)> =
+                        items.iter().map(|item| (item.unwrap_or_default(), 42)).collect();
+                    prop_assert_eq!(sink.seen, expected);
+                    prop_assert_eq!(read, items.len());
+                }
+                Some(first) => {
+                    let err = result.expect_err("a failing item fails the payload");
+                    prop_assert_eq!(err.reason(), format!("item {first}"));
+                    prop_assert!(sink.seen.is_empty(), "emitted {:?}", sink.seen);
+                    prop_assert_eq!(read, first + 1);
+                }
+            }
+        }
     }
 }

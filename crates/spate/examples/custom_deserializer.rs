@@ -30,7 +30,7 @@
 use serde::Deserialize;
 use spate::checkpoint::AckRef;
 use spate::config::{ComponentConfig, ConfigError, ErrorPolicyWire, SectionPath};
-use spate::deser::{DeserMetricsCtx, Deserializer, EmitRecord};
+use spate::deser::{DeserMetricsCtx, Deserializer, EmitRecord, emit_all_or_none};
 use spate::error::{DeserError, DeserErrorKind};
 use spate::framing::FramingContract;
 use spate::metrics::names::L_REASON;
@@ -328,38 +328,36 @@ impl Deserializer<Owned<Payment>> for KvPayments {
     ) -> Result<(), DeserError> {
         let currencies = self.currencies_or_not_ready()?;
         let meta = raw.meta();
-        // Every record goes out whatever `emit` answers: the chain moves past
-        // this payload once it returns, so one held back is never replayed.
-        let mut emit = |payload| {
-            let _ = out.emit(Record {
-                payload,
-                meta,
-                ack: ack.clone(),
-            });
-        };
         match self.on_error {
             ErrorPolicy::Skip => {
                 for (n, line) in lines(raw.bytes) {
                     match decode(line, currencies) {
-                        Ok(payment) => emit(payment),
+                        // Every record goes out whatever `emit` answers: the
+                        // chain moves past this payload once it returns, so
+                        // one held back is never replayed.
+                        Ok(payment) => {
+                            let _ = out.emit(Record {
+                                payload: payment,
+                                meta,
+                                ack: ack.clone(),
+                            });
+                        }
                         Err(bad) => self.skip(n, bad, raw),
                     }
                 }
+                Ok(())
             }
-            // Decode every line first, so a bad one fails the payload before
-            // any record of it has gone downstream. Any policy but `skip`
-            // fails.
+            // `emit_all_or_none` decodes every line first, so a bad one fails
+            // the payload before any record of it has gone downstream. Any
+            // policy but `skip` fails.
             _ => {
-                let decoded = lines(raw.bytes)
-                    .map(|(n, line)| {
-                        decode(line, currencies)
-                            .map_err(|bad| DeserError::malformed(format!("line {n}: {bad}")))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                decoded.into_iter().for_each(emit);
+                let decoded = lines(raw.bytes).map(|(n, line)| {
+                    decode(line, currencies)
+                        .map_err(|bad| DeserError::malformed(format!("line {n}: {bad}")))
+                });
+                emit_all_or_none(decoded, meta, ack, out)
             }
         }
-        Ok(())
     }
 
     fn attach_metrics(&mut self, cx: DeserMetricsCtx) {

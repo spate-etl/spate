@@ -8,8 +8,15 @@
 //!   record then decoded as its own `Single` payload, as a source with a
 //!   framer hands them over. The delta against the document case is the
 //!   per-payload cost.
+//! - `rows_fail`, `rows_fail_bad_last` and `typed_numeric` `single_fail`:
+//!   the same under `on_error: fail`, which decodes a payload's records
+//!   into a buffer before emitting any. Against `mixed` and
+//!   `typed_numeric` `single`, `rows_fail` is that buffer once per payload
+//!   and `single_fail` once per record. `rows_fail_bad_last` breaks the
+//!   last record, so the whole payload is read and nothing is emitted.
 //!
-//! The work is `support/rig.rs`'s `decode` and `decode_each`, which
+//! The work is `support/rig.rs`'s `decode`, `decode_each` and
+//! `decode_failing`, which
 //! `decode_wall.rs` also times. Needs valgrind and a same-version
 //! `gungraun-runner`: run it with `cargo xtask bench counted`.
 
@@ -17,6 +24,7 @@
 
 use gungraun::{Dhat, LibraryBenchmarkConfig, library_benchmark, library_benchmark_group, main};
 use spate_core::checkpoint::AckRef;
+use spate_core::config::ErrorPolicyWire;
 use spate_core::deser::{Deserializer, Owned};
 use spate_csv::{CsvFraming, CsvRow};
 
@@ -45,18 +53,34 @@ fn document(corpus: Corpus) -> Case<CsvRow> {
     }
 }
 
+fn document_fail(corpus: Corpus) -> Case<CsvRow> {
+    Case {
+        deser: rig::rows_fail(CsvFraming::Document),
+        ack: AckRef::test_pair().0,
+        payloads: vec![corpus.bytes],
+        expect: corpus.records,
+    }
+}
+
+/// `corpus` with its last record broken. `expect` is what is emitted: none.
+fn document_fail_bad_last(corpus: Corpus) -> Case<CsvRow> {
+    Case {
+        deser: rig::rows_fail(CsvFraming::Document),
+        ack: AckRef::test_pair().0,
+        payloads: vec![rig::bad_last(&corpus)],
+        expect: 0,
+    }
+}
+
 fn typed<T: serde::de::DeserializeOwned + Send + 'static>(
     corpus: Corpus,
     framing: CsvFraming,
+    on_error: ErrorPolicyWire,
 ) -> Case<T> {
-    let payloads = match framing {
-        CsvFraming::Document => vec![corpus.bytes.clone()],
-        _ => rig::records(&corpus),
-    };
     Case {
-        deser: rig::typed::<T>(framing),
+        deser: rig::typed_on::<T>(framing, on_error),
         ack: AckRef::test_pair().0,
-        payloads,
+        payloads: rig::payloads(&corpus, framing),
         expect: corpus.records,
     }
 }
@@ -65,7 +89,7 @@ fn single_rows(corpus: Corpus) -> Case<CsvRow> {
     Case {
         deser: rig::rows(&corpus, CsvFraming::Single),
         ack: AckRef::test_pair().0,
-        payloads: rig::records(&corpus),
+        payloads: rig::payloads(&corpus, CsvFraming::Single),
         expect: corpus.records,
     }
 }
@@ -89,20 +113,38 @@ fn rows(case: Case<CsvRow>) -> Case<CsvRow> {
 }
 
 #[library_benchmark]
-#[bench::document(typed(corpus::numeric(), CsvFraming::Document))]
-#[bench::single(typed(corpus::numeric(), CsvFraming::Single))]
+#[bench::document(typed(corpus::numeric(), CsvFraming::Document, ErrorPolicyWire::Skip))]
+#[bench::single(typed(corpus::numeric(), CsvFraming::Single, ErrorPolicyWire::Skip))]
+#[bench::single_fail(typed(corpus::numeric(), CsvFraming::Single, ErrorPolicyWire::Fail))]
 fn typed_numeric(case: Case<Numeric>) -> Case<Numeric> {
     run(case)
 }
 
 #[library_benchmark]
-#[bench::document(typed(corpus::mixed(), CsvFraming::Document))]
-#[bench::quoted(typed(corpus::quoted(), CsvFraming::Document))]
+#[bench::mixed(document_fail(corpus::mixed()))]
+fn rows_fail(case: Case<CsvRow>) -> Case<CsvRow> {
+    run(case)
+}
+
+#[library_benchmark]
+#[bench::mixed(document_fail_bad_last(corpus::mixed()))]
+fn rows_fail_bad_last(mut case: Case<CsvRow>) -> Case<CsvRow> {
+    let got = rig::decode_failing(&mut *case.deser, &case.ack, &case.payloads[0]);
+    assert_eq!(got, case.expect, "a failed payload emitted a record");
+    case
+}
+
+#[library_benchmark]
+#[bench::document(typed(corpus::mixed(), CsvFraming::Document, ErrorPolicyWire::Skip))]
+#[bench::quoted(typed(corpus::quoted(), CsvFraming::Document, ErrorPolicyWire::Skip))]
 fn typed_mixed(case: Case<Mixed>) -> Case<Mixed> {
     run(case)
 }
 
-library_benchmark_group!(name = decode; benchmarks = rows, typed_numeric, typed_mixed);
+library_benchmark_group!(
+    name = decode;
+    benchmarks = rows, rows_fail, rows_fail_bad_last, typed_numeric, typed_mixed
+);
 
 main!(
     config = LibraryBenchmarkConfig::default().tool(Dhat::with_args(["--num-callers=500"])),

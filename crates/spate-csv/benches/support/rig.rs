@@ -9,6 +9,7 @@
 use super::corpus::Corpus;
 use serde::de::DeserializeOwned;
 use spate_core::checkpoint::AckRef;
+use spate_core::config::ErrorPolicyWire;
 use spate_core::deser::{Deserializer, EmitRecord, Owned};
 use spate_core::framing::RecordFramer;
 use spate_core::record::{Flow, Record};
@@ -45,7 +46,14 @@ pub(crate) fn framer(corpus: &Corpus) -> Box<dyn RecordFramer> {
 }
 
 pub(crate) fn csv(framing: CsvFraming) -> CsvFormat {
-    CsvFormat::new(CsvFormatConfig::default())
+    csv_on(framing, ErrorPolicyWire::Skip)
+}
+
+/// The default section with `on_error` set.
+pub(crate) fn csv_on(framing: CsvFraming, on_error: ErrorPolicyWire) -> CsvFormat {
+    let mut config = CsvFormatConfig::default();
+    config.on_error = on_error;
+    CsvFormat::new(config)
         .expect("the default config validates")
         .with_framing(framing)
 }
@@ -65,11 +73,25 @@ pub(crate) fn rows(corpus: &Corpus, framing: CsvFraming) -> Box<dyn Deserializer
     }
 }
 
+/// An untyped CSV deserializer that fails a payload on its first bad
+/// record.
+pub(crate) fn rows_fail(framing: CsvFraming) -> Box<dyn Deserializer<Owned<CsvRow>>> {
+    Box::new(csv_on(framing, ErrorPolicyWire::Fail).row_deserializer())
+}
+
 /// A typed CSV deserializer.
 pub(crate) fn typed<T: DeserializeOwned + Send + 'static>(
     framing: CsvFraming,
 ) -> Box<dyn Deserializer<Owned<T>>> {
-    Box::new(csv(framing).serde_deserializer::<T>())
+    typed_on(framing, ErrorPolicyWire::Skip)
+}
+
+/// A typed CSV deserializer under `on_error`.
+pub(crate) fn typed_on<T: DeserializeOwned + Send + 'static>(
+    framing: CsvFraming,
+    on_error: ErrorPolicyWire,
+) -> Box<dyn Deserializer<Owned<T>>> {
+    Box::new(csv_on(framing, on_error).serde_deserializer::<T>())
 }
 
 /// `corpus` cut into records by its framer, line endings kept.
@@ -78,6 +100,38 @@ pub(crate) fn records(corpus: &Corpus) -> Vec<Vec<u8>> {
     f.push(&corpus.bytes).expect("the corpus frames");
     f.finish().expect("the corpus frames");
     std::iter::from_fn(|| f.pop()).collect()
+}
+
+/// What a source hands the deserializer for `corpus`: the whole corpus as
+/// one `Document` payload, or each framed record as its own `Single` one.
+pub(crate) fn payloads(corpus: &Corpus, framing: CsvFraming) -> Vec<Vec<u8>> {
+    match framing {
+        CsvFraming::Document => vec![corpus.bytes.clone()],
+        _ => records(corpus),
+    }
+}
+
+/// `corpus` with a quote inside an unquoted field of its last record, so
+/// every record before it decodes and that one is malformed. The quote
+/// goes after the first byte of the second field, which in the `mixed`
+/// corpus is letters only.
+pub(crate) fn bad_last(corpus: &Corpus) -> Vec<u8> {
+    let bytes = &corpus.bytes;
+    let start = bytes[..bytes.len() - 1]
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |i| i + 1);
+    let comma = start
+        + bytes[start..]
+            .iter()
+            .position(|&b| b == b',')
+            .expect("the last record has a second field");
+    let at = comma + 2;
+    let mut out = Vec::with_capacity(bytes.len() + 1);
+    out.extend_from_slice(&bytes[..at]);
+    out.push(b'"');
+    out.extend_from_slice(&bytes[at..]);
+    out
 }
 
 /// The measured framing work: `stream` through a new framer in
@@ -121,6 +175,22 @@ pub(crate) fn decode<T: Send + 'static>(
     deser
         .deserialize(&spate_test::raw_payload(black_box(payload)), ack, &mut out)
         .expect("the corpus decodes");
+    out.0
+}
+
+/// The measured failing work: one payload through `deser`, which must
+/// refuse it. Returns the records emitted before the refusal.
+#[inline(never)]
+pub(crate) fn decode_failing<T: Send + 'static>(
+    deser: &mut dyn Deserializer<Owned<T>>,
+    ack: &AckRef,
+    payload: &[u8],
+) -> u64 {
+    let mut out = Count::default();
+    let err = deser
+        .deserialize(&spate_test::raw_payload(black_box(payload)), ack, &mut out)
+        .expect_err("the payload is refused");
+    black_box(err);
     out.0
 }
 

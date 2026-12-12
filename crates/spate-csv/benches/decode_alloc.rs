@@ -5,8 +5,14 @@
 //! what a deserializer that has already grown its buffers asks for per
 //! payload. A typed record of numbers asks for nothing; a `CsvRow` and a
 //! record holding `String`s ask for their own storage.
+//!
+//! The `_fail` cases decode under `on_error: fail`, which holds a payload's
+//! records in a buffer until the last one decodes. Against the same case
+//! under `skip`, the difference is that buffer. `_fail_bad_last` breaks the
+//! last record, so the buffer fills and is dropped with nothing emitted.
 
 use spate_core::checkpoint::AckRef;
+use spate_core::config::ErrorPolicyWire;
 use spate_core::deser::{Deserializer, Owned};
 use spate_csv::{CsvFraming, CsvRow};
 use spate_test_support::alloc::{Report, main_with};
@@ -57,6 +63,26 @@ fn main() {
         );
         case::<CsvRow>(
             report,
+            "rows_mixed_document_fail",
+            &mixed,
+            rig::rows_fail(CsvFraming::Document),
+            CsvFraming::Document,
+        );
+        failing_case(
+            report,
+            "rows_mixed_document_fail_bad_last",
+            &rig::bad_last(&mixed),
+            rig::rows_fail(CsvFraming::Document),
+        );
+        case::<Numeric>(
+            report,
+            "typed_numeric_single_fail",
+            &numeric,
+            rig::typed_on(CsvFraming::Single, ErrorPolicyWire::Fail),
+            CsvFraming::Single,
+        );
+        case::<CsvRow>(
+            report,
             "rows_wide_tsv_document",
             &wide,
             rig::rows(&wide, CsvFraming::Document),
@@ -76,10 +102,7 @@ fn case<T: Send + 'static>(
     mut deser: Box<dyn Deserializer<Owned<T>>>,
     framing: CsvFraming,
 ) {
-    let payloads = match framing {
-        CsvFraming::Document => vec![corpus.bytes.clone()],
-        _ => rig::records(corpus),
-    };
+    let payloads = rig::payloads(corpus, framing);
     let (ack, _rx) = AckRef::test_pair();
     assert_eq!(
         rig::decode_each(&mut *deser, &ack, &payloads),
@@ -90,5 +113,19 @@ fn case<T: Send + 'static>(
             rig::decode_each(&mut *deser, &ack, &payloads),
             corpus.records
         );
+    });
+}
+
+/// One warm pass, then the counted one, over a payload `deser` refuses.
+fn failing_case<T: Send + 'static>(
+    report: &mut Report,
+    name: &str,
+    payload: &[u8],
+    mut deser: Box<dyn Deserializer<Owned<T>>>,
+) {
+    let (ack, _rx) = AckRef::test_pair();
+    assert_eq!(rig::decode_failing(&mut *deser, &ack, payload), 0);
+    report.case(name, || {
+        assert_eq!(rig::decode_failing(&mut *deser, &ack, payload), 0);
     });
 }

@@ -7,6 +7,7 @@ mod corpus;
 mod rig;
 
 use spate_core::checkpoint::AckRef;
+use spate_core::config::ErrorPolicyWire;
 use spate_csv::{CsvField, CsvFraming, CsvRow};
 
 /// Two builds of a corpus are the same bytes, so two bench runs measure
@@ -38,7 +39,14 @@ fn every_path_finds_every_record() {
             c.name
         );
         let mut single = rig::rows(&c, CsvFraming::Single);
-        let framed = rig::records(&c);
+        let framed = rig::payloads(&c, CsvFraming::Single);
+        assert_eq!(framed, rig::records(&c), "{}: single payloads", c.name);
+        assert_eq!(
+            rig::payloads(&c, CsvFraming::Document),
+            std::slice::from_ref(&c.bytes),
+            "{}: document payload",
+            c.name
+        );
         assert_eq!(
             rig::decode_each(&mut *single, &ack, &framed),
             c.records,
@@ -144,4 +152,56 @@ fn the_typed_targets_decode_their_corpora() {
             c.name
         );
     }
+}
+
+/// The `on_error: fail` cases: a clean payload emits every record, a
+/// payload with its last record broken emits none and names that record,
+/// and the measured failing work refuses a payload that decodes.
+#[test]
+fn the_fail_cases_emit_what_they_claim() {
+    let (ack, _rx) = AckRef::test_pair();
+    let mixed = corpus::mixed();
+    let mut doc = rig::rows_fail(CsvFraming::Document);
+    assert_eq!(rig::decode(&mut *doc, &ack, &mixed.bytes), mixed.records);
+
+    let bad = rig::bad_last(&mixed);
+    let mut out = spate_test::EmitCollector::new();
+    let err = spate_core::deser::Deserializer::deserialize(
+        &mut *doc,
+        &spate_test::raw_payload(&bad),
+        &spate_test::ack_ref(),
+        &mut out,
+    )
+    .expect_err("the broken record fails the payload");
+    assert!(out.records.is_empty(), "{} emitted", out.records.len());
+    let last = format!("record {}, ", mixed.records - 1);
+    assert!(err.to_string().contains(&last), "{err}");
+    assert_eq!(rig::decode_failing(&mut *doc, &ack, &bad), 0);
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        rig::decode_failing(&mut *doc, &ack, &mixed.bytes)
+    }));
+    assert!(
+        refused.is_err(),
+        "a payload that decodes was taken as refused"
+    );
+
+    let numeric = corpus::numeric();
+    let mut single = rig::typed_on::<rig::Numeric>(CsvFraming::Single, ErrorPolicyWire::Fail);
+    assert_eq!(
+        rig::decode_each(
+            &mut *single,
+            &ack,
+            &rig::payloads(&numeric, CsvFraming::Single)
+        ),
+        numeric.records
+    );
+    let mut out = spate_test::EmitCollector::new();
+    let bare = spate_core::deser::Deserializer::deserialize(
+        &mut *single,
+        &spate_test::raw_payload(b"1\",2,3,4,5,6,7,8,9\n"),
+        &spate_test::ack_ref(),
+        &mut out,
+    );
+    assert!(bare.is_err(), "a bare quote under fail is refused");
+    assert!(out.records.is_empty(), "{} emitted", out.records.len());
 }

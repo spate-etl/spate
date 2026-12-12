@@ -95,7 +95,9 @@ A rejection is fatal:
   or a limit that clears by itself.
 
 A `401` or `403` from a service the connector obtains credentials from is a
-rejection under the same rule.
+rejection under the same rule. A connector's security section names any such
+answer it retries because the service also gives it to a login that can still
+recover.
 
 Any other failure to obtain credentials or reach the server is retryable, and
 so are a connection reset, closed or timed out during the handshake, a

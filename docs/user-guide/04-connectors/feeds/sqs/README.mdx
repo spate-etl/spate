@@ -208,6 +208,17 @@ STS refusing the store's role, or a role the provider chain assumes, with a
 answer is retried, a 400 such as an expired web identity token included, and
 so is an STS endpoint that does not answer.
 
+SSO answering 403 to the role a profile names is fatal in the same way. SSO
+gives it when the login holds no permission set for that role and account.
+
+These credential failures are retried:
+
+- SSO answering 401. SSO gives it to an expired or revoked login, including
+  one whose refresh has just failed, which a later load can refresh.
+- An SSO login that has expired and cannot be refreshed.
+- A `credential_process` that fails or prints output the SDK cannot read.
+- A refusal from the container credentials endpoint or from instance metadata.
+
 Inside each call other than a publish, the AWS SDK makes up to three attempts
 before the feed sees an error. A publish makes one attempt, as
 [Message mapping](#message-mapping) describes. The SDK retries SQS's request

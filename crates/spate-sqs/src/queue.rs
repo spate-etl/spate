@@ -779,16 +779,16 @@ mod tests {
         assert!(shown.contains("no profile named ops"), "{shown}");
     }
 
-    /// An STS answer with `status` and `code`, as an `E` the credentials
-    /// load's error carries.
-    fn sts_answer<E>(
+    /// An STS or SSO answer with `status` and `code`, as an `E` the
+    /// credentials load's error carries.
+    fn credentials_answer<E>(
         status: u16,
         code: &str,
         generic: fn(aws_smithy_types::error::ErrorMetadata) -> E,
     ) -> SdkError<E, HttpResponse> {
         let meta = aws_smithy_types::error::ErrorMetadata::builder()
             .code(code)
-            .message("from STS")
+            .message("from the credentials service")
             .build();
         let raw = HttpResponse::new(
             status.try_into().unwrap(),
@@ -797,19 +797,20 @@ mod tests {
         SdkError::service_error(generic(meta), raw)
     }
 
-    /// Pins that a credentials load STS refused with a 401 or 403 fails the
-    /// call as Fatal, and that every other STS answer, a 400 included,
-    /// leaves it Retryable.
+    /// Pins that a credentials load STS refused with a 401 or 403, or SSO
+    /// with a 403, fails the call as Fatal, and that every other answer,
+    /// a 400 and SSO's 401 included, leaves it Retryable.
     #[tokio::test]
-    async fn an_sts_refusal_in_a_credentials_load_is_fatal() {
+    async fn a_refusal_in_a_credentials_load_is_fatal() {
+        use aws_sdk_sso::operation::get_role_credentials::GetRoleCredentialsError;
         use aws_sdk_sts::operation::assume_role::AssumeRoleError;
         use aws_sdk_sts::operation::assume_role_with_web_identity::AssumeRoleWithWebIdentityError;
         type Answer = fn() -> CredentialsError;
-        let cases: [(&str, Answer, ErrorClass); 7] = [
+        let cases: [(&str, Answer, ErrorClass); 12] = [
             (
                 "403 AccessDenied",
                 || {
-                    CredentialsError::provider_error(sts_answer(
+                    CredentialsError::provider_error(credentials_answer(
                         403,
                         "AccessDenied",
                         AssumeRoleError::generic,
@@ -820,7 +821,7 @@ mod tests {
             (
                 "401 InvalidClientTokenId",
                 || {
-                    CredentialsError::provider_error(sts_answer(
+                    CredentialsError::provider_error(credentials_answer(
                         401,
                         "InvalidClientTokenId",
                         AssumeRoleError::generic,
@@ -831,7 +832,7 @@ mod tests {
             (
                 "403 Throttling",
                 || {
-                    CredentialsError::provider_error(sts_answer(
+                    CredentialsError::provider_error(credentials_answer(
                         403,
                         "Throttling",
                         AssumeRoleError::generic,
@@ -842,7 +843,7 @@ mod tests {
             (
                 "400 ExpiredToken",
                 || {
-                    CredentialsError::provider_error(sts_answer(
+                    CredentialsError::provider_error(credentials_answer(
                         400,
                         "ExpiredToken",
                         AssumeRoleError::generic,
@@ -853,7 +854,7 @@ mod tests {
             (
                 "500 InternalFailure",
                 || {
-                    CredentialsError::provider_error(sts_answer(
+                    CredentialsError::provider_error(credentials_answer(
                         500,
                         "InternalFailure",
                         AssumeRoleError::generic,
@@ -864,7 +865,7 @@ mod tests {
             (
                 "web identity 403 AccessDenied",
                 || {
-                    CredentialsError::provider_error(sts_answer(
+                    CredentialsError::provider_error(credentials_answer(
                         403,
                         "AccessDenied",
                         AssumeRoleWithWebIdentityError::generic,
@@ -875,10 +876,65 @@ mod tests {
             (
                 "web identity 400 IDPCommunicationError",
                 || {
-                    CredentialsError::provider_error(sts_answer(
+                    CredentialsError::provider_error(credentials_answer(
                         400,
                         "IDPCommunicationError",
                         AssumeRoleWithWebIdentityError::generic,
+                    ))
+                },
+                ErrorClass::Retryable,
+            ),
+            (
+                "SSO 403 ForbiddenException",
+                || {
+                    CredentialsError::provider_error(credentials_answer(
+                        403,
+                        "ForbiddenException",
+                        GetRoleCredentialsError::generic,
+                    ))
+                },
+                ErrorClass::Fatal,
+            ),
+            (
+                "SSO 401 UnauthorizedException",
+                || {
+                    CredentialsError::provider_error(credentials_answer(
+                        401,
+                        "UnauthorizedException",
+                        GetRoleCredentialsError::generic,
+                    ))
+                },
+                ErrorClass::Retryable,
+            ),
+            (
+                "SSO 403 ThrottlingException",
+                || {
+                    CredentialsError::provider_error(credentials_answer(
+                        403,
+                        "ThrottlingException",
+                        GetRoleCredentialsError::generic,
+                    ))
+                },
+                ErrorClass::Retryable,
+            ),
+            (
+                "SSO 429 TooManyRequestsException",
+                || {
+                    CredentialsError::provider_error(credentials_answer(
+                        429,
+                        "TooManyRequestsException",
+                        GetRoleCredentialsError::generic,
+                    ))
+                },
+                ErrorClass::Retryable,
+            ),
+            (
+                "SSO 500 InternalFailure",
+                || {
+                    CredentialsError::provider_error(credentials_answer(
+                        500,
+                        "InternalFailure",
+                        GetRoleCredentialsError::generic,
                     ))
                 },
                 ErrorClass::Retryable,
@@ -891,7 +947,10 @@ mod tests {
                 .unwrap_err();
             assert_eq!(e.class, class, "{name}: {}", e.message);
             let shown = spate_core::error::chain(&e);
-            assert!(shown.contains("from STS"), "{name}: {shown}");
+            assert!(
+                shown.contains("from the credentials service"),
+                "{name}: {shown}"
+            );
         }
     }
 

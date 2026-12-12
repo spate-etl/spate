@@ -519,7 +519,8 @@ impl SqsFeed {
     /// as `sqs.region`.
     /// [`ConnectErrorKind::Refused`](spate_core::error::ConnectErrorKind::Refused) when SQS refuses the credentials, the queue or a
     /// request no retry can fix, when STS refuses the store's role with a
-    /// 401 or 403, and for a queue the feed cannot dead-letter from: one whose ARN names
+    /// 401 or 403 or SSO refuses the profile's role with a 403, and for a
+    /// queue the feed cannot dead-letter from: one whose ARN names
     /// a FIFO queue, one with no redrive policy or one the feed cannot read,
     /// or one whose dead-letter queue cannot be read or keeps messages no
     /// longer than the queue does. Also when the queue or its dead-letter

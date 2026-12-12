@@ -97,9 +97,16 @@ AWS SDK's profile provider. Nothing checks a new connector against the rule.
   securing hub in #2724, before this record.
 - Instance metadata's 403 became a rejection in the SQS feed in the pull
   request that closed #2729. Its 401 stays retried.
+- A credential service's 401 or 403 became a rejection in the S3 source in the
+  pull request that closed #2733. That includes instance metadata's 401,
+  because `object_store` takes a new session token on every fetch, and the
+  container credentials endpoint, whose answer the source reads from the
+  error text.
 - [ADR-0081](0081-a-rejected-credential-or-tls-handshake-is-fatal-unless-throttled.md)
   — the rule this extends to credential services.
 - [Securing connections](../user-guide/03-guides/securing-connections.mdx) —
   what each class of failure does at runtime.
 - [SQS feed → Security](../user-guide/04-connectors/feeds/sqs/README.mdx#security-credentials-permissions-and-tls)
   — the answers the SQS feed retries.
+- [S3 source → Security](../user-guide/04-connectors/sources/s3/README.mdx#security-credentials-and-region)
+  — the answers the S3 source stops on.

@@ -728,6 +728,27 @@ mod tests {
         );
     }
 
+    /// A job-location read whose credentials instance metadata refuses, sent
+    /// through the client connector the source's stores use, fails as
+    /// `Fatal`, so the fingerprint wait and the end-marker check stop at once.
+    #[tokio::test]
+    async fn a_refused_credential_fails_a_job_location_read() {
+        let imds = test_servers::reply_server("403 Forbidden", "");
+        let store = test_servers::stub_store_builder("http://127.0.0.1:1")
+            .with_metadata_endpoint(imds)
+            .with_http_connector(crate::connector::StoreConnector::new(
+                crate::UnaddressableKeys::default(),
+            ))
+            .build()
+            .unwrap();
+        let location = accepted("s3://ops/jobs/a/");
+        let err = read_object(&store, &location, &location.fingerprint())
+            .await
+            .unwrap_err();
+        assert_eq!(err.class(), ErrorClass::Fatal, "{err}");
+        assert!(spate_core::error::chain(&err).contains("403"), "{err}");
+    }
+
     /// Pins that a body running past the cap is refused as it arrives, when
     /// the response's `content-length` understates it.
     #[tokio::test]

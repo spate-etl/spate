@@ -294,9 +294,30 @@ stores:
 A listing, an object read, the HEAD after an overwrite, or a read or write at
 the [job location](#bounded-jobs-and-the-job-location) the store answers with
 `401` or `403`, and a client-configuration error, fail the pipeline
-immediately, because no peer would fare better. So does a listing answered
-`404`, which a store sends for a bucket that does not exist. The error names
-the status.
+immediately, because no peer would fare better. An S3 Express session the
+store refuses with `401` or `403` fails it the same way. So does a listing
+answered `404`, which a store sends for a bucket that does not exist. The error
+names the status.
+
+A `401` or `403` from a service the client gets credentials from also fails the
+pipeline at once, at the first request that needs a credential. The services
+are instance metadata, STS for a web identity role, and the container
+credentials endpoint that ECS task roles and EKS Pod Identity use. The error
+names the status.
+
+Instance metadata's `401` is a refusal here, because `object_store` asks
+instance metadata for a new session token on every fetch, so a `401` that comes
+back does not clear. STS answering `IDPRejectedClaim` for a claim that has
+expired also fails the pipeline, though a later token file could clear it.
+
+`object_store` fetches new credentials 5 minutes before the old ones expire, or
+1 minute before for an S3 Express session. A refusal at that fetch fails the
+pipeline while the old credentials are still valid.
+
+The
+[SQS feed](../../feeds/sqs/README.mdx#security-credentials-permissions-and-tls)
+retries instance metadata's `401` and a refusal from the container credentials
+endpoint. The S3 source stops on both.
 
 A listing page that carries the continuation token its request was sent with
 also fails the pipeline immediately, because asking again returns the same
@@ -349,11 +370,12 @@ not retried. Any other TLS failure, such as a malformed message or an
 `InternalError` alert, is retried like a transport error.
 
 Any other failed listing fails the lister run after `object_store`'s own
-retries. Credentials that cannot be resolved or refreshed, including a `401` or
-`403` from the credential endpoint, are retried like a transport error. For a
-read, the unit is then failed back to the feed, which dead-letters it at its
-cap. Non-S3 schemes (`file://`) do
-not read the AWS environment. See
+retries. Any other failure to resolve or refresh credentials is retried like a
+transport error. For a read, the unit is then failed back to the feed, which
+dead-letters it at its cap. A `401` or `403` whose body is not valid UTF-8,
+from the store or from a credential service, is retried the same way, because
+the client then reports no status. Non-S3 schemes (`file://`) do not read the
+AWS environment. See
 [Securing connections](../../../03-guides/securing-connections.mdx) for the
 generic model.
 

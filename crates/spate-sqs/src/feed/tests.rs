@@ -1827,6 +1827,99 @@ fn a_refused_role_fails_connect_as_refused() {
     );
 }
 
+/// Pins that SSO refusing a profile's role with a 403 fails connect as
+/// Refused, and that an ended login stays Unavailable. Its expired token
+/// still holds a refresh token, so the token provider tries the refresh
+/// first. When the refresh fails it sends the expired token anyway, and SSO
+/// answers 401.
+#[test]
+fn an_sso_403_fails_connect_as_refused_and_its_401_as_unavailable() {
+    const NAME: &str =
+        "feed::tests::an_sso_403_fails_connect_as_refused_and_its_401_as_unavailable";
+    const CHILD: &str = "SPATE_SQS_TEST_SSO_REFUSAL";
+    if let Some(addr) = std::env::var_os(CHILD) {
+        let addr: std::net::SocketAddr = addr.into_string().unwrap().parse().unwrap();
+        for (profile, kind, code) in [
+            (
+                "unassigned",
+                ConnectErrorKind::Refused,
+                "ForbiddenException",
+            ),
+            (
+                "ended",
+                ConnectErrorKind::Unavailable,
+                "UnauthorizedException",
+            ),
+        ] {
+            let config = SqsFeedConfig::new(format!("http://{addr}/000000000000/jobs"));
+            let mut store = store_calling(addr);
+            store.profile = Some(profile.to_owned());
+            let io = bound_runtime();
+            match SqsFeed::connect(config, store, io.handle()) {
+                Err(e) if e.kind() == kind => {
+                    let shown = chain(&e);
+                    assert!(shown.contains(code), "{profile}: {shown}");
+                }
+                other => panic!("{profile}: expected {kind:?}, got {other:?}"),
+            }
+        }
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let cache = home.path().join(".aws/sso/cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    // The token provider reads `<sha1 of the session name>.json`.
+    for (sha1, token) in [
+        (
+            // "unassigned"
+            "391d68d5787f3fe64188dc696aea72ff887456f6",
+            r#"{"accessToken":"live","expiresAt":"2099-01-01T00:00:00Z"}"#.to_owned(),
+        ),
+        (
+            // "ended"
+            "ba92ed73c97b30bcc4639724ab6aa8ae87f92601",
+            format!(
+                r#"{{"accessToken":"{}","expiresAt":"2020-01-01T00:00:00Z","clientId":"c","clientSecret":"s","refreshToken":"r","registrationExpiresAt":"2099-01-01T00:00:00Z"}}"#,
+                crate::test_stub::EXPIRED_SSO_TOKEN
+            ),
+        ),
+    ] {
+        std::fs::write(cache.join(format!("{sha1}.json")), token).unwrap();
+    }
+    let mut profiles = String::new();
+    for name in ["unassigned", "ended"] {
+        profiles.push_str(&format!(
+            "[profile {name}]\nsso_session = {name}\nsso_account_id = 111122223333\n\
+             sso_role_name = reader\n[sso-session {name}]\n\
+             sso_start_url = https://example.awsapps.com/start\nsso_region = eu-west-2\n"
+        ));
+    }
+    let config = home.path().join("config");
+    std::fs::write(&config, profiles).unwrap();
+    let (addr, seen) = crate::test_stub::aws_server(false);
+    spate_test_support::run_in_child(NAME, |child| {
+        crate::test_stub::aws_child(child, &config)
+            .env("HOME", home.path())
+            .env("AWS_ENDPOINT_URL", format!("http://{addr}"))
+            .env(CHILD, addr.to_string())
+    });
+    let seen = seen.lock().unwrap();
+    assert!(
+        seen.iter().all(|r| r.is_sso_role() || r.is_sso_token()),
+        "{seen:?}"
+    );
+    let refresh = seen
+        .iter()
+        .position(crate::test_stub::Received::is_sso_token)
+        .unwrap_or_else(|| panic!("no token refresh: {seen:?}"));
+    assert!(
+        seen[refresh..]
+            .iter()
+            .any(|r| r.is_sso_role() && r.head.contains(crate::test_stub::EXPIRED_SSO_TOKEN)),
+        "the expired token was not sent after the refresh failed: {seen:?}"
+    );
+}
+
 /// A pipeline file holding `stores` and a `feed:` section with `feed`
 /// under it, loaded.
 fn loaded_feed(stores: &str, feed: &str) -> FeedSection {

@@ -1,14 +1,15 @@
 ---
-description: "Every connector fails on an identifiably rejected credential or TLS handshake, and retries a 401 or 403 whose error code names throttling."
+description: "Every connector fails on a rejected credential or TLS handshake, and retries a 401 or 403 whose error code names throttling. Superseded by ADR-0128."
 ---
 
 # ADR-0081 — A rejected credential or TLS handshake is fatal, and a throttled 401 or 403 is retried
 
-- **Status:** accepted
+- **Status:** superseded
 - **Date:** 2026-10-26
 - **Supersedes:**
   [ADR-0047](0047-a-rejected-credential-or-tls-handshake-is-fatal.md)
-- **Superseded by:** —
+- **Superseded by:**
+  [ADR-0128](0128-a-credential-services-refusal-is-fatal-unless-a-login-can-recover.md)
 
 ## Context and problem statement
 

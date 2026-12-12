@@ -269,6 +269,17 @@ impl Received {
         self.body.contains("Action=AssumeRole")
     }
 
+    /// Whether the request is SSO `GetRoleCredentials`.
+    pub(crate) fn is_sso_role(&self) -> bool {
+        self.head.starts_with("GET /federation/credentials")
+    }
+
+    /// Whether the request is an SSO OIDC `CreateToken`, such as a token
+    /// refresh.
+    pub(crate) fn is_sso_token(&self) -> bool {
+        self.head.starts_with("POST /token")
+    }
+
     /// The SigV4 credential the request was signed with:
     /// `<key id>/<date>/<region>/<service>/aws4_request`.
     pub(crate) fn credential(&self) -> &str {
@@ -283,12 +294,18 @@ impl Received {
 pub(crate) const ROLE_KEY: &str = "ASIAROLEKEY";
 pub(crate) const ROLE_TOKEN: &str = "ROLESESSIONTOKEN";
 
+/// The SSO access token an [`aws_server`] answers as expired.
+pub(crate) const EXPIRED_SSO_TOKEN: &str = "EXPIREDSSOTOKEN";
+
 /// The requests a server received, in order.
 pub(crate) type Seen = Arc<std::sync::Mutex<Vec<Received>>>;
 
 /// A local HTTP server that answers STS `AssumeRole` with [`ROLE_KEY`] and
-/// [`ROLE_TOKEN`], or with 403 `AccessDenied` when `refuse` is set, and any
-/// other request with an empty SQS reply. It records every request.
+/// [`ROLE_TOKEN`], or with 403 `AccessDenied` when `refuse` is set. It
+/// answers SSO `GetRoleCredentials` with 401 `UnauthorizedException` for
+/// [`EXPIRED_SSO_TOKEN`] and 403 `ForbiddenException` for any other token,
+/// an SSO OIDC `CreateToken` with 500, and any other request with an empty
+/// SQS reply. It records every request.
 pub(crate) fn aws_server(refuse: bool) -> (std::net::SocketAddr, Seen) {
     let seen = Seen::default();
     let recorded = Arc::clone(&seen);
@@ -323,6 +340,10 @@ fn serve_aws(stream: impl std::io::Read + std::io::Write, refuse: bool, seen: &S
         <Error><Type>Sender</Type><Code>AccessDenied</Code>\
         <Message>not authorized to perform sts:AssumeRole</Message></Error>\
         <RequestId>r</RequestId></ErrorResponse>";
+    // SSO is restJson1, so the error code travels in a body field.
+    const SSO_FORBIDDEN: &str = r#"{"__type":"ForbiddenException","message":"No access"}"#;
+    const SSO_EXPIRED: &str =
+        r#"{"__type":"UnauthorizedException","message":"Session token not found or invalid"}"#;
     let mut reader = std::io::BufReader::new(stream);
     loop {
         let mut head = String::new();
@@ -348,10 +369,22 @@ fn serve_aws(stream: impl std::io::Read + std::io::Write, refuse: bool, seen: &S
             head,
             body: String::from_utf8_lossy(&body).into_owned(),
         };
-        let (status, content_type, reply) = match (received.is_assume_role(), refuse) {
-            (true, false) => ("200 OK", "text/xml", ASSUMED),
-            (true, true) => ("403 Forbidden", "text/xml", REFUSED),
-            (false, _) => ("200 OK", "application/x-amz-json-1.0", "{}"),
+        let (status, content_type, reply) = if received.is_assume_role() {
+            if refuse {
+                ("403 Forbidden", "text/xml", REFUSED)
+            } else {
+                ("200 OK", "text/xml", ASSUMED)
+            }
+        } else if received.is_sso_role() {
+            if received.head.contains(EXPIRED_SSO_TOKEN) {
+                ("401 Unauthorized", "application/json", SSO_EXPIRED)
+            } else {
+                ("403 Forbidden", "application/json", SSO_FORBIDDEN)
+            }
+        } else if received.is_sso_token() {
+            ("500 Internal Server Error", "application/json", "{}")
+        } else {
+            ("200 OK", "application/x-amz-json-1.0", "{}")
         };
         seen.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

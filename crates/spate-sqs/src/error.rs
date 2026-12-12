@@ -3,10 +3,11 @@
 //! A credential, permission or TLS rejection, a KMS key the queue cannot
 //! use, a missing queue, a malformed batch and any other 400 answer that
 //! carries an error code are Fatal: retrying cannot succeed. So is STS
-//! answering 401 or 403 to the role a credentials load assumes. Throttling,
-//! the in-flight message limit and a request timeout are Retryable whatever
-//! status carries them, as is everything else: 5xx, timeouts, an answer with
-//! no code and any other failure to load credentials.
+//! answering 401 or 403 to the role a credentials load assumes, and SSO
+//! answering 403 to the role a profile names. Throttling, the in-flight
+//! message limit and a request timeout are Retryable whatever status carries
+//! them, as is everything else: 5xx, timeouts, an answer with no code and any
+//! other failure to load credentials.
 
 use aws_sdk_sqs::config::http::HttpResponse;
 use aws_sdk_sqs::error::{ProvideErrorMetadata, SdkError};
@@ -15,6 +16,7 @@ use aws_sdk_sqs::operation::delete_message_batch::DeleteMessageBatchError;
 use aws_sdk_sqs::operation::get_queue_attributes::GetQueueAttributesError;
 use aws_sdk_sqs::operation::receive_message::ReceiveMessageError;
 use aws_sdk_sqs::operation::send_message_batch::SendMessageBatchError;
+use aws_sdk_sso::operation::get_role_credentials::GetRoleCredentialsError;
 use aws_sdk_sts::operation::assume_role::AssumeRoleError;
 use aws_sdk_sts::operation::assume_role_with_web_identity::AssumeRoleWithWebIdentityError;
 use spate_core::error::{ClientError, ErrorClass};
@@ -269,9 +271,9 @@ impl TypedFatal for DeleteMessageBatchError {
 
 /// Retryable for a code in [`RETRYABLE`] at any status; otherwise Fatal for a
 /// TLS rejection, a batch-shape code, a 401 or 403 the service answered or
-/// STS answered to the role a credentials load assumes, a
-/// Fatal code in either spelling, or a 400 that carries a code; Retryable for
-/// everything else. The message names the call, and for a
+/// STS answered to the role a credentials load assumes, a 403 SSO answered
+/// to the role a profile names, a Fatal code in either spelling, or a 400
+/// that carries a code; Retryable for everything else. The message names the call, and for a
 /// certificate from an unknown issuer how to trust it, naming `root_ca` when
 /// given.
 pub(crate) fn call_error<E>(
@@ -299,18 +301,25 @@ fn refused(code: &str, status: Option<u16>) -> bool {
 }
 
 /// Whether STS refused, in `e`'s source chain, the role a credentials load
-/// assumed. Any other STS answer stays Retryable: a 400 such as
-/// `IDPCommunicationError` or `ExpiredToken` clears on a later load.
-fn sts_refused(e: &(dyn Error + 'static)) -> bool {
-    fn by<E: ProvideErrorMetadata + Error + 'static>(e: &(dyn Error + 'static)) -> bool {
-        spate_core::error::find_source::<SdkError<E, HttpResponse>>(e).is_some_and(|sts| {
-            refused(
-                sts.code().unwrap_or_default(),
-                sts.raw_response().map(|r| r.status().as_u16()),
-            )
+/// assumed, or SSO refused with a 403 the role a profile names. Any other
+/// answer stays Retryable: an STS 400 such as `IDPCommunicationError` or
+/// `ExpiredToken` clears on a later load.
+fn credentials_refused(e: &(dyn Error + 'static)) -> bool {
+    fn by<E: ProvideErrorMetadata + Error + 'static>(
+        e: &(dyn Error + 'static),
+        statuses: &[u16],
+    ) -> bool {
+        spate_core::error::find_source::<SdkError<E, HttpResponse>>(e).is_some_and(|answer| {
+            let status = answer.raw_response().map(|r| r.status().as_u16());
+            status.is_some_and(|s| statuses.contains(&s))
+                && refused(answer.code().unwrap_or_default(), status)
         })
     }
-    by::<AssumeRoleError>(e) || by::<AssumeRoleWithWebIdentityError>(e)
+    // SSO also answers 401 to a login whose refresh failed, which a later
+    // load can refresh.
+    by::<AssumeRoleError>(e, &[401, 403])
+        || by::<AssumeRoleWithWebIdentityError>(e, &[401, 403])
+        || by::<GetRoleCredentialsError>(e, &[403])
 }
 
 /// `e`'s class, whether it is a batch-shape failure, and the trust hint for
@@ -341,7 +350,7 @@ where
         return retryable();
     }
     let status = e.raw_response().map(|r| r.status().as_u16());
-    let rejected = refused(code, status) || sts_refused(e);
+    let rejected = refused(code, status) || credentials_refused(e);
     let sender = status == Some(400) && !code.is_empty();
     if batch_shape
         || rejected

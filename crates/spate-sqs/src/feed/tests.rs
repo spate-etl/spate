@@ -1920,6 +1920,72 @@ fn an_sso_403_fails_connect_as_refused_and_its_401_as_unavailable() {
     );
 }
 
+/// Pins that instance metadata answering 403, to the session token request,
+/// the role list or the role's credentials, fails connect as refused, and
+/// that its 401, a 404 for the credentials and a 400 for the token fail it
+/// as unavailable. Each case's error carries the answer it got.
+#[test]
+fn an_imds_403_fails_connect_as_refused_and_its_401_as_unavailable() {
+    use crate::test_stub::{IMDS_ROLE, IMDS_ROLES};
+    use ConnectErrorKind::{Refused, Unavailable};
+    const NAME: &str =
+        "feed::tests::an_imds_403_fails_connect_as_refused_and_its_401_as_unavailable";
+    const CHILD: &str = "SPATE_SQS_TEST_IMDS_REFUSAL";
+    const TOKEN_FORBIDDEN: &str = "request forbidden: IMDS is disabled";
+    const TOKEN_INVALID: &str = "invalid request parameters";
+    // Name, token status, role list status, credentials status, kind, and
+    // the text the error carries.
+    const CASES: [(&str, u16, u16, u16, ConnectErrorKind, &str); 6] = [
+        ("token 403", 403, 200, 200, Refused, TOKEN_FORBIDDEN),
+        ("list 403", 200, 403, 200, Refused, "code: 403"),
+        ("read 403", 200, 200, 403, Refused, "code: 403"),
+        ("read 401", 200, 200, 401, Unavailable, "code: 401"),
+        ("read 404", 200, 200, 404, Unavailable, "code: 404"),
+        ("token 400", 400, 200, 200, Unavailable, TOKEN_INVALID),
+    ];
+    if let Some(child) = std::env::var_os(CHILD) {
+        let child = child.into_string().unwrap();
+        let (case, addr) = child.rsplit_once(' ').unwrap();
+        let addr: std::net::SocketAddr = addr.parse().unwrap();
+        let (_, _, _, _, kind, text) = CASES.iter().find(|c| c.0 == case).unwrap();
+        let config = SqsFeedConfig::new(format!("http://{addr}/000000000000/jobs"));
+        let io = bound_runtime();
+        match SqsFeed::connect(config, store_calling(addr), io.handle()) {
+            Err(e) if e.kind() == *kind => {
+                let shown = chain(&e);
+                assert!(shown.contains(text), "{case}: {shown}");
+            }
+            other => panic!("{case}: expected {kind:?}, got {other:?}"),
+        }
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config");
+    std::fs::write(&config, "").unwrap();
+    for (case, token, list, read, _, _) in CASES {
+        let (addr, seen) = crate::test_stub::imds_server(token, list, read);
+        spate_test_support::run_in_child(NAME, |child| {
+            crate::test_stub::aws_child(child, &config)
+                .env_remove("AWS_ACCESS_KEY_ID")
+                .env_remove("AWS_SECRET_ACCESS_KEY")
+                .env_remove("AWS_EC2_METADATA_DISABLED")
+                .env(
+                    "AWS_EC2_METADATA_SERVICE_ENDPOINT",
+                    format!("http://{addr}"),
+                )
+                .env("HOME", home.path())
+                .env(CHILD, format!("{case} {addr}"))
+        });
+        let read_path = format!("GET {IMDS_ROLES}{IMDS_ROLE} ");
+        let reached = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.head.starts_with(&read_path));
+        assert_eq!(reached, token == 200 && list == 200, "{case}");
+    }
+}
+
 /// A pipeline file holding `stores` and a `feed:` section with `feed`
 /// under it, loaded.
 fn loaded_feed(stores: &str, feed: &str) -> FeedSection {

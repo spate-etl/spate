@@ -227,13 +227,24 @@ so is an STS endpoint that does not answer.
 SSO answering 403 to the role a profile names is fatal in the same way. SSO
 gives it when the login holds no permission set for that role and account.
 
+Instance metadata answering 403 to a credentials load is fatal in the same
+way. Instance metadata gives it when it is turned off for the instance or does
+not allow the request. Once a load has succeeded, the SDK answers a failed load
+with the last credentials instance metadata gave, so this applies while no load
+has succeeded, as at connect.
+
 These credential failures are retried:
 
 - SSO answering 401. SSO gives it to an expired or revoked login, including
   one whose refresh has just failed, which a later load can refresh.
 - An SSO login that has expired and cannot be refreshed.
 - A `credential_process` that fails or prints output the SDK cannot read.
-- A refusal from the container credentials endpoint or from instance metadata.
+- Instance metadata answering 401. Instance metadata gives it to a session
+  token that is no longer valid, and the SDK replaces its token before the
+  token expires.
+- Instance metadata answering that the instance's role does not trust EC2
+  (`AssumeRoleUnauthorizedAccess`).
+- A refusal from the container credentials endpoint.
 
 Inside each call other than a publish, the AWS SDK makes up to three attempts
 before the feed sees an error. A publish makes one attempt, as

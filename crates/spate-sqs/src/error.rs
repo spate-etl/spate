@@ -3,12 +3,14 @@
 //! A credential, permission or TLS rejection, a KMS key the queue cannot
 //! use, a missing queue, a malformed batch and any other 400 answer that
 //! carries an error code are Fatal: retrying cannot succeed. So is STS
-//! answering 401 or 403 to the role a credentials load assumes, and SSO
-//! answering 403 to the role a profile names. Throttling, the in-flight
+//! answering 401 or 403 to the role a credentials load assumes, SSO
+//! answering 403 to the role a profile names, and instance metadata
+//! answering 403 to a credentials load. Throttling, the in-flight
 //! message limit and a request timeout are Retryable whatever status carries
 //! them, as is everything else: 5xx, timeouts, an answer with no code and any
 //! other failure to load credentials.
 
+use aws_config::imds::client::error::{ImdsError, TokenError};
 use aws_sdk_sqs::config::http::HttpResponse;
 use aws_sdk_sqs::error::{ProvideErrorMetadata, SdkError};
 use aws_sdk_sqs::operation::change_message_visibility_batch::ChangeMessageVisibilityBatchError;
@@ -272,8 +274,9 @@ impl TypedFatal for DeleteMessageBatchError {
 /// Retryable for a code in [`RETRYABLE`] at any status; otherwise Fatal for a
 /// TLS rejection, a batch-shape code, a 401 or 403 the service answered or
 /// STS answered to the role a credentials load assumes, a 403 SSO answered
-/// to the role a profile names, a Fatal code in either spelling, or a 400
-/// that carries a code; Retryable for everything else. The message names the call, and for a
+/// to the role a profile names, a 403 instance metadata answered to a
+/// credentials load, a Fatal code in either spelling, or a 400 that carries
+/// a code; Retryable for everything else. The message names the call, and for a
 /// certificate from an unknown issuer how to trust it, naming `root_ca` when
 /// given.
 pub(crate) fn call_error<E>(
@@ -301,9 +304,10 @@ fn refused(code: &str, status: Option<u16>) -> bool {
 }
 
 /// Whether STS refused, in `e`'s source chain, the role a credentials load
-/// assumed, or SSO refused with a 403 the role a profile names. Any other
-/// answer stays Retryable: an STS 400 such as `IDPCommunicationError` or
-/// `ExpiredToken` clears on a later load.
+/// assumed, SSO refused with a 403 the role a profile names, or instance
+/// metadata refused a credentials load. Any other answer stays Retryable: an
+/// STS 400 such as `IDPCommunicationError` or `ExpiredToken` clears on a
+/// later load.
 fn credentials_refused(e: &(dyn Error + 'static)) -> bool {
     fn by<E: ProvideErrorMetadata + Error + 'static>(
         e: &(dyn Error + 'static),
@@ -320,6 +324,23 @@ fn credentials_refused(e: &(dyn Error + 'static)) -> bool {
     by::<AssumeRoleError>(e, &[401, 403])
         || by::<AssumeRoleWithWebIdentityError>(e, &[401, 403])
         || by::<GetRoleCredentialsError>(e, &[403])
+        || imds_refused(e)
+}
+
+/// Whether instance metadata answered 403, in `e`'s source chain, to the
+/// session token request or to a credentials read. It gives 403 when it is
+/// turned off or the request is not allowed. Its 401 stays Retryable: it
+/// answers a session token that is no longer valid, and the SDK replaces its
+/// token before the token expires.
+fn imds_refused(e: &(dyn Error + 'static)) -> bool {
+    let token = spate_core::error::find_source::<SdkError<TokenError, HttpResponse>>(e)
+        .and_then(SdkError::raw_response)
+        .map(|r| r.status().as_u16());
+    let read = spate_core::error::find_source::<ImdsError>(e).and_then(|e| match e {
+        ImdsError::ErrorResponse(answer) => Some(answer.response().status().as_u16()),
+        _ => None,
+    });
+    token.or(read) == Some(403)
 }
 
 /// `e`'s class, whether it is a batch-shape failure, and the trust hint for

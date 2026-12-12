@@ -256,7 +256,7 @@ pub(crate) async fn queue_with(
     (queue, config)
 }
 
-/// A request an [`aws_server`] received: its head and its body, as text.
+/// A request an [`aws_server`] or [`imds_server`] received: its head and its body, as text.
 #[derive(Clone, Debug)]
 pub(crate) struct Received {
     pub(crate) head: String,
@@ -327,7 +327,6 @@ pub(crate) fn aws_server_tls(config: Arc<rustls::ServerConfig>) -> (std::net::So
 
 /// Answers each request on `stream` until the client closes it.
 fn serve_aws(stream: impl std::io::Read + std::io::Write, refuse: bool, seen: &Seen) {
-    use std::io::{BufRead as _, Read as _};
     const ASSUMED: &str = "<AssumeRoleResponse xmlns=\"https://sts.amazonaws.com/doc/2011-06-15/\">\
         <AssumeRoleResult><Credentials><AccessKeyId>ASIAROLEKEY</AccessKeyId>\
         <SecretAccessKey>rolesecret</SecretAccessKey><SessionToken>ROLESESSIONTOKEN</SessionToken>\
@@ -344,6 +343,80 @@ fn serve_aws(stream: impl std::io::Read + std::io::Write, refuse: bool, seen: &S
     const SSO_FORBIDDEN: &str = r#"{"__type":"ForbiddenException","message":"No access"}"#;
     const SSO_EXPIRED: &str =
         r#"{"__type":"UnauthorizedException","message":"Session token not found or invalid"}"#;
+    serve_requests(stream, seen, |received| {
+        let (status, content_type, reply) = if received.is_assume_role() {
+            if refuse {
+                ("403 Forbidden", "text/xml", REFUSED)
+            } else {
+                ("200 OK", "text/xml", ASSUMED)
+            }
+        } else if received.is_sso_role() {
+            if received.head.contains(EXPIRED_SSO_TOKEN) {
+                ("401 Unauthorized", "application/json", SSO_EXPIRED)
+            } else {
+                ("403 Forbidden", "application/json", SSO_FORBIDDEN)
+            }
+        } else if received.is_sso_token() {
+            ("500 Internal Server Error", "application/json", "{}")
+        } else {
+            ("200 OK", "application/x-amz-json-1.0", "{}")
+        };
+        response(status, content_type, "", reply)
+    });
+}
+
+/// The instance metadata path that lists the instance's role, and the role
+/// an [`imds_server`] names there.
+pub(crate) const IMDS_ROLES: &str = "/latest/meta-data/iam/security-credentials/";
+pub(crate) const IMDS_ROLE: &str = "reader";
+
+/// A local instance metadata server. It answers the session token request
+/// with `token`, the role list at [`IMDS_ROLES`] with `list`, naming
+/// [`IMDS_ROLE`], and that role's credentials with `read`, the body of each
+/// answer other than a 200 being a refusal. It records every request.
+pub(crate) fn imds_server(token: u16, list: u16, read: u16) -> (std::net::SocketAddr, Seen) {
+    let seen = Seen::default();
+    let recorded = Arc::clone(&seen);
+    let addr = spate_test_support::serve_each(move |tcp| {
+        serve_requests(tcp, &recorded, |received| {
+            let path = received.head.split_whitespace().nth(1).unwrap_or_default();
+            let (status, headers, body) = if received.head.starts_with("PUT /latest/api/token ") {
+                (
+                    token,
+                    "x-aws-ec2-metadata-token-ttl-seconds: 21600\r\n",
+                    "TOKEN",
+                )
+            } else if path == IMDS_ROLES {
+                (list, "", IMDS_ROLE)
+            } else if path == format!("{IMDS_ROLES}{IMDS_ROLE}") {
+                (read, "", "{}")
+            } else {
+                (404, "", "")
+            };
+            let body = if status == 200 { body } else { "refused" };
+            response(&format!("{status} Stub"), "text/plain", headers, body)
+        });
+    });
+    (addr, seen)
+}
+
+/// An HTTP/1.1 response with `status`, `content_type`, the header lines
+/// `headers` (each ending `\r\n`) and `body`.
+fn response(status: &str, content_type: &str, headers: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\n{headers}content-length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// Reads each request on `stream` until the client closes it, records it in
+/// `seen`, and writes the response `answer` gives for it.
+fn serve_requests(
+    stream: impl std::io::Read + std::io::Write,
+    seen: &Seen,
+    answer: impl Fn(&Received) -> String,
+) {
+    use std::io::{BufRead as _, Read as _};
     let mut reader = std::io::BufReader::new(stream);
     loop {
         let mut head = String::new();
@@ -369,30 +442,10 @@ fn serve_aws(stream: impl std::io::Read + std::io::Write, refuse: bool, seen: &S
             head,
             body: String::from_utf8_lossy(&body).into_owned(),
         };
-        let (status, content_type, reply) = if received.is_assume_role() {
-            if refuse {
-                ("403 Forbidden", "text/xml", REFUSED)
-            } else {
-                ("200 OK", "text/xml", ASSUMED)
-            }
-        } else if received.is_sso_role() {
-            if received.head.contains(EXPIRED_SSO_TOKEN) {
-                ("401 Unauthorized", "application/json", SSO_EXPIRED)
-            } else {
-                ("403 Forbidden", "application/json", SSO_FORBIDDEN)
-            }
-        } else if received.is_sso_token() {
-            ("500 Internal Server Error", "application/json", "{}")
-        } else {
-            ("200 OK", "application/x-amz-json-1.0", "{}")
-        };
+        let out = answer(&received);
         seen.lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push(received);
-        let out = format!(
-            "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\n\r\n{reply}",
-            reply.len()
-        );
         let stream = reader.get_mut();
         if stream
             .write_all(out.as_bytes())
@@ -421,6 +474,9 @@ const AWS_ENV: &[&str] = &[
     "AWS_ENDPOINT_URL_SQS",
     "AWS_ENDPOINT_URL_STS",
     "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS",
+    "AWS_EC2_METADATA_SERVICE_ENDPOINT",
+    "AWS_EC2_METADATA_SERVICE_ENDPOINT_MODE",
+    "AWS_EC2_METADATA_V1_DISABLED",
 ];
 
 /// `child` with no AWS setting in its environment but the shared config

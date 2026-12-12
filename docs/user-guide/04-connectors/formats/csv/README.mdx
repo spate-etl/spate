@@ -21,8 +21,9 @@ config's checks. A format hands out each part that reads the section:
 
 - `serde_deserializer::<T>()` decodes each record into your own serde type.
 - `row_deserializer()` decodes each record into an untyped `CsvRow`.
-- `framer_factory(max_record_bytes)` opens a framer per object that cuts a
-  byte stream into records. See [Framings](#framings).
+- `framer_factory(max_record_bytes)` returns a factory that opens one framer
+  per call. Each framer cuts a byte stream into records. See
+  [Framings](#framings).
 - `encoder::<F>()` writes each record of family `F` as one payload. See
   [Writing](#writing).
 

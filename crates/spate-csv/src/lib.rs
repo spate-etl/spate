@@ -18,10 +18,11 @@
 //!   file or a batched message does. With `header: true` its first record
 //!   is its header.
 //!
-//! A source that streams an object in pieces runs a framer instead: the
-//! factory [`CsvFormat::framer_factory`] or [`TsvFormat::framer_factory`]
-//! returns opens one per object, which cuts the stream into records and hands
-//! each to the deserializer under `Single`.
+//! A source that streams an object in pieces takes a framer factory instead,
+//! from [`CsvFormat::framer_factory`] or [`TsvFormat::framer_factory`]. The
+//! factory opens one framer per object. The framer cuts the object's bytes
+//! into records, and the source hands each record to the deserializer under
+//! `Single`.
 //!
 //! The encoder writes each record as one line with no line feed, which the
 //! same section's deserializer reads back under `Single`.

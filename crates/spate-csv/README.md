@@ -58,9 +58,9 @@ the section is rejected.
 - `CsvFraming::Document`: the payload holds one record per line, with a header
   first when `header: true`.
 
-`framer_factory(max_record_bytes)` on a format returns the factory a source
-that frames its own stream takes. Each framer it opens cuts records
-quote-aware for CSV and escape-aware for TSV, skips blank lines and the
+A source that frames its own stream takes a framer factory from
+`framer_factory(max_record_bytes)` on a format. Each framer it opens cuts
+records quote-aware for CSV and escape-aware for TSV, skips blank lines and the
 header, and checks the header against `columns`.
 
 ## Writing

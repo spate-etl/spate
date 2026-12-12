@@ -609,6 +609,19 @@ macro_rules! format_hub {
             /// state carries from one object to the next. Each record then
             /// decodes under [`CsvFraming::Single`].
             ///
+            /// ```
+            #[doc = concat!("use spate_csv::", stringify!($name), ";")]
+            ///
+            #[doc = concat!("let open = ", stringify!($name), "::default().framer_factory(64 << 20);")]
+            /// let mut framer = open();
+            /// framer.push(b"a,b\n\nc,d")?;
+            /// framer.finish()?;
+            /// assert_eq!(framer.pop(), Some(b"a,b\n".to_vec()));
+            /// assert_eq!(framer.pop(), Some(b"c,d".to_vec()));
+            /// assert_eq!(framer.pop(), None);
+            /// # Ok::<(), std::io::Error>(())
+            /// ```
+            ///
             /// The framer's rules fix each record's index, which a source
             /// that checkpoints by index resumes from:
             ///

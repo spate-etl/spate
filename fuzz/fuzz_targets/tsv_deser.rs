@@ -18,7 +18,6 @@ use serde::Deserialize;
 use spate_core::checkpoint::AckRef;
 use spate_core::config::ErrorPolicyWire;
 use spate_core::deser::{Deserializer, EmitRecord, Owned};
-use spate_core::framing::RecordFramer;
 use spate_core::record::{Flow, PartitionId, RawPayload, Record};
 use spate_csv::{CsvEmptyAs, CsvFraming, CsvRagged, CsvRow, TsvFormat, TsvFormatConfig};
 
@@ -123,7 +122,7 @@ fuzz_target!(|input: Input| {
 
     let rows = decode(&mut document.row_deserializer(), payload);
 
-    let mut framer = format.framer(usize::MAX);
+    let mut framer = format.framer_factory(usize::MAX)();
     framer.push(payload).expect("no cap to exceed");
     framer.finish().expect("no cap to exceed");
     let mut single = format.row_deserializer();

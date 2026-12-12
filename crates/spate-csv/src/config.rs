@@ -28,13 +28,14 @@
 
 use crate::deser::{CsvRowDeserializer, CsvSerdeDeserializer, DecoderCore};
 use crate::encoder::CsvEncoder;
-use crate::framer::{CsvFramer, Framer, TsvFramer};
+use crate::framer::Framer;
 use crate::scan::{CsvSyntax, RecordCutter, Syntax, TsvSyntax};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use spate_core::config::{ComponentConfig, ConfigError, ErrorPolicyWire, SectionPath};
 use spate_core::deser::RecFamily;
 use spate_core::error::ErrorPolicy;
+use spate_core::framing::RecordFramer;
 use std::sync::Arc;
 
 /// The CSV format's component type, and the key its section sits under.
@@ -535,19 +536,15 @@ impl Hub {
     fn core(&self) -> DecoderCore {
         DecoderCore::new(Arc::clone(&self.dialect), self.framing)
     }
-
-    fn framer(&self, max_record_bytes: usize) -> Framer {
-        Framer::new(Arc::clone(&self.dialect), max_record_bytes)
-    }
 }
 
-/// Declares a format type over a [`Hub`]: `$config` is its config, `$framer`
-/// its framer type and `$kind` its component type. The parts it hands out
+/// Declares a format type over a [`Hub`]: `$config` is its config and `$kind`
+/// its component type. The parts it hands out
 /// are the same for every section key, so both formats take their methods
 /// from here.
 macro_rules! format_hub {
     (
-        $(#[$doc:meta])* $name:ident, $config:ident, $framer:ident, $kind:ident,
+        $(#[$doc:meta])* $name:ident, $config:ident, $kind:ident,
         $own_read_only:literal, $marker_rules:literal, $example_out:literal
     ) => {
         $(#[$doc])*
@@ -581,8 +578,8 @@ macro_rules! format_hub {
             /// [`CsvFraming::Single`], decodes each payload as one record.
             ///
             /// A source that frames one record per payload, such as an object
-            /// source running [`framer`](Self::framer), has split the payload
-            /// already. The deserializer then refuses
+            /// source running a [`framer_factory`](Self::framer_factory)
+            /// framer, has split the payload already. The deserializer then refuses
             /// [`CsvFraming::Document`] when the pipeline starts.
             #[must_use]
             pub fn with_framing(self, framing: CsvFraming) -> Self {
@@ -606,12 +603,55 @@ macro_rules! format_hub {
                 CsvRowDeserializer::new(self.0.core())
             }
 
-            /// A framer that cuts a byte stream into records under this
-            /// section's rules, each record at most `max_record_bytes` bytes
-            /// before its line ending.
-            #[must_use]
-            pub fn framer(&self, max_record_bytes: usize) -> $framer {
-                $framer(self.0.framer(max_record_bytes))
+            /// A factory for a source that frames its own byte stream, such
+            /// as the S3 source: each call opens a fresh framer that cuts a
+            /// stream into records under this section's settings, so no
+            /// state carries from one object to the next. Each record then
+            /// decodes under [`CsvFraming::Single`].
+            ///
+            /// ```
+            #[doc = concat!("use spate_csv::", stringify!($name), ";")]
+            ///
+            #[doc = concat!("let open = ", stringify!($name), "::default().framer_factory(64 << 20);")]
+            /// let mut framer = open();
+            /// framer.push(b"a,b\n\nc,d")?;
+            /// framer.finish()?;
+            /// assert_eq!(framer.pop(), Some(b"a,b\n".to_vec()));
+            /// assert_eq!(framer.pop(), Some(b"c,d".to_vec()));
+            /// assert_eq!(framer.pop(), None);
+            /// # Ok::<(), std::io::Error>(())
+            /// ```
+            ///
+            /// The framer's rules fix each record's index, which a source
+            /// that checkpoints by index resumes from:
+            ///
+            /// - A line feed ends a record unless it sits inside a quoted CSV
+            ///   field with `quoted_newlines: true`, or follows a TSV
+            ///   backslash with `escaped_newlines: true`. A quote opens a
+            ///   quoted field only as the field's first byte.
+            /// - A UTF-8 byte-order mark at the start of any record is
+            ///   skipped.
+            /// - A record with no bytes before its line ending, after a
+            ///   byte-order mark, is blank: it is skipped and takes no index.
+            /// - With `header: true` the first record is the header. It takes
+            ///   no index. A header that is malformed or not UTF-8 text fails
+            ///   the stream, and so does one that differs from `columns` when
+            ///   they are set.
+            /// - An unterminated final record is a record.
+            /// - Each record keeps its line ending, which the deserializer
+            ///   reads as the record's own.
+            /// - A record is at most `max_record_bytes` bytes, not counting
+            ///   its line feed or the CR before it. A longer record fails the
+            ///   framer with [`std::io::ErrorKind::InvalidData`].
+            /// - With no header, and when every line feed ends a record, the
+            ///   line feed is the resync byte, so a source can start framing
+            ///   a stream after any line feed.
+            pub fn framer_factory(
+                &self,
+                max_record_bytes: usize,
+            ) -> impl Fn() -> Box<dyn RecordFramer> + Send + Sync + 'static {
+                let dialect = Arc::clone(&self.0.dialect);
+                move || Box::new(Framer::new(Arc::clone(&dialect), max_record_bytes))
             }
 
             /// A payload encoder that writes each record as one line under
@@ -666,7 +706,7 @@ macro_rules! format_hub {
 
 format_hub!(
     /// The CSV format, read from a `csv:` section: hands out the section's
-    /// deserializers, its stream framer and its encoder.
+    /// deserializers, its stream framer factory and its encoder.
     ///
     /// The parts it hands out read the same settings, so a pipeline declares
     /// its dialect once.
@@ -683,7 +723,6 @@ format_hub!(
     /// ```
     CsvFormat,
     CsvFormatConfig,
-    CsvFramer,
     CSV,
     "`lazy_quotes`",
     "one that holds the quote; or one that starts or ends with a space or tab under `trim`. \
@@ -693,11 +732,10 @@ format_hub!(
 
 format_hub!(
     /// The TSV format, read from a `tsv:` section: hands out the section's
-    /// deserializers, its stream framer and its encoder, as [`CsvFormat`]
+    /// deserializers, its stream framer factory and its encoder, as [`CsvFormat`]
     /// does for CSV.
     TsvFormat,
     TsvFormatConfig,
-    TsvFramer,
     TSV,
     "`escaped_newlines`",
     "or, with `escapes`, one that ends in an odd number of backslashes.",
@@ -1123,6 +1161,84 @@ mod tests {
                 c.header = true;
             }),
             None
+        );
+    }
+
+    /// Feed `stream` through one framer `open` opens, and collect its records.
+    fn frame_with(
+        open: &dyn Fn() -> Box<dyn RecordFramer>,
+        stream: &[u8],
+    ) -> std::io::Result<Vec<Vec<u8>>> {
+        let mut framer = open();
+        framer.push(stream)?;
+        framer.finish()?;
+        Ok(std::iter::from_fn(|| framer.pop()).collect())
+    }
+
+    /// A CSV factory's framers read the hub's quote: under `quote: '\''` a
+    /// line feed inside single quotes stays in the field.
+    #[test]
+    fn a_csv_factory_frames_under_the_hubs_dialect() {
+        let stream = b"'a\nb',c\n";
+        let single = CsvFormatConfig {
+            quote: Some('\''),
+            ..CsvFormatConfig::default()
+        };
+        let quoted = CsvFormat::new(single).unwrap().framer_factory(1 << 20);
+        assert_eq!(frame_with(&quoted, stream).unwrap(), vec![stream.to_vec()]);
+        let default = CsvFormat::default().framer_factory(1 << 20);
+        assert_eq!(frame_with(&default, stream).unwrap().len(), 2);
+    }
+
+    /// A TSV factory's framers read the hub's escapes: under
+    /// `escaped_newlines: true` a backslash keeps the line feed after it in
+    /// the field.
+    #[test]
+    fn a_tsv_factory_frames_under_the_hubs_dialect() {
+        let stream = b"a\\\nb\n";
+        let escaped = TsvFormatConfig {
+            escaped_newlines: true,
+            ..TsvFormatConfig::default()
+        };
+        let kept = TsvFormat::new(escaped).unwrap().framer_factory(1 << 20);
+        assert_eq!(frame_with(&kept, stream).unwrap(), vec![stream.to_vec()]);
+        let default = TsvFormat::default().framer_factory(1 << 20);
+        assert_eq!(frame_with(&default, stream).unwrap().len(), 2);
+    }
+
+    /// Each call opens a fresh framer on both hubs: a record one framer holds
+    /// open does not reach the next, as one object's tail must not reach the
+    /// next object.
+    #[test]
+    fn each_factory_opens_a_fresh_framer_per_call() {
+        let factories: [Box<dyn Fn() -> Box<dyn RecordFramer>>; 2] = [
+            Box::new(CsvFormat::default().framer_factory(1 << 20)),
+            Box::new(TsvFormat::default().framer_factory(1 << 20)),
+        ];
+        for open in factories {
+            let mut first = open();
+            first.push(b"a\nb").unwrap();
+            let mut second = open();
+            second.push(b"c\n").unwrap();
+            assert_eq!(second.pop(), Some(b"c\n".to_vec()));
+            assert_eq!(second.pop(), None);
+            assert_eq!(first.pop(), Some(b"a\n".to_vec()));
+            assert_eq!(first.pop(), None);
+        }
+    }
+
+    /// A TSV factory's framers hold a record to the cap it is handed.
+    #[test]
+    fn a_tsv_factory_bounds_a_record_at_max_record_bytes() {
+        let at_4 = TsvFormat::default().framer_factory(4);
+        assert_eq!(
+            frame_with(&at_4, b"abcd\n").unwrap(),
+            vec![b"abcd\n".to_vec()]
+        );
+        let err = frame_with(&at_4, b"abcde\n").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "a tsv record exceeds the configured max_record_bytes (4)"
         );
     }
 }

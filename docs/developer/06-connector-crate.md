@@ -164,8 +164,6 @@ A streaming source opens one framer per object, so the factory is the part it ne
 
 **Follow:** [`crates/spate-json/src/config.rs`](repo:crates/spate-json/src/config.rs).
 
-**Departs:** spate-csv's `CsvFormat` and `TsvFormat`, which hand out a framer from `framer(max_record_bytes)` ([#2680](https://github.com/spate-etl/spate/issues/2680)).
-
 **Checked by:** review.
 
 ### Take every format in a message sink through one format encoder

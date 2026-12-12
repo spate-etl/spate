@@ -73,7 +73,7 @@ fuzz_target!(|input: Input| {
     };
     let cap = usize::from(input.max_record_bytes_minus_one) + 1;
     let stream = input.stream.as_slice();
-    let new = || format.framer(cap);
+    let new = format.framer_factory(cap);
 
     let mut cuts: Vec<usize> = input
         .cuts
@@ -89,10 +89,10 @@ fuzz_target!(|input: Input| {
     }
     chunks.push(&stream[start..]);
 
-    let whole = frame(&mut new(), &[stream]);
+    let whole = frame(new().as_mut(), &[stream]);
     assert_eq!(
         whole,
-        frame(&mut new(), &chunks),
+        frame(new().as_mut(), &chunks),
         "framing of {stream:02x?} under {:?} at cap {cap} depends on the chunking",
         input.dialect
     );
@@ -105,8 +105,11 @@ fuzz_target!(|input: Input| {
         .collect();
     if let (Ok(whole), false) = (&whole, delimiters.is_empty()) {
         let d = delimiters[usize::from(input.resync) % delimiters.len()];
-        let mut halves = frame(&mut new(), &[&stream[..=d]]).expect("a prefix of a clean stream");
-        halves.extend(frame(&mut new(), &[&stream[d + 1..]]).expect("a suffix of a clean stream"));
+        let mut halves =
+            frame(new().as_mut(), &[&stream[..=d]]).expect("a prefix of a clean stream");
+        halves.extend(
+            frame(new().as_mut(), &[&stream[d + 1..]]).expect("a suffix of a clean stream"),
+        );
         assert_eq!(
             &halves, whole,
             "framing of {stream:02x?} under {:?} changes when cut after byte {d}",

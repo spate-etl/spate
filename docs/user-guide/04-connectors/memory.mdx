@@ -97,9 +97,12 @@ usually shrink `batch.linger` so flushes are fast.
 
 - `TestDeserializer` — payload to records: `passthrough()` (one payload,
   one record), `split_on(b',')` (one payload, N records, refused at start
-  under a source that frames one record per payload), and
-  `fail_on_prefix(...)` for poison-payload tests. `BytesPassthrough` (a
-  re-export of the framework's) skips deserialization entirely.
+  under a source that frames one record per payload),
+  `fail_on_prefix(...)` for poison-payload tests, `fatal_on_prefix(...)`
+  for a payload that stops the pipeline, and
+  `not_ready_on_prefix(..., times)` for a payload the pipeline replays until
+  it passes. `BytesPassthrough` (a re-export of the framework's) skips
+  deserialization entirely.
 - `TestEncoder` — a `ChunkEncoder` writing each row as a length-prefixed
   frame; `decode_rows(&write.payload)` inverts it so assertions see the
   original row bytes.

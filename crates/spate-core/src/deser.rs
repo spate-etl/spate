@@ -161,6 +161,9 @@ pub trait Deserializer<F: RecFamily>: Send {
 ///     }
 /// }
 /// ```
+// A deserializer calls this once per payload, so a one-record payload
+// pays for the call when it is not inlined.
+#[inline]
 pub fn emit_all_or_none<'buf, P>(
     decoded: impl IntoIterator<Item = Result<P, DeserError>>,
     meta: RecordMeta,

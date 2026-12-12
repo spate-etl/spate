@@ -19,7 +19,7 @@ use serde::de::DeserializeOwned;
 use spate_core::checkpoint::AckRef;
 use spate_core::clock::{Clock, SystemClock};
 use spate_core::config::ConfigError;
-use spate_core::deser::{DeserMetricsCtx, Deserializer, EmitRecord, Owned};
+use spate_core::deser::{DeserMetricsCtx, Deserializer, EmitRecord, Owned, emit_all_or_none};
 use spate_core::error::{DeserError, ErrorPolicy};
 use spate_core::framing::FramingContract;
 use spate_core::record::{RawPayload, Record, RecordMeta};
@@ -216,25 +216,14 @@ impl DecoderCore {
                     }
                 }
             }
-            _ => {
-                // All or nothing: decode every record before emitting any, so
-                // a bad record returns the error with nothing emitted. A
-                // prefix emitted before the error would let the chain's Skip
-                // policy commit past the records after it.
-                let mut decoded = Vec::with_capacity(rows.len());
-                for (i, &r) in rows.iter().enumerate() {
-                    let payload = decode(r, scratch)
-                        .map_err(|e| failed(*framing, REASON_MALFORMED, i, &e))?;
-                    decoded.push(payload);
-                }
-                for payload in decoded {
-                    let _ = out.emit(Record {
-                        payload,
-                        meta,
-                        ack: ack.clone(),
-                    });
-                }
-            }
+            _ => emit_all_or_none(
+                rows.iter().enumerate().map(|(i, &r)| {
+                    decode(r, scratch).map_err(|e| failed(*framing, REASON_MALFORMED, i, &e))
+                }),
+                meta,
+                ack,
+                out,
+            )?,
         }
         Ok(())
     }

@@ -13,7 +13,13 @@ use std::time::Duration;
 enum Mode {
     Passthrough,
     SplitOn(u8),
-    FailOnPrefix(Vec<u8>),
+    /// Answers `kind` for a payload starting with `marker` while `left` is
+    /// `None` or above zero, and passes every other payload through.
+    OnPrefix {
+        marker: Vec<u8>,
+        kind: DeserErrorKind,
+        left: Option<usize>,
+    },
 }
 
 /// A scriptable [`Deserializer`] over owned byte-vector records.
@@ -28,11 +34,19 @@ enum Mode {
 /// - [`fail_on_prefix`](Self::fail_on_prefix): payloads starting with the
 ///   marker fail with
 ///   [`DeserErrorKind::Malformed`](spate_core::error::DeserErrorKind::Malformed),
-///   everything else passes through, exercising `Skip`/`Fail` error policies.
+///   everything else passes through, exercising `Skip`/`Fail` error policies;
+/// - [`fatal_on_prefix`](Self::fatal_on_prefix): payloads starting with the
+///   marker fail with [`DeserErrorKind::Fatal`], which stops the pipeline
+///   whatever the policy;
+/// - [`not_ready_on_prefix`](Self::not_ready_on_prefix): payloads starting
+///   with the marker answer [`DeserErrorKind::NotReady`] a set number of
+///   times and then pass through, as a deserializer waiting on a schema fetch
+///   does.
 ///
-/// Every mode emits each record of its payload whatever `emit` returns, as
-/// [`EmitRecord::emit`](spate_core::deser::EmitRecord::emit) asks of every
-/// deserializer.
+/// The marker modes return their error before emitting any record of the
+/// payload. Every mode emits each record of its payload whatever `emit`
+/// returns, as [`EmitRecord::emit`](spate_core::deser::EmitRecord::emit) asks
+/// of every deserializer.
 #[derive(Clone, Debug)]
 pub struct TestDeserializer {
     mode: Mode,
@@ -57,11 +71,42 @@ impl TestDeserializer {
         }
     }
 
-    /// Fail payloads starting with `marker`; pass the rest through.
+    /// Fail payloads starting with `marker` with
+    /// [`DeserErrorKind::Malformed`]; pass the rest through.
     #[must_use]
     pub fn fail_on_prefix(marker: impl Into<Vec<u8>>) -> Self {
+        TestDeserializer::on_prefix(marker, DeserErrorKind::Malformed, None)
+    }
+
+    /// Fail payloads starting with `marker` with [`DeserErrorKind::Fatal`],
+    /// before emitting any record of them; pass the rest through.
+    #[must_use]
+    pub fn fatal_on_prefix(marker: impl Into<Vec<u8>>) -> Self {
+        TestDeserializer::on_prefix(marker, DeserErrorKind::Fatal, None)
+    }
+
+    /// Answer [`DeserErrorKind::NotReady`] to the first `times` calls on
+    /// payloads starting with `marker`, before emitting any record of them,
+    /// then pass those payloads through. Other payloads pass through at once.
+    ///
+    /// The `times` answers are shared by every marked payload: once they are
+    /// spent, each marked payload passes through on its first call. A clone
+    /// keeps a count of its own, starting from what is left when it is
+    /// cloned. A [`chains`](spate_core::pipeline::Pipeline::chains) factory
+    /// that clones one value therefore gives each pipeline thread its own
+    /// `times` answers.
+    #[must_use]
+    pub fn not_ready_on_prefix(marker: impl Into<Vec<u8>>, times: usize) -> Self {
+        TestDeserializer::on_prefix(marker, DeserErrorKind::NotReady, Some(times))
+    }
+
+    fn on_prefix(marker: impl Into<Vec<u8>>, kind: DeserErrorKind, left: Option<usize>) -> Self {
         TestDeserializer {
-            mode: Mode::FailOnPrefix(marker.into()),
+            mode: Mode::OnPrefix {
+                marker: marker.into(),
+                kind,
+                left,
+            },
         }
     }
 }
@@ -88,21 +133,24 @@ impl Deserializer<Owned<Vec<u8>>> for TestDeserializer {
                 ack: ack.clone(),
             })
         };
-        match &self.mode {
-            Mode::Passthrough => {
-                let _ = emit(raw.bytes.to_vec());
-            }
+        match &mut self.mode {
             Mode::SplitOn(delim) => {
                 for segment in raw.bytes.split(|b| b == delim) {
                     let _ = emit(segment.to_vec());
                 }
             }
-            Mode::FailOnPrefix(marker) => {
-                if raw.bytes.starts_with(marker) {
-                    return Err(DeserError::malformed(format!(
-                        "payload starts with test marker {marker:?}"
-                    )));
+            Mode::OnPrefix { marker, kind, left }
+                if raw.bytes.starts_with(marker) && *left != Some(0) =>
+            {
+                if let Some(left) = left {
+                    *left -= 1;
                 }
+                return Err(DeserError::new(
+                    *kind,
+                    format!("payload starts with test marker {marker:?}"),
+                ));
+            }
+            Mode::Passthrough | Mode::OnPrefix { .. } => {
                 let _ = emit(raw.bytes.to_vec());
             }
         }

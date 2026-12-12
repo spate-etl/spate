@@ -1,0 +1,3 @@
+**The test deserializer can answer `NotReady` and `Fatal`** (`spate-test`)
+
+`TestDeserializer::fatal_on_prefix` fails each payload that starts with a marker with `DeserErrorKind::Fatal`, which stops the pipeline whatever the error policy. `TestDeserializer::not_ready_on_prefix` answers `DeserErrorKind::NotReady` to the first calls on payloads that start with a marker, so the pipeline replays them, and then passes them through. A test can use them to check how a pipeline behaves when a deserializer is still waiting on a dependency, such as a schema registry, or has failed for good. Both modes return their error before emitting any record of the payload.

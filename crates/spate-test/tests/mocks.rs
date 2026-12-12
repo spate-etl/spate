@@ -3,7 +3,7 @@
 
 use spate_core::checkpoint::Checkpointer;
 use spate_core::deser::Deserializer;
-use spate_core::error::ErrorClass;
+use spate_core::error::{DeserErrorKind, ErrorClass};
 use spate_core::framing::FramingContract;
 use spate_core::record::{Flow, PartitionId, RawPayload};
 use spate_core::sink::{ChunkEncoder, SealedBatch, ShardWriter};
@@ -525,6 +525,92 @@ fn deserializer_modes() {
     assert!(out.records.is_empty());
 }
 
+/// The answer `deser` gives `payload`, and the payloads it emitted.
+fn answer(
+    deser: &mut TestDeserializer,
+    payload: &[u8],
+) -> (Result<(), DeserErrorKind>, Vec<Vec<u8>>) {
+    let mut out = EmitCollector::new();
+    let result = deser
+        .deserialize(&raw_payload(payload), &ack_ref(), &mut out)
+        .map_err(|e| e.kind());
+    (result, out.payloads())
+}
+
+/// A marked payload fails with `Fatal` and the marker in its reason, before
+/// anything is emitted, and any other payload passes through.
+#[test]
+fn fatal_on_prefix_fails_a_marked_payload_before_emitting() {
+    let mut deser = TestDeserializer::fatal_on_prefix(&b"fatal:"[..]);
+    let mut out = EmitCollector::new();
+    let err = deser
+        .deserialize(&raw_payload(b"fatal:row"), &ack_ref(), &mut out)
+        .unwrap_err();
+    assert_eq!(err.kind(), DeserErrorKind::Fatal);
+    assert_eq!(
+        err.reason(),
+        "payload starts with test marker [102, 97, 116, 97, 108, 58]"
+    );
+    assert!(out.records.is_empty());
+    assert_eq!(answer(&mut deser, b"row"), (Ok(()), vec![b"row".to_vec()]));
+    assert_eq!(
+        answer(&mut deser, b"fatal:again").0,
+        Err(DeserErrorKind::Fatal)
+    );
+}
+
+/// Marked payloads share the `NotReady` answers, emit nothing while they
+/// get one, and pass through once they are spent. Other payloads pass
+/// through at once and spend none.
+#[test]
+fn not_ready_on_prefix_answers_not_ready_then_passes_marked_payloads() {
+    const NOT_READY: (Result<(), DeserErrorKind>, Vec<Vec<u8>>) =
+        (Err(DeserErrorKind::NotReady), Vec::new());
+    let mut deser = TestDeserializer::not_ready_on_prefix(&b"wait:"[..], 2);
+    assert_eq!(answer(&mut deser, b"wait:a"), NOT_READY);
+    assert_eq!(answer(&mut deser, b"b"), (Ok(()), vec![b"b".to_vec()]));
+    assert_eq!(answer(&mut deser, b"wait:a"), NOT_READY);
+    assert_eq!(
+        answer(&mut deser, b"wait:a"),
+        (Ok(()), vec![b"wait:a".to_vec()])
+    );
+    assert_eq!(
+        answer(&mut deser, b"wait:c"),
+        (Ok(()), vec![b"wait:c".to_vec()])
+    );
+}
+
+/// A clone counts its `NotReady` answers apart from the value it was cloned
+/// from, starting from what that value had left.
+#[test]
+fn a_clone_of_not_ready_on_prefix_keeps_its_own_count() {
+    let mut original = TestDeserializer::not_ready_on_prefix(&b"wait:"[..], 2);
+    let mut fresh = original.clone();
+    assert_eq!(
+        answer(&mut original, b"wait:a").0,
+        Err(DeserErrorKind::NotReady)
+    );
+    let mut mid_count = original.clone();
+    assert_eq!(
+        answer(&mut original, b"wait:a").0,
+        Err(DeserErrorKind::NotReady)
+    );
+    assert_eq!(answer(&mut original, b"wait:a").0, Ok(()));
+
+    assert_eq!(
+        answer(&mut mid_count, b"wait:a").0,
+        Err(DeserErrorKind::NotReady)
+    );
+    assert_eq!(answer(&mut mid_count, b"wait:a").0, Ok(()));
+    for _ in 0..2 {
+        assert_eq!(
+            answer(&mut fresh, b"wait:a").0,
+            Err(DeserErrorKind::NotReady)
+        );
+    }
+    assert_eq!(answer(&mut fresh, b"wait:a").0, Ok(()));
+}
+
 #[test]
 fn split_on_refuses_a_source_that_frames_each_record() {
     const REFUSAL: &str = "deserializer: TestDeserializer::split_on splits each payload into \
@@ -541,6 +627,8 @@ fn split_on_refuses_a_source_that_frames_each_record() {
     for one in [
         TestDeserializer::passthrough(),
         TestDeserializer::fail_on_prefix(&b"x"[..]),
+        TestDeserializer::fatal_on_prefix(&b"x"[..]),
+        TestDeserializer::not_ready_on_prefix(&b"x"[..], 1),
     ] {
         one.check_source_framing(FramingContract::PerRecord)
             .unwrap();

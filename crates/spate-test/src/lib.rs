@@ -71,7 +71,9 @@
 //! For failure-path testing, script the sink
 //! ([`SinkScript::enqueue_for`]), the source
 //! ([`SourceScript::refuse_next_commit`] and its peers) and the deserializer
-//! ([`TestDeserializer::fail_on_prefix`]); for property tests, enable the
+//! ([`TestDeserializer::fail_on_prefix`],
+//! [`TestDeserializer::fatal_on_prefix`] and
+//! [`TestDeserializer::not_ready_on_prefix`]); for property tests, enable the
 //! `proptest` feature and use [`strategies`].
 //!
 //! To test one stage without a source, build its input with [`raw_payload`],

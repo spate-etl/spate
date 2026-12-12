@@ -57,7 +57,10 @@ call. The feed has no queue and no clock behind it, and its backend key is
   per payload, `split_on` one per delimited segment, and `fail_on_prefix` fails
   each payload that starts with a marker, to exercise the `Skip` and `Fail`
   error policies. A pipeline whose source frames one record per payload
-  refuses to start with `split_on`.
+  refuses to start with `split_on`. `fatal_on_prefix` fails a marked payload
+  with `Fatal`, which stops the pipeline whatever the policy.
+  `not_ready_on_prefix` answers `NotReady` to the first calls on marked
+  payloads, so the pipeline replays them, and then passes them through.
 - `TestEncoder` writes each row with a length prefix, and `decode_rows` reads a
   captured frame back into rows.
 - `EmitCollector` collects what a deserializer emits. `blocking_after` makes it

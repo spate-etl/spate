@@ -25,7 +25,7 @@ need `spate` and `spate-test`, the latter as a dev-dependency.
 | `capture_sink(shards, replicas)` → `CaptureSink` | `SinkScript` | A full `SinkBundle` over a `CaptureWriter`; records every write, scripts failures and probe health. |
 | `scripted_feed()` → `ScriptedFeed` | `FeedScript` | A work feed for a source that reads one; scripts deliveries, redeliveries and refused calls, and records what the source acknowledges. |
 | [`passthrough_runtime`](https://docs.rs/spate-test/latest/spate_test/fn.passthrough_runtime.html) | — | Assembles the usual test pipeline: one chain from a source through an encoder to one sink, with signal handling off. |
-| `TestDeserializer` | — | Payload → records: `passthrough()`, `split_on(b',')`, `fail_on_prefix(...)` for poison payloads. |
+| `TestDeserializer` | — | Payload → records: `passthrough()`, `split_on(b',')`, `fail_on_prefix(...)` for poison payloads, `fatal_on_prefix(...)` for a deserializer that has failed for good, `not_ready_on_prefix(..., times)` for one still waiting on a dependency. |
 | `TestEncoder` / `decode_rows` | — | Length-prefixed chunk encoder whose frames tests can decode back into rows. |
 
 ## The pattern: `into_runtime` + `shutdown_handle` + a spawned run
@@ -208,6 +208,15 @@ A deserializer that waits on something, such as a schema fetch, returns
 The `deserialize_until_ready(HANG, …)` helper replays the payload as the
 pipeline does and returns the first other answer, so your test asserts on that
 answer.
+
+To see how a whole pipeline handles such a deserializer, chain
+`TestDeserializer::not_ready_on_prefix(marker, times)`.
+It answers `NotReady` to the first `times` calls on payloads that start with
+`marker`, and the pipeline replays each one until it passes.
+The count belongs to each chain, so with more than one pipeline thread each
+thread's chain answers `NotReady` up to `times` times.
+A chain built with `with_metrics` counts the replays on
+`spate_deser_not_ready_replays_total`.
 
 ## Related
 

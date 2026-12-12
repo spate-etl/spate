@@ -5,7 +5,7 @@
 //! or dynamically-typed [`JsonValue`] records ([`JsonValueDeserializer`]),
 //! and writes each record as one JSON payload for a message sink
 //! ([`JsonEncoder`]). [`JsonFormat`] hands out all three, and the stream
-//! framer. Three framings, set
+//! framer factory. Three framings, set
 //! with [`JsonFormat::with_framing`], map onto the framework's "one payload →
 //! 0..N records" contract:
 //!

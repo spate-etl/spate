@@ -162,7 +162,7 @@ A config built in code sits in no section, so its errors name the format alone.
 One config type holds every key of a format, so a key only reading uses deserializes under `encoder:` too, and `encoder()` is where it is refused.
 A streaming source opens one framer per object, so the factory is the part it needs, and no caller boxes a framer by hand.
 
-**Follow:** [`crates/spate-csv/src/config.rs`](repo:crates/spate-csv/src/config.rs).
+**Follow:** [`crates/spate-json/src/config.rs`](repo:crates/spate-json/src/config.rs).
 
 **Departs:** spate-csv's `CsvFormat` and `TsvFormat`, which hand out a framer from `framer(max_record_bytes)` ([#2680](https://github.com/spate-etl/spate/issues/2680)).
 

@@ -157,7 +157,8 @@ Delivery is at-least-once.
 - An object that is deleted, overwritten under its ETag pin, corrupt, or
   unreadable after retries fails its unit back to the feed. The feed delivers
   the unit again and dead-letters it at its cap. A `401` or `403` from the
-  store, and a client configuration error, fail the pipeline. On AWS S3, a
+  store or from a service it gets credentials from, and a client configuration
+  error, fail the pipeline. On AWS S3, a
   worker role without `s3:ListBucket` reads a deleted object as `403`, which
   fails the pipeline.
 - Every read of an object that has an ETag is pinned to it with `If-Match`, so

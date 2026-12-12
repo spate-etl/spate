@@ -78,7 +78,8 @@ the source's URL names, through its attributes.
   (surfaced in `spate_s3_source_objects_failed_total{reason}`), which
   dead-letters it at its cap. A bounded job with a dead-lettered unit ends
   **failed**, never silently incomplete. A read the store rejects with
-  `401` or `403` and a client-configuration error are immediately fatal.
+  `401` or `403`, a credential service answering `401` or `403`, and a
+  client-configuration error are immediately fatal.
   AWS S3 answers a read of a deleted object with `403` to a role without
   `s3:ListBucket`. A notification unit's object overwritten under its pin
   is re-enqueued at its current ETag instead.

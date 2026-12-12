@@ -3,8 +3,9 @@
 
 use spate_bench::{Suite, bench_main};
 use spate_core::checkpoint::AckRef;
+use spate_core::config::ErrorPolicyWire;
 use spate_core::deser::{Deserializer, Owned};
-use spate_csv::CsvFraming;
+use spate_csv::{CsvFraming, CsvRow};
 use std::cell::RefCell;
 
 #[path = "support/corpus.rs"]
@@ -30,10 +31,7 @@ fn state<T: Send + 'static>(
     deser: Box<dyn Deserializer<Owned<T>>>,
     framing: CsvFraming,
 ) -> State<T> {
-    let payloads = match framing {
-        CsvFraming::Document => vec![corpus.bytes.clone()],
-        _ => rig::records(corpus),
-    };
+    let payloads = rig::payloads(corpus, framing);
     State {
         deser: RefCell::new(deser),
         ack: AckRef::test_pair().0,
@@ -68,6 +66,34 @@ fn case<T: Send + 'static>(
         )
         .items_of(|s: &State<T>| s.records)
         .bytes_of(|s: &State<T>| s.bytes)
+        .done()
+}
+
+/// A case whose payload `deser` refuses. Its items are the corpus's
+/// records, scanned and then discarded with nothing emitted, so its rate
+/// reads per record of input.
+fn failing_case(suite: Suite, id: &str, build: impl Fn() -> State<CsvRow> + 'static) -> Suite {
+    suite
+        .case(
+            id,
+            move |digest, _seed| {
+                let s = build();
+                for p in &s.payloads {
+                    digest.absorb("payload", p);
+                }
+                s
+            },
+            |b, s: &State<CsvRow>| {
+                b.iter(|| {
+                    let got =
+                        rig::decode_failing(&mut **s.deser.borrow_mut(), &s.ack, &s.payloads[0]);
+                    assert_eq!(got, 0, "a failed payload emitted a record");
+                    got
+                });
+            },
+        )
+        .items_of(|s: &State<CsvRow>| s.records)
+        .bytes_of(|s: &State<CsvRow>| s.bytes)
         .done()
 }
 
@@ -118,11 +144,36 @@ fn suite() -> Suite {
             CsvFraming::Document,
         )
     });
-    case(suite, "typed_mixed_quoted", || {
+    let suite = case(suite, "typed_mixed_quoted", || {
         state(
             &corpus::quoted(),
             rig::typed::<Mixed>(CsvFraming::Document),
             CsvFraming::Document,
+        )
+    });
+    let suite = case(suite, "rows_mixed_fail", || {
+        state(
+            &corpus::mixed(),
+            rig::rows_fail(CsvFraming::Document),
+            CsvFraming::Document,
+        )
+    });
+    let suite = failing_case(suite, "rows_mixed_fail_bad_last", || {
+        let c = corpus::mixed();
+        let payload = rig::bad_last(&c);
+        State {
+            deser: RefCell::new(rig::rows_fail(CsvFraming::Document)),
+            ack: AckRef::test_pair().0,
+            bytes: payload.len() as u64,
+            payloads: vec![payload],
+            records: c.records,
+        }
+    });
+    case(suite, "typed_numeric_single_fail", || {
+        state(
+            &corpus::numeric(),
+            rig::typed_on::<Numeric>(CsvFraming::Single, ErrorPolicyWire::Fail),
+            CsvFraming::Single,
         )
     })
 }

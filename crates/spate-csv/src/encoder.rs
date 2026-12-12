@@ -111,7 +111,6 @@ fn check_read_only(d: &Dialect) -> Result<(), ConfigError> {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -996,12 +996,24 @@ mod tests {
             ("null_marker: \"a\\nb\"\n", "null_marker", MARKER_BREAKS),
             ("null_marker: 'a\"b'\n", "null_marker", MARKER_QUOTE),
             ("null_marker: '\"N'\n", "null_marker", MARKER_QUOTE),
-            ("null_marker: ' N'\ntrim: true\n", "null_marker", MARKER_TRIMMED),
-            ("null_marker: \"N\\t\"\ntrim: true\n", "null_marker", MARKER_TRIMMED),
+            (
+                "null_marker: ' N'\ntrim: true\n",
+                "null_marker",
+                MARKER_TRIMMED,
+            ),
+            (
+                "null_marker: \"N\\t\"\ntrim: true\n",
+                "null_marker",
+                MARKER_TRIMMED,
+            ),
             ("null_marker: \"\\uFEFFN\"\n", "null_marker", MARKER_BOM),
         ];
         for (yaml, key, rule) in rules {
-            assert_eq!(csv(yaml).unwrap_err(), format!("csv.{key}: {rule}"), "{yaml}");
+            assert_eq!(
+                csv(yaml).unwrap_err(),
+                format!("csv.{key}: {rule}"),
+                "{yaml}"
+            );
         }
         // The same settings one step away from each refusal are accepted.
         for yaml in [

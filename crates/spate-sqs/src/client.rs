@@ -119,15 +119,7 @@ async fn sdk_queue_with(
     if let Some(endpoint) = &store.endpoint {
         builder = builder.endpoint_url(endpoint);
     }
-    let endpoint = endpoint_called(store, &sdk, at)?;
-    let sts_https = || {
-        configured_endpoint(&sdk, "STS")
-            .as_deref()
-            .is_none_or(is_https)
-    };
-    let https =
-        endpoint.as_deref().is_none_or(is_https) || (store.role_arn.is_some() && sts_https());
-    require_roots(roots, https, at)?;
+    check_endpoints(store, &sdk, roots, at, |name| std::env::var(name).ok())?;
     Ok(SdkQueue {
         client: Client::from_conf(builder.build()),
         queue_url: config.queue_url.clone(),
@@ -217,6 +209,43 @@ fn root_ca_error(at: &SectionPath, e: &TrustError) -> ConnectError {
     at.invalid("tls.root_ca", e.to_string()).into()
 }
 
+/// Checks the endpoints the client calls, and that `roots` holds a
+/// certificate when one of them is called over TLS. `var` reads an
+/// environment variable.
+///
+/// With `role_arn` set, STS is called at the endpoint `sdk` names for it, or
+/// at AWS's over TLS. An `http://` STS endpoint logs the cleartext warning at
+/// the store's `role_arn`, once every check has passed.
+///
+/// # Errors
+///
+/// A config error at the store `at` when an endpoint `sdk` names fails
+/// [`ENDPOINT`], or at its `tls.root_ca` when a call over TLS has no root.
+fn check_endpoints(
+    store: &SqsStoreConfig,
+    sdk: &aws_config::SdkConfig,
+    roots: TrustRoots,
+    at: &SectionPath,
+    var: impl Fn(&str) -> Option<String>,
+) -> Result<(), ConnectError> {
+    let sqs = endpoint_called(store, sdk, at, &var)?;
+    let sts = match &store.role_arn {
+        Some(_) => Some(sdk_endpoint(sdk, "STS", store, at, &var)?),
+        None => None,
+    };
+    let https = sqs.as_deref().is_none_or(is_https)
+        || sts
+            .as_ref()
+            .is_some_and(|sts| sts.as_ref().is_none_or(|(endpoint, _)| is_https(endpoint)));
+    require_roots(roots, https, at)?;
+    if let Some(Some((endpoint, source))) = &sts
+        && !is_https(endpoint)
+    {
+        at.warn_cleartext_credential("role_arn", source.sts_cleartext());
+    }
+    Ok(())
+}
+
 /// The endpoint the client calls in place of the region's: the store's
 /// `endpoint`, then the one `sdk` names for SQS.
 ///
@@ -228,20 +257,95 @@ fn endpoint_called(
     store: &SqsStoreConfig,
     sdk: &aws_config::SdkConfig,
     at: &SectionPath,
+    var: impl Fn(&str) -> Option<String>,
 ) -> Result<Option<String>, ConnectError> {
     if let Some(endpoint) = &store.endpoint {
         return Ok(Some(endpoint.clone()));
     }
-    let endpoint = configured_endpoint(sdk, "SQS");
-    if let Some(endpoint) = &endpoint {
-        ENDPOINT.check(endpoint).map_err(|e| {
-            at.error(format!(
-                "the endpoint AWS_ENDPOINT_URL_SQS, AWS_ENDPOINT_URL or the shared config \
-                 file's `endpoint_url` sets {e}"
-            ))
-        })?;
+    Ok(sdk_endpoint(sdk, "SQS", store, at, var)?.map(|(endpoint, _)| endpoint))
+}
+
+/// The endpoint `sdk` names for `service`, with where it came from, once it
+/// meets [`ENDPOINT`].
+///
+/// # Errors
+///
+/// A config error at the store `at` that names the endpoint's source and
+/// quotes no part of it but a refused scheme.
+fn sdk_endpoint(
+    sdk: &aws_config::SdkConfig,
+    service: &str,
+    store: &SqsStoreConfig,
+    at: &SectionPath,
+    var: impl Fn(&str) -> Option<String>,
+) -> Result<Option<(String, EndpointSource)>, ConnectError> {
+    let Some(endpoint) = configured_endpoint(sdk, service) else {
+        return Ok(None);
+    };
+    let source = endpoint_source(service, &endpoint, var);
+    ENDPOINT.check(&endpoint).map_err(|e| {
+        let sets = source.sets(service, store.profile.as_deref());
+        at.error(format!("the {service} endpoint {sets} {e}"))
+    })?;
+    Ok(Some((endpoint, source)))
+}
+
+/// Where an endpoint the SDK configuration names came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EndpointSource {
+    /// `AWS_ENDPOINT_URL_<SERVICE>`.
+    ServiceVar,
+    /// `AWS_ENDPOINT_URL`.
+    SharedVar,
+    /// The shared config or credentials file: the profile's `services`
+    /// section or its `endpoint_url`. The SDK does not say which.
+    Files,
+}
+
+impl EndpointSource {
+    /// Who sets the endpoint, for an error: the variable, or the shared
+    /// config files and the store's `profile` when it names one.
+    fn sets(self, service: &str, profile: Option<&str>) -> String {
+        match (self, profile) {
+            (Self::ServiceVar, _) => format!("AWS_ENDPOINT_URL_{service} sets"),
+            (Self::SharedVar, _) => "AWS_ENDPOINT_URL sets".to_owned(),
+            (Self::Files, None) => "the shared config files set".to_owned(),
+            (Self::Files, Some(profile)) => {
+                format!("the shared config files set for profile `{profile}`")
+            }
+        }
     }
-    Ok(endpoint)
+
+    /// The reason the cleartext warning gives for an `http://` STS endpoint
+    /// from here.
+    fn sts_cleartext(self) -> &'static str {
+        match self {
+            Self::ServiceVar => "the STS endpoint AWS_ENDPOINT_URL_STS sets uses http://",
+            Self::SharedVar => "the STS endpoint AWS_ENDPOINT_URL sets uses http://",
+            Self::Files => "the STS endpoint the shared config files set uses http://",
+        }
+    }
+}
+
+/// Where `value`, the endpoint the SDK read for `service`, came from. `var`
+/// reads an environment variable.
+///
+/// The SDK reads `AWS_ENDPOINT_URL_<SERVICE>`, then `AWS_ENDPOINT_URL`, then
+/// the shared config files, and keeps no record of which one answered. Both
+/// variables come before the files, so the first that holds `value` is the
+/// source, and with neither the files are.
+fn endpoint_source(
+    service: &str,
+    value: &str,
+    var: impl Fn(&str) -> Option<String>,
+) -> EndpointSource {
+    if var(&format!("AWS_ENDPOINT_URL_{service}")).as_deref() == Some(value) {
+        EndpointSource::ServiceVar
+    } else if var("AWS_ENDPOINT_URL").as_deref() == Some(value) {
+        EndpointSource::SharedVar
+    } else {
+        EndpointSource::Files
+    }
 }
 
 /// The endpoint `sdk` names for the service `service_id`, read as that
@@ -461,16 +565,22 @@ mod tests {
         assert_eq!(context, "stores.q.sqs.tls.root_ca");
     }
 
-    /// Service config that answers only the SQS endpoint key, with `sqs`.
+    /// Service config that answers only the endpoint key of the service
+    /// `.0`, with `.1`.
     #[derive(Debug)]
-    struct SqsEndpoint(Option<&'static str>);
+    struct ServiceEndpoint(&'static str, Option<&'static str>);
 
-    impl LoadServiceConfig for SqsEndpoint {
+    impl LoadServiceConfig for ServiceEndpoint {
         fn load_config(&self, key: ServiceConfigKey<'_>) -> Option<String> {
-            let sqs = (key.service_id(), key.env(), key.profile())
-                == ("SQS", "AWS_ENDPOINT_URL", "endpoint_url");
-            self.0.filter(|_| sqs).map(str::to_owned)
+            let asked = (key.service_id(), key.env(), key.profile())
+                == (self.0, "AWS_ENDPOINT_URL", "endpoint_url");
+            self.1.filter(|_| asked).map(str::to_owned)
         }
+    }
+
+    /// No environment variable is set.
+    fn unset(_: &str) -> Option<String> {
+        None
     }
 
     /// Pins the order the endpoint is read in: the store's `endpoint`, then the SDK
@@ -480,9 +590,11 @@ mod tests {
         let called = |own: Option<&str>, sqs, shared: Option<&str>| {
             let mut store = SqsStoreConfig::new();
             store.endpoint = own.map(str::to_owned);
-            let mut builder = aws_config::SdkConfig::builder().service_config(SqsEndpoint(sqs));
+            let mut builder =
+                aws_config::SdkConfig::builder().service_config(ServiceEndpoint("SQS", sqs));
             builder.set_endpoint_url(shared.map(str::to_owned));
-            endpoint_called(&store, &builder.build(), &store_at()).expect("every endpoint is a URL")
+            endpoint_called(&store, &builder.build(), &store_at(), unset)
+                .expect("every endpoint is a URL")
         };
         assert_eq!(called(None, None, None), None);
         assert_eq!(
@@ -507,9 +619,10 @@ mod tests {
     /// The refusal of an endpoint the SDK configuration sets, as its context
     /// and its full text.
     fn sdk_endpoint_refusal(sqs: Option<&'static str>, shared: Option<&str>) -> (String, String) {
-        let mut builder = aws_config::SdkConfig::builder().service_config(SqsEndpoint(sqs));
+        let mut builder =
+            aws_config::SdkConfig::builder().service_config(ServiceEndpoint("SQS", sqs));
         builder.set_endpoint_url(shared.map(str::to_owned));
-        let err = endpoint_called(&SqsStoreConfig::new(), &builder.build(), &store_at())
+        let err = endpoint_called(&SqsStoreConfig::new(), &builder.build(), &store_at(), unset)
             .expect_err("expected the endpoint refused");
         let Some(ConfigError::Component { context, message }) = err.config_error() else {
             panic!("expected a config error, got {err}");
@@ -522,8 +635,7 @@ mod tests {
     /// The store's own `endpoint` replaces it, so a bad one is not checked.
     #[test]
     fn an_endpoint_the_sdk_config_sets_meets_the_endpoint_rule() {
-        const SET_BY: &str = "the endpoint AWS_ENDPOINT_URL_SQS, AWS_ENDPOINT_URL or the shared \
-                              config file's `endpoint_url` sets";
+        const SET_BY: &str = "the SQS endpoint the shared config files set";
         assert_eq!(
             sdk_endpoint_refusal(Some("http://elasticmq:9324/?token=hunter2"), None),
             (
@@ -554,14 +666,209 @@ mod tests {
         let mut store = SqsStoreConfig::new();
         store.endpoint = Some("http://own:9324".to_owned());
         let sdk = aws_config::SdkConfig::builder()
-            .service_config(SqsEndpoint(Some("http://elasticmq:9324/?token=hunter2")))
+            .service_config(ServiceEndpoint(
+                "SQS",
+                Some("http://elasticmq:9324/?token=hunter2"),
+            ))
             .build();
         assert_eq!(
-            endpoint_called(&store, &sdk, &store_at())
+            endpoint_called(&store, &sdk, &store_at(), unset)
                 .expect("the store's endpoint replaces the SDK's")
                 .as_deref(),
             Some("http://own:9324")
         );
+    }
+
+    /// The value `vars` holds for the variable `name`.
+    fn lookup(vars: &[(&str, &str)], name: &str) -> Option<String> {
+        vars.iter()
+            .find(|(held, _)| *held == name)
+            .map(|(_, value)| (*value).to_owned())
+    }
+
+    /// Pins how an endpoint's source is named: the first variable in the
+    /// SDK's order that holds its value, and the shared config files when
+    /// neither does.
+    #[test]
+    fn an_endpoint_is_named_by_the_variable_that_holds_it() {
+        let source =
+            |vars: &[(&str, &str)]| endpoint_source("STS", "http://sts", |name| lookup(vars, name));
+        assert_eq!(
+            source(&[("AWS_ENDPOINT_URL_STS", "http://sts")]),
+            EndpointSource::ServiceVar
+        );
+        assert_eq!(
+            source(&[
+                ("AWS_ENDPOINT_URL_STS", "http://sts"),
+                ("AWS_ENDPOINT_URL", "http://sts")
+            ]),
+            EndpointSource::ServiceVar
+        );
+        assert_eq!(
+            source(&[
+                ("AWS_ENDPOINT_URL_STS", "http://other"),
+                ("AWS_ENDPOINT_URL", "http://sts")
+            ]),
+            EndpointSource::SharedVar
+        );
+        assert_eq!(
+            source(&[
+                ("AWS_ENDPOINT_URL_STS", "http://other"),
+                ("AWS_ENDPOINT_URL", "http://elsewhere")
+            ]),
+            EndpointSource::Files
+        );
+        assert_eq!(
+            source(&[("AWS_ENDPOINT_URL_SQS", "http://sts")]),
+            EndpointSource::Files
+        );
+    }
+
+    const ROLE: &str = "arn:aws:iam::111122223333:role/reader";
+
+    const HINT: &str = "credentials come from the store's identity keys or the AWS SDK's \
+                        default provider chain";
+
+    /// A store over `endpoint` that assumes [`ROLE`].
+    fn role_store(endpoint: &str) -> SqsStoreConfig {
+        let mut store = SqsStoreConfig::new();
+        store.endpoint = Some(endpoint.to_owned());
+        store.role_arn = Some(ROLE.to_owned());
+        store
+    }
+
+    /// The endpoint check of `store` when the SDK configuration names `sts`
+    /// for STS, the environment holds `vars` and the system trust store
+    /// `system`: the refusal as its context and message, and the lines
+    /// logged at WARN.
+    fn sts_check(
+        store: &SqsStoreConfig,
+        sts: Option<&'static str>,
+        vars: &[(&str, &str)],
+        system: Vec<CertificateDer<'static>>,
+    ) -> (Result<(), (String, String)>, Vec<String>) {
+        let sdk = aws_config::SdkConfig::builder()
+            .service_config(ServiceEndpoint("STS", sts))
+            .build();
+        let roots = TrustRoots::load(SystemRoots::from_certs(system), None).unwrap();
+        let mut result = Ok(());
+        let lines = spate_test::capture_logs(tracing::Level::WARN, || {
+            result = check_endpoints(store, &sdk, roots, &store_at(), |name| lookup(vars, name))
+                .map_err(|e| match e.config_error() {
+                    Some(ConfigError::Component { context, message }) => {
+                        (context.clone(), message.clone())
+                    }
+                    _ => panic!("expected a config error, got {e}"),
+                });
+        });
+        (result, lines)
+    }
+
+    /// With `role_arn` set, the STS endpoint the SDK configuration names
+    /// meets the endpoint rule at the store. The refusal names its source
+    /// and the store's profile, and quotes none of it but a refused scheme.
+    /// Without `role_arn`, it is not read.
+    #[test]
+    fn the_sts_endpoint_of_a_role_meets_the_endpoint_rule() {
+        let refused = |store: &SqsStoreConfig, sts, vars: &[(&str, &str)]| {
+            let (result, lines) = sts_check(store, Some(sts), vars, Vec::new());
+            assert!(lines.is_empty(), "{lines:?}");
+            let (context, message) = result.expect_err("expected the STS endpoint refused");
+            assert_eq!(context, "stores.q.sqs");
+            message
+        };
+        let store = role_store("http://elasticmq:9324");
+        let files = "the STS endpoint the shared config files set";
+        assert_eq!(
+            refused(&store, "http://sts:1/?token=hunter2", &[]),
+            format!("{files} carries a query; {HINT}")
+        );
+        assert_eq!(
+            refused(&store, "http://u:hunter2@sts:1", &[]),
+            format!("{files} carries userinfo; {HINT}")
+        );
+        assert_eq!(
+            refused(&store, "", &[]),
+            format!("{files} is not a URL: relative URL without a base")
+        );
+        assert_eq!(
+            refused(&store, "ftp://sts/hunter2", &[]),
+            format!("{files} must be a URL with scheme http or https; found ftp")
+        );
+        assert_eq!(
+            refused(
+                &store,
+                "http://sts:1/?token=hunter2",
+                &[("AWS_ENDPOINT_URL", "http://sts:1/?token=hunter2")]
+            ),
+            format!("the STS endpoint AWS_ENDPOINT_URL sets carries a query; {HINT}")
+        );
+        let mut profiled = role_store("http://elasticmq:9324");
+        profiled.profile = Some("ops".to_owned());
+        assert_eq!(
+            refused(&profiled, "http://sts:1/?token=hunter2", &[]),
+            format!(
+                "the STS endpoint the shared config files set for profile `ops` carries a query; \
+                 {HINT}"
+            )
+        );
+        let mut roleless = role_store("http://elasticmq:9324");
+        roleless.role_arn = None;
+        let (result, lines) = sts_check(
+            &roleless,
+            Some("http://sts:1/?token=hunter2"),
+            &[],
+            Vec::new(),
+        );
+        assert_eq!(result, Ok(()));
+        assert!(lines.is_empty(), "{lines:?}");
+    }
+
+    /// With `role_arn` set, an `http://` STS endpoint logs one cleartext
+    /// warning at the store's `role_arn` naming its source, and only once
+    /// the root check has passed. An `https://` one, or none, logs nothing.
+    #[test]
+    fn an_http_sts_endpoint_logs_the_cleartext_warning() {
+        let warned = |store: &SqsStoreConfig, vars: &[(&str, &str)], reason: &str| {
+            let (result, lines) = sts_check(store, Some("http://sts:1/"), vars, Vec::new());
+            assert_eq!(result, Ok(()));
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert!(lines[0].contains("WARN"), "{lines:?}");
+            assert!(
+                lines[0].contains(&format!(
+                    "stores.q.sqs.role_arn: {reason}; the credential is sent without TLS"
+                )),
+                "{lines:?}"
+            );
+        };
+        let store = role_store("http://elasticmq:9324");
+        warned(
+            &store,
+            &[],
+            "the STS endpoint the shared config files set uses http://",
+        );
+        warned(
+            &store,
+            &[("AWS_ENDPOINT_URL", "http://sts:1/")],
+            "the STS endpoint AWS_ENDPOINT_URL sets uses http://",
+        );
+        let system = vec![TestCa::new("system").der()];
+        for sts in [Some("https://sts"), None] {
+            let (result, lines) = sts_check(&store, sts, &[], system.clone());
+            assert_eq!(result, Ok(()));
+            assert!(lines.is_empty(), "{lines:?}");
+        }
+        // SQS over TLS with no root: the check fails, and no warning is
+        // logged for a connect that does not happen.
+        let (result, lines) = sts_check(
+            &role_store("https://elasticmq:9324"),
+            Some("http://sts:1/"),
+            &[],
+            Vec::new(),
+        );
+        let (context, _) = result.expect_err("expected no root");
+        assert_eq!(context, "stores.q.sqs.tls.root_ca");
+        assert!(lines.is_empty(), "{lines:?}");
     }
 
     /// Connecting reads the endpoint from the real environment and refuses
@@ -609,9 +916,8 @@ mod tests {
         assert_eq!(context, "stores.q.sqs");
         assert_eq!(
             message,
-            "the endpoint AWS_ENDPOINT_URL_SQS, AWS_ENDPOINT_URL or the shared config file's \
-             `endpoint_url` sets carries a query; credentials come from the store's identity \
-             keys or the AWS SDK's default provider chain"
+            "the SQS endpoint AWS_ENDPOINT_URL_SQS sets carries a query; credentials come from \
+             the store's identity keys or the AWS SDK's default provider chain"
         );
     }
 
@@ -936,5 +1242,145 @@ mod tests {
         );
         assert_eq!(taken(&sts_seen).len(), 1);
         assert_eq!(taken(&sqs_seen).len(), 1);
+    }
+
+    /// The SQS endpoint the store's `profile` sets in the shared config
+    /// file, as its `endpoint_url` or in its `services` section, meets the
+    /// endpoint rule, and the refusal names the files and the profile.
+    #[test]
+    fn a_profiles_endpoint_meets_the_endpoint_rule() {
+        const NAME: &str = "client::tests::a_profiles_endpoint_meets_the_endpoint_rule";
+        const CHILD: &str = "SPATE_SQS_TEST_PROFILE_ENDPOINT";
+        if std::env::var_os(CHILD).is_some() {
+            let mut store = SqsStoreConfig::new();
+            store.region = Some("eu-west-2".to_owned());
+            store.profile = Some("ops".to_owned());
+            let err = read_attributes("http://queue.test/000000000000/jobs", &store)
+                .expect_err("expected the profile's endpoint refused");
+            assert_eq!(
+                err,
+                format!(
+                    "stores.q.sqs: the SQS endpoint the shared config files set for profile \
+                     `ops` carries a query; {HINT}"
+                )
+            );
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for body in [
+            "[profile ops]\nendpoint_url = http://127.0.0.1:1/?token=hunter2\n",
+            "[profile ops]\nservices = local\n[services local]\nsqs =\n  \
+             endpoint_url = http://127.0.0.1:1/?token=hunter2\n",
+        ] {
+            let config = config_file(dir.path(), body);
+            spate_test_support::run_in_child(NAME, |child| {
+                crate::test_stub::aws_child(child, &config).env(CHILD, "1")
+            });
+        }
+    }
+
+    /// With `role_arn` set, connecting reads the STS endpoint from the real
+    /// environment. One carrying a query is refused naming
+    /// AWS_ENDPOINT_URL_STS. An `http://` one connects and logs the
+    /// cleartext warning naming it, once the root check passes. With
+    /// AWS_IGNORE_CONFIGURED_ENDPOINT_URLS set, none is read.
+    #[test]
+    fn connecting_checks_the_sts_endpoint_a_role_uses() {
+        const NAME: &str = "client::tests::connecting_checks_the_sts_endpoint_a_role_uses";
+        const CHILD: &str = "SPATE_SQS_TEST_STS_ENDPOINT";
+        const QUERY: &str = "http://127.0.0.1:1/?token=hunter2";
+        if let Some(case) = std::env::var_os(CHILD) {
+            let connect = |endpoint: &str, system: Vec<CertificateDer<'static>>| {
+                let mut store = role_store(endpoint);
+                store.region = Some("eu-west-2".to_owned());
+                let config = SqsFeedConfig::new("http://127.0.0.1:1/000000000000/jobs");
+                let mut result = Ok(());
+                let lines = spate_test::capture_logs(tracing::Level::WARN, || {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .unwrap();
+                    let step = std::sync::Mutex::new("starting");
+                    result = rt
+                        .block_on(sdk_queue_with(
+                            &config,
+                            &store,
+                            &store_at(),
+                            None,
+                            &step,
+                            move || SystemRoots::from_certs(system),
+                        ))
+                        .map(drop)
+                        .map_err(|e| spate_core::error::chain(&e));
+                });
+                // The SDK logs its own warnings, such as a missing shared
+                // credentials file.
+                let lines: Vec<_> = lines
+                    .into_iter()
+                    .filter(|line| line.contains("stores.q.sqs"))
+                    .collect();
+                (result, lines)
+            };
+            match case.to_str().unwrap() {
+                "refuse" => {
+                    let (result, lines) = connect("http://127.0.0.1:1", Vec::new());
+                    assert_eq!(
+                        result,
+                        Err(format!(
+                            "stores.q.sqs: the STS endpoint AWS_ENDPOINT_URL_STS sets carries a \
+                             query; {HINT}"
+                        ))
+                    );
+                    assert!(lines.is_empty(), "{lines:?}");
+                }
+                "warn" => {
+                    let (result, lines) = connect("http://127.0.0.1:1", Vec::new());
+                    assert_eq!(result, Ok(()));
+                    assert_eq!(lines.len(), 1, "{lines:?}");
+                    assert!(lines[0].contains("WARN"), "{lines:?}");
+                    assert!(
+                        lines[0].contains(
+                            "stores.q.sqs.role_arn: the STS endpoint AWS_ENDPOINT_URL_STS sets \
+                             uses http://; the credential is sent without TLS"
+                        ),
+                        "{lines:?}"
+                    );
+                    let (result, lines) = connect("https://127.0.0.1:1", Vec::new());
+                    let err = result.expect_err("expected no root");
+                    assert!(err.starts_with("stores.q.sqs.tls.root_ca: "), "{err}");
+                    assert!(lines.is_empty(), "{lines:?}");
+                }
+                "ignore" => {
+                    let system = vec![TestCa::new("system").der()];
+                    let (result, lines) = connect("http://127.0.0.1:1", system);
+                    assert_eq!(result, Ok(()));
+                    assert!(lines.is_empty(), "{lines:?}");
+                }
+                other => panic!("unknown case {other}"),
+            }
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let config = config_file(dir.path(), "");
+        let cases: [(&str, &[(&str, &str)]); 3] = [
+            ("refuse", &[("AWS_ENDPOINT_URL_STS", QUERY)]),
+            ("warn", &[("AWS_ENDPOINT_URL_STS", "http://127.0.0.1:1")]),
+            (
+                "ignore",
+                &[
+                    ("AWS_ENDPOINT_URL_STS", QUERY),
+                    ("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", "true"),
+                ],
+            ),
+        ];
+        for (case, vars) in cases {
+            spate_test_support::run_in_child(NAME, |child| {
+                let child = crate::test_stub::aws_child(child, &config).env(CHILD, case);
+                for (name, value) in vars {
+                    child.env(name, value);
+                }
+                child
+            });
+        }
     }
 }

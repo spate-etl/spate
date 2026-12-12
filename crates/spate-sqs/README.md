@@ -62,10 +62,12 @@ feed:
   endpoint. It takes an `http` or `https` URL with no user, password or query. Unset, an
   endpoint from `AWS_ENDPOINT_URL_SQS`, `AWS_ENDPOINT_URL` or the shared config file meets
   the same rule when the feed connects.
-- The store's `profile` is the only source of its credentials. With
-  `role_arn`, the store assumes that role through STS from the profile's
-  credentials, or from the default provider chain's when `profile` is unset.
-  `external_id` and `role_session_name` require `role_arn`.
+- The store's `profile` is the only source of its credentials. With `role_arn`,
+  the store assumes that role through STS from the profile's credentials, or
+  from the default provider chain's when `profile` is unset. The STS endpoint
+  the AWS environment or shared config file sets then meets the `endpoint` rule
+  when the feed connects, and an `http://` one logs a warning. `external_id` and
+  `role_session_name` require `role_arn`.
 - The store's `tls.root_ca` names a PEM bundle trusted in addition to the
   system trust store. It is refused when `endpoint` is set and not `https://`
   and `role_arn` is not set, since STS is called over TLS. With an

@@ -15,3 +15,9 @@ stores:
 ```
 
 `profile` names a profile in the AWS shared config and credentials files, and is the store's only credentials source. `role_arn` names an IAM role the store assumes through STS, from the profile's credentials or the default provider chain's. `external_id` and `role_session_name` go with the `AssumeRole` call, require `role_arn`, and are refused at load when their length or characters are ones STS refuses. With none of them set, credentials come from the default provider chain as before. `tls.root_ca` loads beside an `http://` `endpoint` when `role_arn` is set, since STS is called over TLS. In code, `SqsStoreConfig` has the matching fields, with `external_id` as a `Secret`.
+
+With `role_arn` set, the STS endpoint that `AWS_ENDPOINT_URL_STS`, `AWS_ENDPOINT_URL` or the shared config files set meets the rule the store's `endpoint` meets, and connecting fails at the store when it does not. An `http://` STS endpoint connects and logs one warning at the store's `role_arn` that names where the endpoint came from, since the `AssumeRole` call and the credentials in its reply cross it in the clear:
+
+```text
+stores.work-queue.sqs.role_arn: the STS endpoint AWS_ENDPOINT_URL_STS sets uses http://; the credential is sent without TLS
+```

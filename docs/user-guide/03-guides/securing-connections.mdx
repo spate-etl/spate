@@ -75,7 +75,9 @@ loads, and logs one warning when it is built. The warning names the
 credential's key, and the pipeline keeps running. A loopback host gets the same
 warning, and an empty credential logs none. A connector whose secret never
 crosses the connection, because it only signs each request, logs no such
-warning. Each connector's security section, linked from the
+warning. The SQS feed signs its calls, and with `role_arn` set it warns for an
+`http://` STS endpoint, whose reply carries the role's credentials. Each
+connector's security section, linked from the
 [table above](#where-each-connector-documents-its-security), names the settings
 that warn.
 

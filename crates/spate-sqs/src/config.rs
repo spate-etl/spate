@@ -45,9 +45,10 @@ pub(crate) const CREDENTIALS: &str =
 /// so a URL's userinfo is never sent.
 pub(crate) const URL: UrlRule<'static> = UrlRule::new(CREDENTIALS).schemes(&["http", "https"]);
 
-/// The rule a store's `endpoint`, and an endpoint the SDK configuration sets
-/// in its place, meet. The SDK sends no query from it and logs the query it
-/// drops on every request.
+/// The rule a store's `endpoint`, an endpoint the SDK configuration sets in
+/// its place, and the STS endpoint a store's `role_arn` is assumed through,
+/// meet. The SDK sends no query from it and logs the query it drops on every
+/// request.
 pub(crate) const ENDPOINT: UrlRule<'static> = URL.refuse_query(CREDENTIALS);
 
 /// `queue_url` parsed as a URL.

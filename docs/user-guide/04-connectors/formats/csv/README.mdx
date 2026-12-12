@@ -82,11 +82,11 @@ deserializer:
 | `escape` | char | `none` | A character that, inside a quoted field, takes the next byte as data, such as `\`. It needs a quote, and differs from the quote and the delimiter. Outside a quoted field it is data. |
 | `header` | bool | `false` | The first record is a header and is not data. See [Names and the header](#names-and-the-header). Read only: see [Keys only reading uses](#keys-only-reading-uses). |
 | `columns` | list of strings | `none` | The column names, by position. With them a struct field binds to the column of its name, and a header is checked against them. The list names at least one column, and no name may repeat. Read only: see [Keys only reading uses](#keys-only-reading-uses). |
-| `null_marker` | string | `\N` | An unquoted field equal to this is null, or `none` for no null marker. A quoted field is never null. It must not be empty: `empty_as` decides an empty field. |
+| `null_marker` | string | `\N` | An unquoted field equal to this is null, or `none` for no null marker. A quoted field is never null. It must not be empty: `empty_as` decides an empty field. The section refuses a marker that starts with a UTF-8 byte-order mark, holds the delimiter, the quote, a CR or a line feed, or, under `trim: true`, starts or ends with a space or tab. Reading and writing share this rule, so it also refuses a few markers the reader alone could match, such as one with a CR inside it. |
 | `empty_as` | string | `null` | What an unquoted empty field is: `null`, `default` or `empty_string`. See [Empty and null fields](#empty-and-null-fields). In YAML, `empty_as: null` and `empty_as: "null"` mean the same. |
 | `quoted_newlines` | bool | `true` | A quoted field may hold a line feed. With `false`, every line feed ends a record, which lets the S3 source split an object. See [Splitting objects](#splitting-objects). |
 | `ragged` | string | `strict` | A record with a different number of fields than expected: `strict` makes it a bad record, and `pad` fills missing trailing fields with null. Extra fields are a bad record under both. Read only: see [Keys only reading uses](#keys-only-reading-uses). |
-| `trim` | bool | `false` | Drop spaces and tabs around each field, outside any quotes. Refused with a space or tab delimiter. |
+| `trim` | bool | `false` | Drop spaces and tabs around each field, outside any quotes. Refused with a space or tab delimiter or quote. |
 | `lazy_quotes` | bool | `false` | A quote inside an unquoted field is data. With `false` it makes the record bad. Read only: see [Keys only reading uses](#keys-only-reading-uses). |
 | `on_error` | string | `skip` | Per-record policy for a bad record: `skip` or `fail`. See [Error handling](#error-handling). Read only: see [Keys only reading uses](#keys-only-reading-uses). |
 
@@ -110,7 +110,7 @@ deserializer:
 | `escaped_newlines` | bool | `false` | A backslash before a line feed puts the line feed in the field. With `false` the line feed ends the record. Needs `escapes: true`. Read only: see [Keys only reading uses](#keys-only-reading-uses). |
 | `header` | bool | `false` | As in the CSV table. |
 | `columns` | list of strings | `none` | As in the CSV table. |
-| `null_marker` | string | `\N` | As in the CSV table. |
+| `null_marker` | string | `\N` | As in the CSV table, without the rules on the quote and `trim`. With `escapes: true` the section also refuses a marker that ends in an odd number of backslashes. |
 | `ragged` | string | `strict` | As in the CSV table. |
 | `on_error` | string | `skip` | As in the CSV table. |
 | `empty_as` | string | `empty_string` | As in the CSV table, with the TSV default. |
@@ -344,8 +344,7 @@ column when one field is to blame. No error carries the record's content.
   text with outer spaces or tabs. In CSV under `quoted_newlines: false` a line
   feed has no form. Empty text has none where an empty field reads back as
   null, unless CSV can quote it. A `None` has none when there is no
-  `null_marker` and an empty field reads back as text, and none in the first
-  field when `null_marker` starts with a byte-order mark.
+  `null_marker` and an empty field reads back as text.
 - **A record that writes no bytes**, such as an empty struct, fails its
   record, because an empty payload reads back as a tombstone.
 - **A record whose `Serialize` returns an error** fails that record. The
@@ -359,15 +358,6 @@ from its default: `header`, `columns`, `ragged`, `on_error`, and CSV's
 since a default cannot be told from an absent key. The check applies to any
 section the format was built from, so a dialect read with `header: true` takes
 a second config to write.
-
-`encoder()` also refuses a `null_marker` it cannot write so that it reads back
-as null: one holding the delimiter, a CR or a line feed; for CSV, one holding
-the quote, or one with outer spaces or tabs under `trim: true`; for TSV with
-`escapes: true`, one that ends in an odd number of backslashes.
-
-For CSV, `encoder()` refuses a `quote` that is a space or tab under
-`trim: true`. The reader removes that quote with the blanks around a field, so
-no quoted field would read back.
 
 ## Error handling
 

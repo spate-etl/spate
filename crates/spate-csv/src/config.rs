@@ -29,7 +29,8 @@
 use crate::deser::{CsvRowDeserializer, CsvSerdeDeserializer, DecoderCore};
 use crate::encoder::CsvEncoder;
 use crate::framer::Framer;
-use crate::scan::{CsvSyntax, RecordCutter, Syntax, TsvSyntax};
+use crate::scan::{BOM, CsvSyntax, RecordCutter, Syntax, TsvSyntax, is_blank_byte};
+use crate::ser::has_outer_blanks;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use spate_core::config::{ComponentConfig, ConfigError, ErrorPolicyWire, SectionPath};
@@ -37,6 +38,13 @@ use spate_core::deser::RecFamily;
 use spate_core::error::ErrorPolicy;
 use spate_core::framing::RecordFramer;
 use std::sync::Arc;
+
+const MARKER_BREAKS: &str = "must not hold the `delimiter`, a CR or a line feed";
+const MARKER_QUOTE: &str = "must not hold the `quote`";
+const MARKER_TRIMMED: &str = "must not start or end with a space or tab under `trim`";
+const MARKER_DANGLING: &str = "must not end in an odd number of backslashes under `escapes`";
+const MARKER_BOM: &str = "must not start with a byte-order mark";
+const TRIM_BLANK: &str = "cannot be set with a space or tab `delimiter` or `quote`";
 
 /// The CSV format's component type, and the key its section sits under.
 pub(crate) const CSV: &str = "csv";
@@ -147,7 +155,9 @@ pub struct CsvFormatConfig {
     /// column of its name, and a header is checked against them.
     pub columns: Option<Vec<String>>,
     /// An unquoted field equal to this is null, or `none`. A quoted field is
-    /// never null.
+    /// never null. It must not be empty, start with a UTF-8 byte-order mark,
+    /// or hold the delimiter, the quote, a CR or a line feed, and under
+    /// `trim` it must not start or end with a space or tab.
     #[serde(deserialize_with = "text_or_none")]
     pub null_marker: Option<String>,
     /// What an unquoted empty field is.
@@ -159,7 +169,8 @@ pub struct CsvFormatConfig {
     /// What a record with a different number of fields than expected does.
     pub ragged: CsvRagged,
     /// Spaces and tabs around an unquoted field, and around a quoted one's
-    /// quotes, are not part of it.
+    /// quotes, are not part of it. Refused with a space or tab delimiter or
+    /// quote.
     pub trim: bool,
     /// A quote inside an unquoted field is data. With `false` it makes the
     /// record malformed.
@@ -214,7 +225,9 @@ pub struct TsvFormatConfig {
     /// column of its name, and a header is checked against them.
     pub columns: Option<Vec<String>>,
     /// A field equal to this, before its escapes are read, is null, or
-    /// `none`.
+    /// `none`. It must not be empty, start with a UTF-8 byte-order mark, or
+    /// hold the delimiter, a CR or a line feed, and under `escapes` it must
+    /// not end in an odd number of backslashes.
     #[serde(deserialize_with = "text_or_none")]
     pub null_marker: Option<String>,
     /// What an empty field is.
@@ -294,6 +307,34 @@ fn check_names(
     Ok(())
 }
 
+/// Refuse a `null_marker` that some unquoted field could not equal: one
+/// holding a byte that would end or change the field, or one the reader
+/// strips at a record's start. The rule is the same for every column, so it
+/// also refuses a few markers that one position could carry.
+fn check_null_marker(at: &SectionPath, syntax: Syntax, m: &[u8]) -> Result<(), ConfigError> {
+    let breaks = |delimiter: u8| {
+        m.iter()
+            .any(|&b| b == delimiter || b == b'\r' || b == b'\n')
+    };
+    let rule = match syntax {
+        _ if m.starts_with(BOM) => Some(MARKER_BOM),
+        Syntax::Csv(s) if breaks(s.delimiter) => Some(MARKER_BREAKS),
+        Syntax::Csv(s) if s.quote.is_some_and(|q| m.contains(&q)) => Some(MARKER_QUOTE),
+        Syntax::Csv(s) if s.trim && has_outer_blanks(m) => Some(MARKER_TRIMMED),
+        Syntax::Tsv(s) if breaks(s.delimiter) => Some(MARKER_BREAKS),
+        Syntax::Tsv(s)
+            if s.escapes && m.iter().rev().take_while(|&&b| b == b'\\').count() % 2 == 1 =>
+        {
+            Some(MARKER_DANGLING)
+        }
+        Syntax::Csv(_) | Syntax::Tsv(_) => None,
+    };
+    match rule {
+        Some(message) => Err(at.invalid("null_marker", message)),
+        None => Ok(()),
+    }
+}
+
 /// The config of kind `kind` in `section`, and the dialect `dialect` settles
 /// from it, with each error at the section's path. A section that names a
 /// store is refused, since neither format reads a remote system.
@@ -329,9 +370,10 @@ impl CsvFormatConfig {
     ///
     /// When `delimiter`, `quote` or `escape` is not one ASCII character other
     /// than CR or LF, two of them are the same, `escape` is set without
-    /// `quote`, `trim` is set with a space or tab delimiter, `null_marker` is
-    /// empty, or `columns` is empty or names a column twice. Each error
-    /// starts at `csv`, as the config sits in no section.
+    /// `quote`, `trim` is set with a space or tab delimiter or quote,
+    /// `null_marker` breaks a rule on [its field](Self::null_marker), or
+    /// `columns` is empty or names a column twice. Each error starts at
+    /// `csv`, as the config sits in no section.
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.dialect(SectionPath::unplaced(CSV)).map(|_| ())
     }
@@ -378,8 +420,8 @@ impl CsvFormatConfig {
                 return Err(at.invalid("escape", "must differ from the delimiter"));
             }
         }
-        if self.trim && (delimiter == b' ' || delimiter == b'\t') {
-            return Err(at.invalid("trim", "cannot be set with a space or tab delimiter"));
+        if self.trim && (is_blank_byte(delimiter) || quote.is_some_and(is_blank_byte)) {
+            return Err(at.invalid("trim", TRIM_BLANK));
         }
         Ok(CsvSyntax {
             delimiter,
@@ -412,9 +454,10 @@ impl TsvFormatConfig {
     /// # Errors
     ///
     /// When `delimiter` is not one ASCII character other than a backslash,
-    /// CR or LF, `escaped_newlines` is set without `escapes`, `null_marker` is
-    /// empty, or `columns` is empty or names a column twice. Each error
-    /// starts at `tsv`, as the config sits in no section.
+    /// CR or LF, `escaped_newlines` is set without `escapes`, `null_marker`
+    /// breaks a rule on [its field](Self::null_marker), or `columns` is
+    /// empty or names a column twice. Each error starts at `tsv`, as the
+    /// config sits in no section.
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.dialect(SectionPath::unplaced(TSV)).map(|_| ())
     }
@@ -490,6 +533,9 @@ impl Dialect {
         keys: RecordKeys<'_>,
     ) -> Result<Dialect, ConfigError> {
         check_names(&at, keys.null_marker, keys.columns)?;
+        if let Some(m) = keys.null_marker {
+            check_null_marker(&at, syntax, m.as_bytes())?;
+        }
         Ok(Dialect {
             component,
             at,
@@ -545,7 +591,7 @@ impl Hub {
 macro_rules! format_hub {
     (
         $(#[$doc:meta])* $name:ident, $config:ident, $kind:ident,
-        $own_read_only:literal, $marker_rules:literal, $example_out:literal
+        $own_read_only:literal, $example_out:literal
     ) => {
         $(#[$doc])*
         #[derive(Clone, Debug)]
@@ -667,9 +713,6 @@ macro_rules! format_hub {
             /// `encoder:`, a `deserializer:`, or was built in code, so a
             /// dialect read with a header takes a second config to write.
             ///
-            /// A `null_marker` that holds the delimiter, a CR or a line feed;
-            #[doc = $marker_rules]
-            ///
             /// # Examples
             ///
             /// ```
@@ -725,8 +768,6 @@ format_hub!(
     CsvFormatConfig,
     CSV,
     "`lazy_quotes`",
-    "one that holds the quote; or one that starts or ends with a space or tab under `trim`. \
-     A `quote` that is a space or tab under `trim`, which removes it before the reader sees it.",
     "br#\"\"a,b\",\\N\"#"
 );
 
@@ -738,7 +779,6 @@ format_hub!(
     TsvFormatConfig,
     TSV,
     "`escaped_newlines`",
-    "or, with `escapes`, one that ends in an odd number of backslashes.",
     "b\"a,b\\t\\\\N\""
 );
 
@@ -939,20 +979,41 @@ mod tests {
                 "escape: ','\n",
                 "csv.escape: must differ from the delimiter",
             ),
-            (
-                "delimiter: ' '\ntrim: true\n",
-                "csv.trim: cannot be set with a space or tab delimiter",
-            ),
-            (
-                "delimiter: \"\\t\"\ntrim: true\n",
-                "csv.trim: cannot be set with a space or tab delimiter",
-            ),
             ("columns: []\n", "csv.columns: must not be empty"),
             ("null_marker: \"\"\n", "csv.null_marker: must not be empty"),
             ("columns: [a, b, a]\n", "csv.columns: names column 2 twice"),
         ];
         for (yaml, want) in cases {
             assert_eq!(csv(yaml).unwrap_err(), want, "{yaml}");
+        }
+        let rules = [
+            ("delimiter: ' '\ntrim: true\n", "trim", TRIM_BLANK),
+            ("delimiter: \"\\t\"\ntrim: true\n", "trim", TRIM_BLANK),
+            ("quote: ' '\ntrim: true\n", "trim", TRIM_BLANK),
+            ("quote: \"\\t\"\ntrim: true\n", "trim", TRIM_BLANK),
+            ("null_marker: 'a,b'\n", "null_marker", MARKER_BREAKS),
+            ("null_marker: \"a\\rb\"\n", "null_marker", MARKER_BREAKS),
+            ("null_marker: \"a\\nb\"\n", "null_marker", MARKER_BREAKS),
+            ("null_marker: 'a\"b'\n", "null_marker", MARKER_QUOTE),
+            ("null_marker: '\"N'\n", "null_marker", MARKER_QUOTE),
+            (
+                "null_marker: ' N'\ntrim: true\n",
+                "null_marker",
+                MARKER_TRIMMED,
+            ),
+            (
+                "null_marker: \"N\\t\"\ntrim: true\n",
+                "null_marker",
+                MARKER_TRIMMED,
+            ),
+            ("null_marker: \"\\uFEFFN\"\n", "null_marker", MARKER_BOM),
+        ];
+        for (yaml, key, rule) in rules {
+            assert_eq!(
+                csv(yaml).unwrap_err(),
+                format!("csv.{key}: {rule}"),
+                "{yaml}"
+            );
         }
         // The same settings one step away from each refusal are accepted.
         for yaml in [
@@ -964,9 +1025,28 @@ mod tests {
             "columns: [a, \"\"]\n",
             "null_marker: \" \"\n",
             "quote: none\n",
+            "quote: ' '\n",
+            "quote: \"'\"\ntrim: true\n",
+            "null_marker: 'a;b'\n",
+            "null_marker: 'a\"b'\nquote: none\n",
+            "null_marker: ' N'\n",
+            "null_marker: \"N\\uFEFF\"\n",
         ] {
             csv(yaml).unwrap_or_else(|e| panic!("{yaml}: {e}"));
         }
+    }
+
+    /// A config built in code is refused as the same section in YAML is.
+    #[test]
+    fn a_code_built_config_meets_the_marker_rule() {
+        let c = CsvFormatConfig {
+            null_marker: Some("a,b".to_owned()),
+            ..CsvFormatConfig::default()
+        };
+        assert_eq!(
+            CsvFormat::new(c).unwrap_err().to_string(),
+            format!("csv.null_marker: {MARKER_BREAKS}")
+        );
     }
 
     /// One case per TSV validation arm.
@@ -989,8 +1069,32 @@ mod tests {
         for (yaml, want) in cases {
             assert_eq!(tsv(yaml).unwrap_err(), want, "{yaml}");
         }
-        tsv("escaped_newlines: true\n").unwrap();
-        tsv("escapes: false\n").unwrap();
+        let rules = [
+            ("null_marker: \"a\\tb\"\n", MARKER_BREAKS),
+            ("null_marker: \"a\\rb\"\n", MARKER_BREAKS),
+            ("null_marker: \"a\\nb\"\n", MARKER_BREAKS),
+            ("null_marker: 'a,b'\ndelimiter: ','\n", MARKER_BREAKS),
+            ("null_marker: \"\\uFEFFN\"\n", MARKER_BOM),
+            ("null_marker: 'N\\'\n", MARKER_DANGLING),
+            ("null_marker: 'N\\\\\\'\n", MARKER_DANGLING),
+        ];
+        for (yaml, rule) in rules {
+            assert_eq!(
+                tsv(yaml).unwrap_err(),
+                format!("tsv.null_marker: {rule}"),
+                "{yaml}"
+            );
+        }
+        for yaml in [
+            "escaped_newlines: true\n",
+            "escapes: false\n",
+            "null_marker: 'a,b'\n",
+            "null_marker: 'a\"b'\n",
+            "null_marker: 'N\\\\'\n",
+            "null_marker: 'N\\'\nescapes: false\n",
+        ] {
+            tsv(yaml).unwrap_or_else(|e| panic!("{yaml}: {e}"));
+        }
     }
 
     /// A section whose key names another format is refused, through the

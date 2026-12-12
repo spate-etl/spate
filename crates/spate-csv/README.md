@@ -72,8 +72,7 @@ section's deserializer reads it back. CSV quotes a field only where it must,
 and also quotes text with outer spaces or tabs. TSV writes backslash escapes.
 
 `encoder()` refuses a key only reading uses (`header`, `columns`, `ragged`,
-`on_error`, and `lazy_quotes` or `escaped_newlines`) set away from its default,
-a `null_marker` it cannot write, and a CSV `quote` that `trim` would remove.
+`on_error`, and `lazy_quotes` or `escaped_newlines`) set away from its default.
 A record that serializes as a map, holds a nested value or is an enum variant
 with data stops the pipeline when it is the first record an encoder sees, and
 fails that record alone after. A field that cannot be written so it reads back

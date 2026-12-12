@@ -173,10 +173,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     println!("published {OBJECTS} units");
 
-    let source =
-        S3Source::from_component_config(&pipeline.config().source, &pipeline.io_handle(), || {
-            Box::new(JsonFormat::default().framer(1 << 20))
-        })?;
+    let source = S3Source::from_component_config(
+        &pipeline.config().source,
+        &pipeline.io_handle(),
+        JsonFormat::default().framer_factory(1 << 20),
+    )?;
     let (sink, script) = capture_sink(1, 1);
     let runtime = pipeline
         .sink(sink)?

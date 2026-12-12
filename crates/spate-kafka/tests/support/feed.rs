@@ -730,9 +730,11 @@ pub(crate) fn list_once(
     let (publisher, io) = publisher;
     let source = format!("  s3:\n    url: \"file://{}/\"\n", data.display());
     let config = PipelineConfig::from_str(&pipeline_yaml(&source, section_yaml)).unwrap();
-    S3Source::from_component_config(&config.source, io.handle(), || {
-        Box::new(JsonFormat::default().framer(1 << 20))
-    })
+    S3Source::from_component_config(
+        &config.source,
+        io.handle(),
+        JsonFormat::default().framer_factory(1 << 20),
+    )
     .unwrap()
     .list_once(config.feed.as_ref().unwrap(), Arc::new(publisher.unwrap()))
     .unwrap();

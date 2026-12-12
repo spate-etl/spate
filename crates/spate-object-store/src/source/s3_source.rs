@@ -133,8 +133,8 @@ impl S3Source {
     /// reads its credentials and region from the `AWS_` environment.
     ///
     /// The source is a transport and owns no framing, so the framer comes
-    /// from the objects' format, such as `spate-json`'s `JsonLinesFramer` for
-    /// NDJSON. `framer` builds a fresh
+    /// from the objects' format, such as the factory `spate-json`'s
+    /// `JsonFormat::framer_factory` hands out for JSON Lines. `framer` builds a fresh
     /// [`RecordFramer`](spate_core::framing::RecordFramer) per object, since
     /// a framer holds per-object state and each lane frames its own split. A
     /// framed source emits one record per payload, so its
@@ -154,9 +154,7 @@ impl S3Source {
     /// let mut store = S3StoreConfig::new();
     /// store.object_store.insert("region".into(), "eu-west-2".into());
     /// let config = ObjectSourceConfig::new("s3://bucket/events/");
-    /// let source = S3Source::new(config, store, io, || {
-    ///     Box::new(JsonFormat::default().framer(64 << 20))
-    /// })?;
+    /// let source = S3Source::new(config, store, io, JsonFormat::default().framer_factory(64 << 20))?;
     /// # Ok(()) }
     /// ```
     ///
@@ -231,9 +229,8 @@ impl S3Source {
     /// use spate_object_store::s3::S3Source;
     ///
     /// # fn run(section: &ComponentConfig, io: &tokio::runtime::Handle) -> Result<(), Box<dyn std::error::Error>> {
-    /// let source = S3Source::from_component_config(section, io, || {
-    ///     Box::new(JsonFormat::default().framer(64 << 20))
-    /// })?;
+    /// let source =
+    ///     S3Source::from_component_config(section, io, JsonFormat::default().framer_factory(64 << 20))?;
     /// # Ok(()) }
     /// ```
     ///

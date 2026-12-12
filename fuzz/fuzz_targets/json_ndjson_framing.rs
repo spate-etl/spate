@@ -16,7 +16,6 @@
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
-use spate_core::framing::RecordFramer;
 use spate_json::JsonFormat;
 
 #[derive(Arbitrary, Debug)]
@@ -33,8 +32,7 @@ struct Input {
 /// Feed `chunks` through a fresh framer and collect every record. `None` when
 /// a push exceeded the record-size cap.
 fn frame(max_record_bytes: usize, chunks: &[&[u8]]) -> Option<Vec<Vec<u8>>> {
-    let mut framer: Box<dyn RecordFramer> =
-        Box::new(JsonFormat::default().framer(max_record_bytes));
+    let mut framer = JsonFormat::default().framer_factory(max_record_bytes)();
     for chunk in chunks {
         framer.push(chunk).ok()?;
     }
@@ -72,8 +70,7 @@ fuzz_target!(|input: Input| {
         "framing of {stream:02x?} at cap {cap} depends on the chunking"
     );
 
-    let delimiter = JsonFormat::default()
-        .framer(cap)
+    let delimiter = JsonFormat::default().framer_factory(cap)()
         .resync_delimiter()
         .expect("NDJSON declares a resync delimiter");
     let delimiters: Vec<usize> = (0..stream.len())

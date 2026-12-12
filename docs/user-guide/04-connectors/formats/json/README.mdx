@@ -12,12 +12,13 @@ also writes each record as one JSON payload for a message sink, such as the
 Kafka sink.
 
 `JsonFormat` hands out each part of the format: the typed and the untyped
-deserializer, the framer a streaming source runs, and the encoder. Build it from
-the pipeline's opaque section with `JsonFormat::from_component_config`, from a
-`JsonFormatConfig` built in code with `JsonFormat::new`, or with
-`JsonFormat::default()` for the default config. The config's `on_error` field is
-a `spate::config::ErrorPolicyWire`. The runnable JSON Lines example builds one
-in code, starting from the config's `Default`:
+deserializer, the framer factory a streaming source takes, and the encoder.
+Build it from the pipeline's opaque section with
+`JsonFormat::from_component_config`, from a `JsonFormatConfig` built in code
+with `JsonFormat::new`, or with `JsonFormat::default()` for the default config.
+The config's `on_error` field is a `spate::config::ErrorPolicyWire`. The
+runnable JSON Lines example builds one in code, starting from the config's
+`Default`:
 
 ```rust file=crates/spate/examples/json_skip_bad_records.rs region=deserializer
 ```
@@ -74,9 +75,10 @@ section has no `framing` key, and one there is rejected as an unknown field.
   single pass. Error handling is **atomic**: one malformed element drops the
   whole array, or fails it as one payload.
 
-A source that frames its own byte stream runs the framer
-`JsonFormat::framer(max_record_bytes)` hands out instead, a `JsonLinesFramer`
-that holds each line to `max_record_bytes` bytes. The deserializer then keeps
+A source that frames its own byte stream takes the factory
+`JsonFormat::framer_factory(max_record_bytes)` returns instead. It opens one
+framer per object, and each framer holds every line to `max_record_bytes`
+bytes. The deserializer then keeps
 `Single`: under such a source it refuses `Lines` and `Array` when the pipeline
 starts, and the run returns an error before the source opens. The error starts
 with the path of the section the format was built from, or with `json` for a
@@ -334,7 +336,7 @@ wrap every decoder. See [Metrics](../../../../METRICS.md).
 - [Kafka source](../../sources/kafka/README.mdx) — a common source of the
   payloads this format decodes.
 - [S3 source](../../sources/s3/README.mdx) — a streaming source, which takes
-  this crate's `JsonLinesFramer` to cut objects into records.
+  this crate's framer factory to cut objects into records.
 - [Kafka sink](../../sinks/kafka/README.mdx) — a message sink, which takes
   this format's encoder to write each record as a message.
 - [Error handling](../../../02-concepts/04-error-handling.mdx) — Skip vs Fail

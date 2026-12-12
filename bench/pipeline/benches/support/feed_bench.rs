@@ -130,9 +130,11 @@ impl Rig {
             inner: LocalFileSystem::new(),
             hold: self.hold,
         });
-        let source = S3Source::from_component_config(&pipeline.config().source, &io, || {
-            Box::new(JsonFormat::default().framer(LINE_BYTES))
-        })
+        let source = S3Source::from_component_config(
+            &pipeline.config().source,
+            &io,
+            JsonFormat::default().framer_factory(LINE_BYTES),
+        )
         .expect("the source config")
         .with_store(store)
         .with_feed(Arc::clone(&feed) as Arc<dyn Feed>);

@@ -275,7 +275,7 @@ impl Rig {
         let source = S3Source::from_component_config(
             &pipeline.config().source,
             &pipeline.io_handle(),
-            || Box::new(JsonFormat::default().framer(MAX_LINE_BYTES)),
+            JsonFormat::default().framer_factory(MAX_LINE_BYTES),
         )
         .expect("the source config");
         let json = JsonFormat::default().serde_deserializer::<Event>();

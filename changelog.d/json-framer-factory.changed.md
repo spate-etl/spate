@@ -1,0 +1,3 @@
+**Breaking:** **The JSON format hands a streaming source a framer factory** (`spate-json`)
+
+`JsonFormat::framer_factory(max_record_bytes)` returns the factory a streaming source takes, such as `S3Source::new`. Each call opens a fresh JSON Lines framer that holds every line to `max_record_bytes` bytes. It frames the same records at the same indexes as `NdjsonFramer` did. `NdjsonFramer` and `NdjsonFramer::new` have no public counterpart: code that passed `|| Box::new(NdjsonFramer::new(n))` passes `JsonFormat::default().framer_factory(n)`, or `framer_factory` on the `JsonFormat` its deserializer comes from. Code that needs one framer calls the factory once.

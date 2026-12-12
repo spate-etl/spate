@@ -790,9 +790,11 @@ fn list_once(data: &Path, feed_section: &str) {
         .build()
         .unwrap();
     let feed = connect_section(&section, rt.handle()).unwrap();
-    S3Source::from_component_config(&config.source, rt.handle(), || {
-        Box::new(JsonFormat::default().framer(1 << 20))
-    })
+    S3Source::from_component_config(
+        &config.source,
+        rt.handle(),
+        JsonFormat::default().framer_factory(1 << 20),
+    )
     .unwrap()
     .list_once(&section, Arc::new(feed))
     .unwrap();

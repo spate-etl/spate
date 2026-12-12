@@ -1,6 +1,6 @@
 //! Wall time for streaming record framing.
 //!
-//! [`JsonLinesFramer`] cuts a byte *stream* into newline-delimited records so a
+//! The JSON Lines framer cuts a byte *stream* into newline-delimited records so a
 //! streaming source can hand the deserializer one document per payload. This
 //! is the wall-clock half of what `framing_gungraun.rs` counts, over the same
 //! streams through the same loop; both drive `frame_stream` from
@@ -42,8 +42,6 @@
 //! Nothing pins an iteration count; see `decode_wall.rs` for why.
 //!
 //! Run it with `cargo xtask bench ab --ref main --package spate-json --filter frame_`.
-//!
-//! [`JsonLinesFramer`]: spate_json::JsonLinesFramer
 
 use spate_bench::{Suite, bench_main};
 use spate_json::JsonFormat;

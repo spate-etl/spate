@@ -13,8 +13,9 @@
 //! Object storage here is a local directory (`file://`); against real S3
 //! swap the URLs (`s3://bucket/prefix/`), and name an `s3` store under
 //! `stores:` whose `object_store` map holds the credentials and region. The S3 source is format-agnostic: we wire the
-//! format's framer into it in code, here the one [`JsonFormat::framer`] hands
-//! out, so it hands each line to the chain as one payload, and the JSON
+//! format's framer factory into it in code, here the one
+//! [`JsonFormat::framer_factory`] returns, so it hands each line to the chain
+//! as one payload, and the JSON
 //! deserializer from the same hub keeps its default `JsonFraming::Single`.
 //!
 //! ```sh
@@ -31,7 +32,6 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use serde::Deserialize;
-use spate::framing::RecordFramer;
 use spate::json::JsonFormat;
 use spate::prelude::*;
 use spate::s3::S3Source;
@@ -85,15 +85,13 @@ fn run_once(yaml: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     // ANCHOR: source
     let pipeline = Pipeline::from_config(PipelineConfig::from_str(yaml)?)?;
     // ANCHOR: framer
-    let deser_section = pipeline.config().deserializer_config()?;
-    let json = JsonFormat::from_component_config(deser_section)?;
-    let framer = {
-        let json = json.clone();
-        move || -> Box<dyn RecordFramer> { Box::new(json.framer(64 << 20)) }
-    };
+    let json = JsonFormat::from_component_config(pipeline.config().deserializer_config()?)?;
+    let source = S3Source::from_component_config(
+        &pipeline.config().source,
+        &pipeline.io_handle(),
+        json.framer_factory(64 << 20),
+    )?;
     // ANCHOR_END: framer
-    let source =
-        S3Source::from_component_config(&pipeline.config().source, &pipeline.io_handle(), framer)?;
     // ANCHOR_END: source
     let (sink, script) = capture_sink(1, 1);
     let sink = sink.with_pool_config({

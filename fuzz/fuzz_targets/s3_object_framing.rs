@@ -25,7 +25,7 @@ use flate2::Compression as GzLevel;
 use flate2::write::GzEncoder;
 use libfuzzer_sys::fuzz_target;
 use spate_core::framing::RecordFramer;
-use spate_json::{JsonFormat, JsonLinesFramer};
+use spate_json::JsonFormat;
 use spate_object_store::ObjectCompression;
 use spate_object_store::s3::fuzz_seams::frame_object;
 use std::io::{self, Write};
@@ -48,10 +48,10 @@ struct Input {
     cuts: Vec<u16>,
 }
 
-/// `JsonLinesFramer` with the bytes the decompressor delivered folded into a
-/// digest before the framer sees them.
+/// The JSON Lines framer with the bytes the decompressor delivered folded into
+/// a digest before the framer sees them.
 struct Recording {
-    inner: JsonLinesFramer,
+    inner: Box<dyn RecordFramer>,
     /// FNV-1a over the decoded stream, shared with the target because the
     /// framer is built inside the framing run.
     hash: Arc<AtomicU64>,
@@ -107,9 +107,10 @@ fn frame(policy: ObjectCompression, key: &str, cap: usize, chunks: &[&[u8]]) -> 
     let hash = Arc::new(AtomicU64::new(0xcbf2_9ce4_8422_2325));
     let bytes = Arc::new(AtomicU64::new(0));
     let (hash_out, bytes_out) = (Arc::clone(&hash), Arc::clone(&bytes));
+    let open = JsonFormat::default().framer_factory(cap);
     let (records, outcome) = frame_object(policy, key, chunks, move || {
         Box::new(Recording {
-            inner: JsonFormat::default().framer(cap),
+            inner: open(),
             hash: Arc::clone(&hash),
             bytes: Arc::clone(&bytes),
         })

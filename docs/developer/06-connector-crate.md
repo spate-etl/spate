@@ -137,7 +137,7 @@ The program picks the role and hands it a section, and nothing else compares the
 ### Give a format a config and a hub
 
 Name a format's config `<Format>FormatConfig` and the type built from it `<Format>Format`, such as `CsvFormatConfig` and `CsvFormat`.
-The format type is a hub: it hands out each part that reads its section, from a method named for the part, such as `serde_deserializer::<T>()`, `row_deserializer()`, `framer(max_record_bytes)` or `encoder::<F>()`.
+The format type is a hub: it hands out each part that reads its section, from a method named for the part, such as `serde_deserializer::<T>()`, `row_deserializer()`, `framer_factory(max_record_bytes)` or `encoder::<F>()`.
 Build it through `new` and `from_component_config`, as a role is built.
 Beside them, a hub whose default config passes `validate` implements `Default`.
 
@@ -152,13 +152,19 @@ It refuses each key only reading uses when the key is set away from its default,
 A key at its default is accepted, since serde cannot tell it from an absent key.
 A reading setting made in code, such as framing, does not change what the encoder writes.
 
+A format that frames a byte stream hands out its framer only from `framer_factory(max_record_bytes)`, which returns a factory that opens a fresh `Box<dyn RecordFramer>` on each call.
+A streaming source takes that factory as it stands.
+
 **Why:** a pipeline declares a format's options once, and every part it uses reads them, so a framer and a deserializer cannot disagree on a delimiter.
 An encoder that accepted a reading key would take a setting it cannot honour without telling the user.
 A format section can sit under `deserializer:` or under a sink's `encoder:`, so the section's own path tells the user which one is wrong.
 A config built in code sits in no section, so its errors name the format alone.
 One config type holds every key of a format, so a key only reading uses deserializes under `encoder:` too, and `encoder()` is where it is refused.
+A streaming source opens one framer per object, so the factory is the part it needs, and no caller boxes a framer by hand.
 
-**Follow:** [`crates/spate-csv/src/config.rs`](repo:crates/spate-csv/src/config.rs).
+**Follow:** [`crates/spate-json/src/config.rs`](repo:crates/spate-json/src/config.rs).
+
+**Departs:** spate-csv's `CsvFormat` and `TsvFormat`, which hand out a framer from `framer(max_record_bytes)` ([#2680](https://github.com/spate-etl/spate/issues/2680)).
 
 **Checked by:** review.
 
@@ -183,7 +189,7 @@ Name a chainable setter `with_<noun>`.
 It takes `self` and returns `Self`.
 A second constructor that takes an extra input is named `new_with_<noun>`, such as `MemoryFeed::new_with_attempt_cap`.
 Give a step that does I/O a verb, such as `connect`.
-Name a method that hands out a part of a role for the part, such as `framer` or `serde_deserializer`.
+Name a method that hands out a part of a role for the part, such as `framer_factory` or `serde_deserializer`.
 Pass a value the role cannot run without to `new`, never to a `with_*` setter.
 When a required part reads what an earlier step installed, a staged builder takes it in a step named for the part, as `Pipeline::chains` takes the chain factory after the sinks.
 

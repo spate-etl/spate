@@ -235,7 +235,7 @@ fn pre_and_customize_reach_the_worker() {
         &file_source(&data, ""),
         SCRIPTED,
         |_| {},
-        || Box::new(JsonFormat::default().framer(16)),
+        JsonFormat::default().framer_factory(16),
         |source| source,
         CHECKPOINT,
         None,
@@ -323,9 +323,11 @@ fn stalled_report() -> ExitReport {
         .build()
         .unwrap();
     let (lister, _) = scripted_feed();
-    S3Source::from_component_config(&config.source, rt.handle(), || {
-        Box::new(JsonFormat::default().framer(1 << 20))
-    })
+    S3Source::from_component_config(
+        &config.source,
+        rt.handle(),
+        JsonFormat::default().framer_factory(1 << 20),
+    )
     .unwrap()
     .list_once(config.feed.as_ref().unwrap(), Arc::new(lister))
     .unwrap();

@@ -806,7 +806,7 @@ mod tests {
         use aws_sdk_sts::operation::assume_role::AssumeRoleError;
         use aws_sdk_sts::operation::assume_role_with_web_identity::AssumeRoleWithWebIdentityError;
         type Answer = fn() -> CredentialsError;
-        let cases: [(&str, Answer, ErrorClass); 12] = [
+        let cases: [(&str, Answer, ErrorClass); 13] = [
             (
                 "403 AccessDenied",
                 || {
@@ -868,6 +868,17 @@ mod tests {
                     CredentialsError::provider_error(credentials_answer(
                         403,
                         "AccessDenied",
+                        AssumeRoleWithWebIdentityError::generic,
+                    ))
+                },
+                ErrorClass::Fatal,
+            ),
+            (
+                "web identity 401 InvalidClientTokenId",
+                || {
+                    CredentialsError::provider_error(credentials_answer(
+                        401,
+                        "InvalidClientTokenId",
                         AssumeRoleWithWebIdentityError::generic,
                     ))
                 },

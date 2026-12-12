@@ -858,6 +858,12 @@ mod tests {
             assert_eq!(result, Ok(()));
             assert!(lines.is_empty(), "{lines:?}");
         }
+        // With no STS endpoint configured, STS is AWS's over TLS, so a role
+        // needs a root even beside an `http://` SQS endpoint.
+        let (result, lines) = sts_check(&store, None, &[], Vec::new());
+        let (context, _) = result.expect_err("expected no root");
+        assert_eq!(context, "stores.q.sqs.tls.root_ca");
+        assert!(lines.is_empty(), "{lines:?}");
         // SQS over TLS with no root: the check fails, and no warning is
         // logged for a connect that does not happen.
         let (result, lines) = sts_check(

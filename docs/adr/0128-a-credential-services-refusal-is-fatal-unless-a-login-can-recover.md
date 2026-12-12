@@ -95,6 +95,8 @@ AWS SDK's profile provider. Nothing checks a new connector against the rule.
 
 - Landed in the pull request that closed #2723. The STS case reached the
   securing hub in #2724, before this record.
+- Instance metadata's 403 became a rejection in the SQS feed in the pull
+  request that closed #2729. Its 401 stays retried.
 - [ADR-0081](0081-a-rejected-credential-or-tls-handshake-is-fatal-unless-throttled.md)
   — the rule this extends to credential services.
 - [Securing connections](../user-guide/03-guides/securing-connections.mdx) —

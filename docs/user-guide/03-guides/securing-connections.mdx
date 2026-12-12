@@ -82,7 +82,7 @@ that warn.
 ## What a security failure does at runtime
 
 Every connector applies one rule
-([ADR-0081](../../adr/0081-a-rejected-credential-or-tls-handshake-is-fatal-unless-throttled.md)).
+([ADR-0128](../../adr/0128-a-credential-services-refusal-is-fatal-unless-a-login-can-recover.md)).
 A rejection is fatal:
 
 - a certificate the client's TLS stack fails to verify;
@@ -95,7 +95,9 @@ A rejection is fatal:
   or a limit that clears by itself.
 
 A `401` or `403` from a service the connector obtains credentials from is a
-rejection under the same rule.
+rejection under the same rule. A connector's security section names any such
+answer it retries because the service also gives it to a login that can still
+recover.
 
 Any other failure to obtain credentials or reach the server is retryable, and
 so are a connection reset, closed or timed out during the handshake, a

@@ -30,6 +30,10 @@ use syn::{Data, DataStruct, DeriveInput, Fields, FieldsNamed, parse_macro_input}
 /// a flattened type's own fields, a renaming convention serde applies at its
 /// own derive time, a skip decided per record, the extra field a tag adds, or
 /// the value serde writes in place of the struct.
+///
+/// The struct-level `#[clickhouse(crate = "...")]` names the module that holds
+/// `ClickHouseRow`. Any other `#[clickhouse]` key, a `crate` given twice or
+/// without a string path, and `#[clickhouse]` on a field are compile errors.
 #[proc_macro_derive(ClickHouseRow, attributes(serde, clickhouse))]
 pub fn derive_click_house_row(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -49,6 +53,10 @@ fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     let mut errors = Vec::new();
 
     errors.extend(attrs::rejected_container_keys(&input.attrs)?);
+    let crate_override = attrs::crate_override(&input.attrs).unwrap_or_else(|e| {
+        errors.push(e);
+        None
+    });
 
     let named_fields = match &input.data {
         Data::Struct(DataStruct {
@@ -68,6 +76,7 @@ fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
 
     let mut columns: Vec<(Span, String)> = Vec::new();
     for field in named_fields {
+        errors.extend(attrs::clickhouse_on_field(&field.attrs));
         let field_attrs = match attrs::parse_field_attrs(&field.attrs) {
             Ok(a) => a,
             Err(e) => {
@@ -143,7 +152,7 @@ fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
         return Err(combined);
     }
 
-    let crate_path = match attrs::crate_override(&input.attrs)? {
+    let crate_path = match crate_override {
         Some(path) => quote!(#path),
         None => crate_path::resolve()?,
     };

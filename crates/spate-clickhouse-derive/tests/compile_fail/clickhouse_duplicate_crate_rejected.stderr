@@ -1,0 +1,11 @@
+error: `crate` is set more than once; keep one `#[clickhouse(crate = "...")]`
+ --> tests/compile_fail/clickhouse_duplicate_crate_rejected.rs:4:39
+  |
+4 | #[clickhouse(crate = "crate::facade", crate = "crate::other")]
+  |                                       ^^^^^
+
+error: `crate` is set more than once; keep one `#[clickhouse(crate = "...")]`
+ --> tests/compile_fail/clickhouse_duplicate_crate_rejected.rs:5:14
+  |
+5 | #[clickhouse(crate = "crate::other")]
+  |              ^^^^^

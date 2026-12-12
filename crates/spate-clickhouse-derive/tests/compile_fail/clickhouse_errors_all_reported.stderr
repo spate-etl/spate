@@ -1,0 +1,31 @@
+error: #[derive(ClickHouseRow)] does not support the `#[clickhouse]` key `krate`; the only supported key is `crate`
+ --> tests/compile_fail/clickhouse_errors_all_reported.rs:4:14
+  |
+4 | #[clickhouse(krate = "nope", schema = "nope")]
+  |              ^^^^^
+
+error: #[derive(ClickHouseRow)] does not support the `#[clickhouse]` key `schema`; the only supported key is `crate`
+ --> tests/compile_fail/clickhouse_errors_all_reported.rs:4:30
+  |
+4 | #[clickhouse(krate = "nope", schema = "nope")]
+  |                              ^^^^^^
+
+error: expected attribute arguments in parentheses: #[clickhouse(...)]
+ --> tests/compile_fail/clickhouse_errors_all_reported.rs:5:3
+  |
+5 | #[clickhouse]
+  |   ^^^^^^^^^^
+
+error: #[derive(ClickHouseRow)] reads `#[clickhouse(...)]` on the struct only; name a column with `#[serde(rename = "...")]`
+ --> tests/compile_fail/clickhouse_errors_all_reported.rs:8:5
+  |
+8 |     #[clickhouse(rename = "wire")]
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: #[serde(flatten)] is not supported: the derive cannot see the flattened type's own columns
+  --> tests/compile_fail/clickhouse_errors_all_reported.rs:8:5
+   |
+ 8 | /     #[clickhouse(rename = "wire")]
+ 9 | |     #[serde(flatten)]
+10 | |     extra: Extra,
+   | |________________^

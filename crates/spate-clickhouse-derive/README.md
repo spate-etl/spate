@@ -56,6 +56,10 @@ The derive refuses these at compile time:
 - `#[serde(skip_serializing_if = "...")]`. For a value that may be absent, use
   an `Option<T>` field against a `Nullable` column. That field stays in the list
   on every row.
+- A `#[clickhouse(...)]` key other than `crate`, and a `crate` given twice or
+  without a string path. See [Crate path](#crate-path).
+- `#[clickhouse(...)]` on a field. To name a column, use
+  `#[serde(rename = "...")]`.
 
 ## Crate path
 
@@ -66,6 +70,8 @@ facade of its own sets the path on the struct with
 `#[clickhouse(crate = "my_facade::clickhouse")]`, naming the module that holds
 `ClickHouseRow`. With neither dependency and no attribute, the build fails with
 an error that names the attribute.
+
+The attribute goes on the struct, and `crate` is its only key.
 
 ## Related
 

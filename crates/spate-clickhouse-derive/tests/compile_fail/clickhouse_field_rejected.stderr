@@ -1,0 +1,5 @@
+error: #[derive(ClickHouseRow)] reads `#[clickhouse(...)]` on the struct only; name a column with `#[serde(rename = "...")]`
+ --> tests/compile_fail/clickhouse_field_rejected.rs:7:5
+  |
+7 |     #[clickhouse(rename = "wire")]
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

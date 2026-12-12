@@ -122,20 +122,83 @@ pub(crate) fn rejected_container_keys(attrs: &[Attribute]) -> syn::Result<Vec<sy
 /// An explicit `#[clickhouse(crate = "path::to::spate_clickhouse")]` escape
 /// hatch, for a crate that reaches `spate-clickhouse` through a facade of its
 /// own rather than depending on `spate-clickhouse` or `spate` directly.
+///
+/// `crate` is the only key. Every other key, a `crate` without a string path,
+/// a second `crate` and a malformed attribute are reported together in one
+/// error, so a typo cannot fall back to automatic resolution unnoticed.
 pub(crate) fn crate_override(attrs: &[Attribute]) -> syn::Result<Option<Path>> {
-    for attr in attrs {
-        if !attr.path().is_ident("clickhouse") {
-            continue;
-        }
-        let metas = attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?;
+    let mut found = None;
+    let mut seen_crate = false;
+    let mut errors = Vec::new();
+    for attr in attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("clickhouse"))
+    {
+        let metas = match attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated) {
+            Ok(metas) => metas,
+            Err(e) => {
+                errors.push(e);
+                continue;
+            }
+        };
         for meta in metas {
-            if let Meta::NameValue(nv) = &meta
-                && nv.path.is_ident("crate")
-            {
-                let lit = lit_str(&nv.value)?;
-                return Ok(Some(lit.parse()?));
+            let path = meta.path();
+            if !path.is_ident("crate") {
+                errors.push(syn::Error::new(
+                    path.span(),
+                    format!(
+                        "#[derive(ClickHouseRow)] does not support the `#[clickhouse]` key `{}`; \
+                         the only supported key is `crate`",
+                        path_name(path)
+                    ),
+                ));
+                continue;
+            }
+            if seen_crate {
+                errors.push(syn::Error::new(
+                    path.span(),
+                    "`crate` is set more than once; keep one `#[clickhouse(crate = \"...\")]`",
+                ));
+                continue;
+            }
+            seen_crate = true;
+            match crate_path(&meta) {
+                Ok(p) => found = Some(p),
+                Err(e) => errors.push(e),
             }
         }
     }
-    Ok(None)
+    match crate::combine(errors) {
+        Some(combined) => Err(combined),
+        None => Ok(found),
+    }
+}
+
+fn crate_path(meta: &Meta) -> syn::Result<Path> {
+    lit_str(&meta.require_name_value()?.value)?.parse()
+}
+
+fn path_name(path: &Path) -> String {
+    path.segments
+        .iter()
+        .map(|segment| segment.ident.to_string())
+        .collect::<Vec<_>>()
+        .join("::")
+}
+
+/// One error per `#[clickhouse]` attribute on a field, in any form. The derive
+/// reads `#[clickhouse]` on the struct only, so one on a field would otherwise
+/// compile and change nothing.
+pub(crate) fn clickhouse_on_field(attrs: &[Attribute]) -> Vec<syn::Error> {
+    attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("clickhouse"))
+        .map(|attr| {
+            syn::Error::new_spanned(
+                attr,
+                "#[derive(ClickHouseRow)] reads `#[clickhouse(...)]` on the struct only; \
+                 name a column with `#[serde(rename = \"...\")]`",
+            )
+        })
+        .collect()
 }

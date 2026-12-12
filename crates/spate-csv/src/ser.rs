@@ -262,15 +262,11 @@ impl Out<'_> {
     /// Write a null field: the null marker as it is, since the reader
     /// compares a field with it before undoing any escape, or an unquoted
     /// empty field when the section has none and an empty field reads back
-    /// as null. The encoder refuses a marker that holds a byte which would
-    /// end or change the field, so only a byte-order mark at the record's
-    /// start is left to refuse here.
+    /// as null. The section refuses a marker that some unquoted field could
+    /// not equal, so the marker reads back as null in every column.
     fn null(&mut self) -> Result<(), SerError> {
         match &self.w.null {
             Some(m) => {
-                if self.column == 0 && m.starts_with(BOM) {
-                    return Err(self.err(NULL_IS_TEXT));
-                }
                 self.buf.extend_from_slice(m);
                 Ok(())
             }
@@ -1082,16 +1078,6 @@ mod tests {
             write(&w, &("\u{feff}x", "\u{feff}y")).unwrap(),
             b"\\xEF\xBB\xBFx\t\xEF\xBB\xBFy"
         );
-    }
-
-    /// A `None` in the first field under a marker that starts with a
-    /// byte-order mark is refused, since the reader removes the mark there.
-    /// In any later field the marker is written.
-    #[test]
-    fn a_bom_led_marker_is_refused_only_in_the_first_field() {
-        let w = csv(|c| c.null_marker = Some("\u{feff}N".to_owned()));
-        assert_eq!(refused(&w, &(None::<i64>, 1)), (Some(0), NULL_IS_TEXT));
-        assert_eq!(ok(&w, &(1, None::<i64>)), "1,\u{feff}N");
     }
 
     /// Text equal to the marker is quoted (CSV) or escaped (TSV), so it reads

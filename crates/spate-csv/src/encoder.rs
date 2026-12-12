@@ -2,8 +2,8 @@
 //! payload, on one line, read back by the same section's deserializer.
 
 use crate::config::{CsvFormatConfig, Dialect, TsvFormatConfig};
-use crate::scan::{Syntax, is_blank_byte};
-use crate::ser::{Writer, has_outer_blanks};
+use crate::scan::Syntax;
+use crate::ser::Writer;
 use serde::Serialize;
 use spate_core::bytes::BytesMut;
 use spate_core::config::ConfigError;
@@ -14,13 +14,6 @@ use spate_core::sink::PayloadEncoder;
 use std::fmt;
 use std::marker::PhantomData;
 use std::sync::Arc;
-
-const MARKER_BREAKS: &str = "must not hold the delimiter, a CR or a line feed to build an encoder";
-const MARKER_QUOTE: &str = "must not hold the quote to build an encoder";
-const MARKER_TRIMMED: &str =
-    "must not start or end with a space or tab under `trim` to build an encoder";
-const MARKER_DANGLING: &str = "must not end in an odd number of backslashes to build an encoder";
-const QUOTE_TRIMMED: &str = "must not be a space or tab under `trim`, which removes it before the reader sees it, to build an encoder";
 
 /// Writes each record as one CSV or TSV line, with no line feed, for a
 /// message sink. [`CsvFormat::encoder`](crate::CsvFormat::encoder) and
@@ -45,8 +38,6 @@ impl<F> CsvEncoder<F> {
     /// Check that `dialect` can be written, and settle its write rules.
     pub(crate) fn new(dialect: &Dialect) -> Result<CsvEncoder<F>, ConfigError> {
         check_read_only(dialect)?;
-        check_quote(dialect)?;
-        check_null_marker(dialect)?;
         Ok(CsvEncoder {
             writer: Arc::new(Writer::new(dialect)),
             checked: false,
@@ -120,46 +111,6 @@ fn check_read_only(d: &Dialect) -> Result<(), ConfigError> {
     }
 }
 
-/// Refuse a CSV quote that `trim` removes: the reader drops a quoted
-/// field's opening quote with the blanks before it, so no quoted field
-/// reads back, and the writer must quote empty text and outer blanks.
-fn check_quote(d: &Dialect) -> Result<(), ConfigError> {
-    match d.syntax {
-        Syntax::Csv(s) if s.trim && s.quote.is_some_and(is_blank_byte) => {
-            Err(d.at.invalid("quote", QUOTE_TRIMMED))
-        }
-        Syntax::Csv(_) | Syntax::Tsv(_) => Ok(()),
-    }
-}
-
-/// Refuse a `null_marker` holding a byte that would end or change an
-/// unquoted field in some column. The rule is the same for every column,
-/// so it also refuses a few markers that one position could carry.
-fn check_null_marker(d: &Dialect) -> Result<(), ConfigError> {
-    let Some(m) = d.null.as_deref() else {
-        return Ok(());
-    };
-    let breaks = |delimiter: u8| {
-        m.iter()
-            .any(|&b| b == delimiter || b == b'\r' || b == b'\n')
-    };
-    let rule = match d.syntax {
-        Syntax::Csv(s) if breaks(s.delimiter) => Some(MARKER_BREAKS),
-        Syntax::Csv(s) if s.quote.is_some_and(|q| m.contains(&q)) => Some(MARKER_QUOTE),
-        Syntax::Csv(s) if s.trim && has_outer_blanks(m) => Some(MARKER_TRIMMED),
-        Syntax::Tsv(s) if breaks(s.delimiter) => Some(MARKER_BREAKS),
-        Syntax::Tsv(s)
-            if s.escapes && m.iter().rev().take_while(|&&b| b == b'\\').count() % 2 == 1 =>
-        {
-            Some(MARKER_DANGLING)
-        }
-        Syntax::Csv(_) | Syntax::Tsv(_) => None,
-    };
-    match rule {
-        Some(message) => Err(d.at.invalid("null_marker", message)),
-        None => Ok(()),
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -355,45 +306,10 @@ mod tests {
         );
     }
 
-    /// Each `null_marker` rule refuses at startup, and the marker one step
-    /// from each is accepted.
+    /// A space quote without `trim` writes: text holding a space is quoted
+    /// with the space doubled, and empty text is two quotes.
     #[test]
-    fn a_null_marker_the_encoder_cannot_write_is_refused() {
-        let refused = |message: &str| Some(format!("csv.null_marker: {message}"));
-        assert_eq!(csv_err("null_marker: 'a,b'"), refused(MARKER_BREAKS));
-        assert_eq!(csv_err("null_marker: \"a\\rb\""), refused(MARKER_BREAKS));
-        assert_eq!(csv_err("null_marker: \"a\\nb\""), refused(MARKER_BREAKS));
-        assert_eq!(csv_err("null_marker: 'a\"b'"), refused(MARKER_QUOTE));
-        assert_eq!(csv_err("null_marker: 'a\"b'\nquote: none"), None);
-        assert_eq!(
-            csv_err("null_marker: ' N'\ntrim: true"),
-            refused(MARKER_TRIMMED)
-        );
-        assert_eq!(
-            csv_err("null_marker: 'N\t'\ntrim: true"),
-            refused(MARKER_TRIMMED)
-        );
-        assert_eq!(csv_err("null_marker: ' N'"), None);
-
-        let refused = |message: &str| Some(format!("tsv.null_marker: {message}"));
-        assert_eq!(tsv_err("null_marker: \"a\\tb\""), refused(MARKER_BREAKS));
-        assert_eq!(tsv_err("null_marker: \"a\\nb\""), refused(MARKER_BREAKS));
-        assert_eq!(tsv_err("null_marker: 'a\"b'"), None);
-        assert_eq!(tsv_err("null_marker: 'N\\'"), refused(MARKER_DANGLING));
-        assert_eq!(tsv_err("null_marker: 'N\\\\\\'"), refused(MARKER_DANGLING));
-        assert_eq!(tsv_err("null_marker: 'N\\\\'"), None);
-        assert_eq!(tsv_err("null_marker: 'N\\'\nescapes: false"), None);
-    }
-
-    /// A quote that `trim` removes is refused; the same quote without
-    /// `trim`, and another quote under it, write.
-    #[test]
-    fn a_quote_that_trim_removes_is_refused() {
-        let refused = Some(format!("csv.quote: {QUOTE_TRIMMED}"));
-        assert_eq!(csv_err("quote: ' '\ntrim: true"), refused);
-        assert_eq!(csv_err("quote: \"\\t\"\ntrim: true"), refused);
-        assert_eq!(csv_err("quote: ' '"), None);
-        assert_eq!(csv_err("quote: \"'\"\ntrim: true"), None);
+    fn a_space_quote_without_trim_writes() {
         let mut enc = CsvFormat::from_component_config(&component_config(CSV, "quote: ' '"))
             .and_then(|f| f.encoder::<Owned<(&str, &str)>>())
             .expect("a space quote without trim writes");

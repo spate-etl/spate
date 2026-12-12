@@ -76,7 +76,9 @@ the same two answers through an `on_error` key:
   good items around it still go downstream.
 - **`on_error: fail`** decodes every item before it emits any. A bad item then
   returns `Malformed` with nothing of the payload emitted, so the chain's
-  policy decides about the whole payload.
+  policy decides about the whole payload. Pass the decoded items to
+  `spate::deser::emit_all_or_none`, which returns the first error before
+  emitting anything, as the example does.
 
 The example reads the key into `spate::config::ErrorPolicyWire`, as the JSON
 and CSV formats do, and converts it to `ErrorPolicy`. A `match` on it needs a

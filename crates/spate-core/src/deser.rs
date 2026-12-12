@@ -528,12 +528,12 @@ mod tests {
 
     /// Keeps each emitted record's payload and offset, and answers every
     /// emit with `flow`.
-    struct Kept {
+    struct FlowSink {
         flow: Flow,
         seen: Vec<(u8, i64)>,
     }
 
-    impl EmitRecord<'_, u8> for Kept {
+    impl EmitRecord<'_, u8> for FlowSink {
         fn emit(&mut self, rec: Record<u8>) -> Flow {
             self.seen.push((rec.payload, rec.meta.offset));
             self.flow
@@ -553,7 +553,7 @@ mod tests {
             let (ack, _rx) = AckRef::test_pair();
             let meta = RawPayload::new(b"", PartitionId(1), 42, 0).meta();
             let flow = if blocked { Flow::Blocked } else { Flow::Continue };
-            let mut sink = Kept { flow, seen: Vec::new() };
+            let mut sink = FlowSink { flow, seen: Vec::new() };
             let mut read = 0;
             let decoded = items.iter().enumerate().map(|(i, item)| {
                 read += 1;

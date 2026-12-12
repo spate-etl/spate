@@ -395,7 +395,7 @@ In a format that splits a payload into records, the failure path hands the decod
 A policy added to core later fails a payload until each connector decides what it does, and no connector drops records under it.
 A payload that fails after emitting some of its records loses the rest under the chain's `Skip` policy, and `emit_all_or_none` returns the first error before emitting any record.
 
-**Follow:** [`crates/spate-json/src/config.rs`](repo:crates/spate-json/src/config.rs) and [`crates/spate-json/src/deser.rs`](repo:crates/spate-json/src/deser.rs).
+**Follow:** [`crates/spate-json/src/config.rs`](repo:crates/spate-json/src/config.rs) and [`crates/spate-json/src/deser.rs`](repo:crates/spate-json/src/deser.rs) for the key, and [`custom_deserializer.rs`](repo:crates/spate/examples/custom_deserializer.rs) for a failure path through `emit_all_or_none`.
 
 **Checked by:** review.
 

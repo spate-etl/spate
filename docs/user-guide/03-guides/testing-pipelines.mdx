@@ -208,10 +208,13 @@ A deserializer that waits on something, such as a schema fetch, returns
 The `deserialize_until_ready(HANG, …)` helper replays the payload as the
 pipeline does and returns the first other answer, so your test asserts on that
 answer.
+
 To see how a whole pipeline handles such a deserializer, chain
 `TestDeserializer::not_ready_on_prefix(marker, times)`.
 It answers `NotReady` to the first `times` calls on payloads that start with
 `marker`, and the pipeline replays each one until it passes.
+The count belongs to each chain, so with more than one pipeline thread each
+thread's chain answers `NotReady` up to `times` times.
 A chain built with `with_metrics` counts the replays on
 `spate_deser_not_ready_replays_total`.
 

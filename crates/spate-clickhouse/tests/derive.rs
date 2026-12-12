@@ -129,3 +129,27 @@ struct Documented {
 fn a_doc_comment_and_an_unrelated_serde_key_are_tolerated() {
     assert_eq!(Documented::COLUMNS, &["id", "wire_name"]);
 }
+
+// Struct-level serde keys that leave the serialized field list as declared.
+// serde refuses `from` and `try_from` on one struct, so they sit on two. Only
+// `Serialize` is derived, so serde parses the deserialize-side keys and the
+// types they name go unused.
+#[derive(Serialize, ClickHouseRow)]
+#[serde(rename = "order", deny_unknown_fields, default, from = "u64")]
+struct WithFieldPreservingKeys {
+    id: u64,
+    name: String,
+}
+
+#[derive(Serialize, ClickHouseRow)]
+#[serde(try_from = "u64", bound = "", crate = "serde")]
+struct WithTryFromKey {
+    id: u64,
+    name: String,
+}
+
+#[test]
+fn container_keys_that_keep_the_field_list_are_accepted() {
+    assert_eq!(WithFieldPreservingKeys::COLUMNS, &["id", "name"]);
+    assert_eq!(WithTryFromKey::COLUMNS, &["id", "name"]);
+}

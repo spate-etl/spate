@@ -7,7 +7,6 @@
 //! half or for a custom wire-type conversion, and this derive only cares
 //! about naming and serialized presence.
 
-use proc_macro2::Span;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{Attribute, Expr, ExprLit, Lit, LitStr, Meta, Path, Token};
@@ -74,22 +73,50 @@ pub(crate) fn parse_field_attrs(attrs: &[Attribute]) -> syn::Result<FieldAttrs> 
     Ok(out)
 }
 
-/// The span of a struct-level `#[serde(rename_all = "...")]`, if present.
-/// Rejected outright: honoring it means reimplementing serde's own
-/// naming-convention table inside this macro.
-pub(crate) fn container_rename_all(attrs: &[Attribute]) -> syn::Result<Option<Span>> {
+/// Struct-level `serde` keys that change which fields serde writes, each with
+/// the fix its compile error names. Honoring `rename_all` would mean
+/// reimplementing serde's naming-convention table; `tag` adds a field and
+/// `transparent` and `into` write another value in place of the struct.
+const REJECTED_CONTAINER_KEYS: &[(&str, &str)] = &[
+    (
+        "rename_all",
+        "rename each column individually with `#[serde(rename = \"...\")]`",
+    ),
+    (
+        "tag",
+        "declare the tag as a field, since serde writes it as an extra first field",
+    ),
+    (
+        "transparent",
+        "remove it, because a transparent struct serializes as its field's value with no \
+         column names",
+    ),
+    (
+        "into",
+        "serde writes the `into` type, so derive `ClickHouseRow` on that type and hand it \
+         to the sink",
+    ),
+];
+
+/// One error per struct-level `#[serde(...)]` key in
+/// [`REJECTED_CONTAINER_KEYS`], in any of its forms.
+pub(crate) fn rejected_container_keys(attrs: &[Attribute]) -> syn::Result<Vec<syn::Error>> {
+    let mut errors = Vec::new();
     for meta in serde_metas(attrs)? {
-        match &meta {
-            Meta::NameValue(nv) if nv.path.is_ident("rename_all") => {
-                return Ok(Some(nv.path.span()));
-            }
-            Meta::List(list) if list.path.is_ident("rename_all") => {
-                return Ok(Some(list.path.span()));
-            }
-            _ => {}
+        let path = meta.path();
+        if let Some((key, fix)) = REJECTED_CONTAINER_KEYS
+            .iter()
+            .find(|(key, _)| path.is_ident(key))
+        {
+            errors.push(syn::Error::new(
+                path.span(),
+                format!(
+                    "#[derive(ClickHouseRow)] does not support a container-level `{key}`; {fix}"
+                ),
+            ));
         }
     }
-    Ok(None)
+    Ok(errors)
 }
 
 /// An explicit `#[clickhouse(crate = "path::to::spate_clickhouse")]` escape

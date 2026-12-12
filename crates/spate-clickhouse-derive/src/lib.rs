@@ -23,11 +23,13 @@ use syn::{Data, DataStruct, DeriveInput, Fields, FieldsNamed, parse_macro_input}
 /// spell, such as a flattened `Nested` table's dotted `outer.inner`, and
 /// excludes a field marked `#[serde(skip)]`/`#[serde(skip_serializing)]`. A
 /// duplicate name after rename and a name outside the identifier-or-dotted
-/// shape are compile errors, as are `#[serde(flatten)]`, a struct-level
-/// `#[serde(rename_all = "...")]`, and `#[serde(skip_serializing_if = "...")]`
-/// — the macro cannot see a flattened type's own fields, a renaming
-/// convention serde applies at its own derive time, or a skip decided
-/// per record.
+/// shape are compile errors, as are `#[serde(flatten)]`,
+/// `#[serde(skip_serializing_if = "...")]`, and the struct-level
+/// `#[serde(rename_all = "...")]`, `#[serde(tag = "...")]`,
+/// `#[serde(transparent)]` and `#[serde(into = "...")]`. The macro cannot see
+/// a flattened type's own fields, a renaming convention serde applies at its
+/// own derive time, a skip decided per record, the extra field a tag adds, or
+/// the value serde writes in place of the struct.
 #[proc_macro_derive(ClickHouseRow, attributes(serde, clickhouse))]
 pub fn derive_click_house_row(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -46,13 +48,7 @@ fn combine(errors: Vec<syn::Error>) -> Option<syn::Error> {
 fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     let mut errors = Vec::new();
 
-    if let Some(span) = attrs::container_rename_all(&input.attrs)? {
-        errors.push(syn::Error::new(
-            span,
-            "#[derive(ClickHouseRow)] does not support a container-level `rename_all`; \
-                 rename each column individually with `#[serde(rename = \"...\")]`",
-        ));
-    }
+    errors.extend(attrs::rejected_container_keys(&input.attrs)?);
 
     let named_fields = match &input.data {
         Data::Struct(DataStruct {

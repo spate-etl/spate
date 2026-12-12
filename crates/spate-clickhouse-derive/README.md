@@ -47,6 +47,12 @@ The derive refuses these at compile time:
 - `#[serde(flatten)]`. The derive cannot see the flattened type's fields.
 - A struct-level `#[serde(rename_all = "...")]`. Rename each field with
   `#[serde(rename = "...")]` instead.
+- A struct-level `#[serde(tag = "...")]`. Serde writes the tag as an extra
+  first field. Declare the tag as a field instead.
+- A struct-level `#[serde(transparent)]`. Serde writes the field's value with
+  no column names.
+- A struct-level `#[serde(into = "...")]`. Serde writes the `into` type, so
+  derive `ClickHouseRow` on that type and hand it to the sink.
 - `#[serde(skip_serializing_if = "...")]`. For a value that may be absent, use
   an `Option<T>` field against a `Nullable` column. That field stays in the list
   on every row.

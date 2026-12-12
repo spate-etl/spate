@@ -1,0 +1,5 @@
+error: #[derive(ClickHouseRow)] does not support a container-level `transparent`; remove it, because a transparent struct serializes as its field's value with no column names
+ --> tests/compile_fail/transparent_rejected.rs:4:9
+  |
+4 | #[serde(transparent)]
+  |         ^^^^^^^^^^^

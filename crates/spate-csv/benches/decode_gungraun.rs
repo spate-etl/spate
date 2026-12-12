@@ -1,19 +1,20 @@
 //! Instruction counts for decoding (gungraun).
 //!
-//! - `document_*`: one corpus as one `Document` payload into `CsvRow`, the
-//!   shape of a batched Kafka message or a whole file.
-//! - `typed_numeric` and `typed_mixed`: the same into a serde type, so the
-//!   delta against `document_*` is the serde layer.
-//! - `single_mixed` and `single_numeric`: the corpus framed first, each
-//!   record then decoded as its own `Single` payload, as a source with a
-//!   framer hands them over. The delta against the document case is the
-//!   per-payload cost.
-//! - `rows_fail`, `rows_fail_bad_last` and `single_fail`: under
-//!   `on_error: fail`, which holds a payload's records in a buffer until
-//!   the last one decodes. Against `mixed`, `rows_fail` is that buffer
-//!   once per payload. Against `single_numeric`, `single_fail` is one
-//!   buffer per record. `rows_fail_bad_last` breaks the last record, so
-//!   every record is read and none is emitted.
+//! - `rows`, each corpus by name: one corpus as one `Document` payload into
+//!   `CsvRow`, the shape of a batched Kafka message or a whole file.
+//! - `typed_numeric::document` and `typed_mixed`: the same into a serde
+//!   type, so the delta against `rows` is the serde layer.
+//! - `rows::single_mixed` and `typed_numeric::single`: the corpus framed
+//!   first, each record then decoded as its own `Single` payload, as a
+//!   source with a framer hands them over. The delta against the document
+//!   case is the per-payload cost.
+//! - `rows_fail::mixed`, `rows_fail_bad_last::mixed` and
+//!   `typed_numeric::single_fail`: under `on_error: fail`, which holds a
+//!   payload's records in a buffer until the last one decodes. Against
+//!   `rows::mixed`, `rows_fail::mixed` is that buffer once per payload.
+//!   Against `typed_numeric::single`, `typed_numeric::single_fail` is one
+//!   buffer per record. `rows_fail_bad_last::mixed` breaks the last record,
+//!   so every record is read and none is emitted.
 //!
 //! The work is `support/rig.rs`'s `decode`, `decode_each` and
 //! `decode_failing`, which `decode_wall.rs` also times. Needs valgrind and

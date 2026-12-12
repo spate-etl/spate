@@ -387,6 +387,7 @@ const AWS_ENV: &[&str] = &[
     "AWS_ENDPOINT_URL",
     "AWS_ENDPOINT_URL_SQS",
     "AWS_ENDPOINT_URL_STS",
+    "AWS_IGNORE_CONFIGURED_ENDPOINT_URLS",
 ];
 
 /// `child` with no AWS setting in its environment but the shared config

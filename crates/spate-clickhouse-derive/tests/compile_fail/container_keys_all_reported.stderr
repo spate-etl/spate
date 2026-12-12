@@ -1,0 +1,11 @@
+error: #[derive(ClickHouseRow)] does not support a container-level `tag`; declare the tag as a field, since serde writes it as an extra first field
+ --> tests/compile_fail/container_keys_all_reported.rs:4:9
+  |
+4 | #[serde(tag = "kind", transparent)]
+  |         ^^^
+
+error: #[derive(ClickHouseRow)] does not support a container-level `transparent`; remove it, because a transparent struct serializes as its field's value with no column names
+ --> tests/compile_fail/container_keys_all_reported.rs:4:23
+  |
+4 | #[serde(tag = "kind", transparent)]
+  |                       ^^^^^^^^^^^

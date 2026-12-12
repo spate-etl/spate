@@ -18,7 +18,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use spate_core::checkpoint::AckRef;
 use spate_core::config::{ConfigError, SectionPath};
-use spate_core::deser::{DeserMetricsCtx, Deserializer, EmitRecord, Owned};
+use spate_core::deser::{DeserMetricsCtx, Deserializer, EmitRecord, Owned, emit_all_or_none};
 use spate_core::error::{DeserError, ErrorPolicy};
 use spate_core::framing::FramingContract;
 use spate_core::record::{RawPayload, Record, RecordMeta};
@@ -160,25 +160,14 @@ impl DecoderCore {
             }
             return Ok(());
         }
-        // Fail is atomic per payload: decode every line before emitting any
-        // record, so the first bad line returns the error with nothing yet
-        // emitted. Emitting a prefix and *then* failing would let the
-        // chain's Skip deserializer policy commit the source offset past the
-        // un-emitted tail, silently losing the records after the bad line.
-        let mut decoded = Vec::new();
-        for line in ndjson_lines(bytes) {
-            if let Some(payload) = self.decode_item::<P>(line, &meta)? {
-                decoded.push(payload);
-            }
-        }
-        for payload in decoded {
-            let _ = out.emit(Record {
-                payload,
-                meta,
-                ack: ack.clone(),
-            });
-        }
-        Ok(())
+        // Fail fails the payload whole. `decode_item` drops nothing under
+        // this policy, so each line is a record or the payload's error.
+        emit_all_or_none(
+            ndjson_lines(bytes).filter_map(|line| self.decode_item::<P>(line, &meta).transpose()),
+            meta,
+            ack,
+            out,
+        )
     }
 
     fn run_array<'buf, P: DeserializeOwned>(

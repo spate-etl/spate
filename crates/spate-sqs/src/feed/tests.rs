@@ -1922,8 +1922,9 @@ fn an_sso_403_fails_connect_as_refused_and_its_401_as_unavailable() {
 
 /// Pins that instance metadata answering 403, to the session token request,
 /// the role list or the role's credentials, fails connect as refused, and
-/// that its 401, a 404 for the credentials and a 400 for the token fail it
-/// as unavailable. Each case's error carries the answer it got.
+/// that its 401, a 404 for the credentials, a 400 for the token and a
+/// credentials answer with no status fail it as unavailable. Each case's
+/// error carries the answer it got.
 #[test]
 fn an_imds_403_fails_connect_as_refused_and_its_401_as_unavailable() {
     use crate::test_stub::{IMDS_ROLE, IMDS_ROLES};
@@ -1934,14 +1935,23 @@ fn an_imds_403_fails_connect_as_refused_and_its_401_as_unavailable() {
     const TOKEN_FORBIDDEN: &str = "request forbidden: IMDS is disabled";
     const TOKEN_INVALID: &str = "invalid request parameters";
     // Name, token status, role list status, credentials status, kind, and
-    // the text the error carries.
-    const CASES: [(&str, u16, u16, u16, ConnectErrorKind, &str); 6] = [
+    // the text the error carries. A status of 0 is one the client cannot
+    // parse, so the read fails with no status.
+    const CASES: [(&str, u16, u16, u16, ConnectErrorKind, &str); 7] = [
         ("token 403", 403, 200, 200, Refused, TOKEN_FORBIDDEN),
         ("list 403", 200, 403, 200, Refused, "code: 403"),
         ("read 403", 200, 200, 403, Refused, "code: 403"),
         ("read 401", 200, 200, 401, Unavailable, "code: 401"),
         ("read 404", 200, 200, 404, Unavailable, "code: 404"),
         ("token 400", 400, 200, 200, Unavailable, TOKEN_INVALID),
+        (
+            "read unparsed",
+            200,
+            200,
+            0,
+            Unavailable,
+            "invalid HTTP status-code",
+        ),
     ];
     if let Some(child) = std::env::var_os(CHILD) {
         let child = child.into_string().unwrap();

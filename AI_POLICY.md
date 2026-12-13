@@ -88,9 +88,13 @@ do not reference plans or iterations.
 
 ## Say how AI was used
 
-Every pull request answers the AI usage section of the pull request template.
-A change made without AI answers `None`. If the section could be left out, a
-reviewer could not tell a change made without AI from a section somebody forgot.
+Every pull request opened from the pull request template answers its AI usage
+section. A change made without AI answers `None`. If the section could be left
+out, a reviewer could not tell a change made without AI from a section somebody
+forgot.
+
+Autocomplete, a grammar check and a model explaining the code do not count as
+use, so a change made with only those answers `None`.
 
 The section asks for the level of AI involvement, each model that wrote part of
 the change, and the harness that ran it. AI is tooling, like an IDE. Outside a

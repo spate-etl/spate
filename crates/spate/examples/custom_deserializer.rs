@@ -435,9 +435,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             move |ctx| {
                 let chunk_cfg = ctx.chunk();
                 let deser = KvPayments::new(on_error, currencies.clone(), load.clone());
-                chain_owned::<Payment, _>(deser)
-                    // Attaches the deserializer's metrics as well as the chain's.
-                    .with_metrics(ctx.pipeline, "main")
+                chain_owned::<Payment, _>(deser, &ctx.pipeline, "main")
                     .map(|p: Payment| {
                         format!("{} {} {}", p.order_id, p.amount_cents, p.currency).into_bytes()
                     })

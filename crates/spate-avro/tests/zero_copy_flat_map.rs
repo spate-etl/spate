@@ -205,10 +205,14 @@ fn borrowed_batch_explodes_zero_copy_through_the_chain() {
     let range = BufRange::default();
     let seen = Arc::new(AtomicUsize::new(0));
     let (queues, mut rxs) = shard_queues(1, 4096);
-    let mut chain = chain(RangeTap {
-        inner: deser,
-        range: range.clone(),
-    })
+    let mut chain = chain(
+        RangeTap {
+            inner: deser,
+            range: range.clone(),
+        },
+        "test",
+        "main",
+    )
     .flat_map::<EventFam, _>(explode)
     .sink(
         ProvenanceEncoder {

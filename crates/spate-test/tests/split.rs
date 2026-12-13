@@ -43,8 +43,7 @@ fn split_routes_to_named_sinks_and_commits_at_least_once() {
         .add_sink("b", sink_b)
         .expect("sink b")
         .chains(|ctx| {
-            let mut split = chain_owned::<Vec<u8>, _>(BytesPassthrough)
-                .with_metrics(ctx.pipeline.clone(), "main")
+            let mut split = chain_owned::<Vec<u8>, _>(BytesPassthrough, &ctx.pipeline, "main")
                 .split(ErrorPolicy::Skip);
             // Two branches over the same owned family, different capture sinks.
             let a: SplitBranch<Owned<Vec<u8>>> =
@@ -126,8 +125,7 @@ sinks:
         .add_sink("a", sink_a)
         .expect("sink a")
         .chains(|ctx| {
-            let mut split = chain_owned::<Vec<u8>, _>(BytesPassthrough)
-                .with_metrics(ctx.pipeline.clone(), "main")
+            let mut split = chain_owned::<Vec<u8>, _>(BytesPassthrough, &ctx.pipeline, "main")
                 .split(ErrorPolicy::Fail);
             let a = split.add::<Owned<Vec<u8>>, _, _>(TestEncoder, KeyHashRouter, ctx.sink("a"));
             split

@@ -41,8 +41,7 @@ fn the_stall_failure_names_the_sink_and_its_error() {
         .add_sink("b", sink_b)
         .expect("sink b")
         .chains(|ctx| {
-            let mut split = chain_owned::<Vec<u8>, _>(BytesPassthrough)
-                .with_metrics(ctx.pipeline.clone(), "main")
+            let mut split = chain_owned::<Vec<u8>, _>(BytesPassthrough, &ctx.pipeline, "main")
                 .split(ErrorPolicy::Skip);
             let a = split.add::<Owned<Vec<u8>>, _, _>(TestEncoder, KeyHashRouter, ctx.sink("a"));
             let b = split.add::<Owned<Vec<u8>>, _, _>(TestEncoder, KeyHashRouter, ctx.sink("b"));

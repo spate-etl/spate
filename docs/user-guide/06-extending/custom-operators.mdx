@@ -33,6 +33,10 @@ here record payloads:
 ```rust file=crates/spate/examples/custom_operator.rs region=chain
 ```
 
+The two strings after the deserializer are the `pipeline` and `component`
+labels on the chain's metrics. Inside a chain factory, pass `&ctx.pipeline` as
+the pipeline.
+
 `queues` and `budget` are the terminal stage's plumbing, built by
 `shard_queues` and `InflightBudget::new` earlier in the example.
 
@@ -189,8 +193,9 @@ does:
 
 Spate counts the stage's records in, records out, drops and errors as it does
 for a combinator. The series carry `component="<component>.<idx>_<type>"` and
-`component_type="<type>"`, where `<type>` is the stage's `COMPONENT_TYPE` and
-`<idx>` is its position in the chain. A failure the stage reports names the
+`component_type="<type>"`. `<component>` is the component the chain was started
+with, `<type>` is the stage's `COMPONENT_TYPE`, and `<idx>` is its position in
+the chain. A failure the stage reports names the
 component `<type>_<idx>`.
 
 Spate logs the text passed to `error` in the `WARN` line for a skipped record,

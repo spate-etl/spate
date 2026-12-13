@@ -156,11 +156,10 @@ the source's side of framing.
 deserializer stage, and it is the namespace of your own metric families,
 `spate_<component_type>_deser_*`.
 
-A chain built with `with_metrics` calls `attach_metrics` once with a `Meter`
-scoped to that namespace. Resolve your handles there and keep them. A chain
-built without `with_metrics` never calls it, and it does not record the
-chain's own `spate_deser_*` families either. Treat your handles as optional,
-and build a chain with `with_metrics` wherever a count matters.
+A chain calls `attach_metrics` once, when it starts, with a `Meter` scoped to
+that namespace. Resolve your handles there and keep them. The `Meter` is absent
+when your `component_type` cannot scope a family, such as `custom` or a
+reserved root, so treat your handles as optional.
 [Instrumenting connectors](instrumenting-connectors.mdx#receive-a-meter-in-a-source-sink-feed-backend-or-deserializer)
 covers the naming rules.
 

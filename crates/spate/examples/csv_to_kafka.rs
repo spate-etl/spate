@@ -77,8 +77,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .sink(sink)?
         .chains(move |ctx| {
             let chunk_cfg = ctx.chunk();
-            chain_owned::<Payment, _>(json.serde_deserializer::<Payment>())
-                .with_metrics(ctx.pipeline, "main")
+            chain_owned::<Payment, _>(json.serde_deserializer::<Payment>(), &ctx.pipeline, "main")
                 .sink(
                     encoder.clone(),
                     KeyHashRouter,

@@ -358,7 +358,7 @@ fn keyed_runtime(
         .expect("install the sink")
         .chains(|ctx| {
             let chunk = ctx.chunk();
-            chain(WithAttributes(BytesPassthrough))
+            chain(WithAttributes(BytesPassthrough), &ctx.pipeline, "main")
                 .map_rec::<Owned<Vec<u8>>, _>(key_then_bytes)
                 .sink(TestEncoder, KeyHashRouter, chunk, ctx.queues, ctx.budget)
                 .build()

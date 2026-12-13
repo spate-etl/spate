@@ -1,6 +1,6 @@
-//! `Document` payloads through a chain built with `with_metrics`, the way the
-//! runtime drives a source: which records reach the sink, which drops are
-//! counted and in which family, and the failure a pipeline stops with.
+//! `Document` payloads through a chain, the way the runtime drives a source:
+//! which records reach the sink, which drops are counted and in which family,
+//! and the failure a pipeline stops with.
 
 use serde::Deserialize;
 use spate_core::backpressure::InflightBudget;
@@ -39,8 +39,8 @@ fn csv(on_error: ErrorPolicyWire, header: bool) -> CsvFormat {
         .with_framing(CsvFraming::Document)
 }
 
-/// Decode one payload through a chain built with
-/// `with_metrics(pipeline, "main")` and the chain's error `policy`.
+/// Decode one payload through a chain labeled `pipeline` and `main`, with the
+/// chain's error `policy`.
 fn decode<T, D>(pipeline: &'static str, deser: D, policy: ErrorPolicy, payload: &[u8])
 where
     T: Send + 'static,
@@ -50,8 +50,7 @@ where
     const L0: LaneId = LaneId(0);
 
     let (queues, _rxs) = shard_queues(1, 4096);
-    let mut chain = chain_owned::<T, _>(deser)
-        .with_metrics(pipeline, "main")
+    let mut chain = chain_owned::<T, _>(deser, pipeline, "main")
         .with_deser_error_policy(policy)
         .map(|_: T| b"row".to_vec())
         .sink(
@@ -246,7 +245,7 @@ fn fail_under_the_chain_fail_policy_stops_without_quoting_the_record() {
         .expect("sink")
         .chains(move |ctx| {
             let chunk = ctx.chunk();
-            chain_owned::<Event, _>(deser.clone())
+            chain_owned::<Event, _>(deser.clone(), &ctx.pipeline, "main")
                 .with_deser_error_policy(ErrorPolicy::Fail)
                 .map({
                     let seen = Arc::clone(&seen);

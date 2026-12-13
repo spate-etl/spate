@@ -158,10 +158,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // ANCHOR: chain
         .chains(move |ctx| {
             // The sink's chunking, from per-sink `chunk:` in the YAML or the
-            // default, bound before `with_metrics` moves `ctx.pipeline`.
+            // default.
             let chunk_cfg = ctx.chunk();
-            chain_owned::<OrderPlaced, _>(deserializer.clone())
-                .with_metrics(ctx.pipeline, "main")
+            chain_owned::<OrderPlaced, _>(deserializer.clone(), &ctx.pipeline, "main")
                 // ANCHOR: validate
                 // Total an order's lines into its row. An order with no lines,
                 // and one whose total does not fit the column, are malformed

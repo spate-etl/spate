@@ -75,8 +75,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .sink(sink)?
         .chains(move |ctx| {
             let chunk_cfg = ctx.chunk();
-            chain_owned::<Event, _>(json.serde_deserializer::<Event>())
-                .with_metrics(ctx.pipeline, "main")
+            chain_owned::<Event, _>(json.serde_deserializer::<Event>(), &ctx.pipeline, "main")
                 .filter(|e: &Event| e.value >= 0)
                 .map(|e: Event| format!("{}={}", e.name, e.value).into_bytes())
                 .sink(

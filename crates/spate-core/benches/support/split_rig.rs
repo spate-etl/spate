@@ -340,7 +340,7 @@ pub(crate) fn two_branch_rig() -> Rig {
     let budget = Arc::new(InflightBudget::new());
     let cfg = ChunkConfig::default();
 
-    let mut split = chain(BodyDeser).split(ErrorPolicy::Skip);
+    let mut split = chain(BodyDeser, "test", "main").split(ErrorPolicy::Skip);
     let b0 = split.add::<RowF<0>, _, _>(
         TagEncoder::<0>,
         ToShardZero,
@@ -380,7 +380,7 @@ pub(crate) fn four_branch_rig(tags: Tags) -> Rig {
     let budget = Arc::new(InflightBudget::new());
     let cfg = ChunkConfig::default();
 
-    let mut split = chain(BodyDeser).split(ErrorPolicy::Skip);
+    let mut split = chain(BodyDeser, "test", "main").split(ErrorPolicy::Skip);
     let b0 = split.add::<RowF<0>, _, _>(
         TagEncoder::<0>,
         ToShardZero,

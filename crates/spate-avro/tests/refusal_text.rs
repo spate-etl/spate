@@ -87,7 +87,7 @@ where
         .expect("sink")
         .chains(move |ctx| {
             let chunk = ctx.chunk();
-            chain_owned::<T, _>(deser.clone())
+            chain_owned::<T, _>(deser.clone(), &ctx.pipeline, "main")
                 .with_deser_error_policy(ErrorPolicy::Fail)
                 .map(|_: T| b"login".to_vec())
                 .sink(TestEncoder, KeyHashRouter, chunk, ctx.queues, ctx.budget)

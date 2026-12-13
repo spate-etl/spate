@@ -30,7 +30,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 /// Rate-limits the per-record skip warning so a run of bad records cannot
-/// flood the logs. A chain built with `with_metrics` counts every drop.
+/// flood the logs. The chain counts every drop.
 static SKIP_WARN: RateLimit = RateLimit::hot_path();
 
 /// Log one record dropped under `on_error: skip`, through `limiter`, at

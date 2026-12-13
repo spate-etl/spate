@@ -105,8 +105,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .sink(sink)?
         .chains(|ctx| {
             let chunk_cfg = ctx.chunk();
-            chain_owned::<Vec<u8>, _>(TestDeserializer::split_on(b','))
-                .with_metrics(ctx.pipeline, "main")
+            chain_owned::<Vec<u8>, _>(TestDeserializer::split_on(b','), &ctx.pipeline, "main")
                 .map(|word: Vec<u8>| word.to_ascii_uppercase())
                 .sink(
                     TestEncoder,

@@ -1,4 +1,4 @@
-//! The chain's `with_metrics` hands each JSON deserializer its `Meter`, so the
+//! A chain hands each JSON deserializer its `Meter` when it starts, so the
 //! JSON drop family carries the same `component` and `component_type` as the
 //! chain's deserializer stage and the two join in a query.
 
@@ -31,8 +31,8 @@ fn json() -> JsonFormat {
         .with_framing(JsonFraming::Lines)
 }
 
-/// Decode one NDJSON payload with one malformed line through a chain built with
-/// `with_metrics(pipeline, "main")`, the way the runtime drives a source.
+/// Decode one NDJSON payload with one malformed line through a chain labeled
+/// `pipeline` and `main`, the way the runtime drives a source.
 fn decode_one_poison_line<T, D>(pipeline: &'static str, deser: D)
 where
     T: Send + 'static,
@@ -42,8 +42,7 @@ where
     const L0: LaneId = LaneId(0);
 
     let (queues, _rxs) = shard_queues(1, 4096);
-    let mut chain = chain_owned::<T, _>(deser)
-        .with_metrics(pipeline, "main")
+    let mut chain = chain_owned::<T, _>(deser, pipeline, "main")
         .map(|_: T| b"row".to_vec())
         .sink(
             TestEncoder,

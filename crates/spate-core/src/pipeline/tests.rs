@@ -3248,8 +3248,7 @@ fn a_chain_built_by_run_records_through_the_recorder_run_installs() {
         |runtime, _| runtime,
         move |_, _, _| {
             let (queues, _receivers) = shard_queues(1, 8);
-            crate::ops::chain_owned(crate::deser::BytesPassthrough)
-                .with_metrics(chain_name.clone(), "main")
+            crate::ops::chain_owned(crate::deser::BytesPassthrough, chain_name.clone(), "main")
                 .sink(
                     VecEncoder,
                     crate::sink::KeyHashRouter,

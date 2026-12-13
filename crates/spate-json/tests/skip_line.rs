@@ -73,7 +73,7 @@ where
         .expect("sink")
         .chains(move |ctx| {
             let chunk = ctx.chunk();
-            chain_owned::<T, _>(deser.clone())
+            chain_owned::<T, _>(deser.clone(), &ctx.pipeline, "main")
                 .map(|_: T| b"row".to_vec())
                 .sink(TestEncoder, KeyHashRouter, chunk, ctx.queues, ctx.budget)
                 .build()

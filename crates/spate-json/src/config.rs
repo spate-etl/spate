@@ -61,9 +61,8 @@ pub struct JsonFormatConfig {
     /// Only reading uses it. [`JsonFormat::encoder`] refuses a value other
     /// than `skip`.
     ///
-    /// `skip`, the default, drops the record and continues. A chain built with
-    /// `with_metrics` counts it in
-    /// `spate_json_deser_records_dropped_total{reason}`. Under
+    /// `skip`, the default, drops the record, counts it in
+    /// `spate_json_deser_records_dropped_total{reason}` and continues. Under
     /// [`JsonFraming::Array`] one bad element drops the whole array.
     ///
     /// `fail` returns a decode error on the first bad record. The chain's

@@ -604,7 +604,7 @@ pub(crate) struct TypedChain<F: RecFamily, D, Ops> {
     deser: D,
     ops: Ops,
     deser_policy: ErrorPolicy,
-    deser_metrics: Option<Arc<DeserMetrics>>,
+    deser_metrics: Arc<DeserMetrics>,
     /// Payloads fully processed from the batch currently in progress.
     cursor: usize,
     mid_batch: bool,
@@ -619,7 +619,7 @@ impl<F: RecFamily, D, Ops> TypedChain<F, D, Ops> {
         deser: D,
         ops: Ops,
         deser_policy: ErrorPolicy,
-        deser_metrics: Option<Arc<DeserMetrics>>,
+        deser_metrics: Arc<DeserMetrics>,
     ) -> Self {
         TypedChain {
             deser,
@@ -821,14 +821,13 @@ where
         }
 
         let elapsed = started.elapsed(&SystemClock);
-        if let Some(m) = &self.deser_metrics {
-            m.batch(ok, errors + fatal, elapsed);
-            if errors > 0 && matches!(self.deser_policy, ErrorPolicy::Skip) {
-                m.dropped(errors);
-            }
-            if not_ready > 0 {
-                m.not_ready(not_ready);
-            }
+        let m = &self.deser_metrics;
+        m.batch(ok, errors + fatal, elapsed);
+        if errors > 0 && matches!(self.deser_policy, ErrorPolicy::Skip) {
+            m.dropped(errors);
+        }
+        if not_ready > 0 {
+            m.not_ready(not_ready);
         }
         self.ops.on_batch_end(elapsed);
 

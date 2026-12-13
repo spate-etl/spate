@@ -145,8 +145,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .sink(sink)?
         .chains(move |ctx| {
             let chunk_cfg = ctx.chunk();
-            chain_owned::<Vec<u8>, _>(TestDeserializer::split_on(b'\n'))
-                .with_metrics(ctx.pipeline, "main")
+            chain_owned::<Vec<u8>, _>(TestDeserializer::split_on(b'\n'), &ctx.pipeline, "main")
                 .try_map(
                     |line: Vec<u8>| parse_order(&line).ok_or("malformed order line"),
                     ErrorPolicy::Skip,

@@ -205,8 +205,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .sink(sink)?
         .chains(move |ctx| {
             let chunk_cfg = ctx.chunk();
-            chain::<Owned<OrderPlaced>, _>(deserializer.clone())
-                .with_metrics(ctx.pipeline, "main")
+            chain::<Owned<OrderPlaced>, _>(deserializer.clone(), &ctx.pipeline, "main")
                 .flat_map::<Owned<OrderLineRow>, _>(|order, out| {
                     let (order_id, placed_at) = (order.order_id, order.placed_at);
                     for line in order.lines {

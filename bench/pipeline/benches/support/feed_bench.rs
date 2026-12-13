@@ -149,15 +149,14 @@ impl Rig {
             vec![vec![()]],
             pool,
         );
-        // Built here without the `with_metrics` that
-        // `spate_test::passthrough_runtime` adds, so the timed chain makes no
-        // metric calls.
+        // The config sets `exporter: none`, so the timed chain's metric
+        // handles record nothing.
         let runtime = pipeline
             .sink(sink)
             .expect("the sink installs")
             .chains(|ctx| {
                 let chunk = ctx.chunk();
-                chain_owned::<Vec<u8>, _>(BytesPassthrough)
+                chain_owned::<Vec<u8>, _>(BytesPassthrough, &ctx.pipeline, "main")
                     .sink(TestEncoder, KeyHashRouter, chunk, ctx.queues, ctx.budget)
                     .build()
             })

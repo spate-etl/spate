@@ -84,11 +84,9 @@
 //! let runtime = Pipeline::from_config(config)?
 //!     .sink(sink)?
 //!     .chains(|ctx| {
-//!         // The sink's YAML `chunk:` block (or the default), bound before
-//!         // `with_metrics` moves `ctx.pipeline`.
+//!         // The sink's YAML `chunk:` block, or the default.
 //!         let chunk_cfg = ctx.chunk();
-//!         chain_owned::<Vec<u8>, _>(BytesPassthrough)
-//!             .with_metrics(ctx.pipeline, "main")
+//!         chain_owned::<Vec<u8>, _>(BytesPassthrough, &ctx.pipeline, "main")
 //!             .filter(|payload: &Vec<u8>| !payload.is_empty())
 //!             .sink(TestEncoder, KeyHashRouter, chunk_cfg,
 //!                   ctx.queues, ctx.budget)

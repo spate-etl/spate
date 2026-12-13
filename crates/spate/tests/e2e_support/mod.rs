@@ -522,10 +522,8 @@ impl Harness {
             )
             .expect("sink assembly")
             .chains(move |ctx| {
-                // Bound before `with_metrics` moves `ctx.pipeline`.
                 let chunk = ctx.chunk();
-                chain_owned::<Event, _>(deserializer.clone())
-                    .with_metrics(ctx.pipeline, "main")
+                chain_owned::<Event, _>(deserializer.clone(), &ctx.pipeline, "main")
                     .try_map(Ok::<Event, &str>, ErrorPolicy::Skip)
                     .sink(
                         encoder.clone(),

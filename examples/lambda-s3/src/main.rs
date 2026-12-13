@@ -58,7 +58,7 @@ fn assemble() -> Result<(Pipeline, S3Source), BoxError> {
     let pipeline = pipeline.sink(sink)?.chains(move |ctx| {
         let chunk = ctx.chunk();
         let deser = json.serde_deserializer::<PageView>();
-        chain_owned::<PageView, _>(deser)
+        chain_owned::<PageView, _>(deser, &ctx.pipeline, "main")
             .map(|view: PageView| PageViewRow {
                 user_id: view.user_id,
                 path: view.path,

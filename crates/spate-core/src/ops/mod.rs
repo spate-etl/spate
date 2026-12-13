@@ -64,7 +64,7 @@
 //! fn shrink<'a>(e: LogEvent<'a>) -> Compact<'a> {
 //!     Compact { key: e.key }
 //! }
-//! let stage = chain(log_deser).map_rec::<CompactF, _>(shrink);
+//! let stage = chain(log_deser, "logs", "main").map_rec::<CompactF, _>(shrink);
 //! # let _ = stage;
 //! ```
 //!
@@ -99,7 +99,7 @@
 //! let (queues, _rx) = shard_queues(2, 64);
 //! let budget = Arc::new(InflightBudget::new());
 //!
-//! let mut pipeline_chain = chain(BytesPassthrough)
+//! let mut pipeline_chain = chain(BytesPassthrough, "uppercase", "main")
 //!     .map(|mut bytes: Vec<u8>| {
 //!         bytes.make_ascii_uppercase();
 //!         bytes

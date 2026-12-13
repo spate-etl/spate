@@ -103,7 +103,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .sink(sink)?
         // ANCHOR: chain
         .chains(|ctx| {
-            let chunk_cfg = ctx.chunk(); // bind before `with_metrics` moves `ctx.pipeline`
+            let chunk_cfg = ctx.chunk();
 
             // ── 1. A Meter scoped to this pipeline and this component ────────
             // `ctx.meter` fills in the pipeline name from the config; you name
@@ -136,8 +136,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // the duration buckets it applies to that suffix.
             let order_value = meter.histogram("order_value_dollars", &[]);
 
-            chain_owned::<Vec<u8>, _>(TestDeserializer::split_on(b'\n'))
-                .with_metrics(ctx.pipeline, "checkout")
+            chain_owned::<Vec<u8>, _>(TestDeserializer::split_on(b'\n'), &ctx.pipeline, "checkout")
                 // ── 3. `.inspect` — an observation-only stage ────────────────
                 // It sees `&record` and returns nothing, so whatever it does,
                 // the records reaching the filter below are the ones that

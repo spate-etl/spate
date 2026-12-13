@@ -82,8 +82,7 @@ fn shutdown_terminates_while_every_permit_is_held_by_a_failing_sink() {
         )
         .expect("sink a")
         .chains(|ctx| {
-            let mut split = chain_owned::<Vec<u8>, _>(BytesPassthrough)
-                .with_metrics(ctx.pipeline.clone(), "main")
+            let mut split = chain_owned::<Vec<u8>, _>(BytesPassthrough, &ctx.pipeline, "main")
                 .split(ErrorPolicy::Fail);
             let a = split.add::<Owned<Vec<u8>>, _, _>(TestEncoder, KeyHashRouter, ctx.sink("a"));
             split

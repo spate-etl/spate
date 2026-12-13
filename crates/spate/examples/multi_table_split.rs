@@ -168,11 +168,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // `ErrorPolicy::Skip`: a kind with no branch is dropped and
             // counted, not fatal.
             // ANCHOR: split
-            let mut split = chain::<Owned<StorefrontEvent>, _>(deserializer.clone())
-                // Clone: `ctx.sink(...)` below borrows `ctx`, so `ctx.pipeline`
-                // must not be moved out of it.
-                .with_metrics(ctx.pipeline.clone(), "main")
-                .split(ErrorPolicy::Skip);
+            let mut split =
+                chain::<Owned<StorefrontEvent>, _>(deserializer.clone(), &ctx.pipeline, "main")
+                    .split(ErrorPolicy::Skip);
 
             // Declare the branches; each `add` returns a Copy, typed handle.
             let payments = split.add::<Owned<PaymentRow>, _, _>(

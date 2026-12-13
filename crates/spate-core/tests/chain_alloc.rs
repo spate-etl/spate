@@ -162,7 +162,7 @@ fn run_iters(
 #[test]
 fn steady_state_allocations_do_not_scale_with_records() {
     let (queues, rxs) = shard_queues(1, 4096);
-    let c = chain(LogDeser)
+    let c = chain(LogDeser, "test", "main")
         .filter(keep)
         .flat_map::<SubF, _>(split3)
         .sink(
@@ -179,7 +179,7 @@ fn steady_state_allocations_do_not_scale_with_records() {
 #[test]
 fn a_user_stage_adds_no_per_record_allocations() {
     let (queues, rxs) = shard_queues(1, 4096);
-    let c = chain(LogDeser)
+    let c = chain(LogDeser, "test", "main")
         .filter(keep)
         .flat_map::<SubF, _>(split3)
         .stage(PassSub, ErrorPolicy::Fail)

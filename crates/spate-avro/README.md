@@ -220,10 +220,8 @@ A rejected registry stops the pipeline under either policy, as
 [Schema registry](#schema-registry) describes. A payload waiting on a fetch
 takes no policy.
 
-On a chain built with `with_metrics`, the framework's deserializer metrics count
-a skipped payload. This crate keeps no counter of its own, so on a chain built
-without `with_metrics` nothing counts a skipped payload, and the skip shows in
-the rate-limited `WARN` log.
+The framework's deserializer metrics count a skipped payload, and the skip shows
+in the rate-limited `WARN` log. This crate keeps no counter of its own.
 
 [Error handling](https://spate.kainth.dev/docs/user-guide/connectors/formats/avro#error-handling)
 on the Avro format page covers each case.
@@ -247,7 +245,7 @@ on the Avro format page covers each case.
 ## Metrics
 
 This crate registers no metric families of its own. The framework's deserializer
-families count its outcomes on a chain built with `with_metrics`. The
+families count its outcomes. The
 [Metrics section of the Avro format page](https://spate.kainth.dev/docs/user-guide/connectors/formats/avro#metrics)
 names them.
 

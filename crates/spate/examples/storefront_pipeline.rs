@@ -166,10 +166,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .expect("deserializer config")
                 .serde_deserializer::<StorefrontEvent>();
 
-            let mut split = chain_owned::<StorefrontEvent, _>(deser)
-                // Clone: `ctx.sink(...)` below borrows `ctx`, so `ctx.pipeline`
-                // must not be moved out of it.
-                .with_metrics(ctx.pipeline.clone(), "main")
+            let mut split = chain_owned::<StorefrontEvent, _>(deser, &ctx.pipeline, "main")
                 // A duplicate order's refund is bookkeeping, not a return;
                 // counted on `spate_operator_records_dropped_total`.
                 .filter(|event: &StorefrontEvent| match event {

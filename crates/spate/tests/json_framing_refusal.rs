@@ -51,7 +51,7 @@ sink: {{ capture: {{}} }}
                 .clone()
                 .with_framing(JsonFraming::Array)
                 .serde_deserializer::<Rec>();
-            chain_owned::<Rec, _>(deser)
+            chain_owned::<Rec, _>(deser, &ctx.pipeline, "main")
                 .map(|_: Rec| b"row".to_vec())
                 .sink(TestEncoder, KeyHashRouter, chunk, ctx.queues, ctx.budget)
                 .build()

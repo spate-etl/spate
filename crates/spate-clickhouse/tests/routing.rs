@@ -141,7 +141,7 @@ shards:
     let router = builder.router::<Owned<SkuRow>>(sku_key);
 
     let (queues, mut rxs) = shard_queues(2, 64);
-    let mut c = chain(LineDeser)
+    let mut c = chain(LineDeser, "test", "main")
         .sink(
             RowBinaryEncoder,
             router.clone(),

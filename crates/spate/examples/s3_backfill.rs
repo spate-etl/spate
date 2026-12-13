@@ -109,8 +109,7 @@ fn run_once(yaml: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> {
             // ANCHOR: deserializer
             let deser = json.serde_deserializer::<PaymentCaptured>();
             // ANCHOR_END: deserializer
-            chain_owned::<PaymentCaptured, _>(deser)
-                .with_metrics(ctx.pipeline, "main")
+            chain_owned::<PaymentCaptured, _>(deser, &ctx.pipeline, "main")
                 .filter(|p: &PaymentCaptured| p.amount_cents > 0)
                 .map(|p: PaymentCaptured| format!("{}={}", p.order_id, p.amount_cents).into_bytes())
                 .sink(

@@ -213,37 +213,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // ANCHOR: chain
     let mut seen: QualitySet<Vec<u8>> = QualitySet::default();
-    let mut chain = chain_owned::<Vec<u8>, _>(TestDeserializer::passthrough())
-        // Custom operator #1: stateful deduplication. `flat_map` emits
-        // 0..N records; emitting zero drops the duplicate. Its ack share is
-        // released, and a drop counts as success rather than loss.
-        .flat_map::<Owned<Vec<u8>>, _>(move |word, out| {
-            if seen.insert(word.clone()) {
-                out.emit(word);
-            }
-        })
-        // Custom operator #2: record-level validation. `Skip` drops bad
-        // records and counts them in metrics; `Fail` would stop the
-        // pipeline instead.
-        .try_map(
-            |word: Vec<u8>| {
-                if word.iter().all(u8::is_ascii_alphabetic) {
-                    Ok(word)
-                } else {
-                    Err("non-alphabetic word")
+    let mut chain =
+        chain_owned::<Vec<u8>, _>(TestDeserializer::passthrough(), "custom_operator", "words")
+            // Custom operator #1: stateful deduplication. `flat_map` emits
+            // 0..N records; emitting zero drops the duplicate. Its ack share is
+            // released, and a drop counts as success rather than loss.
+            .flat_map::<Owned<Vec<u8>>, _>(move |word, out| {
+                if seen.insert(word.clone()) {
+                    out.emit(word);
                 }
-            },
-            ErrorPolicy::Skip,
-        )
-        .map(|word: Vec<u8>| word.to_ascii_uppercase())
-        .sink(
-            TestEncoder,
-            KeyHashRouter,
-            ChunkConfig::default(),
-            queues,
-            budget,
-        )
-        .build();
+            })
+            // Custom operator #2: record-level validation. `Skip` drops bad
+            // records and counts them in metrics; `Fail` would stop the
+            // pipeline instead.
+            .try_map(
+                |word: Vec<u8>| {
+                    if word.iter().all(u8::is_ascii_alphabetic) {
+                        Ok(word)
+                    } else {
+                        Err("non-alphabetic word")
+                    }
+                },
+                ErrorPolicy::Skip,
+            )
+            .map(|word: Vec<u8>| word.to_ascii_uppercase())
+            .sink(
+                TestEncoder,
+                KeyHashRouter,
+                ChunkConfig::default(),
+                queues,
+                budget,
+            )
+            .build();
     // ANCHOR_END: chain
 
     // Drive it the way a pipeline thread does: poll a batch from a lane,
@@ -317,17 +318,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let order_budget = Arc::new(InflightBudget::new());
     // (`chain` by its full path: the owned chain above already took the
     // name.)
-    let mut orders = spate::ops::chain::<OrderHeaderF, _>(OrderHeaderDeser)
-        .filter(|order: &OrderHeader<'_>| !order.order_id.is_empty())
-        .map_rec::<Owned<Vec<u8>>, _>(billing_key)
-        .sink(
-            TestEncoder,
-            KeyHashRouter,
-            ChunkConfig::default(),
-            order_queues,
-            order_budget,
-        )
-        .build();
+    let mut orders =
+        spate::ops::chain::<OrderHeaderF, _>(OrderHeaderDeser, "custom_operator", "orders")
+            .filter(|order: &OrderHeader<'_>| !order.order_id.is_empty())
+            .map_rec::<Owned<Vec<u8>>, _>(billing_key)
+            .sink(
+                TestEncoder,
+                KeyHashRouter,
+                ChunkConfig::default(),
+                order_queues,
+                order_budget,
+            )
+            .build();
 
     // Same drive loop, same lane: three order headers, the middle one with no
     // order id for the `filter` to drop.
@@ -364,18 +366,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (tenant_queues, mut tenant_receivers) = shard_queues(1, 16);
     let tenant_budget = Arc::new(InflightBudget::new());
     // ANCHOR: attributes
-    let mut tenants = spate::ops::chain(WithAttributes(TestDeserializer::passthrough()))
-        .filter(for_acme)
-        .map_rec::<Owned<Vec<u8>>, _>(value_of)
-        .map(|order: Vec<u8>| order.to_ascii_uppercase())
-        .sink(
-            TestEncoder,
-            KeyHashRouter,
-            ChunkConfig::default(),
-            tenant_queues,
-            tenant_budget,
-        )
-        .build();
+    let mut tenants = spate::ops::chain(
+        WithAttributes(TestDeserializer::passthrough()),
+        "custom_operator",
+        "tenants",
+    )
+    .filter(for_acme)
+    .map_rec::<Owned<Vec<u8>>, _>(value_of)
+    .map(|order: Vec<u8>| order.to_ascii_uppercase())
+    .sink(
+        TestEncoder,
+        KeyHashRouter,
+        ChunkConfig::default(),
+        tenant_queues,
+        tenant_budget,
+    )
+    .build();
     // ANCHOR_END: attributes
 
     let headers = [
@@ -428,17 +434,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         regions: Arc::clone(&regions),
         current: None,
     };
-    let mut tagged = spate::ops::chain::<OrderHeaderF, _>(OrderHeaderDeser)
-        .stage(tag_region, ErrorPolicy::Skip)
-        .map_rec::<Owned<Vec<u8>>, _>(region_key)
-        .sink(
-            TestEncoder,
-            KeyHashRouter,
-            ChunkConfig::default(),
-            region_queues,
-            region_budget,
-        )
-        .build();
+    let mut tagged =
+        spate::ops::chain::<OrderHeaderF, _>(OrderHeaderDeser, "custom_operator", "regions")
+            .stage(tag_region, ErrorPolicy::Skip)
+            .map_rec::<Owned<Vec<u8>>, _>(region_key)
+            .sink(
+                TestEncoder,
+                KeyHashRouter,
+                ChunkConfig::default(),
+                region_queues,
+                region_budget,
+            )
+            .build();
     // ANCHOR_END: stage_chain
 
     for payload in ["o-22|cust-2", "o-23|cust-9", "o-24|cust-3"] {

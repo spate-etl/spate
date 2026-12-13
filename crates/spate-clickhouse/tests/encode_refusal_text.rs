@@ -54,7 +54,7 @@ fn the_failure_reason_omits_the_refused_value() {
         .chains(move |ctx| {
             let mut chunk = ctx.chunk();
             chunk.encode_policy = ErrorPolicy::Fail;
-            chain_owned::<Vec<u8>, _>(TestDeserializer::passthrough())
+            chain_owned::<Vec<u8>, _>(TestDeserializer::passthrough(), &ctx.pipeline, "main")
                 .map(row)
                 .sink(
                     ClickHouseRowBinaryEncoder::<Owned<Row>>::unchecked(),

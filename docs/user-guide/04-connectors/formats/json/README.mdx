@@ -31,7 +31,7 @@ connectors, so it needs nothing running:
 Both `new` and `from_component_config` return the format behind a `Result`
 and run `JsonFormatConfig::validate`. `from_component_config` also refuses a
 section that names another component, such as `csv:`, and the error starts
-with the section's path. The chain's `with_metrics` scopes the families under
+with the section's path. The chain scopes the families under
 [Metrics](#metrics).
 
 The format reads no remote system, so it takes no
@@ -55,7 +55,7 @@ deserializer:
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `on_error` | string | `skip` | Per-record policy for a document that does not parse or match the target type: `skip` (drop, and count on a chain built with `with_metrics`) or `fail` (surface a decode error). |
+| `on_error` | string | `skip` | Per-record policy for a document that does not parse or match the target type: `skip` (drop and count) or `fail` (surface a decode error). |
 | `reject_duplicate_keys` | bool | `false` | Reject (rather than silently keep the last value of) any JSON object with a duplicate key, at any depth. Parses each document a second time for the check. |
 
 ## The three framings
@@ -101,8 +101,8 @@ A document that does not parse (or does not match the target type) is a
 record-level error, handled by `on_error`:
 
 - **`skip`** (default) — drop the record, count it in
-  `spate_json_deser_records_dropped_total{reason}` on a chain built with
-  `with_metrics` (see [Metrics](#metrics)), and continue. Under `Lines`
+  `spate_json_deser_records_dropped_total{reason}` (see [Metrics](#metrics)),
+  and continue. Under `Lines`
   the good lines around a bad one still flow. Under `Array` one bad element
   drops the whole array.
 - **`fail`** — surface a decode error on the first bad record. Under every
@@ -167,8 +167,8 @@ writes JSON builds a second `JsonFormat` for writing. The framing set with
 document.
 
 A record that fails to serialize is a record-level error, and the sink stage's
-error policy decides it. Under `Skip`, the default, a chain built with
-`with_metrics` counts the record in
+error policy decides it. Under `Skip`, the default, the chain counts the record
+in
 `spate_operator_records_dropped_total{reason="skip_policy"}` and
 `spate_operator_errors_total{error_type="record_level"}`. The error text is
 `JSON encoding failed:` followed by the serializer's message. A message that a
@@ -309,8 +309,7 @@ with a format that keeps `serde_json`.
 ## Metrics
 
 Registered through the `Meter` the chain hands the deserializer (component type
-`json`, role `deser`), so every family is prefixed `spate_json_deser_`. The
-families exist only on a chain built with `.with_metrics(pipeline, component)`.
+`json`, role `deser`), so every family is prefixed `spate_json_deser_`.
 
 The family exists because the framework's payload-granular `spate_deser_*` stage
 metrics cannot see a drop under `on_error: skip`. Under every framing the

@@ -107,8 +107,7 @@ fn kafka_to_kafka_split_round_trip() {
         .add_sink("b", sink_b)
         .expect("add sink b")
         .chains(move |ctx| {
-            let mut split = chain_owned::<Vec<u8>, _>(BytesPassthrough)
-                .with_metrics(ctx.pipeline.clone(), "main")
+            let mut split = chain_owned::<Vec<u8>, _>(BytesPassthrough, &ctx.pipeline, "main")
                 .split(ErrorPolicy::Skip);
             let a = split.add::<Owned<Vec<u8>>, _, _>(enc_a.clone(), KeyHashRouter, ctx.sink("a"));
             let b = split.add::<Owned<Vec<u8>>, _, _>(enc_b.clone(), KeyHashRouter, ctx.sink("b"));

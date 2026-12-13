@@ -1,5 +1,5 @@
-//! Each Avro deserializer reports `component_type` `"avro"`, so a chain built
-//! with `with_metrics` labels its deserializer stage with it.
+//! Each Avro deserializer reports `component_type` `"avro"`, so a chain labels
+//! its deserializer stage with it.
 
 use serde::Deserialize;
 use spate_avro::{AvroFormat, AvroValue};
@@ -29,7 +29,7 @@ where
     D: Deserializer<Owned<T>> + Send + 'static,
 {
     let rendered = render_metrics(|| {
-        let _chain = chain::<Owned<T>, _>(deser).with_metrics(pipeline, "main");
+        let _chain = chain::<Owned<T>, _>(deser, pipeline, "main");
     });
     let labels = [
         ("pipeline", pipeline),

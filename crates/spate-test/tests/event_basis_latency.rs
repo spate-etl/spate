@@ -33,8 +33,7 @@ fn a_record_at_the_bottom_of_the_event_time_range_is_committed() {
         .add_sink("a", sink)
         .expect("sink a")
         .chains(|ctx| {
-            let mut split = chain_owned::<Vec<u8>, _>(BytesPassthrough)
-                .with_metrics(ctx.pipeline.clone(), "main")
+            let mut split = chain_owned::<Vec<u8>, _>(BytesPassthrough, &ctx.pipeline, "main")
                 .split(ErrorPolicy::Skip);
             let a = split.add::<Owned<Vec<u8>>, _, _>(TestEncoder, KeyHashRouter, ctx.sink("a"));
             split

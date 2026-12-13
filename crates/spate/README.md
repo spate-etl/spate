@@ -15,7 +15,7 @@ tuning.
 - **Sources never block.** Backpressure pauses lanes and the source keeps
   polling, so a slow sink does not cost the source its assignment.
 - **Errors are Skip or Fail.** A record that fails is skipped or stops the
-  pipeline. A chain built with `with_metrics` counts both outcomes.
+  pipeline. The chain counts both outcomes.
 - **No hidden costs on the hot path.** Operator chains are monomorphized, and
   metric handles are registered when the pipeline is built.
 
@@ -90,8 +90,8 @@ tolerate duplicates. The
 [ClickHouse sink page](https://spate.kainth.dev/docs/user-guide/connectors/sinks/clickhouse#deduplication-tokens-and-the-window-warning)
 covers the deduplication window and `ReplacingMergeTree`.
 
-A record that fails is skipped or stops the pipeline. On a chain built with
-`with_metrics`, no policy drops a record without counting it. [Error
+A record that fails is skipped or stops the pipeline. No policy drops a record
+without counting it. [Error
 handling](https://spate.kainth.dev/docs/user-guide/concepts/error-handling)
 lists the metrics that count each outcome.
 

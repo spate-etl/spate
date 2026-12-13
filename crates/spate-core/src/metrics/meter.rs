@@ -48,8 +48,8 @@
 //!   namespace) and close the resolved handle over an operator closure
 //!   (`.inspect` / `.map`).
 //! - **A source, sink or feed backend** receives one from the runtime, scoped
-//!   by its role. **A deserializer** receives one from the chain's
-//!   [`with_metrics`](crate::ops::ChainBuilder::with_metrics).
+//!   by its role. **A deserializer** receives one when a chain starts from it
+//!   ([`chain`](crate::ops::chain)).
 //! - **Standalone** (a tool, a test, an example) constructs one with
 //!   [`Meter::new`], then [`Meter::with_namespace`] for a connector segment.
 //! - **A test outside this crate** that asserts a component's families takes

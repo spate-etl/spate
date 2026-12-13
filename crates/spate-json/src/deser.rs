@@ -26,7 +26,7 @@ use spate_core::telemetry::RateLimit;
 use std::marker::PhantomData;
 
 /// Rate-limits the per-record skip warning so a poison storm can't flood the
-/// logs. A chain built with `with_metrics` counts every drop in
+/// logs. The chain counts every drop in
 /// `spate_json_deser_records_dropped_total`.
 static SKIP_WARN: RateLimit = RateLimit::hot_path();
 

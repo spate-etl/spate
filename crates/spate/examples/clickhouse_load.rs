@@ -2,7 +2,7 @@
 //! how fast a sink takes rows.
 //!
 //! The chain follows `kafka_avro_flatmap_clickhouse.rs` without its
-//! `with_metrics` stage and `qty > 0` filter. It decodes the whole event
+//! `qty > 0` filter. It decodes the whole event
 //! union and keeps placed orders, and the broker is taken out.
 //! [`DatagenSource`] generates Avro storefront events in-process,
 //! unthrottled, on 32 partitions, and the chain explodes each placed order
@@ -12,8 +12,8 @@
 //!
 //! # Measuring with it
 //!
-//! Rows are counted on the server, and the hot path carries no counter of its
-//! own. Read `SELECT count()` from the table at two instants and divide by the
+//! Rows are counted on the server. The config sets `exporter: none`, so the
+//! chain's own counters record nothing. Read `SELECT count()` from the table at two instants and divide by the
 //! time between them; this keeps warm-up and the end of the run out of the
 //! rate.
 //!
@@ -156,7 +156,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .sink(sink)?
         .chains(move |ctx| {
             let chunk_cfg = ctx.chunk();
-            chain::<Owned<StorefrontEvent>, _>(deserializer.clone())
+            chain::<Owned<StorefrontEvent>, _>(deserializer.clone(), &ctx.pipeline, "main")
                 .flat_map::<Owned<OrderLineRow>, _>(|event, out| {
                     let StorefrontEvent::OrderPlaced(order) = event else {
                         return;

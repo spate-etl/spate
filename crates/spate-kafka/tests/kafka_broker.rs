@@ -442,15 +442,19 @@ fn real_broker_a_partition_at_the_ceiling_stops_fetching() {
         .expect("sink")
         .chains(|ctx| {
             let chunk = ctx.chunk();
-            spate_core::ops::chain_owned::<Vec<u8>, _>(spate_test::BytesPassthrough)
-                .sink(
-                    spate_test::TestEncoder,
-                    spate_core::sink::KeyHashRouter,
-                    chunk,
-                    ctx.queues,
-                    ctx.budget,
-                )
-                .build()
+            spate_core::ops::chain_owned::<Vec<u8>, _>(
+                spate_test::BytesPassthrough,
+                &ctx.pipeline,
+                "main",
+            )
+            .sink(
+                spate_test::TestEncoder,
+                spate_core::sink::KeyHashRouter,
+                chunk,
+                ctx.queues,
+                ctx.budget,
+            )
+            .build()
         })
         .with_options(spate_core::pipeline::RuntimeOptions {
             handle_signals: false,

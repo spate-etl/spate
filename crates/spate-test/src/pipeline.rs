@@ -66,8 +66,7 @@ where
         .expect("install the sink")
         .chains(move |ctx| {
             let chunk = ctx.chunk();
-            chain_owned::<Vec<u8>, _>(BytesPassthrough)
-                .with_metrics(ctx.pipeline, "main")
+            chain_owned::<Vec<u8>, _>(BytesPassthrough, &ctx.pipeline, "main")
                 .sink(
                     encoder.clone(),
                     KeyHashRouter,

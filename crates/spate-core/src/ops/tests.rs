@@ -389,7 +389,7 @@ impl Deserializer<Owned<Vec<u8>>> for RefusesPerRecord {
 #[test]
 fn a_compiled_chain_passes_on_its_deserializer_framing_check() {
     let (queues, _rxs) = shard_queues(1, 64);
-    let c = chain_owned(RefusesPerRecord)
+    let c = chain_owned(RefusesPerRecord, "test", "main")
         .sink(
             VecEncoder,
             KeyHashRouter,
@@ -505,7 +505,7 @@ fn non_empty(e: &LogEvent<'_>) -> bool {
 fn borrowed_chain_end_to_end() {
     let (queues, mut rxs) = shard_queues(1, 64);
     let budget = Arc::new(InflightBudget::new());
-    let mut c = chain(LogDeser)
+    let mut c = chain(LogDeser, "test", "main")
         .filter(non_empty)
         .flat_map::<SubF, _>(split_body)
         .sink(
@@ -538,7 +538,7 @@ fn borrowed_chain_end_to_end() {
 fn owned_chain_with_closures_end_to_end() {
     let (queues, mut rxs) = shard_queues(1, 64);
     let budget = Arc::new(InflightBudget::new());
-    let mut c = chain_owned(BytesPassthrough)
+    let mut c = chain_owned(BytesPassthrough, "test", "main")
         .map(|mut b: Vec<u8>| {
             b.make_ascii_uppercase();
             b
@@ -575,7 +575,7 @@ fn owned_chain_with_closures_end_to_end() {
 fn a_batch_with_no_payload_resolves_delivered_through_the_compiled_chain() {
     let (queues, mut rxs) = shard_queues(1, 64);
     let budget = Arc::new(InflightBudget::new());
-    let mut c = chain_owned(BytesPassthrough)
+    let mut c = chain_owned(BytesPassthrough, "test", "main")
         .sink(
             VecEncoder,
             KeyHashRouter,
@@ -600,7 +600,7 @@ fn a_batch_with_no_payload_resolves_delivered_through_the_compiled_chain() {
 #[test]
 fn deser_skip_policy_drops_and_continues() {
     let (queues, mut rxs) = shard_queues(1, 64);
-    let mut c = chain(LogDeser)
+    let mut c = chain(LogDeser, "test", "main")
         .flat_map::<SubF, _>(split_body)
         .sink(
             SubEncoder,
@@ -627,7 +627,7 @@ fn deser_skip_policy_drops_and_continues() {
 #[test]
 fn deser_fail_policy_is_fatal_and_fails_the_batch() {
     let (queues, _rxs) = shard_queues(1, 64);
-    let mut c = chain(LogDeser)
+    let mut c = chain(LogDeser, "test", "main")
         .with_deser_error_policy(ErrorPolicy::Fail)
         .flat_map::<SubF, _>(split_body)
         .sink(
@@ -655,7 +655,7 @@ fn deser_fail_policy_is_fatal_and_fails_the_batch() {
 #[test]
 fn try_map_fail_policy_is_fatal() {
     let (queues, _rxs) = shard_queues(1, 64);
-    let mut c = chain_owned(BytesPassthrough)
+    let mut c = chain_owned(BytesPassthrough, "test", "main")
         .try_map(
             |b: Vec<u8>| -> Result<Vec<u8>, &'static str> {
                 if b == b"boom" { Err("kaboom") } else { Ok(b) }
@@ -686,7 +686,7 @@ fn try_map_fail_policy_is_fatal() {
 #[test]
 fn encoder_skip_policy_rolls_back_partial_rows() {
     let (queues, mut rxs) = shard_queues(1, 64);
-    let mut c = chain(LogDeser)
+    let mut c = chain(LogDeser, "test", "main")
         .flat_map::<SubF, _>(split_body)
         .sink(
             SubEncoder,
@@ -715,7 +715,7 @@ fn encoder_skip_policy_rolls_back_partial_rows() {
 #[test]
 fn a_retryable_class_encoder_error_is_skipped_under_skip() {
     let (queues, mut rxs) = shard_queues(1, 64);
-    let mut c = chain(LogDeser)
+    let mut c = chain(LogDeser, "test", "main")
         .flat_map::<SubF, _>(split_body)
         .sink(
             SubEncoder,
@@ -740,7 +740,7 @@ fn encoder_fail_policy_is_fatal() {
         encode_policy: ErrorPolicy::Fail,
         ..ChunkConfig::default()
     };
-    let mut c = chain(LogDeser)
+    let mut c = chain(LogDeser, "test", "main")
         .flat_map::<SubF, _>(split_body)
         .sink(
             SubEncoder,
@@ -764,7 +764,7 @@ fn fatal_class_encoder_errors_override_the_skip_policy() {
     // must stop"); under the default Skip policy it must still stop the
     // pipeline instead of silently dropping every record.
     let (queues, _rxs) = shard_queues(1, 64);
-    let mut c = chain(LogDeser)
+    let mut c = chain(LogDeser, "test", "main")
         .flat_map::<SubF, _>(split_body)
         .sink(
             SubEncoder,
@@ -783,7 +783,7 @@ fn fatal_class_encoder_errors_override_the_skip_policy() {
 
     // Record-level errors still skip under the same policy.
     let (queues, mut rxs) = shard_queues(1, 64);
-    let mut c = chain(LogDeser)
+    let mut c = chain(LogDeser, "test", "main")
         .flat_map::<SubF, _>(split_body)
         .sink(
             SubEncoder,
@@ -817,7 +817,7 @@ fn a_sink_handoff_reports_the_first_fatal_of_a_payload() {
             target_bytes: 1,
             encode_policy: ErrorPolicy::Fail,
         };
-        let mut c = chain(LogDeser)
+        let mut c = chain(LogDeser, "test", "main")
             .flat_map::<SubF, _>(split_body)
             .sink(
                 SubEncoder,
@@ -859,7 +859,7 @@ fn a_try_map_reports_the_first_fatal_of_a_payload() {
     /// The reason one payload reports, and the rows that reached shard 0.
     fn run(payload: &str) -> (String, Vec<Vec<u8>>) {
         let (queues, mut rxs) = shard_queues(1, 64);
-        let mut c = chain(LogDeser)
+        let mut c = chain(LogDeser, "test", "main")
             .flat_map::<Owned<Vec<u8>>, _>(split_body_owned)
             .try_map(
                 |b: Vec<u8>| -> Result<Vec<u8>, &'static str> {
@@ -923,8 +923,7 @@ fn split_body_owned(e: LogEvent<'_>, em: &mut Emitter<'_, Owned<Vec<u8>>>) {
 fn a_flat_map_counts_every_record_it_emits() {
     let rendered = crate::metrics::render_local(|| {
         let (queues, _rxs) = shard_queues(1, 64);
-        let mut c = chain(LogDeser)
-            .with_metrics("fanout", "main")
+        let mut c = chain(LogDeser, "fanout", "main")
             .flat_map::<Owned<Vec<u8>>, _>(split_body_owned)
             .sink(
                 VecEncoder,
@@ -956,7 +955,7 @@ fn a_flat_map_counts_every_record_it_emits() {
 /// `try_map` fails `boom` under `Fail`, the encoder fails `FATALROW` fatally,
 /// and a `target_bytes` of 1 seals any row that reaches the shard buffer.
 fn try_map_and_sink_chain(queues: ShardQueues) -> Box<dyn RunnableChain> {
-    chain(LogDeser)
+    chain(LogDeser, "test", "main")
         .flat_map::<Owned<Vec<u8>>, _>(split_body_owned)
         .try_map(
             |b: Vec<u8>| -> Result<Vec<u8>, &'static str> {
@@ -1061,7 +1060,7 @@ fn finish_failing_split_with(
     chunk: ChunkConfig,
 ) -> Box<dyn RunnableChain> {
     let budget = Arc::new(InflightBudget::new());
-    let mut split = chain(LogDeser)
+    let mut split = chain(LogDeser, "test", "main")
         .flat_map::<Owned<Vec<u8>>, _>(split_body_owned)
         .split(ErrorPolicy::Fail);
     let zero = split.add::<Owned<Vec<u8>>, _, _>(
@@ -1210,7 +1209,7 @@ fn a_branch_fatal_stops_the_other_branches() {
         let (key_q, mut key_rx) = shard_queues(1, 64);
         let budget = Arc::new(InflightBudget::new());
 
-        let mut split = chain(LogDeser)
+        let mut split = chain(LogDeser, "test", "main")
             .flat_map::<SubF, _>(split_body)
             .split(ErrorPolicy::Fail);
         let sub = split.add::<SubF, _, _>(
@@ -1285,7 +1284,7 @@ fn a_branch_fatal_stops_the_other_branches() {
 #[test]
 fn a_deserializer_failure_does_not_outrank_a_stage_that_latched() {
     let (queues, _rxs) = shard_queues(1, 64);
-    let mut c = chain(EmitThenFailDeser)
+    let mut c = chain(EmitThenFailDeser, "test", "main")
         .with_deser_error_policy(ErrorPolicy::Fail)
         .sink(
             SubEncoder,
@@ -1321,7 +1320,7 @@ fn a_flush_reports_the_first_shard_that_failed_to_finalize() {
         // The default 64KiB target holds every row until the flush, so both
         // shards seal in the same `flush_terminal` pass.
         let (queues, mut rxs) = shard_queues(2, 64);
-        let mut c = chain_owned(BytesPassthrough)
+        let mut c = chain_owned(BytesPassthrough, "test", "main")
             .sink(
                 SelectiveFinishEncoder::default(),
                 ByPrefix,
@@ -1363,7 +1362,7 @@ fn a_flush_reports_the_first_shard_that_failed_to_finalize() {
 #[test]
 fn a_failed_finalize_leaves_only_the_encoded_rows_in_the_buffer() {
     let (queues, mut rxs) = shard_queues(1, 64);
-    let mut c = chain_owned(BytesPassthrough)
+    let mut c = chain_owned(BytesPassthrough, "test", "main")
         .sink(
             RecoveringFinishEncoder::default(),
             KeyHashRouter,
@@ -1405,7 +1404,7 @@ fn blocked_resumes_without_rerunning_operators() {
     };
     let seen = Arc::new(AtomicUsize::new(0));
     let seen2 = Arc::clone(&seen);
-    let mut c = chain_owned(BytesPassthrough)
+    let mut c = chain_owned(BytesPassthrough, "test", "main")
         .map(move |b: Vec<u8>| {
             seen2.fetch_add(1, Ordering::Relaxed);
             b
@@ -1546,7 +1545,7 @@ fn push_through_a_full_queue(
 fn emit_answers_continue_into_a_full_sink() {
     let flows = Arc::default();
     let (queues, mut rxs) = shard_queues(1, 1);
-    let mut c = chain_owned(RecordingFanout(Arc::clone(&flows)))
+    let mut c = chain_owned(RecordingFanout(Arc::clone(&flows)), "test", "main")
         .sink(
             VecEncoder,
             KeyHashRouter,
@@ -1568,7 +1567,7 @@ fn emit_answers_continue_through_flat_map_into_a_full_sink() {
     let flows: Arc<std::sync::Mutex<Vec<Flow>>> = Arc::default();
     let fan_out = Arc::clone(&flows);
     let (queues, mut rxs) = shard_queues(1, 1);
-    let mut c = chain_owned(RecordingFanout(Arc::clone(&flows)))
+    let mut c = chain_owned(RecordingFanout(Arc::clone(&flows)), "test", "main")
         .flat_map::<Owned<Vec<u8>>, _>(move |row: Vec<u8>, out| {
             let mut twice = row.clone();
             twice.push(b'2');
@@ -1600,7 +1599,8 @@ fn emit_answers_continue_through_flat_map_into_a_full_sink() {
 fn emit_answers_continue_through_a_split_into_a_full_branch() {
     let flows = Arc::default();
     let (queues, mut rxs) = shard_queues(1, 1);
-    let mut split = chain_owned(RecordingFanout(Arc::clone(&flows))).split(ErrorPolicy::Fail);
+    let mut split =
+        chain_owned(RecordingFanout(Arc::clone(&flows)), "test", "main").split(ErrorPolicy::Fail);
     let only = split.add::<Owned<Vec<u8>>, _, _>(
         VecEncoder,
         KeyHashRouter,
@@ -1619,7 +1619,7 @@ fn emit_answers_continue_through_a_split_into_a_full_branch() {
 #[test]
 fn flush_blocked_then_done_after_draining() {
     let (queues, mut rxs) = shard_queues(1, 1);
-    let mut c = chain_owned(BytesPassthrough)
+    let mut c = chain_owned(BytesPassthrough, "test", "main")
         .sink(
             VecEncoder,
             KeyHashRouter,
@@ -1661,7 +1661,7 @@ fn push_reports_a_fatal_latched_while_the_terminal_is_blocked() {
             target_bytes: 1,
             ..ChunkConfig::default()
         };
-        let mut c = chain(LogDeser)
+        let mut c = chain(LogDeser, "test", "main")
             .flat_map::<SubF, _>(split_body)
             .sink(
                 SubEncoder,
@@ -1712,7 +1712,7 @@ fn flush_reports_a_fatal_latched_while_the_terminal_is_blocked() {
     // the chunk, and then fails to finalize shard 1.
     fn run(second_row: &str) -> PushOutcome {
         let (queues, _rxs) = shard_queues(2, 1);
-        let mut c = chain_owned(BytesPassthrough)
+        let mut c = chain_owned(BytesPassthrough, "test", "main")
             .sink(
                 SelectiveFinishEncoder::default(),
                 ByPrefix,
@@ -1754,7 +1754,7 @@ fn flush_reports_a_fatal_latched_while_the_terminal_is_blocked() {
 #[test]
 fn chunk_acks_are_deduped_per_source_batch() {
     let (queues, mut rxs) = shard_queues(1, 64);
-    let mut c = chain(LogDeser)
+    let mut c = chain(LogDeser, "test", "main")
         .flat_map::<SubF, _>(split_body)
         .sink(
             SubEncoder,
@@ -1782,7 +1782,7 @@ fn chunk_acks_are_deduped_per_source_batch() {
 fn budget_grows_by_sealed_frame_bytes() {
     let (queues, mut rxs) = shard_queues(1, 64);
     let budget = Arc::new(InflightBudget::new());
-    let mut c = chain_owned(BytesPassthrough)
+    let mut c = chain_owned(BytesPassthrough, "test", "main")
         .sink(
             VecEncoder,
             KeyHashRouter,
@@ -2058,7 +2058,7 @@ fn multi_shard_routing_by_key_hash() {
         }
     }
     let (queues, mut rxs) = shard_queues(2, 64);
-    let mut c = chain_owned(BytesPassthrough)
+    let mut c = chain_owned(BytesPassthrough, "test", "main")
         .sink(
             VecEncoder,
             ByLen,
@@ -2093,7 +2093,7 @@ fn record_router_routes_flat_map_children_independently_by_payload() {
         }
     }
     let (queues, mut rxs) = shard_queues(2, 64);
-    let mut c = chain(LogDeser)
+    let mut c = chain(LogDeser, "test", "main")
         .flat_map::<SubF, _>(split_body)
         .sink(
             SubEncoder,
@@ -2130,7 +2130,7 @@ fn meta_only_router_colocates_flat_map_children() {
     // stage: children inherit the parent's meta, so a meta-only router
     // (keyless here → stable partition hash) sends every child to one shard.
     let (queues, mut rxs) = shard_queues(2, 64);
-    let mut c = chain(LogDeser)
+    let mut c = chain(LogDeser, "test", "main")
         .flat_map::<SubF, _>(split_body)
         .sink(
             SubEncoder,
@@ -2164,7 +2164,7 @@ fn meta_only_router_colocates_flat_map_children() {
 fn columnar_encoder_seals_one_block_per_chunk_at_flush() {
     let (queues, mut rxs) = shard_queues(1, 64);
     let budget = Arc::new(InflightBudget::new());
-    let mut c = chain_owned(BytesPassthrough)
+    let mut c = chain_owned(BytesPassthrough, "test", "main")
         .sink(
             ColumnarEncoder::default(),
             ToZero,
@@ -2205,7 +2205,7 @@ fn columnar_buffered_bytes_seals_before_flush() {
         ..ChunkConfig::default()
     };
     let (queues, mut rxs) = shard_queues(1, 64);
-    let mut c = chain_owned(BytesPassthrough)
+    let mut c = chain_owned(BytesPassthrough, "test", "main")
         .sink(
             ColumnarEncoder::default(),
             ToZero,
@@ -2246,7 +2246,7 @@ fn columnar_blocks_are_per_shard_pure_under_interleaving() {
         }
     }
     let (queues, mut rxs) = shard_queues(2, 64);
-    let mut c = chain_owned(BytesPassthrough)
+    let mut c = chain_owned(BytesPassthrough, "test", "main")
         .sink(
             ColumnarEncoder::default(),
             ByOffset,
@@ -2280,7 +2280,7 @@ fn columnar_blocks_are_per_shard_pure_under_interleaving() {
 #[test]
 fn columnar_buffered_rows_at_teardown_fail_for_replay() {
     let (queues, _rxs) = shard_queues(1, 64);
-    let mut c = chain_owned(BytesPassthrough)
+    let mut c = chain_owned(BytesPassthrough, "test", "main")
         .sink(
             ColumnarEncoder::default(),
             ToZero,
@@ -2308,7 +2308,7 @@ fn columnar_buffered_rows_at_teardown_fail_for_replay() {
 #[test]
 fn factory_stamps_independent_chains() {
     let (queues, mut rxs) = shard_queues(1, 64);
-    let factory = chain_owned(OwnedPassthrough)
+    let factory = chain_owned(OwnedPassthrough, "test", "main")
         .map(|b: Vec<u8>| b)
         .sink(
             VecEncoder,
@@ -2347,7 +2347,7 @@ fn split_routes_records_to_their_typed_branch() {
     let (key_q, mut key_rx) = shard_queues(1, 64);
     let budget = Arc::new(InflightBudget::new());
 
-    let mut split = chain(LogDeser).split(ErrorPolicy::Skip);
+    let mut split = chain(LogDeser, "test", "main").split(ErrorPolicy::Skip);
     let sub = split.add::<SubF, _, _>(
         SubEncoder,
         ToZero,
@@ -2401,7 +2401,7 @@ fn split_unmatched_fail_stops_the_pipeline() {
     let (sub_q, _rx) = shard_queues(1, 64);
     let budget = Arc::new(InflightBudget::new());
 
-    let mut split = chain(LogDeser).split(ErrorPolicy::Fail);
+    let mut split = chain(LogDeser, "test", "main").split(ErrorPolicy::Fail);
     let sub = split.add::<SubF, _, _>(
         SubEncoder,
         ToZero,
@@ -2431,7 +2431,7 @@ fn split_unmatched_fail_stops_the_pipeline() {
 #[test]
 fn a_split_handle_debug_names_its_type() {
     let (sub_q, _rx) = shard_queues(1, 64);
-    let mut split = chain(LogDeser).split(ErrorPolicy::Skip);
+    let mut split = chain(LogDeser, "test", "main").split(ErrorPolicy::Skip);
     let sub: crate::ops::SplitBranch<SubF> = split.add(
         SubEncoder,
         ToZero,
@@ -2448,7 +2448,7 @@ fn split_emit_panics_on_a_handle_from_another_split() {
     let budget = Arc::new(InflightBudget::new());
     let (a0_q, _a0_rx) = shard_queues(1, 64);
     let (a1_q, _a1_rx) = shard_queues(1, 64);
-    let mut a = chain(LogDeser).split(ErrorPolicy::Skip);
+    let mut a = chain(LogDeser, "test", "main").split(ErrorPolicy::Skip);
     let _a0 = a.add::<SubF, _, _>(
         SubEncoder,
         ToZero,
@@ -2461,7 +2461,7 @@ fn split_emit_panics_on_a_handle_from_another_split() {
     );
 
     let (b_q, _b_rx) = shard_queues(1, 64);
-    let mut b = chain(LogDeser).split(ErrorPolicy::Skip);
+    let mut b = chain(LogDeser, "test", "main").split(ErrorPolicy::Skip);
     let _b0 = b.add::<SubF, _, _>(
         SubEncoder,
         ToZero,
@@ -2483,7 +2483,7 @@ fn split_emit_panics_on_a_handle_from_another_split() {
 fn split_emit_panics_on_a_handle_of_the_wrong_family() {
     let budget = Arc::new(InflightBudget::new());
     let (a_q, _a_rx) = shard_queues(1, 64);
-    let mut a = chain(LogDeser).split(ErrorPolicy::Skip);
+    let mut a = chain(LogDeser, "test", "main").split(ErrorPolicy::Skip);
     let a0 = a.add::<SubF, _, _>(
         SubEncoder,
         ToZero,
@@ -2491,7 +2491,7 @@ fn split_emit_panics_on_a_handle_of_the_wrong_family() {
     );
 
     let (b_q, _b_rx) = shard_queues(1, 64);
-    let mut b = chain(LogDeser).split(ErrorPolicy::Skip);
+    let mut b = chain(LogDeser, "test", "main").split(ErrorPolicy::Skip);
     let _b0 = b.add::<KeyF, _, _>(
         KeyEncoder,
         ToZero,
@@ -2515,7 +2515,7 @@ fn split_holds_watermark_until_every_branch_is_written() {
     let (key_q, mut key_rx) = shard_queues(1, 64);
     let budget = Arc::new(InflightBudget::new());
 
-    let mut split = chain(LogDeser).split(ErrorPolicy::Fail);
+    let mut split = chain(LogDeser, "test", "main").split(ErrorPolicy::Fail);
     let sub = split.add::<SubF, _, _>(
         SubEncoder,
         ToZero,
@@ -2579,7 +2579,7 @@ fn split_one_branch_failure_fails_the_whole_batch() {
     let (key_q, mut key_rx) = shard_queues(1, 64);
     let budget = Arc::new(InflightBudget::new());
 
-    let mut split = chain(LogDeser).split(ErrorPolicy::Fail);
+    let mut split = chain(LogDeser, "test", "main").split(ErrorPolicy::Fail);
     let sub = split.add::<SubF, _, _>(
         SubEncoder,
         ToZero,
@@ -2657,7 +2657,7 @@ impl Deserializer<Owned<Vec<u8>>> for TypedDeser {
     }
 }
 
-/// Builds a chain with `with_metrics(pipeline, "main")` over a `TypedDeser`
+/// Starts a chain labeled `pipeline` and `main` over a `TypedDeser`
 /// of type `ty`, and returns what it received and the rendered exposition.
 fn chain_with_typed_deser(pipeline: &'static str, ty: &'static str) -> (Option<bool>, String) {
     let received = Arc::new(std::sync::Mutex::new(None));
@@ -2666,7 +2666,7 @@ fn chain_with_typed_deser(pipeline: &'static str, ty: &'static str) -> (Option<b
         received: Arc::clone(&received),
     };
     let rendered = crate::metrics::render_local(|| {
-        let _chain = chain_owned::<Vec<u8>, _>(deser).with_metrics(pipeline, "main");
+        let _chain = chain_owned::<Vec<u8>, _>(deser, pipeline, "main");
     });
     let got = *received.lock().expect("unpoisoned");
     (got, rendered)
@@ -2697,8 +2697,8 @@ fn a_deserializer_receives_a_meter_scoped_and_labeled_like_its_stage() {
 #[test]
 fn a_passthrough_deserializer_labels_its_stage_passthrough() {
     let rendered = crate::metrics::render_local(|| {
-        let _chain = chain_owned::<Vec<u8>, _>(crate::deser::BytesPassthrough)
-            .with_metrics("deser-passthrough", "main");
+        let _chain =
+            chain_owned::<Vec<u8>, _>(crate::deser::BytesPassthrough, "deser-passthrough", "main");
     });
     assert!(
         !spate_test::metric_series(
@@ -2721,8 +2721,7 @@ fn stages_flush_batch_metrics() {
     let handle = recorder.handle();
     metrics::with_local_recorder(&recorder, || {
         let (queues, _rxs) = shard_queues(1, 64);
-        let mut c = chain(LogDeser)
-            .with_metrics("testpipe", "main")
+        let mut c = chain(LogDeser, "testpipe", "main")
             .filter(non_empty)
             .flat_map::<SubF, _>(split_body)
             .sink(
@@ -2821,8 +2820,7 @@ fn sorted(mut v: Vec<MetricSample>) -> Vec<MetricSample> {
 fn a_try_map_fail_trip_counts_a_fatal_on_its_own_stage() {
     let rendered = crate::metrics::render_local(|| {
         let (queues, _rxs) = shard_queues(1, 64);
-        let mut c = chain_owned(OwnedPassthrough)
-            .with_metrics("errtest", "main")
+        let mut c = chain_owned(OwnedPassthrough, "errtest", "main")
             .try_map(
                 |b: Vec<u8>| -> Result<Vec<u8>, &'static str> {
                     if b == b"boom" { Err("kaboom") } else { Ok(b) }
@@ -2859,8 +2857,7 @@ fn a_try_map_fail_trip_counts_a_fatal_on_its_own_stage() {
 fn encoder_error_classes_land_on_their_own_error_type() {
     let record_level = crate::metrics::render_local(|| {
         let (queues, mut rxs) = shard_queues(1, 64);
-        let mut c = chain(LogDeser)
-            .with_metrics("errtest", "main")
+        let mut c = chain(LogDeser, "errtest", "main")
             .flat_map::<SubF, _>(split_body)
             .sink(
                 SubEncoder,
@@ -2886,8 +2883,7 @@ fn encoder_error_classes_land_on_their_own_error_type() {
 
     let fatal = crate::metrics::render_local(|| {
         let (queues, _rxs) = shard_queues(1, 64);
-        let mut c = chain(LogDeser)
-            .with_metrics("errtest", "main")
+        let mut c = chain(LogDeser, "errtest", "main")
             .flat_map::<SubF, _>(split_body)
             .sink(
                 SubEncoder,
@@ -2916,9 +2912,7 @@ fn encoder_error_classes_land_on_their_own_error_type() {
 fn split_unmatched_counts_a_fatal_only_under_the_fail_policy() {
     let fail = crate::metrics::render_local(|| {
         let (sub_q, _rx) = shard_queues(1, 64);
-        let mut split = chain(LogDeser)
-            .with_metrics("errtest", "main")
-            .split(ErrorPolicy::Fail);
+        let mut split = chain(LogDeser, "errtest", "main").split(ErrorPolicy::Fail);
         let sub = split.add::<SubF, _, _>(
             SubEncoder,
             ToZero,
@@ -2945,9 +2939,7 @@ fn split_unmatched_counts_a_fatal_only_under_the_fail_policy() {
 
     let skip = crate::metrics::render_local(|| {
         let (sub_q, _rx) = shard_queues(1, 64);
-        let mut split = chain(LogDeser)
-            .with_metrics("errtest", "main")
-            .split(ErrorPolicy::Skip);
+        let mut split = chain(LogDeser, "errtest", "main").split(ErrorPolicy::Skip);
         let sub = split.add::<SubF, _, _>(
             SubEncoder,
             ToZero,
@@ -2984,8 +2976,7 @@ fn split_unmatched_counts_a_fatal_only_under_the_fail_policy() {
 fn a_finish_chunk_failure_counts_a_fatal_on_the_stage_that_raised_it() {
     let rendered = crate::metrics::render_local(|| {
         let (queues, mut rxs) = shard_queues(1, 64);
-        let mut c = chain_owned(OwnedPassthrough)
-            .with_metrics("errtest", "main")
+        let mut c = chain_owned(OwnedPassthrough, "errtest", "main")
             .sink(
                 BrokenFinishEncoder,
                 KeyHashRouter,
@@ -3026,8 +3017,7 @@ fn a_finish_chunk_failure_counts_a_fatal_on_the_stage_that_raised_it() {
 fn a_skipped_record_counts_no_fatal() {
     let rendered = crate::metrics::render_local(|| {
         let (queues, _rxs) = shard_queues(1, 64);
-        let mut c = chain_owned(OwnedPassthrough)
-            .with_metrics("errtest", "main")
+        let mut c = chain_owned(OwnedPassthrough, "errtest", "main")
             .try_map(
                 |b: Vec<u8>| -> Result<Vec<u8>, &'static str> {
                     if b == b"boom" { Err("kaboom") } else { Ok(b) }
@@ -3063,7 +3053,7 @@ fn a_skipped_record_counts_no_fatal() {
 fn a_chain_factory_of_sync_parts_is_sync() {
     fn assert_send_sync<T: Send + Sync>(_: &T) {}
     let (queues, _rxs) = shard_queues(1, 64);
-    let factory = chain_owned(OwnedPassthrough)
+    let factory = chain_owned(OwnedPassthrough, "test", "main")
         .try_map(
             |b: Vec<u8>| -> Result<Vec<u8>, &'static str> { Ok(b) },
             ErrorPolicy::Fail,
@@ -3092,7 +3082,7 @@ fn dropping_a_blocked_chain_fails_unsent_acks() {
         target_bytes: 1,
         ..ChunkConfig::default()
     };
-    let c = chain(LogDeser)
+    let c = chain(LogDeser, "test", "main")
         .filter(non_empty)
         .flat_map::<SubF, _>(split_body)
         .sink(SubEncoder, ToZero, cfg, queues, Arc::clone(&budget));
@@ -3121,7 +3111,7 @@ fn dropping_a_chain_with_partial_buffers_fails_their_acks() {
     // never sealed. Dropping the chain without flush() must fail the batch.
     let (queues, _rxs) = shard_queues(1, 64);
     let budget = Arc::new(InflightBudget::new());
-    let mut c = chain(LogDeser)
+    let mut c = chain(LogDeser, "test", "main")
         .filter(non_empty)
         .flat_map::<SubF, _>(split_body)
         .sink(
@@ -3178,11 +3168,15 @@ impl Deserializer<LogF> for FlakyDeser {
 fn not_ready_blocks_then_replays_without_loss_or_duplication() {
     let (queues, mut rxs) = shard_queues(1, 64);
     let budget = Arc::new(InflightBudget::new());
-    let mut c = chain(FlakyDeser {
-        inner: LogDeser,
-        not_ready_remaining: 2,
-        attempts_on_flaky: 0,
-    })
+    let mut c = chain(
+        FlakyDeser {
+            inner: LogDeser,
+            not_ready_remaining: 2,
+            attempts_on_flaky: 0,
+        },
+        "test",
+        "main",
+    )
     .filter(non_empty)
     .flat_map::<SubF, _>(split_body)
     .sink(
@@ -3250,13 +3244,17 @@ fn not_ready_blocks_then_replays_without_loss_or_duplication() {
 fn abandon_batch_resets_mid_batch_state_for_the_next_batch() {
     let (queues, mut rxs) = shard_queues(1, 64);
     let budget = Arc::new(InflightBudget::new());
-    let mut c = chain(FlakyDeser {
-        inner: LogDeser,
-        // Never becomes ready during this test: the flaky payload always
-        // reports NotReady and stays stashed until we abandon it.
-        not_ready_remaining: 9,
-        attempts_on_flaky: 0,
-    })
+    let mut c = chain(
+        FlakyDeser {
+            inner: LogDeser,
+            // Never becomes ready during this test: the flaky payload always
+            // reports NotReady and stays stashed until we abandon it.
+            not_ready_remaining: 9,
+            attempts_on_flaky: 0,
+        },
+        "test",
+        "main",
+    )
     .flat_map::<SubF, _>(split_body)
     .sink(
         SubEncoder,
@@ -3342,8 +3340,7 @@ fn a_fatal_deser_error_stops_the_chain_under_skip() {
     let mut ack_status = None;
     let rendered = crate::metrics::render_local(|| {
         let (queues, _rxs) = shard_queues(1, 64);
-        let mut c = chain(FatalDeser { not_ready_first: 0 })
-            .with_metrics("fataltest", "main")
+        let mut c = chain(FatalDeser { not_ready_first: 0 }, "fataltest", "main")
             .flat_map::<SubF, _>(split_body)
             .sink(
                 SubEncoder,
@@ -3417,8 +3414,7 @@ fn a_schema_unavailable_payload_is_dropped_and_counted_under_skip() {
     let mut ack_status = None;
     let rendered = crate::metrics::render_local(|| {
         let (queues, mut rxs) = shard_queues(1, 64);
-        let mut c = chain(SchemaUnavailableDeser)
-            .with_metrics("noschematest", "main")
+        let mut c = chain(SchemaUnavailableDeser, "noschematest", "main")
             .flat_map::<SubF, _>(split_body)
             .sink(
                 SubEncoder,
@@ -3459,12 +3455,55 @@ fn a_schema_unavailable_payload_is_dropped_and_counted_under_skip() {
     );
 }
 
+/// Under `Fail` a payload the deserializer refuses counts as an error and
+/// never as a drop, since the batch fails and the payload replays.
+#[test]
+fn a_deserializer_error_under_fail_counts_an_error_and_no_drop() {
+    let rendered = crate::metrics::render_local(|| {
+        let (queues, _rxs) = shard_queues(1, 64);
+        let mut c = chain(SchemaUnavailableDeser, "noschematest", "main")
+            .with_deser_error_policy(ErrorPolicy::Fail)
+            .flat_map::<SubF, _>(split_body)
+            .sink(
+                SubEncoder,
+                ToZero,
+                ChunkConfig::default(),
+                queues,
+                Arc::new(InflightBudget::new()),
+            )
+            .build();
+
+        let bufs = payloads(&["a:x", "b:poison|noschema", "c:y"]);
+        let (mut batch, _ack_rx) = TestBatch::new(&bufs);
+        assert!(matches!(c.push_batch(&mut batch, 0), PushOutcome::Fatal(_)));
+    });
+    assert_eq!(
+        spate_test::metric_value(
+            &rendered,
+            names::DESER_RECORDS_TOTAL,
+            &[("outcome", "error")]
+        ),
+        Some(1.0),
+        "{rendered}"
+    );
+    assert_eq!(
+        spate_test::metric_value(
+            &rendered,
+            names::DESER_RECORDS_DROPPED_TOTAL,
+            &[("reason", "skip_policy")]
+        )
+        .unwrap_or(0.0),
+        0.0,
+        "{rendered}"
+    );
+}
+
 /// Under `Fail` a schema-unavailable payload stops the chain with the
 /// error's full text as the reason.
 #[test]
 fn a_schema_unavailable_payload_stops_the_chain_under_fail() {
     let (queues, _rxs) = shard_queues(1, 64);
-    let mut c = chain(SchemaUnavailableDeser)
+    let mut c = chain(SchemaUnavailableDeser, "test", "main")
         .with_deser_error_policy(ErrorPolicy::Fail)
         .flat_map::<SubF, _>(split_body)
         .sink(
@@ -3498,8 +3537,7 @@ fn a_fatal_on_replay_fails_the_batch_and_clears_the_stash() {
     let mut statuses = Vec::new();
     let rendered = crate::metrics::render_local(|| {
         let (queues, _rxs) = shard_queues(1, 64);
-        let mut c = chain(FatalDeser { not_ready_first: 1 })
-            .with_metrics("fataltest", "main")
+        let mut c = chain(FatalDeser { not_ready_first: 1 }, "fataltest", "main")
             .flat_map::<SubF, _>(split_body)
             .sink(
                 SubEncoder,
@@ -3628,7 +3666,7 @@ fn a_frame_codec_codes_each_chunk_once_on_the_pipeline_thread() {
         target_bytes: 1,
         ..ChunkConfig::default()
     };
-    let mut c = chain_owned(BytesPassthrough)
+    let mut c = chain_owned(BytesPassthrough, "test", "main")
         .sink(
             VecEncoder,
             KeyHashRouter,
@@ -3670,7 +3708,7 @@ fn a_frame_codec_codes_each_chunk_once_on_the_pipeline_thread() {
 fn budget_counts_the_frame_before_the_codec() {
     let (queues, mut rxs) = shard_queues(1, 64);
     let budget = Arc::new(InflightBudget::new());
-    let mut c = chain_owned(BytesPassthrough)
+    let mut c = chain_owned(BytesPassthrough, "test", "main")
         .sink(
             VecEncoder,
             KeyHashRouter,
@@ -3705,7 +3743,7 @@ fn parked_chunks_release_their_raw_bytes_on_drop() {
         target_bytes: 1,
         ..ChunkConfig::default()
     };
-    let mut c = chain_owned(BytesPassthrough)
+    let mut c = chain_owned(BytesPassthrough, "test", "main")
         .sink(
             VecEncoder,
             KeyHashRouter,
@@ -3736,7 +3774,7 @@ fn parked_chunks_release_their_raw_bytes_on_drop() {
 fn a_codec_failure_is_fatal_and_keeps_the_rows() {
     let (queues, mut rxs) = shard_queues(1, 64);
     let budget = Arc::new(InflightBudget::new());
-    let mut c = chain_owned(BytesPassthrough)
+    let mut c = chain_owned(BytesPassthrough, "test", "main")
         .sink(
             VecEncoder,
             KeyHashRouter,
@@ -3787,8 +3825,7 @@ fn a_codec_failure_counts_a_fatal_on_the_sink_stage() {
     }
     let rendered = crate::metrics::render_local(|| {
         let (queues, mut rxs) = shard_queues(1, 64);
-        let mut c = chain_owned(OwnedPassthrough)
-            .with_metrics("errtest", "main")
+        let mut c = chain_owned(OwnedPassthrough, "errtest", "main")
             .sink(
                 VecEncoder,
                 KeyHashRouter,
@@ -3838,7 +3875,7 @@ impl ChunkEncoder<Owned<Vec<u8>>> for TrailerEncoder {
 #[test]
 fn a_seal_after_a_codec_error_does_not_finish_the_chunk_again() {
     let (queues, mut rxs) = shard_queues(1, 64);
-    let mut c = chain_owned(BytesPassthrough)
+    let mut c = chain_owned(BytesPassthrough, "test", "main")
         .sink(
             TrailerEncoder,
             KeyHashRouter,
@@ -3864,7 +3901,7 @@ fn a_seal_after_a_codec_error_does_not_finish_the_chunk_again() {
 #[test]
 fn a_row_pushed_after_a_codec_error_is_finished_at_the_next_seal() {
     let (queues, mut rxs) = shard_queues(1, 64);
-    let mut c = chain_owned(BytesPassthrough)
+    let mut c = chain_owned(BytesPassthrough, "test", "main")
         .sink(
             TrailerEncoder,
             KeyHashRouter,
@@ -3899,7 +3936,7 @@ fn a_row_pushed_after_a_codec_error_is_finished_at_the_next_seal() {
 #[test]
 fn a_chunk_after_a_retried_seal_is_finished() {
     let (queues, mut rxs) = shard_queues(1, 64);
-    let mut c = chain_owned(BytesPassthrough)
+    let mut c = chain_owned(BytesPassthrough, "test", "main")
         .sink(
             TrailerEncoder,
             KeyHashRouter,
@@ -3988,7 +4025,7 @@ fn split_branches_keep_their_queues_codec() {
     let (key_q, mut key_rx) = shard_queues(1, 64);
     let budget = Arc::new(InflightBudget::new());
 
-    let mut split = chain(LogDeser).split(ErrorPolicy::Skip);
+    let mut split = chain(LogDeser, "test", "main").split(ErrorPolicy::Skip);
     let sub = split.add::<SubF, _, _>(
         SubEncoder,
         ToZero,
@@ -4050,7 +4087,7 @@ fn a_split_record_reaches_each_branch_it_is_emitted_to() {
     let (key_q, mut key_rx) = shard_queues(1, 64);
     let budget = Arc::new(InflightBudget::new());
 
-    let mut split = chain(LogDeser).split(ErrorPolicy::Skip);
+    let mut split = chain(LogDeser, "test", "main").split(ErrorPolicy::Skip);
     let sub = split.add::<SubF, _, _>(
         SubEncoder,
         ToZero,
@@ -4141,7 +4178,7 @@ fn value_of(rec: Attributed<'_, Vec<u8>>) -> Vec<u8> {
 fn attributes_reach_filter_and_map_rec() {
     let (queues, mut rxs) = shard_queues(1, 64);
     let budget = Arc::new(InflightBudget::new());
-    let mut c = chain(WithAttributes(BytesPassthrough))
+    let mut c = chain(WithAttributes(BytesPassthrough), "test", "main")
         .filter(traced)
         .map_rec::<Owned<Vec<u8>>, _>(value_of)
         .map(|mut value: Vec<u8>| {
@@ -4211,7 +4248,7 @@ impl Deserializer<Owned<Vec<u8>>> for SchemaFromHeader {
 fn not_ready_replay_keeps_attributes() {
     let (queues, mut rxs) = shard_queues(1, 64);
     let budget = Arc::new(InflightBudget::new());
-    let mut c = chain_owned::<Vec<u8>, _>(SchemaFromHeader { not_ready: true })
+    let mut c = chain_owned::<Vec<u8>, _>(SchemaFromHeader { not_ready: true }, "test", "main")
         .sink(
             VecEncoder,
             ToZero,
@@ -4258,7 +4295,7 @@ fn attributes_reach_inspect_and_flat_map() {
     let budget = Arc::new(InflightBudget::new());
     let seen = Arc::new(AtomicUsize::new(0));
     let seen_in = Arc::clone(&seen);
-    let mut c = chain(WithAttributes(BytesPassthrough))
+    let mut c = chain(WithAttributes(BytesPassthrough), "test", "main")
         .inspect(move |rec: &Attributed<'_, Vec<u8>>| {
             if rec.attributes.last("trace").is_some() {
                 seen_in.fetch_add(1, Ordering::Relaxed);
@@ -4297,7 +4334,8 @@ fn attributes_reach_split_route() {
     let bufs = traced_and_plain();
     let (q, mut rx) = shard_queues(1, 64);
     let budget = Arc::new(InflightBudget::new());
-    let mut split = chain(WithAttributes(BytesPassthrough)).split(ErrorPolicy::Skip);
+    let mut split =
+        chain(WithAttributes(BytesPassthrough), "test", "main").split(ErrorPolicy::Skip);
     let branch = split.add::<Owned<Vec<u8>>, _, _>(
         VecEncoder,
         ToZero,
@@ -4472,8 +4510,7 @@ fn enrich_chain(
     queues: ShardQueues,
     cfg: ChunkConfig,
 ) -> Box<dyn RunnableChain> {
-    chain(LogDeser)
-        .with_metrics("p", "c")
+    chain(LogDeser, "p", "c")
         .stage(Enrich::new(probe), policy)
         .map_rec::<TaggedF, _>(same_tag)
         .sink(
@@ -4709,7 +4746,7 @@ fn split_events<'buf>(e: LogEvent<'buf>, em: &mut Emitter<'_, LogF>) {
 /// `LogDeser → flat_map → Enrich → TaggedEncoder`: one payload carries several
 /// records into the stage.
 fn split_enrich_chain(probe: &EnrichProbe, queues: ShardQueues) -> Box<dyn RunnableChain> {
-    chain(LogDeser)
+    chain(LogDeser, "test", "main")
         .flat_map::<LogF, _>(split_events)
         .stage(Enrich::new(probe), ErrorPolicy::Fail)
         .sink(
@@ -4960,7 +4997,7 @@ fn a_user_stage_reports_the_first_blocked_of_a_record() {
 fn chains_from_one_factory_keep_their_own_user_stage_fatal() {
     let (queues, mut rxs) = shard_queues(1, 64);
     let probe = EnrichProbe::default();
-    let factory = chain(LogDeser)
+    let factory = chain(LogDeser, "test", "main")
         .stage(Enrich::new(&probe), ErrorPolicy::Fail)
         .sink(
             TaggedEncoder,
@@ -5011,7 +5048,7 @@ impl Stage for ShowOutput {
 fn a_stage_output_debug_shows_whether_the_record_ended() {
     let show = ShowOutput::default();
     let (queues, _rxs) = shard_queues(1, 64);
-    let mut c = chain_owned(OwnedPassthrough)
+    let mut c = chain_owned(OwnedPassthrough, "test", "main")
         .stage(show.clone(), ErrorPolicy::Skip)
         .sink(
             VecEncoder,

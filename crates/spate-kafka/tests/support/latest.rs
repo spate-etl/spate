@@ -121,7 +121,7 @@ impl Run {
             .expect("sink")
             .chains(|ctx| {
                 let chunk = ctx.chunk();
-                chain_owned::<Vec<u8>, _>(BytesPassthrough)
+                chain_owned::<Vec<u8>, _>(BytesPassthrough, &ctx.pipeline, "main")
                     .try_map(
                         |payload: Vec<u8>| {
                             if payload.starts_with(b"poison") {

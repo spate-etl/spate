@@ -366,7 +366,7 @@ is a record-level error, handled by `on_error`:
 
 - **`skip`** (default) — drop the record, count it in
   `spate_csv_deser_records_dropped_total{reason}` (or the `spate_tsv_deser_*`
-  family) on a chain built with `with_metrics`, and continue. Under `Document`
+  family), and continue. Under `Document`
   the good records around a bad one still flow.
 - **`fail`** — return a decode error. Under `Document`, no record from that
   payload is emitted.
@@ -393,9 +393,8 @@ rate-limited to five lines in ten seconds; the counter counts every drop.
 
 Registered through the `Meter` the chain hands the deserializer (component type
 `csv` or `tsv`, role `deser`), so every family is prefixed `spate_csv_deser_`
-or `spate_tsv_deser_`. The families exist only on a chain built with
-`.with_metrics(pipeline, component)`, and carry the standard labels with the
-values of the chain's `spate_deser_*` series, so the two join.
+or `spate_tsv_deser_`. The families carry the standard labels with the values
+of the chain's `spate_deser_*` series, so the two join.
 
 | Metric | Type | Extra labels | Description |
 |---|---|---|---|

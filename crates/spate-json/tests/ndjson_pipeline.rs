@@ -39,7 +39,7 @@ fn ndjson_payload_explodes_and_skips_poison_through_the_chain() {
 
     // Chain: decode → filter → project to a byte row → sink into one shard.
     let (queues, mut rxs) = shard_queues(1, 4096);
-    let mut chain = chain_owned::<Event, _>(deser)
+    let mut chain = chain_owned::<Event, _>(deser, "test", "main")
         .filter(|e: &Event| e.value >= 0)
         .map(|e: Event| format!("{}={}", e.name, e.value).into_bytes())
         .sink(

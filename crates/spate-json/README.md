@@ -129,8 +129,7 @@ Drops under `on_error: skip` log a rate-limited `WARN`. The line carries the
 record's partition and offset, and an error text that holds the kind of failure,
 with no content from the record. The text gives a position where the parser
 reports one, counted within the refused line under `Lines`. The crate also
-counts each drop, on a chain built with `with_metrics`. A dropped array counts
-once. The framework's deserializer metrics on the same chain count each payload that
+counts each drop. A dropped array counts once. The framework's deserializer metrics on the same chain count each payload that
 the chain's `Skip` policy drops, and never see these drops, because the decode
 call succeeds.
 

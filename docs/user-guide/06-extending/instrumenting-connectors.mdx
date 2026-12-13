@@ -122,10 +122,11 @@ metrics handle. See [Custom sinks](custom-sink.mdx).
 
 Every framework series carries three standard labels (`pipeline`, `component`,
 `component_type`), plus stage-specific ones (`shard`, `replica`, `partition`).
-`component` and `pipeline` come from `with_metrics(pipeline, component)` at
-assembly. Every component declares its `component_type`: a source, a
-deserializer or a feed backend through its trait's required `component_type`
-method, and a sink as the first argument of `SinkParts::new`. Every shipped
+On a chain, `pipeline` and `component` come from the arguments of
+`chain(deser, pipeline, component)`. Every component declares its
+`component_type`: a source, a deserializer or a feed backend through its
+trait's required `component_type` method, and a sink as the first argument of
+`SinkParts::new`. Every shipped
 connector declares the key its YAML section sits under, and yours should name
 your implementation. The other labels you set as a sink author are on the sink
 builder:
@@ -378,8 +379,8 @@ or the prefix.
   so treat the handles as optional.
 - **A deserializer** implements
   [`Deserializer::component_type`](../07-reference/README.mdx) and overrides
-  `Deserializer::attach_metrics`, which a chain's
-  `with_metrics` calls with a `DeserMetricsCtx` holding the `Meter`. Its
+  `Deserializer::attach_metrics`, which a chain calls when it starts, with a
+  `DeserMetricsCtx` holding the `Meter`. Its
   families land under `spate_<component_type>_deser_*` with
   `component="<component>.deserializer"`, the labels of the chain's own
   `spate_deser_*` stage, so the two join. A deserializer that wraps another

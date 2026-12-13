@@ -182,8 +182,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .sink(sink)?
         .chains(|ctx| {
             let chunk_cfg = ctx.chunk();
-            chain_owned::<Vec<u8>, _>(TestDeserializer::passthrough())
-                .with_metrics(ctx.pipeline, "main")
+            chain_owned::<Vec<u8>, _>(TestDeserializer::passthrough(), &ctx.pipeline, "main")
                 .sink(
                     TestEncoder,
                     KeyHashRouter,

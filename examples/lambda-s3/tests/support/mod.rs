@@ -88,7 +88,7 @@ pub(crate) fn assemble(
         let pipeline = pipeline.sink(sink)?.chains(move |ctx| {
             let chunk = ctx.chunk();
             let deser = json.serde_deserializer::<Rec>();
-            chain_owned::<Rec, _>(deser)
+            chain_owned::<Rec, _>(deser, &ctx.pipeline, "main")
                 .try_map(
                     |r: Rec| match r.id.as_str() {
                         POISON => Err("a poison record"),

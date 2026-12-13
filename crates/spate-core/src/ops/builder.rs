@@ -302,10 +302,8 @@ impl MetricsSpec {
     }
 }
 
-fn meter_for(metrics: &Option<MetricsSpec>, idx: usize, kind: &'static str) -> OpMeterSlot {
-    OpMeterSlot(OpMeter::new(
-        metrics.as_ref().map(|m| m.op_handle(idx, kind)),
-    ))
+fn meter_for(metrics: &MetricsSpec, idx: usize, kind: &'static str) -> OpMeterSlot {
+    OpMeterSlot(OpMeter::new(Some(metrics.op_handle(idx, kind))))
 }
 
 /// Fluent builder for one pipeline's operator chain. `DF` is the
@@ -317,73 +315,99 @@ pub struct ChainBuilder<DF: RecFamily, CurF: RecFamily, D, P> {
     deser: D,
     parts: P,
     deser_policy: ErrorPolicy,
-    metrics: Option<MetricsSpec>,
+    metrics: MetricsSpec,
     stage_idx: usize,
     _fam: PhantomData<fn() -> (DF, CurF)>,
 }
 
-/// Start a chain from a deserializer producing family `F`.
-pub fn chain<F: RecFamily, D: Deserializer<F>>(deser: D) -> ChainBuilder<F, F, D, Root> {
+/// Start a chain from a deserializer producing family `F`, with framework
+/// metrics for every stage under the `pipeline` and `component` labels.
+///
+/// Inside a chain factory, `pipeline` is [`ChainCtx::pipeline`]. Each stage is
+/// labeled `<component>.<idx>_<kind>`. The deserializer stage is labeled
+/// `<component>.deserializer` with the deserializer's
+/// [`component_type`](Deserializer::component_type), and the deserializer
+/// receives a `Meter` under the same labels through
+/// [`attach_metrics`](Deserializer::attach_metrics).
+///
+/// # Examples
+///
+/// Inside a chain factory, label the chain with the pipeline's name:
+///
+/// ```
+/// # use spate_core::deser::BytesPassthrough;
+/// # use spate_core::ops::chain;
+/// # use spate_core::pipeline::ChainCtx;
+/// # fn wire(ctx: ChainCtx) {
+/// let orders = chain(BytesPassthrough, &ctx.pipeline, "orders")
+///     .filter(|payload: &Vec<u8>| !payload.is_empty());
+/// # let _ = orders;
+/// # }
+/// ```
+///
+/// [`ChainCtx::pipeline`]: crate::pipeline::ChainCtx::pipeline
+pub fn chain<F: RecFamily, D: Deserializer<F>>(
+    mut deser: D,
+    pipeline: impl Into<String>,
+    component: impl Into<String>,
+) -> ChainBuilder<F, F, D, Root> {
+    let pipeline = pipeline.into();
+    let component = component.into();
+    let deser_component = format!("{component}.deserializer");
+    let component_type = deser.component_type().to_owned();
+    let meter = Meter::for_component(
+        &component_type,
+        MetricRole::Deser,
+        pipeline.clone(),
+        deser_component.clone(),
+    );
+    deser.attach_metrics(DeserMetricsCtx::new(meter));
+    let deser_labels = ComponentLabels::new(pipeline.clone(), deser_component, component_type);
     ChainBuilder {
         deser,
         parts: Root,
         deser_policy: ErrorPolicy::Skip,
-        metrics: None,
+        metrics: MetricsSpec {
+            pipeline,
+            component,
+            deser: Arc::new(DeserMetrics::new(&deser_labels)),
+        },
         stage_idx: 0,
         _fam: PhantomData,
     }
 }
 
-/// Start a chain from a deserializer producing owned records `T`.
-pub fn chain_owned<T, D>(deser: D) -> ChainBuilder<Owned<T>, Owned<T>, D, Root>
+/// Start a chain from a deserializer producing owned records `T`, labeled as
+/// [`chain`] labels it.
+///
+/// # Examples
+///
+/// The turbofish names the record type, which a closure later in the chain
+/// takes by value:
+///
+/// ```
+/// # use spate_core::deser::BytesPassthrough;
+/// # use spate_core::ops::chain_owned;
+/// # use spate_core::pipeline::ChainCtx;
+/// # fn wire(ctx: ChainCtx) {
+/// let words = chain_owned::<Vec<u8>, _>(BytesPassthrough, &ctx.pipeline, "words")
+///     .map(|word: Vec<u8>| word.to_ascii_uppercase());
+/// # let _ = words;
+/// # }
+/// ```
+pub fn chain_owned<T, D>(
+    deser: D,
+    pipeline: impl Into<String>,
+    component: impl Into<String>,
+) -> ChainBuilder<Owned<T>, Owned<T>, D, Root>
 where
     T: Send + 'static,
     D: Deserializer<Owned<T>>,
 {
-    chain(deser)
+    chain(deser, pipeline, component)
 }
 
 impl<DF: RecFamily, CurF: RecFamily, D, P> ChainBuilder<DF, CurF, D, P> {
-    /// Enable framework metrics for every stage of this chain. Must be
-    /// called before any stage is added so all stages get handles.
-    ///
-    /// The deserializer stage is labeled `<component>.deserializer` with the
-    /// deserializer's [`component_type`](Deserializer::component_type), and the
-    /// deserializer receives a `Meter` under the same labels through
-    /// [`attach_metrics`](Deserializer::attach_metrics).
-    ///
-    /// # Panics
-    ///
-    /// Panics if stages were already added.
-    #[must_use]
-    pub fn with_metrics(mut self, pipeline: impl Into<String>, component: impl Into<String>) -> Self
-    where
-        D: Deserializer<DF>,
-    {
-        assert_eq!(
-            self.stage_idx, 0,
-            "with_metrics must be called before stages are added"
-        );
-        let pipeline = pipeline.into();
-        let component = component.into();
-        let deser_component = format!("{component}.deserializer");
-        let component_type = self.deser.component_type().to_owned();
-        let meter = Meter::for_component(
-            &component_type,
-            MetricRole::Deser,
-            pipeline.clone(),
-            deser_component.clone(),
-        );
-        self.deser.attach_metrics(DeserMetricsCtx::new(meter));
-        let deser_labels = ComponentLabels::new(pipeline.clone(), deser_component, component_type);
-        self.metrics = Some(MetricsSpec {
-            pipeline,
-            component,
-            deser: Arc::new(DeserMetrics::new(&deser_labels)),
-        });
-        self
-    }
-
     /// Error policy for the deserializer stage (default: `Skip`).
     #[must_use]
     pub fn with_deser_error_policy(mut self, policy: ErrorPolicy) -> Self {
@@ -668,7 +692,7 @@ where
             builder.deser,
             ops,
             builder.deser_policy,
-            builder.metrics.as_ref().map(|m| Arc::clone(&m.deser)),
+            Arc::clone(&builder.metrics.deser),
         ))
     }
 
@@ -720,7 +744,7 @@ where
             spec.builder.deser.clone(),
             ops,
             spec.builder.deser_policy,
-            spec.builder.metrics.as_ref().map(|m| Arc::clone(&m.deser)),
+            Arc::clone(&spec.builder.metrics.deser),
         ))
     }
 }
@@ -763,14 +787,13 @@ impl<DF: RecFamily, CurF: RecFamily, D, P> SplitBuilder<DF, CurF, D, P> {
         self.next_idx += 1;
         // Per-branch operator meter, labeled by the sink name so each branch's
         // `spate_operator_*` series is distinct.
-        let meter = OpMeterSlot(OpMeter::new(self.builder.metrics.as_ref().map(|m| {
-            let labels = ComponentLabels::new(
-                m.pipeline.clone(),
-                format!("{}.sink.{}", m.component, sink.name),
-                "sink_handoff",
-            );
-            Arc::new(OperatorMetrics::new(&labels))
-        })));
+        let m = &self.builder.metrics;
+        let labels = ComponentLabels::new(
+            m.pipeline.clone(),
+            format!("{}.sink.{}", m.component, sink.name),
+            "sink_handoff",
+        );
+        let meter = OpMeterSlot(OpMeter::new(Some(Arc::new(OperatorMetrics::new(&labels)))));
         let component: Arc<str> = Arc::from(format!("sink.{}", sink.name));
         let branch = new_branch::<F, E, R>(
             encoder,
@@ -857,7 +880,7 @@ where
             builder.deser,
             ops,
             builder.deser_policy,
-            builder.metrics.as_ref().map(|m| Arc::clone(&m.deser)),
+            Arc::clone(&builder.metrics.deser),
         ))
     }
 }

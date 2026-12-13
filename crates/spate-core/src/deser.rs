@@ -81,10 +81,8 @@ pub trait Deserializer<F: RecFamily>: Send {
     fn component_type(&self) -> &str;
 
     /// Receive the [`DeserMetricsCtx`] for this deserializer's own metric
-    /// families. A chain's
-    /// [`with_metrics`](crate::ops::ChainBuilder::with_metrics) calls it once
-    /// per chain; resolve handles here, never on the per-record path. The
-    /// default ignores it.
+    /// families. [`chain`](crate::ops::chain) calls it once per chain; resolve
+    /// handles here, never on the per-record path. The default ignores it.
     ///
     /// A deserializer that wraps another passes it on.
     fn attach_metrics(&mut self, _cx: DeserMetricsCtx) {}
@@ -298,7 +296,7 @@ impl<F: RecFamily> RecFamily for AttributedFamily<F> {
 ///     rec.value
 /// }
 ///
-/// let _traced = spate_core::ops::chain(WithAttributes(BytesPassthrough))
+/// let _traced = spate_core::ops::chain(WithAttributes(BytesPassthrough), "orders", "main")
 ///     .filter(traced)
 ///     .map_rec::<Owned<Vec<u8>>, _>(value_of);
 /// ```

@@ -497,7 +497,7 @@ fn build_and_run(config: &str, payloads: &[String]) -> DrainReport {
         .expect("sink")
         .chains(move |ctx| {
             let chunk = ctx.chunk();
-            chain(BatchDeser)
+            chain(BatchDeser, &ctx.pipeline, "main")
                 .flat_map::<Owned<LineRow>, _>(explode)
                 .sink(
                     encoder.clone(),

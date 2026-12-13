@@ -146,8 +146,7 @@ where
         .unwrap()
         .chains(move |ctx| {
             let chunk = ctx.chunk();
-            chain_owned::<T, _>(deser.clone())
-                .with_metrics(ctx.pipeline.clone(), "main")
+            chain_owned::<T, _>(deser.clone(), &ctx.pipeline, "main")
                 .map(move |rec: T| nodes(&rec).to_le_bytes().to_vec())
                 .sink(TestEncoder, KeyHashRouter, chunk, ctx.queues, ctx.budget)
                 .build()

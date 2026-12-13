@@ -76,8 +76,7 @@ fn assemble(
         .sink(sink)?
         .chains(|ctx| {
             let chunk_cfg = ctx.chunk();
-            chain_owned::<Vec<u8>, _>(BytesPassthrough)
-                .with_metrics(ctx.pipeline, "main")
+            chain_owned::<Vec<u8>, _>(BytesPassthrough, &ctx.pipeline, "main")
                 .sink(
                     TestEncoder,
                     KeyHashRouter,

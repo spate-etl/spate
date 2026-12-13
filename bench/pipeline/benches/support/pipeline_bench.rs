@@ -296,7 +296,7 @@ impl Rig {
             .expect("the sink installs")
             .chains(move |ctx| {
                 let chunk = ctx.chunk();
-                chain_owned::<Event, _>(json.clone())
+                chain_owned::<Event, _>(json.clone(), &ctx.pipeline, "main")
                     .map(EventRow::from)
                     .sink(
                         native_format_encoder(ClickHouseNativeEncoder::<Owned<EventRow>>::new(

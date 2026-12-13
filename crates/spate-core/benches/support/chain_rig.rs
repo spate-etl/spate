@@ -464,7 +464,9 @@ fn build_borrowed(
     // because the router is one of its generic parameters. The arms are
     // mutually exclusive, so each may move `stages`, `queues` and `budget`.
     // Both erase to `Box<dyn RunnableChain>`.
-    let stages = chain(BorrowDeser).filter(keep).flat_map::<SubF, _>(split3);
+    let stages = chain(BorrowDeser, "test", "main")
+        .filter(keep)
+        .flat_map::<SubF, _>(split3);
     let chain = match routing {
         Routing::Fixed => stages.sink(SubEncoder, ToZero, cfg, queues, budget).build(),
         Routing::KeyHash => stages
@@ -480,7 +482,7 @@ pub(crate) fn stage_rig() -> Rig {
     let corpus = corpus(Routing::Fixed);
     assert_encodes_to(&corpus);
     let (queues, rxs) = shard_queues(1, 4096);
-    let chain = chain(BorrowDeser)
+    let chain = chain(BorrowDeser, "test", "main")
         .stage(Keep, ErrorPolicy::Fail)
         .flat_map::<SubF, _>(split3)
         .sink(
@@ -497,7 +499,7 @@ pub(crate) fn stage_rig() -> Rig {
 /// Owned payloads: the same shape with a copy per record.
 pub(crate) fn owned_rig() -> Rig {
     let (queues, rxs) = shard_queues(1, 4096);
-    let chain = chain_owned(OwnedDeser)
+    let chain = chain_owned(OwnedDeser, "test", "main")
         .filter(|b: &Vec<u8>| !b.is_empty())
         .map(|b: Vec<u8>| b)
         .sink(

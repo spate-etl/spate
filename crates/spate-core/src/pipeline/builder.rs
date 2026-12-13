@@ -18,10 +18,8 @@
 //! let report = pipeline
 //!     .sink(sink)?
 //!     .chains(move |ctx| {
-//!         let chunk_cfg = ctx.chunk(); // bind before `with_metrics` moves `ctx.pipeline`
-//!         chain_owned::<Row, _>(deserializer.clone())
-//!             .with_metrics(ctx.pipeline, "main")
-//!             .sink(encoder.clone(), KeyHashRouter, chunk_cfg,
+//!         chain_owned::<Row, _>(deserializer.clone(), &ctx.pipeline, "main")
+//!             .sink(encoder.clone(), KeyHashRouter, ctx.chunk(),
 //!                   ctx.queues, ctx.budget)
 //!             .build()
 //!     })
@@ -153,9 +151,8 @@ pub struct ChainCtx {
     pub queues: ShardQueues,
     /// The shared in-flight byte budget.
     pub budget: Arc<InflightBudget>,
-    /// The pipeline name
-    /// ([`ChainBuilder::with_metrics`](crate::ops::ChainBuilder::with_metrics)'s
-    /// first argument).
+    /// The pipeline name, the `pipeline` argument of
+    /// [`chain`](crate::ops::chain) and [`chain_owned`](crate::ops::chain_owned).
     pub pipeline: String,
     /// The **first** installed sink's resolved terminal-stage chunking, the
     /// back-compat handle for single-sink pipelines, mirroring [`queues`](Self::queues).
@@ -251,10 +248,8 @@ impl ChainCtx {
     /// # }
     /// # fn wire(ctx: ChainCtx) {
     /// # let encoder = RowBytes;
-    /// let chunk_cfg = ctx.chunk(); // bind before `with_metrics` moves `ctx.pipeline`
-    /// let orders = chain(BytesPassthrough)
-    ///     .with_metrics(ctx.pipeline, "orders")
-    ///     .sink(encoder, KeyHashRouter, chunk_cfg, ctx.queues, ctx.budget)
+    /// let orders = chain(BytesPassthrough, &ctx.pipeline, "orders")
+    ///     .sink(encoder, KeyHashRouter, ctx.chunk(), ctx.queues, ctx.budget)
     ///     .build();
     /// # let _ = orders;
     /// # }

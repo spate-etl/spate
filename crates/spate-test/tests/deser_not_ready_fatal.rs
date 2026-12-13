@@ -48,8 +48,7 @@ fn a_not_ready_payload_is_replayed_and_delivered() {
         .expect("sink")
         .chains(move |ctx| {
             let chunk = ctx.chunk();
-            chain_owned::<Vec<u8>, _>(deser.clone())
-                .with_metrics(ctx.pipeline, "main")
+            chain_owned::<Vec<u8>, _>(deser.clone(), &ctx.pipeline, "main")
                 .sink(TestEncoder, KeyHashRouter, chunk, ctx.queues, ctx.budget)
                 .build()
         })
@@ -104,9 +103,13 @@ fn a_fatal_payload_ends_the_run() {
         .expect("sink")
         .chains(move |ctx| {
             let chunk = ctx.chunk();
-            chain_owned::<Vec<u8>, _>(TestDeserializer::fatal_on_prefix(&b"fatal:"[..]))
-                .sink(TestEncoder, KeyHashRouter, chunk, ctx.queues, ctx.budget)
-                .build()
+            chain_owned::<Vec<u8>, _>(
+                TestDeserializer::fatal_on_prefix(&b"fatal:"[..]),
+                &ctx.pipeline,
+                "main",
+            )
+            .sink(TestEncoder, KeyHashRouter, chunk, ctx.queues, ctx.budget)
+            .build()
         })
         .with_options(RuntimeOptions {
             handle_signals: false,

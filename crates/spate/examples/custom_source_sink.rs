@@ -412,8 +412,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .sink(sink)?
         .chains(|ctx| {
             let chunk_cfg = ctx.chunk();
-            chain_owned::<Vec<u8>, _>(spate::deser::BytesPassthrough)
-                .with_metrics(ctx.pipeline, "main")
+            chain_owned::<Vec<u8>, _>(spate::deser::BytesPassthrough, &ctx.pipeline, "main")
                 // Each source record is an upload id; parse it, then fan it
                 // out into the order lines it carried. Routing runs once per
                 // *emitted* record, after this fan-out and before encoding,

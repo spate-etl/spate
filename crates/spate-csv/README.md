@@ -97,8 +97,8 @@ nothing from the record.
 
 ## Metrics
 
-On a chain built with `with_metrics`, `spate_csv_deser_records_dropped_total`
-and `spate_tsv_deser_records_dropped_total` count dropped records by `reason`:
+`spate_csv_deser_records_dropped_total` and
+`spate_tsv_deser_records_dropped_total` count dropped records by `reason`:
 `malformed`, or `header` for a `Document` payload whose header is malformed,
 not UTF-8 text, or different from `columns`.
 

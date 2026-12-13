@@ -77,7 +77,7 @@ fn holds_flat_memory(name: &str, n: u32, longs: usize, schema: impl Fn(u32) -> S
         .expect("sink")
         .chains(move |ctx| {
             let chunk_cfg = ctx.chunk();
-            chain_owned::<AvroValue, _>(deserializer.clone())
+            chain_owned::<AvroValue, _>(deserializer.clone(), &ctx.pipeline, "main")
                 .map(|_: AvroValue| Vec::new())
                 .sink(
                     TestEncoder,

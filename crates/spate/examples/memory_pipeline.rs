@@ -88,14 +88,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pipeline = pipeline
         .sink(sink)?
         .chains(|ctx| {
-            // Resolve the sink's chunking up front, from the
-            // per-sink YAML `chunk:` block or the 64 KiB
-            // default. Bind it before `with_metrics` moves
-            // `ctx.pipeline`, so the later `ctx.chunk()`
-            // doesn't borrow a moved ctx.
+            // The sink's chunking, from the per-sink YAML
+            // `chunk:` block or the 64 KiB default.
             let chunk_cfg = ctx.chunk();
-            chain_owned::<Vec<u8>, _>(TestDeserializer::split_on(b','))
-                .with_metrics(ctx.pipeline, "main")
+            chain_owned::<Vec<u8>, _>(TestDeserializer::split_on(b','), &ctx.pipeline, "main")
                 // ANCHOR: transform
                 .filter(|word: &Vec<u8>| !word.is_empty())
                 .map(|word: Vec<u8>| word.to_ascii_uppercase())

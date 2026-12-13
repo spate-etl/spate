@@ -24,7 +24,7 @@ runtime, scoped by its declared `component_type` and its role
 (`spate_<component_type>_source_*` / `_sink_*`). A feed backend receives one
 scoped by its `component_type` (`spate_<component_type>_feed_*`), so a connector
 that plays more than one role keeps its families apart. A deserializer receives
-one from the chain's `with_metrics`, scoped `spate_<component_type>_deser_*` and
+one when a chain starts from it, scoped `spate_<component_type>_deser_*` and
 labeled like its `spate_deser_*` stage, so the two join on `pipeline` and
 `component`. A component whose `component_type` is a reserved root or `custom`
 receives none. One whose `component_type` begins with a reserved root receives
@@ -220,9 +220,9 @@ Consequences worth stating outright:
 
 ## Deserializer (`spate_deser_*`)
 
-A chain built with `with_metrics(pipeline, component)` labels its deserializer
-stage `component="<component>.deserializer"`. The `component_type` label is the
-type the deserializer declares.
+A chain started with `chain(deser, pipeline, component)` labels its
+deserializer stage `component="<component>.deserializer"`. The `component_type`
+label is the type the deserializer declares.
 
 | Metric | Type | Extra labels | Description |
 |---|---|---|---|

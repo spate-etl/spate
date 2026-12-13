@@ -215,8 +215,7 @@ It answers `NotReady` to the first `times` calls on payloads that start with
 `marker`, and the pipeline replays each one until it passes.
 The count belongs to each chain, so with more than one pipeline thread each
 thread's chain answers `NotReady` up to `times` times.
-A chain built with `with_metrics` counts the replays on
-`spate_deser_not_ready_replays_total`.
+The chain counts the replays on `spate_deser_not_ready_replays_total`.
 
 ## Related
 

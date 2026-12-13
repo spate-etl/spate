@@ -103,8 +103,7 @@ fn build_pipeline(
         .add_sink("rare", sink_rare)
         .expect("sink rare")
         .chains(|ctx| {
-            let mut split = chain_owned::<Vec<u8>, _>(BytesPassthrough)
-                .with_metrics(ctx.pipeline.clone(), "main")
+            let mut split = chain_owned::<Vec<u8>, _>(BytesPassthrough, &ctx.pipeline, "main")
                 // The default 64 KiB chunk target, unchanged on purpose.
                 .split(ErrorPolicy::Skip);
             let hot =

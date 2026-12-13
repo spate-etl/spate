@@ -236,8 +236,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .sink(sink)?
         .chains(move |ctx| {
             let chunk_cfg = ctx.chunk();
-            chain_owned::<Order, _>(deserializer.clone())
-                .with_metrics(ctx.pipeline, "main")
+            chain_owned::<Order, _>(deserializer.clone(), &ctx.pipeline, "main")
                 .map(|order: Order| {
                     format!(
                         "{}|{}|{}|{}|{}",

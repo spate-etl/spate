@@ -57,7 +57,7 @@ fn the_skip_line_omits_the_refused_value() {
         .expect("sink")
         .chains(move |ctx| {
             let chunk = ctx.chunk();
-            chain_owned::<Vec<u8>, _>(TestDeserializer::passthrough())
+            chain_owned::<Vec<u8>, _>(TestDeserializer::passthrough(), &ctx.pipeline, "main")
                 .map(row)
                 .sink(
                     ClickHouseRowBinaryEncoder::<Owned<Row>>::unchecked(),

@@ -69,7 +69,7 @@ impl<'a> PayloadBatch<'a> for Batch<'a> {
 #[test]
 fn a_skipped_record_logs_a_rate_limited_warning_without_its_content() {
     let (queues, _rxs) = shard_queues(1, 64);
-    let mut c = chain_owned(BytesPassthrough)
+    let mut c = chain_owned(BytesPassthrough, "test", "main")
         .stage(Reject, ErrorPolicy::Skip)
         .sink(
             RawRows,

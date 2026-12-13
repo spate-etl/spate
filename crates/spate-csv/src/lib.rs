@@ -32,8 +32,7 @@
 //! On reading, a record that is malformed, or does not match the record
 //! type, is a record-level error. Under `on_error: skip` (the default) it is dropped,
 //! counted in `spate_csv_deser_records_dropped_total{reason="malformed"}`
-//! (or the `spate_tsv_deser_*` family) on a chain built with
-//! `with_metrics`, and the decode continues. Under `on_error: fail` the
+//! (or the `spate_tsv_deser_*` family), and the decode continues. Under `on_error: fail` the
 //! payload fails with nothing emitted, and the chain's deserializer error
 //! policy then stops the pipeline or drops the payload. Error text names
 //! the column and the kind of failure, and holds nothing from the record.

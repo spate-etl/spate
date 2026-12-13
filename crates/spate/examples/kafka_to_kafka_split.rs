@@ -88,8 +88,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .add_sink("eu", eu_sink)?
         .add_sink("us", us_sink)?
         .chains(move |ctx| {
-            let mut split = chain_owned::<Vec<u8>, _>(BytesPassthrough)
-                .with_metrics(ctx.pipeline.clone(), "main")
+            let mut split = chain_owned::<Vec<u8>, _>(BytesPassthrough, &ctx.pipeline, "main")
                 .split(ErrorPolicy::Skip);
             let eu =
                 split.add::<Owned<Vec<u8>>, _, _>(eu_enc.clone(), KeyHashRouter, ctx.sink("eu"));

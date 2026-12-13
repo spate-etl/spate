@@ -49,8 +49,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .sink(sink)?
         .chains(move |ctx| {
             let chunk_cfg = ctx.chunk(); // per-sink `chunk:` YAML, or the default
-            chain_owned::<OrderPlaced, _>(deserializer.clone())
-                .with_metrics(ctx.pipeline, "main")
+            chain_owned::<OrderPlaced, _>(deserializer.clone(), &ctx.pipeline, "main")
                 .try_map(to_row, ErrorPolicy::Skip)
                 .sink(encoder.clone(), KeyHashRouter, chunk_cfg,
                       ctx.queues, ctx.budget)
@@ -172,7 +171,7 @@ Each call receives a `ChainCtx` **by value** with everything the terminal
 | `ctx.thread` | Zero-based pipeline thread index. |
 | `ctx.queues` | This thread's clone of the shard-queue senders. |
 | `ctx.budget` | The shared in-flight byte budget. |
-| `ctx.pipeline` | The pipeline name — first argument to `.with_metrics`. |
+| `ctx.pipeline` | The pipeline name, the label `chain` and `chain_owned` take after the deserializer. |
 
 Move the fields into the chain you build:
 

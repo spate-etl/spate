@@ -1,7 +1,8 @@
 <!--
-Delete every section that does not apply, and every comment like this one. The
-squash merge keeps only the title, so this body is the lasting record of why the
-change is shaped the way it is.
+Delete every section that does not apply, and every comment like this one. AI
+usage applies to every pull request, so it stays. The squash merge keeps only
+the title, so this body is the lasting record of why the change is shaped the
+way it is.
 
 Contributions are accepted under Apache-2.0 §5. There is no CLA to sign.
 
@@ -53,6 +54,36 @@ does.
 - [ ] A fragment under `changelog.d/` if this touches what a crate ships, or a
       line reading `Changelog: none` in this body. `changelog.d/README.md`
       says when
+
+## AI usage
+
+<!--
+Answer this section on every pull request, including one made without AI.
+AI_POLICY.md says why it is asked.
+
+Read the levels from the top, keep the first one that is true, and delete the
+rest. Autocomplete, a grammar check and a model explaining the code do not
+count as use.
+-->
+
+- [ ] Autonomous — an agent did the work with no guidance beyond the task, and
+      a person approved the result
+- [ ] Collaborative — an agent did much of the work, and a person shaped the
+      design with it
+- [ ] Assisted — a person wrote the change, and a model helped with part of it
+- [ ] None
+
+<!--
+If you kept None, delete the two lines below.
+
+Models: each model that wrote code, tests or text in this pull request, as the
+harness names it, with its effort setting in brackets if the harness shows one.
+
+Harness: the tool that ran the model, such as Claude Code, Codex CLI or Cursor.
+-->
+
+**Models:**
+**Harness:**
 
 ## Anything else
 

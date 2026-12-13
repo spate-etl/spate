@@ -49,7 +49,8 @@ pub enum ConfigError {
     /// names a component other than the one reading it, its opaque body
     /// failed to deserialize into the component's typed config, the
     /// component refuses what it holds, or its `store:` names no declared
-    /// store or one of the wrong kind.
+    /// store or one of the wrong kind. A `custom:` entry whose body does not
+    /// decode into the program's own type is reported here too.
     /// [`SectionPath::invalid`](super::SectionPath::invalid) builds a refusal
     /// of one key, and [`SectionPath::error`](super::SectionPath::error) one
     /// about the whole section.

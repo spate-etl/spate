@@ -37,7 +37,7 @@ absent effect, and a failure at startup names it.
 The builder keeps one record of claims, keyed by section and entry name. Each
 section has its own claim method: `claim_lookup`, `claim_store`,
 `claim_encoder` and `claim_custom`. A claim of an undeclared name fails at
-once, with the declared names. `into_runtime` checks every section before any
+once. `into_runtime` checks every section before any
 pipeline thread starts, and names the first unclaimed entry in its section's
 order.
 
@@ -49,8 +49,7 @@ by a section with `store:` counts as claimed.
 
 The nearer peer is `feed:`, which fails startup when the source reads no feed.
 A declared sink that nothing installed only warns, and only when it sets
-framework blocks, because one file may serve several binaries that install
-different sinks.
+framework blocks.
 
 ### Consequences
 

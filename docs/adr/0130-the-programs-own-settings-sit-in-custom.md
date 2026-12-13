@@ -49,11 +49,10 @@ runs inside `PipelineRuntime::run`, after the sink workers have started. And
 it runs once per pipeline thread, so each body would be decoded once per
 thread.
 
-A key inside a connector's body would tie an operator's settings to a
-connector they have nothing to do with, and every bundled connector refuses
-unknown keys. Environment variables lose types, nesting and the refusal of a
-misspelled key. A second file loses interpolation and adds a file per
-deployment.
+A key inside a connector's body would tie an operator's settings to a connector
+they have nothing to do with. Environment variables lose types, nesting and the
+refusal of a misspelled key. A second file loses interpolation and adds a file
+per deployment.
 
 The section holds settings for code that is not a connector. Topology stays in
 code: the program may branch on a value it reads, and the framework builds

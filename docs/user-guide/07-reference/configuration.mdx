@@ -499,7 +499,7 @@ custom:
 | Rule | Behavior |
 |---|---|
 | Claim | `Pipeline::claim_custom::<T>("mask")` decodes the entry into `T`. One entry may be claimed any number of times. |
-| Errors | A value that does not decode fails the claim, with an error at `custom.<name>.<key>`. A misspelled key is refused only when `T` sets `#[serde(deny_unknown_fields)]`. |
+| Errors | A value that does not decode fails the claim, with an error at `custom.<name>` followed by the key that failed. A misspelled key is refused only when `T` sets `#[serde(deny_unknown_fields)]`. |
 | Unclaimed entry | The pipeline refuses to start, with an error at `custom.<name>`. |
 | Names | The empty string is rejected at load. |
 | Body | Any YAML value. The framework applies no rule to it. |

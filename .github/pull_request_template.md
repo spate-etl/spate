@@ -73,21 +73,16 @@ rest. Autocomplete and a grammar check do not count as use.
 - [ ] None
 
 <!--
-If you kept None, delete the three lines below.
+If you kept None, delete the two lines below.
 
 Models: each model that wrote code, tests or text in this pull request, as the
 harness names it, with its effort setting in brackets if the harness shows one.
 
 Harness: the tool that ran the model, such as Claude Code, Codex CLI or Cursor.
-
-What a person did: only what the person said they did, such as the design they
-chose, the files they read and what they ran. An agent filling this in writes
-"Nothing yet" when the person has said nothing.
 -->
 
-Models:
-Harness:
-What a person did:
+**Models:**
+**Harness:**
 
 ## Anything else
 

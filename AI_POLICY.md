@@ -93,17 +93,13 @@ A change made without AI answers `None`. If the section could be left out, a
 reviewer could not tell a change made without AI from a section somebody forgot.
 
 The section asks for the level of AI involvement, each model that wrote part of
-the change, the harness that ran it, and what a person did. AI is tooling, like
-an IDE. Outside a good first issue, every level is accepted, Autonomous
-included, and the bar above is the same at each.
+the change, and the harness that ran it. AI is tooling, like an IDE. Outside a
+good first issue, every level is accepted, Autonomous included, and the bar
+above is the same at each.
 
 Models and harnesses are named so that maintainers can see how each one does in
 this codebase, and where the guidance given to agents is missing for one of
 them.
-
-"What a person did" holds only what a person did themselves, because a reviewer
-reads it as the human check on the change. An agent that fills in the section
-writes "Nothing yet" when the person has said nothing.
 
 ## Licensing
 

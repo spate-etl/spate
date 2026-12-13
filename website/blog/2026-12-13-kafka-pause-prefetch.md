@@ -11,8 +11,9 @@ messages from the broker for every row the sink wrote, and the sink wrote about
 145,000 rows a second when it could take 340,000. Each backpressure pause called
 librdkafka's `pause`, and librdkafka throws away the messages a paused partition
 has already fetched, so each resume fetched them again. The Kafka source now
-waits 2 seconds before it pauses a partition at the consumer. On the same rig it
-received each message once, and the sink wrote 301,000 to 353,000 rows a second.
+pauses a partition at the consumer only once 2 seconds have passed since a pause
+with no poll of the lane. On the same rig it received about one message per row
+written, and the sink wrote 301,000 to 353,000 rows a second.
 
 <!-- truncate -->
 
@@ -23,19 +24,22 @@ Kafka 4.4.0 broker in Docker beside the pipeline. A producer wrote 256-byte rows
 into a topic with 8 partitions, and the pipeline read them on 2 pipeline threads
 into a model sink. The sink had one shard with 2 write permits, and each write
 of 50,000 rows took 256 ms, with one write in 20 taking four times as long. This
-meant the sink could take at most about 340,000 rows a second. Each combination
-of producer rate and `backpressure.min_pause` ran three times, and each run was
-measured over a 30-second window after 15 seconds of warm-up.
+meant the sink could take about 340,000 rows a second on average. The rig picks
+the slow writes at random, one in 20 on average, so a 30-second window with
+fewer of them can run a little above that. Each combination of producer rate and
+`backpressure.min_pause` ran three times, and each run was measured over a
+30-second window after 15 seconds of warm-up.
 
-With the producer at twice that rate, the sink wrote 141,000 to 149,000 rows a
+With the producer at twice that rate, the sink wrote 142,000 to 149,000 rows a
 second. Over the same windows the client received 1.78 to 2.02 messages from the
 broker for each row the sink wrote. The count comes from
 `spate_kafka_source_rx_messages_total`, the metric that reports librdkafka's own
 `rxmsgs` statistic. In an earlier run of the same rig with 1 ms writes, the
 runtime never paused, so the client received each message once.
 
-The rates are wall-clock figures from a laptop, and they show a source held to
-less than half of what its sink could take.
+The rig is a harness of my own and sits in none of Spate's benchmark tiers. Its
+rates are wall-clock figures from a laptop, and they show a source held to less
+than half of what its sink could take.
 
 ## Why the pipeline paused several times a second
 
@@ -188,7 +192,8 @@ response until the transaction's marker is polled. That response counts for
 almost nothing against either limit, so a partition that nothing polls on keeps
 fetching, and the memory it holds has no bound.
 
-I measured that growth before the source paused at the consumer at all
+I measured that growth when I added a pause for a partition held at the
+checkpoint ceiling
 ([ADR-0107](/docs/adr/a-partition-held-at-the-pending-ceiling-is-paused-at-its-source)).
 A producer aborted 360 transactions, each 900 kB in size, behind a partition the
 pipeline had stopped polling. With the call to `pause` removed, resident memory
@@ -204,8 +209,9 @@ I made the Kafka source wait before pausing at the consumer because the refetch
 is a cost of the Kafka client alone, so the fix belongs in the Kafka source, and
 the `Source` contract that every connector implements stays as it was. The
 source records when each partition's client pause falls due, and pauses it at
-the consumer only then. A resume that arrives first drops the record, with no
-call to librdkafka, and the partition keeps its prefetch.
+the consumer only then. A resume that arrives first makes no call to librdkafka,
+so the partition keeps its prefetch, and the source keeps the time the pause
+began until the pipeline thread polls the lane again.
 
 I chose 2 seconds because it outlasts the pauses the rig measured. An average
 pause lasted about 0.22 seconds, and the slowest write, four times 256 ms, took
@@ -281,11 +287,11 @@ The sink wrote about twice as many rows a second:
 
 At twice the sink's rate the source fell behind in every run, and the sink wrote
 338,000 to 353,000 rows a second at 500 ms and 301,000 to 351,000 at 50 ms,
-against the 340,000 it can take. With the producer at 80% of what the sink could
-take, the source fell behind in every run before the change and in none after
-it. A count just under 1.00 comes from rows fetched before the window opened.
-Pauses per window rose at twice the sink's rate, to 381–410 at 500 ms, because
-the source now keeps the sink busy.
+against the 340,000 it can take on average. With the producer at 80% of what the
+sink could take, the source fell behind in every run before the change and in
+none after it. A count just under 1.00 comes from rows fetched before the window
+opened. Pauses per window rose at twice the sink's rate, to 381–410 at 500 ms,
+because the source now keeps the sink busy.
 
 Spate's own test of a single pause, `a_short_pause_keeps_the_prefetch`, reads a
 first batch of 64 messages from a partition of 1,000, then pauses and resumes at
@@ -303,9 +309,10 @@ ceiling and the client pause, the client took in 1.8 MB before the change and
 the client holds at most what the producer writes in those seconds.
 
 The pause at the checkpoint ceiling now reaches the consumer up to
-`backpressure.min_pause` plus 2 seconds after the partition reaches the ceiling.
-This means `spate_checkpoint_ceiling_pauses_total` also counts ceiling pauses
-that never reach the consumer, because the runtime lifted them within 2 seconds.
+`backpressure.min_pause` plus 2 seconds after the partition reaches the ceiling,
+and later when a pass of the source's control loop runs long. This means
+`spate_checkpoint_ceiling_pauses_total` also counts ceiling pauses that never
+reach the consumer, because the runtime lifted them within 2 seconds.
 
 A lane that the runtime has resumed and the pipeline thread has not polled yet
 still takes in aborted records with no bound in time. The source has no pause

@@ -1,0 +1,5 @@
+error: expected a string literal
+ --> tests/compile_fail/clickhouse_crate_not_a_string_rejected.rs:4:22
+  |
+4 | #[clickhouse(crate = 5)]
+  |                      ^

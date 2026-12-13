@@ -1,0 +1,5 @@
+error: expected a value for this attribute: `crate = ...`
+ --> tests/compile_fail/clickhouse_crate_without_value_rejected.rs:4:14
+  |
+4 | #[clickhouse(crate)]
+  |              ^^^^^

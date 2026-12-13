@@ -3455,6 +3455,49 @@ fn a_schema_unavailable_payload_is_dropped_and_counted_under_skip() {
     );
 }
 
+/// Under `Fail` a payload the deserializer refuses counts as an error and
+/// never as a drop, since the batch fails and the payload replays.
+#[test]
+fn a_deserializer_error_under_fail_counts_an_error_and_no_drop() {
+    let rendered = crate::metrics::render_local(|| {
+        let (queues, _rxs) = shard_queues(1, 64);
+        let mut c = chain(SchemaUnavailableDeser, "noschematest", "main")
+            .with_deser_error_policy(ErrorPolicy::Fail)
+            .flat_map::<SubF, _>(split_body)
+            .sink(
+                SubEncoder,
+                ToZero,
+                ChunkConfig::default(),
+                queues,
+                Arc::new(InflightBudget::new()),
+            )
+            .build();
+
+        let bufs = payloads(&["a:x", "b:poison|noschema", "c:y"]);
+        let (mut batch, _ack_rx) = TestBatch::new(&bufs);
+        assert!(matches!(c.push_batch(&mut batch, 0), PushOutcome::Fatal(_)));
+    });
+    assert_eq!(
+        spate_test::metric_value(
+            &rendered,
+            names::DESER_RECORDS_TOTAL,
+            &[("outcome", "error")]
+        ),
+        Some(1.0),
+        "{rendered}"
+    );
+    assert_eq!(
+        spate_test::metric_value(
+            &rendered,
+            names::DESER_RECORDS_DROPPED_TOTAL,
+            &[("reason", "skip_policy")]
+        )
+        .unwrap_or(0.0),
+        0.0,
+        "{rendered}"
+    );
+}
+
 /// Under `Fail` a schema-unavailable payload stops the chain with the
 /// error's full text as the reason.
 #[test]

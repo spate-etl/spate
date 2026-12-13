@@ -855,6 +855,7 @@ pub(crate) fn test_config(threads: usize) -> PipelineConfig {
         feed: None,
         lookups: None,
         stores: None,
+        custom: None,
         unplaced_encoders: Vec::new(),
     }
 }

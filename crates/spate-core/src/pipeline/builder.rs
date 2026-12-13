@@ -47,9 +47,10 @@ use super::runtime::{
 use crate::admin::{HealthState, ReadinessInput};
 use crate::backpressure::InflightBudget;
 use crate::config::{
-    ComponentConfig, ConfigError, LOOKUPS, PipelineConfig, STORES, SectionPath, SinkSection,
-    section_entry,
+    CUSTOM, ComponentConfig, ConfigError, LOOKUPS, PipelineConfig, STORES, SectionPath,
+    SinkSection, section_entry,
 };
+use serde::de::DeserializeOwned;
 use crate::feed::{Feed, FeedOrigin};
 use crate::metrics::{
     ComponentLabels, Meter, MetricRole, MetricsError, MetricsHandle, SharedString, SinkShardMetrics,
@@ -505,8 +506,8 @@ struct SinkAssembly {
 
 type ChainFactoryFn = Box<dyn FnMut(ChainCtx) -> Box<dyn RunnableChain> + Send>;
 
-/// The claims key of a sink's `encoder:` block, beside `LOOKUPS` and
-/// `STORES`.
+/// The claims key of a sink's `encoder:` block, beside `LOOKUPS`, `STORES`
+/// and `CUSTOM`.
 const ENCODER: &str = "encoder";
 
 /// The entries of the config's map sections that code has claimed, keyed by
@@ -654,7 +655,8 @@ impl Pipeline {
     /// The loaded configuration. Connector sections (`config().source`,
     /// `.deserializer`, `.sink`) still belong to the caller's connector
     /// factories. Each section that names a store has it attached, readable
-    /// through [`ComponentConfig::store_of`].
+    /// through [`ComponentConfig::store_of`]. The `custom:` section is read
+    /// through [`claim_custom`](Self::claim_custom).
     #[must_use]
     pub fn config(&self) -> &PipelineConfig {
         &self.config
@@ -826,6 +828,60 @@ impl Pipeline {
             self.claims.mark(ENCODER, sink);
         }
         Ok(encoder)
+    }
+
+    /// The `custom:` entry `name`, decoded into the program's own type `T`
+    /// and claimed for the caller. The section holds settings for the
+    /// program's operators and other code that is not a connector, and the
+    /// framework reads none of it. Call this in `main`, before installing a
+    /// sink, and hand the value to the chain factory's closure. Several claims
+    /// of one entry are allowed. [`into_runtime`](Self::into_runtime) fails on
+    /// an entry nothing claimed.
+    ///
+    /// Errors name the key under `custom.<name>`. A misspelt key is refused
+    /// only when `T` sets `#[serde(deny_unknown_fields)]`. An error from
+    /// serde's own checks omits the value it rejected; a message that `T`'s
+    /// own `Deserialize` builds with `Error::custom` is shown as written.
+    ///
+    /// ```
+    /// use serde::Deserialize;
+    /// use spate_core::config::{MetricsExporter, PipelineConfig};
+    /// use spate_core::pipeline::Pipeline;
+    ///
+    /// #[derive(Deserialize)]
+    /// #[serde(deny_unknown_fields)]
+    /// struct Redact {
+    ///     fields: Vec<String>,
+    /// }
+    ///
+    /// let mut cfg = PipelineConfig::from_str(r#"
+    /// pipeline: { name: orders }
+    /// source: { memory: {} }
+    /// sink: { memory: {} }
+    /// custom:
+    ///   redact: { fields: [email, phone] }
+    ///   typo: { feilds: [email] }
+    /// "#)?;
+    /// cfg.admin.listen = None;
+    /// cfg.metrics.exporter = MetricsExporter::None;
+    /// let pipeline = Pipeline::from_config(cfg)?;
+    ///
+    /// let redact: Redact = pipeline.claim_custom("redact")?;
+    /// assert_eq!(redact.fields, ["email", "phone"]);
+    /// let err = pipeline.claim_custom::<Redact>("typo").err().expect("misspelt");
+    /// assert!(err.to_string().starts_with("custom.typo.feilds: unknown field `feilds`"));
+    /// assert!(pipeline.claim_custom::<Redact>("redcat").is_err());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`BuildError::Config`] when the config declares no `custom:` entry
+    /// `name`, or its body does not decode into `T`.
+    pub fn claim_custom<T: DeserializeOwned>(&self, name: &str) -> Result<T, BuildError> {
+        let value = self.config.custom_entry(name)?;
+        self.claims.mark(CUSTOM, name);
+        Ok(value)
     }
 
     /// Install the single sink under the reserved name `"default"` with
@@ -1109,6 +1165,9 @@ impl Pipeline {
     ///   no [`claim_encoder`](Self::claim_encoder) call claimed, naming the
     ///   first in install order. A sink the config declares and nothing
     ///   installed is named in a warning instead.
+    /// - [`BuildError::Config`] for a `custom:` entry no
+    ///   [`claim_custom`](Self::claim_custom) call claimed, naming the first
+    ///   in name order.
     pub fn into_runtime<S: Source + 'static>(
         mut self,
         source: S,
@@ -1136,6 +1195,17 @@ impl Pipeline {
                 .error(
                     "declared, but nothing used it; name it from a section with `store:`, \
                      claim it with Pipeline::claim_store, or remove the entry",
+                )
+                .into());
+        }
+        if let Some(name) = self
+            .claims
+            .first_unclaimed(CUSTOM, self.config.custom_names())
+        {
+            return Err(SectionPath::at(section_entry(CUSTOM, name))
+                .error(
+                    "declared, but nothing claimed it; read it with code that calls \
+                     Pipeline::claim_custom, or remove the entry",
                 )
                 .into());
         }
@@ -1629,6 +1699,67 @@ mod tests {
             );
         }
         into_runtime(&["asn", "geo"]).expect("every lookup claimed");
+    }
+
+    fn with_custom(entries: &[(&str, serde_yaml::Value)]) -> Pipeline {
+        let cfg = entries.iter().fold(test_config(1), |cfg, (name, value)| {
+            cfg.with_custom(name, value.clone())
+        });
+        Pipeline::from_config(cfg).expect("builder")
+    }
+
+    /// A claim decodes the declared entry, any number of times, and an
+    /// undeclared name is refused with the declared names.
+    #[test]
+    fn claim_custom_decodes_the_declared_entry() {
+        let pipeline = with_custom(&[("retries", serde_yaml::Value::from(3))]);
+        for _ in 0..2 {
+            assert_eq!(pipeline.claim_custom::<u32>("retries").expect("declared"), 3);
+        }
+        let err = pipeline.claim_custom::<u32>("retires").expect_err("undeclared");
+        assert!(matches!(err, BuildError::Config(_)), "{err:?}");
+        assert_eq!(
+            err.to_string(),
+            "invalid configuration: no custom entry named \"retires\" (configured: [\"retries\"])"
+        );
+    }
+
+    /// `into_runtime` refuses the first declared custom entry in name order
+    /// that nothing claimed, and starts once every one is claimed. A claim
+    /// whose decode fails claims nothing.
+    #[test]
+    fn into_runtime_refuses_an_unclaimed_custom_entry() {
+        fn into_runtime(claimed: &[&str]) -> Result<(), BuildError> {
+            let pipeline = with_custom(&[
+                ("retries", serde_yaml::Value::from(3)),
+                ("mode", serde_yaml::Value::from("strict")),
+            ]);
+            pipeline
+                .claim_custom::<u32>("mode")
+                .expect_err("a string is no number");
+            for name in claimed {
+                pipeline
+                    .claim_custom::<serde_yaml::Value>(name)
+                    .expect("declared");
+            }
+            let (source, _shared, _script) = FakeSource::new();
+            pipeline
+                .sink(null_sink(1))
+                .expect("sink")
+                .chains(|_| unreachable!("into_runtime builds no chain"))
+                .into_runtime(source)
+                .map(drop)
+        }
+        for (claimed, want) in [(&[][..], "mode"), (&["mode"][..], "retries")] {
+            let err = into_runtime(claimed).expect_err("an unclaimed entry");
+            assert!(matches!(err, BuildError::Config(_)), "{err:?}");
+            assert!(
+                err.to_string()
+                    .starts_with(&format!("custom.{want}: declared, but")),
+                "{claimed:?}: {err}"
+            );
+        }
+        into_runtime(&["mode", "retries"]).expect("every entry claimed");
     }
 
     /// A claim hands out a declared sink's encoder block, `None` for a sink

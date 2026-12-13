@@ -1,7 +1,7 @@
 //! A sink section: one backend key, and the framework keys beside it.
 
 use super::chunk::ChunkSection;
-use super::component::{component_error, split_backend};
+use super::component::{decode_at, split_backend};
 use super::{ComponentConfig, ConfigError, SectionPath, redact};
 use crate::ops::ChunkConfig;
 use crate::sink::{BatchSection, BreakerSection, InflightSection, QueueSection, RetrySection};
@@ -174,8 +174,7 @@ impl SinkSection {
             return Ok(None);
         };
         let at = SectionPath::at(address);
-        let section: ChunkSection = serde_path_to_error::deserialize(value.clone())
-            .map_err(|e| component_error(at.clone(), Some("chunk"), e))?;
+        let section: ChunkSection = decode_at(value, at.clone(), Some("chunk"))?;
         section.resolve(&at).map(Some)
     }
 
@@ -245,10 +244,7 @@ fn decode<T: DeserializeOwned>(
     key: &str,
 ) -> Result<Option<T>, ConfigError> {
     block
-        .map(|value| {
-            serde_path_to_error::deserialize(value.clone())
-                .map_err(|e| component_error(SectionPath::at(address), Some(key), e))
-        })
+        .map(|value| decode_at(value, SectionPath::at(address), Some(key)))
         .transpose()
 }
 

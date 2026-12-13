@@ -17,6 +17,9 @@
 //! The optional `stores` section maps a name to a store: a component section
 //! holding a system's connection settings. The `source`, `deserializer`,
 //! sink and `feed` sections name one with `store:` beside their kind key.
+//! The optional `custom` section maps a name to a body the framework never
+//! reads: settings for the program's own operators and other code that is not
+//! a connector, which that code decodes by name into a type of its own.
 //!
 //! ```yaml
 //! pipeline: { name: orders, threads: 4, io_threads: 2 }
@@ -47,6 +50,10 @@
 //!     table: orders_local
 //! admin: { listen: 0.0.0.0:9090 }           # /metrics, /healthz, /readyz
 //! metrics: { exporter: prometheus }
+//! custom:
+//!   redact:                                  # the program's own type
+//!     fields: [email, phone]
+//!     salt: ${REDACT_SALT:?redaction salt required}
 //! ```
 //!
 //! Environment interpolation runs on the raw text before parsing. See
@@ -109,9 +116,12 @@ pub use serde_yaml::Value as YamlValue;
 
 use crate::feed::memory;
 use bytesize::ByteSize;
+use component::decode_at;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::fmt;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
@@ -218,6 +228,13 @@ pub struct PipelineConfig {
     /// claimed fails. Add one in code with [`with_store`](Self::with_store).
     #[serde(default)]
     pub stores: Option<BTreeMap<String, ComponentConfig>>,
+    /// The program's own settings: a `name -> body` map the framework never
+    /// reads. Not public, so a body is read only through
+    /// [`Pipeline::claim_custom`](crate::pipeline::Pipeline::claim_custom),
+    /// which records the claim. Add one in code with
+    /// [`with_custom`](Self::with_custom).
+    #[serde(default)]
+    pub(crate) custom: Option<BTreeMap<String, CustomBody>>,
     /// The sink names [`with_encoder`](Self::with_encoder) was given that the
     /// config does not declare, which [`validate`](Self::validate) refuses.
     #[serde(skip)]
@@ -540,6 +557,21 @@ pub(crate) const LOOKUPS: &str = "lookups";
 /// The `stores:` section's key.
 pub(crate) const STORES: &str = "stores";
 
+/// The `custom:` section's key.
+pub(crate) const CUSTOM: &str = "custom";
+
+/// One `custom:` entry's body, which only the program's own code reads.
+#[derive(PartialEq, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct CustomBody(YamlValue);
+
+// Hand-written: the body can hold interpolated credentials.
+impl fmt::Debug for CustomBody {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        redact::yaml(&self.0).fmt(f)
+    }
+}
+
 /// Every section of `$cfg` that may name a store, through `$iter` and
 /// `$backend` (`iter`/`backend` for shared borrows, `iter_mut`/`backend_mut`
 /// for mutable ones). One list, so a section added later reaches the name
@@ -766,6 +798,37 @@ impl PipelineConfig {
         self
     }
 
+    /// The same config with the `custom:` entry `name` set to `value`, read
+    /// as the loader reads one. A second call with the same name replaces the
+    /// entry. Code decodes it with
+    /// [`Pipeline::claim_custom`](crate::pipeline::Pipeline::claim_custom).
+    ///
+    /// ```
+    /// use spate_core::config::{ComponentConfig, MetricsExporter, PipelineConfig, PipelineSection, YamlValue};
+    /// use spate_core::pipeline::Pipeline;
+    ///
+    /// let body = || YamlValue::Mapping(Default::default());
+    /// let mut cfg = PipelineConfig::new(
+    ///     PipelineSection::new("orders"),
+    ///     ComponentConfig::new("memory", body()),
+    ///     ComponentConfig::new("memory", body()),
+    /// )
+    /// .with_custom("retries", YamlValue::from(3));
+    /// cfg.admin.listen = None;
+    /// cfg.metrics.exporter = MetricsExporter::None;
+    /// let pipeline = Pipeline::from_config(cfg)?;
+    ///
+    /// assert_eq!(pipeline.claim_custom::<u32>("retries")?, 3);
+    /// # Ok::<(), spate_core::pipeline::BuildError>(())
+    /// ```
+    #[must_use]
+    pub fn with_custom(mut self, name: &str, value: YamlValue) -> PipelineConfig {
+        self.custom
+            .get_or_insert_default()
+            .insert(name.to_owned(), CustomBody(value));
+        self
+    }
+
     /// Attach to each section that names a store the declared store of that
     /// name, and clear the attachment of a section whose store is not
     /// declared, which [`validate`](Self::validate) refuses.
@@ -813,6 +876,7 @@ impl PipelineConfig {
             feed: None,
             lookups: None,
             stores: None,
+            custom: None,
             unplaced_encoders: Vec::new(),
         }
     }
@@ -904,7 +968,7 @@ impl PipelineConfig {
     /// - [`ConfigError::Validation`] for an empty `pipeline.name`, a pipeline,
     ///   checkpoint or backpressure value out of its range, both or neither
     ///   of `sink:` and `sinks:`, an empty `sinks:` map, an empty or reserved
-    ///   sink name, an empty lookup or store name, a `feed.settling_window`
+    ///   sink name, an empty lookup, store or `custom:` entry name, a `feed.settling_window`
     ///   out of its range, a `feed.location` or `feed.settling_window` on a
     ///   `memory` feed, and an encoder set with
     ///   [`with_encoder`](Self::with_encoder) for a sink the config does not
@@ -1009,6 +1073,9 @@ impl PipelineConfig {
         }
         if self.store_names().any(str::is_empty) {
             return fail("stores: a store name must not be empty".into());
+        }
+        if self.custom_names().any(str::is_empty) {
+            return fail("custom: an entry name must not be empty".into());
         }
         if let Some(name) = self.unplaced_encoders.first() {
             return fail(format!(
@@ -1189,6 +1256,19 @@ impl PipelineConfig {
         entry_names(self.stores.as_ref())
     }
 
+    /// The `custom:` entry `name` decoded as `T`, with errors under
+    /// `custom.<name>`.
+    pub(crate) fn custom_entry<T: DeserializeOwned>(&self, name: &str) -> Result<T, ConfigError> {
+        let body = named_entry(self.custom.as_ref(), "custom entry", name)
+            .map_err(ConfigError::Validation)?;
+        decode_at(&body.0, SectionPath::at(section_entry(CUSTOM, name)), None)
+    }
+
+    /// The declared `custom:` entry names, sorted.
+    pub(crate) fn custom_names(&self) -> impl Iterator<Item = &str> {
+        entry_names(self.custom.as_ref())
+    }
+
     /// The configured sink names, sorted. A single-sink config reports
     /// `["default"]`.
     #[must_use]
@@ -1200,13 +1280,13 @@ impl PipelineConfig {
     }
 }
 
-/// The entry `name` of a `lookups:` or `stores:` map, or the refusal that
-/// names it and lists the declared names.
-fn named_entry<'a>(
-    entries: Option<&'a BTreeMap<String, ComponentConfig>>,
+/// The entry `name` of a name-keyed section (`lookups:`, `stores:`,
+/// `custom:`), or the refusal that names it and lists the declared names.
+fn named_entry<'a, V>(
+    entries: Option<&'a BTreeMap<String, V>>,
     what: &str,
     name: &str,
-) -> Result<&'a ComponentConfig, String> {
+) -> Result<&'a V, String> {
     entries
         .and_then(|entries| entries.get(name))
         .ok_or_else(|| {
@@ -1215,8 +1295,8 @@ fn named_entry<'a>(
         })
 }
 
-/// The names of a `lookups:` or `stores:` map, sorted.
-fn entry_names(entries: Option<&BTreeMap<String, ComponentConfig>>) -> impl Iterator<Item = &str> {
+/// The names of a name-keyed section, sorted.
+fn entry_names<V>(entries: Option<&BTreeMap<String, V>>) -> impl Iterator<Item = &str> {
     entries
         .into_iter()
         .flat_map(BTreeMap::keys)
@@ -2548,6 +2628,101 @@ sinks:
         assert_eq!(
             err.to_string(),
             "invalid configuration: stores: a store name must not be empty"
+        );
+    }
+
+    /// A `custom:` entry as the program's own code would type it.
+    #[derive(Debug, PartialEq, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Routing {
+        default_sink: String,
+        tenants: BTreeMap<String, String>,
+    }
+
+    fn with_routing(body: &str) -> PipelineConfig {
+        PipelineConfig::from_str(&format!("{MINIMAL}custom: {{ routing: {body} }}\n"))
+            .expect("a config with a custom section")
+    }
+
+    /// A `custom:` entry loads, and decodes into the program's own type.
+    #[test]
+    fn a_custom_entry_loads_and_decodes() {
+        let cfg = with_routing("{ default_sink: eu, tenants: { acme: us } }");
+        let routing: Routing = cfg.custom_entry("routing").expect("decodes");
+        assert_eq!(
+            routing,
+            Routing {
+                default_sink: "eu".into(),
+                tenants: [("acme".into(), "us".into())].into(),
+            }
+        );
+    }
+
+    /// A key the program's type refuses is named under the entry's path.
+    #[test]
+    fn a_misspelt_custom_key_is_named_under_its_entry() {
+        let cfg = with_routing("{ default_sink: eu, tennants: {} }");
+        let err = cfg.custom_entry::<Routing>("routing").expect_err("misspelt");
+        assert_eq!(
+            err.to_string(),
+            "custom.routing.tennants: unknown field `tennants`, expected `default_sink` or `tenants`"
+        );
+    }
+
+    /// A value a custom entry fails to decode is left out of the error.
+    #[test]
+    fn a_custom_decode_error_omits_the_value() {
+        let cfg = PipelineConfig::from_str(&format!("{MINIMAL}custom: {{ retries: hunter2 }}\n"))
+            .unwrap();
+        let err = cfg.custom_entry::<u32>("retries").expect_err("a string");
+        assert_eq!(
+            err.to_string(),
+            "custom.retries: invalid type: string, expected u32"
+        );
+    }
+
+    /// `Debug` on a config shows a custom entry's keys and none of its values.
+    #[test]
+    fn custom_debug_shows_keys_and_hides_values() {
+        let cfg = PipelineConfig::from_str(&format!(
+            "{MINIMAL}custom: {{ redact: {{ salt: hunter2 }} }}\n"
+        ))
+        .unwrap();
+        let printed = format!("{cfg:?}");
+        assert!(!printed.contains("hunter2"), "{printed}");
+        assert!(printed.contains("\"salt\""), "{printed}");
+    }
+
+    /// An empty custom entry name is refused at load.
+    #[test]
+    fn an_empty_custom_name_is_refused() {
+        let err = PipelineConfig::from_str(&format!("{MINIMAL}custom: {{ \"\": 1 }}\n"))
+            .expect_err("an empty name");
+        assert_eq!(
+            err.to_string(),
+            "invalid configuration: custom: an entry name must not be empty"
+        );
+    }
+
+    /// A custom entry set in code reads the same as the file that declares
+    /// it, and a second call under one name replaces it.
+    #[test]
+    fn with_custom_matches_the_yaml_form() {
+        let body = || YamlValue::Mapping(Default::default());
+        let built = PipelineConfig::new(
+            PipelineSection::new("demo"),
+            ComponentConfig::new("memory", body()),
+            ComponentConfig::new("memory", body()),
+        )
+        .with_custom("retries", YamlValue::from(1))
+        .with_custom("retries", YamlValue::from(3));
+        let loaded = PipelineConfig::from_str(&format!("{MINIMAL}custom: {{ retries: 3 }}\n"))
+            .unwrap();
+        assert_eq!(built, loaded);
+        assert_eq!(built.custom_entry::<u32>("retries").unwrap(), 3);
+        assert_eq!(
+            built.custom_entry::<bool>("retries").unwrap_err().to_string(),
+            loaded.custom_entry::<bool>("retries").unwrap_err().to_string(),
         );
     }
 

@@ -330,6 +330,21 @@ pub struct ChainBuilder<DF: RecFamily, CurF: RecFamily, D, P> {
 /// receives a `Meter` under the same labels through
 /// [`attach_metrics`](Deserializer::attach_metrics).
 ///
+/// # Examples
+///
+/// Inside a chain factory, label the chain with the pipeline's name:
+///
+/// ```
+/// # use spate_core::deser::BytesPassthrough;
+/// # use spate_core::ops::chain;
+/// # use spate_core::pipeline::ChainCtx;
+/// # fn wire(ctx: ChainCtx) {
+/// let orders = chain(BytesPassthrough, &ctx.pipeline, "orders")
+///     .filter(|payload: &Vec<u8>| !payload.is_empty());
+/// # let _ = orders;
+/// # }
+/// ```
+///
 /// [`ChainCtx::pipeline`]: crate::pipeline::ChainCtx::pipeline
 pub fn chain<F: RecFamily, D: Deserializer<F>>(
     mut deser: D,
@@ -364,6 +379,22 @@ pub fn chain<F: RecFamily, D: Deserializer<F>>(
 
 /// Start a chain from a deserializer producing owned records `T`, labeled as
 /// [`chain`] labels it.
+///
+/// # Examples
+///
+/// The turbofish names the record type, which a closure later in the chain
+/// takes by value:
+///
+/// ```
+/// # use spate_core::deser::BytesPassthrough;
+/// # use spate_core::ops::chain_owned;
+/// # use spate_core::pipeline::ChainCtx;
+/// # fn wire(ctx: ChainCtx) {
+/// let words = chain_owned::<Vec<u8>, _>(BytesPassthrough, &ctx.pipeline, "words")
+///     .map(|word: Vec<u8>| word.to_ascii_uppercase());
+/// # let _ = words;
+/// # }
+/// ```
 pub fn chain_owned<T, D>(
     deser: D,
     pipeline: impl Into<String>,

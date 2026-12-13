@@ -38,7 +38,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 use std::time::Duration;
 
-// ANCHOR: yaml
+/// The framework sections. The scripted source and capturing sink are built
+/// in code, so their bodies are empty.
 const CONFIG: &str = r#"
 pipeline: { name: custom-settings, threads: 1 }
 checkpoint: { interval: 200ms }
@@ -47,12 +48,18 @@ metrics: { exporter: none }
 source: { scripted: {} }
 deserializer: { split: {} }
 sink: { capture: {} }
+"#;
+
+/// The `custom:` section, kept out of `format!` so the page renders the text
+/// a pipeline file holds.
+const CUSTOM: &str = r#"
+# ANCHOR: custom
 custom:
   mask:
     words: [beta]
     salt: "${MASK_SALT:-demo-salt}"
+# ANCHOR_END: custom
 "#;
-// ANCHOR_END: yaml
 
 // ANCHOR: settings
 /// The `custom.mask` entry. `deny_unknown_fields` refuses a misspelt key, and
@@ -85,11 +92,10 @@ impl MaskSettings {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     spate::telemetry::init(LogFormat::Pretty, "info");
 
+    let pipeline = Pipeline::from_config(PipelineConfig::from_str(&format!("{CONFIG}{CUSTOM}"))?)?;
     // ANCHOR: claim
-    let pipeline = Pipeline::from_config(PipelineConfig::from_str(CONFIG)?)?;
-    // Decoded once in `main`, before any sink is installed, so a bad entry
-    // stops the program before anything starts. Every pipeline thread shares
-    // the one value.
+    // Decoded once in `main`, before any sink is installed, and shared by
+    // every pipeline thread.
     let mask: Arc<MaskSettings> = Arc::new(pipeline.claim_custom("mask")?);
     // ANCHOR_END: claim
     println!("mask settings: {mask:?}");

@@ -2662,7 +2662,9 @@ sinks:
     #[test]
     fn a_misspelt_custom_key_is_named_under_its_entry() {
         let cfg = with_routing("{ default_sink: eu, tennants: {} }");
-        let err = cfg.custom_entry::<Routing>("routing").expect_err("misspelt");
+        let err = cfg
+            .custom_entry::<Routing>("routing")
+            .expect_err("misspelt");
         assert_eq!(
             err.to_string(),
             "custom.routing.tennants: unknown field `tennants`, expected `default_sink` or `tenants`"
@@ -2716,13 +2718,19 @@ sinks:
         )
         .with_custom("retries", YamlValue::from(1))
         .with_custom("retries", YamlValue::from(3));
-        let loaded = PipelineConfig::from_str(&format!("{MINIMAL}custom: {{ retries: 3 }}\n"))
-            .unwrap();
+        let loaded =
+            PipelineConfig::from_str(&format!("{MINIMAL}custom: {{ retries: 3 }}\n")).unwrap();
         assert_eq!(built, loaded);
         assert_eq!(built.custom_entry::<u32>("retries").unwrap(), 3);
         assert_eq!(
-            built.custom_entry::<bool>("retries").unwrap_err().to_string(),
-            loaded.custom_entry::<bool>("retries").unwrap_err().to_string(),
+            built
+                .custom_entry::<bool>("retries")
+                .unwrap_err()
+                .to_string(),
+            loaded
+                .custom_entry::<bool>("retries")
+                .unwrap_err()
+                .to_string(),
         );
     }
 

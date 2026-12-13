@@ -50,7 +50,6 @@ use crate::config::{
     CUSTOM, ComponentConfig, ConfigError, LOOKUPS, PipelineConfig, STORES, SectionPath,
     SinkSection, section_entry,
 };
-use serde::de::DeserializeOwned;
 use crate::feed::{Feed, FeedOrigin};
 use crate::metrics::{
     ComponentLabels, Meter, MetricRole, MetricsError, MetricsHandle, SharedString, SinkShardMetrics,
@@ -64,6 +63,7 @@ use crate::sink::{
 };
 use crate::source::Source;
 use crate::telemetry::{self, LogFormat};
+use serde::de::DeserializeOwned;
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -1714,9 +1714,14 @@ mod tests {
     fn claim_custom_decodes_the_declared_entry() {
         let pipeline = with_custom(&[("retries", serde_yaml::Value::from(3))]);
         for _ in 0..2 {
-            assert_eq!(pipeline.claim_custom::<u32>("retries").expect("declared"), 3);
+            assert_eq!(
+                pipeline.claim_custom::<u32>("retries").expect("declared"),
+                3
+            );
         }
-        let err = pipeline.claim_custom::<u32>("retires").expect_err("undeclared");
+        let err = pipeline
+            .claim_custom::<u32>("retires")
+            .expect_err("undeclared");
         assert!(matches!(err, BuildError::Config(_)), "{err:?}");
         assert_eq!(
             err.to_string(),

@@ -86,9 +86,8 @@ use std::time::{Duration, Instant};
 use rdkafka::consumer::{BaseConsumer, Consumer, ConsumerContext};
 use rdkafka::mocking::MockCluster;
 use rdkafka::producer::{BaseProducer, BaseRecord, Producer};
-use rdkafka::{
-    ClientConfig, ClientContext, Offset, Statistics, TopicPartitionList,
-};
+use rdkafka::{ClientConfig, ClientContext, Offset};
+use rdkafka::{Statistics, TopicPartitionList};
 
 const TOPIC: &str = "events";
 const MESSAGES: usize = 1000;

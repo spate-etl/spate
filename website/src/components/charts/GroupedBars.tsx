@@ -37,6 +37,8 @@ type Props = {
   /** What the value axis measures, and its unit. */
   measure: string;
   unit: string;
+  /** Which way the value axis improves. Defaults to `higher`. */
+  better?: 'higher' | 'lower';
   decimals?: number;
   /** States every value in words, so the chart is not the only place a reader finds them. */
   caption: React.ReactNode;
@@ -123,12 +125,12 @@ function Swatch({id, series, hatched}: {id: string; series: number; hatched?: bo
  * Grouped bars from zero, one colour per series, each bar labelled with its value. A value flagged
  * in `single` is drawn hatched and outlined, and the legend keys it.
  */
-export default function GroupedBars({name, groups, series, values, single, measure, unit, decimals = 2, caption}: Props): React.JSX.Element {
+export default function GroupedBars({name, groups, series, values, single, measure, unit, better = 'higher', decimals = 2, caption}: Props): React.JSX.Element {
   const id = useId();
   const captionId = `${id}-caption`;
   if (series.length > SERIES.length) throw new Error(`GroupedBars draws at most ${SERIES.length} series`);
   const data: ChartData = {groups, series, values, decimals};
-  const axisLabel = `${measure}, ${unit} · higher is better`;
+  const axisLabel = `${measure}, ${unit} · ${better} is better`;
   const {layout: wide, vertical} = landscape(data, WIDE, axisLabel);
   const narrow = rows(data, NARROW, axisLabel);
   const anySingle = single?.some((row) => row.some(Boolean)) ?? false;

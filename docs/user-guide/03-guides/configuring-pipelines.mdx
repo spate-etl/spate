@@ -219,8 +219,10 @@ hand-off):
 [`custom_settings.rs`](repo:crates/spate/examples/custom_settings.rs) runs the
 whole pipeline. Run it with `cargo run -p spate --example custom_settings`.
 
-- **Errors** name the key under `custom.<name>`. A misspelled key is refused
-  only when your type sets `#[serde(deny_unknown_fields)]`.
+- **Errors** from a body that does not decode name the key under
+  `custom.<name>`. Claiming a name the file does not declare fails with the
+  declared names. A misspelled key is refused only when your type sets
+  `#[serde(deny_unknown_fields)]`.
 - **Credentials** go in a `Secret` field. A config's `Debug` output shows a
   `custom:` entry's keys and hides its values, and `Secret` keeps the value
   hidden inside your own type too.

@@ -373,8 +373,8 @@ fn with_rejection(reason: &str, (age, text): &(Duration, String)) -> String {
 }
 
 /// A failed produce or delivery report as a [`SinkError`], classed by
-/// [`classify_producer_error`], with the remedy for an unknown topic or an
-/// oversized message added to `reason`.
+/// [`classify_producer_error`], with the remedy for an unknown or refused
+/// topic or an oversized message added to `reason`.
 fn producer_error(code: Option<RDKafkaErrorCode>, reason: &str) -> SinkError {
     use RDKafkaErrorCode as C;
     let class = classify_producer_error(code);
@@ -382,6 +382,10 @@ fn producer_error(code: Option<RDKafkaErrorCode>, reason: &str) -> SinkError {
         Some(C::UnknownTopicOrPartition) => format!(
             "{reason} — the topic does not exist (create it, or check the \
              sink's `topic` field)"
+        ),
+        Some(C::InvalidTopic) => format!(
+            "{reason} — the broker refuses this topic name or writes to it \
+             (check the sink's `topic` field)"
         ),
         Some(C::MessageSizeTooLarge) => format!(
             "{reason} — a message passed the sink's `max_message_bytes` \
@@ -426,6 +430,7 @@ mod tests {
             C::InvalidRequiredAcks,
             C::MessageSizeTooLarge,
             C::PolicyViolation,
+            C::InvalidTopic,
             C::Fatal,
             C::OutOfOrderSequenceNumber,
             C::InvalidProducerEpoch,
@@ -470,6 +475,13 @@ mod tests {
     fn classify_actionable_messages() {
         let err = producer_error(Some(RDKafkaErrorCode::UnknownTopicOrPartition), "ctx");
         assert!(err.reason().contains("topic"), "actionable: {err}");
+
+        let err = producer_error(Some(RDKafkaErrorCode::InvalidTopic), "ctx");
+        assert!(
+            err.reason().contains("refuses this topic name")
+                && err.reason().contains("`topic` field"),
+            "actionable: {err}"
+        );
 
         let err = producer_error(Some(RDKafkaErrorCode::MessageSizeTooLarge), "ctx");
         assert!(

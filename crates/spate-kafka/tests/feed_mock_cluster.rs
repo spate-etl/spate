@@ -975,36 +975,6 @@ fn connect_error(yaml: &str) -> ConnectError {
     }
 }
 
-/// Pins that a startup read that fails in the client keeps its own error
-/// and names the read, and is not taken for a missing topic. A topic name
-/// with a NUL byte cannot reach librdkafka.
-#[test]
-fn a_failed_startup_read_is_not_a_missing_topic() {
-    let cluster = cluster(1);
-    let yaml = feed_yaml(
-        &cluster.bootstrap_servers(),
-        &spate_test::unique_name("nul"),
-        "",
-        "",
-    )
-    .replace("topic: units\n", "topic: \"units\\0\"\n");
-    let message = match connect_error(&yaml) {
-        e if matches!(
-            e.kind(),
-            ConnectErrorKind::Refused | ConnectErrorKind::Unavailable
-        ) =>
-        {
-            spate_core::error::chain(&e)
-        }
-        other => panic!("expected a failed read, got {other:?}"),
-    };
-    assert!(
-        message.contains("reading the metadata of the work topic") && message.contains("nul"),
-        "{message}"
-    );
-    assert!(!message.contains("does not exist"), "{message}");
-}
-
 /// Pins that an `rdkafka:` value librdkafka does not accept refuses
 /// connecting, before any read of the topics.
 #[test]
@@ -1053,33 +1023,6 @@ fn an_unauthorized_topic_is_refused() {
                 message.contains(&format!(
                     "reading the metadata of the retry topic `{RETRY}`"
                 )),
-                "{message}"
-            )
-        }
-        other => panic!("expected a refusal, got {other:?}"),
-    }
-}
-
-/// Pins that a work topic name longer than librdkafka's 512-byte limit is
-/// an invalid topic name, and connecting refuses it, naming the read.
-#[test]
-fn an_overlong_topic_name_is_refused() {
-    let cluster = cluster(1);
-    let long = "u".repeat(513);
-    let yaml = feed_yaml(
-        &cluster.bootstrap_servers(),
-        &spate_test::unique_name("overlong"),
-        "",
-        "",
-    )
-    .replace("topic: units\n", &format!("topic: {long}\n"));
-    assert!(yaml.contains(&long));
-    match connect_error(&yaml) {
-        e if e.kind() == ConnectErrorKind::Refused => {
-            let message = e.reason().to_owned();
-            assert!(
-                message.contains("reading the metadata of the work topic")
-                    && message.contains("longer than 512 bytes"),
                 "{message}"
             )
         }

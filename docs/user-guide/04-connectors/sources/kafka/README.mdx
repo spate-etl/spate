@@ -56,7 +56,7 @@ source:
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `topic` | string | `required` | The topic to consume. **One topic per pipeline**: the framework's `PartitionId` is the Kafka partition number, unique only within a topic. A name with a leading `^` is a subscription pattern, and is refused. |
+| `topic` | string | `required` | The topic to consume. **One topic per pipeline**: the framework's `PartitionId` is the Kafka partition number, unique only within a topic. A name with a leading `^` is a subscription pattern, and is refused. So is a name Apache Kafka and Redpanda refuse: one of more than 249 characters, the names `.` and `..`, and one holding a character other than an ASCII letter, a digit, `.`, `_` or `-`. |
 | `group_id` | string | `required` | Consumer group id. |
 | `consumers` | int | `1` | Consumers this process runs, at least 1. Each is a separate member of `group_id` that owns its own share of the partitions. Raise it when one client's fetch path bounds the source; see [More consumers in one process](./performance-tuning.mdx#more-consumers-in-one-process). Static membership (`group.instance.id`) requires `1`. |
 | `commit_interval` | duration | `5s` | How often stored offsets are auto-committed (maps to librdkafka `auto.commit.interval.ms`). A value under `1ms` or above `24h` is refused. |

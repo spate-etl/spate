@@ -3,7 +3,9 @@
 //! every client.
 
 use crate::KafkaStoreConfig;
-use crate::client::{Base, COMPONENT_TYPE, Keys, Passthrough, Role, check_message_timeout};
+use crate::client::{
+    Base, COMPONENT_TYPE, Keys, Passthrough, Role, check_message_timeout, check_topic_name,
+};
 use serde::Deserialize;
 use spate_core::config::{ConfigError, FeedSection, SectionPath, redact};
 use spate_core::error::ConnectError;
@@ -391,7 +393,8 @@ impl KafkaFeedConfig {
     /// # Errors
     ///
     /// [`ConfigError::Component`], starting at `feed.kafka`, for an empty
-    /// group or topic name, a `retry_topic` equal to `topic`, a
+    /// group or topic name, a topic name Apache Kafka and Redpanda refuse, a
+    /// `retry_topic` equal to `topic`, a
     /// `dead_letter_topic` equal to either, an `attempt_topic` equal to any of
     /// the three, a `delivery_timeout` librdkafka refuses as
     /// `message.timeout.ms`, a `statistics_interval` it refuses, an `rdkafka`
@@ -410,6 +413,16 @@ impl KafkaFeedConfig {
         ] {
             if value.trim().is_empty() {
                 return Err(at.invalid(key, "must not be empty"));
+            }
+        }
+        for (key, value) in [
+            ("topic", &self.topic),
+            ("retry_topic", &self.retry_topic),
+            ("dead_letter_topic", &self.dead_letter_topic),
+            ("attempt_topic", &self.attempt_topic),
+        ] {
+            if let Err(why) = check_topic_name(value) {
+                return Err(at.invalid(key, why));
             }
         }
         // A message read from the work topic counts under its own
@@ -878,6 +891,26 @@ mod tests {
              `topic`, `retry_topic`, `dead_letter_topic`, `attempt_topic`, `delivery_timeout`, \
              `statistics_interval`, `rdkafka`"
         );
+    }
+
+    /// Each of the four topics is refused at its own key when the brokers
+    /// would refuse its name.
+    #[test]
+    fn a_topic_name_brokers_refuse_is_refused_at_its_key() {
+        for (line, key) in [
+            ("  topic: units\n", "topic"),
+            ("  retry_topic: units-retry\n", "retry_topic"),
+            ("  dead_letter_topic: units-dead\n", "dead_letter_topic"),
+            ("  attempt_topic: units-attempts\n", "attempt_topic"),
+        ] {
+            let yaml = MINIMAL.replace(line, &format!("  {key}: orders/enriched\n"));
+            assert_ne!(yaml, MINIMAL);
+            let err = parse(&yaml).unwrap_err().to_string();
+            assert!(
+                err.starts_with(&format!("feed.kafka.{key}: holds '/'")),
+                "{err}"
+            );
+        }
     }
 
     /// Pins the refusals: another backend's tag, reported at the section, a

@@ -192,8 +192,9 @@ impl KafkaCompression {
 #[non_exhaustive]
 pub struct KafkaSinkConfig {
     /// The topic to produce to. [`validate`](Self::validate) refuses a name
-    /// over the client's limit of 512 bytes, and brokers set a lower limit of
-    /// their own. One topic per sink instance: multi-topic fan-out is the
+    /// Apache Kafka and Redpanda refuse: over 249 characters, `.` or `..`, or
+    /// holding anything but ASCII letters, digits, `.`, `_` and `-`. One topic
+    /// per sink instance: multi-topic fan-out is the
     /// chain's `split` terminal with one sink per topic.
     pub topic: String,
     /// Framework shards (worker parallelism). All shards share the single
@@ -926,19 +927,24 @@ mod tests {
         assert_eq!(short.rejection_window(), Duration::from_secs(46));
     }
 
-    /// A name past librdkafka's limit is refused at build, where the probe
-    /// would panic on it for ever, and the limit itself passes. Regression for
-    /// #1225.
+    /// A name the brokers refuse is refused at build, and the length limit
+    /// itself passes. A name past librdkafka's 512 bytes, on which the probe
+    /// would panic for ever, is one of them. Regression for #1225.
     #[test]
-    fn a_topic_name_past_the_client_limit_is_refused() {
-        let with_topic = |len: usize| {
-            let topic = "u".repeat(len);
-            parse(&format!("  topic: {topic}\n"))
-        };
-        with_topic(512).expect("the limit passes");
-        let err = with_topic(513).expect_err("one byte past the limit");
-        assert!(err.to_string().starts_with("sink.kafka.topic: "), "{err}");
-        assert!(err.to_string().contains("512 bytes"), "{err}");
+    fn a_topic_name_brokers_refuse_is_refused() {
+        let with_topic = |topic: &str| parse(&format!("  topic: {topic}\n"));
+        with_topic(&"u".repeat(249)).expect("the limit passes");
+        for (topic, reason) in [
+            ("u".repeat(250), "is longer than 249 characters"),
+            ("u".repeat(513), "is longer than 249 characters"),
+            ("orders/enriched".to_string(), "holds '/'"),
+        ] {
+            let err = with_topic(&topic).expect_err(&topic).to_string();
+            assert!(
+                err.starts_with(&format!("sink.kafka.topic: {reason}")),
+                "{err}"
+            );
+        }
     }
 
     #[test]

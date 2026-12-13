@@ -120,18 +120,37 @@ const ALIASES: [(&str, &str); 8] = [
     ("max.partition.fetch.bytes", "fetch.message.max.bytes"),
 ];
 
-/// The longest topic name librdkafka takes. It refuses a longer one with a NULL
-/// handle, which rdkafka's `fetch_metadata` unwraps, panicking the thread.
-const MAX_TOPIC_NAME_BYTES: usize = 512;
+/// The longest topic name Apache Kafka and Redpanda accept. It also keeps a
+/// name inside librdkafka's 512-byte limit, past which rdkafka's
+/// `fetch_metadata` unwraps a NULL handle and panics the thread.
+const MAX_TOPIC_NAME_LEN: usize = 249;
 
-/// Checks `topic` against librdkafka's length limit.
+/// Checks `topic` against the naming rule Apache Kafka and Redpanda share: not
+/// empty, not `.` or `..`, and at most [`MAX_TOPIC_NAME_LEN`] characters, each
+/// an ASCII letter or digit, `.`, `_` or `-`.
 ///
 /// # Errors
 ///
 /// The reason, without the key, for the caller to anchor at its topic key.
 pub(crate) fn check_topic_name(topic: &str) -> Result<(), String> {
-    if topic.len() > MAX_TOPIC_NAME_BYTES {
-        return Err(format!("is longer than {MAX_TOPIC_NAME_BYTES} bytes"));
+    if topic.is_empty() {
+        return Err("must not be empty".to_string());
+    }
+    if topic == "." || topic == ".." {
+        return Err("must not be `.` or `..`".to_string());
+    }
+    if let Some(c) = topic
+        .chars()
+        .find(|c| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')))
+    {
+        return Err(format!(
+            "holds {c:?}; a topic name takes only ASCII letters, digits, `.`, `_` and `-`"
+        ));
+    }
+    if topic.len() > MAX_TOPIC_NAME_LEN {
+        return Err(format!(
+            "is longer than {MAX_TOPIC_NAME_LEN} characters, the brokers' limit"
+        ));
     }
     Ok(())
 }
@@ -1197,6 +1216,28 @@ mod tests {
     use rdkafka::producer::BaseProducer;
     use spate_core::config::ConfigError;
     use std::sync::mpsc;
+
+    /// Pins the brokers' naming rule at each of its edges: the length limit,
+    /// every character class, and the two names refused whole.
+    #[test]
+    fn check_topic_name_follows_the_broker_rule() {
+        for name in ["a".repeat(249), "a.b_c-D9".to_string(), "...".to_string()] {
+            assert_eq!(check_topic_name(&name), Ok(()), "{name}");
+        }
+        for (name, reason) in [
+            (String::new(), "must not be empty"),
+            ("a".repeat(250), "is longer than 249 characters"),
+            ("orders/enriched".to_string(), "holds '/'"),
+            (".".to_string(), "must not be `.` or `..`"),
+            ("..".to_string(), "must not be `.` or `..`"),
+            ("ü".to_string(), "holds 'ü'"),
+            ("a b".to_string(), "holds ' '"),
+            ("a\0".to_string(), "holds '\\0'"),
+        ] {
+            let why = check_topic_name(&name).expect_err(&name);
+            assert!(why.starts_with(reason), "{name:?}: {why}");
+        }
+    }
 
     /// An assignment passes when each element is a distinct partition,
     /// numbered from zero, of one of the topics, the same partition number on

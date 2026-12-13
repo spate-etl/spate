@@ -144,7 +144,8 @@ pub(crate) fn ends_idempotent_producer(code: RDKafkaErrorCode) -> bool {
 /// The class of a failed produce or delivery report.
 ///
 /// Fatal covers what retrying cannot heal: authorization and configuration
-/// errors, an unknown topic, a message the broker's limits reject, and the
+/// errors, an unknown topic, a topic the broker refuses, a message the
+/// broker's limits reject, and the
 /// idempotent producer's fenced/fatal states (retrying those would spin
 /// until the stalled-watermark deadline instead of surfacing the cause).
 /// Everything else (transport failures, timeouts, purges, and unknown codes)
@@ -159,6 +160,7 @@ pub(crate) fn classify_producer_error(code: Option<RDKafkaErrorCode>) -> ErrorCl
             | C::Authentication
             | C::SaslAuthenticationFailed
             | C::InvalidRequiredAcks
+            | C::InvalidTopic
             | C::MessageSizeTooLarge
             | C::PolicyViolation,
         ) => ErrorClass::Fatal,

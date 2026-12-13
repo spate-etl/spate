@@ -82,12 +82,15 @@ source:
 Each value after `group_id` is the default.
 
 Loading refuses a `topic` that starts with `^`, since librdkafka reads it as a
-subscription pattern. It also refuses `consumers: 0`, a `commit_interval`
-outside 1ms to 24h, and a non-zero `statistics_interval` outside the same
-range. A static member id (`group.instance.id`) needs `consumers: 1`. A
-passthrough that sets both `auto.offset.reset` and `topic.auto.offset.reset` is
-refused too. The `rdkafka:` map refuses each property the source owns, with the
-reason, and any cooperative assignment strategy.
+subscription pattern. It refuses a `topic` Apache Kafka and Redpanda refuse: a
+name of more than 249 characters, the names `.` and `..`, and a name holding a
+character other than an ASCII letter, a digit, `.`, `_` or `-`. It also refuses
+`consumers: 0`, a `commit_interval` outside 1ms to 24h, and a non-zero
+`statistics_interval` outside the same range. A static member id
+(`group.instance.id`) needs `consumers: 1`. A passthrough that sets both
+`auto.offset.reset` and `topic.auto.offset.reset` is refused too. The `rdkafka:`
+map refuses each property the source owns, with the reason, and any cooperative
+assignment strategy.
 
 The
 [Kafka source page](https://spate.kainth.dev/docs/user-guide/connectors/sources/kafka#configuration)
@@ -165,13 +168,13 @@ sink:
 Each value after `topic` except `compression` is the default. The framework's
 sink keys, such as `batch` and `queue`, sit beside `kafka:` in the sink section.
 
-Loading refuses a `topic` over 512 bytes, `shards: 0`, a `delivery_timeout`
-under 1ms or above about 24.8 days, a `max_message_bytes` outside 1000 to
-1,000,000,000 bytes, and a `compression` set beside a passthrough
-`compression.codec`. Every shard writes through the one producer, so raising
-`shards` adds writers that contend on that client. Batch size is the throughput
-lever. The `rdkafka:` map refuses each property the sink owns, with the reason,
-and the properties the framework owns for every client.
+Loading refuses a `topic` Apache Kafka and Redpanda refuse, `shards: 0`, a
+`delivery_timeout` under 1ms or above about 24.8 days, a `max_message_bytes`
+outside 1000 to 1,000,000,000 bytes, and a `compression` set beside a
+passthrough `compression.codec`. Every shard writes through the one producer, so
+raising `shards` adds writers that contend on that client. Batch size is the
+throughput lever. The `rdkafka:` map refuses each property the sink owns, with
+the reason, and the properties the framework owns for every client.
 
 The
 [Kafka sink page](https://spate.kainth.dev/docs/user-guide/connectors/sinks/kafka#configuration)
@@ -187,9 +190,9 @@ lists the framework's keys.
 - A retryable failure, such as a timed-out report or a broker transport error,
   makes the framework retry the whole sealed batch. Messages the failed attempt
   delivered are produced again, so the topic can hold duplicates.
-- A fatal failure, such as an unknown topic, a refused authorization or a
-  message over the broker's size limit, abandons the batch. The partition's
-  watermark stops advancing.
+- A fatal failure, such as an unknown topic, a topic the broker refuses, a
+  refused authorization or a message over the broker's size limit, abandons the
+  batch. The partition's watermark stops advancing.
 - Idempotence removes duplicates only from librdkafka's own retries within one
   session. A crash replays records in new batches, and the sink produces them
   again.
@@ -255,7 +258,8 @@ feed:
 Each value after `attempt_topic` is the default. `units_held`, beside `kafka:`,
 sets how many units a worker holds at once.
 
-Loading refuses an empty topic or group. The retry topic has to
+Loading refuses an empty topic or group, and a topic name Apache Kafka and
+Redpanda refuse. The retry topic has to
 differ from the work topic, the dead-letter topic from both, and the attempt
 topic from the other three. `delivery_timeout` runs from 1ms to about 24.8
 days. The feed's `rdkafka:` map configures all seven of the feed's clients,

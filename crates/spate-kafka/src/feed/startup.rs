@@ -20,7 +20,7 @@
 
 use super::Topics;
 use super::config::COMPONENT;
-use crate::client::{SpateContext, check_topic_name};
+use crate::client::SpateContext;
 use crate::sink::SinkContext;
 use rdkafka::admin::{AdminClient, AdminOptions, ResourceSpecifier};
 use rdkafka::error::{KafkaError, RDKafkaErrorCode};
@@ -191,12 +191,6 @@ fn admin_error(e: &KafkaError) -> AdminError {
 
 impl TopicAdmin for Brokers {
     fn metadata<'a>(&'a self, topic: &'a str) -> BoxFuture<'a, Result<usize, AdminError>> {
-        if let Err(why) = check_topic_name(topic) {
-            return Box::pin(std::future::ready(Err(AdminError::new(
-                RDKafkaErrorCode::InvalidTopic,
-                format!("the topic name {why}"),
-            ))));
-        }
         let reader = Arc::clone(&self.reader);
         let name = topic.to_owned();
         let (limit, deadline) = (self.limit, self.deadline);
@@ -1841,6 +1835,37 @@ mod tests {
             Ok(Err((C::BrokerTransportFailure | C::OperationTimedOut, Some(bound))))
                 if bound == limit => {}
             other => panic!("expected the bound's error within {HANG:?}, got {other:?}"),
+        }
+    }
+
+    /// Pins that a metadata read that fails in the client keeps the client's
+    /// error and is not taken for a missing topic. A topic name with a NUL
+    /// byte cannot reach librdkafka.
+    #[test]
+    fn a_metadata_read_failing_in_the_client_keeps_its_error() {
+        use crate::client::testing::raw;
+        use crate::testutil::mock::MockKafka;
+        let cluster = MockKafka::new();
+        let servers = cluster.bootstrap_servers();
+        let properties = [("bootstrap.servers", servers.as_str())];
+        let hooks = crate::sink::SinkHooks::detached(SyncClock::new(TestClock::frozen() as _));
+        let brokers = Brokers::new(
+            raw(&properties, ()),
+            raw(&properties, hooks),
+            Duration::from_secs(30),
+        );
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let io = multi_thread();
+            let read = io.block_on(brokers.metadata("units\0"));
+            let _ = tx.send(read.map_err(|e| (e.code, e.cause)));
+        });
+        match rx.recv_timeout(HANG) {
+            Ok(Err((code, Some(cause)))) => {
+                assert_ne!(code, C::UnknownTopicOrPartition, "{cause}");
+                assert!(matches!(*cause, KafkaError::Nul(_)), "{cause:?}");
+            }
+            other => panic!("expected the client's error within {HANG:?}, got {other:?}"),
         }
     }
 

@@ -119,6 +119,7 @@ Writing your own components against the v1 contracts.
 | [`custom_feed`](custom_feed.rs) | How to write a work-feed backend that keeps its units in a directory with **no infrastructure** | — | nothing |
 | [`custom_format`](custom_format.rs) | How to write a format that a message sink writes and its own deserializer reads back with **no infrastructure** | — | nothing |
 | [`custom_operator`](custom_operator.rs) | How to drive a chain of stateful operators and a user stage over owned and borrowed records by hand with **no infrastructure** | — | nothing |
+| [`custom_settings`](custom_settings.rs) | How to read settings for your own operators from the pipeline file with **no infrastructure** | — | nothing |
 | [`custom_source_sink`](custom_source_sink.rs) | How to write a source, a payload-aware router and a sink from scratch with **no infrastructure** | — | nothing |
 
 ## Deployment

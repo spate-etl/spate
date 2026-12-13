@@ -218,6 +218,10 @@ first read, with an error naming `KafkaFeed::connect`.
 
 ## Topics
 
+Loading refuses a topic name Apache Kafka and Redpanda refuse: a name of more
+than 249 characters, the names `.` and `..`, and a name holding a character
+other than an ASCII letter, a digit, `.`, `_` or `-`.
+
 Create the four topics before the first worker starts. The feed never creates a
 topic, and connecting refuses a missing one (see
 [Startup checks](#startup-checks)). A topic can still go missing after the feed
@@ -814,7 +818,8 @@ apart. A write waiting out its backoff is sent only while the worker still owns
 the unit's partition and the feed is running. Otherwise it is dropped, the
 unit's offset stays unfinished, and the unit is read again. A write that
 retrying cannot fix stops the feed and the pipeline: a refused authorization, a
-message over the topic's size limit, or a fenced producer. [Topics](#topics)
+topic the broker refuses, a message over the topic's size limit, or a fenced
+producer. [Topics](#topics)
 covers a write to a missing topic. A unit written to the retry topic is a new
 message, so it is read after the units already there.
 

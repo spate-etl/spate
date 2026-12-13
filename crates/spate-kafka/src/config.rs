@@ -144,7 +144,9 @@ pub struct KafkaSourceConfig {
     /// The topic to consume. One topic per pipeline: the framework's
     /// `PartitionId` is the Kafka partition number, which is only unique
     /// within a single topic. [`validate`](Self::validate) refuses a name with
-    /// a leading `^`, which the client reads as a subscription pattern.
+    /// a leading `^`, which the client reads as a subscription pattern, and a
+    /// name Apache Kafka and Redpanda refuse: over 249 characters, `.` or `..`,
+    /// or holding anything but ASCII letters, digits, `.`, `_` and `-`.
     pub topic: String,
     /// Consumer group id.
     pub group_id: String,
@@ -354,6 +356,9 @@ impl KafkaSourceConfig {
                 "topic",
                 format!("{:?} is a subscription pattern; name one topic", self.topic),
             ));
+        }
+        if let Err(why) = crate::client::check_topic_name(&self.topic) {
+            return Err(at.invalid("topic", why));
         }
         if self.group_id.trim().is_empty() {
             return Err(at.invalid("group_id", "must not be empty"));
@@ -840,6 +845,16 @@ mod tests {
         assert!(err.contains("source.kafka.topic"), "{err}");
         assert!(err.contains("^orders$"), "{err}");
         assert!(err.contains("subscription pattern"), "{err}");
+    }
+
+    /// A topic name the brokers refuse is refused at load, at the topic key.
+    #[test]
+    fn a_topic_name_brokers_refuse_is_refused() {
+        let body = minimal().replace("topic: orders", "topic: orders/enriched");
+        let err = KafkaSourceConfig::from_component_config(&section(&body))
+            .unwrap_err()
+            .to_string();
+        assert!(err.starts_with("source.kafka.topic: holds '/'"), "{err}");
     }
 
     #[test]

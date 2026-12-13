@@ -315,6 +315,28 @@ async fn a_write_to_a_missing_topic_fails() {
     );
 }
 
+/// A write to a topic the broker refuses fails as fatal on its first attempt,
+/// and its reason names the sink's `topic` field.
+#[tokio::test]
+async fn a_write_to_an_invalid_topic_is_fatal() {
+    let cluster = MockKafka::new();
+    cluster
+        .topic_error(TOPIC, RDKafkaRespErr::RD_KAFKA_RESP_ERR_TOPIC_EXCEPTION)
+        .expect("inject topic error");
+    let sink = sink(&cluster.bootstrap_servers(), "delivery_timeout: 10s\n");
+    let batch = rows_batch(&sink, 1);
+    let err = tokio::time::timeout(HANG, sink.writer.write_batch(&sink.endpoints[0][0], &batch))
+        .await
+        .expect("the write settles")
+        .expect_err("an invalid topic fails the write");
+    assert_eq!(err.class(), ErrorClass::Fatal, "{err}");
+    let chain = spate_core::error::chain(&err);
+    assert!(
+        chain.contains("Invalid topic") && chain.contains("`topic` field"),
+        "{chain}"
+    );
+}
+
 /// A send librdkafka refuses because it knows the topic is missing fails the
 /// write as retryable. The first message fills a one-message queue and leaves
 /// it only once librdkafka has marked the topic missing, so the second is

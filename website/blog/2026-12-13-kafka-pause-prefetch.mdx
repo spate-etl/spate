@@ -6,6 +6,8 @@ authors: [marcus]
 tags: [engineering]
 ---
 
+import GroupedBars from '@site/src/components/charts/GroupedBars';
+
 Behind a sink with a slow-write tail, Spate's Kafka source received about two
 messages from the broker for every row the sink wrote, and the sink wrote about
 145,000 rows a second when it could take 340,000. Each backpressure pause called
@@ -269,12 +271,30 @@ on the rig.
 
 The client received about one message per row written:
 
-| Producer rate | `min_pause` | Messages per row, before | After |
-| --- | --- | --- | --- |
-| 2× the sink | 500 ms | 1.87–2.02 | 1.00–1.02 |
-| 2× the sink | 50 ms | 1.78–1.97 | 1.00–1.08 |
-| 80% of the sink | 500 ms | 1.89–1.99 | 0.98–1.00 |
-| 80% of the sink | 50 ms | 1.87–1.97 | 0.99–1.00 |
+<GroupedBars
+  name="Kafka messages received per row written, before and after the 2-second wait"
+  groups={['2×, 500 ms', '2×, 50 ms', '80%, 500 ms', '80%, 50 ms']}
+  series={['Before', 'After']}
+  values={[
+    [1.95, 1.01],
+    [1.86, 1.03],
+    [1.96, 1.00],
+    [1.92, 1.00],
+  ]}
+  measure="received per row"
+  unit="messages"
+  better="lower"
+  decimals={2}
+  caption={<>
+    Mean of three runs per setting, for a producer at twice and at 80% of what
+    the sink could take, at a <code>min_pause</code> of 500 ms and 50 ms. At
+    twice the sink at 500 ms, the client received 1.95 messages per row before
+    (1.87–2.02) and 1.01 after (1.00–1.02). At twice the sink at 50 ms, 1.86
+    before (1.78–1.97) and 1.03 after (1.00–1.08). At 80% at 500 ms, 1.96 before
+    (1.89–1.99) and 1.00 after (0.98–1.00). At 80% at 50 ms, 1.92 before
+    (1.87–1.97) and 1.00 after (0.99–1.00).
+  </>}
+/>
 
 The sink wrote about twice as many rows a second:
 

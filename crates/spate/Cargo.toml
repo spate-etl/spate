@@ -109,6 +109,10 @@ name = "custom_operator"
 test = true
 
 [[example]]
+name = "custom_settings"
+test = true
+
+[[example]]
 name = "storefront_pipeline"
 test = true
 

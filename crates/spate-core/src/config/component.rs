@@ -267,8 +267,7 @@ impl ComponentConfig {
     ///
     /// [`ConfigError::Component`] when the body does not deserialize into `T`.
     pub fn deserialize_into<T: DeserializeOwned>(&self) -> Result<T, ConfigError> {
-        serde_path_to_error::deserialize(self.raw.clone())
-            .map_err(|e| component_error(self.path(), None, e))
+        decode_at(&self.raw, self.path(), None)
     }
 
     /// Deserialize the body of a section that must name the component
@@ -505,9 +504,18 @@ impl ComponentConfig {
     }
 }
 
-/// A [`ConfigError::Component`] anchored at `at`, with an optional sub-block
-/// `suffix` (e.g. `chunk`) and the error's own inner path appended.
-pub(super) fn component_error(
+/// `value` decoded as `T`. An error is a [`ConfigError::Component`] at `at`,
+/// then the optional sub-block `suffix` (e.g. `chunk`), then the key inside it
+/// that failed.
+pub(super) fn decode_at<T: DeserializeOwned>(
+    value: &serde_yaml::Value,
+    at: SectionPath,
+    suffix: Option<&str>,
+) -> Result<T, ConfigError> {
+    serde_path_to_error::deserialize(value.clone()).map_err(|e| component_error(at, suffix, e))
+}
+
+fn component_error(
     at: SectionPath,
     suffix: Option<&str>,
     e: serde_path_to_error::Error<serde_yaml::Error>,

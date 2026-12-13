@@ -1,15 +1,16 @@
 ---
-description: "Writing a pipeline's YAML, covering typed framework sections, environment interpolation, and connector bodies."
+description: "Writing a pipeline's YAML, covering typed framework sections, environment interpolation, connector bodies, and settings for your own code."
 ---
 
 # Configuring pipelines
 
-One process runs one pipeline; one YAML file configures one process. The
-file has two kinds of sections: **typed framework sections** the engine
-validates strictly, and **opaque connector sections** handed through to your
-connector factories. YAML configures connectors and tuning, never the
-operator graph, which you define in code
-(see [Assembling a pipeline](assembling-a-pipeline.mdx)).
+One process runs one pipeline; one YAML file configures one process. The file
+has three kinds of sections: **typed framework sections** the engine validates
+strictly, **opaque connector sections** handed through to your connector
+factories, and a **`custom:` section** of settings for your own code, which the
+framework never reads. YAML configures connectors and tuning, never the operator
+graph, which you define in code (see
+[Assembling a pipeline](assembling-a-pipeline.mdx)).
 
 This guide covers the layout and the loading semantics. Every key with its
 type and default lives in the
@@ -94,16 +95,19 @@ These top-level sections belong to the framework:
   each named by a section with `store:`
   ([reference](../07-reference/configuration.mdx#stores)).
 
+The [`custom`](#custom) section belongs to your own code.
+
 Only `pipeline`, `source`, and `sink` are required; every other section and
 field has a documented default (`deserializer` is optional entirely, since
 sources that emit ready-made records need none).
 
 These conventions apply throughout:
 
-- **`deny_unknown_fields` at every level.** A misspelled key (`intervall`,
-  `sinks`) is a load-time error naming the offending field, never a silently
-  ignored no-op. Parse errors carry the full dotted path
-  (`pipeline.io_threads: invalid type ...`).
+- **`deny_unknown_fields` at every level the framework or a connector reads.** A
+  misspelled key (`intervall`, `sinks`) is a load-time error naming the
+  offending field, never a silently ignored no-op. A `custom:` body is checked
+  by the type your code decodes it into ([below](#custom)). Parse errors carry
+  the full dotted path (`pipeline.io_threads: invalid type ...`).
 - **Durations are humantime strings**: `5s`, `250ms`, `2m`, `1h`.
 - **Byte sizes are humane too**: `256MiB`, `1GiB`, plain integers for bytes.
 
@@ -189,6 +193,49 @@ A store that no section names and no code claims fails startup, with an error
 at `stores.<name>`. A `store:` naming no declared store fails at load, at that
 section's `store` key
 ([reference](../07-reference/configuration.mdx#stores)).
+
+## Settings for your own code {#custom}
+
+An operator or stage you write often has settings that change per deployment:
+values to mask, a routing table, a flag. Put them in a `custom:` entry. The
+framework interpolates the section with the rest of the file and reads none of
+it:
+
+```yaml file=crates/spate/examples/custom_settings.rs region=custom
+```
+
+Declare a type for the entry, and decode the entry into it in `main` with
+`Pipeline::claim_custom`, before installing a sink. The chain factory's
+closure then takes the value
+([custom operators](../06-extending/custom-operators.mdx#wiring-it-in) shows the
+hand-off):
+
+```rust file=crates/spate/examples/custom_settings.rs region=settings
+```
+
+```rust file=crates/spate/examples/custom_settings.rs region=claim
+```
+
+[`custom_settings.rs`](repo:crates/spate/examples/custom_settings.rs) runs the
+whole pipeline. Run it with `cargo run -p spate --example custom_settings`.
+
+- **Errors** from a body that does not decode name the key under
+  `custom.<name>`. Claiming a name the file does not declare fails with the
+  declared names. A misspelled key is refused only when your type sets
+  `#[serde(deny_unknown_fields)]`.
+- **Credentials** go in a `Secret` field. A config's `Debug` output shows a
+  `custom:` entry's keys and hides its values, and `Secret` keeps the value
+  hidden inside your own type too.
+- **A literal `$`** in a value is written `$$`, because interpolation runs on
+  the whole file.
+- **Claims.** An entry no code claims fails startup, with an error at
+  `custom.<name>`. One entry can be claimed any number of times.
+
+`custom:` holds settings for code that is not a connector. A source, sink or
+other connector you write reads its own section. A connection your code opens,
+such as an HTTP endpoint and its token, goes in a [`stores:`](#stores) entry
+under a kind your code reads, and your code claims it with
+`Pipeline::claim_store`.
 
 ## Sink keys beside the component key {#sink-keys}
 
@@ -277,7 +324,8 @@ place of the single sink. The optional sections start from `default()`, a
 component body comes from `ComponentConfig::new`, and a deserializer comes from
 `with_deserializer` on the config the constructor returned. A store comes from
 `with_store`, and a component names it with `ComponentConfig::with_store_name`
-before it goes into the constructor.
+before it goes into the constructor. A `custom:` entry comes from
+`with_custom`.
 
 `Pipeline::from_config` refuses a config built in code on the rules the
 loader applies, with the same message, except two. A `checkpoint.interval`

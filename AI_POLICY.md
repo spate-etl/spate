@@ -82,13 +82,28 @@ A pull request written by an agent is held to the bar above: understood by the
 person submitting it, covered by tests, and validated against real
 infrastructure where the change warrants it.
 
-If an agent did most of the work, say so and name the model in the pull request
-description. That is not required when a tool assisted, it is not held against
-the change, and it gives whoever reviews it useful context.
-
 Commits and pull request bodies carry no AI attribution trailers or footers: no
 `Co-Authored-By` for a model, no "generated with" line. Commit messages likewise
 do not reference plans or iterations.
+
+## Say how AI was used
+
+Every pull request answers the AI usage section of the pull request template.
+A change made without AI answers `None`. If the section could be left out, a
+reviewer could not tell a change made without AI from a section somebody forgot.
+
+The section asks for the level of AI involvement, each model that wrote part of
+the change, the harness that ran it, and what a person did. AI is tooling, like
+an IDE. Outside a good first issue, every level is accepted, Autonomous
+included, and the bar above is the same at each.
+
+Models and harnesses are named so that maintainers can see how each one does in
+this codebase, and where the guidance given to agents is missing for one of
+them.
+
+"What a person did" holds only what a person did themselves, because a reviewer
+reads it as the human check on the change. An agent that fills in the section
+writes "Nothing yet" when the person has said nothing.
 
 ## Licensing
 

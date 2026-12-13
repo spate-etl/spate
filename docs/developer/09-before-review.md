@@ -97,7 +97,7 @@ Say where the change delivers less than the issue asked for, more, or something 
 Answer questions about your change in your own words ([`CONTRIBUTING.md`](repo:CONTRIBUTING.md)).
 
 The Agentic contributions section of [`AI_POLICY.md`](repo:AI_POLICY.md) sets the bar for a change an agent wrote.
-When an agent did most of the work, the body names the model.
+The body's AI usage section says how AI was used, and answers `None` when it was not.
 No commit or body carries an AI attribution trailer, and no commit message refers to a plan or an iteration.
 
 ## Related

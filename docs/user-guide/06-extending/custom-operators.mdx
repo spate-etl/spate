@@ -240,3 +240,14 @@ instead builds a `Checkpointer` and scripted source by hand and pushes a
 batch through the chain directly, the same moves the runtime makes, which
 doubles as a harness for unit-testing an operator in isolation
 ([Testing pipelines](../03-guides/testing-pipelines.mdx)).
+
+An operator's settings come from the pipeline file's
+[`custom:` section](../03-guides/configuring-pipelines.mdx#custom). Decode an
+entry in `main` with `Pipeline::claim_custom` and move the value into the
+factory closure. A read-only value sits behind an `Arc` that each call clones,
+and a stage with state of its own builds its copy per thread from a cloned
+value. [`custom_settings.rs`](repo:crates/spate/examples/custom_settings.rs)
+masks the words its `custom:` entry lists:
+
+```rust file=crates/spate/examples/custom_settings.rs region=chains
+```

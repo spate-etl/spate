@@ -86,7 +86,9 @@ use std::time::{Duration, Instant};
 use rdkafka::consumer::{BaseConsumer, Consumer, ConsumerContext};
 use rdkafka::mocking::MockCluster;
 use rdkafka::producer::{BaseProducer, BaseRecord, Producer};
-use rdkafka::{ClientConfig, ClientContext, Offset, Statistics, TopicPartitionList};
+use rdkafka::{
+    ClientConfig, ClientContext, Offset, Statistics, TopicPartitionList,
+};
 
 const TOPIC: &str = "events";
 const MESSAGES: usize = 1000;
@@ -103,8 +105,9 @@ impl ClientContext for Received {
 
 impl ConsumerContext for Received {}
 
-/// Reads every message once, with a pause and a resume after the first when
-/// `pause` is set, and returns how many messages the client received.
+/// Reads every message once, with a pause and a resume after the
+/// first when `pause` is set, and returns how many messages the
+/// client received.
 fn received(brokers: &str, group: &str, pause: bool) -> i64 {
     let consumer: BaseConsumer<Received> = ClientConfig::new()
         .set("bootstrap.servers", brokers)
@@ -125,8 +128,8 @@ fn received(brokers: &str, group: &str, pause: bool) -> i64 {
         }
         delivered += 1;
         if pause && delivered == 1 {
-            // Let the fetcher queue the other 999 messages, then pause and
-            // resume at once.
+            // Let the fetcher queue the other 999 messages, then
+            // pause and resume at once.
             std::thread::sleep(Duration::from_millis(500));
             consumer.pause(&partitions).expect("pause");
             consumer.resume(&partitions).expect("resume");
@@ -158,8 +161,10 @@ fn main() {
     producer.flush(Duration::from_secs(10)).expect("flush");
 
     println!("{MESSAGES} messages delivered to the application");
-    println!("without a pause: {} received from the broker", received(&brokers, "a", false));
-    println!("with one pause:  {} received from the broker", received(&brokers, "b", true));
+    let plain = received(&brokers, "a", false);
+    let paused = received(&brokers, "b", true);
+    println!("without a pause: {plain} received from the broker");
+    println!("with one pause:  {paused} received from the broker");
 }
 ```
 
@@ -257,15 +262,26 @@ wait, at `backpressure.min_pause` values of 500 ms and 50 ms. The second change
 affects only a lane that goes unpolled between pauses, and I did not measure it
 on the rig.
 
-| Producer rate | `min_pause` | Messages received per row written, before → after | Rows written a second, before → after | Runs that fell behind, before → after |
-| --- | --- | --- | --- | --- |
-| 2× the sink | 500 ms | 1.87–2.02 → 1.00–1.02 | 143,230–148,802 → 337,834–352,900 | 3 of 3 → 3 of 3 |
-| 2× the sink | 50 ms | 1.78–1.97 → 1.00–1.08 | 141,520–148,794 → 300,861–351,175 | 3 of 3 → 3 of 3 |
-| 80% of the sink | 500 ms | 1.89–1.99 → 0.98–1.00 | 142,098–147,134 → 272,574–277,627 | 3 of 3 → 0 of 3 |
-| 80% of the sink | 50 ms | 1.87–1.97 → 0.99–1.00 | 141,560–147,119 → 272,533–277,618 | 3 of 3 → 0 of 3 |
+The client received about one message per row written:
+
+| Producer rate | `min_pause` | Messages per row, before | After |
+| --- | --- | --- | --- |
+| 2× the sink | 500 ms | 1.87–2.02 | 1.00–1.02 |
+| 2× the sink | 50 ms | 1.78–1.97 | 1.00–1.08 |
+| 80% of the sink | 500 ms | 1.89–1.99 | 0.98–1.00 |
+| 80% of the sink | 50 ms | 1.87–1.97 | 0.99–1.00 |
+
+The sink wrote about twice as many rows a second:
+
+| Producer rate | `min_pause` | Rows a second, before | After |
+| --- | --- | --- | --- |
+| 2× the sink | 500 ms | 143k–149k | 338k–353k |
+| 2× the sink | 50 ms | 142k–149k | 301k–351k |
+| 80% of the sink | 500 ms | 142k–147k | 273k–278k |
+| 80% of the sink | 50 ms | 142k–147k | 273k–278k |
 
 At twice the sink's rate the source fell behind in every run, and the sink wrote
-337,834 to 352,900 rows a second at 500 ms and 300,861 to 351,175 at 50 ms,
+338,000 to 353,000 rows a second at 500 ms and 301,000 to 351,000 at 50 ms,
 against the 340,000 it can take. With the producer at 80% of what the sink could
 take, the source fell behind in every run before the change and in none after
 it. A count just under 1.00 comes from rows fetched before the window opened.

@@ -789,4 +789,56 @@ mod tests {
         let shown = spate_core::error::chain(&err);
         assert_eq!(shown.matches("UnknownIssuer").count(), 1, "{shown}");
     }
+
+    /// A TLS 1.3 replica that refuses the client after the handshake fails
+    /// startup `Fatal` and names the alert, on every fresh connection.
+    ///
+    /// The alert can close the connection before its first request is
+    /// written. Only another worker thread can do that in time, so the
+    /// runtime has several, and each attempt starts a new connection pool.
+    /// Without the guard in `http::client` as few as one attempt in 1,000
+    /// loses the alert, and each attempt holds a local port for the TCP
+    /// `TIME_WAIT`.
+    ///
+    /// Regression for #834.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_refused_client_certificate_fails_startup_with_its_alert() {
+        use crate::test_tls::{TestCa, endpoint_trusting, serve};
+        let server = TestCa::new("server");
+        let url = serve(&server, Some(&TestCa::new("clients"))).await;
+        let check = SchemaCheck {
+            wire: Wire::RowBinary,
+            database: None,
+            table: "t".into(),
+            columns: &["id"],
+        };
+        const ATTEMPTS: usize = 2000;
+        let mut lost = Vec::new();
+        let attempts = async {
+            for _ in 0..ATTEMPTS {
+                let Classed { class, error: err } = validate(
+                    &check,
+                    &[vec![endpoint_trusting(&server, &url)]],
+                    &StartupBound::new(None),
+                )
+                .await
+                .unwrap_err();
+                let shown = spate_core::error::chain(&err);
+                if class != spate_core::error::ErrorClass::Fatal
+                    || !shown.contains("CertificateRequired")
+                {
+                    lost.push(format!("{class:?}: {shown}"));
+                }
+            }
+        };
+        tokio::time::timeout(spate_test::HANG, attempts)
+            .await
+            .expect("every attempt is refused within `HANG`");
+        assert!(
+            lost.is_empty(),
+            "{} of {ATTEMPTS}, first: {}",
+            lost.len(),
+            lost[0]
+        );
+    }
 }

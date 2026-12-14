@@ -811,21 +811,26 @@ mod tests {
         };
         const ATTEMPTS: usize = 2000;
         let mut lost = Vec::new();
-        for _ in 0..ATTEMPTS {
-            let Classed { class, error: err } = validate(
-                &check,
-                &[vec![endpoint_trusting(&server, &url)]],
-                &StartupBound::new(None),
-            )
-            .await
-            .unwrap_err();
-            let shown = spate_core::error::chain(&err);
-            if class != spate_core::error::ErrorClass::Fatal
-                || !shown.contains("CertificateRequired")
-            {
-                lost.push(format!("{class:?}: {shown}"));
+        let attempts = async {
+            for _ in 0..ATTEMPTS {
+                let Classed { class, error: err } = validate(
+                    &check,
+                    &[vec![endpoint_trusting(&server, &url)]],
+                    &StartupBound::new(None),
+                )
+                .await
+                .unwrap_err();
+                let shown = spate_core::error::chain(&err);
+                if class != spate_core::error::ErrorClass::Fatal
+                    || !shown.contains("CertificateRequired")
+                {
+                    lost.push(format!("{class:?}: {shown}"));
+                }
             }
-        }
+        };
+        tokio::time::timeout(spate_test::HANG, attempts)
+            .await
+            .expect("every attempt is refused within `HANG`");
         assert!(
             lost.is_empty(),
             "{} of {ATTEMPTS}, first: {}",

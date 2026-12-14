@@ -25,8 +25,8 @@ crate at its root.
   controller with hysteresis. A pipeline thread asks the controller to pause its
   lanes and never blocks on a send. The controller pauses them and keeps polling
   the source.
-- **Configuration.** Loads the pipeline's YAML with `${VAR}` environment
-  interpolation. The framework's own sections are typed and reject unknown
+- **Configuration.** Loads the pipeline's YAML, interpolating `${VAR}` from
+  the environment and `${file:/path}` from a mounted file. The framework's own sections are typed and reject unknown
   keys. Each connector's section reaches the connector as an opaque
   `ComponentConfig`.
 - **Metrics and health.** Installs the exporter and registers each stage's

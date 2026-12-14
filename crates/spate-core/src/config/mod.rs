@@ -1,6 +1,6 @@
 //! Pipeline configuration: typed framework sections plus opaque
 //! per-component passthrough, loaded from YAML with `${VAR:-default}`
-//! environment interpolation.
+//! environment interpolation and `${file:/path}` file reads.
 //!
 //! The framework owns the typed sections (`admin`, `backpressure`,
 //! `checkpoint`, `metrics`, `pipeline`) and validates them strictly
@@ -56,9 +56,9 @@
 //!     salt: ${REDACT_SALT:?redaction salt required}
 //! ```
 //!
-//! Environment interpolation runs on the raw text before parsing. See
+//! Interpolation runs on the raw text before parsing. See
 //! `interpolate_with` for the exact semantics of `${VAR}`,
-//! `${VAR:-default}`, `${VAR:?message}`, and `$$`.
+//! `${VAR:-default}`, `${VAR:?message}`, `${file:/path}`, and `$$`.
 //!
 //! Every framework section here is `#[non_exhaustive]`. Build a config with
 //! [`PipelineConfig::new`] or [`PipelineConfig::new_multi_sink`], a
@@ -882,14 +882,16 @@ impl PipelineConfig {
     }
 
     /// Load from YAML text: interpolate `${VAR}` forms against the process
-    /// environment, parse, and validate.
+    /// environment and `${file:/path}` forms from the filesystem, parse, and
+    /// validate.
     ///
     /// # Errors
     ///
     /// - [`ConfigError::Interpolation`] for a `${VAR}` form that is malformed
     ///   or unclosed, names an unset variable, is a `${VAR:?message}` whose
     ///   variable is unset or empty, or substitutes a value with a line
-    ///   break.
+    ///   break; and for a `${file:…}` form whose path is not absolute, whose
+    ///   file cannot be read as UTF-8, or whose value is empty.
     /// - [`ConfigError::Parse`] for YAML that does not match the schema,
     ///   including a component section that names no component or several.
     /// - Any error [`validate`](Self::validate) returns.
@@ -2287,6 +2289,32 @@ sinks:
             .to_string();
         assert!(err.contains("UNSET_VAR_FOR_TEST"), "{err}");
         assert!(err.contains("line 2"), "{err}");
+    }
+
+    /// A value read from a file stays out of a parse error, as one from the
+    /// environment does.
+    #[test]
+    fn a_file_value_is_omitted_from_a_parse_error() {
+        let (_file, form) = interpolate::secret_file(b"hunter2\n");
+        let yaml = format!(
+            "pipeline: {{ name: x }}\ncheckpoint: {{ interval: \"{form}\" }}\nsource: {{ m: {{}} }}\nsink: {{ m: {{}} }}"
+        );
+        let err = PipelineConfig::from_str(&yaml).unwrap_err();
+        assert!(matches!(err, ConfigError::Parse { .. }), "{err}");
+        for shown in [err.to_string(), format!("{err:?}")] {
+            assert!(!shown.contains("hunter2"), "{shown}");
+            assert!(shown.contains("checkpoint.interval"), "{shown}");
+        }
+    }
+
+    #[test]
+    fn from_str_reads_a_file_form_into_a_field() {
+        let (_file, form) = interpolate::secret_file(b"from-a-file\n");
+        let cfg = PipelineConfig::from_str(&format!(
+            "pipeline: {{ name: \"{form}\" }}\nsource: {{ m: {{}} }}\nsink: {{ m: {{}} }}\n"
+        ))
+        .unwrap();
+        assert_eq!(cfg.pipeline.name, "from-a-file");
     }
 
     #[test]

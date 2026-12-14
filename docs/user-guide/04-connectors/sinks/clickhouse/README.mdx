@@ -197,7 +197,7 @@ apply `format_binary_max_string_size`.
 No feature flag is needed for TLS. Point a replica at an `https://` URL and the
 connection is encrypted (rustls is always compiled in), with the store's
 `username` and `password` authenticating over it. Keep the password out of the
-file with `${VAR}`
+file with `${VAR}` or `${file:/path}`
 [interpolation](../../../03-guides/configuring-pipelines.mdx#environment-interpolation).
 A replica or `distributed_check.endpoint` URL that carries credentials is
 rejected at load.

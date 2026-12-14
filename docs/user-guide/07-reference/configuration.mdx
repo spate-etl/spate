@@ -61,10 +61,11 @@ are documented on each [connector's page](../04-connectors/README.mdx) and
 indexed below.
 :::
 
-## Environment interpolation
+## Interpolation {#environment-interpolation}
 
-The raw text interpolates against the process environment **before** YAML
-parsing, anywhere in the file (including connector bodies). Substitution is
+The raw text interpolates against the process environment, and against files
+for `${file:...}`, **before** YAML parsing, anywhere in the file (including
+connector bodies). Substitution is
 textual and pre-parse, so quote the site (`password: "${PASSWORD}"`) when a
 value may contain YAML-significant characters. See
 [Configuring pipelines](../03-guides/configuring-pipelines.mdx#environment-interpolation)
@@ -75,6 +76,7 @@ for the parsing caveats.
 | `${VAR}` | interpolation | — | The value of `VAR`; startup error if **unset** (an empty value is allowed). |
 | `${VAR:-default}` | interpolation | — | The value of `VAR`, or `default` if **unset or empty**. |
 | `${VAR:?message}` | interpolation | — | The value of `VAR`; startup error citing `message` if **unset or empty**. |
+| `${file:/path}` | interpolation | — | The contents of the file at the absolute `/path`, less one trailing `\n` or `\r\n`; startup error if the file cannot be read as UTF-8 or the value is **empty**. |
 | `$$` | literal | — | A literal `$`. |
 
 ## `pipeline:`

@@ -197,7 +197,7 @@ Any other timed-out delivery is retryable. Under the default
 then keeps running with nothing written, and `/readyz` reports not ready.
 
 Keep secrets out of the file with
-[environment interpolation](../03-guides/configuring-pipelines.mdx#environment-interpolation);
-`${VAR}` is substituted before parsing. See
+[interpolation](../03-guides/configuring-pipelines.mdx#environment-interpolation);
+`${VAR}` and `${file:/path}` are substituted before parsing. See
 [Securing connections](../03-guides/securing-connections.mdx) for the generic
 model.

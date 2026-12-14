@@ -20,14 +20,15 @@ pub enum ConfigError {
         source: std::io::Error,
     },
 
-    /// `${VAR}` environment interpolation failed before parsing.
-    #[error("environment interpolation failed at line {line}, column {column}: {reason}")]
+    /// A `${VAR}` or `${file:/path}` form failed before parsing.
+    #[error("interpolation failed at line {line}, column {column}: {reason}")]
     Interpolation {
         /// 1-based line of the offending `$`.
         line: usize,
         /// 1-based byte column of the offending `$`.
         column: usize,
-        /// What went wrong (undefined variable, malformed syntax, ...).
+        /// What went wrong (undefined variable, unreadable file, malformed
+        /// syntax, ...). It never holds a substituted value.
         reason: String,
     },
 

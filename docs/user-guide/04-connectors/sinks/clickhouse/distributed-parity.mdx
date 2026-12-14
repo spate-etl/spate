@@ -97,8 +97,9 @@ ENGINE = Distributed(storefront, analytics, order_lines, xxHash64(order_id));
 ```
 
 The `Distributed` engine's fourth argument, `xxHash64(order_id)`, is the
-sharding expression. The third argument must be the table the sink writes. The
-second must be empty, or the database the sink writes when the sink sets one.
+sharding expression. The third argument must be the table the sink writes. When
+the sink names a database, the second argument must be empty or name that
+database.
 
 ### 3. The sink
 

@@ -280,10 +280,10 @@ the optimizer could not engage.
 
 :::note
 `force_optimize_skip_unused_shards = 2` proves that the optimizer engaged. It
-does not prove that fewer shards were contacted. To prove a specific shard was skipped
-end to end, correlate each node's `system.query_log` by `initial_query_id`
-(with `SYSTEM FLUSH LOGS` on every node) and confirm the non-owning shard
-ran no subquery.
+does not prove that fewer shards were contacted. To prove a specific shard was
+skipped end to end, correlate each node's `system.query_log` by
+`initial_query_id` (with `SYSTEM FLUSH LOGS` on every node) and confirm the
+non-owning shard ran no subquery.
 :::
 
 ## Weights

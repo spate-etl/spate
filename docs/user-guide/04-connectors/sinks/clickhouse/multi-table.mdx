@@ -81,8 +81,8 @@ across the two tables stays local, but only while the two sinks also read the
 same `shards` topology. Naming one store from both entries keeps it the same.
 Placement is the key's hash modulo the shard count, so scaling one table's
 shard list without the other separates the rows the shared key was chosen to
-keep together. The split's input family is `Owned<StorefrontEvent>`, the sum type the
-chain decodes the union into. See the concept page for the
+keep together. The split's input family is `Owned<StorefrontEvent>`, the sum
+type the chain decodes the union into. See the concept page for the
 [routing DSL walkthrough](../../../02-concepts/06-multi-sink.mdx#the-routing-dsl).
 
 ## What carries over per table, unchanged

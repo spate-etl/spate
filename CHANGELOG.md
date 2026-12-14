@@ -15,6 +15,1428 @@ upgrading, and the second is what belongs here.
 
 ## [Unreleased]
 
+## [0.6.0] — 2026-12-14
+
+### Added
+
+- **A connector can hold `/readyz` until its startup work is done** (`spate-core`)
+
+  `Pipeline::readiness_input` registers a named condition, and `/readyz` answers 503 until the returned `ReadinessInput` is marked ready with `mark_ready`. Use it for work such as a lookup table's first load. `Pipeline::admin_addr` returns the address the admin server bound, which is useful when `admin.listen` names port 0.
+  ([#2520])
+- **A payload's attributes can report the bucket its object is in** (`spate-core`, `spate`)
+
+  `Attributes::bucket` returns the bucket or container holding the object a payload was read from. A source reports it by implementing `AttributeSource::bucket`, which defaults to none like the other attribute methods. `OwnedAttributes::with_bucket` sets it on an owned copy, and copying attributes into `OwnedAttributes` keeps it. The S3 source reports one, and the other sources shipped with Spate report none.
+  ([#2552])
+- **A connector can claim a gauge series as its own** (`spate-core`)
+
+  `Meter::try_claim_gauge` and `Meter::claim_gauge_or_shadow` resolve a gauge and claim its series for as long as the returned `ClaimedGauge` lives, as the framework's own handle structs claim theirs. While another live claim holds the series, `try_claim_gauge` returns `MetricsError::DuplicateSeries`, and `claim_gauge_or_shadow` logs an error and returns a gauge whose writes are dropped. A collision through `claim_gauge_or_shadow` inside the `attach_metrics` hook of a pipeline's source, feed or sink also fails the build or the start with `DuplicateSeries`, as a collision between the framework's own series does. The claim is keyed by the gauge's full name, its labels and its extra labels in any order, so two `Meter` namespaces that spell one series share it. `Meter::gauge` is unchanged and holds no claim.
+
+  The `DuplicateSeries` message suggests renaming the gauge as well as the component or the pipeline, and the error logged by a shadowed handle set names a shared gauge name as a cause.
+  ([#2526])
+- **A `Secret` type holds a credential from a configuration** (`spate-core`)
+
+  `spate::config::Secret` holds a password, a token or a passthrough value that may carry one. It decodes from a YAML string. Its `Debug` prints `<redacted>`, it implements neither `Display` nor `Serialize`, and `Secret::expose` returns the value. A config type that holds a credential as `Option<Secret>`, or a passthrough map as `BTreeMap<String, Secret>`, can derive `Debug` and keep the value out of its output. A `Secret` does not clear its memory when dropped.
+  ([#2695])
+- **A URL rule can refuse a query** (`spate-core`)
+
+  `spate::config::UrlRule::refuse_query` makes a rule refuse a URL that carries a query, even a bare `?`, for a client that drops the query. The refusal reads `carries a query; ` followed by the hint the connector gives, and names no parameter or value.
+  ([#2709])
+- **A feed backend can refuse `feed:` keys it cannot honor on a feed built in code** (`spate-core`)
+
+  `Feed` has a new method with a default, `check_section`. The runtime hands it the pipeline's `feed:` section before the source opens, for a feed built from the section and for one passed to `Pipeline::with_feed` or `Pipeline::with_seeded_feed`, and fails startup with the refusal. The default accepts every section. A feed that wraps another should forward it to the inner one.
+
+  `MemoryFeed` refuses a `location` and a `settling_window` there. A passed feed that names the `memory` backend but is not a `MemoryFeed` is checked by its own `check_section`. So a `location` beside `memory` in a section built in code is refused only when that feed refuses it. A YAML file with that section is still refused when it loads.
+  ([#2438])
+- **`TlsSection` builds without the `tls-roots` feature** (`spate-core`)
+
+  `spate_core::tls::TlsSection`, also reachable as `spate::tls::TlsSection`, is available in every build. A connector can now take the `tls:` key without compiling the trust-root loader, which still needs `tls-roots`. `TlsSection` also derives `Eq`.
+  ([#2386])
+- **The CSV and TSV formats refuse a store** (`spate-csv`)
+
+  `from_component_config` on `CsvFormat`, `TsvFormat`, `CsvFormatConfig` and `TsvFormatConfig` refuses a section that names a store, with an error at the section's `store` key. Neither format reads a remote system, so neither has settings to take from a store.
+  ([#2697])
+- **CSV and TSV records decode into serde types or untyped rows** (`spate-csv`, `spate`)
+
+  The new `spate-csv` crate, feature `csv` on the `spate` facade, reads `deserializer: { csv: ... }` and `deserializer: { tsv: ... }` sections. `CsvFormat` and `TsvFormat` hand out a deserializer into your own serde type (`serde_deserializer::<T>()`) or into an untyped `CsvRow` (`row_deserializer()`). Each refuses a section under another format's key. Under the default `CsvFraming::Single` one payload is one record. Under `CsvFraming::Document` one payload holds many records, with an optional header. Each format's `framer_factory(max_record_bytes)` returns the factory the S3 source takes. The factory opens one framer per object, and the framer cuts the object into records.
+
+  TSV fields read backslash escapes, and an unquoted `\N` is null in both sections by default. A bad record is skipped and counted in `spate_csv_deser_records_dropped_total` or `spate_tsv_deser_records_dropped_total` under `on_error: skip`, the default, or fails its payload under `on_error: fail`. A section is refused at startup when its `null_marker` could not equal some unquoted field, such as one holding the delimiter, and when `trim` is set with a space or tab quote.
+
+  A CSV or TSV framer declares `\n` as its resync byte when every line feed ends a record and there is no header, so the S3 source can cut a large object into byte ranges under those settings. Under the default `quoted_newlines: true`, objects are read whole.
+  ([#2633])
+- **CSV and TSV payloads are written from serde types** (`spate-csv`)
+
+  `CsvFormat::encoder::<F>()` and `TsvFormat::encoder::<F>()` return a `CsvEncoder<F>`, a payload encoder that a message sink such as Kafka's takes through `KafkaSink::encoder`. Its options come from the sink's `encoder: { csv: ... }` or `encoder: { tsv: ... }` block. Each record is one line with no line feed and no header, and the same section's deserializer reads it back. CSV quotes a field only where it must, and also quotes text with outer spaces or tabs. TSV escapes as it reads. `None` is written as `null_marker`, `\N` by default. Floats are written in their shortest exact form.
+
+  `encoder()` refuses at startup a key only reading uses (`header`, `columns`, `ragged`, `on_error`, and `lazy_quotes` or `escaped_newlines`) set away from its default. A record that serializes as a map, holds a nested value or is an enum variant with data stops the pipeline when it is the first record an encoder sees, and fails that record alone after. A field that cannot be written so it reads back fails its record.
+  ([#2693])
+- **A pipeline config can hold settings for your own code under `custom:`** (`spate-core`)
+
+  The new `custom:` section maps a name to any YAML value. It holds settings for your own operators and other code that is not a connector, such as values to mask or a routing table. The framework interpolates the section with the rest of the file and reads none of it. `Pipeline::claim_custom::<T>(name)` decodes an entry into your own type `T`, and fails on a name the config does not declare. A body that does not decode fails with an error under `custom.<name>`, and one entry can be claimed any number of times. A misspelled key is refused only when `T` sets `#[serde(deny_unknown_fields)]`. A pipeline whose config declares an entry that no code claimed refuses to start, with a `BuildError::Config` at `custom.<name>`. A config's `Debug` output shows an entry's keys and hides its values. An empty name is rejected at load. `PipelineConfig::with_custom` adds an entry to a config built in code.
+  ([#2744])
+- **The datagen source refuses a `store:`** (`spate-datagen`)
+
+  A `store:` beside `datagen:` fails with an error at `source.store` when the source is built from its section, before the pipeline starts. The datagen source connects to nothing, so it has no settings to read from a store. Keep its settings in the `datagen:` body.
+  ([#2622])
+- **`PipelineConfig::deserializer_config` returns the `deserializer:` section** (`spate-core`)
+
+  `PipelineConfig::deserializer_config()` returns the `deserializer:` section as a `&ComponentConfig`, and `ConfigError::Validation` when the config has none, as `sink_config` does for a missing sink. A program that builds its format from the section passes the result to the format's `from_component_config`.
+  ([#2721])
+- **Breaking:** **A deserializer receives a `Meter` from its chain** (`spate-core`)
+
+  `Deserializer` has two new methods. `component_type` is required and names the deserializer. A chain uses it as the `component_type` label on its `spate_deser_*` series. `attach_metrics` has a default and receives a `DeserMetricsCtx`, whose `meter` is a `Meter` for the deserializer's own families under `spate_<component_type>_deser_*`, labeled `component="<component>.deserializer"` like the stage, so the two join. A deserializer whose `component_type` is `custom` or a reserved root such as `deser` gets no `Meter`. In previous versions every chain labeled its deserializer stage `component_type="deserializer"`. A deserializer written for previous versions must add `component_type` and return the key it is configured under, and dashboards that select its stage series by `component_type` need that value. A deserializer that wraps another should forward both methods to the inner one.
+
+  `deser` joins `ROLE_SEGMENTS`, so a `Meter` local name that starts with `deser_` panics, as one that starts with `source_`, `sink_` or `feed_` does. The rule holds in every namespace, including the `spate_custom_*` names `ChainCtx::meter` registers. v0.5.0 accepted such names, so a connector or pipeline author who registered one must rename it.
+
+  Two cases may need a code change. A type that implements both `Deserializer` and `Source` and calls `component_type()` with method syntax must name the trait, as in `Source::component_type(&x)`. A type that implements both `Deserializer` and `ShardWriter` and calls `attach_metrics()` with method syntax must do the same, as in `ShardWriter::attach_metrics(&mut x, cx)`.
+  ([#2292])
+- **`DurationBounds` can state an exclusive floor and whole seconds** (`spate-core`)
+
+  `DurationBounds::above(floor)` accepts anything longer than `floor` and refuses `floor` itself. `whole_seconds()` also refuses a value with a part below one second. `check_duration` states each rule in its refusal, such as `must be more than 5s and at most 1day; found 5s` or `must be from 3s to 12h in whole seconds; found 2s 500ms`. Bounds that already exist accept and refuse the same values as before.
+  ([#2424])
+- **A deserializer can emit all of a payload's records or none of them** (`spate-core`, `spate`)
+
+  `spate_core::deser::emit_all_or_none` takes the decoded records of one payload and emits them only when none failed. On the first error it returns that error at once, with no record of the payload emitted and no later record read. A deserializer that splits a payload into records uses it to fail the whole payload: a payload that fails after emitting some records loses the rest under the chain's `Skip` policy.
+  ([#2732])
+- **One shared config type for a `skip | fail` key** (`spate-core`, `spate`)
+
+  `spate_core::config::ErrorPolicyWire` is the config form of `ErrorPolicy`, spelled `skip` or `fail`. A connector's config type can read its own `skip | fail` key into it, in place of an enum of its own, and convert it with `ErrorPolicy::from`. The stage that reads the key says what `skip` and `fail` do there. The type has no default, so each field states its own. The `chunk.encode_policy` key reads it, and its spelling and default are unchanged.
+  ([#2630])
+- **`spate_core::clock::tokio::SharedClock` names a shared clock on the tokio runtime** (`spate-core`)
+
+  `spate_core::clock::tokio::SharedClock` is an `Arc` of the tokio `Clock` trait that is also `RefUnwindSafe`. It does for a clock on the tokio runtime what `spate_core::clock::SharedClock` does for a clock on OS threads. A public type that holds one stays `UnwindSafe` and `RefUnwindSafe`. In previous versions a type that held a tokio clock spelled out the `Arc<dyn Clock>` itself.
+  ([#2470])
+- **The JSON format refuses a store** (`spate-json`)
+
+  `JsonFormatConfig::from_component_config` and `JsonFormat::from_component_config` refuse a section that names a store, with an error at the section's `store` key. The format reads no remote system, so it has no settings to take from a store.
+  ([#2696])
+- **The Kafka source reports each payload's topic and headers** (`spate-kafka`)
+
+  Each payload's attributes report the topic it was read from. With `headers: true` in the source section, they also report the message's headers in the order produced, repeated names and null values included. A header name is read as bytes, up to its first NUL. A message whose header block librdkafka refuses reports no headers, and its payload is delivered. Parsed headers stay in memory until the lane's batch is released, about 5 MB for a message at librdkafka's cap of 100,000 headers, so `headers` is off by default.
+  ([#2504])
+- **A `kafka` store takes a private CA in `tls.root_ca`** (`spate-kafka`)
+
+  The `kafka` store that the Kafka source, sink and feed read accepts core's `tls: { root_ca }` key, as the `s3`, `sqs` and `clickhouse` stores do. The file's certificates are trusted in addition to the system roots. The key needs the `kafka-tls` feature and `security.protocol` set to `ssl` or `sasl_ssl` in the store's `rdkafka`, and while it is set the store's `rdkafka` refuses `ssl.ca.location`, `ssl.ca.pem`, `ssl.ca.certificate.stores` and `enable.ssl.certificate.verification`.
+
+  A `security.protocol` with leading whitespace is now read as librdkafka reads it, for the plaintext-credential warning and the `kafka-tls` check.
+  ([#2393])
+- **A pipeline config can declare lookup tables under `lookups:`** (`spate-core`)
+
+  The new `lookups:` section maps a name to a component section, one key naming the table kind. The code that builds a table claims its entry with `Pipeline::claim_lookup`, which returns the section once and fails a second claim of the same name with `BuildError::DuplicateLookup`. A pipeline whose config declares an entry that no code claimed refuses to start, with a `BuildError::Config` at `lookups.<name>`. An empty name and a `chunk:` key inside an entry's body are rejected at load. `PipelineConfig::with_lookup` adds an entry to a config built in code.
+  ([#2590])
+- **`PayloadEncoder` writes one record as one self-contained payload** (`spate-core`)
+
+  `sink::PayloadEncoder` encodes one record as a payload that a reader decodes on its own, such as a message body, with no delimiter, key or headers. A message sink can wrap it to write any format that implements it. Its errors are classed as `ChunkEncoder`'s are. `BytesPassthrough` implements it and writes each payload as it came.
+  ([#2650])
+- **`PayloadWriter` lets a serializer write into an encoder's buffer** (`spate-core`)
+
+  `sink::PayloadWriter` is an `io::Write` that appends to the `BytesMut` a `PayloadEncoder` or `ChunkEncoder` writes into, for a serializer such as `serde_json::to_writer`. Every write appends the whole slice and succeeds.
+  ([#2683])
+- **`WatermarkController::on_queue_rejected` and `on_push_done`** (`spate-core`)
+
+  `WatermarkController::on_queue_rejected` records a shard-queue rejection and reads the `InflightBudget` it is given to class it. While a shard worker sharing that budget waits for a write permit, the rejection is sink pressure and pauses on the next `tick`, as `on_send_rejected` does. That pause ends once no worker waits, without `min_pause`, unless usage had reached the high watermark or a run of rejections with no worker waiting had already spanned `min_pause`. Otherwise it pauses only once rejections have lasted `min_pause`, and `WatermarkController::on_push_done` ends the run. A custom poll loop that calls `on_send_rejected` keeps the previous behavior.
+  ([#2397])
+- **The S3 source reports each record's bucket** (`spate-object-store`)
+
+  Each record's attributes report the bucket it was read from, through `Attributes::bucket`. It is the bucket the source's `url` names, so it is the same for every record of the source. When the source sends virtual-hosted requests to an endpoint that the `s3` store or the environment sets, the endpoint picks the bucket the source reads. Records still report the name in `url`. A source over a `file://` URL reports no bucket.
+  ([#2553])
+- **The S3 source reports each record's object key** (`spate-object-store`)
+
+  Each record's attributes report the key of the object it was read from, through `Attributes::object`. The key is the one the source read the object under: as listed, as a work unit names it, form-decoded from a storage notification, or as written for a Ceph RGW notification. For a `file://` URL it is the file's path from the filesystem root.
+  ([#2505])
+- **`SectionPath::read_only` refuses a key only reading uses** (`spate-core`)
+
+  A format's `encoder()` returns `SectionPath::read_only(field)` for a key only its deserializers read, when the key is set away from its default. The error sits at `<path>.<field>` and its text holds for any section the encoder was built from.
+  ([#2691])
+- **The test deserializer can answer `NotReady` and `Fatal`** (`spate-test`)
+
+  `TestDeserializer::fatal_on_prefix` fails each payload that starts with a marker with `DeserErrorKind::Fatal`, which stops the pipeline whatever the error policy. `TestDeserializer::not_ready_on_prefix` answers `DeserErrorKind::NotReady` to the first calls on payloads that start with a marker, so the pipeline replays them, and then passes them through. A test can use them to check how a pipeline behaves when a deserializer is still waiting on a dependency, such as a schema registry, or has failed for good. Both modes return their error before emitting any record of the payload.
+  ([#2736])
+- **Drain a polled batch without running past its size** (`spate-test`)
+
+  `spate_test::drain_batch` collects every payload of a batch and panics once the batch yields more than the poll asked for. A test that drains a lane's batches through it fails on a batch that never ends, where a plain loop over `next_payload` would grow until the machine runs out of memory.
+  ([#2496])
+- **A raw payload at a chosen offset for deserializer tests** (`spate-test`)
+
+  `spate_test::raw_payload_at` builds the same keyless payload as `raw_payload`, with the offset you pass. A test can use it to check that a deserializer copies the source offset onto each record it emits.
+  ([#2477])
+- **The scripted source can refuse a call** (`spate-test`)
+
+  `SourceScript` can make the next `open`, `poll_events` or `commit`, or the next poll of a partition's lane, return an error of a chosen `SourceErrorKind`. A test can use it to check how a pipeline handles a failing source. The refused call changes nothing in the source, and `refusals_left` counts the refusals not yet served.
+  ([#2485])
+- **A connector can read a store only when its section names one** (`spate-core`)
+
+  `ComponentConfig::store_if_named(kind)` returns no store when the section names none, and otherwise returns the store or refuses it as `store_of` does, at `<section>.store`. It serves a component that needs a connection for some inputs only, such as a source that also reads a local path. `SectionPath` implements `Display`, which prints the path as its errors name it, such as `stores.exports.s3`.
+  ([#2627])
+- **A pipeline config can declare named connections under `stores:`** (`spate-core`)
+
+  The new `stores:` section maps a name to a store: one key naming the store kind, and a body holding that system's connection settings, such as endpoints, credentials and TLS. The `source`, a sink section and `feed` name a store with `store:` beside their component key, and several sections may name one store. A connector reads its section's store with `ComponentConfig::store_of`, which refuses a section that names no store, names one the config has not attached, or names a store of another kind. A component that reaches no remote system refuses a named store with `ComponentConfig::refuse_store`, and the in-process `memory` feed refuses `feed.store` this way. Code that reads a store from a place the framework does not read, such as a lookup table's source, claims it with `Pipeline::claim_store`. A `store:` naming no declared store fails at load, at that section's `store` key. A pipeline whose config declares a store that no section names and no code claimed refuses to start, with a `BuildError::Config` at `stores.<name>`. An empty name and a `chunk:` key inside a store's body are rejected at load. `PipelineConfig::with_store` adds a store to a config built in code, and `ComponentConfig::with_store_name` names one on a component. `SectionPath::unplaced(kind)` is the position of a section no config holds, such as a store built in code, where the store's errors start at `<kind>`.
+  ([#2620])
+- **An operator can be written as a `Stage` and added with `ChainBuilder::stage`** (`spate-core`)
+
+  `Stage` is a trait for an operator a closure cannot express: one with a hook at the end of each batch, one whose output borrows from state it holds, or a fallible step that emits zero or several records. `ChainBuilder::stage(stage, policy)` adds it to a chain. The stage receives each record's payload and writes to a `StageOutput`. `emit` forwards a payload with the record's metadata and acknowledgment, `error` reports a record-level error under the stage's `ErrorPolicy`, and `fail` stops the pipeline. The stage reports the `spate_operator_*` families under `component="<component>.<idx>_<COMPONENT_TYPE>"`, as the built-in combinators do.
+
+  The custom operators guide described implementing `Collector` and `StageLifecycle` directly, which no public API could add to a chain. It now describes `Stage`.
+  ([#2541])
+
+### Changed
+
+- **Breaking:** **The admin server binds when the pipeline is built** (`spate-core`)
+
+  `Pipeline::from_config` binds `admin.listen` and starts serving `/healthz`, `/readyz` and `/metrics`, so the probes answer during work done before `run`. In previous versions the server bound inside `PipelineRuntime::run`, after the pipeline threads started. An address the process cannot take now fails the build with `BuildError::AdminBind`, where it failed `run` with `StartError::AdminBind` before.
+
+  `/healthz` answers 200 from the build until the pipeline threads start, and then checks their heartbeats as before. A liveness probe no longer restarts a pod whose startup work runs long.
+
+  A 503 from `/readyz` lists each condition it waits on, one per line, such as `awaiting sink connection`. It answered `unavailable` before.
+
+  A program that builds a pipeline and never runs it, such as an S3 lister, now holds the admin address until the pipeline is dropped. Set `admin.listen: none` in such a program so it does not take the address its workers use.
+  ([#2520])
+- **Breaking:** **Avro decoding moves to apache-avro 0.23** (`spate-avro`)
+
+  `AvroValue` is apache-avro 0.23's `types::Value`. Code that builds a `Value::Decimal` uses `Decimal::new(bytes)`, which refuses empty bytes, in place of `Decimal::from(Vec<u8>)`.
+
+  Decoding changes with it:
+
+  - In `single_object` mode, the schema fingerprint leaves out a field's `order` attribute, as the Avro specification's Parsing Canonical Form asks. For a schema that sets `order`, the fingerprint changes. Frames written by apache-avro 0.22 or earlier with that schema are refused, and frames from producers that follow the specification are accepted.
+  - With a `reader_schema`, a decimal is checked against its precision by its number of digits. A decimal whose digits fit the precision is accepted however few bytes it takes, and one with more digits than the precision is refused. In previous versions the check refused a decimal with too few bytes to hold every value of its precision, and accepted one with too many digits.
+  - With a `reader_schema`, resolution allows 32 levels of nesting and counts each union the reader schema adds. A datum the writer schema decodes can exceed it, and is refused. Spate refuses most such datums before resolving them. A small one meets the resolution limit first, and the reason names that limit. One large enough to pass it is refused with a reason that names the depth limit. The Avro format page lists the shapes it leaves to apache-avro, whose reason names the limit only when apache-avro reports it.
+  - On the value and serde paths, a zero-length decimal is refused as `avro datum decode failed`. In previous versions the value path decoded one when there was no `reader_schema`, and the serde path decoded one in a field the `reader_schema` leaves out.
+  - On the value and serde paths, a datum is refused with a reason that names the budget when its collections, strings and field names claim more than 512 MiB in total, counting each collection item at the size of the value it decodes to. In previous versions each collection was checked on its own.
+  - A schema whose `doc` or `namespace` is not a string, whose `aliases` is not an array of strings, or that has an entry of `fields` that is not an object, is refused when it is parsed. In previous versions the value was ignored, or the entry dropped.
+  - A schema with a `fixed` field whose default has the wrong length, or a decimal field whose default is empty, is refused when it is parsed. In previous versions it was accepted.
+  - In `confluent` mode, a registry schema refused by either of those two rules makes every record with its id fail as schema unavailable.
+  ([#2613])
+- **Breaking:** **Avro chains label their deserializer stage `avro`** (`spate-avro`)
+
+  The Avro deserializers report `component_type` `"avro"`, so a chain labels its `spate_deser_*` series `component_type="avro"`. In previous versions those series carried `component_type="deserializer"`. Dashboards and alerts that select an Avro chain's deserializer series by `component_type` need the new value.
+  ([#2301])
+- **Breaking:** **The Avro format is `AvroFormat`, configured by `AvroFormatConfig`, following the source and sink config shape** (`spate-avro`)
+
+  The `deserializer: { avro: ... }` section deserializes into `AvroFormatConfig`, which `AvroFormatConfig::from_component_config` builds and `validate` checks. In previous versions the type was `AvroSettings`. `AvroDeserializerBuilder` is renamed `AvroFormat`. `AvroFormat::from_component_config(section, runtime)` and `AvroFormat::new(config, registry, runtime)` replace `from_component` and `from_settings`, and `new` takes the config by value. Apart from the registry's settings, which move to a `schema_registry` store, the YAML keys and their defaults are unchanged.
+
+  `AvroFormat` hands out each deserializer through a method named for what it returns. `value_deserializer()` replaces `build_value()`, `serde_deserializer::<T>()` replaces `build_serde::<T>()`, `datum_deserializer::<F>()` replaces `build_datum::<F>()`, and `serde_datum_deserializer::<T>()` replaces `build_serde_datum::<T>()`. `value_deserializer` and `serde_deserializer` return the deserializer directly. Every schema they could refuse is already refused by `new`, so callers drop the `?` or `unwrap`. `datum_deserializer` and `serde_datum_deserializer` still return a `Result`, now with `ConfigError`.
+
+  `AvroFormatConfig`, `AvroMode` and `AvroSchemaSection` are `#[non_exhaustive]`. Code outside the crate can no longer build the config with a struct literal. Start from `AvroFormatConfig::confluent()`, `raw(schema)` or `single_object(schema)` and set the optional fields instead. A `match` on `AvroMode` needs a wildcard arm.
+
+  `validate` runs every check that reads no file, parses no schema and makes no network call, and `AvroFormat::new` runs it before it loads and parses a schema or builds the registry client. Three refusals now come earlier than they did:
+
+  - In every mode, the mode checks run before `reader_schema` is read.
+  - In `raw` and `single_object`, a `prewarm_subjects` list and a `single_object` `reader_schema` are refused before `schema` is read.
+  - A `schema` or `reader_schema` with both `inline` and `path`, or neither, is refused before either is read, and the refusal names the key.
+
+  The same configurations are refused, and one more: `from_component_config` refuses a section written under another format's key. A `deserializer: { json: ... }` section reads ``deserializer.json: names `json`, but the component reading it takes `avro`; name it `avro:` ``. In previous versions its body was read as Avro.
+
+  `AvroConfigError` is removed, and every refusal is a `spate_core::config::ConfigError` that leads with the key's path under the section. In a `deserializer:` section, a `negative_cache_ttl` of `0s` reads `deserializer.avro.negative_cache_ttl: must be at least 100ms; found 0s: a shorter entry can expire before the blocked record is replayed, and each replay then fetches the schema id again`. In previous versions it read ``avro configuration: `negative_cache_ttl` must be at least 100ms; found 0s: …``. The `avro schema:` and `avro schema registry client:` prefixes go the same way, so a trust store with no certificates reads `stores.registry.schema_registry.tls.root_ca: the system trust store has no certificates; …`, at the registry's store.
+
+  A config built in code has no section, so its refusals name the key under `avro`, such as `avro.negative_cache_ttl: …`.
+  ([#2313])
+- **Breaking:** **The Avro nested config types carry the connector's name** (`spate-avro`)
+
+  `SchemaSource` is renamed `AvroSchemaSection`. Its fields, constructors and YAML keys are unchanged. A refusal or `Debug` output that names the type names the new one.
+  ([#2374])
+- **Breaking:** **A reader schema whose unions nest in one another limits how deep a datum may nest** (`spate-avro`)
+
+  With a `reader_schema`, each union below the outermost one on a datum's path doubles the weight of the record, array or map it tries against its branches, whether or not the reader schema recurses. In previous versions only a union the path had already passed through did, so a reader that makes nested records optional weighed every datum once. apache-avro's cost doubles at every one of those unions: a 16-level datum of a few dozen bytes took about 460,000 allocations to resolve, and one with two record branches per level took 1.1 seconds at 14 levels and over 25 seconds at 16.
+
+  - Under a reader that makes each nested record optional, a datum of plain records with one field each nested more than 10 deep is refused as a malformed record. A datum that holds more may nest deeper.
+  - A record branch with a required field the value lacks weighs one copy of the value, and below another union the fields before that one weigh double, because apache-avro's trial of it fails at that field and resolves those fields again when every trial fails. So a union of record types that each start with a required field of their own weighs little more than the branch the value takes. Below an optional record, a union of six or more record types that share a large leading field is refused.
+  - The doubling a datum may add is 15 times its size, or its encoded length where that is less, and at least 1,024. In previous versions it was 3 times. A recursive datum that holds more than its nesting resolves deeper: a linked list of 40-field nodes resolves up to 7 nodes, up from 5.
+  - The refusal reason reads `avro datum refused: resolving its nesting against the reader schema's unions exceeds the resolution limit`.
+  ([#2652])
+- **The Avro deserializer's refusals put other keys in backticks** (`spate-avro`)
+
+  A missing `schema` in mode `raw` or `single_object` now names the other keys in backticks, and reads ``deserializer.avro.schema: is required in mode `raw` (`inline` or `path`)``. The same values are refused as before.
+  ([#2421])
+- **Breaking:** **A schema registry's TLS rejection carries the client's error as its source** (`spate-avro`)
+
+  When the registry's TLS handshake rejects the client, the fatal `DeserError` holds the `reqwest` error as its `source()`, with the request URL removed. Its `reason()` names the registry and, for a certificate from an unknown issuer, the hint to add the issuing CA. In previous versions the reason held the TLS error's text. Logs and the pipeline's failure reason print the TLS error after the reason, as `spate::error::chain` renders it. A `401` or `403` from the registry, and a refused record, carry no source.
+  ([#2465])
+- **Avro registry errors carry at most 512 characters of the registry's text** (`spate-avro`)
+
+  When the schema registry answers with an error status, the deserializer's error and log lines show at most 512 characters of the response body, with `…` where it was cut or where the body was not read to its end. In previous versions they showed at most 256 bytes of it, with no mark of the cut. The same bound now applies to the text the registry's reply puts in three other errors: a success response that does not parse, a `schemaType` that is not Avro, and a schema that does not compile or resolve. In previous versions those errors quoted the text whole, so a long reply reached every log line that reported them and every negative-cache entry that held them.
+  ([#2566])
+- **Breaking:** **A schema registry `url` with a query fails at load** (`spate-avro`)
+
+  The registry client never sent a query from the store's `url`, so a `?token=` or any other parameter there was dropped on every request. Such a URL, and one ending in a bare `?`, now fails at load with `carries a query; …`, naming the store's `username` and `password`. Remove the query, and move a login to those keys.
+  ([#2713])
+- **Breaking:** **The Avro format reads its schema registry from a `schema_registry` store** (`spate-avro`)
+
+  A `schema_registry` store under `stores:` holds a schema registry's connection: `url`, `username`, `password` and `tls`. An Avro section in mode `confluent` names the store with `store:` beside `avro:`. A `confluent` section that names no store, or a store of another kind, fails with an error at `deserializer.store`. A `raw` or `single_object` section that names a store fails at the same key, since those modes read no remote system. `registry` is no longer a key of the `avro:` body, and a body that keeps it fails at startup as an unknown field. Move the registry into a store:
+
+  ```yaml
+  # before
+  deserializer:
+    avro:
+      mode: confluent
+      registry:
+        url: https://registry.internal:8081
+        username: spate
+        password: "${SR_PASSWORD}"
+        tls: { root_ca: /etc/spate/registry-ca.pem }
+
+  # after
+  stores:
+    registry:
+      schema_registry:
+        url: https://registry.internal:8081
+        username: spate
+        password: "${SR_PASSWORD}"
+        tls: { root_ca: /etc/spate/registry-ca.pem }
+  deserializer:
+    store: registry
+    avro:
+      mode: confluent
+  ```
+
+  A store's errors start at `stores.<name>.schema_registry`, such as ``stores.registry.schema_registry.url: carries userinfo; set them in the store's `username` and `password` ``. The warning for a `password` sent over `http://` names the store's position, such as `stores.registry.schema_registry.password: url uses http://; the credential is sent without TLS`, and so does a registry client that cannot be built, such as `stores.registry.schema_registry.tls.root_ca`. The hint on a registry certificate the client rejects names `tls.root_ca`. A section whose own keys are refused, such as a `negative_cache_ttl` under `100ms`, reports that before any refusal of its store.
+
+  In code, `SchemaRegistryStoreConfig` replaces `RegistrySection`, and is exported from the crate root and from `spate::avro`. Its `password` is a `spate_core::config::Secret`. Build one with `SchemaRegistryStoreConfig::new(url)`, or read a `stores:` entry with `SchemaRegistryStoreConfig::from_component_config`. `AvroFormat::new(config, registry, runtime)` takes the store, `Some` in mode `confluent` and `None` in the others, and refuses a mismatch at `avro.store`. A store built in code reports its errors under `schema_registry`, such as `schema_registry.url`. `AvroFormatConfig::confluent()` takes no argument, and `AvroFormatConfig` no longer has the `registry` field. `SchemaRegistryStoreConfig::validate` checks the registry's settings, which `AvroFormatConfig::validate` no longer reads. `AvroFormat::from_component_config` reads the store its section names.
+  ([#2706])
+- **A pipeline thread retries a full shard queue sooner** (`spate-core`)
+
+  A push or drain flush that a full shard queue refused now waits 200 µs before its first retry, and the wait doubles on each further refusal up to `RuntimeOptions::blocked_retry`, 2 ms by default. A fixed 2 ms wait held a contended thread to one retry per 2 ms, so with many pipeline threads on few shards the source could fall behind while the queue had room. Each retry that still finds the queue full counts in `spate_queue_full_events_total`, so the counter rises faster under the same contention, and an alert on its rate may need a higher threshold. A not-ready payload still replays after `blocked_retry`.
+  ([#2412])
+- **Breaking:** **A chain takes its metric labels when it starts** (`spate-core`)
+
+  `chain` and `chain_owned` take the `pipeline` and `component` labels after the deserializer, as in `chain_owned::<Row, _>(deserializer, &ctx.pipeline, "main")`. Every chain registers its stage and deserializer metrics, so a record that a `Skip` policy drops is always counted. In previous versions only `ChainBuilder::with_metrics` registered them, and a chain built without it dropped a skipped record with only a rate-limited `WARN` log.
+
+  `ChainBuilder::with_metrics` is removed. To migrate, move its two arguments into the `chain` or `chain_owned` call. A chain that did not call `with_metrics` now publishes `spate_operator_*` and `spate_deser_*` series, and its deserializer's own families such as `spate_json_deser_*`. Under `metrics: { exporter: none }` they record nothing, unless the application installed a recorder of its own. An application that does, such as the Lambda example, receives these series through that recorder.
+  ([#2743])
+- **Breaking:** **The sink encoder trait is named `ChunkEncoder`** (`spate-core`)
+
+  `spate_core::sink::RowEncoder` is renamed `ChunkEncoder`. Its methods and their contract are unchanged: `encode`, `buffered_bytes` and `finish_chunk`. A custom sink renames each place its code names the trait: its `impl`, its imports, and any generic bound, `impl ChunkEncoder` argument or `dyn ChunkEncoder` type. The name says where the bytes go: a chunk encoder appends each record to the chunk that shard workers batch and write, and a `PayloadEncoder` writes one message body. Encoders that ship with Spate keep their names, such as `ClickHouseFormatEncoder` and `KafkaEncoder`.
+  ([#2655])
+- **Breaking:** **The ClickHouse sink's `connect` returns `ConnectError` and runs the `distributed_check`** (`spate-clickhouse`)
+
+  `ClickHouseSinkBuilder::connect` returns `spate_core::error::ConnectError`, where it returned `SchemaError`. Its `source()` is the `SchemaError` or `DistributedCheckError` that failed, which `spate_core::error::find_source` reaches, and its reason is that error's text. The error reads "the ClickHouse sink cannot start: …" for a refusal and "the ClickHouse sink is unavailable: …" for a failure that may pass.
+
+  A mismatch is `Refused`. A failed request classes as an insert does: a rejected TLS certificate or a fatal server code is `Refused`, and a connection that fails, a timeout, the `startup_timeout` bound or any other server answer is `Unavailable`. A reply that does not decode is `Refused` at startup, where an insert retries it.
+
+  `connect` now runs the `distributed_check` after the settings check, and `ClickHouseSink::validate_distributed` is removed. An application that has the block in its config and never called `validate_distributed` now runs the check, and the sink's account needs the grants it reads with: `SELECT ON system.clusters` and `SHOW COLUMNS` on the `Distributed` table.
+
+  The server codes 452 (`SETTING_CONSTRAINT_VIOLATION`) and 467 (`CANNOT_PARSE_BOOL`) are fatal, at startup and at insert. An insert that hit either was retried before.
+  ([#2434])
+- **Breaking:** **The ClickHouse router carries the connector's name** (`spate-clickhouse`)
+
+  `DistributedRouter` is renamed `ClickHouseDistributedRouter`. What it does is unchanged. Its configuration errors and its topology panic name the new type.
+  ([#2338])
+- **Breaking:** **ClickHouse sink errors carry the client's error text as their source** (`spate-clickhouse`)
+
+  A `SinkError` from a failed insert or probe now holds the ClickHouse client's error text as its `source()`, and its `reason()` says what the sink was doing: `inserting a batch` or `probing the replica`. In previous versions the reason held the client's text. `SchemaError::Fetch`, `SchemaError::Settings` and `DistributedCheckError::Fetch` replace their `reason` field with a `source` field holding the client's error text, or the `startup_timeout` bound when it passes or its timing thread does not start. Their `Display` names the check and the replica. Logs and the pipeline's failure reason print the client's text after it, as `spate::error::chain` renders it. The attached error's `Display` and `Debug` print the same text. Code that read the client's text from `reason()` or from `Display`, including the error `connect` returns, reads it with `spate::error::chain` instead. The source is for logging, and its type can change when Spate updates its ClickHouse client.
+
+  For a certificate from an unknown issuer, the reason or the check's `Display` ends with the hint to add the issuing CA, and the TLS error follows in the source.
+  ([#2464])
+- **ClickHouse sink errors carry at most 512 characters of the client's text** (`spate-clickhouse`)
+
+  When an insert, a probe or a startup read fails, the sink's error carries at most 512 characters of the ClickHouse client's error text, with `…` where the text was cut. Logs and the pipeline's failure reason show the same bounded text. In previous versions the error carried the whole text, which holds the server's reply body, so a large reply from the server or a proxy in front of it reached every log line that reported the error.
+
+  When startup refuses a column type, the refusal shows at most 256 characters of it, with `…` where it was cut. In previous versions three refusals showed the type whole: an `AggregateFunction` column, a type name the Native format does not know, and the inner type of a `LowCardinality` column it cannot write.
+  ([#2562])
+- **A Native first-record mismatch reads as RowBinary's** (`spate-clickhouse`)
+
+  When the first record's row struct does not match the declared columns, the sink's fatal error reason under `format: native` now starts with `row struct does not match declared columns for` and the table name, as under `format: rowbinary`. In previous versions the Native reason began with `native encoding failed: `. The diff that follows and the error's class are unchanged.
+  ([#2446])
+- **Breaking:** **The ClickHouse sink's timeouts are flat keys, and its login key is `username`** (`spate-clickhouse`)
+
+  The `timeouts:` block is replaced by three keys at the level of `clickhouse:`, and `user` is renamed `username`, the key every connector uses for a login. A section that still sets `timeouts:` or `user:` fails at load as an unknown field:
+
+  ```yaml
+  stores:
+    warehouse:
+      clickhouse:
+        username: default          # was user, in the sink's body
+  sink:
+    store: warehouse
+    clickhouse:
+      send_timeout: 30s            # was timeouts.send
+      end_timeout: 180s            # was timeouts.end
+      startup_timeout: 30s         # was timeouts.startup
+  ```
+
+  The defaults are unchanged. `0s` turns a timeout off, where in previous versions `null` did. With `end_timeout: 0s` an insert is bounded only by `checkpoint.drain_timeout` at shutdown.
+
+  `TimeoutSection` is removed. `ClickHouseSinkConfig` has `send_timeout`, `end_timeout` and `startup_timeout` fields of type `Duration`. Its `user` field is removed, and the login is the `clickhouse` store's `username`.
+
+  The sink's refusals now name other keys in backticks, and an empty `shards` list in the store reads `shards: must not be empty`, where it read `at least one shard is required`.
+  ([#2418])
+- **Breaking:** **The ClickHouse sink hands out an encoder that writes its configured `format`** (`spate-clickhouse`)
+
+  `ClickHouseSink::encoder::<F>()` returns a `ClickHouseFormatEncoder<F>`, which writes RowBinary or Native as the sink's `format` names. It replaces `ClickHouseEncoder::with_schema(sink.schema())` and `NativeEncoder::new(sink.native_schema()?)`. An encoder that did not match `format` could insert garbage rows, acknowledge a batch with nothing inserted, or fail every retry. Switching `format` needs no code change.
+
+  These leave the public API: `ClickHouseEncoder`, `NativeEncoder`, `NativeSchema`, `NativeError`, `RowSchema`, `serialize_row`, `RowBinaryError`, the `native` and `rowbinary` modules, `ClickHouseSink::schema()` and `ClickHouseSink::native_schema()`. `PreEncodedRows` is removed; a pipeline of pre-encoded RowBinary rows writes a `ChunkEncoder` that appends each record's bytes. The type mapping the `rowbinary` module documented is in the crate docs, under Row types.
+
+  Under `format: native`, `ClickHouseSinkBuilder::connect` refuses a declared column whose type the Native format does not write, with a `ConnectError` of kind `Refused` whose source is a `SchemaError::Mismatch` holding the full schema diff. In 0.5, `native_schema()` refused it, one column at a time.
+  ([#2342])
+- **Breaking:** **The ClickHouse nested config types carry the connector's name** (`spate-clickhouse`)
+
+  `Format` is renamed `ClickHouseFormat`, `Compression` is renamed `ClickHouseCompression`, `config::ShardConfig` is renamed `ClickHouseShardSection`, and `DistributedCheckSection` is renamed `ClickHouseDistributedCheckSection`. Variants, fields, constructors and YAML keys are unchanged. A refusal or `Debug` output that names a shard or `distributed_check` block names the new type.
+  ([#2378])
+- **Breaking:** **The ClickHouse login password and `settings` values are held as `Secret`** (`spate-clickhouse`)
+
+  `ClickHouseStoreConfig::password` is now an `Option<Secret>`, and `ClickHouseSinkConfig::settings` is a `BTreeMap<String, Secret>`. YAML configs load as before. Code that reads a value calls `Secret::expose`. Code that assigns a `&str` with `.into()` compiles as before, and code that assigns a `String` converts it with `.into()` or `Secret::from`:
+
+  ```rust
+  store.password = std::env::var("CLICKHOUSE_PASSWORD").ok().map(Secret::from);
+  ```
+  ([#2704])
+- **Breaking:** **The ClickHouse sink refuses a section for another component** (`spate-clickhouse`)
+
+  `ClickHouseSinkBuilder::from_component_config` and `ClickHouseSinkConfig::from_component_config` read only a section that names `clickhouse`. A section that names another component, such as `kafka:`, fails at its path with ``names `kafka`, but the component reading it takes `clickhouse`; name it `clickhouse:` ``. In previous versions `spate_clickhouse::from_component_config` loaded a section for another component when its body fitted the ClickHouse sink's keys.
+  ([#2674])
+- **ClickHouse sink startup messages cut the names and definitions the server reports** (`spate-clickhouse`)
+
+  The schema refusals show each column's name and default kind from `system.columns` cut to 256 characters, with `…` where they were cut. The startup warning for a table column the row does not declare shows its name the same way. The `distributed_check` refusals show the table's engine, its definition, and the cluster and sharding expression read from it cut to 512 characters. The checks still compare the whole values. In previous versions these messages quoted the values whole, however long the server reported them.
+  ([#2588])
+- **Breaking:** **The ClickHouse sink builds through `ClickHouseSinkBuilder::new` and `ClickHouseSinkBuilder::from_component_config`** (`spate-clickhouse`)
+
+  `ClickHouseSinkBuilder::from_component_config(section)` and `ClickHouseSinkBuilder::new(config, store)` replace the free functions `spate_clickhouse::from_component_config` (also at `spate_clickhouse::config::from_component_config`) and `spate_clickhouse::config::build`, which are removed. `ClickHouseSinkBuilder` is exported at the crate root. The builder's `with_row::<F>()` is renamed `connect::<F>()`, because it reads the table's schema from every replica. The schema read and the settings check are unchanged, except that under `format: native` it also refuses a column whose type the Native format does not write.
+
+  `ClickHouseSinkConfig` gains two public methods. `validate()` checks the configuration rules without creating a client, and its errors start at `sink.clickhouse`. `from_component_config(section)` deserializes and validates a section, and its errors start at the section's path, such as ``sinks.eu.clickhouse.table: `a.b.c` is not a valid (optionally database-qualified) identifier``.
+  ([#2333])
+- **Breaking:** **The ClickHouse sink's `batch`, `inflight`, `retry` and `breaker` blocks move beside `clickhouse:`** (`spate-clickhouse`)
+
+  These four blocks tune the framework's sink pool, so they now sit in the sink section beside `clickhouse:`, with the other framework sink keys. A block left inside `clickhouse:` fails at load as an unknown field. Move it up one level:
+
+  ```yaml
+  # before
+  sink:
+    clickhouse:
+      table: orders
+      shards: [{ replicas: ["http://clickhouse:8123"] }]
+      batch: { max_rows: 500000, linger: 1s }
+
+  # after
+  sink:
+    batch: { max_rows: 500000, linger: 1s }
+    store: warehouse
+    clickhouse:
+      table: orders
+  ```
+
+  The `shards` list moves to the `clickhouse` store the section names.
+
+  `ClickHouseSinkConfig` no longer has the `batch`, `inflight`, `retry` and `breaker` fields, and `ClickHouseSink` no longer has `pool`. In code, set a block per sink with `SinkOptions::with_batch`, `with_inflight`, `with_retry` or `with_breaker`. The pool's bounds are checked when the pipeline installs the sink, and an error starts at `sink` or `sinks.<name>` in place of `sink.clickhouse` or `sinks.<name>.clickhouse`. Pool values are unchanged for a config that set none of the four blocks.
+  ([#2368])
+- **Breaking:** **The ClickHouse sink reads its cluster and login from a `clickhouse` store** (`spate-clickhouse`)
+
+  A `clickhouse` store under `stores:` holds a ClickHouse cluster's connection: `shards`, `username`, `password` and `tls`. The ClickHouse sink section names the store with `store:` beside `clickhouse:`, and several sinks can name one store. A section that names no store, or a store of another kind, fails with an error at `<section>.store`. `shards`, `username`, `password` and `tls` are no longer keys of the `clickhouse:` body, and a body that keeps one fails at load as an unknown field. Move the connection into a store:
+
+  ```yaml
+  # before
+  sink:
+    clickhouse:
+      table: orders
+      database: analytics
+      shards:
+        - replicas: ["https://ch-0-0:8443", "https://ch-0-1:8443"]
+      username: spate
+      password: "${CLICKHOUSE_PASSWORD}"
+      tls: { root_ca: /etc/spate/clickhouse-ca.pem }
+
+  # after
+  stores:
+    warehouse:
+      clickhouse:
+        shards:
+          - replicas: ["https://ch-0-0:8443", "https://ch-0-1:8443"]
+        username: spate
+        password: "${CLICKHOUSE_PASSWORD}"
+        tls: { root_ca: /etc/spate/clickhouse-ca.pem }
+  sink:
+    store: warehouse
+    clickhouse:
+      table: orders
+      database: analytics
+  ```
+
+  `database` stays in the sink's body. The sink's `settings` refuses `user` and `password` in any case, such as `USER`, at `<section>.clickhouse`, because ClickHouse reads either as a login. In previous versions `settings` passed them to the server, and a `settings.password` with an `http://` replica logged a warning.
+
+  A store's errors start at `stores.<name>.clickhouse`, such as `stores.warehouse.clickhouse.shards: must not be empty`. `tls.root_ca` is refused when no replica in the store is `https://`, whatever a sink's `distributed_check.endpoint` is. In previous versions an `https://` endpoint was enough. The warning for a `password` sent over `http://` names the store's position, such as `stores.warehouse.clickhouse.password`, and each sink that reads the store logs its own. A `distributed_check` whose cluster has another number of shards than the store fails with ``the store has 2 shard(s) but cluster `prod` has 3``, where it read `the sink config has`. A weight mismatch names the `store shard`, where it named the `config shard`.
+
+  In code, `ClickHouseStoreConfig` is exported from the crate root and from `spate::clickhouse`. Build one with `ClickHouseStoreConfig::new(shards)`, or read a `stores:` entry with `ClickHouseStoreConfig::from_component_config`. `ClickHouseSinkBuilder::new(config, store)` takes the store, and reports its errors under `clickhouse`, such as `clickhouse.shards`. `ClickHouseSinkConfig::new(table)` no longer takes the shards, and `ClickHouseSinkConfig` no longer has the `shards`, `username`, `password` and `tls` fields. `ClickHouseSinkBuilder::from_component_config` reads the store its section names.
+  ([#2687])
+- **Breaking:** **A ClickHouse replica or `distributed_check.endpoint` URL with a query fails at load** (`spate-clickhouse`)
+
+  The client replaces a URL's query on every request, so a `?user=`, `?password=` or any other parameter in these URLs was never sent. A `?database=` set the database only when the sink set none. Such a URL, and one ending in a bare `?`, now fails at load with `carries a query; …`, naming the store's `username` and `password` and the sink's `database` and `settings`. Move each parameter to the key that refusal names.
+  ([#2711])
+- **Breaking:** **Every component reports its type through a required `component_type`** (`spate-core`, `spate-test`)
+
+  The key a component registers under has one name on every role, `component_type`. `ComponentConfig::type_tag` is now `ComponentConfig::component_type`, `Feed::backend` is now `Feed::component_type`, and `spate_core::feed::memory::BACKEND` is now `memory::COMPONENT_TYPE`. `FeedSection::backend` and `SinkSection::backend` keep their names and still return the section. The YAML is unchanged.
+
+  `Source::component_type` has no default. In previous versions a source that did not implement it reported `"source"`. Implement it and return the key the source is configured under. A source that returns `"source"` keeps its previous label and still gets no `Meter`.
+
+  `SinkParts::new` takes the sink's `component_type` as its first argument, and `SinkParts::with_component_type` is removed. In previous versions a sink that never called `with_component_type` reported `"custom"`. Pass the type to `new` instead. A sink that passes `"custom"` keeps its previous label and still gets no `Meter`.
+
+  A chain over `BytesPassthrough` labels its `spate_deser_*` series `component_type="passthrough"`, and a chain over `spate_test::TestDeserializer` labels them `component_type="test"`. In previous versions both carried `component_type="deserializer"`. Dashboards and alerts that select these series by `component_type` need the new value.
+  ([#2440])
+- **Breaking:** **The value that turns pinning or ClickHouse compression off is `none`** (`spate-core`, `spate-clickhouse`)
+
+  `pipeline.pinning` takes `none` or `compact`, and `none` is the default. In previous versions the value that turned pinning off was `off`, which is now refused. `PinningMode::Off` is renamed `PinningMode::None`.
+
+  The ClickHouse sink's `compression` key no longer takes `off`. `none` sends insert bodies uncompressed, as before, and the same applies to parsing a `ClickHouseCompression` from a string.
+
+  To migrate, replace `pinning: off` and `compression: off` with `none`. No other configuration value changes spelling.
+  ([#2385])
+- **Breaking:** **Every connector type is reached from its crate root, and spate-datagen's Avro feature is named after its dependency** (`spate-kafka`, `spate-clickhouse`, `spate-datagen`, `spate`)
+
+  The modules `spate_kafka::sink`, `spate_kafka::feed`, `spate_clickhouse::config`, `spate_clickhouse::router` and `spate_datagen::storefront` are no longer public. Every type they held is exported from its crate root. Change an import such as `spate_kafka::feed::KafkaFeed` to `spate_kafka::KafkaFeed`, or `spate::kafka::sink::KafkaEncoder` to `spate::kafka::KafkaEncoder`. The types that were reachable only through those modules are now at the root: `KafkaFeed`, `KafkaFeedPublisher`, `KafkaCompression`, `KafkaEndpoint`, `KeyFn`, `BytesKeyFn` and `ClickHouseShardSection`.
+
+  spate-datagen's `avro` feature is renamed `apache-avro`, and the `datagen-avro` feature of the `spate` facade is renamed `datagen-apache-avro`. Avro payloads still need `encoding: avro` in the source's config.
+  ([#2467])
+- **A debug build stops a batch that yields more than its poll asked for** (`spate-core`)
+
+  `SourceLane::poll` returns up to `max_records` payloads. In a debug build the pipeline now fails with a fatal error when a lane's batch yields more than that, so a source whose batch never ends fails a test at once instead of filling memory. Release builds are unchanged.
+  ([#2496])
+- **Breaking:** **A pipeline built in code is refused on the rules the loader applies** (`spate-core`)
+
+  `Pipeline::from_config` refuses a config built in code that `PipelineConfig::validate` refuses, with the same text, before it binds the admin server or installs the metrics exporter. It returns `BuildError::Config`. Two rules are left out. A `checkpoint.interval` under 100ms still runs. A `feed.location` beside `memory`, or a `feed.settling_window` within its range, is left to the feed the pipeline is given, and the in-process `MemoryFeed` refuses both. A `feed.settling_window` out of its range gets the range text.
+
+  In previous versions these values ran: a zero `checkpoint.max_pending_batches`, which polled no lane; a zero `checkpoint.drain_timeout` or `checkpoint.stalled_fail_after`; an empty `pipeline.name`; both `sink:` and `sinks:`, neither, or an empty `sinks:` map; an empty sink name or the reserved name `sink`; and a malformed `chunk`, `queue`, `batch`, `inflight`, `retry` or `breaker` block on a sink section no sink was installed from. Set each to a value the loader accepts.
+
+  A zero `pipeline.threads` set in code reads `pipeline.threads: must be at least 1 when set`, as at load. A zero `checkpoint.drain_timeout` with a feed that hands back reports the timeout's range before the feed's read reserve. Loading a config from YAML refuses the same values. A file that breaks more than one rule can name a different rule first: the `checkpoint.interval` floor and the keys beside a `memory` feed are now checked before the others.
+  ([#2525])
+- **Breaking:** **`ConnectError` moves to `spate_core::error` and is a struct** (`spate-core`, `spate-kafka`, `spate-sqs`)
+
+  `spate_core::feed::ConnectError` is now `spate_core::error::ConnectError`. It has private fields and the methods every role error has: `kind()`, `class()`, `reason()` and `with_source`. Match on `e.kind()` against the new `ConnectErrorKind`, which has the three former variant names: `Config`, `Refused` and `Unavailable`. `class()` gives `Retryable` for `Unavailable` and `Fatal` for the other two.
+
+  `refused`, `unavailable` and `from_class` build one, and `From<ConfigError>` converts a configuration error. The first argument of the three is now the full name of the component that could not start, such as `"Kafka feed"`, and `component()` returns it. It used to be the backend's name, such as `"Kafka"`, and the text added " feed". A backend that still passes `"Kafka"` compiles, but its error reads "the Kafka cannot start: …". A `Config` error has no component. It renders as its `ConfigError`, and `config_error()` returns that error.
+
+  An `Unavailable` error now reads "the Kafka feed is unavailable: …" where it read "Kafka is unavailable: …". The `Refused` text of the Kafka and SQS feeds is unchanged.
+  ([#2433])
+- **Breaking:** **Startup errors keep the configuration or metrics error they report, and core's error types share one shape** (`spate-core`)
+
+  `StartError::Config` and `BuildError::Config` hold the `ConfigError`, and `StartError::Metrics` and `BuildError::Metrics` hold the `MetricsError`. In previous versions `StartError::Config` and both `Metrics` variants held its text as a `String`. `BuildError::DuplicateSeries` is removed: a metric series another live pipeline owns is `BuildError::Metrics(MetricsError::DuplicateSeries(_))`, the same variant `PipelineRuntime::run` returns it under.
+
+  Each of these variants prints the wrapped error's text with no prefix of its own. A configuration `run` refuses reads ``invalid configuration: `RuntimeOptions::max_records` must be at least 1``, where it read ``invalid runtime configuration: `RuntimeOptions::max_records` must be at least 1``. A refusal that already carried `invalid configuration:` loses the doubled prefix, and one that names its section, such as `deserializer.json: …`, now starts with the section. A metrics failure no longer starts with `metrics: `. `BuildError::Io` reads `io: …`, as `StartError::Io` does, where it read `io runtime: …`.
+
+  `FatalErrorReport` is removed. `ExitState::Failed` holds the `FatalError` that stopped the run, and `ExitReport::ok` returns it, with the same `component` and `reason` fields. It prints `fatal error in <component>: <reason>`, where it printed `pipeline failed in <component>: <reason>`.
+
+  `FatalError`, `ChunkSendError`, `ReservedKeyError`, `UrlRuleError` and `DurationBoundsError` are `#[non_exhaustive]`. Code outside `spate-core` builds a `FatalError` with the new `FatalError::new`, and takes the chunk back from a `ChunkSendError` as `err.0`, since the tuple pattern `ChunkSendError(chunk)` no longer compiles there. `ChunkSendError` implements `std::error::Error`. The `Debug` of an `EncodedChunk`, and of anything holding one, shows the frame as its length, so it prints no record content.
+
+  `RetrySectionError::Multiplier` and `RetrySectionError::Jitter` are renamed `MultiplierOutOfRange` and `JitterOutOfRange`. Their messages are unchanged.
+  ([#2429])
+- **Breaking:** **Logs and failure reasons carry an error's source, and `ReaderSignal` takes the error to report** (`spate-core`)
+
+  `ReaderSignal::latch` and `ReaderSignal::fail_soon` take a `FeedError`, where they took the reason as text. The signal keeps the error's reason and source and sets its kind to `Fatal` or `Retryable`. A feed backend that called `latch("…")` now passes `FeedError::new(FeedErrorKind::Fatal, "…")`, and can attach the client's error with `with_source`.
+
+  The pipeline's log lines and failure reasons now render a role error with `spate_core::error::chain`, so an error's source follows its reason. In previous versions they printed the kind and the reason only. A fatal deserializer error's reason is its own reason followed by its source.
+
+  `chain` leaves out a link whose text the link before it already ends with. A client error that prints its source in its own text, as many do, now appears once.
+
+  `spate::tls_hint!` is new. It returns how to trust the issuer of a rejected certificate, for a connector that attaches the TLS error as the source and puts only the hint in its reason. `tls_reason!` is unchanged.
+  ([#2457])
+- **Breaking:** **Three engine metrics are renamed to follow the naming rules** (`spate-core`)
+
+  The engine now exports `spate_sink_drain_overruns_total`, `spate_deser_not_ready_replays_total` and `spate_source_active_lanes`. In previous versions they were `spate_sink_drain_overrun_total`, `spate_deser_not_ready_total` and `spate_source_lanes_active`. Their labels and values are unchanged. Dashboards, alerts and recording rules that select these series need the new names.
+
+  In `spate_core::metrics::names`, `SINK_DRAIN_OVERRUN_TOTAL`, `DESER_NOT_READY_TOTAL` and `SOURCE_LANES_ACTIVE` are now `SINK_DRAIN_OVERRUNS_TOTAL`, `DESER_NOT_READY_REPLAYS_TOTAL` and `SOURCE_ACTIVE_LANES`. `SourceMetrics::set_lanes_active` is now `set_active_lanes`.
+  ([#2305])
+- **Breaking:** **`SourceError`, `SinkError`, `DeserError` and `FeedError` are structs with one set of methods** (`spate-core`)
+
+  Each of the four types has private fields and the same methods: `kind()`, `class()`, `reason()`, `new(kind, reason)` and `with_source`. `std::error::Error::source` returns the error given to `with_source`. Their text is unchanged.
+
+  `SourceError` and `SinkError` have no `Client` variant. Their kind is the new `SourceErrorKind` or `SinkErrorKind`, with `Retryable`, `RecordLevel` and `Fatal`. `fatal`, `retryable`, `record_level`, `with_class` and `map_reason` are unchanged. `new(class, reason)` is now `from_class(class, reason)`, and `new` takes the kind.
+
+  `DeserError` has no variants. Build one with `DeserError::malformed`, `schema_unavailable`, `not_ready` or `fatal`, and match on `e.kind()` against the new `DeserErrorKind`, which has the four former variant names. `class()` gives `RecordLevel` for `Malformed` and `SchemaUnavailable`, `Retryable` for `NotReady` and `Fatal` for `Fatal`. The chain acts on the kind as before.
+
+  `FeedError`'s `kind` and `reason` fields are private; read them with `kind()` and `reason()`. Two `FeedError`s are equal when their kind and reason match and they hold the same source: both none, or clones of one error.
+  ([#2432])
+- **Breaking:** **The sink pool blocks are named `*Section`, and a core refusal of one key leads with it** (`spate-core`)
+
+  `BatchConfig`, `InflightConfig`, `RetryConfig` and `BreakerConfig` are renamed `BatchSection`, `InflightSection`, `RetrySection` and `BreakerSection`, and `RetryConfigError` and `BreakerConfigError` are renamed `RetrySectionError` and `BreakerSectionError`. `SinkPoolConfig` and `SinkPoolConfigError` keep their names. The YAML keys are unchanged.
+
+  `BatchSection::max_bytes` is a `ByteSize`. In previous versions it was a `u64`. Code that sets it writes `ByteSize::mib(64)` or `ByteSize::b(n)`, and code that reads it calls `as_u64()`. It still serializes as a plain byte count.
+
+  `RetrySectionError::ZeroDelay` is replaced by `ZeroInitial` and `ZeroMax`, one for each key. `BreakerSectionError::ZeroOpenFor` and `OpenForTooLong` are replaced by `OpenForOutOfRange`, which holds the `DurationBoundsError`. The accepted values are unchanged: `breaker.open_for` still takes 1ns to a year.
+
+  A refusal of one key from `PipelineConfig::validate`, `SinkPoolConfig::validate` and the pipeline's startup checks leads with the key, a colon, then the rule, such as `sinks.eu: batch.max_rows: must be at least 1`. In previous versions it read `sinks.eu: batch.max_rows must be at least 1`. A zero byte size or a zero duration with no upper bound reads `must be greater than zero`, so `batch.max_bytes: 0` reads `batch.max_bytes: must be greater than zero`, where it read `must be at least 1`. A zero `breaker.open_for` reads `breaker.open_for: must be from 1ns to 1year; found 0s`. An empty `sinks:` map reads `sinks: must not be empty`. A zero `pipeline.threads` or `pipeline.io_threads` in a config built in code names its key, where both read `thread counts must be non-zero`. The backpressure ratio refusal, a rule about two keys, keeps its sentence and puts `low_ratio` and `high_ratio` in backticks.
+  ([#2416])
+- **Breaking:** **A source receives its metrics through `attach_metrics`** (`spate-core`)
+
+  `Source` has a new method with a default, `attach_metrics`, which receives a `SourceMetricsCtx`. It carries the source's own `Meter`, the framework's `SourceMetrics` stage handles and the pipeline's `per_partition_detail`, the three things `SourceCtx` used to carry. The runtime calls it once, before `configure_feed` and `open`. `SourceCtx` loses its `meter`, `stage_metrics` and `per_partition_detail` fields and its `with_meter`, `with_stage_metrics` and `with_partition_detail` methods. A source that read them in `open` resolves its handles in `attach_metrics` instead. A test that drives a source directly calls `attach_metrics` before `open` to give it a `Meter` or stage handles. A source that wraps another should forward the call to the inner one.
+
+  A type that implements `Source` beside `ShardWriter` or `Deserializer` and calls `attach_metrics()` with method syntax must name the trait, as in `Source::attach_metrics(&mut x, cx)`.
+  ([#2436])
+- **Breaking:** **Core setters are named `with_*`** (`spate-core`, `spate-object-store`)
+
+  Each rename keeps what the method does:
+
+  - `Pipeline::feed` is `Pipeline::with_feed`, `Pipeline::seeded_feed` is `Pipeline::with_seeded_feed`, and `Pipeline::runtime_options` is `Pipeline::with_options`. Startup errors that name these methods name the new ones.
+  - `ChainBuilder::deser_error_policy` is `ChainBuilder::with_deser_error_policy`.
+  - `MemoryFeed::with_attempt_cap(cap)` is `MemoryFeed::new_with_attempt_cap(cap)`.
+  - `WatermarkController::with_clock(params, clock)` is `WatermarkController::new_with_clock(params, clock)`.
+  - `Meter::with_namespace(namespace, pipeline, component, component_type)` is a setter: `Meter::new(pipeline, component, component_type).with_namespace(namespace)`.
+  ([#2472])
+- **Breaking:** **`DatagenSource::new` validates its config** (`spate-datagen`)
+
+  `DatagenSource::new(config)` returns `Result<DatagenSource, ConfigError>` and refuses what `DatagenSourceConfig::validate` refuses. In previous versions it returned the source, and an invalid config was refused only when the pipeline opened the source, as a fatal error whose reason held the config error's text. `DatagenSource::from_component_config` returns the same errors as before.
+  ([#2358])
+- **Breaking:** **Two Datagen source metrics and one label are renamed to follow the naming rules** (`spate-datagen`)
+
+  The Datagen source now exports `spate_datagen_source_tick_overruns_total` and `spate_datagen_source_remaining_events`, and labels `spate_datagen_source_events_generated_total` by `event_type`. In previous versions these were `spate_datagen_source_tick_overrun_total`, `spate_datagen_source_events_remaining` and the `event` label. The `event_type` values are unchanged: `order_placed`, `payment_captured` and `refund_issued`. The `event` label now has one meaning across the framework, the rebalance event on `spate_source_rebalances_total`. Dashboards and alerts that select these series need the new names.
+  ([#2306])
+- **Breaking:** **The datagen config enums carry the connector's name** (`spate-datagen`)
+
+  `Dataset`, `Encoding` and `Clock` are renamed `DatagenDataset`, `DatagenEncoding` and `DatagenClock`, so the clock enum no longer shares its name with core's `Clock` trait. Their variants and the `dataset`, `encoding` and `clock` keys are unchanged.
+  ([#2375])
+- **Two datagen source refusals put other keys in backticks** (`spate-datagen`)
+
+  A zero `events_per_tick` now suggests setting `` `tick_interval` `` to 0s, and a `count` below `partitions` names `partitions` and `count` in backticks, where it named `source.datagen.partitions` in full. The same values are refused as before.
+  ([#2422])
+- **Breaking:** **The datagen source refuses a section for another component** (`spate-datagen`)
+
+  `DatagenSource::from_component_config` and `DatagenSourceConfig::from_component_config` read only a section that names `datagen`. A section that names another component, such as `kafka:`, fails at its path with ``names `kafka`, but the component reading it takes `datagen`; name it `datagen:` ``, ahead of any `store:` refusal. In previous versions a section for another component loaded when its body fitted the datagen source's keys, and an empty body gave a datagen source with every default.
+  ([#2677])
+- **Breaking:** **The `deserializer:` section may name a store** (`spate-core`)
+
+  `store: <name>` may sit beside the format key of the `deserializer:` section, as it does on `source`, a sink section and `feed`. The named store is attached to the section, counts as used, and a name no `stores:` entry declares fails at load at `deserializer.store`. A format that reads a remote system reads the store with `ComponentConfig::store_of`. The Avro format reads a `schema_registry` store in mode `confluent` and refuses a store in the others. The JSON, CSV and TSV formats read none and refuse it.
+
+  `store` beside the format key is now a store name, so a deserializer whose only key is a kind named `store` fails at load with "`deserializer:` names no format". In previous versions it loaded. Rename the format kind. A store named on the deserializer in code with `with_store_name` is no longer refused by `PipelineConfig::validate`.
+  ([#2703])
+- **The `checkpoint.drain_timeout` stop reserve refusal states its range as other durations do** (`spate-core`)
+
+  With a feed that hands its units back, a `checkpoint.drain_timeout` of 5s or less now reads ``checkpoint.drain_timeout: must be more than 5s and at most 1day; found 5s: the `sqs` feed stops reading 5s before the drain deadline to hand its units back``. In previous versions it read ``checkpoint.drain_timeout must be more than 5s, the stop reserve of the `sqs` feed; found 5s``. The same values are refused as before.
+  ([#2424])
+- **Breaking:** **A deserializer emits every record of a payload after `Flow::Blocked`** (`spate-core`, `spate-test`)
+
+  The `EmitRecord::emit` documentation asks a deserializer to emit every record of its payload, whatever `emit` returns. The chain parks what the sink cannot take yet and moves past the payload, so a record the deserializer holds back is never replayed. In previous versions the documentation said the opposite: stop emitting at `Flow::Blocked`, and the driver retries from the payload. The built-in chain never returns `Flow::Blocked` to a deserializer, in this version or previous ones, so no pipeline lost or replayed records under either rule. A custom deserializer written to the old rule should keep emitting after `Flow::Blocked`.
+
+  `TestDeserializer::split_on` now emits every segment of a payload whatever `emit` returns. In previous versions it stopped at the first `Flow::Blocked`. A test that drives it with `EmitCollector::blocking_after` now sees every segment past the limit counted in `rejected`.
+  ([#2546])
+- **Breaking:** **An `encoder:` block beside a sink's component key holds the options of the format the sink writes** (`spate-core`, `spate-kafka`, `spate-sqs`)
+
+  A sink section, under `sink:` or a `sinks:` entry, takes an `encoder:` block beside its component key: one key naming the format, with the format's options as its body, in the shape of `deserializer:`. The program's code chooses the format and reads the block with the new `Pipeline::claim_encoder(sink)`, which returns `None` for a sink with no block and an error for a sink name the config does not declare. `PipelineConfig::with_encoder(sink, section)` sets the block in code. Errors inside the body start at `sinks.<name>.encoder.<format>` or `sink.encoder.<format>`.
+
+  The pipeline refuses to start when an installed sink has a block that no code claimed. A sink with a wire format of its own, such as the ClickHouse sink with `format:`, claims none, so a block on it fails startup. A block on a sink the program never installs is named in the startup warning. A component whose kind is named `encoder` can no longer be the only key of a sink section, and such a section fails at load with "names no backend". In previous versions it loaded. Rename the component kind.
+
+  The new `ComponentConfig::deserialize_kind(kind)` decodes a section's body after refusing a section that names another component, at the section's path. `FeedSection::backend_body` now goes through it and takes only the backend's key: drop its second argument. Its refusal is now at `feed.<backend>`, and reads "names `<backend>`, but the component reading it takes `<key>`". The Kafka and SQS feeds refuse a section naming another backend with this text.
+  ([#2658])
+- **A pause raised while the sink is the limit ends when a write permit frees** (`spate-core`)
+
+  A queue rejection while a shard worker waits for an `inflight.max_per_shard` slot pauses the pipeline thread's lanes. With usage under the high watermark, that pause now ends once no worker waits and the budget and queues are below their low marks, without waiting out `backpressure.min_pause`. In previous versions it lasted at least `min_pause` after the last rejection, so a sink with a slow-write tail kept the source paused after its permits had freed, and the source fell behind. A pause raised over the high watermark, and every other pause, still lasts at least `min_pause`. Under a sink at its limit with many write permits, `spate_backpressure_pause_events_total` rises.
+  ([#2408])
+- **Breaking:** **The JSON deserializer takes its metrics scope from the chain** (`spate-json`)
+
+  The JSON deserializers count skipped records through the `Meter` the chain hands them. `spate_json_deser_records_dropped_total` now carries `component="<component>.deserializer"` and `component_type="json"`, the same values as the chain's `spate_deser_*` series, so the two join. The chain's `spate_deser_*` series for a JSON deserializer also carry `component_type="json"`, where they carried `"deserializer"`. In previous versions the family was scoped by `JsonDeserializerBuilder::with_metrics` and carried `component="<component>"` and `component_type="deserializer"`, so it did not join the stage series.
+
+  `JsonDeserializerBuilder::with_metrics` is removed. Drop the call: the chain counts the drops. Dashboards and alerts that select these series by `component` or `component_type` need the new values.
+  ([#2300])
+- **Breaking:** **The JSON format has one config and one hub that hands out each part** (`spate-json`)
+
+  `JsonFormat` hands out the typed deserializer (`serde_deserializer::<T>()`), the untyped one (`value_deserializer()`) and the stream framer factory (`framer_factory(max_record_bytes)`). The `deserializer: { json: ... }` section deserializes into `JsonFormatConfig`, which `JsonFormatConfig::from_component_config` builds and `validate` checks. `JsonFormat::from_component_config` builds the hub from the section, `JsonFormat::new` from a config, and `JsonFormat::default()` from the default config. In previous versions the hub was `JsonDeserializerBuilder` and the config was `JsonSettings`. `from_component_config` and `new` replace `from_component` and `from_settings`, and `serde_deserializer` and `value_deserializer` replace `build_serde` and `build_value`. `new` returns a `Result` and runs `validate`, where `from_settings` returned the builder. The `on_error` and `reject_duplicate_keys` keys and their defaults are unchanged.
+
+  `JsonFormatConfig` and `JsonFraming` are `#[non_exhaustive]`. Code outside the crate can no longer build the config with a struct literal. Start from `JsonFormatConfig::default()` and set the fields instead. A `match` on `JsonFraming` needs a wildcard arm.
+
+  `JsonConfigError` is removed, and every refusal is a `spate_core::config::ConfigError`.
+  ([#2311])
+- **Breaking:** **JSON encoding moves from the Kafka sink to the JSON format** (`spate-json`, `spate-kafka`, `spate`)
+
+  `JsonFormat::encoder` hands out a `JsonEncoder`, which writes each record as one JSON document. It is a `PayloadEncoder`, so any message sink takes it, and the sink adds the key and headers. It writes with `serde_json`, or with `simd-json` from a format that called `with_simd_json`. `KafkaJsonEncoder`, `KafkaSink::encoder_json`, the `json-simd` feature of `spate-kafka` and the `kafka-json-simd` feature of the `spate` facade are removed.
+
+  `encoder` returns a `Result`. It refuses `on_error` set to `fail` and `reject_duplicate_keys` set to `true`, which only reading uses, with an error at `<path>.on_error` or `<path>.reject_duplicate_keys`. A pipeline that reads JSON with either key set and also writes JSON builds a second `JsonFormat` for writing.
+
+  To migrate, with `json` a `JsonFormat`:
+
+  - `sink.encoder_json::<F>()` is `sink.encoder(json.encoder::<F>()?)`.
+  - `KafkaJsonEncoder::new()` is `KafkaFormatEncoder::new(json.encoder::<F>()?)`.
+  - `KafkaJsonEncoder::with_key_fn(f)`, a constructor in 0.5, is `KafkaFormatEncoder::new(json.encoder::<F>()?).with_key_fn(f)`.
+  - `KafkaJsonEncoder::new().with_simd_json()` is an encoder from `JsonFormat::default().with_simd_json()`.
+  - The `json-simd` feature of `spate-kafka` is the `simd-json` feature of `spate-json`. The `kafka-json-simd` feature of the facade is `kafka` and `json-simd`.
+  ([#2698])
+- **Breaking:** **The JSON format hands a streaming source a framer factory** (`spate-json`)
+
+  `JsonFormat::framer_factory(max_record_bytes)` returns the factory a streaming source takes, such as `S3Source::new`. Each call opens a fresh JSON Lines framer that holds every line to `max_record_bytes` bytes. It frames the same records at the same indexes as `NdjsonFramer` did. `NdjsonFramer` and `NdjsonFramer::new` have no public counterpart: code that passed `|| Box::new(NdjsonFramer::new(n))` passes `JsonFormat::default().framer_factory(n)`, or `framer_factory` on the `JsonFormat` its deserializer comes from. Code that needs one framer calls the factory once.
+  ([#2725])
+- **Breaking:** **JSON framing is set in code, and a double split stops the pipeline at start** (`spate-json`, `spate-core`)
+
+  `JsonFormat::with_framing` sets how each payload splits into documents, and the default is `JsonFraming::Single`. The `deserializer: { json: ... }` section has no `framing` key now, and a section that has one is refused as an unknown field. In previous versions `framing: ndjson` and `framing: array` set the split in YAML. `JsonSettings::framing` has no counterpart on `JsonFormatConfig`, and `JsonFraming` no longer implements `serde::Deserialize`. `JsonFraming::Ndjson` is renamed `JsonFraming::Lines`.
+
+  The JSON deserializer refuses `JsonFraming::Lines` and `JsonFraming::Array` under a source that frames one record per payload, such as the S3 source with the JSON format's framer factory. `run` then returns `StartError::Config` before the source opens. In previous versions only a chain that called `JsonDeserializerBuilder::for_source_framing` was refused, and a chain that did not call it split each record again. `for_source_framing` and `ChainCtx::source_framing` are removed.
+
+  To migrate, remove `framing` from the pipeline file, and move any code that set `JsonSettings::framing` to the `with_framing` method of `JsonFormat`. For a source that hands over whole payloads, such as the Kafka source, call `.with_framing(JsonFraming::Lines)` or `.with_framing(JsonFraming::Array)` on the `JsonFormat`. Remove any call to `for_source_framing`, because the check now runs when the pipeline starts.
+  ([#2349])
+- **Breaking:** **The JSON `on_error` field takes the shared `ErrorPolicyWire`** (`spate-json`)
+
+  `JsonFormatConfig::on_error` is a `spate_core::config::ErrorPolicyWire`, also reachable as `spate::config::ErrorPolicyWire`. It replaces `spate_json::OnError`, which is removed. The `on_error` key, its values `skip` and `fail`, and its `skip` default are unchanged, so no pipeline YAML changes. Code that sets the field writes `ErrorPolicyWire::Fail` in place of `OnError::Fail`. `ErrorPolicyWire` is `#[non_exhaustive]`, so a `match` on it needs a wildcard arm. It has no `Default`: code that called `OnError::default()` writes `ErrorPolicyWire::Skip`.
+  ([#2664])
+- **Breaking:** **The JSON format refuses a section for another component** (`spate-json`)
+
+  `JsonFormat::from_component_config` and `JsonFormatConfig::from_component_config` read only a section that names `json`. A section that names another component, such as `csv:`, fails at its path with ``names `csv`, but the component reading it takes `json`; name it `json:` ``. In previous versions a section for another component loaded as a JSON section when its body was empty or held only JSON keys.
+  ([#2675])
+- **Breaking:** **A JSON deserializer decodes with simd-json only when its format asks for it** (`spate-json`, `spate`)
+
+  `JsonFormat::with_simd_json` makes the deserializers that format hands out decode with `simd-json`. Every other deserializer decodes with `serde_json`, in any build. The method needs the `simd-json` feature of `spate-json`, which the `json-simd` feature of the `spate` facade turns on. In previous versions that feature was named `simd` on `spate-json`, and it switched every JSON deserializer in the build to `simd-json`.
+
+  To keep decoding with `simd-json`, call `.with_simd_json()` on the `JsonFormat` of each deserializer that should use it. A build that turns on `json-simd` and makes no call decodes with `serde_json`, which is faster than `simd-json` on number-heavy documents. The JSON connector guide's Backends section compares the two parsers.
+
+  `spate_json::BACKEND_ID` and `spate::json::BACKEND_ID` are removed, because a build no longer has one parser.
+  ([#2452])
+- **Breaking:** **The Kafka sink's compression codec carries the connector's name** (`spate-kafka`)
+
+  `spate_kafka::sink::Compression` is renamed `spate_kafka::KafkaCompression`. Its variants and the `compression` key are unchanged.
+  ([#2376])
+- **Breaking:** **The Kafka encoder's message size limit is set with a `with_*` setter** (`spate-kafka`)
+
+  `KafkaEncoder::with_max_message_bytes` is a setter on an encoder from `new`. In previous versions it was a constructor.
+
+  To migrate, `KafkaEncoder::with_max_message_bytes(inner, n)` is `KafkaEncoder::new(inner).with_max_message_bytes(n)`.
+  ([#2479])
+- **Kafka clients quote at most 512 characters of librdkafka's error text** (`spate-kafka`)
+
+  The `librdkafka` warning for an error event, the Kafka feed's stop and rejection errors and its startup refusal, the Kafka sink's rejection reason, and the reasons the Kafka source and feed give for a failed poll show librdkafka's error text cut to 512 characters, with `…` where it was cut. A rejection is still recognized from the whole text. In previous versions they quoted the text whole, up to the 2,047 bytes librdkafka allows, cut on a byte with no mark.
+  ([#2585])
+- **Breaking:** **Kafka errors carry librdkafka's error as their source** (`spate-kafka`)
+
+  The source's `SourceError`, the sink's `SinkError`, and the feed's `FeedError` and `ConnectError` hold librdkafka's `KafkaError`, or its error code, in their `source()` chain. Their `reason()` says what failed, such as `consumer poll` or `sync commit`, followed by librdkafka's error callback text where the client gave one, such as a rejected login or a failed TLS handshake. In previous versions the reason also held the `KafkaError`'s text. Logs and the pipeline's failure reason print it after the reason, as `spate::error::chain` renders it. Code that read librdkafka's text from `reason()` or from `Display` reads it with `spate::error::chain` instead. The source is for logging, and its type can change when Spate updates its Kafka client.
+
+  The source's `no partition assignment` error carries the last consumer error as its source, and its reason ends with how long ago that error arrived. A start position that could not be settled, and a rebalance error that gave up every partition, count as the last consumer error.
+
+  A client configuration or creation error is never attached: librdkafka quotes the rejected value in it, so the reason keeps naming the key alone.
+  ([#2468])
+- **The Kafka feed quotes at most 512 characters of a topic setting** (`spate-kafka`)
+
+  The Kafka feed's startup refusals, and the lines the feed and its publisher log at connect, show a topic's `cleanup.policy` and `message.timestamp.type` cut to 512 characters, with `…` where they were cut. The checks still read the whole value. In previous versions the refusals and log lines quoted the value whole, however long the broker reported it.
+  ([#2577])
+- **A Kafka feed no longer waits out a lagging attempt partition on every gate pass** (`spate-kafka`)
+
+  When the attempt follower stays behind on one attempt partition, only the gate pass that finds it behind now waits the full `delivery_timeout`. That partition keeps the high watermark the pass read, and its units are admitted once the follower reaches it. Later passes do not wait for the partition, so units on the other attempt partitions reach the reader without delay. In previous versions every pass read the lagging partition again and waited the full `delivery_timeout` for it. While the follower stays behind, the warning that names the partition repeats once each `delivery_timeout`.
+  ([#2581])
+- **A Kafka feed admits the units of the attempt partitions its follower has caught up on** (`spate-kafka`)
+
+  When a gate pass reaches `delivery_timeout` while the attempt follower is still behind on some attempt partitions, the Kafka feed now keeps only the units of those partitions at the gate and admits the rest. The warning names each partition the follower is behind on and the offset it has read up to. In previous versions the pass put every unit it had taken back at the gate. Those units counted against the feed's 128-unit buffer, so a follower that stayed behind on one attempt partition could pause every work partition.
+  ([#2572])
+- **A Kafka feed keeps reading while one attempt partition cannot be read** (`spate-kafka`)
+
+  Once its 128-unit buffer is full, the Kafka feed parks the units whose attempt partition it cannot read. A parked unit keeps its offset unfinished and drops its body, so the units of the other attempt partitions keep reaching the reader. When the partition can be read again, a new refetch thread reads the parked units back from the work or retry topic on a client of its own, and they reach the reader with their attempt recorded once. In previous versions those units waited at the gate, and once they filled the buffer the feed paused every work partition until that attempt partition returned. The feed parks at most 65,536 units, and past that it pauses as before.
+
+  An attempt write that fails and waits to be sent again counts against a bound of its own, 128 writes, and no longer against the buffer.
+
+  A parked unit whose message retention deletes before the feed reads it back is never read. The feed logs a `warn` line and counts its offset in `spate_kafka_feed_offsets_skipped_total`.
+
+  The feed runs one more client, with `client.id` `spate-feed-refetch` unless the store's or the feed's `rdkafka` map sets one, and one more thread, `spate-kafka-feed-refetch`.
+  ([#2573])
+- **Breaking:** **The Kafka sink writes any format through `KafkaFormatEncoder`** (`spate-kafka`)
+
+  `KafkaFormatEncoder` writes each message's payload with any `PayloadEncoder`, and keys it with `with_key_fn` over the record or `with_bytes_key_fn` over a record that is bytes. `KafkaSink::encoder(payload)` hands out a keyless one with the sink's `max_message_bytes` guard. `KafkaBytesEncoder` and `KafkaSink::encoder_bytes` are removed.
+
+  `KafkaMessage::payload_mut` returns `&mut BytesMut`, so a payload encoder writes into the message with no copy. `BytesMut` does not implement `io::Write`; wrap it in `spate_core::sink::PayloadWriter`.
+
+  `{:?}` of a `KafkaMessage`, and of the `KafkaEncoder` that holds one, shows the key and payload sizes and the header count, and no record bytes.
+
+  To migrate:
+
+  - `sink.encoder_bytes()` is `sink.encoder(BytesPassthrough)`.
+  - `KafkaBytesEncoder::new()` is `KafkaFormatEncoder::new(BytesPassthrough)`.
+  - `KafkaBytesEncoder::with_key_fn(f)`, a constructor in 0.5, is `KafkaFormatEncoder::new(BytesPassthrough).with_bytes_key_fn(f)`.
+  - `serde_json::to_writer(msg.payload_mut(), &value)` is `serde_json::to_writer(PayloadWriter::new(msg.payload_mut()), &value)`.
+  ([#2686])
+- **An application's own Kafka client can register OpenSSL's exit handler** (`spate-kafka`)
+
+  With the `kafka-tls` feature, librdkafka 2.16.0 calls OpenSSL in the first Kafka client a process builds, whatever that client's security protocol. Spate's own clients initialise OpenSSL first, so OpenSSL registers no exit handler. An `rdkafka` client that the application builds itself before its first Spate client registers that handler. A process that then exits while a Kafka client is still running can end with SIGSEGV or SIGABRT. To avoid this, call `openssl_sys::init()` before building the application's own client. In previous versions, a client without TLS or SASL made no OpenSSL call.
+  ([#2355])
+- **Breaking:** **The Kafka feed builds from a public `KafkaFeedConfig`** (`spate-kafka`)
+
+  `KafkaFeed::connect` and `KafkaFeedPublisher::connect` take a `KafkaFeedConfig` in place of the `feed:` section, beside the `KafkaStoreConfig` that holds the connection. Code that passed the section calls `KafkaFeed::from_section(&section, io)` or `KafkaFeedPublisher::from_section(&section, io)` instead. Code that builds its pipeline without a file starts from `KafkaFeedConfig::new(group_id, topic, retry_topic, dead_letter_topic, attempt_topic)` and sets the public fields it needs, `attempt_cap` among them. Both `connect`s run `KafkaFeedConfig::validate` before they create a client, and refuse each value it refuses as a configuration error.
+
+  `KafkaFeedConfig` is exported at the crate root and is `#[non_exhaustive]`, so code outside the crate builds it through `new` or `from_section`. The YAML keys and their defaults are unchanged, apart from `brokers`, which the `kafka` store holds.
+  ([#2455])
+- **Two Kafka source refusals put the keys they name in backticks** (`spate-kafka`)
+
+  `consumers` above 1 with a static member id in the source's `rdkafka` now reads ``source.kafka.consumers: above 1 cannot be combined with `rdkafka."group.instance.id"`: …; set `consumers` to 1 or remove the static member id``. A source `rdkafka` that sets both `auto.offset.reset` and `topic.auto.offset.reset` reads ``source.kafka.rdkafka: sets both `auto.offset.reset` and `topic.auto.offset.reset`: …``, where it put the two keys in double quotes. The same values are refused as before.
+  ([#2419])
+- **A Kafka source keeps its prefetch through a short pause** (`spate-kafka`)
+
+  When the runtime pauses a lane, the Kafka source now pauses the partition at the consumer only once 2 seconds have passed since the lane was paused with no poll of the lane in that time, across pauses lifted in between. A pause lifted sooner, with a poll before the next, keeps the messages the consumer had prefetched, and the partition is not fetched again. In previous versions every pause purged the prefetch, so under a sink that paused and resumed the source several times a second the consumer could receive each message about twice. Until a pause reaches the consumer, the partition keeps fetching up to `queued.min.messages` and `queued.max.messages.kbytes`, and on a topic with aborted transactions those limits do not count the aborted records. A partition held at `checkpoint.max_pending_batches` now stops fetching about 2 seconds after the runtime pauses it, which it does `backpressure.min_pause` after the partition reaches the limit.
+  ([#2417])
+- **Breaking:** **The Kafka sink builds through `KafkaSink::new` and `KafkaSink::from_component_config`** (`spate-kafka`)
+
+  `KafkaSink::from_component_config(section)` and `KafkaSink::new(config, store)` replace the free functions `spate_kafka::sink::from_component_config` and `spate_kafka::sink::build`, which are removed. The sources build the same way, and both are reachable from the crate root through `spate_kafka::KafkaSink`. The producers they create are unchanged.
+
+  `KafkaSinkConfig::from_component_config(section)` is new. It deserializes and validates the section without creating a producer, and its errors start at the section's path, such as `sinks.eu.kafka.topic: must not be empty`. It refuses a section that names another component, such as ``sinks.eu.s3: names `s3`, but the component reading it takes `kafka`; name it `kafka:` ``.
+  ([#2315])
+- **Breaking:** **The Kafka sink's `batch`, `inflight`, `retry` and `breaker` blocks move beside `kafka:`** (`spate-kafka`)
+
+  These four blocks tune the framework's sink pool, so they now sit in the sink section beside `kafka:`, with the other framework sink keys. A block left inside `kafka:` fails at load as an unknown field. Move it up one level:
+
+  ```yaml
+  # before
+  sink:
+    kafka:
+      topic: orders
+      batch: { linger: 250ms }
+
+  # after
+  sink:
+    batch: { linger: 250ms }
+    kafka:
+      topic: orders
+  ```
+
+  `KafkaSinkConfig` no longer has the `batch`, `inflight`, `retry` and `breaker` fields, and `KafkaSink` no longer has `pool`. In code, set a block per sink with `SinkOptions::with_batch`, `with_inflight`, `with_retry` or `with_breaker`. The pool's bounds are checked when the pipeline installs the sink, and an error starts at `sink` or `sinks.<name>` in place of `sink.kafka` or `sinks.<name>.kafka`. Pool values are unchanged for a config that set none of the four blocks.
+  ([#2365])
+- **Breaking:** **`KafkaSource::new` validates its config** (`spate-kafka`)
+
+  `KafkaSource::new` returns `Result<KafkaSource, ConfigError>` and refuses what `KafkaSourceConfig::validate` and `KafkaStoreConfig::validate` refuse, including a TLS or SASL passthrough on a build without the `tls` feature. In previous versions it returned the source, and an invalid config was refused only when the pipeline opened the source, as a fatal error whose reason held the config error's text. `KafkaSource::from_component_config` already refused an invalid config when it built the source.
+  ([#2359])
+- **Breaking:** **The Kafka source, sink and feed read their connection from a `kafka` store** (`spate-kafka`)
+
+  A `kafka` store under `stores:` holds a Kafka cluster's connection: `brokers`, an `rdkafka` map of librdkafka properties that every client of the store sets, and `tls`. The Kafka source, sink and feed sections name the store with `store:` beside `kafka:`, and several sections can name one store. A section that names no store, or a store of another kind, fails with an error at `<section>.store`. `brokers` is no longer a key of the `kafka:` body, and a body that keeps it fails at load as an unknown field. Move the connection into a store:
+
+  ```yaml
+  # before
+  source:
+    kafka:
+      brokers: kafka-1:9093
+      topic: orders
+      group_id: orders-etl
+      rdkafka:
+        security.protocol: sasl_ssl
+        sasl.mechanism: SCRAM-SHA-256
+        sasl.username: "${KAFKA_USER}"
+        sasl.password: "${KAFKA_PASSWORD}"
+  sink:
+    kafka:
+      brokers: kafka-1:9093
+      topic: orders-enriched
+      rdkafka:
+        security.protocol: sasl_ssl
+        sasl.mechanism: SCRAM-SHA-256
+        sasl.username: "${KAFKA_USER}"
+        sasl.password: "${KAFKA_PASSWORD}"
+        linger.ms: "20"
+
+  # after
+  stores:
+    cluster:
+      kafka:
+        brokers: kafka-1:9093
+        rdkafka:
+          security.protocol: sasl_ssl
+          sasl.mechanism: SCRAM-SHA-256
+          sasl.username: "${KAFKA_USER}"
+          sasl.password: "${KAFKA_PASSWORD}"
+  source:
+    store: cluster
+    kafka:
+      topic: orders
+      group_id: orders-etl
+  sink:
+    store: cluster
+    kafka:
+      topic: orders-enriched
+      rdkafka:
+        linger.ms: "20"
+  ```
+
+  Connection properties are read only from the store's `rdkafka`: `security.protocol`, `ssl.*`, `sasl.*`, `enable.ssl.*`, `enable.sasl.*`, `https.ca.*` and `enable_sasl_queue`, also under a `topic.` prefix. A component's own `rdkafka` refuses them at `<section>.rdkafka."<key>"`. In previous versions each section's `rdkafka` held them. Any other property can go in either map. The store's map is applied first, and a property that both maps set is refused at the component's key, also when the two maps spell it with two names librdkafka reads as one property. A property in the store that only one client role reads, such as the producer property `queue.buffering.max.messages` in a store a source also names, is ignored by clients of the other role, and each of those clients logs a librdkafka warning naming it. For an alias the warning names the property librdkafka maps it to, such as `queue.buffering.max.ms` for `linger.ms`.
+
+  A store's errors start at `stores.<name>.kafka`, such as `stores.cluster.kafka.brokers: must not be empty`. The store refuses a property that a component reading it owns, such as the source's `group.id`, at that position. The warning for a `sasl.password` sent over `sasl_plaintext` names the store's position, such as `stores.cluster.kafka.rdkafka."sasl.password"`, where it named the component's.
+
+  In code, `KafkaStoreConfig` is exported from the crate root and from `spate::kafka`. Build one with `KafkaStoreConfig::new(brokers)`, or read a `stores:` entry with `KafkaStoreConfig::from_component_config`. Its `rdkafka` map holds `Secret` values, which print as `<redacted>`: read one with `Secret::expose`, and set one from a `&str` or a `String` with `.into()`. `KafkaSource::new(config, store)`, `KafkaSink::new(config, store)`, `KafkaFeed::connect(config, store, io)` and `KafkaFeedPublisher::connect(config, store, io)` take the store, and report its errors under `kafka`, such as `kafka.brokers`. `KafkaSourceConfig::new(topic, group_id)` and `KafkaSinkConfig::new(topic)` no longer take the brokers, and `KafkaSourceConfig` and `KafkaSinkConfig` no longer have a `brokers` field. `KafkaSource::from_component_config` and `KafkaSink::from_component_config` read the store their section names. The new `KafkaFeed::from_section(section, io)` and `KafkaFeedPublisher::from_section(section, io)` build from the `feed:` section and the store it names.
+
+  `KafkaSourceConfig::from_component_config` refuses a section that names another component, at the section's path, such as ``source.s3: names `s3`, but the component reading it takes `kafka`; name it `kafka:` ``. In previous versions it read the body whatever component the section named.
+  ([#2670])
+- **Breaking:** **Kafka topic names the brokers refuse fail at load** (`spate-kafka`)
+
+  Loading a Kafka source, sink or feed refuses a topic name that Apache Kafka and Redpanda refuse: a name of more than 249 characters, the names `.` and `..`, and a name holding a character other than an ASCII letter, a digit, `.`, `_` or `-`. In previous versions such a name loaded, and the sink checked only librdkafka's 512-byte limit. A config with such a name never delivered a record, and now fails at load with the topic key in its error.
+
+  A sink or feed write the broker refuses as an invalid topic now fails as fatal, and the sink's error names its `topic` field. In previous versions the sink retried such a write until the drain deadline, and the feed sent it again.
+  ([#2742])
+- **Kafka source, sink and feed run on librdkafka 2.16.0** (`spate-kafka`)
+
+  The Kafka connectors now build on `rdkafka` 0.40.0, which bundles librdkafka 2.16.0. In previous versions they built on `rdkafka` 0.39.0 and librdkafka 2.12.1. Three changes in librdkafka are visible to a pipeline.
+
+  When the brokers a Kafka client has learned report its metadata as stale, or a bootstrap broker's address has changed, the client goes back to the bootstrap servers and resolves their addresses again. Messages waiting to be sent go back to their partitions and are sent once the client knows the new leaders. In previous versions the client could keep asking the brokers that reported its metadata as stale, and keep a connected bootstrap broker at its old address.
+
+  The Kafka source no longer commits offsets for an assignment that librdkafka has marked lost, as it does when the consumer's session times out on the client or `max.poll.interval.ms` is exceeded. In previous versions librdkafka sent that commit as it revoked the partitions. With `group.instance.id` set in the source's `rdkafka` map, the broker could answer it with `FENCED_INSTANCE_ID`, which librdkafka treats as fatal, and the run failed. The Kafka feed commits its offsets itself and is unaffected.
+
+  While no broker is reachable, each Kafka client reports `AllBrokersDown` once when the outage starts, then at most once per `reconnect.backoff.max.ms`, which is 10 seconds by default. Each report is a warning under the `librdkafka` target, such as `1/1 brokers are down`. In previous versions librdkafka could report it again each time it went back to the bootstrap servers during the outage.
+  ([#2334])
+- **Breaking:** **The S3 source refuses a section for another component** (`spate-object-store`)
+
+  `S3Source::from_component_config` and `ObjectSourceConfig::from_component_config` read only a section that names `s3`. A section that names another component, such as `kafka:`, fails at its path with ``names `kafka`, but the component reading it takes `s3`; name it `s3:` ``. In previous versions a section for another component loaded when its body fitted the S3 source's keys.
+  ([#2667])
+- **Breaking:** **A credential service refusing the S3 source stops it** (`spate-object-store`)
+
+  A `401` or `403` from a service the S3 source gets credentials from fails the pipeline at once. The services are instance metadata, STS for a web identity role, and the container credentials endpoint that ECS task roles and EKS Pod Identity use. An S3 Express session the store refuses with `401` or `403` fails it the same way. The error names the status. In previous versions each of these was retried: a listing failed the lister run after retries, and each read was retried and its unit dead-lettered at the feed's cap.
+
+  `object_store` fetches new credentials 5 minutes before the old ones expire, or 1 minute before for an S3 Express session, so a refusal at that fetch stops the source while the old credentials are still valid. Fix the refusal on the credential service's side: the role, its trust policy, the pod's assignment, or the instance metadata setting.
+  ([#2737])
+- **Breaking:** **The S3 source ships in `spate-object-store`** (`spate-object-store`)
+
+  The S3 source moves from `spate-s3` into `spate-object-store`, which holds Spate's object-storage sources behind a feature per backend. An application on the `spate` facade with feature `s3` changes no import for this move, and pipeline files read the same. A crate that depends on `spate-s3` directly depends on `spate-object-store` with features `s3` and `source`. It imports `S3Source` from `spate_object_store::s3`, and the types every object-storage source shares from the crate root, as the entry on their neutral names describes. `spate-s3` gets no further release.
+
+  The source's log events move from the `spate_s3::…` targets to `spate_object_store::source::…`, so a `RUST_LOG` filter such as `spate_s3=debug` stops matching them. The move changes no metric name, unit id or job fingerprint.
+  ([#2611])
+- **Breaking:** **The types every object-storage source shares take neutral names and are exported from the crate root** (`spate-object-store`, `spate`)
+
+  `S3SourceConfig` is renamed `ObjectSourceConfig`, `S3Lane` is renamed `ObjectLane`, `S3Batch` is renamed `ObjectBatch` and `Compression` is renamed `ObjectCompression`. Their fields, variants and methods are unchanged. They are exported from the crate root, `spate_object_store::`, which the `spate` facade re-exports as `spate::object_store`. `SplitDescriptor`, `DescriptorObject`, `SplitRange`, `SplitError`, `DESCRIPTOR_VERSION` and `MAX_UNIT_MEMBERS` keep their names and move there too. In previous versions all of these were exported from `spate::s3`. `S3Source`, `split_id_for` and `split_id_for_range` stay in `spate::s3`.
+
+  To migrate, rename each type and import it from `spate::object_store`. Pipeline files read the same, and no metric name, unit id or job fingerprint changes. The `Debug` output of the config, the lane and the batch prints the new type names.
+  ([#2614])
+- **Breaking:** **`Assemble`, `StageLifecycle` and `Collector` are sealed, and `TypedChain` and `CollectorFor` are no longer public** (`spate-core`, `spate`)
+
+  Code outside Spate cannot implement `spate_core::ops::Assemble`, `spate_core::ops::StageLifecycle` or `spate_core::ops::Collector`. In previous versions it could, but no public API could add such a type to a chain. To write an operator, implement `Stage` and add it to a chain with `ChainBuilder::stage`. A bound that names one of these traits, such as `N: Collector<…>` in `Stage::push`, still compiles.
+
+  `TypedChain` and `CollectorFor` are no longer exported from `spate_core::ops`, or from `spate`, which re-exports it. No public API took or returned either: a built chain is a `Box<dyn RunnableChain>`, and a `Stage` bounds its output by `Collector`.
+
+  The builder's stage types, such as `Root`, `MapPart` and `Map`, stay public, so code that writes out a builder's type still compiles.
+  ([#2551])
+- **A queue the sink keeps up with no longer pauses the source** (`spate-core`)
+
+  A rejected `try_send` to a shard queue pauses the pipeline thread's lanes at once only while a shard worker waits for an `inflight.max_per_shard` slot, which means the sink is the limit. While every worker can take work, the thread retries the push and keeps reading, and pauses only once rejections have lasted `backpressure.min_pause` with no push or flush completing. In previous versions every rejection paused the lanes for at least `min_pause`, so a small queue filled by many threads duty-cycled the source while write permits sat idle. The queue still fills, and `spate_queue_full_events_total` counts each retry, so it rises under contention where `spate_backpressure_pause_events_total` falls. A saturated sink still pauses the source at once.
+  ([#2397])
+- **Breaking:** **A raw payload carries its source's attributes, and is built with a constructor** (`spate-core`, `spate`)
+
+  `RawPayload` has an `attributes` field: the payload's headers, the topic it was read from, and the object it came from, read through `Attributes::headers`, `Attributes::last`, `Attributes::topic` and `Attributes::object`. A header name is bytes, and a value is `None` for a null. A source reports attributes by implementing `AttributeSource`, whose methods all default to none, and setting them with `RawPayload::with_attributes`. `OwnedAttributes` builds attributes for a test and keeps a copy past a batch. The Kafka and S3 sources report attributes, and the other sources shipped with Spate report none.
+
+  `RawPayload` is `#[non_exhaustive]`. Code outside `spate-core` can no longer build one with a struct literal. Build it with `RawPayload::new(bytes, partition, offset, timestamp_ms)`, then `with_key` and `with_attributes`. A field of an existing payload can still be read and assigned.
+
+  `spate_core::deser::WithAttributes` wraps a deserializer so each record it emits carries its payload's attributes, as `Attributed { attributes, value }`, for the operators after it. That record borrows the payload, so a chain over it offers `map_rec` and `try_map_rec`, and `map` and `try_map` return after a `map_rec` maps each record to an owned value. A deserializer that returns `NotReady` replays its payload with the attributes it was polled with.
+  ([#2500])
+- **Breaking:** **`RunnableChain` is sealed** (`spate-core`, `spate`)
+
+  Code outside Spate cannot implement `spate_core::ops::RunnableChain`. A chain comes from the chain builder, through `SinkedChain::build`, `ChainFactory::make` or `RoutedSplit::build`. In previous versions any type could implement the trait and be returned from the `Pipeline::chains` factory, but such a chain had none of the builder's handling: the deserializer error policy and metrics, and each stage's batch-end, flush and fatal-error steps. To write an operator, implement `Stage` and add it with `ChainBuilder::stage`.
+
+  Code that names `Box<dyn RunnableChain>` or calls a built chain's methods, such as `push_batch` and `flush` in a test, still compiles.
+  ([#2554])
+- **Breaking:** **The S3 source names itself in each request's `User-Agent`** (`spate-object-store`)
+
+  Each request the S3 source sends carries `User-Agent: spate-object-store/<version>`, so a store's access logs tell Spate's requests apart. In previous versions it carried `object_store/<version>`. A bucket or IAM policy that allows requests on `aws:UserAgent` matching the old value stops matching them. The source's default replaces `AWS_USER_AGENT` from the environment, as its timeout defaults already replace `AWS_CONNECT_TIMEOUT`, `AWS_READ_TIMEOUT` and `AWS_POOL_IDLE_TIMEOUT`. Set `user_agent` in the `s3` store's `object_store` to send another value.
+
+  The `Debug` output of `ObjectSourceConfig` and `S3Source`, and the error from a store that cannot be built, print the source `url` with its userinfo, query and fragment redacted.
+  ([#2528])
+- **Breaking:** **An `s3` store endpoint with a query fails at load** (`spate-object-store`)
+
+  An `endpoint` or `aws_endpoint_url_s3` in an `s3` store's `object_store` that carries a query, even a bare `?`, now fails at load under any spelling of the key. The client appends each object's path to the endpoint, so the path landed inside the query, and its errors quoted that URI with the query in it. In previous versions an endpoint with a query loaded in the S3 source's `store` map. Remove the query from the endpoint.
+
+  The S3 source's `url` and a job `location` still refuse a query, with new text. The `url` refusal no longer prints the redacted URL:
+
+  ```text
+  source.s3.url: carries a query; the store does not read it; set credentials under the `s3` store's `object_store` or the environment
+  feed: `location` s3://ops/jobs/a/?<redacted>: carries a query; the store does not read it; set credentials under the `s3` store's `object_store` or the environment
+  ```
+  ([#2714])
+- **Breaking:** **S3 source errors carry the store's error as their source** (`spate-object-store`)
+
+  A `SourceError` from a failed store request, a failed object read or a feed request now holds the store's or the feed's error as its `source()`, and its `reason()` says what the source was doing, such as `listing data`. In previous versions the reason held the store's text after a colon. Logs and the pipeline's failure reason print the store's text after the reason, cut to the same 512-character bound. Code that read the store's text from `reason()` or from `Display` reads it with `spate::error::chain` instead.
+
+  For a certificate from an unknown issuer, the reason ends with the hint to add the issuing CA, and the TLS error follows in the source.
+  ([#2458])
+- **A lister run asks its feed to check the `feed:` section** (`spate-object-store`)
+
+  `S3Source::list_once` hands the section to the feed's `check_section` before it sends any request, and fails with the feed's refusal, as a worker's run does at startup.
+  ([#2447])
+- **Two S3 source refusals follow the wording other connectors use** (`spate-object-store`)
+
+  `chunk_bytes: 0` now reads `source.s3.chunk_bytes: must be greater than zero`, where it read `must not be zero`, and the `prefetch_bytes` refusal names `chunk_bytes` in backticks. The same values are refused as before.
+  ([#2420])
+- **Breaking:** **An S3 source metric is renamed to follow the naming rules** (`spate-object-store`)
+
+  The S3 source now exports `spate_s3_source_remaining_objects`. In previous versions it was `spate_s3_source_objects_remaining`. Its value is unchanged. Dashboards and alerts that select this series need the new name.
+
+  The naming rules for metric families and label keys are written in full under Instrumenting connectors § Contracts.
+  ([#2307])
+- **Breaking:** **`S3Source::new` takes the framer and a borrowed handle, and validates its config** (`spate-object-store`)
+
+  `S3Source::new(config, store, &io, framer)` and `S3Source::from_component_config(section, &io, framer)` borrow the I/O runtime handle, take the framer factory as an argument, and return `Result<S3Source, ConfigError>`. `new` takes the source's `s3` store as an `S3StoreConfig`, and refuses what `ObjectSourceConfig::validate` and `S3StoreConfig::validate` refuse. `S3Source::with_framer` is removed: pass its factory to the constructor instead.
+
+  In previous versions `new` took the handle by value and returned the source, and the framer came from `with_framer`. A source built in code with an invalid config or no framer was refused only when the pipeline opened it or `list_once` ran.
+  ([#2360])
+- **Breaking:** **`SplitDescriptor::with_range` is `SplitDescriptor::new_with_range`** (`spate-object-store`)
+
+  The constructor that builds a descriptor over one byte range of an object keeps its arguments and behaviour. To migrate, rename each call.
+  ([#2481])
+- **Breaking:** **The S3 source reads its connection from an `s3` store** (`spate-object-store`)
+
+  An `s3` store under `stores:` holds the S3 client's settings: `object_store`, the map of `object_store` options the source's `store` key held, and `tls`. The `s3` source section names the store with `store:` beside `s3:`. A source over an `s3://`, `s3a://`, or AWS or R2 `https://` URL must name one, and an empty store, `s3: {}`, takes its credentials and region from the environment. A source over a `file://` URL may name one, which then builds the store of an `s3://` job location.
+
+  ```yaml
+  stores:
+    exports:
+      s3:
+        object_store: { region: eu-west-2 }
+  source:
+    s3: { url: "s3://my-bucket/exports/" }
+    store: exports
+  ```
+
+  `store` and `tls` inside the `s3:` body fail at load as unknown fields. A store's errors name its keys, such as `stores.exports.s3.object_store."endpont"`. An `object_store` key the S3 client does not know fails at load whatever URL the source reads; in previous versions it was checked only under an S3 URL. `tls.root_ca` beside a `file://` URL now loads; in previous versions it was refused.
+
+  `S3StoreConfig` is exported from `spate::s3`, and from `spate_object_store::s3` with the `s3` feature alone. Its `object_store` map holds `Secret` values, which print as `<redacted>`: read one with `Secret::expose`, and set one from a `&str` or a `String` with `.into()`. `ObjectSourceConfig` no longer has the `store` and `tls` fields.
+  ([#2632])
+- **Breaking:** **Every URL an `s3` store's client reads meets a rule** (`spate-object-store`)
+
+  Three more options in an `s3` store's `object_store` now fail at load. A `metadata_endpoint` or `endpoint_url_sts` fails when it is not a URL or carries userinfo or a query. A `container_credentials_full_uri` fails when it is not a URL or carries userinfo. In previous versions these loaded as written, and the client quoted a metadata or container URI whole in its errors.
+
+  The endpoint and these three options now meet the same rules when the `AWS_` environment sets them, such as `AWS_ENDPOINT_URL`, `AWS_ENDPOINT_URL_S3` or `AWS_METADATA_ENDPOINT`. That check runs when the source builds its client at connect. It refuses every value set, including one that run's credentials would not read and an empty one. The refusal names the store and the variable and quotes no part of the value:
+
+  ```text
+  building the object store for s3://exports/data/: stores.exports.s3: the value AWS_ENDPOINT_URL sets carries a query; the store does not read it; set credentials under the `s3` store's `object_store` or the environment
+  ```
+
+  Fix or unset the option or the variable. `proxy_url` and `container_credentials_relative_uri` are not checked.
+  ([#2720])
+- **Breaking:** **Framework sink keys sit beside the sink's component key, and `queue.max_bytes` sizes the shard queues from YAML** (`spate-core`)
+
+  A sink section, under `sink:` or a `sinks:` entry, holds one key naming the sink and the framework's sink keys beside it: `queue`, `chunk`, `batch`, `inflight`, `retry` and `breaker`. The `store` and `encoder` keys sit there too, as their own entries describe. Any other key beside the component key fails at load as a second component, so a misspelled key is caught at startup.
+
+  `queue: { max_bytes: 8MiB }` sets the size of each shard's chunk queue. The pipeline divides it by the sink's `chunk.target_bytes` once at startup, rounding up, to get a number of chunk slots. Unset, each queue holds 8 chunks, as before. Zero is refused, and so is a size that makes more slots than a queue can hold. `SinkOptions::with_queue(QueueSection::new(bytes))` is the code equivalent. `SinkOptions::queue_capacity` and `SinkOptions::with_queue_capacity` are removed. To keep a slot count `n` set in code, pass `n × chunk.target_bytes` bytes.
+
+  `chunk` moves out of the component body to sit beside the component key. A `chunk` key inside any component body, a source, deserializer, feed or sink body or a sink's `encoder:` block, is now refused at load, such as `sink.clickhouse.chunk: is reserved, and no component reads it from its body`. Move the block up one level: `sink: { clickhouse: { chunk: {...} } }` becomes `sink: { chunk: {...}, clickhouse: {...} }`. Errors in the block start at `sink.chunk` or `sinks.<name>.chunk`, without the component key.
+
+  `batch`, `inflight`, `retry` and `breaker` beside the component key overlay the connector's base pool field by field, so `batch: { linger: 2s }` keeps the base's row and byte limits. A block set in code with the new `SinkOptions::with_batch`, `with_inflight`, `with_retry` or `with_breaker` replaces the base block whole. A key set both in YAML and in `SinkOptions` on one sink fails at install. The pool bounds run on the resolved pool when the pipeline installs the sink.
+
+  `PipelineConfig::sink` and `PipelineConfig::sinks` now hold a `SinkSection`; `PipelineConfig::new`, `PipelineConfig::new_multi_sink` and `PipelineConfig::sink_config` keep their signatures. `BatchSection`, `InflightSection`, `RetrySection` and `BreakerSection` implement `Serialize`.
+  ([#2356])
+- **Breaking:** **A pipeline does not start when a deserializer refuses the source's framing** (`spate-core`, `spate-test`)
+
+  `Deserializer` and `RunnableChain` have a new method with a default, `check_source_framing`. The runtime calls it once per chain when the pipeline starts, with the source's `FramingContract`. When it refuses, `run` returns `StartError::Config` with the refusal, before the source opens. The default accepts every contract, so a deserializer that keeps it starts as in previous versions. A deserializer that splits one payload into several records should refuse `FramingContract::PerRecord`, and a deserializer that wraps another should forward the method to the inner one.
+
+  `TestDeserializer::split_on` now refuses a `PerRecord` source, such as the S3 or datagen source, so a pipeline that pairs them fails at start. In previous versions it split each payload the source had already framed. Use `TestDeserializer::passthrough` under such a source.
+  ([#2348])
+- **Breaking:** **The spate-test doubles and their handles follow one set of names** (`spate-test`)
+
+  The source double is `ScriptedSource`, built by `scripted_source()`, with its lanes `ScriptedLane` and batches `ScriptedBatch`. Its handle is `SourceScript`. In previous versions these were `MemorySource`, `memory_source()`, `MemoryLane`, `MemoryBatch` and `SourceHandle`. The source reports the component type `scripted`, so its own metric family is `spate_scripted_source_opens_total`, and a pipeline config names it `source: { scripted: {} }`. In previous versions it reported `memory`.
+
+  `SourceScript::wait_committed` takes the timeout first, `wait_committed(timeout, partition, offset)`, and panics when the timeout passes, naming the partition and the last offset it committed. In previous versions it took the timeout last and returned a `bool`. Replace `assert!(handle.wait_committed(p, offset, timeout), …)` with `handle.wait_committed(timeout, p, offset)`. `DrainBarrierProbe::wait` also panics when its timeout passes, and returns nothing. In previous versions it returned a `bool`.
+
+  These methods are renamed, with the same behavior: `FeedScript::stopped_receiving` is `stop_receiving_calls`, `FeedScript::depth_reads` is `read_depth_calls`, `FeedScript::confirm_held_publishes` is `release_publishes`, `SinkScript::release_held` is `release_writes`, `WriteOutcome::after` is `with_delay`, and the fixture `test_ack` is `ack_ref`.
+  ([#2473])
+- **Breaking:** **A failed SQS call carries the AWS SDK's error text as its source** (`spate-sqs`)
+
+  When an SQS call fails, the feed's `FeedError` and `connect`'s `ConnectError` hold the AWS SDK's error text in their `source()` chain. Their `reason()` says what the feed was doing, such as `SQS ReceiveMessage`, and for a certificate from an unknown issuer the hint to add the issuing CA. In previous versions the reason held the SDK's error text. Logs and the pipeline's failure reason print the SDK's error text after the reason, as `spate::error::chain` renders it. The attached error's `Display` and `Debug` print the same text and leave out the HTTP response. The source is for logging, and its type can change when Spate updates its AWS client.
+  ([#2466])
+- **A failed AWS credentials load no longer repeats its text** (`spate-sqs`)
+
+  When loading AWS credentials fails, the error spate-sqs hands to the AWS SDK now prints "an error occurred while loading credentials" once in its source chain. In previous versions the phrase appeared twice, because spate-sqs wrapped the load's error in a type that printed the same text.
+  ([#2457])
+- **Breaking:** **An `sqs` store `endpoint` with a query fails at load** (`spate-sqs`)
+
+  An `sqs` store `endpoint` that carries a query, even a bare `?`, now fails at load. The AWS SDK never sent that query, and it logged the query at WARN on every request. The refusal names no parameter or value:
+
+  ```text
+  stores.work-queue.sqs.endpoint: carries a query; credentials come from the store's identity keys or the AWS SDK's default provider chain
+  ```
+
+  In previous versions `feed.sqs.endpoint` loaded with a query. Remove the query from the endpoint.
+  ([#2712])
+- **Breaking:** **An SQS endpoint from the AWS configuration meets the store endpoint's rule** (`spate-sqs`)
+
+  When an `sqs` store sets no `endpoint`, the endpoint that `AWS_ENDPOINT_URL_SQS`, `AWS_ENDPOINT_URL` or the shared config file's `endpoint_url` sets now meets the rule the store's `endpoint` meets. Connecting fails at the store when that endpoint is empty, is not an `http` or `https` URL, or carries userinfo or a query. The refusal names the variable that holds the endpoint, or else the shared config files and the store's `profile` when it names one. It quotes no part of the value except a refused scheme:
+
+  ```text
+  stores.work-queue.sqs: the SQS endpoint AWS_ENDPOINT_URL_SQS sets carries a query; credentials come from the store's identity keys or the AWS SDK's default provider chain
+  ```
+
+  In previous versions the client was built with that endpoint, and the AWS SDK dropped a query from it with a WARN on every request. Fix the variable or the shared config files.
+  ([#2719])
+- **SQS call errors carry at most 512 characters of the AWS SDK's text** (`spate-sqs`)
+
+  When an SQS call fails, its error carries at most 512 characters of the AWS SDK's error text, with `…` where the text was cut. Logs and the pipeline's failure reason show the same bounded text. In previous versions the error carried the whole text, so a long error message from the service reached every log line that reported the call. When a message is that long, the text after the cut is lost, including the AWS request ID. A queue count that is not a number is quoted to 32 characters with `…` where it is cut, where previous versions cut it with no marker.
+  ([#2560])
+- **Breaking:** **Instance metadata refusing credentials stops the SQS feed** (`spate-sqs`)
+
+  Instance metadata answering 403 to a credentials load is fatal in the SQS feed: connecting fails as refused, the kind of failure that starting again does not fix. Instance metadata gives this answer when it is turned off for the instance or does not allow the request. In previous versions connecting failed as unavailable, the kind of failure that may pass. Turn instance metadata on for the instance, or give the feed credentials from another source.
+
+  Once a load has succeeded, the AWS SDK answers a failed load with the last credentials instance metadata gave, so a refusal after startup does not stop the feed until those credentials expire. Instance metadata answering 401, which it gives to a session token that is no longer valid, and an instance role that does not trust EC2 are still retried.
+  ([#2734])
+- **Breaking:** **The SQS feed builds from a public `SqsFeedConfig`** (`spate-sqs`)
+
+  `SqsFeed::connect` takes an `SqsFeedConfig` in place of the `feed:` section, beside the `SqsStoreConfig` that holds the connection. Code that passed the section calls `SqsFeed::from_section(&section, io)` instead. Code that builds its pipeline without a file starts from `SqsFeedConfig::new(queue_url)` and sets the public fields it needs. `connect` runs `SqsFeedConfig::validate` before it calls SQS, so a value in the `sqs:` body that `from_section` refuses is refused there too, as a configuration error.
+
+  `SqsFeedConfig` is `#[non_exhaustive]`, so code outside the crate builds it through `new` or `from_section`. The YAML keys and their defaults are unchanged, apart from `region`, `endpoint` and `tls`, which the `sqs` store holds.
+
+  The feed refuses an `attempt_cap` and a `settling_window` under a minute when the runtime or a lister run hands it the section, so a feed built from a config in code meets the same refusals as one built from the section.
+  ([#2454])
+- **The SQS feed's client retries sooner and charges most retries more of its per-region quota** (`spate-sqs`)
+
+  The SQS feed now builds on the AWS SDK's current retry behavior. Inside one call, a retry after an error other than throttling waits up to 50 milliseconds at first. In previous versions it waited up to 1 second. Retries after throttling still start at up to 1 second.
+
+  The SDK's retries draw on a quota that every SQS client in the process shares for one region. A retry after an error other than throttling now costs more of it, and a retry after throttling costs the same. Under a burst of failures the SDK stops retrying sooner and hands the error to the feed, which retries the call itself. `spate_sqs_feed_retries_total` can read higher than before for the same failures. A receive that fails this way returns only after the wait its retry would have taken.
+
+  An `x-amz-retry-after` header from SQS is now followed for at most 5 seconds beyond the SDK's own wait. In previous versions it was followed for up to 20 seconds.
+
+  The feed's timeouts, the number of attempts per call and the new connection after a 5xx answer are unchanged.
+  ([#2499])
+- **SQS feed messages cut the queue attributes and entry errors SQS reports** (`spate-sqs`)
+
+  The startup refusals, the warning for a missing retention and the connect line show the queue's ARN and the dead-letter queue's ARN cut to 512 characters, with `…` where they were cut. A refusal for a redrive policy the feed cannot read shows the policy and the parse error cut the same way. The connect line shows the queue's visibility timeout as seconds, or `unreported` when the queue does not report it as a number. A failed batch entry's code and message, in a publish error and in the debug lines, and the dead-letter queue's URL in a depth reading, are cut to 512 characters too. The checks still read the whole values. In previous versions these messages quoted the values whole, however long SQS reported them, and the connect line showed the visibility timeout as the queue reported it.
+  ([#2591])
+- **The SQS feed's `settling_window` refusal states its bound as other durations do** (`spate-sqs`)
+
+  A `settling_window` under one minute on an SQS feed now reads ``feed.sqs: `settling_window` must be at least 1m; found 59s: `sqs` message counts take at least a minute to settle``. In previous versions it read ``… must be at least 1m on `sqs`, whose message counts take at least a minute to settle; got 59s``. The same values are refused as before.
+  ([#2423])
+- **Breaking:** **SSO refusing a profile's role stops the SQS feed** (`spate-sqs`)
+
+  SSO answering 403 to the role an AWS profile names is fatal in the SQS feed: connecting fails as refused, and after startup the feed returns the error to every call and the pipeline stops. SSO gives this answer when the login holds no permission set for the profile's `sso_role_name` and `sso_account_id`. In previous versions the feed retried such a load on every call. Assign the permission set or correct the profile, and restart the pipeline.
+
+  These credential failures are still retried: SSO answering 401, which it gives to an expired or revoked login; an SSO login that has expired and cannot be refreshed; a `credential_process` that fails or prints output the SDK cannot read; and a refusal from the container credentials endpoint.
+  ([#2728])
+- **Breaking:** **STS refusing a role stops the SQS feed, and an `sqs` store names its AWS identity** (`spate-sqs`)
+
+  STS answering 401 or 403 to a role a credentials load assumes is fatal in the SQS feed: connecting fails as refused, and after startup the feed returns the error to every call and the pipeline stops. This covers a role the store's `role_arn` names, a role a shared config profile names, and a web identity role (IRSA). In previous versions the feed retried such a load on every call. Throttling, any other STS answer and an STS endpoint that does not answer are still retried. Fix the role's trust policy or the caller's permissions, and restart the pipeline.
+
+  An `sqs` store takes four keys for the identity it calls SQS as:
+
+  ```yaml
+  stores:
+    work-queue:
+      sqs:
+        profile: queue-reader
+        role_arn: "arn:aws:iam::111122223333:role/spate-queue-reader"
+        external_id: "${QUEUE_EXTERNAL_ID}"
+        role_session_name: spate-feed
+  ```
+
+  `profile` names a profile in the AWS shared config and credentials files, and is the store's only credentials source. `role_arn` names an IAM role the store assumes through STS, from the profile's credentials or the default provider chain's. `external_id` and `role_session_name` go with the `AssumeRole` call, require `role_arn`, and are refused at load when their length or characters are ones STS refuses. With none of them set, credentials come from the default provider chain as before. `tls.root_ca` loads beside an `http://` `endpoint` when `role_arn` is set, since STS is called over TLS. In code, `SqsStoreConfig` has the matching fields, with `external_id` as a `Secret`.
+
+  With `role_arn` set, the STS endpoint that `AWS_ENDPOINT_URL_STS`, `AWS_ENDPOINT_URL` or the shared config files set meets the rule the store's `endpoint` meets, and connecting fails at the store when it does not. An `http://` STS endpoint connects and logs one warning at the store's `role_arn` that names where the endpoint came from, since the `AssumeRole` call and the credentials in its reply cross it in the clear:
+
+  ```text
+  stores.work-queue.sqs.role_arn: the STS endpoint AWS_ENDPOINT_URL_STS sets uses http://; the credential is sent without TLS
+  ```
+  ([#2724])
+- **Breaking:** **The SQS feed reads its connection from an `sqs` store** (`spate-sqs`)
+
+  An `sqs` store under `stores:` holds the SQS feed's connection: `region`, `endpoint` and `tls`, with the meanings and defaults they had in the feed's body. Every key is optional, so on AWS with the region in the queue URL the store is `sqs: {}`. With none of the store's identity keys set, credentials still come from the AWS SDK's default provider chain. The `feed:` section names the store with `store:` beside `sqs:`. A section that names no store, or a store of another kind, fails with an error at `feed.store`. `region`, `endpoint` and `tls` are no longer keys of the `sqs:` body, and a body that keeps one fails as an unknown field. Move them into a store:
+
+  ```yaml
+  # before
+  feed:
+    sqs:
+      queue_url: "http://127.0.0.1:9324/000000000000/jobs"
+      region: eu-west-2
+      endpoint: "http://127.0.0.1:9324"
+
+  # after
+  stores:
+    work-queue:
+      sqs:
+        region: eu-west-2
+        endpoint: "http://127.0.0.1:9324"
+  feed:
+    store: work-queue
+    sqs:
+      queue_url: "http://127.0.0.1:9324/000000000000/jobs"
+  ```
+
+  A store's errors start at `stores.<name>.sqs`, such as `stores.work-queue.sqs.endpoint` for an endpoint that is not an `http` or `https` URL. A missing region and an unusable `tls.root_ca` fail connecting at the store's `region` and `tls.root_ca`, where they named `feed.sqs.region` and `feed.sqs.tls.root_ca`.
+
+  In code, `SqsStoreConfig` is exported from the crate root and from `spate::sqs`. Build one with `SqsStoreConfig::new()` and set its fields, or read a `stores:` entry with `SqsStoreConfig::from_component_config`. `SqsFeed::connect(config, store, io)` takes the store and reports its errors under `sqs`, such as `sqs.endpoint`. `SqsFeedConfig` no longer has `region`, `endpoint` or `tls` fields. The new `SqsFeed::from_section(section, io)` builds from the `feed:` section and the store it names.
+  ([#2685])
+- **The SQS feed's `visibility` refusal states its bound as other durations do** (`spate-sqs`)
+
+  A `visibility` outside 3s to 12h, or with a part below one second, now reads `feed.sqs.visibility: must be from 3s to 12h in whole seconds; found 2s 500ms`. In previous versions it read `feed.sqs.visibility: must be whole seconds from 3s to 12h; got 2.5s`. The same values are refused as before.
+  ([#2425])
+- **Breaking:** **`store` beside a component key names a store** (`spate-core`)
+
+  In `source:`, a sink section and `feed:`, a `store` key beside the component key names a `stores:` entry. A component whose kind is named `store` can no longer be the only key of one of those sections, and such a section fails at load with "names no backend". In previous versions it loaded. Rename the component kind.
+  ([#2620])
+- **Dependency requirements** (`spate-avro`, `spate-clickhouse`, `spate-clickhouse-derive`, `spate-core`, `spate-csv`, `spate-datagen`, `spate-json`, `spate-kafka`, `spate-sqs`)
+
+  The published manifests of these crates carry new requirements for the
+  dependencies listed below. Cargo resolves your lockfile against these
+  requirements, so a raised requirement can raise the version your project builds
+  with. Each line shows the requirement in this release first, then the
+  requirement in the previous release. A crate can enable more features than a
+  line shows.
+
+  - `apache-avro` (`spate-avro`, `spate-datagen`): `0.23`. Previously `0.22`.
+  - `aws-config` (`spate-sqs`): `1.13.3` without default features, with features `credentials-process`, `default-https-client`, `rt-tokio`, `sso`. Previously `1.13` without default features, with features `credentials-process`, `default-https-client`, `rt-tokio`, `sso`.
+  - `aws-sdk-sqs` (`spate-sqs`): `1.122` without default features, with features `default-https-client`, `rt-tokio`. Previously `1.114` without default features, with features `default-https-client`, `rt-tokio`.
+  - `aws-sdk-sso` (`spate-sqs`): `1.122` without default features. New in this release.
+  - `aws-sdk-sts` (`spate-sqs`): `1.127` without default features. New in this release.
+  - `aws-smithy-http-client` (`spate-sqs`): `1.5.3` without default features, with features `rustls-aws-lc`. Previously `1.5.1` without default features, with features `rustls-aws-lc`.
+  - `itoa` (`spate-csv`): `1.0.18`. New in this release.
+  - `rdkafka` (`spate-kafka`): `0.40` with features `zstd`. Previously `0.39` with features `zstd`.
+  - `ryu` (`spate-csv`): `1.0.23`. New in this release.
+  - `serde` (`spate-avro`, `spate-clickhouse`, `spate-core`, `spate-datagen`, `spate-json`, `spate-kafka`, `spate-sqs`): `1.0.229` with features `derive`. Previously `1.0.228` with features `derive`.
+  - `serde_json` (`spate-avro`, `spate-datagen`, `spate-json`, `spate-kafka`, `spate-sqs`): `1.0.157`. Previously `1.0.150`.
+  - `syn` (`spate-clickhouse-derive`): `3.0.3` with features `full`. Previously `3` with features `full`.
+  - `thiserror` (`spate-avro`, `spate-clickhouse`, `spate-core`, `spate-json`, `spate-kafka`): `2.0.21`. Previously `2.0.18`.
+  - `uuid` (`spate-clickhouse`): `1.29.0` without default features. Previously `1.23.3` without default features.
+
+### Removed
+
+- **Breaking:** **`Pipeline` is the only public way to assemble a pipeline** (`spate-core`, `spate`)
+
+  A pipeline is assembled with the `Pipeline` builder, and a custom sink plugs into it through `SinkBundle`. In previous versions the layer the builder composes was public too, so a program could assemble a pipeline from its parts. These items are no longer public, under `spate_core` or under `spate`, which re-exports it:
+
+  - `PipelineRuntime::new`, `with_options`, `with_io_runtime`, `with_feed` and `with_seeded_feed`. `PipelineRuntime` itself stays public as the type `Pipeline::into_runtime` returns, with `shutdown_handle` and `run`. `Pipeline` has `with_options`, `with_feed` and `with_seeded_feed` of its own.
+  - `pipeline::metrics_settings`, `pipeline::SinkRuntime` and `pipeline::SinkDrainFn`.
+  - `sink::SinkPool`, `sink::SinkFailures`, `sink::SinkDrainFn` and `SinkParts::effective_replica_labels`.
+  - `metrics::SinkShardMetrics`, `metrics::FlushReason` and `metrics::BackoffGuard`.
+
+  The builder covers what these did, with five exceptions. It builds its own tokio runtime with `pipeline.io_threads` workers, so a program cannot hand it a runtime it configured. It drains each sink through its own sink workers, so a drain that is not a sink pool cannot be used. It builds the in-flight budget itself. It refuses sink pool values that `SinkPoolConfig::validate` refuses. It always calls `telemetry::init`, which installs Spate's JSON subscriber process-wide when no global subscriber is installed. Open an issue for a builder option if your program needs one of these.
+
+  A host program keeps its own logging and metrics. A global `tracing` subscriber installed before `Pipeline::from_config` stays installed. A metrics recorder installed before it stays installed too: the builder logs a warning, Spate's series go to that recorder, and the admin server's `/metrics` answers 404.
+  ([#2534])
+- **Breaking:** **The Avro and ClickHouse crates no longer re-export `TlsSection`** (`spate-avro`, `spate-clickhouse`)
+
+  `TlsSection` is reached only at `spate::tls::TlsSection`, or at `spate_core::tls::TlsSection` in code that depends on `spate-core` directly. The paths `spate::avro::TlsSection`, `spate::clickhouse::TlsSection` and `spate::clickhouse::config::TlsSection` are removed, and so are `spate_avro::TlsSection`, `spate_clickhouse::TlsSection` and `spate_clickhouse::config::TlsSection`. They named the same type, so code that imported it from both connectors did not compile. Change each such import to `spate::tls::TlsSection`. The `tls:` YAML blocks and their behaviour are unchanged.
+  ([#2373])
+- **Breaking:** **`StartError::AdminBind` is removed** (`spate-core`, `spate`)
+
+  `Pipeline::from_config` binds the admin server, and an address the process cannot take fails the build with `BuildError::AdminBind`. In previous versions `PipelineRuntime::run` could also return `StartError::AdminBind`, for a runtime assembled by hand. A `match` on `StartError` that names the variant no longer compiles: remove that arm, and handle the bind failure on `BuildError::AdminBind`.
+  ([#2536])
+
+### Fixed
+
+- **The Avro deserializer refuses a schema whose named types do not resolve** (`spate-avro`)
+
+  A `raw` or `single_object` schema that parses but whose named types do not resolve, such as one that defines a name twice, fails the build for every deserializer. In previous versions `build_value` and `build_serde` accepted it, and every record then failed as `SchemaUnavailable`: dropped under Skip, or stopping the run on the first record under Fail. Such a schema from the registry is negatively cached for `negative_cache_ttl`, as a schema the parser rejects is, and its records follow the error policy.
+  ([#2574])
+- **Breaking:** **`#[derive(ClickHouseRow)]` refuses `#[clickhouse(...)]` input it does not read** (`spate-clickhouse-derive`)
+
+  A struct-level `#[clickhouse(...)]` now fails to compile when it holds a key other than `crate`, gives `crate` twice, or gives `crate` with no value. `#[clickhouse(...)]` on a field fails to compile too. In previous versions the derive ignored all of these. A misspelled key such as `krate` fell back to the automatic crate path, and a field attribute such as `#[clickhouse(rename = "...")]` renamed nothing.
+
+  To fix a struct that no longer compiles, spell the key `crate` and give it once. To name a column, replace a field's `#[clickhouse(...)]` with `#[serde(rename = "...")]`.
+  ([#2741])
+- **Breaking:** **`#[derive(ClickHouseRow)]` refuses a struct-level serde `tag`, `transparent` or `into`** (`spate-clickhouse-derive`)
+
+  A row struct that carries `#[serde(tag = "...")]`, `#[serde(transparent)]` or `#[serde(into = "...")]` now fails to compile, with an error that names the attribute. Each one makes serde write something other than the struct's declared fields. In previous versions the derive accepted them. The generated `COLUMNS` then disagreed with the row, and only the sink's run-time checks could catch it. An `into` type that writes the same field names in the same order did work.
+
+  To keep that `into` case, pass the `into` type to the sink with `connect::<Owned<YourIntoType>>()` and derive `ClickHouseRow` on it, or implement `ClickHouseRow` by hand on the original struct. For `tag`, declare the tag as a field. Remove `transparent`.
+  ([#2740])
+- **The ClickHouse sink fails an insert the server answers with `TOO_LARGE_ARRAY_SIZE` or `TOO_LARGE_STRING_SIZE`** (`spate-clickhouse`)
+
+  An insert whose body is over one of the server's size limits is now a fatal error, handled as any fatal sink write is. In previous versions the batch retried until the drain deadline. Under `format: rowbinary` the sink's own encoder reaches these answers when a record's String value is over `format_binary_max_string_size`, or an Array or Map value is over `format_binary_max_array_size`. A caller's own `ChunkEncoder`, or frames passed to `write_batch` directly, can also write a block header over the server's limits. A function a materialized view runs on the rows, a damaged stored part, or a replica whose profile sets a lower cap also answers these codes and now stops the sink, where a retry could have reached another replica.
+  ([#2370])
+- **The ClickHouse sink fails an insert the server answers with `SYNTAX_ERROR` or `UNKNOWN_TYPE`** (`spate-clickhouse`)
+
+  An insert whose body carries a type name the server cannot parse, or one that names no type, is now a fatal error, handled as any fatal sink write is. In previous versions the batch retried until the drain deadline. The sink's own encoders do not write such a body; a caller's own `ChunkEncoder`, or frames passed to `write_batch` directly, can. A stored `Dynamic` or `JSON` part with a bad type name, read by a materialized view during the insert, also answers these codes and now stops the sink, where a retry could have reached another replica.
+  ([#2363])
+- **Breaking:** **A pipeline built in code is held to the backpressure bounds the loader enforces** (`spate-core`)
+
+  `Pipeline::from_config` refuses a config built in code whose `backpressure.max_inflight_bytes` is zero, or whose ratios fall outside `0 < low_ratio < high_ratio <= 1`. It returns `BuildError::Config` with the text loading the same values from YAML gives. In previous versions equal ratios ran, and the other values panicked the thread that called `run`. `BackpressureParams::from_budget` holds the same rule: it now panics on equal ratios, and its panic messages read as the loader's errors. Loading a config refuses the same values.
+  ([#2487])
+- **Breaking:** **A hand-built `Meter` refuses a name that could land in a framework or component series** (`spate-core`)
+
+  `Meter::with_namespace` panics when the namespace begins with a reserved root, such as `source_active`, or holds a role segment (`source`, `sink`, `feed`, `deser`) at any position, such as `kafka_feed`. A `Meter` built with `Meter::new`, `ChainCtx::meter` or `with_namespace` also panics on a local name that holds a role segment at any position, such as `http_sink_errors_total`. Every `Meter` panics on a local name that holds a character outside lowercase `[a-z0-9_]`, such as `feed-units_total`, because the Prometheus exporter rewrites any other character to `_`. In previous versions these names were accepted. Such a name could match a framework series, such as `spate_source_active_lanes`, or the series the runtime scopes for a component as `spate_<component_type>_<role>_*`, with the same labels. A counter then summed into that series, and a gauge overwrote it.
+
+  A source, sink, feed or deserializer whose `component_type` begins with a reserved root, such as `queue_reader`, receives no `Meter` from the runtime and logs a warning that names the root. Its framework stage metrics are unaffected. In previous versions it received a `Meter`, and its families rendered under the framework's `spate_<root>_*` names.
+
+  A `Meter` the runtime hands a component needs no change. A namespace built by hand drops its role segment, and its families render under that namespace: `with_namespace("kafka_feed")` becomes `with_namespace("kafka")`, and a family renders as `spate_kafka_*`. A test therefore no longer reproduces the runtime's role-scoped names.
+  ([#2531])
+- **The `distributed_check` guard names the `SHOW COLUMNS` grant it needs** (`spate-clickhouse`)
+
+  The sink account needs `SHOW COLUMNS` on the `Distributed` table that `distributed_check.table` names. From ClickHouse 26.11, an account without it sees the table's row in `system.tables` with an empty definition. `ClickHouseSinkBuilder::connect` then fails with an error of kind `Refused` that names the missing grant. In previous versions the permissions page named `SHOW TABLES`, which is not enough on ClickHouse 26.11, and the guard reported a definition it could not parse. Replace `SHOW TABLES` with `SHOW COLUMNS` on the `Distributed` table; it works on every supported ClickHouse version.
+  ([#2549])
+- **`run` returns when a pipeline thread does not stop** (`spate-core`)
+
+  `run` waits for each pipeline thread until 500 ms past the deadline the drain set for them. It then logs each thread still running at `ERROR` with the time since it last went round its loop, and returns while that thread runs on. A run that had otherwise completed exits `Failed` with the component `driver-N` for the first such thread; a run that had already failed keeps its own report. In previous versions `run` waited for the thread with no bound, so a lane whose `poll` blocked past its timeout during a shutdown kept `run` from returning. A thread held in a call ends once the call returns, and one that loops without taking its shutdown message runs until the process exits. Pipeline threads also log to the `tracing` subscriber that is the default on the thread that calls `run`.
+  ([#2413])
+- **Kafka source and feed: a drop reaches a revocation behind log or statistics events** (`spate-kafka`)
+
+  Dropping the Kafka source or the Kafka feed now reads the consumer's queue length up to four times, and serves what each read finds. A log or statistics event that arrives during one read's serve no longer leaves a queued revocation for the consumer's close. In previous versions the drop read the length once, and such an event left the revocation to the close. For a feed member that held no partitions, with the group coordinator lost, the drop then did not return. A revocation that queues after the last read, or stays behind a new event at each read, is still left to the close.
+  ([#2304])
+- **A Kafka feed reads an attempt partition again once its leader returns** (`spate-kafka`)
+
+  When a watermark read of an attempt partition fails, the Kafka feed's gate now asks the broker for the attempt topic's metadata before its next pass. Once the partition has a leader again, the gate reads it within a few passes and admits its units. In previous versions librdkafka kept the answer that the partition had no leader, and every later read failed with `UnknownPartition` until that cache entry expired after `metadata.max.age.ms`, 15 minutes by default. The partition's units waited at the gate meanwhile, and once 128 units waited the feed paused every work partition. A pass whose reads all succeed sends no extra request.
+  ([#2451])
+- **Kafka source lag reads 0 on a partition that returns to a consumer committed to its end** (`spate-kafka`)
+
+  When a rebalance gave a partition back to a consumer that had committed it during an earlier assignment, `spate_source_lag_records` measured from that consumer's old commit. Another member had since committed the partition further, so the gauge read above 0 on a partition with nothing left to read. The figure held until the consumer committed the partition again, which needs a new record. The source now measures lag from the later of librdkafka's committed offset and the offset the assignment started at. A partition whose committed offset is above its end when assigned can hold its last lag figure, or one measured from an older commit, until the consumer commits a record read from below that offset.
+  ([#2621])
+- **A Kafka source or feed fetches each partition once when it takes an assignment** (`spate-kafka`)
+
+  The Kafka source now pauses each partition at the consumer before it accepts the assignment, so no fetch completes before the source sets up the partition's lane. The Kafka feed does the same for each partition it seeks to its committed offset, and for every partition when it is stopping or holds as many units as it buffers. In previous versions a fetch that completed just after the assignment was discarded and the same records were fetched again, so `spate_kafka_source_rx_messages_total` or `spate_kafka_feed_rx_messages_total` could count a partition's first batch twice. Each record still reached the pipeline once.
+  ([#2430])
+- **The Kafka source's fatal error for an offset reset under `auto.offset.reset: error` names the partition** (`spate-kafka`)
+
+  A partition whose committed offset is past the log end, or below its start, or missing, fails the run with an error that names the partition, such as `partition 0 poll: …`. In previous versions a reset librdkafka reported while the source was still accepting the assignment arrived as `consumer poll: …` without the partition. The run stopped with a fatal error in both cases, and the error class is unchanged.
+  ([#2569])
+- **Kafka message, message byte and rebalance counters advance after a pipeline is rebuilt in the same process** (`spate-kafka`)
+
+  A Kafka source, sink or feed dropped and rebuilt under the same name gets a new librdkafka client whose totals start from zero. `spate_kafka_source_rx_messages_total`, `spate_kafka_source_rx_message_bytes_total`, `spate_kafka_source_group_rebalances_total`, `spate_kafka_sink_tx_messages_total`, `spate_kafka_sink_tx_message_bytes_total` and their `spate_kafka_feed_*` counterparts stayed flat until the new client's total passed the old one, so `rate()` read 0 for that time. They now add what each total grew by between snapshots and carry on from their last values. A total that falls within one client, as when librdkafka reports a topic as missing and drops its partitions, no longer holds the counter flat: the snapshot in which it falls adds nothing, and counting resumes from the lower total. A Kafka feed run by a second pipeline also counts only what its clients' statistics totals grew by after the last snapshot the earlier pipeline counted. In previous versions the second pipeline's request, byte, retry, timeout, connect, disconnect and broker error counters started from the clients' whole totals, which counted them twice when both pipelines had the same name.
+  ([#2631])
+- **The SQS feed gives up a fail or hand-back retry that wakes at its unit's deadline** (`spate-sqs`)
+
+  When a fail or hand-back call fails transiently, the feed waits and sends it again, until the earliest deadline among the units in the batch or a close's bound. The feed now checks that limit again when the wait ends. If the wait ended at or past it, the batch is given up unsent. A fail given up at its unit's deadline counts in `spate_sqs_feed_fails_dropped_total`, and one given up at a close's bound is reported by the close. In previous versions the retry was sent anyway, so a visibility change could reach SQS after the message was visible to other readers again. A timer can end its wait up to a millisecond late, and later on a busy runtime. A delete retry is still sent when its wait ends late, because a delete still applies past the deadline.
+  ([#2663])
+
+### Security
+
+- **The Kafka feed reads a message whose header name is not UTF-8** (`spate-kafka`)
+
+  The Kafka feed reads a work-topic or retry-topic message whatever bytes its header names hold. A message that names a unit is delivered as that unit. A message whose key is not UTF-8 goes to the dead-letter topic with every header name and value as it was sent. One case is as it was: a message whose header block the Kafka client cannot parse is read as a message with no headers, so its dead-letter copy has none. Redpanda stores such a record and Apache Kafka refuses it. In previous versions, from 0.4.0, one message with a header name that was not valid UTF-8 stopped the pipeline with a fatal error (`the Kafka feed's consumer thread panicked`). Its offset was never committed, so every restart of the group read the same message and stopped again, until an operator moved the group's committed offset past it. Any client that could produce to the work topic could send such a message. Two smaller behaviors change with this. A dead-letter copy keeps a header name that holds a NUL byte whole; in previous versions the copy's name ended at the NUL. A header on a retry-topic message is read as `spate.origin` when its name is exactly those bytes; in previous versions a name that continued after a NUL was read as `spate.origin` too.
+  ([#2750])
+- **The workspace requires `serde_json` 1.0.157** (`spate-json`)
+
+  Every crate that depends on `serde_json` requires 1.0.157 or later, which fixes RUSTSEC-2026-0649 and RUSTSEC-2026-0650. Both apply when `serde_json`'s `raw_value` feature is on, which `spate-json`'s `raw-value` feature turns on, and so does any other crate in the build that enables it. With 1.0.154, a record holding deeply nested `$serde_json::private::RawValue` objects overflowed the stack and aborted the process when the untyped JSON deserializer decoded it. With 1.0.157 the record is refused under the deserializer's error policy. RUSTSEC-2026-0649 let a `RawValue` read from a `serde_json::Map` hold text that is not one JSON value.
+  ([#2617])
+
+### Contributors
+
+- Marcus Kainth
+- D.r.e.A.m.e.R
+
+[#2292]: https://github.com/spate-etl/spate/pull/2292
+[#2300]: https://github.com/spate-etl/spate/pull/2300
+[#2301]: https://github.com/spate-etl/spate/pull/2301
+[#2304]: https://github.com/spate-etl/spate/pull/2304
+[#2305]: https://github.com/spate-etl/spate/pull/2305
+[#2306]: https://github.com/spate-etl/spate/pull/2306
+[#2307]: https://github.com/spate-etl/spate/pull/2307
+[#2311]: https://github.com/spate-etl/spate/pull/2311
+[#2313]: https://github.com/spate-etl/spate/pull/2313
+[#2315]: https://github.com/spate-etl/spate/pull/2315
+[#2333]: https://github.com/spate-etl/spate/pull/2333
+[#2334]: https://github.com/spate-etl/spate/pull/2334
+[#2338]: https://github.com/spate-etl/spate/pull/2338
+[#2342]: https://github.com/spate-etl/spate/pull/2342
+[#2348]: https://github.com/spate-etl/spate/pull/2348
+[#2349]: https://github.com/spate-etl/spate/pull/2349
+[#2355]: https://github.com/spate-etl/spate/pull/2355
+[#2356]: https://github.com/spate-etl/spate/pull/2356
+[#2358]: https://github.com/spate-etl/spate/pull/2358
+[#2359]: https://github.com/spate-etl/spate/pull/2359
+[#2360]: https://github.com/spate-etl/spate/pull/2360
+[#2363]: https://github.com/spate-etl/spate/pull/2363
+[#2365]: https://github.com/spate-etl/spate/pull/2365
+[#2368]: https://github.com/spate-etl/spate/pull/2368
+[#2370]: https://github.com/spate-etl/spate/pull/2370
+[#2373]: https://github.com/spate-etl/spate/pull/2373
+[#2374]: https://github.com/spate-etl/spate/pull/2374
+[#2375]: https://github.com/spate-etl/spate/pull/2375
+[#2376]: https://github.com/spate-etl/spate/pull/2376
+[#2378]: https://github.com/spate-etl/spate/pull/2378
+[#2385]: https://github.com/spate-etl/spate/pull/2385
+[#2386]: https://github.com/spate-etl/spate/pull/2386
+[#2393]: https://github.com/spate-etl/spate/pull/2393
+[#2397]: https://github.com/spate-etl/spate/pull/2397
+[#2408]: https://github.com/spate-etl/spate/pull/2408
+[#2412]: https://github.com/spate-etl/spate/pull/2412
+[#2413]: https://github.com/spate-etl/spate/pull/2413
+[#2416]: https://github.com/spate-etl/spate/pull/2416
+[#2417]: https://github.com/spate-etl/spate/pull/2417
+[#2418]: https://github.com/spate-etl/spate/pull/2418
+[#2419]: https://github.com/spate-etl/spate/pull/2419
+[#2420]: https://github.com/spate-etl/spate/pull/2420
+[#2421]: https://github.com/spate-etl/spate/pull/2421
+[#2422]: https://github.com/spate-etl/spate/pull/2422
+[#2423]: https://github.com/spate-etl/spate/pull/2423
+[#2424]: https://github.com/spate-etl/spate/pull/2424
+[#2425]: https://github.com/spate-etl/spate/pull/2425
+[#2429]: https://github.com/spate-etl/spate/pull/2429
+[#2430]: https://github.com/spate-etl/spate/pull/2430
+[#2432]: https://github.com/spate-etl/spate/pull/2432
+[#2433]: https://github.com/spate-etl/spate/pull/2433
+[#2434]: https://github.com/spate-etl/spate/pull/2434
+[#2436]: https://github.com/spate-etl/spate/pull/2436
+[#2438]: https://github.com/spate-etl/spate/pull/2438
+[#2440]: https://github.com/spate-etl/spate/pull/2440
+[#2446]: https://github.com/spate-etl/spate/pull/2446
+[#2447]: https://github.com/spate-etl/spate/pull/2447
+[#2451]: https://github.com/spate-etl/spate/pull/2451
+[#2452]: https://github.com/spate-etl/spate/pull/2452
+[#2454]: https://github.com/spate-etl/spate/pull/2454
+[#2455]: https://github.com/spate-etl/spate/pull/2455
+[#2457]: https://github.com/spate-etl/spate/pull/2457
+[#2458]: https://github.com/spate-etl/spate/pull/2458
+[#2464]: https://github.com/spate-etl/spate/pull/2464
+[#2465]: https://github.com/spate-etl/spate/pull/2465
+[#2466]: https://github.com/spate-etl/spate/pull/2466
+[#2467]: https://github.com/spate-etl/spate/pull/2467
+[#2468]: https://github.com/spate-etl/spate/pull/2468
+[#2470]: https://github.com/spate-etl/spate/pull/2470
+[#2472]: https://github.com/spate-etl/spate/pull/2472
+[#2473]: https://github.com/spate-etl/spate/pull/2473
+[#2477]: https://github.com/spate-etl/spate/pull/2477
+[#2479]: https://github.com/spate-etl/spate/pull/2479
+[#2481]: https://github.com/spate-etl/spate/pull/2481
+[#2485]: https://github.com/spate-etl/spate/pull/2485
+[#2487]: https://github.com/spate-etl/spate/pull/2487
+[#2496]: https://github.com/spate-etl/spate/pull/2496
+[#2499]: https://github.com/spate-etl/spate/pull/2499
+[#2500]: https://github.com/spate-etl/spate/pull/2500
+[#2504]: https://github.com/spate-etl/spate/pull/2504
+[#2505]: https://github.com/spate-etl/spate/pull/2505
+[#2520]: https://github.com/spate-etl/spate/pull/2520
+[#2525]: https://github.com/spate-etl/spate/pull/2525
+[#2526]: https://github.com/spate-etl/spate/pull/2526
+[#2528]: https://github.com/spate-etl/spate/pull/2528
+[#2531]: https://github.com/spate-etl/spate/pull/2531
+[#2534]: https://github.com/spate-etl/spate/pull/2534
+[#2536]: https://github.com/spate-etl/spate/pull/2536
+[#2541]: https://github.com/spate-etl/spate/pull/2541
+[#2546]: https://github.com/spate-etl/spate/pull/2546
+[#2549]: https://github.com/spate-etl/spate/pull/2549
+[#2551]: https://github.com/spate-etl/spate/pull/2551
+[#2552]: https://github.com/spate-etl/spate/pull/2552
+[#2553]: https://github.com/spate-etl/spate/pull/2553
+[#2554]: https://github.com/spate-etl/spate/pull/2554
+[#2560]: https://github.com/spate-etl/spate/pull/2560
+[#2562]: https://github.com/spate-etl/spate/pull/2562
+[#2566]: https://github.com/spate-etl/spate/pull/2566
+[#2569]: https://github.com/spate-etl/spate/pull/2569
+[#2572]: https://github.com/spate-etl/spate/pull/2572
+[#2573]: https://github.com/spate-etl/spate/pull/2573
+[#2574]: https://github.com/spate-etl/spate/pull/2574
+[#2577]: https://github.com/spate-etl/spate/pull/2577
+[#2581]: https://github.com/spate-etl/spate/pull/2581
+[#2585]: https://github.com/spate-etl/spate/pull/2585
+[#2588]: https://github.com/spate-etl/spate/pull/2588
+[#2590]: https://github.com/spate-etl/spate/pull/2590
+[#2591]: https://github.com/spate-etl/spate/pull/2591
+[#2611]: https://github.com/spate-etl/spate/pull/2611
+[#2613]: https://github.com/spate-etl/spate/pull/2613
+[#2614]: https://github.com/spate-etl/spate/pull/2614
+[#2617]: https://github.com/spate-etl/spate/pull/2617
+[#2620]: https://github.com/spate-etl/spate/pull/2620
+[#2621]: https://github.com/spate-etl/spate/pull/2621
+[#2622]: https://github.com/spate-etl/spate/pull/2622
+[#2627]: https://github.com/spate-etl/spate/pull/2627
+[#2630]: https://github.com/spate-etl/spate/pull/2630
+[#2631]: https://github.com/spate-etl/spate/pull/2631
+[#2632]: https://github.com/spate-etl/spate/pull/2632
+[#2633]: https://github.com/spate-etl/spate/pull/2633
+[#2650]: https://github.com/spate-etl/spate/pull/2650
+[#2652]: https://github.com/spate-etl/spate/pull/2652
+[#2655]: https://github.com/spate-etl/spate/pull/2655
+[#2658]: https://github.com/spate-etl/spate/pull/2658
+[#2663]: https://github.com/spate-etl/spate/pull/2663
+[#2664]: https://github.com/spate-etl/spate/pull/2664
+[#2667]: https://github.com/spate-etl/spate/pull/2667
+[#2670]: https://github.com/spate-etl/spate/pull/2670
+[#2674]: https://github.com/spate-etl/spate/pull/2674
+[#2675]: https://github.com/spate-etl/spate/pull/2675
+[#2677]: https://github.com/spate-etl/spate/pull/2677
+[#2683]: https://github.com/spate-etl/spate/pull/2683
+[#2685]: https://github.com/spate-etl/spate/pull/2685
+[#2686]: https://github.com/spate-etl/spate/pull/2686
+[#2687]: https://github.com/spate-etl/spate/pull/2687
+[#2691]: https://github.com/spate-etl/spate/pull/2691
+[#2693]: https://github.com/spate-etl/spate/pull/2693
+[#2695]: https://github.com/spate-etl/spate/pull/2695
+[#2696]: https://github.com/spate-etl/spate/pull/2696
+[#2697]: https://github.com/spate-etl/spate/pull/2697
+[#2698]: https://github.com/spate-etl/spate/pull/2698
+[#2703]: https://github.com/spate-etl/spate/pull/2703
+[#2704]: https://github.com/spate-etl/spate/pull/2704
+[#2706]: https://github.com/spate-etl/spate/pull/2706
+[#2709]: https://github.com/spate-etl/spate/pull/2709
+[#2711]: https://github.com/spate-etl/spate/pull/2711
+[#2712]: https://github.com/spate-etl/spate/pull/2712
+[#2713]: https://github.com/spate-etl/spate/pull/2713
+[#2714]: https://github.com/spate-etl/spate/pull/2714
+[#2719]: https://github.com/spate-etl/spate/pull/2719
+[#2720]: https://github.com/spate-etl/spate/pull/2720
+[#2721]: https://github.com/spate-etl/spate/pull/2721
+[#2724]: https://github.com/spate-etl/spate/pull/2724
+[#2725]: https://github.com/spate-etl/spate/pull/2725
+[#2728]: https://github.com/spate-etl/spate/pull/2728
+[#2732]: https://github.com/spate-etl/spate/pull/2732
+[#2734]: https://github.com/spate-etl/spate/pull/2734
+[#2736]: https://github.com/spate-etl/spate/pull/2736
+[#2737]: https://github.com/spate-etl/spate/pull/2737
+[#2740]: https://github.com/spate-etl/spate/pull/2740
+[#2741]: https://github.com/spate-etl/spate/pull/2741
+[#2742]: https://github.com/spate-etl/spate/pull/2742
+[#2743]: https://github.com/spate-etl/spate/pull/2743
+[#2744]: https://github.com/spate-etl/spate/pull/2744
+[#2750]: https://github.com/spate-etl/spate/pull/2750
+
 ## [0.5.0] — 2026-11-20
 
 ### Added
@@ -3434,7 +4856,8 @@ boundaries, so rows can land twice. Design target tables to tolerate that.
 - Connector configuration structs are not yet `#[non_exhaustive]`, so adding a
   field is a breaking change until they are.
 
-[Unreleased]: https://github.com/spate-etl/spate/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/spate-etl/spate/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/spate-etl/spate/releases/tag/v0.6.0
 [0.5.0]: https://github.com/spate-etl/spate/releases/tag/v0.5.0
 [0.4.0]: https://github.com/spate-etl/spate/releases/tag/v0.4.0
 [0.3.0]: https://github.com/spate-etl/spate/releases/tag/v0.3.0

@@ -79,7 +79,7 @@ and health probes ship on the admin server.
 
 ```toml
 [dependencies]
-spate = { version = "0.5", features = ["kafka", "clickhouse", "avro"] }
+spate = { version = "0.6", features = ["kafka", "clickhouse", "avro"] }
 ```
 
 Nothing is enabled by default. A pipeline that only writes to ClickHouse never

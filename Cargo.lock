@@ -4187,7 +4187,7 @@ dependencies = [
 
 [[package]]
 name = "spate"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "apache-avro",
  "bytes",
@@ -4217,7 +4217,7 @@ dependencies = [
 
 [[package]]
 name = "spate-avro"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "apache-avro",
  "bytes",
@@ -4246,7 +4246,7 @@ dependencies = [
 
 [[package]]
 name = "spate-bench"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "clap",
  "libc",
@@ -4259,7 +4259,7 @@ dependencies = [
 
 [[package]]
 name = "spate-clickhouse"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "bytes",
  "bytesize",
@@ -4300,7 +4300,7 @@ dependencies = [
 
 [[package]]
 name = "spate-clickhouse-derive"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -4311,7 +4311,7 @@ dependencies = [
 
 [[package]]
 name = "spate-core"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -4352,7 +4352,7 @@ dependencies = [
 
 [[package]]
 name = "spate-csv"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "csv-core",
  "gungraun",
@@ -4372,7 +4372,7 @@ dependencies = [
 
 [[package]]
 name = "spate-datagen"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "apache-avro",
  "humantime-serde",
@@ -4385,7 +4385,7 @@ dependencies = [
 
 [[package]]
 name = "spate-example-lambda-s3"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "aws_lambda_events",
  "lambda_runtime",
@@ -4403,7 +4403,7 @@ dependencies = [
 
 [[package]]
 name = "spate-fuzz"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "arbitrary",
  "bytes",
@@ -4423,7 +4423,7 @@ dependencies = [
 
 [[package]]
 name = "spate-json"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "gungraun",
  "memchr",
@@ -4444,7 +4444,7 @@ dependencies = [
 
 [[package]]
 name = "spate-kafka"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "bytes",
  "bytesize",
@@ -4478,7 +4478,7 @@ dependencies = [
 
 [[package]]
 name = "spate-object-store"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -4514,7 +4514,7 @@ dependencies = [
 
 [[package]]
 name = "spate-pipeline-bench"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "async-trait",
  "crc32fast",
@@ -4537,7 +4537,7 @@ dependencies = [
 
 [[package]]
 name = "spate-sqs"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "aws-config",
  "aws-credential-types",
@@ -4568,7 +4568,7 @@ dependencies = [
 
 [[package]]
 name = "spate-test"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "bytes",
  "bytesize",
@@ -4586,7 +4586,7 @@ dependencies = [
 
 [[package]]
 name = "spate-test-s3-feed"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "object_store",
  "serde",
@@ -4601,7 +4601,7 @@ dependencies = [
 
 [[package]]
 name = "spate-test-support"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "apache-avro",
  "base64 0.23.1",
@@ -4624,7 +4624,7 @@ dependencies = [
 
 [[package]]
 name = "spate-xtask"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "clap",
  "pulldown-cmark",

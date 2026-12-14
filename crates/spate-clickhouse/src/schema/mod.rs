@@ -796,8 +796,9 @@ mod tests {
     /// The alert can close the connection before its first request is
     /// written. Only another worker thread can do that in time, so the
     /// runtime has several, and each attempt starts a new connection pool.
-    /// Without the guard in `http::client` about one attempt in 500 loses the
-    /// alert, and each attempt holds a local port for the TCP `TIME_WAIT`.
+    /// Without the guard in `http::client` as few as one attempt in 1,000
+    /// loses the alert, and each attempt holds a local port for the TCP
+    /// `TIME_WAIT`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_refused_client_certificate_fails_startup_with_its_alert() {
         use crate::test_tls::{TestCa, endpoint_trusting, serve};

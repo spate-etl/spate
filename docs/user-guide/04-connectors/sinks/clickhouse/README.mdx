@@ -102,8 +102,8 @@ unknown fields are rejected with the offending key.
 |---|---|---|---|
 | `shards` | list of `{ replicas: [url], weight }` | `required` | One entry per shard, each with its replica HTTP(S) URLs. A URL that carries credentials or a query fails at load. |
 | `shards[].weight` | integer | `1` | Distributed-parity weight: must equal this shard's `<weight>` in the cluster's `remote_servers` entry. Rejected at load if zero. Consumed by the router — see [Distributed parity](./distributed-parity.mdx). |
-| `username` | string | `none` | The user every request logs in as (interpolate secrets via `${VAR}`). |
-| `password` | string | `none` | The password for `username` (interpolate secrets via `${VAR}`). Renders `<redacted>` in `Debug` output. |
+| `username` | string | `none` | The user every request logs in as (interpolate secrets via `${VAR}` or `${file:/path}`). |
+| `password` | string | `none` | The password for `username` (interpolate secrets via `${VAR}` or `${file:/path}`). Renders `<redacted>` in `Debug` output. |
 | `tls.root_ca` | path | `none` | PEM bundle of root CAs trusted in addition to the system trust store. Requires an `https://` replica. See [Security](#security-tls). |
 
 A store's errors name its keys, such as

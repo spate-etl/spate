@@ -18,7 +18,8 @@ the environment at startup, so the Kubernetes pattern is:
 
 - **ConfigMap** mounted over `/etc/spate/pipeline.yaml` for structure;
 - **env / Secret-backed env** for credentials and endpoints
-  (`KAFKA_BROKERS`, `CLICKHOUSE_PASSWORD`, ...).
+  (`KAFKA_BROKERS`, `CLICKHOUSE_PASSWORD`, ...), or a Secret mounted as a
+  volume and read with `${file:/path}`.
 
 With an `http://` `CLICKHOUSE_URL`, a `CLICKHOUSE_PASSWORD` logs a warning at
 startup that the password is sent without TLS. Point `CLICKHOUSE_URL` at an

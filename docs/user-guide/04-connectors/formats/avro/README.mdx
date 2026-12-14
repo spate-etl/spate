@@ -101,8 +101,8 @@ fields are rejected with the offending key.
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `url` | string | `required` | Base URL of a Confluent-compatible schema registry. Credentials or a query in the URL are rejected at startup. |
-| `username` | string | `none` | Basic-auth user (interpolate secrets via `${VAR}`). |
-| `password` | string | `none` | Basic-auth password (interpolate secrets via `${VAR}`). Requires `username`. The password and any userinfo in `url` render `<redacted>` in `Debug` output. |
+| `username` | string | `none` | Basic-auth user (interpolate secrets via `${VAR}` or `${file:/path}`). |
+| `password` | string | `none` | Basic-auth password (interpolate secrets via `${VAR}` or `${file:/path}`). Requires `username`. The password and any userinfo in `url` render `<redacted>` in `Debug` output. |
 | `tls.root_ca` | path | `none` | PEM bundle of root CAs trusted in addition to the system trust store. Requires an `https://` URL. See [Security](#security-tls-and-registry-credentials). |
 
 A `url` that is not an `http://` or `https://` URL fails at startup.

@@ -152,8 +152,8 @@ stores:
   `${file:?message}` stay forms of a variable named `file`.
 - A symlink is followed, so the files in a Kubernetes Secret volume work as
   mounted.
-- The file is read when the config loads, and never again. A rotated secret
-  takes effect at the next restart.
+- The file is read each time the config loads. A pipeline loads its config
+  once at startup, so a rotated secret takes effect at the next restart.
 - A file that is missing, unreadable or not UTF-8 fails startup. The error
   names the path and the line and column of the `${`, and does not print the
   file's contents.

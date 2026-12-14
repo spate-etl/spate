@@ -29,7 +29,7 @@ entry, the `i`-th worker, and the `i`-th endpoint. Reordering the list
 re-homes data. A connector that mirrors an external cluster's placement can
 verify parts of this contract at startup and warn (advisorily) on apparent
 mis-ordering, as the
-[ClickHouse `distributed_check`](../04-connectors/sinks/clickhouse/distributed-parity.mdx)
+[ClickHouse `distributed` block](../04-connectors/sinks/clickhouse/distributed-parity.mdx)
 does. The ordering itself is the deployment's to get right.
 
 ## Routing happens once, at the terminal stage

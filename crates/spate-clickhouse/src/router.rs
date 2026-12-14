@@ -35,13 +35,20 @@ use std::sync::Arc;
 ///
 /// A record whose key value cannot be read as its column's type, such as a
 /// value of the wrong width or one its `Serialize` impl refuses, goes to
-/// shard 0. The encoder then meets the same value and applies the sink's
-/// error policy to it. A value of the wrong width also logs a rate-limited
-/// warning that names the column and never the value.
+/// shard 0. The encoder then handles the record as it would without the
+/// router, which by format and by value means a record-level error, a fatal
+/// one, or the value written as given. A value of the wrong width also logs a
+/// rate-limited warning that names the column and never the value.
 ///
 /// **Ordering contract.** The store's `shards[i]` must be the cluster's
 /// `shard_num = i + 1`. `connect` checks that the counts agree; the order is
 /// the operator's to keep.
+///
+/// # Panics
+///
+/// `route_record` panics when the terminal stage passes a shard count other
+/// than the count `connect` read, which means the router came from another
+/// sink.
 ///
 /// Cloning is cheap: the placement and weights are shared. The terminal stage
 /// clones one router per pipeline thread.

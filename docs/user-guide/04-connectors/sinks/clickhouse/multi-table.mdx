@@ -74,15 +74,14 @@ and runs with
 `refunds` entries, resolved by `sink_config(name)`. Each hands out an encoder
 through `encoder()` over the row family that table receives
 (`Owned<PaymentRow>` and `Owned<RefundRow>`, two structs with different columns)
-from its own fetched schema, and a `ClickHouseDistributedRouter` over the same
-family from the `ShardKey` extractors `payment_key` and `refund_key`, which
-shard both tables on `order_id`. Sharding both on the same key is what keeps an
-order's payment and its refund on one shard, so a join across the two tables
-stays local, but only while the two sinks also read the same `shards` topology.
-Naming one store from both entries keeps it the same. Placement is the key's
-hash over the shard weights, so scaling one table's shard list without the
-other separates the rows the shared key was chosen to keep
-together. The split's input family is `Owned<StorefrontEvent>`, the sum type the
+from its own fetched schema. Both branches route with `KeyHashRouter`, which
+places a record by its Kafka key, the order id. Routing both by the same key
+keeps an order's payment and its refund on the same shard index, so a join
+across the two tables stays local, but only while the two sinks also read the
+same `shards` topology. Naming one store from both entries keeps it the same.
+Placement is the key's hash modulo the shard count, so scaling one table's
+shard list without the other separates the rows the shared key was chosen to
+keep together. The split's input family is `Owned<StorefrontEvent>`, the sum type the
 chain decodes the union into. See the concept page for the
 [routing DSL walkthrough](../../../02-concepts/06-multi-sink.mdx#the-routing-dsl).
 
@@ -134,12 +133,12 @@ segregating the source by kind to dissolve the tension, is in the
 [concept page's trade-off section](../../../02-concepts/06-multi-sink.mdx#the-trade-write-size-vs-checkpoint-lag).
 :::
 
-## `distributed_check` per table
+## A `distributed` block per table
 
-Each table can carry its own [`distributed_check`](distributed-parity.mdx): the
-router placement is verified against that table's `Distributed` DDL
-independently, so a sharded multi-table deployment keeps every table aligned
-with its cluster.
+Each table can carry its own [`distributed` block](distributed-parity.mdx).
+Each sink then reads its own `Distributed` table's sharding expression and
+weights, and its router places that table's rows as that `Distributed` table
+would. A branch takes that sink's `router()` in place of `KeyHashRouter`.
 
 ## Related
 

@@ -2215,7 +2215,7 @@ settings: { insert_quorum: "auto" }
             .expect("a config built entirely from `new` passes validation");
     }
 
-    /// The old `distributed_check` key is refused as an unknown field.
+    /// A `distributed_check` key is refused as an unknown field.
     #[test]
     fn the_distributed_check_key_is_an_unknown_field() {
         let err = refusal(ClickHouseSinkBuilder::from_component_config(&component(

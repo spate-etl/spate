@@ -55,16 +55,16 @@
 //! # Shard-affinity routing (Distributed parity)
 //!
 //! [`ClickHouseDistributedRouter`] (built via [`ClickHouseSink::router`])
-//! places each record on the same shard a ClickHouse `Distributed` table with
-//! sharding expression `xxHash64(<key column>)` would, so SELECTs through the
-//! Distributed table can prune shards (`optimize_skip_unused_shards=1`)
-//! while inserts keep going direct-to-local. The ordering contract is the
-//! operator's: `shards[i]` in the sink's store must be the cluster's
-//! `shard_num = i + 1` (the `remote_servers` order), with matching
-//! `weight`s. The opt-in `distributed_check` config block verifies shard
-//! count, weights, and the DDL's sharding expression in
-//! [`ClickHouseSinkBuilder::connect`]; the ordering itself it can only warn
-//! about. [`ClickHouseDistributedRouter`] states the algorithm.
+//! places each record on the shard the `Distributed` table named by the
+//! sink's `distributed` block would, so SELECTs through that table can prune
+//! shards (`optimize_skip_unused_shards=1`) while inserts keep going
+//! direct-to-local. [`ClickHouseSinkBuilder::connect`] reads the table's
+//! sharding expression, its cluster's shard weights and its key columns'
+//! types, and refuses an expression or key the router cannot reproduce. The
+//! ordering contract is the operator's: `shards[i]` in the sink's store must
+//! be the cluster's `shard_num = i + 1` (the `remote_servers` order).
+//! `connect` checks the shard count, and can only warn about the order.
+//! [`ClickHouseDistributedRouter`] states the algorithm.
 //!
 //! # Column order is the wire contract
 //!

@@ -30,7 +30,6 @@ stores:
     clickhouse:
       shards:                      # one entry per shard
         - replicas: ["https://ch-0-0:8443", "https://ch-0-1:8443"]
-          weight: 1                # Distributed-parity weight, at least 1
         - replicas: ["https://ch-1-0:8443", "https://ch-1-1:8443"]
       username: spate
       password: ${CLICKHOUSE_PASSWORD}
@@ -47,7 +46,7 @@ sink:
     settings: { insert_quorum: "auto" }   # extra per-insert settings
 ```
 
-`weight`, `compression`, `format` and the three timeouts show their defaults.
+`compression`, `format` and the three timeouts show their defaults.
 The framework's sink keys, such as `batch` and `queue`, sit beside `clickhouse:`
 in the sink section, and the
 [sink section reference](https://spate.kainth.dev/docs/user-guide/reference/configuration#sink-section)
@@ -55,20 +54,20 @@ lists them.
 
 Loading the store fails when it lists no shards, a shard has no replicas, a
 replica URL does not parse, has a scheme other than `http` or `https` in any
-case, or carries credentials or a query, or a `weight` is 0. It also fails when
+case, or carries credentials or a query. It also fails when
 `tls.root_ca` is set and no replica is `https://`. Its errors name the store's
 keys, such as `stores.warehouse.clickhouse.shards`. `tls.root_ca` names a PEM
 bundle of CAs trusted beside the system store.
 
 Loading the section fails when `table` or `database` is not a plain identifier,
-or when a `distributed_check.endpoint` URL breaks a replica URL's rules. It also
+or when a `distributed.endpoint` URL breaks a replica URL's rules. It also
 fails when `settings` names a setting the sink manages (listed under
 [Writes and retries](#writes-and-retries)), or names `user` or `password` in any
 case. Building the sink fails when a URL is `https://` and neither the system
 trust store nor the store's `tls.root_ca` holds a usable certificate.
 
 A non-empty store `password` with an `http://` replica or
-`distributed_check.endpoint` loads, and logs one warning that the credential is
+`distributed.endpoint` loads, and logs one warning that the credential is
 sent without TLS. The warning names the store's `password`, and each sink that
 reads the store logs its own.
 
@@ -86,7 +85,8 @@ wires the sink into a whole pipeline.
 
 The
 [Configuration section of the ClickHouse sink page](https://spate.kainth.dev/docs/user-guide/connectors/sinks/clickhouse#configuration)
-has the full key table. The `distributed_check` block is on
+has the full key table. The `distributed` block, which names the `Distributed`
+table the router places rows by, is on
 [Distributed parity](https://spate.kainth.dev/docs/user-guide/connectors/sinks/clickhouse/distributed-parity).
 
 ## Delivery

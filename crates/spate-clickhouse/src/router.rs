@@ -461,12 +461,6 @@ impl<'a> ser::Serializer for &mut KeyWalk<'a> {
     ) -> Result<Self::SerializeStructVariant, WalkError> {
         Err(WalkError::Shape)
     }
-
-    fn is_human_readable(&self) -> bool {
-        // The encoders write binary, so a type with two forms (a UUID) writes
-        // its binary one here too.
-        false
-    }
 }
 
 impl ser::SerializeStruct for &mut KeyWalk<'_> {
@@ -648,6 +642,24 @@ mod tests {
             Some(xx_hash64(b"\xC3\xA9\0\0"))
         );
         assert_eq!(xx_of("String", n, "abc"), Some(xx_hash64(b"abc")));
+    }
+
+    #[test]
+    fn a_padded_key_after_another_is_padded_to_its_own_width() {
+        let r = router::<Row<&str>>(
+            "xxHash64(id, k)",
+            &[("id", "UInt64"), ("k", "FixedString(4)")],
+            &[1],
+            Wire::Native,
+            &["id", "k"],
+        );
+        assert_eq!(
+            r.expression_value(&Row { id: 7, k: "ab" }),
+            Some(hash128_to_64(
+                xx_hash64(&7u64.to_le_bytes()),
+                xx_hash64(b"ab\0\0")
+            ))
+        );
     }
 
     #[test]

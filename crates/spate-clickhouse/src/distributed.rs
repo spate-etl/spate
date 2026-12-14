@@ -726,6 +726,9 @@ mod tests {
         }
         assert_eq!(unquote("'it''s'"), "it's");
         assert_eq!(unquote("''"), "");
+        // A quote at one end only is no quoting.
+        assert_eq!(unquote("ab'"), "ab'");
+        assert_eq!(unquote("`ab"), "`ab");
     }
 
     #[test]

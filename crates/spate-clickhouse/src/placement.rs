@@ -564,6 +564,9 @@ mod tests {
         assert_eq!(parse_expr(nine), Err(ExprError::TooManyArgs(9)));
         let twelve = "xxHash64(a, b, c, d, e, f, g, h, i, `j,k`, l, m)";
         assert_eq!(parse_expr(twelve), Err(ExprError::TooManyArgs(12)));
+        // The commas inside a quoted name past the cap are not arguments.
+        let ten = "xxHash64(a, b, c, d, e, f, g, h, i, `j,k,l`)";
+        assert_eq!(parse_expr(ten), Err(ExprError::TooManyArgs(10)));
     }
 
     fn accepts(form: Form, ty: &str) -> Result<KeyType, &'static str> {

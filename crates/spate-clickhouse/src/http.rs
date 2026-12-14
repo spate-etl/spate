@@ -506,7 +506,7 @@ mod tests {
     struct ScriptedIo {
         reads: std::collections::VecDeque<io::Result<()>>,
         flushes: std::collections::VecDeque<io::Result<()>>,
-        reads_polled: usize,
+        poll_read_calls: usize,
         written: Vec<u8>,
         vectored: bool,
         proxied: bool,
@@ -520,7 +520,7 @@ mod tests {
             _: hyper::rt::ReadBufCursor<'_>,
         ) -> Poll<io::Result<()>> {
             let this = self.get_mut();
-            this.reads_polled += 1;
+            this.poll_read_calls += 1;
             this.reads.pop_front().map_or(Poll::Pending, Poll::Ready)
         }
     }
@@ -628,7 +628,7 @@ mod tests {
         });
         assert!(read(&mut io).is_pending());
         assert!(read(&mut io).is_pending());
-        assert_eq!(io.io.reads_polled, 1);
+        assert_eq!(io.io.poll_read_calls, 1);
         let err = failed_with(write(&mut io, b"GET"));
         assert_eq!(alert_of(&err), Some(CertificateRequired), "{err:?}");
         assert!(io.io.written.is_empty());

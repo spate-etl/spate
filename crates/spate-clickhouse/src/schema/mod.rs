@@ -799,6 +799,8 @@ mod tests {
     /// Without the guard in `http::client` as few as one attempt in 1,000
     /// loses the alert, and each attempt holds a local port for the TCP
     /// `TIME_WAIT`.
+    ///
+    /// Regression for #834.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_refused_client_certificate_fails_startup_with_its_alert() {
         use crate::test_tls::{TestCa, endpoint_trusting, serve};

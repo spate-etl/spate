@@ -179,13 +179,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         });
                     }
                 })
-                .sink(
-                    encoder.clone(),
-                    ByOrder,
-                    chunk_cfg,
-                    ctx.queues,
-                    ctx.budget,
-                )
+                .sink(encoder.clone(), ByOrder, chunk_cfg, ctx.queues, ctx.budget)
                 .build()
         })
         .run(source)?;

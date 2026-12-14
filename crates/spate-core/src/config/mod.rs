@@ -887,11 +887,13 @@ impl PipelineConfig {
     ///
     /// # Errors
     ///
-    /// - [`ConfigError::Interpolation`] for a `${VAR}` form that is malformed
-    ///   or unclosed, names an unset variable, is a `${VAR:?message}` whose
-    ///   variable is unset or empty, or substitutes a value with a line
-    ///   break; and for a `${file:…}` form whose path is not absolute, whose
-    ///   file cannot be read as UTF-8, or whose value is empty.
+    /// - [`ConfigError::Interpolation`] for a `${VAR}` or `${file:…}` form
+    ///   that is malformed or unclosed, or substitutes a value with a line
+    ///   break. Also for a `${VAR}` form that names an unset variable, a
+    ///   `${VAR:?message}` whose variable is unset or empty, and a
+    ///   `${file:…}` form whose path is not absolute, whose file cannot be
+    ///   read as UTF-8, or whose value is empty. A file value loses one
+    ///   trailing newline before the line-break check.
     /// - [`ConfigError::Parse`] for YAML that does not match the schema,
     ///   including a component section that names no component or several.
     /// - Any error [`validate`](Self::validate) returns.

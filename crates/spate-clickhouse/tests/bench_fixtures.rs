@@ -29,6 +29,8 @@ mod frames;
 mod http_server;
 #[path = "../benches/support/keys.rs"]
 mod keys;
+#[path = "../benches/support/route_rows.rs"]
+mod route_rows;
 #[path = "../benches/support/rows.rs"]
 mod rows;
 
@@ -249,6 +251,76 @@ fn the_routing_corpora_are_pinned_across_revisions() {
         ),
         0x9dda_6b55_d66b_d743,
         "u32"
+    );
+}
+
+/// The routing rows carry the key corpora unchanged, in order, as the third
+/// of four columns.
+///
+/// The route cases measure the corpora pinned above, so a row type that
+/// changed a key would move placement and count with nothing to say why. The
+/// column order is pinned too: the cases measure reaching a key that has
+/// columns before and after it.
+#[test]
+fn the_routing_rows_carry_the_key_corpora() {
+    use route_rows::{BlobRow, StrRow, U32Row, U64Row};
+
+    const COLUMNS: [&str; 4] = ["id", "ts", "key", "tag"];
+    assert_eq!(StrRow::COLUMNS, COLUMNS);
+    assert_eq!(BlobRow::COLUMNS, COLUMNS);
+    assert_eq!(U64Row::COLUMNS, COLUMNS);
+    assert_eq!(U32Row::COLUMNS, COLUMNS);
+
+    for corpus in [
+        keys::short_strings(keys::KEYS),
+        keys::long_strings(keys::KEYS),
+    ] {
+        let rows = route_rows::str_rows(corpus.clone());
+        assert!(rows.iter().map(|r| &r.key).eq(corpus.iter()), "str keys");
+    }
+    let blobs = keys::blobs(keys::KEYS);
+    let rows = route_rows::blob_rows(keys::KEYS);
+    assert!(
+        rows.iter()
+            .map(|r| &r.key[..])
+            .eq(blobs.iter().map(Vec::as_slice)),
+        "blob keys"
+    );
+    let rows = route_rows::u64_rows(keys::KEYS);
+    assert!(
+        rows.iter().map(|r| r.key).eq(keys::u64s(keys::KEYS)),
+        "u64 keys"
+    );
+    let rows = route_rows::u32_rows(keys::KEYS);
+    assert!(
+        rows.iter().map(|r| r.key).eq(keys::u32s(keys::KEYS)),
+        "u32 keys"
+    );
+
+    // Each row type encodes as a ClickHouse row.
+    assert!(
+        drive(
+            ClickHouseRowBinaryEncoder::<Owned<_>>::unchecked(),
+            route_rows::str_rows(keys::short_strings(8))
+        ) > 0
+    );
+    assert!(
+        drive(
+            ClickHouseRowBinaryEncoder::<Owned<_>>::unchecked(),
+            route_rows::blob_rows(8)
+        ) > 0
+    );
+    assert!(
+        drive(
+            ClickHouseRowBinaryEncoder::<Owned<_>>::unchecked(),
+            route_rows::u64_rows(8)
+        ) > 0
+    );
+    assert!(
+        drive(
+            ClickHouseRowBinaryEncoder::<Owned<_>>::unchecked(),
+            route_rows::u32_rows(8)
+        ) > 0
     );
 }
 

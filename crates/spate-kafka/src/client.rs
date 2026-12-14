@@ -35,7 +35,7 @@ use spate_core::hash::FastSet;
 use spate_core::task::spawn_thread;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::ffi::CString;
+use std::ffi::{CStr, CString};
 use std::fmt;
 use std::ops::Deref;
 use std::sync::Arc;
@@ -757,6 +757,36 @@ pub(crate) fn message_epoch(message: &BorrowedMessage<'_>) -> i32 {
     // SAFETY: `message` keeps the pointer valid while it is borrowed, and the
     // call only reads it.
     unsafe { rdkafka::bindings::rd_kafka_message_leader_epoch(message.ptr()) }
+}
+
+/// The value of `message`'s last header named `name`, or `None` when it has
+/// no such header or the header's value is null. librdkafka compares the
+/// names, since rdkafka's `Headers` accessors panic on a name that is not
+/// UTF-8, and any producer can send one.
+pub(crate) fn last_header(message: &BorrowedMessage<'_>, name: &CStr) -> Option<Vec<u8>> {
+    let mut headers = std::ptr::null_mut();
+    let (mut value, mut size) = (std::ptr::null(), 0);
+    // SAFETY: `message` keeps its pointer and the header list it lends valid
+    // while it is borrowed, and librdkafka sets the list whenever it reports
+    // no error. `name` ends in a NUL, and the out pointers are live locals. A
+    // found value is `size` bytes librdkafka owns, copied before the borrow
+    // ends.
+    unsafe {
+        let code = rdkafka::bindings::rd_kafka_message_headers(message.ptr(), &raw mut headers);
+        if code.is_error() {
+            return None;
+        }
+        let code = rdkafka::bindings::rd_kafka_header_get_last(
+            headers,
+            name.as_ptr(),
+            &raw mut value,
+            &raw mut size,
+        );
+        if code.is_error() || value.is_null() {
+            return None;
+        }
+        Some(std::slice::from_raw_parts(value.cast::<u8>(), size).to_vec())
+    }
 }
 
 /// The element of `tpl` for `partition` of `topic`, or null when it has none.

@@ -39,7 +39,8 @@ use support::feed::{
     assert_stalled, bounded_section, committed, committed_once, create_topics, direct_with, exists,
     feed_yaml, group_stable, high_watermark, high_watermark_once, hold_for, hold_open,
     launch_bounded, launch_source, launch_stopping, launch_with, list_once, open_transaction_with,
-    produce_raw, publish, publisher_on, read_attempts, read_depth, run_to_exit,
+    produce_raw, produce_with_headers, publish, publisher_on, read_attempts, read_depth,
+    run_to_exit,
 };
 use support::{
     TRANSACTION_TIMEOUT, Transaction, delete_records_below, log_end, log_end_once,
@@ -1668,4 +1669,51 @@ fn partitions_added_during_a_bounded_job_let_it_complete() {
         }
         assert_eq!(run_to_exit(&worker, &clock).state, ExitState::Completed);
     });
+}
+
+/// Pins that a pipeline reads a unit whose message carries a header name
+/// that is not UTF-8: its rows are written, its offset is committed, and
+/// the run goes on to a clean stop.
+#[test]
+#[ignore = "requires Docker"]
+fn a_unit_with_a_header_name_that_is_not_utf8_is_read() {
+    let kafka = SingleBroker::start(KafkaBroker::selected()).expect("start kafka container");
+    let brokers = kafka.bootstrap().to_owned();
+    create_topics(&brokers);
+    let group = spate_test::unique_name("header-name");
+    let dir = tempfile::tempdir().unwrap();
+    let data = data_dir(&dir);
+    let rows = recs("h", 3);
+    let unit = stage(&data, "h.ndjson", &rows);
+    produce_with_headers(
+        &brokers,
+        WORK,
+        &[(
+            Some(unit.id.as_bytes()),
+            Some(&unit.body),
+            vec![(&[0xff, 0xfe], Some(b"v"))],
+        )],
+    );
+
+    let worker = launch_with(
+        ON_BROKER,
+        &data,
+        &feed_yaml(&brokers, &group, "", ""),
+        |_| {},
+    );
+    wait_until(
+        HANG,
+        "the unit's rows are written and its offset committed",
+        || {
+            let exit = worker.run.wait_exit(Duration::ZERO);
+            assert!(
+                exit.is_none(),
+                "the run exited on the message: {:?}",
+                exit.map(|run| run.map(|report| report.state))
+            );
+            written(&worker.script) == sorted(rows.clone())
+                && committed_once(&brokers, &group, WORK) == Ok(Some(1))
+        },
+    );
+    assert_eq!(worker.stop(), ExitState::Completed);
 }

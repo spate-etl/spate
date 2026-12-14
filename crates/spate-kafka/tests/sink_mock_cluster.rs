@@ -126,7 +126,8 @@ async fn write_batch_round_trips_keys_headers_payloads() {
         Read {
             key: Some(b"user-1".to_vec()),
             payload: Some(b"first payload".to_vec()),
-            headers: vec![("tag".to_string(), Some(b"trace-a".to_vec()))],
+            headers: vec![(b"tag".to_vec(), Some(b"trace-a".to_vec()))],
+            names_past_a_nul: 0,
         }
     );
     assert_eq!(
@@ -134,7 +135,8 @@ async fn write_batch_round_trips_keys_headers_payloads() {
         Read {
             key: None,
             payload: Some(b"second, keyless".to_vec()),
-            headers: vec![("tag".to_string(), Some(b"  ".to_vec()))],
+            headers: vec![(b"tag".to_vec(), Some(b"  ".to_vec()))],
+            names_past_a_nul: 0,
         }
     );
     assert_eq!(
@@ -143,6 +145,7 @@ async fn write_batch_round_trips_keys_headers_payloads() {
             key: Some(b"user-2".to_vec()),
             payload: None,
             headers: vec![],
+            names_past_a_nul: 0,
         },
         "tombstone arrives as a null payload"
     );

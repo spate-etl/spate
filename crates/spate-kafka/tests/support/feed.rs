@@ -3,10 +3,12 @@
 //! readers of committed offsets and of the retry, dead-letter and attempt
 //! topics.
 
-use super::{Read, Take, from_start, owned_headers, read_kept};
+use super::{Read, Take, from_start, read_kept};
 use rdkafka::Offset;
+use rdkafka::bindings::{rd_kafka_header_add, rd_kafka_headers_t};
 use rdkafka::consumer::BaseConsumer;
-use rdkafka::message::Message;
+use rdkafka::error::IsError as _;
+use rdkafka::message::{Message, OwnedHeaders};
 use rdkafka::producer::{BaseProducer, BaseRecord, Producer};
 use spate_core::clock::TestClock;
 use spate_core::clock::tokio::TestClock as IoTestClock;
@@ -385,14 +387,55 @@ pub(crate) fn publisher_on_mock(
 
 /// Produce `messages` to partition 0 of `topic` as given, key included.
 pub(crate) fn produce_raw(brokers: &str, topic: &str, messages: &[(Option<&[u8]>, &[u8])]) {
+    let messages: Vec<_> = messages
+        .iter()
+        .map(|(key, payload)| (*key, Some(*payload), Vec::new()))
+        .collect();
+    produce_with_headers(brokers, topic, &messages);
+}
+
+/// A header as sent: its name and value as bytes, `None` for a null value.
+pub(crate) type RawHeader<'a> = (&'a [u8], Option<&'a [u8]>);
+
+/// A message as sent: its key, its value and its headers.
+pub(crate) type RawMessage<'a> = (Option<&'a [u8]>, Option<&'a [u8]>, Vec<RawHeader<'a>>);
+
+/// Produce `messages` to partition 0 of `topic`, each with its key, value
+/// and headers as given. rdkafka's header type takes a `&str` name, so each
+/// header is added through librdkafka, as any other client would add it.
+pub(crate) fn produce_with_headers(brokers: &str, topic: &str, messages: &[RawMessage<'_>]) {
     let producer = spate_test_support::producer(brokers).expect("producer");
     let deadline = Instant::now() + HANG;
-    for (key, payload) in messages {
+    for (key, payload, headers) in messages {
+        let list = OwnedHeaders::new_with_capacity(headers.len());
+        // `BorrowedHeaders` is rdkafka's zero-sized view of the native list,
+        // so its address is the list's.
+        let native = std::ptr::from_ref(list.as_borrowed())
+            .cast::<rd_kafka_headers_t>()
+            .cast_mut();
+        for (name, value) in headers {
+            // SAFETY: `native` is the list `list` owns, and librdkafka
+            // copies the name and the value, each by its length, before it
+            // returns. A null value pointer adds a null value.
+            let added = unsafe {
+                rd_kafka_header_add(
+                    native,
+                    name.as_ptr().cast(),
+                    name.len().cast_signed(),
+                    value.map_or(std::ptr::null(), |value| value.as_ptr().cast()),
+                    value.map_or(0, <[u8]>::len).cast_signed(),
+                )
+            };
+            assert!(!added.is_error(), "rd_kafka_header_add: {added:?}");
+        }
         let mut record = BaseRecord::<[u8], [u8]>::to(topic)
             .partition(0)
-            .payload(*payload);
+            .headers(list);
         if let Some(key) = key {
             record = record.key(*key);
+        }
+        if let Some(payload) = payload {
+            record = record.payload(*payload);
         }
         spate_test_support::send(&producer, record, deadline).expect("enqueue");
     }
@@ -425,24 +468,16 @@ pub(crate) fn open_transaction_with(
 /// Produce `message` to partition 0 of `topic` with its key, value and
 /// headers as read.
 pub(crate) fn produce_copy(brokers: &str, topic: &str, message: &Read) {
-    let producer = spate_test_support::producer(brokers).expect("producer");
-    let headers = owned_headers(
-        message
-            .headers
-            .iter()
-            .map(|(key, value)| (key.as_str(), value.as_deref())),
+    let headers = message
+        .headers
+        .iter()
+        .map(|(name, value)| (name.as_slice(), value.as_deref()))
+        .collect();
+    produce_with_headers(
+        brokers,
+        topic,
+        &[(message.key.as_deref(), message.payload.as_deref(), headers)],
     );
-    let mut record = BaseRecord::<[u8], [u8]>::to(topic)
-        .partition(0)
-        .headers(headers);
-    if let Some(key) = &message.key {
-        record = record.key(key);
-    }
-    if let Some(payload) = &message.payload {
-        record = record.payload(payload);
-    }
-    spate_test_support::send(&producer, record, Instant::now() + HANG).expect("enqueue");
-    producer.flush(Duration::from_secs(30)).expect("flush");
 }
 
 /// A feed connected outside a pipeline, with the runtime `connect` takes.

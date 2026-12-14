@@ -466,9 +466,9 @@ fn each_poll_bench_case_reads_its_shape() {
             poll_rig::Shape::Plain => &[],
             poll_rig::Shape::Headers => &poll_rig::HEADERS,
         };
-        let want: Vec<(String, Option<Vec<u8>>)> = want
+        let want: Vec<(Vec<u8>, Option<Vec<u8>>)> = want
             .iter()
-            .map(|&(name, value)| (name.to_owned(), Some(value.to_vec())))
+            .map(|&(name, value)| (name.as_bytes().to_vec(), Some(value.to_vec())))
             .collect();
         assert!(
             read.iter().all(|message| message.headers == want),

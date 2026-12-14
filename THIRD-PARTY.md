@@ -44,7 +44,7 @@ version bump alone leaves this file unchanged.
 
 | License | Crates |
 |---|---|
-| `MIT` | 282 |
+| `MIT` | 285 |
 | `Apache-2.0` | 31 |
 | `Unicode-3.0` | 19 |
 | `BSD-3-Clause` | 7 |
@@ -67,28 +67,28 @@ above from what is left. The elected license ids are unaffected either way.
 
 | Crate | Version | License |
 |---|---|---|
-| `apache-avro` | 0.22.0 | `Apache-2.0` |
-| `aws-config` | 1.13.0 | `Apache-2.0` |
+| `apache-avro` | 0.23.0 | `Apache-2.0` |
+| `aws-config` | 1.13.4 | `Apache-2.0` |
 | `aws-credential-types` | 1.3.1 | `Apache-2.0` |
 | `aws-lc-sys` | 0.45.0 | `Apache-2.0` |
-| `aws-runtime` | 1.10.2 | `Apache-2.0` |
-| `aws-sdk-sqs` | 1.117.0 | `Apache-2.0` |
-| `aws-sdk-sso` | 1.115.0 | `Apache-2.0` |
-| `aws-sdk-ssooidc` | 1.117.0 | `Apache-2.0` |
-| `aws-sdk-sts` | 1.120.0 | `Apache-2.0` |
-| `aws-sigv4` | 1.6.2 | `Apache-2.0` |
+| `aws-runtime` | 1.10.4 | `Apache-2.0` |
+| `aws-sdk-sqs` | 1.123.0 | `Apache-2.0` |
+| `aws-sdk-sso` | 1.123.0 | `Apache-2.0` |
+| `aws-sdk-ssooidc` | 1.125.0 | `Apache-2.0` |
+| `aws-sdk-sts` | 1.129.0 | `Apache-2.0` |
+| `aws-sigv4` | 1.6.6 | `Apache-2.0` |
 | `aws-smithy-async` | 1.3.1 | `Apache-2.0` |
-| `aws-smithy-http` | 0.64.2 | `Apache-2.0` |
-| `aws-smithy-http-client` | 1.5.2 | `Apache-2.0` |
-| `aws-smithy-json` | 0.65.0 | `Apache-2.0` |
-| `aws-smithy-observability` | 0.3.0 | `Apache-2.0` |
+| `aws-smithy-http` | 0.64.3 | `Apache-2.0` |
+| `aws-smithy-http-client` | 1.5.3 | `Apache-2.0` |
+| `aws-smithy-json` | 0.65.1 | `Apache-2.0` |
+| `aws-smithy-observability` | 0.3.1 | `Apache-2.0` |
 | `aws-smithy-query` | 0.64.0 | `Apache-2.0` |
-| `aws-smithy-runtime` | 1.16.1 | `Apache-2.0` |
-| `aws-smithy-runtime-api` | 1.19.2 | `Apache-2.0` |
+| `aws-smithy-runtime` | 1.16.4 | `Apache-2.0` |
+| `aws-smithy-runtime-api` | 1.22.1 | `Apache-2.0` |
 | `aws-smithy-runtime-api-macros` | 1.2.0 | `Apache-2.0` |
-| `aws-smithy-schema` | 1.1.2 | `Apache-2.0` |
-| `aws-smithy-types` | 1.9.1 | `Apache-2.0` |
-| `aws-smithy-xml` | 0.64.0 | `Apache-2.0` |
+| `aws-smithy-schema` | 1.2.0 | `Apache-2.0` |
+| `aws-smithy-types` | 1.9.5 | `Apache-2.0` |
+| `aws-smithy-xml` | 0.64.1 | `Apache-2.0` |
 | `aws-types` | 1.7.0 | `Apache-2.0` |
 | `bytesize` | 2.7.0 | `Apache-2.0` |
 | `clang-sys` | 1.8.1 | `Apache-2.0` |
@@ -98,14 +98,14 @@ above from what is left. The elected license ids are unaffected either way.
 | `ryu` | 1.0.23 | `Apache-2.0` |
 | `sketches-ddsketch` | 0.3.1 | `Apache-2.0` |
 | `sync_wrapper` | 1.0.2 | `Apache-2.0` |
-| `zstd-sys` | 2.1.3+zstd.1.5.7 | `BSD-2-Clause` |
+| `zstd-sys` | 2.2.0+zstd.1.6.0 | `BSD-2-Clause` |
 | `aws-lc-sys` | 0.45.0 | `BSD-3-Clause` |
 | `bindgen` | 0.72.1 | `BSD-3-Clause` |
 | `encoding_rs` | 0.8.35 | `BSD-3-Clause` |
 | `subtle` | 2.6.1 | `BSD-3-Clause` |
-| `zstd` | 0.14.4 | `BSD-3-Clause` |
-| `zstd-safe` | 8.3.0 | `BSD-3-Clause` |
-| `zstd-sys` | 2.1.3+zstd.1.5.7 | `BSD-3-Clause` |
+| `zstd` | 0.14.5 | `BSD-3-Clause` |
+| `zstd-safe` | 8.4.0 | `BSD-3-Clause` |
+| `zstd-sys` | 2.2.0+zstd.1.6.0 | `BSD-3-Clause` |
 | `aws-lc-rs` | 1.18.1 | `ISC` |
 | `aws-lc-sys` | 0.45.0 | `ISC` |
 | `libloading` | 0.8.9 | `ISC` |
@@ -125,15 +125,15 @@ above from what is left. The elected license ids are unaffected either way.
 | `base64` | 0.22.1 | `MIT` |
 | `base64` | 0.23.1 | `MIT` |
 | `base64-simd` | 0.8.0 | `MIT` |
-| `bigdecimal` | 0.4.10 | `MIT` |
+| `bigdecimal` | 0.4.11 | `MIT` |
 | `bit-set` | 0.11.1 | `MIT` |
 | `bit-vec` | 0.10.1 | `MIT` |
 | `bitflags` | 2.13.0 | `MIT` |
 | `block-buffer` | 0.10.4 | `MIT` |
 | `block-buffer` | 0.12.1 | `MIT` |
 | `bnum` | 0.13.0 | `MIT` |
-| `bon` | 3.9.3 | `MIT` |
-| `bon-macros` | 3.9.3 | `MIT` |
+| `bon` | 3.10.3 | `MIT` |
+| `bon-macros` | 3.10.3 | `MIT` |
 | `bstr` | 1.12.3 | `MIT` |
 | `bytes` | 1.12.2 | `MIT` |
 | `bytes-utils` | 0.1.4 | `MIT` |
@@ -164,8 +164,11 @@ above from what is left. The elected license ids are unaffected either way.
 | `crypto-common` | 0.2.2 | `MIT` |
 | `ctutils` | 0.4.4 | `MIT` |
 | `darling` | 0.23.0 | `MIT` |
+| `darling` | 0.24.1 | `MIT` |
 | `darling_core` | 0.23.0 | `MIT` |
+| `darling_core` | 0.24.1 | `MIT` |
 | `darling_macro` | 0.23.0 | `MIT` |
+| `darling_macro` | 0.24.1 | `MIT` |
 | `deranged` | 0.5.8 | `MIT` |
 | `digest` | 0.10.7 | `MIT` |
 | `digest` | 0.11.3 | `MIT` |
@@ -180,7 +183,7 @@ above from what is left. The elected license ids are unaffected either way.
 | `flate2` | 1.1.11 | `MIT` |
 | `float-cmp` | 0.10.0 | `MIT` |
 | `fnv` | 1.0.7 | `MIT` |
-| `form_urlencoded` | 1.2.2 | `MIT` |
+| `form_urlencoded` | 1.2.3 | `MIT` |
 | `fs_extra` | 1.3.0 | `MIT` |
 | `futures-channel` | 0.3.34 | `MIT` |
 | `futures-core` | 0.3.34 | `MIT` |
@@ -199,7 +202,7 @@ above from what is left. The elected license ids are unaffected either way.
 | `halfbrown` | 0.4.0 | `MIT` |
 | `hashbag` | 0.1.13 | `MIT` |
 | `hashbrown` | 0.16.1 | `MIT` |
-| `hashbrown` | 0.17.1 | `MIT` |
+| `hashbrown` | 0.17.2 | `MIT` |
 | `heck` | 0.4.1 | `MIT` |
 | `heck` | 0.5.0 | `MIT` |
 | `hex` | 0.4.3 | `MIT` |
@@ -236,8 +239,8 @@ above from what is left. The elected license ids are unaffected either way.
 | `linux-raw-sys` | 0.12.1 | `MIT` |
 | `linux-raw-sys` | 0.4.15 | `MIT` |
 | `lock_api` | 0.4.14 | `MIT` |
-| `log` | 0.4.33 | `MIT` |
-| `lz4_flex` | 0.14.0 | `MIT` |
+| `log` | 0.4.35 | `MIT` |
+| `lz4_flex` | 0.14.2 | `MIT` |
 | `mach2` | 0.6.0 | `MIT` |
 | `matchers` | 0.2.0 | `MIT` |
 | `md-5` | 0.11.0 | `MIT` |
@@ -270,12 +273,12 @@ above from what is left. The elected license ids are unaffected either way.
 | `parking_lot` | 0.12.5 | `MIT` |
 | `parking_lot_core` | 0.9.12 | `MIT` |
 | `percent-encoding` | 2.3.2 | `MIT` |
-| `pin-project-lite` | 0.2.17 | `MIT` |
+| `pin-project-lite` | 0.2.19 | `MIT` |
 | `pkg-config` | 0.3.33 | `MIT` |
 | `portable-atomic` | 1.13.1 | `MIT` |
 | `powerfmt` | 0.2.0 | `MIT` |
 | `ppv-lite86` | 0.2.21 | `MIT` |
-| `prettyplease` | 0.2.37 | `MIT` |
+| `prettyplease` | 0.3.0 | `MIT` |
 | `proc-macro-crate` | 3.5.0 | `MIT` |
 | `proc-macro2` | 1.0.107 | `MIT` |
 | `proc-macro2-diagnostics` | 0.10.1 | `MIT` |
@@ -319,16 +322,16 @@ above from what is left. The elected license ids are unaffected either way.
 | `security-framework` | 3.7.0 | `MIT` |
 | `security-framework-sys` | 2.17.0 | `MIT` |
 | `semver` | 1.0.28 | `MIT` |
-| `serde` | 1.0.229 | `MIT` |
+| `serde` | 1.0.230 | `MIT` |
 | `serde_bytes` | 0.11.19 | `MIT` |
-| `serde_core` | 1.0.229 | `MIT` |
-| `serde_derive` | 1.0.229 | `MIT` |
+| `serde_core` | 1.0.230 | `MIT` |
+| `serde_derive` | 1.0.230 | `MIT` |
 | `serde_derive_internals` | 0.29.1 | `MIT` |
-| `serde_json` | 1.0.154 | `MIT` |
+| `serde_json` | 1.0.157 | `MIT` |
 | `serde_path_to_error` | 0.1.20 | `MIT` |
 | `serde_urlencoded` | 0.7.1 | `MIT` |
 | `sha1` | 0.10.7 | `MIT` |
-| `sha2` | 0.11.1 | `MIT` |
+| `sha2` | 0.11.3 | `MIT` |
 | `sharded-slab` | 0.1.7 | `MIT` |
 | `shlex` | 1.3.0 | `MIT` |
 | `shlex` | 2.0.1 | `MIT` |
@@ -358,9 +361,9 @@ above from what is left. The elected license ids are unaffected either way.
 | `tokio-macros` | 2.7.0 | `MIT` |
 | `tokio-rustls` | 0.26.6 | `MIT` |
 | `tokio-util` | 0.7.18 | `MIT` |
-| `toml_datetime` | 1.1.2+spec-1.1.0 | `MIT` |
+| `toml_datetime` | 1.1.3+spec-1.1.0 | `MIT` |
 | `toml_edit` | 0.25.12+spec-1.1.0 | `MIT` |
-| `toml_parser` | 1.1.5+spec-1.1.0 | `MIT` |
+| `toml_parser` | 1.1.7+spec-1.1.0 | `MIT` |
 | `tower` | 0.5.3 | `MIT` |
 | `tower-http` | 0.6.11 | `MIT` |
 | `tower-layer` | 0.3.3 | `MIT` |
@@ -375,10 +378,10 @@ above from what is left. The elected license ids are unaffected either way.
 | `typenum` | 1.20.1 | `MIT` |
 | `unarray` | 0.1.4 | `MIT` |
 | `unicode-ident` | 1.0.24 | `MIT` |
-| `url` | 2.5.8 | `MIT` |
+| `url` | 2.5.9 | `MIT` |
 | `urlencoding` | 2.1.3 | `MIT` |
 | `utf8_iter` | 1.0.4 | `MIT` |
-| `uuid` | 1.29.2 | `MIT` |
+| `uuid` | 1.29.3 | `MIT` |
 | `value-trait` | 0.12.3 | `MIT` |
 | `vcpkg` | 0.2.15 | `MIT` |
 | `version_check` | 0.9.5 | `MIT` |

@@ -1,0 +1,3 @@
+**A TLS 1.3 replica that refuses the client certificate fails the ClickHouse sink's startup with the alert** (`spate-clickhouse`)
+
+When a TLS 1.3 replica refuses the client for its missing certificate, the sink's startup now fails with an error that names the alert, such as `CertificateRequired`, and `connect` returns a `Refused` error. A TLS 1.3 server sends this alert after the handshake, and in previous versions the connection could close before the sink sent its first request. That request then failed as `client error (Canceled)` without the alert, and `connect` returned an `Unavailable` error, which reads as one that may pass on a retry. This happened on a multi-thread runtime, for some connections only.

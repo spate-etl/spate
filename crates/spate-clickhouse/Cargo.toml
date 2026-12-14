@@ -19,6 +19,7 @@ cityhash-rs = { workspace = true }
 hashbrown = { workspace = true }
 lz4_flex = { workspace = true }
 zstd = { workspace = true }
+hyper = { workspace = true }
 hyper-rustls = { workspace = true }
 hyper-util = { workspace = true, features = ["client-legacy", "http1", "tokio"] }
 rustls = { workspace = true }
@@ -27,6 +28,7 @@ spate-clickhouse-derive = { workspace = true }
 humantime-serde = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
+tower-service = { workspace = true }
 tracing = { workspace = true }
 twox-hash = { workspace = true }
 uuid = { workspace = true, optional = true }

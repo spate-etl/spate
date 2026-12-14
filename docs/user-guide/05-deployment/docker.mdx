@@ -53,7 +53,7 @@ Why this shape:
 The binary reads a single YAML file from the path in `SPATE_CONFIG` (the image
 defaults it to `/etc/spate/pipeline.yaml` and bakes in the example config).
 Every `${VAR:-default}` in the file interpolates from the process
-environment at startup. See
+environment at startup, and every `${file:/path}` from the file it names. See
 [Configuring pipelines](../03-guides/configuring-pipelines.mdx) for the exact
 interpolation semantics. The Kubernetes pattern:
 
@@ -62,7 +62,8 @@ interpolation semantics. The Kubernetes pattern:
   topology.
 - **Environment variables** (plain or Secret-backed) own credentials and
   endpoints: they land in the YAML through interpolation, so secrets never
-  live in the ConfigMap.
+  live in the ConfigMap. A Secret mounted as a volume reaches the YAML through
+  `${file:/path}` instead, and stays out of the environment.
 
 :::note
 There is no config hot-reload, by design. Reconfigure with a rolling

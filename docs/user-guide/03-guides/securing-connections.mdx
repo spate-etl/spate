@@ -39,7 +39,7 @@ limits the server holds on its connections.
 
 Never commit credentials. Every value in the config, including inside connector
 bodies, is
-[environment-interpolated](configuring-pipelines.mdx#environment-interpolation)
+[interpolated](configuring-pipelines.mdx#environment-interpolation)
 before parsing, so pass secrets in from the environment (a Kubernetes
 Secret, a vault sidecar) and reference them with `${VAR}`:
 
@@ -50,8 +50,21 @@ stores:
       password: "${CLICKHOUSE_PASSWORD}"   # quote the site — see interpolation caveats
 ```
 
+When a secret is mounted as a file, as Docker, Swarm and Kubernetes Secret
+volumes deliver one, reference its path with `${file:/path}`. The secret then
+stays out of the process environment.
+[Read a secret from a mounted file](configuring-pipelines.mdx#read-a-secret-from-a-mounted-file)
+says how the file is read.
+
+```yaml
+stores:
+  warehouse:
+    clickhouse:
+      password: "${file:/run/secrets/clickhouse_password}"
+```
+
 Interpolation is textual and pre-parse, so **quote the value site** when a
-secret may contain YAML-significant characters. The four `${...}` forms and the
+secret may contain YAML-significant characters. The `${...}` forms and the
 quoting rules are in
 [Configuring pipelines](configuring-pipelines.mdx#environment-interpolation).
 

@@ -9,6 +9,10 @@
 //! replaces that environment on its first run with a fixed one, `A=value` and
 //! `B=` and nothing else, so a corpus entry frames the same way on any machine
 //! and reaches the set, empty and unset branches with two-character names.
+//!
+//! A `${file:/…}` form reads the host's filesystem, where a path such as
+//! `/dev/zero` never ends, so the target skips any input that holds one. The
+//! unit tests in `spate-core`'s `config::interpolate` cover that arm.
 
 #![no_main]
 
@@ -33,6 +37,9 @@ fn pin_environment() {
 
 fuzz_target!(|text: &str| {
     ENVIRONMENT.call_once(pin_environment);
+    if text.contains("${file:/") {
+        return;
+    }
 
     if let Ok(config) = PipelineConfig::from_str(text) {
         config

@@ -115,12 +115,13 @@ Cross-field validation runs at load as well. For example,
 `checkpoint.interval` has a 100ms floor, and the backpressure ratios must
 satisfy `0 < low_ratio < high_ratio <= 1`.
 
-## Environment interpolation
+## Interpolate values from the environment and from files {#environment-interpolation}
 
 `${VAR}` forms interpolate from the process environment **on the raw text
 before YAML parsing**, which is the standard
-way to feed Kubernetes ConfigMap/Secret values in. The forms (`${VAR}`,
-`${VAR:-default}`, `${VAR:?message}`, `$$`) and their exact unset-vs-empty
+way to feed Kubernetes ConfigMap/Secret values in. A `${file:/path}` form
+reads its value from a file instead, which is how Docker, Swarm and Kubernetes
+Secret volumes deliver a secret. The forms and their exact unset-vs-empty
 semantics are tabulated in the
 [configuration reference](../07-reference/configuration.mdx#environment-interpolation).
 
@@ -129,6 +130,36 @@ a value containing a newline is rejected outright (it would change the
 document structure), and YAML-significant characters in a value are your
 responsibility. Quote the site (`password: "${PASSWORD}"`) so a password
 like `p@ss #1` cannot turn into a YAML comment.
+
+### Read a secret from a mounted file
+
+To read a value from a file, write `${file:` followed by the file's absolute
+path:
+
+```yaml
+stores:
+  warehouse:
+    clickhouse:
+      password: "${file:/run/secrets/clickhouse_password}"
+```
+
+- The value is the file's contents, less one trailing newline (`\n` or
+  `\r\n`), because `echo secret > file` writes one. Any other newline or
+  carriage return is refused, as it is for a variable.
+- An empty value is refused, so a secret that was never written fails startup
+  and the error names its file.
+- The path starts with `/`. `${file}`, `${file:-default}` and
+  `${file:?message}` stay forms of a variable named `file`.
+- A symlink is followed, so the files in a Kubernetes Secret volume work as
+  mounted.
+- The file is read each time the config loads. A pipeline loads its config
+  once at startup, so a rotated secret takes effect at the next restart.
+- A file that is missing, unreadable or not UTF-8 fails startup. The error
+  names the path and the line and column of the `${`, and does not print the
+  file's contents.
+
+Interpolation also runs over YAML comments, so a commented-out `${file:...}`
+still reads its file, and fails startup when the file is missing.
 
 ## Opaque connector sections
 

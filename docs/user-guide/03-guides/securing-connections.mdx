@@ -39,7 +39,7 @@ limits the server holds on its connections.
 
 Never commit credentials. Every value in the config, including inside connector
 bodies, is
-[environment-interpolated](configuring-pipelines.mdx#environment-interpolation)
+[interpolated](configuring-pipelines.mdx#environment-interpolation)
 before parsing, so pass secrets in from the environment (a Kubernetes
 Secret, a vault sidecar) and reference them with `${VAR}`:
 

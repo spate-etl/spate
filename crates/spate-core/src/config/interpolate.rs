@@ -109,15 +109,17 @@ where
                     .ok_or_else(|| unclosed(input, dollar, name))?;
                 match op {
                     b'/' if name == FILE => {
-                        let close = closing_brace(input, j + 1, dollar, name)?;
-                        let path = &input[j + 1..close];
+                        let path_start = j + 1;
+                        let close = closing_brace(input, path_start, dollar, name)?;
+                        let path = &input[path_start..close];
                         (read_file(input, dollar, path)?, close, Some(path))
                     }
                     // For `${NAME:-default}` and `${NAME:?message}`, unset or
                     // empty triggers the operator.
                     b'-' | b'?' => {
-                        let close = closing_brace(input, j + 2, dollar, name)?;
-                        let arg = &input[j + 2..close];
+                        let arg_start = j + 2;
+                        let close = closing_brace(input, arg_start, dollar, name)?;
+                        let arg = &input[arg_start..close];
                         match (op, lookup(name).filter(|v| !v.is_empty())) {
                             (_, Some(v)) => (v, close, None),
                             (b'-', None) => (arg.to_owned(), close, None),

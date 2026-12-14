@@ -16,8 +16,9 @@
 //!   metadata, so the default meta-only router would colocate every line of an
 //!   order anyway; a
 //!   [`ClickHouseDistributedRouter`](spate::clickhouse::ClickHouseDistributedRouter)
-//!   keyed on each row's own `order_id` places them the way
-//!   `xxHash64(order_id)` would, which is what a `Distributed` read needs.
+//!   reads each row's own `order_id` and places the row on the shard the
+//!   `Distributed` table `order_lines_dist` would, which is what a pruned
+//!   `Distributed` read needs.
 //!
 //! # Assembly
 //!
@@ -37,20 +38,21 @@
 //!    units. Native column mapping is **positional**, off `OrderLineRow`'s
 //!    field declaration order via `#[derive(ClickHouseRow)]`, with a
 //!    first-record field-name check off the hot path.
-//! 6. `sink.router::<Owned<OrderLineRow>>(order_key)` — a record-aware
-//!    [`ClickHouseDistributedRouter`](spate::clickhouse::ClickHouseDistributedRouter):
-//!    each exploded line routes by **its own** `order_id` field, placing every
-//!    order's lines on the shard a ClickHouse `Distributed` table with sharding
-//!    key `xxHash64(order_id)` would pick. With the YAML's single shard it routes
-//!    identically to the default; scaling out is a YAML change (see the
-//!    comment on the `warehouse` store's `shards:` there).
+//! 6. `sink.router::<Owned<OrderLineRow>>()` — a record-aware
+//!    [`ClickHouseDistributedRouter`](spate::clickhouse::ClickHouseDistributedRouter)
+//!    for the `Distributed` table the YAML's `distributed:` block names.
+//!    `connect` read that table's sharding expression, `xxHash64(order_id)`,
+//!    and its cluster's shard weights, so each exploded line routes by **its
+//!    own** `order_id` to the shard ClickHouse would pick. With the YAML's
+//!    single shard every line goes to shard 0; scaling out is a YAML change
+//!    (see the comment on the `warehouse` store's `shards:` there).
 //! 7. `.run(source)` — the runtime, reusing the builder's I/O runtime.
 //!
 //! # Run it
 //!
 //! Needs Kafka and ClickHouse (`KAFKA_BROKERS`, `CLICKHOUSE_URL`), a topic of
-//! bare-datum Avro `OrderPlaced` messages (`mode: raw`, no registry), and the
-//! target table. `placed_at` is epoch milliseconds and lands in a real
+//! bare-datum Avro `OrderPlaced` messages (`mode: raw`, no registry), the
+//! target table, and a `Distributed` table over it. `placed_at` is epoch milliseconds and lands in a real
 //! `DateTime64(3)` column: the row declares that scale with the
 //! [`DateTime64Millis`] wrapper, which encodes as the raw little-endian
 //! `Int64` (exactly the epoch-millis wire value, zero cost), and the column
@@ -72,11 +74,11 @@
 //!     unit_cents  UInt32
 //! ) ENGINE = MergeTree ORDER BY (order_id, sku);
 //!
-//! -- Sharded deployments add a Distributed table for SELECTs whose sharding
-//! -- key matches the router (inserts stay direct-to-local); with
-//! -- optimize_skip_unused_shards=1, order-filtered queries touch one shard:
-//! -- CREATE TABLE order_lines_dist AS order_lines
-//! --     ENGINE = Distributed(<cluster>, <db>, order_lines, xxHash64(order_id));
+//! -- The table the sink places by. Inserts go to each shard's order_lines;
+//! -- reads go through this table, and with optimize_skip_unused_shards = 1 a
+//! -- read filtered on order_id touches one shard.
+//! CREATE TABLE order_lines_dist AS order_lines
+//!     ENGINE = Distributed(<cluster>, '', order_lines, xxHash64(order_id));
 //! ```
 //!
 //! ```sh
@@ -97,7 +99,7 @@
 
 use serde::{Deserialize, Serialize};
 use spate::avro::AvroFormat;
-use spate::clickhouse::{self, ClickHouseRow, DateTime64Millis, ShardKey};
+use spate::clickhouse::{self, ClickHouseRow, DateTime64Millis};
 use spate::kafka::KafkaSource;
 use spate::prelude::*;
 use std::path::Path;
@@ -143,19 +145,6 @@ struct OrderLineRow {
 }
 // ANCHOR_END: record
 
-// ANCHOR: shard_key
-/// Sharding key: the `order_id` column, so an order's lines land together,
-/// matching a `Distributed` DDL of `xxHash64(order_id)`. A named fn item,
-/// because the extractor is a fn pointer and cannot capture.
-///
-/// `ShardKey::U64` hashes eight little-endian bytes, which is what ClickHouse
-/// hashes for a `UInt64` column. The variant has to match the column's
-/// declared width; `U32` over the same value hashes differently.
-fn order_key(row: &OrderLineRow) -> ShardKey<'_> {
-    ShardKey::U64(row.order_id)
-}
-// ANCHOR_END: shard_key
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Constructor owns init: logs, the metrics exporter (installed before any
     // handle can exist), and the shared I/O runtime.
@@ -184,10 +173,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?
         .connect::<Owned<OrderLineRow>>(),
     )?;
-    // Weights come from the validated YAML, so router and endpoints cannot
-    // drift. With a single shard this routes identically to the default
-    // (everything to shard 0); with N it matches `xxHash64(order_id)`.
-    let router = sink.router::<Owned<OrderLineRow>>(order_key);
+    // `connect` read `order_lines_dist`'s sharding expression and its
+    // cluster's weights; the router reads `order_id` from each row and places
+    // it as that table would. It errs when a column the expression names is
+    // not a field of `OrderLineRow`.
+    let router = sink.router::<Owned<OrderLineRow>>()?;
     // ANCHOR_END: router
     // ANCHOR: encoder
     let encoder = sink.encoder::<Owned<OrderLineRow>>();

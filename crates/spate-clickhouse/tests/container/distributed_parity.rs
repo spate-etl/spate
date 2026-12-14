@@ -13,7 +13,7 @@
 // proof.
 //
 //   A. Placement parity. A REAL pipeline (scripted source -> flat_map explode
-//      -> ClickHouse sink with `sink.router::<_>(sku_key)`) writes rows
+//      -> ClickHouse sink with `sink.router::<_>()`) writes rows
 //      DIRECTLY into each node's shard-local `lines_local`. The SAME logical
 //      rows are then inserted through a `Distributed` table (`lines_twin_dist`,
 //      `insert_distributed_sync = 1`), letting ClickHouse place them into
@@ -33,9 +33,8 @@
 //      `parity_weighted` (weights 9/10). The unit tests pin the router's
 //      interval mapping against ClickHouse's *documented* semantics; this is
 //      the only place the live engine itself is the oracle for a non-uniform
-//      weight split. It also exercises `distributed_check` against real
-//      non-default `shard_weight` rows in `system.clusters`: the matching
-//      sink config passes, a weight-drifted one fails before writing.
+//      weight split across two servers. The sink reads the weights from the
+//      real non-default `shard_weight` rows in `system.clusters`.
 //
 // Auth: the image gives `default` a password (CLICKHOUSE_PASSWORD); the
 // cluster XML embeds `<user>default</user><password>...</password>` in each
@@ -49,7 +48,8 @@
 // `spate-ch1-<nonce>` rather than a fixed `ch-shard-0`.
 
 use super::*;
-use spate_clickhouse::{ClickHouseDistributedRouter, ShardKey};
+use spate_clickhouse::testing::{distributed_router, shard_hash};
+use spate_clickhouse::{ClickHouseDistributedRouter, ClickHouseFormat};
 use spate_core::checkpoint::AckRef;
 use spate_core::config::PipelineConfig;
 use spate_core::deser::{Deserializer, EmitRecord, Owned};
@@ -97,13 +97,6 @@ struct LineRow {
     sku: String,
     unit: String,
     qty: i64,
-}
-
-/// Sharding key: the `sku` column, so one sku always lands on one shard,
-/// matching a `Distributed` DDL of `xxHash64(sku)`. A fn item, not a
-/// closure (the extractor is higher-ranked over the payload lifetime).
-fn sku_key(row: &LineRow) -> ShardKey<'_> {
-    ShardKey::Str(&row.sku)
 }
 
 /// The `flat_map` explode: one SKU's batch fans out into one row per line,
@@ -186,10 +179,32 @@ fn make_data(num_skus: usize, lines_per: usize) -> (Vec<String>, Vec<LineRow>) {
     (payloads, rows)
 }
 
+/// A router for a table sharded by `xxHash64(sku)` over two shards of
+/// `weights`, built without a server.
+fn oracle(weights: &[u32]) -> ClickHouseDistributedRouter<Owned<LineRow>> {
+    distributed_router::<Owned<LineRow>>(
+        "xxHash64(sku)",
+        &[("sku", "String")],
+        weights,
+        ClickHouseFormat::RowBinary,
+    )
+    .expect("a supported expression")
+}
+
+/// The shard `router` assigns `sku` to.
+fn shard_by(router: &ClickHouseDistributedRouter<Owned<LineRow>>, sku: &str) -> usize {
+    let row = LineRow {
+        sku: sku.to_owned(),
+        unit: String::new(),
+        qty: 0,
+    };
+    router.shard_for_hash(shard_hash(router, &row).expect("the sku is read"))
+}
+
 /// The shard our router (and, by parity, ClickHouse) assigns `sku` to,
 /// for a 2-shard equal-weight cluster.
 fn shard_of(sku: &str) -> usize {
-    (ClickHouseDistributedRouter::<Owned<LineRow>>::hash_key(ShardKey::Str(sku)) % 2) as usize
+    shard_by(&oracle(&[1, 1]), sku)
 }
 
 // ---- the two-node cluster fixture (net-new: nothing else networks two --------
@@ -371,8 +386,8 @@ async fn create_tables(c: &Cluster) {
 }
 
 /// The weighted twin of [`create_tables`], over cluster `parity_weighted`:
-/// `lines_w_local`/`lines_w_twin` on both nodes, `lines_w_dist` (the
-/// sink's check target) and `lines_w_twin_dist` (the engine-placement twin)
+/// `lines_w_local`/`lines_w_twin` on both nodes, `lines_w_dist` (the table
+/// the sink places by) and `lines_w_twin_dist` (the engine-placement twin)
 /// on node 0.
 async fn create_weighted_tables(c: &Cluster) {
     let local = |t: &str| {
@@ -413,28 +428,18 @@ struct Parity {
     sink: String,
 }
 
-/// The store over the given `(url, weight)` shards in order, logged in as
-/// `default`, and a sink writing the given shard-local table as RowBinary,
-/// with an optional `distributed_check:` block appended verbatim.
-fn parity(table: &str, shards: &[(&str, u32)], pw: &str, check: Option<&str>) -> Parity {
+/// The store over the given shards in order, logged in as `default`, and a
+/// sink writing the given shard-local table as RowBinary, placed by the
+/// `Distributed` table `dist`.
+fn parity(table: &str, shards: &[&str], pw: &str, dist: &str) -> Parity {
     let shard_lines: String = shards
         .iter()
-        .map(|(url, weight)| format!("  - replicas: [\"{url}\"]\n    weight: {weight}\n"))
+        .map(|url| format!("  - replicas: [\"{url}\"]\n"))
         .collect();
     Parity {
         store: format!("shards:\n{shard_lines}username: default\npassword: {pw}\n"),
-        sink: format!("table: {table}\n{check}", check = check.unwrap_or_default()),
+        sink: format!("table: {table}\ndistributed: {{ table: {dist} }}\n"),
     }
-}
-
-/// Connect a sink over `bodies` outside any pipeline.
-async fn try_parity_sink(bodies: &Parity) -> Result<ClickHouseSink, ConnectError> {
-    let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&bodies.sink).expect("sink config yaml");
-    let store: ClickHouseStoreConfig = serde_yaml::from_str(&bodies.store).expect("store yaml");
-    ClickHouseSinkBuilder::new(cfg, store)
-        .expect("valid sink config")
-        .connect::<Owned<LineRow>>()
-        .await
 }
 
 /// Drive one full pipeline through the builder: scripted source ->
@@ -488,8 +493,10 @@ fn build_and_run(config: &str, payloads: &[String]) -> DrainReport {
             .expect("valid sink config")
             .connect::<Owned<LineRow>>(),
         )
-        .expect("schema fetch and distributed check");
-    let router = sink.router::<Owned<LineRow>>(sku_key);
+        .expect("schema fetch and placement read");
+    let router = sink
+        .router::<Owned<LineRow>>()
+        .expect("sku is a row column");
     let encoder = sink.encoder::<Owned<LineRow>>();
     let (source, handle) = scripted_source();
     let runtime = pipeline
@@ -602,9 +609,9 @@ async fn distributed_insert_and_sink_place_rows_identically() {
     // Run the real pipeline: rows land directly in each node's lines_local.
     let bodies = parity(
         "lines_local",
-        &[(&c.node0.url, 1), (&c.node1.url, 1)],
+        &[&c.node0.url, &c.node1.url],
         pw,
-        None,
+        "lines_dist",
     );
     let report = run_pipeline(&bodies, &payloads);
     assert_eq!(
@@ -755,18 +762,10 @@ async fn select_on_sharding_key_queries_exactly_one_shard() {
 
 // ---- Proof C: WEIGHTED placement parity ---------------------------------------
 
-/// The `distributed_check:` block matching cluster `parity_weighted` and the
-/// weighted sink configs below.
-const WEIGHTED_CHECK: &str = "distributed_check:\n\
-                              \x20 cluster: parity_weighted\n\
-                              \x20 table: lines_w_dist\n\
-                              \x20 sharding_key: sku\n";
-
 /// Proof A's engine-as-oracle comparison under a NON-UNIFORM weight split
 /// (9/10): the unit tests pin the interval mapping against ClickHouse's
-/// documented semantics, this pins it against the engine itself. Plus the
-/// only live exercise of `distributed_check` reading non-default
-/// `shard_weight` values: the matching config passes, a drifted one fails.
+/// documented semantics, this pins it against the engine itself. The sink
+/// reads the non-default `shard_weight` values from `system.clusters`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires Docker"]
 async fn weighted_distributed_insert_and_sink_place_rows_identically() {
@@ -791,14 +790,9 @@ async fn weighted_distributed_insert_and_sink_place_rows_identically() {
         "cluster `parity_weighted` must report weights 9/10 in config order"
     );
 
-    // Weighted placement oracle: the router's own public API over [9, 10].
-    let oracle = ClickHouseDistributedRouter::<Owned<LineRow>>::new(sku_key, &[9, 10])
-        .expect("oracle router");
-    let shard_w = |sku: &str| {
-        oracle.shard_for_hash(ClickHouseDistributedRouter::<Owned<LineRow>>::hash_key(
-            ShardKey::Str(sku),
-        ))
-    };
+    // Weighted placement oracle: a router over [9, 10] built with no server.
+    let weighted = oracle(&[9, 10]);
+    let shard_w = |sku: &str| shard_by(&weighted, sku);
 
     let (payloads, rows) = make_data(16, 2);
     let skus: Vec<String> = (0..16).map(|s| format!("SKU-{s:02}")).collect();
@@ -817,31 +811,13 @@ async fn weighted_distributed_insert_and_sink_place_rows_identically() {
          under the equal-weight split"
     );
 
-    // The startup guard against the LIVE weighted cluster: a weight-drifted
-    // config (1/1) fails before writing, and the matching config passes it
-    // when the pipeline below connects. system.clusters really carries
-    // shard_weight 9/10 and the check reads it.
-    let err = try_parity_sink(&parity(
-        "lines_w_local",
-        &[(&c.node0.url, 1), (&c.node1.url, 1)],
-        pw,
-        Some(WEIGHTED_CHECK),
-    ))
-    .await
-    .expect_err("weight drift must fail the startup check");
-    assert_eq!(err.kind(), ConnectErrorKind::Refused, "{err}");
-    assert!(
-        err.to_string().contains("weight"),
-        "the drift error must name the weight mismatch: {err}"
-    );
-
     // Run the real pipeline with the weighted router: rows land directly in
     // each node's lines_w_local.
     let bodies = parity(
         "lines_w_local",
-        &[(&c.node0.url, 9), (&c.node1.url, 10)],
+        &[&c.node0.url, &c.node1.url],
         pw,
-        Some(WEIGHTED_CHECK),
+        "lines_w_dist",
     );
     let report = run_pipeline(&bodies, &payloads);
     assert_eq!(report.abandoned, 0, "no batch may be abandoned");

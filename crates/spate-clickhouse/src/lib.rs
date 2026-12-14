@@ -246,9 +246,11 @@ mod distributed;
 #[cfg_attr(not(feature = "testing"), allow(unreachable_pub))]
 mod encoder;
 mod error;
+mod hash;
 mod http;
 #[cfg_attr(not(feature = "testing"), allow(unreachable_pub))]
 mod native;
+mod placement;
 mod router;
 mod row;
 #[cfg_attr(not(feature = "testing"), allow(unreachable_pub, unnameable_types))]
@@ -267,12 +269,12 @@ mod types;
 mod writer;
 
 pub use config::{
-    ClickHouseCompression, ClickHouseDistributedCheckSection, ClickHouseFormat,
-    ClickHouseShardSection, ClickHouseSink, ClickHouseSinkBuilder, ClickHouseSinkConfig,
+    ClickHouseCompression, ClickHouseDistributedSection, ClickHouseFormat, ClickHouseShardSection,
+    ClickHouseSink, ClickHouseSinkBuilder, ClickHouseSinkConfig,
 };
-pub use distributed::DistributedCheckError;
+pub use distributed::DistributedError;
 pub use encoder::ClickHouseFormatEncoder;
-pub use router::{ClickHouseDistributedRouter, KeyExtractor, ShardKey};
+pub use router::ClickHouseDistributedRouter;
 pub use row::{ClickHouseRow, ClickHouseRowFamily};
 pub use schema::SchemaError;
 pub use spate_clickhouse_derive::ClickHouseRow;

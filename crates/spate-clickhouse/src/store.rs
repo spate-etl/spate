@@ -99,7 +99,6 @@ impl ClickHouseStoreConfig {
     /// - an empty `shards`, or a shard with no replicas;
     /// - a replica URL that is not `http://` or `https://`, or that carries
     ///   credentials or a query;
-    /// - a shard `weight` of 0;
     /// - `tls.root_ca` set while no replica is `https://`.
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.check(&SectionPath::unplaced(COMPONENT_TYPE))
@@ -120,12 +119,6 @@ impl ClickHouseStoreConfig {
                     at.invalid(&format!("shards[{i}].replicas[{j}]"), e.to_string())
                 })?;
                 https |= url.scheme() == "https";
-            }
-            // Weights are ClickHouse interval widths: a zero-weight shard
-            // receives nothing under Distributed parity and breaks the
-            // prefix-sum selection.
-            if shard.weight == 0 {
-                return Err(at.invalid(&format!("shards[{i}].weight"), "must be at least 1"));
             }
         }
         if self.tls.root_ca.is_some() && !https {
@@ -185,10 +178,6 @@ mod tests {
                 "shards[1].replicas: must not be empty",
             ),
             (
-                "shards: [{replicas: [\"http://a\"]}, {replicas: [\"http://b\"], weight: 0}]",
-                "shards[1].weight: must be at least 1",
-            ),
-            (
                 "shards: [{replicas: [\"http://a\", \"http://svc:hunter2@b\"]}]",
                 "shards[0].replicas[1]: carries userinfo; set them in the store's `username` \
                  and `password`",
@@ -233,6 +222,21 @@ mod tests {
                 .validate()
                 .unwrap_or_else(|e| panic!("{replicas:?}: {e}"));
         }
+    }
+
+    /// A shard takes no `weight`: the router reads each shard's weight from
+    /// the cluster the `distributed` block's table names.
+    #[test]
+    fn a_shard_weight_is_an_unknown_field() {
+        let err = refusal(placed(
+            "    clickhouse: { shards: [{replicas: [\"http://a\"], weight: 2}] }\n",
+        ));
+        assert_eq!(
+            err,
+            "stores.warehouse.clickhouse.shards[0].weight: unknown field `weight`, expected \
+             `replicas`",
+            "{err}"
+        );
     }
 
     /// A key the store does not take, such as the sink's `database`, is

@@ -1,21 +1,18 @@
-//! Docker-free routing seam test: the real [`ClickHouseDistributedRouter`],
-//! minted by [`ClickHouseSinkBuilder::router`] from a validated weighted
-//! config, driven through the framework's actual terminal stage
-//! (`chain(...).sink(...)`).
+//! Docker-free routing seam test: the real [`ClickHouseDistributedRouter`]
+//! for a weighted `Distributed` table, driven through the framework's actual
+//! terminal stage (`chain(...).sink(...)`).
 //!
-//! The router is taken from the builder rather than the sink so this stays
-//! server-free: placement is decided by the configured shard weights, which
-//! the schema fetch does not touch.
-//!
-//! The container suite proves placement parity against a live cluster; this
-//! test keeps the *wiring* (builder bound, per-record `route_record`
-//! dispatch, weighted interval selection, per-shard queue placement) under
-//! the default `cargo test` gate.
+//! The router comes from the `testing` seam, which builds it through the
+//! same expression parser and key checks `connect` runs on what the server
+//! reports, so this stays server-free. `tests/mock.rs` takes the router from
+//! a connected sink, and the container suite proves placement against a live
+//! cluster; this test keeps the *wiring* (per-record `route_record`
+//! dispatch, reading the key from the row, weighted interval selection,
+//! per-shard queue placement) under the default `cargo test` gate.
 
 use bytes::BytesMut;
-use spate_clickhouse::ClickHouseSinkBuilder;
-use spate_clickhouse::{ClickHouseDistributedRouter, ClickHouseRow, ShardKey};
-use spate_clickhouse::{ClickHouseSinkConfig, ClickHouseStoreConfig};
+use spate_clickhouse::testing::{distributed_router, shard_hash};
+use spate_clickhouse::{ClickHouseFormat, ClickHouseRow};
 use spate_core::backpressure::InflightBudget;
 use spate_core::checkpoint::AckRef;
 use spate_core::deser::{Deserializer, EmitRecord, Owned};
@@ -31,12 +28,6 @@ use tokio::sync::mpsc;
 #[derive(Debug, serde::Serialize, ClickHouseRow)]
 struct SkuRow {
     sku: String,
-}
-
-/// Sharding key: the row's own `sku` field (a fn item, because the extractor
-/// is higher-ranked over the payload lifetime).
-fn sku_key(row: &SkuRow) -> ShardKey<'_> {
-    ShardKey::Str(&row.sku)
 }
 
 /// One record per payload; the payload bytes are the SKU.
@@ -119,26 +110,14 @@ fn drain_skus(rx: &mut mpsc::Receiver<EncodedChunk>) -> Vec<String> {
 
 #[test]
 fn sink_minted_router_places_rows_by_payload_key_through_the_terminal_stage() {
-    // A real 2-shard *weighted* config; the router comes from the sink, as
-    // production wiring mints it.
-    let cfg: ClickHouseSinkConfig = serde_yaml::from_str(
-        r#"
-table: t
-"#,
+    // A 2-shard table sharded by `xxHash64(sku)`, at weights 9 and 10.
+    let router = distributed_router::<Owned<SkuRow>>(
+        "xxHash64(sku)",
+        &[("sku", "String")],
+        &[9, 10],
+        ClickHouseFormat::RowBinary,
     )
-    .expect("config yaml");
-    let store: ClickHouseStoreConfig = serde_yaml::from_str(
-        r#"
-shards:
-  - replicas: ["http://ch-0:8123"]
-    weight: 9
-  - replicas: ["http://ch-1:8123"]
-    weight: 10
-"#,
-    )
-    .expect("store yaml");
-    let builder = ClickHouseSinkBuilder::new(cfg, store).expect("valid sink config");
-    let router = builder.router::<Owned<SkuRow>>(sku_key);
+    .expect("a supported expression");
 
     let (queues, mut rxs) = shard_queues(2, 64);
     let mut c = chain(LineDeser, "test", "main")
@@ -165,9 +144,8 @@ shards:
     // Placement oracle: the same hash + weight-interval selection the unit
     // vectors pin (and the container suite proves against a live server).
     let expect_shard = |sku: &str| {
-        router.shard_for_hash(ClickHouseDistributedRouter::<Owned<SkuRow>>::hash_key(
-            ShardKey::Str(sku),
-        ))
+        let row = SkuRow { sku: sku.into() };
+        router.shard_for_hash(shard_hash(&router, &row).expect("the key is read"))
     };
 
     let mut seen = Vec::new();

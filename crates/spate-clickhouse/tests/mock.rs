@@ -18,6 +18,7 @@ use clickhouse::test::{Mock, handlers};
 use serde::{Deserialize, Serialize};
 use spate_clickhouse::ClickHouseRow;
 use spate_clickhouse::ClickHouseSinkBuilder;
+use spate_clickhouse::DistributedError;
 use spate_clickhouse::SchemaError;
 use spate_clickhouse::testing::serialize_row;
 use spate_clickhouse::testing::{ColumnRow, store, system_columns};
@@ -928,15 +929,15 @@ mod prop_round_trip {
     }
 }
 
-// ---- distributed_check (DDL-parity guard) -----------------------------------
+// ---- distributed (the Distributed table's placement) ------------------------
 //
-// The guard's query order is fixed at cluster topology then table engine,
-// and these FIFO-mock tests depend on it (a comment in
-// `distributed::DistributedCheck::verify` pins the contract from the other
-// side). Early-failure tests queue only the handlers that will be consumed:
-// the mock panics on drop if a queued handler goes unused.
+// `connect` reads the table engine, then each cluster macro, then the
+// cluster topology, then the table's columns, and these FIFO-mock tests
+// depend on that order (`distributed::Distributed::resolve` pins it from the
+// other side). Early-failure tests queue only the handlers that will be
+// consumed: the mock panics on drop if a queued handler goes unused.
 
-/// What the guard's `system.clusters` query returns.
+/// What the `system.clusters` query returns.
 #[derive(Debug, Clone, clickhouse::Row, Serialize)]
 struct ClusterRow {
     shard_num: u32,
@@ -952,7 +953,16 @@ fn cluster_row(shard_num: u32, weight: u32, host: &str) -> ClusterRow {
     }
 }
 
-/// What the guard's `system.tables` query returns.
+/// One shard per weight, each of `weight`.
+fn cluster(weights: &[u32]) -> Vec<ClusterRow> {
+    weights
+        .iter()
+        .enumerate()
+        .map(|(i, &w)| cluster_row(i as u32 + 1, w, &format!("ch-{i}")))
+        .collect()
+}
+
+/// What the `system.tables` query returns.
 #[derive(Debug, Clone, clickhouse::Row, Serialize)]
 struct EngineRow {
     engine: String,
@@ -966,146 +976,602 @@ fn engine_row(engine: &str, engine_full: &str) -> EngineRow {
     }
 }
 
-/// A sink with per-shard weights and a `distributed_check` block, all
-/// replicas pointing at the mock.
-///
-/// Built first in each test, so the schema answer it queues is consumed
-/// before the guard's own handlers go on the queue behind it.
-/// A builder with `check` whose build requests `mock` answers. Queue the
-/// check's answers after this, then [`connect`].
-fn checked_builder(mock: &Mock, weights: &[u32], check: &str) -> ClickHouseSinkBuilder {
+/// `orders_dist` over `orders` on cluster `prod`, sharded by `expr`.
+fn dist_over_orders(expr: &str) -> EngineRow {
+    engine_row(
+        "Distributed",
+        &format!("Distributed('prod', '', 'orders', {expr})"),
+    )
+}
+
+/// A builder with a `distributed:` block naming `orders_dist`, over
+/// `shards` shards that all point at `mock`, whose build requests `mock`
+/// answers. Queue the block's answers after this, then [`connect`].
+fn distributed_builder(mock: &Mock, shards: usize) -> ClickHouseSinkBuilder {
+    distributed_builder_as(mock, shards, "rowbinary")
+}
+
+/// [`distributed_builder`] under `format`.
+fn distributed_builder_as(mock: &Mock, shards: usize, format: &str) -> ClickHouseSinkBuilder {
     let url = mock.url();
     // One replica per shard. The fetch reads every one of them, then the
     // settings check asks each of them.
-    for _ in weights {
+    for _ in 0..shards {
         mock.add(handlers::provide(matching_columns()));
     }
-    for _ in weights {
+    for _ in 0..shards {
         mock.add(handlers::provide::<u8>([1u8]));
     }
     let replicas = [url];
-    let mut store = store(&vec![&replicas[..]; weights.len()]);
-    for (shard, &weight) in store.shards.iter_mut().zip(weights) {
-        shard.weight = weight;
+    let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
+        "table: orders\ncompression: none\nformat: {format}\ndistributed: {{ table: orders_dist }}\n"
+    ))
+    .expect("config yaml");
+    ClickHouseSinkBuilder::new(cfg, store(&vec![&replicas[..]; shards])).expect("valid sink config")
+}
+
+/// Queues the answers a placement by `expr` over `weights` needs after the
+/// engine: the cluster, then the table's columns.
+fn answer_placement(mock: &Mock, expr: &str, weights: &[u32]) {
+    mock.add(handlers::provide(vec![dist_over_orders(expr)]));
+    mock.add(handlers::provide(cluster(weights)));
+    if expr != "rand()" {
+        mock.add(handlers::provide(matching_columns()));
     }
-    let cfg: ClickHouseSinkConfig =
-        serde_yaml::from_str(&format!("table: orders\ncompression: none\n{check}\n"))
-            .expect("config yaml");
-    ClickHouseSinkBuilder::new(cfg, store).expect("valid sink config")
 }
 
 async fn connect(builder: ClickHouseSinkBuilder) -> Result<ClickHouseSink, ConnectError> {
     builder.connect::<Owned<TestRow>>().await
 }
 
-/// The distributed check's error under a startup error.
-fn check_error(err: &ConnectError) -> &spate_clickhouse::DistributedCheckError {
-    find_source(err).unwrap_or_else(|| panic!("no distributed check error under {err:?}"))
+/// The `distributed` block's error under a startup error.
+fn distributed_error(err: &ConnectError) -> &DistributedError {
+    find_source(err).unwrap_or_else(|| panic!("no distributed error under {err:?}"))
 }
 
-const CHECK_ON_ID: &str =
-    "distributed_check: { cluster: prod, table: orders_dist, sharding_key: id }";
-
-#[tokio::test]
-async fn distributed_check_passes_when_cluster_and_ddl_match() {
+/// The refusal of a one-shard sink whose `orders_dist` answers `engine` and
+/// `engine_full`, then the rest of `queued`.
+async fn refusal_after(engine: EngineRow, queued: impl FnOnce(&Mock)) -> String {
     let mock = Mock::new();
-    let builder = checked_builder(&mock, &[1, 1], CHECK_ON_ID);
-    mock.add(handlers::provide::<ClusterRow>(vec![
-        cluster_row(1, 1, "ch-0"),
-        cluster_row(2, 1, "ch-1"),
-    ]));
-    mock.add(handlers::provide::<EngineRow>(vec![engine_row(
-        "Distributed",
-        "Distributed('prod', 'db', 'orders', xxHash64(id))",
-    )]));
-    connect(builder).await.expect("parity holds");
+    let builder = distributed_builder(&mock, 1);
+    mock.add(handlers::provide(vec![engine]));
+    queued(&mock);
+    let err = connect(builder).await.unwrap_err();
+    assert_eq!(err.kind(), ConnectErrorKind::Refused, "{err}");
+    assert!(
+        matches!(distributed_error(&err), DistributedError::Mismatch(_)),
+        "{err:?}"
+    );
+    err.to_string()
+}
+
+const REFUSED: &str = "the ClickHouse sink cannot start: sink.clickhouse.distributed: ";
+
+#[tokio::test]
+async fn the_router_places_by_what_connect_read() {
+    let mock = Mock::new();
+    let builder = distributed_builder(&mock, 3);
+    answer_placement(&mock, "cityHash64(name, id)", &[1, 2, 5]);
+    let sink = connect(builder).await.expect("a supported placement");
+    let router = sink
+        .router::<Owned<TestRow>>()
+        .expect("the key columns are fields");
+    assert_eq!(router.shard_count(), 3);
+    let row = TestRow {
+        id: 7,
+        name: "abc".into(),
+        score: None,
+    };
+    // `cityHash64('abc', toUInt64(7))` folds the string's hash with the
+    // integer's `intHash64`.
+    let value = spate_clickhouse::testing::shard_hash(&router, &row).expect("read");
+    let rec = record(row);
+    let want = match value % 8 {
+        0 => 0,
+        1 | 2 => 1,
+        _ => 2,
+    };
+    assert_eq!(
+        spate_core::sink::RecordRouter::route_record(&router, &rec, 3),
+        want
+    );
 }
 
 #[tokio::test]
-async fn distributed_check_off_issues_no_queries() {
+async fn no_distributed_block_issues_no_queries() {
     // Only the build's two requests are answered. Nothing is queued behind
     // them, and the mock panics on drop if a queued handler goes unconsumed,
-    // so a clean Ok proves the guard never talked to the server without a
-    // `distributed_check` block.
+    // so a clean Ok proves no query ran for a block that is not there.
     let mock = Mock::new();
     answer_build(&mock, matching_columns());
     sink_for(mock.url()).await;
 }
 
 #[tokio::test]
-async fn shard_count_mismatch_fails_the_distributed_check() {
-    let mock = Mock::new();
-    let builder = checked_builder(&mock, &[1, 1], CHECK_ON_ID);
-    mock.add(handlers::provide::<ClusterRow>(vec![
-        cluster_row(1, 1, "ch-0"),
-        cluster_row(2, 1, "ch-1"),
-        cluster_row(3, 1, "ch-2"),
-    ]));
-    let err = connect(builder).await.unwrap_err();
-    assert_eq!(err.kind(), ConnectErrorKind::Refused, "{err}");
-    let msg = err.to_string();
-    assert!(
-        msg.contains("the store has 2 shard(s) but cluster `prod` has 3"),
-        "names both sides: {msg}"
+async fn a_shard_count_mismatch_is_refused() {
+    let msg = refusal_after(dist_over_orders("xxHash64(id)"), |mock| {
+        mock.add(handlers::provide(cluster(&[1, 1, 1])));
+    })
+    .await;
+    assert_eq!(
+        msg,
+        format!("{REFUSED}the store has 1 shard(s) but cluster `prod` has 3")
     );
 }
 
 #[tokio::test]
-async fn weight_mismatch_names_the_offending_shard() {
+async fn a_zero_weight_is_accepted_and_all_zero_is_refused() {
     let mock = Mock::new();
-    let builder = checked_builder(&mock, &[9, 10], CHECK_ON_ID);
-    mock.add(handlers::provide::<ClusterRow>(vec![
-        cluster_row(1, 9, "ch-0"),
-        cluster_row(2, 1, "ch-1"),
-    ]));
+    let builder = distributed_builder(&mock, 2);
+    answer_placement(&mock, "xxHash64(id)", &[0, 3]);
+    let sink = connect(builder)
+        .await
+        .expect("a zero weight is ClickHouse's own");
+    let router = sink.router::<Owned<TestRow>>().unwrap();
+    for v in [0u64, 1, 2, 5, u64::MAX] {
+        assert_eq!(router.shard_for_hash(v), 1, "{v}");
+    }
+
+    let mock = Mock::new();
+    let builder = distributed_builder(&mock, 2);
+    mock.add(handlers::provide(vec![dist_over_orders("xxHash64(id)")]));
+    mock.add(handlers::provide(cluster(&[0, 0])));
     let err = connect(builder).await.unwrap_err();
-    assert_eq!(err.kind(), ConnectErrorKind::Refused, "{err}");
-    let msg = err.to_string();
-    assert!(
-        msg.contains("store shard 1 has weight 10") && msg.contains("shard_num 2"),
-        "names the offending shard in both numberings: {msg}"
+    assert_eq!(
+        err.to_string(),
+        format!("{REFUSED}every shard of cluster `prod` has weight 0, so no shard takes rows")
     );
 }
 
 #[tokio::test]
-async fn sharding_expression_mismatch_prints_both_sides() {
+async fn inconsistent_or_gapped_shard_numbers_are_refused() {
+    let msg = refusal_after(dist_over_orders("xxHash64(id)"), |mock| {
+        mock.add(handlers::provide(vec![
+            cluster_row(1, 1, "a"),
+            cluster_row(1, 2, "b"),
+        ]));
+    })
+    .await;
+    assert!(
+        msg.ends_with("shard_num 1 reports inconsistent weights"),
+        "{msg}"
+    );
+    // Three rows put shard_num 3 in range, ahead of 1 and 2.
+    let msg = refusal_after(dist_over_orders("xxHash64(id)"), |mock| {
+        mock.add(handlers::provide(vec![
+            cluster_row(3, 1, "a"),
+            cluster_row(1, 1, "b"),
+            cluster_row(2, 1, "c"),
+        ]));
+    })
+    .await;
+    assert!(
+        msg.ends_with("shard numbering is not consecutive at shard_num 3"),
+        "{msg}"
+    );
+    let msg = refusal_after(dist_over_orders("xxHash64(id)"), |mock| {
+        mock.add(handlers::provide(vec![cluster_row(2, 1, "a")]));
+    })
+    .await;
+    assert!(
+        msg.ends_with("reports an unexpected shard_num 2 — cannot map shards positionally"),
+        "{msg}"
+    );
+}
+
+/// The issue's sample refusals: an expression the router cannot reproduce,
+/// a Nullable key, and a key column the row does not have.
+#[tokio::test]
+async fn the_three_sample_refusals_read_as_documented() {
+    let msg = refusal_after(dist_over_orders("sipHash64(id)"), |mock| {
+        mock.add(handlers::provide(cluster(&[1])));
+    })
+    .await;
+    assert_eq!(
+        msg,
+        format!(
+            "{REFUSED}`orders_dist` is sharded by `sipHash64(id)`, which the router cannot \
+             reproduce; supported: <column>, intHash64(<column>), xxHash64(<columns>), \
+             cityHash64(<columns>), rand()"
+        )
+    );
+
+    let msg = refusal_after(dist_over_orders("xxHash64(score)"), |mock| {
+        mock.add(handlers::provide(cluster(&[1])));
+        mock.add(handlers::provide(matching_columns()));
+    })
+    .await;
+    assert_eq!(
+        msg,
+        format!(
+            "{REFUSED}sharding column `score` is Nullable(Float64); a Nullable sharding key is \
+             not supported"
+        )
+    );
+
+    // A key column of the Distributed table that the row does not carry.
     let mock = Mock::new();
-    let builder = checked_builder(&mock, &[1], CHECK_ON_ID);
-    mock.add(handlers::provide::<ClusterRow>(vec![cluster_row(
-        1, 1, "ch-0",
+    let builder = distributed_builder(&mock, 1);
+    mock.add(handlers::provide(vec![dist_over_orders(
+        "xxHash64(region)",
     )]));
-    mock.add(handlers::provide::<EngineRow>(vec![engine_row(
+    mock.add(handlers::provide(cluster(&[1])));
+    mock.add(handlers::provide(system_columns(&[
+        ("id", "UInt64", ""),
+        ("name", "String", ""),
+        ("score", "Nullable(Float64)", ""),
+        ("region", "String", ""),
+    ])));
+    let sink = connect(builder).await.expect("connect reads the type");
+    let err = sink.router::<Owned<TestRow>>().unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "sink.clickhouse.distributed: sharding column `region` of `orders_dist` is not among \
+         the row's columns [\"id\", \"name\", \"score\"]"
+    );
+}
+
+#[tokio::test]
+async fn a_key_type_the_form_does_not_take_is_refused_with_its_reason() {
+    for (expr, want) in [
+        (
+            "name",
+            "sharding column `name` is String; a bare sharding column must be Int32, Int64 or \
+             an unsigned integer of at most 64 bits; ClickHouse refuses to insert by any other",
+        ),
+        (
+            "intHash64(name)",
+            "sharding column `name` is String; intHash64 takes an integer of at most 64 bits, \
+             Date, Date32 or DateTime",
+        ),
+    ] {
+        let msg = refusal_after(dist_over_orders(expr), |mock| {
+            mock.add(handlers::provide(cluster(&[1])));
+            mock.add(handlers::provide(matching_columns()));
+        })
+        .await;
+        assert_eq!(msg, format!("{REFUSED}{want}"), "{expr}");
+    }
+}
+
+#[tokio::test]
+async fn a_key_typed_differently_in_the_distributed_table_is_refused() {
+    let msg = refusal_after(dist_over_orders("xxHash64(id)"), |mock| {
+        mock.add(handlers::provide(cluster(&[1])));
+        mock.add(handlers::provide(system_columns(&[
+            ("id", "UInt32", ""),
+            ("name", "String", ""),
+        ])));
+    })
+    .await;
+    assert_eq!(
+        msg,
+        format!(
+            "{REFUSED}sharding column `id` is UInt32 in `orders_dist` but UInt64 in the sink's \
+             table; declare it alike in both"
+        )
+    );
+
+    let msg = refusal_after(dist_over_orders("xxHash64(id)"), |mock| {
+        mock.add(handlers::provide(cluster(&[1])));
+        mock.add(handlers::provide(system_columns(&[("name", "String", "")])));
+    })
+    .await;
+    assert_eq!(
+        msg,
+        format!("{REFUSED}sharding column `id` is not a column of `orders_dist`")
+    );
+}
+
+/// A key column the row does not have is typed from the Distributed table
+/// alone, and its type is bounded before it is parsed.
+#[tokio::test]
+async fn a_deep_type_on_the_distributed_table_is_refused_unparsed() {
+    let deep = format!("{}UInt8{}", "Array(".repeat(300), ")".repeat(300));
+    let msg = refusal_after(dist_over_orders("xxHash64(deep)"), |mock| {
+        mock.add(handlers::provide(cluster(&[1])));
+        mock.add(handlers::provide(system_columns(&[("deep", &deep, "")])));
+    })
+    .await;
+    assert_eq!(
+        msg,
+        format!(
+            "{REFUSED}sharding column `deep` of `orders_dist` has a type nested more than 256 \
+             levels deep"
+        )
+    );
+}
+
+#[tokio::test]
+async fn no_visible_columns_are_refused() {
+    let msg = refusal_after(dist_over_orders("xxHash64(id)"), |mock| {
+        mock.add(handlers::provide(cluster(&[1])));
+        mock.add(handlers::provide(Vec::<ColumnRow>::new()));
+    })
+    .await;
+    assert!(
+        msg.starts_with(&format!(
+            "{REFUSED}the columns of `orders_dist` not found (or not visible to this user) on "
+        )),
+        "{msg}"
+    );
+}
+
+#[tokio::test]
+async fn a_distributed_table_over_another_local_table_is_refused() {
+    let msg = refusal_after(
+        engine_row(
+            "Distributed",
+            "Distributed('prod', '', 'orders_v2', xxHash64(id))",
+        ),
+        |_| {},
+    )
+    .await;
+    assert_eq!(
+        msg,
+        format!(
+            "{REFUSED}the Distributed table `orders_dist` reads `orders_v2` on each shard, but \
+             the sink writes `orders`"
+        )
+    );
+}
+
+/// The block's database argument is checked when the sink names one.
+#[tokio::test]
+async fn a_distributed_table_over_another_database_is_refused() {
+    let mock = Mock::new();
+    mock.add(handlers::provide(matching_columns()));
+    mock.add(handlers::provide::<u8>([1u8]));
+    let cfg: ClickHouseSinkConfig = serde_yaml::from_str(
+        "table: orders\ndatabase: analytics\ncompression: none\n\
+         distributed: { table: orders_dist }\n",
+    )
+    .unwrap();
+    let builder = ClickHouseSinkBuilder::new(cfg, store(&[&[mock.url()]])).unwrap();
+    mock.add(handlers::provide(vec![engine_row(
         "Distributed",
-        "Distributed('prod', 'db', 'orders', cityHash64(id))",
+        "Distributed('prod', 'staging', 'orders', xxHash64(id))",
     )]));
     let err = connect(builder).await.unwrap_err();
-    assert_eq!(err.kind(), ConnectErrorKind::Refused, "{err}");
-    let msg = err.to_string();
-    assert!(
-        msg.contains("cityHash64(id)") && msg.contains("xxHash64(id)"),
-        "prints the DDL and expected expressions: {msg}"
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "{REFUSED}the Distributed table `analytics`.`orders_dist` reads database \
+             `staging` on each shard, but the sink writes database `analytics`"
+        )
     );
+}
+
+/// Exactly eight macros expand; a ninth is refused before any query.
+#[tokio::test]
+async fn eight_macros_expand_and_nine_are_refused() {
+    let names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    let eight: String = names.iter().map(|n| format!("{{{n}}}")).collect();
+    let mock = Mock::new();
+    let builder = distributed_builder(&mock, 1);
+    mock.add(handlers::provide(vec![engine_row(
+        "Distributed",
+        &format!("Distributed('{eight}', '', 'orders', xxHash64(id))"),
+    )]));
+    for n in names {
+        mock.add(handlers::provide([n.to_string()]));
+    }
+    // The expanded name is the values in order.
+    mock.add(handlers::provide(vec![cluster_row(1, 1, "a")]));
+    mock.add(handlers::provide(matching_columns()));
+    connect(builder).await.expect("eight macros expand");
+
+    let msg = refusal_after(
+        engine_row(
+            "Distributed",
+            &format!("Distributed('{eight}{{i}}', '', 'orders', xxHash64(id))"),
+        ),
+        |_| {},
+    )
+    .await;
+    assert_eq!(
+        msg,
+        format!(
+            "{REFUSED}the cluster argument of `orders_dist` holds more than 8 macros, the most \
+             the sink expands"
+        )
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_macro_is_refused_by_name() {
+    let msg = refusal_after(
+        engine_row(
+            "Distributed",
+            "Distributed('{cluster}', '', 'orders', xxHash64(id))",
+        ),
+        |mock| {
+            // 139 = NO_ELEMENTS_IN_CONFIG.
+            mock.add(handlers::exception(139));
+        },
+    )
+    .await;
     assert!(
-        msg.contains("Distributed('prod'"),
-        "prints the raw engine_full for diagnosis: {msg}"
+        msg.starts_with(&format!(
+            "{REFUSED}the cluster argument of `orders_dist` names the macro `cluster`, which "
+        )),
+        "{msg}"
+    );
+    assert!(msg.ends_with("does not define"), "{msg}");
+}
+
+/// A server that answers its `n`th request with `replies[n]`, a status line
+/// and its headers plus a body, across any number of connections. The mock's
+/// `exception` handler carries a code of at most 255.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test task ends when the test's runtime drops"
+)]
+async fn scripted(replies: Vec<(&'static str, Vec<u8>)>) -> String {
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let replies = Arc::new(Mutex::new(replies.into_iter()));
+    tokio::spawn(async move {
+        loop {
+            let (mut tcp, _) = listener.accept().await.unwrap();
+            let replies = Arc::clone(&replies);
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    // One request: its head, then `content-length` bytes.
+                    let head_end = loop {
+                        if let Some(at) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break at + 4;
+                        }
+                        let n = tcp.read(&mut chunk).await.unwrap();
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                    };
+                    let head = String::from_utf8_lossy(&buf[..head_end]).to_ascii_lowercase();
+                    let length: usize = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .map_or(0, |v| v.trim().parse().unwrap());
+                    while buf.len() < head_end + length {
+                        let n = tcp.read(&mut chunk).await.unwrap();
+                        assert_ne!(n, 0, "the request ended inside its body");
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                    buf.drain(..head_end + length);
+                    let (status, body) = replies
+                        .lock()
+                        .unwrap()
+                        .next()
+                        .expect("a request past the script");
+                    let reply = format!("{status}\r\ncontent-length: {}\r\n\r\n", body.len());
+                    tcp.write_all(reply.as_bytes()).await.unwrap();
+                    tcp.write_all(&body).await.unwrap();
+                }
+            });
+        }
+    });
+    url
+}
+
+/// A `RowBinaryWithNamesAndTypes` reply of one row: `columns` with
+/// `fields`, each a `String`.
+fn string_row(columns: &[&str], fields: &[&str]) -> Vec<u8> {
+    let mut out = vec![u8::try_from(columns.len()).unwrap()];
+    let types = vec!["String"; columns.len()];
+    for f in columns.iter().chain(&types).chain(fields) {
+        assert!(f.len() < 128, "a one-byte LEB128 length");
+        out.push(f.len() as u8);
+        out.extend_from_slice(f.as_bytes());
+    }
+    out
+}
+
+/// ClickHouse 26.11 needs `SELECT ON system.macros` for `getMacro`.
+#[tokio::test]
+async fn a_denied_macro_read_names_the_grant() {
+    let endpoint = scripted(vec![
+        (
+            "HTTP/1.1 200 OK",
+            string_row(
+                &["engine", "engine_full"],
+                &[
+                    "Distributed",
+                    "Distributed('{cluster}', '', 'orders', xxHash64(id))",
+                ],
+            ),
+        ),
+        (
+            "HTTP/1.1 500 Internal Server Error\r\nX-ClickHouse-Exception-Code: 497",
+            b"Code: 497. DB::Exception: Not enough privileges. (ACCESS_DENIED)".to_vec(),
+        ),
+    ])
+    .await;
+    let mock = Mock::new();
+    answer_build(&mock, matching_columns());
+    let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
+        "table: orders\ncompression: none\n\
+         distributed: {{ table: orders_dist, endpoint: \"{endpoint}\" }}\n"
+    ))
+    .unwrap();
+    let builder = ClickHouseSinkBuilder::new(cfg, store(&[&[mock.url()]])).unwrap();
+    let err = connect(builder).await.unwrap_err();
+    assert_eq!(err.kind(), ConnectErrorKind::Refused, "{err:?}");
+    assert!(
+        matches!(
+            distributed_error(&err),
+            DistributedError::Fetch { what, .. }
+                if *what == "a cluster macro (grant SELECT ON system.macros to this user)"
+        ),
+        "{err:?}"
+    );
+}
+
+/// Exactly eight hash arguments are read; a ninth is refused with the count.
+#[tokio::test]
+async fn eight_hash_arguments_are_read_and_nine_are_refused() {
+    let eight = ["id"; 8].join(", ");
+    let mock = Mock::new();
+    let builder = distributed_builder(&mock, 1);
+    answer_placement(&mock, &format!("xxHash64({eight})"), &[1]);
+    let sink = connect(builder).await.expect("eight arguments");
+    sink.router::<Owned<TestRow>>().expect("id is a field");
+
+    let msg = refusal_after(
+        dist_over_orders(&format!("xxHash64({eight}, name)")),
+        |mock| {
+            mock.add(handlers::provide(cluster(&[1])));
+        },
+    )
+    .await;
+    assert_eq!(
+        msg,
+        format!(
+            "{REFUSED}`orders_dist` is sharded by a call with 9 arguments; the router reads at \
+             most 8"
+        )
+    );
+}
+
+#[tokio::test]
+async fn unknown_cluster_fails_distinguishably() {
+    // An empty system.clusters result is a Mismatch (wrong cluster name)…
+    let msg = refusal_after(dist_over_orders("xxHash64(id)"), |mock| {
+        mock.add(handlers::provide(Vec::<ClusterRow>::new()));
+    })
+    .await;
+    assert!(
+        msg.contains("cluster `prod` of `orders_dist` not found"),
+        "{msg}"
+    );
+
+    // …while a failing query is a Fetch: connectivity, not configuration.
+    let failing = Mock::new();
+    let builder = distributed_builder(&failing, 1);
+    failing.add(handlers::provide(vec![dist_over_orders("xxHash64(id)")]));
+    failing.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
+    let err = connect(builder).await.unwrap_err();
+    assert_eq!(err.kind(), ConnectErrorKind::Unavailable, "{err}");
+    assert!(
+        matches!(distributed_error(&err), DistributedError::Fetch { what, .. } if *what == "cluster topology"),
+        "transport failure is a Fetch: {err}"
     );
 }
 
 #[tokio::test]
 async fn non_distributed_engine_fails_with_the_engine_name() {
-    let mock = Mock::new();
-    let builder = checked_builder(&mock, &[1], CHECK_ON_ID);
-    mock.add(handlers::provide::<ClusterRow>(vec![cluster_row(
-        1, 1, "ch-0",
-    )]));
-    mock.add(handlers::provide::<EngineRow>(vec![engine_row(
-        "ReplacingMergeTree",
-        "ReplacingMergeTree(v) ORDER BY id",
-    )]));
-    let err = connect(builder).await.unwrap_err();
+    let msg = refusal_after(
+        engine_row("ReplacingMergeTree", "ReplacingMergeTree(v) ORDER BY id"),
+        |_| {},
+    )
+    .await;
     assert!(
-        err.to_string().contains("ReplacingMergeTree"),
-        "names the actual engine: {err}"
+        msg.contains("ReplacingMergeTree"),
+        "names the actual engine: {msg}"
     );
 }
 
@@ -1113,18 +1579,7 @@ async fn non_distributed_engine_fails_with_the_engine_name() {
 /// `SHOW COLUMNS` on it and returns its `engine_full` empty.
 #[tokio::test]
 async fn empty_engine_full_names_the_show_columns_grant() {
-    let mock = Mock::new();
-    let builder = checked_builder(&mock, &[1], CHECK_ON_ID);
-    mock.add(handlers::provide::<ClusterRow>(vec![cluster_row(
-        1, 1, "ch-0",
-    )]));
-    mock.add(handlers::provide::<EngineRow>(vec![engine_row(
-        "Distributed",
-        "",
-    )]));
-    let err = connect(builder).await.unwrap_err();
-    assert_eq!(err.kind(), ConnectErrorKind::Refused, "{err}");
-    let msg = err.to_string();
+    let msg = refusal_after(engine_row("Distributed", ""), |_| {}).await;
     assert!(
         msg.contains("SHOW COLUMNS") && msg.contains("`orders_dist`"),
         "names the missing grant and the table: {msg}"
@@ -1135,200 +1590,141 @@ async fn empty_engine_full_names_the_show_columns_grant() {
 /// reported by its engine even when `engine_full` is hidden.
 #[tokio::test]
 async fn hidden_engine_full_on_another_engine_names_the_engine() {
-    let mock = Mock::new();
-    let builder = checked_builder(&mock, &[1], CHECK_ON_ID);
-    mock.add(handlers::provide::<ClusterRow>(vec![cluster_row(
-        1, 1, "ch-0",
-    )]));
-    mock.add(handlers::provide::<EngineRow>(vec![engine_row(
-        "MergeTree",
-        "",
-    )]));
-    let err = connect(builder).await.unwrap_err();
-    let msg = err.to_string();
+    let msg = refusal_after(engine_row("MergeTree", ""), |_| {}).await;
     assert!(
         msg.contains("MergeTree") && !msg.contains("SHOW COLUMNS"),
         "names the actual engine: {msg}"
     );
 }
 
-/// The refusal of a one-shard check on `prod` against a table whose engine
-/// and definition are `engine` and `engine_full`.
-async fn check_refusal(engine: &str, engine_full: &str) -> String {
-    let mock = Mock::new();
-    let builder = checked_builder(&mock, &[1], CHECK_ON_ID);
-    mock.add(handlers::provide::<ClusterRow>(vec![cluster_row(
-        1, 1, "ch-0",
-    )]));
-    mock.add(handlers::provide::<EngineRow>(vec![engine_row(
-        engine,
-        engine_full,
-    )]));
-    let err = connect(builder).await.unwrap_err();
-    assert_eq!(err.kind(), ConnectErrorKind::Refused, "{err}");
-    err.to_string()
-}
-
-/// Pins that each refusal of the distributed check quotes the table's
-/// engine, its definition and what is parsed from it cut to
-/// `REPLY_TEXT_MAX_CHARS` characters, since the server sent them.
+/// Pins that each refusal quotes the table's engine, its definition and
+/// what is parsed from it cut to `REPLY_TEXT_MAX_CHARS` characters, and a
+/// name or type cut to 256, since the server sent them.
 #[tokio::test]
-async fn distributed_check_refusals_cut_long_server_text() {
+async fn refusals_cut_long_server_text() {
     use spate_core::error::{REPLY_TEXT_MAX_CHARS, cut_to};
     let cut = |v: &str| cut_to(v, REPLY_TEXT_MAX_CHARS);
     let long = |c: &str| c.repeat(600);
 
     let engine = long("E");
-    let msg = check_refusal(&engine, "x").await;
+    let msg = refusal_after(engine_row(&engine, "x"), |_| {}).await;
     assert!(
         msg.contains(&format!("its engine is {}, not Distributed", cut(&engine))),
         "{msg}"
     );
 
     let unparsed = format!("Distributed({}", long("u"));
-    let msg = check_refusal("Distributed", &unparsed).await;
+    let msg = refusal_after(engine_row("Distributed", &unparsed), |_| {}).await;
     assert!(
         msg.ends_with(&format!("raw engine_full: {}", cut(&unparsed))),
         "{msg}"
     );
 
     let unsharded = format!(
-        "Distributed('prod', 'db', 'orders') SETTINGS note = '{}'",
+        "Distributed('prod', '', 'orders') SETTINGS note = '{}'",
         long("s")
     );
-    let msg = check_refusal("Distributed", &unsharded).await;
+    let msg = refusal_after(engine_row("Distributed", &unsharded), |_| {}).await;
     assert!(
         msg.ends_with(&format!("Raw engine_full: {}", cut(&unsharded))),
         "{msg}"
     );
 
-    let cluster = long("c");
-    let msg = check_refusal(
-        "Distributed",
-        &format!("Distributed('{cluster}', 'db', 'orders', xxHash64(id))"),
+    let expr = format!("concat(id,'{}')", long("z"));
+    let msg = refusal_after(dist_over_orders(&expr), |mock| {
+        mock.add(handlers::provide(cluster(&[1])));
+    })
+    .await;
+    assert!(
+        msg.contains(&format!("is sharded by `{}`, which", cut(&expr))),
+        "{msg}"
+    );
+
+    let local = long("l");
+    let msg = refusal_after(
+        engine_row(
+            "Distributed",
+            &format!("Distributed('prod', '', '{local}', xxHash64(id))"),
+        ),
+        |_| {},
     )
     .await;
     assert!(
-        msg.contains(&format!("defined over cluster `{}`", cut(&cluster))),
+        msg.contains(&format!("reads `{}` on each shard", cut_to(&local, 256))),
         "{msg}"
     );
 
-    let expr = format!("concat(id,'{}')", long("z"));
-    let full = format!("Distributed('prod', 'db', 'orders', {expr})");
-    let msg = check_refusal("Distributed", &full).await;
-    assert!(
-        msg.contains(&format!("DDL (normalized):      {}\n", cut(&expr))),
-        "{msg}"
-    );
-    assert!(
-        msg.ends_with(&format!("raw engine_full:       {}", cut(&full))),
-        "{msg}"
-    );
-}
-
-/// Pins that the check compares the whole sharding expression and cluster:
-/// each past `REPLY_TEXT_MAX_CHARS` characters, matching the config, passes.
-#[tokio::test]
-async fn distributed_check_compares_long_values_whole() {
-    let long = "z".repeat(600);
-    let expr = format!("concat(id,'{long}')");
-    let cluster = "c".repeat(600);
-    for (check, full) in [
-        (
-            format!(
-                "distributed_check: {{ cluster: prod, table: orders_dist, sharding_expr: \"{expr}\" }}"
-            ),
-            format!("Distributed('prod', 'db', 'orders', {expr})"),
-        ),
-        (
-            format!(
-                "distributed_check: {{ cluster: {cluster}, table: orders_dist, sharding_key: id }}"
-            ),
-            format!("Distributed('{cluster}', 'db', 'orders', xxHash64(id))"),
-        ),
-    ] {
-        let mock = Mock::new();
-        let builder = checked_builder(&mock, &[1], &check);
-        mock.add(handlers::provide::<ClusterRow>(vec![cluster_row(
-            1, 1, "ch-0",
-        )]));
-        mock.add(handlers::provide::<EngineRow>(vec![engine_row(
+    let cluster_name = long("c");
+    let msg = refusal_after(
+        engine_row(
             "Distributed",
-            &full,
-        )]));
-        connect(builder)
-            .await
-            .unwrap_or_else(|e| panic!("{check}: {e}"));
-    }
+            &format!("Distributed('{cluster_name}', '', 'orders', xxHash64(id))"),
+        ),
+        |mock| {
+            mock.add(handlers::provide(Vec::<ClusterRow>::new()));
+        },
+    )
+    .await;
+    assert!(
+        msg.contains(&format!("cluster `{}` of", cut_to(&cluster_name, 256))),
+        "{msg}"
+    );
+
+    let ty = format!("Tuple({})", long("x"));
+    let msg = refusal_after(dist_over_orders("xxHash64(id)"), |mock| {
+        mock.add(handlers::provide(cluster(&[1])));
+        mock.add(handlers::provide(system_columns(&[("id", &ty, "")])));
+    })
+    .await;
+    assert!(
+        msg.contains(&format!("sharding column `id` is {} in", cut_to(&ty, 256))),
+        "{msg}"
+    );
 }
 
-/// A `distributed_check` endpoint URL carrying a credential in its query
-/// builds no sink, so the credential never reaches the check's mismatch or
-/// fetch errors, and the refusal does not echo it. Regression for #754.
+/// A `distributed` endpoint URL carrying a credential in its query builds no
+/// sink, so the credential never reaches the block's errors, and the refusal
+/// does not echo it. Regression for #754.
 #[test]
-fn a_check_endpoint_query_builds_no_sink() {
+fn a_distributed_endpoint_query_builds_no_sink() {
     let cfg: ClickHouseSinkConfig = serde_yaml::from_str(
-        "table: orders\ndistributed_check: { cluster: prod, table: orders_dist, \
-         sharding_key: id, endpoint: \"http://a:8123/?password=hunter2\" }\n",
+        "table: orders\ndistributed: { table: orders_dist, \
+         endpoint: \"http://a:8123/?password=hunter2\" }\n",
     )
     .expect("config yaml");
     let err = ClickHouseSinkBuilder::new(cfg, store(&[&["http://a:8123"]]))
-        .expect_err("a check endpoint with a query is refused");
+        .expect_err("an endpoint with a query is refused");
     for text in [err.to_string(), format!("{err:?}")] {
         assert!(!text.contains("hunter2"), "{text}");
-        assert!(text.contains("distributed_check.endpoint"), "{text}");
+        assert!(text.contains("distributed.endpoint"), "{text}");
         assert!(text.contains("carries a query"), "{text}");
     }
 }
 
-#[tokio::test]
-async fn unknown_cluster_fails_distinguishably() {
-    use spate_clickhouse::DistributedCheckError;
-
-    // An empty system.clusters result is a Mismatch (wrong cluster name)…
-    let mock = Mock::new();
-    let builder = checked_builder(&mock, &[1], CHECK_ON_ID);
-    mock.add(handlers::provide::<ClusterRow>(Vec::new()));
-    let err = connect(builder).await.unwrap_err();
-    assert_eq!(err.kind(), ConnectErrorKind::Refused, "{err}");
-    assert!(
-        matches!(check_error(&err), DistributedCheckError::Mismatch(m) if m.contains("not found")),
-        "empty topology is a Mismatch: {err}"
-    );
-
-    // …while a failing query is a Fetch: connectivity, not configuration.
-    let failing = Mock::new();
-    let builder = checked_builder(&failing, &[1], CHECK_ON_ID);
-    failing.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
-    let err = connect(builder).await.unwrap_err();
-    assert_eq!(err.kind(), ConnectErrorKind::Unavailable, "{err}");
-    assert!(
-        matches!(check_error(&err), DistributedCheckError::Fetch { what, .. } if *what == "cluster topology"),
-        "transport failure is a Fetch: {err}"
-    );
-}
-
 /// Each startup request classes its failure the same way: a 503 with no
 /// exception code is unavailable, an unknown-user exception is refused,
-/// and the check's own error is the startup error's source. The four
-/// requests are the schema read, the settings check and the two
-/// `distributed_check` queries.
+/// and the request's own error is the startup error's source. The requests
+/// are the schema read, the settings check and the `distributed` block's
+/// queries for a cluster with no macro.
 #[tokio::test]
 async fn each_startup_request_classes_its_failure() {
     type Answered = fn(&Mock);
-    let sites: [(&str, Answered); 4] = [
+    let sites: [(&str, Answered); 5] = [
         ("schema read", |_| {}),
         ("settings check", |mock| {
             mock.add(handlers::provide(matching_columns()));
         }),
-        ("cluster topology", |mock| {
-            answer_build(mock, matching_columns());
-        }),
         ("table engine", |mock| {
             answer_build(mock, matching_columns());
-            mock.add(handlers::provide::<ClusterRow>(vec![cluster_row(
-                1, 1, "ch-0",
-            )]));
+        }),
+        ("cluster topology", |mock| {
+            answer_build(mock, matching_columns());
+            mock.add(handlers::provide(vec![dist_over_orders("xxHash64(id)")]));
+        }),
+        ("table columns", |mock| {
+            answer_build(mock, matching_columns());
+            mock.add(handlers::provide(vec![dist_over_orders("xxHash64(id)")]));
+            mock.add(handlers::provide(cluster(&[1])));
         }),
     ];
     for (site, answered) in sites {
@@ -1343,9 +1739,9 @@ async fn each_startup_request_classes_its_failure() {
             } else {
                 mock.add(handlers::exception(192));
             }
-            let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
-                "table: orders\ncompression: none\n{CHECK_ON_ID}\n"
-            ))
+            let cfg: ClickHouseSinkConfig = serde_yaml::from_str(
+                "table: orders\ncompression: none\ndistributed: { table: orders_dist }\n",
+            )
             .expect("config yaml");
             let builder = ClickHouseSinkBuilder::new(cfg, store(&[&[mock.url()]]))
                 .expect("valid sink config");
@@ -1355,8 +1751,8 @@ async fn each_startup_request_classes_its_failure() {
                 "schema read" => matches!(schema(&err), SchemaError::Fetch { .. }),
                 "settings check" => matches!(schema(&err), SchemaError::Settings { .. }),
                 what => matches!(
-                    check_error(&err),
-                    spate_clickhouse::DistributedCheckError::Fetch { what: named, .. } if *named == what
+                    distributed_error(&err),
+                    DistributedError::Fetch { what: named, .. } if *named == what
                 ),
             };
             assert!(failed, "{site}, {failure}: {err:?}");
@@ -1366,6 +1762,214 @@ async fn each_startup_request_classes_its_failure() {
                 "{site}, {failure}"
             );
         }
+    }
+}
+
+// ---- a key the router cannot read ------------------------------------------
+//
+// Routing cannot fail, so the router sends a record whose key it cannot read
+// to shard 0, and the encoder decides the record's fate. These pin what the
+// encoder does under each format for each way a key goes unread.
+
+/// A two-shard sink over a table of `columns`, connected as `F`, placed by
+/// `orders_dist` sharded by `expr` over equal weights.
+async fn placed_sink<F>(format: &str, columns: &[(&str, &str, &str)], expr: &str) -> ClickHouseSink
+where
+    F: spate_clickhouse::ClickHouseRowFamily,
+{
+    let mock = Mock::new();
+    for _ in 0..2 {
+        mock.add(handlers::provide(system_columns(columns)));
+    }
+    for _ in 0..2 {
+        mock.add(handlers::provide::<u8>([1u8]));
+    }
+    mock.add(handlers::provide(vec![dist_over_orders(expr)]));
+    mock.add(handlers::provide(cluster(&[1, 1])));
+    mock.add(handlers::provide(system_columns(columns)));
+    let url = mock.url();
+    let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
+        "table: orders\ncompression: none\nformat: {format}\ndistributed: {{ table: orders_dist }}\n"
+    ))
+    .expect("config yaml");
+    ClickHouseSinkBuilder::new(cfg, store(&[&[url], &[url]]))
+        .expect("valid sink config")
+        .connect::<F>()
+        .await
+        .expect("connect")
+}
+
+/// Encodes `rows` in order and returns the class of the first failure, with
+/// the shard the router picked for each row.
+fn encode_and_route<T>(sink: &ClickHouseSink, rows: Vec<T>) -> (Option<ErrorClass>, Vec<usize>)
+where
+    T: Serialize + spate_clickhouse::ClickHouseRow + Send + 'static,
+{
+    use spate_core::sink::{ChunkEncoder, RecordRouter};
+    let router = sink
+        .router::<Owned<T>>()
+        .expect("the key columns are fields");
+    let mut encoder = sink.encoder::<Owned<T>>();
+    let mut shards = Vec::new();
+    let mut failed = None;
+    for row in rows {
+        let rec = record(row);
+        shards.push(router.route_record(&rec, 2));
+        if failed.is_none() {
+            failed = encoder
+                .encode(&rec, &mut BytesMut::new())
+                .err()
+                .map(|e| e.class());
+        }
+    }
+    (failed, shards)
+}
+
+/// A `with` helper that refuses the key's value: RowBinary reports the
+/// record, Native stops the pipeline.
+#[cfg(feature = "chrono")]
+#[tokio::test]
+async fn a_key_its_helper_refuses_goes_to_shard_0_and_the_encoder_decides() {
+    use chrono::NaiveDate;
+    #[derive(Serialize, ClickHouseRow)]
+    struct Dated {
+        id: u64,
+        #[serde(with = "spate_clickhouse::serde::chrono::date")]
+        d: NaiveDate,
+    }
+    let rows = || {
+        vec![
+            Dated {
+                id: 1,
+                d: NaiveDate::from_ymd_opt(2024, 5, 1).unwrap(),
+            },
+            // `Date` holds no day before 1970.
+            Dated {
+                id: 2,
+                d: NaiveDate::from_ymd_opt(1969, 12, 31).unwrap(),
+            },
+        ]
+    };
+    let columns = [("id", "UInt64", ""), ("d", "Date", "")];
+    for (format, want) in [
+        ("rowbinary", ErrorClass::RecordLevel),
+        ("native", ErrorClass::Fatal),
+    ] {
+        let sink = placed_sink::<Owned<Dated>>(format, &columns, "intHash64(d)").await;
+        let (failed, shards) = encode_and_route(&sink, rows());
+        assert_eq!(failed, Some(want), "{format}");
+        assert_eq!(shards[1], 0, "{format}");
+    }
+}
+
+/// A `String` field longer than its `FixedString(N)` column. RowBinary
+/// refuses a `String` field for that column at the first record, and Native
+/// refuses the long value; both stop the pipeline.
+#[tokio::test]
+async fn a_key_longer_than_its_fixed_string_goes_to_shard_0_and_stops_the_pipeline() {
+    #[derive(Serialize, ClickHouseRow)]
+    struct Coded {
+        id: u64,
+        code: String,
+    }
+    let rows = || {
+        vec![
+            Coded {
+                id: 1,
+                code: "ab".into(),
+            },
+            Coded {
+                id: 2,
+                code: "abcd".into(),
+            },
+        ]
+    };
+    let columns = [("id", "UInt64", ""), ("code", "FixedString(3)", "")];
+    for format in ["rowbinary", "native"] {
+        let sink = placed_sink::<Owned<Coded>>(format, &columns, "xxHash64(code)").await;
+        let (failed, shards) = encode_and_route(&sink, rows());
+        assert_eq!(failed, Some(ErrorClass::Fatal), "{format}");
+        assert_eq!(shards[1], 0, "{format}");
+    }
+}
+
+/// A `Serialize` impl that writes a `UInt32` key as 4 bytes, then as 8.
+/// RowBinary writes the second record as given, Native refuses it, and the
+/// router warns and sends it to shard 0.
+#[tokio::test]
+async fn a_key_of_the_wrong_width_goes_to_shard_0() {
+    enum Width {
+        Narrow(u32),
+        Wide(u64),
+    }
+    impl Serialize for Width {
+        fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            match self {
+                Width::Narrow(v) => s.serialize_u32(*v),
+                Width::Wide(v) => s.serialize_u64(*v),
+            }
+        }
+    }
+    #[derive(Serialize, ClickHouseRow)]
+    struct Keyed {
+        id: u64,
+        k: Width,
+    }
+    let rows = || {
+        vec![
+            Keyed {
+                id: 1,
+                k: Width::Narrow(7),
+            },
+            Keyed {
+                id: 2,
+                k: Width::Wide(7),
+            },
+        ]
+    };
+    let columns = [("id", "UInt64", ""), ("k", "UInt32", "")];
+    for (format, want) in [("rowbinary", None), ("native", Some(ErrorClass::Fatal))] {
+        let sink = placed_sink::<Owned<Keyed>>(format, &columns, "xxHash64(k)").await;
+        let (failed, shards) = encode_and_route(&sink, rows());
+        assert_eq!(failed, want, "{format}");
+        assert_eq!(shards[1], 0, "{format}");
+    }
+}
+
+/// A tuple-struct row. RowBinary refuses it at the first record; Native
+/// encodes it, and the router reads its key by position, so the row goes
+/// where the same values as a named struct go.
+#[tokio::test]
+async fn a_tuple_row_is_read_by_position() {
+    #[derive(Serialize)]
+    struct Pair(u64, String);
+    impl spate_clickhouse::ClickHouseRow for Pair {
+        const COLUMNS: &'static [&'static str] = &["id", "name"];
+    }
+    #[derive(Serialize, ClickHouseRow)]
+    struct Named {
+        id: u64,
+        name: String,
+    }
+    let columns = [("id", "UInt64", ""), ("name", "String", "")];
+    for (format, want) in [("rowbinary", Some(ErrorClass::Fatal)), ("native", None)] {
+        let sink = placed_sink::<Owned<Named>>(format, &columns, "xxHash64(name)").await;
+        let names: Vec<String> = (0..32).map(|i| format!("n-{i}")).collect();
+        let (failed, by_position) =
+            encode_and_route(&sink, names.iter().map(|n| Pair(1, n.clone())).collect());
+        assert_eq!(failed, want, "{format}");
+        let (_, by_name) = encode_and_route(
+            &sink,
+            names
+                .iter()
+                .map(|n| Named {
+                    id: 1,
+                    name: n.clone(),
+                })
+                .collect(),
+        );
+        assert_eq!(by_position, by_name, "{format}");
+        assert!(by_name.contains(&1), "{format}: some row leaves shard 0");
     }
 }
 

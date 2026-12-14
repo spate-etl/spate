@@ -183,7 +183,7 @@ impl SchemaCheck {
 }
 
 /// Fetch one replica's view of the table.
-async fn fetch_columns(
+pub(crate) async fn fetch_columns(
     endpoint: &ClickHouseEndpoint,
     check: &SchemaCheck,
     startup: &StartupBound,

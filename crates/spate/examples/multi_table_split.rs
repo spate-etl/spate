@@ -64,7 +64,7 @@
 
 use serde::{Deserialize, Serialize};
 use spate::avro::AvroFormat;
-use spate::clickhouse::{self, ClickHouseRow, ShardKey};
+use spate::clickhouse::{self, ClickHouseRow};
 use spate::kafka::KafkaSource;
 use spate::prelude::*;
 use std::path::Path;
@@ -110,18 +110,6 @@ struct RefundRow {
     reason: String,
 }
 
-/// Shard both tables by `order_id`, matching a `Distributed` DDL of
-/// `xxHash64(order_id)`. It is the only field the three events share, so it
-/// is the only key that can colocate an order's payment and its refund on one
-/// shard. Named fn items: the extractor is a fn pointer, so it cannot
-/// capture.
-fn payment_key(row: &PaymentRow) -> ShardKey<'_> {
-    ShardKey::U64(row.order_id)
-}
-fn refund_key(row: &RefundRow) -> ShardKey<'_> {
-    ShardKey::U64(row.order_id)
-}
-
 // ANCHOR: assembly
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config_path = std::env::var("SPATE_CONFIG")
@@ -137,9 +125,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .serde_deserializer::<StorefrontEvent>();
 
     // ── Sinks: one ClickHouse table per event kind, from the `sinks:` map ─
-    // Each sink mints its own Native encoder (its table's column types) and an
-    // order-sharded router, as a single-sink pipeline does, with N of them
-    // here. Built before `add_sink` moves each sink into its worker pool.
+    // Each sink mints its own Native encoder (its table's column types), as a
+    // single-sink pipeline does, with N of them here. Built before `add_sink`
+    // moves each sink into its worker pool.
     let payments_sink = pipeline.block_on(
         clickhouse::ClickHouseSinkBuilder::from_component_config(
             pipeline.config().sink_config("payments")?,
@@ -152,8 +140,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?
         .connect::<Owned<RefundRow>>(),
     )?;
-    let payments_router = payments_sink.router::<Owned<PaymentRow>>(payment_key);
-    let refunds_router = refunds_sink.router::<Owned<RefundRow>>(refund_key);
     let payments_enc = payments_sink.encoder::<Owned<PaymentRow>>();
     let refunds_enc = refunds_sink.encoder::<Owned<RefundRow>>();
 
@@ -173,14 +159,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .split(ErrorPolicy::Skip);
 
             // Declare the branches; each `add` returns a Copy, typed handle.
+            // `KeyHashRouter` places a record by its Kafka key, which the
+            // generator sets to the order id, so with the same shard list an
+            // order's payment and its refund land on the same shard index of
+            // the two tables.
             let payments = split.add::<Owned<PaymentRow>, _, _>(
                 payments_enc.clone(),
-                payments_router.clone(),
+                KeyHashRouter,
                 ctx.sink("payments"),
             );
             let refunds = split.add::<Owned<RefundRow>, _, _>(
                 refunds_enc.clone(),
-                refunds_router.clone(),
+                KeyHashRouter,
                 ctx.sink("refunds"),
             );
 

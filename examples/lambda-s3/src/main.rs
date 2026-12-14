@@ -16,7 +16,7 @@ use aws_lambda_events::event::sqs::SqsEvent;
 use lambda_runtime::{Error, LambdaEvent};
 use metrics_cloudwatch_embedded::lambda::handler;
 use serde::{Deserialize, Serialize};
-use spate::clickhouse::{self, ClickHouseRow, DateTime64Millis, ShardKey};
+use spate::clickhouse::{self, ClickHouseRow, DateTime64Millis};
 use spate::json::JsonFormat;
 use spate::prelude::*;
 use spate::s3::S3Source;
@@ -53,7 +53,6 @@ fn assemble() -> Result<(Pipeline, S3Source), BoxError> {
         )?
         .connect::<Owned<PageViewRow>>(),
     )?;
-    let router = sink.router::<Owned<PageViewRow>>(|row| ShardKey::U64(row.user_id));
     let encoder = sink.encoder::<Owned<PageViewRow>>();
     let pipeline = pipeline.sink(sink)?.chains(move |ctx| {
         let chunk = ctx.chunk();
@@ -66,7 +65,7 @@ fn assemble() -> Result<(Pipeline, S3Source), BoxError> {
             })
             .sink(
                 encoder.clone(),
-                router.clone(),
+                KeyHashRouter,
                 chunk,
                 ctx.queues,
                 ctx.budget,

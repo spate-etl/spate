@@ -66,10 +66,12 @@
 use serde::{Deserialize, Serialize};
 use spate::avro::{AvroFormat, AvroFormatConfig, AvroSchemaSection};
 use spate::clickhouse::{
-    self, ClickHouseCompression, ClickHouseRow, ClickHouseSinkConfig, DateTime64Millis, ShardKey,
+    self, ClickHouseCompression, ClickHouseRow, ClickHouseSinkConfig, DateTime64Millis,
 };
 use spate::datagen::{DatagenSource, EVENT_SCHEMA_JSON};
 use spate::prelude::*;
+use spate::record::{Record, stable_key_hash};
+use spate::sink::RecordRouter;
 use std::path::Path;
 use std::time::Instant;
 
@@ -110,10 +112,16 @@ struct OrderLineRow {
     unit_cents: u32,
 }
 
-/// Shard by `order_id`, as a `Distributed` table keyed on `xxHash64(order_id)`
-/// would.
-fn order_key(row: &OrderLineRow) -> ShardKey<'_> {
-    ShardKey::U64(row.order_id)
+/// Places each row by its `order_id`, so an order's lines share a shard, and
+/// a run spreads its rows over all 32.
+#[derive(Clone, Copy)]
+struct ByOrder;
+
+impl RecordRouter<Owned<OrderLineRow>> for ByOrder {
+    fn route_record(&self, rec: &Record<OrderLineRow>, num_shards: usize) -> usize {
+        let hash = stable_key_hash(&rec.payload.order_id.to_le_bytes());
+        (hash % num_shards as u64) as usize
+    }
 }
 
 /// The `compression` value as the YAML spells it.
@@ -148,7 +156,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         clickhouse::ClickHouseSinkBuilder::from_component_config(section)?
             .connect::<Owned<OrderLineRow>>(),
     )?;
-    let router = sink.router::<Owned<OrderLineRow>>(order_key);
     let encoder = sink.encoder::<Owned<OrderLineRow>>();
 
     let started = Instant::now();
@@ -174,7 +181,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 })
                 .sink(
                     encoder.clone(),
-                    router.clone(),
+                    ByOrder,
                     chunk_cfg,
                     ctx.queues,
                     ctx.budget,

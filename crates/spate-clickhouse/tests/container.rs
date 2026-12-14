@@ -345,14 +345,16 @@ fn every_lane_resolves_to_a_clickhouse_server_image() {
 mod aggregating_mv;
 #[path = "container/basics.rs"]
 mod basics;
-#[path = "container/distributed_check.rs"]
-mod distributed_check;
 #[path = "container/distributed_parity.rs"]
 mod distributed_parity;
+#[path = "container/distributed_placement.rs"]
+mod distributed_placement;
 #[path = "container/fixtures.rs"]
 mod fixtures;
 #[path = "container/frame_codec.rs"]
 mod frame_codec;
+#[path = "container/hash_oracle.rs"]
+mod hash_oracle;
 #[path = "container/multi_table.rs"]
 mod multi_table;
 #[cfg(feature = "uuid")]

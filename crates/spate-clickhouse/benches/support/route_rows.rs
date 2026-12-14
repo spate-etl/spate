@@ -125,3 +125,61 @@ pub(crate) fn u32_rows(n: usize) -> Vec<U32Row> {
         })
         .collect()
 }
+
+/// A `UInt64` key the row wraps in a type of its own, as an id newtype is.
+#[derive(Clone, Copy, Serialize)]
+pub(crate) struct OrderKey(pub(crate) u64);
+
+/// A `UInt64` key behind a newtype.
+#[derive(Serialize, ClickHouseRow)]
+pub(crate) struct NewtypeRow {
+    pub(crate) id: u64,
+    pub(crate) ts: u32,
+    pub(crate) key: OrderKey,
+    pub(crate) tag: &'static str,
+}
+
+/// A `UUID` key as the crate's `serde::uuid` helper writes one: its high and
+/// low halves.
+#[derive(Serialize, ClickHouseRow)]
+pub(crate) struct UuidRow {
+    pub(crate) id: u64,
+    pub(crate) ts: u32,
+    pub(crate) key: (u64, u64),
+    pub(crate) tag: &'static str,
+}
+
+/// One row per key of [`keys::u64s`], each wrapped in [`OrderKey`].
+pub(crate) fn newtype_rows(n: usize) -> Vec<NewtypeRow> {
+    keys::u64s(n)
+        .into_iter()
+        .enumerate()
+        .map(|(i, key)| {
+            let (id, ts) = columns(i);
+            NewtypeRow {
+                id,
+                ts,
+                key: OrderKey(key),
+                tag: TAG,
+            }
+        })
+        .collect()
+}
+
+/// One row per key of [`keys::u64s`], the key as the high half and its
+/// complement as the low half.
+pub(crate) fn uuid_rows(n: usize) -> Vec<UuidRow> {
+    keys::u64s(n)
+        .into_iter()
+        .enumerate()
+        .map(|(i, key)| {
+            let (id, ts) = columns(i);
+            UuidRow {
+                id,
+                ts,
+                key: (key, !key),
+                tag: TAG,
+            }
+        })
+        .collect()
+}

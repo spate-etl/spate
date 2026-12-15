@@ -65,7 +65,8 @@
 //! (the `remote_servers` order). `connect` checks the shard count, asks each
 //! replica which shard it is, and refuses a store whose order a replica
 //! contradicts. Where no replica can tell, it compares hostnames and only
-//! warns.
+//! warns. It then logs one info line with the placement it read and the
+//! store shards a replica confirmed.
 //! [`ClickHouseDistributedRouter`] states the algorithm.
 //!
 //! # Column order is the wire contract

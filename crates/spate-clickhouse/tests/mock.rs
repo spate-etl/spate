@@ -1362,30 +1362,37 @@ async fn an_empty_or_matching_database_argument_connects_when_the_sink_names_one
     }
 }
 
-/// Exactly eight macros expand; a ninth is refused before any query.
-#[tokio::test]
-async fn eight_macros_expand_and_nine_are_refused() {
-    let names = ["a", "b", "c", "d", "e", "f", "g", "h"];
-    let eight: String = names.iter().map(|n| format!("{{{n}}}")).collect();
-    let mock = Mock::new();
-    let builder = distributed_builder(&mock, 1);
+/// The eight macros `{a}` to `{h}`, the most a cluster argument may hold.
+const EIGHT_MACROS: &str = "{a}{b}{c}{d}{e}{f}{g}{h}";
+
+/// Queues a one-shard `orders_dist` whose cluster is [`EIGHT_MACROS`], each
+/// macro's value its own name, and the rest of what `connect` reads.
+fn answer_eight_macros(mock: &Mock) {
     mock.add(handlers::provide(vec![engine_row(
         "Distributed",
-        &format!("Distributed('{eight}', '', 'orders', xxHash64(id))"),
+        &format!("Distributed('{EIGHT_MACROS}', '', 'orders', xxHash64(id))"),
     )]));
-    for n in names {
+    for n in ["a", "b", "c", "d", "e", "f", "g", "h"] {
         mock.add(handlers::provide([n.to_string()]));
     }
     // The expanded name is the values in order.
     mock.add(handlers::provide(vec![cluster_row(1, 1, "a", false)]));
     mock.add(handlers::provide(matching_columns()));
     mock.add(handlers::provide(vec![cluster_row(1, 1, "a", true)]));
+}
+
+/// Exactly eight macros expand; a ninth is refused before any query.
+#[tokio::test]
+async fn eight_macros_expand_and_nine_are_refused() {
+    let mock = Mock::new();
+    let builder = distributed_builder(&mock, 1);
+    answer_eight_macros(&mock);
     connect(builder).await.expect("eight macros expand");
 
     let msg = refusal_after(
         engine_row(
             "Distributed",
-            &format!("Distributed('{eight}{{i}}', '', 'orders', xxHash64(id))"),
+            &format!("Distributed('{EIGHT_MACROS}{{i}}', '', 'orders', xxHash64(id))"),
         ),
         |_| {},
     )
@@ -1826,7 +1833,7 @@ fn seen_from(hosts: &[(u32, &str)], local: Option<usize>) -> Vec<ClusterReplicaR
 }
 
 /// Connects `builder` on a runtime of its own and returns the result with
-/// the WARN lines it logged. `mock` is made on that runtime too.
+/// the INFO and WARN lines it logged. `mock` is made on that runtime too.
 fn connect_logged(
     make: impl FnOnce() -> (Mock, ClickHouseSinkBuilder),
 ) -> (Result<ClickHouseSink, ConnectError>, Vec<String>) {
@@ -1837,7 +1844,7 @@ fn connect_logged(
     let _in = io.enter();
     let (_mock, builder) = make();
     let mut result = None;
-    let lines = spate_test::capture_logs(tracing::Level::WARN, || {
+    let lines = spate_test::capture_logs(tracing::Level::INFO, || {
         result = Some(io.block_on(connect(builder)));
     });
     (result.expect("ran"), lines)
@@ -1979,6 +1986,105 @@ fn a_host_the_cluster_does_not_list_does_not_warn() {
         .filter(|l| l.contains(HOSTNAME_WARNING))
         .collect();
     assert_eq!(warned, Vec::<&String>::new());
+}
+
+/// The placement line up to its fields.
+const PLACEMENT_LINE: &str = " INFO spate_clickhouse::distributed: sink.clickhouse.distributed: \
+                              read the Distributed table's placement and checked the store's \
+                              shard order";
+
+/// The placement lines among `lines`.
+fn placement_lines(lines: &[String]) -> Vec<&String> {
+    lines
+        .iter()
+        .filter(|l| l.starts_with(PLACEMENT_LINE))
+        .collect()
+}
+
+/// A store in cluster order logs the placement `connect` read once, with
+/// each shard confirmed.
+#[test]
+fn a_connected_store_logs_its_placement_once() {
+    let (result, lines) = connect_logged(|| {
+        let mock = Mock::new();
+        let builder = distributed_builder(&mock, 2);
+        answer_endpoint(&mock, cluster(&[1, 1]));
+        answer_views(&mock, &[1, 1]);
+        (mock, builder)
+    });
+    result.expect("a store in cluster order");
+    assert_eq!(
+        placement_lines(&lines),
+        [&format!(
+            "{PLACEMENT_LINE} table=`orders_dist` expression=xxHash64(id) \
+             key_columns=id UInt64 cluster=prod weights=1, 1 \
+             confirmed_config_shards=0, 1 unconfirmed_config_shards=none"
+        )]
+    );
+}
+
+/// A store whose URL hosts the cluster does not list, as behind a proxy,
+/// logs no warning, and its placement line names each shard unconfirmed.
+#[test]
+fn a_host_the_cluster_does_not_list_is_logged_unconfirmed() {
+    let rows = [(1, "ch-a"), (2, "ch-b")];
+    let (result, lines) = connect_logged(|| {
+        let mock = Mock::new();
+        let builder = distributed_builder(&mock, 2);
+        answer_endpoint(&mock, seen_from(&rows, None));
+        mock.add(handlers::provide(seen_from(&rows, None)));
+        mock.add(handlers::provide(seen_from(&rows, None)));
+        (mock, builder)
+    });
+    result.expect("nothing refuses");
+    assert_eq!(
+        placement_lines(&lines),
+        [&format!(
+            "{PLACEMENT_LINE} table=`orders_dist` expression=xxHash64(id) \
+             key_columns=id UInt64 cluster=prod weights=1, 1 \
+             confirmed_config_shards=none unconfirmed_config_shards=0, 1"
+        )]
+    );
+}
+
+/// A refused store logs no placement line.
+#[test]
+fn a_refused_store_logs_no_placement() {
+    let (result, lines) = connect_logged(|| {
+        let mock = Mock::new();
+        let builder = distributed_builder(&mock, 2);
+        answer_endpoint(&mock, cluster(&[1, 1]));
+        // Store shard 0 is the cluster's shard_num 2.
+        mock.add(handlers::provide(system_clusters(&[1, 1], Some(1))));
+        mock.add(handlers::provide(system_clusters(&[1, 1], Some(0))));
+        (mock, builder)
+    });
+    assert_eq!(
+        result.unwrap_err().kind(),
+        ConnectErrorKind::Refused,
+        "{lines:#?}"
+    );
+    assert_eq!(placement_lines(&lines), Vec::<&String>::new());
+}
+
+/// The placement line names the cluster with its macros expanded.
+#[test]
+fn the_placement_line_names_the_expanded_cluster() {
+    let (result, lines) = connect_logged(|| {
+        let mock = Mock::new();
+        let builder = distributed_builder(&mock, 1);
+        answer_eight_macros(&mock);
+        (mock, builder)
+    });
+    result.expect("eight macros expand");
+    assert_eq!(
+        placement_lines(&lines),
+        [&format!(
+            "{PLACEMENT_LINE} table=`orders_dist` expression=xxHash64(id) \
+             key_columns=id UInt64 cluster=abcdefgh weights=1 \
+             confirmed_config_shards=0 unconfirmed_config_shards=none"
+        )]
+    );
 }
 
 /// The hostname warning quotes at most four shard numbers and counts the

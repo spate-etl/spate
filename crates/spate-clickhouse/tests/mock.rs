@@ -1342,6 +1342,32 @@ async fn a_distributed_table_over_another_database_is_refused() {
     );
 }
 
+/// An empty database argument is each shard's default database, which the
+/// endpoint cannot see, so it connects whatever database the sink names.
+#[tokio::test]
+async fn an_empty_or_matching_database_argument_connects_when_the_sink_names_one() {
+    for db_arg in ["''", "'analytics'"] {
+        let mock = Mock::new();
+        mock.add(handlers::provide(matching_columns()));
+        mock.add(handlers::provide::<u8>([1u8]));
+        let cfg: ClickHouseSinkConfig = serde_yaml::from_str(
+            "table: orders\ndatabase: analytics\ncompression: none\n\
+             distributed: { table: orders_dist }\n",
+        )
+        .unwrap();
+        let builder = ClickHouseSinkBuilder::new(cfg, store(&[&[mock.url()]])).unwrap();
+        mock.add(handlers::provide(vec![engine_row(
+            "Distributed",
+            &format!("Distributed('prod', {db_arg}, 'orders', xxHash64(id))"),
+        )]));
+        mock.add(handlers::provide(cluster(&[1])));
+        mock.add(handlers::provide(matching_columns()));
+        connect(builder)
+            .await
+            .unwrap_or_else(|err| panic!("database argument {db_arg}: {err}"));
+    }
+}
+
 /// Exactly eight macros expand; a ninth is refused before any query.
 #[tokio::test]
 async fn eight_macros_expand_and_nine_are_refused() {

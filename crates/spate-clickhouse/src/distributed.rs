@@ -16,7 +16,9 @@
 use crate::http::{Classed, StartupBound, StartupFailure};
 use crate::placement::{self, ExprError, Form, KeyArg, MAX_ARGS, Placement, SUPPORTED_FORMS};
 use crate::schema::typeparse::{self, ChType};
-use crate::schema::{RowSchema, SHOWN_TYPE, SchemaCheck, SchemaError, Wire};
+use crate::schema::{
+    RowSchema, SHOWN_TYPE, SchemaCheck, SchemaError, Wire, display_target, split_target,
+};
 use crate::writer::ClickHouseEndpoint;
 use serde::Deserialize;
 use spate_core::error::{REPLY_TEXT_MAX_CHARS, cut_to};
@@ -98,24 +100,13 @@ pub(crate) struct Distributed {
     pub(crate) replica_hosts: Vec<Vec<String>>,
 }
 
-/// `(database, bare table)` of a name that may be `db.table`-qualified.
-fn split_target<'a>(table: &'a str, database: Option<&'a str>) -> (Option<&'a str>, &'a str) {
-    match table.split_once('.') {
-        Some((db, tbl)) => (Some(db), tbl),
-        None => (database, table),
-    }
-}
-
 impl Distributed {
     fn target(&self) -> (Option<&str>, &str) {
         split_target(&self.table, self.database.as_deref())
     }
 
     fn display_table(&self) -> String {
-        match self.target() {
-            (Some(db), tbl) => format!("`{db}`.`{tbl}`"),
-            (None, tbl) => format!("`{tbl}`"),
-        }
+        display_target(self.target())
     }
 
     fn mismatch(&self, detail: String) -> Classed<DistributedError> {
@@ -431,11 +422,10 @@ impl Distributed {
         names: &[String],
         local: &RowSchema,
     ) -> Result<Vec<KeyArg>, Classed<DistributedError>> {
-        let (db, table) = self.target();
         let check = SchemaCheck {
             wire: local.wire,
-            database: db.map(str::to_string),
-            table: table.to_string(),
+            database: self.database.clone(),
+            table: self.table.clone(),
             columns: &[],
         };
         let columns = crate::schema::fetch_columns(&self.endpoint, &check, &self.startup)

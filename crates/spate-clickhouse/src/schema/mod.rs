@@ -164,21 +164,34 @@ pub struct ColumnRow {
     pub default_kind: String,
 }
 
+/// `(database, bare table)` of a name that may be `db.table`-qualified. A
+/// `db.table` qualification wins over the config's `database` field,
+/// mirroring how the INSERT resolves.
+pub(crate) fn split_target<'a>(
+    table: &'a str,
+    database: Option<&'a str>,
+) -> (Option<&'a str>, &'a str) {
+    match table.split_once('.') {
+        Some((db, tbl)) => (Some(db), tbl),
+        None => (database, table),
+    }
+}
+
+/// The table as an error message names it, backtick-quoted.
+pub(crate) fn display_target((db, tbl): (Option<&str>, &str)) -> String {
+    match db {
+        Some(db) => format!("`{db}`.`{tbl}`"),
+        None => format!("`{tbl}`"),
+    }
+}
+
 impl SchemaCheck {
-    /// `(database, bare table)`. A `db.table` qualification wins over the
-    /// config's `database` field, mirroring how the INSERT resolves.
     fn target(&self) -> (Option<&str>, &str) {
-        match self.table.split_once('.') {
-            Some((db, tbl)) => (Some(db), tbl),
-            None => (self.database.as_deref(), &self.table),
-        }
+        split_target(&self.table, self.database.as_deref())
     }
 
     fn display_table(&self) -> String {
-        match self.target() {
-            (Some(db), tbl) => format!("`{db}`.`{tbl}`"),
-            (None, tbl) => format!("`{tbl}`"),
-        }
+        display_target(self.target())
     }
 }
 

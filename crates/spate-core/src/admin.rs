@@ -4,7 +4,8 @@
 //! semantics:
 //!
 //! - **`/readyz`** — 200 once the source has received its assignment, the
-//!   sinks are connected, and every condition a crate registered through
+//!   sinks are connected, each sink check has passed, and every condition a
+//!   crate registered through
 //!   [`Pipeline::readiness_input`](crate::pipeline::Pipeline::readiness_input)
 //!   is met. A 503 names each condition still waited on, one per line.
 //! - **`/healthz`** — 200 while every pipeline thread's poll-loop heartbeat

@@ -781,6 +781,14 @@ fn a_refused_sink_abandons_each_batch_without_a_write() {
         1.0,
         "every breaker stays closed"
     );
+    assert_eq!(
+        sample_value(
+            &rendered,
+            "spate_sink_abandoned_batches_total",
+            &[("shard", "0")]
+        ),
+        2.0
+    );
 }
 
 /// A batch already retrying when its sink is refused makes no further

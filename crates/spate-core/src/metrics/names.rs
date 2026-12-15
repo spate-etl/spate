@@ -274,8 +274,8 @@ metric_names! {
         /// [`SINK_WRITE_DURATION_SECONDS`], and for the queueing component
         /// [`SINK_PERMIT_WAIT_DURATION_SECONDS`]. Only settled batches are observed.
         /// An abandoned batch (at the drain deadline or, with no drain in sight, on a
-        /// fatal class, exhausted attempts or a panicking write task) is counted by
-        /// [`SINK_ABANDONED_BATCHES_TOTAL`].
+        /// fatal class, exhausted attempts, a panicking write task or a sink check
+        /// that stopped the sink) is counted by [`SINK_ABANDONED_BATCHES_TOTAL`].
         SINK_FLUSH_DURATION_SECONDS = "spate_sink_flush_duration_seconds",
         /// One write attempt, by [`L_SHARD`] and [`L_OUTCOME`] (`ok`, `error`). This
         /// is the sink system's round-trip, with the framework's own scheduling

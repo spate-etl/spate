@@ -78,11 +78,12 @@ same grant shows the table's `system.columns` rows.
 
 | Feature (config) | Extra grant | What the sink reads it for |
 |---|---|---|
-| `distributed:` block present | `SELECT ON system.clusters` on the endpoint and on every replica, plus `SHOW COLUMNS` on the table `distributed.table` names | Read the Distributed table's definition and key columns, and its cluster's shards and weights, which the router places rows by. Each replica's own list of the cluster says which shard the replica is, so a store out of the cluster's order is refused. |
+| `distributed:` block present | `SELECT ON system.clusters` on the endpoint and on every replica, plus `SHOW COLUMNS` on the table `distributed.table` names | Read the Distributed table's definition and key columns, and its cluster's shards and weights, which the router places rows by. Each replica's own list of the cluster says which shard the replica is, so a store whose order a replica contradicts is refused. |
 | `distributed:` block over a cluster named by a macro, such as `'{cluster}'`, on ClickHouse 26.11 | `SELECT ON system.macros` | Expand the macro with `getMacro`. Earlier releases need no grant for it. |
 
 ```sql
--- Only with a `distributed` block (see Distributed parity).
+-- Only with a `distributed` block (see Distributed parity), on the endpoint
+-- and on every replica of the store.
 GRANT SELECT ON system.clusters TO spate_writer;
 -- SHOW COLUMNS lets the account read the Distributed table's definition from
 -- system.tables and its columns from system.columns.

@@ -389,7 +389,7 @@ impl ClickHouseShardSection {
 /// its cluster and that cluster's shard weights from the server, after the
 /// schema and settings checks, and refuses a placement the router cannot
 /// reproduce. It then asks each replica of the store which shard of the
-/// cluster it is, and refuses a store listed out of the cluster's order.
+/// cluster it is, and refuses a store whose order a replica contradicts.
 /// [`ClickHouseSink::router`] then places each record as the table would.
 ///
 /// Construct with [`ClickHouseDistributedSection::new`] and set the optional

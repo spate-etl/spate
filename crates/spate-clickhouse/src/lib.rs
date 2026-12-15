@@ -64,7 +64,8 @@
 //! `shards[i]` in the sink's store must be the cluster's `shard_num = i + 1`
 //! (the `remote_servers` order). `connect` checks the shard count, asks each
 //! replica which shard it is, and refuses a store whose order a replica
-//! contradicts. Where no replica can tell, it warns.
+//! contradicts. Where no replica can tell, it compares hostnames and only
+//! warns.
 //! [`ClickHouseDistributedRouter`] states the algorithm.
 //!
 //! # Column order is the wire contract

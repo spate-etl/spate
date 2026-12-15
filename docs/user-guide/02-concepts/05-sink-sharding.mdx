@@ -31,8 +31,8 @@ re-homes data.
 A connector that mirrors an external cluster's placement can check parts of
 this contract at startup. The
 [ClickHouse `distributed` block](../04-connectors/sinks/clickhouse/distributed-parity.mdx)
-refuses a store whose order a replica contradicts, and warns where no replica
-can tell. Where nothing can check it, the ordering is the deployment's to get
+refuses a store whose order a replica contradicts. Where no replica can tell,
+it compares hostnames and only warns. Where nothing can check it, the ordering is the deployment's to get
 right.
 
 ## Routing happens once, at the terminal stage

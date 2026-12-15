@@ -65,6 +65,24 @@ under a different `shard_num`. That warning never fails startup, and its
 silence proves nothing. List the shards in cluster order, and keep the two
 configs under one review.
 
+Once `connect` succeeds, the sink logs one **info** line with what it read:
+the `Distributed` table, its sharding expression, each key column with its
+type, the cluster and the weights in `shard_num` order. The line also lists
+the store shards a replica confirmed, in `confirmed_config_shards`, and the
+rest, in `unconfirmed_config_shards`. For the worked example below, the line
+reads:
+
+```text
+INFO spate_clickhouse::distributed: sink.clickhouse.distributed: read the Distributed table's placement and checked the store's shard order table=`analytics`.`order_lines_dist` expression=xxHash64(order_id) key_columns=order_id UInt64 cluster=storefront weights=1, 1 confirmed_config_shards=0, 1 unconfirmed_config_shards=none
+```
+
+A replica's answer comes from its own `remote_servers` entry, so a proxy or an
+ingress in front of its HTTP port does not stop it confirming its shard. The
+proxy does hide the replica's hostname, because the cluster does not list the
+proxy's hostnames. For a shard no replica confirms in that setup, the hostname
+comparison does not warn, and the shard shows only in
+`unconfirmed_config_shards`.
+
 ## A worked example: shard by `order_id`
 
 ### 1. The cluster (`remote_servers`)
@@ -325,7 +343,8 @@ a higher `<weight>`, so it takes a larger share of new keys.
 The sink reads the cluster once, at `connect`. ClickHouse reloads
 `remote_servers` without a restart, but the sink does not, so restart the
 pipeline after a shard or weight change. Until it restarts, new rows follow
-the old weights.
+the old weights. Each run's info line at `connect` records the weights it
+used, so a change shows when the lines of two runs are compared.
 
 :::danger
 Changing weights, changing the sharding key, or adding/removing a shard

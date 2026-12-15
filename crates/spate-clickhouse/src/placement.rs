@@ -442,6 +442,10 @@ fn read_leb128(bytes: &[u8]) -> Option<(u64, usize)> {
 pub(crate) struct Placement {
     /// The `Distributed` table, as messages name it.
     pub(crate) table: String,
+    /// The table's cluster, with its macros expanded.
+    pub(crate) cluster: String,
+    /// The sharding expression as the table's `engine_full` gives it.
+    pub(crate) expression: String,
     pub(crate) form: Form,
     /// The key columns in argument order. Empty for `rand()`.
     pub(crate) args: Vec<KeyArg>,
@@ -726,6 +730,8 @@ mod tests {
     fn placement(form: Form, keys: &[KeyType]) -> Placement {
         Placement {
             table: "`d`".into(),
+            cluster: "c".into(),
+            expression: String::new(),
             form,
             args: keys.iter().map(|&k| arg(k)).collect(),
             weights: vec![1],

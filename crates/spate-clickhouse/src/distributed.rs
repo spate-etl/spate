@@ -21,6 +21,8 @@
 //! leaves its shard unconfirmed. A replica can also name several shards, or
 //! list the cluster differently from the endpoint, which warns. A shard no
 //! replica confirms falls back to a hostname comparison that only warns.
+//! Once the store's order is checked, one info line names what was read and
+//! which store shards a replica confirmed.
 
 use crate::http::{Classed, StartupBound, StartupFailure};
 use crate::placement::{self, ExprError, Form, KeyArg, MAX_ARGS, Placement, SUPPORTED_FORMS};
@@ -176,13 +178,17 @@ impl Distributed {
         } else {
             self.key_args(expr.form, &expr.args, local).await?
         };
-        self.check_order(&cluster, &rows, replicas).await?;
-        Ok(Placement {
+        let order = self.check_order(&cluster, &rows, replicas).await?;
+        let placement = Placement {
             table: self.display_table(),
+            expression: text.clone(),
+            cluster,
             form: expr.form,
             args,
             weights,
-        })
+        };
+        log_placement(&self.at, &placement, &order.confirmed);
+        Ok(placement)
     }
 
     /// The `Distributed` engine's arguments, at least four, with the local
@@ -403,13 +409,14 @@ impl Distributed {
     }
 
     /// Refuses a store that a replica places at another `shard_num` than its
-    /// position, and warns for each shard no replica could place.
+    /// position, warns for each shard no replica could place, and returns
+    /// where the replicas placed the store.
     async fn check_order(
         &self,
         cluster: &str,
         rows: &[ClusterReplicaRow],
         replicas: &[Vec<ClickHouseEndpoint>],
-    ) -> Result<(), Classed<DistributedError>> {
+    ) -> Result<ShardOrder, Classed<DistributedError>> {
         let views = replica_views(replicas, cluster, &self.at, &self.startup).await?;
         let shown_cluster = cut_to(cluster, SHOWN_TYPE);
         let order = shard_order(rows, &views).map_err(|wrong| {
@@ -464,7 +471,7 @@ impl Distributed {
                 }
             }
         }
-        Ok(())
+        Ok(order)
     }
 
     /// Each argument's column, typed from the `Distributed` table and checked
@@ -711,6 +718,46 @@ pub(crate) fn shown_shard_nums(nums: &[u32]) -> String {
     }
 }
 
+/// Log the placement `connect` read and which store shards a replica
+/// confirmed, `confirmed` being [`ShardOrder::confirmed`].
+pub(crate) fn log_placement(at: &str, placement: &Placement, confirmed: &[bool]) {
+    // At most `MAX_ARGS` columns.
+    let key_columns = crate::schema::column_list(
+        placement
+            .args
+            .iter()
+            .map(|a| (a.column.as_str(), a.raw_type.as_str(), "")),
+    );
+    let shards = |want: bool| -> Vec<String> {
+        (0..confirmed.len())
+            .filter(|&i| confirmed[i] == want)
+            .map(|i| i.to_string())
+            .collect()
+    };
+    let weights: Vec<String> = placement.weights.iter().map(u32::to_string).collect();
+    // The weights and both shard lists are as long as the store's `shards`,
+    // which `connect` has checked against the cluster, so none is capped.
+    tracing::info!(
+        table = %placement.table,
+        expression = %cut_to(&placement.expression, REPLY_TEXT_MAX_CHARS),
+        key_columns = %or_none(key_columns),
+        cluster = %cut_to(&placement.cluster, SHOWN_TYPE),
+        weights = %or_none(weights.join(", ")),
+        confirmed_config_shards = %or_none(shards(true).join(", ")),
+        unconfirmed_config_shards = %or_none(shards(false).join(", ")),
+        "{at}: read the Distributed table's placement and checked the store's shard order",
+    );
+}
+
+/// `text`, or `none` when it is empty.
+fn or_none(text: String) -> String {
+    if text.is_empty() {
+        "none".to_string()
+    } else {
+        text
+    }
+}
+
 /// The key argument for column `name` of type `ty` under `form`, or why the
 /// router cannot place by it.
 pub(crate) fn key_arg(
@@ -760,6 +807,8 @@ pub(crate) fn offline_placement(
         .collect::<Result<_, String>>()?;
     Ok(Placement {
         table: "`offline`".into(),
+        cluster: "offline".into(),
+        expression: text.to_string(),
         form: expr.form,
         args,
         weights: weights.to_vec(),
@@ -1167,6 +1216,100 @@ mod tests {
         assert_eq!(
             shown_shard_nums(&(1..=40).collect::<Vec<_>>()),
             "1, 2, 3, 4 and 36 more"
+        );
+    }
+
+    /// The one line [`log_placement`] logs for `placement` and `confirmed`.
+    fn placement_line(placement: &Placement, confirmed: &[bool]) -> String {
+        let lines = spate_test::capture_logs(tracing::Level::INFO, || {
+            log_placement("sink.clickhouse.distributed", placement, confirmed);
+        });
+        assert_eq!(lines.len(), 1, "{lines:#?}");
+        lines[0].clone()
+    }
+
+    /// A placement over `prod` by `expr`, with `columns` and `weights`.
+    fn prod(expr: &str, columns: &[(&str, &str)], weights: &[u32]) -> Placement {
+        let mut placement = offline_placement(expr, columns, weights, Wire::RowBinary).unwrap();
+        placement.cluster = "prod".into();
+        placement
+    }
+
+    /// The placement line up to its fields.
+    const PLACEMENT_LINE: &str = " INFO spate_clickhouse::distributed: sink.clickhouse.distributed: \
+                                  read the Distributed table's placement and checked the store's \
+                                  shard order";
+
+    /// Each value `connect` read, and each store shard under the outcome
+    /// its replica gave.
+    #[test]
+    fn the_placement_line_names_what_connect_read() {
+        let placement = prod(
+            "xxHash64(a, b)",
+            &[("a", "UInt64"), ("b", "String")],
+            &[1, 2, 5],
+        );
+        assert_eq!(
+            placement_line(&placement, &[true, false, true]),
+            format!(
+                "{PLACEMENT_LINE} table=`offline` expression=xxHash64(a, b) \
+                 key_columns=a UInt64, b String cluster=prod weights=1, 2, 5 \
+                 confirmed_config_shards=0, 2 unconfirmed_config_shards=1"
+            )
+        );
+    }
+
+    /// `rand()` reads no column, and a store no replica confirmed lists none.
+    #[test]
+    fn an_empty_list_reads_none() {
+        let placement = prod("rand()", &[], &[1, 1]);
+        assert_eq!(
+            placement_line(&placement, &[false, false]),
+            format!(
+                "{PLACEMENT_LINE} table=`offline` expression=rand() key_columns=none \
+                 cluster=prod weights=1, 1 confirmed_config_shards=none \
+                 unconfirmed_config_shards=0, 1"
+            )
+        );
+    }
+
+    /// The weights and shard lists are as long as the store's `shards`, so
+    /// the line lists each one.
+    #[test]
+    fn the_placement_line_lists_every_shard() {
+        let placement = prod("intHash64(a)", &[("a", "UInt64")], &[1, 2, 3, 4, 5, 6]);
+        assert_eq!(
+            placement_line(&placement, &[false; 6]),
+            format!(
+                "{PLACEMENT_LINE} table=`offline` expression=intHash64(a) \
+                 key_columns=a UInt64 cluster=prod weights=1, 2, 3, 4, 5, 6 \
+                 confirmed_config_shards=none unconfirmed_config_shards=0, 1, 2, 3, 4, 5"
+            )
+        );
+    }
+
+    /// The line cuts each value the server sent.
+    #[test]
+    fn the_placement_line_cuts_each_server_value() {
+        let column = "c".repeat(300);
+        let mut placement = prod("intHash64(a)", &[("a", "UInt64")], &[1]);
+        placement.cluster = "k".repeat(600);
+        placement.expression = format!("intHash64({})", "e".repeat(600));
+        placement.args[0].column = column.clone();
+        assert_eq!(
+            placement_line(&placement, &[true]),
+            format!(
+                "{PLACEMENT_LINE} table=`offline` expression={} key_columns={} UInt64 \
+                 cluster={} weights=1 confirmed_config_shards=0 \
+                 unconfirmed_config_shards=none",
+                cut_to(&placement.expression, REPLY_TEXT_MAX_CHARS),
+                cut_to(&column, SHOWN_TYPE),
+                cut_to(&placement.cluster, SHOWN_TYPE),
+            )
+        );
+        assert!(
+            cut_to(&placement.cluster, SHOWN_TYPE).ends_with('…'),
+            "the cluster is long enough to cut"
         );
     }
 

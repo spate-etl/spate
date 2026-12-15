@@ -232,18 +232,26 @@ pub(crate) async fn fetch_columns(
 }
 
 fn table_column_list(cols: &[ColumnRow]) -> String {
-    cols.iter()
-        .map(|c| {
-            let name = cut_to(&c.name, SHOWN_TYPE);
-            let ty = cut_to(&c.type_, SHOWN_TYPE);
-            if c.default_kind.is_empty() {
-                format!("{name} {ty}")
-            } else {
-                format!("{name} {ty} {}", cut_to(&c.default_kind, SHOWN_TYPE))
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
+    column_list(
+        cols.iter()
+            .map(|c| (c.name.as_str(), c.type_.as_str(), c.default_kind.as_str())),
+    )
+}
+
+/// `(name, type, default kind)` columns as a message lists them: each part
+/// cut to [`SHOWN_TYPE`] characters, an empty default kind left out.
+pub(crate) fn column_list<'a>(cols: impl Iterator<Item = (&'a str, &'a str, &'a str)>) -> String {
+    cols.map(|(name, ty, default_kind)| {
+        let name = cut_to(name, SHOWN_TYPE);
+        let ty = cut_to(ty, SHOWN_TYPE);
+        if default_kind.is_empty() {
+            format!("{name} {ty}")
+        } else {
+            format!("{name} {ty} {}", cut_to(default_kind, SHOWN_TYPE))
+        }
+    })
+    .collect::<Vec<_>>()
+    .join(", ")
 }
 
 /// The characters of a column's name, type or default kind from

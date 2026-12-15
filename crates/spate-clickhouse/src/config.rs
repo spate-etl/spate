@@ -569,7 +569,8 @@ impl ClickHouseSinkBuilder {
     /// shards and the table's columns are read for
     /// [`ClickHouseSink::router`], and then every replica's own list of that
     /// cluster, which says which shard it is; with none, no query is sent for
-    /// it.
+    /// it. Once the block is read and the store's order checked, one info
+    /// line names what was read and which store shards a replica confirmed.
     ///
     /// Run it on the builder's I/O runtime before the chain exists, via
     /// `pipeline.block_on`. `F` is not inferable from context, so name it:

@@ -169,7 +169,7 @@ async fn distributed_sees_the_table_through_a_grant_on_it() {
         panic!("the topology read should be refused for lack of the grant, got: {err}");
     };
     assert_eq!(
-        *what, "cluster topology",
+        *what, "cluster topology (grant SELECT ON system.clusters to this user)",
         "the block failed at the wrong query"
     );
     let reason = source.to_string();

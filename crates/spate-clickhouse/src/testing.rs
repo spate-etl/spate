@@ -5,7 +5,9 @@
 //! `system.columns`, then sends a `SELECT 1` carrying the insert settings. A
 //! mock answers both before it sees an insert. [`system_columns`] builds the
 //! rows that answer the first, for `clickhouse::test::handlers::provide`, and
-//! any row answers the second.
+//! any row answers the second. With a `distributed` block, each replica is
+//! also asked for the cluster's `system.clusters` rows, which
+//! [`cluster_rows`] builds.
 //!
 //! It also exposes the encoders under the sink's format encoder, and the
 //! RowBinary serializer, for benches, tests and fuzzing that encode without a
@@ -18,6 +20,7 @@
 
 use spate_core::sink::FrameCodecFactory;
 
+pub use crate::distributed::ClusterReplicaRow;
 pub use crate::encoder::ClickHouseRowBinaryEncoder;
 pub use crate::native::{ClickHouseNativeEncoder, NativeError, NativeSchema};
 pub use crate::rowbinary::{RowBinaryError, serialize_row};
@@ -75,6 +78,41 @@ pub fn system_columns(specs: &[(&str, &str, &str)]) -> Vec<ColumnRow> {
             default_kind: (*default_kind).to_string(),
         })
         .collect()
+}
+
+/// Rows answering the `system.clusters` query of a `distributed` block: one
+/// single-replica shard per weight, its host `ch-<index>`, as the server
+/// that is store shard `seen_from` lists them. That row is marked
+/// `is_local`; with `None`, no row is, as a server outside the cluster lists
+/// it.
+#[must_use]
+pub fn cluster_rows(weights: &[u32], seen_from: Option<usize>) -> Vec<ClusterReplicaRow> {
+    weights
+        .iter()
+        .enumerate()
+        .map(|(i, &weight)| {
+            cluster_row(
+                i as u32 + 1,
+                weight,
+                &format!("ch-{i}"),
+                seen_from == Some(i),
+            )
+        })
+        .collect()
+}
+
+/// One `system.clusters` row: a replica of `shard_num` with the shard's
+/// `weight`, at `host`, with no `default_database`, marked `is_local` when
+/// `local`.
+#[must_use]
+pub fn cluster_row(shard_num: u32, weight: u32, host: &str, local: bool) -> ClusterReplicaRow {
+    ClusterReplicaRow {
+        shard_num,
+        shard_weight: weight,
+        host_name: host.to_owned(),
+        default_database: String::new(),
+        is_local: u8::from(local),
+    }
 }
 
 /// A `clickhouse` store with one shard per entry of `shards`, each listing

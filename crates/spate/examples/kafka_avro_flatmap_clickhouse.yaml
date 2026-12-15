@@ -35,7 +35,7 @@ stores:
         - replicas: ["${CLICKHOUSE_URL:-http://localhost:8123}"]
       # Scale-out: list shards in the cluster's remote_servers order (shard i
       # here = shard_num i+1 there). The sink reads each shard's weight from
-      # the cluster:
+      # the cluster, and refuses an order a replica contradicts:
       # shards:
       #   - replicas: ["http://ch-0:8123"]
       #   - replicas: ["http://ch-1:8123"]

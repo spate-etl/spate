@@ -60,10 +60,11 @@
 //! shards (`optimize_skip_unused_shards=1`) while inserts keep going
 //! direct-to-local. [`ClickHouseSinkBuilder::connect`] reads the table's
 //! sharding expression, its cluster's shard weights and its key columns'
-//! types, and refuses an expression or key the router cannot reproduce. The
-//! ordering contract is the operator's: `shards[i]` in the sink's store must
-//! be the cluster's `shard_num = i + 1` (the `remote_servers` order).
-//! `connect` checks the shard count, and can only warn about the order.
+//! types, and refuses an expression or key the router cannot reproduce.
+//! `shards[i]` in the sink's store must be the cluster's `shard_num = i + 1`
+//! (the `remote_servers` order). `connect` checks the shard count, asks each
+//! replica which shard it is, and refuses a store whose order a replica
+//! contradicts. Where no replica can tell, it warns.
 //! [`ClickHouseDistributedRouter`] states the algorithm.
 //!
 //! # Column order is the wire contract

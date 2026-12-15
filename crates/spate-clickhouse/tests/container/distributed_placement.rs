@@ -7,6 +7,10 @@
 // only in weight: `w111` (1, 1, 1), `w125` (1, 2, 5) and `w025` (0, 2, 5).
 // The `cluster` macro names `w125`.
 //
+// One more cluster, `swap`, lists this server as its shard_num 2 and an
+// address it does not listen on as shard_num 1, with no `default_database`,
+// so the server marks shard_num 2 as itself.
+//
 // For each sharding expression and cluster, rows go in through the
 // `Distributed` table with `distributed_foreground_insert = 1`, so ClickHouse
 // places them; then the router a connected sink hands out must pick
@@ -69,9 +73,17 @@ fn cluster_xml() -> String {
             )
         })
         .collect();
+    let swap = |port: u16| {
+        format!(
+            "<shard><replica><host>localhost</host><port>{port}</port><user>default</user>\
+             <password>{PW}</password></replica></shard>"
+        )
+    };
     format!(
         "<clickhouse><macros><cluster>w125</cluster></macros>\
-         <remote_servers>{clusters}</remote_servers></clickhouse>"
+         <remote_servers>{clusters}<swap>{}{}</swap></remote_servers></clickhouse>",
+        swap(9001),
+        swap(9000)
     )
 }
 
@@ -268,6 +280,38 @@ async fn an_expression_the_router_cannot_reproduce_is_refused() {
         "the ClickHouse sink cannot start: sink.clickhouse.distributed: `t_sip_dist` is \
          sharded by `sipHash64(s)`, which the router cannot reproduce; supported: <column>, \
          intHash64(<column>), xxHash64(<columns>), cityHash64(<columns>), rand()"
+    );
+}
+
+/// A store whose first shard is the server that names itself the cluster's
+/// shard_num 2 is refused at connect.
+#[tokio::test]
+#[ignore = "requires Docker"]
+async fn a_store_out_of_cluster_order_is_refused() {
+    let srv = start().await;
+    create(&srv, "t_swap", "swap", "xxHash64(s)").await;
+    let cfg: ClickHouseSinkConfig =
+        serde_yaml::from_str("table: t_swap\ndistributed: { table: t_swap_dist }\n").unwrap();
+    let url = &srv.url;
+    let store: ClickHouseStoreConfig = serde_yaml::from_str(&format!(
+        "shards:\n  - replicas: [\"{url}\"]\n  - replicas: [\"{url}\"]\n\
+         username: default\npassword: {PW}\n"
+    ))
+    .unwrap();
+    let err = ClickHouseSinkBuilder::new(cfg, store)
+        .unwrap()
+        .connect::<Owned<Row>>()
+        .await
+        .expect_err("store shard 0 is the cluster's shard_num 2");
+    assert_eq!(err.kind(), ConnectErrorKind::Refused, "{err}");
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "the ClickHouse sink cannot start: sink.clickhouse.distributed: store shard 0 \
+             (replica {url}) answers that it is shard_num 2 of cluster `swap`, but its place \
+             in the store's `shards` makes it shard_num 1; list the store's shards in the \
+             cluster's `remote_servers` order"
+        )
     );
 }
 

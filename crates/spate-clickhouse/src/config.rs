@@ -388,8 +388,9 @@ impl ClickHouseShardSection {
 /// [`ClickHouseSinkBuilder::connect`] reads the table's sharding expression,
 /// its cluster and that cluster's shard weights from the server, after the
 /// schema and settings checks, and refuses a placement the router cannot
-/// reproduce. [`ClickHouseSink::router`] then places each record as the table
-/// would.
+/// reproduce. It then asks each replica of the store which shard of the
+/// cluster it is, and refuses a store listed out of the cluster's order.
+/// [`ClickHouseSink::router`] then places each record as the table would.
 ///
 /// Construct with [`ClickHouseDistributedSection::new`] and set the optional
 /// fields. The struct is `#[non_exhaustive]` so new knobs can be added
@@ -402,7 +403,8 @@ pub struct ClickHouseDistributedSection {
     /// unqualified name resolves like the sink `table`). It must read the
     /// sink's `table` on each shard.
     pub table: String,
-    /// Endpoint to query for the table, its cluster and its columns. The
+    /// Endpoint to query for the table, its cluster and its columns. Each
+    /// replica of the store is still asked which shard it is. The
     /// `Distributed` table may live on a front node outside the store's
     /// `shards:` list; defaults to the first replica of the store's shard 0.
     /// It uses the store's login and trust roots. Rejected like a replica URL
@@ -565,7 +567,9 @@ impl ClickHouseSinkBuilder {
     /// 26.2, which does not know it. Last, with a `distributed` block, the
     /// named table's engine, any macros in its cluster name, the cluster's
     /// shards and the table's columns are read for
-    /// [`ClickHouseSink::router`]; with none, no query is sent for it.
+    /// [`ClickHouseSink::router`], and then every replica's own list of that
+    /// cluster, which says which shard it is; with none, no query is sent for
+    /// it.
     ///
     /// Run it on the builder's I/O runtime before the chain exists, via
     /// `pipeline.block_on`. `F` is not inferable from context, so name it:
@@ -585,8 +589,9 @@ impl ClickHouseSinkBuilder {
     ///   or, under `format: native`, a declared column has a type the Native
     ///   format does not support ([`SchemaError::Mismatch`]); or, with a
     ///   `distributed` block, a placement the router does not reproduce or
-    ///   the store's shards do not match, a macro the server does not define,
-    ///   or a `Distributed` table the account cannot read
+    ///   the store's shard count does not match, a replica that is another
+    ///   shard of the cluster than its place in `shards`, a macro the server
+    ///   does not define, or a `Distributed` table the account cannot read
     ///   ([`DistributedError::Mismatch`](crate::DistributedError::Mismatch)).
     /// - `Refused` for a request that fails the same way on every attempt: a
     ///   rejected TLS certificate, a server exception whose code the sink
@@ -663,7 +668,12 @@ impl ClickHouseSinkBuilder {
                 })?;
         }
         let placement = match &self.distributed {
-            Some(block) => Some(Arc::new(block.resolve(&schema).await.map_err(failed)?)),
+            Some(block) => Some(Arc::new(
+                block
+                    .resolve(&schema, &self.endpoints)
+                    .await
+                    .map_err(failed)?,
+            )),
             None => None,
         };
         tracing::info!(
@@ -1699,24 +1709,18 @@ settings: { insert_quorum: "auto" }
         engine_full: String,
     }
 
-    /// One `system.clusters` row, as a mock answers it.
-    #[derive(Serialize, clickhouse::Row)]
-    struct ClusterRow {
-        shard_num: u32,
-        shard_weight: u32,
-        host_name: String,
-    }
-
     /// Each `distributed` query that gets no answer fails `connect` at the
     /// startup bound, unavailable, naming the query.
     #[test]
     fn a_distributed_query_with_no_answer_fails_at_the_startup_bound() {
         const BLOCK: &str = "distributed: { table: t_dist }";
+        // The last is the cluster as the store's replica lists it.
         let queries = [
             "table engine",
             "a cluster macro",
             "cluster topology",
             "table columns",
+            "cluster topology",
         ];
         for (answered, query) in queries.into_iter().enumerate() {
             let io = test_startup::runtime();
@@ -1735,11 +1739,10 @@ settings: { insert_quorum: "auto" }
                 mock.add(handlers::provide(["prod".to_string()]));
             }
             if answered >= 3 {
-                mock.add(handlers::provide([ClusterRow {
-                    shard_num: 1,
-                    shard_weight: 1,
-                    host_name: "127.0.0.1".into(),
-                }]));
+                mock.add(handlers::provide(crate::testing::cluster_rows(&[1], None)));
+            }
+            if answered >= 4 {
+                mock.add(handlers::provide(id_column()));
             }
             let (url, held) = test_startup::silent_after(&io, &mock, 2 + answered);
             let build =
@@ -1832,22 +1835,20 @@ settings: { insert_quorum: "auto" }
             engine: "Distributed".into(),
             engine_full: format!("Distributed('prod', '', 't', {expr})"),
         }]));
-        mock.add(handlers::provide([
-            ClusterRow {
-                shard_num: 1,
-                shard_weight: 9,
-                host_name: "a".into(),
-            },
-            ClusterRow {
-                shard_num: 2,
-                shard_weight: 10,
-                host_name: "b".into(),
-            },
-        ]));
+        mock.add(handlers::provide(crate::testing::cluster_rows(
+            &[9, 10],
+            None,
+        )));
         mock.add(handlers::provide(crate::testing::system_columns(&[
             ("id", "UInt64", ""),
             ("name", "String", ""),
         ])));
+        for shard in 0..2 {
+            mock.add(handlers::provide(crate::testing::cluster_rows(
+                &[9, 10],
+                Some(shard),
+            )));
+        }
         let url = mock.url();
         let section = placed(
             &format!("shards: [{{replicas: [\"{url}\"]}}, {{replicas: [\"{url}\"]}}]"),

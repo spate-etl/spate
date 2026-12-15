@@ -21,7 +21,9 @@ use spate_clickhouse::ClickHouseSinkBuilder;
 use spate_clickhouse::DistributedError;
 use spate_clickhouse::SchemaError;
 use spate_clickhouse::testing::serialize_row;
-use spate_clickhouse::testing::{ColumnRow, store, system_columns};
+use spate_clickhouse::testing::{
+    ClusterReplicaRow, ColumnRow, cluster_row, cluster_rows, store, system_columns,
+};
 use spate_clickhouse::{ClickHouseFormat, ClickHouseSink, ClickHouseSinkConfig};
 use spate_core::deser::Owned;
 use spate_core::error::{ConnectError, ConnectErrorKind, ErrorClass, SinkError, find_source};
@@ -937,29 +939,18 @@ mod prop_round_trip {
 // other side). Early-failure tests queue only the handlers that will be
 // consumed: the mock panics on drop if a queued handler goes unused.
 
-/// What the `system.clusters` query returns.
-#[derive(Debug, Clone, clickhouse::Row, Serialize)]
-struct ClusterRow {
-    shard_num: u32,
-    shard_weight: u32,
-    host_name: String,
+/// The cluster as a server outside it lists `weights`, one single-replica
+/// shard each.
+fn cluster(weights: &[u32]) -> Vec<ClusterReplicaRow> {
+    cluster_rows(weights, None)
 }
 
-fn cluster_row(shard_num: u32, weight: u32, host: &str) -> ClusterRow {
-    ClusterRow {
-        shard_num,
-        shard_weight: weight,
-        host_name: host.into(),
+/// Queues each store shard's own view of the cluster over `weights`, the
+/// replica marking its own shard, as a store in cluster order answers.
+fn answer_views(mock: &Mock, weights: &[u32]) {
+    for shard in 0..weights.len() {
+        mock.add(handlers::provide(cluster_rows(weights, Some(shard))));
     }
-}
-
-/// One shard per weight, each of `weight`.
-fn cluster(weights: &[u32]) -> Vec<ClusterRow> {
-    weights
-        .iter()
-        .enumerate()
-        .map(|(i, &w)| cluster_row(i as u32 + 1, w, &format!("ch-{i}")))
-        .collect()
 }
 
 /// What the `system.tables` query returns.
@@ -1011,13 +1002,14 @@ fn distributed_builder_as(mock: &Mock, shards: usize, format: &str) -> ClickHous
 }
 
 /// Queues the answers a placement by `expr` over `weights` needs after the
-/// engine: the cluster, then the table's columns.
+/// engine: the cluster, the table's columns, then each replica's view.
 fn answer_placement(mock: &Mock, expr: &str, weights: &[u32]) {
     mock.add(handlers::provide(vec![dist_over_orders(expr)]));
     mock.add(handlers::provide(cluster(weights)));
     if expr != "rand()" {
         mock.add(handlers::provide(matching_columns()));
     }
+    answer_views(mock, weights);
 }
 
 async fn connect(builder: ClickHouseSinkBuilder) -> Result<ClickHouseSink, ConnectError> {
@@ -1127,8 +1119,8 @@ async fn a_zero_weight_is_accepted_and_all_zero_is_refused() {
 async fn inconsistent_or_gapped_shard_numbers_are_refused() {
     let msg = refusal_after(dist_over_orders("xxHash64(id)"), |mock| {
         mock.add(handlers::provide(vec![
-            cluster_row(1, 1, "a"),
-            cluster_row(1, 2, "b"),
+            cluster_row(1, 1, "a", false),
+            cluster_row(1, 2, "b", false),
         ]));
     })
     .await;
@@ -1139,9 +1131,9 @@ async fn inconsistent_or_gapped_shard_numbers_are_refused() {
     // Three rows put shard_num 3 in range, ahead of 1 and 2.
     let msg = refusal_after(dist_over_orders("xxHash64(id)"), |mock| {
         mock.add(handlers::provide(vec![
-            cluster_row(3, 1, "a"),
-            cluster_row(1, 1, "b"),
-            cluster_row(2, 1, "c"),
+            cluster_row(3, 1, "a", false),
+            cluster_row(1, 1, "b", false),
+            cluster_row(2, 1, "c", false),
         ]));
     })
     .await;
@@ -1150,7 +1142,7 @@ async fn inconsistent_or_gapped_shard_numbers_are_refused() {
         "{msg}"
     );
     let msg = refusal_after(dist_over_orders("xxHash64(id)"), |mock| {
-        mock.add(handlers::provide(vec![cluster_row(2, 1, "a")]));
+        mock.add(handlers::provide(vec![cluster_row(2, 1, "a", false)]));
     })
     .await;
     assert!(
@@ -1202,6 +1194,7 @@ async fn the_three_sample_refusals_read_as_documented() {
         ("score", "Nullable(Float64)", ""),
         ("region", "String", ""),
     ])));
+    answer_views(&mock, &[1]);
     let sink = connect(builder).await.expect("connect reads the type");
     let err = sink.router::<Owned<TestRow>>().unwrap_err();
     assert_eq!(
@@ -1362,6 +1355,7 @@ async fn an_empty_or_matching_database_argument_connects_when_the_sink_names_one
         )]));
         mock.add(handlers::provide(cluster(&[1])));
         mock.add(handlers::provide(matching_columns()));
+        answer_views(&mock, &[1]);
         connect(builder)
             .await
             .unwrap_or_else(|err| panic!("database argument {db_arg}: {err}"));
@@ -1383,8 +1377,9 @@ async fn eight_macros_expand_and_nine_are_refused() {
         mock.add(handlers::provide([n.to_string()]));
     }
     // The expanded name is the values in order.
-    mock.add(handlers::provide(vec![cluster_row(1, 1, "a")]));
+    mock.add(handlers::provide(vec![cluster_row(1, 1, "a", false)]));
     mock.add(handlers::provide(matching_columns()));
+    mock.add(handlers::provide(vec![cluster_row(1, 1, "a", true)]));
     connect(builder).await.expect("eight macros expand");
 
     let msg = refusal_after(
@@ -1487,9 +1482,18 @@ async fn scripted(replies: Vec<(&'static str, Vec<u8>)>) -> String {
 /// A `RowBinaryWithNamesAndTypes` reply of one row: `columns` with
 /// `fields`, each a `String`.
 fn string_row(columns: &[&str], fields: &[&str]) -> Vec<u8> {
+    string_rows(columns, &[fields])
+}
+
+/// [`string_row`] with one row per entry of `rows`.
+fn string_rows(columns: &[&str], rows: &[&[&str]]) -> Vec<u8> {
     let mut out = vec![u8::try_from(columns.len()).unwrap()];
     let types = vec!["String"; columns.len()];
-    for f in columns.iter().chain(&types).chain(fields) {
+    for f in columns
+        .iter()
+        .chain(&types)
+        .chain(rows.iter().copied().flatten())
+    {
         assert!(f.len() < 128, "a one-byte LEB128 length");
         out.push(f.len() as u8);
         out.extend_from_slice(f.as_bytes());
@@ -1567,7 +1571,7 @@ async fn eight_hash_arguments_are_read_and_nine_are_refused() {
 async fn unknown_cluster_fails_distinguishably() {
     // An empty system.clusters result is a Mismatch (wrong cluster name)…
     let msg = refusal_after(dist_over_orders("xxHash64(id)"), |mock| {
-        mock.add(handlers::provide(Vec::<ClusterRow>::new()));
+        mock.add(handlers::provide(Vec::<ClusterReplicaRow>::new()));
     })
     .await;
     assert!(
@@ -1687,7 +1691,7 @@ async fn refusals_cut_long_server_text() {
             &format!("Distributed('{cluster_name}', '', 'orders', xxHash64(id))"),
         ),
         |mock| {
-            mock.add(handlers::provide(Vec::<ClusterRow>::new()));
+            mock.add(handlers::provide(Vec::<ClusterReplicaRow>::new()));
         },
     )
     .await;
@@ -1735,7 +1739,7 @@ fn a_distributed_endpoint_query_builds_no_sink() {
 #[tokio::test]
 async fn each_startup_request_classes_its_failure() {
     type Answered = fn(&Mock);
-    let sites: [(&str, Answered); 5] = [
+    let sites: [(&str, Answered); 6] = [
         ("schema read", |_| {}),
         ("settings check", |mock| {
             mock.add(handlers::provide(matching_columns()));
@@ -1751,6 +1755,13 @@ async fn each_startup_request_classes_its_failure() {
             answer_build(mock, matching_columns());
             mock.add(handlers::provide(vec![dist_over_orders("xxHash64(id)")]));
             mock.add(handlers::provide(cluster(&[1])));
+        }),
+        // The cluster as the store's replica lists it.
+        ("cluster topology", |mock| {
+            answer_build(mock, matching_columns());
+            mock.add(handlers::provide(vec![dist_over_orders("xxHash64(id)")]));
+            mock.add(handlers::provide(cluster(&[1])));
+            mock.add(handlers::provide(matching_columns()));
         }),
     ];
     for (site, answered) in sites {
@@ -1791,6 +1802,268 @@ async fn each_startup_request_classes_its_failure() {
     }
 }
 
+// ---- the store's order against the cluster's -------------------------------
+//
+// After the placement, each replica of the store is asked for the cluster's
+// rows; the row it marks `is_local` is the shard it is.
+
+/// Queues the endpoint's answers for `orders_dist` by `xxHash64(id)` over
+/// `rows`: the engine, the cluster, then the table's columns.
+fn answer_endpoint(mock: &Mock, rows: Vec<ClusterReplicaRow>) {
+    mock.add(handlers::provide(vec![dist_over_orders("xxHash64(id)")]));
+    mock.add(handlers::provide(rows));
+    mock.add(handlers::provide(matching_columns()));
+}
+
+/// One single-replica row of weight 1 per `(shard_num, host)`, the row at
+/// `local` marked as the answering server's own.
+fn seen_from(hosts: &[(u32, &str)], local: Option<usize>) -> Vec<ClusterReplicaRow> {
+    hosts
+        .iter()
+        .enumerate()
+        .map(|(i, &(n, host))| cluster_row(n, 1, host, local == Some(i)))
+        .collect()
+}
+
+/// Connects `builder` on a runtime of its own and returns the result with
+/// the WARN lines it logged. `mock` is made on that runtime too.
+fn connect_logged(
+    make: impl FnOnce() -> (Mock, ClickHouseSinkBuilder),
+) -> (Result<ClickHouseSink, ConnectError>, Vec<String>) {
+    let io = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _in = io.enter();
+    let (_mock, builder) = make();
+    let mut result = None;
+    let lines = spate_test::capture_logs(tracing::Level::WARN, || {
+        result = Some(io.block_on(connect(builder)));
+    });
+    (result.expect("ran"), lines)
+}
+
+/// A replica that is another shard than its place in the store refuses the
+/// store, naming the replica and both shard numbers.
+#[tokio::test]
+async fn a_store_out_of_cluster_order_is_refused() {
+    let mock = Mock::new();
+    let builder = distributed_builder(&mock, 2);
+    answer_endpoint(&mock, cluster(&[1, 1]));
+    // Store shard 0 is the cluster's shard_num 2, and shard 1 its shard_num 1.
+    mock.add(handlers::provide(cluster_rows(&[1, 1], Some(1))));
+    mock.add(handlers::provide(cluster_rows(&[1, 1], Some(0))));
+    let err = connect(builder).await.unwrap_err();
+    assert_eq!(err.kind(), ConnectErrorKind::Refused, "{err}");
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "{REFUSED}store shard 0 (replica {}) answers that it is shard_num 2 of cluster \
+             `prod`, but its place in the store's `shards` makes it shard_num 1; list the \
+             store's shards in the cluster's `remote_servers` order",
+            mock.url()
+        )
+    );
+}
+
+/// Every replica is asked, so a second replica listed under the wrong shard
+/// refuses the store, and the refusal names that replica.
+#[tokio::test]
+async fn a_second_replica_under_the_wrong_shard_is_refused_by_its_url() {
+    let first = Mock::new();
+    let second = Mock::new();
+    // The store is `[[first, second], [first]]`: the build reads every
+    // replica's columns in that order, then checks each one's settings, then
+    // the endpoint, `first`, answers the block.
+    for _ in 0..2 {
+        first.add(handlers::provide(matching_columns()));
+    }
+    for _ in 0..2 {
+        first.add(handlers::provide::<u8>([1u8]));
+    }
+    answer_build(&second, matching_columns());
+    answer_endpoint(&first, cluster(&[1, 1]));
+    first.add(handlers::provide(cluster_rows(&[1, 1], Some(0))));
+    second.add(handlers::provide(cluster_rows(&[1, 1], Some(1))));
+    first.add(handlers::provide(cluster_rows(&[1, 1], Some(1))));
+    let cfg: ClickHouseSinkConfig = serde_yaml::from_str(
+        "table: orders\ncompression: none\ndistributed: { table: orders_dist }\n",
+    )
+    .unwrap();
+    let builder =
+        ClickHouseSinkBuilder::new(cfg, store(&[&[first.url(), second.url()], &[first.url()]]))
+            .unwrap();
+    let err = connect(builder).await.unwrap_err();
+    assert_eq!(err.kind(), ConnectErrorKind::Refused, "{err}");
+    let msg = err.to_string();
+    assert!(
+        msg.starts_with(&format!(
+            "{REFUSED}store shard 0 (replica {}) answers that it is shard_num 2",
+            second.url()
+        )),
+        "{msg}"
+    );
+}
+
+/// The host of every mock's URL.
+const MOCK_HOST: &str = "mocked.clickhouse.test";
+
+/// A shard no replica places falls back to the hostname comparison, which
+/// warns and connects.
+#[test]
+fn an_unplaced_shard_falls_back_to_the_hostname_warning() {
+    let rows = [(1, MOCK_HOST), (2, "other")];
+    let (result, lines) = connect_logged(|| {
+        let mock = Mock::new();
+        let builder = distributed_builder(&mock, 2);
+        answer_endpoint(&mock, seen_from(&rows, None));
+        mock.add(handlers::provide(seen_from(&rows, None)));
+        mock.add(handlers::provide(seen_from(&rows, None)));
+        (mock, builder)
+    });
+    result.expect("a warning does not refuse");
+    let warned: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.contains("appears under a different cluster shard_num"))
+        .collect();
+    assert_eq!(warned.len(), 1, "{lines:#?}");
+    assert!(
+        warned[0].contains(&format!("host=\"{MOCK_HOST}\""))
+            && warned[0].contains("config_shard=1")
+            && warned[0].contains("cluster_shard_nums=1"),
+        "{}",
+        warned[0]
+    );
+}
+
+/// A shard its replica placed does not warn, though its host is listed
+/// under another shard_num.
+#[test]
+fn a_placed_shard_does_not_warn_on_its_hostname() {
+    let rows = [(1, MOCK_HOST), (2, "other")];
+    let (result, lines) = connect_logged(|| {
+        let mock = Mock::new();
+        let builder = distributed_builder(&mock, 2);
+        answer_endpoint(&mock, seen_from(&rows, None));
+        mock.add(handlers::provide(seen_from(&rows, Some(0))));
+        mock.add(handlers::provide(seen_from(&rows, Some(1))));
+        (mock, builder)
+    });
+    result.expect("a store in cluster order");
+    assert_eq!(lines, Vec::<String>::new());
+}
+
+/// The hostname warning quotes at most four shard numbers and counts the
+/// rest.
+#[test]
+fn the_hostname_warning_caps_the_shard_numbers_it_quotes() {
+    let rows = [
+        (1, MOCK_HOST),
+        (2, MOCK_HOST),
+        (3, MOCK_HOST),
+        (4, MOCK_HOST),
+        (5, MOCK_HOST),
+        (6, "z"),
+    ];
+    let (result, lines) = connect_logged(|| {
+        let mock = Mock::new();
+        let builder = distributed_builder(&mock, 6);
+        answer_endpoint(&mock, seen_from(&rows, None));
+        for _ in 0..6 {
+            mock.add(handlers::provide(seen_from(&rows, None)));
+        }
+        (mock, builder)
+    });
+    result.expect("a warning does not refuse");
+    let warned: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.contains("config_shard=5"))
+        .collect();
+    assert_eq!(warned.len(), 1, "{lines:#?}");
+    assert!(
+        warned[0].contains("cluster_shard_nums=1, 2, 3, 4 and 1 more"),
+        "{}",
+        warned[0]
+    );
+}
+
+/// A replica that lists the cluster differently from the endpoint cannot
+/// place its shard: it warns, naming the replica, and connects.
+#[test]
+fn a_replica_listing_the_cluster_differently_warns() {
+    let mut url = String::new();
+    let (result, lines) = connect_logged(|| {
+        let mock = Mock::new();
+        url = mock.url().to_owned();
+        let builder = distributed_builder(&mock, 1);
+        answer_endpoint(&mock, cluster(&[1]));
+        mock.add(handlers::provide(vec![cluster_row(
+            1,
+            1,
+            "elsewhere",
+            true,
+        )]));
+        (mock, builder)
+    });
+    result.expect("a warning does not refuse");
+    let warned: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.contains("lists cluster `prod` differently"))
+        .collect();
+    assert_eq!(warned.len(), 1, "{lines:#?}");
+    assert!(
+        warned[0].contains(&format!("replica={url}")) && warned[0].contains("config_shard=0"),
+        "{}",
+        warned[0]
+    );
+}
+
+/// A replica that refuses the cluster read for lack of the grant refuses
+/// the store, naming that replica and the grant. The endpoint is another
+/// server, which grants it.
+#[tokio::test]
+async fn a_replica_denied_the_cluster_read_names_the_grant() {
+    let replica = scripted(vec![
+        (
+            "HTTP/1.1 200 OK",
+            string_rows(
+                &["name", "type", "default_kind"],
+                &[
+                    &["id", "UInt64", ""],
+                    &["name", "String", ""],
+                    &["score", "Nullable(Float64)", ""],
+                ],
+            ),
+        ),
+        ("HTTP/1.1 200 OK", Vec::new()),
+        (
+            "HTTP/1.1 500 Internal Server Error\r\nX-ClickHouse-Exception-Code: 497",
+            b"Code: 497. DB::Exception: Not enough privileges. (ACCESS_DENIED)".to_vec(),
+        ),
+    ])
+    .await;
+    let endpoint = Mock::new();
+    answer_endpoint(&endpoint, cluster(&[1]));
+    let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
+        "table: orders\ncompression: none\n\
+         distributed: {{ table: orders_dist, endpoint: \"{}\" }}\n",
+        endpoint.url()
+    ))
+    .unwrap();
+    let builder = ClickHouseSinkBuilder::new(cfg, store(&[&[replica.as_str()]])).unwrap();
+    let err = connect(builder).await.unwrap_err();
+    assert_eq!(err.kind(), ConnectErrorKind::Refused, "{err:?}");
+    assert!(
+        matches!(
+            distributed_error(&err),
+            DistributedError::Fetch { what, url, .. }
+                if *what == "cluster topology (grant SELECT ON system.clusters to this user)"
+                    && *url == replica
+        ),
+        "{err:?}"
+    );
+}
+
 // ---- a key the router cannot read ------------------------------------------
 //
 // Routing cannot fail, so the router sends a record whose key it cannot read
@@ -1813,6 +2086,7 @@ where
     mock.add(handlers::provide(vec![dist_over_orders(expr)]));
     mock.add(handlers::provide(cluster(&[1, 1])));
     mock.add(handlers::provide(system_columns(columns)));
+    answer_views(&mock, &[1, 1]);
     let url = mock.url();
     let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
         "table: orders\ncompression: none\nformat: {format}\ndistributed: {{ table: orders_dist }}\n"

@@ -37,14 +37,32 @@ same order as the `<shard>` entries in the cluster's
   store shards[i]   ⟷   remote_servers <shard> number i+1  (shard_num i+1)
 ```
 
-The sink checks that the two lists have the same number of shards. It cannot
-check their order, because nothing in the wire protocol ties the store's
-`shards[0]` to the cluster's `shard_num = 1`. As a best effort the sink
-compares the replica URL hostnames with `system.clusters`, and logs a
-**warning** when one appears under a different `shard_num`. The warning never
-fails startup, and its silence proves nothing, because HTTP URLs do not
-reliably map onto the cluster's native `host:port` entries. List the shards in
-cluster order, and keep the two configs under one review.
+The sink checks that the two lists have the same number of shards. It then
+asks each replica of the store which shard of the cluster it is, because an
+HTTP URL does not reliably map onto the cluster's native `host:port` entries.
+Each replica reads `system.clusters` on its own server, where ClickHouse marks
+the server's own entries with `is_local = 1`. A replica that names only other
+shards fails `connect` with `Refused`. The error names the store shard, the
+replica URL and the `shard_num` the replica answered.
+
+A replica can leave its shard unconfirmed, because ClickHouse marks an entry
+as the server's own only when three things hold: its host resolves to an
+address on that server, its port is the server's TCP port, and it has no
+`default_database`. These replicas leave their shard unconfirmed:
+
+- A replica behind a virtual IP, NAT or a port mapping, which answers nothing.
+- A server listed under several shards, which names each of them.
+- A replica in a cluster with any `default_database` entry that names another
+  shard, because it may have missed its own entry.
+- A replica whose `remote_servers` lists the cluster differently from the
+  `distributed.endpoint` server. It also logs a **warning** that names the
+  replica.
+
+For a shard that no replica confirms, the sink compares the replica URL
+hostnames with `system.clusters`, and logs a **warning** when one appears
+under a different `shard_num`. That warning never fails startup, and its
+silence proves nothing. List the shards in cluster order, and keep the two
+configs under one review.
 
 ## A worked example: shard by `order_id`
 
@@ -125,7 +143,7 @@ sink:
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `distributed.table` | string | — | The `Distributed` table whose placement the router follows, optionally database-qualified. Required in the block. |
-| `distributed.endpoint` | URL | first replica of shard 0 | The server the sink reads the table, its cluster and its columns from. Set it when the `Distributed` table lives on a front node outside the store's `shards`. |
+| `distributed.endpoint` | URL | first replica of shard 0 | The server the sink reads the table, its cluster and its columns from. Each replica of the store is still asked which shard it is. Set it when the `Distributed` table lives on a front node outside the store's `shards`. |
 
 `ClickHouseSinkBuilder::connect` reads the block after the schema read and the
 settings check, in this order:
@@ -137,15 +155,20 @@ settings check, in this order:
 4. The `Distributed` table's own columns, from `system.columns`, for the
    columns the sharding expression names. A sharding expression of `rand()`
    names none, so this read is skipped.
+5. Each replica's own list of the cluster, from `system.clusters` on that
+   replica, which says which shard the replica is (see
+   [The topology contract](#the-topology-contract)).
 
 Each read is bounded by the sink's `startup_timeout`. A table, cluster or key
-that the router cannot follow fails `connect` with an error of kind
-`Refused`, so a sink that would place rows wrongly is never built. A query
+that the router cannot follow, or a replica that is another shard than its
+place in `shards`, fails `connect` with an error of kind `Refused`, so a sink
+that would place rows wrongly is never built. A query
 that fails is `Refused` when it would fail the same way again, such as a
 denied grant, and `Unavailable` when it may pass, such as a node that does
 not answer.
 
-The reads need `SELECT ON system.clusters`, `SHOW COLUMNS` on the
+The reads need `SELECT ON system.clusters` on the endpoint and on every
+replica of the store, `SHOW COLUMNS` on the
 `Distributed` table, and for a cluster named by a macro on ClickHouse 26.11,
 `SELECT ON system.macros`; see
 [Permissions](./permissions.mdx#grants-by-feature).

@@ -869,3 +869,42 @@ async fn weighted_distributed_insert_and_sink_place_rows_identically() {
         );
     }
 }
+
+/// Two networked servers listed in the store the other way round from the
+/// cluster are refused at connect, naming the first replica and the
+/// `shard_num` it answered. Each server marks its own entry `is_local`
+/// although the sink reaches it through a published port.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires Docker"]
+async fn a_store_listing_the_two_nodes_swapped_is_refused() {
+    let pw = "parity-secret";
+    let c = Cluster::start(pw).await;
+    create_tables(&c).await;
+    let store: ClickHouseStoreConfig = serde_yaml::from_str(&format!(
+        "shards:\n  - replicas: [\"{}\"]\n  - replicas: [\"{}\"]\n\
+         username: default\npassword: {pw}\n",
+        c.node1.url, c.node0.url
+    ))
+    .unwrap();
+    let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
+        "table: lines_local\ndistributed: {{ table: lines_dist, endpoint: \"{}\" }}\n",
+        c.node0.url
+    ))
+    .unwrap();
+    let err = ClickHouseSinkBuilder::new(cfg, store)
+        .unwrap()
+        .connect::<Owned<LineRow>>()
+        .await
+        .expect_err("store shard 0 is the cluster's shard_num 2");
+    assert_eq!(err.kind(), ConnectErrorKind::Refused, "{err}");
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "the ClickHouse sink cannot start: sink.clickhouse.distributed: store shard 0 \
+             (replica {}) answers that it is shard_num 2 of cluster `parity`, but its place \
+             in the store's `shards` makes it shard_num 1; list the store's shards in the \
+             cluster's `remote_servers` order",
+            c.node1.url
+        )
+    );
+}

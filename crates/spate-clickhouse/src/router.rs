@@ -44,8 +44,9 @@ use std::sync::Arc;
 /// encoder reports it.
 ///
 /// **Ordering contract.** The store's `shards[i]` must be the cluster's
-/// `shard_num = i + 1`. `connect` checks that the counts agree; the order is
-/// the operator's to keep.
+/// `shard_num = i + 1`. `connect` checks that the counts agree, and refuses a
+/// store that a replica answers is in another order. A shard no replica can
+/// place is the operator's to keep in order.
 ///
 /// # Panics
 ///

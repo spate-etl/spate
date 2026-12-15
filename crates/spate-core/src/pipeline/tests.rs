@@ -7494,7 +7494,11 @@ fn a_check_without_a_probe_runs_and_fails_the_run() {
         Arc::new(crate::backpressure::InflightBudget::new()),
     )
     .with_options(test_options());
-    let report = runtime.run().unwrap();
+    let join = std::thread::spawn(move || runtime.run());
+    wait_until(spate_test::HANG, "the check fails the run", || {
+        join.is_finished()
+    });
+    let report = join.join().unwrap().unwrap();
     let ExitState::Failed(failure) = report.state else {
         panic!("the check must fail the run: {:?}", report.state);
     };

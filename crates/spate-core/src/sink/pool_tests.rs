@@ -799,9 +799,13 @@ async fn a_batch_in_backoff_when_its_sink_is_refused_writes_no_more() {
     drop(ack);
     // Paused time moves only by these 1 ms sleeps, so the batch is still in
     // its 10 s backoff when the refusal lands.
-    while f.writer.writes().is_empty() {
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while f.writer.writes().is_empty() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the first attempt runs");
     f.failures.refuse("test", "the remote changed");
     drop(f.queues);
     let report = f.pool.drain(Duration::from_secs(60)).await;

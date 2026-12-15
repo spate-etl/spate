@@ -234,9 +234,10 @@ router:
 | A string longer than its `FixedString(N)` column | the pipeline stops at the first record, because RowBinary does not write a string field to a `FixedString` column | the pipeline stops |
 | A `Serialize` impl writes a width other than the column's | written as given | the pipeline stops |
 
-When a key's width does not match its column, the router logs a warning that
-names the table, the column, its type and both widths, and never the value.
-The warning is rate-limited.
+When a `Serialize` impl writes a key at a width its column does not take, the
+router logs a warning that names the table, the column, its type and both
+widths, and never the value. The warning is rate-limited. A string longer than
+its `FixedString(N)` column logs no warning, because the encoder reports it.
 
 A row serialized as a tuple, a tuple struct or a sequence is read by position
 as well. The Native encoder writes such a row. The RowBinary encoder refuses

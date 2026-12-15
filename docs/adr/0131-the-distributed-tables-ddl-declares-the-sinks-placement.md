@@ -24,7 +24,7 @@ declared, and how the router gets each key's value from a row.
 ## Considered options
 
 - The table's DDL and its cluster declare the placement, read at `connect`,
-  and the router writes each key through the encoder's RowBinary serializer
+  and the router writes each key with the encoder's writer for its column
   while it walks the row's `Serialize` output
 - The configuration declares the key, the hash and the weights, and `connect`
   checks them against the DDL

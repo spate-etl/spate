@@ -56,15 +56,15 @@ sinks:
 key documented for a single [ClickHouse sink](README.mdx#configuration) applies
 per-entry.
 
-## Wiring: one sink, encoder, and router per table
+## Wiring: one sink and encoder per table
 
 Each table is an ordinary `ClickHouseSink`, built from its named config section,
-handing out its own encoder (from *its* `system.columns` and *its* `format`) and
-its own shard router before `add_sink(name, ...)` moves it into its worker pool.
-That is the single-sink wiring, N times. The whole program is
+handing out its own encoder (from *its* `system.columns` and *its* `format`)
+before `add_sink(name, ...)` moves it into its worker pool. That is the
+single-sink wiring, N times. The whole program is
 [`multi_table_split.rs`](repo:crates/spate/examples/multi_table_split.rs); it
-needs a Kafka topic of Avro storefront-event messages and both target tables,
-and runs with
+needs a Kafka topic of Avro storefront-event messages keyed by order id, and
+both target tables. It runs with
 `cargo run --release -p spate --features kafka,clickhouse,avro --example multi_table_split`:
 
 ```rust file=crates/spate/examples/multi_table_split.rs region=assembly
@@ -75,7 +75,8 @@ and runs with
 through `encoder()` over the row family that table receives
 (`Owned<PaymentRow>` and `Owned<RefundRow>`, two structs with different columns)
 from its own fetched schema. Both branches route with `KeyHashRouter`, which
-places a record by its Kafka key, the order id. Routing both by the same key
+places a record by its Kafka key. The topic must be keyed by order id, as
+`spate-datagen` keys its events. Routing both by the same key
 keeps an order's payment and its refund on the same shard index, so a join
 across the two tables stays local, but only while the two sinks also read the
 same `shards` topology. Naming one store from both entries keeps it the same.

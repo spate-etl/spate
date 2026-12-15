@@ -50,7 +50,8 @@
 //! ```
 //!
 //! Needs Kafka and ClickHouse (`KAFKA_BROKERS`, `CLICKHOUSE_URL`), a topic of
-//! bare-datum Avro storefront-event messages, and both target tables. SIGTERM
+//! bare-datum Avro storefront-event messages keyed by order id, and both
+//! target tables. SIGTERM
 //! drains gracefully; probes: `curl localhost:9090/readyz`.
 
 // The examples index renders these fields; see crates/spate/tests/examples_index.rs.
@@ -159,10 +160,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .split(ErrorPolicy::Skip);
 
             // Declare the branches; each `add` returns a Copy, typed handle.
-            // `KeyHashRouter` places a record by its Kafka key, which the
-            // generator sets to the order id, so with the same shard list an
-            // order's payment and its refund land on the same shard index of
-            // the two tables.
+            // `KeyHashRouter` places a record by its Kafka key. With the topic
+            // keyed by order id and the same shard list, an order's payment
+            // and its refund land on the same shard index of the two tables.
             let payments = split.add::<Owned<PaymentRow>, _, _>(
                 payments_enc.clone(),
                 KeyHashRouter,

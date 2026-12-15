@@ -472,9 +472,9 @@ and `spate_sink_write_duration_seconds{outcome}` for insert latency. See
 - [Performance tuning](./performance-tuning.mdx) — batch/part size, writer
   parallelism, `async_insert`, and the reasoning behind each starting-point
   setting.
-- [Distributed parity](./distributed-parity.mdx) — match the router's shard
-  placement to a `Distributed` table's sharding key so cluster reads can
-  prune shards, plus the opt-in startup check that keeps the two aligned.
+- [Distributed parity](./distributed-parity.mdx) — place rows by a
+  `Distributed` table's sharding key, read from the server at connect, so
+  cluster reads can prune shards.
 - [Permissions](./permissions.mdx) — the ClickHouse GRANTs the sink machinery
   needs (minimal `INSERT`, plus the conditional system-table reads).
 - [Tuning](../../../05-deployment/tuning.mdx) — batch sizing and its coupling to

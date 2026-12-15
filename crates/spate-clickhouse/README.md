@@ -186,7 +186,7 @@ lists the column types each format writes.
 - **Re-homing.** Changing shard weights, the sharding key or the shard count
   sends some keys to a different shard, and their rows already written stay on
   the old one. Plan the change as a migration. See
-  [Distributed parity](https://spate.kainth.dev/docs/user-guide/connectors/sinks/clickhouse/distributed-parity#weights-the-add-a-shard-knob).
+  [Distributed parity](https://spate.kainth.dev/docs/user-guide/connectors/sinks/clickhouse/distributed-parity#weights).
 - **One confirming replica.** The sink writes each batch to one replica and
   relies on replication for the rest. A batch acknowledged by a replica that is
   lost before the part replicates is lost. `insert_quorum` in `settings`

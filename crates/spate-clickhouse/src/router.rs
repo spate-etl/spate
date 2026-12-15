@@ -37,8 +37,11 @@ use std::sync::Arc;
 /// value of the wrong width or one its `Serialize` impl refuses, goes to
 /// shard 0. The encoder then handles the record as it would without the
 /// router, which by format and by value means a record-level error, a fatal
-/// one, or the value written as given. A value of the wrong width also logs a
-/// rate-limited warning that names the column and never the value.
+/// one, or the value written as given. A value written at a width its column
+/// does not take also logs a rate-limited warning that names the column and
+/// never the value. A value the column writer refuses, such as a string
+/// longer than its `FixedString(N)` column, logs nothing here, because the
+/// encoder reports it.
 ///
 /// **Ordering contract.** The store's `shards[i]` must be the cluster's
 /// `shard_num = i + 1`. `connect` checks that the counts agree; the order is

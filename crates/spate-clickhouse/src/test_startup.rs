@@ -92,10 +92,17 @@ pub(crate) fn past_the_bound<T: Send + 'static>(
         let _ = tx.send(call.await);
     });
     let mut early = None;
+    let mut panicked = false;
     spate_test::wait_until(spate_test::HANG, "a request is held", || {
-        early = done.try_recv().ok();
-        early.is_some() || held.try_recv().is_ok()
+        match done.try_recv() {
+            Ok(output) => early = Some(output),
+            // The task dropped its sender without sending: `call` panicked.
+            Err(mpsc::TryRecvError::Disconnected) => panicked = true,
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        early.is_some() || panicked || held.try_recv().is_ok()
     });
+    assert!(!panicked, "the call panicked before a request was held");
     if let Some(output) = early {
         return output;
     }

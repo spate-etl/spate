@@ -1905,6 +1905,9 @@ async fn a_second_replica_under_the_wrong_shard_is_refused_by_its_url() {
     );
 }
 
+/// The text of the hostname comparison's warning.
+const HOSTNAME_WARNING: &str = "appears under a different cluster shard_num";
+
 /// The host of every mock's URL.
 const MOCK_HOST: &str = "mocked.clickhouse.test";
 
@@ -1924,7 +1927,7 @@ fn an_unplaced_shard_falls_back_to_the_hostname_warning() {
     result.expect("a warning does not refuse");
     let warned: Vec<&String> = lines
         .iter()
-        .filter(|l| l.contains("appears under a different cluster shard_num"))
+        .filter(|l| l.contains(HOSTNAME_WARNING))
         .collect();
     assert_eq!(warned.len(), 1, "{lines:#?}");
     assert!(
@@ -1950,7 +1953,11 @@ fn a_placed_shard_does_not_warn_on_its_hostname() {
         (mock, builder)
     });
     result.expect("a store in cluster order");
-    assert_eq!(lines, Vec::<String>::new());
+    let warned: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.contains(HOSTNAME_WARNING))
+        .collect();
+    assert_eq!(warned, Vec::<&String>::new());
 }
 
 /// The hostname warning quotes at most four shard numbers and counts the

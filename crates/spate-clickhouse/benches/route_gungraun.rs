@@ -4,6 +4,9 @@
 //! [`ClickHouseDistributedRouter`](spate_clickhouse::ClickHouseDistributedRouter) as the
 //! shard-affinity terminal stage does before anything is batched,
 //! parameterized by the sharding key's type and the cluster's weights.
+//! Each record is a four-column row with the key third
+//! (`support/route_rows.rs`), the shape the sink routes, so the count includes
+//! reaching the key within the row.
 //!
 //! Routing sits ahead of every other per-record cost in this sink: a record
 //! is hashed and placed before it reaches an encoder, so the count here is
@@ -50,8 +53,11 @@ use std::hint::black_box;
 
 #[path = "support/keys.rs"]
 mod keys;
+#[path = "support/route_rows.rs"]
+mod route_rows;
 
 use keys::{KEYS, TIERED, UNIFORM};
+use route_rows::{BlobRow, StrRow, U32Row, U64Row};
 
 /// One router with the records it routes.
 struct Rig<T: Send + 'static> {
@@ -123,75 +129,75 @@ fn rig<T: Send + 'static>(
     }
 }
 
-// A `KeyExtractor` is a plain fn pointer over the `Rec<'buf>` GAT, so each of
-// these must take the family's owned record type by reference (`&String`,
-// not `&str`) for the coercion to hold. That is what `clippy::ptr_arg` sees.
+// A `KeyExtractor` is a plain fn pointer over the `Rec<'buf>` GAT, which
+// for `Owned<T>` is `T`: each extractor reads the key column of its row.
 //
-// The routers are built here rather than by a generic helper for the same
-// reason: `<Owned<T> as RecFamily>::Rec<'buf>` only normalizes to `T` once `T`
-// is a concrete type, so a helper taking a `KeyExtractor<Owned<T>>` never
+// The routers are built here rather than by a generic helper because
+// `<Owned<T> as RecFamily>::Rec<'buf>` only normalizes to `T` once `T` is a
+// concrete type, so a helper taking a `KeyExtractor<Owned<T>>` never
 // type-checks against a plain `fn(&T) -> ShardKey<'_>`.
-#[allow(
-    clippy::ptr_arg,
-    reason = "the KeyExtractor fn-pointer signature fixes the argument type"
-)]
-fn str_key(rec: &String) -> ShardKey<'_> {
-    ShardKey::Str(rec)
+fn str_key(rec: &StrRow) -> ShardKey<'_> {
+    ShardKey::Str(&rec.key)
 }
 
-#[allow(
-    clippy::ptr_arg,
-    reason = "the KeyExtractor fn-pointer signature fixes the argument type"
-)]
-fn blob_key(rec: &Vec<u8>) -> ShardKey<'_> {
-    ShardKey::Bytes(rec)
+fn blob_key(rec: &BlobRow) -> ShardKey<'_> {
+    ShardKey::Bytes(&rec.key)
 }
 
-fn u64_key(rec: &u64) -> ShardKey<'_> {
-    ShardKey::U64(*rec)
+fn u64_key(rec: &U64Row) -> ShardKey<'_> {
+    ShardKey::U64(rec.key)
 }
 
-fn u32_key(rec: &u32) -> ShardKey<'_> {
-    ShardKey::U32(*rec)
+fn u32_key(rec: &U32Row) -> ShardKey<'_> {
+    ShardKey::U32(rec.key)
 }
 
-fn str_router(weights: &[u32]) -> ClickHouseDistributedRouter<Owned<String>> {
-    ClickHouseDistributedRouter::<Owned<String>>::new(str_key, weights).expect("weights are valid")
+fn str_router(weights: &[u32]) -> ClickHouseDistributedRouter<Owned<StrRow>> {
+    ClickHouseDistributedRouter::<Owned<StrRow>>::new(str_key, weights).expect("weights are valid")
 }
 
-fn str_short_uniform() -> Rig<String> {
-    rig(str_router(&UNIFORM), keys::short_strings(KEYS))
-}
-
-fn str_long_uniform() -> Rig<String> {
-    rig(str_router(&UNIFORM), keys::long_strings(KEYS))
-}
-
-fn str_short_tiered() -> Rig<String> {
-    rig(str_router(&TIERED), keys::short_strings(KEYS))
-}
-
-fn blob_uniform() -> Rig<Vec<u8>> {
+fn str_short_uniform() -> Rig<StrRow> {
     rig(
-        ClickHouseDistributedRouter::<Owned<Vec<u8>>>::new(blob_key, &UNIFORM)
-            .expect("weights are valid"),
-        keys::blobs(KEYS),
+        str_router(&UNIFORM),
+        route_rows::str_rows(keys::short_strings(KEYS)),
     )
 }
 
-fn u64_uniform() -> Rig<u64> {
+fn str_long_uniform() -> Rig<StrRow> {
     rig(
-        ClickHouseDistributedRouter::<Owned<u64>>::new(u64_key, &UNIFORM)
-            .expect("weights are valid"),
-        keys::u64s(KEYS),
+        str_router(&UNIFORM),
+        route_rows::str_rows(keys::long_strings(KEYS)),
     )
 }
 
-fn u32_uniform() -> Rig<u32> {
+fn str_short_tiered() -> Rig<StrRow> {
     rig(
-        ClickHouseDistributedRouter::<Owned<u32>>::new(u32_key, &UNIFORM)
+        str_router(&TIERED),
+        route_rows::str_rows(keys::short_strings(KEYS)),
+    )
+}
+
+fn blob_uniform() -> Rig<BlobRow> {
+    rig(
+        ClickHouseDistributedRouter::<Owned<BlobRow>>::new(blob_key, &UNIFORM)
             .expect("weights are valid"),
-        keys::u32s(KEYS),
+        route_rows::blob_rows(KEYS),
+    )
+}
+
+fn u64_uniform() -> Rig<U64Row> {
+    rig(
+        ClickHouseDistributedRouter::<Owned<U64Row>>::new(u64_key, &UNIFORM)
+            .expect("weights are valid"),
+        route_rows::u64_rows(KEYS),
+    )
+}
+
+fn u32_uniform() -> Rig<U32Row> {
+    rig(
+        ClickHouseDistributedRouter::<Owned<U32Row>>::new(u32_key, &UNIFORM)
+            .expect("weights are valid"),
+        route_rows::u32_rows(KEYS),
     )
 }
 
@@ -203,25 +209,25 @@ fn u32_uniform() -> Rig<u32> {
 #[bench::str_short_uniform(str_short_uniform())]
 #[bench::str_long_uniform(str_long_uniform())]
 #[bench::str_short_tiered(str_short_tiered())]
-fn route_strings(rig: Rig<String>) -> (usize, Rig<String>) {
+fn route_strings(rig: Rig<StrRow>) -> (usize, Rig<StrRow>) {
     (route_all(&rig), rig)
 }
 
 #[library_benchmark]
 #[bench::blob_uniform(blob_uniform())]
-fn route_blobs(rig: Rig<Vec<u8>>) -> (usize, Rig<Vec<u8>>) {
+fn route_blobs(rig: Rig<BlobRow>) -> (usize, Rig<BlobRow>) {
     (route_all(&rig), rig)
 }
 
 #[library_benchmark]
 #[bench::u64_uniform(u64_uniform())]
-fn route_u64(rig: Rig<u64>) -> (usize, Rig<u64>) {
+fn route_u64(rig: Rig<U64Row>) -> (usize, Rig<U64Row>) {
     (route_all(&rig), rig)
 }
 
 #[library_benchmark]
 #[bench::u32_uniform(u32_uniform())]
-fn route_u32(rig: Rig<u32>) -> (usize, Rig<u32>) {
+fn route_u32(rig: Rig<U32Row>) -> (usize, Rig<U32Row>) {
     (route_all(&rig), rig)
 }
 

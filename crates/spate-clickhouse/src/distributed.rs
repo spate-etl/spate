@@ -1030,6 +1030,25 @@ mod tests {
         );
     }
 
+    /// A server listed twice as replicas of its own shard marks that shard
+    /// twice, and still confirms it.
+    #[test]
+    fn a_server_listed_twice_in_its_own_shard_is_confirmed() {
+        let twice = |local: bool| {
+            vec![
+                crate::testing::cluster_row(1, 1, "a", local),
+                crate::testing::cluster_row(1, 1, "a", local),
+            ]
+        };
+        assert_eq!(
+            shard_order(&twice(false), &[vec![twice(true)]]),
+            Ok(ShardOrder {
+                confirmed: vec![true],
+                drifted: vec![],
+            })
+        );
+    }
+
     #[test]
     fn a_replica_naming_another_shard_is_the_first_wrong_one() {
         let rows = view(&[1, 1, 1], None);

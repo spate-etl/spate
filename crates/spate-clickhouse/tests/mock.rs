@@ -2047,6 +2047,31 @@ fn a_host_the_cluster_does_not_list_is_logged_unconfirmed() {
     );
 }
 
+/// A replica answers from its own `remote_servers` entry, so a store whose
+/// URL hosts the cluster does not list, as behind a proxy, still confirms
+/// each shard whose replica marks itself.
+#[test]
+fn a_proxied_store_whose_replicas_mark_themselves_is_confirmed() {
+    let rows = [(1, "ch-a"), (2, "ch-b")];
+    let (result, lines) = connect_logged(|| {
+        let mock = Mock::new();
+        let builder = distributed_builder(&mock, 2);
+        answer_endpoint(&mock, seen_from(&rows, None));
+        mock.add(handlers::provide(seen_from(&rows, Some(0))));
+        mock.add(handlers::provide(seen_from(&rows, Some(1))));
+        (mock, builder)
+    });
+    result.expect("nothing refuses");
+    assert_eq!(
+        placement_lines(&lines),
+        [&format!(
+            "{PLACEMENT_LINE} table=`orders_dist` expression=xxHash64(id) \
+             key_columns=id UInt64 cluster=prod weights=1, 1 \
+             confirmed_config_shards=0, 1 unconfirmed_config_shards=none"
+        )]
+    );
+}
+
 /// A refused store logs no placement line.
 #[test]
 fn a_refused_store_logs_no_placement() {

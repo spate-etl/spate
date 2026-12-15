@@ -76,10 +76,12 @@ reads:
 INFO spate_clickhouse::distributed: sink.clickhouse.distributed: read the Distributed table's placement and checked the store's shard order table=`analytics`.`order_lines_dist` expression=xxHash64(order_id) key_columns=order_id UInt64 cluster=storefront weights=1, 1 confirmed_config_shards=0, 1 unconfirmed_config_shards=none
 ```
 
-Behind a proxy or an ingress, no replica can confirm its shard, so the line
-lists every store shard as unconfirmed. The cluster does not list the proxy's
-hostnames, so the hostname comparison does not warn either. In that setup the
-order of `shards` is the only thing that keeps the placement right.
+A replica's answer comes from its own `remote_servers` entry, so a proxy or an
+ingress in front of its HTTP port does not stop it confirming its shard. The
+proxy does hide the replica's hostname, because the cluster does not list the
+proxy's hostnames. For a shard no replica confirms in that setup, the hostname
+comparison does not warn, and the shard shows only in
+`unconfirmed_config_shards`.
 
 ## A worked example: shard by `order_id`
 

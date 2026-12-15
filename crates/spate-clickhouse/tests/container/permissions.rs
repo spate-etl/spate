@@ -5,8 +5,8 @@
 // not need. `system.columns` is row-filtered by what the user can already see,
 // so `INSERT` on the target table is enough to introspect it. `system.tables`
 // is filtered the same way, and `SHOW COLUMNS` on a `Distributed` table lets
-// the `distributed_check` guard read its definition. This holds that page to a
-// server rather than to reasoning.
+// the sink's `distributed` block read its definition and columns. This holds
+// that page to what a server does.
 
 use super::*;
 
@@ -82,13 +82,13 @@ async fn insert_alone_reaches_system_columns() {
 
 /// Three accounts against one `Distributed` table. `SELECT ON system.tables`
 /// leaves its row filtered out, `SHOW COLUMNS` on the table makes its
-/// definition readable, and the topology read needs
+/// definition and its columns readable, and the topology read needs
 /// `SELECT ON system.clusters`.
 ///
 /// Regression for #415.
 #[tokio::test]
 #[ignore = "requires Docker"]
-async fn distributed_check_sees_the_table_through_a_grant_on_it() {
+async fn distributed_sees_the_table_through_a_grant_on_it() {
     let srv = Server::start_bare("admin-secret").await;
     let cluster = single_shard_cluster(&srv.admin).await;
 
@@ -121,7 +121,7 @@ async fn distributed_check_sees_the_table_through_a_grant_on_it() {
     ] {
         ddl.push(format!("CREATE USER {user} IDENTIFIED BY '{user}-secret'"));
         // Each account needs INSERT on the local table for the sink to build
-        // at all, before the guard runs.
+        // at all, before the `distributed` block's queries run.
         ddl.push(format!("GRANT INSERT ON default.orders TO {user}"));
         for grant in grants {
             ddl.push(format!("GRANT {grant} TO {user}"));
@@ -131,30 +131,23 @@ async fn distributed_check_sees_the_table_through_a_grant_on_it() {
         srv.admin.query(stmt).execute().await.expect("ddl");
     }
 
-    let guard = async |user: &str| {
+    let connect = async |user: &str| {
         try_sink_with::<Owned<Order>>(
             &srv.url,
             "orders",
             &format!("username: {user}\npassword: {user}-secret\n"),
-            &format!(
-                r#"
-distributed_check:
-  cluster: {cluster}
-  table: orders_dist
-  sharding_key: name
-"#
-            ),
+            "distributed: { table: orders_dist }\n",
         )
         .await
     };
 
-    // The row stays filtered out, so the guard reports the table as absent.
-    let err = guard("sys_reader")
+    // The row stays filtered out, so the table reads as absent.
+    let err = connect("sys_reader")
         .await
         .expect_err("SELECT ON system.tables must not reveal the Distributed table");
     assert_eq!(err.kind(), ConnectErrorKind::Refused, "{err}");
-    let Some(spate_clickhouse::DistributedCheckError::Mismatch(msg)) = find_source(&err) else {
-        panic!("the topology read must succeed, leaving the table as the failure: {err}");
+    let Some(spate_clickhouse::DistributedError::Mismatch(msg)) = find_source(&err) else {
+        panic!("the engine read must succeed, leaving the table as the failure: {err}");
     };
     assert!(
         msg.contains("`orders_dist`") && msg.contains("not found (or not visible to this user)"),
@@ -162,23 +155,22 @@ distributed_check:
     );
 
     // The grant the page names, holding nothing on `system.tables`.
-    guard("obj_reader")
+    connect("obj_reader")
         .await
         .expect("SHOW COLUMNS on the Distributed table must make its DDL readable");
 
     // `system.clusters` is not reached by any object grant.
-    let err = guard("no_clusters")
+    let err = connect("no_clusters")
         .await
         .expect_err("the topology read needs SELECT ON system.clusters");
     assert_eq!(err.kind(), ConnectErrorKind::Refused, "{err}");
-    let Some(spate_clickhouse::DistributedCheckError::Fetch { what, source, .. }) =
-        find_source(&err)
+    let Some(spate_clickhouse::DistributedError::Fetch { what, source, .. }) = find_source(&err)
     else {
         panic!("the topology read should be refused for lack of the grant, got: {err}");
     };
     assert_eq!(
         *what, "cluster topology",
-        "the guard failed at the wrong query"
+        "the block failed at the wrong query"
     );
     let reason = source.to_string();
     assert!(

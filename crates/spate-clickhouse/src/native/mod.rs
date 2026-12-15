@@ -221,6 +221,15 @@ pub(crate) fn lays_out(ty: &ChType) -> bool {
     ColumnWriter::build(ty).is_ok()
 }
 
+/// Append `value`'s bytes as Native writes a `FixedString`, `UUID` or
+/// 256-bit column, before any padding.
+pub(crate) fn write_raw<V: Serialize + ?Sized>(
+    value: &V,
+    buf: &mut BytesMut,
+) -> Result<(), NativeError> {
+    value.serialize(dispatch::ByteSink { buf })
+}
+
 /// Encodes a record family's `Serialize` rows into the ClickHouse Native
 /// format. Runs on pipeline threads inside the terminal stage; buffers rows
 /// columnar in [`encode`](ChunkEncoder::encode) and emits one block per chunk

@@ -9,7 +9,8 @@
 //!
 //! It also exposes the encoders under the sink's format encoder, and the
 //! RowBinary serializer, for benches, tests and fuzzing that encode without a
-//! table.
+//! table, and the shard router built from a sharding expression with no
+//! server.
 //!
 //! Behind the off-by-default `testing` feature: the rows implement a
 //! `clickhouse` 0.x trait, which this crate's public API otherwise avoids
@@ -22,8 +23,10 @@ pub use crate::native::{ClickHouseNativeEncoder, NativeError, NativeSchema};
 pub use crate::rowbinary::{RowBinaryError, serialize_row};
 pub use crate::schema::ColumnRow;
 use crate::{
-    ClickHouseCompression, ClickHouseFormatEncoder, ClickHouseShardSection, ClickHouseStoreConfig,
+    ClickHouseCompression, ClickHouseDistributedRouter, ClickHouseFormat, ClickHouseFormatEncoder,
+    ClickHouseRowFamily, ClickHouseShardSection, ClickHouseStoreConfig,
 };
+use std::sync::Arc;
 
 /// The format encoder over a Native encoder, as the sink hands it out under
 /// `format: native`.
@@ -108,4 +111,46 @@ pub fn exception_code(reason: &str) -> Option<u32> {
 #[must_use]
 pub fn insert_settings(token: &str, coded: bool) -> Vec<(&'static str, String)> {
     crate::writer::owned_settings(token, coded).collect()
+}
+
+/// A router as [`ClickHouseSink::router`](crate::ClickHouseSink::router)
+/// builds it, from a `Distributed` table's sharding expression as
+/// `engine_full` prints it, the `(name, type)` of the table's columns, and
+/// each shard's weight, through the same parse and type checks as `connect`
+/// with no server.
+///
+/// # Errors
+///
+/// The reason, without a config path, when `connect` would refuse the
+/// expression, a column's type, or the weights, or when a key column is not
+/// among `F::COLUMNS`.
+pub fn distributed_router<F>(
+    expr: &str,
+    columns: &[(&str, &str)],
+    weights: &[u32],
+    format: ClickHouseFormat,
+) -> Result<ClickHouseDistributedRouter<F>, String>
+where
+    F: ClickHouseRowFamily,
+    for<'b> F::Rec<'b>: serde::Serialize,
+{
+    let wire = match format {
+        ClickHouseFormat::RowBinary => crate::schema::Wire::RowBinary,
+        ClickHouseFormat::Native => crate::schema::Wire::Native,
+    };
+    let placement = crate::distributed::offline_placement(expr, columns, weights, wire)?;
+    ClickHouseDistributedRouter::new(Arc::new(placement), F::COLUMNS)
+        .map_err(|column| format!("sharding column `{column}` is not among the row's columns"))
+}
+
+/// The value of `router`'s sharding expression for `payload`, a row of `F`,
+/// before the modulo: what `SELECT <expression>` returns for the same row.
+/// `None` under `rand()` and for a record the router sends to shard 0
+/// because it cannot read its key.
+pub fn shard_hash<F, P>(router: &ClickHouseDistributedRouter<F>, payload: &P) -> Option<u64>
+where
+    F: spate_core::deser::RecFamily,
+    P: serde::Serialize + ?Sized,
+{
+    router.expression_value(payload)
 }

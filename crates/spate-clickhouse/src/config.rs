@@ -14,7 +14,8 @@ use crate::distributed;
 use crate::encoder::ClickHouseFormatEncoder;
 use crate::http::{Classed, StartupBound};
 use crate::native::NativeSchema;
-use crate::router::{ClickHouseDistributedRouter, KeyExtractor};
+use crate::placement::Placement;
+use crate::router::ClickHouseDistributedRouter;
 use crate::schema::{self, RowSchema, SchemaError};
 use crate::store::ClickHouseStoreConfig;
 use crate::writer::{ClickHouseEndpoint, ClickHouseWriter};
@@ -89,7 +90,7 @@ pub struct ClickHouseSinkConfig {
     #[serde(with = "humantime_serde", default = "default_end_timeout")]
     pub end_timeout: Duration,
     /// How long each request the sink sends a replica while it is built may
-    /// take: the schema read, the settings check and the `distributed_check`
+    /// take: the schema read, the settings check and the `distributed`
     /// queries. `0s` turns the timeout off.
     #[serde(with = "humantime_serde", default = "default_startup_timeout")]
     pub startup_timeout: Duration,
@@ -101,11 +102,12 @@ pub struct ClickHouseSinkConfig {
     /// `native` selects the columnar block format.
     #[serde(default)]
     pub format: ClickHouseFormat,
-    /// Opt-in startup parity check against the cluster topology and a
-    /// `Distributed` table's DDL (see [`ClickHouseDistributedCheckSection`]).
-    /// Absent by default: no queries issued.
+    /// The `Distributed` table whose placement
+    /// [`ClickHouseSink::router`] follows (see
+    /// [`ClickHouseDistributedSection`]). Absent by default: no queries are
+    /// sent for it, and the sink has no router of its own.
     #[serde(default)]
-    pub distributed_check: Option<ClickHouseDistributedCheckSection>,
+    pub distributed: Option<ClickHouseDistributedSection>,
 }
 
 /// The `INSERT` wire format.
@@ -234,7 +236,7 @@ impl ClickHouseSinkConfig {
             startup_timeout: default_startup_timeout(),
             compression: ClickHouseCompression::default(),
             format: ClickHouseFormat::default(),
-            distributed_check: None,
+            distributed: None,
         }
     }
 
@@ -257,7 +259,7 @@ impl ClickHouseSinkConfig {
 
     /// Checks the configuration rules: identifiers, the compression level,
     /// reserved settings and the login parameters in `settings`, and
-    /// `distributed_check`. The store's rules are
+    /// `distributed`. The store's rules are
     /// [`ClickHouseStoreConfig::validate`]'s. It builds no client.
     ///
     /// # Errors
@@ -311,46 +313,22 @@ impl ClickHouseSinkConfig {
             }
         }
 
-        if let Some(check) = &self.distributed_check {
-            if !is_identifier(&check.cluster) {
-                return Err(at.invalid(
-                    "distributed_check.cluster",
-                    format!("`{}` is not a valid identifier", check.cluster),
-                ));
-            }
-            let parts: Vec<&str> = check.table.split('.').collect();
-            if check.table.is_empty() || parts.len() > 2 || !parts.iter().all(|p| is_identifier(p))
+        if let Some(block) = &self.distributed {
+            let parts: Vec<&str> = block.table.split('.').collect();
+            if block.table.is_empty() || parts.len() > 2 || !parts.iter().all(|p| is_identifier(p))
             {
                 return Err(at.invalid(
-                    "distributed_check.table",
+                    "distributed.table",
                     format!(
                         "`{}` is not a valid (optionally database-qualified) identifier",
-                        check.table
+                        block.table
                     ),
                 ));
             }
-            match (&check.sharding_key, &check.sharding_expr) {
-                (Some(_), Some(_)) | (None, None) => {
-                    return Err(at.invalid(
-                        "distributed_check",
-                        "set exactly one of `sharding_key` or `sharding_expr`",
-                    ));
-                }
-                (Some(key), None) if !is_identifier(key) => {
-                    return Err(at.invalid(
-                        "distributed_check.sharding_key",
-                        format!("`{key}` is not a valid identifier"),
-                    ));
-                }
-                (None, Some(expr)) if expr.trim().is_empty() => {
-                    return Err(at.invalid("distributed_check.sharding_expr", "must not be empty"));
-                }
-                _ => {}
-            }
-            if let Some(url) = &check.endpoint {
+            if let Some(url) = &block.endpoint {
                 ENDPOINT
                     .check(url)
-                    .map_err(|e| at.invalid("distributed_check.endpoint", e.to_string()))?;
+                    .map_err(|e| at.invalid("distributed.endpoint", e.to_string()))?;
             }
         }
         Ok(())
@@ -371,82 +349,60 @@ pub struct ClickHouseShardSection {
     /// `password`, and the database and settings in the sink's `database` and
     /// `settings`.
     pub replicas: Vec<String>,
-    /// Distributed-parity weight: must equal this shard's `<weight>` in
-    /// the cluster's `remote_servers` entry (ClickHouse's default is 1).
-    /// Consumed by [`ClickHouseSink::router`]; irrelevant otherwise.
-    #[serde(default = "default_weight")]
-    pub weight: u32,
 }
 
 // Hand-written: replica URLs can carry credentials. The destructure lists every
 // field so a new one cannot reach `Debug` unredacted.
 impl std::fmt::Debug for ClickHouseShardSection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let ClickHouseShardSection { replicas, weight } = self;
+        let ClickHouseShardSection { replicas } = self;
         f.debug_struct("ClickHouseShardSection")
             .field(
                 "replicas",
                 &replicas.iter().map(|r| redact::url(r)).collect::<Vec<_>>(),
             )
-            .field("weight", weight)
             .finish()
     }
 }
 
-fn default_weight() -> u32 {
-    1
-}
-
 impl ClickHouseShardSection {
-    /// A shard served by `replicas`. The weight starts at its YAML
-    /// default.
+    /// A shard served by `replicas`.
     #[must_use]
     pub fn new(replicas: Vec<String>) -> ClickHouseShardSection {
-        ClickHouseShardSection {
-            replicas,
-            weight: default_weight(),
-        }
+        ClickHouseShardSection { replicas }
     }
 }
 
-/// The opt-in `distributed_check:` block, a startup guard verifying that
-/// the store's shards, the cluster topology, and the `Distributed` table's
-/// DDL agree. [`ClickHouseSinkBuilder::connect`] runs it after the schema and
-/// settings checks.
+/// The `distributed:` block: the `Distributed` table whose placement the
+/// sink's router follows.
 ///
 /// ```yaml
 /// sink:
 ///   clickhouse:
-///     distributed_check:
-///       cluster: storefront
+///     table: order_lines_local
+///     distributed:
 ///       table: analytics.order_lines_dist  # db-qualified, or bare like `table`
-///       sharding_key: order_id             # expected DDL = xxHash64(order_id)
-///       # sharding_expr: "xxHash64(order_id)"  # escape hatch — exactly one
-///       # endpoint: "http://ch-front:8123"     # default: shard 0, replica 0
+///       # endpoint: "http://ch-front:8123"  # default: shard 0, replica 0
 /// ```
 ///
-/// Construct with [`ClickHouseDistributedCheckSection::new`] and set the optional
+/// [`ClickHouseSinkBuilder::connect`] reads the table's sharding expression,
+/// its cluster and that cluster's shard weights from the server, after the
+/// schema and settings checks, and refuses a placement the router cannot
+/// reproduce. [`ClickHouseSink::router`] then places each record as the table
+/// would.
+///
+/// Construct with [`ClickHouseDistributedSection::new`] and set the optional
 /// fields. The struct is `#[non_exhaustive]` so new knobs can be added
 /// without breaking callers.
 #[derive(Clone, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
-pub struct ClickHouseDistributedCheckSection {
-    /// The cluster the `Distributed` table is defined over.
-    pub cluster: String,
-    /// The `Distributed` table to check, optionally `db.table`-qualified
-    /// (an unqualified name resolves like the sink `table`).
+pub struct ClickHouseDistributedSection {
+    /// The `Distributed` table, optionally `db.table`-qualified (an
+    /// unqualified name resolves like the sink `table`). It must read the
+    /// sink's `table` on each shard.
     pub table: String,
-    /// The sharding key column; the expected DDL expression becomes
-    /// `xxHash64(<sharding_key>)`. Exactly one of this or `sharding_expr`.
-    #[serde(default)]
-    pub sharding_key: Option<String>,
-    /// Escape hatch: the full expected sharding expression, compared
-    /// textually after normalization (whitespace and identifier quoting
-    /// stripped), which is more brittle than `sharding_key`.
-    #[serde(default)]
-    pub sharding_expr: Option<String>,
-    /// Endpoint to query for `system.clusters` / `system.tables`. The
+    /// Endpoint to query for the table, its cluster and its columns. The
     /// `Distributed` table may live on a front node outside the store's
     /// `shards:` list; defaults to the first replica of the store's shard 0.
     /// It uses the store's login and trust roots. Rejected like a replica URL
@@ -457,43 +413,22 @@ pub struct ClickHouseDistributedCheckSection {
 
 // Hand-written: the endpoint URL can carry credentials. The destructure lists
 // every field so a new one cannot reach `Debug` unredacted.
-impl std::fmt::Debug for ClickHouseDistributedCheckSection {
+impl std::fmt::Debug for ClickHouseDistributedSection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let ClickHouseDistributedCheckSection {
-            cluster,
-            table,
-            sharding_key,
-            sharding_expr,
-            endpoint,
-        } = self;
-        f.debug_struct("ClickHouseDistributedCheckSection")
-            .field("cluster", cluster)
+        let ClickHouseDistributedSection { table, endpoint } = self;
+        f.debug_struct("ClickHouseDistributedSection")
             .field("table", table)
-            .field("sharding_key", sharding_key)
-            .field("sharding_expr", sharding_expr)
             .field("endpoint", &endpoint.as_deref().map(redact::url))
             .finish()
     }
 }
 
-impl ClickHouseDistributedCheckSection {
-    /// A check of `table` on `cluster`, sharded by `sharding_key`. Every
-    /// other field starts at its YAML default.
-    ///
-    /// To compare against a full expression instead, clear `sharding_key`
-    /// and set `sharding_expr`: [`ClickHouseSinkBuilder::new`] takes exactly one
-    /// of the two.
+impl ClickHouseDistributedSection {
+    /// A block naming `table`. The endpoint starts at its YAML default.
     #[must_use]
-    pub fn new(
-        cluster: impl Into<String>,
-        table: impl Into<String>,
-        sharding_key: impl Into<String>,
-    ) -> ClickHouseDistributedCheckSection {
-        ClickHouseDistributedCheckSection {
-            cluster: cluster.into(),
+    pub fn new(table: impl Into<String>) -> ClickHouseDistributedSection {
+        ClickHouseDistributedSection {
             table: table.into(),
-            sharding_key: Some(sharding_key.into()),
-            sharding_expr: None,
             endpoint: None,
         }
     }
@@ -529,16 +464,17 @@ pub struct ClickHouseSinkBuilder {
     cfg: ClickHouseSinkConfig,
     endpoints: Vec<Vec<ClickHouseEndpoint>>,
     probe_endpoints: Arc<Vec<Vec<ClickHouseEndpoint>>>,
-    shard_weights: Arc<[u32]>,
-    distributed: Option<distributed::DistributedCheck>,
+    distributed: Option<distributed::Distributed>,
     startup: StartupBound,
+    /// The sink section's place in the config, for the router's errors.
+    at: SectionPath,
 }
 
 impl ClickHouseSinkBuilder {
     /// A builder from a config and a store made in code.
     ///
     /// Reads the system trust store and the store's `tls.root_ca` when any
-    /// replica or `distributed_check.endpoint` is `https://`.
+    /// replica or `distributed.endpoint` is `https://`.
     ///
     /// # Examples
     ///
@@ -626,9 +562,10 @@ impl ClickHouseSinkBuilder {
     /// the `settings` on a `SELECT 1`, and a setting one refuses fails the
     /// build with [`SchemaError::Settings`] and the server's message. That
     /// covers a constraint pinning `deduplicate_insert` and a server before
-    /// 26.2, which does not know it. Last, with a `distributed_check` block,
-    /// the cluster topology and the `Distributed` table's DDL are checked
-    /// against the config; with none, no query is sent for it.
+    /// 26.2, which does not know it. Last, with a `distributed` block, the
+    /// named table's engine, any macros in its cluster name, the cluster's
+    /// shards and the table's columns are read for
+    /// [`ClickHouseSink::router`]; with none, no query is sent for it.
     ///
     /// Run it on the builder's I/O runtime before the chain exists, via
     /// `pipeline.block_on`. `F` is not inferable from context, so name it:
@@ -638,17 +575,19 @@ impl ClickHouseSinkBuilder {
     ///
     /// A [`ConnectError`] whose [`source`](std::error::Error::source) is the
     /// check's [`SchemaError`] or
-    /// [`DistributedCheckError`](crate::DistributedCheckError), and whose
-    /// reason is that error's text:
+    /// [`DistributedError`](crate::DistributedError), and whose reason is
+    /// that error's text:
     ///
     /// - [`Refused`](spate_core::error::ConnectErrorKind::Refused) for a
     ///   mismatch: `F::COLUMNS` cannot produce an `INSERT` or its header
     ///   cannot be compressed ([`SchemaError::Columns`]); the table is
     ///   missing, the replicas disagree, a declared column does not fit it,
     ///   or, under `format: native`, a declared column has a type the Native
-    ///   format does not support ([`SchemaError::Mismatch`]); or the cluster
-    ///   or DDL disagrees with `distributed_check`, or the account cannot read
-    ///   the `Distributed` table's definition.
+    ///   format does not support ([`SchemaError::Mismatch`]); or, with a
+    ///   `distributed` block, a placement the router does not reproduce or
+    ///   the store's shards do not match, a macro the server does not define,
+    ///   or a `Distributed` table the account cannot read
+    ///   ([`DistributedError::Mismatch`](crate::DistributedError::Mismatch)).
     /// - `Refused` for a request that fails the same way on every attempt: a
     ///   rejected TLS certificate, a server exception whose code the sink
     ///   classes as fatal at insert too, such as an unknown setting name or a
@@ -661,7 +600,7 @@ impl ClickHouseSinkBuilder {
     ///
     /// A failed request is a [`SchemaError::Fetch`] for the schema read,
     /// [`SchemaError::Settings`] for the settings check, and a
-    /// `DistributedCheckError::Fetch` for a `distributed_check` query.
+    /// `DistributedError::Fetch` for a `distributed` query.
     pub async fn connect<F: crate::ClickHouseRowFamily>(
         self,
     ) -> Result<ClickHouseSink, ConnectError> {
@@ -723,9 +662,10 @@ impl ClickHouseSinkBuilder {
                     }))
                 })?;
         }
-        if let Some(check) = &self.distributed {
-            check.verify().await.map_err(failed)?;
-        }
+        let placement = match &self.distributed {
+            Some(block) => Some(Arc::new(block.resolve(&schema).await.map_err(failed)?)),
+            None => None,
+        };
         tracing::info!(
             table = %self.cfg.table,
             columns = ?F::COLUMNS,
@@ -738,20 +678,9 @@ impl ClickHouseSinkBuilder {
             frame_codec,
             encoding,
             probe_endpoints: self.probe_endpoints,
-            shard_weights: self.shard_weights,
+            placement,
+            at: self.at,
         })
-    }
-
-    /// A [`ClickHouseDistributedRouter`] over the configured shard topology,
-    /// before the schema fetch. Same placement as [`ClickHouseSink::router`],
-    /// which is the one to use once the sink exists.
-    ///
-    /// `F` is not inferable from the extractor fn item, so name it:
-    /// `builder.router::<Owned<OrderLineRow>>(order_key)`.
-    #[must_use]
-    pub fn router<F: RecFamily>(&self, extract: KeyExtractor<F>) -> ClickHouseDistributedRouter<F> {
-        ClickHouseDistributedRouter::new(extract, &self.shard_weights)
-            .expect("config validation guarantees at least one shard and weights >= 1")
     }
 }
 
@@ -785,8 +714,10 @@ pub struct ClickHouseSink {
     /// clients would report the write path healthy because probing keeps
     /// its connections warm.
     probe_endpoints: Arc<Vec<Vec<ClickHouseEndpoint>>>,
-    /// Per-shard weights in config order, for [`router`](Self::router).
-    shard_weights: Arc<[u32]>,
+    /// The `distributed` block's placement, as `connect` read it.
+    placement: Option<Arc<Placement>>,
+    /// The sink section's place in the config, for the router's errors.
+    at: SectionPath,
 }
 
 /// What the sink's encoders are built from, fixed at `connect`.
@@ -849,18 +780,41 @@ impl ClickHouseSink {
         endpoint_probe(self.writer.clone(), Arc::clone(&self.probe_endpoints))
     }
 
-    /// A [`ClickHouseDistributedRouter`] over this sink's shard topology and
-    /// configured weights. Its placement matches a `Distributed` table with
-    /// sharding expression `xxHash64(<key column>)`. Infallible: the store's
-    /// weights were validated at [`ClickHouseSinkBuilder::new`].
+    /// A [`ClickHouseDistributedRouter`] that places each record as the
+    /// `Distributed` table in the `distributed` block does: by its sharding
+    /// expression, the types of the columns it names, and its cluster's shard
+    /// weights, all as [`connect`](ClickHouseSinkBuilder::connect) read them.
     ///
-    /// `F` is not inferable from the extractor fn item (`Rec<'buf>`
-    /// projections are not injective), so name it:
-    /// `sink.router::<Owned<OrderLineRow>>(order_key)`.
-    #[must_use]
-    pub fn router<F: RecFamily>(&self, extract: KeyExtractor<F>) -> ClickHouseDistributedRouter<F> {
-        ClickHouseDistributedRouter::new(extract, &self.shard_weights)
-            .expect("config validation guarantees at least one shard and weights >= 1")
+    /// `F` is not inferable where the router is passed to the chain, so name
+    /// it: `sink.router::<Owned<OrderLineRow>>()`.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::Component`] at the section's `distributed` key when the
+    /// block is not set, and when a column the sharding expression names is
+    /// not among `F::COLUMNS`.
+    pub fn router<F>(&self) -> Result<ClickHouseDistributedRouter<F>, ConfigError>
+    where
+        F: crate::ClickHouseRowFamily,
+        for<'b> F::Rec<'b>: serde::Serialize,
+    {
+        let Some(placement) = &self.placement else {
+            return Err(self.at.invalid(
+                "distributed",
+                "is not set; the router places rows as the Distributed table it names does. \
+                 Without one, route with another RecordRouter such as KeyHashRouter",
+            ));
+        };
+        ClickHouseDistributedRouter::new(Arc::clone(placement), F::COLUMNS).map_err(|column| {
+            self.at.invalid(
+                "distributed",
+                format!(
+                    "sharding column `{column}` of {} is not among the row's columns {:?}",
+                    placement.table,
+                    F::COLUMNS
+                ),
+            )
+        })
     }
 }
 
@@ -908,7 +862,7 @@ fn build_with(
                 // The store refuses `tls.root_ca` when no replica is https://,
                 // so the system trust store is the only fix left.
                 TrustError::NoRoots { .. } if !schemes.https_replica => at.invalid(
-                    "distributed_check.endpoint",
+                    "distributed.endpoint",
                     "is https://, and no replica is, so only the system trust store \
                      can verify it, and it holds no usable certificate; install a CA \
                      bundle or point SSL_CERT_FILE at one",
@@ -925,27 +879,21 @@ fn build_with(
     let endpoints = make_endpoints(store, database, &tls);
     let probe_endpoints = Arc::new(make_endpoints(store, database, &tls));
 
-    let shard_weights: Arc<[u32]> = store.shards.iter().map(|s| s.weight).collect();
     let startup = StartupBound::new(off_at_zero(cfg.startup_timeout));
-    let distributed = cfg.distributed_check.as_ref().map(|section| {
+    let distributed = cfg.distributed.as_ref().map(|section| {
         let url = section
             .endpoint
             .clone()
             .unwrap_or_else(|| store.shards[0].replicas[0].clone());
         let endpoint = ClickHouseEndpoint::new(client_for(&url, store, database, &tls), url);
-        let expected_expr = match (&section.sharding_key, &section.sharding_expr) {
-            (Some(key), None) => format!("xxHash64({key})"),
-            (None, Some(expr)) => distributed::normalize(expr),
-            _ => unreachable!("validated: exactly one of sharding_key/sharding_expr"),
-        };
-        distributed::DistributedCheck {
+        distributed::Distributed {
+            at: format!("{at}.distributed"),
             endpoint,
             startup: startup.clone(),
-            cluster: section.cluster.clone(),
             database: cfg.database.clone(),
             table: section.table.clone(),
-            expected_expr,
-            weights: Arc::clone(&shard_weights),
+            sink_table: cfg.table.clone(),
+            shards: store.shards.len(),
             replica_hosts: store
                 .shards
                 .iter()
@@ -963,9 +911,9 @@ fn build_with(
         cfg,
         endpoints,
         probe_endpoints,
-        shard_weights,
         distributed,
         startup,
+        at: at.clone(),
     })
 }
 
@@ -1015,7 +963,7 @@ fn make_endpoints(
         .collect()
 }
 
-/// The rule each replica and `distributed_check.endpoint` URL meets. The
+/// The rule each replica and `distributed.endpoint` URL meets. The
 /// `clickhouse` client parses its URL with the same parser, and replaces the
 /// query on every request.
 pub(crate) const ENDPOINT: UrlRule<'static> =
@@ -1027,18 +975,18 @@ pub(crate) const ENDPOINT: UrlRule<'static> =
              `settings`",
         );
 
-/// The schemes of the replica and `distributed_check.endpoint` URLs, in any
-/// case. A `distributed_check` with no endpoint queries the first replica,
+/// The schemes of the replica and `distributed.endpoint` URLs, in any
+/// case. A `distributed` block with no endpoint queries the first replica,
 /// which the replica walk already covers.
 #[derive(Default)]
 struct Schemes {
-    /// Any replica or `distributed_check.endpoint` is `https://`.
+    /// Any replica or `distributed.endpoint` is `https://`.
     https: bool,
     /// Any replica is `https://`.
     https_replica: bool,
     /// Any replica is `http://`.
     http_replica: bool,
-    /// `distributed_check.endpoint` is `http://`.
+    /// `distributed.endpoint` is `http://`.
     http_check: bool,
 }
 
@@ -1046,10 +994,7 @@ impl Schemes {
     fn of(store: &ClickHouseStoreConfig, cfg: &ClickHouseSinkConfig) -> Self {
         let mut schemes = Schemes::default();
         let replicas = store.shards.iter().flat_map(|shard| &shard.replicas);
-        let check = cfg
-            .distributed_check
-            .as_ref()
-            .and_then(|c| c.endpoint.as_ref());
+        let check = cfg.distributed.as_ref().and_then(|c| c.endpoint.as_ref());
         let urls = replicas
             .map(|url| (url, true))
             .chain(check.map(|url| (url, false)));
@@ -1073,17 +1018,14 @@ impl Schemes {
 
 /// Logs one warning, at the store's `password`, when the password crosses an
 /// `http://` connection: it goes to every replica and to
-/// `distributed_check.endpoint` in a header.
+/// `distributed.endpoint` in a header.
 fn warn_cleartext_credentials(store: &ClickHouseStoreConfig, schemes: &Schemes, at: &SectionPath) {
     let set = store
         .password
         .as_ref()
         .is_some_and(|v| !v.expose().is_empty());
     if set && (schemes.http_replica || schemes.http_check) {
-        at.warn_cleartext_credential(
-            "password",
-            "a replica or distributed_check.endpoint uses http://",
-        );
+        at.warn_cleartext_credential("password", "a replica or distributed.endpoint uses http://");
     }
 }
 
@@ -1149,7 +1091,7 @@ fn insert_statement(table: &str, columns: &[&str], format: ClickHouseFormat) -> 
 mod tests {
     use super::*;
     use crate::ClickHouseRow;
-    use crate::distributed::DistributedCheckError;
+    use crate::distributed::DistributedError;
     use crate::test_startup;
     use clickhouse::test::{Mock, handlers};
     use serde::Serialize;
@@ -1275,13 +1217,13 @@ mod tests {
 
     const MINIMAL: &str = "table: orders\n";
 
-    /// Replica and distributed-check endpoint URLs print without userinfo
+    /// Replica and `distributed.endpoint` URLs print without userinfo
     /// or query, in `Debug` and in the scheme error.
     #[test]
     fn replica_url_credentials_never_reach_debug_or_config_errors() {
         let cfg: ClickHouseSinkConfig = component(
             "table: orders\n\
-             distributed_check: {cluster: c, table: d, sharding_key: id, endpoint: 'http://svc:hunter2@a:8123'}\n",
+             distributed: {table: d, endpoint: 'http://svc:hunter2@a:8123'}\n",
         )
         .deserialize_into()
         .unwrap();
@@ -1308,12 +1250,12 @@ mod tests {
         );
     }
 
-    /// A replica or `distributed_check.endpoint` URL with userinfo fails at load
+    /// A replica or `distributed.endpoint` URL with userinfo fails at load
     /// with an error that names the store's `username` and `password` and
     /// omits the secret. Regression for #765.
     #[test]
     fn url_credentials_are_rejected_at_load() {
-        let check = "distributed_check: {cluster: c, table: d, sharding_key: id, endpoint: \
+        let check = "distributed: {table: d, endpoint: \
                      'http://svc:hunter2@b'}\n";
         let replica = |urls: &str| (format!("shards: [{{replicas: [{urls}]}}]\n"), String::new());
         let cases = [
@@ -1339,7 +1281,7 @@ mod tests {
             ),
             (
                 (STORE.to_owned(), check.to_owned()),
-                "sink.clickhouse.distributed_check.endpoint",
+                "sink.clickhouse.distributed.endpoint",
             ),
         ];
         for ((store, extra), key) in cases {
@@ -1364,7 +1306,7 @@ mod tests {
     }
 
     /// The client replaces a URL's query on every request, so a replica or
-    /// `distributed_check.endpoint` URL with one fails at load, from YAML and
+    /// `distributed.endpoint` URL with one fails at load, from YAML and
     /// from a store built in code, without echoing it.
     #[test]
     fn url_queries_are_rejected_at_load() {
@@ -1388,7 +1330,7 @@ mod tests {
             );
 
             let check = format!(
-                "table: orders\ndistributed_check: {{cluster: c, table: d, sharding_key: id, \
+                "table: orders\ndistributed: {{table: d, \
                  endpoint: '{url}'}}\n"
             );
             let err = refusal(ClickHouseSinkBuilder::from_component_config(&placed(
@@ -1396,7 +1338,7 @@ mod tests {
             )));
             assert_eq!(
                 err,
-                format!("sink.clickhouse.distributed_check.endpoint: {REFUSAL}"),
+                format!("sink.clickhouse.distributed.endpoint: {REFUSAL}"),
                 "{url}"
             );
 
@@ -1673,7 +1615,7 @@ settings: { insert_quorum: "auto" }
         );
     }
 
-    /// `builder` with its startup bound, and its `distributed_check`'s, on
+    /// `builder` with its startup bound, and its `distributed` block's, on
     /// `clock`.
     fn on_clock(mut builder: ClickHouseSinkBuilder, clock: &SyncClock) -> ClickHouseSinkBuilder {
         builder.startup.clock = clock.clone();
@@ -1750,25 +1692,49 @@ settings: { insert_quorum: "auto" }
         );
     }
 
-    /// Each `distributed_check` query that gets no answer fails `connect` at
-    /// the startup bound, unavailable, naming the query.
+    /// One `system.tables` row of a `Distributed` table, as a mock answers it.
+    #[derive(Serialize, clickhouse::Row)]
+    struct EngineRow {
+        engine: String,
+        engine_full: String,
+    }
+
+    /// One `system.clusters` row, as a mock answers it.
+    #[derive(Serialize, clickhouse::Row)]
+    struct ClusterRow {
+        shard_num: u32,
+        shard_weight: u32,
+        host_name: String,
+    }
+
+    /// Each `distributed` query that gets no answer fails `connect` at the
+    /// startup bound, unavailable, naming the query.
     #[test]
-    fn a_distributed_check_query_with_no_answer_fails_at_the_startup_bound() {
-        #[derive(Serialize, clickhouse::Row)]
-        struct ClusterRow {
-            shard_num: u32,
-            shard_weight: u32,
-            host_name: String,
-        }
-        const CHECK: &str = "distributed_check: { cluster: prod, table: t_dist, sharding_key: id }";
-        for (answered, query) in [(0, "cluster topology"), (1, "table engine")] {
+    fn a_distributed_query_with_no_answer_fails_at_the_startup_bound() {
+        const BLOCK: &str = "distributed: { table: t_dist }";
+        let queries = [
+            "table engine",
+            "a cluster macro",
+            "cluster topology",
+            "table columns",
+        ];
+        for (answered, query) in queries.into_iter().enumerate() {
             let io = test_startup::runtime();
             let (clock, given) = test_startup::frozen();
             let _in = io.enter();
             let mock = Mock::new();
             mock.add(handlers::provide(id_column()));
             mock.add(handlers::provide::<u8>([1u8]));
-            if answered == 1 {
+            if answered >= 1 {
+                mock.add(handlers::provide([EngineRow {
+                    engine: "Distributed".into(),
+                    engine_full: "Distributed('{cluster}', '', 't', xxHash64(id))".into(),
+                }]));
+            }
+            if answered >= 2 {
+                mock.add(handlers::provide(["prod".to_string()]));
+            }
+            if answered >= 3 {
                 mock.add(handlers::provide([ClusterRow {
                     shard_num: 1,
                     shard_weight: 1,
@@ -1777,10 +1743,11 @@ settings: { insert_quorum: "auto" }
             }
             let (url, held) = test_startup::silent_after(&io, &mock, 2 + answered);
             let build =
-                bounded_builder(&url, &given, CHECK).connect::<spate_core::deser::Owned<IdOnly>>();
+                bounded_builder(&url, &given, BLOCK).connect::<spate_core::deser::Owned<IdOnly>>();
             let err = test_startup::past_the_bound(&io, &clock, STARTUP, &held, build).unwrap_err();
             assert_eq!(err.kind(), ConnectErrorKind::Unavailable, "{err}");
-            let Some(DistributedCheckError::Fetch {
+            let Some(DistributedError::Fetch {
+                at,
                 what,
                 url: named,
                 source,
@@ -1789,8 +1756,18 @@ settings: { insert_quorum: "auto" }
                 panic!("expected the {query} query to fail: {err}");
             };
             assert_eq!(
-                (*what, named.as_str(), source.to_string().as_str()),
-                (query, url.as_str(), NO_ANSWER)
+                (
+                    at.as_str(),
+                    *what,
+                    named.as_str(),
+                    source.to_string().as_str()
+                ),
+                (
+                    "sink.clickhouse.distributed",
+                    query,
+                    url.as_str(),
+                    NO_ANSWER
+                )
             );
         }
     }
@@ -1840,6 +1817,95 @@ settings: { insert_quorum: "auto" }
             .await
             .expect("the mock answers the schema read and the settings check");
         format!("{:?}", sink.writer)
+    }
+
+    /// A sink connected to a mock that answers each `distributed` query for
+    /// `t_dist`, a two-shard `Distributed` table over `t` sharded by
+    /// `expr`, with weights 9 and 10.
+    async fn distributed_sink<F: crate::ClickHouseRowFamily>(expr: &str) -> ClickHouseSink {
+        let mock = Mock::new();
+        mock.add(handlers::provide(id_column()));
+        mock.add(handlers::provide(id_column()));
+        mock.add(handlers::provide::<u8>([1u8]));
+        mock.add(handlers::provide::<u8>([1u8]));
+        mock.add(handlers::provide([EngineRow {
+            engine: "Distributed".into(),
+            engine_full: format!("Distributed('prod', '', 't', {expr})"),
+        }]));
+        mock.add(handlers::provide([
+            ClusterRow {
+                shard_num: 1,
+                shard_weight: 9,
+                host_name: "a".into(),
+            },
+            ClusterRow {
+                shard_num: 2,
+                shard_weight: 10,
+                host_name: "b".into(),
+            },
+        ]));
+        mock.add(handlers::provide(crate::testing::system_columns(&[
+            ("id", "UInt64", ""),
+            ("name", "String", ""),
+        ])));
+        let url = mock.url();
+        let section = placed(
+            &format!("shards: [{{replicas: [\"{url}\"]}}, {{replicas: [\"{url}\"]}}]"),
+            "table: t\ndistributed: { table: t_dist }",
+        );
+        ClickHouseSinkBuilder::from_component_config(&section)
+            .unwrap()
+            .connect::<F>()
+            .await
+            .expect("the mock answers every query")
+    }
+
+    /// The router places by the table's expression and the cluster's
+    /// weights as `connect` read them.
+    #[tokio::test]
+    async fn the_router_follows_the_placement_connect_read() {
+        let sink = distributed_sink::<Owned<IdOnly>>("intHash64(id)").await;
+        let router = sink.router::<Owned<IdOnly>>().expect("id is a row column");
+        assert_eq!(router.shard_count(), 2);
+        // Weights 9 and 10: remainder 8 is shard 0 and 9 is shard 1.
+        assert_eq!((router.shard_for_hash(8), router.shard_for_hash(9)), (0, 1));
+        let value = crate::testing::shard_hash(&router, &IdOnly { id: 42 });
+        assert_eq!(value, Some(crate::hash::int_hash64(42)));
+    }
+
+    /// `router` names a key column the row does not have.
+    #[tokio::test]
+    async fn the_router_refuses_a_row_without_the_key_column() {
+        let sink = distributed_sink::<Owned<IdOnly>>("cityHash64(name)").await;
+        let err = sink.router::<Owned<IdOnly>>().unwrap_err().to_string();
+        assert_eq!(
+            err,
+            "sink.clickhouse.distributed: sharding column `name` of `t_dist` is not among the \
+             row's columns [\"id\"]"
+        );
+    }
+
+    /// `router` without a `distributed` block is an error that names the
+    /// block.
+    #[tokio::test]
+    async fn the_router_needs_a_distributed_block() {
+        let mock = Mock::new();
+        mock.add(handlers::provide(id_column()));
+        mock.add(handlers::provide::<u8>([1u8]));
+        let section = placed(
+            &format!("shards: [{{replicas: [\"{}\"]}}]", mock.url()),
+            "table: t\n",
+        );
+        let sink = ClickHouseSinkBuilder::from_component_config(&section)
+            .unwrap()
+            .connect::<Owned<IdOnly>>()
+            .await
+            .unwrap();
+        let err = sink.router::<Owned<IdOnly>>().unwrap_err().to_string();
+        assert!(
+            err.starts_with("sink.clickhouse.distributed: is not set;"),
+            "{err}"
+        );
     }
 
     /// Pins the timeout defaults, 30 s, 180 s and 30 s, on the YAML path and
@@ -2138,22 +2204,27 @@ settings: { insert_quorum: "auto" }
     /// produce one `ClickHouseSinkBuilder::new` accepts rather than one it
     /// rejects.
     #[test]
-    fn distributed_check_new_matches_the_yaml_defaults_and_builds() {
-        let from_yaml: ClickHouseDistributedCheckSection =
-            serde_yaml::from_str("cluster: prod\ntable: db.t_dist\nsharding_key: id\n").unwrap();
-        assert_eq!(
-            ClickHouseDistributedCheckSection::new("prod", "db.t_dist", "id"),
-            from_yaml
-        );
+    fn distributed_new_matches_the_yaml_defaults_and_builds() {
+        let from_yaml: ClickHouseDistributedSection =
+            serde_yaml::from_str("table: db.t_dist\n").unwrap();
+        assert_eq!(ClickHouseDistributedSection::new("db.t_dist"), from_yaml);
 
         let mut cfg = ClickHouseSinkConfig::new("t");
-        cfg.distributed_check = Some(ClickHouseDistributedCheckSection::new(
-            "prod",
-            "db.t_dist",
-            "id",
-        ));
+        cfg.distributed = Some(ClickHouseDistributedSection::new("db.t_dist"));
         let _ = ClickHouseSinkBuilder::new(cfg, store(&["http://a:8123"]))
             .expect("a config built entirely from `new` passes validation");
+    }
+
+    /// A `distributed_check` key is refused as an unknown field.
+    #[test]
+    fn the_distributed_check_key_is_an_unknown_field() {
+        let err = refusal(ClickHouseSinkBuilder::from_component_config(&component(
+            "table: t\ndistributed_check: { cluster: c, table: d, sharding_key: id }\n",
+        )));
+        assert!(
+            err.starts_with("sink.clickhouse.distributed_check: unknown field `distributed_check`"),
+            "{err}"
+        );
     }
 
     /// An `https://` replica signed by the CA that `SSL_CERT_FILE` names is
@@ -2187,7 +2258,7 @@ settings: { insert_quorum: "auto" }
         });
     }
 
-    /// The trust store is read when a replica or the `distributed_check`
+    /// The trust store is read when a replica or the `distributed`
     /// endpoint is `https://`, and only then.
     #[test]
     fn the_trust_store_is_read_only_for_https() {
@@ -2230,14 +2301,14 @@ settings: { insert_quorum: "auto" }
         );
     }
 
-    /// With only the `distributed_check.endpoint` on `https://`, the store
+    /// With only the `distributed.endpoint` on `https://`, the store
     /// refuses `tls.root_ca`, so an empty system trust store fails at the
     /// endpoint and names the system store's fixes alone.
     #[test]
     fn an_https_check_endpoint_with_no_trust_root_fails_at_the_endpoint() {
         let cfg: ClickHouseSinkConfig = serde_yaml::from_str(
             "table: t\n\
-             distributed_check: {cluster: c, table: d, sharding_key: id, \
+             distributed: {table: d, \
              endpoint: \"https://front\"}\n",
         )
         .unwrap();
@@ -2246,7 +2317,7 @@ settings: { insert_quorum: "auto" }
         }));
         assert_eq!(
             err,
-            "sink.clickhouse.distributed_check.endpoint: is https://, and no replica is, so \
+            "sink.clickhouse.distributed.endpoint: is https://, and no replica is, so \
              only the system trust store can verify it, and it holds no usable certificate; \
              install a CA bundle or point SSL_CERT_FILE at one"
         );
@@ -2274,19 +2345,19 @@ settings: { insert_quorum: "auto" }
     }
 
     fn with_check_endpoint(mut cfg: ClickHouseSinkConfig, url: &str) -> ClickHouseSinkConfig {
-        let mut check = ClickHouseDistributedCheckSection::new("prod", "db.t_dist", "id");
-        check.endpoint = Some(url.into());
-        cfg.distributed_check = Some(check);
+        let mut block = ClickHouseDistributedSection::new("db.t_dist");
+        block.endpoint = Some(url.into());
+        cfg.distributed = Some(block);
         cfg
     }
 
     /// The store's `password` sent over an `http://` replica or
-    /// `distributed_check` endpoint logs one warning at the store's key
+    /// `distributed` endpoint logs one warning at the store's key
     /// however many URLs it crosses. All-`https` URLs, an empty password and
     /// no password log none.
     #[test]
     fn a_password_over_http_logs_one_warning() {
-        const LINE: &str = "clickhouse.password: a replica or distributed_check.endpoint \
+        const LINE: &str = "clickhouse.password: a replica or distributed.endpoint \
                             uses http://; the credential is sent without TLS";
         let sink = || ClickHouseSinkConfig::new("t");
         let https = || store(&["https://a"]);
@@ -2380,13 +2451,13 @@ settings: { insert_quorum: "auto" }
     }
 
     /// The store's `tls.root_ca` needs an `https://` replica, whatever the
-    /// sink's `distributed_check.endpoint` is: the store's rule reads only
+    /// sink's `distributed.endpoint` is: the store's rule reads only
     /// the store.
     #[test]
     fn a_store_root_ca_with_only_an_https_check_endpoint_is_refused() {
         let err = refusal(ClickHouseSinkBuilder::from_component_config(&placed(
             "shards: [{replicas: [\"http://a\"]}]\ntls: {root_ca: /etc/ca.pem}\n",
-            "table: t\ndistributed_check: {cluster: c, table: d, sharding_key: id, \
+            "table: t\ndistributed: {table: d, \
              endpoint: \"https://front\"}\n",
         )));
         assert_eq!(
@@ -2395,72 +2466,23 @@ settings: { insert_quorum: "auto" }
         );
     }
 
+    /// With no `endpoint`, the block's queries go to the store's first
+    /// replica of shard 0, and its messages start at the section's path.
     #[test]
-    fn shard_weights_parse_and_default_to_one() {
-        let cfg: ClickHouseStoreConfig = serde_yaml::from_str(
-            "shards:\n\
-             \x20 - replicas: [\"http://a\"]\n\
-             \x20 - replicas: [\"http://b\"]\n\
-             \x20   weight: 9\n",
-        )
-        .unwrap();
-        assert_eq!(cfg.shards[0].weight, 1, "weight defaults to 1");
-        assert_eq!(cfg.shards[1].weight, 9);
-    }
-
-    #[test]
-    fn zero_shard_weight_is_rejected() {
-        let err = ClickHouseSinkBuilder::from_component_config(&placed(
-            "shards: [{replicas: [\"http://a\"], weight: 0}]",
-            "table: t",
-        ))
-        .unwrap_err();
-        assert!(err.to_string().contains("weight"), "{err}");
-    }
-
-    #[test]
-    fn sink_router_captures_config_weights_in_order() {
-        use crate::router::ShardKey;
-
-        let sink = ClickHouseSinkBuilder::from_component_config(&placed(
-            "shards:\n\
-             \x20 - replicas: [\"http://a\"]\n\
-             \x20   weight: 9\n\
-             \x20 - replicas: [\"http://b\"]\n\
-             \x20   weight: 10\n",
-            "table: t",
-        ))
-        .unwrap();
-        // `&Vec<u8>` (not `&[u8]`) is forced by the KeyExtractor fn-pointer
-        // type: its argument is `&'a Rec<'buf>` = `&'a Vec<u8>`.
-        #[allow(clippy::ptr_arg)]
-        fn key(rec: &Vec<u8>) -> ShardKey<'_> {
-            ShardKey::Bytes(rec)
-        }
-        let router = sink.router::<Owned<Vec<u8>>>(key);
-        assert_eq!(router.shard_count(), 2);
-        // The docs' 9/10 example: remainder 8 → shard 0, remainder 9 → shard 1.
-        assert_eq!(router.shard_for_hash(8), 0);
-        assert_eq!(router.shard_for_hash(9), 1);
-    }
-
-    /// With no `endpoint`, the check queries the store's first replica of
-    /// shard 0.
-    #[test]
-    fn distributed_check_parses_with_endpoint_defaulting_to_first_replica() {
-        let sink = ClickHouseSinkBuilder::from_component_config(&placed(
+    fn distributed_defaults_its_endpoint_to_the_first_replica() {
+        let builder = ClickHouseSinkBuilder::from_component_config(&sinks_entry_over(
             "shards:\n\
              \x20 - replicas: [\"http://a:8123\", \"http://b:8123\"]\n\
              \x20 - replicas: [\"http://c:8123\", \"http://d:8123\"]\n",
-            "table: t\n\
-             distributed_check: { cluster: prod, table: db.t_dist, sharding_key: id }",
+            "table: db.t\ndistributed: { table: t_dist }",
         ))
         .unwrap();
-        let check = sink.distributed.as_ref().expect("check captured");
-        assert_eq!(check.cluster, "prod");
-        assert_eq!(check.table, "db.t_dist");
-        assert_eq!(check.expected_expr, "xxHash64(id)");
-        assert_eq!(check.endpoint.url(), "http://a:8123");
+        let block = builder.distributed.as_ref().expect("block captured");
+        assert_eq!(block.at, "sinks.eu.clickhouse.distributed");
+        assert_eq!(block.table, "t_dist");
+        assert_eq!(block.sink_table, "db.t");
+        assert_eq!(block.shards, 2);
+        assert_eq!(block.endpoint.url(), "http://a:8123");
     }
 
     /// The write and probe endpoints are the store's replicas, in its
@@ -2484,59 +2506,6 @@ settings: { insert_quorum: "auto" }
         ];
         assert_eq!(urls(&sink.endpoints), want);
         assert_eq!(urls(&sink.probe_endpoints), want);
-    }
-
-    #[test]
-    fn distributed_check_requires_exactly_one_of_key_or_expr() {
-        let base = "table: t\n";
-        for check in [
-            "distributed_check: { cluster: c, table: t_dist }",
-            "distributed_check: { cluster: c, table: t_dist, sharding_key: id, sharding_expr: \"xxHash64(id)\" }",
-        ] {
-            let err =
-                ClickHouseSinkBuilder::from_component_config(&component(&format!("{base}{check}")))
-                    .unwrap_err();
-            assert!(
-                err.to_string().contains("exactly one"),
-                "for `{check}`: {err}"
-            );
-        }
-    }
-
-    #[test]
-    fn distributed_check_rejects_bad_cluster_table_key_and_endpoint() {
-        let base = "table: t\n";
-        let cases = [
-            (
-                "distributed_check: { cluster: \"pr od\", table: t_dist, sharding_key: id }",
-                "cluster",
-            ),
-            (
-                "distributed_check: { cluster: c, table: a.b.c, sharding_key: id }",
-                "table",
-            ),
-            (
-                "distributed_check: { cluster: c, table: t_dist, sharding_key: \"id; DROP\" }",
-                "sharding_key",
-            ),
-            (
-                "distributed_check: { cluster: c, table: t_dist, sharding_expr: \"  \" }",
-                "sharding_expr",
-            ),
-            (
-                "distributed_check: { cluster: c, table: t_dist, sharding_key: id, endpoint: \"tcp://x\" }",
-                "endpoint",
-            ),
-        ];
-        for (check, needle) in cases {
-            let err =
-                ClickHouseSinkBuilder::from_component_config(&component(&format!("{base}{check}")))
-                    .unwrap_err();
-            assert!(
-                err.to_string().contains(needle),
-                "expected `{needle}` for `{check}`: {err}"
-            );
-        }
     }
 
     /// A sink query sends no `Accept-Encoding` whatever `compression` names,
@@ -2694,35 +2663,23 @@ settings: { insert_quorum: "auto" }
     /// in the form decode errors use.
     #[test]
     fn each_rule_names_the_key_it_refuses() {
-        let check = |rest: &str| format!("distributed_check: {{{rest}}}\n");
+        let block = |rest: &str| format!("distributed: {{{rest}}}\n");
         let cases = [
             (
                 "database: \"bad-db\"\n".to_owned(),
                 "database: `bad-db` is not a valid identifier",
             ),
             (
-                check("cluster: \"bad-c\", table: d, sharding_key: id"),
-                "distributed_check.cluster: `bad-c` is not a valid identifier",
+                block("table: \"a.b.c\""),
+                "distributed.table: `a.b.c` is not a valid (optionally database-qualified) identifier",
             ),
             (
-                check("cluster: c, table: \"a.b.c\", sharding_key: id"),
-                "distributed_check.table: `a.b.c` is not a valid (optionally database-qualified) identifier",
+                block("table: \"d; DROP\""),
+                "distributed.table: `d; DROP` is not a valid (optionally database-qualified) identifier",
             ),
             (
-                check("cluster: c, table: d, sharding_key: id, sharding_expr: id"),
-                "distributed_check: set exactly one of `sharding_key` or `sharding_expr`",
-            ),
-            (
-                check("cluster: c, table: d, sharding_key: \"bad-k\""),
-                "distributed_check.sharding_key: `bad-k` is not a valid identifier",
-            ),
-            (
-                check("cluster: c, table: d, sharding_expr: \" \""),
-                "distributed_check.sharding_expr: must not be empty",
-            ),
-            (
-                check("cluster: c, table: d, sharding_key: id, endpoint: \"ftp://e\""),
-                "distributed_check.endpoint: must be a URL with scheme http or https; found ftp",
+                block("table: d, endpoint: \"ftp://e\""),
+                "distributed.endpoint: must be a URL with scheme http or https; found ftp",
             ),
         ];
         for (body, want) in cases {
@@ -2730,12 +2687,6 @@ settings: { insert_quorum: "auto" }
                 &format!("table: t\n{body}"),
             )));
             assert_eq!(err, format!("sink.clickhouse.{want}"), "{body}");
-        }
-        let expr = check("cluster: c, table: d, sharding_expr: \"cityHash64(id)\"");
-        if let Err(e) =
-            ClickHouseSinkBuilder::from_component_config(&component(&format!("table: t\n{expr}")))
-        {
-            panic!("a non-empty sharding_expr must build: {e}");
         }
         let err = refusal(ClickHouseSinkBuilder::from_component_config(&component(
             "table: \"a.b.c\"\n",

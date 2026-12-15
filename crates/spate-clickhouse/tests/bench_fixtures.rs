@@ -13,12 +13,15 @@
 
 use bytes::BytesMut;
 use spate_clickhouse::testing::{
-    ClickHouseNativeEncoder, ClickHouseRowBinaryEncoder, NativeSchema,
+    ClickHouseNativeEncoder, ClickHouseRowBinaryEncoder, NativeSchema, distributed_router,
+    shard_hash,
 };
 use spate_clickhouse::{
-    ClickHouseCompression, ClickHouseDistributedRouter, ClickHouseRow, ShardKey,
+    ClickHouseCompression, ClickHouseDistributedRouter, ClickHouseFormat, ClickHouseRow,
+    ClickHouseRowFamily,
 };
 use spate_core::deser::Owned;
+use spate_core::deser::RecFamily;
 use spate_core::sink::{ChunkEncoder, ShardWriter};
 use spate_test::record;
 use spate_test_support::pin;
@@ -181,15 +184,12 @@ fn the_corpora_are_pinned_across_revisions() {
 ///
 /// The digest pins the bytes themselves. It folds the hash of every key in
 /// order, so a changed value, a changed seed, or a reordered corpus all
-/// fail, and because it is built from `hash_key`, it is simultaneously a
-/// check that the hash the bench measures is the one ClickHouse's
-/// `xxHash64(col)` agrees with (the vectors in `router.rs` pin the absolute
+/// fail. Each hash is the `xxHash64(key)` value the bench's router computes
+/// for the key's row, so the digest is also a check that the router reads
+/// the key the bench means it to (the vectors in `hash.rs` pin the absolute
 /// values against a live server).
 #[test]
 fn the_routing_corpora_are_pinned_across_revisions() {
-    /// Any family works: `hash_key` does not read one.
-    type Keys = Owned<String>;
-
     fn digest(hashes: impl Iterator<Item = u64>) -> u64 {
         hashes.fold(0u64, |acc, h| acc.rotate_left(7) ^ h)
     }
@@ -197,8 +197,6 @@ fn the_routing_corpora_are_pinned_across_revisions() {
     let short = keys::short_strings(keys::KEYS);
     let long = keys::long_strings(keys::KEYS);
     let blobs = keys::blobs(keys::KEYS);
-    let u64s = keys::u64s(keys::KEYS);
-    let u32s = keys::u32s(keys::KEYS);
 
     assert!(
         short.iter().all(|k| k.len() == keys::SHORT_LEN),
@@ -211,47 +209,63 @@ fn the_routing_corpora_are_pinned_across_revisions() {
     assert!(blobs.iter().all(|b| b.len() == keys::BLOB_LEN));
 
     assert_eq!(
-        digest(
-            short
-                .iter()
-                .map(|k| ClickHouseDistributedRouter::<Keys>::hash_key(ShardKey::Str(k)))
-        ),
+        digest(xx_values("String", &route_rows::str_rows(short))),
         0x30fe_fce2_a8f4_e239,
         "str_short"
     );
     assert_eq!(
-        digest(
-            long.iter()
-                .map(|k| ClickHouseDistributedRouter::<Keys>::hash_key(ShardKey::Str(k)))
-        ),
+        digest(xx_values("String", &route_rows::str_rows(long))),
         0x0cef_330d_2fc7_cb2e,
         "str_long"
     );
     assert_eq!(
-        digest(
-            blobs
-                .iter()
-                .map(|b| ClickHouseDistributedRouter::<Keys>::hash_key(ShardKey::Bytes(b)))
-        ),
+        digest(xx_values(
+            "FixedString(16)",
+            &route_rows::blob_rows(keys::KEYS)
+        )),
         0x3957_2f43_7510_81a1,
         "blob"
     );
     assert_eq!(
-        digest(
-            u64s.iter()
-                .map(|v| ClickHouseDistributedRouter::<Keys>::hash_key(ShardKey::U64(*v)))
-        ),
+        digest(xx_values("UInt64", &route_rows::u64_rows(keys::KEYS))),
         0xe556_8701_4100_be0e,
         "u64"
     );
     assert_eq!(
-        digest(
-            u32s.iter()
-                .map(|v| ClickHouseDistributedRouter::<Keys>::hash_key(ShardKey::U32(*v)))
-        ),
+        digest(xx_values("UInt32", &route_rows::u32_rows(keys::KEYS))),
         0x9dda_6b55_d66b_d743,
         "u32"
     );
+}
+
+/// The router the bench builds for `xxHash64(key)` over a `key` column of
+/// type `ty`, under `format`.
+fn xx_router<T>(
+    ty: &str,
+    weights: &[u32],
+    format: ClickHouseFormat,
+) -> ClickHouseDistributedRouter<Owned<T>>
+where
+    T: Send + 'static,
+    Owned<T>: ClickHouseRowFamily,
+    for<'b> <Owned<T> as RecFamily>::Rec<'b>: serde::Serialize,
+{
+    distributed_router::<Owned<T>>("xxHash64(key)", &[("key", ty)], weights, format)
+        .expect("a supported expression")
+}
+
+/// `xxHash64(key)` of each row, as the bench's router computes it.
+fn xx_values<T>(ty: &str, rows: &[T]) -> impl Iterator<Item = u64>
+where
+    T: serde::Serialize + Send + 'static,
+    Owned<T>: ClickHouseRowFamily,
+    for<'b> <Owned<T> as RecFamily>::Rec<'b>: serde::Serialize,
+{
+    let router = xx_router::<T>(ty, &keys::UNIFORM, ClickHouseFormat::RowBinary);
+    rows.iter()
+        .map(|row| shard_hash(&router, row).expect("every bench key is read"))
+        .collect::<Vec<_>>()
+        .into_iter()
 }
 
 /// The routing rows carry the key corpora unchanged, in order, as the third
@@ -263,13 +277,15 @@ fn the_routing_corpora_are_pinned_across_revisions() {
 /// columns before and after it.
 #[test]
 fn the_routing_rows_carry_the_key_corpora() {
-    use route_rows::{BlobRow, StrRow, U32Row, U64Row};
+    use route_rows::{BlobRow, NewtypeRow, StrRow, U32Row, U64Row, UuidRow};
 
     const COLUMNS: [&str; 4] = ["id", "ts", "key", "tag"];
     assert_eq!(StrRow::COLUMNS, COLUMNS);
     assert_eq!(BlobRow::COLUMNS, COLUMNS);
     assert_eq!(U64Row::COLUMNS, COLUMNS);
     assert_eq!(U32Row::COLUMNS, COLUMNS);
+    assert_eq!(NewtypeRow::COLUMNS, COLUMNS);
+    assert_eq!(UuidRow::COLUMNS, COLUMNS);
 
     for corpus in [
         keys::short_strings(keys::KEYS),
@@ -296,6 +312,61 @@ fn the_routing_rows_carry_the_key_corpora() {
         rows.iter().map(|r| r.key).eq(keys::u32s(keys::KEYS)),
         "u32 keys"
     );
+    let rows = route_rows::newtype_rows(keys::KEYS);
+    assert!(
+        rows.iter().map(|r| r.key.0).eq(keys::u64s(keys::KEYS)),
+        "newtype keys"
+    );
+    let rows = route_rows::uuid_rows(keys::KEYS);
+    assert!(
+        rows.iter().map(|r| r.key.0).eq(keys::u64s(keys::KEYS)),
+        "uuid keys"
+    );
+
+    // Each added case reads its key: the newtype and the Native blob hash as
+    // the plain key does, and every row of every case routes.
+    assert!(
+        xx_values("UInt64", &route_rows::newtype_rows(keys::KEYS))
+            .eq(xx_values("UInt64", &route_rows::u64_rows(keys::KEYS))),
+        "newtype keys hash as their u64"
+    );
+    let native = xx_router::<BlobRow>("FixedString(16)", &keys::UNIFORM, ClickHouseFormat::Native);
+    assert!(
+        route_rows::blob_rows(keys::KEYS)
+            .iter()
+            .map(|r| shard_hash(&native, r).expect("read"))
+            .eq(xx_values(
+                "FixedString(16)",
+                &route_rows::blob_rows(keys::KEYS)
+            )),
+        "a Native blob key hashes as the RowBinary one"
+    );
+    assert_eq!(
+        xx_values("UUID", &route_rows::uuid_rows(keys::KEYS)).count(),
+        keys::KEYS
+    );
+    for expr in ["cityHash64(key)", "xxHash64(key, ts)"] {
+        let router = distributed_router::<Owned<StrRow>>(
+            expr,
+            &[("key", "String"), ("ts", "UInt32")],
+            &keys::UNIFORM,
+            ClickHouseFormat::RowBinary,
+        )
+        .unwrap();
+        for row in route_rows::str_rows(keys::short_strings(64)) {
+            assert!(shard_hash(&router, &row).is_some(), "{expr}");
+        }
+    }
+    let bare = distributed_router::<Owned<U64Row>>(
+        "key",
+        &[("key", "UInt64")],
+        &keys::UNIFORM,
+        ClickHouseFormat::RowBinary,
+    )
+    .unwrap();
+    for row in route_rows::u64_rows(64) {
+        assert_eq!(shard_hash(&bare, &row), Some(row.key));
+    }
 
     // Each row type encodes as a ClickHouse row.
     assert!(
@@ -322,6 +393,18 @@ fn the_routing_rows_carry_the_key_corpora() {
             route_rows::u32_rows(8)
         ) > 0
     );
+    assert!(
+        drive(
+            ClickHouseRowBinaryEncoder::<Owned<_>>::unchecked(),
+            route_rows::newtype_rows(8)
+        ) > 0
+    );
+    assert!(
+        drive(
+            ClickHouseRowBinaryEncoder::<Owned<_>>::unchecked(),
+            route_rows::uuid_rows(8)
+        ) > 0
+    );
 }
 
 /// The two weight tables select shards differently, and both are reached.
@@ -333,19 +416,18 @@ fn the_routing_rows_carry_the_key_corpora() {
 /// number moves, and the count that moved with it has an explanation.
 #[test]
 fn the_weight_tables_reach_both_selection_paths() {
-    type Keys = Owned<String>;
-
     let uniform =
-        ClickHouseDistributedRouter::<Keys>::new(first_char, &keys::UNIFORM).expect("uniform");
+        xx_router::<route_rows::StrRow>("String", &keys::UNIFORM, ClickHouseFormat::RowBinary);
     let tiered =
-        ClickHouseDistributedRouter::<Keys>::new(first_char, &keys::TIERED).expect("tiered");
+        xx_router::<route_rows::StrRow>("String", &keys::TIERED, ClickHouseFormat::RowBinary);
     assert_eq!(uniform.shard_count(), keys::SHARDS);
     assert_eq!(tiered.shard_count(), keys::SHARDS);
 
-    let hashes: Vec<u64> = keys::short_strings(keys::KEYS)
-        .iter()
-        .map(|k| ClickHouseDistributedRouter::<Keys>::hash_key(ShardKey::Str(k)))
-        .collect();
+    let hashes: Vec<u64> = xx_values(
+        "String",
+        &route_rows::str_rows(keys::short_strings(keys::KEYS)),
+    )
+    .collect();
 
     // Every shard index is in range under both tables, and the scan depth
     // (the sum of one-based positions the tiered table walks) is fixed.
@@ -356,17 +438,6 @@ fn the_weight_tables_reach_both_selection_paths() {
     // point of the pin.
     assert_eq!(uniform_total, 349_449, "uniform placement");
     assert_eq!(tiered_total, 527_767, "tiered scan depth");
-}
-
-// `&String` (not `&str`) is forced: the fn must coerce to
-// `KeyExtractor<Owned<String>>`, whose argument is `&'a Rec<'buf>`. Routing
-// by hash is what these tests exercise; the extractor is never called.
-#[allow(
-    clippy::ptr_arg,
-    reason = "the KeyExtractor fn-pointer signature fixes the argument type"
-)]
-fn first_char(rec: &String) -> ShardKey<'_> {
-    ShardKey::Str(rec)
 }
 
 /// The compression benches' frames, pinned.
@@ -420,7 +491,7 @@ fn the_frame_fixture_is_pinned_across_revisions() {
     let digest = batch
         .frames
         .iter()
-        .map(|f| ClickHouseDistributedRouter::<Owned<String>>::hash_key(ShardKey::Bytes(&f[..])))
+        .map(|f| twox_hash::XxHash64::oneshot(0, &f[..]))
         .fold(0u64, |acc, h| acc.rotate_left(7) ^ h);
     assert_eq!(digest, BATCH_DIGEST, "the write-path batch's bytes");
 }

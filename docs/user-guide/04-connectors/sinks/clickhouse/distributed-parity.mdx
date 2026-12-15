@@ -1,5 +1,5 @@
 ---
-description: "ClickHouse Distributed parity lines up the sink's shard placement with a Distributed table's sharding expression so pruned queries return correct results."
+description: "The ClickHouse sink reads a Distributed table's sharding expression and weights, and places each row where that table would, so pruned reads stay correct."
 ---
 
 # ClickHouse Distributed parity
@@ -8,20 +8,22 @@ The sink writes **directly to shard-local tables**, never through a
 `Distributed` table, for bigger blocks, less merge pressure and a synchronous
 durable ack (see
 [Why direct-to-shard, not a Distributed table](./README.mdx#why-direct-to-shard-not-a-distributed-table)).
-But you may still want to *read* through a `Distributed` table and have
-ClickHouse **prune** shards with `optimize_skip_unused_shards`, so a query
-filtered on the sharding key only visits the one shard that can hold the row.
+Reads can still go through a `Distributed` table, and ClickHouse can
+**prune** shards with `optimize_skip_unused_shards`, so a query filtered on
+the sharding key only visits the one shard that can hold the row.
 
-That works only if the sink's record→shard placement is **bit-for-bit
-identical** to the `Distributed` table's sharding expression. This page
-covers how to line the two up, and the parity check that keeps them lined up.
+Pruning is correct only when the sink places every row on the shard the
+`Distributed` table's sharding expression picks. The sink's `distributed`
+block names that table. At startup the sink reads the table's sharding
+expression and its cluster's shard weights, and refuses to start when it
+cannot reproduce them. The router it hands out then places each row as that
+table would.
 
 :::warning
-If placement and the DDL's sharding expression diverge, pruned queries
-**silently return wrong results**, not an error. ClickHouse trusts the
-sharding key: a query pruned to shard 2 never visits shard 1, so a row the
-sink placed on the wrong shard is invisible. This is documented
-ClickHouse behavior. The opt-in startup check below is the guard.
+If placement and the sharding expression diverge, pruned queries **silently
+return wrong results** and raise no error. ClickHouse trusts the sharding key: a
+query pruned to shard 2 never visits shard 1, so a row the sink placed on the
+wrong shard is invisible to it. This is documented ClickHouse behavior.
 :::
 
 ## The topology contract
@@ -35,17 +37,14 @@ same order as the `<shard>` entries in the cluster's
   store shards[i]   ⟷   remote_servers <shard> number i+1  (shard_num i+1)
 ```
 
-This 1:1 positional mapping is the **one thing the framework cannot verify**:
-nothing in the wire protocol ties your `shards[0]` to the cluster's
-`shard_num = 1`. The startup check verifies counts, weights, and the sharding
-expression; the *ordering* is yours to get right. As a best effort it also
-cross-checks your replica URL hostnames against `system.clusters` and logs a
-**warning** when one appears under a different `shard_num`. That warning is
-advisory only (HTTP URLs are not reliably mappable onto the cluster's native
-`host:port` entries), it never fails startup, and its silence proves
-nothing. Own the
-ordering operationally: list the shards in cluster order and keep the two
-configs under one review.
+The sink checks that the two lists have the same number of shards. It cannot
+check their order, because nothing in the wire protocol ties the store's
+`shards[0]` to the cluster's `shard_num = 1`. As a best effort the sink
+compares the replica URL hostnames with `system.clusters`, and logs a
+**warning** when one appears under a different `shard_num`. The warning never
+fails startup, and its silence proves nothing, because HTTP URLs do not
+reliably map onto the cluster's native `host:port` entries. List the shards in
+cluster order, and keep the two configs under one review.
 
 ## A worked example: shard by `order_id`
 
@@ -76,7 +75,7 @@ topology this sink assumes; see the README):
 ### 2. The tables
 
 A local table on **every** shard node (what the sink writes to), and a
-`Distributed` table on a query node (what you read through):
+`Distributed` table on a query node (what reads go through):
 
 ```sql
 -- On each shard node: the local table the sink inserts into.
@@ -98,14 +97,14 @@ ENGINE = Distributed(storefront, analytics, order_lines, xxHash64(order_id));
 ```
 
 The `Distributed` engine's fourth argument, `xxHash64(order_id)`, is the
-sharding expression the sink must reproduce exactly.
+sharding expression. The third argument must be the table the sink writes. When
+the sink names a database, the second argument must be empty or name that
+database.
 
 ### 3. The sink
 
-`table:` names the **local** table; the sink never inserts through the
-`Distributed` one. The store's weights must equal the cluster's `<weight>`
-values, and the sink's `distributed_check` names the `Distributed` table for the
-startup guard:
+`table:` names the **local** table, because the sink never inserts through
+the `Distributed` one. The `distributed` block names the `Distributed` table:
 
 ```yaml
 stores:
@@ -113,93 +112,148 @@ stores:
     clickhouse:
       shards:
         - replicas: ["http://ch-0:8123"]
-          weight: 1
         - replicas: ["http://ch-1:8123"]
-          weight: 1
 sink:
   store: storefront
   clickhouse:
     table: analytics.order_lines        # the LOCAL table, never the Distributed one
-    distributed_check:
-      cluster: storefront
+    distributed:
       table: analytics.order_lines_dist
-      sharding_key: order_id
       # endpoint: "http://query-node:8123"  # if the Distributed table lives off-shard
-      # sharding_expr: "xxHash64(order_id)"  # escape hatch for non-identifier keys
 ```
 
-`distributed_check` takes **exactly one** of `sharding_key` (the shipped,
-verified form, where the check builds `xxHash64(<key>)` for you) or
-`sharding_expr` (a raw-expression escape hatch, compared textually and therefore
-brittle). `endpoint` defaults to the first replica of the store's shard 0;
-override it when the `Distributed` table lives on a front node outside the
-store's `shards` list.
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `distributed.table` | string | — | The `Distributed` table whose placement the router follows, optionally database-qualified. Required in the block. |
+| `distributed.endpoint` | URL | first replica of shard 0 | The server the sink reads the table, its cluster and its columns from. Set it when the `Distributed` table lives on a front node outside the store's `shards`. |
 
-The guard reads `system.clusters` and `system.tables` from that endpoint. The
-sink account needs `SELECT ON system.clusters` there, plus `SHOW COLUMNS` on
-the `Distributed` table so it can read the table's definition; see
+`ClickHouseSinkBuilder::connect` reads the block after the schema read and the
+settings check, in this order:
+
+1. The table's engine and definition, from `system.tables`.
+2. Each `{macro}` in the cluster argument, with `getMacro` (see
+   [Cluster macros](#cluster-macros)).
+3. The cluster's shards and weights, from `system.clusters`.
+4. The `Distributed` table's own columns, from `system.columns`, for the
+   columns the sharding expression names. A sharding expression of `rand()`
+   names none, so this read is skipped.
+
+Each read is bounded by the sink's `startup_timeout`. A table, cluster or key
+that the router cannot follow fails `connect` with an error of kind
+`Refused`, so a sink that would place rows wrongly is never built. A query
+that fails is `Refused` when it would fail the same way again, such as a
+denied grant, and `Unavailable` when it may pass, such as a node that does
+not answer.
+
+The reads need `SELECT ON system.clusters`, `SHOW COLUMNS` on the
+`Distributed` table, and for a cluster named by a macro on ClickHouse 26.11,
+`SELECT ON system.macros`; see
 [Permissions](./permissions.mdx#grants-by-feature).
-
-`ClickHouseSinkBuilder::connect` runs the guard after the schema read and the
-settings check whenever the block is present, so a sink that disagrees with
-the cluster is never built. A disagreement fails `connect` with an error of
-kind `Refused`, and so does a `Distributed` table whose definition the account
-cannot read. A query that fails is `Refused` when it would fail the same
-way again, such as a denied grant, and `Unavailable` when it may pass, such as
-a node that does not answer.
 
 ### 4. The router
 
-The key extractor returns a `ShardKey` and is passed as a fn pointer: a named
-`fn` item, or a closure that captures nothing. The router owns the
-`xxHash64(seed 0)` and the weight-interval selection. Both blocks below come
-from
+The router is taken from the connected sink, which holds what `connect` read.
+The block below comes from
 [`kafka_avro_flatmap_clickhouse.rs`](repo:crates/spate/examples/kafka_avro_flatmap_clickhouse.rs),
-a sharded Native pipeline that needs a Kafka topic of Avro orders and the target
-table, and runs with
+a sharded Native pipeline that needs a Kafka topic of Avro orders, the target
+table and a `Distributed` table over it. It runs with
 `cargo run --release -p spate --features kafka,clickhouse,avro --example kafka_avro_flatmap_clickhouse`:
-
-```rust file=crates/spate/examples/kafka_avro_flatmap_clickhouse.rs region=shard_key
-```
-
-`OrderLineRow` is the row the chain emits, and `ShardKey::U64` carries its
-`order_id` by value, so extraction allocates nothing on the per-record path.
-The variant is the column's declared width, not a free choice; the parity
-rules below say what goes wrong when it is not.
-
-The router is minted from the sink itself, which is where the validated
-weights live. The single `sink:` section above resolves under the name
-`"default"`:
 
 ```rust file=crates/spate/examples/kafka_avro_flatmap_clickhouse.rs region=router
 ```
 
-`sink.router::<F>` is parameterized by the record family the terminal stage
-carries, which is `Owned<OrderLineRow>` for an owned row struct, matching the
-family the encoder is built over.
+`sink.router::<F>()` is parameterized by the record family the terminal stage
+carries, which is `Owned<OrderLineRow>` for an owned row struct, the same
+family the encoder is built over. It returns an error when the sink has no
+`distributed` block, and when a column the sharding expression names is not
+among the row's columns.
 
-`router` then drops into the chain's terminal stage in place of
-`KeyHashRouter` (`.sink(encoder.clone(), router.clone(), ...)`). It is
-shard-count-agnostic, and a single-shard config behaves identically, with every
-hash landing on shard 0, so the same code runs in dev and scales out unchanged.
+The router then goes into the chain's terminal stage in place of
+`KeyHashRouter` (`.sink(encoder.clone(), router.clone(), ...)`). With a
+single-shard store every row goes to shard 0, so the same code runs in
+development and in a sharded deployment.
 
-## Parity rules
+## Sharding expressions the router reproduces
 
-For placement to match ClickHouse bit-for-bit:
+The router reproduces these sharding expressions, as ClickHouse prints them in
+`system.tables`:
 
-- **Single-column key.** The sharding expression must be
-  `xxHash64(<one column>)`. Multi-argument ClickHouse hash calls are **not**
-  externally reproducible.
-- **`xxHash64` only.** The router implements canonical XXH64 with seed 0.
-  `cityHash64` is a frozen fork of Google's CityHash v1.0.2 that the router
-  does not reproduce; do not use it (or any other hash) as the sharding key.
-- **Integer keys hash at their declared column width, little-endian.**
-  `ShardKey::U64` hashes 8 LE bytes; `ShardKey::U32` hashes 4 LE bytes. They
-  differ (`xxHash64(toUInt64(42))` ≠ `xxHash64(toUInt32(42))`), so the
-  `ShardKey` variant must match the column's declared type (`Int64`: pass the
-  value as `ShardKey::U64`; `DateTime`: `ShardKey::U32`).
-- **Non-Nullable key column.** A `Nullable` key changes the value ClickHouse
-  hashes; parity requires the sharding-key column to be non-`Nullable`.
+| Expression | Placement |
+|---|---|
+| `<column>` | The column's value. ClickHouse reduces a value of 4 bytes or fewer as a 32-bit number and an 8-byte value as a 64-bit one, and so does the router. |
+| `intHash64(<column>)` | ClickHouse's `intHash64` of the column. |
+| `xxHash64(<columns>)` | XXH64 with seed 0 of each column's bytes. With more than one column, the hashes are combined left to right as ClickHouse combines them. |
+| `cityHash64(<columns>)` | ClickHouse's `cityHash64`: CityHash64 v1.0.2 for strings, UUIDs and 128- and 256-bit integers, and `intHash64` for smaller integers and dates. Several columns combine as for `xxHash64`. |
+| `rand()` | Each record's key hash, the value `KeyHashRouter` places by, spread over the shards by weight, as ClickHouse spreads its own `rand()` inserts. |
+
+A hash call takes at most 8 columns. A column name may be bare, in backticks
+or in double quotes. Any other expression is refused at `connect`, naming the
+expression and the forms above. Function names are case-sensitive, as they
+are in ClickHouse.
+
+Each column the expression names must have a type the form takes:
+
+| Expression | Column types |
+|---|---|
+| `<column>` | `Int32`, `Int64`, `UInt8`, `UInt16`, `UInt32`, `UInt64` |
+| `intHash64(<column>)` | an integer of at most 64 bits, `Date`, `Date32`, `DateTime` |
+| `xxHash64`, `cityHash64` | any integer, `Date`, `Date32`, `DateTime`, `UUID`, `String`, `FixedString(N)` |
+
+`LowCardinality` of a type in the table is accepted wherever that type is. The
+sink refuses a key column of any other type, and it refuses a `Nullable` key
+column under every form.
+
+A bare `Int8` or `Int16` column is refused as well, although ClickHouse
+accepts it. ClickHouse places a negative value of these types on one shard and
+looks for it on another when it prunes, so a pruned read misses the row. Shard
+by `intHash64` of the column instead.
+
+A key column must be declared alike in the `Distributed` table and in the
+table the sink writes. The sink compares the two type strings, so a
+`Distributed` table that declares `String` over a local `LowCardinality(String)`
+is refused, though both hash the same bytes.
+
+## How the router reads the key
+
+The router reads each key column's value from the row's `Serialize` output, by
+the column's position in the row. A key field is serialized the way the sink's
+encoder writes it, and fields that are not keys are not serialized. Any field
+type that the encoder accepts for the column therefore works as a key, such as
+a newtype around a `u64`, a `uuid::Uuid` written through `serde::uuid`, or a
+`[u8; 16]` for a `FixedString(16)`. Under the Native format, a `FixedString(N)`
+key may also be a shorter string, which is padded with zero bytes as the
+encoder pads it.
+
+A record whose key the router cannot read goes to shard 0, because routing
+cannot fail. The encoder then handles the record as it would without the
+router:
+
+| The key | RowBinary | Native |
+|---|---|---|
+| A `serde` helper refuses its value, such as a date before 1970 for a `Date` column | a record-level error, handled by the sink's error policy | the pipeline stops |
+| A string longer than its `FixedString(N)` column | the pipeline stops at the first record, because RowBinary does not write a string field to a `FixedString` column | the pipeline stops |
+| A `Serialize` impl writes a width other than the column's | written as given | the pipeline stops |
+
+When a `Serialize` impl writes a key at a width its column does not take, the
+router logs a warning that names the table, the column, its type and both
+widths, and never the value. The warning is rate-limited. A string longer than
+its `FixedString(N)` column logs no warning, because the encoder reports it.
+
+A row serialized as a tuple, a tuple struct or a sequence is read by position
+as well. The Native encoder writes such a row. The RowBinary encoder refuses
+it at the first record.
+
+## Cluster macros
+
+A cluster argument such as `'{cluster}'` is stored in the table's definition
+unexpanded. The sink expands each `{name}` in it with `getMacro('name')` on the
+endpoint, so the cluster it reads is the one the server's `<macros>` names.
+A macro the server does not define is refused, naming the macro. A cluster
+argument holds at most 8 macros.
+
+ClickHouse 26.11 lets `getMacro` run only for an account that holds
+`SELECT ON system.macros`, and refuses it otherwise with `ACCESS_DENIED`. The
+sink's error then names the grant. Earlier releases need no grant.
 
 ## Pruning: `optimize_skip_unused_shards`
 
@@ -218,29 +272,36 @@ Pruning fires **only** when all these preconditions hold:
   deterministic sharding key. **Ranges** (`>`, `BETWEEN`) and **query
   parameters** (`{p:String}`) do **not** prune, because the optimizer can't
   evaluate the sharding expression at planning time.
-- The sharding key is deterministic (it is, being `xxHash64` of a column).
+- The sharding key is deterministic. `rand()` is not, so a table sharded by
+  `rand()` does not prune.
 
 To assert the query is prunable in a test or CI, add
 `force_optimize_skip_unused_shards = 2`, which makes ClickHouse **throw** if
 the optimizer could not engage.
 
 :::note
-`force_optimize_skip_unused_shards = 2` proves the optimizer *engaged*, not
-that *fewer shards were contacted*. To prove a specific shard was skipped
-end to end, correlate each node's `system.query_log` by `initial_query_id`
-(with `SYSTEM FLUSH LOGS` on every node) and confirm the non-owning shard
-ran no subquery.
+`force_optimize_skip_unused_shards = 2` proves that the optimizer engaged. It
+does not prove that fewer shards were contacted. To prove a specific shard was
+skipped end to end, correlate each node's `system.query_log` by
+`initial_query_id` (with `SYSTEM FLUSH LOGS` on every node) and confirm the
+non-owning shard ran no subquery.
 :::
 
-## Weights: the add-a-shard knob
+## Weights
 
-Selection is `xxHash64(key) % sum_of_weights`, with the remainder mapped
-through consecutive half-open weight intervals in shard order. All-weights-1
-degenerates to `hash % num_shards`. Weights are the documented rebalancing
-lever: when you add capacity, give the new (or larger) shard a higher
-`weight` so it takes proportionally more keys, and keep the sink's weights
-**equal to** the cluster's `<weight>` values; the parity check enforces this
-on startup, and drift would misplace rows.
+The sink reads each shard's weight from `system.clusters`. A row goes to the
+shard whose interval holds the sharding expression's value modulo the sum of
+the weights, with the intervals consecutive in shard order. Shards of weight 1
+reduce this to the value modulo the shard count. A shard of weight 0 takes no
+rows, as in ClickHouse, and a cluster whose weights are all 0 is refused.
+
+Weights are ClickHouse's lever for adding capacity: a new or larger shard gets
+a higher `<weight>`, so it takes a larger share of new keys.
+
+The sink reads the cluster once, at `connect`. ClickHouse reloads
+`remote_servers` without a restart, but the sink does not, so restart the
+pipeline after a shard or weight change. Until it restarts, new rows follow
+the old weights.
 
 :::danger
 Changing weights, changing the sharding key, or adding/removing a shard
@@ -263,8 +324,8 @@ dedup tokens and the collapse pattern apply as usual. See
   deterministic.
 - [ClickHouse sink](./README.mdx) — the full config reference and
   [why the sink writes direct-to-shard](./README.mdx#why-direct-to-shard-not-a-distributed-table).
-- [Permissions](./permissions.mdx) — the grants the `distributed_check` guard
-  needs.
+- [Permissions](./permissions.mdx) — the grants the `distributed` block's
+  reads need.
 - [ADR-0006](../../../../adr/0006-per-shard-sink-workers.md) — the routing seam
   and the two-tier router model.
 - [Performance tuning](./performance-tuning.mdx) — sizing shards, batches, and

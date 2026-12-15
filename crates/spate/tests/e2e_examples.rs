@@ -575,6 +575,13 @@ fn kafka_to_clickhouse_examples_deliver_and_drain() {
          ENGINE = MergeTree ORDER BY (order_id, sku) \
          SETTINGS non_replicated_deduplication_window = 100",
     );
+    // The table the example's `distributed:` block places by, over the
+    // harness's one-shard cluster.
+    ddl(
+        &h,
+        "CREATE TABLE order_lines_dist AS order_lines \
+         ENGINE = Distributed('storefront', '', 'order_lines', xxHash64(order_id))",
+    );
     h.create_topic("order-placed", 2);
     let placed: i64 = 100;
     let per_order: i64 = 5;

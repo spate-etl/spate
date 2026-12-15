@@ -65,6 +65,17 @@ pub const SCHEMA_ID: u32 = 42;
 pub const SCHEMA_JSON: &str = r#"{"type":"record","name":"Event","fields":[{"name":"id","type":"long"},{"name":"name","type":"string"}]}"#;
 pub const CH_PASSWORD: &str = "e2e";
 
+/// A one-shard cluster `storefront` over the server itself, for the
+/// `Distributed` table an example's `distributed:` block names.
+fn storefront_cluster() -> String {
+    format!(
+        "<clickhouse><remote_servers><storefront><shard><replica>\
+         <host>localhost</host><port>9000</port><user>default</user>\
+         <password>{CH_PASSWORD}</password></replica></shard></storefront>\
+         </remote_servers></clickhouse>"
+    )
+}
+
 /// Globally-unique record id: partition-billions + sequence, room for the long
 /// run's volume on one partition. With a fresh topic and a single ordered producer
 /// per partition, `seq` equals the Kafka offset, which the sampler relies on.
@@ -137,6 +148,10 @@ impl Harness {
         let (ch_image, ch_tag) = container_image(&["--pull", "clickhouse"]);
         let ch = GenericImage::new(&ch_image, &ch_tag)
             .with_env_var("CLICKHOUSE_PASSWORD", CH_PASSWORD)
+            .with_copy_to(
+                "/etc/clickhouse-server/config.d/storefront.xml",
+                storefront_cluster().into_bytes(),
+            )
             .start()
             .unwrap_or_else(|e| panic!("start ClickHouse container {ch_image}:{ch_tag}: {e}"));
         // GenericImage has no ready condition. `/ping` answers before the

@@ -721,45 +721,41 @@ pub(crate) fn shown_shard_nums(nums: &[u32]) -> String {
 /// Log the placement `connect` read and which store shards a replica
 /// confirmed, `confirmed` being [`ShardOrder::confirmed`].
 pub(crate) fn log_placement(at: &str, placement: &Placement, confirmed: &[bool]) {
-    let key_columns = if placement.args.is_empty() {
-        "none".to_string()
-    } else {
-        crate::schema::column_list(
-            placement
-                .args
-                .iter()
-                .map(|a| (a.column.as_str(), a.raw_type.as_str(), "")),
-        )
-    };
-    let shards = |want: bool| -> Vec<usize> {
+    // At most `MAX_ARGS` columns.
+    let key_columns = crate::schema::column_list(
+        placement
+            .args
+            .iter()
+            .map(|a| (a.column.as_str(), a.raw_type.as_str(), "")),
+    );
+    let shards = |want: bool| -> Vec<String> {
         (0..confirmed.len())
             .filter(|&i| confirmed[i] == want)
+            .map(|i| i.to_string())
             .collect()
     };
-    // Every list is as long as the store's `shards`, which `connect` has
-    // checked against the cluster, so none is capped.
+    let weights: Vec<String> = placement.weights.iter().map(u32::to_string).collect();
+    // The weights and both shard lists are as long as the store's `shards`,
+    // which `connect` has checked against the cluster, so none is capped.
     tracing::info!(
         table = %placement.table,
         expression = %cut_to(&placement.expression, REPLY_TEXT_MAX_CHARS),
-        key_columns = %key_columns,
+        key_columns = %or_none(key_columns),
         cluster = %cut_to(&placement.cluster, SHOWN_TYPE),
-        weights = %joined(&placement.weights),
-        confirmed_config_shards = %joined(&shards(true)),
-        unconfirmed_config_shards = %joined(&shards(false)),
+        weights = %or_none(weights.join(", ")),
+        confirmed_config_shards = %or_none(shards(true).join(", ")),
+        unconfirmed_config_shards = %or_none(shards(false).join(", ")),
         "{at}: read the Distributed table's placement and checked the store's shard order",
     );
 }
 
-/// `items` comma-separated, or `none` when there are none.
-fn joined<T: std::fmt::Display>(items: &[T]) -> String {
-    if items.is_empty() {
-        return "none".to_string();
+/// `text`, or `none` when it is empty.
+fn or_none(text: String) -> String {
+    if text.is_empty() {
+        "none".to_string()
+    } else {
+        text
     }
-    items
-        .iter()
-        .map(T::to_string)
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 /// The key argument for column `name` of type `ty` under `form`, or why the

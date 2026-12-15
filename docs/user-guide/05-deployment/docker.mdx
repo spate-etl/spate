@@ -77,8 +77,9 @@ The admin server binds `admin.listen` (default `0.0.0.0:9090`) when the pipeline
 is built, before any connector is built. The server serves:
 
 - `GET /readyz` — 200 once the source has received an assignment (lanes are
-  live), the sink's replicas answer connectivity probes, and every condition the
-  program registered with `Pipeline::readiness_input` is met. Until then it
+  live), the sink's replicas answer connectivity probes, each sink check has
+  passed, and every condition the program registered with
+  `Pipeline::readiness_input` is met. Until then it
   answers 503, and the body names each condition it waits on, one per line, for
   example `awaiting sink connection`. Wire this to `readinessProbe` so a pod
   takes traffic-shaped duties (its consumer-group membership) only when it can

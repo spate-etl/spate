@@ -11,7 +11,7 @@ use crate::config::{
 use crate::error::{FatalError, SourceError};
 use crate::feed::memory::MemoryFeed;
 use crate::ops::{BlockReason, PushOutcome, RunnableChain, sealed::Sealed};
-use crate::pipeline::runtime::{RuntimeOptions, ShutdownHandle};
+use crate::pipeline::runtime::RuntimeOptions;
 use crate::record::{PartitionId, RawPayload};
 use crate::source::{
     DrainBarrier, LaneId, PayloadBatch, Source, SourceCtx, SourceEvent, SourceLane,
@@ -91,9 +91,10 @@ pub(crate) struct SourceLog {
     pub(crate) commit_errors: VecDeque<SourceError>,
     /// Interleaved ordering log shared with the chain fake.
     pub(crate) log: Vec<String>,
-    /// Taken and triggered by the next `commit` with a position, modeling a
-    /// stop that arrives while a tick commit waits on its store.
-    pub(crate) trigger_in_commit: Option<ShutdownHandle>,
+    /// Taken and run by the next `commit` with a position, with the log
+    /// held, modeling what happens while a tick commit waits on its store,
+    /// such as a stop arriving.
+    pub(crate) in_commit: Option<Box<dyn FnOnce() + Send>>,
     /// The positions of each `commit` that saw the stop signal set and failed
     /// retryably, as a source whose store refuses writes during a stop does.
     pub(crate) stopped_commits: Vec<Vec<(PartitionId, i64)>>,
@@ -348,8 +349,8 @@ impl Source for FakeSource {
 
     fn commit(&mut self, watermarks: &[(PartitionId, i64)]) -> Result<(), SourceError> {
         let mut log = self.shared.lock().unwrap();
-        if let Some(trigger) = log.trigger_in_commit.take() {
-            trigger.trigger();
+        if let Some(run) = log.in_commit.take() {
+            run();
         }
         if self.stop.is_set() {
             log.stopped_commits.push(watermarks.to_vec());

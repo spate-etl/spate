@@ -196,6 +196,16 @@ workers, their queues and their metric labels from the topology it carries.
   reports not ready for the rest of the run. Probes should use their **own**
   client set. Sharing the writer's connections would report the insert path
   healthy because probing keeps it warm.
+- `.with_check(...)` — an optional repeatable check that something the sink
+  read from its remote when it was built still holds, such as the layout it
+  places rows by. The runtime runs it with the probes, at startup and
+  periodically, and `/readyz` reports ``awaiting sink `<name>` check`` until
+  a round passes. An error of class `Fatal` means the sink must not write
+  again: it writes nothing more, every batch it holds or receives is
+  abandoned so its data replays after a restart, and the run fails with the
+  error's text. Any other error, or a panic, holds readiness until a later
+  round passes. Use it for a change that writing on would get wrong, and the
+  probe for whether the sink can write at all.
 - `.with_frame_codec(...)` — an optional `FrameCodecFactory`. The builder
   gives every chain its own codec instance, and each chunk passes through
   it once, on the pipeline thread, when it seals. Each output must decode on

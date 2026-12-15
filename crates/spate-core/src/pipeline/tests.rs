@@ -11,7 +11,7 @@
 use super::fakes::*;
 use super::*;
 use crate::config::{ConfigError, PipelineConfig, SectionPath};
-use crate::error::SourceError;
+use crate::error::{ErrorClass, SinkError, SourceError};
 use crate::feed::memory::MemoryFeed;
 use crate::framing::FramingContract;
 use crate::metrics::names;
@@ -52,6 +52,7 @@ fn test_sink_recording(budgets: Arc<Mutex<Vec<Duration>>>) -> (SinkRuntime, Arc<
             queues: vec![queues],
             drain,
             probe: None,
+            checks: Vec::new(),
             failures: SinkFailures::new(),
         },
         drained,
@@ -348,7 +349,8 @@ fn a_tick_commit_cut_by_the_stop_goes_out_in_the_final_commit() {
         mode: ChainMode::Ok,
         batches_seen: 0,
     });
-    h.shared.lock().unwrap().trigger_in_commit = Some(h.shutdown.clone());
+    let shutdown = h.shutdown.clone();
+    h.shared.lock().unwrap().in_commit = Some(Box::new(move || shutdown.trigger()));
     // One batch, so the first position committed is the last one.
     assign_one_lane(&h, std::slice::from_ref(&(0..10)));
     let report = h.join.join().unwrap().unwrap();
@@ -2929,6 +2931,7 @@ fn the_given_io_runtime_is_used_and_shut_down_by_run() {
         queues: vec![queues],
         drain,
         probe: None,
+        checks: Vec::new(),
         failures: SinkFailures::new(),
     };
 
@@ -3030,6 +3033,7 @@ fn the_source_drops_before_the_io_runtime_stops() {
         queues: vec![queues],
         drain,
         probe: None,
+        checks: Vec::new(),
         failures: SinkFailures::new(),
     };
     let chain_shared = Arc::new(ChainShared::default());
@@ -7392,6 +7396,327 @@ fn a_thread_with_no_lanes_flushes_at_its_lull_on_the_injected_clock() {
     h.join.join().unwrap().unwrap();
 }
 
+/// A sink check that refuses its sink fails the run with its reason on the
+/// controller's next pass, with no commit tick to wait for.
+#[test]
+fn a_refused_sink_fails_the_run_without_a_commit_tick() {
+    let clock = crate::clock::TestClock::frozen();
+    let mut cfg = test_config(1);
+    cfg.checkpoint.interval = Duration::from_secs(60);
+    let h = start_on_clock(cfg, &clock, |runtime| runtime, ok_chain);
+    assign_one_lane(&h, std::slice::from_ref(&(0..10)));
+    wait_until(Duration::from_secs(5), "the batch consumed", || {
+        h.chain.consumed.load(Ordering::Relaxed) == 10
+    });
+    h.sink_failures.refuse("default", "the remote changed");
+    wait_until(spate_test::HANG, "run to return", || h.join.is_finished());
+    let report = h.join.join().unwrap().unwrap();
+    assert_eq!(
+        report.state,
+        ExitState::Failed(FatalError::new(
+            "sink",
+            "sink `default`: the remote changed"
+        ))
+    );
+}
+
+/// A check that refuses its sink during a commit tick fails the run before
+/// the source hears of a stall, so a batch the refusal abandoned is never
+/// handed to the source to act on, as a seeded source would fail its unit
+/// back.
+#[test]
+fn a_sink_refused_during_a_tick_names_no_stall_to_the_source() {
+    let clock = crate::clock::TestClock::frozen();
+    let mut cfg = test_config(1);
+    cfg.checkpoint.interval = Duration::from_secs(60);
+    let h = start_on_clock(
+        cfg,
+        &clock,
+        |runtime| runtime,
+        |shared, log| FakeChain {
+            shared,
+            log,
+            mode: ChainMode::FailAckAtBatch(2),
+            batches_seen: 0,
+        },
+    );
+    assign_one_lane(&h, &[0..10, 10..20, 20..30]);
+    wait_until(Duration::from_secs(5), "every batch consumed", || {
+        h.chain.consumed.load(Ordering::Relaxed) == 30
+    });
+    passes(&h, 3);
+    // The tick's commit of the first batch runs this after the top of the
+    // pass has read the register.
+    let failures = h.sink_failures.clone();
+    h.shared.lock().unwrap().in_commit = Some(Box::new(move || {
+        failures.refuse("default", "the remote changed");
+    }));
+    clock.advance(Duration::from_secs(60));
+    wait_until(spate_test::HANG, "run to return", || h.join.is_finished());
+    let report = h.join.join().unwrap().unwrap();
+    assert_eq!(
+        report.state,
+        ExitState::Failed(FatalError::new(
+            "sink",
+            "sink `default`: the remote changed"
+        ))
+    );
+    let log = h.shared.lock().unwrap();
+    assert_eq!(
+        log.committed.get(&PartitionId(0)),
+        Some(&10),
+        "the tick committed"
+    );
+    assert!(log.stalled.is_empty(), "named a stall: {:?}", log.stalled);
+}
+
+/// A sink with a check and no probe still has its check run, and a `Fatal`
+/// answer fails the run naming the sink.
+#[test]
+fn a_check_without_a_probe_runs_and_fails_the_run() {
+    let (source, shared, _script) = FakeSource::new();
+    let (mut sink, _drained) = test_sink();
+    let check: super::SinkCheckFn =
+        Box::new(|| Box::pin(async { Err(SinkError::fatal("the remote changed")) }));
+    sink.checks = vec![SinkCheck {
+        sink: "default".into(),
+        check,
+    }];
+    let chain_shared = Arc::new(ChainShared::default());
+    let runtime = assembled_runtime(
+        test_config(1),
+        source,
+        move |_thread| {
+            Box::new(ok_chain(Arc::clone(&chain_shared), Arc::clone(&shared)))
+                as Box<dyn RunnableChain>
+        },
+        sink,
+        Arc::new(crate::backpressure::InflightBudget::new()),
+    )
+    .with_options(test_options());
+    let report = runtime.run().unwrap();
+    let ExitState::Failed(failure) = report.state else {
+        panic!("the check must fail the run: {:?}", report.state);
+    };
+    assert_eq!(failure.component, "sink");
+    assert_eq!(
+        failure.reason,
+        "sink `default`: sink error (Fatal): the remote changed"
+    );
+}
+
+/// A check that refuses its sink while the sink drains, after the
+/// controller's loop has ended, still fails a run that was stopping cleanly.
+#[test]
+fn a_sink_refused_during_the_drain_fails_the_run() {
+    let (source, shared, _script) = FakeSource::new();
+    let failures = SinkFailures::new();
+    let (queues, receivers) = shard_queues(1, 8);
+    let refusing = failures.clone();
+    let drain: super::SinkDrainFn = Box::new(move |_budget| {
+        Box::pin(async move {
+            let _receivers = receivers;
+            refusing.refuse("default", "the remote changed");
+            DrainReport::default()
+        })
+    });
+    let sink = SinkRuntime {
+        queues: vec![queues],
+        drain,
+        probe: None,
+        checks: Vec::new(),
+        failures,
+    };
+    let chain_shared = Arc::new(ChainShared::default());
+    let runtime = assembled_runtime(
+        test_config(1),
+        source,
+        move |_thread| {
+            Box::new(ok_chain(Arc::clone(&chain_shared), Arc::clone(&shared)))
+                as Box<dyn RunnableChain>
+        },
+        sink,
+        Arc::new(crate::backpressure::InflightBudget::new()),
+    )
+    .with_options(test_options());
+    runtime.shutdown_handle().trigger();
+    let report = runtime.run().unwrap();
+    assert_eq!(
+        report.state,
+        ExitState::Failed(FatalError::new(
+            "sink",
+            "sink `default`: the remote changed"
+        ))
+    );
+}
+
+/// A check run each round by [`super::runtime::probe_sinks`], answering
+/// from `answers` in turn and `Ok` once they run out, and counting its calls.
+fn scripted_check(
+    sink: &str,
+    answers: Vec<Option<ErrorClass>>,
+    calls: &Arc<AtomicUsize>,
+) -> SinkCheck {
+    let answers = Arc::new(Mutex::new(VecDeque::from(answers)));
+    let calls = Arc::clone(calls);
+    let check: super::SinkCheckFn = Box::new(move || {
+        calls.fetch_add(1, Ordering::SeqCst);
+        let answer = answers.lock().unwrap().pop_front().flatten();
+        Box::pin(async move {
+            match answer {
+                Some(class) => Err(SinkError::from_class(class, "scripted check")),
+                None => Ok(()),
+            }
+        })
+    });
+    SinkCheck {
+        sink: sink.into(),
+        check,
+    }
+}
+
+/// Run `body` on a paused current-thread runtime, so each `sleep` in it
+/// moves the probe loop's 5 s and 30 s rounds at once.
+fn paused(body: impl std::future::Future<Output = ()>) {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .unwrap()
+        .block_on(body);
+}
+
+/// Health with every condition met but the ones a test registers, as the
+/// runtime leaves it for a pipeline with no probe.
+fn ready_health() -> Arc<crate::admin::HealthState> {
+    let health = crate::admin::HealthState::new(0, crate::admin::HealthThresholds::default());
+    health.set_assignment_received(true);
+    health.set_sinks_connected(true);
+    health
+}
+
+/// A `Fatal` check refuses its sink and fails the run once, and is not run
+/// again: a later `Ok` cannot make the sink ready or writable.
+#[test]
+fn a_fatal_check_refuses_its_sink_for_the_rest_of_the_run() {
+    let health = ready_health();
+    let failures = SinkFailures::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let check = scripted_check("a", vec![Some(ErrorClass::Fatal)], &calls);
+    let runs = vec![super::runtime::SinkCheckRun::new(check, &health, &failures)];
+    paused(async {
+        let task = crate::task::spawn(
+            "sink-probe",
+            super::runtime::probe_sinks(None, runs, Arc::clone(&health)),
+        );
+        tokio::time::sleep(Duration::from_secs(120)).await;
+        task.abort();
+    });
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "a refused sink's check is not run again"
+    );
+    assert_eq!(
+        failures.fatal(),
+        Some(FatalError::new(
+            "sink",
+            "sink `a`: sink error (Fatal): scripted check"
+        ))
+    );
+    assert!(failures.refusal("a").get().is_some());
+    assert_eq!(health.unready(), ["awaiting sink `a` check"]);
+}
+
+/// A check that cannot tell, `Retryable` or `RecordLevel`, holds readiness
+/// and refuses nothing, and the next round that passes clears it.
+#[test]
+fn a_check_that_cannot_tell_holds_readiness_until_it_passes() {
+    let health = ready_health();
+    let failures = SinkFailures::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let check = scripted_check(
+        "a",
+        vec![Some(ErrorClass::Retryable), Some(ErrorClass::RecordLevel)],
+        &calls,
+    );
+    let runs = vec![super::runtime::SinkCheckRun::new(check, &health, &failures)];
+    assert_eq!(
+        health.unready(),
+        ["awaiting sink `a` check"],
+        "not ready before a round"
+    );
+    paused(async {
+        let task = crate::task::spawn(
+            "sink-probe",
+            super::runtime::probe_sinks(None, runs, Arc::clone(&health)),
+        );
+        // Rounds at 0 s and 5 s fail; the round at 10 s passes.
+        for round in 1..=2 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert_eq!(calls.load(Ordering::SeqCst), round);
+            assert_eq!(
+                health.unready(),
+                ["awaiting sink `a` check"],
+                "round {round}"
+            );
+            assert_eq!(failures.fatal(), None, "round {round}");
+            assert!(failures.refusal("a").get().is_none(), "round {round}");
+            tokio::time::sleep(Duration::from_secs(4)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert!(health.unready().is_empty(), "{:?}", health.unready());
+        task.abort();
+    });
+}
+
+/// Each check runs every round, whatever the probe answered and whether
+/// another sink's check panicked.
+#[test]
+fn every_check_runs_past_a_failed_probe_and_a_panicking_check() {
+    let health = ready_health();
+    let failures = SinkFailures::new();
+    let probe: super::SinkProbeFn =
+        Box::new(|| Box::pin(async { Err(SinkError::retryable("replica down")) }));
+    let panicking: super::SinkCheckFn = Box::new(|| Box::pin(async { panic!("scripted panic") }));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let runs = vec![
+        super::runtime::SinkCheckRun::new(
+            SinkCheck {
+                sink: "a".into(),
+                check: panicking,
+            },
+            &health,
+            &failures,
+        ),
+        super::runtime::SinkCheckRun::new(
+            scripted_check("b", Vec::new(), &calls),
+            &health,
+            &failures,
+        ),
+    ];
+    paused(async {
+        let task = crate::task::spawn(
+            "sink-probe",
+            super::runtime::probe_sinks(Some(probe), runs, Arc::clone(&health)),
+        );
+        // A failing probe holds the 5 s cadence: rounds at 0, 5 and 10 s.
+        tokio::time::sleep(Duration::from_secs(11)).await;
+        assert!(
+            !task.is_finished(),
+            "the probe task outlives a panicking check"
+        );
+        task.abort();
+    });
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    assert_eq!(
+        health.unready(),
+        ["awaiting sink connection", "awaiting sink `a` check"]
+    );
+    assert_eq!(failures.fatal(), None, "a panic is no answer");
+}
+
 /// Pins that a sink probe panicking after a successful probe turns readiness
 /// off, so `/readyz` does not keep the last answer once nothing updates it.
 #[test]
@@ -7414,7 +7739,7 @@ fn a_panicking_probe_does_not_leave_readiness_stale() {
         .block_on(async {
             let probing = crate::task::spawn(
                 "sink-probe",
-                super::runtime::probe_sinks(probe, Arc::clone(&health)),
+                super::runtime::probe_sinks(Some(probe), Vec::new(), Arc::clone(&health)),
             );
             // Time is paused, so the 30 s recheck passes at once.
             tokio::time::timeout(Duration::from_secs(120), probing)
@@ -7748,6 +8073,7 @@ fn run_held(
         queues: vec![queues],
         drain,
         probe: Some(probe),
+        checks: Vec::new(),
         failures: SinkFailures::new(),
     };
     let clock = Arc::new(RunClock {

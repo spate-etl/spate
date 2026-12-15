@@ -12,6 +12,7 @@
 
 use super::breaker::BreakerSet;
 use super::config::SinkPoolConfig;
+use super::failures::SinkRefusal;
 use super::{EncodedChunk, SealedBatch, ShardWriter, SinkFailures};
 use crate::backoff::Backoff;
 use crate::backpressure::InflightBudget;
@@ -173,6 +174,9 @@ impl Accumulator {
 pub(crate) struct ShardWorker<W: ShardWriter> {
     pub(crate) sink: Arc<str>,
     pub(crate) failures: SinkFailures,
+    /// Set when the sink's check finds the remote changed. Each write
+    /// attempt reads it first.
+    pub(crate) refusal: SinkRefusal,
     pub(crate) shard: u32,
     pub(crate) writer: Arc<W>,
     pub(crate) endpoints: Arc<Vec<W::Endpoint>>,
@@ -632,6 +636,7 @@ impl<W: ShardWriter> ShardWorker<W> {
     ) {
         let writer = Arc::clone(&self.writer);
         let endpoints = Arc::clone(&self.endpoints);
+        let refusal = Arc::clone(&self.refusal);
         let breakers = Arc::clone(breakers);
         let metrics = Arc::clone(&self.metrics);
         let clock = Arc::clone(&self.clock);
@@ -701,6 +706,14 @@ impl<W: ShardWriter> ShardWorker<W> {
                 let mut probe = pick
                     .probe
                     .map(|episode| ProbeGuard::new(&breakers, replica, episode));
+                // A refused sink writes nothing more, and its replicas take no
+                // error for it. The armed guard hands a half-open probe back.
+                if let Some(reason) = refusal.get() {
+                    return WriteDone {
+                        seq: this_seq,
+                        failure: Some(reason.clone()),
+                    };
+                }
 
                 attempts += 1;
                 // Timed around `write_batch` alone: the replica pick, the probe

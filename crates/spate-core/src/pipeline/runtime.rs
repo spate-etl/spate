@@ -2,8 +2,8 @@
 
 use super::controller::{CLOSE_SHARE, ControllerContext, ControllerSignal, run_controller};
 use super::driver::{DriverContext, DriverExit, DriverParams, backpressure_params, run_driver};
-use super::{DriverEvent, ExitReport, ExitState, SinkRuntime, ThreadControl};
-use crate::admin::{AdminServer, HealthState, HealthThresholds};
+use super::{DriverEvent, ExitReport, ExitState, SinkCheck, SinkRuntime, ThreadControl};
+use crate::admin::{AdminServer, HealthState, HealthThresholds, ReadinessInput};
 use crate::backpressure::{InflightBudget, WatermarkController};
 use crate::checkpoint::Checkpointer;
 use crate::clock::{Clock, SharedClock, SystemClock, deadline_after};
@@ -12,6 +12,7 @@ use crate::config::{
     check_duration,
 };
 use crate::error::FatalError;
+use crate::error::{ErrorClass, SinkError};
 use crate::feed::memory::{self, MemoryFeed};
 use crate::feed::{
     DEAD_LETTER_READ_INTERVAL, DeadLetterSampler, Feed, FeedMetricsCtx, FeedOrigin, MeteredFeed,
@@ -23,7 +24,7 @@ use crate::metrics::{
     MetricsHandle, MetricsSettings, PipelineMetrics, PipelineState, SourceMetrics,
 };
 use crate::ops::RunnableChain;
-use crate::sink::SinkProbeFn;
+use crate::sink::{SinkCheckFn, SinkFailures, SinkProbeFn, SinkRefusal};
 use crate::source::{DrainBarrier, Source, SourceMetricsCtx};
 use crate::task;
 use crate::telemetry::cpu;
@@ -587,20 +588,25 @@ impl<S: Source + 'static> PipelineRuntime<S> {
             )
         });
 
-        // Sink readiness: probe at startup and periodically (tighter while
-        // failing), driving the sinks-connected half of `/readyz`. No probe
-        // hook means nothing to check, so report connected.
-        let probe_task = match self.sink.probe.take() {
-            Some(probe) => Some(task::spawn_on(
+        // Sink readiness: probe and check at startup and periodically
+        // (tighter while failing), driving the sinks-connected half of
+        // `/readyz` and each check's condition. No probe hook means nothing
+        // to probe, so report connected.
+        let probe = self.sink.probe.take();
+        let checks: Vec<SinkCheckRun> = std::mem::take(&mut self.sink.checks)
+            .into_iter()
+            .map(|check| SinkCheckRun::new(check, &health, &self.sink.failures))
+            .collect();
+        if probe.is_none() {
+            health.set_sinks_connected(true);
+        }
+        let probe_task = (probe.is_some() || !checks.is_empty()).then(|| {
+            task::spawn_on(
                 "sink-probe",
-                probe_sinks(probe, Arc::clone(&health)),
+                probe_sinks(probe, checks, Arc::clone(&health)),
                 io.handle(),
-            )),
-            None => {
-                health.set_sinks_connected(true);
-                None
-            }
-        };
+            )
+        });
 
         // Wiring.
         let (events_tx, events_rx) = crossbeam_channel::unbounded::<DriverEvent>();
@@ -1216,12 +1222,96 @@ pub(crate) fn metrics_settings(config: &PipelineConfig) -> MetricsSettings {
     }
 }
 
-/// Probe the sinks at once and then periodically, keeping the
-/// sinks-connected half of `/readyz` current. Runs until aborted.
+/// One sink's check as the probe task runs it.
+pub(crate) struct SinkCheckRun {
+    sink: String,
+    check: SinkCheckFn,
+    /// The `/readyz` condition this check keeps.
+    ready: ReadinessInput,
+    failures: SinkFailures,
+    /// The sink's refusal, set by a `Fatal` answer.
+    refusal: SinkRefusal,
+    /// The last round failed without a `Fatal` answer.
+    failing: bool,
+}
+
+impl SinkCheckRun {
+    /// `check`, with its `/readyz` condition registered on `health`, not ready
+    /// until its first round passes.
+    pub(crate) fn new(check: SinkCheck, health: &HealthState, failures: &SinkFailures) -> Self {
+        SinkCheckRun {
+            ready: health.readiness_input(&format!("awaiting sink `{}` check", check.sink)),
+            refusal: failures.refusal(&check.sink),
+            failures: failures.clone(),
+            sink: check.sink,
+            check: check.check,
+            failing: false,
+        }
+    }
+
+    /// Run the check once, unless it has refused the sink. True when it
+    /// failed without a `Fatal` answer, so a sooner round may see it pass.
+    async fn round(&mut self) -> bool {
+        if self.refusal.get().is_some() {
+            return false;
+        }
+        // Its own task, so a panic fails this check alone and not the probe
+        // task every sink's readiness rides on.
+        let outcome = match task::spawn("sink-check", (self.check)()).await {
+            Ok(outcome) => outcome,
+            Err(e) => Err(SinkError::retryable(format!(
+                "the check did not finish: {e}"
+            ))),
+        };
+        match outcome {
+            Ok(()) => {
+                if self.failing {
+                    tracing::info!(sink = %self.sink, "sink check passes again");
+                }
+                self.failing = false;
+                self.ready.set(true);
+                false
+            }
+            Err(e) if e.class() == ErrorClass::Fatal => {
+                let reason = crate::error::chain(&e);
+                tracing::error!(
+                    sink = %self.sink,
+                    reason = %reason,
+                    "sink check found its remote changed; the sink writes nothing more and \
+                     the run fails"
+                );
+                self.ready.set(false);
+                self.failures.refuse(&self.sink, &reason);
+                false
+            }
+            Err(e) => {
+                if !self.failing {
+                    tracing::warn!(
+                        sink = %self.sink,
+                        error = %crate::error::chain(&e),
+                        "sink check could not tell whether its remote still matches"
+                    );
+                }
+                self.failing = true;
+                self.ready.set(false);
+                true
+            }
+        }
+    }
+}
+
+/// Probe and check the sinks at once and then periodically, keeping the
+/// sinks-connected half of `/readyz` and each check's condition current.
+/// Runs until aborted. Each check runs whatever the probe and the other
+/// checks answered.
 ///
 /// A panic in `probe` marks the sinks not connected, so readiness does not
 /// keep the last probe's answer once nothing updates it.
-pub(crate) async fn probe_sinks(probe: SinkProbeFn, health: Arc<HealthState>) {
+pub(crate) async fn probe_sinks(
+    probe: Option<SinkProbeFn>,
+    mut checks: Vec<SinkCheckRun>,
+    health: Arc<HealthState>,
+) {
     struct NotConnectedOnPanic<'a>(&'a HealthState);
     impl Drop for NotConnectedOnPanic<'_> {
         fn drop(&mut self) {
@@ -1232,15 +1322,19 @@ pub(crate) async fn probe_sinks(probe: SinkProbeFn, health: Arc<HealthState>) {
     }
     let _guard = NotConnectedOnPanic(&health);
     loop {
-        let connected = match probe().await {
-            Ok(()) => true,
-            Err(e) => {
+        let mut connected = true;
+        if let Some(probe) = &probe {
+            if let Err(e) = probe().await {
                 tracing::warn!(error = %crate::error::chain(&e), "sink probe failed");
-                false
+                connected = false;
             }
-        };
-        health.set_sinks_connected(connected);
-        let recheck = if connected {
+            health.set_sinks_connected(connected);
+        }
+        let mut failing = false;
+        for check in &mut checks {
+            failing |= check.round().await;
+        }
+        let recheck = if connected && !failing {
             Duration::from_secs(30)
         } else {
             Duration::from_secs(5)
@@ -1305,6 +1399,7 @@ mod tests {
             queues: vec![queues],
             drain: Box::new(|_budget| Box::pin(async { crate::sink::DrainReport::default() })),
             probe: None,
+            checks: Vec::new(),
             failures: crate::sink::SinkFailures::new(),
         };
         let config = test_config(1);

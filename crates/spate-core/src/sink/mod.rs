@@ -38,7 +38,7 @@ pub use config::{
     BatchSection, BreakerSection, BreakerSectionError, InflightSection, QueueSection, RetrySection,
     RetrySectionError, SinkPoolConfig, SinkPoolConfigError,
 };
-pub(crate) use failures::SinkFailures;
+pub(crate) use failures::{SinkFailures, SinkRefusal};
 pub use pool::DrainReport;
 pub(crate) use pool::SinkPool;
 #[cfg(all(test, not(loom)))]
@@ -59,6 +59,17 @@ pub(crate) type SinkDrainFn = Box<
 pub type SinkProbeFn = Box<
     dyn Fn() -> std::pin::Pin<Box<dyn Future<Output = Result<(), SinkError>> + Send>> + Send + Sync,
 >;
+
+/// Boxed, repeatable check that what a sink read from its remote when it was
+/// built still holds, such as a layout it places rows by. The runtime runs it
+/// with the readiness probes.
+///
+/// `Ok` means it holds. An [`ErrorClass::Fatal`](crate::error::ErrorClass)
+/// error means it no longer does: the sink writes nothing more, each batch it
+/// holds or receives is abandoned, so its data replays after a restart, and
+/// the run fails with the error's text. Any other class means the check
+/// could not tell: `/readyz` reports not ready until a later round passes.
+pub type SinkCheckFn = SinkProbeFn;
 
 /// Build a [`SinkProbeFn`] that probes every replica of every shard in
 /// `shard_endpoints` (indexed `[shard][replica]`) via

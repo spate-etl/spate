@@ -200,6 +200,11 @@ impl ReadinessInput {
     pub fn mark_ready(&self) {
         self.readiness.set(&self.state, true);
     }
+
+    /// Set whether the condition is met, either way.
+    pub(crate) fn set(&self, ready: bool) {
+        self.readiness.set(&self.state, ready);
+    }
 }
 
 impl std::fmt::Debug for ReadinessInput {

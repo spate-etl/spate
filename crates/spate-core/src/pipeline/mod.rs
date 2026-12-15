@@ -142,6 +142,8 @@ pub(crate) struct SinkRuntime {
     /// sinks-connected half of `/readyz`. Without a probe the flag is set
     /// unconditionally.
     pub probe: Option<SinkProbeFn>,
+    /// Each sink's check, run with the probe.
+    pub checks: Vec<SinkCheck>,
     /// The register every sink pool records an abandoned batch's reason in
     /// (the clone passed to each [`SinkPool::spawn`](crate::sink::SinkPool::spawn)).
     /// A pipeline failure behind an abandoned batch names what it holds.
@@ -157,7 +159,14 @@ impl std::fmt::Debug for SinkRuntime {
 }
 
 pub(crate) use crate::sink::SinkDrainFn;
-pub use crate::sink::SinkProbeFn;
+pub use crate::sink::{SinkCheckFn, SinkProbeFn};
+
+/// One sink's [`SinkCheckFn`], under the sink's name.
+pub(crate) struct SinkCheck {
+    /// The sink's name, as its refusal and its `/readyz` condition carry it.
+    pub sink: String,
+    pub check: SinkCheckFn,
+}
 
 /// Terminal state of a pipeline run.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -39,11 +39,11 @@
 //! long-lived state outside the returned chain; a clone that outlives the
 //! drivers turns a graceful drain into a deadline-bounded abandon.
 
-use super::SinkRuntime;
 use super::runtime::{
     Assembled, PipelineRuntime, RuntimeOptions, StartError, install_or_reuse, metrics_settings,
     start_admin, start_upkeep,
 };
+use super::{SinkCheck, SinkRuntime};
 use crate::admin::{HealthState, ReadinessInput};
 use crate::backpressure::InflightBudget;
 use crate::config::{
@@ -58,8 +58,8 @@ use crate::ops::{ChunkConfig, RunnableChain, SplitTarget};
 use crate::pipeline::ExitReport;
 use crate::sink::{
     BatchSection, BreakerSection, DrainReport, InflightSection, QueueSection, RetrySection,
-    ShardQueues, ShardWriter, SinkBundle, SinkDrainFn, SinkFailures, SinkMetricsCtx, SinkPool,
-    SinkPoolConfig, SinkProbeFn, shard_queues,
+    ShardQueues, ShardWriter, SinkBundle, SinkCheckFn, SinkDrainFn, SinkFailures, SinkMetricsCtx,
+    SinkPool, SinkPoolConfig, SinkProbeFn, shard_queues,
 };
 use crate::source::Source;
 use crate::telemetry::{self, LogFormat};
@@ -498,6 +498,7 @@ struct SinkAssembly {
     queues: ShardQueues,
     drain: SinkDrainFn,
     probe: Option<SinkProbeFn>,
+    check: Option<SinkCheckFn>,
     /// This sink's resolved terminal-stage chunking, threaded into every
     /// per-thread [`ChainCtx`] (the default sink's becomes [`ChainCtx::chunk`];
     /// named sinks reach it through [`ChainCtx::sink`]).
@@ -1069,6 +1070,7 @@ impl Pipeline {
                     Box::pin(async move { pool.drain(deadline).await })
                 }),
                 probe: parts.probe,
+                check: parts.check,
                 chunk,
             },
         ));
@@ -1238,9 +1240,16 @@ impl Pipeline {
         let mut intro_queues = Vec::with_capacity(self.sinks.len());
         let mut drains = Vec::with_capacity(self.sinks.len());
         let mut probes = Vec::new();
+        let mut checks = Vec::new();
         let mut named = Vec::with_capacity(self.sinks.len());
         for (sink_name, assembly) in std::mem::take(&mut self.sinks) {
             intro_queues.push(assembly.queues.clone());
+            if let Some(check) = assembly.check {
+                checks.push(SinkCheck {
+                    sink: sink_name.clone(),
+                    check,
+                });
+            }
             named.push(
                 SplitTarget::new(sink_name, assembly.queues, Arc::clone(&self.budget))
                     .with_chunk(assembly.chunk),
@@ -1294,6 +1303,7 @@ impl Pipeline {
                 queues: intro_queues,
                 drain: combine_drains(drains),
                 probe: combine_probes(probes),
+                checks,
                 failures: self.sink_failures,
             },
             self.budget,

@@ -1,0 +1,3 @@
+**A sink can stop itself when its remote changes** (`spate-core`)
+
+`SinkParts::with_check` attaches a check that something the sink read from its remote when it was built still holds. The runtime runs it with the readiness probes, and `/readyz` reports ``awaiting sink `<name>` check`` until a round passes. A `Fatal` answer stops the sink: it writes nothing more, each batch it holds or receives is abandoned so its data replays after a restart, and the run fails with the check's error. A run over a seeded feed ends `Failed` and fails no unit back. Any other answer holds readiness until a later round passes.

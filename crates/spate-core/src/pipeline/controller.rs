@@ -212,6 +212,7 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
         while let Ok(event) = events_rx.try_recv() {
             handle_driver_event(event, &mut source, &mut state, &checkpoint_metrics);
         }
+        take_sink_fatal(&mut state, &sink_failures);
         if state.failure.is_some() {
             break;
         }
@@ -258,6 +259,13 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
             // the partition's lanes. A stall stamped since the previous tick
             // may be named here for the first time, so it fails no earlier than
             // the next tick, after a poll in which the source can revoke it.
+            // A check can fail the run after the top of this pass. Read it
+            // again, so a batch its refusal abandoned never reaches the source
+            // as a stall to act on, such as failing a seeded unit back.
+            take_sink_fatal(&mut state, &sink_failures);
+            if state.failure.is_some() {
+                break;
+            }
             let now = checkpointer.now();
             let stalled = checkpointer.stalled_partitions();
             if !stalled.is_empty() {
@@ -548,6 +556,11 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
         false
     };
 
+    // A check that failed the run, up to the end of the sink drain.
+    if take_sink_fatal(&mut state, &sink_failures) {
+        pipeline_metrics.set_state(PipelineState::Failed);
+    }
+
     // Drained-exit backstop: a bounded source's `Completed` is read as "the
     // job finished, every record durably committed", so both an
     // unacknowledged tail (a sink that wedged during the drain and had
@@ -715,6 +728,15 @@ struct State {
     /// only in a new epoch.
     revoked_committed: BTreeMap<PartitionId, i64>,
     failure: Option<FatalError>,
+}
+
+/// Take the failure a sink's check raised, keeping any earlier failure.
+/// True when the run has failed.
+fn take_sink_fatal(state: &mut State, sink_failures: &SinkFailures) -> bool {
+    if let Some(error) = sink_failures.fatal() {
+        state.failure.get_or_insert(error);
+    }
+    state.failure.is_some()
 }
 
 /// `reason`, followed by each sink that abandoned a batch and why.

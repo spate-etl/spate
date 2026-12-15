@@ -724,6 +724,99 @@ async fn record_level_errors_abandon_without_retry() {
     assert_eq!(ack_rx.try_recv().unwrap().status, AckStatus::Failed);
 }
 
+/// A refused sink abandons each batch with the refusal's reason and calls
+/// `write_batch` for none, so no replica takes an error or trips a breaker
+/// for it.
+#[test]
+fn a_refused_sink_abandons_each_batch_without_a_write() {
+    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let handle = recorder.handle();
+    metrics::with_local_recorder(&recorder, || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        rt.block_on(async {
+            let fx = fixture(1, 2, small_batches(), 16);
+            fx.failures.refuse("test", "the remote changed");
+            let (ack, ack_rx) = AckRef::test_pair();
+            fx.queues.try_send(0, chunk(1, 1, &ack)).expect("send");
+            fx.queues.try_send(0, chunk(1, 1, &ack)).expect("send");
+            drop(ack);
+            drop(fx.queues);
+            let report = fx.pool.drain(Duration::from_secs(30)).await;
+
+            assert_eq!(
+                report,
+                DrainReport {
+                    flushed: 0,
+                    abandoned: 2
+                }
+            );
+            assert!(
+                fx.writer.writes().is_empty(),
+                "a refused sink writes nothing"
+            );
+            assert_eq!(ack_rx.try_recv().unwrap().status, AckStatus::Failed);
+            assert_eq!(
+                fx.failures.describe().as_deref(),
+                Some("sink `test` abandoned a batch: the remote changed")
+            );
+        });
+    });
+    let rendered = handle.render();
+    for replica in ["r0", "r1"] {
+        assert_eq!(
+            sample_value(
+                &rendered,
+                "spate_sink_replica_errors_total",
+                &[("replica", replica)]
+            ),
+            0.0,
+            "replica {replica} took no error for the refusal"
+        );
+    }
+    assert_eq!(
+        sample_value(&rendered, "spate_sink_shard_healthy", &[("shard", "0")]),
+        1.0,
+        "every breaker stays closed"
+    );
+}
+
+/// A batch already retrying when its sink is refused makes no further
+/// attempt: the refusal is read before each attempt, not once per batch.
+#[tokio::test(start_paused = true)]
+async fn a_batch_in_backoff_when_its_sink_is_refused_writes_no_more() {
+    let mut cfg = small_batches();
+    cfg.retry.initial = Duration::from_secs(10);
+    cfg.retry.max = Duration::from_secs(10);
+    let f = fixture(1, 1, cfg, 16);
+    f.writer
+        .set_default(Outcome::Fail(ErrorClass::Retryable, Duration::ZERO));
+
+    let (ack, ack_rx) = AckRef::test_pair();
+    f.queues.try_send(0, chunk(1, 1, &ack)).unwrap();
+    drop(ack);
+    // Paused time moves only by these 1 ms sleeps, so the batch is still in
+    // its 10 s backoff when the refusal lands.
+    while f.writer.writes().is_empty() {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    f.failures.refuse("test", "the remote changed");
+    drop(f.queues);
+    let report = f.pool.drain(Duration::from_secs(60)).await;
+
+    assert_eq!(
+        report,
+        DrainReport {
+            flushed: 0,
+            abandoned: 1
+        }
+    );
+    assert_eq!(f.writer.writes().len(), 1, "no attempt after the refusal");
+    assert_eq!(ack_rx.try_recv().unwrap().status, AckStatus::Failed);
+}
+
 #[tokio::test(start_paused = true)]
 async fn drain_flushes_partials_and_abandons_hung_writes() {
     let cfg = SinkPoolConfig {

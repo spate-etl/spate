@@ -28,12 +28,11 @@ the index means the same thing everywhere, shard `i` is the config's `i`-th
 entry, the `i`-th worker, and the `i`-th endpoint. Reordering the list
 re-homes data.
 
-A connector that mirrors an external cluster's placement can check parts of
-this contract at startup. The
+A connector that mirrors an external cluster's placement can check the order
+at startup and refuse a store it contradicts, as the
 [ClickHouse `distributed` block](../04-connectors/sinks/clickhouse/distributed-parity.mdx)
-refuses a store whose order a replica contradicts. Where no replica can tell,
-it compares hostnames and only warns. Where nothing can check it, the ordering
-is the deployment's to get right.
+does. Where nothing can check it, the ordering is the deployment's to get
+right.
 
 ## Routing happens once, at the terminal stage
 

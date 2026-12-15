@@ -210,4 +210,19 @@ mod tests {
         assert_eq!(parts.component_type, "capture");
         assert_eq!(parts.shard_endpoints.len(), 1);
     }
+
+    /// `Debug` says which optional hooks a sink carries.
+    #[test]
+    fn debug_names_the_hooks_a_sink_carries() {
+        let check: SinkCheckFn = Box::new(|| Box::pin(async { Ok(()) }));
+        let parts = SinkParts::new(
+            "null",
+            NullWriter,
+            vec![vec![()]],
+            SinkPoolConfig::default(),
+        )
+        .with_check(check);
+        let shown = format!("{parts:?}");
+        assert!(shown.contains("probe: false, check: true"), "{shown}");
+    }
 }

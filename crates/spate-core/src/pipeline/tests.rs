@@ -7633,7 +7633,8 @@ fn a_fatal_check_refuses_its_sink_for_the_rest_of_the_run() {
 }
 
 /// A check that cannot tell, `Retryable` or `RecordLevel`, holds readiness
-/// and refuses nothing, and the next round that passes clears it.
+/// and refuses nothing, and the next round that passes clears it. It warns on
+/// the first failing round only, and says when it passes again.
 #[test]
 fn a_check_that_cannot_tell_holds_readiness_until_it_passes() {
     let health = ready_health();
@@ -7650,28 +7651,39 @@ fn a_check_that_cannot_tell_holds_readiness_until_it_passes() {
         ["awaiting sink `a` check"],
         "not ready before a round"
     );
-    paused(async {
-        let task = crate::task::spawn(
-            "sink-probe",
-            super::runtime::probe_sinks(None, runs, Arc::clone(&health)),
-        );
-        // Rounds at 0 s and 5 s fail; the round at 10 s passes.
-        for round in 1..=2 {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            assert_eq!(calls.load(Ordering::SeqCst), round);
-            assert_eq!(
-                health.unready(),
-                ["awaiting sink `a` check"],
-                "round {round}"
+    let logs = LogCapture::new();
+    let count = |needle: &str| {
+        logs.lines()
+            .iter()
+            .filter(|line| line.contains(needle))
+            .count()
+    };
+    logs.during(tracing::Level::INFO, || {
+        paused(async {
+            let task = crate::task::spawn(
+                "sink-probe",
+                super::runtime::probe_sinks(None, runs, Arc::clone(&health)),
             );
-            assert_eq!(failures.fatal(), None, "round {round}");
-            assert!(failures.refusal("a").get().is_none(), "round {round}");
-            tokio::time::sleep(Duration::from_secs(4)).await;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        assert_eq!(calls.load(Ordering::SeqCst), 3);
-        assert!(health.unready().is_empty(), "{:?}", health.unready());
-        task.abort();
+            // Rounds at 0 s and 5 s fail; the round at 10 s passes.
+            for round in 1..=2 {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                assert_eq!(calls.load(Ordering::SeqCst), round);
+                assert_eq!(
+                    health.unready(),
+                    ["awaiting sink `a` check"],
+                    "round {round}"
+                );
+                assert_eq!(failures.fatal(), None, "round {round}");
+                assert!(failures.refusal("a").get().is_none(), "round {round}");
+                assert_eq!(count("could not tell"), 1, "round {round}");
+                tokio::time::sleep(Duration::from_secs(4)).await;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert_eq!(calls.load(Ordering::SeqCst), 3);
+            assert!(health.unready().is_empty(), "{:?}", health.unready());
+            assert_eq!(count("passes again"), 1);
+            task.abort();
+        })
     });
 }
 

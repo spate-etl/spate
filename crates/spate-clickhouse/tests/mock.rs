@@ -1960,6 +1960,27 @@ fn a_placed_shard_does_not_warn_on_its_hostname() {
     assert_eq!(warned, Vec::<&String>::new());
 }
 
+/// A replica URL whose host the cluster lists nowhere, as behind a proxy,
+/// does not warn on its hostname.
+#[test]
+fn a_host_the_cluster_does_not_list_does_not_warn() {
+    let rows = [(1, "ch-a"), (2, "ch-b")];
+    let (result, lines) = connect_logged(|| {
+        let mock = Mock::new();
+        let builder = distributed_builder(&mock, 2);
+        answer_endpoint(&mock, seen_from(&rows, None));
+        mock.add(handlers::provide(seen_from(&rows, None)));
+        mock.add(handlers::provide(seen_from(&rows, None)));
+        (mock, builder)
+    });
+    result.expect("nothing refuses");
+    let warned: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.contains(HOSTNAME_WARNING))
+        .collect();
+    assert_eq!(warned, Vec::<&String>::new());
+}
+
 /// The hostname warning quotes at most four shard numbers and counts the
 /// rest.
 #[test]

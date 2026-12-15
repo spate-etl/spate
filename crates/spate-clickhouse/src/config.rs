@@ -904,16 +904,6 @@ fn build_with(
             table: section.table.clone(),
             sink_table: cfg.table.clone(),
             shards: store.shards.len(),
-            replica_hosts: store
-                .shards
-                .iter()
-                .map(|s| {
-                    s.replicas
-                        .iter()
-                        .filter_map(|u| distributed::host_of(u))
-                        .collect()
-                })
-                .collect(),
         }
     });
 
@@ -1739,7 +1729,10 @@ settings: { insert_quorum: "auto" }
                 mock.add(handlers::provide(["prod".to_string()]));
             }
             if answered >= 3 {
-                mock.add(handlers::provide(crate::testing::cluster_rows(&[1], None)));
+                mock.add(handlers::provide(crate::testing::system_clusters(
+                    &[1],
+                    None,
+                )));
             }
             if answered >= 4 {
                 mock.add(handlers::provide(id_column()));
@@ -1835,7 +1828,7 @@ settings: { insert_quorum: "auto" }
             engine: "Distributed".into(),
             engine_full: format!("Distributed('prod', '', 't', {expr})"),
         }]));
-        mock.add(handlers::provide(crate::testing::cluster_rows(
+        mock.add(handlers::provide(crate::testing::system_clusters(
             &[9, 10],
             None,
         )));
@@ -1844,7 +1837,7 @@ settings: { insert_quorum: "auto" }
             ("name", "String", ""),
         ])));
         for shard in 0..2 {
-            mock.add(handlers::provide(crate::testing::cluster_rows(
+            mock.add(handlers::provide(crate::testing::system_clusters(
                 &[9, 10],
                 Some(shard),
             )));

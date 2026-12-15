@@ -119,9 +119,6 @@ pub(crate) struct Distributed {
     pub(crate) sink_table: String,
     /// The store's shard count.
     pub(crate) shards: usize,
-    /// Configured replica URL hostnames per shard, for the advisory
-    /// cross-check.
-    pub(crate) replica_hosts: Vec<Vec<String>>,
 }
 
 impl Distributed {
@@ -440,23 +437,23 @@ impl Distributed {
 
         // Advisory only, for a shard no replica placed: exact-hostname hits
         // under the wrong shard_num suggest cross-wiring.
-        for (i, hosts) in self.replica_hosts.iter().enumerate() {
+        for (i, shard) in replicas.iter().enumerate() {
             if order.confirmed[i] {
                 continue;
             }
-            for host in hosts {
+            for host in shard.iter().filter_map(|e| host_of(e.url())) {
                 let expected_num = (i + 1) as u32;
                 let under_expected = rows
                     .iter()
-                    .any(|r| r.shard_num == expected_num && r.host_name == *host);
+                    .any(|r| r.shard_num == expected_num && r.host_name == host);
                 let elsewhere: Vec<u32> = rows
                     .iter()
-                    .filter(|r| r.host_name == *host && r.shard_num != expected_num)
+                    .filter(|r| r.host_name == host && r.shard_num != expected_num)
                     .map(|r| r.shard_num)
                     .collect();
                 if !under_expected && !elsewhere.is_empty() {
                     tracing::warn!(
-                        host,
+                        host = host.as_str(),
                         config_shard = i,
                         cluster_shard_nums = %shown_shard_nums(&elsewhere),
                         "{}: store shard {i} replica host appears under a different cluster \
@@ -1008,7 +1005,7 @@ mod tests {
 
     /// `weights`' rows as the server that is `seen_from` lists them.
     fn view(weights: &[u32], seen_from: Option<usize>) -> Vec<ClusterReplicaRow> {
-        crate::testing::cluster_rows(weights, seen_from)
+        crate::testing::system_clusters(weights, seen_from)
     }
 
     /// Each store shard answering with its own position, one replica each.
@@ -1188,7 +1185,6 @@ mod tests {
             table: "t_dist".into(),
             sink_table: "t".into(),
             shards: 1,
-            replica_hosts: vec![vec!["127.0.0.1".into()]],
         };
         let local = RowSchema {
             wire: Wire::RowBinary,

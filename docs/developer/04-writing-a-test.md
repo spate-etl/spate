@@ -132,7 +132,7 @@ The ClickHouse sink's harness at this step is the `clickhouse` crate's mock serv
 Building a sink sends each replica two requests: it reads `system.columns`, then sends a `SELECT 1` carrying the insert settings.
 Answer the first with the rows from `spate_clickhouse::testing::system_columns` and the second with any row, as `answer_build` in [`spate-clickhouse/tests/mock.rs`](repo:crates/spate-clickhouse/tests/mock.rs) does.
 A `distributed` block sends each replica a third request after the block's own reads: it reads `system.clusters`, to learn which shard the replica is.
-Answer it with `spate_clickhouse::testing::cluster_rows`, which marks the row of the shard the replica is, as `answer_views` in the same file does.
+Answer it with `spate_clickhouse::testing::system_clusters`, which marks the row of the shard the replica is, as `answer_views` in the same file does.
 
 ### A container
 

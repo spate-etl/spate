@@ -22,7 +22,7 @@ use spate_clickhouse::DistributedError;
 use spate_clickhouse::SchemaError;
 use spate_clickhouse::testing::serialize_row;
 use spate_clickhouse::testing::{
-    ClusterReplicaRow, ColumnRow, cluster_row, cluster_rows, store, system_columns,
+    ClusterReplicaRow, ColumnRow, cluster_row, store, system_clusters, system_columns,
 };
 use spate_clickhouse::{ClickHouseFormat, ClickHouseSink, ClickHouseSinkConfig};
 use spate_core::deser::Owned;
@@ -942,14 +942,14 @@ mod prop_round_trip {
 /// The cluster as a server outside it lists `weights`, one single-replica
 /// shard each.
 fn cluster(weights: &[u32]) -> Vec<ClusterReplicaRow> {
-    cluster_rows(weights, None)
+    system_clusters(weights, None)
 }
 
 /// Queues each store shard's own view of the cluster over `weights`, the
 /// replica marking its own shard, as a store in cluster order answers.
 fn answer_views(mock: &Mock, weights: &[u32]) {
     for shard in 0..weights.len() {
-        mock.add(handlers::provide(cluster_rows(weights, Some(shard))));
+        mock.add(handlers::provide(system_clusters(weights, Some(shard))));
     }
 }
 
@@ -1851,8 +1851,8 @@ async fn a_store_out_of_cluster_order_is_refused() {
     let builder = distributed_builder(&mock, 2);
     answer_endpoint(&mock, cluster(&[1, 1]));
     // Store shard 0 is the cluster's shard_num 2, and shard 1 its shard_num 1.
-    mock.add(handlers::provide(cluster_rows(&[1, 1], Some(1))));
-    mock.add(handlers::provide(cluster_rows(&[1, 1], Some(0))));
+    mock.add(handlers::provide(system_clusters(&[1, 1], Some(1))));
+    mock.add(handlers::provide(system_clusters(&[1, 1], Some(0))));
     let err = connect(builder).await.unwrap_err();
     assert_eq!(err.kind(), ConnectErrorKind::Refused, "{err}");
     assert_eq!(
@@ -1883,9 +1883,9 @@ async fn a_second_replica_under_the_wrong_shard_is_refused_by_its_url() {
     }
     answer_build(&second, matching_columns());
     answer_endpoint(&first, cluster(&[1, 1]));
-    first.add(handlers::provide(cluster_rows(&[1, 1], Some(0))));
-    second.add(handlers::provide(cluster_rows(&[1, 1], Some(1))));
-    first.add(handlers::provide(cluster_rows(&[1, 1], Some(1))));
+    first.add(handlers::provide(system_clusters(&[1, 1], Some(0))));
+    second.add(handlers::provide(system_clusters(&[1, 1], Some(1))));
+    first.add(handlers::provide(system_clusters(&[1, 1], Some(1))));
     let cfg: ClickHouseSinkConfig = serde_yaml::from_str(
         "table: orders\ncompression: none\ndistributed: { table: orders_dist }\n",
     )

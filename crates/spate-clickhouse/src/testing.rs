@@ -7,7 +7,7 @@
 //! rows that answer the first, for `clickhouse::test::handlers::provide`, and
 //! any row answers the second. With a `distributed` block, each replica is
 //! also asked for the cluster's `system.clusters` rows, which
-//! [`cluster_rows`] builds.
+//! [`system_clusters`] builds.
 //!
 //! It also exposes the encoders under the sink's format encoder, and the
 //! RowBinary serializer, for benches, tests and fuzzing that encode without a
@@ -86,7 +86,7 @@ pub fn system_columns(specs: &[(&str, &str, &str)]) -> Vec<ColumnRow> {
 /// `is_local`; with `None`, no row is, as a server outside the cluster lists
 /// it.
 #[must_use]
-pub fn cluster_rows(weights: &[u32], seen_from: Option<usize>) -> Vec<ClusterReplicaRow> {
+pub fn system_clusters(weights: &[u32], seen_from: Option<usize>) -> Vec<ClusterReplicaRow> {
     weights
         .iter()
         .enumerate()

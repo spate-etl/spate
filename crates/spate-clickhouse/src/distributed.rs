@@ -32,9 +32,11 @@
 //!
 //! A cluster that lists fewer shards than the store is a change only when
 //! every replica of the store lists that same count. Under cluster discovery
-//! a restarting node answers before it registers again, so until then the
-//! re-read is [`Stop::Short`], which holds readiness for up to
-//! [`SHORT_FOR`] and then fails the run.
+//! a restarting node's shard is missing until the node registers again, and
+//! the node refuses requests, or may answer with no rows, until then. Such a
+//! re-read is [`Stop::Short`], which holds readiness. Once the endpoint has
+//! listed fewer shards for longer than [`SHORT_FOR`], the re-read fails the
+//! run.
 
 use crate::http::{Classed, StartupBound, StartupFailure};
 use crate::placement::{self, ExprError, Form, KeyArg, MAX_ARGS, Placement, SUPPORTED_FORMS};
@@ -191,6 +193,9 @@ pub(crate) struct Prior<'a> {
     pub(crate) placement: &'a Placement,
     /// [`Read::key_types`] as `connect` read them.
     pub(crate) key_types: &'a [String],
+    /// When a re-read first found fewer shards than the store, since the
+    /// last re-read that found as many.
+    pub(crate) short_since: &'a Mutex<Option<Instant>>,
 }
 
 impl Distributed {
@@ -537,8 +542,16 @@ impl Distributed {
             }
         }
 
-        if prior.is_some() && weights.len() < self.shards {
-            self.short(cluster, weights.len(), store).await?;
+        if let Some(prior) = prior {
+            if weights.len() < self.shards {
+                self.short(cluster, weights.len(), store, prior.short_since)
+                    .await?;
+            } else {
+                *prior
+                    .short_since
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = None;
+            }
         }
         if weights.len() != self.shards {
             return Err(self.declared(format!(
@@ -571,19 +584,39 @@ impl Distributed {
     }
 
     /// Whether every replica of `store` lists `listed` shards of `cluster`,
-    /// as the endpoint does. A restarted discovery node answers before it
-    /// registers again, with no rows or with another count.
+    /// as the endpoint does. A restarting discovery node may answer before
+    /// it registers again, with no rows or with another count.
+    ///
+    /// Once the endpoint has listed fewer shards for longer than
+    /// [`SHORT_FOR`], counted from `since`, the cluster has changed whatever
+    /// the replicas answer, so none is asked. The time starts before the
+    /// replicas are asked, so a round cut short by a replica that does not
+    /// answer still counts toward it.
     async fn short(
         &self,
         cluster: &str,
         listed: usize,
         store: &[Vec<ClickHouseEndpoint>],
+        since: &Mutex<Option<Instant>>,
     ) -> Result<(), Stop> {
         let counts = format!(
             "cluster `{}` lists {listed} of the store's {} shard(s)",
             cut_to(cluster, SHOWN_TYPE),
             self.shards
         );
+        let now = self.startup.clock.now();
+        let first = *since
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert(now);
+        let held = now.saturating_duration_since(first);
+        if held > SHORT_FOR {
+            return Err(self.declared(format!(
+                "{counts}, for {}s, past the {}s a restarting node is given",
+                held.as_secs(),
+                SHORT_FOR.as_secs()
+            )));
+        }
         let views = match replica_views(store, cluster, &self.at, &self.startup).await {
             Ok(views) => views,
             Err(failed) => {
@@ -782,8 +815,7 @@ pub(crate) struct Recheck {
     replicas: Arc<Vec<Vec<ClickHouseEndpoint>>>,
     /// [`ShardOrder::drifted`] at the last read that completed.
     drifted: Mutex<Vec<(usize, usize)>>,
-    /// When a round first found fewer shards than the store, since the last
-    /// round that passed.
+    /// [`Prior::short_since`] across rounds.
     short_since: Mutex<Option<Instant>>,
 }
 
@@ -824,6 +856,7 @@ impl Recheck {
         let prior = Prior {
             placement: &self.placement,
             key_types: &self.key_types,
+            short_since: &self.short_since,
         };
         let read = match self
             .distributed
@@ -833,7 +866,14 @@ impl Recheck {
             Ok(read) => read,
             Err(Stop::Declared(text)) => return Err(SinkError::fatal(text)),
             Err(Stop::Unresolved(text)) => return Err(SinkError::retryable(text)),
-            Err(Stop::Short { reason, source }) => return Err(self.short_error(reason, source)),
+            Err(Stop::Short { reason, source }) => {
+                let err = SinkError::retryable(reason);
+                return Err(match source {
+                    // `with_source` takes a sized error.
+                    Some(source) => err.with_source(std::io::Error::other(source)),
+                    None => err,
+                });
+            }
             // A grant revoked since `connect` cannot tell either.
             Err(Stop::Fetch(failed)) => {
                 return Err(
@@ -841,10 +881,6 @@ impl Recheck {
                 );
             }
         };
-        *self
-            .short_since
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = None;
         let mut drifted = self.drifted.lock().unwrap_or_else(PoisonError::into_inner);
         let new: Vec<(usize, usize)> = read
             .order
@@ -858,40 +894,10 @@ impl Recheck {
         *drifted = read.order.drifted;
         Ok(())
     }
-
-    /// The error of a round that found fewer shards than the store: Retryable
-    /// until that has lasted past [`SHORT_FOR`], then Fatal.
-    fn short_error(
-        &self,
-        reason: String,
-        source: Option<Box<dyn std::error::Error + Send + Sync>>,
-    ) -> SinkError {
-        let now = self.distributed.startup.clock.now();
-        let since = *self
-            .short_since
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get_or_insert(now);
-        let held = now.saturating_duration_since(since);
-        let err = if held > SHORT_FOR {
-            SinkError::fatal(format!(
-                "{reason}, for {}s, past the {}s a restarting node is given",
-                held.as_secs(),
-                SHORT_FOR.as_secs()
-            ))
-        } else {
-            SinkError::retryable(reason)
-        };
-        match source {
-            // `with_source` takes a sized error.
-            Some(source) => err.with_source(std::io::Error::other(source)),
-            None => err,
-        }
-    }
 }
 
-/// How long a re-read may find fewer shards than the store, with a replica
-/// that does not agree, before the run fails. Cluster discovery drops a
+/// How long the endpoint may list fewer shards than the store before the
+/// run fails, whatever the replicas answer. Cluster discovery drops a
 /// restarting node's shard until it registers again.
 const SHORT_FOR: Duration = Duration::from_secs(300);
 

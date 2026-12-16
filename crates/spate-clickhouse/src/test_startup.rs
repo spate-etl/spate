@@ -110,3 +110,22 @@ pub(crate) fn past_the_bound<T: Send + 'static>(
     done.recv_timeout(spate_test::HANG)
         .expect("the call ends at the bound")
 }
+
+/// Runs `call` until a request to the replica is held, then drops it, as a
+/// caller that gives up on a call drops it.
+pub(crate) fn abandon_once_held<T: Send + 'static>(
+    io: &Runtime,
+    held: &mpsc::Receiver<()>,
+    call: impl Future<Output = T> + Send + 'static,
+) {
+    let task = io.spawn(call);
+    spate_test::wait_until(spate_test::HANG, "a request is held", || {
+        task.is_finished() || held.try_recv().is_ok()
+    });
+    assert!(
+        !task.is_finished(),
+        "the call ended before a request was held"
+    );
+    task.abort();
+    let _ = io.block_on(task);
+}

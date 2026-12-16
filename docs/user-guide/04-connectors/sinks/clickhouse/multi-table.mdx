@@ -103,7 +103,8 @@ Each branch is a full ClickHouse sink, so everything on the
   applies: set `non_replicated_deduplication_window` on **every** target table,
   or retries duplicate silently.
 - **Replica rotation, circuit breaker, readiness probe** per table. `/readyz`
-  reports connected only when every table's replicas probe healthy.
+  reports connected only when every table's replicas probe healthy, and ready
+  only when each table's `distributed` re-read, if it has one, has passed.
 - **Metrics per table**: each sink's `spate_sink_*` series carry the sink name
   as their `component` label, so
   `spate_sink_records_total{component="payments"}` and `{component="refunds"}`

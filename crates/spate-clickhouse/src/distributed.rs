@@ -23,6 +23,11 @@
 //! replica confirms falls back to a hostname comparison that only warns.
 //! Once the store's order is checked, one info line names what was read and
 //! which store shards a replica confirmed.
+//!
+//! While the sink runs, [`Recheck`] reads the block again and compares each
+//! value with what `connect` read as soon as it reads it. A change is
+//! [`Stop::Declared`] and fails the run, and an answer that does not resolve
+//! is [`Stop::Unresolved`] and only holds readiness.
 
 use crate::http::{Classed, StartupBound, StartupFailure};
 use crate::placement::{self, ExprError, Form, KeyArg, MAX_ARGS, Placement, SUPPORTED_FORMS};

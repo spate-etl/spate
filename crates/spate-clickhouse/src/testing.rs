@@ -7,7 +7,8 @@
 //! rows that answer the first, for `clickhouse::test::handlers::provide`, and
 //! any row answers the second. With a `distributed` block, each replica is
 //! also asked for the cluster's `system.clusters` rows, which
-//! [`system_clusters`] builds.
+//! [`system_clusters`] builds. The check that block attaches sends the
+//! block's reads again each time it runs.
 //!
 //! It also exposes the encoders under the sink's format encoder, and the
 //! RowBinary serializer, for benches, tests and fuzzing that encode without a

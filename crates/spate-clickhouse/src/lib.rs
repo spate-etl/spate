@@ -66,7 +66,10 @@
 //! replica which shard it is, and refuses a store whose order a replica
 //! contradicts. Where no replica can tell, it compares hostnames and only
 //! warns. It then logs one info line with the placement it read and the
-//! store shards a replica confirmed.
+//! store shards a replica confirmed. While the sink runs, the check that
+//! [`SinkBundle::into_parts`](spate_core::sink::SinkBundle::into_parts)
+//! attaches reads the block again, and a placement that differs from the one
+//! `connect` read fails the run.
 //! [`ClickHouseDistributedRouter`] states the algorithm.
 //!
 //! # Column order is the wire contract

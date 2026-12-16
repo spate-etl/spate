@@ -12,4 +12,4 @@ To migrate:
 - `DistributedCheckError` is renamed `DistributedError`.
 - Grant `SELECT ON system.clusters` and `SHOW COLUMNS` on the `Distributed` table. When the table's cluster argument holds a macro such as `'{cluster}'`, ClickHouse 26.11 also needs `SELECT ON system.macros`.
 
-A change to the cluster's shards or weights takes effect when the pipeline restarts.
+While the sink runs, it reads the block again every 30 seconds. A change to the cluster's shard count, a replica's shard, the weights, the sharding expression or a key column's type stops the sink and fails the run, with an error that names the change. A restart reads the new placement. A re-read that cannot tell, such as a failed request or a revoked grant, holds `/readyz` not ready.

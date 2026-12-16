@@ -7731,7 +7731,14 @@ fn a_check_that_never_answers_holds_its_sink_and_not_the_probe() {
         // and rounds then start at 65 s and 100 s.
         tokio::time::sleep(Duration::from_secs(31)).await;
         assert!(health.unready().is_empty(), "{:?}", health.unready());
-        tokio::time::sleep(Duration::from_secs(70)).await;
+        // The second check is still waited on just before its cut-off, and
+        // counts as unable to tell just after it.
+        tokio::time::sleep(Duration::from_secs(28)).await;
+        assert_eq!(probes.load(Ordering::SeqCst), 2);
+        assert!(health.unready().is_empty(), "{:?}", health.unready());
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(health.unready(), ["awaiting sink `a` check"]);
+        tokio::time::sleep(Duration::from_secs(40)).await;
         assert_eq!(probes.load(Ordering::SeqCst), 4);
         assert_eq!(calls.load(Ordering::SeqCst), 4);
         assert_eq!(health.unready(), ["awaiting sink `a` check"]);

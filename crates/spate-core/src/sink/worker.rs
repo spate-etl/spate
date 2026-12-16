@@ -706,8 +706,8 @@ impl<W: ShardWriter> ShardWorker<W> {
                 let mut probe = pick
                     .probe
                     .map(|episode| ProbeGuard::new(&breakers, replica, episode));
-                // A refused sink writes nothing more, and its replicas take no
-                // error for it. The armed guard hands a half-open probe back.
+                // A refused sink starts no further write, and its replicas take
+                // no error for it. The armed guard hands a half-open probe back.
                 if let Some(reason) = refusal.get() {
                     return WriteDone {
                         seq: this_seq,

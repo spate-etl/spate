@@ -1288,8 +1288,8 @@ impl SinkCheckRun {
                 tracing::error!(
                     sink = %self.sink,
                     reason = %reason,
-                    "sink check found its remote changed; the sink writes nothing more and \
-                     the run fails"
+                    "sink check found its remote changed; the sink starts no further write \
+                     and the run fails"
                 );
                 self.ready.set(false);
                 self.failures.refuse(&self.sink, &reason);

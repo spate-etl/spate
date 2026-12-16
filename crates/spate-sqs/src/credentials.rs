@@ -10,7 +10,7 @@ use aws_config::sts::AssumeRoleProvider;
 use aws_credential_types::Credentials;
 use aws_credential_types::provider::error::CredentialsError;
 use aws_credential_types::provider::{ProvideCredentials, SharedCredentialsProvider, future};
-use spate_core::error::{REPLY_TEXT_MAX_CHARS, chain, cut_to};
+use spate_core::error::cut_chain;
 use spate_core::task::{self, TaskHandle};
 use std::error::Error;
 use std::fmt;
@@ -182,10 +182,7 @@ async fn load(inner: SharedCredentialsProvider, send: watch::Sender<Option<Outco
         },
     };
     if let Err(e) = &outcome {
-        tracing::warn!(
-            error = %cut_to(&chain(e), REPLY_TEXT_MAX_CHARS),
-            "loading AWS credentials failed"
-        );
+        tracing::warn!(error = %cut_chain(e), "loading AWS credentials failed");
     }
     send.send_replace(Some(outcome.map_err(Arc::new)));
 }
@@ -313,6 +310,7 @@ impl Error for Shared {
 mod tests {
     use super::*;
     use crate::test_stub::{ScriptedCredentials, keys};
+    use spate_core::error::{REPLY_TEXT_MAX_CHARS, chain};
     use std::time::UNIX_EPOCH;
     use tokio::time::timeout;
 

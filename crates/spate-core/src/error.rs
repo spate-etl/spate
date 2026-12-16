@@ -641,6 +641,17 @@ pub fn cut_to(text: &str, max_chars: usize) -> String {
     cut
 }
 
+/// `err`'s [`chain`] cut to [`REPLY_TEXT_MAX_CHARS`] characters and `…`: the
+/// text [`ClientError`] prints. It is for a log line that renders a client's
+/// error itself, with no role error that holds it in a [`ClientError`].
+#[doc(hidden)]
+#[must_use]
+pub fn cut_chain(err: &(dyn std::error::Error + 'static)) -> String {
+    let mut text = chain(err);
+    cut_text(&mut text, 0, REPLY_TEXT_MAX_CHARS);
+    text
+}
+
 /// A client's error, for a role error's source, that prints the error's
 /// [`chain`] cut to [`REPLY_TEXT_MAX_CHARS`] characters.
 ///
@@ -657,10 +668,8 @@ impl ClientError {
     /// `error`, with its text cut to the bound.
     #[must_use]
     pub fn new(error: impl std::error::Error + Send + Sync + 'static) -> ClientError {
-        let mut text = chain(&error);
-        cut_text(&mut text, 0, REPLY_TEXT_MAX_CHARS);
         ClientError {
-            text,
+            text: cut_chain(&error),
             inner: Box::new(error),
         }
     }

@@ -2520,11 +2520,13 @@ const CANNOT_TELL: &str = "sink error (Retryable): sink.clickhouse.distributed: 
 /// A re-read of the same placement passes and logs nothing.
 #[test]
 fn an_unchanged_placement_passes_quietly() {
-    let (outcomes, lines) = rereads_logged(2, |mock, _| {
+    let rounds = rereads_logged(2, |mock, _| {
         answer_placement(mock, "xxHash64(id)", &[1, 1]);
     });
-    assert!(outcomes.iter().all(Result::is_ok), "{outcomes:?}");
-    assert!(lines.is_empty(), "{lines:#?}");
+    for (outcome, lines) in &rounds {
+        assert!(outcome.is_ok(), "{outcome:?}");
+        assert!(lines.is_empty(), "{lines:#?}");
+    }
 }
 
 /// A weight change on the listed shards names both lists in full.
@@ -2783,31 +2785,41 @@ async fn a_failed_request_cannot_tell() {
     assert!(reason.contains("Code: 192"), "{reason}");
 }
 
-/// A replica that lists the cluster differently from the endpoint passes,
-/// and warns once for as long as it does.
+/// A replica that lists the cluster differently from the endpoint passes. It
+/// warns on the re-read where it starts to, and again once it starts again.
 #[test]
-fn a_replica_listing_the_cluster_differently_warns_once() {
-    let (outcomes, lines) = rereads_logged(2, |mock, _| {
+fn a_replica_listing_the_cluster_differently_warns_when_it_starts() {
+    // Shard 0's replica lists other weights on re-reads 0, 1 and 3.
+    let rounds = rereads_logged(4, |mock, i| {
         answer_endpoint(mock, cluster(&[1, 1]));
-        mock.add(handlers::provide(system_clusters(&[1, 3], Some(0))));
+        let weights: &[u32] = if i == 2 { &[1, 1] } else { &[1, 3] };
+        mock.add(handlers::provide(system_clusters(weights, Some(0))));
         mock.add(handlers::provide(system_clusters(&[1, 1], Some(1))));
     });
-    assert!(outcomes.iter().all(Result::is_ok), "{outcomes:?}");
-    assert_eq!(lines.len(), 1, "{lines:#?}");
-    assert!(
-        lines[0].contains("store shard 0 replica lists cluster `prod` differently"),
-        "{lines:#?}"
-    );
+    let warned: Vec<usize> = rounds
+        .iter()
+        .map(|(outcome, lines)| {
+            assert!(outcome.is_ok(), "{outcome:?}");
+            for line in lines {
+                assert!(
+                    line.contains("store shard 0 replica lists cluster `prod` differently"),
+                    "{line}"
+                );
+            }
+            lines.len()
+        })
+        .collect();
+    assert_eq!(warned, [1, 0, 0, 1], "{rounds:#?}");
 }
 
 /// Connects a sink over `[1, 1]` by `xxHash64(id)` on a runtime of its own,
 /// then runs its check `checks` times, `answer(mock, i)` queueing re-read
-/// `i`'s answers first. Returns each outcome and the INFO and WARN lines the
-/// checks logged.
+/// `i`'s answers first. Returns each re-read's outcome with the INFO and WARN
+/// lines it logged.
 fn rereads_logged(
     checks: usize,
     answer: impl Fn(&Mock, usize),
-) -> (Vec<Result<(), SinkError>>, Vec<String>) {
+) -> Vec<(Result<(), SinkError>, Vec<String>)> {
     let io = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -2815,12 +2827,14 @@ fn rereads_logged(
     let _in = io.enter();
     let mock = Mock::new();
     let check = io.block_on(connected_check(&mock, "xxHash64(id)", &[1, 1]));
-    let mut outcomes = Vec::new();
-    let lines = spate_test::capture_logs(tracing::Level::INFO, || {
-        for i in 0..checks {
+    (0..checks)
+        .map(|i| {
             answer(&mock, i);
-            outcomes.push(io.block_on(check()));
-        }
-    });
-    (outcomes, lines)
+            let mut outcome = None;
+            let lines = spate_test::capture_logs(tracing::Level::INFO, || {
+                outcome = Some(io.block_on(check()));
+            });
+            (outcome.expect("ran"), lines)
+        })
+        .collect()
 }

@@ -14,8 +14,10 @@
 //! sums what it has seen across threads.
 //!
 //! [`check`] reads a known layout once and fails when the reading does not
-//! match. A run calls it before it measures anything, so a glibc whose layout
-//! differs fails the run instead of reporting wrong figures.
+//! match, when a tunable moves a bound the probe relies on, or when `Probe` is
+//! not the process's allocator. A run calls it before it measures anything, so
+//! a glibc whose layout differs fails the run instead of reporting wrong
+//! figures.
 //!
 //! The counting allocator in [`crate::alloc`] answers a different question:
 //! how many blocks one thread's code allocates. This one counts no
@@ -32,12 +34,18 @@
 //! - A block with `NON_MAIN_ARENA` clear belongs to the main arena.
 //! - Any other block lies in a heap aligned to 64 MiB (`HEAP_MAX_SIZE`), whose
 //!   first word, `heap_info.ar_ptr`, is the arena that owns it.
+//! - The usable size of a block outside `mmap` is its chunk size less 8.
 //! - The `glibc.malloc.hugetlb` tunable at 2 or above aligns heaps to four huge
-//!   pages instead, so [`check`] refuses it.
+//!   pages instead. `glibc.malloc.tcache_max` and `glibc.malloc.tcache_count`
+//!   move the free size that takes a lock, and `glibc.mem.tagging` changes a
+//!   block's usable size. [`check`] refuses each of them.
 //!
-//! Only a `realloc` that `System` hands to glibc's `realloc` is read: an
-//! alignment of 16 or less, and no larger than the new size. Any other goes
-//! through `System`'s copying fallback, which takes no lock on the old block.
+//! A `realloc` is read when `System` hands it to glibc's `realloc`: an
+//! alignment of 16 or less, and no larger than the new size. glibc returns the
+//! block before it takes a lock when the new size fits in the block with less
+//! than 16 bytes to spare, so that call is not read. Any other alignment goes
+//! through `System`'s copying fallback, which frees the old block, and that
+//! free is read when it is above the tcache size.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -53,6 +61,14 @@ use spate_bench::alloc::{SHARDS, thread_shard};
 const IS_MMAPPED: usize = 0x2;
 /// `NON_MAIN_ARENA` in the chunk size word.
 const NON_MAIN_ARENA: usize = 0x4;
+/// The flag bits of the chunk size word, glibc's `SIZE_BITS`.
+const SIZE_BITS: usize = 0x7;
+/// What a chunk outside `mmap` holds beyond its usable bytes: its header, less
+/// the next chunk's `prev_size` word it may use.
+const CHUNK_OVERHEAD: usize = 8;
+/// The spare bytes below which glibc's `realloc` returns the block unchanged:
+/// `2 * sizeof (INTERNAL_SIZE_T)`.
+const IN_PLACE_SLACK: usize = 16;
 /// `HEAP_MAX_SIZE` on 64-bit: twice `DEFAULT_MMAP_THRESHOLD_MAX`, 32 MiB.
 const HEAP_MAX_SIZE: usize = 64 << 20;
 /// The largest alignment glibc's `malloc` meets, and `System`'s `MIN_ALIGN`.
@@ -87,6 +103,31 @@ fn owner_from(size_word: usize, heap_arena: impl FnOnce() -> usize) -> Owner {
     }
 }
 
+/// Whether glibc's `realloc` returns a block with this size word unchanged
+/// for `new_size`, before it takes any lock.
+fn stays_in_place(size_word: usize, new_size: usize) -> bool {
+    if size_word & IS_MMAPPED != 0 {
+        return false;
+    }
+    let usable = (size_word & !SIZE_BITS).saturating_sub(CHUNK_OVERHEAD);
+    new_size <= usable && usable - new_size < IN_PLACE_SLACK
+}
+
+/// The chunk size word of a block glibc's `malloc` returned.
+///
+/// # Safety
+///
+/// `block` is live and came from glibc's `malloc` family.
+unsafe fn size_word(block: *const u8) -> usize {
+    // `black_box` hides where `block` came from. Without it, a block this
+    // function's caller has just allocated reads as a fresh allocation, and
+    // the optimizer may fold a read before its start.
+    let block = black_box(block);
+    // SAFETY: glibc keeps the chunk size word in the `usize` before every
+    // block it returns, inside memory it has mapped.
+    unsafe { read_volatile(block.cast::<usize>().sub(1)) }
+}
+
 /// The owner of a block glibc's `malloc` returned.
 ///
 /// # Safety
@@ -94,13 +135,8 @@ fn owner_from(size_word: usize, heap_arena: impl FnOnce() -> usize) -> Owner {
 /// `block` is live and came from glibc's `malloc` family, on a process whose
 /// heaps are aligned to [`HEAP_MAX_SIZE`].
 unsafe fn owner(block: *const u8) -> Owner {
-    // `black_box` hides where `block` came from. Without it, a block this
-    // function's caller has just allocated reads as a fresh allocation, and
-    // the optimizer may fold a read before its start.
-    let block = black_box(block);
-    // SAFETY: glibc keeps the chunk size word in the `usize` before every
-    // block it returns, inside memory it has mapped.
-    let size_word = unsafe { read_volatile(block.cast::<usize>().sub(1)) };
+    // SAFETY: passed on from the caller.
+    let size_word = unsafe { size_word(block) };
     owner_from(size_word, || {
         let heap = black_box(((block as usize) & !(HEAP_MAX_SIZE - 1)) as *const usize);
         // SAFETY: a block with `NON_MAIN_ARENA` set and `IS_MMAPPED` clear
@@ -157,18 +193,7 @@ fn key(owner: Owner) -> Option<usize> {
 fn own_arena() -> Option<usize> {
     OWN.try_with(|own| {
         if own.get() == UNSET {
-            let layout = Layout::from_size_align(PROBE_BYTES, MIN_ALIGN).ok()?;
-            // SAFETY: `layout` has a non-zero size.
-            let block = unsafe { System.alloc(layout) };
-            if block.is_null() {
-                return None;
-            }
-            // SAFETY: `block` is live and came from `System`, which is glibc's
-            // `malloc` for this layout.
-            let read = unsafe { owner(block) };
-            // SAFETY: `block` was allocated above with `layout`.
-            unsafe { System.dealloc(block, layout) };
-            own.set(key(read)?);
+            own.set(read_new(PROBE_BYTES).and_then(|(_, read)| key(read))?);
         }
         Some(own.get())
     })
@@ -240,8 +265,17 @@ unsafe impl GlobalAlloc for Probe {
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         if layout.align() <= MIN_ALIGN && layout.align() <= new_size {
             // SAFETY: as in `dealloc`.
+            if !stays_in_place(unsafe { size_word(ptr) }, new_size) {
+                // SAFETY: as in `dealloc`.
+                unsafe {
+                    record(ptr, |s| &s.reallocs, |s| &s.foreign_reallocs);
+                }
+            }
+        } else if layout.size() > TCACHE_MAX_BYTES {
+            // `System` copies into a new block and frees this one.
+            // SAFETY: as in `dealloc`.
             unsafe {
-                record(ptr, |s| &s.reallocs, |s| &s.foreign_reallocs);
+                record(ptr, |s| &s.large_frees, |s| &s.foreign_large_frees);
             }
         }
         // SAFETY: `ptr` and `layout` come from an allocation by this allocator
@@ -254,11 +288,13 @@ unsafe impl GlobalAlloc for Probe {
 /// What [`Probe`] has read so far, summed across threads.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Counts {
-    /// Reallocations glibc's `realloc` served, of blocks in an arena.
+    /// Reallocations glibc's `realloc` served under an arena's lock, of
+    /// blocks in an arena.
     pub reallocs: u64,
     /// Those whose block belonged to an arena other than the thread's own.
     pub foreign_reallocs: u64,
-    /// Frees above the tcache size, of blocks in an arena.
+    /// Frees above the tcache size, of blocks in an arena, including the old
+    /// block of a growth `System` makes by copying.
     pub large_frees: u64,
     /// Those whose block belonged to an arena other than the thread's own.
     pub foreign_large_frees: u64,
@@ -293,9 +329,9 @@ pub fn snapshot() -> Counts {
 /// Why [`check`] refused this process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckError {
-    /// `GLIBC_TUNABLES` sets `glibc.malloc.hugetlb` to 2 or above, which aligns
-    /// heaps to huge pages.
-    HugePages,
+    /// `GLIBC_TUNABLES` sets this tunable to a value that moves a bound the
+    /// probe relies on.
+    Tunable(&'static str),
     /// A new thread's block read as this owner, where a heap was expected.
     NotInAHeap(Owner),
     /// A new thread's block named an arena outside the heap the block lies
@@ -307,13 +343,17 @@ pub enum CheckError {
     MappedInAnArena(Owner),
     /// The reading thread failed.
     NoReading,
+    /// A growth through the global allocator read nothing, so [`Probe`] is not
+    /// the process's allocator and every figure would read zero.
+    NotInstalled,
 }
 
 impl fmt::Display for CheckError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::HugePages => f.write_str(
-                "GLIBC_TUNABLES sets glibc.malloc.hugetlb to 2 or above, which moves the heap alignment the probe reads",
+            Self::Tunable(name) => write!(
+                f,
+                "GLIBC_TUNABLES sets {name}, which moves a bound the probe relies on"
             ),
             Self::NotInAHeap(owner) => write!(f, "a new thread's block read as {owner:?}, not a heap"),
             Self::ArenaOutsideItsHeap => f.write_str(
@@ -324,6 +364,9 @@ impl fmt::Display for CheckError {
                 write!(f, "a block above the mmap threshold read as {owner:?}")
             }
             Self::NoReading => f.write_str("the thread taking the reading failed"),
+            Self::NotInstalled => f.write_str(
+                "a growth through the global allocator read nothing; install Probe with #[global_allocator]",
+            ),
         }
     }
 }
@@ -343,15 +386,18 @@ struct Reading {
     mapped: Owner,
 }
 
-/// Whether `tunables`, the value of `GLIBC_TUNABLES`, aligns heaps to huge
-/// pages.
-fn moves_heaps(tunables: Option<&str>) -> bool {
-    tunables.is_some_and(|tunables| {
-        tunables.split(':').any(|entry| {
-            entry.split_once('=').is_some_and(|(name, value)| {
-                name == "glibc.malloc.hugetlb" && !matches!(value, "0" | "1")
-            })
-        })
+/// The first tunable in `tunables`, the value of `GLIBC_TUNABLES`, that moves
+/// a bound the probe relies on.
+fn refused_tunable(tunables: Option<&str>) -> Option<&'static str> {
+    tunables?.split(':').find_map(|entry| {
+        let (name, value) = entry.split_once('=')?;
+        match name {
+            "glibc.malloc.hugetlb" if !matches!(value, "0" | "1") => Some("glibc.malloc.hugetlb"),
+            "glibc.malloc.tcache_max" => Some("glibc.malloc.tcache_max"),
+            "glibc.malloc.tcache_count" => Some("glibc.malloc.tcache_count"),
+            "glibc.mem.tagging" if value != "0" => Some("glibc.mem.tagging"),
+            _ => None,
+        }
     })
 }
 
@@ -383,29 +429,41 @@ fn read_new(bytes: usize) -> Option<(usize, Owner)> {
         return None;
     }
     // SAFETY: `block` is live and came from glibc's `malloc`. The heap
-    // alignment this read relies on is what the caller is checking: a
-    // `hugetlb` setting that moves it is refused before any read.
+    // alignment this read relies on is what `check` verifies.
     let owner = unsafe { owner(block) };
     // SAFETY: `block` was allocated above with `layout`.
     unsafe { System.dealloc(block, layout) };
     Some((block as usize, owner))
 }
 
-/// Reads a known layout and fails unless it matches the one [`Probe`] reads.
+/// Fails unless [`Probe`] is installed and this process has the layout it
+/// reads.
 ///
-/// A new thread allocates two small blocks and one above the `mmap`
-/// threshold. Both small blocks must read as one non-main arena that lies in
-/// the same aligned heap as the first block, and the large one as mapped. Call
-/// it early, before the process has grown an arena past one heap.
+/// It refuses a tunable that moves a bound the probe relies on. Then a new
+/// thread allocates two small blocks and one above the `mmap` threshold. Both
+/// small blocks must read as one non-main arena that lies in the same aligned
+/// heap as the first block, and the large one as mapped. Last, a growth
+/// through the global allocator must add to [`snapshot`]. Call it early,
+/// before the process has grown an arena past one heap.
 ///
 /// # Errors
 ///
 /// A [`CheckError`] naming the reading that failed.
 pub fn check() -> Result<(), CheckError> {
-    if moves_heaps(std::env::var("GLIBC_TUNABLES").ok().as_deref()) {
-        return Err(CheckError::HugePages);
+    if let Some(name) = refused_tunable(std::env::var("GLIBC_TUNABLES").ok().as_deref()) {
+        return Err(CheckError::Tunable(name));
     }
-    let reading = std::thread::scope(|scope| {
+    verify(read_layout()?)?;
+    if installed() {
+        Ok(())
+    } else {
+        Err(CheckError::NotInstalled)
+    }
+}
+
+/// What a new thread reads of the layout.
+fn read_layout() -> Result<Reading, CheckError> {
+    std::thread::scope(|scope| {
         scope
             .spawn(|| {
                 let (block, first) = read_new(PROBE_BYTES)?;
@@ -422,8 +480,21 @@ pub fn check() -> Result<(), CheckError> {
     })
     .ok()
     .flatten()
-    .ok_or(CheckError::NoReading)?;
-    verify(reading)
+    .ok_or(CheckError::NoReading)
+}
+
+/// Whether a growth through the global allocator adds to [`snapshot`]. A
+/// growth on another thread can add to it too, and that also means `Probe` is
+/// installed.
+fn installed() -> bool {
+    let before = snapshot().reallocs;
+    let mut grown: Vec<u8> = Vec::with_capacity(64);
+    black_box(&grown);
+    // A growth this far is past any spare bytes, so glibc takes the lock and
+    // the probe reads it.
+    grown.reserve_exact(PROBE_BYTES);
+    black_box(&grown);
+    snapshot().reallocs > before
 }
 
 #[cfg(test)]
@@ -434,7 +505,7 @@ mod tests {
 
     use super::{
         CheckError, Counts, HEAP_MAX_SIZE, IS_MMAPPED, NON_MAIN_ARENA, Owner, Probe, Reading,
-        check, moves_heaps, owner, owner_from, snapshot, verify,
+        check, owner, owner_from, read_layout, refused_tunable, snapshot, stays_in_place, verify,
     };
 
     /// The live tests read process-wide counters, so they take turns.
@@ -533,7 +604,8 @@ mod tests {
         assert_eq!(counts.foreign_large_frees, 1, "{counts:?}");
     }
 
-    /// A free at the tcache size takes no arena lock, so it is not read.
+    /// A free at the tcache size goes to the thread's tcache while its bin has
+    /// room, so it is not read.
     #[test]
     fn a_free_within_the_tcache_size_is_not_read() {
         let counts = with_seed(1032, |seed| {
@@ -557,8 +629,8 @@ mod tests {
         assert_eq!(counts, Counts::default());
     }
 
-    /// `System` grows an over-aligned block by copying, with no lock on the
-    /// old block, so the growth is not read.
+    /// `System` grows an over-aligned block by copying, so glibc's `realloc`
+    /// never sees it, and the growth is not read.
     #[test]
     fn an_over_aligned_growth_is_not_read() {
         let counts = with_seed(352, |seed| {
@@ -577,32 +649,84 @@ mod tests {
         assert_eq!(counts.reallocs, 0, "{counts:?}");
     }
 
-    /// A block aligned to 16 goes to glibc's `realloc` when the new size is at
-    /// least 16, and through `System`'s copying path below that.
-    fn grow_aligned_to(new_size: usize) -> Counts {
+    /// The copy frees the old block, and a free above the tcache size takes
+    /// its arena's lock, so that free is read.
+    #[test]
+    fn an_over_aligned_growth_reads_the_old_blocks_free() {
+        let counts = with_seed(352, |seed| {
+            let wide = Layout::from_size_align(2048, 32).expect("valid layout");
+            // SAFETY: as in `free_then_grow`, with `wide` for the new block.
+            unsafe {
+                Probe.dealloc(seed, layout(352));
+                let taken = Probe.alloc(wide);
+                let grown = Probe.realloc(taken, wide, 4096);
+                Probe.dealloc(
+                    grown,
+                    Layout::from_size_align(4096, 32).expect("valid layout"),
+                );
+            }
+        });
+        assert_eq!(counts.reallocs, 0, "{counts:?}");
+        assert_eq!(counts.large_frees, 2, "{counts:?}");
+    }
+
+    /// A 352-byte block aligned to 16 goes to glibc's `realloc` when the new
+    /// size is at least 16, and through `System`'s copying path below that.
+    /// Either size leaves more than 16 bytes spare, so glibc's `realloc`
+    /// takes the lock.
+    fn resize_aligned_to(new_size: usize) -> Counts {
         with_seed(352, move |seed| {
-            let small = Layout::from_size_align(8, 16).expect("valid layout");
-            let grown = Layout::from_size_align(new_size, 16).expect("valid layout");
+            let old = Layout::from_size_align(352, 16).expect("valid layout");
+            let new = Layout::from_size_align(new_size, 16).expect("valid layout");
             // SAFETY: as in `free_then_grow`.
             unsafe {
                 Probe.dealloc(seed, layout(352));
-                let taken = Probe.alloc(small);
-                let moved = Probe.realloc(taken, small, new_size);
-                Probe.dealloc(moved, grown);
+                let taken = Probe.alloc(old);
+                let moved = Probe.realloc(taken, old, new_size);
+                Probe.dealloc(moved, new);
             }
         })
     }
 
     #[test]
-    fn a_growth_to_its_alignment_is_read() {
-        let counts = grow_aligned_to(16);
+    fn a_resize_to_its_alignment_is_read() {
+        let counts = resize_aligned_to(16);
         assert_eq!(counts.reallocs, 1, "{counts:?}");
     }
 
     #[test]
-    fn a_growth_below_its_alignment_is_not_read() {
-        let counts = grow_aligned_to(15);
+    fn a_resize_below_its_alignment_is_not_read() {
+        let counts = resize_aligned_to(15);
         assert_eq!(counts.reallocs, 0, "{counts:?}");
+    }
+
+    /// An 8-byte block has 24 usable bytes, so growing it to 16 returns it
+    /// before glibc takes a lock.
+    #[test]
+    fn a_growth_within_the_blocks_spare_bytes_is_not_read() {
+        let counts = with_seed(8, |seed| {
+            // SAFETY: `seed` came from `Probe.alloc(layout(8))`, and is
+            // freed once with the layout it was last given.
+            unsafe {
+                let grown = Probe.realloc(seed, layout(8), 16);
+                Probe.dealloc(grown, layout(16));
+            }
+        });
+        assert_eq!(counts.reallocs, 0, "{counts:?}");
+    }
+
+    /// A chunk of 32 bytes has 24 usable. glibc keeps it for a new size of 9
+    /// to 24, and takes the lock for 8 or less and 25 or more.
+    #[test]
+    fn a_new_size_within_sixteen_spare_bytes_stays_in_place() {
+        let word = 32 | 0x1;
+        assert!(!stays_in_place(word, 8));
+        assert!(stays_in_place(word, 9));
+        assert!(stays_in_place(word, 24));
+        assert!(!stays_in_place(word, 25));
+        assert!(!stays_in_place(word | NON_MAIN_ARENA, 25));
+        assert!(stays_in_place(word | NON_MAIN_ARENA, 24));
+        assert!(!stays_in_place(32 | IS_MMAPPED, 24));
     }
 
     #[test]
@@ -639,7 +763,7 @@ mod tests {
             "a new thread's block read as Main, not a heap"
         );
         assert!(
-            CheckError::HugePages
+            CheckError::Tunable("glibc.malloc.hugetlb")
                 .to_string()
                 .contains("glibc.malloc.hugetlb")
         );
@@ -689,8 +813,14 @@ mod tests {
     }
 
     #[test]
-    fn check_passes_on_this_glibc() {
-        assert_eq!(check(), Ok(()));
+    fn this_glibc_has_the_layout_the_probe_reads() {
+        assert_eq!(read_layout().and_then(verify), Ok(()));
+    }
+
+    /// This test binary's allocator is `System`, so the probe reads nothing.
+    #[test]
+    fn check_refuses_a_process_without_the_probe() {
+        assert_eq!(check(), Err(CheckError::NotInstalled));
     }
 
     /// The refusal reads `GLIBC_TUNABLES`, which glibc reads at start-up, so
@@ -712,20 +842,39 @@ mod tests {
         if std::env::var_os("SPATE_ARENA_CHILD").is_none() {
             return;
         }
-        assert_eq!(check(), Err(CheckError::HugePages));
+        assert_eq!(check(), Err(CheckError::Tunable("glibc.malloc.hugetlb")));
     }
 
     #[test]
-    fn hugetlb_at_two_or_above_moves_heaps() {
-        assert!(!moves_heaps(None));
-        assert!(!moves_heaps(Some("")));
-        assert!(!moves_heaps(Some("glibc.malloc.hugetlb=0")));
-        assert!(!moves_heaps(Some("glibc.malloc.hugetlb=1")));
-        assert!(!moves_heaps(Some("glibc.malloc.tcache_count=2")));
-        assert!(moves_heaps(Some("glibc.malloc.hugetlb=2")));
-        assert!(moves_heaps(Some(
-            "glibc.malloc.arena_max=4:glibc.malloc.hugetlb=1048576"
-        )));
+    fn each_tunable_that_moves_a_bound_is_refused() {
+        assert_eq!(refused_tunable(None), None);
+        assert_eq!(refused_tunable(Some("")), None);
+        assert_eq!(refused_tunable(Some("glibc.malloc.hugetlb=0")), None);
+        assert_eq!(refused_tunable(Some("glibc.malloc.hugetlb=1")), None);
+        assert_eq!(refused_tunable(Some("glibc.malloc.arena_max=4")), None);
+        assert_eq!(refused_tunable(Some("glibc.mem.tagging=0")), None);
+        assert_eq!(
+            refused_tunable(Some("glibc.malloc.hugetlb=2")),
+            Some("glibc.malloc.hugetlb")
+        );
+        assert_eq!(
+            refused_tunable(Some(
+                "glibc.malloc.arena_max=4:glibc.malloc.hugetlb=1048576"
+            )),
+            Some("glibc.malloc.hugetlb")
+        );
+        assert_eq!(
+            refused_tunable(Some("glibc.malloc.tcache_max=4194304")),
+            Some("glibc.malloc.tcache_max")
+        );
+        assert_eq!(
+            refused_tunable(Some("glibc.malloc.tcache_count=0")),
+            Some("glibc.malloc.tcache_count")
+        );
+        assert_eq!(
+            refused_tunable(Some("glibc.mem.tagging=1")),
+            Some("glibc.mem.tagging")
+        );
     }
 
     fn healthy() -> Reading {

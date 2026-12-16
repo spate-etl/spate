@@ -12,6 +12,8 @@ use crate::run::{self, Outcome, Step};
 /// row here. spate-kafka has none: every `unsafe` block it ships, or that its
 /// lib tests enter, needs librdkafka, and Miri cannot run a foreign call. The
 /// spate-bench row leaves out its `libc` calls for the same reason.
+/// spate-test-support's `arena` module has no row: it reads glibc's chunk
+/// header and heap, which Miri's allocator does not lay out.
 const TARGETS: &[(&str, &str)] = &[
     ("spate-clickhouse", "test(/^native::leaf::/)"),
     ("spate-csv", "test(/^scan::block::/)"),

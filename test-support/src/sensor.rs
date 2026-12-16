@@ -1,5 +1,8 @@
-//! The benchmark workload's message: one sensor's batch of events, as a bare
-//! Avro datum.
+//! The benchmark workload's schema, one sensor's batch of events, and an
+//! encoder for one message under it as a bare Avro datum.
+//!
+//! The caller picks every field's value, so a corpus decides its own sensor
+//! names, regions and timestamps.
 
 use std::sync::OnceLock;
 
@@ -51,14 +54,30 @@ pub struct Event<'a> {
     pub tags: &'a [String],
 }
 
-/// One message: batch `batch_id` from sensor `sensor-<batch_id>`, holding
-/// `events`.
+/// One message's fields, in [`SCHEMA`]'s order.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Batch<'a> {
+    /// The batch's identifier.
+    pub batch_id: i64,
+    /// The sensor that sent the batch.
+    pub sensor: &'a str,
+    /// The sensor's region, when it reports one.
+    pub region: Option<&'a str>,
+    /// When the batch was taken, in milliseconds since the Unix epoch.
+    pub batch_ts_ms: i64,
+    /// When the batch was sent, in microseconds since the Unix epoch.
+    pub send_ts_us: i64,
+    /// The batch's events.
+    pub events: &'a [Event<'a>],
+}
+
+/// `batch` encoded as a bare datum under [`SCHEMA`].
 ///
 /// # Panics
 ///
 /// Never: every value matches [`SCHEMA`].
 #[must_use]
-pub fn datum(batch_id: i64, region: Option<&str>, events: &[Event<'_>]) -> Vec<u8> {
+pub fn datum(batch: &Batch<'_>) -> Vec<u8> {
     let union = |branch: u32, v: Value| Value::Union(branch, Box::new(v));
     let event = |e: &Event<'_>| {
         Value::Record(vec![
@@ -80,20 +99,20 @@ pub fn datum(batch_id: i64, region: Option<&str>, events: &[Event<'_>]) -> Vec<u
         ])
     };
     let record = Value::Record(vec![
-        ("batch_id".into(), Value::Long(batch_id)),
-        ("sensor".into(), Value::String(format!("sensor-{batch_id}"))),
+        ("batch_id".into(), Value::Long(batch.batch_id)),
+        ("sensor".into(), Value::String(batch.sensor.into())),
         (
             "region".into(),
-            match region {
+            match batch.region {
                 None => union(0, Value::Null),
                 Some(r) => union(1, Value::String(r.into())),
             },
         ),
-        ("batch_ts_ms".into(), Value::Long(1_772_000_000_000)),
-        ("send_ts_us".into(), Value::Long(1_772_000_000_000_000)),
+        ("batch_ts_ms".into(), Value::Long(batch.batch_ts_ms)),
+        ("send_ts_us".into(), Value::Long(batch.send_ts_us)),
         (
             "events".into(),
-            Value::Array(events.iter().map(event).collect()),
+            Value::Array(batch.events.iter().map(event).collect()),
         ),
     ]);
     avro_datum(schema(), record)
@@ -104,7 +123,7 @@ mod tests {
     use apache_avro::reader::datum::GenericDatumReader;
     use apache_avro::types::Value;
 
-    use super::{Event, datum, schema};
+    use super::{Batch, Event, datum, schema};
 
     /// A message reads back under the schema with each field where the
     /// builder put it.
@@ -129,7 +148,14 @@ mod tests {
                 tags: &tags,
             },
         ];
-        let bytes = datum(42, Some("region-1"), &events);
+        let bytes = datum(&Batch {
+            batch_id: 42,
+            sensor: "sensor-7",
+            region: Some("region-1"),
+            batch_ts_ms: 1_772_000_000_123,
+            send_ts_us: 1_772_000_000_456_789,
+            events: &events,
+        });
         let read = GenericDatumReader::builder(schema())
             .build()
             .unwrap()
@@ -140,11 +166,13 @@ mod tests {
         };
         let field = |name: &str| fields.iter().find(|(n, _)| n == name).unwrap().1.clone();
         assert_eq!(field("batch_id"), Value::Long(42));
-        assert_eq!(field("sensor"), Value::String("sensor-42".into()));
+        assert_eq!(field("sensor"), Value::String("sensor-7".into()));
         assert_eq!(
             field("region"),
             Value::Union(1, Box::new(Value::String("region-1".into())))
         );
+        assert_eq!(field("batch_ts_ms"), Value::Long(1_772_000_000_123));
+        assert_eq!(field("send_ts_us"), Value::Long(1_772_000_000_456_789));
         let Value::Array(read_events) = field("events") else {
             panic!("events is not an array");
         };
@@ -173,10 +201,13 @@ mod tests {
 
     #[test]
     fn a_missing_region_and_quality_encode_as_null() {
-        let bytes = datum(
-            0,
-            None,
-            &[Event {
+        let bytes = datum(&Batch {
+            batch_id: 0,
+            sensor: "s",
+            region: None,
+            batch_ts_ms: 0,
+            send_ts_us: 0,
+            events: &[Event {
                 seq: 0,
                 name: "m",
                 unit: "u",
@@ -184,7 +215,7 @@ mod tests {
                 quality: None,
                 tags: &[],
             }],
-        );
+        });
         let read = GenericDatumReader::builder(schema())
             .build()
             .unwrap()

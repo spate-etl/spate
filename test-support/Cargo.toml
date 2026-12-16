@@ -83,3 +83,7 @@ required-features = ["elasticmq", "kafka-client", "s3"]
 [[test]]
 name = "events"
 required-features = ["events"]
+
+[[test]]
+name = "arena"
+required-features = ["arena"]

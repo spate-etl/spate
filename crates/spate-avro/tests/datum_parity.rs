@@ -129,7 +129,14 @@ fn sensor_batch_datum(batch_id: i64, region: Option<&str>, events: &[EventTuple<
             tags,
         })
         .collect();
-    sensor::datum(batch_id, region, &events)
+    sensor::datum(&sensor::Batch {
+        batch_id,
+        sensor: &format!("sensor-{batch_id}"),
+        region,
+        batch_ts_ms: 1_772_000_000_000,
+        send_ts_us: 1_772_000_000_000_000,
+        events: &events,
+    })
 }
 
 #[test]

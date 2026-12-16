@@ -605,6 +605,46 @@ mod tests {
         assert_eq!(counts.reallocs, 0, "{counts:?}");
     }
 
+    #[test]
+    fn since_subtracts_each_figure() {
+        let earlier = Counts {
+            reallocs: 1,
+            foreign_reallocs: 2,
+            large_frees: 3,
+            foreign_large_frees: 4,
+        };
+        let later = Counts {
+            reallocs: 10,
+            foreign_reallocs: 20,
+            large_frees: 30,
+            foreign_large_frees: 40,
+        };
+        assert_eq!(
+            later.since(earlier),
+            Counts {
+                reallocs: 9,
+                foreign_reallocs: 18,
+                large_frees: 27,
+                foreign_large_frees: 36,
+            }
+        );
+    }
+
+    /// A refusal names what it read, so a failed run says which layout
+    /// differed.
+    #[test]
+    fn a_refusal_names_its_reading() {
+        assert_eq!(
+            CheckError::NotInAHeap(Owner::Main).to_string(),
+            "a new thread's block read as Main, not a heap"
+        );
+        assert!(
+            CheckError::HugePages
+                .to_string()
+                .contains("glibc.malloc.hugetlb")
+        );
+    }
+
     /// The size word decides the owner, and only a block in a non-main heap
     /// reads `heap_info`.
     #[test]

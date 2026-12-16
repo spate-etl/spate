@@ -701,8 +701,8 @@ impl Distributed {
 }
 
 /// The check a sink with a `distributed` block attaches. Each round reads the
-/// block again, over the sink's probe clients, and compares it with what
-/// `connect` read.
+/// block again from its endpoint, asks each replica over the sink's probe
+/// clients, and compares what it reads with what `connect` read.
 #[derive(Debug)]
 pub(crate) struct Recheck {
     distributed: Distributed,

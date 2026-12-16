@@ -9,10 +9,10 @@
 //! types, keeping 0.x dependencies out of this crate's public bounds
 //! (INV-6; ADR-0011).
 
-use super::{FrameCodecFactory, ShardWriter, SinkPoolConfig, SinkProbeFn};
+use super::{FrameCodecFactory, ShardWriter, SinkCheckFn, SinkPoolConfig, SinkProbeFn};
 
 /// A sink ready for assembly: the writer, the shard/replica topology, pool
-/// tuning, and optional metadata (metric labels, readiness probe).
+/// tuning, and optional metadata (metric labels, readiness probe, check).
 ///
 /// Consumed once by the pipeline builder, which turns it into shard
 /// queues, per-shard metrics, and one worker per shard.
@@ -56,6 +56,9 @@ pub struct SinkParts<W: ShardWriter> {
     /// Sharing the writer's connections would report the insert path
     /// healthy because probing keeps it warm.
     pub probe: Option<SinkProbeFn>,
+    /// Optional check that what the sink read from its remote still holds.
+    /// See [`SinkCheckFn`] for what each answer does.
+    pub check: Option<SinkCheckFn>,
     /// Optional [`FrameCodec`](crate::sink::FrameCodec), run on each chunk
     /// when it seals. The builder attaches it to the sink's queues.
     pub frame_codec: Option<FrameCodecFactory>,
@@ -63,7 +66,7 @@ pub struct SinkParts<W: ShardWriter> {
 
 impl<W: ShardWriter> SinkParts<W> {
     /// Minimal parts: replica labels default to
-    /// `"{component_type}-{shard}-{replica}"`, no probe.
+    /// `"{component_type}-{shard}-{replica}"`, no probe and no check.
     pub fn new(
         component_type: impl Into<String>,
         writer: W,
@@ -77,6 +80,7 @@ impl<W: ShardWriter> SinkParts<W> {
             component_type: component_type.into(),
             replica_labels: Vec::new(),
             probe: None,
+            check: None,
             frame_codec: None,
         }
     }
@@ -93,6 +97,13 @@ impl<W: ShardWriter> SinkParts<W> {
     #[must_use]
     pub fn with_probe(mut self, probe: SinkProbeFn) -> Self {
         self.probe = Some(probe);
+        self
+    }
+
+    /// Attach a check that what the sink read from its remote still holds.
+    #[must_use]
+    pub fn with_check(mut self, check: SinkCheckFn) -> Self {
+        self.check = Some(check);
         self
     }
 
@@ -136,6 +147,7 @@ impl<W: ShardWriter> std::fmt::Debug for SinkParts<W> {
             )
             .field("pool", &self.pool)
             .field("probe", &self.probe.is_some())
+            .field("check", &self.check.is_some())
             .field("frame_codec", &self.frame_codec.is_some())
             .finish_non_exhaustive()
     }
@@ -197,5 +209,20 @@ mod tests {
         let parts = SinkBundle::into_parts(parts);
         assert_eq!(parts.component_type, "capture");
         assert_eq!(parts.shard_endpoints.len(), 1);
+    }
+
+    /// `Debug` says which optional hooks a sink carries.
+    #[test]
+    fn debug_names_the_hooks_a_sink_carries() {
+        let check: SinkCheckFn = Box::new(|| Box::pin(async { Ok(()) }));
+        let parts = SinkParts::new(
+            "null",
+            NullWriter,
+            vec![vec![()]],
+            SinkPoolConfig::default(),
+        )
+        .with_check(check);
+        let shown = format!("{parts:?}");
+        assert!(shown.contains("probe: false, check: true"), "{shown}");
     }
 }

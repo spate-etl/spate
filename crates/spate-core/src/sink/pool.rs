@@ -178,6 +178,7 @@ impl SinkPool {
                 let worker = ShardWorker {
                     sink: Arc::clone(&sink),
                     failures: failures.clone(),
+                    refusal: failures.refusal(sink_name),
                     shard: u32::try_from(shard).unwrap_or(u32::MAX),
                     writer: Arc::clone(&writer),
                     endpoints: Arc::clone(&endpoints[shard]),

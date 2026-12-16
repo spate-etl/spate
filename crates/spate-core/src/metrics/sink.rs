@@ -349,9 +349,10 @@ impl SinkShardMetrics {
     ///
     /// Only settled batches are observed. An abandoned one never reaches
     /// here, whether it was aborted at the drain deadline, rejected with a
-    /// fatal class, exhausted `retry.max_attempts`, or died with a panicking
-    /// write task. All four are counted by [`abandoned`](Self::abandoned),
-    /// and the last three happen in steady state with no drain in sight.
+    /// fatal class, exhausted `retry.max_attempts`, died with a panicking
+    /// write task, or was refused by a sink check that stopped the sink. All
+    /// five are counted by [`abandoned`](Self::abandoned), and the last four
+    /// happen in steady state with no drain in sight.
     #[inline]
     pub(crate) fn flushed(&self, reason: FlushReason, rows: u64, bytes: u64, d: Duration) {
         self.records.increment(rows);

@@ -637,6 +637,8 @@ retry, is failed back to the feed at a later commit tick. The waits below can
 delay the fail-back and hold up the run. The feed delivers the unit again or
 dead-letters it at its cap, and the run goes on with the other units.
 A sink batch can hold records from several units, and each of them fails back.
+A batch abandoned because a sink check stopped its sink fails no unit back: the
+run ends `Failed` with the check's error first.
 On any other feed such a unit stays held until a stop, or until
 `checkpoint.stalled_fail_after` fails the run and its records replay after a
 restart.
@@ -1372,7 +1374,9 @@ batch can hold records from several units, and each of them fails back. The
 run does not wait for the stop to settle them, except while the sink still
 retries a write that the fail-back waits for, as
 [a run on a seeded feed](#a-run-on-a-seeded-feed) describes. The function
-reports only the units in that batch.
+reports only the units in that batch. A sink check that stops its sink fails
+the run instead, so no unit fails back and the function returns every
+message.
 
 ### Sizing an invocation
 

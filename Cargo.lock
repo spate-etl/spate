@@ -4267,7 +4267,6 @@ dependencies = [
  "cityhash-rs",
  "clickhouse",
  "gungraun",
- "hashbrown 0.17.2",
  "http-body-util",
  "humantime-serde",
  "hyper",

@@ -11,7 +11,6 @@
 
 use super::proxy::Proxy;
 use super::*;
-use spate_clickhouse::testing::on_clock;
 use spate_core::clock::{SyncClock, TestClock};
 use spate_core::error::ErrorClass;
 use spate_core::sink::{SinkBundle, SinkCheckFn};
@@ -193,7 +192,7 @@ async fn check(replicas: &[&str], clock: Option<&SyncClock>) -> SinkCheckFn {
     .expect("store yaml");
     let builder = ClickHouseSinkBuilder::new(cfg, store).expect("valid sink config");
     let builder = match clock {
-        Some(clock) => on_clock(builder, clock),
+        Some(clock) => builder.with_clock(clock.clone()),
         None => builder,
     };
     builder

@@ -467,8 +467,8 @@ pub struct ClickHouseSinkBuilder {
     cfg: ClickHouseSinkConfig,
     endpoints: Vec<Vec<ClickHouseEndpoint>>,
     probe_endpoints: Arc<Vec<Vec<ClickHouseEndpoint>>>,
-    pub(crate) distributed: Option<distributed::Distributed>,
-    pub(crate) startup: StartupBound,
+    distributed: Option<distributed::Distributed>,
+    startup: StartupBound,
     /// The sink section's place in the config, for the router's errors.
     at: SectionPath,
 }
@@ -550,6 +550,18 @@ impl ClickHouseSinkBuilder {
             &store.path(),
             SystemRoots::load,
         )
+    }
+
+    /// This builder with its startup bound, and its `distributed` block's
+    /// check, on `clock`, so a test moves the time both read.
+    #[cfg(feature = "testing")]
+    #[doc(hidden)]
+    pub fn with_clock(mut self, clock: spate_core::clock::SyncClock) -> Self {
+        if let Some(check) = &mut self.distributed {
+            check.startup.clock = clock.clone();
+        }
+        self.startup.clock = clock;
+        self
     }
 
     /// Supplies the row type and fetches the table's schema, producing the
@@ -1112,7 +1124,6 @@ mod tests {
     use crate::ClickHouseRow;
     use crate::distributed::DistributedError;
     use crate::test_startup;
-    use crate::testing::on_clock;
     use clickhouse::test::{Mock, handlers};
     use serde::Serialize;
     use spate_core::clock::SyncClock;
@@ -1642,10 +1653,9 @@ settings: { insert_quorum: "auto" }
             &format!("shards: [{{replicas: [\"{url}\"]}}]"),
             &format!("table: t\nstartup_timeout: 7s\n{extra}"),
         );
-        on_clock(
-            ClickHouseSinkBuilder::from_component_config(&section).unwrap(),
-            clock,
-        )
+        ClickHouseSinkBuilder::from_component_config(&section)
+            .unwrap()
+            .with_clock(clock.clone())
     }
 
     const STARTUP: Duration = Duration::from_secs(7);
@@ -1888,16 +1898,15 @@ settings: { insert_quorum: "auto" }
             &format!("shards: [{}]", shards.join(", ")),
             "table: t\ndistributed: { table: t_dist }",
         );
-        on_clock(
-            ClickHouseSinkBuilder::from_component_config(&section).unwrap(),
-            clock,
-        )
-        .connect::<Owned<IdOnly>>()
-        .await
-        .expect("the mock answers every query")
-        .into_parts()
-        .check
-        .expect("a distributed block attaches a check")
+        ClickHouseSinkBuilder::from_component_config(&section)
+            .unwrap()
+            .with_clock(clock.clone())
+            .connect::<Owned<IdOnly>>()
+            .await
+            .expect("the mock answers every query")
+            .into_parts()
+            .check
+            .expect("a distributed block attaches a check")
     }
 
     /// Queues one read of `t_dist` that finds the cluster at `weights`, one

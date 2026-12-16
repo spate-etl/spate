@@ -253,8 +253,8 @@ impl Distributed {
     /// the read as soon as it is read. Query order is fixed at table engine,
     /// macros, cluster topology, columns, then the cluster as each replica of
     /// `replicas` lists it, and the mock tests depend on it. A re-read that
-    /// finds fewer shards than the store asks the replicas straight after
-    /// the topology and stops there.
+    /// finds fewer shards than the store stops after the topology, and asks
+    /// the replicas first while it is within [`SHORT_FOR`].
     pub(crate) async fn read(
         &self,
         local: &RowSchema,
@@ -492,7 +492,7 @@ impl Distributed {
     /// Each shard's weight in `shard_num` order, checked against the store
     /// and any `prior`, and the cluster's rows as the endpoint lists them.
     /// With a `prior` and fewer shards than the store, each of `store` is
-    /// asked how many it lists.
+    /// asked how many it lists, while that is within [`SHORT_FOR`].
     async fn weights(
         &self,
         cluster: &str,

@@ -70,17 +70,21 @@ never answers cannot keep the bound from ending.
 - Bad, because restarts with no re-read between them that finds every shard
   count as one restart toward the bound.
 - Bad, because the check keeps state from one round to the next.
-- Bad, because a round that finds fewer shards asks each replica of the store
-  before it decides.
+- Bad, because a round that finds fewer shards within the bound asks each
+  replica of the store before it decides.
 
 ### Confirmation
 
 `crates/spate-clickhouse/tests/mock.rs`: one test per answer a replica can
 give while the cluster lists fewer shards, and
 `fewer_shards_are_refused_at_connect`.
-`crates/spate-clickhouse/src/config.rs`: the tests whose names end in
-`_bound`, among them `a_rolling_restart_holds_each_node_to_its_own_bound` and
-`the_bound_starts_before_a_silent_replica_is_asked`.
+`crates/spate-clickhouse/src/config.rs`:
+`fewer_shards_fail_the_check_once_past_the_bound`,
+`a_passing_round_restarts_the_bound`,
+`a_rolling_restart_holds_each_node_to_its_own_bound`,
+`the_bound_starts_before_a_silent_replica_is_asked`,
+`a_round_that_reads_no_count_keeps_the_bound` and
+`only_fewer_shards_start_the_bound`.
 `crates/spate-clickhouse/tests/container/distributed_discovery.rs`:
 `a_restarted_discovery_node_holds_readiness` and
 `a_rolling_restart_holds_each_discovery_node_to_its_own_bound`, run on each

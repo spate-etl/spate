@@ -193,16 +193,3 @@ where
 {
     router.expression_value(payload)
 }
-
-/// `builder` with its startup bound, and its `distributed` block's, on
-/// `clock`, so a test moves the time both read.
-pub fn on_clock(
-    mut builder: crate::ClickHouseSinkBuilder,
-    clock: &spate_core::clock::SyncClock,
-) -> crate::ClickHouseSinkBuilder {
-    builder.startup.clock = clock.clone();
-    if let Some(check) = &mut builder.distributed {
-        check.startup.clock = clock.clone();
-    }
-    builder
-}

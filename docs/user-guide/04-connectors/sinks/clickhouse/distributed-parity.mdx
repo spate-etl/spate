@@ -260,21 +260,20 @@ cannot tell:
 - A cluster the endpoint does not list, or a `shard_num` numbering the sink
   cannot map: a number out of range, a gap, or two weights for one shard.
 - A cluster with fewer shards than the store, for up to 5 minutes, while a
-  replica of the store does not answer, lists no rows for the cluster, or
-  lists another number of shards.
+  request to a replica of the store fails, or a replica lists no rows for the
+  cluster or another number of shards.
 
 A replica that lists the cluster differently from the endpoint passes the
 re-read, as it passes `connect`. Its warning is logged again only when the set
 of such replicas changes.
 
 Under cluster discovery, each node registers itself in ClickHouse Keeper while
-it runs.
-A shard whose only node stops or restarts is missing from `system.clusters`
-until that node registers again. A restarting node answers HTTP before it
-registers, and lists no rows for the cluster until it does. So a restart
-holds readiness and fails nothing, unless the shard is still missing after
-5 minutes. A node that joins with a new shard raises the shard count, and the
-run fails as above.
+it runs. A shard whose only node stops or restarts is missing from
+`system.clusters` until that node registers again. A restarting node answers
+HTTP before it registers, and lists no rows for the cluster until it does. So
+a restart holds readiness and fails nothing, unless the shard is still missing
+after 5 minutes. A node that joins with a new shard raises the shard count, and
+the run fails as above.
 
 ## Sharding expressions the router reproduces
 

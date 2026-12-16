@@ -27,7 +27,8 @@
 //! While the sink runs, [`Recheck`] reads the block again and compares each
 //! value with what `connect` read as soon as it reads it. A change is
 //! [`Stop::Declared`] and fails the run, and an answer that does not resolve
-//! is [`Stop::Unresolved`] and only holds readiness.
+//! is [`Stop::Unresolved`] and only holds readiness. A key column missing from
+//! the table's columns is unresolved, since ClickHouse refuses to drop one.
 
 use crate::http::{Classed, StartupBound, StartupFailure};
 use crate::placement::{self, ExprError, Form, KeyArg, MAX_ARGS, Placement, SUPPORTED_FORMS};
@@ -45,7 +46,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 /// [`ConnectError`](spate_core::error::ConnectError) that
 /// [`connect`](crate::ClickHouseSinkBuilder::connect) returns: a `Mismatch`
 /// is refused, and a `Fetch` is refused or unavailable by the failure behind
-/// it.
+/// it. A `Fetch` while the sink runs is the source of its check's Retryable
+/// error.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum DistributedError {
@@ -639,8 +641,11 @@ impl Distributed {
         let mut types = Vec::with_capacity(names.len());
         for (i, name) in names.iter().enumerate() {
             let shown = cut_to(name, SHOWN_TYPE);
+            // ClickHouse refuses to drop a column the sharding key names, and
+            // a re-read compares the expression first, so there a missing
+            // column is one `system.columns` hides from the account.
             let Some(column) = columns.iter().find(|c| c.name == *name) else {
-                return Err(self.declared(format!(
+                return Err(self.unresolved(format!(
                     "sharding column `{shown}` is not a column of {}",
                     self.display_table()
                 )));

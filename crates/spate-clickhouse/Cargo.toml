@@ -16,7 +16,6 @@ bytes = { workspace = true }
 bytesize = { workspace = true }
 clickhouse = { workspace = true }
 cityhash-rs = { workspace = true }
-hashbrown = { workspace = true }
 lz4_flex = { workspace = true }
 zstd = { workspace = true }
 hyper = { workspace = true }

@@ -7,7 +7,9 @@ description: "On a seeded S3 run, a unit whose batch the sink abandons is failed
 - **Status:** accepted
 - **Date:** 2026-11-10
 - **Supersedes:** —
-- **Superseded by:** —
+- **Superseded by:**
+  [ADR-0132](0132-a-changed-clickhouse-placement-fails-the-run-through-a-sink-check.md),
+  for a batch a sink check abandons
 
 ## Context and problem statement
 

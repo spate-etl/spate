@@ -6,7 +6,9 @@ description: "A sink check reads the ClickHouse sink's Distributed placement aga
 
 - **Status:** accepted
 - **Date:** 2026-12-16
-- **Supersedes:** —
+- **Supersedes:**
+  [ADR-0096](0096-a-seeded-run-fails-back-a-unit-the-sink-abandoned.md) (in
+  part: a batch a sink check abandons on a seeded feed)
 - **Superseded by:** —
 
 ## Context and problem statement
@@ -91,9 +93,10 @@ each one again into the same refusal before dead-lettering it.
 `crates/spate-clickhouse/tests/mock.rs` holds one test per change and per read
 that cannot tell.
 `crates/spate-clickhouse/tests/container/distributed_placement.rs`:
-`a_reloaded_weight_change_fails_the_check` and
-`a_recreated_table_with_another_expression_fails_the_check`, run on each
-ClickHouse release lane.
+`a_reloaded_weight_change_fails_the_check`,
+`a_recreated_table_with_another_expression_fails_the_check` and
+`a_revoked_key_column_grant_cannot_tell`, run on each ClickHouse release
+lane.
 
 ## More information
 

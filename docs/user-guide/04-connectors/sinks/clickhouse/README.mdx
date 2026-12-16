@@ -441,9 +441,9 @@ replica of every shard** that drives the sinks-connected half of
 `/readyz`. The probe deliberately uses its own client set, since sharing the
 insert clients would report the write path healthy only because probing
 keeps its connections warm. With a `distributed` block, the sink also attaches
-a check that reads the block again beside the probe, over the same clients. A
-changed placement fails the run, and a re-read that cannot tell holds
-`/readyz` not ready; see
+a check that reads the block again beside the probe, and asks each replica
+over the probe's clients. A changed placement fails the run, and a re-read
+that cannot tell holds `/readyz` not ready; see
 [While the sink runs](./distributed-parity.mdx#while-the-sink-runs).
 
 ## Metrics

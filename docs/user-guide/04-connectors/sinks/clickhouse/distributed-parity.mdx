@@ -192,47 +192,6 @@ replica of the store, `SHOW COLUMNS` on the
 `SELECT ON system.macros`; see
 [Permissions](./permissions.mdx#grants-by-feature).
 
-## While the sink runs
-
-While the pipeline runs, the sink reads the block again in the order
-`connect` reads it, and compares what it reads with what `connect` read. The
-re-read runs beside the readiness probe: every 30 seconds, and every 5 seconds
-while the probe fails or a re-read cannot tell. It asks each replica over the
-probe's own clients. Each request is bounded by `startup_timeout`, and the
-whole re-read by 30 seconds.
-
-These changes fail the run:
-
-- A cluster whose shard count differs from the store's, or a replica that
-  names another shard than its place in `shards`.
-- Different shard weights, including weights that all drop to 0.
-- A different sharding expression, or a key column with another type or gone
-  from the table.
-- A table that is no longer `Distributed`, that reads another local table or
-  database, that names another cluster, or that has no sharding key.
-
-The error names what changed, with the old and the new value. The sink starts
-no further write, each batch it holds or receives is abandoned without another
-attempt, and the run fails (see
-[Error handling](../../../02-concepts/04-error-handling.mdx)). A write
-already in progress runs to its end. The abandoned batches replay after a
-restart, and the restart's `connect` reads the block again. It follows a new
-weight or a new sharding expression, and refuses a store whose `shards` no
-longer match the cluster until the store is updated.
-
-A re-read that cannot tell leaves the sink writing by the placement `connect`
-read, and `/readyz` reports not ready until a later re-read passes. These
-cannot tell: a request that fails or gets no answer, a table, definition or
-column list the account can no longer see, a cluster the endpoint does not
-list, a macro it does not define, and a `shard_num` numbering the sink cannot
-map.
-
-A replica that lists the cluster differently from the endpoint passes the
-re-read, as it passes `connect`. Its warning is logged again only when the set
-of such replicas changes. Under cluster discovery, a node that joins or leaves
-changes what `system.clusters` lists, and the re-read treats a changed shard
-count or weight as above.
-
 ### 4. The router
 
 The router is taken from the connected sink, which holds what `connect` read.
@@ -255,6 +214,53 @@ The router then goes into the chain's terminal stage in place of
 `KeyHashRouter` (`.sink(encoder.clone(), router.clone(), ...)`). With a
 single-shard store every row goes to shard 0, so the same code runs in
 development and in a sharded deployment.
+
+## While the sink runs
+
+While the pipeline runs, the sink reads the block again in the order
+`connect` reads it, and compares what it reads with what `connect` read. The
+re-read runs beside the readiness probe: every 30 seconds, and every 5 seconds
+while the probe fails or a re-read cannot tell. It asks each replica over the
+probe's own clients. Each request is bounded by `startup_timeout`, and the
+whole re-read by 30 seconds.
+
+These changes fail the run:
+
+- A cluster whose shard count differs from the store's, or a replica that
+  names another shard than its place in `shards`.
+- Different shard weights, including weights that all drop to 0.
+- A different sharding expression, or a key column with another type.
+- A table that is no longer `Distributed`, that reads another local table or
+  database, that names another cluster, or that has no sharding key.
+
+The error names what changed, with the old and the new value. The sink starts
+no further write, each batch it holds or receives is abandoned without another
+attempt, and the run fails (see
+[Error handling](../../../02-concepts/04-error-handling.mdx)). A write
+already in progress runs to its end. The abandoned batches replay after a
+restart, and the restart's `connect` reads the block again. It follows a new
+weight or a new sharding expression, and refuses a store whose `shards` no
+longer match the cluster until the store is updated.
+
+A re-read that cannot tell leaves the sink writing by the placement `connect`
+read, and `/readyz` reports not ready until a later re-read passes. These
+cannot tell:
+
+- A request that fails or gets no answer.
+- A table, definition, column list or key column the account can no longer
+  see. ClickHouse refuses to drop a column the sharding key names, so a key
+  column missing from the re-read is hidden from the account.
+- A definition that does not parse.
+- A cluster argument with an unclosed `{`, an empty macro name, more than 8
+  macros, or a macro the endpoint does not define.
+- A cluster the endpoint does not list, or a `shard_num` numbering the sink
+  cannot map: a number out of range, a gap, or two weights for one shard.
+
+A replica that lists the cluster differently from the endpoint passes the
+re-read, as it passes `connect`. Its warning is logged again only when the set
+of such replicas changes. Under cluster discovery, a node that joins or leaves
+changes what `system.clusters` lists, and the re-read treats a changed shard
+count or weight as above.
 
 ## Sharding expressions the router reproduces
 

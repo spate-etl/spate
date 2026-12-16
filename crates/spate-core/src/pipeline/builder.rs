@@ -605,8 +605,9 @@ impl Pipeline {
     ///    I/O runtime, with the metrics upkeep, so the probes and `/metrics`
     ///    answer while the rest of assembly runs. `/healthz` answers 200
     ///    until the pipeline threads start, and `/readyz` 503 until the
-    ///    source has its assignment, the sinks connect, and every
-    ///    [`readiness_input`](Self::readiness_input) is marked ready. The
+    ///    source has its assignment, the sinks connect, each sink check
+    ///    passes, and every [`readiness_input`](Self::readiness_input) is
+    ///    marked ready. The
     ///    address is logged at `INFO` under `admin server listening` and
     ///    returned by [`admin_addr`](Self::admin_addr). A pipeline built and
     ///    never run, such as a one-off listing job, holds the address until
@@ -3153,5 +3154,36 @@ mod tests {
         let report = run.join().unwrap().unwrap();
         assert_eq!(report.state, ExitState::Completed);
         assert_eq!(report.final_watermarks, vec![(PartitionId(0), 5)]);
+    }
+
+    /// A check attached with `SinkParts::with_check` reaches the runtime
+    /// through the builder, and its `Fatal` answer fails the run.
+    #[test]
+    fn a_check_attached_to_the_parts_fails_the_run() {
+        let (source, shared, _script) = FakeSource::new();
+        let chain_shared = Arc::new(ChainShared::default());
+        let log = Arc::clone(&shared);
+        let check: crate::sink::SinkCheckFn =
+            Box::new(|| Box::pin(async { Err(SinkError::fatal("the remote changed")) }));
+        let runtime = Pipeline::from_config(test_config(1))
+            .expect("builder")
+            .sink(null_sink(1).with_check(check))
+            .expect("sink")
+            .chains(move |_ctx| fake_chain(&chain_shared, &log))
+            .with_options(test_options())
+            .into_runtime(source)
+            .expect("into_runtime");
+        let join = std::thread::spawn(move || runtime.run());
+        wait_until(spate_test::HANG, "the check fails the run", || {
+            join.is_finished()
+        });
+        let report = join.join().unwrap().unwrap();
+        assert_eq!(
+            report.state,
+            ExitState::Failed(crate::error::FatalError::new(
+                "sink",
+                "sink `default`: sink error (Fatal): the remote changed"
+            ))
+        );
     }
 }

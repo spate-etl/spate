@@ -110,6 +110,9 @@ pub fn system_ns() -> Option<u64> {
 /// How many times this process's threads have given up the CPU before their
 /// time slice ended, mostly to wait: on a lock, on I/O or on a sleep. A running
 /// total.
+///
+/// Darwin's `getrusage` leaves this at zero and counts every switch as
+/// involuntary, so the figure means something on Linux only.
 #[must_use]
 pub fn voluntary_switches() -> Option<u64> {
     Some(Figures::from(&raw_usage()?).voluntary_switches)
@@ -204,9 +207,7 @@ impl PeakWatch {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Figures, PeakWatch, cpu_ns, peak_rss_bytes, system_ns, timeval_ns, voluntary_switches,
-    };
+    use super::{Figures, PeakWatch, cpu_ns, peak_rss_bytes, system_ns, timeval_ns};
 
     /// One test rather than several, because they would interfere: the quantity
     /// under test is process-wide and monotonic, so a sibling that allocated
@@ -318,15 +319,30 @@ mod tests {
         assert_eq!(timeval_ns(tv(libc::time_t::MAX, 0)), u64::MAX);
     }
 
-    /// The live readings are running totals. Their size depends on the
-    /// machine, so only their direction is asserted.
+    /// System time grows while the process makes system calls. The kernel
+    /// may account it a tick at a time, so the loop runs until the figure
+    /// moves, up to a bound no tick length reaches.
     #[test]
-    fn system_time_and_switches_never_fall() {
-        let (time, switches) = (system_ns(), voluntary_switches());
-        std::thread::yield_now();
-        assert!(system_ns() >= time, "system time fell");
-        assert!(voluntary_switches() >= switches, "the switch count fell");
-        assert!(time.is_some() && switches.is_some(), "the kernel answered");
+    fn system_time_grows_with_system_calls() {
+        let start = system_ns().expect("the kernel answered");
+        let grew = (0..2_000_000).any(|_| {
+            std::hint::black_box(std::fs::metadata("/").is_ok());
+            system_ns() > Some(start)
+        });
+        assert!(grew, "two million system calls added no system time");
+    }
+
+    /// A sleep blocks the thread, which Linux counts as a voluntary context
+    /// switch. The loop stops at the first one it sees.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_sleep_counts_as_a_voluntary_switch() {
+        let start = super::voluntary_switches().expect("the kernel answered");
+        let grew = (0..1000).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            super::voluntary_switches() > Some(start)
+        });
+        assert!(grew, "a thousand sleeps counted no voluntary switch");
     }
 
     #[test]

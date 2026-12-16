@@ -37,6 +37,10 @@ workspace = true
 name = "bench"
 required-features = ["driver"]
 
+[[test]]
+name = "threads_cli"
+required-features = ["driver"]
+
 # Named `_wall` like every crate-side target, outside the `*_gungraun`
 # discovery glob.
 [[bench]]

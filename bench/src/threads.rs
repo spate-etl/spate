@@ -732,9 +732,42 @@ mod tests {
 
     #[test]
     fn the_median_takes_the_middle() {
-        assert!((median([3.0, 1.0, 2.0].into_iter()) - 2.0).abs() < f64::EPSILON);
-        assert!((median([4.0, 1.0, 3.0, 2.0].into_iter()) - 2.5).abs() < f64::EPSILON);
-        assert!(median(std::iter::empty()).abs() < f64::EPSILON);
+        let of = |values: &[f64]| median(values.iter().copied());
+        assert!((of(&[3.0, 1.0, 2.0]) - 2.0).abs() < f64::EPSILON);
+        assert!((of(&[4.0, 1.0, 3.0, 2.0]) - 2.5).abs() < f64::EPSILON);
+        assert!((of(&[1.0, 2.0]) - 1.5).abs() < f64::EPSILON);
+        assert!((of(&[5.0, 1.0, 4.0, 2.0, 3.0]) - 3.0).abs() < f64::EPSILON);
+        assert!(of(&[]).abs() < f64::EPSILON);
+    }
+
+    /// A ratio over a zero baseline is one when both counts read zero, and
+    /// infinite, so failing, when only the many-thread count does not.
+    #[test]
+    fn a_ratio_over_a_zero_baseline() {
+        let mut readings = healthy();
+        for r in &mut readings {
+            r.voluntary_switches = 0;
+        }
+        let both_zero = judge(&readings, &Bounds::default()).expect("judged");
+        assert!((both_zero.switch_ratio.value - 1.0).abs() < f64::EPSILON);
+        for r in readings.iter_mut().filter(|r| r.threads == MANY) {
+            r.voluntary_switches = 1;
+        }
+        let only_many = judge(&readings, &Bounds::default()).expect("judged");
+        assert!(only_many.switch_ratio.value.is_infinite());
+        assert!(only_many.switch_ratio.failed());
+    }
+
+    #[test]
+    fn a_broken_check_says_why() {
+        assert_eq!(
+            Broke::Probe("no growth".to_owned()).to_string(),
+            "the probe could not read this process: no growth"
+        );
+        assert_eq!(
+            Broke::Delivery("9 of 10".to_owned()).to_string(),
+            "a run did not deliver: 9 of 10"
+        );
     }
 
     /// The report names each gate's result, and a failed one in bold.

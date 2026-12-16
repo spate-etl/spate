@@ -202,6 +202,9 @@ pub mod alloc;
 pub mod case;
 pub mod clock;
 pub mod corpus;
+// spate-core leaves its sink module out under `--cfg loom`, and its loom tests
+// build this crate as a dev-dependency.
+#[cfg(not(loom))]
 pub mod discard;
 pub mod fingerprint;
 pub mod padded;

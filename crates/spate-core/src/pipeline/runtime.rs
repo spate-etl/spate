@@ -1222,6 +1222,11 @@ pub(crate) fn metrics_settings(config: &PipelineConfig) -> MetricsSettings {
     }
 }
 
+/// How long one sink check round may take before it counts as unable to
+/// tell. A check that never answers would otherwise stop the probe and every
+/// other check, which run in the same loop.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// One sink's check as the probe task runs it.
 pub(crate) struct SinkCheckRun {
     sink: String,
@@ -1257,10 +1262,16 @@ impl SinkCheckRun {
         }
         // Its own task, so a panic fails this check alone and not the probe
         // task every sink's readiness rides on.
-        let outcome = match task::spawn("sink-check", (self.check)()).await {
-            Ok(outcome) => outcome,
-            Err(e) => Err(SinkError::retryable(format!(
+        // Dropping the handle on a timeout aborts the check.
+        let checking = task::spawn("sink-check", (self.check)());
+        let outcome = match tokio::time::timeout(CHECK_TIMEOUT, checking).await {
+            Ok(Ok(outcome)) => outcome,
+            Ok(Err(e)) => Err(SinkError::retryable(format!(
                 "the check did not finish: {e}"
+            ))),
+            Err(_) => Err(SinkError::retryable(format!(
+                "the check did not answer within {}s",
+                CHECK_TIMEOUT.as_secs()
             ))),
         };
         match outcome {

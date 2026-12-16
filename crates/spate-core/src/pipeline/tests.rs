@@ -7687,6 +7687,63 @@ fn a_check_that_cannot_tell_holds_readiness_until_it_passes() {
     });
 }
 
+/// A check that stops answering is cut off after 30 s and counts as unable
+/// to tell, so the probe and the other checks keep running.
+#[test]
+fn a_check_that_never_answers_holds_its_sink_and_not_the_probe() {
+    let health = ready_health();
+    let failures = SinkFailures::new();
+    let probes = Arc::new(AtomicUsize::new(0));
+    let probe: super::SinkProbeFn = {
+        let probes = Arc::clone(&probes);
+        Box::new(move || {
+            probes.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        })
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let hanging: super::SinkCheckFn = {
+        let calls = Arc::clone(&calls);
+        Box::new(move || {
+            let first = calls.fetch_add(1, Ordering::SeqCst) == 0;
+            Box::pin(async move {
+                if !first {
+                    std::future::pending::<()>().await;
+                }
+                Ok(())
+            })
+        })
+    };
+    let runs = vec![super::runtime::SinkCheckRun::new(
+        SinkCheck {
+            sink: "a".into(),
+            check: hanging,
+        },
+        &health,
+        &failures,
+    )];
+    paused(async {
+        let task = crate::task::spawn(
+            "sink-probe",
+            super::runtime::probe_sinks(Some(probe), runs, Arc::clone(&health)),
+        );
+        // Rounds start at 0 s and 30 s; the second check is cut off at 60 s,
+        // and rounds then start at 65 s and 100 s.
+        tokio::time::sleep(Duration::from_secs(31)).await;
+        assert!(health.unready().is_empty(), "{:?}", health.unready());
+        tokio::time::sleep(Duration::from_secs(70)).await;
+        assert_eq!(probes.load(Ordering::SeqCst), 4);
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
+        assert_eq!(health.unready(), ["awaiting sink `a` check"]);
+        task.abort();
+    });
+    assert_eq!(
+        failures.fatal(),
+        None,
+        "a check that never answers refuses nothing"
+    );
+}
+
 /// Each check runs every round, whatever the probe answered and whether
 /// another sink's check panicked.
 #[test]

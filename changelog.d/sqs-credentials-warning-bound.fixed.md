@@ -1,0 +1,3 @@
+**A failed AWS credentials load logs a bounded warning** (`spate-sqs`)
+
+When loading AWS credentials fails, the SQS feed logs `loading AWS credentials failed` with the error in the warning's `error` field, cut to 512 characters. This is the bound the feed's own errors already use. In previous versions the warning carried the whole error text in its message. A `credential_process` that exits with an error puts its whole stderr in that text, so each retried load could log any amount of output. A log query that reads the cause from this warning's message needs to read the `error` field instead. The AWS SDK also logs warnings for the same failure under the `aws_config` target, and those still carry the whole text.

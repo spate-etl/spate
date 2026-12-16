@@ -10,7 +10,7 @@ use aws_config::sts::AssumeRoleProvider;
 use aws_credential_types::Credentials;
 use aws_credential_types::provider::error::CredentialsError;
 use aws_credential_types::provider::{ProvideCredentials, SharedCredentialsProvider, future};
-use spate_core::error::chain;
+use spate_core::error::{REPLY_TEXT_MAX_CHARS, chain, cut_to};
 use spate_core::task::{self, TaskHandle};
 use std::error::Error;
 use std::fmt;
@@ -182,7 +182,10 @@ async fn load(inner: SharedCredentialsProvider, send: watch::Sender<Option<Outco
         },
     };
     if let Err(e) = &outcome {
-        tracing::warn!("loading AWS credentials failed: {}", chain(e));
+        tracing::warn!(
+            error = %cut_to(&chain(e), REPLY_TEXT_MAX_CHARS),
+            "loading AWS credentials failed"
+        );
     }
     send.send_replace(Some(outcome.map_err(Arc::new)));
 }
@@ -574,9 +577,43 @@ mod tests {
         assert_eq!(
             lines,
             [
-                " WARN spate_sqs::credentials: loading AWS credentials failed: an error occurred \
-              while loading credentials: no profile"
+                " WARN spate_sqs::credentials: loading AWS credentials failed error=an error \
+              occurred while loading credentials: no profile"
             ]
+        );
+    }
+
+    /// The warning for a failed load is cut to the bound a client's error
+    /// text is cut to, however long the provider's error.
+    #[test]
+    fn a_failed_load_warning_is_cut_to_the_reply_bound() {
+        let lines = spate_test::capture_logs(tracing::Level::WARN, || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .start_paused(true)
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let inner = ScriptedCredentials::new(|_| {
+                        Box::pin(async {
+                            Err(CredentialsError::provider_error(
+                                "x".repeat(4 * REPLY_TEXT_MAX_CHARS),
+                            ))
+                        })
+                    });
+                    SharedLoad::new(inner.provider())
+                        .provide_credentials()
+                        .await
+                        .unwrap_err();
+                });
+        });
+        let head = "an error occurred while loading credentials: ";
+        let kept = "x".repeat(REPLY_TEXT_MAX_CHARS - head.chars().count());
+        assert_eq!(
+            lines,
+            [format!(
+                " WARN spate_sqs::credentials: loading AWS credentials failed error={head}{kept}…"
+            )]
         );
     }
 

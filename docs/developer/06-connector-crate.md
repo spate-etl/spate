@@ -231,10 +231,14 @@ Match on the whole text before the cut, because the part that decides the error'
 Render an error for a log line or a failure reason with `spate::error::chain`.
 It prints each link once, though many clients print their source in their own text as well as return it.
 
+When a log line renders a client's error itself and the text has no bound, render it with `cut_chain`.
+`cut_chain` prints the chain cut to `REPLY_TEXT_MAX_CHARS`, as `ClientError` does.
+When a role error holds the client's error in a `ClientError`, the text is already cut, so render the role error with `chain`.
+
 **Why:** the cause then appears once, in the same place for every connector, and a caller decides by `kind()` or `class()` without parsing text.
 The source is for logging, and its type can change when Spate updates a client crate.
 
-**Follow:** `chain`, `tls_hint!`, `ClientError` and `cut_to` in [`crates/spate-core/src/error.rs`](repo:crates/spate-core/src/error.rs).
+**Follow:** `chain`, `tls_hint!`, `ClientError`, `cut_to` and `cut_chain` in [`crates/spate-core/src/error.rs`](repo:crates/spate-core/src/error.rs).
 
 **Checked by:** review.
 

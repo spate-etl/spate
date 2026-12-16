@@ -116,6 +116,29 @@ pub(crate) enum Bench {
         allow: Vec<String>,
     },
 
+    /// Run each thread-check target at a few threads and at many, and judge
+    /// it (Linux glibc)
+    Threads {
+        /// Narrow to one crate's targets; repeat for several
+        #[arg(long, value_name = "CRATE")]
+        package: Vec<String>,
+        /// Measured pairs of runs, after one warm-up pair
+        #[arg(long, default_value_t = 3)]
+        replicates: u32,
+        /// Report a failed gate and exit 0; a broken check still fails
+        #[arg(long)]
+        advisory: bool,
+        /// The largest foreign growth share a many-thread run may read
+        #[arg(long, value_name = "FRACTION")]
+        share_bound: Option<f64>,
+        /// The largest switch ratio, many threads over few
+        #[arg(long, value_name = "RATIO")]
+        switch_bound: Option<f64>,
+        /// Gate system time at this ratio, many threads over few
+        #[arg(long, value_name = "RATIO")]
+        system_bound: Option<f64>,
+    },
+
     /// Re-render two legs that have already been measured
     Compare {
         #[arg(value_name = "BASE")]
@@ -211,6 +234,26 @@ pub(crate) fn dispatch(root: &Path, explain: bool, cmd: Bench) -> Outcome {
                 .args(allow_flags(&allow));
             run::run(root, explain, &s)
         }
+        Bench::Threads {
+            package,
+            replicates,
+            advisory,
+            share_bound,
+            switch_bound,
+            system_bound,
+        } => {
+            let s = driver(["threads"]).args(threads_flags(
+                &package,
+                replicates,
+                advisory,
+                [
+                    ("--share-bound", share_bound),
+                    ("--switch-bound", switch_bound),
+                    ("--system-bound", system_bound),
+                ],
+            ));
+            run::run(root, explain, &s)
+        }
         Bench::Compare {
             base,
             head,
@@ -243,6 +286,33 @@ fn driver<'a>(sub: impl IntoIterator<Item = &'a str>) -> Step<'a> {
         ],
     )
     .args(sub)
+}
+
+/// The driver's `threads` flags: each package, the replicate count, the
+/// advisory switch, and each bound that was given.
+fn threads_flags(
+    packages: &[String],
+    replicates: u32,
+    advisory: bool,
+    bounds: [(&str, Option<f64>); 3],
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for package in packages {
+        out.push("--package".to_owned());
+        out.push(package.clone());
+    }
+    out.push("--replicates".to_owned());
+    out.push(replicates.to_string());
+    if advisory {
+        out.push("--advisory".to_owned());
+    }
+    for (flag, bound) in bounds {
+        if let Some(bound) = bound {
+            out.push(flag.to_owned());
+            out.push(bound.to_string());
+        }
+    }
+    out
 }
 
 fn allow_flags(allow: &[String]) -> Vec<String> {
@@ -284,7 +354,40 @@ impl Replication {
 
 #[cfg(test)]
 mod tests {
-    use super::Selection;
+    use super::{Selection, threads_flags};
+
+    /// Only the bounds that were given reach the driver, so a bound left out
+    /// takes the driver's default.
+    #[test]
+    fn threads_forwards_what_was_given() {
+        assert_eq!(
+            threads_flags(
+                &["spate-threads-bench".to_owned()],
+                3,
+                true,
+                [
+                    ("--share-bound", Some(0.2)),
+                    ("--switch-bound", None),
+                    ("--system-bound", Some(1.75)),
+                ],
+            ),
+            [
+                "--package",
+                "spate-threads-bench",
+                "--replicates",
+                "3",
+                "--advisory",
+                "--share-bound",
+                "0.2",
+                "--system-bound",
+                "1.75",
+            ]
+        );
+        assert_eq!(
+            threads_flags(&[], 1, false, [("--share-bound", None); 3]),
+            ["--replicates", "1"]
+        );
+    }
 
     /// Each selector reaches the driver as one flag per value, in the order
     /// given, so a dropped `--exclude` cannot pass for a run over everything.

@@ -124,6 +124,7 @@ These sit outside `ci`, by cost or by what they need:
 | `cargo xtask bench alloc` | Builds each snapshotted crate in the release profile; its committed counts are for Linux x86_64 and aarch64 |
 | `cargo xtask bench gungraun --check` | Proves only that the benches build, not what they count |
 | `cargo xtask bench ab`, `cargo xtask bench arms`, `cargo xtask bench list`, `cargo xtask bench compare` | Wall clock; never a gate |
+| `cargo xtask bench threads` | Runs each thread-check target four times at 8 threads and four at 16 by default; Linux glibc only |
 | `cargo xtask attribution` | `THIRD-PARTY.md` is regenerated at release; the nightly tier checks that it still generates |
 | `cargo xtask fuzz build`, `cargo xtask fuzz run` | Needs a nightly toolchain; the nightly tier fuzzes |
 | `cargo xtask example-image` | Needs Docker and builds the image, several minutes cold; CI runs it on pull requests that change the image's inputs |

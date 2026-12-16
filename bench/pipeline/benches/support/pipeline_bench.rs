@@ -13,13 +13,13 @@
 )]
 
 use serde::Serialize;
+use spate_bench::discard::{CountWriter, Written};
 use spate_clickhouse::testing::{ClickHouseNativeEncoder, NativeSchema, native_format_encoder};
 use spate_core::config::PipelineConfig;
 use spate_core::deser::Owned;
-use spate_core::error::SinkError;
 use spate_core::ops::chain_owned;
 use spate_core::pipeline::{ExitState, Pipeline, PipelineRuntime, RuntimeOptions};
-use spate_core::sink::{KeyHashRouter, SealedBatch, ShardWriter, SinkParts, SinkPoolConfig};
+use spate_core::sink::{KeyHashRouter, SinkParts, SinkPoolConfig};
 use spate_json::JsonFormat;
 use spate_object_store::s3::S3Source;
 use spate_object_store::s3::bench_seams::pack_members;
@@ -29,7 +29,6 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 /// Longest line the framer accepts. Event lines stay well under it.
@@ -280,17 +279,11 @@ impl Rig {
         .expect("the source config");
         let json = JsonFormat::default().serde_deserializer::<Event>();
         let schema = NativeSchema::from_columns(COLUMNS).expect("the schema builds");
-        let written = Arc::new(Written::default());
+        let writer = CountWriter::new();
+        let written = writer.written();
         let mut pool = SinkPoolConfig::default();
         pool.batch.linger = LINGER;
-        let sink = SinkParts::new(
-            "discard",
-            CountWriter {
-                written: Arc::clone(&written),
-            },
-            vec![vec![()]],
-            pool,
-        );
+        let sink = SinkParts::new("discard", writer, vec![vec![()]], pool);
         let runtime = pipeline
             .sink(sink)
             .expect("the sink installs")
@@ -373,30 +366,8 @@ impl Run {
             .expect("the run starts");
         assert_eq!(report.state, ExitState::Completed, "the run completes");
         Drove {
-            rows: written.rows.load(Ordering::Relaxed),
-            bytes: written.bytes.load(Ordering::Relaxed),
+            rows: written.rows(),
+            bytes: written.bytes(),
         }
-    }
-}
-
-#[derive(Debug, Default)]
-struct Written {
-    rows: AtomicU64,
-    bytes: AtomicU64,
-}
-
-/// A sink writer that counts the rows and bytes it is handed and discards them.
-#[derive(Debug)]
-struct CountWriter {
-    written: Arc<Written>,
-}
-
-impl ShardWriter for CountWriter {
-    type Endpoint = ();
-
-    async fn write_batch(&self, (): &(), batch: &SealedBatch) -> Result<(), SinkError> {
-        self.written.rows.fetch_add(batch.rows, Ordering::Relaxed);
-        self.written.bytes.fetch_add(batch.bytes, Ordering::Relaxed);
-        Ok(())
     }
 }

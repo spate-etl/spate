@@ -14,13 +14,13 @@ use object_store::{
     GetOptions, GetResult, ListResult, ObjectMeta, ObjectStore, ObjectStoreExt as _, PutPayload,
     PutResult,
 };
+use spate_bench::discard::{CountWriter, Written};
 use spate_core::config::PipelineConfig;
-use spate_core::error::SinkError;
 use spate_core::feed::memory::MemoryFeed;
 use spate_core::feed::{Confirmation, Delivery, Feed, FeedError, FeedWaker, Receipt, Unit};
 use spate_core::ops::chain_owned;
 use spate_core::pipeline::{ExitState, Pipeline, PipelineRuntime, RuntimeOptions, ShutdownHandle};
-use spate_core::sink::{KeyHashRouter, SealedBatch, ShardWriter, SinkParts, SinkPoolConfig};
+use spate_core::sink::{KeyHashRouter, SinkParts, SinkPoolConfig};
 use spate_json::JsonFormat;
 use spate_object_store::s3::S3Source;
 use spate_object_store::{DescriptorObject, SplitDescriptor};
@@ -28,7 +28,6 @@ use spate_test::{BytesPassthrough, PipelineRun, TestEncoder};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -138,17 +137,11 @@ impl Rig {
         .expect("the source config")
         .with_store(store)
         .with_feed(Arc::clone(&feed) as Arc<dyn Feed>);
-        let rows = Arc::new(AtomicU64::new(0));
+        let writer = CountWriter::new();
+        let written = writer.written();
         let mut pool = SinkPoolConfig::default();
         pool.batch.linger = self.linger;
-        let sink = SinkParts::new(
-            "count",
-            CountWriter {
-                rows: Arc::clone(&rows),
-            },
-            vec![vec![()]],
-            pool,
-        );
+        let sink = SinkParts::new("count", writer, vec![vec![()]], pool);
         // The config sets `exporter: none`, so the timed chain's metric
         // handles record nothing.
         let runtime = pipeline
@@ -170,7 +163,7 @@ impl Rig {
             shutdown: runtime.shutdown_handle(),
             runtime,
             feed,
-            rows,
+            written,
             objects: self.objects() as u64,
             deadline: self.deadline,
         }
@@ -236,7 +229,7 @@ pub(crate) struct Run {
     runtime: PipelineRuntime<S3Source>,
     shutdown: ShutdownHandle,
     feed: Arc<BenchFeed>,
-    rows: Arc<AtomicU64>,
+    written: Arc<Written>,
     objects: u64,
     deadline: Duration,
 }
@@ -266,7 +259,7 @@ impl Run {
             runtime,
             shutdown,
             feed,
-            rows,
+            written,
             objects,
             deadline,
         } = self;
@@ -283,7 +276,7 @@ impl Run {
             .expect("the run starts");
         assert_eq!(report.state, ExitState::Completed, "the run completes");
         Drove {
-            rows: rows.load(Ordering::Relaxed),
+            rows: written.rows(),
             acknowledged: feed.acknowledged() - before,
         }
     }
@@ -350,21 +343,6 @@ impl Feed for BenchFeed {
     }
     fn publish(&self, unit: Unit) -> Confirmation {
         self.inner.publish(unit)
-    }
-}
-
-/// A sink writer that counts rows and discards them.
-#[derive(Debug)]
-struct CountWriter {
-    rows: Arc<AtomicU64>,
-}
-
-impl ShardWriter for CountWriter {
-    type Endpoint = ();
-
-    async fn write_batch(&self, (): &(), batch: &SealedBatch) -> Result<(), SinkError> {
-        self.rows.fetch_add(batch.rows, Ordering::Relaxed);
-        Ok(())
     }
 }
 

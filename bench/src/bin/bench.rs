@@ -1,6 +1,6 @@
 //! The `bench` CLI.
 //!
-//! Five subcommands, deliberately separable:
+//! Six subcommands, deliberately separable:
 //!
 //! - `list` asks the workspace what it can measure. No build, no git.
 //! - `run` measures the tree in front of it and writes a leg. Git-agnostic:
@@ -13,6 +13,12 @@
 //!   interleave, compare.
 //! - `arms` is `ab` over the other axis: one tree, two feature sets, two build
 //!   directories, otherwise identical.
+//! - `threads` builds each thread-check target in this tree, runs it at a few
+//!   threads and at many, and judges the one build on its own.
+//!   [`spate_bench::threads`] states the protocol, the gates and the exit
+//!   codes, which are its own: 1 for a failed gate, 2 when the probe refused
+//!   the process, and 3 when a run did not deliver. `--advisory` exits 0 on a
+//!   failed gate and keeps the other two.
 //!
 //! The separation is the point. A run that took twenty minutes can be rendered
 //! as Markdown afterwards without repeating it, and a leg can be kept and
@@ -129,13 +135,14 @@
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use clap::{Arg, ArgAction, ArgMatches, Command as Cli, value_parser};
 use spate_bench::ab::{self, Axis, BASE_LEG, HEAD_LEG, Plan};
 use spate_bench::cargo::{self, Selection};
 use spate_bench::compare::{Comparison, load_leg};
 use spate_bench::render;
+use spate_bench::threads::{self, Bounds, Broke, Reading};
 use spate_bench::worktree::{self, Worktree};
 
 /// The exit code for "the thing you named does not exist".
@@ -152,6 +159,7 @@ fn main() {
         Some(("compare", args)) => report(compare(args)),
         Some(("ab", args)) => report(ab_run(args)),
         Some(("arms", args)) => report(arms_run(args)),
+        Some(("threads", args)) => report(threads_run(args)),
         _ => {
             let _ = writeln!(std::io::stderr(), "bench: no subcommand; try --help");
             1
@@ -333,10 +341,54 @@ fn cli() -> Cli {
                 .arg(seed.clone())
                 .arg(target_ms.clone())
                 .arg(warmup_ms.clone())
-                .arg(features)
-                .arg(all_features)
+                .arg(features.clone())
+                .arg(all_features.clone())
                 .arg(format.clone())
                 .arg(allow.clone()),
+        )
+        .subcommand(
+            Cli::new("threads")
+                .about("Run each thread-check target at a few threads and at many, and judge it")
+                .arg(package.clone())
+                .arg(exclude.clone())
+                .arg(
+                    Arg::new("replicates")
+                        .long("replicates")
+                        .short('n')
+                        .value_name("N")
+                        .default_value("3")
+                        .value_parser(value_parser!(u32).range(1..))
+                        .help("Measured pairs of runs, after one warm-up pair"),
+                )
+                .arg(
+                    Arg::new("advisory")
+                        .long("advisory")
+                        .action(ArgAction::SetTrue)
+                        .help("Report a failed gate and exit 0; a broken check still fails"),
+                )
+                .arg(
+                    Arg::new("share-bound")
+                        .long("share-bound")
+                        .value_name("FRACTION")
+                        .value_parser(value_parser!(f64))
+                        .help("The largest foreign growth share a many-thread run may read"),
+                )
+                .arg(
+                    Arg::new("switch-bound")
+                        .long("switch-bound")
+                        .value_name("RATIO")
+                        .value_parser(value_parser!(f64))
+                        .help("The largest switch ratio, many threads over few"),
+                )
+                .arg(
+                    Arg::new("system-bound")
+                        .long("system-bound")
+                        .value_name("RATIO")
+                        .value_parser(value_parser!(f64))
+                        .help("Gate system time at this ratio, many threads over few"),
+                )
+                .arg(features)
+                .arg(all_features),
         )
         .subcommand(
             Cli::new("arms")
@@ -742,6 +794,129 @@ fn named_feature_args(args: &ArgMatches, all: &str, list: &str) -> Vec<String> {
 }
 
 /// The repository the CLI is being run inside.
+fn threads_run(args: &ArgMatches) -> Result<(), Failure> {
+    let repo = repo_root()?;
+    let feature_args = feature_args(args);
+    let selection = selection(args);
+    let mut discovery = cargo::discover_suffix(&repo, &feature_args, cargo::THREADS_SUFFIX)?;
+    if discovery.targets.is_empty() {
+        return Err(Failure {
+            message: format!(
+                "no thread-check targets in {}. They are named `benches/<name>{}.rs` in a \
+                 workspace member.",
+                repo.display(),
+                cargo::THREADS_SUFFIX
+            ),
+            code: EXIT_NOT_FOUND,
+        });
+    }
+    let whose = repo.display().to_string();
+    discovery
+        .check(&selection, &whose)
+        .and_then(|()| discovery.select(&selection, &whose))
+        .map_err(|message| Failure {
+            message,
+            code: EXIT_NOT_FOUND,
+        })?;
+    let built = cargo::build(&repo, &head_target_dir(&repo), &discovery, &feature_args)?;
+
+    let defaults = Bounds::default();
+    let bounds = Bounds {
+        foreign_share: args
+            .get_one::<f64>("share-bound")
+            .copied()
+            .unwrap_or(defaults.foreign_share),
+        switch_ratio: args
+            .get_one::<f64>("switch-bound")
+            .copied()
+            .unwrap_or(defaults.switch_ratio),
+        system_ratio: args
+            .get_one::<f64>("system-bound")
+            .copied()
+            .or(defaults.system_ratio),
+    };
+    let replicates = args.get_one::<u32>("replicates").copied().unwrap_or(3) as usize;
+    let advisory = args.get_flag("advisory");
+
+    let mut code = threads::EXIT_PASS;
+    let mut out = std::io::stdout().lock();
+    for (target, executable) in &built {
+        let _ = writeln!(out, "## `{target}`\n");
+        let judged = measure_threads(executable, replicates)
+            .and_then(|readings| threads::judge(&readings, &bounds));
+        let earned = match judged {
+            Ok(verdict) => {
+                let _ = write!(out, "{}", threads::markdown(&verdict, advisory));
+                verdict.exit_code(advisory)
+            }
+            Err(broke) => {
+                let _ = writeln!(out, "{broke}");
+                broke.exit_code()
+            }
+        };
+        let _ = writeln!(out);
+        code = code.max(earned);
+    }
+    match code {
+        threads::EXIT_PASS => Ok(()),
+        threads::EXIT_GATE => Err(Failure {
+            message: "a thread-check gate failed".to_owned(),
+            code,
+        }),
+        _ => Err(Failure {
+            message: "the thread check could not judge the build".to_owned(),
+            code,
+        }),
+    }
+}
+
+/// Runs one thread-check target through [`threads::schedule`] and returns the
+/// measured readings, the warm-up left out.
+fn measure_threads(executable: &Path, replicates: usize) -> Result<Vec<Reading>, Broke> {
+    let mut readings = Vec::new();
+    for planned in threads::schedule(replicates) {
+        let output = Command::new(executable)
+            .arg(threads::THREADS_FLAG)
+            .arg(planned.threads.to_string())
+            .stderr(Stdio::inherit())
+            .output()
+            .map_err(|e| Broke::Delivery(format!("could not run {}: {e}", executable.display())))?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let reading = threads_reading(output.status.code(), &stdout, planned.threads)?;
+        if !planned.warmup {
+            readings.push(reading);
+        }
+    }
+    Ok(readings)
+}
+
+/// What one run of a thread-check target reported, given its exit code and
+/// stdout.
+fn threads_reading(code: Option<i32>, stdout: &str, threads: usize) -> Result<Reading, Broke> {
+    match code {
+        Some(threads::EXIT_PASS) => {}
+        Some(threads::EXIT_PROBE) => {
+            return Err(Broke::Probe(format!(
+                "the target refused the process at {threads} threads"
+            )));
+        }
+        other => {
+            return Err(Broke::Delivery(format!(
+                "the target exited with {} at {threads} threads",
+                other.map_or_else(|| "a signal".to_owned(), |c| c.to_string())
+            )));
+        }
+    }
+    let reading = Reading::from_stdout(stdout).map_err(Broke::Delivery)?;
+    if reading.threads != threads {
+        return Err(Broke::Delivery(format!(
+            "the target ran at {} threads where {threads} were asked for",
+            reading.threads
+        )));
+    }
+    Ok(reading)
+}
+
 fn repo_root() -> Result<PathBuf, Failure> {
     let output = Command::new("git")
         .args(["rev-parse", "--show-toplevel"])
@@ -789,7 +964,76 @@ fn default_out() -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{Selection, cli, named_feature_args};
+    use spate_bench::threads::{Broke, EXIT_DELIVERY, EXIT_PROBE, Reading};
+
+    use super::{Selection, cli, named_feature_args, threads_reading};
+
+    fn line(threads: usize) -> String {
+        Reading {
+            threads,
+            rows: 10,
+            expected_rows: 10,
+            system_ns: 1,
+            voluntary_switches: 2,
+            reallocs: 3,
+            foreign_reallocs: 0,
+            large_frees: 4,
+            foreign_large_frees: 0,
+        }
+        .line()
+    }
+
+    /// A clean exit with its line is a reading at the count asked for.
+    #[test]
+    fn a_clean_run_gives_its_reading() {
+        let reading = threads_reading(Some(0), &line(16), 16).expect("read");
+        assert_eq!(reading.threads, 16);
+    }
+
+    /// Each way a run can end maps to the exit code the check reports.
+    #[test]
+    fn each_failed_run_maps_to_its_exit_code() {
+        let code = |result: Result<Reading, Broke>| result.expect_err("broke").exit_code();
+        assert_eq!(code(threads_reading(Some(EXIT_PROBE), "", 16)), EXIT_PROBE);
+        assert_eq!(
+            code(threads_reading(Some(EXIT_DELIVERY), "", 16)),
+            EXIT_DELIVERY
+        );
+        assert_eq!(
+            code(threads_reading(Some(101), &line(16), 16)),
+            EXIT_DELIVERY
+        );
+        assert_eq!(code(threads_reading(None, &line(16), 16)), EXIT_DELIVERY);
+        assert_eq!(
+            code(threads_reading(Some(0), "no line\n", 16)),
+            EXIT_DELIVERY
+        );
+        assert_eq!(code(threads_reading(Some(0), &line(8), 16)), EXIT_DELIVERY);
+    }
+
+    #[test]
+    fn threads_takes_its_bounds_and_advisory() {
+        let matches = cli()
+            .get_matches_from([
+                "bench",
+                "threads",
+                "--advisory",
+                "--share-bound",
+                "0.2",
+                "--system-bound",
+                "1.8",
+                "-n",
+                "5",
+            ])
+            .subcommand_matches("threads")
+            .expect("threads")
+            .clone();
+        assert!(matches.get_flag("advisory"));
+        assert_eq!(matches.get_one::<f64>("share-bound"), Some(&0.2));
+        assert_eq!(matches.get_one::<f64>("switch-bound"), None);
+        assert_eq!(matches.get_one::<f64>("system-bound"), Some(&1.8));
+        assert_eq!(matches.get_one::<u32>("replicates"), Some(&5));
+    }
 
     fn arms_matches(args: &[&str]) -> clap::ArgMatches {
         let full: Vec<&str> = ["bench", "arms"].iter().chain(args).copied().collect();

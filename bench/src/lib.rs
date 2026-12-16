@@ -202,12 +202,14 @@ pub mod alloc;
 pub mod case;
 pub mod clock;
 pub mod corpus;
+pub mod discard;
 pub mod fingerprint;
 pub mod padded;
 pub mod protocol;
 pub mod record;
 pub mod rng;
 pub mod rusage;
+pub mod threads;
 
 #[cfg(feature = "driver")]
 pub mod cargo;

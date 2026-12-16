@@ -36,9 +36,14 @@
 //!   first word, `heap_info.ar_ptr`, is the arena that owns it.
 //! - The usable size of a block outside `mmap` is its chunk size less 8.
 //! - The `glibc.malloc.hugetlb` tunable at 2 or above aligns heaps to four huge
-//!   pages instead. `glibc.malloc.tcache_max` and `glibc.malloc.tcache_count`
-//!   move the free size that takes a lock, and `glibc.mem.tagging` changes a
-//!   block's usable size. [`check`] refuses each of them.
+//!   pages instead. `glibc.malloc.tcache_max` moves the largest free the
+//!   tcache holds, `glibc.malloc.tcache_count` sets how many blocks of each
+//!   size it holds, and `glibc.mem.tagging` changes a block's usable size.
+//!   [`check`] refuses each of them.
+//!
+//! A free at or below the tcache size goes to the thread's tcache while its
+//! bin has room. When the bin is full, the free takes the owning arena's lock,
+//! and the probe does not read it.
 //!
 //! A `realloc` is read when `System` hands it to glibc's `realloc`: an
 //! alignment of 16 or less, and no larger than the new size. glibc returns the
@@ -294,7 +299,8 @@ pub struct Counts {
     /// Those whose block belonged to an arena other than the thread's own.
     pub foreign_reallocs: u64,
     /// Frees above the tcache size, of blocks in an arena, including the old
-    /// block of a growth `System` makes by copying.
+    /// block of a growth `System` makes by copying. A smaller free that finds
+    /// its tcache bin full also takes a lock, and is not counted.
     pub large_frees: u64,
     /// Those whose block belonged to an arena other than the thread's own.
     pub foreign_large_frees: u64,

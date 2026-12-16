@@ -345,6 +345,8 @@ fn every_lane_resolves_to_a_clickhouse_server_image() {
 mod aggregating_mv;
 #[path = "container/basics.rs"]
 mod basics;
+#[path = "container/distributed_discovery.rs"]
+mod distributed_discovery;
 #[path = "container/distributed_parity.rs"]
 mod distributed_parity;
 #[path = "container/distributed_placement.rs"]
@@ -368,6 +370,8 @@ mod nested_flat;
 mod partition_dedup;
 #[path = "container/permissions.rs"]
 mod permissions;
+#[path = "container/proxy.rs"]
+mod proxy;
 #[path = "container/reserved_settings.rs"]
 mod reserved_settings;
 #[path = "container/rowbinary_header.rs"]

@@ -29,6 +29,12 @@
 //! [`Stop::Declared`] and fails the run, and an answer that does not resolve
 //! is [`Stop::Unresolved`] and only holds readiness. A key column missing from
 //! the table's columns is unresolved, since ClickHouse refuses to drop one.
+//!
+//! A cluster that lists fewer shards than the store is a change only when
+//! every replica of the store lists that same count. Under cluster discovery
+//! a restarting node answers before it registers again, so until then the
+//! re-read is [`Stop::Short`], which holds readiness for up to
+//! [`SHORT_FOR`] and then fails the run.
 
 use crate::http::{Classed, StartupBound, StartupFailure};
 use crate::placement::{self, ExprError, Form, KeyArg, MAX_ARGS, Placement, SUPPORTED_FORMS};
@@ -41,13 +47,15 @@ use serde::{Deserialize, Serialize};
 use spate_core::error::{REPLY_TEXT_MAX_CHARS, SinkError, cut_to};
 use spate_core::sink::SinkCheckFn;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 /// The `distributed:` block could not be resolved. It is the source of the
 /// [`ConnectError`](spate_core::error::ConnectError) that
 /// [`connect`](crate::ClickHouseSinkBuilder::connect) returns: a `Mismatch`
 /// is refused, and a `Fetch` is refused or unavailable by the failure behind
 /// it. A `Fetch` while the sink runs is the source of its check's Retryable
-/// error.
+/// error. A replica's `Fetch` while the cluster lists fewer shards than the
+/// store is not: the check's error keeps its text and its client error.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum DistributedError {
@@ -145,13 +153,20 @@ pub(crate) enum Stop {
     /// The answer declares a placement the store or the router cannot
     /// follow, or one that differs from the placement `connect` read.
     Declared(String),
+    /// A re-read found the cluster listing fewer shards than the store, and
+    /// a replica of the store failed or listed another count. `source` is
+    /// the client error of a replica that failed.
+    Short {
+        reason: String,
+        source: Option<Box<dyn std::error::Error + Send + Sync>>,
+    },
 }
 
 impl From<Stop> for Classed<DistributedError> {
     fn from(stop: Stop) -> Self {
         match stop {
             Stop::Fetch(failed) => failed,
-            Stop::Unresolved(text) | Stop::Declared(text) => {
+            Stop::Unresolved(text) | Stop::Declared(text) | Stop::Short { reason: text, .. } => {
                 DistributedError::Mismatch(text).into()
             }
         }
@@ -232,7 +247,9 @@ impl Distributed {
     /// logging nothing. With a `prior`, a value that differs from it stops
     /// the read as soon as it is read. Query order is fixed at table engine,
     /// macros, cluster topology, columns, then the cluster as each replica of
-    /// `replicas` lists it, and the mock tests depend on it.
+    /// `replicas` lists it, and the mock tests depend on it. A re-read that
+    /// finds fewer shards than the store asks the replicas straight after
+    /// the topology and stops there.
     pub(crate) async fn read(
         &self,
         local: &RowSchema,
@@ -263,7 +280,7 @@ impl Distributed {
                 &format!("`{}`", cut_to(&cluster, SHOWN_TYPE)),
             ));
         }
-        let (weights, rows) = self.weights(&cluster, prior).await?;
+        let (weights, rows) = self.weights(&cluster, replicas, prior).await?;
 
         let expr = placement::parse_expr(text).map_err(|e| match e {
             ExprError::Unsupported => self.declared(format!(
@@ -469,16 +486,19 @@ impl Distributed {
 
     /// Each shard's weight in `shard_num` order, checked against the store
     /// and any `prior`, and the cluster's rows as the endpoint lists them.
+    /// With a `prior` and fewer shards than the store, each of `store` is
+    /// asked how many it lists.
     async fn weights(
         &self,
         cluster: &str,
+        store: &[Vec<ClickHouseEndpoint>],
         prior: Option<Prior<'_>>,
     ) -> Result<(Vec<u32>, Vec<ClusterReplicaRow>), Stop> {
-        let replicas = cluster_rows(&self.endpoint, cluster, &self.at, &self.startup)
+        let rows = cluster_rows(&self.endpoint, cluster, &self.at, &self.startup)
             .await
             .map_err(Stop::Fetch)?;
         let shown_cluster = cut_to(cluster, SHOWN_TYPE);
-        if replicas.is_empty() {
+        if rows.is_empty() {
             return Err(self.unresolved(format!(
                 "cluster `{shown_cluster}` of {} not found in system.clusters on {}",
                 self.display_table(),
@@ -489,9 +509,9 @@ impl Distributed {
         // Collapse replica rows to per-shard weights; shard_num is 1-based
         // and consecutive in cluster-config order.
         let mut weights: Vec<u32> = Vec::new();
-        for row in &replicas {
+        for row in &rows {
             let idx = row.shard_num as usize;
-            if idx == 0 || idx > replicas.len() {
+            if idx == 0 || idx > rows.len() {
                 return Err(self.unresolved(format!(
                     "cluster `{shown_cluster}` reports an unexpected shard_num {} — cannot \
                      map shards positionally",
@@ -517,6 +537,9 @@ impl Distributed {
             }
         }
 
+        if prior.is_some() && weights.len() < self.shards {
+            self.short(cluster, weights.len(), store).await?;
+        }
         if weights.len() != self.shards {
             return Err(self.declared(format!(
                 "the store has {} shard(s) but cluster `{shown_cluster}` has {}",
@@ -544,7 +567,51 @@ impl Distributed {
                  takes rows"
             )));
         }
-        Ok((weights, replicas))
+        Ok((weights, rows))
+    }
+
+    /// Whether every replica of `store` lists `listed` shards of `cluster`,
+    /// as the endpoint does. A restarted discovery node answers before it
+    /// registers again, with no rows or with another count.
+    async fn short(
+        &self,
+        cluster: &str,
+        listed: usize,
+        store: &[Vec<ClickHouseEndpoint>],
+    ) -> Result<(), Stop> {
+        let counts = format!(
+            "cluster `{}` lists {listed} of the store's {} shard(s)",
+            cut_to(cluster, SHOWN_TYPE),
+            self.shards
+        );
+        let views = match replica_views(store, cluster, &self.at, &self.startup).await {
+            Ok(views) => views,
+            Err(failed) => {
+                let reason = format!("{}; {counts}", failed.error);
+                let source = match failed.error {
+                    DistributedError::Fetch { source, .. } => Some(source),
+                    DistributedError::Mismatch(_) => None,
+                };
+                return Err(Stop::Short { reason, source });
+            }
+        };
+        for (shard, rows) in views.iter().enumerate() {
+            for (replica, view) in rows.iter().enumerate() {
+                // Rows come in `shard_num` order.
+                let theirs = view.chunk_by(|a, b| a.shard_num == b.shard_num).count();
+                if theirs != listed {
+                    return Err(Stop::Short {
+                        reason: format!(
+                            "{}: {counts}, but store shard {shard} (replica {}) lists {theirs}",
+                            self.at,
+                            store[shard][replica].display_url()
+                        ),
+                        source: None,
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Warn for each `(shard, replica)` in `drifted`, which lists `cluster`
@@ -715,6 +782,9 @@ pub(crate) struct Recheck {
     replicas: Arc<Vec<Vec<ClickHouseEndpoint>>>,
     /// [`ShardOrder::drifted`] at the last read that completed.
     drifted: Mutex<Vec<(usize, usize)>>,
+    /// When a round first found fewer shards than the store, since the last
+    /// round that passed.
+    short_since: Mutex<Option<Instant>>,
 }
 
 impl Recheck {
@@ -736,6 +806,7 @@ impl Recheck {
             local,
             replicas,
             drifted: Mutex::new(drifted),
+            short_since: Mutex::new(None),
         }
     }
 
@@ -762,6 +833,7 @@ impl Recheck {
             Ok(read) => read,
             Err(Stop::Declared(text)) => return Err(SinkError::fatal(text)),
             Err(Stop::Unresolved(text)) => return Err(SinkError::retryable(text)),
+            Err(Stop::Short { reason, source }) => return Err(self.short_error(reason, source)),
             // A grant revoked since `connect` cannot tell either.
             Err(Stop::Fetch(failed)) => {
                 return Err(
@@ -769,6 +841,10 @@ impl Recheck {
                 );
             }
         };
+        *self
+            .short_since
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
         let mut drifted = self.drifted.lock().unwrap_or_else(PoisonError::into_inner);
         let new: Vec<(usize, usize)> = read
             .order
@@ -782,7 +858,42 @@ impl Recheck {
         *drifted = read.order.drifted;
         Ok(())
     }
+
+    /// The error of a round that found fewer shards than the store: Retryable
+    /// until that has lasted past [`SHORT_FOR`], then Fatal.
+    fn short_error(
+        &self,
+        reason: String,
+        source: Option<Box<dyn std::error::Error + Send + Sync>>,
+    ) -> SinkError {
+        let now = self.distributed.startup.clock.now();
+        let since = *self
+            .short_since
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert(now);
+        let held = now.saturating_duration_since(since);
+        let err = if held > SHORT_FOR {
+            SinkError::fatal(format!(
+                "{reason}, for {}s, past the {}s a restarting node is given",
+                held.as_secs(),
+                SHORT_FOR.as_secs()
+            ))
+        } else {
+            SinkError::retryable(reason)
+        };
+        match source {
+            // `with_source` takes a sized error.
+            Some(source) => err.with_source(std::io::Error::other(source)),
+            None => err,
+        }
+    }
 }
+
+/// How long a re-read may find fewer shards than the store, with a replica
+/// that does not agree, before the run fails. Cluster discovery drops a
+/// restarting node's shard until it registers again.
+const SHORT_FOR: Duration = Duration::from_secs(300);
 
 /// `getMacro` with an unknown name.
 const NO_ELEMENTS_IN_CONFIG: u32 = 139;

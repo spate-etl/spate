@@ -217,8 +217,8 @@ development and in a sharded deployment.
 
 ## While the sink runs
 
-While the pipeline runs, the sink reads the block again in the order
-`connect` reads it, and compares what it reads with what `connect` read. The
+While the pipeline runs, the sink reads the block again and compares what it
+reads with what `connect` read. The
 re-read runs beside the readiness probe: every 30 seconds, and every 5 seconds
 while the probe fails or a re-read cannot tell. It asks each replica over the
 probe's own clients. Each request is bounded by `startup_timeout`, and the
@@ -226,8 +226,12 @@ whole re-read by 30 seconds.
 
 These changes fail the run:
 
-- A cluster whose shard count differs from the store's, or a replica that
-  names another shard than its place in `shards`.
+- A cluster with more shards than the store, or a replica that names another
+  shard than its place in `shards`.
+- A cluster with fewer shards than the store, when every replica of the store
+  lists that same count. When a replica does not agree, the re-read cannot
+  tell, and the run fails once the lower count has lasted more than
+  5 minutes.
 - Different shard weights, including weights that all drop to 0.
 - A different sharding expression, or a key column with another type.
 - A table that is no longer `Distributed`, that reads another local table or
@@ -255,12 +259,22 @@ cannot tell:
   macros, or a macro the endpoint does not define.
 - A cluster the endpoint does not list, or a `shard_num` numbering the sink
   cannot map: a number out of range, a gap, or two weights for one shard.
+- A cluster with fewer shards than the store, for up to 5 minutes, while a
+  replica of the store does not answer, lists no rows for the cluster, or
+  lists another number of shards.
 
 A replica that lists the cluster differently from the endpoint passes the
 re-read, as it passes `connect`. Its warning is logged again only when the set
-of such replicas changes. Under cluster discovery, a node that joins or leaves
-changes what `system.clusters` lists, and the re-read treats a changed shard
-count or weight as above.
+of such replicas changes.
+
+Under cluster discovery, each node registers itself in ClickHouse Keeper while
+it runs.
+A shard whose only node stops or restarts is missing from `system.clusters`
+until that node registers again. A restarting node answers HTTP before it
+registers, and lists no rows for the cluster until it does. So a restart
+holds readiness and fails nothing, unless the shard is still missing after
+5 minutes. A node that joins with a new shard raises the shard count, and the
+run fails as above.
 
 ## Sharding expressions the router reproduces
 

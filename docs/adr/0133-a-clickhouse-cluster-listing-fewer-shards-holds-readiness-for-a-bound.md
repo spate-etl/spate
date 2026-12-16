@@ -18,7 +18,7 @@ check reads its `distributed` block again. Under ClickHouse cluster discovery,
 each node registers itself in Keeper with an ephemeral node, and
 `system.clusters` numbers the shards from the nodes registered. A shard whose
 only node stops or restarts therefore drops out of the listing until the node
-registers again, and a restarted node answers HTTP before it registers. A
+registers again, and a restarted node can answer HTTP before it registers. A
 routine restart of such a node failed the run. `system.clusters` has no column
 that marks a discovery cluster, so the check cannot treat discovery clusters
 apart from static ones.
@@ -48,8 +48,12 @@ places rows by the old count. The bound ends that case. Failing the run on any
 non-zero count that differs would fail it in the moment between a restarted
 node registering and the endpoint listing it again.
 
-The bound is 5 minutes, a constant with no configuration key. A round that
-passes clears the time the lower count was first seen.
+The bound is 5 minutes, a constant with no configuration key. A re-read that
+finds as many shards as the store clears the time the lower count was first
+seen, so each step of a rolling restart has its own bound when a re-read lands
+between two steps. The time starts before the replicas are asked, and a
+re-read past the bound fails the run without asking them, so a replica that
+never answers cannot keep the bound from ending.
 
 ### Consequences
 
@@ -63,6 +67,8 @@ passes clears the time the lower count was first seen.
   placement, for up to 5 minutes and one round.
 - Bad, because a restart that takes longer than 5 minutes fails the run, and
   the next run's `connect` refuses the store until the node is back.
+- Bad, because restarts with no re-read between them that finds every shard
+  count as one restart toward the bound.
 - Bad, because the check keeps state from one round to the next.
 - Bad, because a round that finds fewer shards asks each replica of the store
   before it decides.
@@ -72,12 +78,13 @@ passes clears the time the lower count was first seen.
 `crates/spate-clickhouse/tests/mock.rs`: one test per answer a replica can
 give while the cluster lists fewer shards, and
 `fewer_shards_are_refused_at_connect`.
-`crates/spate-clickhouse/src/config.rs`:
-`fewer_shards_fail_the_check_once_past_the_bound`,
-`a_passing_round_restarts_the_bound` and `only_fewer_shards_start_the_bound`.
+`crates/spate-clickhouse/src/config.rs`: the tests whose names end in
+`_bound`, among them `a_rolling_restart_holds_each_node_to_its_own_bound` and
+`the_bound_starts_before_a_silent_replica_is_asked`.
 `crates/spate-clickhouse/tests/container/distributed_discovery.rs`:
-`a_restarted_discovery_node_holds_readiness`, run on each ClickHouse release
-lane.
+`a_restarted_discovery_node_holds_readiness` and
+`a_rolling_restart_holds_each_discovery_node_to_its_own_bound`, run on each
+ClickHouse release lane.
 
 ## Evidence
 

@@ -230,8 +230,9 @@ These changes fail the run:
   shard than its place in `shards`.
 - A cluster with fewer shards than the store, when every replica of the store
   lists that same count. When a replica does not agree, the re-read cannot
-  tell, and the run fails once the lower count has lasted more than
-  5 minutes.
+  tell. The run fails once the cluster has listed fewer shards for more than
+  5 minutes, counted from the first re-read that found fewer. A re-read that
+  finds every shard listed starts the count again.
 - Different shard weights, including weights that all drop to 0.
 - A different sharding expression, or a key column with another type.
 - A table that is no longer `Distributed`, that reads another local table or
@@ -269,11 +270,16 @@ of such replicas changes.
 
 Under cluster discovery, each node registers itself in ClickHouse Keeper while
 it runs. A shard whose only node stops or restarts is missing from
-`system.clusters` until that node registers again. A restarting node answers
-HTTP before it registers, and lists no rows for the cluster until it does. So
-a restart holds readiness and fails nothing, unless the shard is still missing
+`system.clusters` until that node registers again. A restarting node can
+answer HTTP before it registers, and then lists no rows for the cluster. So a
+restart holds readiness and fails nothing, unless the shard is still missing
 after 5 minutes. A node that joins with a new shard raises the shard count, and
 the run fails as above.
+
+In a rolling restart, each node's restart has its own 5 minutes when a re-read
+finds every shard listed between two restarts. A re-read runs every 5 seconds
+while the check cannot tell. Restarts with no such re-read between them count
+as one.
 
 ## Sharding expressions the router reproduces
 

@@ -65,10 +65,12 @@ pub type SinkProbeFn = Box<
 /// with the readiness probes.
 ///
 /// `Ok` means it holds. An [`ErrorClass::Fatal`](crate::error::ErrorClass)
-/// error means it no longer does: the sink writes nothing more, each batch it
-/// holds or receives is abandoned, so its data replays after a restart, and
-/// the run fails with the error's text. Any other class means the check
-/// could not tell: `/readyz` reports not ready until a later round passes.
+/// error means it no longer does: the sink starts no further write, each
+/// batch it holds or receives is abandoned without another attempt, so its
+/// data replays after a restart, and the run fails with the error's text. A
+/// write already in progress runs to its end. Any other class, a panic, or no
+/// answer within 30 seconds means the check could not tell: `/readyz` reports
+/// not ready until a later round passes.
 pub type SinkCheckFn = SinkProbeFn;
 
 /// Build a [`SinkProbeFn`] that probes every replica of every shard in

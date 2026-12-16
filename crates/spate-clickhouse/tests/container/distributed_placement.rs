@@ -551,3 +551,45 @@ async fn a_recreated_table_with_another_expression_fails_the_check() {
          the sink connected, from `xxHash64(s)` to `cityHash64(s, u32)`"
     );
 }
+
+/// `SHOW COLUMNS` revoked on the key column after `connect` holds readiness
+/// and fails nothing. Before 26.11 it hides the column from
+/// `system.columns`. 26.11 blanks the whole definition.
+#[tokio::test]
+#[ignore = "requires Docker"]
+async fn a_revoked_key_column_grant_cannot_tell() {
+    let srv = start().await;
+    create(&srv, "t_cg", "w111", "xxHash64(s)").await;
+    for stmt in [
+        "CREATE USER cg IDENTIFIED BY 'cg-secret'",
+        "GRANT INSERT ON default.t_cg TO cg",
+        "GRANT SHOW COLUMNS ON default.t_cg_dist TO cg",
+        "GRANT SELECT ON system.clusters TO cg",
+    ] {
+        exec(&srv.admin, stmt).await;
+    }
+    let cfg: ClickHouseSinkConfig =
+        serde_yaml::from_str("table: t_cg\ndistributed: { table: t_cg_dist }\n").unwrap();
+    let url = &srv.url;
+    let store: ClickHouseStoreConfig = serde_yaml::from_str(&format!(
+        "shards:\n  - replicas: [\"{url}\"]\n  - replicas: [\"{url}\"]\n  - replicas: [\"{url}\"]\n\
+         username: cg\npassword: cg-secret\n"
+    ))
+    .unwrap();
+    let check = ClickHouseSinkBuilder::new(cfg, store)
+        .unwrap()
+        .connect::<Owned<Row>>()
+        .await
+        .unwrap_or_else(|e| panic!("connect: {e}"))
+        .into_parts()
+        .check
+        .expect("a distributed block attaches a check");
+    check().await.expect("the placement holds");
+    exec(
+        &srv.admin,
+        "REVOKE SHOW COLUMNS(s) ON default.t_cg_dist FROM cg",
+    )
+    .await;
+    let err = check().await.expect_err("the account no longer sees `s`");
+    assert_eq!(err.class(), ErrorClass::Retryable, "{err}");
+}

@@ -82,14 +82,14 @@ lane.
 ## Evidence
 
 A restarted discovery node refused HTTP for 0.4 to 0.7 seconds after its
-container started. In 4 of 9 restarts it then answered with no rows for the
-cluster for 26 to 46 milliseconds, while the other node still listed one
-shard. In every restart both nodes listed both shards within 2.1 seconds.
-Spike-measured on the `lts`, `lts-previous` and `stable` ClickHouse lanes,
-three restarts each, by a probe the repository does not carry. It polled
-`system.clusters` about every 20 milliseconds, so a shorter state can be
-missed. It restarted only the node that was not the check's endpoint, and
-stopped each node gracefully.
+container's start returned. In 4 of 9 restarts it then answered with no rows for
+the cluster for 26 to 46 milliseconds, while the other node still listed one
+shard. In every restart both nodes then listed both shards at the same poll,
+0.43 to 0.74 seconds after the container's start returned. Spike-measured on the
+`lts`, `lts-previous` and `stable` ClickHouse lanes, three restarts each, by a
+probe the repository does not carry. It polled `system.clusters` about every 20
+milliseconds, so a shorter state can be missed. It restarted only the node that
+was not the check's endpoint, and stopped each node gracefully.
 
 ## More information
 

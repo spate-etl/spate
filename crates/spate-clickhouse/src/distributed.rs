@@ -32,7 +32,9 @@ use crate::schema::{
 };
 use crate::writer::ClickHouseEndpoint;
 use serde::{Deserialize, Serialize};
-use spate_core::error::{REPLY_TEXT_MAX_CHARS, cut_to};
+use spate_core::error::{REPLY_TEXT_MAX_CHARS, SinkError, cut_to};
+use spate_core::sink::SinkCheckFn;
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// The `distributed:` block could not be resolved. It is the source of the
 /// [`ConnectError`](spate_core::error::ConnectError) that
@@ -123,6 +125,52 @@ pub(crate) struct Distributed {
     pub(crate) shards: usize,
 }
 
+/// Why a read of the block stopped short of a placement.
+#[derive(Debug)]
+pub(crate) enum Stop {
+    /// A request failed.
+    Fetch(Classed<DistributedError>),
+    /// The answer does not resolve to a placement: the table, its definition,
+    /// its columns, the cluster or a macro cannot be read, or the cluster's
+    /// numbering cannot be mapped. `connect` refuses it, and a re-read
+    /// cannot tell from it whether the placement still holds.
+    Unresolved(String),
+    /// The answer declares a placement the store or the router cannot
+    /// follow, or one that differs from the placement `connect` read.
+    Declared(String),
+}
+
+impl From<Stop> for Classed<DistributedError> {
+    fn from(stop: Stop) -> Self {
+        match stop {
+            Stop::Fetch(failed) => failed,
+            Stop::Unresolved(text) | Stop::Declared(text) => {
+                DistributedError::Mismatch(text).into()
+            }
+        }
+    }
+}
+
+/// What a read of the block found.
+#[derive(Debug)]
+pub(crate) struct Read {
+    pub(crate) placement: Placement,
+    /// Each key column's type as the `Distributed` table declares it, whole,
+    /// in argument order.
+    pub(crate) key_types: Vec<String>,
+    /// The cluster's rows as the endpoint lists them.
+    rows: Vec<ClusterReplicaRow>,
+    pub(crate) order: ShardOrder,
+}
+
+/// The placement `connect` read, which a re-read compares against.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Prior<'a> {
+    pub(crate) placement: &'a Placement,
+    /// [`Read::key_types`] as `connect` read them.
+    pub(crate) key_types: &'a [String],
+}
+
 impl Distributed {
     fn target(&self) -> (Option<&str>, &str) {
         split_target(&self.table, self.database.as_deref())
@@ -132,8 +180,20 @@ impl Distributed {
         display_target(self.target())
     }
 
-    fn mismatch(&self, detail: String) -> Classed<DistributedError> {
-        DistributedError::Mismatch(format!("{}: {detail}", self.at)).into()
+    fn unresolved(&self, detail: String) -> Stop {
+        Stop::Unresolved(format!("{}: {detail}", self.at))
+    }
+
+    fn declared(&self, detail: String) -> Stop {
+        Stop::Declared(format!("{}: {detail}", self.at))
+    }
+
+    /// A [`Stop::Declared`] for `what`, which read `now` where `connect`
+    /// read `was`.
+    fn changed(&self, what: String, was: &str, now: &str) -> Stop {
+        self.declared(format!(
+            "{what} changed since the sink connected, from {was} to {now}"
+        ))
     }
 
     fn fetch(&self, what: &'static str, source: StartupFailure) -> DistributedError {
@@ -145,55 +205,110 @@ impl Distributed {
         }
     }
 
-    /// Read the table's placement and check the store's order against it.
-    /// Query order is fixed at table engine, macros, cluster topology,
-    /// columns, then the cluster as each replica of `replicas` lists it, and
-    /// the mock tests depend on it. `local` is the sink table's schema as
-    /// `connect` read it.
+    /// Read the table's placement, check the store's order against it, and
+    /// log what was read. `local` is the sink table's schema as `connect`
+    /// read it.
     pub(crate) async fn resolve(
         &self,
         local: &RowSchema,
         replicas: &[Vec<ClickHouseEndpoint>],
-    ) -> Result<Placement, Classed<DistributedError>> {
-        let args = self.engine_args().await?;
-        let cluster = self.expand_macros(&unquote(&args[0])).await?;
-        let (weights, rows) = self.weights(&cluster).await?;
+    ) -> Result<Read, Classed<DistributedError>> {
+        let read = self.read(local, replicas, None).await?;
+        let cluster = &read.placement.cluster;
+        self.warn_drifted(cluster, replicas, &read.order.drifted);
+        self.warn_cross_wired(&read.rows, replicas, &read.order.confirmed);
+        log_placement(&self.at, &read.placement, &read.order.confirmed);
+        Ok(read)
+    }
 
+    /// Read the table's placement and check the store's order against it,
+    /// logging nothing. With a `prior`, a value that differs from it stops
+    /// the read as soon as it is read. Query order is fixed at table engine,
+    /// macros, cluster topology, columns, then the cluster as each replica of
+    /// `replicas` lists it, and the mock tests depend on it.
+    pub(crate) async fn read(
+        &self,
+        local: &RowSchema,
+        replicas: &[Vec<ClickHouseEndpoint>],
+        prior: Option<Prior<'_>>,
+    ) -> Result<Read, Stop> {
+        let args = self.engine_args().await?;
         let text = &args[3];
+        if let Some(prior) = prior
+            && *text != prior.placement.expression
+        {
+            return Err(self.changed(
+                format!("the sharding expression of {}", self.display_table()),
+                &format!(
+                    "`{}`",
+                    cut_to(&prior.placement.expression, REPLY_TEXT_MAX_CHARS)
+                ),
+                &format!("`{}`", cut_to(text, REPLY_TEXT_MAX_CHARS)),
+            ));
+        }
+        let cluster = self.expand_macros(&unquote(&args[0])).await?;
+        if let Some(prior) = prior
+            && cluster != prior.placement.cluster
+        {
+            return Err(self.changed(
+                format!("the cluster of {}", self.display_table()),
+                &format!("`{}`", cut_to(&prior.placement.cluster, SHOWN_TYPE)),
+                &format!("`{}`", cut_to(&cluster, SHOWN_TYPE)),
+            ));
+        }
+        let (weights, rows) = self.weights(&cluster, prior).await?;
+
         let expr = placement::parse_expr(text).map_err(|e| match e {
-            ExprError::Unsupported => self.mismatch(format!(
+            ExprError::Unsupported => self.declared(format!(
                 "{} is sharded by `{}`, which the router cannot reproduce; supported: \
                  {SUPPORTED_FORMS}",
                 self.display_table(),
                 cut_to(text, REPLY_TEXT_MAX_CHARS)
             )),
-            ExprError::TooManyArgs(n) => self.mismatch(format!(
+            ExprError::TooManyArgs(n) => self.declared(format!(
                 "{} is sharded by a call with {n} arguments; the router reads at most \
                  {MAX_ARGS}",
                 self.display_table()
             )),
         })?;
-        let args = if expr.form == Form::Rand {
-            Vec::new()
+        let (args, key_types) = if expr.form == Form::Rand {
+            (Vec::new(), Vec::new())
         } else {
-            self.key_args(expr.form, &expr.args, local).await?
+            self.key_args(expr.form, &expr.args, local, prior).await?
         };
-        let order = self.check_order(&cluster, &rows, replicas).await?;
-        let placement = Placement {
-            table: self.display_table(),
-            expression: text.clone(),
-            cluster,
-            form: expr.form,
-            args,
-            weights,
-        };
-        log_placement(&self.at, &placement, &order.confirmed);
-        Ok(placement)
+        let views = replica_views(replicas, &cluster, &self.at, &self.startup)
+            .await
+            .map_err(Stop::Fetch)?;
+        let order = shard_order(&rows, &views).map_err(|wrong| {
+            self.declared(format!(
+                "store shard {} (replica {}) answers that it is shard_num {} of cluster \
+                 `{}`, but its place in the store's `shards` makes it shard_num {}; list the \
+                 store's shards in the cluster's `remote_servers` order",
+                wrong.shard,
+                replicas[wrong.shard][wrong.replica].display_url(),
+                shown_shard_nums(&wrong.answered),
+                cut_to(&cluster, SHOWN_TYPE),
+                wrong.shard + 1
+            ))
+        })?;
+        Ok(Read {
+            placement: Placement {
+                table: self.display_table(),
+                expression: text.clone(),
+                cluster,
+                form: expr.form,
+                args,
+                weights,
+            },
+            key_types,
+            rows,
+            order,
+        })
     }
 
     /// The `Distributed` engine's arguments, at least four, with the local
     /// table checked against the sink's.
-    async fn engine_args(&self) -> Result<Vec<String>, Classed<DistributedError>> {
+    async fn engine_args(&self) -> Result<Vec<String>, Stop> {
         let (db, table) = self.target();
         let query = match db {
             Some(db) => self
@@ -218,16 +333,18 @@ impl Distributed {
             .startup
             .request(query.fetch_all::<TableEngineRow>())
             .await
-            .map_err(|failed| failed.map(|source| self.fetch("table engine", source)))?;
+            .map_err(|failed| {
+                Stop::Fetch(failed.map(|source| self.fetch("table engine", source)))
+            })?;
         let Some(row) = engines.first() else {
-            return Err(self.mismatch(format!(
+            return Err(self.unresolved(format!(
                 "table {} not found (or not visible to this user) on {}",
                 self.display_table(),
                 self.endpoint.display_url()
             )));
         };
         if row.engine != "Distributed" {
-            return Err(self.mismatch(format!(
+            return Err(self.declared(format!(
                 "table {} exists but its engine is {}, not Distributed",
                 self.display_table(),
                 cut_to(&row.engine, REPLY_TEXT_MAX_CHARS)
@@ -236,7 +353,7 @@ impl Distributed {
         // From 26.11, ClickHouse lists the row to any grant on the table but
         // blanks `engine_full` without `SHOW COLUMNS`.
         if row.engine_full.is_empty() {
-            return Err(self.mismatch(format!(
+            return Err(self.unresolved(format!(
                 "table {} is visible but its definition is not: grant SHOW COLUMNS \
                  on it to this user on {}",
                 self.display_table(),
@@ -244,7 +361,7 @@ impl Distributed {
             )));
         }
         let Some(args) = engine_args(&row.engine_full) else {
-            return Err(self.mismatch(format!(
+            return Err(self.unresolved(format!(
                 "could not parse the Distributed engine arguments of {}; raw \
                  engine_full: {}",
                 self.display_table(),
@@ -252,7 +369,7 @@ impl Distributed {
             )));
         };
         if args.len() < 4 {
-            return Err(self.mismatch(format!(
+            return Err(self.declared(format!(
                 "the Distributed table {} declares no sharding key, so there is no \
                  placement to follow. Raw engine_full: {}",
                 self.display_table(),
@@ -265,7 +382,7 @@ impl Distributed {
         let (sink_db, sink_table) = split_target(&self.sink_table, self.database.as_deref());
         let local_table = unquote(&args[2]);
         if local_table != sink_table {
-            return Err(self.mismatch(format!(
+            return Err(self.declared(format!(
                 "the Distributed table {} reads `{}` on each shard, but the sink writes \
                  `{sink_table}`",
                 self.display_table(),
@@ -280,7 +397,7 @@ impl Distributed {
             && !local_db.is_empty()
             && local_db != sink_db
         {
-            return Err(self.mismatch(format!(
+            return Err(self.declared(format!(
                 "the Distributed table {} reads database `{}` on each shard, but the \
                  sink writes database `{sink_db}`",
                 self.display_table(),
@@ -292,16 +409,16 @@ impl Distributed {
 
     /// `cluster` with each `{name}` group replaced by `getMacro(name)` on the
     /// endpoint.
-    async fn expand_macros(&self, cluster: &str) -> Result<String, Classed<DistributedError>> {
+    async fn expand_macros(&self, cluster: &str) -> Result<String, Stop> {
         let groups = macro_groups(cluster).ok_or_else(|| {
-            self.mismatch(format!(
+            self.unresolved(format!(
                 "the cluster argument of {} has an unclosed `{{` or an empty macro name: {}",
                 self.display_table(),
                 cut_to(cluster, SHOWN_TYPE)
             ))
         })?;
         if groups.len() > MAX_MACROS {
-            return Err(self.mismatch(format!(
+            return Err(self.unresolved(format!(
                 "the cluster argument of {} holds more than {MAX_MACROS} macros, the most \
                  the sink expands",
                 self.display_table()
@@ -319,7 +436,7 @@ impl Distributed {
                 .fetch_one::<String>();
             let value = self.startup.request(query).await.map_err(|failed| {
                 if exception_code(&failed) == Some(NO_ELEMENTS_IN_CONFIG) {
-                    return self.mismatch(format!(
+                    return self.unresolved(format!(
                         "the cluster argument of {} names the macro `{}`, which {} does \
                          not define",
                         self.display_table(),
@@ -327,13 +444,13 @@ impl Distributed {
                         self.endpoint.display_url()
                     ));
                 }
-                fetch_failed(
+                Stop::Fetch(fetch_failed(
                     failed,
                     &self.at,
                     &self.endpoint,
                     "a cluster macro",
                     "a cluster macro (grant SELECT ON system.macros to this user)",
-                )
+                ))
             })?;
             expanded.push_str(&cluster[last..start]);
             expanded.push_str(&value);
@@ -343,16 +460,19 @@ impl Distributed {
         Ok(expanded)
     }
 
-    /// Each shard's weight in `shard_num` order, checked against the store,
-    /// and the cluster's rows as the endpoint lists them.
+    /// Each shard's weight in `shard_num` order, checked against the store
+    /// and any `prior`, and the cluster's rows as the endpoint lists them.
     async fn weights(
         &self,
         cluster: &str,
-    ) -> Result<(Vec<u32>, Vec<ClusterReplicaRow>), Classed<DistributedError>> {
-        let replicas = cluster_rows(&self.endpoint, cluster, &self.at, &self.startup).await?;
+        prior: Option<Prior<'_>>,
+    ) -> Result<(Vec<u32>, Vec<ClusterReplicaRow>), Stop> {
+        let replicas = cluster_rows(&self.endpoint, cluster, &self.at, &self.startup)
+            .await
+            .map_err(Stop::Fetch)?;
         let shown_cluster = cut_to(cluster, SHOWN_TYPE);
         if replicas.is_empty() {
-            return Err(self.mismatch(format!(
+            return Err(self.unresolved(format!(
                 "cluster `{shown_cluster}` of {} not found in system.clusters on {}",
                 self.display_table(),
                 self.endpoint.display_url()
@@ -365,7 +485,7 @@ impl Distributed {
         for row in &replicas {
             let idx = row.shard_num as usize;
             if idx == 0 || idx > replicas.len() {
-                return Err(self.mismatch(format!(
+                return Err(self.unresolved(format!(
                     "cluster `{shown_cluster}` reports an unexpected shard_num {} — cannot \
                      map shards positionally",
                     row.shard_num
@@ -376,13 +496,13 @@ impl Distributed {
             } else if idx <= weights.len() {
                 // Another replica of an already-seen shard.
                 if weights[idx - 1] != row.shard_weight {
-                    return Err(self.mismatch(format!(
+                    return Err(self.unresolved(format!(
                         "cluster `{shown_cluster}` shard_num {} reports inconsistent weights",
                         row.shard_num
                     )));
                 }
             } else {
-                return Err(self.mismatch(format!(
+                return Err(self.unresolved(format!(
                     "cluster `{shown_cluster}` shard numbering is not consecutive at \
                      shard_num {}",
                     row.shard_num
@@ -391,16 +511,28 @@ impl Distributed {
         }
 
         if weights.len() != self.shards {
-            return Err(self.mismatch(format!(
+            return Err(self.declared(format!(
                 "the store has {} shard(s) but cluster `{shown_cluster}` has {}",
                 self.shards,
                 weights.len()
             )));
         }
+        // Both lists are as long as the store's `shards`, so neither is
+        // capped.
+        if let Some(prior) = prior
+            && weights != prior.placement.weights
+        {
+            let list = |w: &[u32]| w.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
+            return Err(self.changed(
+                format!("the shard weights of cluster `{shown_cluster}`"),
+                &list(&prior.placement.weights),
+                &list(&weights),
+            ));
+        }
         // ClickHouse refuses to insert through a cluster whose weights are all
         // zero, and the total is the router's divisor.
         if weights.iter().all(|&w| w == 0) {
-            return Err(self.mismatch(format!(
+            return Err(self.declared(format!(
                 "every shard of cluster `{shown_cluster}` has weight 0, so no shard \
                  takes rows"
             )));
@@ -408,30 +540,16 @@ impl Distributed {
         Ok((weights, replicas))
     }
 
-    /// Refuses a store that a replica places at another `shard_num` than its
-    /// position, warns for each shard no replica could place, and returns
-    /// where the replicas placed the store.
-    async fn check_order(
+    /// Warn for each `(shard, replica)` in `drifted`, which lists `cluster`
+    /// differently from the endpoint.
+    fn warn_drifted(
         &self,
         cluster: &str,
-        rows: &[ClusterReplicaRow],
         replicas: &[Vec<ClickHouseEndpoint>],
-    ) -> Result<ShardOrder, Classed<DistributedError>> {
-        let views = replica_views(replicas, cluster, &self.at, &self.startup).await?;
+        drifted: &[(usize, usize)],
+    ) {
         let shown_cluster = cut_to(cluster, SHOWN_TYPE);
-        let order = shard_order(rows, &views).map_err(|wrong| {
-            self.mismatch(format!(
-                "store shard {} (replica {}) answers that it is shard_num {} of cluster \
-                 `{shown_cluster}`, but its place in the store's `shards` makes it \
-                 shard_num {}; list the store's shards in the cluster's `remote_servers` \
-                 order",
-                wrong.shard,
-                replicas[wrong.shard][wrong.replica].display_url(),
-                shown_shard_nums(&wrong.answered),
-                wrong.shard + 1
-            ))
-        })?;
-        for &(shard, replica) in &order.drifted {
+        for &(shard, replica) in drifted {
             tracing::warn!(
                 config_shard = shard,
                 replica = %replicas[shard][replica].display_url(),
@@ -441,11 +559,18 @@ impl Distributed {
                 self.endpoint.display_url(),
             );
         }
+    }
 
-        // Advisory only, for a shard no replica placed: exact-hostname hits
-        // under the wrong shard_num suggest cross-wiring.
+    /// Advisory only, for a shard no replica placed: exact-hostname hits
+    /// under the wrong `shard_num` suggest cross-wiring.
+    fn warn_cross_wired(
+        &self,
+        rows: &[ClusterReplicaRow],
+        replicas: &[Vec<ClickHouseEndpoint>],
+        confirmed: &[bool],
+    ) {
         for (i, shard) in replicas.iter().enumerate() {
-            if order.confirmed[i] {
+            if confirmed[i] {
                 continue;
             }
             for host in shard.iter().filter_map(|e| host_of(e.url())) {
@@ -471,17 +596,18 @@ impl Distributed {
                 }
             }
         }
-        Ok(order)
     }
 
     /// Each argument's column, typed from the `Distributed` table and checked
-    /// against the sink table's own column.
+    /// against any `prior` and the sink table's own column, with its whole
+    /// type text.
     async fn key_args(
         &self,
         form: Form,
         names: &[String],
         local: &RowSchema,
-    ) -> Result<Vec<KeyArg>, Classed<DistributedError>> {
+        prior: Option<Prior<'_>>,
+    ) -> Result<(Vec<KeyArg>, Vec<String>), Stop> {
         let check = SchemaCheck {
             wire: local.wire,
             database: self.database.clone(),
@@ -490,62 +616,161 @@ impl Distributed {
         };
         let columns = crate::schema::fetch_columns(&self.endpoint, &check, &self.startup)
             .await
-            .map_err(|failed| {
-                failed.map(|e| match e {
-                    SchemaError::Fetch { source, .. } => self.fetch("table columns", source),
-                    other => DistributedError::Mismatch(format!("{}: {other}", self.at)),
-                })
+            .map_err(|failed| match failed.error {
+                SchemaError::Fetch { source, .. } => Stop::Fetch(Classed {
+                    class: failed.class,
+                    error: self.fetch("table columns", source),
+                }),
+                other => Stop::Unresolved(format!("{}: {other}", self.at)),
             })?;
         if columns.is_empty() {
-            return Err(self.mismatch(format!(
+            return Err(self.unresolved(format!(
                 "the columns of {} not found (or not visible to this user) on {}",
                 self.display_table(),
                 self.endpoint.display_url()
             )));
         }
-        names
-            .iter()
-            .map(|name| {
-                let shown = cut_to(name, SHOWN_TYPE);
-                let Some(column) = columns.iter().find(|c| c.name == *name) else {
-                    return Err(self.mismatch(format!(
-                        "sharding column `{shown}` is not a column of {}",
+        let mut args = Vec::with_capacity(names.len());
+        let mut types = Vec::with_capacity(names.len());
+        for (i, name) in names.iter().enumerate() {
+            let shown = cut_to(name, SHOWN_TYPE);
+            let Some(column) = columns.iter().find(|c| c.name == *name) else {
+                return Err(self.declared(format!(
+                    "sharding column `{shown}` is not a column of {}",
+                    self.display_table()
+                )));
+            };
+            let raw = column.type_.as_str();
+            if let Some(was) = prior.and_then(|p| p.key_types.get(i))
+                && was != raw
+            {
+                return Err(self.changed(
+                    format!(
+                        "the type of sharding column `{shown}` of {}",
                         self.display_table()
+                    ),
+                    &cut_to(was, SHOWN_TYPE),
+                    &cut_to(raw, SHOWN_TYPE),
+                ));
+            }
+            let ty = match local.columns.iter().find(|(n, ..)| n == name) {
+                // Compared as text before any parse: the local type
+                // already passed the bounds check.
+                Some((_, ty, local_raw)) if local_raw == raw => ty.clone(),
+                Some((.., local_raw)) => {
+                    return Err(self.declared(format!(
+                        "sharding column `{shown}` is {} in {} but {} in the sink's \
+                         table; declare it alike in both",
+                        cut_to(raw, SHOWN_TYPE),
+                        self.display_table(),
+                        cut_to(local_raw, SHOWN_TYPE)
                     )));
-                };
-                let raw = column.type_.as_str();
-                let ty = match local.columns.iter().find(|(n, ..)| n == name) {
-                    // Compared as text before any parse: the local type
-                    // already passed the bounds check.
-                    Some((_, ty, local_raw)) if local_raw == raw => ty.clone(),
-                    Some((.., local_raw)) => {
-                        return Err(self.mismatch(format!(
-                            "sharding column `{shown}` is {} in {} but {} in the sink's \
-                             table; declare it alike in both",
-                            cut_to(raw, SHOWN_TYPE),
-                            self.display_table(),
-                            cut_to(local_raw, SHOWN_TYPE)
+                }
+                // Not among the row's columns; `router` refuses it.
+                None => {
+                    if let Some(why) = typeparse::out_of_bounds(raw) {
+                        return Err(self.declared(format!(
+                            "sharding column `{shown}` of {} {why}",
+                            self.display_table()
                         )));
                     }
-                    // Not among the row's columns; `router` refuses it.
-                    None => {
-                        if let Some(why) = typeparse::out_of_bounds(raw) {
-                            return Err(self.mismatch(format!(
-                                "sharding column `{shown}` of {} {why}",
-                                self.display_table()
-                            )));
-                        }
-                        typeparse::parse(raw)
-                    }
-                };
-                key_arg(form, name, raw, &ty, local.wire).map_err(|why| {
-                    self.mismatch(format!(
-                        "sharding column `{shown}` is {}; {why}",
-                        cut_to(raw, SHOWN_TYPE)
-                    ))
-                })
-            })
-            .collect()
+                    typeparse::parse(raw)
+                }
+            };
+            let arg = key_arg(form, name, raw, &ty, local.wire).map_err(|why| {
+                self.declared(format!(
+                    "sharding column `{shown}` is {}; {why}",
+                    cut_to(raw, SHOWN_TYPE)
+                ))
+            })?;
+            args.push(arg);
+            types.push(raw.to_string());
+        }
+        Ok((args, types))
+    }
+}
+
+/// The check a sink with a `distributed` block attaches. Each round reads the
+/// block again, over the sink's probe clients, and compares it with what
+/// `connect` read.
+#[derive(Debug)]
+pub(crate) struct Recheck {
+    distributed: Distributed,
+    /// The placement the router follows.
+    placement: Arc<Placement>,
+    /// [`Read::key_types`] as `connect` read them.
+    key_types: Vec<String>,
+    /// The sink table's schema as `connect` read it.
+    local: Arc<RowSchema>,
+    replicas: Arc<Vec<Vec<ClickHouseEndpoint>>>,
+    /// [`ShardOrder::drifted`] at the last read that completed.
+    drifted: Mutex<Vec<(usize, usize)>>,
+}
+
+impl Recheck {
+    /// The check for `distributed`, from what `connect` read: `placement`,
+    /// which the router holds, the key columns' whole types and the drifted
+    /// replicas. `replicas` are the store's probe clients.
+    pub(crate) fn new(
+        distributed: Distributed,
+        placement: Arc<Placement>,
+        key_types: Vec<String>,
+        drifted: Vec<(usize, usize)>,
+        local: Arc<RowSchema>,
+        replicas: Arc<Vec<Vec<ClickHouseEndpoint>>>,
+    ) -> Recheck {
+        Recheck {
+            distributed,
+            placement,
+            key_types,
+            local,
+            replicas,
+            drifted: Mutex::new(drifted),
+        }
+    }
+
+    /// The check as the core runs it.
+    pub(crate) fn check_fn(self: Arc<Self>) -> SinkCheckFn {
+        Box::new(move || {
+            let recheck = Arc::clone(&self);
+            Box::pin(async move { recheck.run().await })
+        })
+    }
+
+    /// Read the block again. A placement that differs from what `connect`
+    /// read is a Fatal error, and a read that cannot tell is a Retryable one.
+    async fn run(&self) -> Result<(), SinkError> {
+        let prior = Prior {
+            placement: &self.placement,
+            key_types: &self.key_types,
+        };
+        let read = match self
+            .distributed
+            .read(&self.local, &self.replicas, Some(prior))
+            .await
+        {
+            Ok(read) => read,
+            Err(Stop::Declared(text)) => return Err(SinkError::fatal(text)),
+            Err(Stop::Unresolved(text)) => return Err(SinkError::retryable(text)),
+            // A grant revoked since `connect` cannot tell either.
+            Err(Stop::Fetch(failed)) => {
+                return Err(
+                    SinkError::retryable(failed.error.to_string()).with_source(failed.error)
+                );
+            }
+        };
+        let mut drifted = self.drifted.lock().unwrap_or_else(PoisonError::into_inner);
+        let new: Vec<(usize, usize)> = read
+            .order
+            .drifted
+            .iter()
+            .filter(|d| !drifted.contains(d))
+            .copied()
+            .collect();
+        self.distributed
+            .warn_drifted(&read.placement.cluster, &self.replicas, &new);
+        *drifted = read.order.drifted;
+        Ok(())
     }
 }
 

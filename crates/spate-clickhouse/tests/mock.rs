@@ -27,7 +27,7 @@ use spate_clickhouse::testing::{
 use spate_clickhouse::{ClickHouseFormat, ClickHouseSink, ClickHouseSinkConfig};
 use spate_core::deser::Owned;
 use spate_core::error::{ConnectError, ConnectErrorKind, ErrorClass, SinkError, find_source};
-use spate_core::sink::{SealedBatch, ShardWriter};
+use spate_core::sink::{SealedBatch, ShardWriter, SinkBundle, SinkCheckFn};
 use spate_test::record;
 use support::sealed;
 
@@ -2472,4 +2472,355 @@ compression: none
     for text in [shown, format!("{err:?}")] {
         assert!(!text.contains("hunter2"), "{text}");
     }
+}
+
+// The check a `distributed` block attaches reads the block again. These call
+// it straight after `connect`, with the re-read's answers queued; the mock
+// panics on drop if a re-read stops before a queued answer.
+
+/// The check a sink attaches once connected over `weights` by `expr`, one
+/// replica per shard, all on `mock`. Queue the re-read's answers after this.
+async fn connected_check(mock: &Mock, expr: &str, weights: &[u32]) -> SinkCheckFn {
+    let builder = distributed_builder(mock, weights.len());
+    answer_placement(mock, expr, weights);
+    let sink = connect(builder).await.expect("a supported placement");
+    sink.into_parts()
+        .check
+        .expect("a distributed block attaches a check")
+}
+
+/// The reason the check gives, asserting its class.
+async fn check_refusal(check: &SinkCheckFn, class: ErrorClass) -> String {
+    let err = check().await.expect_err("the re-read stops");
+    assert_eq!(err.class(), class, "{err}");
+    spate_core::error::chain(&err)
+}
+
+/// `orders_dist` connected over `[1, 1]` by `xxHash64(id)`, re-read with
+/// what `answer` queues: the reason, which must be Fatal.
+async fn drift(answer: impl FnOnce(&Mock)) -> String {
+    let mock = Mock::new();
+    let check = connected_check(&mock, "xxHash64(id)", &[1, 1]).await;
+    answer(&mock);
+    check_refusal(&check, ErrorClass::Fatal).await
+}
+
+/// [`drift`] for a re-read that cannot tell: the reason, which must be
+/// Retryable.
+async fn cannot_tell(answer: impl FnOnce(&Mock)) -> String {
+    let mock = Mock::new();
+    let check = connected_check(&mock, "xxHash64(id)", &[1, 1]).await;
+    answer(&mock);
+    check_refusal(&check, ErrorClass::Retryable).await
+}
+
+const DRIFT: &str = "sink error (Fatal): sink.clickhouse.distributed: ";
+const CANNOT_TELL: &str = "sink error (Retryable): sink.clickhouse.distributed: ";
+
+/// A re-read of the same placement passes and logs nothing.
+#[test]
+fn an_unchanged_placement_passes_quietly() {
+    let (outcomes, lines) = rereads_logged(2, |mock, _| {
+        answer_placement(mock, "xxHash64(id)", &[1, 1]);
+    });
+    assert!(outcomes.iter().all(Result::is_ok), "{outcomes:?}");
+    assert!(lines.is_empty(), "{lines:#?}");
+}
+
+/// A weight change on the listed shards names both lists in full.
+#[tokio::test]
+async fn a_weight_change_fails_the_check_with_both_lists() {
+    let reason = drift(|mock| {
+        mock.add(handlers::provide(vec![dist_over_orders("xxHash64(id)")]));
+        mock.add(handlers::provide(cluster(&[1, 3])));
+    })
+    .await;
+    assert_eq!(
+        reason,
+        format!(
+            "{DRIFT}the shard weights of cluster `prod` changed since the sink connected, \
+             from 1, 1 to 1, 3"
+        )
+    );
+}
+
+/// Weights that all drop to zero are a change too, and never a divisor.
+#[tokio::test]
+async fn weights_dropped_to_zero_fail_the_check() {
+    let reason = drift(|mock| {
+        mock.add(handlers::provide(vec![dist_over_orders("xxHash64(id)")]));
+        mock.add(handlers::provide(cluster(&[0, 0])));
+    })
+    .await;
+    assert!(reason.ends_with("from 1, 1 to 0, 0"), "{reason}");
+}
+
+/// A cluster that gained a shard names both counts.
+#[tokio::test]
+async fn a_shard_count_change_fails_the_check() {
+    let reason = drift(|mock| {
+        mock.add(handlers::provide(vec![dist_over_orders("xxHash64(id)")]));
+        mock.add(handlers::provide(cluster(&[1, 1, 1])));
+    })
+    .await;
+    assert_eq!(
+        reason,
+        format!("{DRIFT}the store has 2 shard(s) but cluster `prod` has 3")
+    );
+}
+
+/// The re-read asks each replica again, so a replica moved to another shard
+/// fails the check.
+#[tokio::test]
+async fn a_replica_moved_to_another_shard_fails_the_check() {
+    let mock = Mock::new();
+    let check = connected_check(&mock, "xxHash64(id)", &[1, 1]).await;
+    answer_endpoint(&mock, cluster(&[1, 1]));
+    mock.add(handlers::provide(system_clusters(&[1, 1], Some(1))));
+    mock.add(handlers::provide(system_clusters(&[1, 1], Some(0))));
+    let reason = check_refusal(&check, ErrorClass::Fatal).await;
+    assert!(
+        reason.starts_with(&format!(
+            "{DRIFT}store shard 0 (replica {}) answers that it is shard_num 2",
+            mock.url()
+        )),
+        "{reason}"
+    );
+}
+
+/// A recreated table with another sharding expression stops the re-read at
+/// the engine.
+#[tokio::test]
+async fn an_expression_change_fails_the_check() {
+    let reason = drift(|mock| {
+        mock.add(handlers::provide(vec![dist_over_orders("xxHash64(name)")]));
+    })
+    .await;
+    assert_eq!(
+        reason,
+        format!(
+            "{DRIFT}the sharding expression of `orders_dist` changed since the sink \
+             connected, from `xxHash64(id)` to `xxHash64(name)`"
+        )
+    );
+}
+
+/// The expressions are cut as `connect` cuts the one it refuses.
+#[tokio::test]
+async fn a_long_expression_change_is_cut() {
+    let long = format!("xxHash64({})", "e".repeat(600));
+    let reason = drift(|mock| {
+        mock.add(handlers::provide(vec![dist_over_orders(&long)]));
+    })
+    .await;
+    let cut = spate_core::error::cut_to(&long, spate_core::error::REPLY_TEXT_MAX_CHARS);
+    assert!(cut.ends_with('…'), "the expression is long enough to cut");
+    assert!(
+        reason.ends_with(&format!("from `xxHash64(id)` to `{cut}`")),
+        "{reason}"
+    );
+}
+
+/// A key column retyped in the `Distributed` table alone is a change.
+#[tokio::test]
+async fn a_key_type_change_fails_the_check() {
+    let reason = drift(|mock| {
+        mock.add(handlers::provide(vec![dist_over_orders("xxHash64(id)")]));
+        mock.add(handlers::provide(cluster(&[1, 1])));
+        mock.add(handlers::provide(system_columns(&[
+            ("id", "UInt32", ""),
+            ("name", "String", ""),
+        ])));
+    })
+    .await;
+    assert_eq!(
+        reason,
+        format!(
+            "{DRIFT}the type of sharding column `id` of `orders_dist` changed since the \
+             sink connected, from UInt64 to UInt32"
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_key_column_gone_fails_the_check() {
+    let reason = drift(|mock| {
+        mock.add(handlers::provide(vec![dist_over_orders("xxHash64(id)")]));
+        mock.add(handlers::provide(cluster(&[1, 1])));
+        mock.add(handlers::provide(system_columns(&[("name", "String", "")])));
+    })
+    .await;
+    assert_eq!(
+        reason,
+        format!("{DRIFT}sharding column `id` is not a column of `orders_dist`")
+    );
+}
+
+#[tokio::test]
+async fn a_table_no_longer_distributed_fails_the_check() {
+    let reason = drift(|mock| {
+        mock.add(handlers::provide(vec![engine_row(
+            "MergeTree",
+            "MergeTree ORDER BY id",
+        )]));
+    })
+    .await;
+    assert_eq!(
+        reason,
+        format!("{DRIFT}table `orders_dist` exists but its engine is MergeTree, not Distributed")
+    );
+}
+
+#[tokio::test]
+async fn a_distributed_table_over_another_local_table_fails_the_check() {
+    let reason = drift(|mock| {
+        mock.add(handlers::provide(vec![engine_row(
+            "Distributed",
+            "Distributed('prod', '', 'orders_v2', xxHash64(id))",
+        )]));
+    })
+    .await;
+    assert_eq!(
+        reason,
+        format!(
+            "{DRIFT}the Distributed table `orders_dist` reads `orders_v2` on each shard, but \
+             the sink writes `orders`"
+        )
+    );
+}
+
+/// A table now on another cluster stops the re-read before it reads that
+/// cluster.
+#[tokio::test]
+async fn a_cluster_change_fails_the_check() {
+    let reason = drift(|mock| {
+        mock.add(handlers::provide(vec![engine_row(
+            "Distributed",
+            "Distributed('prod2', '', 'orders', xxHash64(id))",
+        )]));
+    })
+    .await;
+    assert_eq!(
+        reason,
+        format!(
+            "{DRIFT}the cluster of `orders_dist` changed since the sink connected, from \
+             `prod` to `prod2`"
+        )
+    );
+}
+
+/// A table the account no longer sees says nothing about the placement.
+#[tokio::test]
+async fn a_table_not_found_cannot_tell() {
+    let reason = cannot_tell(|mock| {
+        mock.add(handlers::provide(Vec::<EngineRow>::new()));
+    })
+    .await;
+    assert!(
+        reason.starts_with(&format!("{CANNOT_TELL}table `orders_dist` not found")),
+        "{reason}"
+    );
+}
+
+#[tokio::test]
+async fn a_blank_definition_cannot_tell() {
+    let reason = cannot_tell(|mock| {
+        mock.add(handlers::provide(vec![engine_row("Distributed", "")]));
+    })
+    .await;
+    assert!(reason.contains("its definition is not"), "{reason}");
+}
+
+#[tokio::test]
+async fn a_cluster_not_listed_cannot_tell() {
+    let reason = cannot_tell(|mock| {
+        mock.add(handlers::provide(vec![dist_over_orders("xxHash64(id)")]));
+        mock.add(handlers::provide(Vec::<ClusterReplicaRow>::new()));
+    })
+    .await;
+    assert!(
+        reason.starts_with(&format!(
+            "{CANNOT_TELL}cluster `prod` of `orders_dist` not found"
+        )),
+        "{reason}"
+    );
+}
+
+#[tokio::test]
+async fn a_shard_numbering_with_a_gap_cannot_tell() {
+    let reason = cannot_tell(|mock| {
+        mock.add(handlers::provide(vec![dist_over_orders("xxHash64(id)")]));
+        mock.add(handlers::provide(vec![
+            cluster_row(1, 1, "ch-0", false),
+            cluster_row(3, 1, "ch-1", false),
+            cluster_row(3, 1, "ch-2", false),
+        ]));
+    })
+    .await;
+    assert!(
+        reason.ends_with("is not consecutive at shard_num 3"),
+        "{reason}"
+    );
+}
+
+/// A failed request is not a change, whatever its class at `connect`: a
+/// server error, and an account the server no longer knows, which `connect`
+/// refuses.
+#[tokio::test]
+async fn a_failed_request_cannot_tell() {
+    let reason = cannot_tell(|mock| {
+        mock.add(handlers::failure(hyper::StatusCode::INTERNAL_SERVER_ERROR));
+    })
+    .await;
+    assert!(
+        reason.starts_with(&format!("{CANNOT_TELL}could not fetch table engine from")),
+        "{reason}"
+    );
+    let reason = cannot_tell(|mock| {
+        mock.add(handlers::exception(192));
+    })
+    .await;
+    assert!(reason.contains("Code: 192"), "{reason}");
+}
+
+/// A replica that lists the cluster differently from the endpoint passes,
+/// and warns once for as long as it does.
+#[test]
+fn a_replica_listing_the_cluster_differently_warns_once() {
+    let (outcomes, lines) = rereads_logged(2, |mock, _| {
+        answer_endpoint(mock, cluster(&[1, 1]));
+        mock.add(handlers::provide(system_clusters(&[1, 3], Some(0))));
+        mock.add(handlers::provide(system_clusters(&[1, 1], Some(1))));
+    });
+    assert!(outcomes.iter().all(Result::is_ok), "{outcomes:?}");
+    assert_eq!(lines.len(), 1, "{lines:#?}");
+    assert!(
+        lines[0].contains("store shard 0 replica lists cluster `prod` differently"),
+        "{lines:#?}"
+    );
+}
+
+/// Connects a sink over `[1, 1]` by `xxHash64(id)` on a runtime of its own,
+/// then runs its check `checks` times, `answer(mock, i)` queueing re-read
+/// `i`'s answers first. Returns each outcome and the INFO and WARN lines the
+/// checks logged.
+fn rereads_logged(
+    checks: usize,
+    answer: impl Fn(&Mock, usize),
+) -> (Vec<Result<(), SinkError>>, Vec<String>) {
+    let io = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _in = io.enter();
+    let mock = Mock::new();
+    let check = io.block_on(connected_check(&mock, "xxHash64(id)", &[1, 1]));
+    let mut outcomes = Vec::new();
+    let lines = spate_test::capture_logs(tracing::Level::INFO, || {
+        for i in 0..checks {
+            answer(&mock, i);
+            outcomes.push(io.block_on(check()));
+        }
+    });
+    (outcomes, lines)
 }

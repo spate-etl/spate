@@ -668,14 +668,24 @@ impl ClickHouseSinkBuilder {
                     }))
                 })?;
         }
-        let placement = match &self.distributed {
-            Some(block) => Some(Arc::new(
-                block
+        let (placement, recheck) = match self.distributed {
+            Some(block) => {
+                let read = block
                     .resolve(&schema, &self.endpoints)
                     .await
-                    .map_err(failed)?,
-            )),
-            None => None,
+                    .map_err(failed)?;
+                let placement = Arc::new(read.placement);
+                let recheck = distributed::Recheck::new(
+                    block,
+                    Arc::clone(&placement),
+                    read.key_types,
+                    read.order.drifted,
+                    Arc::clone(&schema),
+                    Arc::clone(&self.probe_endpoints),
+                );
+                (Some(placement), Some(Arc::new(recheck)))
+            }
+            None => (None, None),
         };
         tracing::info!(
             table = %self.cfg.table,
@@ -690,6 +700,7 @@ impl ClickHouseSinkBuilder {
             encoding,
             probe_endpoints: self.probe_endpoints,
             placement,
+            recheck,
             at: self.at,
         })
     }
@@ -727,6 +738,8 @@ pub struct ClickHouseSink {
     probe_endpoints: Arc<Vec<Vec<ClickHouseEndpoint>>>,
     /// The `distributed` block's placement, as `connect` read it.
     placement: Option<Arc<Placement>>,
+    /// The check that reads the `distributed` block again.
+    recheck: Option<Arc<distributed::Recheck>>,
     /// The sink section's place in the config, for the router's errors.
     at: SectionPath,
 }
@@ -848,6 +861,10 @@ impl SinkBundle for ClickHouseSink {
         )
         .with_replica_labels(replica_labels)
         .with_probe(probe);
+        let parts = match self.recheck {
+            Some(recheck) => parts.with_check(recheck.check_fn()),
+            None => parts,
+        };
         match self.frame_codec {
             Some(codec) => parts.with_frame_codec(codec),
             None => parts,

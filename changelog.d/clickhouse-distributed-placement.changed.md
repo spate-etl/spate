@@ -11,5 +11,3 @@ To migrate:
 - Replace `sink.router(extractor)` with `sink.router::<F>()`, which returns a `Result`. `ShardKey`, `KeyExtractor`, `ClickHouseDistributedRouter::new`, `ClickHouseDistributedRouter::hash_key`, `ClickHouseSinkBuilder::router`, `ClickHouseShardSection::weight` and `ClickHouseDistributedCheckSection` are removed. A sink that has no `Distributed` table routes with `KeyHashRouter`, which places a record by its source key, and the records a `flat_map` emits share their parent's key. To keep placing rows by a payload field, implement `RecordRouter`.
 - `DistributedCheckError` is renamed `DistributedError`.
 - Grant `SELECT ON system.clusters` and `SHOW COLUMNS` on the `Distributed` table. When the table's cluster argument holds a macro such as `'{cluster}'`, ClickHouse 26.11 also needs `SELECT ON system.macros`.
-
-A change to the cluster's shards or weights takes effect when the pipeline restarts.

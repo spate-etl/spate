@@ -32,7 +32,7 @@ struct Order {
 }
 
 struct Server {
-    _container: testcontainers_modules::testcontainers::ContainerAsync<ClickHouse>,
+    container: testcontainers_modules::testcontainers::ContainerAsync<ClickHouse>,
     url: String,
     admin: clickhouse::Client,
 }
@@ -74,7 +74,7 @@ impl Server {
             .await
             .unwrap_or_else(|e| panic!("{e}"));
         Server {
-            _container: container,
+            container,
             url,
             admin,
         }

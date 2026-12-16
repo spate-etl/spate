@@ -18,7 +18,9 @@
 
 use super::*;
 use spate_clickhouse::DateDays;
-use spate_core::sink::RecordRouter;
+use spate_core::error::ErrorClass;
+use spate_core::sink::{RecordRouter, SinkBundle, SinkCheckFn};
+use testcontainers_modules::testcontainers::core::{CmdWaitFor, ExecCommand};
 
 const PW: &str = "placement-secret";
 
@@ -54,6 +56,11 @@ impl Serialize for Text {
 }
 
 fn cluster_xml() -> String {
+    cluster_xml_with(&CLUSTERS)
+}
+
+/// The cluster config with `clusters` in place of [`CLUSTERS`].
+fn cluster_xml_with(clusters: &[(&str, [u32; 3])]) -> String {
     let shard = |weight: u32, db: &str| {
         format!(
             "<shard><weight>{weight}</weight><internal_replication>true</internal_replication>\
@@ -62,7 +69,7 @@ fn cluster_xml() -> String {
              </shard>"
         )
     };
-    let clusters: String = CLUSTERS
+    let clusters: String = clusters
         .iter()
         .map(|(name, w)| {
             format!(
@@ -112,7 +119,7 @@ async fn start() -> Server {
         exec(&admin, &format!("CREATE DATABASE {db}")).await;
     }
     Server {
-        _container: container,
+        container,
         url,
         admin,
     }
@@ -403,4 +410,186 @@ async fn a_macro_cluster_needs_select_on_system_macros() {
     as_writer()
         .await
         .expect("the grant the page names is enough");
+}
+
+/// The check a sink over `t`, placed by `t_dist`, attaches, once it passes.
+async fn passing_check(srv: &Server, t: &str) -> SinkCheckFn {
+    let check = sink(srv, t)
+        .await
+        .unwrap_or_else(|e| panic!("{t}: {e}"))
+        .into_parts()
+        .check
+        .expect("a distributed block attaches a check");
+    check().await.expect("the placement holds");
+    check
+}
+
+/// The reason `check` fails with, which must be Fatal.
+async fn drift(check: &SinkCheckFn) -> String {
+    let err = check().await.expect_err("the placement changed");
+    assert_eq!(err.class(), ErrorClass::Fatal, "{err}");
+    err.reason().to_string()
+}
+
+/// Rewrites the cluster config with `w125` at `weights`, reloads it, and
+/// waits until the server lists them.
+async fn reweight(srv: &Server, weights: [u32; 3]) {
+    let clusters = CLUSTERS.map(|(name, w)| (name, if name == "w125" { weights } else { w }));
+    let xml = cluster_xml_with(&clusters);
+    assert!(!xml.contains('\''), "the config is quoted whole");
+    let write = ExecCommand::new([
+        "sh".to_string(),
+        "-c".to_string(),
+        format!("printf '%s' '{xml}' > /etc/clickhouse-server/config.d/zz-cluster.xml"),
+    ])
+    .with_cmd_ready_condition(CmdWaitFor::exit());
+    let written = srv.container.exec(write).await.expect("exec");
+    assert_eq!(written.exit_code().await.expect("exit code"), Some(0));
+    exec(&srv.admin, "SYSTEM RELOAD CONFIG").await;
+    let listed = async {
+        loop {
+            let now = srv
+                .admin
+                .query("SELECT shard_weight FROM system.clusters WHERE cluster = 'w125' ORDER BY shard_num")
+                .fetch_all::<u32>()
+                .await
+                .expect("system.clusters");
+            if now == weights {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(spate_test::HANG, listed)
+        .await
+        .expect("the server lists the new weights");
+}
+
+/// A weight change reloaded while the sink runs moves ClickHouse's own
+/// inserts to the new weights, and the sink's check fails on it.
+#[tokio::test]
+#[ignore = "requires Docker"]
+async fn a_reloaded_weight_change_fails_the_check() {
+    let srv = start().await;
+    create(&srv, "t_rw", "w125", "xxHash64(s)").await;
+    let check = passing_check(&srv, "t_rw").await;
+    reweight(&srv, [5, 2, 1]).await;
+
+    exec(
+        &srv.admin,
+        "INSERT INTO default.t_rw_dist SETTINGS distributed_foreground_insert = 1 \
+         SELECT 0, 0, 0, toString(number), 0, 0 FROM numbers(1000)",
+    )
+    .await;
+    let rows = srv
+        .admin
+        .query("SELECT _shard_num, s FROM default.t_rw_dist")
+        .fetch_all::<(u32, String)>()
+        .await
+        .expect("read back");
+    assert_eq!(rows.len(), 1000);
+    let columns: Vec<(&str, &str)> = COLUMNS
+        .split(", ")
+        .map(|c| c.split_once(' ').expect("name and type"))
+        .collect();
+    let reweighted = spate_clickhouse::testing::distributed_router::<Owned<Row>>(
+        "xxHash64(s)",
+        &columns,
+        &[5, 2, 1],
+        spate_clickhouse::ClickHouseFormat::RowBinary,
+    )
+    .expect("a supported placement");
+    for (shard_num, s) in rows {
+        let row = Row {
+            i32: 0,
+            i64: 0,
+            u8: 0,
+            s: Text(s.into_bytes()),
+            u32: 0,
+            d: DateDays(0),
+        };
+        assert_eq!(
+            reweighted.route_record(&record(row), 3),
+            shard_num as usize - 1
+        );
+    }
+
+    assert_eq!(
+        drift(&check).await,
+        "sink.clickhouse.distributed: the shard weights of cluster `w125` changed since the \
+         sink connected, from 1, 2, 5 to 5, 2, 1"
+    );
+}
+
+/// A table dropped and recreated with another sharding expression fails the
+/// check. Each lane prints the new definition alike.
+#[tokio::test]
+#[ignore = "requires Docker"]
+async fn a_recreated_table_with_another_expression_fails_the_check() {
+    let srv = start().await;
+    create(&srv, "t_re", "w111", "xxHash64(s)").await;
+    let check = passing_check(&srv, "t_re").await;
+    exec(&srv.admin, "DROP TABLE default.t_re_dist").await;
+    exec(
+        &srv.admin,
+        &format!(
+            "CREATE TABLE default.t_re_dist ({COLUMNS}) \
+             ENGINE = Distributed('w111', '', 't_re', cityHash64(s, u32))"
+        ),
+    )
+    .await;
+    let full = srv
+        .admin
+        .query("SELECT engine_full FROM system.tables WHERE database = 'default' AND name = 't_re_dist'")
+        .fetch_one::<String>()
+        .await
+        .expect("engine_full");
+    assert_eq!(full, "Distributed('w111', '', 't_re', cityHash64(s, u32))");
+    assert_eq!(
+        drift(&check).await,
+        "sink.clickhouse.distributed: the sharding expression of `t_re_dist` changed since \
+         the sink connected, from `xxHash64(s)` to `cityHash64(s, u32)`"
+    );
+}
+
+/// `SHOW COLUMNS` revoked on the key column after `connect` holds readiness
+/// and fails nothing. Before 26.11 it hides the column from
+/// `system.columns`. 26.11 blanks the whole definition.
+#[tokio::test]
+#[ignore = "requires Docker"]
+async fn a_revoked_key_column_grant_cannot_tell() {
+    let srv = start().await;
+    create(&srv, "t_cg", "w111", "xxHash64(s)").await;
+    for stmt in [
+        "CREATE USER cg IDENTIFIED BY 'cg-secret'",
+        "GRANT INSERT ON default.t_cg TO cg",
+        "GRANT SHOW COLUMNS ON default.t_cg_dist TO cg",
+        "GRANT SELECT ON system.clusters TO cg",
+    ] {
+        exec(&srv.admin, stmt).await;
+    }
+    let cfg: ClickHouseSinkConfig =
+        serde_yaml::from_str("table: t_cg\ndistributed: { table: t_cg_dist }\n").unwrap();
+    let url = &srv.url;
+    let store: ClickHouseStoreConfig = serde_yaml::from_str(&format!(
+        "shards:\n  - replicas: [\"{url}\"]\n  - replicas: [\"{url}\"]\n  - replicas: [\"{url}\"]\n\
+         username: cg\npassword: cg-secret\n"
+    ))
+    .unwrap();
+    let check = ClickHouseSinkBuilder::new(cfg, store)
+        .unwrap()
+        .connect::<Owned<Row>>()
+        .await
+        .unwrap_or_else(|e| panic!("connect: {e}"))
+        .into_parts()
+        .check
+        .expect("a distributed block attaches a check");
+    check().await.expect("the placement holds");
+    exec(
+        &srv.admin,
+        "REVOKE SHOW COLUMNS(s) ON default.t_cg_dist FROM cg",
+    )
+    .await;
+    let err = check().await.expect_err("the account no longer sees `s`");
+    assert_eq!(err.class(), ErrorClass::Retryable, "{err}");
 }

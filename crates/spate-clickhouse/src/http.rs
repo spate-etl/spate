@@ -207,7 +207,8 @@ impl<T: hyper::rt::Write + Unpin> hyper::rt::Write for UntilWritten<T> {
 }
 
 /// The `startup_timeout` bound on each request a sink sends a replica at
-/// startup.
+/// startup, and on each request of the `distributed` block's re-read while
+/// the sink runs.
 ///
 /// A [`ThreadBound`] times it, so it fires on a runtime built without its
 /// timer.

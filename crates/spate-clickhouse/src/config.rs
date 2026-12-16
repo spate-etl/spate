@@ -1927,7 +1927,10 @@ settings: { insert_quorum: "auto" }
             engine: "Distributed".into(),
             engine_full: "Distributed('prod', '', 't', xxHash64(id))".into(),
         }]));
-        mock.add(handlers::provide(crate::testing::system_clusters(&[9], None)));
+        mock.add(handlers::provide(crate::testing::system_clusters(
+            &[9],
+            None,
+        )));
         mock.add(handlers::provide(crate::testing::system_clusters(
             &[9],
             Some(0),

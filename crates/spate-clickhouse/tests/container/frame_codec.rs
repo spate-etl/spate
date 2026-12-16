@@ -3,8 +3,8 @@
 // blocks of very different sizes, incompressible rows, empty and one-row
 // batches, a block the server rejects, and a retry after a lost response.
 
-use super::*;
 use super::proxy::Proxy;
+use super::*;
 use bytes::Bytes;
 use spate_clickhouse::ClickHouseCompression;
 use spate_core::error::ErrorClass;

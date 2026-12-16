@@ -2647,10 +2647,7 @@ async fn fewer_shards_with_two_replicas_each_fail_the_check() {
 #[tokio::test]
 async fn fewer_shards_while_a_replica_lists_none_cannot_tell() {
     let reason = cannot_tell(|mock| {
-        one_shard_left(
-            mock,
-            vec![lists(cluster(&[1])), lists(Vec::new())],
-        );
+        one_shard_left(mock, vec![lists(cluster(&[1])), lists(Vec::new())]);
     })
     .await;
     assert!(
@@ -2668,10 +2665,7 @@ async fn fewer_shards_while_a_replica_lists_none_cannot_tell() {
 #[tokio::test]
 async fn fewer_shards_while_a_replica_lists_more_cannot_tell() {
     let reason = cannot_tell(|mock| {
-        one_shard_left(
-            mock,
-            vec![lists(cluster(&[1])), lists(cluster(&[1, 1]))],
-        );
+        one_shard_left(mock, vec![lists(cluster(&[1])), lists(cluster(&[1, 1]))]);
     })
     .await;
     assert!(reason.starts_with(CANNOT_TELL), "{reason}");

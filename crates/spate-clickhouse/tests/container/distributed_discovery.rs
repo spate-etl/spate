@@ -84,8 +84,12 @@ impl Node {
 }
 
 /// Polls `until` on `admin` until it holds, under [`spate_test::HANG`].
-async fn wait_until<T>(admin: &clickhouse::Client, what: &str, query: &str, until: impl Fn(&T) -> bool)
-where
+async fn wait_until<T>(
+    admin: &clickhouse::Client,
+    what: &str,
+    query: &str,
+    until: impl Fn(&T) -> bool,
+) where
     T: clickhouse::RowOwned + clickhouse::RowRead,
 {
     let wait = async {

@@ -1,0 +1,3 @@
+**The ClickHouse sink fails the run when its `Distributed` table's placement changes** (`spate-clickhouse`)
+
+A sink with a `distributed` block reads the block again while it runs, every 30 seconds, and every 5 seconds while the readiness probe fails or a re-read cannot tell. A change to the cluster's shard count, the shard a replica is, the shard weights, the sharding expression, a key column's type, or the table's engine, local table or cluster stops the sink and fails the run, with an error that names the old and the new value. A restart reads the new placement. A re-read that cannot tell, such as a failed request, a revoked grant or a cluster the endpoint no longer lists, holds `/readyz` not ready while the sink goes on writing.

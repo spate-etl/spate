@@ -607,9 +607,9 @@ impl Pipeline {
     ///    until the pipeline threads start, and `/readyz` 503 until the
     ///    source has its assignment, the sinks connect, each sink check
     ///    passes, and every [`readiness_input`](Self::readiness_input) is
-    ///    marked ready. The
-    ///    address is logged at `INFO` under `admin server listening` and
-    ///    returned by [`admin_addr`](Self::admin_addr). A pipeline built and
+    ///    marked ready. The address is logged at `INFO` under
+    ///    `admin server listening` and returned by
+    ///    [`admin_addr`](Self::admin_addr). A pipeline built and
     ///    never run, such as a one-off listing job, holds the address until
     ///    it drops; set `admin.listen` to `none` there.
     ///

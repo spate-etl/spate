@@ -114,8 +114,8 @@ fn one_unstamped_job_renders_the_whole_report() {
 
 Callgrind instructions (`Ir`) per bench: pull request vs baseline.
 Advisory: numbers never block a merge; a bench that stops running does.
-A **bold** delta crossed a provisional threshold and syncs the
-`affects-performance` label; nothing else happens.
+A **bold** delta crossed a provisional threshold, which syncs the
+`affects-performance` label and starts the thread check.
 
 | Shard | Arch | Bench | PR | baseline | Δ |
 | --- | --- | --- | ---: | ---: | ---: |
@@ -147,8 +147,8 @@ fn a_dhat_profile_renders_a_heap_table_and_its_own_fold_block() {
 
 Callgrind instructions (`Ir`) per bench: pull request vs base.
 Advisory: numbers never block a merge; a bench that stops running does.
-A **bold** delta crossed a provisional threshold and syncs the
-`affects-performance` label; nothing else happens.
+A **bold** delta crossed a provisional threshold, which syncs the
+`affects-performance` label and starts the thread check.
 
 | Shard | Arch | Bench | PR | base | Δ |
 | --- | --- | --- | ---: | ---: | ---: |
@@ -193,8 +193,8 @@ fn no_summaries_render_an_empty_table() {
 
 Callgrind instructions (`Ir`) per bench: pull request vs baseline.
 Advisory: numbers never block a merge; a bench that stops running does.
-A **bold** delta crossed a provisional threshold and syncs the
-`affects-performance` label; nothing else happens.
+A **bold** delta crossed a provisional threshold, which syncs the
+`affects-performance` label and starts the thread check.
 
 | Shard | Arch | Bench | PR | baseline | Δ |
 | --- | --- | --- | ---: | ---: | ---: |

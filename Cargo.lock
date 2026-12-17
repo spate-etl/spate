@@ -4623,6 +4623,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "spate-threads-bench"
+version = "0.6.0"
+dependencies = [
+ "rdkafka",
+ "serde",
+ "spate-avro",
+ "spate-bench",
+ "spate-clickhouse",
+ "spate-core",
+ "spate-kafka",
+ "spate-test",
+ "spate-test-support",
+ "tokio",
+]
+
+[[package]]
 name = "spate-xtask"
 version = "0.6.0"
 dependencies = [

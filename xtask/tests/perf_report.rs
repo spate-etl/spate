@@ -25,8 +25,8 @@ const HOT_REPORT: &str = "\
 
 Callgrind instructions (`Ir`) per bench: pull request vs baseline.
 Advisory: numbers never block a merge; a bench that stops running does.
-A **bold** delta crossed a provisional threshold and syncs the
-`affects-performance` label; nothing else happens.
+A **bold** delta crossed a provisional threshold, which syncs the
+`affects-performance` label and starts the thread check.
 
 | Shard | Arch | Bench | PR | baseline | Δ |
 | --- | --- | --- | ---: | ---: | ---: |

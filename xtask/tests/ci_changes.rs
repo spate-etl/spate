@@ -736,6 +736,11 @@ fn step_at(
 const SCHEDULED: [&str; 2] = ["nightly.yml", "weekly.yml"];
 
 /// The text of one file in `.github/workflows`.
+/// The repository workflow a job calls, when it calls one.
+fn called_workflow(job: &serde_yaml::Value) -> Option<&str> {
+    job["uses"].as_str()?.strip_prefix("./.github/workflows/")
+}
+
 fn read_workflow(name: &str) -> String {
     let path = workflows().join(name);
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
@@ -792,6 +797,12 @@ fn the_docsrs_job_builds_on_the_latest_nightly() {
 #[track_caller]
 fn lets_no_failure_through(label: &str, job: &serde_yaml::Value, exempt: Option<&str>) {
     assert!(job.get("continue-on-error").is_none(), "{label}");
+    if let Some(file) = called_workflow(job) {
+        for (name, called) in jobs(&yaml(&read_workflow(file))) {
+            lets_no_failure_through(&format!("{label}: {file} {name}"), &called, None);
+        }
+        return;
+    }
     for step in job["steps"].as_sequence().unwrap() {
         if exempt.is_some_and(|id| step["id"].as_str() == Some(id)) {
             continue;
@@ -911,8 +922,52 @@ fn each_scheduled_job_runs_in_one_file() {
             "features-powerset",
             "powerset-plan",
             "report",
+            "threads",
         ]
     );
+}
+
+/// The thread check runs in two places. On a pull request the counted tier
+/// flags, it runs advisory, so a verdict passes and a broken check fails
+/// `CI gate`. Weekly it gates, and the weekly report files its failure. The
+/// workflow itself files nothing and holds no write permission.
+#[test]
+fn the_thread_check_runs_on_the_flag_and_weekly() {
+    let perf = yaml(&read_workflow("perf.yml"));
+    let flagged = &perf["jobs"]["perf-threads"];
+    assert_eq!(called_workflow(flagged), Some("threads.yml"));
+    assert_eq!(needs(flagged), ["perf-report"]);
+    assert_eq!(flagged["with"]["advisory"].as_bool(), Some(true));
+    let cond = flagged["if"]
+        .as_str()
+        .expect("perf-threads has a condition");
+    for part in [
+        "!cancelled()",
+        "github.event_name == 'pull_request'",
+        "needs.perf-report.outputs.has_regressions == 'true'",
+    ] {
+        assert!(
+            cond.contains(part),
+            "perf-threads runs without {part}: {cond}"
+        );
+    }
+    assert_eq!(
+        perf["jobs"]["perf-report"]["outputs"]["has_regressions"].as_str(),
+        Some("${{ steps.flag.outputs.has_regressions }}")
+    );
+
+    let weekly = yaml(&read_workflow("weekly.yml"));
+    let gating = &weekly["jobs"]["threads"];
+    assert_eq!(called_workflow(gating), Some("threads.yml"));
+    assert_eq!(gating["with"]["advisory"].as_bool(), Some(false));
+    assert!(needs(&weekly["jobs"]["report"]).contains(&"threads".to_owned()));
+
+    let threads = read_workflow("threads.yml");
+    let parsed = yaml(&threads);
+    assert_eq!(parsed["permissions"]["contents"].as_str(), Some("read"));
+    assert_eq!(parsed["permissions"].as_mapping().map(|m| m.len()), Some(1));
+    assert!(!threads.contains("file-issue") && !threads.contains("gh issue"));
+    assert!(!threads.contains("secrets."), "threads.yml reads a secret");
 }
 
 /// In each scheduled workflow a failed job files one issue: its own, the one
@@ -924,12 +979,17 @@ fn every_scheduled_job_reports_its_failure_once() {
     for file in SCHEDULED {
         let parsed = yaml(&read_workflow(file));
         let all = jobs(&parsed);
+        // A job that calls a workflow has no steps of its own; the called
+        // workflow files nothing, which `the_thread_check_runs_on_the_flag_and_weekly`
+        // pins for the one such job.
         let files_own = |job: &serde_yaml::Value| {
-            job["steps"].as_sequence().unwrap().iter().any(|s| {
-                s["uses"].as_str() == Some("./.github/actions/file-issue")
-                    || s["run"]
-                        .as_str()
-                        .is_some_and(|r| r.contains("gh issue create"))
+            job["steps"].as_sequence().is_some_and(|steps| {
+                steps.iter().any(|s| {
+                    s["uses"].as_str() == Some("./.github/actions/file-issue")
+                        || s["run"]
+                            .as_str()
+                            .is_some_and(|r| r.contains("gh issue create"))
+                })
             })
         };
         let mut reported: Vec<String> = Vec::new();

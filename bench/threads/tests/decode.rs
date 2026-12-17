@@ -9,20 +9,31 @@ use spate_test::raw_payload;
 use spate_test_support::sensor::SCHEMA;
 use spate_threads_bench::{BatchFam, SensorBatch, expected_rows, flatten, message};
 
-/// What the flatten wrote for one message: each row's position, upper-cased
-/// name, scaled value and region.
+/// One row as the test reads it.
+struct Read {
+    seq: u16,
+    name: String,
+    scaled: i64,
+    region: String,
+    batch_ts_ms: i64,
+    send_ts_us: i64,
+}
+
+/// What the flatten wrote for one message.
 #[derive(Default)]
-struct Rows(Vec<(u16, String, i64, String)>);
+struct Rows(Vec<Read>);
 
 impl<'buf> EmitRecord<'buf, SensorBatch<'buf>> for Rows {
     fn emit(&mut self, rec: Record<SensorBatch<'buf>>) -> Flow {
         flatten(rec.payload, |row| {
-            self.0.push((
-                row.event_seq,
-                row.name_upper,
-                row.value_scaled,
-                row.region.to_owned(),
-            ));
+            self.0.push(Read {
+                seq: row.event_seq,
+                name: row.name_upper,
+                scaled: row.value_scaled,
+                region: row.region.to_owned(),
+                batch_ts_ms: row.batch_ts.0,
+                send_ts_us: row.send_ts.0,
+            });
         });
         Flow::Continue
     }
@@ -50,13 +61,13 @@ fn each_message_decodes_and_flattens_to_its_rows() {
             expected_rows(batch_id + 1) - expected_rows(batch_id),
             "batch {batch_id}"
         );
-        let (seq, name, scaled, region) = &rows.0[0];
-        let seq = u64::from(*seq);
-        assert_eq!(*name, format!("METRIC_{}", (batch_id * 31 + seq) % 32));
+        let row = &rows.0[0];
+        let seq = u64::from(row.seq);
+        assert_eq!(row.name, format!("METRIC_{}", (batch_id * 31 + seq) % 32));
         let value = (batch_id.wrapping_mul(1_000_003) + seq * 97) % 2_147_483_647;
         let value = i64::try_from(value).expect("below 2^31");
         assert_eq!(
-            *scaled,
+            row.scaled,
             value * 1000 / i64::try_from(seq + 1).expect("small")
         );
         let want = if batch_id % 10 == 0 {
@@ -64,6 +75,9 @@ fn each_message_decodes_and_flattens_to_its_rows() {
         } else {
             format!("region-{}", batch_id % 7)
         };
-        assert_eq!(*region, want, "batch {batch_id}");
+        assert_eq!(row.region, want, "batch {batch_id}");
+        let id = i64::try_from(batch_id).expect("small");
+        assert_eq!(row.batch_ts_ms, 1_772_000_000_000 + id);
+        assert_eq!(row.send_ts_us, 1_772_000_000_000_000 + id);
     }
 }

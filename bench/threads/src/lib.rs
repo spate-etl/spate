@@ -371,7 +371,8 @@ mod tests {
         assert_eq!(quality_of(1, 1), Some(0.2));
         assert_eq!(tags_of(1, 2), ["tag-3", "tag-4", "tag-5"]);
         assert!(tags_of(2, 2).is_empty());
-        assert_eq!(partition_of(65), 1);
+        assert_eq!(partition_of(70), 6);
+        assert_eq!(partition_of(31), 31);
     }
 
     /// An event is dropped for the drop unit or a quality under the floor,

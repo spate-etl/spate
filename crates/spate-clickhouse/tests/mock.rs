@@ -1091,6 +1091,21 @@ async fn a_shard_count_mismatch_is_refused() {
     );
 }
 
+/// `connect` refuses a cluster that lists fewer shards than the store, and
+/// asks no replica first: the mock fails a request with no queued answer.
+#[tokio::test]
+async fn fewer_shards_are_refused_at_connect() {
+    let mock = Mock::new();
+    let builder = distributed_builder(&mock, 2);
+    mock.add(handlers::provide(vec![dist_over_orders("xxHash64(id)")]));
+    mock.add(handlers::provide(cluster(&[1])));
+    let err = connect(builder).await.unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        format!("{REFUSED}the store has 2 shard(s) but cluster `prod` has 1")
+    );
+}
+
 #[tokio::test]
 async fn a_zero_weight_is_accepted_and_all_zero_is_refused() {
     let mock = Mock::new();
@@ -2568,6 +2583,122 @@ async fn a_shard_count_change_fails_the_check() {
     assert_eq!(
         reason,
         format!("{DRIFT}the store has 2 shard(s) but cluster `prod` has 3")
+    );
+}
+
+/// Queues a re-read of `orders_dist` that finds cluster `prod` listing one
+/// shard of weight 1, then `views`, each replica's answer in store order.
+fn one_shard_left(mock: &Mock, views: Vec<Answer>) {
+    mock.add(handlers::provide(vec![dist_over_orders("xxHash64(id)")]));
+    mock.add(handlers::provide(cluster(&[1])));
+    for view in views {
+        view(mock);
+    }
+}
+
+/// One replica's answer to the cluster query, queued on the mock.
+type Answer = Box<dyn FnOnce(&Mock)>;
+
+fn lists(rows: Vec<ClusterReplicaRow>) -> Answer {
+    Box::new(move |mock: &Mock| {
+        mock.add(handlers::provide(rows));
+    })
+}
+
+/// A cluster that lists fewer shards than the store fails the check when
+/// every replica of the store lists that same count.
+#[tokio::test]
+async fn fewer_shards_that_every_replica_lists_fail_the_check() {
+    let reason = drift(|mock| {
+        one_shard_left(mock, vec![lists(cluster(&[1])), lists(cluster(&[1]))]);
+    })
+    .await;
+    assert_eq!(
+        reason,
+        format!("{DRIFT}the store has 2 shard(s) but cluster `prod` has 1")
+    );
+}
+
+/// Replicas agree by the shards they list, so a shard that keeps two
+/// replicas still counts once.
+#[tokio::test]
+async fn fewer_shards_with_two_replicas_each_fail_the_check() {
+    let two_replicas = || {
+        vec![
+            cluster_row(1, 1, "ch-0", false),
+            cluster_row(1, 1, "ch-1", false),
+        ]
+    };
+    let reason = drift(|mock| {
+        mock.add(handlers::provide(vec![dist_over_orders("xxHash64(id)")]));
+        mock.add(handlers::provide(two_replicas()));
+        mock.add(handlers::provide(two_replicas()));
+        mock.add(handlers::provide(two_replicas()));
+    })
+    .await;
+    assert_eq!(
+        reason,
+        format!("{DRIFT}the store has 2 shard(s) but cluster `prod` has 1")
+    );
+}
+
+/// A restarted discovery node answers before it registers again, with no
+/// rows for the cluster, so fewer shards cannot tell.
+#[tokio::test]
+async fn fewer_shards_while_a_replica_lists_none_cannot_tell() {
+    let reason = cannot_tell(|mock| {
+        one_shard_left(mock, vec![lists(cluster(&[1])), lists(Vec::new())]);
+    })
+    .await;
+    assert!(
+        reason.starts_with(&format!(
+            "{CANNOT_TELL}cluster `prod` lists 1 of the store's 2 shard(s), but store shard 1 \
+             (replica "
+        )),
+        "{reason}"
+    );
+    assert!(reason.ends_with(") lists 0"), "{reason}");
+}
+
+/// A replica that still lists the store's count while the endpoint lists
+/// fewer cannot tell either.
+#[tokio::test]
+async fn fewer_shards_while_a_replica_lists_more_cannot_tell() {
+    let reason = cannot_tell(|mock| {
+        one_shard_left(mock, vec![lists(cluster(&[1])), lists(cluster(&[1, 1]))]);
+    })
+    .await;
+    assert!(reason.starts_with(CANNOT_TELL), "{reason}");
+    assert!(reason.ends_with(") lists 2"), "{reason}");
+}
+
+/// A replica that does not answer while the endpoint lists fewer shards
+/// cannot tell, and the reason keeps the client's error.
+#[tokio::test]
+async fn fewer_shards_while_a_replica_does_not_answer_cannot_tell() {
+    let reason = cannot_tell(|mock| {
+        one_shard_left(
+            mock,
+            vec![
+                lists(cluster(&[1])),
+                Box::new(|mock: &Mock| {
+                    mock.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
+                }),
+            ],
+        );
+    })
+    .await;
+    assert!(
+        reason.starts_with(&format!(
+            "{CANNOT_TELL}could not fetch cluster topology from"
+        )),
+        "{reason}"
+    );
+    assert!(
+        reason.ends_with(
+            "; cluster `prod` lists 1 of the store's 2 shard(s): bad response: Service Unavailable"
+        ),
+        "{reason}"
     );
 }
 

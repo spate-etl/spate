@@ -36,7 +36,8 @@
 //! every message. A reading with fewer rows than the corpus holds is judged
 //! by the driver.
 //!
-//! Linux with glibc on a 64-bit target only. Elsewhere it exits 2.
+//! Linux with glibc on a 64-bit target only. Elsewhere it exits
+//! `spate_bench::threads::EXIT_PROBE`.
 
 #[cfg(all(target_os = "linux", target_env = "gnu", target_pointer_width = "64"))]
 #[global_allocator]

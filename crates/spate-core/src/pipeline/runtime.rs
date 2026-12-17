@@ -24,7 +24,7 @@ use crate::metrics::{
     MetricsHandle, MetricsSettings, PipelineMetrics, PipelineState, SourceMetrics,
 };
 use crate::ops::RunnableChain;
-use crate::sink::{SinkCheckFn, SinkFailures, SinkProbeFn, SinkRefusal};
+use crate::sink::{CHECK_TIMEOUT, SinkCheckFn, SinkFailures, SinkProbeFn, SinkRefusal};
 use crate::source::{DrainBarrier, Source, SourceMetricsCtx};
 use crate::task;
 use crate::telemetry::cpu;
@@ -1222,11 +1222,6 @@ pub(crate) fn metrics_settings(config: &PipelineConfig) -> MetricsSettings {
     }
 }
 
-/// How long one sink check round may take before it counts as unable to
-/// tell. A check that never answers would otherwise stop the probe and every
-/// other check, which run in the same loop.
-const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
-
 /// One sink's check as the probe task runs it.
 pub(crate) struct SinkCheckRun {
     sink: String,
@@ -1314,7 +1309,9 @@ impl SinkCheckRun {
 /// Probe and check the sinks at once and then periodically, keeping the
 /// sinks-connected half of `/readyz` and each check's condition current.
 /// Runs until aborted. Each check runs whatever the probe and the other
-/// checks answered.
+/// checks answered. The probe and each check end at [`CHECK_TIMEOUT`]: one
+/// that never answers would otherwise stop every later round. The builder
+/// bounds each sink's probe, and this loop each check.
 ///
 /// A panic in `probe` marks the sinks not connected, so readiness does not
 /// keep the last probe's answer once nothing updates it.

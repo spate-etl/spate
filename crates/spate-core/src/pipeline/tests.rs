@@ -7751,6 +7751,49 @@ fn a_check_that_never_answers_holds_its_sink_and_not_the_probe() {
     );
 }
 
+/// A sink's probe that never answers is cut off after 30 s and fails the
+/// probe, naming the sink, so the checks after it still run every round.
+#[test]
+fn a_probe_that_never_answers_fails_and_the_checks_still_run() {
+    let health = ready_health();
+    let failures = SinkFailures::new();
+    let silent: super::SinkProbeFn = Box::new(|| Box::pin(std::future::pending()));
+    let probe = super::builder::combine_probes(vec![("b".into(), silent)]);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let runs = vec![super::runtime::SinkCheckRun::new(
+        scripted_check("a", Vec::new(), &calls),
+        &health,
+        &failures,
+    )];
+    let logs = LogCapture::new();
+    let count = || {
+        logs.lines()
+            .iter()
+            .filter(|line| line.contains("sink `b` probe did not answer within 30s"))
+            .count()
+    };
+    logs.during(tracing::Level::WARN, || {
+        paused(async {
+            let task = crate::task::spawn(
+                "sink-probe",
+                super::runtime::probe_sinks(probe, runs, Arc::clone(&health)),
+            );
+            // Probes end at 30 s and 65 s, each followed by the check.
+            tokio::time::sleep(Duration::from_secs(29)).await;
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+            assert_eq!(health.unready(), ["awaiting sink `a` check"]);
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            assert_eq!(health.unready(), ["awaiting sink connection"]);
+            assert_eq!(count(), 1);
+            tokio::time::sleep(Duration::from_secs(35)).await;
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+            assert_eq!(count(), 2);
+            task.abort();
+        })
+    });
+}
+
 /// Each check runs every round, whatever the probe answered and whether
 /// another sink's check panicked.
 #[test]

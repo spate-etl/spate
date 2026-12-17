@@ -53,9 +53,15 @@ pub(crate) type SinkDrainFn = Box<
         + Send,
 >;
 
+/// How long one sink's readiness probe, or one round of its check, may take.
+/// The runtime counts a probe with no answer by then as failed, and a check
+/// as unable to tell. A check that reads its remote in several steps can
+/// divide this between them.
+pub const CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Boxed, repeatable sink connectivity probe (readiness). The runtime
 /// probes at startup and then periodically, driving the sinks-connected
-/// half of `/readyz`.
+/// half of `/readyz`. A probe with no answer within [`CHECK_TIMEOUT`] fails.
 pub type SinkProbeFn = Box<
     dyn Fn() -> std::pin::Pin<Box<dyn Future<Output = Result<(), SinkError>> + Send>> + Send + Sync,
 >;
@@ -69,14 +75,16 @@ pub type SinkProbeFn = Box<
 /// batch it holds or receives is abandoned without another attempt, so its
 /// data replays after a restart, and the run fails with the error's text. A
 /// write already in progress runs to its end. Any other class, a panic, or no
-/// answer within 30 seconds means the check could not tell: `/readyz` reports
-/// not ready until a later round passes.
+/// answer within [`CHECK_TIMEOUT`] means the check could not tell: `/readyz`
+/// reports not ready until a later round passes.
 pub type SinkCheckFn = SinkProbeFn;
 
 /// Build a [`SinkProbeFn`] that probes every replica of every shard in
 /// `shard_endpoints` (indexed `[shard][replica]`) via
-/// [`ShardWriter::probe`]. This is the readiness loop
-/// [`SinkParts::with_probe`](crate::sink::SinkParts::with_probe) expects.
+/// [`ShardWriter::probe`], one at a time, and stops at the first failure.
+/// The whole loop shares the sink's [`CHECK_TIMEOUT`]. This is the readiness
+/// loop [`SinkParts::with_probe`](crate::sink::SinkParts::with_probe)
+/// expects.
 /// Back `writer` with an independent probe client set, never the insert
 /// clients (see [`SinkParts::probe`](crate::sink::SinkParts)).
 pub fn endpoint_probe<W>(
@@ -560,7 +568,9 @@ pub trait ShardWriter: Send + Sync + 'static {
     /// # Errors
     ///
     /// The runtime logs the error, reports the sinks as not connected on
-    /// `/readyz`, and probes again sooner than after a success.
+    /// `/readyz`, and probes again sooner than after a success. A sink's
+    /// probes that have not all answered within [`CHECK_TIMEOUT`] fail the
+    /// same way.
     fn probe(
         &self,
         endpoint: &Self::Endpoint,

@@ -48,6 +48,17 @@ jobs:
           set +e -u
           cargo xtask bench threads --package spate-threads-bench >"$REPORT"
           rc=$?
+          echo "exit $rc" >>"$REPORT"
+          {
+            head -n 1 "$RUNNER_TEMP/ldd.txt"
+            echo "$(nproc) CPUs, $(uname -m), $(git rev-parse HEAD)"
+          } >>"$REPORT"
+          cat "$REPORT"
           cat "$REPORT" >>"$GITHUB_STEP_SUMMARY"
-          echo "exit $rc" >>"$GITHUB_STEP_SUMMARY"
           exit "$rc"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: threads-${{ matrix.leg }}-${{ matrix.run }}
+          path: ${{ runner.temp }}/threads.md
+          retention-days: 7

@@ -11,7 +11,9 @@ description: "A sink check reads the ClickHouse sink's Distributed placement aga
   part: a batch a sink check abandons on a seeded feed)
 - **Superseded by:**
   [ADR-0133](0133-a-clickhouse-cluster-listing-fewer-shards-holds-readiness-for-a-bound.md),
-  for a cluster that lists fewer shards than the store
+  for a cluster that lists fewer shards than the store;
+  [ADR-0134](0134-a-moved-clickhouse-replica-fails-the-run-while-another-fails.md),
+  for a failed request beside a replica that answers it is another shard
 
 ## Context and problem statement
 

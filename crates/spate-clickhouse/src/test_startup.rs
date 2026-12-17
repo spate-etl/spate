@@ -45,9 +45,30 @@ pub(crate) fn silent_after(
     mock: &clickhouse::test::Mock,
     answered: usize,
 ) -> (String, mpsc::Receiver<()>) {
+    let silent = relay(io, mock, answered);
+    (silent.url, silent.held)
+}
+
+/// A replica on `127.0.0.1` in front of a mock, from [`relay`].
+pub(crate) struct Relay {
+    pub(crate) url: String,
+    /// Yields once each relayed connection has ended, after the mock's
+    /// answer was passed on.
+    pub(crate) answered: mpsc::Receiver<()>,
+    /// Yields once per held connection.
+    pub(crate) held: mpsc::Receiver<()>,
+    /// Yields once each held connection is closed by the client.
+    pub(crate) closed: mpsc::Receiver<()>,
+}
+
+/// [`silent_after`], which also reports each answer passed on and each
+/// held connection the client closes.
+pub(crate) fn relay(io: &Runtime, mock: &clickhouse::test::Mock, answered: usize) -> Relay {
     let (mocked, port) = mock.url().rsplit_once(':').expect("a mock URL has a port");
     let upstream = format!("127.0.0.1:{port}");
+    let (answering, answers) = mpsc::channel();
     let (holding, held) = mpsc::channel();
+    let (closing, closed) = mpsc::channel();
     let listener = io
         .block_on(TcpListener::bind("127.0.0.1:0"))
         .expect("bind a local port");
@@ -58,7 +79,6 @@ pub(crate) fn silent_after(
         listener.local_addr().expect("local address").port()
     );
     io.spawn(async move {
-        let mut silent = Vec::new();
         for seen in 0.. {
             let Ok((mut stream, _)) = listener.accept().await else {
                 return;
@@ -66,13 +86,24 @@ pub(crate) fn silent_after(
             if seen < answered {
                 let mut to = TcpStream::connect(&upstream).await.expect("reach the mock");
                 let _ = tokio::io::copy_bidirectional(&mut stream, &mut to).await;
+                let _ = answering.send(());
             } else {
-                silent.push(stream);
                 let _ = holding.send(());
+                let closing = closing.clone();
+                // Read what the client sends, and report once it closes.
+                tokio::spawn(async move {
+                    let _ = tokio::io::copy(&mut stream, &mut tokio::io::sink()).await;
+                    let _ = closing.send(());
+                });
             }
         }
     });
-    (url, held)
+    Relay {
+        url,
+        answered: answers,
+        held,
+        closed,
+    }
 }
 
 /// `call`'s output, with `clock` moved by `limit` once `held` has yielded. A

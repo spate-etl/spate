@@ -435,6 +435,76 @@ mod tests {
         }
     }
 
+    /// A re-read's request ends at its share of the round or at
+    /// `startup_timeout`, whichever is sooner, and its error names the one
+    /// that ended it. The share counts from the round's start, and applies
+    /// with `startup_timeout` off. At a tie the error names
+    /// `startup_timeout`.
+    #[test]
+    fn a_reread_request_ends_at_the_sooner_bound() {
+        type Answer = Result<u8, clickhouse::error::Error>;
+        let io = crate::test_startup::runtime();
+        let share = Duration::from_secs(10);
+        let cases = [
+            // startup_timeout, time spent before the request, the move that
+            // ends it, and the text it ends with.
+            (
+                Some(Duration::from_secs(30)),
+                Duration::ZERO,
+                share,
+                "no answer within 10s of the re-read's start, this request's share of the 30s round",
+            ),
+            (
+                Some(Duration::from_secs(30)),
+                Duration::from_secs(4),
+                Duration::from_secs(6),
+                "no answer within 10s of the re-read's start, this request's share of the 30s round",
+            ),
+            (
+                None,
+                Duration::ZERO,
+                share,
+                "no answer within 10s of the re-read's start, this request's share of the 30s round",
+            ),
+            (
+                Some(Duration::from_secs(5)),
+                Duration::ZERO,
+                Duration::from_secs(5),
+                "no answer within 5s, the `startup_timeout` bound",
+            ),
+            (
+                Some(share),
+                Duration::ZERO,
+                share,
+                "no answer within 10s, the `startup_timeout` bound",
+            ),
+        ];
+        for (limit, spent, ends, text) in cases {
+            let (clock, given) = crate::test_startup::frozen();
+            let start = given.now();
+            clock.advance(spent);
+            let bound = StartupBound {
+                limit,
+                clock: given,
+                share: None,
+            }
+            .by(start, share);
+            let (sent, held) = mpsc::channel();
+            let reason =
+                crate::test_startup::past_the_bound(&io, &clock, ends, &held, async move {
+                    bound
+                        .request(async move {
+                            let _ = sent.send(());
+                            std::future::pending::<Answer>().await
+                        })
+                        .await
+                })
+                .unwrap_err();
+            assert_eq!(reason.class, ErrorClass::Retryable, "{limit:?} {spent:?}");
+            assert_eq!(reason.error.to_string(), text, "{limit:?} {spent:?}");
+        }
+    }
+
     fn with_root_ca(path: &Path) -> TlsSection {
         let mut tls = TlsSection::default();
         tls.root_ca = Some(path.to_path_buf());

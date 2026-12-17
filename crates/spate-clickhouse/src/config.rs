@@ -2114,6 +2114,258 @@ settings: { insert_quorum: "auto" }
         assert_eq!(class, ErrorClass::Retryable, "{reason}");
     }
 
+    /// Requests a store replica answers at `connect`: its schema read, its
+    /// settings check and its listing of the cluster.
+    const CONNECT_REQUESTS: usize = 3;
+
+    /// The check of a sink with one shard per URL of `urls`, each answering
+    /// `connect` on its mock of `mocks`, with weights from 9. Its
+    /// `distributed` block's endpoint is `front_url`, answering on `front`,
+    /// and its time is on `clock`.
+    async fn check_beside(
+        front: &Mock,
+        front_url: &str,
+        mocks: &[&Mock],
+        urls: &[&str],
+        clock: &SyncClock,
+    ) -> spate_core::sink::SinkCheckFn {
+        use spate_core::sink::SinkBundle;
+        for mock in mocks {
+            mock.add(handlers::provide(id_column()));
+        }
+        for mock in mocks {
+            mock.add(handlers::provide::<u8>([1u8]));
+        }
+        let weights: Vec<u32> = (9..).take(urls.len()).collect();
+        answer_listing(front, &weights);
+        front.add(handlers::provide(id_column()));
+        for (shard, mock) in mocks.iter().enumerate() {
+            mock.add(handlers::provide(crate::testing::system_clusters(
+                &weights,
+                Some(shard),
+            )));
+        }
+        let shards: Vec<String> = urls
+            .iter()
+            .map(|url| format!("{{replicas: [\"{url}\"]}}"))
+            .collect();
+        let section = placed(
+            &format!("shards: [{}]", shards.join(", ")),
+            &format!("table: t\ndistributed: {{ table: t_dist, endpoint: \"{front_url}\" }}"),
+        );
+        ClickHouseSinkBuilder::from_component_config(&section)
+            .unwrap()
+            .with_clock(clock.clone())
+            .connect::<Owned<IdOnly>>()
+            .await
+            .expect("the mock answers every query")
+            .into_parts()
+            .check
+            .expect("a distributed block attaches a check")
+    }
+
+    /// Waits for `count` signals on `signal`.
+    fn wait_for(signal: &std::sync::mpsc::Receiver<()>, count: usize, what: &str) {
+        for _ in 0..count {
+            signal.recv_timeout(spate_test::HANG).expect(what);
+        }
+    }
+
+    /// Runs one round of `check` on `io`, and moves `clock` by `by` once each
+    /// of `ready` has yielded, so every answer is in before the move.
+    fn round_past(
+        io: &tokio::runtime::Runtime,
+        clock: &spate_core::clock::TestClock,
+        by: Duration,
+        ready: &[&std::sync::mpsc::Receiver<()>],
+        check: &spate_core::sink::SinkCheckFn,
+    ) -> Result<(), (ErrorClass, String)> {
+        let (tx, done) = std::sync::mpsc::channel();
+        let round = check();
+        io.spawn(async move {
+            let _ = tx.send(round.await);
+        });
+        for signal in ready {
+            wait_for(signal, 1, "the round's request arrives");
+        }
+        clock.advance(by);
+        done.recv_timeout(spate_test::HANG)
+            .expect("the round ends at its share")
+            .map_err(|e| (e.class(), spate_core::error::chain(&e)))
+    }
+
+    /// The end of the replicas' share of a re-read's round.
+    const REPLICAS_BY: Duration = Duration::from_secs(20);
+
+    /// A re-read asks every replica at once, so one that does not answer
+    /// keeps no other from being asked within the round: a replica after it
+    /// that names another shard fails the run, and the silent one's request
+    /// ends at the replicas' share. Its connection is closed once the round
+    /// ends.
+    #[test]
+    fn a_silent_replica_holds_no_other_from_the_round() {
+        let io = test_startup::runtime();
+        let (clock, given) = test_startup::frozen();
+        let _in = io.enter();
+        let (front, first, second) = (Mock::new(), Mock::new(), Mock::new());
+        let silent = test_startup::relay(&io, &first, CONNECT_REQUESTS);
+        let answering = test_startup::relay(&io, &second, usize::MAX);
+        let check = io.block_on(check_beside(
+            &front,
+            front.url(),
+            &[&first, &second],
+            &[&silent.url, &answering.url],
+            &given,
+        ));
+        wait_for(&answering.answered, CONNECT_REQUESTS, "connect is answered");
+        answer_listing(&front, &[9, 10]);
+        front.add(handlers::provide(id_column()));
+        second.add(handlers::provide(crate::testing::system_clusters(
+            &[9, 10],
+            Some(0),
+        )));
+        let ready = [&silent.held, &answering.answered];
+        let (class, reason) = round_past(&io, &clock, REPLICAS_BY, &ready, &check).unwrap_err();
+        assert_eq!(class, ErrorClass::Fatal, "{reason}");
+        assert!(
+            reason.contains(&format!(
+                "store shard 1 (replica {}) answers that it is shard_num 1",
+                answering.url
+            )),
+            "{reason}"
+        );
+        wait_for(
+            &silent.closed,
+            1,
+            "the silent request's connection is closed",
+        );
+        // With the second replica in its place, the silent one's request is
+        // the reason, ended at the replicas' share.
+        answer_listing(&front, &[9, 10]);
+        front.add(handlers::provide(id_column()));
+        second.add(handlers::provide(crate::testing::system_clusters(
+            &[9, 10],
+            Some(1),
+        )));
+        let (class, reason) = round_past(&io, &clock, REPLICAS_BY, &ready, &check).unwrap_err();
+        assert_eq!(class, ErrorClass::Retryable, "{reason}");
+        assert!(
+            reason.contains(&format!("from {}", silent.url))
+                && reason.contains(
+                    "no answer within 20s of the re-read's start, this request's share of the \
+                     30s round"
+                ),
+            "{reason}"
+        );
+    }
+
+    /// While the endpoint does not answer, the replicas are asked at once
+    /// too, so one that does not answer keeps no other from being read.
+    #[test]
+    fn a_silent_replica_holds_no_other_without_the_endpoint() {
+        let io = test_startup::runtime();
+        let (clock, given) = test_startup::frozen();
+        let _in = io.enter();
+        let (front, first, second) = (Mock::new(), Mock::new(), Mock::new());
+        let silent = test_startup::relay(&io, &first, CONNECT_REQUESTS);
+        let answering = test_startup::relay(&io, &second, usize::MAX);
+        let check = io.block_on(check_beside(
+            &front,
+            front.url(),
+            &[&first, &second],
+            &[&silent.url, &answering.url],
+            &given,
+        ));
+        wait_for(&answering.answered, CONNECT_REQUESTS, "connect is answered");
+        front.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
+        second.add(handlers::provide(crate::testing::system_clusters(
+            &[9, 10],
+            Some(0),
+        )));
+        let ready = [&silent.held, &answering.answered];
+        let (class, reason) = round_past(&io, &clock, REPLICAS_BY, &ready, &check).unwrap_err();
+        assert_eq!(class, ErrorClass::Retryable, "{reason}");
+        assert!(
+            reason.contains(&format!(
+                "{} did not answer, and store shard 1 (replica {}) answers that it is shard_num 1",
+                front.url(),
+                answering.url
+            )),
+            "{reason}"
+        );
+    }
+
+    /// An endpoint that does not answer is given the first third of the
+    /// round, and the replicas are then asked for their own listings.
+    #[test]
+    fn a_silent_endpoint_ends_at_its_share() {
+        let io = test_startup::runtime();
+        let (clock, given) = test_startup::frozen();
+        let _in = io.enter();
+        let (front, first, second) = (Mock::new(), Mock::new(), Mock::new());
+        // The endpoint answers its engine, cluster and columns at `connect`.
+        let endpoint = test_startup::relay(&io, &front, 3);
+        let check = io.block_on(check_beside(
+            &front,
+            &endpoint.url,
+            &[&first, &second],
+            &[first.url(), second.url()],
+            &given,
+        ));
+        for (shard, mock) in [&first, &second].into_iter().enumerate() {
+            mock.add(handlers::provide(crate::testing::system_clusters(
+                &[9, 10],
+                Some(shard),
+            )));
+        }
+        let (class, reason) = round_past(
+            &io,
+            &clock,
+            Duration::from_secs(10),
+            &[&endpoint.held],
+            &check,
+        )
+        .unwrap_err();
+        assert_eq!(class, ErrorClass::Retryable, "{reason}");
+        assert!(
+            reason.contains(&format!(
+                "could not fetch table engine from {}",
+                endpoint.url
+            )) && reason.contains(
+                "no answer within 10s of the re-read's start, this request's share of the \
+                     30s round"
+            ),
+            "{reason}"
+        );
+    }
+
+    /// While the cluster lists fewer shards, a replica that does not answer
+    /// is given the replicas' share of the round.
+    #[test]
+    fn a_silent_replica_ends_at_its_share_while_shards_are_missing() {
+        let io = test_startup::runtime();
+        let (clock, given) = test_startup::frozen();
+        let _in = io.enter();
+        let (front, first, second) = (Mock::new(), Mock::new(), Mock::new());
+        let silent = test_startup::relay(&io, &first, CONNECT_REQUESTS);
+        let check = io.block_on(check_beside(
+            &front,
+            front.url(),
+            &[&first, &second],
+            &[&silent.url, second.url()],
+            &given,
+        ));
+        answer_listing(&front, &[9]);
+        let (class, reason) =
+            round_past(&io, &clock, REPLICAS_BY, &[&silent.held], &check).unwrap_err();
+        assert_eq!(class, ErrorClass::Retryable, "{reason}");
+        assert!(
+            reason.contains("no answer within 20s of the re-read's start")
+                && reason.contains("cluster `prod` lists 1 of the store's 2 shard(s)"),
+            "{reason}"
+        );
+    }
+
     /// The router places by the table's expression and the cluster's
     /// weights as `connect` read them.
     #[tokio::test]

@@ -24,6 +24,10 @@ struct Row {
     s: String,
 }
 
+/// Each node's Keeper session timeout, Keeper's own minimum. A node killed
+/// without a graceful stop stays registered until its session expires.
+const SESSION_MS: u32 = 10_000;
+
 /// The config of the node at `host`, shard `shard` of `disc`, with the
 /// Keeper on `keeper`, which runs it when `host` is `keeper`.
 fn node_xml(keeper: &str, host: &str, shard: u32) -> String {
@@ -41,7 +45,8 @@ fn node_xml(keeper: &str, host: &str, shard: u32) -> String {
     };
     format!(
         "<clickhouse>{keeper_server}\
-         <zookeeper><node><host>{keeper}</host><port>9181</port></node></zookeeper>\
+         <zookeeper><node><host>{keeper}</host><port>9181</port></node>\
+         <session_timeout_ms>{SESSION_MS}</session_timeout_ms></zookeeper>\
          <allow_experimental_cluster_discovery>1</allow_experimental_cluster_discovery>\
          <remote_servers><disc><discovery><path>/clickhouse/discovery/disc</path>\
          <shard>{shard}</shard><my_hostname>{host}</my_hostname><user>default</user>\
@@ -157,10 +162,17 @@ async fn restart_behind(node: &Node, host: &str, relay: &Proxy) -> clickhouse::C
 /// Runs `check` until it passes, under [`spate_test::HANG`], asserting that
 /// no round fails the run.
 async fn until_it_passes(check: &SinkCheckFn, what: &str) {
+    passes_once(check, what, async || true).await;
+}
+
+/// Runs `check` until a round passes once `done` holds, under
+/// [`spate_test::HANG`], asserting that no round fails the run.
+async fn passes_once(check: &SinkCheckFn, what: &str, done: impl AsyncFn() -> bool) {
     let back = async {
         loop {
             match check().await {
-                Ok(()) => return,
+                Ok(()) if done().await => return,
+                Ok(()) => {}
                 Err(e) => assert_eq!(e.class(), ErrorClass::Retryable, "{e}"),
             }
         }
@@ -177,11 +189,18 @@ async fn holds(check: &SinkCheckFn, what: &str) {
 }
 
 /// The check a sink over `replicas`, one per shard in order, attaches,
-/// writing `t` and placed by `t_dist`, which it reads from the first. With a
-/// `clock`, its bounds read that clock.
-async fn check(replicas: &[&str], clock: Option<&SyncClock>) -> SinkCheckFn {
-    let cfg: ClickHouseSinkConfig =
-        serde_yaml::from_str("table: t\ndistributed: { table: t_dist }\n").expect("config yaml");
+/// writing `t` and placed by `t_dist`, which it reads from `endpoint`, or
+/// else from the first. With a `clock`, its bounds read that clock.
+async fn check(
+    replicas: &[&str],
+    endpoint: Option<&str>,
+    clock: Option<&SyncClock>,
+) -> SinkCheckFn {
+    let endpoint = endpoint.map_or_else(String::new, |url| format!(", endpoint: \"{url}\""));
+    let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
+        "table: t\ndistributed: {{ table: t_dist{endpoint} }}\n"
+    ))
+    .expect("config yaml");
     let shards: String = replicas
         .iter()
         .map(|url| format!("  - replicas: [\"{url}\"]\n"))
@@ -221,7 +240,7 @@ async fn a_restarted_discovery_node_holds_readiness() {
         create_tables(node).await;
     }
     let relay = Proxy::start(&node1.url, false).await;
-    let check = check(&[&node0.url, relay.url()], None).await;
+    let check = check(&[&node0.url, relay.url()], None, None).await;
     check().await.expect("the placement holds");
 
     node1.container.stop().await.expect("stop node 1");
@@ -260,7 +279,12 @@ async fn a_rolling_restart_holds_each_discovery_node_to_its_own_bound() {
     let relay2 = Proxy::start(&node2.url, false).await;
     let clock = TestClock::frozen();
     let given = SyncClock::new(Arc::clone(&clock) as _);
-    let check = check(&[&node0.url, relay1.url(), relay2.url()], Some(&given)).await;
+    let check = check(
+        &[&node0.url, relay1.url(), relay2.url()],
+        None,
+        Some(&given),
+    )
+    .await;
     check().await.expect("the placement holds");
 
     node2.container.stop().await.expect("stop node 2");
@@ -282,4 +306,273 @@ async fn a_rolling_restart_holds_each_discovery_node_to_its_own_bound() {
 
     restart_behind(&node1, &h1, &relay1).await;
     until_it_passes(&check, "the check passes once node 1 has registered again").await;
+}
+
+// ---- other restart shapes -----------------------------------------------------
+
+/// Two discovery nodes with `t` and `t_dist` on each, node 1 behind a relay.
+struct Pair {
+    node0: Node,
+    node1: Node,
+    h1: String,
+    relay: Proxy,
+}
+
+impl Pair {
+    async fn start(tag: &str) -> Pair {
+        let net = docker_name(&format!("spate-{tag}-net"));
+        let h0 = docker_name(&format!("spate-{tag}0"));
+        let h1 = docker_name(&format!("spate-{tag}1"));
+        let node0 = keeper_node(&net, &h0).await;
+        let node1 = Node::start(&net, &h1, node_xml(&h0, &h1, 2)).await;
+        wait_until::<u64>(&node0.admin, "node 0 lists two shards", LISTED, |&n| n == 2).await;
+        for node in [&node0, &node1] {
+            create_tables(node).await;
+        }
+        let relay = Proxy::start(&node1.url, false).await;
+        Pair {
+            node0,
+            node1,
+            h1,
+            relay,
+        }
+    }
+}
+
+/// The server UUID that names `admin`'s discovery registration.
+async fn server_uuid(admin: &clickhouse::Client) -> String {
+    admin
+        .query("SELECT toString(serverUUID())")
+        .fetch_one::<String>()
+        .await
+        .expect("the server UUID")
+}
+
+/// The Keeper session that owns the registration named `uuid`, as the node
+/// behind `admin` reads it.
+async fn owner(admin: &clickhouse::Client, uuid: &str) -> Option<i64> {
+    admin
+        .query(
+            "SELECT ephemeralOwner FROM system.zookeeper \
+             WHERE path = '/clickhouse/discovery/disc/shards' AND name = ?",
+        )
+        .bind(uuid)
+        .fetch_optional::<i64>()
+        .await
+        .ok()
+        .flatten()
+}
+
+/// A node killed with no graceful stop stays registered until its Keeper
+/// session expires. After it starts again its shard drops out once more
+/// when the old session expires, and comes back when the node registers on
+/// its new session. No round fails the run.
+#[tokio::test]
+#[ignore = "requires Docker"]
+async fn a_killed_discovery_node_holds_readiness() {
+    let pair = Pair::start("kill").await;
+    let check = check(&[&pair.node0.url, pair.relay.url()], None, None).await;
+    check().await.expect("the placement holds");
+    let uuid = server_uuid(&pair.node1.admin).await;
+    let before = owner(&pair.node0.admin, &uuid)
+        .await
+        .expect("node 1 is registered");
+
+    // Frozen first, the node cannot run its shutdown, which closes its
+    // Keeper session.
+    pair.node1.container.pause().await.expect("freeze node 1");
+    pair.node1
+        .container
+        .stop_with_timeout(Some(0))
+        .await
+        .expect("kill node 1");
+    holds(&check, "node 1 is down").await;
+    assert_eq!(
+        owner(&pair.node0.admin, &uuid).await,
+        Some(before),
+        "a killed node stays registered on its old session"
+    );
+
+    restart_behind(&pair.node1, &pair.h1, &pair.relay).await;
+    let registered_again = async || {
+        owner(&pair.node0.admin, &uuid)
+            .await
+            .is_some_and(|now| now != before)
+    };
+    passes_once(
+        &check,
+        "node 1 has registered on a new session",
+        registered_again,
+    )
+    .await;
+}
+
+/// The endpoint node loses its Keeper session while it keeps answering. Its
+/// own registration expires with the old session and it registers again on
+/// the new one. No round fails the run.
+#[tokio::test]
+#[ignore = "requires Docker"]
+async fn an_endpoint_losing_its_keeper_session_holds_readiness() {
+    let pair = Pair::start("sess").await;
+    let check = check(&[&pair.node0.url, pair.relay.url()], None, None).await;
+    check().await.expect("the placement holds");
+    let uuid = server_uuid(&pair.node0.admin).await;
+    let before = owner(&pair.node0.admin, &uuid)
+        .await
+        .expect("node 0 is registered");
+
+    // The next Keeper request node 0 sends throws in its send thread, which
+    // drops the connection without closing the session.
+    pair.node0
+        .admin
+        .query("SYSTEM ENABLE FAILPOINT zk_send_thread_request_window_throw")
+        .execute()
+        .await
+        .expect("enable the failpoint");
+    let _ = pair
+        .node0
+        .admin
+        .query("SELECT count() FROM system.zookeeper WHERE path = '/'")
+        .fetch_one::<u64>()
+        .await;
+    let registered_again = async || {
+        owner(&pair.node0.admin, &uuid)
+            .await
+            .is_some_and(|now| now != before)
+    };
+    passes_once(
+        &check,
+        "node 0 has registered on a new session",
+        registered_again,
+    )
+    .await;
+}
+
+/// The endpoint node restarts. While it is down the check holds readiness,
+/// and it passes once the node is back.
+#[tokio::test]
+#[ignore = "requires Docker"]
+async fn a_restarted_endpoint_node_holds_readiness() {
+    let pair = Pair::start("endp").await;
+    let check = check(
+        &[&pair.node0.url, pair.relay.url()],
+        Some(pair.relay.url()),
+        None,
+    )
+    .await;
+    check().await.expect("the placement holds");
+
+    pair.node1.container.stop().await.expect("stop node 1");
+    holds(&check, "the endpoint is down").await;
+    restart_behind(&pair.node1, &pair.h1, &pair.relay).await;
+    until_it_passes(&check, "the check passes once the endpoint is back").await;
+}
+
+/// Node A runs the Keeper, and node B is behind a relay, each with its own
+/// `<shard>`. Node C, with a third, joins only at [`Swap::swap`].
+struct Swap {
+    net: String,
+    keeper: String,
+    a: Node,
+    b: Node,
+    relay_b: Proxy,
+    c_shard: u32,
+}
+
+impl Swap {
+    async fn start(tag: &str, a: u32, b: u32, c_shard: u32) -> Swap {
+        let net = docker_name(&format!("spate-{tag}-net"));
+        let keeper = docker_name(&format!("spate-{tag}a"));
+        let hb = docker_name(&format!("spate-{tag}b"));
+        let node_a = Node::start(&net, &keeper, node_xml(&keeper, &keeper, a)).await;
+        wait_until::<u8>(
+            &node_a.admin,
+            "node A's Keeper answers",
+            "SELECT 1 FROM system.zookeeper WHERE path = '/'",
+            |_| true,
+        )
+        .await;
+        let node_b = Node::start(&net, &hb, node_xml(&keeper, &hb, b)).await;
+        for node in [&node_a, &node_b] {
+            wait_until::<u64>(&node.admin, "A and B list two shards", LISTED, |&n| n == 2).await;
+            create_tables(node).await;
+        }
+        let relay_b = Proxy::start(&node_b.url, false).await;
+        Swap {
+            net,
+            keeper,
+            a: node_a,
+            b: node_b,
+            relay_b,
+            c_shard,
+        }
+    }
+
+    /// B stops and C joins. Returns C once A lists two shards again.
+    async fn swap(&self) -> Node {
+        self.b.container.stop().await.expect("stop node B");
+        wait_until::<u64>(&self.a.admin, "A lists one shard", LISTED, |&n| n == 1).await;
+        let hc = docker_name("spate-swapc");
+        let c = Node::start(&self.net, &hc, node_xml(&self.keeper, &hc, self.c_shard)).await;
+        wait_until::<u64>(&self.a.admin, "A lists two shards again", LISTED, |&n| {
+            n == 2
+        })
+        .await;
+        c
+    }
+}
+
+/// Runs `check` until a round fails the run, under [`spate_test::HANG`],
+/// asserting that every round before it holds readiness. Returns the
+/// error's chain.
+async fn until_it_fails(check: &SinkCheckFn, what: &str) -> String {
+    let fails = async {
+        loop {
+            if let Err(e) = check().await {
+                if e.class() == ErrorClass::Fatal {
+                    return spate_core::error::chain(&e);
+                }
+                assert_eq!(e.class(), ErrorClass::Retryable, "{e}");
+            }
+        }
+    };
+    tokio::time::timeout(spate_test::HANG, fails)
+        .await
+        .unwrap_or_else(|_| panic!("{what}"))
+}
+
+/// A shard leaves and another joins with a lower `<shard>`, so the cluster
+/// lists two shards again and node A is shard_num 2. A's answer fails the
+/// run while B, its old shard's node, does not answer.
+#[tokio::test]
+#[ignore = "requires Docker"]
+async fn a_shard_swapped_under_the_store_fails_the_run() {
+    let swap = Swap::start("swap", 2, 3, 1).await;
+    let check = check(&[&swap.a.url, swap.relay_b.url()], None, None).await;
+    check().await.expect("the placement holds");
+    let _c = swap.swap().await;
+    let reason = until_it_fails(&check, "A's new shard_num fails the run").await;
+    assert!(
+        reason.contains("store shard 0 (replica ")
+            && reason.contains("answers that it is shard_num 2 of cluster `disc`"),
+        "{reason}"
+    );
+}
+
+/// The same swap when B is the block's endpoint, as the first replica of
+/// store shard 0: C joins with a higher `<shard>`, and A is shard_num 1.
+/// While B does not answer, A's own listing fails the run.
+#[tokio::test]
+#[ignore = "requires Docker"]
+async fn a_swap_behind_a_departed_endpoint_fails_the_run() {
+    let swap = Swap::start("lend", 2, 1, 3).await;
+    let check = check(&[swap.relay_b.url(), &swap.a.url], None, None).await;
+    check().await.expect("the placement holds");
+    let _c = swap.swap().await;
+    let reason = until_it_fails(&check, "A's new shard_num fails the run").await;
+    assert!(
+        reason.contains("did not answer, and store shard 1 (replica ")
+            && reason.contains("answers that it is shard_num 1 of cluster `disc`"),
+        "{reason}"
+    );
 }

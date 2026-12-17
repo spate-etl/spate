@@ -227,7 +227,8 @@ whole re-read by 30 seconds.
 These changes fail the run:
 
 - A cluster with more shards than the store, or a replica that names another
-  shard than its place in `shards`.
+  shard than its place in `shards`. A replica that names another shard fails
+  the run even while another replica does not answer.
 - A cluster with fewer shards than the store, when every replica of the store
   lists that same count. When a replica does not agree, the re-read cannot
   tell. The run fails once the cluster has listed fewer shards for more than
@@ -251,7 +252,8 @@ A re-read that cannot tell leaves the sink writing by the placement `connect`
 read, and `/readyz` reports not ready until a later re-read passes. These
 cannot tell:
 
-- A request that fails or gets no answer.
+- A request that fails or gets no answer, while no replica that answers names
+  another shard than its place.
 - A table, definition, column list or key column the account can no longer
   see. ClickHouse refuses to drop a column the sharding key names, so a key
   column missing from the re-read is hidden from the account.
@@ -268,6 +270,15 @@ A replica that lists the cluster differently from the endpoint passes the
 re-read, as it passes `connect`. Its warning is logged again only when the set
 of such replicas changes.
 
+When a request to the endpoint fails, the re-read asks each replica of the
+store for its own listing of the cluster `connect` read. It skips a replica at
+the endpoint's URL and one that listed the cluster differently at the last
+re-read that completed. A replica whose listing has the same weights and that
+names another shard than its place fails the run, and the error says the
+endpoint did not answer. Anything else cannot tell, with the endpoint's error.
+The table, its macros and its columns are read from the endpoint alone, since
+the table may live on a front node.
+
 Under cluster discovery, each node registers itself in ClickHouse Keeper while
 it runs. A shard whose only node stops or restarts is missing from
 `system.clusters` until that node registers again. A restarting node can
@@ -275,6 +286,22 @@ answer HTTP before it registers, and then lists no rows for the cluster. So a
 restart holds readiness and fails nothing, unless the shard is still missing
 after 5 minutes. A node that joins with a new shard raises the shard count, and
 the run fails as above.
+
+A node killed without a graceful stop stays listed until its Keeper session
+expires. When it starts again before then, its shard drops out once more as
+the old session expires, and returns when the node registers on its new
+session. The re-reads in between cannot tell.
+
+A shard whose only node leaves while a node joins with another `<shard>` can
+leave the cluster listing as many shards as the store, numbered in a new
+order. A replica that now names another shard than its place fails the run,
+even while the node that left does not answer, and even when that node was
+the endpoint. When no replica moves, as when the new node's `<shard>` sorts
+after every remaining node's, the re-read cannot tell, and writes to the shard
+that left wait as for any shard with no replica answering. When the address of
+the node that left drops requests instead of refusing them, each request to it
+spends `startup_timeout`, the re-read reaches its 30 seconds before it reads a
+moved replica, and it cannot tell until the store is updated.
 
 In a rolling restart, each node's restart has its own 5 minutes when a re-read
 finds every shard listed between two restarts. A re-read runs every 5 seconds

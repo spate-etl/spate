@@ -37,6 +37,14 @@
 //! re-read is [`Stop::Short`], which holds readiness. Once the endpoint has
 //! listed fewer shards for longer than [`SHORT_FOR`], the re-read fails the
 //! run.
+//!
+//! A re-read asks every replica even after one fails, so a replica that
+//! answers it is another shard fails the run while another cannot be
+//! reached. A failed replica is [`Stop::Replica`]. While the endpoint does
+//! not answer, each replica is asked for its own listing of the cluster
+//! `connect` read, and one that names another shard than its place fails the
+//! run. A shard whose only node leaves while another joins can renumber the
+//! cluster with its count unchanged.
 
 use crate::http::{Classed, StartupBound, StartupFailure};
 use crate::placement::{self, ExprError, Form, KeyArg, MAX_ARGS, Placement, SUPPORTED_FORMS};
@@ -56,8 +64,10 @@ use std::time::{Duration, Instant};
 /// [`connect`](crate::ClickHouseSinkBuilder::connect) returns: a `Mismatch`
 /// is refused, and a `Fetch` is refused or unavailable by the failure behind
 /// it. A `Fetch` while the sink runs is the source of its check's Retryable
-/// error. A replica's `Fetch` while the cluster lists fewer shards than the
-/// store is not: the check's error keeps its text and its client error.
+/// error, unless a replica that answers is another shard than its place,
+/// which fails the run. A replica's `Fetch` while the cluster lists fewer
+/// shards than the store is not: the check's error keeps its text and its
+/// client error.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum DistributedError {
@@ -155,6 +165,9 @@ pub(crate) enum Stop {
     /// The answer declares a placement the store or the router cannot
     /// follow, or one that differs from the placement `connect` read.
     Declared(String),
+    /// A re-read asked every replica of the store, none answered that it is
+    /// another shard than its place, and this is the first that failed.
+    Replica(Classed<DistributedError>),
     /// A re-read found the cluster listing fewer shards than the store, and
     /// a replica of the store failed or listed another count. `source` is
     /// the client error of a replica that failed.
@@ -167,7 +180,7 @@ pub(crate) enum Stop {
 impl From<Stop> for Classed<DistributedError> {
     fn from(stop: Stop) -> Self {
         match stop {
-            Stop::Fetch(failed) => failed,
+            Stop::Fetch(failed) | Stop::Replica(failed) => failed,
             Stop::Unresolved(text) | Stop::Declared(text) | Stop::Short { reason: text, .. } => {
                 DistributedError::Mismatch(text).into()
             }
@@ -254,7 +267,8 @@ impl Distributed {
     /// macros, cluster topology, columns, then the cluster as each replica of
     /// `replicas` lists it, and the mock tests depend on it. A re-read that
     /// finds fewer shards than the store stops after the topology, and asks
-    /// the replicas first while it is within [`SHORT_FOR`].
+    /// the replicas first while it is within [`SHORT_FOR`]. A re-read asks
+    /// every replica even after one fails, and `connect` stops at the first.
     pub(crate) async fn read(
         &self,
         local: &RowSchema,
@@ -305,21 +319,19 @@ impl Distributed {
         } else {
             self.key_args(expr.form, &expr.args, local, prior).await?
         };
-        let views = replica_views(replicas, &cluster, &self.at, &self.startup)
-            .await
-            .map_err(Stop::Fetch)?;
-        let order = shard_order(&rows, &views).map_err(|wrong| {
-            self.declared(format!(
-                "store shard {} (replica {}) answers that it is shard_num {} of cluster \
-                 `{}`, but its place in the store's `shards` makes it shard_num {}; list the \
-                 store's shards in the cluster's `remote_servers` order",
-                wrong.shard,
-                replicas[wrong.shard][wrong.replica].display_url(),
-                shown_shard_nums(&wrong.answered),
-                cut_to(&cluster, SHOWN_TYPE),
-                wrong.shard + 1
-            ))
-        })?;
+        // A re-read asks past a failed replica: one that answers it is
+        // another shard is a change even while another cannot be reached.
+        let (views, failed) =
+            ask_replicas(replicas, &cluster, &self.at, &self.startup, prior.is_some()).await;
+        let failed = match (failed, prior) {
+            (Some(failed), None) => return Err(Stop::Fetch(failed)),
+            (failed, _) => failed,
+        };
+        let order = shard_order(&rows, &views)
+            .map_err(|wrong| self.declared(wrong_shard_text(&wrong, replicas, &cluster)))?;
+        if let Some(failed) = failed {
+            return Err(Stop::Replica(failed));
+        }
         Ok(Read {
             placement: Placement {
                 table: self.display_table(),
@@ -511,36 +523,21 @@ impl Distributed {
             )));
         }
 
-        // Collapse replica rows to per-shard weights; shard_num is 1-based
-        // and consecutive in cluster-config order.
-        let mut weights: Vec<u32> = Vec::new();
-        for row in &rows {
-            let idx = row.shard_num as usize;
-            if idx == 0 || idx > rows.len() {
-                return Err(self.unresolved(format!(
-                    "cluster `{shown_cluster}` reports an unexpected shard_num {} — cannot \
-                     map shards positionally",
-                    row.shard_num
-                )));
-            }
-            if idx == weights.len() + 1 {
-                weights.push(row.shard_weight);
-            } else if idx <= weights.len() {
-                // Another replica of an already-seen shard.
-                if weights[idx - 1] != row.shard_weight {
-                    return Err(self.unresolved(format!(
-                        "cluster `{shown_cluster}` shard_num {} reports inconsistent weights",
-                        row.shard_num
-                    )));
+        let weights = listed_weights(&rows).map_err(|numbering| {
+            self.unresolved(match numbering {
+                Numbering::OutOfRange(n) => format!(
+                    "cluster `{shown_cluster}` reports an unexpected shard_num {n} — cannot \
+                     map shards positionally"
+                ),
+                Numbering::Weights(n) => {
+                    format!("cluster `{shown_cluster}` shard_num {n} reports inconsistent weights")
                 }
-            } else {
-                return Err(self.unresolved(format!(
+                Numbering::Gap(n) => format!(
                     "cluster `{shown_cluster}` shard numbering is not consecutive at \
-                     shard_num {}",
-                    row.shard_num
-                )));
-            }
-        }
+                     shard_num {n}"
+                ),
+            })
+        })?;
 
         if let Some(prior) = prior {
             if weights.len() < self.shards {
@@ -645,6 +642,53 @@ impl Distributed {
             }
         }
         Ok(())
+    }
+
+    /// While the endpoint does not answer a re-read, the refusal for the
+    /// first replica of `store` that names another shard than its place, by
+    /// its own listing of `placement`'s cluster. A replica at the endpoint's
+    /// URL or in `drifted` is not asked. One that fails, or whose listing
+    /// does not hold `placement`'s weights, places nothing. No table, macro
+    /// or column is read from a replica, since the table may live on a
+    /// front node alone.
+    async fn moved_without_endpoint(
+        &self,
+        placement: &Placement,
+        store: &[Vec<ClickHouseEndpoint>],
+        drifted: &[(usize, usize)],
+    ) -> Option<String> {
+        for (shard, replicas) in store.iter().enumerate() {
+            // At most the cluster's shard count, itself a `u32`.
+            let own = (shard + 1) as u32;
+            for (replica, endpoint) in replicas.iter().enumerate() {
+                if drifted.contains(&(shard, replica)) || endpoint.url() == self.endpoint.url() {
+                    continue;
+                }
+                let Ok(view) =
+                    cluster_rows(endpoint, &placement.cluster, &self.at, &self.startup).await
+                else {
+                    continue;
+                };
+                if !matches!(listed_weights(&view), Ok(weights) if weights == placement.weights) {
+                    continue;
+                }
+                let answered = marked(&view);
+                if contradicts(&answered, own, hides_entries(&view)) {
+                    let wrong = WrongShard {
+                        shard,
+                        replica,
+                        answered,
+                    };
+                    return Some(format!(
+                        "{}: {} did not answer, and {}",
+                        self.at,
+                        self.endpoint.display_url(),
+                        wrong_shard_text(&wrong, store, &placement.cluster)
+                    ));
+                }
+            }
+        }
+        None
     }
 
     /// Warn for each `(shard, replica)` in `drifted`, which lists `cluster`
@@ -802,7 +846,8 @@ impl Distributed {
 
 /// The check a sink with a `distributed` block attaches. Each round reads the
 /// block again from its endpoint, asks each replica over the sink's probe
-/// clients, and compares what it reads with what `connect` read.
+/// clients, and compares what it reads with what `connect` read. A round
+/// whose endpoint does not answer asks each replica for its listing alone.
 #[derive(Debug)]
 pub(crate) struct Recheck {
     distributed: Distributed,
@@ -875,9 +920,22 @@ impl Recheck {
                 });
             }
             // A grant revoked since `connect` cannot tell either.
+            Err(Stop::Replica(failed)) => return Err(cannot_tell(failed)),
             Err(Stop::Fetch(failed)) => {
+                let drifted = self
+                    .drifted
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
                 return Err(
-                    SinkError::retryable(failed.error.to_string()).with_source(failed.error)
+                    match self
+                        .distributed
+                        .moved_without_endpoint(&self.placement, &self.replicas, &drifted)
+                        .await
+                    {
+                        Some(text) => SinkError::fatal(text).with_source(failed.error),
+                        None => cannot_tell(failed),
+                    },
                 );
             }
         };
@@ -894,6 +952,11 @@ impl Recheck {
         *drifted = read.order.drifted;
         Ok(())
     }
+}
+
+/// The Retryable error of a round that `failed` stopped.
+fn cannot_tell(failed: Classed<DistributedError>) -> SinkError {
+    SinkError::retryable(failed.error.to_string()).with_source(failed.error)
 }
 
 /// How long the endpoint may list fewer shards than the store before the
@@ -958,6 +1021,45 @@ pub(crate) async fn cluster_rows(
     })
 }
 
+/// Why a cluster's rows do not map onto shards by position.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Numbering {
+    /// A `shard_num` of 0 or past the row count.
+    OutOfRange(u32),
+    /// Two replicas of one shard with different weights.
+    Weights(u32),
+    /// A `shard_num` that skips one.
+    Gap(u32),
+}
+
+/// Each shard's weight in `shard_num` order, from a cluster's rows, which
+/// come in `shard_num` order. A `shard_num` is 1-based and consecutive in
+/// cluster-config order.
+pub(crate) fn listed_weights(rows: &[ClusterReplicaRow]) -> Result<Vec<u32>, Numbering> {
+    let mut weights: Vec<u32> = Vec::new();
+    for row in rows {
+        let idx = row.shard_num as usize;
+        if idx == 0 || idx > rows.len() {
+            return Err(Numbering::OutOfRange(row.shard_num));
+        }
+        if idx == weights.len() + 1 {
+            weights.push(row.shard_weight);
+        } else if idx <= weights.len() {
+            // Another replica of an already-seen shard.
+            if weights[idx - 1] != row.shard_weight {
+                return Err(Numbering::Weights(row.shard_num));
+            }
+        } else {
+            return Err(Numbering::Gap(row.shard_num));
+        }
+    }
+    Ok(weights)
+}
+
+/// Each replica's listing of a cluster, `[shard][replica]`. `None` marks a
+/// replica whose request failed.
+pub(crate) type Views = Vec<Vec<Option<Vec<ClusterReplicaRow>>>>;
+
 /// `cluster`'s rows as each replica lists them, `[shard][replica]`, asked
 /// one replica at a time.
 pub(crate) async fn replica_views(
@@ -966,15 +1068,44 @@ pub(crate) async fn replica_views(
     at: &str,
     startup: &StartupBound,
 ) -> Result<Vec<Vec<Vec<ClusterReplicaRow>>>, Classed<DistributedError>> {
+    match ask_replicas(replicas, cluster, at, startup, false).await {
+        (_, Some(failed)) => Err(failed),
+        (views, None) => Ok(views
+            .into_iter()
+            .map(|shard| shard.into_iter().flatten().collect())
+            .collect()),
+    }
+}
+
+/// [`Views`] of `cluster`, asked one replica at a time, and the first request
+/// that failed. With `past_failure` every replica is asked; without it the
+/// asking stops at the first failure.
+async fn ask_replicas(
+    replicas: &[Vec<ClickHouseEndpoint>],
+    cluster: &str,
+    at: &str,
+    startup: &StartupBound,
+    past_failure: bool,
+) -> (Views, Option<Classed<DistributedError>>) {
     let mut views = Vec::with_capacity(replicas.len());
+    let mut first_failure = None;
     for shard in replicas {
         let mut rows = Vec::with_capacity(shard.len());
         for endpoint in shard {
-            rows.push(cluster_rows(endpoint, cluster, at, startup).await?);
+            if first_failure.is_some() && !past_failure {
+                break;
+            }
+            match cluster_rows(endpoint, cluster, at, startup).await {
+                Ok(view) => rows.push(Some(view)),
+                Err(failed) => {
+                    rows.push(None);
+                    first_failure.get_or_insert(failed);
+                }
+            }
         }
         views.push(rows);
     }
-    Ok(views)
+    (views, first_failure)
 }
 
 /// Where the replicas place the store's shards in the cluster.
@@ -1006,15 +1137,15 @@ pub(crate) struct WrongShard {
 /// `shard_num = i + 1`. It contradicts the store when it marks other shards
 /// only, unless the cluster has an entry with a `default_database`: the
 /// server never marks such an entry, so its answer may be missing its own
-/// shard. No mark, several marks including `i + 1`, or a listing that
-/// differs from the endpoint's place nothing.
+/// shard. No mark, several marks including `i + 1`, a listing that differs
+/// from the endpoint's, or a failed request place nothing.
 ///
 /// # Errors
 ///
 /// The first replica, in store order, that contradicts the store.
 pub(crate) fn shard_order(
     rows: &[ClusterReplicaRow],
-    views: &[Vec<Vec<ClusterReplicaRow>>],
+    views: &Views,
 ) -> Result<ShardOrder, WrongShard> {
     let layout = |rows: &[ClusterReplicaRow]| -> Vec<(u32, u32, String)> {
         rows.iter()
@@ -1022,7 +1153,7 @@ pub(crate) fn shard_order(
             .collect()
     };
     let expected = layout(rows);
-    let hidden_entries = rows.iter().any(|r| !r.default_database.is_empty());
+    let hidden_entries = hides_entries(rows);
     let mut order = ShardOrder {
         confirmed: vec![false; views.len()],
         drifted: Vec::new(),
@@ -1031,19 +1162,15 @@ pub(crate) fn shard_order(
         // At most the cluster's shard count, itself a `u32`.
         let own = (shard + 1) as u32;
         for (replica, view) in replicas.iter().enumerate() {
+            let Some(view) = view else { continue };
             if layout(view) != expected {
                 order.drifted.push((shard, replica));
                 continue;
             }
-            let mut answered: Vec<u32> = view
-                .iter()
-                .filter(|r| r.is_local != 0)
-                .map(|r| r.shard_num)
-                .collect();
-            answered.dedup();
+            let answered = marked(view);
             if answered == [own] {
                 order.confirmed[shard] = true;
-            } else if !answered.is_empty() && !answered.contains(&own) && !hidden_entries {
+            } else if contradicts(&answered, own, hidden_entries) {
                 return Err(WrongShard {
                     shard,
                     replica,
@@ -1053,6 +1180,48 @@ pub(crate) fn shard_order(
         }
     }
     Ok(order)
+}
+
+/// Whether `rows` hold an entry with a `default_database`, which the server
+/// never marks `is_local`.
+fn hides_entries(rows: &[ClusterReplicaRow]) -> bool {
+    rows.iter().any(|r| !r.default_database.is_empty())
+}
+
+/// The `shard_num`s `view` marks `is_local`, each once.
+fn marked(view: &[ClusterReplicaRow]) -> Vec<u32> {
+    let mut answered: Vec<u32> = view
+        .iter()
+        .filter(|r| r.is_local != 0)
+        .map(|r| r.shard_num)
+        .collect();
+    answered.dedup();
+    answered
+}
+
+/// Whether a replica that marks `answered` names other shards than `own`
+/// only. With `hidden_entries` its own entry may be the one it cannot mark.
+fn contradicts(answered: &[u32], own: u32, hidden_entries: bool) -> bool {
+    !answered.is_empty() && !answered.contains(&own) && !hidden_entries
+}
+
+/// The refusal for `wrong`, a replica of `replicas` that answers it is
+/// another shard of `cluster`.
+fn wrong_shard_text(
+    wrong: &WrongShard,
+    replicas: &[Vec<ClickHouseEndpoint>],
+    cluster: &str,
+) -> String {
+    format!(
+        "store shard {} (replica {}) answers that it is shard_num {} of cluster `{}`, but \
+         its place in the store's `shards` makes it shard_num {}; list the store's shards in \
+         the cluster's `remote_servers` order",
+        wrong.shard,
+        replicas[wrong.shard][wrong.replica].display_url(),
+        shown_shard_nums(&wrong.answered),
+        cut_to(cluster, SHOWN_TYPE),
+        wrong.shard + 1
+    )
 }
 
 /// `nums` as a message quotes them: at most [`MAX_SHOWN_SHARDS`], then a
@@ -1409,6 +1578,18 @@ mod tests {
         crate::testing::system_clusters(weights, seen_from)
     }
 
+    /// [`shard_order`] with every replica answering its `views` entry.
+    fn order_of(
+        rows: &[ClusterReplicaRow],
+        views: &[Vec<Vec<ClusterReplicaRow>>],
+    ) -> Result<ShardOrder, WrongShard> {
+        let views: Views = views
+            .iter()
+            .map(|shard| shard.iter().cloned().map(Some).collect())
+            .collect();
+        shard_order(rows, &views)
+    }
+
     /// Each store shard answering with its own position, one replica each.
     fn in_order(weights: &[u32]) -> Vec<Vec<Vec<ClusterReplicaRow>>> {
         (0..weights.len())
@@ -1420,7 +1601,7 @@ mod tests {
     fn a_store_in_cluster_order_is_confirmed_shard_by_shard() {
         let rows = view(&[1, 2, 5], None);
         assert_eq!(
-            shard_order(&rows, &in_order(&[1, 2, 5])),
+            order_of(&rows, &in_order(&[1, 2, 5])),
             Ok(ShardOrder {
                 confirmed: vec![true, true, true],
                 drifted: vec![],
@@ -1439,7 +1620,7 @@ mod tests {
             ]
         };
         assert_eq!(
-            shard_order(&twice(false), &[vec![twice(true)]]),
+            order_of(&twice(false), &[vec![twice(true)]]),
             Ok(ShardOrder {
                 confirmed: vec![true],
                 drifted: vec![],
@@ -1457,7 +1638,7 @@ mod tests {
             vec![view(&[1, 1, 1], Some(1))],
         ];
         assert_eq!(
-            shard_order(&rows, &views),
+            order_of(&rows, &views),
             Err(WrongShard {
                 shard: 1,
                 replica: 0,
@@ -1473,7 +1654,7 @@ mod tests {
             vec![view(&[1, 1, 1], Some(2))],
         ];
         assert_eq!(
-            shard_order(&rows, &views),
+            order_of(&rows, &views),
             Err(WrongShard {
                 shard: 0,
                 replica: 0,
@@ -1490,7 +1671,7 @@ mod tests {
             vec![view(&[1, 1], Some(1))],
         ];
         assert_eq!(
-            shard_order(&rows, &views),
+            order_of(&rows, &views),
             Err(WrongShard {
                 shard: 0,
                 replica: 1,
@@ -1506,7 +1687,7 @@ mod tests {
         both[0].is_local = 1;
         let views = vec![vec![view(&[1, 1], None)], vec![both]];
         assert_eq!(
-            shard_order(&rows, &views),
+            order_of(&rows, &views),
             Ok(ShardOrder {
                 confirmed: vec![false, false],
                 drifted: vec![],
@@ -1525,7 +1706,7 @@ mod tests {
         own[0].default_database = "s1".into();
         let views = vec![vec![other], vec![own]];
         assert_eq!(
-            shard_order(&rows, &views),
+            order_of(&rows, &views),
             Ok(ShardOrder {
                 confirmed: vec![false, true],
                 drifted: vec![],
@@ -1545,7 +1726,7 @@ mod tests {
         reweighted[1].shard_weight = 3;
         let views = vec![vec![reweighted], vec![swapped]];
         assert_eq!(
-            shard_order(&rows, &views),
+            order_of(&rows, &views),
             Ok(ShardOrder {
                 confirmed: vec![false, false],
                 drifted: vec![(0, 0), (1, 0)],
@@ -1553,10 +1734,7 @@ mod tests {
         );
         // A replica row fewer is a different listing too.
         let views = vec![vec![view(&[1], Some(0))], vec![view(&[1, 1], Some(1))]];
-        assert_eq!(
-            shard_order(&rows, &views).map(|o| o.drifted),
-            Ok(vec![(0, 0)])
-        );
+        assert_eq!(order_of(&rows, &views).map(|o| o.drifted), Ok(vec![(0, 0)]));
     }
 
     #[test]

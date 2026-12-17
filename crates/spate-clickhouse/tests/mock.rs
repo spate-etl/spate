@@ -2812,6 +2812,23 @@ async fn connect_stops_at_the_first_failed_replica() {
     assert_eq!(err.kind(), ConnectErrorKind::Unavailable, "{err}");
 }
 
+/// `connect` refuses with the failed replica's error even when a replica
+/// asked before it answers that it is another shard.
+#[tokio::test]
+async fn connect_refuses_with_the_failure_beside_a_moved_replica() {
+    let mock = Mock::new();
+    let builder = distributed_builder(&mock, 2);
+    mock.add(handlers::provide(vec![dist_over_orders("xxHash64(id)")]));
+    mock.add(handlers::provide(cluster(&[1, 1])));
+    mock.add(handlers::provide(matching_columns()));
+    mock.add(handlers::provide(system_clusters(&[1, 1], Some(1))));
+    mock.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
+    let err = connect(builder)
+        .await
+        .expect_err("a replica does not answer");
+    assert_eq!(err.kind(), ConnectErrorKind::Unavailable, "{err}");
+}
+
 /// While the cluster lists fewer shards, the re-read stops at the first
 /// replica that does not answer: nothing more is queued.
 #[tokio::test]
@@ -2935,6 +2952,28 @@ async fn a_moved_replica_fails_the_check_while_the_endpoint_does_not_answer() {
             "request {fails}: {reason}"
         );
     }
+}
+
+/// While the endpoint does not answer, a replica whose listing fails is
+/// passed over, and a later replica that answers it is another shard fails
+/// the check.
+#[tokio::test]
+async fn a_moved_replica_after_a_failed_listing_fails_the_check_without_the_endpoint() {
+    let (front, replicas) = (Mock::new(), Mock::new());
+    let check = in_place_beside(&front, &replicas).await;
+    endpoint_fails_at(&front, 0);
+    replicas.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
+    replicas.add(handlers::provide(system_clusters(&[1, 1], Some(0))));
+    let reason = check_refusal(&check, ErrorClass::Fatal).await;
+    assert!(
+        reason.starts_with(&format!(
+            "{DRIFT}{} did not answer, and store shard 1 (replica {}) answers that it is \
+             shard_num 1",
+            front.url(),
+            replicas.url()
+        )),
+        "{reason}"
+    );
 }
 
 /// While the endpoint does not answer, a replica whose listing has other

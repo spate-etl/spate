@@ -297,11 +297,12 @@ leave the cluster listing as many shards as the store, numbered in a new
 order. A replica that now names another shard than its place fails the run,
 even while the node that left does not answer, and even when that node was
 the endpoint. When no replica moves, as when the new node's `<shard>` sorts
-after every remaining node's, the re-read cannot tell, and writes to the shard
-that left wait as for any shard with no replica answering. When the address of
-the node that left drops requests instead of refusing them, each request to it
-spends `startup_timeout`, the re-read reaches its 30 seconds before it reads a
-moved replica, and it cannot tell until the store is updated.
+into the place of the node that left, the re-read cannot tell, and writes to
+the shard that left wait as for any shard with no replica answering. When the
+address of the node that left drops requests instead of refusing them, a
+request to it waits up to `startup_timeout`. With the default of 30 seconds,
+that spends the whole re-read, and each re-read cannot tell until the store is
+updated.
 
 In a rolling restart, each node's restart has its own 5 minutes when a re-read
 finds every shard listed between two restarts. A re-read runs every 5 seconds

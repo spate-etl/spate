@@ -1,5 +1,5 @@
 ---
-description: "A ClickHouse replica that answers it is another shard fails the run while another replica or the endpoint does not answer; a failed request alone still holds readiness."
+description: "A ClickHouse replica that answers it is another shard fails the run while another replica or the endpoint does not answer."
 ---
 
 # ADR-0134 — A moved ClickHouse replica fails the run while another fails
@@ -66,17 +66,17 @@ the store, since ADR-0133 bounds it.
   and its error stays the round's source.
 - Good, because the endpoint's fallback needs no grant beyond `SELECT ON
   system.clusters`, which every replica already has.
-- Bad, because a round whose first request goes unanswered spends the 30
-  seconds of the round, so a node that left behind an address that drops
-  requests still holds readiness until the store is updated.
+- Bad, because a request that goes unanswered waits up to `startup_timeout`,
+  30 seconds by default, which is the whole round. A node that left behind an
+  address that drops requests still holds readiness until the store is
+  updated.
 - Bad, because a replica whose own `remote_servers` drifts after the last
   round that completed can fail the run while the endpoint does not answer.
-- Bad, because a failing round now asks every replica of the store, and one
-  whose endpoint fails sends up to 11 requests to the endpoint and one to each
-  replica, where ADR-0132 counted a round that ended at its first failure.
+- Bad, because a round with a failed request now asks every replica of the
+  store, where ADR-0132's round ended at its first failure.
 - Neutral, because a swap that moves no remaining replica, such as a new
-  `<shard>` that sorts after every remaining node's, holds readiness as any
-  shard with no replica answering does.
+  `<shard>` that sorts into the place of the node that left, holds readiness
+  as any shard with no replica answering does.
 
 ### Confirmation
 
@@ -100,7 +100,9 @@ rounds, on the `lts`, `lts-previous` and `stable` ClickHouse lanes: once with
 the replica that moved first in the store, once with the node that left as the
 endpoint. Each ran once per lane, by a probe the repository does not carry. In
 each run the node that left refused its requests through a relay; no run
-covered an address that drops them.
+covered an address that drops them. The two container tests above fail on the
+`lts` lane without this change, each holding readiness until
+`spate_test::HANG`.
 
 ## More information
 

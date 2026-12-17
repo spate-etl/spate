@@ -1,5 +1,5 @@
 ---
-description: "A ClickHouse re-read asks every replica at once within shares of the 30-second check round, and a replica that moved while the endpoint is down holds readiness for 5 minutes."
+description: "A ClickHouse re-read asks every replica at once within the 30-second check round, and a moved replica holds readiness for 5 minutes while the endpoint is down."
 ---
 
 # ADR-0136 — A ClickHouse re-read ends within the check round, and a moved replica waits for the endpoint

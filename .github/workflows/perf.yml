@@ -305,6 +305,8 @@ jobs:
     # A failed shard still leaves its siblings' measurements worth rendering.
     if: ${{ !cancelled() && inputs.bench == 'true' }}
     timeout-minutes: 10
+    outputs:
+      has_regressions: ${{ steps.flag.outputs.has_regressions }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -334,6 +336,18 @@ jobs:
             --regressions-out perf-regressions/has_regressions \
             gungraun-summaries.jsonl "baseline" >>"$GITHUB_STEP_SUMMARY"
 
+      # The flag as a job output, for `perf-threads`. The file holds `true` or
+      # `false` and nothing else.
+      - name: Read the regression flag
+        id: flag
+        run: |
+          set -euo pipefail
+          flag=$(cat perf-regressions/has_regressions)
+          case "$flag" in
+            true | false) echo "has_regressions=$flag" >>"$GITHUB_OUTPUT" ;;
+            *) echo "::error::The regression flag reads '$flag'." && exit 1 ;;
+          esac
+
       # The one output crossing into `perf-label.yml`. The markdown stays in the
       # step summary; nothing fork-authored is re-posted by a privileged
       # workflow. A failed report skips this step, so no flag is written.
@@ -343,3 +357,17 @@ jobs:
         with:
           name: perf-regressions
           path: perf-regressions/has_regressions
+
+  # A flagged change also runs the many-thread check, which reads what the
+  # counted tier cannot: allocator contention between pipeline threads.
+  # Advisory, under the rule above: a failed gate is reported and passes, and
+  # a check that cannot run fails `CI gate`. Pull requests only, as the flag's
+  # upload is: the merge queue would run it a second time on the same change.
+  perf-threads:
+    needs: perf-report
+    if: >-
+      ${{ !cancelled() && github.event_name == 'pull_request'
+      && needs.perf-report.outputs.has_regressions == 'true' }}
+    uses: ./.github/workflows/threads.yml
+    with:
+      advisory: true

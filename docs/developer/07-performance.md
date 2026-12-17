@@ -46,11 +46,12 @@ Each tier answers a different question:
 
 | Tier | Command | What it answers | Runs on | Gates a pull request |
 | --- | --- | --- | --- | --- |
-| Counted | `cargo xtask bench counted` | How many instructions a case executes | Linux with valgrind | The region guard gates; the counts are advisory |
+| Counted | `cargo xtask bench counted` | How many instructions a case executes | Linux with valgrind | The region guard gates; the counts are advisory, and a flagged count starts the thread check |
 | Allocation snapshots | `cargo xtask bench alloc` | How many allocations and bytes a case requests | Linux x86_64 and aarch64 | Yes: any difference fails |
 | Wall clock | `cargo xtask bench ab`, `cargo xtask bench arms` | Whether a change moved the time on a machine you control | Unix | No |
+| Thread check | `cargo xtask bench threads` | Whether many pipeline threads contend on glibc's allocator | Linux with glibc, and Docker | Advisory on a pull request; the weekly run fails on it |
 
-Every tier measures inside one component.
+Every tier but the thread check measures inside one component.
 None of them sweeps Spate's own settings against each other end to end.
 The [benchmark repository](https://github.com/spate-etl/benchmark) runs one fixed pipeline across several frameworks, and publishes the [results](https://spate.kainth.dev/benchmarks).
 State a claim that no tier can measure as unmeasured.
@@ -206,6 +207,56 @@ Two legs measured apart and joined with `cargo xtask bench compare` are no subst
 
 **Why:** a lone leg calibrates its own iteration count, so two legs can settle on two different counts for one case, and every such case is dropped.
 Nothing interleaves the two legs either.
+
+## Run the thread check
+
+The thread check runs one build of a pipeline at 8 threads and at 16, and fails when the 16-thread runs contend on glibc's allocator.
+No other tier sees that contention.
+Valgrind runs one thread at a time, the allocation snapshots count one thread's allocations, and wall time on a 4-CPU machine did not separate a build that contends from one that does not.
+
+```sh
+cargo xtask bench threads                     # judge the build
+cargo xtask bench threads --advisory          # report a failed gate, exit 0
+```
+
+The thread-check target [`bench/threads/benches/arena_threads.rs`](repo:bench/threads/benches/arena_threads.rs) starts a Kafka broker in a container.
+It produces 200,000 messages of the benchmark's sensor workload over 32 partitions, and runs Kafka, Avro decoding, a `flat_map` into rows and the ClickHouse Native encoder into a sink that counts what it is handed and drops it.
+The driver runs one warm-up pair and then three measured pairs at 8 and 16 threads, alternating which count runs first.
+
+Each run reports three figures, and the driver judges two of them:
+
+| Figure | Gate | Healthy build | Build that contends |
+| --- | --- | --- | --- |
+| Foreign growth share, the largest 16-thread run | At most 12.5% | 0.45% | 60.38% to 66.41% |
+| Voluntary context switches per million rows, 16 threads over 8 | At most 1.5 | 1.27 to 1.29 | 1.37 to 1.58 |
+| System time per million rows, 16 threads over 8 | None, reported | 1.01 to 1.14 | 1.02 to 1.17 |
+
+The figures are three runs of each build on `ubuntu-24.04` (x86_64, 4 CPUs, glibc 2.39).
+The build that contends keys the ClickHouse LowCardinality dictionary with a `hashbrown::HashTable`, the change [#2083](https://github.com/spate-etl/spate/pull/2083) made and [#2782](https://github.com/spate-etl/spate/pull/2782) reverted.
+
+The foreign growth share is the share of `realloc` calls, among those glibc serves under an arena lock, whose block another thread's arena owns.
+[`spate_test_support::arena`](repo:test-support/src/arena.rs) reads it from glibc's chunk headers.
+One run over the bound fails the gate.
+The switch ratio failed one of the three runs that contend, so on this runner the foreign share is the gate that catches the regression.
+System time overlapped between the two builds, so it stays ungated.
+Pass `--system-bound` to gate it on a machine where it separates.
+
+**Why 16 threads:** at 8, a healthy build often has one thread whose blocks sit in another arena, which reads as one-eighth of the calls and costs nothing measurable.
+The contention comes from many threads in one arena, and 16 threads showed it in every run, on 4 and 11 CPUs and on glibc 2.39 and 2.41.
+
+**Why glibc only:** the probe reads glibc's own heap layout.
+The target refuses to run anywhere else, and refuses a `GLIBC_TUNABLES` setting that moves a bound the probe relies on.
+It exits 5 then, and the driver reports that the probe could not read the process.
+
+[`spate_bench::threads`](repo:bench/src/threads.rs) states the protocol a target follows and every exit code.
+
+### When CI runs it
+
+[`threads.yml`](repo:.github/workflows/threads.yml) runs the check on `ubuntu-24.04`, which the bounds were measured on.
+`perf.yml` calls it with `--advisory` on a pull request whose counted tier flagged a regression.
+A failed gate there is written to the job summary and passes, and a check that cannot judge the build fails the job.
+`weekly.yml` calls it on `main` without `--advisory`, so a failed gate files the weekly issue.
+A run takes 10 to 15 minutes.
 
 ## Measure a change to the per-record path
 

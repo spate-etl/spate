@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "bench",
     "bench/pipeline",
+    "bench/threads",
     "crates/spate",
     "crates/spate-core",
     "crates/spate-avro",

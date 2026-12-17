@@ -26,6 +26,7 @@ These members set `publish = false`:
 | `xtask/` | `spate-xtask` | The repository automation that `cargo xtask` runs: the gates, CI's change detection and the release tooling |
 | `bench/` | `spate-bench` | The wall-clock A/B benchmark harness |
 | `bench/pipeline/` | `spate-pipeline-bench` | Wall-clock benches of pipelines that run through more than one connector crate |
+| `bench/threads/` | `spate-threads-bench` | The thread check's pipeline: Kafka to Avro to ClickHouse Native, run at 8 and 16 threads under the glibc arena probe |
 | `fuzz/` | `spate-fuzz` | The libFuzzer targets, which build on nightly |
 | `test-support/` | `spate-test-support` | Helpers that only this repository's tests and benches use, such as reading a pinned container image |
 | `test-support/s3-feed/` | `spate-test-s3-feed` | The S3 feed-worker harness for the SQS and Kafka feed tests |

@@ -347,6 +347,14 @@ jobs:
             fi
           } >>"$GITHUB_STEP_SUMMARY"
 
+  # The many-thread check, gating: a verdict fails the job, and `report` files
+  # it.
+  threads:
+    name: Thread check
+    uses: ./.github/workflows/threads.yml
+    with:
+      advisory: false
+
   # ===========================================================================
   # Catch-all failure reporting. `beta` files its own issues and is absent from
   # `needs` below so it is not reported twice.
@@ -359,6 +367,7 @@ jobs:
       - features-powerset
       - coverage-containers
       - bench
+      - threads
     if: always() && contains(needs.*.result, 'failure')
     timeout-minutes: 10
     permissions:

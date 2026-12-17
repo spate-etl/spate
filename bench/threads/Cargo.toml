@@ -1,0 +1,34 @@
+[package]
+name = "spate-threads-bench"
+description = "The many-thread check for glibc arena capture: one Kafka to Avro to ClickHouse Native pipeline into a discarding sink, read at 8 and 16 threads (not published)."
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+# `testing`: `NativeSchema::from_columns` and `ClickHouseNativeEncoder`, to
+# encode without a table.
+spate-clickhouse = { workspace = true, features = ["testing"] }
+spate-core = { workspace = true }
+spate-test-support = { workspace = true, features = ["sensor"] }
+
+[dev-dependencies]
+rdkafka = { workspace = true }
+spate-avro = { workspace = true }
+spate-bench = { workspace = true }
+spate-kafka = { workspace = true }
+spate-test = { workspace = true }
+spate-test-support = { workspace = true, features = ["arena", "kafka-client", "sensor"] }
+tokio = { workspace = true, features = ["rt"] }
+
+[[bench]]
+name = "arena_threads"
+harness = false
+
+[lints]
+workspace = true

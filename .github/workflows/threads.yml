@@ -1,0 +1,70 @@
+name: Thread check
+
+# One pipeline at 8 and at 16 threads under the glibc arena probe, judged by
+# `cargo xtask bench threads`. perf.yml calls it when the counted tier flags a
+# regression, with `advisory`, and weekly.yml calls it without.
+on:
+  workflow_call:
+    inputs:
+      advisory:
+        description: Report a failed gate and pass; a broken check still fails.
+        type: boolean
+        required: true
+  workflow_dispatch:
+    inputs:
+      advisory:
+        description: Report a failed gate and pass; a broken check still fails.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  threads:
+    name: Thread check
+    # Pinned: the gate's bounds were measured on this image's glibc.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          # Release-profile artifacts, as weekly.yml's wall-clock job builds.
+          shared-key: release
+          cache-save: never
+
+      - name: Record the runner
+        run: |
+          set -euo pipefail
+          # To a file first: `head` closing the pipe would fail `ldd` under
+          # pipefail.
+          ldd --version >"$RUNNER_TEMP/ldd.txt"
+          {
+            echo "## Runner"
+            echo
+            echo "- $(head -n 1 "$RUNNER_TEMP/ldd.txt")"
+            echo "- $(nproc) CPUs, $(uname -m)"
+            echo
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      # The report goes to the summary whatever the verdict, and the step
+      # exits with the driver's own code.
+      - name: Run the thread check
+        timeout-minutes: 50
+        env:
+          ADVISORY: ${{ inputs.advisory }}
+          REPORT: ${{ runner.temp }}/threads.md
+        run: |
+          set +e -u
+          flags=(--package spate-threads-bench)
+          if [ "$ADVISORY" = true ]; then
+            flags+=(--advisory)
+          fi
+          # Redirected, never piped, so `rc` is the driver's own exit code.
+          cargo xtask bench threads "${flags[@]}" >"$REPORT"
+          rc=$?
+          cat "$REPORT" >>"$GITHUB_STEP_SUMMARY"
+          exit "$rc"

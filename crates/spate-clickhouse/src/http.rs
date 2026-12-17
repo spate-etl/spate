@@ -9,13 +9,14 @@ use rustls::crypto::aws_lc_rs;
 use rustls::{ClientConfig, RootCertStore};
 use spate_core::clock::SyncClock;
 use spate_core::error::{ClientError, ErrorClass};
+use spate_core::sink::CHECK_TIMEOUT;
 use spate_core::task::{BoundError, ThreadBound};
 use spate_core::tls::{SystemRoots, TlsSection, TrustError, TrustRoots};
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // Both values match the `clickhouse` crate's default client.
 const TCP_KEEPALIVE: Duration = Duration::from_secs(60);
@@ -208,7 +209,8 @@ impl<T: hyper::rt::Write + Unpin> hyper::rt::Write for UntilWritten<T> {
 
 /// The `startup_timeout` bound on each request a sink sends a replica at
 /// startup, and on each request of the `distributed` block's re-read while
-/// the sink runs.
+/// the sink runs. A re-read's request also ends at its share of the round,
+/// whichever comes first.
 ///
 /// A [`ThreadBound`] times it, so it fires on a runtime built without its
 /// timer.
@@ -217,6 +219,8 @@ pub(crate) struct StartupBound {
     /// `None` waits with no bound.
     pub(crate) limit: Option<Duration>,
     pub(crate) clock: SyncClock,
+    /// The end of a re-read's share, and how far into the round it falls.
+    share: Option<(Instant, Duration)>,
 }
 
 impl StartupBound {
@@ -225,6 +229,16 @@ impl StartupBound {
         StartupBound {
             limit,
             clock: SyncClock::system(),
+            share: None,
+        }
+    }
+
+    /// This bound, with each request also ended `into` after `start`, on the
+    /// same clock.
+    pub(crate) fn by(&self, start: Instant, into: Duration) -> Self {
+        StartupBound {
+            share: start.checked_add(into).map(|end| (end, into)),
+            ..self.clone()
         }
     }
 
@@ -242,8 +256,16 @@ impl StartupBound {
             class: classify_client_error(&e, ErrorClass::Fatal),
             error: Box::new(ClientError::new(e)) as StartupFailure,
         };
-        let Some(limit) = self.limit else {
-            return request.await.map_err(classed);
+        let left = self
+            .share
+            .map(|(end, into)| (end.saturating_duration_since(self.clock.now()), into));
+        // The sooner one ends the request. At a tie the error names
+        // `startup_timeout`, the key a user sets.
+        let (limit, past) = match (self.limit, left) {
+            (None, None) => return request.await.map_err(classed),
+            (Some(limit), Some((left, into))) if left < limit => (left, Past::Share(into)),
+            (Some(limit), _) => (limit, Past::Limit(limit)),
+            (None, Some((left, into))) => (left, Past::Share(into)),
         };
         let bound = ThreadBound::new("spate-clickhouse-startup-bound", limit)
             .with_clock(self.clock.clone());
@@ -251,13 +273,22 @@ impl StartupBound {
             Ok(answer) => answer.map_err(classed),
             Err(stopped) => Err(Classed {
                 class: ErrorClass::Retryable,
-                error: match stopped {
-                    BoundError::Elapsed => Box::new(NoAnswer(limit)),
-                    other => Box::new(other),
+                error: match (stopped, past) {
+                    (BoundError::Elapsed, Past::Limit(limit)) => Box::new(NoAnswer(limit)),
+                    (BoundError::Elapsed, Past::Share(into)) => Box::new(PastShare(into)),
+                    (other, _) => Box::new(other),
                 },
             }),
         }
     }
+}
+
+/// Which bound a request ran under.
+enum Past {
+    /// `startup_timeout`.
+    Limit(Duration),
+    /// A re-read's share, this far into the round.
+    Share(Duration),
 }
 
 /// A startup failure with the class that decides whether connecting again
@@ -300,6 +331,15 @@ pub(crate) type StartupFailure = Box<dyn std::error::Error + Send + Sync>;
 #[error("no answer within {0:?}, the `startup_timeout` bound")]
 pub(crate) struct NoAnswer(Duration);
 
+/// A re-read's request that gave no answer by the end of its share of the
+/// round, this far into it.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "no answer within {0:?} of the re-read's start, this request's share of the {round:?} round",
+    round = CHECK_TIMEOUT
+)]
+pub(crate) struct PastShare(Duration);
+
 /// The trust hint for a TLS rejection behind `err`, if it has one.
 pub(crate) fn tls_hint(err: &clickhouse::error::Error) -> Option<String> {
     // A rejection needs a TLS connection, so an `https://` URL is configured
@@ -338,6 +378,7 @@ mod tests {
         let bound = |limit| StartupBound {
             limit,
             clock: given.clone(),
+            share: None,
         };
         let limit = Duration::from_secs(30);
         let (sent, held) = mpsc::channel();
@@ -391,6 +432,76 @@ mod tests {
             let dropped = std::future::ready::<Answer>(Err(clickhouse::error::Error::TimedOut));
             let failed = io.block_on(bound(limit).request(dropped)).unwrap_err();
             assert_eq!(failed.class, ErrorClass::Retryable, "{limit:?}");
+        }
+    }
+
+    /// A re-read's request ends at its share of the round or at
+    /// `startup_timeout`, whichever is sooner, and its error names the one
+    /// that ended it. The share counts from the round's start, and applies
+    /// with `startup_timeout` off. At a tie the error names
+    /// `startup_timeout`.
+    #[test]
+    fn a_reread_request_ends_at_the_sooner_bound() {
+        type Answer = Result<u8, clickhouse::error::Error>;
+        let io = crate::test_startup::runtime();
+        let share = Duration::from_secs(10);
+        let cases = [
+            // startup_timeout, time spent before the request, the move that
+            // ends it, and the text it ends with.
+            (
+                Some(Duration::from_secs(30)),
+                Duration::ZERO,
+                share,
+                "no answer within 10s of the re-read's start, this request's share of the 30s round",
+            ),
+            (
+                Some(Duration::from_secs(30)),
+                Duration::from_secs(4),
+                Duration::from_secs(6),
+                "no answer within 10s of the re-read's start, this request's share of the 30s round",
+            ),
+            (
+                None,
+                Duration::ZERO,
+                share,
+                "no answer within 10s of the re-read's start, this request's share of the 30s round",
+            ),
+            (
+                Some(Duration::from_secs(5)),
+                Duration::ZERO,
+                Duration::from_secs(5),
+                "no answer within 5s, the `startup_timeout` bound",
+            ),
+            (
+                Some(share),
+                Duration::ZERO,
+                share,
+                "no answer within 10s, the `startup_timeout` bound",
+            ),
+        ];
+        for (limit, spent, ends, text) in cases {
+            let (clock, given) = crate::test_startup::frozen();
+            let start = given.now();
+            clock.advance(spent);
+            let bound = StartupBound {
+                limit,
+                clock: given,
+                share: None,
+            }
+            .by(start, share);
+            let (sent, held) = mpsc::channel();
+            let reason =
+                crate::test_startup::past_the_bound(&io, &clock, ends, &held, async move {
+                    bound
+                        .request(async move {
+                            let _ = sent.send(());
+                            std::future::pending::<Answer>().await
+                        })
+                        .await
+                })
+                .unwrap_err();
+            assert_eq!(reason.class, ErrorClass::Retryable, "{limit:?} {spent:?}");
+            assert_eq!(reason.error.to_string(), text, "{limit:?} {spent:?}");
         }
     }
 

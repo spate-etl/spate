@@ -219,16 +219,21 @@ development and in a sharded deployment.
 
 While the pipeline runs, the sink reads the block again and compares what it
 reads with what `connect` read. The
-re-read runs beside the readiness probe: every 30 seconds, and every 5 seconds
+re-read runs after the readiness probe: every 30 seconds, and every 5 seconds
 while the probe fails or a re-read cannot tell. It asks each replica over the
-probe's own clients. Each request is bounded by `startup_timeout`, and the
-whole re-read by 30 seconds.
+probe's own clients. The whole re-read is bounded by 30 seconds. A request to
+the endpoint ends 10 seconds into the re-read at the latest, and a request to
+a replica 20 seconds into it. Each request also ends at `startup_timeout`
+when that comes first. The re-read asks every
+replica at once, except while the cluster lists fewer shards than the store,
+when it asks them one at a time.
 
 These changes fail the run:
 
 - A cluster with more shards than the store, or a replica that names another
   shard than its place in `shards`. A replica that names another shard fails
-  the run even while another replica does not answer.
+  the run even while another replica does not answer. While the endpoint does
+  not answer, it fails the run only after 5 minutes, as described below.
 - A cluster with fewer shards than the store, when every replica of the store
   lists that same count. When a replica does not agree, the re-read cannot
   tell. The run fails once the cluster has listed fewer shards for more than
@@ -265,6 +270,8 @@ cannot tell:
 - A cluster with fewer shards than the store, for up to 5 minutes, while a
   request to a replica of the store fails, or a replica lists no rows for the
   cluster or another number of shards.
+- A replica that names another shard than its place while the endpoint does
+  not answer, for up to 5 minutes.
 
 A replica that lists the cluster differently from the endpoint passes the
 re-read, as it passes `connect`. Its warning is logged again only when the set
@@ -275,8 +282,12 @@ store for its own listing of the cluster `connect` read. It skips a replica at
 the endpoint's URL and one that listed the cluster differently at the last
 read that completed, `connect` included. A replica whose listing has the same
 weights and that
-names another shard than its place fails the run, and the error says the
-endpoint did not answer. Anything else cannot tell, with the endpoint's error.
+names another shard than its place holds readiness, with an error that says
+the endpoint did not answer. The first re-read that finds it logs a warning.
+The run fails once re-reads have found such a replica for more than 5
+minutes, counted from the first that found one. Only a re-read the endpoint
+answers starts the count again. Anything else cannot tell, with the
+endpoint's error.
 The table, its macros and its columns are read from the endpoint alone, since
 the table may live on a front node.
 
@@ -296,14 +307,14 @@ session. The re-reads in between cannot tell.
 A shard whose only node leaves while a node joins with another `<shard>` can
 leave the cluster listing as many shards as the store, numbered in a new
 order. A replica that now names another shard than its place fails the run,
-even while the node that left does not answer, and even when that node was
-the endpoint. When no replica moves, as when the new node's `<shard>` sorts
-into the place of the node that left, the re-read cannot tell, and writes to
-the shard that left wait as for any shard with no replica answering. When the
-address of the node that left drops requests instead of refusing them, a
-request to it waits up to `startup_timeout`. With the default of 30 seconds,
-that spends the whole re-read, and each re-read cannot tell until the store is
-updated.
+even while the node that left does not answer. When that node was the
+endpoint, the sink holds readiness for 5 minutes first, and goes on writing by
+the placement `connect` read in that time. When no replica moves, as when the
+new node's `<shard>` sorts into the place of the node that left, the re-read
+cannot tell, and writes to the shard that left wait as for any shard with no
+replica answering. When the address of the node that left drops requests
+instead of refusing them, the request to it ends at its share of the re-read,
+and the other replicas' answers are judged as above.
 
 In a rolling restart, each node's restart has its own 5 minutes when a re-read
 finds every shard listed between two restarts. A re-read runs every 5 seconds

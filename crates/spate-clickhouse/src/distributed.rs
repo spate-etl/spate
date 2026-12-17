@@ -38,13 +38,14 @@
 //! listed fewer shards for longer than [`SHORT_FOR`], the re-read fails the
 //! run.
 //!
-//! A re-read asks every replica even after one fails, so a replica that
-//! answers it is another shard fails the run while another cannot be
-//! reached. A failed replica is [`Stop::Replica`]. While the endpoint does
-//! not answer, each replica is asked for its own listing of the cluster
-//! `connect` read, and one that names another shard than its place fails the
-//! run. A shard whose only node leaves while another joins can renumber the
-//! cluster with its count unchanged.
+//! A re-read asks every replica at once, so a replica that answers it is
+//! another shard fails the run while another cannot be reached. A failed
+//! replica is [`Stop::Replica`]. While the endpoint does not answer, each
+//! replica is asked for its own listing of the cluster `connect` read. One
+//! that names another shard than its place holds readiness, and fails the
+//! run once that has lasted longer than [`SHORT_FOR`]. A shard whose only
+//! node leaves while another joins can renumber the cluster with its count
+//! unchanged. Each re-read ends within [`CHECK_TIMEOUT`], by [`Round`].
 
 use crate::http::{Classed, StartupBound, StartupFailure};
 use crate::placement::{self, ExprError, Form, KeyArg, MAX_ARGS, Placement, SUPPORTED_FORMS};
@@ -55,7 +56,7 @@ use crate::schema::{
 use crate::writer::ClickHouseEndpoint;
 use serde::{Deserialize, Serialize};
 use spate_core::error::{REPLY_TEXT_MAX_CHARS, SinkError, cut_to};
-use spate_core::sink::SinkCheckFn;
+use spate_core::sink::{CHECK_TIMEOUT, SinkCheckFn};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -63,11 +64,11 @@ use std::time::{Duration, Instant};
 /// [`ConnectError`](spate_core::error::ConnectError) that
 /// [`connect`](crate::ClickHouseSinkBuilder::connect) returns: a `Mismatch`
 /// is refused, and a `Fetch` is refused or unavailable by the failure behind
-/// it. A `Fetch` while the sink runs is the source of its check's Retryable
-/// error, unless a replica that answers is another shard than its place,
-/// which fails the run. A replica's `Fetch` while the cluster lists fewer
-/// shards than the store is not: the check's error keeps its text and its
-/// client error.
+/// it. A `Fetch` while the sink runs is the source of its check's error:
+/// Retryable, or Fatal once a replica has named another shard than its place
+/// for longer than 5 minutes. A replica's `Fetch` while the cluster lists
+/// fewer shards than the store is not: the check's error keeps its text and
+/// its client error.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum DistributedError {
@@ -86,8 +87,8 @@ pub enum DistributedError {
         /// store.
         url: String,
         /// The client's error, held with its text cut to 512 characters, or
-        /// the `startup_timeout` bound when it passes or its timing thread
-        /// does not start. Its type can change when Spate updates its
+        /// the bound that ended the request, `startup_timeout` or a
+        /// re-read's share, or the failure to start its timing thread. Its type can change when Spate updates its
         /// ClickHouse client.
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
@@ -140,7 +141,8 @@ pub(crate) struct Distributed {
     /// The endpoint to query (`distributed.endpoint`, defaulting to the first
     /// replica of shard 0).
     pub(crate) endpoint: ClickHouseEndpoint,
-    /// The bound on each query, `startup_timeout`.
+    /// The bound on each query, `startup_timeout`. A re-read bounds its
+    /// queries by [`Round`].
     pub(crate) startup: StartupBound,
     /// The sink's `database`, for an unqualified table.
     pub(crate) database: Option<String>,
@@ -209,6 +211,35 @@ pub(crate) struct Prior<'a> {
     /// When a re-read first found fewer shards than the store, since the
     /// last re-read that found as many.
     pub(crate) short_since: &'a Mutex<Option<Instant>>,
+    /// The bounds on this re-read's requests.
+    pub(crate) round: &'a Round,
+    /// The store being read, shared so a re-read can ask its replicas at
+    /// once.
+    pub(crate) store: &'a Arc<Vec<Vec<ClickHouseEndpoint>>>,
+}
+
+/// The bounds a re-read puts on its requests, counted from its start, so the
+/// whole read ends within [`CHECK_TIMEOUT`]. Each request also keeps
+/// `startup_timeout`, and the sooner of the two ends it.
+#[derive(Debug)]
+pub(crate) struct Round {
+    /// The endpoint's requests end by the first third of the round.
+    endpoint: StartupBound,
+    /// Each replica's request ends by the second third. The last third is
+    /// left for the judgement and the bound thread's lateness.
+    replicas: StartupBound,
+}
+
+impl Round {
+    /// The bounds of a re-read that starts now on `startup`'s clock.
+    pub(crate) fn start(startup: &StartupBound) -> Round {
+        let start = startup.clock.now();
+        let third = CHECK_TIMEOUT / 3;
+        Round {
+            endpoint: startup.by(start, third),
+            replicas: startup.by(start, third * 2),
+        }
+    }
 }
 
 impl Distributed {
@@ -268,14 +299,16 @@ impl Distributed {
     /// `replicas` lists it, and the mock tests depend on it. A re-read that
     /// finds fewer shards than the store stops after the topology, and asks
     /// the replicas first while it is within [`SHORT_FOR`]. A re-read asks
-    /// every replica even after one fails, and `connect` stops at the first.
+    /// every replica at once, under [`Round`]'s bounds, and `connect` asks one
+    /// at a time and stops at the first that fails.
     pub(crate) async fn read(
         &self,
         local: &RowSchema,
         replicas: &[Vec<ClickHouseEndpoint>],
         prior: Option<Prior<'_>>,
     ) -> Result<Read, Stop> {
-        let args = self.engine_args().await?;
+        let bound = prior.map_or(&self.startup, |prior| &prior.round.endpoint);
+        let args = self.engine_args(bound).await?;
         let text = &args[3];
         if let Some(prior) = prior
             && *text != prior.placement.expression
@@ -289,7 +322,7 @@ impl Distributed {
                 &format!("`{}`", cut_to(text, REPLY_TEXT_MAX_CHARS)),
             ));
         }
-        let cluster = self.expand_macros(&unquote(&args[0])).await?;
+        let cluster = self.expand_macros(&unquote(&args[0]), bound).await?;
         if let Some(prior) = prior
             && cluster != prior.placement.cluster
         {
@@ -299,7 +332,7 @@ impl Distributed {
                 &format!("`{}`", cut_to(&cluster, SHOWN_TYPE)),
             ));
         }
-        let (weights, rows) = self.weights(&cluster, replicas, prior).await?;
+        let (weights, rows) = self.weights(&cluster, replicas, prior, bound).await?;
 
         let expr = placement::parse_expr(text).map_err(|e| match e {
             ExprError::Unsupported => self.declared(format!(
@@ -317,15 +350,29 @@ impl Distributed {
         let (args, key_types) = if expr.form == Form::Rand {
             (Vec::new(), Vec::new())
         } else {
-            self.key_args(expr.form, &expr.args, local, prior).await?
+            self.key_args(expr.form, &expr.args, local, prior, bound)
+                .await?
         };
         // A re-read asks past a failed replica: one that answers it is
         // another shard is a change even while another cannot be reached.
-        let (views, failed) =
-            ask_replicas(replicas, &cluster, &self.at, &self.startup, prior.is_some()).await;
-        let failed = match (failed, prior) {
-            (Some(failed), None) => return Err(Stop::Fetch(failed)),
-            (failed, _) => failed,
+        let (views, failed) = match prior {
+            Some(prior) => {
+                let asked = every_replica(prior.store, |_| true);
+                views_of(
+                    ask_at_once(
+                        prior.store,
+                        asked,
+                        &cluster,
+                        &self.at,
+                        &prior.round.replicas,
+                    )
+                    .await,
+                )
+            }
+            None => match ask_replicas(replicas, &cluster, &self.at, &self.startup).await {
+                (_, Some(failed)) => return Err(Stop::Fetch(failed)),
+                (views, None) => (views, None),
+            },
         };
         let order = shard_order(&rows, &views)
             .map_err(|wrong| self.declared(wrong_shard_text(&wrong, replicas, &cluster)))?;
@@ -349,7 +396,7 @@ impl Distributed {
 
     /// The `Distributed` engine's arguments, at least four, with the local
     /// table checked against the sink's.
-    async fn engine_args(&self) -> Result<Vec<String>, Stop> {
+    async fn engine_args(&self, bound: &StartupBound) -> Result<Vec<String>, Stop> {
         let (db, table) = self.target();
         let query = match db {
             Some(db) => self
@@ -370,8 +417,7 @@ impl Distributed {
                 )
                 .bind(table),
         };
-        let engines = self
-            .startup
+        let engines = bound
             .request(query.fetch_all::<TableEngineRow>())
             .await
             .map_err(|failed| {
@@ -450,7 +496,7 @@ impl Distributed {
 
     /// `cluster` with each `{name}` group replaced by `getMacro(name)` on the
     /// endpoint.
-    async fn expand_macros(&self, cluster: &str) -> Result<String, Stop> {
+    async fn expand_macros(&self, cluster: &str, bound: &StartupBound) -> Result<String, Stop> {
         let groups = macro_groups(cluster).ok_or_else(|| {
             self.unresolved(format!(
                 "the cluster argument of {} has an unclosed `{{` or an empty macro name: {}",
@@ -475,7 +521,7 @@ impl Distributed {
                 .query("SELECT getMacro(?)")
                 .bind(name)
                 .fetch_one::<String>();
-            let value = self.startup.request(query).await.map_err(|failed| {
+            let value = bound.request(query).await.map_err(|failed| {
                 if exception_code(&failed) == Some(NO_ELEMENTS_IN_CONFIG) {
                     return self.unresolved(format!(
                         "the cluster argument of {} names the macro `{}`, which {} does \
@@ -510,8 +556,9 @@ impl Distributed {
         cluster: &str,
         store: &[Vec<ClickHouseEndpoint>],
         prior: Option<Prior<'_>>,
+        bound: &StartupBound,
     ) -> Result<(Vec<u32>, Vec<ClusterReplicaRow>), Stop> {
-        let rows = cluster_rows(&self.endpoint, cluster, &self.at, &self.startup)
+        let rows = cluster_rows(&self.endpoint, cluster, &self.at, bound)
             .await
             .map_err(Stop::Fetch)?;
         let shown_cluster = cut_to(cluster, SHOWN_TYPE);
@@ -541,8 +588,7 @@ impl Distributed {
 
         if let Some(prior) = prior {
             if weights.len() < self.shards {
-                self.short(cluster, weights.len(), store, prior.short_since)
-                    .await?;
+                self.short(cluster, weights.len(), store, prior).await?;
             } else {
                 *prior
                     .short_since
@@ -588,14 +634,16 @@ impl Distributed {
     /// [`SHORT_FOR`], counted from `since`, the cluster has changed whatever
     /// the replicas answer, so none is asked. The time starts before the
     /// replicas are asked, so a round cut short by a replica that does not
-    /// answer still counts toward it.
+    /// answer still counts toward it. The replicas are asked one at a time,
+    /// under the round's bound for replicas.
     async fn short(
         &self,
         cluster: &str,
         listed: usize,
         store: &[Vec<ClickHouseEndpoint>],
-        since: &Mutex<Option<Instant>>,
+        prior: Prior<'_>,
     ) -> Result<(), Stop> {
+        let since = prior.short_since;
         let counts = format!(
             "cluster `{}` lists {listed} of the store's {} shard(s)",
             cut_to(cluster, SHOWN_TYPE),
@@ -614,7 +662,7 @@ impl Distributed {
                 SHORT_FOR.as_secs()
             )));
         }
-        let views = match replica_views(store, cluster, &self.at, &self.startup).await {
+        let views = match replica_views(store, cluster, &self.at, &prior.round.replicas).await {
             Ok(views) => views,
             Err(failed) => {
                 let reason = format!("{}; {counts}", failed.error);
@@ -644,48 +692,47 @@ impl Distributed {
         Ok(())
     }
 
-    /// While the endpoint does not answer a re-read, the refusal for the
-    /// first replica of `store` that names another shard than its place, by
-    /// its own listing of `placement`'s cluster. A replica at the endpoint's
-    /// URL or in `drifted` is not asked. One that fails, or whose listing
-    /// does not hold `placement`'s weights, places nothing. No table, macro
-    /// or column is read from a replica, since the table may live on a
-    /// front node alone.
+    /// While the endpoint does not answer a re-read, the contradiction of
+    /// the first replica of `store` that names another shard than its place,
+    /// by its own listing of `placement`'s cluster. A replica at the
+    /// endpoint's URL or in `drifted` is not asked, and the others are asked
+    /// at once under `bound`. One that fails, or whose listing does not hold
+    /// `placement`'s weights, places nothing. No table, macro or column is
+    /// read from a replica, since the table may live on a front node alone.
     async fn moved_without_endpoint(
         &self,
         placement: &Placement,
-        store: &[Vec<ClickHouseEndpoint>],
+        store: &Arc<Vec<Vec<ClickHouseEndpoint>>>,
         drifted: &[(usize, usize)],
+        bound: &StartupBound,
     ) -> Option<String> {
-        for (shard, replicas) in store.iter().enumerate() {
+        let asked = every_replica(store, |(shard, replica)| {
+            !drifted.contains(&(shard, replica))
+                && store[shard][replica].url() != self.endpoint.url()
+        });
+        let answers = ask_at_once(store, asked, &placement.cluster, &self.at, bound).await;
+        for ((shard, replica), answer) in answers {
+            let Ok(view) = answer else {
+                continue;
+            };
+            if !matches!(listed_weights(&view), Ok(weights) if weights == placement.weights) {
+                continue;
+            }
             // At most the cluster's shard count, itself a `u32`.
             let own = (shard + 1) as u32;
-            for (replica, endpoint) in replicas.iter().enumerate() {
-                if drifted.contains(&(shard, replica)) || endpoint.url() == self.endpoint.url() {
-                    continue;
-                }
-                let Ok(view) =
-                    cluster_rows(endpoint, &placement.cluster, &self.at, &self.startup).await
-                else {
-                    continue;
+            let answered = marked(&view);
+            if contradicts(&answered, own, hides_entries(&view)) {
+                let wrong = WrongShard {
+                    shard,
+                    replica,
+                    answered,
                 };
-                if !matches!(listed_weights(&view), Ok(weights) if weights == placement.weights) {
-                    continue;
-                }
-                let answered = marked(&view);
-                if contradicts(&answered, own, hides_entries(&view)) {
-                    let wrong = WrongShard {
-                        shard,
-                        replica,
-                        answered,
-                    };
-                    return Some(format!(
-                        "{}: {} did not answer, and {}",
-                        self.at,
-                        self.endpoint.display_url(),
-                        wrong_shard_text(&wrong, store, &placement.cluster)
-                    ));
-                }
+                return Some(format!(
+                    "{}: {} did not answer, and {}",
+                    self.at,
+                    self.endpoint.display_url(),
+                    wrong_shard_text(&wrong, store, &placement.cluster)
+                ));
             }
         }
         None
@@ -758,6 +805,7 @@ impl Distributed {
         names: &[String],
         local: &RowSchema,
         prior: Option<Prior<'_>>,
+        bound: &StartupBound,
     ) -> Result<(Vec<KeyArg>, Vec<String>), Stop> {
         let check = SchemaCheck {
             wire: local.wire,
@@ -765,7 +813,7 @@ impl Distributed {
             table: self.table.clone(),
             columns: &[],
         };
-        let columns = crate::schema::fetch_columns(&self.endpoint, &check, &self.startup)
+        let columns = crate::schema::fetch_columns(&self.endpoint, &check, bound)
             .await
             .map_err(|failed| match failed.error {
                 SchemaError::Fetch { source, .. } => Stop::Fetch(Classed {
@@ -862,6 +910,9 @@ pub(crate) struct Recheck {
     drifted: Mutex<Vec<(usize, usize)>>,
     /// [`Prior::short_since`] across rounds.
     short_since: Mutex<Option<Instant>>,
+    /// When a re-read whose endpoint did not answer first found a replica
+    /// naming another shard, since the last re-read the endpoint answered.
+    moved_since: Mutex<Option<Instant>>,
 }
 
 impl Recheck {
@@ -884,6 +935,7 @@ impl Recheck {
             replicas,
             drifted: Mutex::new(drifted),
             short_since: Mutex::new(None),
+            moved_since: Mutex::new(None),
         }
     }
 
@@ -898,16 +950,26 @@ impl Recheck {
     /// Read the block again. A placement that differs from what `connect`
     /// read is a Fatal error, and a read that cannot tell is a Retryable one.
     async fn run(&self) -> Result<(), SinkError> {
+        let round = Round::start(&self.distributed.startup);
         let prior = Prior {
             placement: &self.placement,
             key_types: &self.key_types,
             short_since: &self.short_since,
+            round: &round,
+            store: &self.replicas,
         };
-        let read = match self
+        let read = self
             .distributed
             .read(&self.local, &self.replicas, Some(prior))
-            .await
-        {
+            .await;
+        // In a re-read, only the endpoint's requests stop it with `Fetch`.
+        if !matches!(read, Err(Stop::Fetch(_))) {
+            *self
+                .moved_since
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = None;
+        }
+        let read = match read {
             Ok(read) => read,
             Err(Stop::Declared(text)) => return Err(SinkError::fatal(text)),
             Err(Stop::Unresolved(text)) => return Err(SinkError::retryable(text)),
@@ -927,16 +989,19 @@ impl Recheck {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .clone();
-                return Err(
-                    match self
-                        .distributed
-                        .moved_without_endpoint(&self.placement, &self.replicas, &drifted)
-                        .await
-                    {
-                        Some(text) => SinkError::fatal(text).with_source(failed.error),
-                        None => cannot_tell(failed),
-                    },
-                );
+                let Some(moved) = self
+                    .distributed
+                    .moved_without_endpoint(
+                        &self.placement,
+                        &self.replicas,
+                        &drifted,
+                        &round.replicas,
+                    )
+                    .await
+                else {
+                    return Err(cannot_tell(failed));
+                };
+                return Err(self.moved(&moved).with_source(failed.error));
             }
         };
         let mut drifted = self.drifted.lock().unwrap_or_else(PoisonError::into_inner);
@@ -954,14 +1019,59 @@ impl Recheck {
     }
 }
 
+impl Recheck {
+    /// The error for a replica that names another shard while the endpoint
+    /// does not answer, by `moved`'s text. A restarting endpoint can leave
+    /// one replica listing the cluster as it was, so this holds readiness
+    /// and fails the run once it has lasted longer than [`SHORT_FOR`] with
+    /// no round in which the endpoint answered. The round that starts it
+    /// warns, since the core logs only the first round of a failing streak.
+    fn moved(&self, moved: &str) -> SinkError {
+        let now = self.distributed.startup.clock.now();
+        let first = {
+            let mut since = self
+                .moved_since
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            match *since {
+                Some(first) => first,
+                None => {
+                    *since = Some(now);
+                    tracing::warn!(
+                        "{moved}; the sink holds readiness, and the run fails if this lasts \
+                         longer than {}s",
+                        SHORT_FOR.as_secs()
+                    );
+                    now
+                }
+            }
+        };
+        let held = now.saturating_duration_since(first);
+        if held > SHORT_FOR {
+            return SinkError::fatal(format!(
+                "{moved}, for {}s, past the {}s a restarting node is given",
+                held.as_secs(),
+                SHORT_FOR.as_secs()
+            ));
+        }
+        SinkError::retryable(format!(
+            "{moved}, for {}s of the {}s a restarting node is given",
+            held.as_secs(),
+            SHORT_FOR.as_secs()
+        ))
+    }
+}
+
 /// The Retryable error of a round that `failed` stopped.
 fn cannot_tell(failed: Classed<DistributedError>) -> SinkError {
     SinkError::retryable(failed.error.to_string()).with_source(failed.error)
 }
 
-/// How long the endpoint may list fewer shards than the store before the
-/// run fails, whatever the replicas answer. Cluster discovery drops a
-/// restarting node's shard until it registers again.
+/// The time a restarting node is given. The run fails once the endpoint has
+/// listed fewer shards than the store for longer, whatever the replicas
+/// answer, and once a replica has named another shard for longer while the
+/// endpoint does not answer. Cluster discovery drops a restarting node's
+/// shard until it registers again.
 const SHORT_FOR: Duration = Duration::from_secs(300);
 
 /// `getMacro` with an unknown name.
@@ -1068,7 +1178,7 @@ pub(crate) async fn replica_views(
     at: &str,
     startup: &StartupBound,
 ) -> Result<Vec<Vec<Vec<ClusterReplicaRow>>>, Classed<DistributedError>> {
-    match ask_replicas(replicas, cluster, at, startup, false).await {
+    match ask_replicas(replicas, cluster, at, startup).await {
         (_, Some(failed)) => Err(failed),
         (views, None) => Ok(views
             .into_iter()
@@ -1077,22 +1187,20 @@ pub(crate) async fn replica_views(
     }
 }
 
-/// [`Views`] of `cluster`, asked one replica at a time, and the first request
-/// that failed. With `past_failure` every replica is asked; without it the
-/// asking stops at the first failure.
+/// [`Views`] of `cluster`, asked one replica at a time, and the request that
+/// failed, where the asking stops.
 async fn ask_replicas(
     replicas: &[Vec<ClickHouseEndpoint>],
     cluster: &str,
     at: &str,
     startup: &StartupBound,
-    past_failure: bool,
 ) -> (Views, Option<Classed<DistributedError>>) {
     let mut views = Vec::with_capacity(replicas.len());
     let mut first_failure = None;
     for shard in replicas {
         let mut rows = Vec::with_capacity(shard.len());
         for endpoint in shard {
-            if first_failure.is_some() && !past_failure {
+            if first_failure.is_some() {
                 break;
             }
             match cluster_rows(endpoint, cluster, at, startup).await {
@@ -1104,6 +1212,84 @@ async fn ask_replicas(
             }
         }
         views.push(rows);
+    }
+    (views, first_failure)
+}
+
+/// One replica's listing of a cluster, or why it has none.
+type Answer = Result<Vec<ClusterReplicaRow>, Classed<DistributedError>>;
+
+/// Each `(shard, replica)` of `store` that `pick` keeps, in store order.
+fn every_replica(
+    store: &[Vec<ClickHouseEndpoint>],
+    pick: impl Fn((usize, usize)) -> bool,
+) -> Vec<(usize, usize)> {
+    store
+        .iter()
+        .enumerate()
+        .flat_map(|(shard, replicas)| (0..replicas.len()).map(move |replica| (shard, replica)))
+        .filter(|&at| pick(at))
+        .collect()
+}
+
+/// `cluster`'s rows as each of `asked` lists it, all asked at once, with the
+/// answers in the order of `asked`. A replica that does not answer holds the
+/// others' answers only until `startup` ends its request. Dropping the future
+/// aborts every request still running.
+async fn ask_at_once(
+    store: &Arc<Vec<Vec<ClickHouseEndpoint>>>,
+    asked: Vec<(usize, usize)>,
+    cluster: &str,
+    at: &str,
+    startup: &StartupBound,
+) -> Vec<((usize, usize), Answer)> {
+    let tasks: Vec<_> = asked
+        .iter()
+        .map(|&(shard, replica)| {
+            let (store, cluster, at, startup) = (
+                Arc::clone(store),
+                cluster.to_owned(),
+                at.to_owned(),
+                startup.clone(),
+            );
+            spate_core::task::spawn("spate-clickhouse-reread", async move {
+                cluster_rows(&store[shard][replica], &cluster, &at, &startup).await
+            })
+        })
+        .collect();
+    let mut answers = Vec::with_capacity(asked.len());
+    // Every task runs while the first is awaited. A handle still in the
+    // iterator when this returns early, or is dropped, aborts its request.
+    for (place, task) in asked.into_iter().zip(tasks) {
+        match task.await {
+            Ok(answer) => answers.push((place, answer)),
+            // The core counts a check that panics as one that cannot tell.
+            Err(err) => match err.try_into_panic() {
+                Ok(payload) => std::panic::resume_unwind(payload),
+                // Only the runtime shutting down aborts a task here.
+                Err(_) => panic!("a replica's request was aborted while its re-read ran"),
+            },
+        }
+    }
+    answers
+}
+
+/// [`Views`] from `answers` in store order, every replica of the store among
+/// them, and the first that failed.
+fn views_of(answers: Vec<((usize, usize), Answer)>) -> (Views, Option<Classed<DistributedError>>) {
+    let mut views: Views = Vec::new();
+    let mut first_failure = None;
+    for ((shard, _), answer) in answers {
+        if views.len() == shard {
+            views.push(Vec::new());
+        }
+        views[shard].push(match answer {
+            Ok(view) => Some(view),
+            Err(failed) => {
+                first_failure.get_or_insert(failed);
+                None
+            }
+        });
     }
     (views, first_failure)
 }
@@ -1887,7 +2073,8 @@ mod tests {
     #[tokio::test]
     async fn a_default_database_cluster_places_nothing_without_the_endpoint() {
         use clickhouse::test::{Mock, handlers};
-        let mock = Mock::new();
+        // One mock per replica, since the replicas are asked at once.
+        let mocks = [Mock::new(), Mock::new()];
         let at = |url: &str| {
             ClickHouseEndpoint::new(clickhouse::Client::default().with_url(url), url.to_string())
         };
@@ -1903,15 +2090,15 @@ mod tests {
         let placement = prod("xxHash64(a)", &[("a", "UInt64")], &[1, 1]);
         // Each store shard's server holds shard 1 under a `default_database`,
         // unmarked, and marks shard 2: a circular layout.
-        for _ in 0..2 {
+        for mock in &mocks {
             let mut circular = view(&[1, 1], Some(1));
             circular[0].default_database = "s1".into();
             mock.add(handlers::provide(circular));
         }
-        let store = vec![vec![at(mock.url())], vec![at(mock.url())]];
+        let store = Arc::new(vec![vec![at(mocks[0].url())], vec![at(mocks[1].url())]]);
         assert_eq!(
             distributed
-                .moved_without_endpoint(&placement, &store, &[])
+                .moved_without_endpoint(&placement, &store, &[], &distributed.startup)
                 .await,
             None
         );

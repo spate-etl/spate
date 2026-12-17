@@ -134,6 +134,7 @@ Answer the first with the rows from `spate_clickhouse::testing::system_columns` 
 A `distributed` block sends each replica a third request after the block's own reads: it reads `system.clusters`, to learn which shard the replica is.
 Answer it with `spate_clickhouse::testing::system_clusters`, which marks the row of the shard the replica is, as `answer_views` in the same file does.
 The check the block attaches sends the block's reads again: take it from `into_parts().check` after `connect` and queue the re-read's answers before calling it, as `connected_check` in the same file does.
+The re-read asks every replica at once, and a mock answers requests in the order they arrive, so put each replica on a mock of its own and queue each replica's answer on its mock, as `Replicas` in the same file does.
 When one of the endpoint's requests fails, the check sends its `system.clusters` read to each replica at another URL than the endpoint's.
 A test that fails the endpoint puts it on a mock of its own, as `check_beside` in the same file does.
 

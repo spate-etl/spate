@@ -386,12 +386,13 @@ async fn a_killed_discovery_node_holds_readiness() {
         .stop_with_timeout(Some(0))
         .await
         .expect("kill node 1");
-    holds(&check, "node 1 is down").await;
+    // Read before the session's 10 s run out.
     assert_eq!(
         owner(&pair.node0.admin, &uuid).await,
         Some(before),
         "a killed node stays registered on its old session"
     );
+    holds(&check, "node 1 is down").await;
 
     restart_behind(&pair.node1, &pair.h1, &pair.relay).await;
     let registered_again = async || {

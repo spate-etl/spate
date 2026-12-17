@@ -90,6 +90,7 @@ crossbeam-channel = "0.5.15"
 bytes = "1.12.2"
 core_affinity = "0.8"
 foldhash = "0.2"
+hashbrown = { version = "0.17.1", default-features = false }
 # Integers and shortest round-trip floats written as text, with no allocation.
 itoa = "1.0.18"
 ryu = "1.0.23"

@@ -735,12 +735,12 @@ fn step_at(
 /// The workflows that run on a cron.
 const SCHEDULED: [&str; 2] = ["nightly.yml", "weekly.yml"];
 
-/// The text of one file in `.github/workflows`.
 /// The repository workflow a job calls, when it calls one.
 fn called_workflow(job: &serde_yaml::Value) -> Option<&str> {
     job["uses"].as_str()?.strip_prefix("./.github/workflows/")
 }
 
+/// The text of one file in `.github/workflows`.
 fn read_workflow(name: &str) -> String {
     let path = workflows().join(name);
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))

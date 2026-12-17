@@ -31,10 +31,11 @@
 //!
 //! # Exit codes
 //!
-//! 0 with a reading on stdout; 2 when the probe refuses the process; 3 when
-//! the broker, the corpus or the run fails, or the group did not commit
-//! every message. A reading with fewer rows than the corpus holds is judged
-//! by the driver.
+//! 0 with a reading on stdout; `spate_bench::threads::EXIT_PROBE` when the
+//! probe refuses the process; `spate_bench::threads::EXIT_DELIVERY` when the
+//! broker, the corpus or the run fails, or when a run that wrote every row
+//! left a partition uncommitted. A reading with fewer rows than the corpus
+//! holds is the driver's to judge.
 //!
 //! Linux with glibc on a 64-bit target only. Elsewhere it exits
 //! `spate_bench::threads::EXIT_PROBE`.
@@ -87,7 +88,7 @@ mod rig {
     use spate_avro::{AvroFormat, AvroFormatConfig, AvroSchemaSection};
     use spate_bench::discard::CountWriter;
     use spate_bench::rusage;
-    use spate_bench::threads::{EXIT_DELIVERY, EXIT_PROBE, LINE_TAG, Reading, THREADS_FLAG};
+    use spate_bench::threads::{EXIT_DELIVERY, EXIT_PROBE, Reading, THREADS_FLAG, delivered};
     use spate_clickhouse::testing::{ClickHouseNativeEncoder, NativeSchema, native_format_encoder};
     use spate_core::config::PipelineConfig;
     use spate_core::ops::chain;
@@ -211,7 +212,7 @@ mod rig {
         }
         // A reading short of its rows is the driver's to judge; the commits
         // matter only for a run that wrote them all.
-        if stdout.lines().any(|line| line.starts_with(LINE_TAG)) {
+        if Reading::from_stdout(&stdout).is_ok_and(|reading| delivered(&reading).is_ok()) {
             committed_every_message(bootstrap)?;
         }
         Ok(0)
@@ -323,6 +324,8 @@ mod rig {
             .map_err(|e| format!("the runtime: {e}"))?;
         let stop = runtime.shutdown_handle();
         let ended = AtomicBool::new(false);
+        let system_before = rusage::system_ns().ok_or("getrusage failed")?;
+        let switches_before = rusage::voluntary_switches().ok_or("getrusage failed")?;
         let before = arena::snapshot();
         let report = std::thread::scope(|scope| {
             scope.spawn(|| {
@@ -346,8 +349,12 @@ mod rig {
             threads: measured.threads,
             rows: written.rows(),
             expected_rows: measured.expected,
-            system_ns: rusage::system_ns().ok_or("getrusage failed")?,
-            voluntary_switches: rusage::voluntary_switches().ok_or("getrusage failed")?,
+            system_ns: rusage::system_ns()
+                .ok_or("getrusage failed")?
+                .saturating_sub(system_before),
+            voluntary_switches: rusage::voluntary_switches()
+                .ok_or("getrusage failed")?
+                .saturating_sub(switches_before),
             reallocs: counts.reallocs,
             foreign_reallocs: counts.foreign_reallocs,
             large_frees: counts.large_frees,

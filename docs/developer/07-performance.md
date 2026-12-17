@@ -219,7 +219,7 @@ cargo xtask bench threads                     # judge the build
 cargo xtask bench threads --advisory          # report a failed gate, exit 0
 ```
 
-Its one target, [`bench/threads/benches/arena_threads.rs`](repo:bench/threads/benches/arena_threads.rs), starts a Kafka broker in a container.
+The thread-check target [`bench/threads/benches/arena_threads.rs`](repo:bench/threads/benches/arena_threads.rs) starts a Kafka broker in a container.
 It produces 200,000 messages of the benchmark's sensor workload over 32 partitions, and runs Kafka, Avro decoding, a `flat_map` into rows and the ClickHouse Native encoder into a sink that counts what it is handed and drops it.
 The driver runs one warm-up pair and then three measured pairs at 8 and 16 threads, alternating which count runs first.
 

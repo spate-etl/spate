@@ -92,10 +92,14 @@ fn tags_of(batch_id: u64, seq: u32) -> Vec<String> {
         .collect()
 }
 
+/// Whether the flatten keeps an event with this unit and quality.
+fn kept(unit: &str, quality: Option<f64>) -> bool {
+    unit != DROP_UNIT && !matches!(quality, Some(q) if q < QUALITY_FLOOR)
+}
+
 /// Whether the flatten keeps event `seq` of batch `batch_id`.
 fn keeps(batch_id: u64, seq: u32) -> bool {
-    unit_of(batch_id, seq) != DROP_UNIT
-        && !matches!(quality_of(batch_id, seq), Some(q) if q < QUALITY_FLOOR)
+    kept(unit_of(batch_id, seq), quality_of(batch_id, seq))
 }
 
 /// The partition batch `batch_id` is produced to.
@@ -236,8 +240,8 @@ impl RecFamily for RowFam {
     type Rec<'buf> = Row<'buf>;
 }
 
-/// The benchmark table's columns, without the one the server fills. Six are
-/// `LowCardinality`, so the Native encoder builds a dictionary for each.
+/// The benchmark table's columns, without the one the server fills. The
+/// Native encoder builds a dictionary for each `LowCardinality` column.
 pub const COLUMNS: &[(&str, &str)] = &[
     ("batch_id", "UInt64"),
     ("event_seq", "UInt16"),
@@ -263,7 +267,7 @@ pub fn flatten<'buf>(batch: SensorBatch<'buf>, mut emit: impl FnMut(Row<'buf>)) 
     let batch_id = u64::try_from(batch.batch_id).expect("batch_id is not negative");
     let region = batch.region.unwrap_or("");
     for e in batch.events {
-        if e.unit == DROP_UNIT || matches!(e.quality, Some(q) if q < QUALITY_FLOOR) {
+        if !kept(e.unit, e.quality) {
             continue;
         }
         let seq = u16::try_from(e.seq).expect("seq fits u16");

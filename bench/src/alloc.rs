@@ -97,18 +97,26 @@ thread_local! {
 // register: registering one can allocate, which would re-enter the allocator.
 const _: () = assert!(!std::mem::needs_drop::<Slot>());
 
-/// The calling thread's shard, taking the next one on its first call.
+/// The index, below [`SHARDS`], of the calling thread's shard, taking the next
+/// one on its first call.
+///
+/// Another allocator that counts per thread indexes its own [`SHARDS`] padded
+/// counters with it, so a thread keeps one line in each.
+#[must_use]
+pub fn thread_shard() -> usize {
+    SLOT.try_with(|slot| {
+        if slot.get() == UNSET {
+            slot.set(TAKEN.fetch_add(1, Ordering::Relaxed) % SHARDS);
+        }
+        slot.get()
+    })
+    // A thread whose locals are gone still allocates while it exits.
+    .unwrap_or(0)
+}
+
+/// The calling thread's shard.
 fn shard() -> &'static Shard {
-    let index = SLOT
-        .try_with(|slot| {
-            if slot.get() == UNSET {
-                slot.set(TAKEN.fetch_add(1, Ordering::Relaxed) % SHARDS);
-            }
-            slot.get()
-        })
-        // A thread whose locals are gone still allocates while it exits.
-        .unwrap_or(0);
-    &COUNTERS[index].0
+    &COUNTERS[thread_shard()].0
 }
 
 /// A `System` allocator that counts what it hands out.

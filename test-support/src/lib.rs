@@ -3,6 +3,13 @@
 
 mod admin;
 pub mod alloc;
+#[cfg(all(
+    feature = "arena",
+    target_os = "linux",
+    target_env = "gnu",
+    target_pointer_width = "64"
+))]
+pub mod arena;
 #[cfg(feature = "avro")]
 mod avro;
 #[cfg(feature = "cargo")]
@@ -29,6 +36,8 @@ mod returns;
 #[cfg(feature = "s3")]
 mod s3;
 mod s3_stub;
+#[cfg(feature = "sensor")]
+pub mod sensor;
 mod serve;
 #[cfg(any(feature = "container", feature = "kafka-client"))]
 mod started;

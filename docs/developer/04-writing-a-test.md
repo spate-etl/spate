@@ -262,6 +262,8 @@ A filter that matches no test fails the run, so a renamed module shows up as a f
 
 Miri cannot run a foreign call, so a block that only runs after one has no row.
 Each `unsafe` block in `spate-kafka` needs librdkafka, so that crate has none.
+`spate_test_support::arena` has no row either.
+Its `unsafe` blocks read glibc's chunk headers, and Miri's allocator does not write them.
 
 ```sh
 rustup component add --toolchain <channel> miri rust-src

@@ -45,6 +45,11 @@ events = ["dep:serde", "dep:spate-bench"]
 cargo = ["dep:serde_json"]
 # `avro_datum`.
 avro = ["dep:apache-avro"]
+# `arena`: a global allocator that reads which glibc arena owns each block a
+# thread grows or frees. Linux with glibc, 64-bit, only.
+arena = ["dep:spate-bench"]
+# `sensor`: the benchmark workload's Avro schema and datums.
+sensor = ["avro"]
 
 [dependencies]
 apache-avro = { workspace = true, optional = true }
@@ -78,3 +83,7 @@ required-features = ["elasticmq", "kafka-client", "s3"]
 [[test]]
 name = "events"
 required-features = ["events"]
+
+[[test]]
+name = "arena"
+required-features = ["arena"]

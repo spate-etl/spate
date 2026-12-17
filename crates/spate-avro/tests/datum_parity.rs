@@ -18,7 +18,7 @@ use spate_avro::{AvroFormat, AvroFormatConfig, AvroSchemaSection};
 use spate_core::checkpoint::AckRef;
 use spate_core::deser::Deserializer;
 use spate_test::{EmitCollector, raw_payload};
-use spate_test_support::avro_datum;
+use spate_test_support::{avro_datum, sensor};
 use std::collections::HashMap;
 use std::f32::consts::PI;
 use std::fmt::Debug;
@@ -94,20 +94,6 @@ impl<'de> serde::Deserialize<'de> for Blob {
 // The published comparison workload shape
 // ---------------------------------------------------------------------------
 
-const SENSOR_BATCH: &str = r#"{"type":"record","name":"SensorBatch","namespace":"rs.etl.bench","fields":[
-    {"name":"batch_id","type":"long"},
-    {"name":"sensor","type":"string"},
-    {"name":"region","type":["null","string"],"default":null},
-    {"name":"batch_ts_ms","type":"long"},
-    {"name":"send_ts_us","type":"long"},
-    {"name":"events","type":{"type":"array","items":{"type":"record","name":"Event","fields":[
-        {"name":"seq","type":"int"},
-        {"name":"name","type":"string"},
-        {"name":"unit","type":"string"},
-        {"name":"value","type":"long"},
-        {"name":"quality","type":["null","double"],"default":null},
-        {"name":"tags","type":{"type":"array","items":"string"}}]}}}]}"#;
-
 #[derive(Debug, serde::Deserialize, PartialEq)]
 struct SensorBatch {
     batch_id: i64,
@@ -132,51 +118,25 @@ struct Event {
 type EventTuple<'a> = (i32, &'a str, &'a str, i64, Option<f64>, Vec<String>);
 
 fn sensor_batch_datum(batch_id: i64, region: Option<&str>, events: &[EventTuple<'_>]) -> Vec<u8> {
-    let schema = Schema::parse_str(SENSOR_BATCH).unwrap();
-    let union = |idx: u32, v: Value| Value::Union(idx, Box::new(v));
-    let record = Value::Record(vec![
-        ("batch_id".into(), Value::Long(batch_id)),
-        ("sensor".into(), Value::String(format!("sensor-{batch_id}"))),
-        (
-            "region".into(),
-            match region {
-                None => union(0, Value::Null),
-                Some(r) => union(1, Value::String(r.into())),
-            },
-        ),
-        ("batch_ts_ms".into(), Value::Long(1_772_000_000_000)),
-        ("send_ts_us".into(), Value::Long(1_772_000_000_000_000)),
-        (
-            "events".into(),
-            Value::Array(
-                events
-                    .iter()
-                    .map(|(seq, name, unit, value, quality, tags)| {
-                        Value::Record(vec![
-                            ("seq".into(), Value::Int(*seq)),
-                            ("name".into(), Value::String((*name).into())),
-                            ("unit".into(), Value::String((*unit).into())),
-                            ("value".into(), Value::Long(*value)),
-                            (
-                                "quality".into(),
-                                match quality {
-                                    None => union(0, Value::Null),
-                                    Some(q) => union(1, Value::Double(*q)),
-                                },
-                            ),
-                            (
-                                "tags".into(),
-                                Value::Array(
-                                    tags.iter().map(|t| Value::String(t.clone())).collect(),
-                                ),
-                            ),
-                        ])
-                    })
-                    .collect(),
-            ),
-        ),
-    ]);
-    avro_datum(&schema, record)
+    let events: Vec<sensor::Event<'_>> = events
+        .iter()
+        .map(|(seq, name, unit, value, quality, tags)| sensor::Event {
+            seq: *seq,
+            name,
+            unit,
+            value: *value,
+            quality: *quality,
+            tags,
+        })
+        .collect();
+    sensor::datum(&sensor::Batch {
+        batch_id,
+        sensor: &format!("sensor-{batch_id}"),
+        region,
+        batch_ts_ms: 1_772_000_000_000,
+        send_ts_us: 1_772_000_000_000_000,
+        events: &events,
+    })
 }
 
 #[test]
@@ -202,7 +162,7 @@ fn sensor_batch_shapes_are_identical() {
     ];
     for (batch_id, region, events) in cases {
         let datum = sensor_batch_datum(*batch_id, *region, events);
-        let got: SensorBatch = assert_parity(SENSOR_BATCH, &datum);
+        let got: SensorBatch = assert_parity(sensor::SCHEMA, &datum);
         assert_eq!(got.batch_id, *batch_id);
         assert_eq!(got.events.len(), events.len());
     }
@@ -232,7 +192,7 @@ proptest! {
             })
             .collect();
         let datum = sensor_batch_datum(batch_id, region.as_deref(), &events);
-        let _: SensorBatch = assert_parity(SENSOR_BATCH, &datum);
+        let _: SensorBatch = assert_parity(sensor::SCHEMA, &datum);
     }
 }
 
@@ -815,7 +775,7 @@ fn union_into_map_target_diverges_by_design() {
 
 #[test]
 fn garbage_errors_on_both_paths() {
-    let b = builder(SENSOR_BATCH);
+    let b = builder(sensor::SCHEMA);
     let (ack, _rx) = AckRef::test_pair();
     let garbage = [0xFF, 0xFF, 0xFF, 0xFF, 0x0F];
     let mut out = EmitCollector::<SensorBatch>::new();

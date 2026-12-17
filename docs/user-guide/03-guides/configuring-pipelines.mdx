@@ -192,7 +192,8 @@ not declare its own `chunk` field
 
 Put a system's connection settings in a `stores:` entry, and name the entry
 with `store:` beside the component key of each section that connects to that
-system. The `source`, `deserializer`, a sink section and `feed` take `store:`.
+system. The `source`, `deserializer`, a sink section, a sink's `encoder:`
+block and `feed` take `store:`.
 A store holds
 where the system is and who the pipeline is when it reaches it: endpoints,
 credentials, TLS settings and a region. What the component reads or writes

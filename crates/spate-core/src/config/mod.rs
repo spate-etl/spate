@@ -16,7 +16,8 @@
 //! section for each lookup table, which the program's code claims by name.
 //! The optional `stores` section maps a name to a store: a component section
 //! holding a system's connection settings. The `source`, `deserializer`,
-//! sink and `feed` sections name one with `store:` beside their kind key.
+//! sink and `feed` sections, and a sink's `encoder:` block, name one with
+//! `store:` beside their kind key.
 //! The optional `custom` section maps a name to a body the framework never
 //! reads: settings for the program's own operators and other code that is not
 //! a connector, which that code decodes by name into a type of its own.
@@ -219,8 +220,9 @@ pub struct PipelineConfig {
     pub lookups: Option<BTreeMap<String, ComponentConfig>>,
     /// Named stores: a `name -> section` map, each section selecting a
     /// store kind with one key and holding that system's connection
-    /// settings. The `source`, `deserializer`, sink and `feed` sections name
-    /// one with `store:` beside their kind key, and a connector reads it
+    /// settings. The `source`, `deserializer`, sink and `feed` sections, and
+    /// a sink's `encoder:` block, name one with `store:` beside their kind
+    /// key, and a connector reads it
     /// through [`ComponentConfig::store_of`]. Code reaches a store from
     /// elsewhere with
     /// [`Pipeline::claim_store`](crate::pipeline::Pipeline::claim_store).
@@ -572,20 +574,21 @@ impl fmt::Debug for CustomBody {
     }
 }
 
-/// Every section of `$cfg` that may name a store, through `$iter` and
-/// `$backend` (`iter`/`backend` for shared borrows, `iter_mut`/`backend_mut`
-/// for mutable ones). One list, so a section added later reaches the name
-/// check, the attach and the claims alike.
+/// Every section of `$cfg` that may name a store, through `$iter`,
+/// `$components` and `$backend` (`iter`/`components`/`backend` for shared
+/// borrows, `iter_mut`/`components_mut`/`backend_mut` for mutable ones). One
+/// list, so a section added later reaches the name check, the attach and the
+/// claims alike.
 macro_rules! store_sections {
-    ($cfg:expr, $iter:ident, $values:ident, $backend:ident, $($borrow:tt)+) => {
+    ($cfg:expr, $iter:ident, $values:ident, $components:ident, $backend:ident, $($borrow:tt)+) => {
         std::iter::once($($borrow)+ $cfg.source)
             .chain($cfg.deserializer.$iter())
-            .chain($cfg.sink.$iter().map(SinkSection::$backend))
+            .chain($cfg.sink.$iter().flat_map(SinkSection::$components))
             .chain(
                 $cfg.sinks
                     .$iter()
                     .flat_map(|sinks| sinks.$values())
-                    .map(SinkSection::$backend),
+                    .flat_map(SinkSection::$components),
             )
             .chain($cfg.feed.$iter().map(FeedSection::$backend))
     };
@@ -839,7 +842,9 @@ impl PipelineConfig {
             .flatten()
             .map(|(name, store)| (name.as_str(), Arc::new(store.clone())))
             .collect();
-        for section in store_sections!(self, iter_mut, values_mut, backend_mut, &mut) {
+        for section in
+            store_sections!(self, iter_mut, values_mut, components_mut, backend_mut, &mut)
+        {
             let store = section
                 .store_name()
                 .and_then(|name| shared.get(name))
@@ -848,11 +853,12 @@ impl PipelineConfig {
         }
     }
 
-    /// The names the `source`, `deserializer`, sink and `feed` sections give
-    /// with `store:`,
-    /// one per section that names one.
+    /// The names the `source`, `deserializer`, sink and `feed` sections, and
+    /// each sink's `encoder:` block, give with `store:`, one per section that
+    /// names one.
     pub(crate) fn named_stores(&self) -> impl Iterator<Item = &str> {
-        store_sections!(self, iter, values, backend, &).filter_map(ComponentConfig::store_name)
+        store_sections!(self, iter, values, components, backend, &)
+            .filter_map(ComponentConfig::store_name)
     }
 
     /// The one place the field list lives, so a section added later reaches
@@ -980,8 +986,8 @@ impl PipelineConfig {
     /// - [`ConfigError::Component`] for a `chunk:` key inside a component or
     ///   encoder body, for a malformed `chunk`, `queue`, `batch`, `inflight`,
     ///   `retry` or `breaker` block on any declared sink, for a `store:`
-    ///   naming no declared store, for a store named on a sink's encoder, a
-    ///   lookup or a store, and for a `feed.store` on a
+    ///   naming no declared store, for a store named on a lookup or a store,
+    ///   and for a `feed.store` on a
     ///   `memory` feed.
     pub fn validate(&self) -> Result<(), ConfigError> {
         // The commit loop fires once `interval` has passed since the last
@@ -1100,11 +1106,10 @@ impl PipelineConfig {
     }
 
     /// Reject a `store:` naming no declared store, and one on a section that
-    /// takes none: a sink's encoder, a lookup or a store.
-    /// Only code can set the second, since the file refuses `store:` beside
-    /// those sections' kind keys.
+    /// takes none: a lookup or a store. Only code can set the second, since
+    /// the file refuses `store:` beside those sections' kind keys.
     fn reject_bad_store_names(&self) -> Result<(), ConfigError> {
-        for section in store_sections!(self, iter, values, backend, &) {
+        for section in store_sections!(self, iter, values, components, backend, &) {
             if let Some(name) = section.store_name()
                 && let Err(message) = named_entry(self.stores.as_ref(), "store", name)
             {
@@ -1112,9 +1117,9 @@ impl PipelineConfig {
             }
         }
         let others = self
-            .sink_sections()
-            .filter_map(|(_, s)| s.encoder())
-            .chain(self.lookups.iter().flat_map(BTreeMap::values))
+            .lookups
+            .iter()
+            .flat_map(BTreeMap::values)
             .chain(self.stores.iter().flat_map(BTreeMap::values));
         for section in others {
             if section.store_name().is_some() {
@@ -1130,7 +1135,7 @@ impl PipelineConfig {
     fn reject_body_chunk(&self) -> Result<(), ConfigError> {
         let sinks = self
             .sink_sections()
-            .flat_map(|(_, section)| std::iter::once(section.backend()).chain(section.encoder()));
+            .flat_map(|(_, section)| section.components());
         let components = std::iter::once(&self.source)
             .chain(self.deserializer.as_ref())
             .chain(self.feed.as_ref().map(FeedSection::backend))
@@ -1607,9 +1612,10 @@ sink: { memory: {} }
     fn a_malformed_encoder_block_is_refused_at_load() {
         let err =
             load("sinks:\n  out: { memory: {}, encoder: { lines: {}, json: {} } }\n").unwrap_err();
-        assert!(
-            err.contains("encoder: ") && err.contains("found 2 keys"),
-            "{err}"
+        assert_eq!(
+            err,
+            "invalid configuration at `sinks.out`: sinks: `encoder:` must name exactly one \
+             format beside `store`; found `lines`, `json` at line 4 column 3"
         );
 
         let err =
@@ -1625,8 +1631,9 @@ sink: { memory: {} }
     }
 
     /// `with_encoder` labels the block as the loader does, for the single
-    /// sink and a `sinks:` entry, and a sink the config does not declare
-    /// fails `validate` with the declared names.
+    /// sink and a `sinks:` entry, a block naming a store in code matches the
+    /// file form, and a sink the config does not declare fails `validate`
+    /// with the declared names.
     #[test]
     fn with_encoder_matches_the_yaml_form() {
         let body = || YamlValue::Mapping(Default::default());
@@ -1658,6 +1665,34 @@ sink: { memory: {} }
             err.to_string(),
             "invalid configuration: with_encoder: no sink named \"nope\" (configured: [\"out\"])"
         );
+
+        let coded = PipelineConfig::new(
+            PipelineSection::new("demo"),
+            ComponentConfig::new("memory", body()),
+            ComponentConfig::new("memory", body()),
+        )
+        .with_encoder(
+            "default",
+            ComponentConfig::new("lines", body()).with_store_name("sr"),
+        )
+        .with_store("sr", ComponentConfig::new("schema_registry", body()));
+        coded.validate().expect("valid");
+        let filed = PipelineConfig::from_str(
+            "pipeline: { name: demo }\n\
+             stores: { sr: { schema_registry: {} } }\n\
+             source: { memory: {} }\n\
+             sink: { memory: {}, encoder: { store: sr, lines: {} } }\n",
+        )
+        .expect("loads");
+        let encoder = |cfg: &PipelineConfig| {
+            cfg.sink_section("default")
+                .unwrap()
+                .encoder()
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(encoder(&coded), encoder(&filed));
+        assert!(encoder(&coded).store().is_some(), "the store is attached");
 
         let err = PipelineConfig::new(
             PipelineSection::new("demo"),
@@ -2456,25 +2491,36 @@ sinks:
                                warehouse: { clickhouse: { username: etl } }\n";
 
     /// `store:` beside the kind key on `source`, `deserializer`, `sink`, a
-    /// `sinks:` entry and `feed` names a `stores:` entry, which each section
-    /// carries, and sections naming one store share it. A section naming
-    /// none has none.
+    /// `sinks:` entry, `feed` and a sink's `encoder:` block names a `stores:`
+    /// entry, which each section carries, and sections naming one store share
+    /// it. A section naming none has none.
     #[test]
     fn a_store_beside_the_kind_key_resolves_on_each_section() {
         let single = PipelineConfig::from_str(&format!(
             "pipeline: {{ name: demo }}\n{STORES_YAML}\
              source: {{ store: events, kafka: {{ topic: t }} }}\n\
              deserializer: {{ store: events, json: {{}} }}\n\
-             sink: {{ store: warehouse, clickhouse: {{ table: t }} }}\n\
+             sink: {{ store: warehouse, clickhouse: {{ table: t }}, \
+                      encoder: {{ store: events, json: {{}} }} }}\n\
              feed: {{ store: events, kafka: {{}} }}\n"
         ))
         .expect("loads");
         let multi = PipelineConfig::from_str(&format!(
             "pipeline: {{ name: demo }}\n{STORES_YAML}\
              source: {{ memory: {{}} }}\n\
-             sinks:\n  eu: {{ store: warehouse, clickhouse: {{}} }}\n  us: {{ memory: {{}} }}\n"
+             sinks:\n  eu: {{ store: warehouse, clickhouse: {{}} }}\n  \
+             us: {{ memory: {{}}, encoder: {{ store: warehouse, json: {{}} }} }}\n"
         ))
         .expect("loads");
+        let encoder = |cfg: &PipelineConfig, sink: &str| {
+            cfg.sink_section(sink)
+                .expect("sink")
+                .encoder()
+                .expect("encoder")
+                .clone()
+        };
+        let single_encoder = encoder(&single, "default");
+        let us_encoder = encoder(&multi, "us");
         let feed = single.feed.as_ref().expect("feed").backend();
         let sink = single.sink_config("default").expect("sink");
         let deserializer = single.deserializer.as_ref().expect("deserializer");
@@ -2485,6 +2531,8 @@ sinks:
             (feed, "kafka"),
             (sink, "clickhouse"),
             (multi.sink_config("eu").expect("eu"), "clickhouse"),
+            (&single_encoder, "kafka"),
+            (&us_encoder, "clickhouse"),
         ] {
             let store = section.store().expect("a store is attached");
             assert_eq!(store.component_type(), kind);
@@ -2502,8 +2550,17 @@ sinks:
         assert_eq!(multi.source.store(), None);
         assert_eq!(multi.sink_config("us").expect("us").store(), None);
         assert_eq!(
+            single_encoder.store(),
+            single.source.store(),
+            "one store, the encoder and the source"
+        );
+        assert_eq!(
             single.named_stores().collect::<Vec<_>>(),
-            ["events", "events", "warehouse", "events"]
+            ["events", "events", "warehouse", "events", "events"]
+        );
+        assert_eq!(
+            multi.named_stores().collect::<Vec<_>>(),
+            ["warehouse", "warehouse"]
         );
     }
 
@@ -2581,6 +2638,22 @@ sinks:
             "{err}"
         );
 
+        let encoder = |block: &str| {
+            load(&format!(
+                "source: {{ memory: {{}} }}\nsink: {{ memory: {{}}, encoder: {block} }}\n"
+            ))
+            .unwrap_err()
+        };
+        assert_eq!(
+            encoder("{ store: {} }"),
+            "invalid configuration at `sink`: `encoder:` names no format; add one, e.g. `json: {}`"
+        );
+        assert_eq!(
+            encoder("{ json: {}, csv: {} }"),
+            "invalid configuration at `sink`: `encoder:` must name exactly one format beside \
+             `store`; found `json`, `csv`"
+        );
+
         let err = load("source: { kafka: {}, memory: {} }\nsink: { memory: {} }\n").unwrap_err();
         assert!(
             err.contains(
@@ -2630,6 +2703,15 @@ sinks:
                 "source: { memory: {} }\ndeserializer: { store: event, json: {} }\n\
                  sink: { memory: {} }\n",
                 "deserializer",
+            ),
+            (
+                "source: { memory: {} }\nsink: { memory: {}, encoder: { store: event, json: {} } }\n",
+                "sink.encoder",
+            ),
+            (
+                "source: { memory: {} }\n\
+                 sinks: { eu: { memory: {}, encoder: { store: event, json: {} } } }\n",
+                "sinks.eu.encoder",
             ),
         ] {
             let err = PipelineConfig::from_str(&format!(
@@ -2852,10 +2934,6 @@ sink: { memory: {} }
         for (cfg, at) in [
             (base().with_lookup("geo", named()), "lookups.geo.store"),
             (base().with_store("other", named()), "stores.other.store"),
-            (
-                base().with_encoder("default", named()),
-                "sink.encoder.store",
-            ),
         ] {
             let err = cfg.validate().expect_err(at);
             assert_eq!(
@@ -2867,9 +2945,6 @@ sink: { memory: {} }
         for yaml in [
             format!("{MINIMAL}lookups: {{ geo: {{ store: events, ip: {{}} }} }}\n"),
             format!("{MINIMAL}stores: {{ events: {{ store: other, kafka: {{}} }} }}\n"),
-            "pipeline: { name: demo }\nsource: { memory: {} }\n\
-             sink: { memory: {}, encoder: { store: events, json: {} } }\n"
-                .to_owned(),
         ] {
             let err = PipelineConfig::from_str(&yaml).expect_err(&yaml);
             assert!(err.to_string().contains("found 2 keys"), "{yaml}: {err}");
@@ -2884,10 +2959,20 @@ sink: { memory: {} }
             "pipeline: { name: demo }\n\
              stores: { events: { kafka: { rdkafka: { sasl.password: hunter2 } } } }\n\
              source: { store: events, kafka: {} }\n\
-             sink: { memory: {} }\n",
+             sink: { memory: {}, encoder: { store: events, json: {} } }\n",
         )
         .unwrap();
-        for printed in [format!("{cfg:?}"), format!("{:?}", cfg.source)] {
+        let encoder = cfg
+            .sink_section("default")
+            .unwrap()
+            .encoder()
+            .expect("declared");
+        assert!(encoder.store().is_some(), "the store is attached");
+        for printed in [
+            format!("{cfg:?}"),
+            format!("{:?}", cfg.source),
+            format!("{encoder:?}"),
+        ] {
             assert!(!printed.contains("hunter2"), "{printed}");
             assert!(printed.contains("sasl.password"), "{printed}");
         }

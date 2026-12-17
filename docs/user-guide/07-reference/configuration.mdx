@@ -169,9 +169,9 @@ through `SinkOptions` (`with_queue`, `with_chunk`, `with_batch`,
 `with_inflight`, `with_retry`, `with_breaker`) passed to `Pipeline::sink_with`.
 A key set both in the file and in `SinkOptions` on one sink is a startup error,
 since each is declared in exactly one place. Code names a store on the sink's
-component with `ComponentConfig::with_store_name`, and sets a sink's encoder
-block with `PipelineConfig::with_encoder`, which replaces a block the file
-set. A key declared on a sink the program never
+component or its encoder block with `ComponentConfig::with_store_name`, and
+sets a sink's encoder block with `PipelineConfig::with_encoder`, which replaces
+a block the file set. A key declared on a sink the program never
 installs is logged as a warning at startup, since nothing reads it.
 
 ## Encoder (`encoder`) {#encoder}
@@ -205,7 +205,7 @@ sinks:
 | Unclaimed block | The pipeline refuses to start, with an error at `sinks.<name>.encoder` or `sink.encoder`, when no code claimed the block of an installed sink. A sink with a wire format of its own claims none, so a block on it fails here. |
 | Sink not installed | A block on a `sinks:` entry the program never installs is named in the startup warning, as the other sink keys are. |
 | In code | `PipelineConfig::with_encoder("archive", section)` sets the block, with the same paths as the file, and replaces a block the file set. A sink name the config does not declare fails at load, with the declared names. |
-| Body | Exactly one key naming the format. A bare `encoder:` declares none. A `store` on the block and a `chunk` key inside its body are rejected at load. |
+| Body | Exactly one key naming the format, and an optional `store:` beside it naming a [store](#stores) for the format to read. A bare `encoder:` declares none. A `chunk` key inside the body is rejected at load. |
 | Paths | Errors inside the body start at `sinks.<name>.encoder.<format>`, or `sink.encoder.<format>` for the single sink. |
 | Keys only reading uses | A format has one config for reading and writing. Building an encoder refuses a key only its deserializers use when the key is set away from its default, with an error at `<path>.<key>`. A key written at its default is accepted. The [JSON format](../04-connectors/formats/json/README.mdx#writing-json) refuses `on_error` and `reject_duplicate_keys`, and the [CSV and TSV format](../04-connectors/formats/csv/README.mdx#keys-only-reading-uses) lists its own. |
 
@@ -459,8 +459,8 @@ and the
 [Avro format](../04-connectors/formats/avro/README.mdx#the-schema_registry-store)
 do.
 
-The `source`, `deserializer`, a sink section and `feed` name a store with
-`store:` beside their component key:
+The `source`, `deserializer`, a sink section, a sink's `encoder:` block and
+`feed` name a store with `store:` beside their component key:
 
 ```yaml
 stores:
@@ -473,7 +473,7 @@ sink:
 
 | Rule | Behavior |
 |---|---|
-| Naming | `store: <name>` sits beside the component key of `source`, `deserializer`, `sink`, a `sinks:` entry or `feed`. A sink's `encoder:` block, a `lookups:` entry and a `stores:` entry take none. |
+| Naming | `store: <name>` sits beside the component key of `source`, `deserializer`, `sink`, a `sinks:` entry, a sink's `encoder:` block or `feed`. A `lookups:` entry and a `stores:` entry take none. |
 | Sharing | Several sections may name one store. |
 | Kind | A connector that reads a store refuses one of another kind, with an error at `<section>.store`. |
 | Claim | Code that reads a store from a place the framework does not read, such as a lookup table's source or a connection your own operator opens, claims it by name with `Pipeline::claim_store`. One store may be claimed any number of times. |

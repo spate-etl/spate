@@ -273,7 +273,8 @@ of such replicas changes.
 When a request to the endpoint fails, the re-read asks each replica of the
 store for its own listing of the cluster `connect` read. It skips a replica at
 the endpoint's URL and one that listed the cluster differently at the last
-re-read that completed. A replica whose listing has the same weights and that
+read that completed, `connect` included. A replica whose listing has the same
+weights and that
 names another shard than its place fails the run, and the error says the
 endpoint did not answer. Anything else cannot tell, with the endpoint's error.
 The table, its macros and its columns are read from the endpoint alone, since

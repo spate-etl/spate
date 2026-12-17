@@ -71,7 +71,8 @@ the store, since ADR-0133 bounds it.
   address that drops requests still holds readiness until the store is
   updated.
 - Bad, because a replica whose own `remote_servers` drifts after the last
-  round that completed can fail the run while the endpoint does not answer.
+  read that completed, `connect` included, can fail the run while the
+  endpoint does not answer.
 - Bad, because a round with a failed request now asks every replica of the
   store, where ADR-0132's round ended at its first failure.
 - Neutral, because a swap that moves no remaining replica, such as a new

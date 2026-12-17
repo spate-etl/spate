@@ -52,8 +52,8 @@ pub struct SinkParts<W: ShardWriter> {
     /// Per-replica display labels for shard metrics, same shape as
     /// `shard_endpoints`. Defaults to `"{component_type}-{shard}-{replica}"`.
     pub replica_labels: Vec<Vec<String>>,
-    /// Optional readiness probe, which fails when it has not answered within
-    /// [`CHECK_TIMEOUT`](super::CHECK_TIMEOUT). Probes should use their own
+    /// Optional readiness probe, which the runtime counts as failed when it
+    /// has not answered within [`CHECK_TIMEOUT`](super::CHECK_TIMEOUT). Probes should use their own
     /// client set. Sharing the writer's connections would report the insert
     /// path healthy because probing keeps it warm.
     pub probe: Option<SinkProbeFn>,

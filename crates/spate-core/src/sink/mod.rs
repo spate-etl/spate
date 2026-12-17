@@ -61,7 +61,8 @@ pub const CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30
 
 /// Boxed, repeatable sink connectivity probe (readiness). The runtime
 /// probes at startup and then periodically, driving the sinks-connected
-/// half of `/readyz`. A probe with no answer within [`CHECK_TIMEOUT`] fails.
+/// half of `/readyz`. The runtime counts a probe with no answer within
+/// [`CHECK_TIMEOUT`] as failed.
 pub type SinkProbeFn = Box<
     dyn Fn() -> std::pin::Pin<Box<dyn Future<Output = Result<(), SinkError>> + Send>> + Send + Sync,
 >;
@@ -82,7 +83,7 @@ pub type SinkCheckFn = SinkProbeFn;
 /// Build a [`SinkProbeFn`] that probes every replica of every shard in
 /// `shard_endpoints` (indexed `[shard][replica]`) via
 /// [`ShardWriter::probe`], one at a time, and stops at the first failure.
-/// The whole loop shares the sink's [`CHECK_TIMEOUT`]. This is the readiness
+/// The runtime bounds the whole loop by the sink's [`CHECK_TIMEOUT`]. This is the readiness
 /// loop [`SinkParts::with_probe`](crate::sink::SinkParts::with_probe)
 /// expects.
 /// Back `writer` with an independent probe client set, never the insert

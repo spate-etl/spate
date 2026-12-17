@@ -1309,8 +1309,9 @@ impl SinkCheckRun {
 /// Probe and check the sinks at once and then periodically, keeping the
 /// sinks-connected half of `/readyz` and each check's condition current.
 /// Runs until aborted. Each check runs whatever the probe and the other
-/// checks answered. The probe and each check end at [`CHECK_TIMEOUT`]: one
-/// that never answers would otherwise stop every later round. The builder
+/// checks answered. Each sink's probe and each check end at
+/// [`CHECK_TIMEOUT`]: one that never answers would otherwise stop every later
+/// round. The builder
 /// bounds each sink's probe, and this loop each check.
 ///
 /// A panic in `probe` marks the sinks not connected, so readiness does not

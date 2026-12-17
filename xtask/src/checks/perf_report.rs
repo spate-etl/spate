@@ -8,8 +8,9 @@
 //! The output is one table of callgrind instruction counts and, when any
 //! summary carries a DHAT profile, one of heap counts, with every other metric
 //! behind a `<details>` fold. A named flag file receives the bare string `true`
-//! or `false`, the two values `perf-label.yml` acts on. A metric moving is
-//! still a success; the label is the only consequence.
+//! or `false`, the two values `perf-label.yml` and `perf.yml`'s
+//! `perf-threads` job act on. A metric moving is still a success: the label and
+//! an advisory thread check are its only consequences.
 //!
 //! # Shard identity
 //!
@@ -538,8 +539,8 @@ fn render(summaries: &[Summary], base: &str) -> Result<String, String> {
         "Callgrind instructions (`Ir`) per bench: pull request vs {header}."
     ));
     out.push("Advisory: numbers never block a merge; a bench that stops running does.".to_owned());
-    out.push("A **bold** delta crossed a provisional threshold and syncs the".to_owned());
-    out.push("`affects-performance` label; nothing else happens.".to_owned());
+    out.push("A **bold** delta crossed a provisional threshold, which syncs the".to_owned());
+    out.push("`affects-performance` label and starts the thread check.".to_owned());
     if !dupes.is_empty() {
         let named = dupes
             .iter()

@@ -196,7 +196,8 @@
 # `affects-performance` is machine-managed: `perf-label.yml` adds it when a
 # pull request's counter deltas cross the advisory thresholds and removes it
 # when they stop. Applying it by hand lasts until the next benched push, and
-# triagers reach for `performance`.
+# triagers reach for `performance`. The same flag starts the thread check
+# (`threads.yml`) on that push; the label does not.
 
 - name: "delivery-correctness"
   color: "b60205"

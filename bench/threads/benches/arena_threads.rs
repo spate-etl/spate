@@ -15,8 +15,9 @@
 //! [`check`](spate_test_support::arena::check), and reads the topic through
 //! one pipeline into a sink that counts each batch and drops it. It stops
 //! once the sink has the rows the corpus holds, or at the deadline, and
-//! prints one reading. The first process then checks that the group
-//! committed every partition up to its high watermark.
+//! prints one reading. When the reading holds every row, the first process
+//! then checks that the group committed every partition up to its high
+//! watermark.
 //!
 //! The sink takes one shard a pipeline thread, holds up to 4 batches in
 //! flight on each, and seals a batch at 1,048,576 rows or 2 s.

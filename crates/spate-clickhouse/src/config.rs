@@ -2037,6 +2037,11 @@ settings: { insert_quorum: "auto" }
             Some(0),
         )));
         mock.add(unavailable());
+        // A re-read asks past the replica that fails.
+        mock.add(handlers::provide(crate::testing::system_clusters(
+            &[9, 10, 11],
+            Some(2),
+        )));
         let (class, reason) = round(&check).await.unwrap_err();
         assert_eq!(class, ErrorClass::Retryable, "{reason}");
         // The second node has been missing for 121s.

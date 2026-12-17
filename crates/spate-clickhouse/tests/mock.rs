@@ -2721,6 +2721,322 @@ async fn a_replica_moved_to_another_shard_fails_the_check() {
     );
 }
 
+/// A replica that answers it is another shard fails the check even while a
+/// later replica does not answer.
+#[tokio::test]
+async fn a_moved_replica_fails_the_check_beside_a_failed_one() {
+    let mock = Mock::new();
+    let check = connected_check(&mock, "xxHash64(id)", &[1, 1]).await;
+    answer_endpoint(&mock, cluster(&[1, 1]));
+    mock.add(handlers::provide(system_clusters(&[1, 1], Some(1))));
+    mock.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
+    let reason = check_refusal(&check, ErrorClass::Fatal).await;
+    assert!(
+        reason.starts_with(&format!(
+            "{DRIFT}store shard 0 (replica {}) answers that it is shard_num 2",
+            mock.url()
+        )),
+        "{reason}"
+    );
+}
+
+/// The re-read asks past a replica that does not answer, so a moved replica
+/// after it fails the check.
+#[tokio::test]
+async fn a_moved_replica_after_a_failed_one_fails_the_check() {
+    let mock = Mock::new();
+    let check = connected_check(&mock, "xxHash64(id)", &[1, 1]).await;
+    answer_endpoint(&mock, cluster(&[1, 1]));
+    mock.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
+    mock.add(handlers::provide(system_clusters(&[1, 1], Some(0))));
+    let reason = check_refusal(&check, ErrorClass::Fatal).await;
+    assert!(
+        reason.starts_with(&format!(
+            "{DRIFT}store shard 1 (replica {}) answers that it is shard_num 1",
+            mock.url()
+        )),
+        "{reason}"
+    );
+}
+
+/// A replica that does not answer while the others confirm their places
+/// cannot tell, and the reason keeps the client's error.
+#[tokio::test]
+async fn a_failed_replica_beside_confirmed_ones_cannot_tell() {
+    let reason = cannot_tell(|mock| {
+        answer_endpoint(mock, cluster(&[1, 1]));
+        mock.add(handlers::provide(system_clusters(&[1, 1], Some(0))));
+        mock.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
+    })
+    .await;
+    assert!(
+        reason.starts_with(&format!(
+            "{CANNOT_TELL}could not fetch cluster topology from"
+        )),
+        "{reason}"
+    );
+    assert!(
+        reason.ends_with("bad response: Service Unavailable"),
+        "{reason}"
+    );
+}
+
+/// When several replicas fail, the reason is the first one's.
+#[tokio::test]
+async fn the_first_failed_replica_is_the_reason() {
+    let reason = cannot_tell(|mock| {
+        answer_endpoint(mock, cluster(&[1, 1]));
+        mock.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
+        mock.add(handlers::failure(hyper::StatusCode::BAD_GATEWAY));
+    })
+    .await;
+    assert!(
+        reason.ends_with("bad response: Service Unavailable"),
+        "{reason}"
+    );
+}
+
+/// `connect` stops at the first replica that does not answer, and asks no
+/// other: nothing more is queued.
+#[tokio::test]
+async fn connect_stops_at_the_first_failed_replica() {
+    let mock = Mock::new();
+    let builder = distributed_builder(&mock, 2);
+    mock.add(handlers::provide(vec![dist_over_orders("xxHash64(id)")]));
+    mock.add(handlers::provide(cluster(&[1, 1])));
+    mock.add(handlers::provide(matching_columns()));
+    mock.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
+    let err = connect(builder)
+        .await
+        .expect_err("a replica does not answer");
+    assert_eq!(err.kind(), ConnectErrorKind::Unavailable, "{err}");
+}
+
+/// `connect` refuses with the failed replica's error even when a replica
+/// asked before it answers that it is another shard.
+#[tokio::test]
+async fn connect_refuses_with_the_failure_beside_a_moved_replica() {
+    let mock = Mock::new();
+    let builder = distributed_builder(&mock, 2);
+    mock.add(handlers::provide(vec![dist_over_orders("xxHash64(id)")]));
+    mock.add(handlers::provide(cluster(&[1, 1])));
+    mock.add(handlers::provide(matching_columns()));
+    mock.add(handlers::provide(system_clusters(&[1, 1], Some(1))));
+    mock.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
+    let err = connect(builder)
+        .await
+        .expect_err("a replica does not answer");
+    assert_eq!(err.kind(), ConnectErrorKind::Unavailable, "{err}");
+}
+
+/// While the cluster lists fewer shards, the re-read stops at the first
+/// replica that does not answer: nothing more is queued.
+#[tokio::test]
+async fn fewer_shards_stop_at_the_first_failed_replica() {
+    let reason = cannot_tell(|mock| {
+        one_shard_left(
+            mock,
+            vec![Box::new(|mock: &Mock| {
+                mock.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
+            })],
+        );
+    })
+    .await;
+    assert!(
+        reason.ends_with(
+            "; cluster `prod` lists 1 of the store's 2 shard(s): bad response: Service Unavailable"
+        ),
+        "{reason}"
+    );
+}
+
+// The tests below put the block's endpoint on its own mock, `front`, and the
+// store's replicas on `replicas`, so each mock's queue shows what was asked.
+
+/// `orders_dist` on the cluster `{cl}`, which `getMacro` expands to `prod`.
+fn dist_over_macro() -> EngineRow {
+    engine_row(
+        "Distributed",
+        "Distributed('{cl}', '', 'orders', xxHash64(id))",
+    )
+}
+
+/// The check of a two-shard sink whose `distributed.endpoint` is `front`,
+/// over replicas on `replicas` that answer `views` at `connect`.
+async fn check_beside(
+    front: &Mock,
+    replicas: &Mock,
+    views: [Vec<ClusterReplicaRow>; 2],
+) -> SinkCheckFn {
+    for _ in 0..2 {
+        replicas.add(handlers::provide(matching_columns()));
+    }
+    for _ in 0..2 {
+        replicas.add(handlers::provide::<u8>([1u8]));
+    }
+    front.add(handlers::provide(vec![dist_over_macro()]));
+    front.add(handlers::provide(["prod".to_string()]));
+    front.add(handlers::provide(cluster(&[1, 1])));
+    front.add(handlers::provide(matching_columns()));
+    for view in views {
+        replicas.add(handlers::provide(view));
+    }
+    let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
+        "table: orders\ncompression: none\nformat: rowbinary\n\
+         distributed: {{ table: orders_dist, endpoint: \"{}\" }}\n",
+        front.url()
+    ))
+    .expect("config yaml");
+    let url = replicas.url();
+    let builder =
+        ClickHouseSinkBuilder::new(cfg, store(&[&[url], &[url]])).expect("valid sink config");
+    connect(builder)
+        .await
+        .expect("a supported placement")
+        .into_parts()
+        .check
+        .expect("a distributed block attaches a check")
+}
+
+/// [`check_beside`] with each replica in its place.
+async fn in_place_beside(front: &Mock, replicas: &Mock) -> SinkCheckFn {
+    check_beside(
+        front,
+        replicas,
+        [
+            system_clusters(&[1, 1], Some(0)),
+            system_clusters(&[1, 1], Some(1)),
+        ],
+    )
+    .await
+}
+
+/// Queues on `front` a re-read whose request number `fails` (0 the engine,
+/// 1 the macro, 2 the topology, 3 the columns) does not answer.
+fn endpoint_fails_at(front: &Mock, fails: usize) {
+    if fails > 0 {
+        front.add(handlers::provide(vec![dist_over_macro()]));
+    }
+    if fails > 1 {
+        front.add(handlers::provide(["prod".to_string()]));
+    }
+    if fails > 2 {
+        front.add(handlers::provide(cluster(&[1, 1])));
+    }
+    front.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
+}
+
+/// While the endpoint does not answer, whichever of its requests fails, a
+/// replica that lists the cluster with the same weights and answers it is
+/// another shard fails the check. The reason says the endpoint did not
+/// answer and keeps its error.
+#[tokio::test]
+async fn a_moved_replica_fails_the_check_while_the_endpoint_does_not_answer() {
+    for fails in 0..4 {
+        let (front, replicas) = (Mock::new(), Mock::new());
+        let check = in_place_beside(&front, &replicas).await;
+        endpoint_fails_at(&front, fails);
+        replicas.add(handlers::provide(system_clusters(&[1, 1], Some(1))));
+        let reason = check_refusal(&check, ErrorClass::Fatal).await;
+        assert!(
+            reason.starts_with(&format!(
+                "{DRIFT}{} did not answer, and store shard 0 (replica {}) answers that it is \
+                 shard_num 2",
+                front.url(),
+                replicas.url()
+            )),
+            "request {fails}: {reason}"
+        );
+        assert!(
+            reason.ends_with("bad response: Service Unavailable"),
+            "request {fails}: {reason}"
+        );
+    }
+}
+
+/// While the endpoint does not answer, a replica whose listing fails is
+/// passed over, and a later replica that answers it is another shard fails
+/// the check.
+#[tokio::test]
+async fn a_moved_replica_after_a_failed_listing_fails_the_check_without_the_endpoint() {
+    let (front, replicas) = (Mock::new(), Mock::new());
+    let check = in_place_beside(&front, &replicas).await;
+    endpoint_fails_at(&front, 0);
+    replicas.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
+    replicas.add(handlers::provide(system_clusters(&[1, 1], Some(0))));
+    let reason = check_refusal(&check, ErrorClass::Fatal).await;
+    assert!(
+        reason.starts_with(&format!(
+            "{DRIFT}{} did not answer, and store shard 1 (replica {}) answers that it is \
+             shard_num 1",
+            front.url(),
+            replicas.url()
+        )),
+        "{reason}"
+    );
+}
+
+/// While the endpoint does not answer, a replica whose listing has other
+/// weights or another count places nothing, and the check cannot tell.
+#[tokio::test]
+async fn a_replica_listing_another_cluster_cannot_tell_without_the_endpoint() {
+    let (front, replicas) = (Mock::new(), Mock::new());
+    let check = in_place_beside(&front, &replicas).await;
+    endpoint_fails_at(&front, 0);
+    replicas.add(handlers::provide(system_clusters(&[1, 3], Some(1))));
+    replicas.add(handlers::provide(system_clusters(&[1], Some(0))));
+    let reason = check_refusal(&check, ErrorClass::Retryable).await;
+    assert!(
+        reason.starts_with(&format!(
+            "{CANNOT_TELL}could not fetch table engine from {}",
+            front.url()
+        )),
+        "{reason}"
+    );
+}
+
+/// While the endpoint does not answer, a replica that listed the cluster
+/// differently at the last completed read is not asked: nothing is queued
+/// for it.
+#[tokio::test]
+async fn a_drifted_replica_is_not_asked_without_the_endpoint() {
+    let (front, replicas) = (Mock::new(), Mock::new());
+    let check = check_beside(
+        &front,
+        &replicas,
+        [
+            system_clusters(&[1, 1], Some(0)),
+            seen_from(&[(1, "elsewhere-0"), (2, "elsewhere-1")], Some(1)),
+        ],
+    )
+    .await;
+    endpoint_fails_at(&front, 0);
+    replicas.add(handlers::provide(system_clusters(&[1, 1], Some(0))));
+    check_refusal(&check, ErrorClass::Retryable).await;
+}
+
+/// A replica that does not answer while the endpoint does is no reason to
+/// ask the replicas again: nothing more is queued.
+#[tokio::test]
+async fn a_failed_replica_with_the_endpoint_answering_asks_nothing_more() {
+    let (front, replicas) = (Mock::new(), Mock::new());
+    let check = in_place_beside(&front, &replicas).await;
+    front.add(handlers::provide(vec![dist_over_macro()]));
+    front.add(handlers::provide(["prod".to_string()]));
+    front.add(handlers::provide(cluster(&[1, 1])));
+    front.add(handlers::provide(matching_columns()));
+    replicas.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
+    replicas.add(handlers::provide(system_clusters(&[1, 1], Some(1))));
+    let reason = check_refusal(&check, ErrorClass::Retryable).await;
+    assert!(
+        reason.starts_with(&format!(
+            "{CANNOT_TELL}could not fetch cluster topology from {}",
+            replicas.url()
+        )),
+        "{reason}"
+    );
+}
+
 /// A recreated table with another sharding expression stops the re-read at
 /// the engine.
 #[tokio::test]

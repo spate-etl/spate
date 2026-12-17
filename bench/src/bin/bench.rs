@@ -16,9 +16,9 @@
 //! - `threads` builds each thread-check target in this tree, runs it at a few
 //!   threads and at many, and judges the one build on its own.
 //!   [`spate_bench::threads`] states the protocol, the gates and the exit
-//!   codes, which are its own: 1 for a failed gate, 2 when the probe refused
-//!   the process, and 3 when a run did not deliver. `--advisory` exits 0 on a
-//!   failed gate and keeps the other two.
+//!   codes: 3 for a failed gate, 4 when a run did not deliver and 5 when the
+//!   probe refused the process. `--advisory` exits 0 on a failed gate and
+//!   keeps the other two.
 //!
 //! The separation is the point. A run that took twenty minutes can be rendered
 //! as Markdown afterwards without repeating it, and a leg can be kept and
@@ -121,6 +121,10 @@
 //! being inside a git repository at all. Exit code 1 means something failed while running, which
 //! includes a selected package the working tree declares a target in and the
 //! reference does not: the name is right and the comparison is impossible.
+//!
+//! `threads` keeps both meanings: 2 when it finds no thread-check target to
+//! run, and 1 when a target does not build. Its own outcomes take 3 to 5,
+//! above.
 //!
 //! A comparison in which *nothing* was comparable also exits 1, after writing
 //! the report. That is "the command did no work", not a verdict: a comparison
@@ -370,21 +374,21 @@ fn cli() -> Cli {
                     Arg::new("share-bound")
                         .long("share-bound")
                         .value_name("FRACTION")
-                        .value_parser(value_parser!(f64))
+                        .value_parser(threads::parse_share)
                         .help("The largest foreign growth share a many-thread run may read"),
                 )
                 .arg(
                     Arg::new("switch-bound")
                         .long("switch-bound")
                         .value_name("RATIO")
-                        .value_parser(value_parser!(f64))
+                        .value_parser(threads::parse_ratio)
                         .help("The largest switch ratio, many threads over few"),
                 )
                 .arg(
                     Arg::new("system-bound")
                         .long("system-bound")
                         .value_name("RATIO")
-                        .value_parser(value_parser!(f64))
+                        .value_parser(threads::parse_ratio)
                         .help("Gate system time at this ratio, many threads over few"),
                 )
                 .arg(features)
@@ -793,7 +797,8 @@ fn named_feature_args(args: &ArgMatches, all: &str, list: &str) -> Vec<String> {
     out
 }
 
-/// The repository the CLI is being run inside.
+/// Builds each selected thread-check target, runs it through
+/// [`threads::schedule`], and judges each build on its own.
 fn threads_run(args: &ArgMatches) -> Result<(), Failure> {
     let repo = repo_root()?;
     let feature_args = feature_args(args);
@@ -818,6 +823,12 @@ fn threads_run(args: &ArgMatches) -> Result<(), Failure> {
             message,
             code: EXIT_NOT_FOUND,
         })?;
+    if discovery.targets.is_empty() {
+        return Err(Failure {
+            message: format!("the selection leaves no thread-check target in {whose}"),
+            code: EXIT_NOT_FOUND,
+        });
+    }
     let built = cargo::build(&repo, &head_target_dir(&repo), &discovery, &feature_args)?;
 
     let defaults = Bounds::default();
@@ -835,7 +846,11 @@ fn threads_run(args: &ArgMatches) -> Result<(), Failure> {
             .copied()
             .or(defaults.system_ratio),
     };
-    let replicates = args.get_one::<u32>("replicates").copied().unwrap_or(3) as usize;
+    // The parser's default fills it.
+    let replicates = args
+        .get_one::<u32>("replicates")
+        .copied()
+        .unwrap_or_default() as usize;
     let advisory = args.get_flag("advisory");
 
     let mut code = threads::EXIT_PASS;
@@ -871,7 +886,8 @@ fn threads_run(args: &ArgMatches) -> Result<(), Failure> {
 }
 
 /// Runs one thread-check target through [`threads::schedule`] and returns the
-/// measured readings, the warm-up left out.
+/// measured readings, the warm-up left out. Every run has to deliver, the
+/// warm-up included.
 fn measure_threads(executable: &Path, replicates: usize) -> Result<Vec<Reading>, Broke> {
     let mut readings = Vec::new();
     for planned in threads::schedule(replicates) {
@@ -883,6 +899,7 @@ fn measure_threads(executable: &Path, replicates: usize) -> Result<Vec<Reading>,
             .map_err(|e| Broke::Delivery(format!("could not run {}: {e}", executable.display())))?;
         let stdout = String::from_utf8_lossy(&output.stdout);
         let reading = threads_reading(output.status.code(), &stdout, planned.threads)?;
+        threads::delivered(&reading)?;
         if !planned.warmup {
             readings.push(reading);
         }
@@ -917,6 +934,7 @@ fn threads_reading(code: Option<i32>, stdout: &str, threads: usize) -> Result<Re
     Ok(reading)
 }
 
+/// The repository the CLI is being run inside.
 fn repo_root() -> Result<PathBuf, Failure> {
     let output = Command::new("git")
         .args(["rev-parse", "--show-toplevel"])

@@ -1,4 +1,4 @@
-//! Talking to cargo: discovering wall-clock targets, building them, and
+//! Talking to cargo: discovering bench targets by suffix, building them, and
 //! learning what the toolchain is.
 //!
 //! Everything here runs cargo as a subprocess in a named directory, because the
@@ -41,7 +41,7 @@ pub const WALL_SUFFIX: &str = "_wall";
 /// [`crate::threads`] drives.
 pub const THREADS_SUFFIX: &str = "_threads";
 
-/// One wall-clock bench target.
+/// One bench target of a tier.
 ///
 /// The package and the name together identify it. Two packages can each
 /// declare a target of one name, as the counted tier's targets already do.
@@ -49,7 +49,7 @@ pub const THREADS_SUFFIX: &str = "_threads";
 pub struct BenchTarget {
     /// The package that declares it.
     pub package: String,
-    /// The target's name, ending in [`WALL_SUFFIX`].
+    /// The target's name, ending in its tier's suffix.
     pub target: String,
 }
 
@@ -91,8 +91,11 @@ impl Selection {
 /// What one tree offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Discovery {
-    /// Every wall-clock target, sorted.
+    /// Every target whose name ends in [`suffix`](Discovery::suffix), sorted.
     pub targets: Vec<BenchTarget>,
+    /// The suffix the targets were found by: [`WALL_SUFFIX`] or
+    /// [`THREADS_SUFFIX`].
+    pub suffix: &'static str,
     /// `package/feature` for every feature cargo resolved for a package that
     /// owns one, sorted.
     ///
@@ -127,7 +130,7 @@ impl Discovery {
     ///
     /// # Errors
     ///
-    /// When a kept name owns no wall-clock target here. Every such name is
+    /// When a kept name owns no target of this tier here. Every such name is
     /// named.
     pub fn select(&mut self, selection: &Selection, whose: &str) -> Result<(), String> {
         if selection.is_everything() {
@@ -143,7 +146,7 @@ impl Discovery {
         Ok(())
     }
 
-    /// Refuses a kept or excluded name that owns no wall-clock target here.
+    /// Refuses a kept or excluded name that owns no target of this tier here.
     ///
     /// Run against the working tree before anything is built. An exclusion that
     /// matches nothing would measure the package it meant to drop, so a
@@ -151,7 +154,8 @@ impl Discovery {
     ///
     /// # Errors
     ///
-    /// When any name owns no wall-clock target here. Every such name is named.
+    /// When any name owns no target of this tier here. Every such name is
+    /// named.
     pub fn check(&self, selection: &Selection, whose: &str) -> Result<(), String> {
         let named: Vec<String> = selection
             .packages
@@ -173,9 +177,10 @@ impl Discovery {
             return Ok(());
         }
         Err(format!(
-            "no wall-clock bench target in {whose} belongs to {}. The packages that \
+            "no `*{}` bench target in {whose} belongs to {}. The packages that \
              declare one there are {}. A package that declares none and a name that \
              is no package at all both look like this.",
+            self.suffix,
             crate::quoted(unknown),
             crate::quoted(owners.iter().copied())
         ))
@@ -243,7 +248,7 @@ pub fn discover(dir: &Path, feature_args: &[String]) -> Result<Discovery, String
 pub fn discover_suffix(
     dir: &Path,
     feature_args: &[String],
-    suffix: &str,
+    suffix: &'static str,
 ) -> Result<Discovery, String> {
     let raw = run(
         dir,
@@ -271,7 +276,7 @@ pub fn discover_suffix(
 /// Split from the subprocess so it can be tested against a fixture: a test that
 /// ran `cargo metadata` would assert what this tree happens to contain today,
 /// which is not the property worth pinning.
-fn discovery_from(metadata: &Metadata, suffix: &str) -> Result<Discovery, String> {
+fn discovery_from(metadata: &Metadata, suffix: &'static str) -> Result<Discovery, String> {
     let mut targets = Vec::new();
     let mut package_ids = BTreeMap::new();
 
@@ -339,6 +344,7 @@ fn discovery_from(metadata: &Metadata, suffix: &str) -> Result<Discovery, String
 
     Ok(Discovery {
         targets,
+        suffix,
         features: features.into_iter().collect(),
         package_ids,
     })

@@ -31,10 +31,14 @@
 //! # Exit codes
 //!
 //! [`EXIT_PASS`] when every gate holds, [`EXIT_GATE`] when one fails,
-//! [`EXIT_PROBE`] when the probe refused or read nothing, and
-//! [`EXIT_DELIVERY`] when a run did not deliver every row or did not finish.
-//! An advisory run turns a failed gate into a pass and keeps the other two,
-//! so a broken check still fails.
+//! [`EXIT_DELIVERY`] when a run, the warm-up included, did not deliver every
+//! row or did not finish, and [`EXIT_PROBE`] when the probe refused or read
+//! nothing. An advisory run turns a failed gate into a pass and keeps the
+//! other two, so a broken check still fails.
+//!
+//! 1 and 2 keep the meanings they have across the `bench` CLI: 1 when a step
+//! before the runs failed, such as a target that does not build, and 2 when
+//! the command line names nothing to run, or its parser refuses it.
 
 use std::fmt::Write as _;
 
@@ -59,11 +63,11 @@ pub const LINE_TAG: &str = "spate-threads";
 /// Every gate holds.
 pub const EXIT_PASS: i32 = 0;
 /// A gate failed.
-pub const EXIT_GATE: i32 = 1;
-/// The probe refused the process, or read no growth.
-pub const EXIT_PROBE: i32 = 2;
+pub const EXIT_GATE: i32 = 3;
 /// A run did not deliver every row, or did not finish.
-pub const EXIT_DELIVERY: i32 = 3;
+pub const EXIT_DELIVERY: i32 = 4;
+/// The probe refused the process, or read no growth.
+pub const EXIT_PROBE: i32 = 5;
 
 /// What one run of a thread-check target measured.
 ///
@@ -342,6 +346,52 @@ impl Verdict {
     }
 }
 
+/// Whether `reading` holds every row of its corpus.
+///
+/// # Errors
+///
+/// [`Broke::Delivery`], naming the thread count and both counts, when it
+/// holds more or fewer.
+pub fn delivered(reading: &Reading) -> Result<(), Broke> {
+    if reading.rows == reading.expected_rows {
+        return Ok(());
+    }
+    Err(Broke::Delivery(format!(
+        "a run at {} threads delivered {} rows of {}",
+        reading.threads, reading.rows, reading.expected_rows
+    )))
+}
+
+/// A foreign growth share bound from the command line: a fraction from 0 to
+/// 1.
+///
+/// # Errors
+///
+/// Names the value when it does not parse, is not finite, or lies outside
+/// 0 to 1. A `NaN` bound would hold every share.
+pub fn parse_share(text: &str) -> Result<f64, String> {
+    let share: f64 = text.parse().map_err(|e| format!("{text}: {e}"))?;
+    if (0.0..=1.0).contains(&share) {
+        Ok(share)
+    } else {
+        Err(format!("{text} is not a fraction from 0 to 1"))
+    }
+}
+
+/// A ratio bound from the command line: finite and above 0.
+///
+/// # Errors
+///
+/// Names the value when it does not parse, is not finite, or is not above 0.
+pub fn parse_ratio(text: &str) -> Result<f64, String> {
+    let ratio: f64 = text.parse().map_err(|e| format!("{text}: {e}"))?;
+    if ratio.is_finite() && ratio > 0.0 {
+        Ok(ratio)
+    } else {
+        Err(format!("{text} is not a finite ratio above 0"))
+    }
+}
+
 /// Judges the measured readings of one build.
 ///
 /// Every many-thread run is held to the share bound, so one captured run
@@ -350,16 +400,12 @@ impl Verdict {
 ///
 /// # Errors
 ///
-/// [`Broke::Delivery`] when a run's rows differ from its corpus, and
+/// [`Broke::Delivery`] when a run's rows differ from its corpus, as
+/// [`delivered`] reads them, and
 /// [`Broke::Probe`] when a run read no growth, or a count has no readings.
 pub fn judge(readings: &[Reading], bounds: &Bounds) -> Result<Verdict, Broke> {
     for reading in readings {
-        if reading.rows != reading.expected_rows {
-            return Err(Broke::Delivery(format!(
-                "a run at {} threads delivered {} rows of {}",
-                reading.threads, reading.rows, reading.expected_rows
-            )));
-        }
+        delivered(reading)?;
         if reading.reallocs == 0 {
             return Err(Broke::Probe(format!(
                 "a run at {} threads read no growth",
@@ -488,7 +534,7 @@ pub fn markdown(verdict: &Verdict, advisory: bool) -> String {
 mod tests {
     use super::{
         Bounds, Broke, EXIT_DELIVERY, EXIT_GATE, EXIT_PASS, EXIT_PROBE, FEW, Gate, LINE_TAG, MANY,
-        Planned, Reading, judge, markdown, median, schedule,
+        Planned, Reading, delivered, judge, markdown, median, parse_ratio, parse_share, schedule,
     };
 
     fn reading(threads: usize, foreign: u64, switches: u64, system_ns: u64) -> Reading {
@@ -708,6 +754,39 @@ mod tests {
             judge(&few, &Bounds::default()),
             Err(Broke::Probe(_))
         ));
+    }
+
+    #[test]
+    fn a_reading_delivered_when_its_rows_match_exactly() {
+        let mut reading = reading(MANY, 2, 1000, 1_000_000);
+        assert!(delivered(&reading).is_ok());
+        for rows in [999_999, 1_000_001] {
+            reading.rows = rows;
+            let broke = delivered(&reading).expect_err("short or over");
+            assert!(
+                broke
+                    .to_string()
+                    .contains(&format!("16 threads delivered {rows} rows of 1000000")),
+                "{broke}"
+            );
+        }
+    }
+
+    /// A bound that would turn its gate off, or could never hold, is refused.
+    #[test]
+    fn a_bound_is_finite_and_in_range() {
+        for share in ["0", "0.125", "1"] {
+            assert_eq!(parse_share(share), Ok(share.parse().unwrap()), "{share}");
+        }
+        for share in ["NaN", "inf", "-0.1", "1.01", "x"] {
+            assert!(parse_share(share).is_err(), "{share}");
+        }
+        for ratio in ["0.5", "1.5"] {
+            assert_eq!(parse_ratio(ratio), Ok(ratio.parse().unwrap()), "{ratio}");
+        }
+        for ratio in ["NaN", "inf", "-inf", "0", "-1", "x"] {
+            assert!(parse_ratio(ratio).is_err(), "{ratio}");
+        }
     }
 
     /// An advisory run passes a failed gate and nothing else.

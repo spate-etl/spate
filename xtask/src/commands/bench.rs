@@ -7,19 +7,56 @@ use clap::Subcommand;
 use crate::checks::{alloc_snapshot, collected_region, gungraun, perf_report};
 use crate::run::{self, Outcome, Step};
 
-/// Cases carry their own flags, so the driver's `--package` repeats instead of
-/// splitting a value.
+/// Which crates' targets a command builds. Cases carry their own flags, so
+/// the driver's `--package` repeats instead of splitting a value.
 #[derive(clap::Args)]
-pub(crate) struct Selection {
+pub(crate) struct Packages {
     /// Narrow to one crate's targets; repeat for several
     #[arg(long, value_name = "CRATE")]
     package: Vec<String>,
     /// Leave out one crate's targets; repeat for several
     #[arg(long, value_name = "CRATE", conflicts_with = "package")]
     exclude: Vec<String>,
+}
+
+/// [`Packages`], and the cases within them.
+#[derive(clap::Args)]
+pub(crate) struct Selection {
+    #[command(flatten)]
+    packages: Packages,
     /// Narrow to cases whose name contains this
     #[arg(long, value_name = "SUBSTR")]
     filter: Option<String>,
+}
+
+/// What `bench threads` passes to the driver. Each value is forwarded as it
+/// was typed, and the driver parses and checks it, so a bound is refused in
+/// one place.
+#[derive(clap::Args)]
+pub(crate) struct ThreadsOptions {
+    #[command(flatten)]
+    packages: Packages,
+    /// Measured pairs of runs, after one warm-up pair (the driver's default: 3)
+    #[arg(long, value_name = "N")]
+    replicates: Option<String>,
+    /// Report a failed gate and exit 0; a broken check still fails
+    #[arg(long)]
+    advisory: bool,
+    /// The largest foreign growth share a many-thread run may read
+    #[arg(long, value_name = "FRACTION")]
+    share_bound: Option<String>,
+    /// The largest switch ratio, many threads over few
+    #[arg(long, value_name = "RATIO")]
+    switch_bound: Option<String>,
+    /// Gate system time at this ratio, many threads over few
+    #[arg(long, value_name = "RATIO")]
+    system_bound: Option<String>,
+    /// Cargo features to build the targets with
+    #[arg(long, value_name = "FEATURES")]
+    features: Option<String>,
+    /// Build the targets with every feature
+    #[arg(long)]
+    all_features: bool,
 }
 
 #[derive(clap::Args)]
@@ -119,24 +156,8 @@ pub(crate) enum Bench {
     /// Run each thread-check target at a few threads and at many, and judge
     /// it (Linux glibc)
     Threads {
-        /// Narrow to one crate's targets; repeat for several
-        #[arg(long, value_name = "CRATE")]
-        package: Vec<String>,
-        /// Measured pairs of runs, after one warm-up pair
-        #[arg(long, default_value_t = 3)]
-        replicates: u32,
-        /// Report a failed gate and exit 0; a broken check still fails
-        #[arg(long)]
-        advisory: bool,
-        /// The largest foreign growth share a many-thread run may read
-        #[arg(long, value_name = "FRACTION")]
-        share_bound: Option<f64>,
-        /// The largest switch ratio, many threads over few
-        #[arg(long, value_name = "RATIO")]
-        switch_bound: Option<f64>,
-        /// Gate system time at this ratio, many threads over few
-        #[arg(long, value_name = "RATIO")]
-        system_bound: Option<f64>,
+        #[command(flatten)]
+        options: ThreadsOptions,
     },
 
     /// Re-render two legs that have already been measured
@@ -234,24 +255,8 @@ pub(crate) fn dispatch(root: &Path, explain: bool, cmd: Bench) -> Outcome {
                 .args(allow_flags(&allow));
             run::run(root, explain, &s)
         }
-        Bench::Threads {
-            package,
-            replicates,
-            advisory,
-            share_bound,
-            switch_bound,
-            system_bound,
-        } => {
-            let s = driver(["threads"]).args(threads_flags(
-                &package,
-                replicates,
-                advisory,
-                [
-                    ("--share-bound", share_bound),
-                    ("--switch-bound", switch_bound),
-                    ("--system-bound", system_bound),
-                ],
-            ));
+        Bench::Threads { options } => {
+            let s = driver(["threads"]).args(options.flags());
             run::run(root, explain, &s)
         }
         Bench::Compare {
@@ -288,33 +293,6 @@ fn driver<'a>(sub: impl IntoIterator<Item = &'a str>) -> Step<'a> {
     .args(sub)
 }
 
-/// The driver's `threads` flags: each package, the replicate count, the
-/// advisory switch, and each bound that was given.
-fn threads_flags(
-    packages: &[String],
-    replicates: u32,
-    advisory: bool,
-    bounds: [(&str, Option<f64>); 3],
-) -> Vec<String> {
-    let mut out = Vec::new();
-    for package in packages {
-        out.push("--package".to_owned());
-        out.push(package.clone());
-    }
-    out.push("--replicates".to_owned());
-    out.push(replicates.to_string());
-    if advisory {
-        out.push("--advisory".to_owned());
-    }
-    for (flag, bound) in bounds {
-        if let Some(bound) = bound {
-            out.push(flag.to_owned());
-            out.push(bound.to_string());
-        }
-    }
-    out
-}
-
 fn allow_flags(allow: &[String]) -> Vec<String> {
     allow
         .iter()
@@ -322,7 +300,7 @@ fn allow_flags(allow: &[String]) -> Vec<String> {
         .collect()
 }
 
-impl Selection {
+impl Packages {
     fn flags(&self) -> Vec<String> {
         let mut out = Vec::new();
         for p in &self.package {
@@ -333,9 +311,46 @@ impl Selection {
             out.push("--exclude".to_owned());
             out.push(p.clone());
         }
+        out
+    }
+}
+
+impl Selection {
+    fn flags(&self) -> Vec<String> {
+        let mut out = self.packages.flags();
         if let Some(f) = &self.filter {
             out.push("--filter".to_owned());
             out.push(f.clone());
+        }
+        out
+    }
+}
+
+impl ThreadsOptions {
+    /// Each flag that was given, in the driver's spelling. One left out takes
+    /// the driver's default.
+    fn flags(&self) -> Vec<String> {
+        let mut out = self.packages.flags();
+        let valued = [
+            ("--replicates", &self.replicates),
+            ("--share-bound", &self.share_bound),
+            ("--switch-bound", &self.switch_bound),
+            ("--system-bound", &self.system_bound),
+            ("--features", &self.features),
+        ];
+        for (flag, value) in valued {
+            if let Some(value) = value {
+                out.push(flag.to_owned());
+                out.push(value.clone());
+            }
+        }
+        for (flag, set) in [
+            ("--advisory", self.advisory),
+            ("--all-features", self.all_features),
+        ] {
+            if set {
+                out.push(flag.to_owned());
+            }
         }
         out
     }
@@ -354,48 +369,66 @@ impl Replication {
 
 #[cfg(test)]
 mod tests {
-    use super::{Selection, threads_flags};
+    use super::{Packages, Selection, ThreadsOptions};
 
-    /// Only the bounds that were given reach the driver, so a bound left out
-    /// takes the driver's default.
+    /// Only what was given reaches the driver, as it was typed, so a value
+    /// left out takes the driver's default and a bad one meets the driver's
+    /// parser.
     #[test]
     fn threads_forwards_what_was_given() {
+        let given = ThreadsOptions {
+            packages: Packages {
+                package: Vec::new(),
+                exclude: vec!["spate-pipeline-bench".to_owned()],
+            },
+            replicates: Some("2".to_owned()),
+            advisory: true,
+            share_bound: Some("0.2".to_owned()),
+            switch_bound: None,
+            system_bound: Some("NaN".to_owned()),
+            features: Some("spate-json/simd".to_owned()),
+            all_features: true,
+        };
         assert_eq!(
-            threads_flags(
-                &["spate-threads-bench".to_owned()],
-                3,
-                true,
-                [
-                    ("--share-bound", Some(0.2)),
-                    ("--switch-bound", None),
-                    ("--system-bound", Some(1.75)),
-                ],
-            ),
+            given.flags(),
             [
-                "--package",
-                "spate-threads-bench",
+                "--exclude",
+                "spate-pipeline-bench",
                 "--replicates",
-                "3",
-                "--advisory",
+                "2",
                 "--share-bound",
                 "0.2",
                 "--system-bound",
-                "1.75",
+                "NaN",
+                "--features",
+                "spate-json/simd",
+                "--advisory",
+                "--all-features",
             ]
         );
-        assert_eq!(
-            threads_flags(&[], 1, false, [("--share-bound", None); 3]),
-            ["--replicates", "1"]
-        );
+        let none = ThreadsOptions {
+            packages: Packages {
+                package: vec!["a".to_owned()],
+                exclude: Vec::new(),
+            },
+            replicates: None,
+            advisory: false,
+            share_bound: None,
+            switch_bound: None,
+            system_bound: None,
+            features: None,
+            all_features: false,
+        };
+        assert_eq!(none.flags(), ["--package", "a"]);
     }
 
-    /// Each selector reaches the driver as one flag per value, in the order
-    /// given, so a dropped `--exclude` cannot pass for a run over everything.
     #[test]
     fn the_selection_reaches_the_driver_one_flag_per_value() {
         let narrowed = Selection {
-            package: vec!["a".to_owned(), "b".to_owned()],
-            exclude: Vec::new(),
+            packages: Packages {
+                package: vec!["a".to_owned(), "b".to_owned()],
+                exclude: Vec::new(),
+            },
             filter: Some("decode".to_owned()),
         };
         assert_eq!(
@@ -404,8 +437,10 @@ mod tests {
         );
 
         let excluded = Selection {
-            package: Vec::new(),
-            exclude: vec!["c".to_owned(), "d".to_owned()],
+            packages: Packages {
+                package: Vec::new(),
+                exclude: vec!["c".to_owned(), "d".to_owned()],
+            },
             filter: None,
         };
         assert_eq!(excluded.flags(), ["--exclude", "c", "--exclude", "d"]);

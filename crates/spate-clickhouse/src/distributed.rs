@@ -1880,4 +1880,40 @@ mod tests {
         let shown = spate_core::error::chain(&err);
         assert_eq!(shown.matches("UnknownIssuer").count(), 1, "{shown}");
     }
+
+    /// While the endpoint does not answer, a replica in a cluster with a
+    /// `default_database` entry that marks only another shard places
+    /// nothing: its own entry may be the one the server never marks.
+    #[tokio::test]
+    async fn a_default_database_cluster_places_nothing_without_the_endpoint() {
+        use clickhouse::test::{Mock, handlers};
+        let mock = Mock::new();
+        let at = |url: &str| {
+            ClickHouseEndpoint::new(clickhouse::Client::default().with_url(url), url.to_string())
+        };
+        let distributed = Distributed {
+            at: "sink.clickhouse.distributed".into(),
+            endpoint: at("http://127.0.0.1:1"),
+            startup: StartupBound::new(None),
+            database: None,
+            table: "t_dist".into(),
+            sink_table: "t".into(),
+            shards: 2,
+        };
+        let placement = prod("xxHash64(a)", &[("a", "UInt64")], &[1, 1]);
+        // Each store shard's server holds shard 1 under a `default_database`,
+        // unmarked, and marks shard 2: a circular layout.
+        for _ in 0..2 {
+            let mut circular = view(&[1, 1], Some(1));
+            circular[0].default_database = "s1".into();
+            mock.add(handlers::provide(circular));
+        }
+        let store = vec![vec![at(mock.url())], vec![at(mock.url())]];
+        assert_eq!(
+            distributed
+                .moved_without_endpoint(&placement, &store, &[])
+                .await,
+            None
+        );
+    }
 }

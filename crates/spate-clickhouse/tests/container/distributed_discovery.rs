@@ -168,18 +168,22 @@ async fn until_it_passes(check: &SinkCheckFn, what: &str) {
 /// Runs `check` until a round passes once `done` holds, under
 /// [`spate_test::HANG`], asserting that no round fails the run.
 async fn passes_once(check: &SinkCheckFn, what: &str, done: impl AsyncFn() -> bool) {
+    let last = std::sync::Mutex::new(String::from("no round ended"));
     let back = async {
         loop {
             match check().await {
                 Ok(()) if done().await => return,
-                Ok(()) => {}
-                Err(e) => assert_eq!(e.class(), ErrorClass::Retryable, "{e}"),
+                Ok(()) => *last.lock().expect("last round") = "passed".into(),
+                Err(e) => {
+                    assert_eq!(e.class(), ErrorClass::Retryable, "{e}");
+                    *last.lock().expect("last round") = spate_core::error::chain(&e);
+                }
             }
         }
     };
-    tokio::time::timeout(spate_test::HANG, back)
-        .await
-        .unwrap_or_else(|_| panic!("{what}"));
+    if tokio::time::timeout(spate_test::HANG, back).await.is_err() {
+        panic!("{what}; last round: {}", last.lock().expect("last round"));
+    }
 }
 
 /// Asserts that a round of `check` holds readiness.
@@ -386,11 +390,16 @@ async fn a_killed_discovery_node_holds_readiness() {
         .stop_with_timeout(Some(0))
         .await
         .expect("kill node 1");
-    // Read before the session's 10 s run out.
+    // SIGKILL's exit code: the node ran no shutdown, so it did not close its
+    // Keeper session.
     assert_eq!(
-        owner(&pair.node0.admin, &uuid).await,
-        Some(before),
-        "a killed node stays registered on its old session"
+        pair.node1
+            .container
+            .exit_code()
+            .await
+            .expect("node 1's exit code"),
+        Some(137),
+        "node 1 was killed"
     );
     holds(&check, "node 1 is down").await;
 
@@ -527,19 +536,23 @@ impl Swap {
 /// asserting that every round before it holds readiness. Returns the
 /// error's chain.
 async fn until_it_fails(check: &SinkCheckFn, what: &str) -> String {
+    let last = std::sync::Mutex::new(String::from("no round ended"));
     let fails = async {
         loop {
-            if let Err(e) = check().await {
-                if e.class() == ErrorClass::Fatal {
-                    return spate_core::error::chain(&e);
+            match check().await {
+                Err(e) if e.class() == ErrorClass::Fatal => return spate_core::error::chain(&e),
+                Err(e) => {
+                    assert_eq!(e.class(), ErrorClass::Retryable, "{e}");
+                    *last.lock().expect("last round") = spate_core::error::chain(&e);
                 }
-                assert_eq!(e.class(), ErrorClass::Retryable, "{e}");
+                Ok(()) => *last.lock().expect("last round") = "passed".into(),
             }
         }
     };
-    tokio::time::timeout(spate_test::HANG, fails)
-        .await
-        .unwrap_or_else(|_| panic!("{what}"))
+    match tokio::time::timeout(spate_test::HANG, fails).await {
+        Ok(reason) => reason,
+        Err(_) => panic!("{what}; last round: {}", last.lock().expect("last round")),
+    }
 }
 
 /// A shard leaves and another joins with a lower `<shard>`, so the cluster

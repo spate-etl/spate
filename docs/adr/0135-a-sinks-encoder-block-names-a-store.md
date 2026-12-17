@@ -2,7 +2,7 @@
 description: "A sink's encoder: block may name a store beside its format key, as deserializer: does. Supersedes ADR-0125's clause that the block takes no store."
 ---
 
-# ADR-0134 — A sink's `encoder:` block names a store beside its format key
+# ADR-0135 — A sink's `encoder:` block names a store beside its format key
 
 - **Status:** accepted
 - **Date:** 2026-12-17

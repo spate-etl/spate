@@ -6,12 +6,14 @@ exists inside the repository to measure it, and is `publish = false`.
 
 Benchmarks here answer one question — *did this change move it* — by measuring
 two builds against each other in one sitting, on one machine. Nothing is stored:
-a comparison is produced, read, and thrown away. Nothing here is a gate. A
-weekly CI job runs `cargo xtask bench ab` against last week's `main` on two
-hosted runners, one for `spate-pipeline-bench` and one for every other target,
-and writes each report to its job summary. The instruction-count
-tier and the allocation snapshots gate a pull request, because counting is
-comparable across shared machines and timing is not.
+a comparison is produced, read, and thrown away. Nothing in that comparison is
+a gate. The thread check, `cargo xtask bench threads`, is the exception: it
+runs one build at 8 and 16 threads and fails when a gate does
+(`spate_bench::threads`). A weekly CI job runs `cargo xtask bench ab` against
+last week's `main` on two hosted runners, one for `spate-pipeline-bench` and one
+for every other target, and writes each report to its job summary. The
+instruction-count tier and the allocation snapshots gate a pull request, because
+counting is comparable across shared machines and timing is not.
 
 ```sh
 cargo xtask bench list                              # every case, with its flags

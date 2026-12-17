@@ -1,10 +1,12 @@
-//! The wall-clock A/B benchmark harness.
+//! The wall-clock A/B benchmark harness, and the thread check.
 //!
 //! **Not published.** This crate lives inside the Spate repository to measure
 //! it; it is `publish = false` and is not installable from crates.io.
 //!
 //! Benchmarks here answer one question, *did this change move it*, by
 //! measuring two builds against each other in one sitting, on one machine.
+//! The thread check, [`threads`], is the exception: it runs one build at a few
+//! threads and at many, judges it against fixed bounds, and fails on a gate.
 //! Nothing is stored: a comparison is produced, read, and thrown away, so there
 //! is no archive to keep honest and no threshold learned from history. That is
 //! a limit rather than a gap. A stored figure is only comparable
@@ -71,7 +73,8 @@
 //! A wall-clock target is a bench target whose name ends in `_wall`, in any
 //! workspace member, conventionally `crates/<pkg>/benches/<name>_wall.rs`. The
 //! suffix is what keeps the tiers apart: `_gungraun` belongs to the
-//! instruction-count tier, and neither discovery can see the other's targets.
+//! instruction-count tier and `_threads` to the thread check, and no discovery
+//! can see another's targets.
 //! The name has to be a valid Rust identifier, because the record carries the
 //! crate name cargo compiles the target under and a hyphen becomes an
 //! underscore there.
@@ -177,6 +180,10 @@
 //! - `compare` — pairing two legs, and the refusals that stop a well-formed
 //!   table being drawn off records that should never have met.
 //! - `ab` — the order a run happens in, and where each step sits.
+//! - [`threads`] — the thread check's protocol, its gates and their bounds,
+//!   and its exit codes.
+//! - [`discard`] — a sink writer that counts what it is handed and drops it,
+//!   for a pipeline bench with no remote.
 //!
 //! # What this tier does not do
 //!
@@ -202,12 +209,17 @@ pub mod alloc;
 pub mod case;
 pub mod clock;
 pub mod corpus;
+// spate-core leaves its sink module out under `--cfg loom`, and its loom tests
+// build this crate as a dev-dependency.
+#[cfg(not(loom))]
+pub mod discard;
 pub mod fingerprint;
 pub mod padded;
 pub mod protocol;
 pub mod record;
 pub mod rng;
 pub mod rusage;
+pub mod threads;
 
 #[cfg(feature = "driver")]
 pub mod cargo;

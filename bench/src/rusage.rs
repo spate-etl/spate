@@ -1,8 +1,15 @@
-//! Peak resident set and CPU time, read from the kernel's own accounting.
+//! Peak resident set, CPU time, system time and voluntary context switches,
+//! read from the kernel's own accounting.
 //!
-//! One `getrusage` call answers both. They are the two figures a wall-clock
-//! number cannot supply on its own: how much memory the machine had to find,
-//! and how much of the elapsed time was work rather than waiting.
+//! One `getrusage` call answers all four. The first two are the figures a
+//! wall-clock number cannot supply on its own: how much memory the machine had
+//! to find, and how much of the elapsed time was work rather than waiting.
+//!
+//! The last two show contention that neither wall time nor an allocation count
+//! shows. A thread that blocks on a lock another thread holds gives up its CPU,
+//! which the kernel counts as a voluntary context switch, and the waking and
+//! sleeping it takes shows as system time. Like CPU time, both are running
+//! totals.
 //!
 //! They are taken at different moments, though, and the difference matters.
 //! CPU time is a running total, so it is read at the two ends of the measured
@@ -89,17 +96,54 @@ pub fn peak_rss_bytes() -> Option<u64> {
 /// needed.
 #[must_use]
 pub fn cpu_ns() -> Option<u64> {
-    let usage = raw_usage()?;
-    let total = [usage.ru_utime, usage.ru_stime]
-        .iter()
-        .map(|tv| {
-            let secs = u64::try_from(tv.tv_sec).unwrap_or(0);
-            let usecs = u64::try_from(tv.tv_usec).unwrap_or(0);
-            secs.saturating_mul(1_000_000_000)
-                .saturating_add(usecs.saturating_mul(1_000))
-        })
-        .fold(0u64, u64::saturating_add);
-    Some(total)
+    let figures = Figures::from(&raw_usage()?);
+    Some(figures.user_ns.saturating_add(figures.system_ns))
+}
+
+/// CPU time this process has spent in the kernel on its own behalf, in
+/// nanoseconds. A running total, as [`cpu_ns`] is.
+#[must_use]
+pub fn system_ns() -> Option<u64> {
+    Some(Figures::from(&raw_usage()?).system_ns)
+}
+
+/// How many times this process's threads have given up the CPU before their
+/// time slice ended, mostly to wait: on a lock, on I/O or on a sleep. A running
+/// total.
+///
+/// Darwin's `getrusage` leaves this at zero and counts every switch as
+/// involuntary, so the figure means something on Linux only.
+#[must_use]
+pub fn voluntary_switches() -> Option<u64> {
+    Some(Figures::from(&raw_usage()?).voluntary_switches)
+}
+
+/// The running totals of one `getrusage` reading, in the units this module
+/// reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Figures {
+    user_ns: u64,
+    system_ns: u64,
+    voluntary_switches: u64,
+}
+
+impl From<&libc::rusage> for Figures {
+    fn from(usage: &libc::rusage) -> Self {
+        Self {
+            user_ns: timeval_ns(usage.ru_utime),
+            system_ns: timeval_ns(usage.ru_stime),
+            // A negative count is not a count; the kernel never reports one.
+            voluntary_switches: u64::try_from(usage.ru_nvcsw).unwrap_or(0),
+        }
+    }
+}
+
+/// A `timeval` in nanoseconds, saturating, with a negative field read as zero.
+fn timeval_ns(tv: libc::timeval) -> u64 {
+    let secs = u64::try_from(tv.tv_sec).unwrap_or(0);
+    let usecs = u64::try_from(tv.tv_usec).unwrap_or(0);
+    secs.saturating_mul(1_000_000_000)
+        .saturating_add(usecs.saturating_mul(1_000))
 }
 
 fn raw_usage() -> Option<libc::rusage> {
@@ -163,7 +207,7 @@ impl PeakWatch {
 
 #[cfg(test)]
 mod tests {
-    use super::{PeakWatch, cpu_ns, peak_rss_bytes};
+    use super::{Figures, PeakWatch, cpu_ns, peak_rss_bytes, system_ns, timeval_ns};
 
     /// One test rather than several, because they would interfere: the quantity
     /// under test is process-wide and monotonic, so a sibling that allocated
@@ -233,6 +277,72 @@ mod tests {
             after_the_fact.peak_rss_bytes().is_none(),
             "a region that never became the high-water mark must report nothing"
         );
+    }
+
+    /// Each figure comes from its own field, in its own unit. Every field of
+    /// the reading holds a distinct value, so reading the wrong one shows.
+    #[test]
+    fn each_figure_reads_its_own_field() {
+        // SAFETY: `rusage` is plain integers, so zero is a valid value of it.
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        usage.ru_utime = libc::timeval {
+            tv_sec: 1,
+            tv_usec: 2,
+        };
+        usage.ru_stime = libc::timeval {
+            tv_sec: 3,
+            tv_usec: 4,
+        };
+        usage.ru_maxrss = 5;
+        usage.ru_minflt = 6;
+        usage.ru_majflt = 7;
+        usage.ru_nvcsw = 8;
+        usage.ru_nivcsw = 9;
+        usage.ru_inblock = 10;
+        usage.ru_oublock = 11;
+        assert_eq!(
+            Figures::from(&usage),
+            Figures {
+                user_ns: 1_000_002_000,
+                system_ns: 3_000_004_000,
+                voluntary_switches: 8,
+            }
+        );
+    }
+
+    #[test]
+    fn a_timeval_saturates_and_reads_a_negative_field_as_zero() {
+        let tv = |tv_sec, tv_usec| libc::timeval { tv_sec, tv_usec };
+        assert_eq!(timeval_ns(tv(2, 500)), 2_000_500_000);
+        assert_eq!(timeval_ns(tv(-1, 500)), 500_000);
+        assert_eq!(timeval_ns(tv(1, -1)), 1_000_000_000);
+        assert_eq!(timeval_ns(tv(libc::time_t::MAX, 0)), u64::MAX);
+    }
+
+    /// System time grows while the process makes system calls. The kernel
+    /// may account it a tick at a time, so the loop runs until the figure
+    /// moves, up to a bound no tick length reaches.
+    #[test]
+    fn system_time_grows_with_system_calls() {
+        let start = system_ns().expect("the kernel answered");
+        let grew = (0..2_000_000).any(|_| {
+            std::hint::black_box(std::fs::metadata("/").is_ok());
+            system_ns() > Some(start)
+        });
+        assert!(grew, "two million system calls added no system time");
+    }
+
+    /// A sleep blocks the thread, which Linux counts as a voluntary context
+    /// switch. The loop stops at the first one it sees.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_sleep_counts_as_a_voluntary_switch() {
+        let start = super::voluntary_switches().expect("the kernel answered");
+        let grew = (0..1000).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            super::voluntary_switches() > Some(start)
+        });
+        assert!(grew, "a thousand sleeps counted no voluntary switch");
     }
 
     #[test]

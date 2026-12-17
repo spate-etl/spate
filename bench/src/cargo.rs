@@ -1,4 +1,4 @@
-//! Talking to cargo: discovering wall-clock targets, building them, and
+//! Talking to cargo: discovering bench targets by suffix, building them, and
 //! learning what the toolchain is.
 //!
 //! Everything here runs cargo as a subprocess in a named directory, because the
@@ -10,9 +10,11 @@
 //! # Discovery is by naming convention
 //!
 //! A wall-clock target is `benches/<name>_wall.rs` in any workspace member.
-//! The suffix is what keeps three tiers of benchmark from colliding:
+//! The suffix is what keeps four tiers of benchmark from colliding:
 //! `*_gungraun.rs` belongs to the instruction-count tier, `*_alloc.rs` to the
-//! allocation snapshots, and this one globs for `_wall`. A target that forgets
+//! allocation snapshots, `*_threads.rs` to the thread check, and this one
+//! globs for `_wall`. [`discover_suffix`] finds the thread check's targets the
+//! same way, and [`build`] builds either. A target that forgets
 //! `harness = false` is invisible to this
 //! module, since `cargo metadata` reports no harness setting, and is refused later,
 //! at the runner protocol's handshake, with an error naming the stanza to add.
@@ -35,7 +37,11 @@ use crate::record::CaseId;
 /// The suffix that marks a bench target as belonging to this tier.
 pub const WALL_SUFFIX: &str = "_wall";
 
-/// One wall-clock bench target.
+/// The suffix that marks a bench target as a thread check, which
+/// [`crate::threads`] drives.
+pub const THREADS_SUFFIX: &str = "_threads";
+
+/// One bench target of a tier.
 ///
 /// The package and the name together identify it. Two packages can each
 /// declare a target of one name, as the counted tier's targets already do.
@@ -43,7 +49,7 @@ pub const WALL_SUFFIX: &str = "_wall";
 pub struct BenchTarget {
     /// The package that declares it.
     pub package: String,
-    /// The target's name, ending in [`WALL_SUFFIX`].
+    /// The target's name, ending in its tier's suffix.
     pub target: String,
 }
 
@@ -85,8 +91,11 @@ impl Selection {
 /// What one tree offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Discovery {
-    /// Every wall-clock target, sorted.
+    /// Every target whose name ends in [`suffix`](Discovery::suffix), sorted.
     pub targets: Vec<BenchTarget>,
+    /// The suffix the targets were found by: [`WALL_SUFFIX`] or
+    /// [`THREADS_SUFFIX`].
+    pub suffix: &'static str,
     /// `package/feature` for every feature cargo resolved for a package that
     /// owns one, sorted.
     ///
@@ -121,7 +130,7 @@ impl Discovery {
     ///
     /// # Errors
     ///
-    /// When a kept name owns no wall-clock target here. Every such name is
+    /// When a kept name owns no target of this tier here. Every such name is
     /// named.
     pub fn select(&mut self, selection: &Selection, whose: &str) -> Result<(), String> {
         if selection.is_everything() {
@@ -137,7 +146,7 @@ impl Discovery {
         Ok(())
     }
 
-    /// Refuses a kept or excluded name that owns no wall-clock target here.
+    /// Refuses a kept or excluded name that owns no target of this tier here.
     ///
     /// Run against the working tree before anything is built. An exclusion that
     /// matches nothing would measure the package it meant to drop, so a
@@ -145,7 +154,8 @@ impl Discovery {
     ///
     /// # Errors
     ///
-    /// When any name owns no wall-clock target here. Every such name is named.
+    /// When any name owns no target of this tier here. Every such name is
+    /// named.
     pub fn check(&self, selection: &Selection, whose: &str) -> Result<(), String> {
         let named: Vec<String> = selection
             .packages
@@ -167,9 +177,10 @@ impl Discovery {
             return Ok(());
         }
         Err(format!(
-            "no wall-clock bench target in {whose} belongs to {}. The packages that \
+            "no `*{}` bench target in {whose} belongs to {}. The packages that \
              declare one there are {}. A package that declares none and a name that \
              is no package at all both look like this.",
+            self.suffix,
             crate::quoted(unknown),
             crate::quoted(owners.iter().copied())
         ))
@@ -225,6 +236,20 @@ struct MetaNode {
 /// When cargo fails, when its metadata has no `resolve` section, or when a
 /// target's name is not a valid Rust identifier.
 pub fn discover(dir: &Path, feature_args: &[String]) -> Result<Discovery, String> {
+    discover_suffix(dir, feature_args, WALL_SUFFIX)
+}
+
+/// Reads a tree's bench targets whose names end in `suffix`, and its resolved
+/// features.
+///
+/// # Errors
+///
+/// As [`discover`].
+pub fn discover_suffix(
+    dir: &Path,
+    feature_args: &[String],
+    suffix: &'static str,
+) -> Result<Discovery, String> {
     let raw = run(
         dir,
         "cargo",
@@ -243,7 +268,7 @@ pub fn discover(dir: &Path, feature_args: &[String]) -> Result<Discovery, String
 
     let metadata: Metadata =
         serde_json::from_str(&raw).map_err(|e| format!("cargo metadata did not parse: {e}"))?;
-    discovery_from(&metadata)
+    discovery_from(&metadata, suffix)
 }
 
 /// The discovery rule, over parsed metadata.
@@ -251,7 +276,7 @@ pub fn discover(dir: &Path, feature_args: &[String]) -> Result<Discovery, String
 /// Split from the subprocess so it can be tested against a fixture: a test that
 /// ran `cargo metadata` would assert what this tree happens to contain today,
 /// which is not the property worth pinning.
-fn discovery_from(metadata: &Metadata) -> Result<Discovery, String> {
+fn discovery_from(metadata: &Metadata, suffix: &'static str) -> Result<Discovery, String> {
     let mut targets = Vec::new();
     let mut package_ids = BTreeMap::new();
 
@@ -266,7 +291,7 @@ fn discovery_from(metadata: &Metadata) -> Result<Discovery, String> {
             continue;
         }
         for target in &package.targets {
-            if !target.kind.iter().any(|k| k == "bench") || !target.name.ends_with(WALL_SUFFIX) {
+            if !target.kind.iter().any(|k| k == "bench") || !target.name.ends_with(suffix) {
                 continue;
             }
             // A hyphen survives into the cargo target name but not into
@@ -275,7 +300,7 @@ fn discovery_from(metadata: &Metadata) -> Result<Discovery, String> {
             // the case it just listed. Refused here, before either leg builds.
             if target.name.contains('-') {
                 return Err(format!(
-                    "'{}' declares a bench target named '{}'; a wall-clock target name \
+                    "'{}' declares a bench target named '{}'; a bench target name \
                      must be a valid Rust identifier, because the record carries the \
                      crate name cargo compiles it under and a hyphen becomes an \
                      underscore there",
@@ -319,6 +344,7 @@ fn discovery_from(metadata: &Metadata) -> Result<Discovery, String> {
 
     Ok(Discovery {
         targets,
+        suffix,
         features: features.into_iter().collect(),
         package_ids,
     })
@@ -670,7 +696,7 @@ mod tests {
     #[test]
     fn discovery_takes_wall_targets_and_leaves_everything_else_alone() {
         let metadata: Metadata = serde_json::from_str(FIXTURE).expect("parses");
-        let found = super::discovery_from(&metadata).expect("discovers");
+        let found = super::discovery_from(&metadata, super::WALL_SUFFIX).expect("discovers");
 
         // `decode_gungraun` belongs to the counter tier, `decode` carries no
         // tier suffix at all, `wall_helper` is not a bench, and
@@ -686,6 +712,26 @@ mod tests {
         assert_eq!(found.features, ["spate-json/default", "spate-json/simd"]);
     }
 
+    /// The thread check's suffix finds its own targets and none of the
+    /// wall-clock tier's.
+    #[test]
+    fn the_threads_suffix_takes_only_thread_targets() {
+        let metadata: Metadata =
+            serde_json::from_str(&FIXTURE.replace("\"decode\"", "\"arena_threads\""))
+                .expect("parses");
+        let found = super::discovery_from(&metadata, super::THREADS_SUFFIX).expect("discovers");
+        assert_eq!(
+            found.targets,
+            [super::BenchTarget {
+                package: "spate-json".to_owned(),
+                target: "arena_threads".to_owned(),
+            }]
+        );
+        let walls = super::discovery_from(&metadata, super::WALL_SUFFIX).expect("discovers");
+        assert_eq!(walls.targets.len(), 1);
+        assert_eq!(walls.targets[0].target, "decode_wall");
+    }
+
     /// A hyphen survives into the cargo target name but not into
     /// `CARGO_CRATE_NAME`, so the record and the driver would disagree about
     /// which case they were talking about.
@@ -694,7 +740,7 @@ mod tests {
         let metadata: Metadata =
             serde_json::from_str(&FIXTURE.replace("decode_wall", "decode-json_wall"))
                 .expect("parses");
-        let err = super::discovery_from(&metadata).expect_err("refused");
+        let err = super::discovery_from(&metadata, super::WALL_SUFFIX).expect_err("refused");
         assert!(err.contains("valid Rust identifier"), "{err}");
     }
 
@@ -712,7 +758,7 @@ mod tests {
             )
             .replace("someone_elses_wall", "decode_wall");
         let metadata: Metadata = serde_json::from_str(&both_members).expect("parses");
-        let found = super::discovery_from(&metadata).expect("discovers");
+        let found = super::discovery_from(&metadata, super::WALL_SUFFIX).expect("discovers");
 
         assert_eq!(
             found.targets,
@@ -790,7 +836,7 @@ mod tests {
                 r#""resolve": {"nodes": [{"id": "registry+https://github.com/rust-lang/crates.io-index#other@1.0.0", "features": ["std"]}, {"#,
             );
         let metadata: Metadata = serde_json::from_str(&both).expect("parses");
-        super::discovery_from(&metadata).expect("discovers")
+        super::discovery_from(&metadata, super::WALL_SUFFIX).expect("discovers")
     }
 
     /// A selection narrows the targets and leaves the resolved features whole.

@@ -1,5 +1,5 @@
 ---
-description: "A sink's encoder: block may name a store beside its format key, as deserializer: does, so a format that writes reaches a remote system through a named store. Supersedes ADR-0125's no-store clause."
+description: "A sink's encoder: block may name a store beside its format key, as deserializer: does. Supersedes ADR-0125's clause that the block takes no store."
 ---
 
 # ADR-0134 — A sink's `encoder:` block names a store beside its format key

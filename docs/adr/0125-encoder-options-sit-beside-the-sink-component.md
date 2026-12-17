@@ -1,5 +1,5 @@
 ---
-description: "A sink's format options sit in an encoder: block beside the sink component, which code claims, while a sink's own wire format stays in its body. ADR-0134 lets the block name a store."
+description: "A sink's format options sit in an encoder: block beside the sink component, claimed by code. ADR-0134 lets the block name a store."
 ---
 
 # ADR-0125 — A sink's format options sit in an `encoder:` block beside the component, claimed by code

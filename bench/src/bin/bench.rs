@@ -846,11 +846,7 @@ fn threads_run(args: &ArgMatches) -> Result<(), Failure> {
             .copied()
             .or(defaults.system_ratio),
     };
-    // The parser's default fills it.
-    let replicates = args
-        .get_one::<u32>("replicates")
-        .copied()
-        .unwrap_or_default() as usize;
+    let replicates = *args.get_one::<u32>("replicates").expect("defaulted") as usize;
     let advisory = args.get_flag("advisory");
 
     let mut code = threads::EXIT_PASS;

@@ -36,7 +36,7 @@ pub(crate) struct Selection {
 pub(crate) struct ThreadsOptions {
     #[command(flatten)]
     packages: Packages,
-    /// Measured pairs of runs, after one warm-up pair (the driver's default: 3)
+    /// Measured pairs of runs, after one warm-up pair
     #[arg(long, value_name = "N")]
     replicates: Option<String>,
     /// Report a failed gate and exit 0; a broken check still fails

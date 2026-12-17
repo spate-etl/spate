@@ -23,7 +23,8 @@ own factory. The optional [`feed`](#feed) section names the work feed a
 feed-reading source reads. The optional [`lookups`](#lookups) section declares
 lookup tables by name, each built by the code that claims it. The optional
 [`stores`](#stores) section declares named connections, which the `source`,
-`deserializer`, sink and `feed` sections name with `store:`. The optional
+`deserializer`, sink and `feed` sections, and a sink's `encoder:` block, name
+with `store:`. The optional
 [`custom`](#custom) section holds settings for your own code, which the
 framework never reads.
 

@@ -97,7 +97,8 @@ replica to confirm would never end in a store with one replica per shard.
 `a_moved_replica_holds_while_the_endpoint_does_not_answer`,
 `a_moved_replica_fails_the_run_once_held_past_five_minutes`,
 `rounds_without_the_endpoint_keep_the_count`,
-`a_round_the_endpoint_answers_clears_the_count` and
+`a_round_the_endpoint_answers_clears_the_count`,
+`a_short_round_the_endpoint_answers_clears_the_count` and
 `a_moved_replica_warns_when_it_is_found`.
 `crates/spate-clickhouse/tests/container/distributed_discovery.rs`:
 `a_swap_behind_a_silent_node_fails_the_run`,

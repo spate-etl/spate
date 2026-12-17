@@ -3263,6 +3263,31 @@ async fn a_round_the_endpoint_answers_clears_the_count() {
     }
 }
 
+/// A round whose endpoint answers with fewer shards than the store also
+/// clears the count, since the endpoint answered.
+#[tokio::test]
+async fn a_short_round_the_endpoint_answers_clears_the_count() {
+    let held = Held::new().await;
+    let (class, _) = held.without_endpoint(Duration::ZERO, moved_first).await;
+    assert_eq!(class, ErrorClass::Retryable);
+    let outcome = held
+        .with_endpoint(Duration::from_secs(200), |front, replicas| {
+            front.add(handlers::provide(vec![dist_over_macro()]));
+            front.add(handlers::provide(["prod".to_string()]));
+            front.add(handlers::provide(cluster(&[1])));
+            // The replicas still list two shards, so the round cannot tell.
+            in_place(replicas);
+        })
+        .await;
+    let err = outcome.expect_err("one shard is missing");
+    assert_eq!(err.class(), ErrorClass::Retryable, "{err}");
+    let (class, reason) = held
+        .without_endpoint(Duration::from_secs(200), moved_first)
+        .await;
+    assert_eq!(class, ErrorClass::Retryable, "{reason}");
+    assert!(reason.contains(", for 0s of the 300s"), "{reason}");
+}
+
 /// A moved replica warns once, on the round that finds it, since the core
 /// logs only the first round of a failing streak. A round the endpoint
 /// answers clears it, and the next moved replica warns again.

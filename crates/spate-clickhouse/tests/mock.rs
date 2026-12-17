@@ -3214,13 +3214,16 @@ async fn rounds_without_the_endpoint_keep_the_count() {
     assert!(reason.contains(", for 301s, past the 300s"), "{reason}");
 }
 
+/// What the endpoint, then the replicas, answer in one re-read.
+type EndpointAnswers = Box<dyn FnOnce(&Mock, &Replicas)>;
+
 /// A round whose endpoint answers clears the count, whatever it then finds:
 /// a passing round, a table it cannot find, and a replica that fails. The
 /// next moved replica starts its own 5 minutes.
 #[tokio::test]
 async fn a_round_the_endpoint_answers_clears_the_count() {
     let held = Held::new().await;
-    let rounds: [(&str, Box<dyn FnOnce(&Mock, &Replicas)>); 3] = [
+    let rounds: [(&str, EndpointAnswers); 3] = [
         (
             "passing",
             Box::new(|front, replicas| {

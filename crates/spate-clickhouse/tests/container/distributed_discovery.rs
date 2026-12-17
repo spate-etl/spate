@@ -12,7 +12,7 @@
 use super::proxy::Proxy;
 use super::*;
 use spate_core::clock::{SyncClock, TestClock};
-use spate_core::error::ErrorClass;
+use spate_core::error::{ErrorClass, SinkError};
 use spate_core::sink::{SinkBundle, SinkCheckFn};
 use spate_test_support::docker_name;
 use std::sync::Arc;
@@ -200,9 +200,19 @@ async fn check(
     endpoint: Option<&str>,
     clock: Option<&SyncClock>,
 ) -> SinkCheckFn {
+    check_with(replicas, endpoint, clock, "").await
+}
+
+/// [`check`] with `extra` lines in the sink's config.
+async fn check_with(
+    replicas: &[&str],
+    endpoint: Option<&str>,
+    clock: Option<&SyncClock>,
+    extra: &str,
+) -> SinkCheckFn {
     let endpoint = endpoint.map_or_else(String::new, |url| format!(", endpoint: \"{url}\""));
     let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
-        "table: t\ndistributed: {{ table: t_dist{endpoint} }}\n"
+        "table: t\ndistributed: {{ table: t_dist{endpoint} }}\n{extra}"
     ))
     .expect("config yaml");
     let shards: String = replicas
@@ -575,15 +585,112 @@ async fn a_shard_swapped_under_the_store_fails_the_run() {
 
 /// The same swap when B is the block's endpoint, as the first replica of
 /// store shard 0: C joins with a higher `<shard>`, and A is shard_num 1.
-/// While B does not answer, A's own listing fails the run.
+/// While B does not answer, A's own listing holds readiness, and fails the
+/// run once it has lasted past the 5 minutes a restarting node is given.
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn a_swap_behind_a_departed_endpoint_fails_the_run() {
     let swap = Swap::start("lend", 2, 1, 3).await;
-    let check = check(&[swap.relay_b.url(), &swap.a.url], None, None).await;
+    let clock = TestClock::frozen();
+    let given = SyncClock::new(Arc::clone(&clock) as _);
+    let check = check(&[swap.relay_b.url(), &swap.a.url], None, Some(&given)).await;
     check().await.expect("the placement holds");
     let _c = swap.swap().await;
-    let reason = until_it_fails(&check, "A's new shard_num fails the run").await;
+    // Rounds hold readiness until one finds A's listing.
+    let found = async {
+        loop {
+            let err = check().await.expect_err("B does not answer");
+            assert_eq!(err.class(), ErrorClass::Retryable, "{err}");
+            let reason = spate_core::error::chain(&err);
+            if reason.contains("answers that it is shard_num 1") {
+                return reason;
+            }
+        }
+    };
+    let reason = tokio::time::timeout(spate_test::HANG, found)
+        .await
+        .expect("a round finds A's listing");
+    assert!(
+        reason.contains("did not answer, and store shard 1 (replica ")
+            && reason.contains("of the 300s a restarting node is given"),
+        "{reason}"
+    );
+    clock.advance(Duration::from_secs(301));
+    let reason = until_it_fails(&check, "A's new shard_num fails the run past 5 minutes").await;
+    assert!(
+        reason.contains("did not answer, and store shard 1 (replica ")
+            && reason.contains("answers that it is shard_num 1 of cluster `disc`")
+            && reason.contains("past the 300s a restarting node is given"),
+        "{reason}"
+    );
+}
+
+/// A listener that takes each connection and never answers, as an address
+/// that drops requests after the node behind it left. Dropping the handle
+/// closes it.
+async fn silent() -> (String, spate_core::task::TaskHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a loopback port");
+    let url = format!("http://{}", listener.local_addr().expect("the address"));
+    let task = spate_core::task::spawn("silent-node", async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            held.push(stream);
+        }
+    });
+    (url, task)
+}
+
+/// No re-read request may wait past the test on its own bound, so only the
+/// round's shares end a silent one.
+const PAST_HANG: &str = "startup_timeout: 120s\n";
+
+/// The first round of `check`, which must end under [`spate_test::HANG`].
+async fn first_round(check: &SinkCheckFn) -> SinkError {
+    tokio::time::timeout(spate_test::HANG, check())
+        .await
+        .expect("the round ends within its 30s")
+        .expect_err("the cluster changed")
+}
+
+/// The swap of [`a_shard_swapped_under_the_store_fails_the_run`] while B's
+/// address takes requests and never answers. The first round after the
+/// swap fails the run on A's answer.
+#[tokio::test]
+#[ignore = "requires Docker"]
+async fn a_swap_behind_a_silent_node_fails_the_run() {
+    let swap = Swap::start("sil", 2, 3, 1).await;
+    let check = check_with(&[&swap.a.url, swap.relay_b.url()], None, None, PAST_HANG).await;
+    check().await.expect("the placement holds");
+    let _c = swap.swap().await;
+    let (url, _silent) = silent().await;
+    swap.relay_b.repoint(&url);
+    let err = first_round(&check).await;
+    assert_eq!(err.class(), ErrorClass::Fatal, "{err}");
+    let reason = spate_core::error::chain(&err);
+    assert!(
+        reason.contains("store shard 0 (replica ")
+            && reason.contains("answers that it is shard_num 2 of cluster `disc`"),
+        "{reason}"
+    );
+}
+
+/// The swap of [`a_swap_behind_a_departed_endpoint_fails_the_run`] while B,
+/// the endpoint, takes requests and never answers. The first round after
+/// the swap holds readiness on A's own listing.
+#[tokio::test]
+#[ignore = "requires Docker"]
+async fn a_swap_behind_a_silent_endpoint_holds() {
+    let swap = Swap::start("sile", 2, 1, 3).await;
+    let check = check_with(&[swap.relay_b.url(), &swap.a.url], None, None, PAST_HANG).await;
+    check().await.expect("the placement holds");
+    let _c = swap.swap().await;
+    let (url, _silent) = silent().await;
+    swap.relay_b.repoint(&url);
+    let err = first_round(&check).await;
+    assert_eq!(err.class(), ErrorClass::Retryable, "{err}");
+    let reason = spate_core::error::chain(&err);
     assert!(
         reason.contains("did not answer, and store shard 1 (replica ")
             && reason.contains("answers that it is shard_num 1 of cluster `disc`"),

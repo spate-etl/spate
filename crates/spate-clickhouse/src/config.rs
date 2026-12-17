@@ -1126,10 +1126,11 @@ mod tests {
     use crate::test_startup;
     use clickhouse::test::{Mock, handlers};
     use serde::Serialize;
-    use spate_core::clock::SyncClock;
+    use spate_core::clock::{SyncClock, TestClock};
     use spate_core::config::ComponentConfig;
     use spate_core::deser::Owned;
     use spate_core::error::{ConnectErrorKind, ErrorClass, find_source};
+    use std::sync::mpsc;
 
     /// The `clickhouse` store most sections name: one `http://` replica.
     const STORE: &str = "shards: [{replicas: [\"http://a:8123\"]}]\n";
@@ -2164,33 +2165,16 @@ settings: { insert_quorum: "auto" }
             .expect("a distributed block attaches a check")
     }
 
-    /// Waits for `count` signals on `signal`.
-    fn wait_for(signal: &std::sync::mpsc::Receiver<()>, count: usize, what: &str) {
-        for _ in 0..count {
-            signal.recv_timeout(spate_test::HANG).expect(what);
-        }
-    }
-
-    /// Runs one round of `check` on `io`, and moves `clock` by `by` once each
-    /// of `ready` has yielded, so every answer is in before the move.
+    /// One round of `check` on `io`, with `clock` moved by `by` once each
+    /// of `ready` has yielded.
     fn round_past(
         io: &tokio::runtime::Runtime,
-        clock: &spate_core::clock::TestClock,
+        clock: &TestClock,
         by: Duration,
-        ready: &[&std::sync::mpsc::Receiver<()>],
+        ready: &[&mpsc::Receiver<()>],
         check: &spate_core::sink::SinkCheckFn,
     ) -> Result<(), (ErrorClass, String)> {
-        let (tx, done) = std::sync::mpsc::channel();
-        let round = check();
-        io.spawn(async move {
-            let _ = tx.send(round.await);
-        });
-        for signal in ready {
-            wait_for(signal, 1, "the round's request arrives");
-        }
-        clock.advance(by);
-        done.recv_timeout(spate_test::HANG)
-            .expect("the round ends at its share")
+        test_startup::past_once_ready(io, clock, by, ready, check())
             .map_err(|e| (e.class(), spate_core::error::chain(&e)))
     }
 
@@ -2217,7 +2201,7 @@ settings: { insert_quorum: "auto" }
             &[&silent.url, &answering.url],
             &given,
         ));
-        wait_for(&answering.answered, CONNECT_REQUESTS, "connect is answered");
+        test_startup::wait_for(&answering.answered, CONNECT_REQUESTS, "connect is answered");
         answer_listing(&front, &[9, 10]);
         front.add(handlers::provide(id_column()));
         second.add(handlers::provide(crate::testing::system_clusters(
@@ -2234,7 +2218,7 @@ settings: { insert_quorum: "auto" }
             )),
             "{reason}"
         );
-        wait_for(
+        test_startup::wait_for(
             &silent.closed,
             1,
             "the silent request's connection is closed",
@@ -2276,7 +2260,7 @@ settings: { insert_quorum: "auto" }
             &[&silent.url, &answering.url],
             &given,
         ));
-        wait_for(&answering.answered, CONNECT_REQUESTS, "connect is answered");
+        test_startup::wait_for(&answering.answered, CONNECT_REQUESTS, "connect is answered");
         front.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
         second.add(handlers::provide(crate::testing::system_clusters(
             &[9, 10],

@@ -142,6 +142,34 @@ pub(crate) fn past_the_bound<T: Send + 'static>(
         .expect("the call ends at the bound")
 }
 
+/// Waits for `count` signals on `signal`, each under [`spate_test::HANG`].
+pub(crate) fn wait_for(signal: &mpsc::Receiver<()>, count: usize, what: &str) {
+    for _ in 0..count {
+        signal.recv_timeout(spate_test::HANG).expect(what);
+    }
+}
+
+/// `call`'s output, with `clock` moved by `by` once each of `ready` has
+/// yielded, so every answer the call waits on is in before the move.
+pub(crate) fn past_once_ready<T: Send + 'static>(
+    io: &Runtime,
+    clock: &TestClock,
+    by: Duration,
+    ready: &[&mpsc::Receiver<()>],
+    call: impl Future<Output = T> + Send + 'static,
+) -> T {
+    let (tx, done) = mpsc::channel();
+    io.spawn(async move {
+        let _ = tx.send(call.await);
+    });
+    for signal in ready {
+        wait_for(signal, 1, "the call's request arrives");
+    }
+    clock.advance(by);
+    done.recv_timeout(spate_test::HANG)
+        .expect("the call ends once the clock has moved")
+}
+
 /// Runs `call` until a request to the replica is held, then drops it, as a
 /// caller that gives up on a call drops it.
 pub(crate) fn abandon_once_held<T: Send + 'static>(

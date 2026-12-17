@@ -92,7 +92,9 @@ pub struct ClickHouseSinkConfig {
     /// How long each request the sink sends a replica while it is built may
     /// take: the schema read, the settings check and the `distributed`
     /// queries. The `distributed` queries the sink sends again while it runs
-    /// take it too. `0s` turns the timeout off.
+    /// take it too, and each also ends at its share of the re-read's 30
+    /// seconds, whichever comes first. `0s` turns the timeout off, and leaves
+    /// the re-read's shares.
     #[serde(with = "humantime_serde", default = "default_startup_timeout")]
     pub startup_timeout: Duration,
     /// Transport compression of insert bodies. `lz4` by

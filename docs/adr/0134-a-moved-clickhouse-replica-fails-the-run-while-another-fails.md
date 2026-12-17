@@ -10,7 +10,10 @@ description: "A ClickHouse replica that answers it is another shard fails the ru
   [ADR-0132](0132-a-changed-clickhouse-placement-fails-the-run-through-a-sink-check.md)
   (in part: a failed request holds readiness whatever else a round reads, and
   the requests a round sends)
-- **Superseded by:** —
+- **Superseded by:**
+  [ADR-0136](0136-a-clickhouse-re-read-ends-within-the-check-round.md) (in
+  part: replicas asked one at a time, and a replica that names another shard
+  while the endpoint does not answer failing the run at once)
 
 ## Context and problem statement
 

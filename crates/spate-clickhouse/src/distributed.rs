@@ -38,13 +38,14 @@
 //! listed fewer shards for longer than [`SHORT_FOR`], the re-read fails the
 //! run.
 //!
-//! A re-read asks every replica even after one fails, so a replica that
-//! answers it is another shard fails the run while another cannot be
-//! reached. A failed replica is [`Stop::Replica`]. While the endpoint does
-//! not answer, each replica is asked for its own listing of the cluster
-//! `connect` read, and one that names another shard than its place fails the
-//! run. A shard whose only node leaves while another joins can renumber the
-//! cluster with its count unchanged.
+//! A re-read asks every replica at once, so a replica that answers it is
+//! another shard fails the run while another cannot be reached. A failed
+//! replica is [`Stop::Replica`]. While the endpoint does not answer, each
+//! replica is asked for its own listing of the cluster `connect` read. One
+//! that names another shard than its place holds readiness, and fails the
+//! run once that has lasted longer than [`SHORT_FOR`]. A shard whose only
+//! node leaves while another joins can renumber the cluster with its count
+//! unchanged. Each re-read ends within [`CHECK_TIMEOUT`], by [`Round`].
 
 use crate::http::{Classed, StartupBound, StartupFailure};
 use crate::placement::{self, ExprError, Form, KeyArg, MAX_ARGS, Placement, SUPPORTED_FORMS};
@@ -63,11 +64,11 @@ use std::time::{Duration, Instant};
 /// [`ConnectError`](spate_core::error::ConnectError) that
 /// [`connect`](crate::ClickHouseSinkBuilder::connect) returns: a `Mismatch`
 /// is refused, and a `Fetch` is refused or unavailable by the failure behind
-/// it. A `Fetch` while the sink runs is the source of its check's Retryable
-/// error, unless a replica that answers is another shard than its place,
-/// which fails the run. A replica's `Fetch` while the cluster lists fewer
-/// shards than the store is not: the check's error keeps its text and its
-/// client error.
+/// it. A `Fetch` while the sink runs is the source of its check's error:
+/// Retryable, or Fatal once a replica has named another shard than its place
+/// for longer than 5 minutes. A replica's `Fetch` while the cluster lists
+/// fewer shards than the store is not: the check's error keeps its text and
+/// its client error.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum DistributedError {
@@ -86,8 +87,8 @@ pub enum DistributedError {
         /// store.
         url: String,
         /// The client's error, held with its text cut to 512 characters, or
-        /// the `startup_timeout` bound when it passes or its timing thread
-        /// does not start. Its type can change when Spate updates its
+        /// the bound that ended the request, `startup_timeout` or a
+        /// re-read's share, or the failure to start its timing thread. Its type can change when Spate updates its
         /// ClickHouse client.
         #[source]
         source: Box<dyn std::error::Error + Send + Sync>,
@@ -140,7 +141,8 @@ pub(crate) struct Distributed {
     /// The endpoint to query (`distributed.endpoint`, defaulting to the first
     /// replica of shard 0).
     pub(crate) endpoint: ClickHouseEndpoint,
-    /// The bound on each query, `startup_timeout`.
+    /// The bound on each query, `startup_timeout`. A re-read bounds its
+    /// queries by [`Round`].
     pub(crate) startup: StartupBound,
     /// The sink's `database`, for an unqualified table.
     pub(crate) database: Option<String>,

@@ -316,12 +316,15 @@ impl<'de> Deserialize<'de> for SinkSection {
             FRAMEWORK_KEYS,
             "`memory: {}`",
         )?;
-        // A null names no encoder, as a null `store` names no store.
+        // A null names no encoder, as a null `store` names no store. Every
+        // error is prefixed `encoder: `, so one inside the block is told from
+        // the same error on the sink's own keys.
         let encoder = encoder
             .map(|value| {
-                let keys = Option::<serde_yaml::Mapping>::deserialize(value)
-                    .map_err(|e| D::Error::custom(format!("encoder: {e}")))?;
-                format_section(keys, "`encoder:`")
+                Option::<serde_yaml::Mapping>::deserialize(value)
+                    .map_err(D::Error::custom)
+                    .and_then(|keys| format_section(keys, "the block"))
+                    .map_err(|e: D::Error| D::Error::custom(format!("encoder: {e}")))
             })
             .transpose()?
             .flatten();

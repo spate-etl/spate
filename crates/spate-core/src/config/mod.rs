@@ -1614,8 +1614,8 @@ sink: { memory: {} }
             load("sinks:\n  out: { memory: {}, encoder: { lines: {}, json: {} } }\n").unwrap_err();
         assert_eq!(
             err,
-            "invalid configuration at `sinks.out`: sinks: `encoder:` must name exactly one \
-             format beside `store`; found `lines`, `json` at line 4 column 3"
+            "invalid configuration at `sinks.out`: sinks: encoder: the block must name exactly \
+             one format beside `store`; found `lines`, `json` at line 4 column 3"
         );
 
         let err =
@@ -2646,12 +2646,23 @@ sinks:
         };
         assert_eq!(
             encoder("{ store: {} }"),
-            "invalid configuration at `sink`: `encoder:` names no format; add one, e.g. `json: {}`"
+            "invalid configuration at `sink`: encoder: the block names no format; add one, e.g. \
+             `json: {}`"
         );
         assert_eq!(
             encoder("{ json: {}, csv: {} }"),
-            "invalid configuration at `sink`: `encoder:` must name exactly one format beside \
-             `store`; found `json`, `csv`"
+            "invalid configuration at `sink`: encoder: the block must name exactly one format \
+             beside `store`; found `json`, `csv`"
+        );
+        assert_eq!(
+            encoder("{ store: [x], json: {} }"),
+            "invalid configuration at `sink`: encoder: store: invalid type: sequence, expected a \
+             string"
+        );
+        assert_eq!(
+            encoder("{ 1: {} }"),
+            "invalid configuration at `sink`: encoder: component type tag must be a string, e.g. \
+             `kafka:`"
         );
 
         let err = load("source: { kafka: {}, memory: {} }\nsink: { memory: {} }\n").unwrap_err();

@@ -1,0 +1,53 @@
+name: Thread check calibration
+
+# Throwaway: three runs of the thread check on the pull request's base, the
+# healthy tree, and three on its head, which reapplies the HashTable
+# dictionary. Never merged.
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  calibrate:
+    name: Thread check (${{ matrix.leg }}, run ${{ matrix.run }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [healthy, regressed]
+        run: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.leg == 'healthy' && github.event.pull_request.base.sha || github.event.pull_request.head.sha }}
+      - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: release
+          cache-save: never
+      - name: Record the runner
+        run: |
+          set -euo pipefail
+          ldd --version >"$RUNNER_TEMP/ldd.txt"
+          {
+            echo "## Runner"
+            echo
+            echo "- $(head -n 1 "$RUNNER_TEMP/ldd.txt")"
+            echo "- $(nproc) CPUs, $(uname -m)"
+            echo "- $(git rev-parse HEAD)"
+            echo
+          } >>"$GITHUB_STEP_SUMMARY"
+      - name: Run the thread check
+        timeout-minutes: 50
+        env:
+          REPORT: ${{ runner.temp }}/threads.md
+        run: |
+          set +e -u
+          cargo xtask bench threads --package spate-threads-bench >"$REPORT"
+          rc=$?
+          cat "$REPORT" >>"$GITHUB_STEP_SUMMARY"
+          echo "exit $rc" >>"$GITHUB_STEP_SUMMARY"
+          exit "$rc"

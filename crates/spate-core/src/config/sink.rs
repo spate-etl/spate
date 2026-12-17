@@ -1,7 +1,7 @@
 //! A sink section: one backend key, and the framework keys beside it.
 
 use super::chunk::ChunkSection;
-use super::component::{decode_at, split_backend};
+use super::component::{decode_at, format_section, split_backend};
 use super::{ComponentConfig, ConfigError, SectionPath, redact};
 use crate::ops::ChunkConfig;
 use crate::sink::{BatchSection, BreakerSection, InflightSection, QueueSection, RetrySection};
@@ -23,8 +23,8 @@ use std::fmt;
 /// - `store` names the `stores:` entry the backend connects with, which the
 ///   connector reads through [`ComponentConfig::store_of`];
 /// - `encoder` holds the options of the format the sink writes, as one key
-///   naming the format, like `deserializer:`. Code chooses the format and
-///   reads the block with
+///   naming the format with `store` beside it, like `deserializer:`. Code
+///   chooses the format and reads the block with
 ///   [`Pipeline::claim_encoder`](crate::pipeline::Pipeline::claim_encoder).
 ///   A sink that writes a wire format of its own, set in its body, reads
 ///   none.
@@ -123,8 +123,15 @@ impl SinkSection {
         &self.backend
     }
 
-    pub(super) fn backend_mut(&mut self) -> &mut ComponentConfig {
-        &mut self.backend
+    /// The component sections this sink holds: the backend, then the
+    /// `encoder:` block when it declares one.
+    pub(super) fn components(&self) -> impl Iterator<Item = &ComponentConfig> {
+        std::iter::once(&self.backend).chain(&self.encoder)
+    }
+
+    /// As [`components`](Self::components), mutably.
+    pub(super) fn components_mut(&mut self) -> impl Iterator<Item = &mut ComponentConfig> {
+        std::iter::once(&mut self.backend).chain(&mut self.encoder)
     }
 
     /// Label the backend `section` and the encoder `<section>.encoder`.
@@ -309,14 +316,18 @@ impl<'de> Deserialize<'de> for SinkSection {
             FRAMEWORK_KEYS,
             "`memory: {}`",
         )?;
-        // A null names no encoder, as a null `store` names no store.
+        // A null names no encoder, as a null `store` names no store. Every
+        // error is prefixed `encoder: `, so one inside the block is told from
+        // the same error on the sink's own keys.
         let encoder = encoder
-            .filter(|value| !value.is_null())
             .map(|value| {
-                ComponentConfig::deserialize(value)
-                    .map_err(|e| D::Error::custom(format!("encoder: {e}")))
+                Option::<serde_yaml::Mapping>::deserialize(value)
+                    .map_err(D::Error::custom)
+                    .and_then(|keys| format_section(keys, "the block"))
+                    .map_err(|e: D::Error| D::Error::custom(format!("encoder: {e}")))
             })
-            .transpose()?;
+            .transpose()?
+            .flatten();
         Ok(SinkSection {
             backend: backend.named_by(store)?,
             queue,

@@ -21,10 +21,11 @@ use std::sync::Arc;
 /// tree keep `deny_unknown_fields`. A flattened shape would disable that
 /// check.
 ///
-/// The `source`, `deserializer`, sink and `feed` sections may name a store
-/// beside the kind key, `store: <name>`, which picks an entry of the config's `stores:`
-/// section. The connector reads that store's body with
-/// [`store_of`](Self::store_of) and builds its client from it.
+/// The `source`, `deserializer`, sink and `feed` sections, and a sink's
+/// `encoder:` block, may name a store beside the kind key, `store: <name>`,
+/// which picks an entry of the config's `stores:` section. The connector
+/// reads that store's body with [`store_of`](Self::store_of) and builds its
+/// client from it.
 #[derive(Clone, PartialEq)]
 pub struct ComponentConfig {
     component_type: String,
@@ -583,11 +584,21 @@ pub(super) fn deserialize_deserializer<'de, D>(
 where
     D: serde::Deserializer<'de>,
 {
-    let Some(keys) = Option::<serde_yaml::Mapping>::deserialize(deserializer)? else {
+    let keys = Option::<serde_yaml::Mapping>::deserialize(deserializer)?;
+    format_section(keys, "`deserializer:`")
+}
+
+/// A format section, `deserializer:` or a sink's `encoder:`, from its keys:
+/// one format key, and `store` beside it. A null section names no format.
+/// `role` names the section in an error.
+pub(super) fn format_section<E: serde::de::Error>(
+    keys: Option<serde_yaml::Mapping>,
+    role: &str,
+) -> Result<Option<ComponentConfig>, E> {
+    let Some(keys) = keys else {
         return Ok(None);
     };
-    let ([store], format) =
-        split_backend::<D::Error, 1>(keys, "`deserializer:`", "format", ["store"], "`json: {}`")?;
+    let ([store], format) = split_backend::<E, 1>(keys, role, "format", ["store"], "`json: {}`")?;
     format.named_by(store).map(Some)
 }
 

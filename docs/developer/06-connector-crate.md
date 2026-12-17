@@ -419,7 +419,7 @@ A role that runs with no store in some modes, and whose store has a required fie
 
 Call `ComponentConfig::refuse_store` in a role that reaches no remote system.
 The datagen source is one: its keys describe what it generates, so it has nothing to put in a store.
-A format follows the same rule for its `deserializer:` section: it reads the section's store when it reaches a remote system, and refuses one when it does not, as the JSON, CSV and TSV formats do.
+A format follows the same rule for the section it is built from, `deserializer:` or a sink's `encoder:` block: it reads the section's store when it reaches a remote system, and refuses one when it does not, as the JSON, CSV and TSV formats do.
 The Avro format does both by mode: it reads a `schema_registry` store in mode `confluent` and refuses a store in the others.
 
 **Why:** a user then configures one system once, in one place, for every component that reaches it, and grants each store only what its components need.

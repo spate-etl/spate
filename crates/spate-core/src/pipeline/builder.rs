@@ -1804,6 +1804,28 @@ mod tests {
         assert!(err.to_string().contains("no sink named \"eu\""), "{err}");
     }
 
+    /// A claimed encoder block carries the store it names, for the format
+    /// to read with `store_of`.
+    #[test]
+    fn a_claimed_encoder_block_carries_its_store() {
+        let cfg = test_config(1)
+            .with_encoder(
+                "default",
+                ComponentConfig::new("lines", Null).with_store_name("sr"),
+            )
+            .with_store("sr", ComponentConfig::new("schema_registry", Null));
+        let pipeline = Pipeline::from_config(cfg).expect("builder");
+        let encoder = pipeline
+            .claim_encoder("default")
+            .expect("declared")
+            .expect("a block");
+        let store = encoder.store_of("schema_registry").expect("attached");
+        assert_eq!(
+            store.path().invalid("url", "is required").to_string(),
+            "stores.sr.schema_registry.url: is required"
+        );
+    }
+
     /// `into_runtime` refuses the first installed sink, in install order,
     /// whose encoder block nothing claimed, so one sink's claim does not
     /// cover another's. It starts once each block is claimed.
@@ -1957,11 +1979,12 @@ mod tests {
                 "deserializer" => cfg.deserializer = Some(backend()),
                 "sink" => cfg.sink = Some(SinkSection::new(backend())),
                 "feed" => cfg.feed = Some(FeedSection::new(backend())),
+                "encoder" => cfg = cfg.with_encoder("default", backend()),
                 _ => unreachable!(),
             }
             cfg
         };
-        for section in ["source", "deserializer", "sink", "feed"] {
+        for section in ["source", "deserializer", "sink", "feed", "encoder"] {
             let result = into_runtime(named(section), &[]);
             assert!(
                 !matches!(&result, Err(e) if e.to_string().starts_with("stores.")),

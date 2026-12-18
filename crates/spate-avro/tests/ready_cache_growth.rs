@@ -3,11 +3,12 @@
 //!
 //! A registry stub answers each id with a schema. Each test reads process RSS
 //! once `n` distinct ids have been decoded and committed, and again at
-//! `10 * n`, and asserts the two readings stay within `TOLERANCE_KIB`.
+//! `10 * n`, and asserts the two readings stay within `TOLERANCE_BYTES`.
 
 #![allow(clippy::print_stderr, reason = "the run's readings are the output")]
 
 use spate_avro::{AvroFormat, AvroFormatConfig, AvroValue, SchemaRegistryStoreConfig};
+use spate_bench::rusage::resident_bytes;
 use spate_core::config::PipelineConfig;
 use spate_core::ops::chain_owned;
 use spate_core::pipeline::{Pipeline, RuntimeOptions};
@@ -20,23 +21,10 @@ use std::time::Duration;
 
 /// Allowed RSS growth between the two readings. It covers the stub's request
 /// log, which grows with each id, and allocator noise.
-const TOLERANCE_KIB: u64 = 64 * 1024;
+const TOLERANCE_BYTES: u64 = 64 << 20;
 const THREADS: u32 = 4;
 /// The hang bound on one wait for commits, which covers thousands of fetches.
 const COMMITTED: Duration = spate_test::HANG.saturating_mul(30);
-
-/// Resident set size of this process in KiB, from `ps`.
-fn rss_kib() -> u64 {
-    let out = std::process::Command::new("ps")
-        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
-        .output()
-        .expect("run ps");
-    assert!(out.status.success(), "ps failed: {out:?}");
-    String::from_utf8_lossy(&out.stdout)
-        .trim()
-        .parse()
-        .expect("ps prints a number")
-}
 
 /// A Confluent frame naming schema `id` over `longs` zero longs.
 fn framed(id: u32, longs: usize) -> Vec<u8> {
@@ -117,11 +105,11 @@ fn holds_flat_memory(name: &str, n: u32, longs: usize, schema: impl Fn(u32) -> S
     };
 
     decode(1, n + 1);
-    let rss_n = rss_kib();
-    eprintln!("{name} at {n} ids: rss_kib={rss_n}");
+    let rss_n = resident_bytes().expect("this platform reports a resident set");
+    eprintln!("{name} at {n} ids: rss_bytes={rss_n}");
     decode(n + 1, 10 * n + 1);
-    let rss_10n = rss_kib();
-    eprintln!("{name} at {} ids: rss_kib={rss_10n}", 10 * n);
+    let rss_10n = resident_bytes().expect("this platform reports a resident set");
+    eprintln!("{name} at {} ids: rss_bytes={rss_10n}", 10 * n);
 
     shutdown.trigger();
     run.wait_exit(Duration::from_secs(120))
@@ -129,9 +117,9 @@ fn holds_flat_memory(name: &str, n: u32, longs: usize, schema: impl Fn(u32) -> S
         .expect("the run succeeds");
 
     assert!(
-        rss_10n <= rss_n + TOLERANCE_KIB,
-        "RSS grew from {rss_n} KiB at {n} schema ids to {rss_10n} KiB at {} (+{} KiB, \
-         tolerance {TOLERANCE_KIB} KiB)",
+        rss_10n <= rss_n + TOLERANCE_BYTES,
+        "RSS grew from {rss_n} bytes at {n} schema ids to {rss_10n} bytes at {} (+{} bytes, \
+         tolerance {TOLERANCE_BYTES} bytes)",
         10 * n,
         rss_10n.saturating_sub(rss_n)
     );

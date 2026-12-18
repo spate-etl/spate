@@ -22,6 +22,7 @@ use spate_core::sink::{CHECK_TIMEOUT, SinkBundle};
 use spate_core::task::{ThreadHandle, spawn, spawn_thread};
 use spate_test_support::alloc::HighWater;
 use std::fmt::Write as _;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -104,7 +105,7 @@ pub(crate) struct Sampler {
     readings: Arc<AtomicU64>,
     threads: Arc<AtomicU64>,
     resident: Arc<AtomicU64>,
-    handle: ThreadHandle<()>,
+    handle: ThreadHandle<Option<PathBuf>>,
     /// The figures once the sampler runs, so its own thread is in the
     /// baseline.
     base_threads: u64,
@@ -121,11 +122,13 @@ impl Sampler {
             let (stop, readings) = (Arc::clone(&stop), Arc::clone(&readings));
             let (threads, resident) = (Arc::clone(&threads), Arc::clone(&resident));
             spawn_thread("scale-sampler", move || {
+                let task = own_task();
                 while !stop.load(Ordering::Relaxed) {
                     take_reading(&threads, &resident);
                     readings.fetch_add(1, Ordering::Release);
                     std::thread::sleep(Duration::from_millis(1));
                 }
+                task
             })
             .expect("the sampler thread starts")
         };
@@ -167,7 +170,16 @@ impl Sampler {
     fn stop(self) -> (u64, Option<u64>) {
         take_reading(&self.threads, &self.resident);
         self.stop.store(true, Ordering::Relaxed);
-        self.handle.join().expect("the sampler thread ends");
+        let task = self.handle.join().expect("the sampler thread ends");
+        // Linux counts a joined thread until it reaps it, so the next
+        // phase's baseline would include this one.
+        if let Some(task) = task {
+            let until = Instant::now() + spate_test::HANG;
+            while task.try_exists().expect("the sampler's task is readable") {
+                assert!(Instant::now() < until, "the sampler thread was not reaped");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
         let threads = self
             .threads
             .load(Ordering::Relaxed)
@@ -176,6 +188,19 @@ impl Sampler {
             .base_resident
             .map(|base| self.resident.load(Ordering::Relaxed).saturating_sub(base));
         (threads, resident)
+    }
+}
+
+/// The calling thread's directory under `/proc`, which goes once the kernel
+/// reaps the thread, or `None` on a platform without one.
+fn own_task() -> Option<PathBuf> {
+    if cfg!(any(target_os = "linux", target_os = "android")) {
+        // The link is relative to `/proc`: `<pid>/task/<tid>`.
+        std::fs::read_link("/proc/thread-self")
+            .ok()
+            .map(|link| PathBuf::from("/proc").join(link))
+    } else {
+        None
     }
 }
 

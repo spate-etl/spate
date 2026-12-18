@@ -18,6 +18,8 @@ mod child;
 #[cfg(any(feature = "kafka", feature = "container"))]
 mod container_log;
 mod corpus;
+#[cfg(all(unix, feature = "descriptors"))]
+pub mod descriptors;
 #[cfg(feature = "container")]
 mod docker_name;
 #[cfg(feature = "elasticmq")]

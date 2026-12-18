@@ -33,10 +33,20 @@
 //! A window belongs to the thread that opens it, and counts what that thread
 //! allocates. Another thread allocating meanwhile, such as a test harness's,
 //! moves no figure.
+//!
+//! # The high-water allocator
+//!
+//! [`HighWater`] answers a different question: the most heap a stretch of code
+//! held live at once. A test binary installs it in place of [`Counting`], calls
+//! [`HighWater::reset`] before the stretch and [`HighWater::peak`] after it.
+//! Its figures are live bytes by requested `Layout` size, summed over every
+//! thread, so a binary that reads them holds one test: `cargo test` runs a
+//! binary's tests in one process.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::io::Write as _;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 thread_local! {
     /// Whether this thread's window is open.
@@ -113,6 +123,65 @@ unsafe impl GlobalAlloc for Counting {
             record(0, 1, new_size.saturating_sub(layout.size()) as u64);
         }
         out
+    }
+}
+
+/// Live heap bytes, and the most there have been since the last
+/// [`HighWater::reset`].
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+/// A `System` allocator that keeps the process's live heap bytes and their
+/// high-water mark.
+///
+/// Install it with `#[global_allocator] static ALLOC: HighWater = HighWater;`.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct HighWater;
+
+impl HighWater {
+    /// Starts a new high-water window at the current live bytes, and returns
+    /// them.
+    pub fn reset() -> usize {
+        let live = LIVE.load(Ordering::Relaxed);
+        PEAK.store(live, Ordering::Relaxed);
+        live
+    }
+
+    /// The most live bytes there have been since the last [`HighWater::reset`].
+    #[must_use]
+    pub fn peak() -> usize {
+        PEAK.load(Ordering::Relaxed)
+    }
+}
+
+// SAFETY: each method forwards to `System` with the arguments it was given;
+// the counters are atomics, which allocate nothing.
+unsafe impl GlobalAlloc for HighWater {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: forwarded unchanged.
+        let ptr = unsafe { System.alloc(layout) };
+        if !ptr.is_null() {
+            let live = LIVE.fetch_add(layout.size(), Ordering::Relaxed) + layout.size();
+            PEAK.fetch_max(live, Ordering::Relaxed);
+        }
+        ptr
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: forwarded unchanged.
+        unsafe { System.dealloc(ptr, layout) };
+        LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: forwarded unchanged.
+        let new = unsafe { System.realloc(ptr, layout, new_size) };
+        if !new.is_null() {
+            LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
+            let live = LIVE.fetch_add(new_size, Ordering::Relaxed) + new_size;
+            PEAK.fetch_max(live, Ordering::Relaxed);
+        }
+        new
     }
 }
 
@@ -274,7 +343,8 @@ mod tests {
     use std::alloc::{GlobalAlloc, Layout};
 
     use super::{
-        Counting, Counts, NotInstalled, Report, WINDOW, count, main_with, measure, set_window,
+        Counting, Counts, HighWater, NotInstalled, Report, WINDOW, count, main_with, measure,
+        set_window,
     };
 
     fn layout(size: usize) -> Layout {
@@ -317,6 +387,37 @@ mod tests {
             let closed = Counting.realloc(closed, layout(100), 200);
             Counting.dealloc(closed, layout(200));
             assert_eq!(Counts::read(), at(2, 3, 210));
+        }
+    }
+
+    /// Live bytes follow each call, and the peak keeps their most since a
+    /// reset. The figures are process-wide, so this is the one test that calls
+    /// `HighWater`, and it is its direct caller.
+    #[test]
+    fn the_high_water_allocator_keeps_live_bytes_and_their_peak() {
+        // SAFETY: every layout has a non-zero size and a power-of-two
+        // alignment, and each pointer is freed once with the layout it was
+        // last allocated or reallocated under.
+        unsafe {
+            let base = HighWater::reset();
+            let a = HighWater.alloc(layout(100));
+            assert_eq!(HighWater::peak(), base + 100);
+            let b = HighWater.alloc(layout(50));
+            assert_eq!(HighWater::peak(), base + 150);
+
+            HighWater.dealloc(b, layout(50));
+            assert_eq!(HighWater::peak(), base + 150, "a free keeps the peak");
+            assert_eq!(HighWater::reset(), base + 100, "a free lowers live bytes");
+
+            let grown = HighWater.realloc(a, layout(100), 160);
+            assert_eq!(HighWater::peak(), base + 160);
+            let shrunk = HighWater.realloc(grown, layout(160), 40);
+            assert_eq!(HighWater::peak(), base + 160, "a shrink keeps the peak");
+            assert_eq!(HighWater::reset(), base + 40, "a shrink lowers live bytes");
+
+            HighWater.dealloc(shrunk, layout(40));
+            assert_eq!(HighWater::reset(), base);
+            assert_eq!(HighWater::peak(), base);
         }
     }
 

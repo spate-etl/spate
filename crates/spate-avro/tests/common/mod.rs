@@ -1,6 +1,6 @@
-//! A live-heap high-water allocator and a pipeline that feeds it zero-width
-//! item claims, shared by the items tests of the value and serde paths. Each
-//! of those is a binary of its own, because the allocator is process-wide.
+//! A pipeline that feeds zero-width item claims to the high-water allocator,
+//! shared by the items tests of the value and serde paths. Each of those is a
+//! binary of its own, because the allocator is process-wide.
 
 use spate_avro::AvroFormat;
 use spate_core::config::PipelineConfig;
@@ -11,52 +11,7 @@ use spate_core::record::PartitionId;
 use spate_core::sink::KeyHashRouter;
 use spate_core::source::LaneId;
 use spate_test::{HANG, PipelineRun, TestEncoder, capture_sink, decode_rows, scripted_source};
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-/// Live heap bytes, and the most there have been since the last [`reset`].
-static LIVE: AtomicUsize = AtomicUsize::new(0);
-static PEAK: AtomicUsize = AtomicUsize::new(0);
-
-pub(crate) struct HighWater;
-
-// SAFETY: each method forwards to `System` with the arguments it was given;
-// the counters are atomics, which allocate nothing.
-unsafe impl GlobalAlloc for HighWater {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        // SAFETY: forwarded unchanged.
-        let ptr = unsafe { System.alloc(layout) };
-        if !ptr.is_null() {
-            let live = LIVE.fetch_add(layout.size(), Ordering::Relaxed) + layout.size();
-            PEAK.fetch_max(live, Ordering::Relaxed);
-        }
-        ptr
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // SAFETY: forwarded unchanged.
-        unsafe { System.dealloc(ptr, layout) };
-        LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        // SAFETY: forwarded unchanged.
-        let new = unsafe { System.realloc(ptr, layout, new_size) };
-        if !new.is_null() {
-            LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
-            let live = LIVE.fetch_add(new_size, Ordering::Relaxed) + new_size;
-            PEAK.fetch_max(live, Ordering::Relaxed);
-        }
-        new
-    }
-}
-
-/// Start a new high-water window at the current live bytes.
-fn reset() -> usize {
-    let live = LIVE.load(Ordering::Relaxed);
-    PEAK.store(live, Ordering::Relaxed);
-    live
-}
+use spate_test_support::alloc::HighWater;
 
 /// An array of arrays of a record with no fields: each item costs no bytes.
 pub(crate) const GROUPS: &str = r#"{"type":"record","name":"Batch","fields":[{"name":"groups","type":{"type":"array","items":{"type":"array","items":{"type":"record","name":"Tick","fields":[]}}}}]}"#;
@@ -149,10 +104,10 @@ where
 
     let mut peaks = Vec::new();
     for (groups, ticks) in [(1, 1 << 20), (10, 1 << 20), (1, ADMITTED_TICKS)] {
-        let base = reset();
+        let base = HighWater::reset();
         let at = handle.push(p, None, &batch(groups, ticks));
         handle.wait_committed(HANG, p, at + 1);
-        peaks.push(PEAK.load(Ordering::Relaxed) - base);
+        peaks.push(HighWater::peak() - base);
     }
     shutdown.trigger();
     running

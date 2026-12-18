@@ -8,7 +8,7 @@ mod common;
 use spate_avro::AvroValue;
 
 #[global_allocator]
-static ALLOC: common::HighWater = common::HighWater;
+static ALLOC: spate_test_support::alloc::HighWater = spate_test_support::alloc::HighWater;
 
 /// The tick count of the first group.
 fn ticks(value: &AvroValue) -> u64 {

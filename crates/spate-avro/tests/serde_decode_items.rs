@@ -6,7 +6,7 @@
 mod common;
 
 #[global_allocator]
-static ALLOC: common::HighWater = common::HighWater;
+static ALLOC: spate_test_support::alloc::HighWater = spate_test_support::alloc::HighWater;
 
 #[derive(Debug, serde::Deserialize)]
 struct Tick {}

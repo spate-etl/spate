@@ -1,5 +1,6 @@
 //! Peak resident set, CPU time, system time and voluntary context switches,
-//! read from the kernel's own accounting.
+//! read from the kernel's own accounting, and two readings of the process as
+//! it is now: its thread count and its current resident set.
 //!
 //! One `getrusage` call answers all four. The first two are the figures a
 //! wall-clock number cannot supply on its own: how much memory the machine had
@@ -15,6 +16,17 @@
 //! CPU time is a running total, so it is read at the two ends of the measured
 //! region and differenced. The resident set is a high-water mark that cannot be
 //! reset, so it needs the gate below instead.
+//!
+//! # Readings of the process as it is now
+//!
+//! [`thread_count`] and [`resident_bytes`] answer "how much now", which
+//! `getrusage` cannot: its resident figure is the peak. A caller that wants
+//! the peak of one phase samples them while the phase runs. They come from
+//! `proc_pidinfo` on macOS and from `/proc/self/status` on Linux and Android,
+//! and read `None` elsewhere.
+//!
+//! On macOS freed memory can stay counted as resident, so the current figure
+//! need not fall when a large buffer is dropped. On Linux it falls.
 //!
 //! # Why a watch rather than a reading
 //!
@@ -165,6 +177,96 @@ fn raw_usage() -> Option<libc::rusage> {
     Some(usage)
 }
 
+/// How many threads this process has at the moment of the call, or `None` on
+/// a platform this module does not read.
+///
+/// On macOS a thread that has just been joined can still be counted for a
+/// short while.
+#[must_use]
+pub fn thread_count() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        task_info().and_then(|info| u64::try_from(info.pti_threadnum).ok())
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        status_threads(&status()?)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "android")))]
+    {
+        None
+    }
+}
+
+/// This process's resident set at the moment of the call, in bytes, or `None`
+/// on a platform this module does not read.
+///
+/// Unlike [`peak_rss_bytes`] it can fall. On macOS it often does not fall when
+/// memory is freed; the module docs say more.
+#[must_use]
+pub fn resident_bytes() -> Option<u64> {
+    #[cfg(target_os = "macos")]
+    {
+        // Bytes: `pti_resident_size` is the kernel's byte count, not pages.
+        task_info().map(|info| info.pti_resident_size)
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        status_resident_bytes(&status()?)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "android")))]
+    {
+        None
+    }
+}
+
+/// The kernel's task record for this process. libc declares `proc_pidinfo`
+/// for macOS alone, which is why the other Apple targets read `None`.
+#[cfg(target_os = "macos")]
+fn task_info() -> Option<libc::proc_taskinfo> {
+    let pid = libc::c_int::try_from(std::process::id()).ok()?;
+    let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_taskinfo>()).ok()?;
+    // SAFETY: `proc_taskinfo` is a plain struct of integer fields, so the
+    // all-zero pattern is a valid value of it.
+    let mut info: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
+    // SAFETY: the buffer is `info`, live and unaliased for the whole call, and
+    // `size` is its exact length, so the kernel writes at most `size` bytes
+    // into it. `info` is fully initialized whatever the call does.
+    let written =
+        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTASKINFO, 0, (&raw mut info).cast(), size) };
+    // A short write is an error or an older record, and is not a reading.
+    (written == size).then_some(info)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn status() -> Option<String> {
+    std::fs::read_to_string("/proc/self/status").ok()
+}
+
+/// The `Threads:` line of a `/proc/<pid>/status` text.
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+fn status_threads(status: &str) -> Option<u64> {
+    status_value(status, "Threads:")
+}
+
+/// The `VmRSS:` line of a `/proc/<pid>/status` text, in bytes. The kernel
+/// prints it in KiB. `VmHWM:` beside it is the peak, which this is not.
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+fn status_resident_bytes(status: &str) -> Option<u64> {
+    status_value(status, "VmRSS:")?.checked_mul(1024)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+fn status_value(status: &str, key: &str) -> Option<u64> {
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix(key))?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
+}
+
 /// A gate that reports the process peak only when running the case set it.
 ///
 /// Construct it when setup is finished and the thing worth measuring is about
@@ -207,7 +309,26 @@ impl PeakWatch {
 
 #[cfg(test)]
 mod tests {
-    use super::{Figures, PeakWatch, cpu_ns, peak_rss_bytes, system_ns, timeval_ns};
+    use super::{
+        Figures, PeakWatch, cpu_ns, peak_rss_bytes, status_resident_bytes, status_threads,
+        system_ns, timeval_ns,
+    };
+
+    #[test]
+    fn the_status_parser_reads_threads_and_resident_kib() {
+        let status = "Name:\tbench\nVmHWM:\t    9999 kB\nVmRSS:\t    1234 kB\nThreads:\t7\n";
+        assert_eq!(status_threads(status), Some(7));
+        assert_eq!(status_resident_bytes(status), Some(1234 * 1024));
+
+        assert_eq!(status_threads("VmRSS:\t1234 kB\n"), None);
+        assert_eq!(status_resident_bytes("Threads:\t7\n"), None);
+        assert_eq!(status_threads("Threads:\tmany\n"), None);
+        assert_eq!(
+            status_resident_bytes(&format!("VmRSS:\t{} kB\n", u64::MAX)),
+            None,
+            "a figure that overflows in bytes is not a reading"
+        );
+    }
 
     /// One test rather than several, because they would interfere: the quantity
     /// under test is process-wide and monotonic, so a sibling that allocated

@@ -172,8 +172,9 @@
 //!   needs no index or manifest.
 //! - [`alloc`] — the counting allocator, how a `realloc` is charged, and why
 //!   each thread counts on a line of its own.
-//! - [`rusage`] — the resident-set validity gate, and the limits of the kernel's
-//!   CPU accounting.
+//! - [`rusage`] — the resident-set validity gate, the limits of the kernel's
+//!   CPU accounting, and where the thread count and current resident set
+//!   come from.
 //! - [`fingerprint`] — the guarded fields, and what makes two legs the same
 //!   build.
 //! - `stats` — the decision rule, the per-metric floors, and the bootstrap.

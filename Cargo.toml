@@ -222,7 +222,8 @@ clap = { version = "4.5", default-features = false, features = [
     "error-context",
     "suggestions",
 ] }
-# `getrusage`, for the harness's peak resident set and CPU time in one call.
+# `getrusage`, for the harness's peak resident set and CPU time in one call, and
+# `proc_pidinfo` on macOS, for its thread count and current resident set.
 # Raise the patch floor only when the `-Z direct-minimal-versions` job says to.
 libc = "0.2.183"
 gungraun = "0.20.0"

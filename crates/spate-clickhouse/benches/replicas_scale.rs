@@ -1,6 +1,6 @@
 //! What `connect`, the readiness probe and the placement re-read cost a
-//! ClickHouse sink as its cluster grows: 10, 100 and 1000 replicas, one per
-//! shard and three per shard.
+//! ClickHouse sink as its cluster grows: 10, 100 and 1000 replicas with one
+//! per shard, and 12, 102 and 1002 with three per shard.
 //!
 //! Each cell starts a fake cluster in a child process: one loopback listener
 //! per replica and one for the `distributed` block's endpoint, answering the

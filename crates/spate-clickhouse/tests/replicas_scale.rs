@@ -5,6 +5,8 @@
 //! process-wide figures, and its first test re-runs this binary as the
 //! cluster's server.
 
+use std::io::Write as _;
+use std::net::TcpStream;
 use std::process::Command;
 use std::sync::{Arc, Barrier, Mutex, PoisonError};
 use std::time::Duration;
@@ -136,6 +138,44 @@ fn the_phases_run_against_a_cluster() {
         );
     }
 
+    let status = child.close();
+    assert!(status.success(), "the server exits cleanly: {status}");
+}
+
+/// A request the client drops while the server holds its answer leaves
+/// nothing in flight, as when the probe or a re-read ends at its bound. The
+/// gate holds the listing, so the request is dropped while held.
+#[test]
+fn a_dropped_request_leaves_nothing_in_flight() {
+    if let Ok(spec) = std::env::var(SERVER_ENV) {
+        serve_cluster(&spec);
+        return;
+    }
+    let _process = PROCESS.lock().unwrap_or_else(PoisonError::into_inner);
+    let spec = ClusterSpec {
+        shards: 1,
+        per_shard: 1,
+        delay: Duration::ZERO,
+    };
+    let mut server = Command::new(std::env::current_exe().expect("this test's path"));
+    server.args([
+        "a_dropped_request_leaves_nothing_in_flight",
+        "--exact",
+        "--nocapture",
+    ]);
+    let mut child = ClusterChild::spawn(server, spec);
+    child.gate(2);
+    let sql = "SELECT shard_num FROM system.clusters WHERE cluster = 'prod'";
+    let request = format!(
+        "POST / HTTP/1.1\r\nhost: localhost\r\ncontent-length: {}\r\n\r\n{sql}",
+        sql.len()
+    );
+    let mut held = TcpStream::connect(("127.0.0.1", child.replicas[0])).expect("a connection");
+    held.write_all(request.as_bytes())
+        .expect("the request is sent");
+    child.wait_in_flight(1);
+    drop(held);
+    child.wait_in_flight(0);
     let status = child.close();
     assert!(status.success(), "the server exits cleanly: {status}");
 }

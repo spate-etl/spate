@@ -765,6 +765,23 @@ async fn bind_loopback() -> (u16, Vec<TcpListener>) {
     }
 }
 
+/// One replica request in flight, counted until it is dropped.
+struct InFlight<'a>(&'a AtomicUsize);
+
+impl<'a> InFlight<'a> {
+    fn enter(cluster: &'a Cluster) -> Self {
+        let now = cluster.in_flight.fetch_add(1, Ordering::Relaxed) + 1;
+        cluster.peak_in_flight.fetch_max(now, Ordering::Relaxed);
+        InFlight(&cluster.in_flight)
+    }
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 async fn answer_cluster(
     cluster: Arc<Cluster>,
     at: Listener,
@@ -788,10 +805,9 @@ async fn answer_cluster(
         return Ok(status(StatusCode::SERVICE_UNAVAILABLE));
     }
     let replica = at != Listener::Endpoint;
-    if replica {
-        let now = cluster.in_flight.fetch_add(1, Ordering::Relaxed) + 1;
-        cluster.peak_in_flight.fetch_max(now, Ordering::Relaxed);
-    }
+    // Held until the answer is built, or until the client drops the request
+    // and hyper drops this future with it.
+    let _in_flight = replica.then(|| InFlight::enter(&cluster));
     let listing = replica && kind == Kind::Clusters;
     if listing {
         cluster.arrived.send_modify(|n| *n += 1);
@@ -817,9 +833,6 @@ async fn answer_cluster(
         }
         Kind::Other => None,
     };
-    if replica {
-        cluster.in_flight.fetch_sub(1, Ordering::Relaxed);
-    }
     Ok(match answer {
         Some(answer) => {
             let mut response = coded(&answer, accepts_zstd, accepts_lz4);
@@ -842,6 +855,7 @@ async fn answer_cluster(
 /// - `endpoint full|short|failing` sets the endpoint's answers;
 /// - `gate <n>` holds replica listings until `n` have arrived, `gate 0`
 ///   holds none;
+/// - `in-flight` reports the replica requests in flight now;
 /// - `counts` reports every listener's counts since the last `counts`.
 ///
 /// It runs under the descriptor limit it inherits, so the parent raises the
@@ -881,6 +895,7 @@ pub(crate) fn serve_cluster(spec: &str) {
                 server.cluster.gate.store(n, Ordering::Relaxed);
                 "ok".to_owned()
             }
+            ("in-flight", _) => server.cluster.in_flight.load(Ordering::Relaxed).to_string(),
             ("counts", _) => {
                 let counts = server.cluster.take_counts();
                 let words: Vec<String> = std::iter::once(&counts.endpoint)
@@ -977,6 +992,28 @@ impl ClusterChild {
     /// Holds replica listings until `n` have arrived; 0 holds none.
     pub(crate) fn gate(&mut self, n: usize) {
         self.ask(&format!("gate {n}"));
+    }
+
+    /// Waits until the server holds `n` replica requests, for up to
+    /// [`spate_test::HANG`].
+    ///
+    /// # Panics
+    ///
+    /// When the count is not `n` at the bound.
+    pub(crate) fn wait_in_flight(&mut self, n: usize) {
+        let until = std::time::Instant::now() + spate_test::HANG;
+        loop {
+            let now: usize = self.ask("in-flight").parse().expect("an in-flight count");
+            if now == n {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < until,
+                "{now} replica requests in flight after {:?}, waiting for {n}",
+                spate_test::HANG
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// Every listener's counts since the last call.

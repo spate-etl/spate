@@ -263,7 +263,7 @@ A run takes 10 to 15 minutes.
 
 If a change touches what a ClickHouse sink asks its replicas, run the scale bench before and after it.
 That covers `connect`, the readiness probe, and the placement re-read of a `distributed` block.
-The bench reports what each costs the sink's process at 10, 100 and 1000 replicas, with one replica per shard and with three.
+The bench reports what each costs the sink's process at 10, 100 and 1000 replicas with one replica per shard, and at 12, 102 and 1002 with three, the nearest multiples of three.
 
 ```sh
 cargo bench -p spate-clickhouse --bench replicas_scale --locked
@@ -285,7 +285,8 @@ The sink runs five phases once each, back to back:
 - `failing` is a re-read where the endpoint answers `503`, so every replica is asked at once.
 
 The probe and each re-read run under `CHECK_TIMEOUT`, as a pipeline runs them.
-A phase that takes longer than 30 seconds ends as it would in production, and the outcome column shows its error.
+A probe or re-read that takes longer than 30 seconds ends as it would in production, and the outcome column shows its error.
+Nothing bounds `connect` as a whole, so it runs to its end however long that takes.
 
 | Column | What it shows |
 | --- | --- |

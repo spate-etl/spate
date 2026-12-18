@@ -18,7 +18,7 @@ use spate_clickhouse::testing::store;
 use spate_clickhouse::{ClickHouseRow, ClickHouseSinkBuilder, ClickHouseSinkConfig};
 use spate_core::deser::Owned;
 use spate_core::error::SinkError;
-use spate_core::sink::{CHECK_TIMEOUT, SinkBundle};
+use spate_core::sink::{CHECK_TIMEOUT, REPLICAS_AT_ONCE, SinkBundle};
 use spate_core::task::{ThreadHandle, spawn, spawn_thread};
 use spate_test_support::alloc::HighWater;
 use std::fmt::Write as _;
@@ -299,8 +299,9 @@ pub(crate) fn url(port: u16) -> String {
 /// cluster of `spec`. [`Phase::Connect`] always runs, since the others need
 /// its sink; it is reported only when `phases` names it.
 ///
-/// With `gate`, replica listings are held until every replica has one in
-/// flight in the phases that ask them all at once.
+/// With `gate`, replica listings and probes are held until as many are in
+/// flight as the phase asks at once: every replica in the re-read and the
+/// failing re-read, and up to [`REPLICAS_AT_ONCE`] in the probe.
 ///
 /// # Panics
 ///
@@ -353,8 +354,12 @@ pub(crate) fn run_phases(
     };
 
     for phase in Phase::ALL[1..].iter().filter(|p| phases.contains(p)) {
-        let at_once = matches!(phase, Phase::Reread | Phase::EndpointFailing);
-        child.gate(if gate && at_once { spec.replicas() } else { 0 });
+        let at_once = match phase {
+            Phase::Reread | Phase::EndpointFailing => spec.replicas(),
+            Phase::Probe => spec.replicas().min(REPLICAS_AT_ONCE.get()),
+            Phase::Connect | Phase::ShortReread => 0,
+        };
+        child.gate(if gate { at_once } else { 0 });
         child.endpoint_mode(match phase {
             Phase::ShortReread => EndpointMode::Short,
             Phase::EndpointFailing => EndpointMode::Failing,

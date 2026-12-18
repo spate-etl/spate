@@ -9,8 +9,9 @@
 //!
 //! - `connect`: `ClickHouseSinkBuilder::connect` with a `distributed` block,
 //!   which reads every replica's schema and cluster listing one at a time;
-//! - `probe`: the readiness probe, which asks every replica `SELECT 1` in
-//!   turn, bounded at `CHECK_TIMEOUT` as the pipeline bounds it;
+//! - `probe`: the readiness probe, which asks every replica `SELECT 1`, up
+//!   to `REPLICAS_AT_ONCE` at a time, bounded at `CHECK_TIMEOUT` as the
+//!   pipeline bounds it;
 //! - `re-read`: the placement check, spawned and bounded as the runtime runs
 //!   it, which asks every replica for the cluster listing at once;
 //! - `short`: the re-read when the endpoint lists one shard fewer than the

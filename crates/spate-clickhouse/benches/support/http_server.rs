@@ -576,11 +576,11 @@ struct Cluster {
     engine: Bytes,
     select1: Bytes,
     endpoint: Mutex<EndpointMode>,
-    /// Hold replica listings until this many have arrived since the gate
-    /// was set; 0 holds none. No held listing is answered before then, so
-    /// they are all in flight at once.
+    /// Hold replica listings and `SELECT 1` probes until this many have
+    /// arrived since the gate was set; 0 holds none. No held request is
+    /// answered before then, so they are all in flight at once.
     gate: AtomicUsize,
-    /// Replica listings that arrived since the gate was set.
+    /// Replica listings and probes that arrived since the gate was set.
     arrived: watch::Sender<usize>,
     in_flight: AtomicUsize,
     peak_in_flight: AtomicUsize,
@@ -808,8 +808,8 @@ async fn answer_cluster(
     // Held until the answer is built, or until the client drops the request
     // and hyper drops this future with it.
     let _in_flight = replica.then(|| InFlight::enter(&cluster));
-    let listing = replica && kind == Kind::Clusters;
-    if listing {
+    let held = replica && matches!(kind, Kind::Clusters | Kind::Select1);
+    if held {
         cluster.arrived.send_modify(|n| *n += 1);
         let gate = cluster.gate.load(Ordering::Relaxed);
         if gate > 0 {
@@ -853,8 +853,8 @@ async fn answer_cluster(
 /// command on stdin with one `reply` line:
 ///
 /// - `endpoint full|short|failing` sets the endpoint's answers;
-/// - `gate <n>` holds replica listings until `n` have arrived, `gate 0`
-///   holds none;
+/// - `gate <n>` holds replica listings and probes until `n` have arrived,
+///   `gate 0` holds none;
 /// - `in-flight` reports the replica requests in flight now;
 /// - `counts` reports every listener's counts since the last `counts`.
 ///
@@ -989,7 +989,8 @@ impl ClusterChild {
         self.ask(&format!("endpoint {}", mode.word()));
     }
 
-    /// Holds replica listings until `n` have arrived; 0 holds none.
+    /// Holds replica listings and probes until `n` have arrived; 0 holds
+    /// none.
     pub(crate) fn gate(&mut self, n: usize) {
         self.ask(&format!("gate {n}"));
     }

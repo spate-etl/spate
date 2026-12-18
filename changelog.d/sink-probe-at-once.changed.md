@@ -1,0 +1,3 @@
+**A sink's readiness probe asks up to 32 replicas at once** (`spate-core`)
+
+A readiness probe built by `spate_core::sink::endpoint_probe`, which the ClickHouse sink uses, now probes up to 32 replicas at a time. A store of 1000 replicas that each answer in 40 ms is probed in about 1.3 seconds, well inside the probe's 30-second bound. The first replica to fail ends the probe, and the probes still running stop. In previous versions the probe asked one replica after another, so the same store took 40 seconds. `spate_core::sink::REPLICAS_AT_ONCE` holds the cap, and `spate_core::task::try_at_once` runs the probes. Each replica's probe now runs as a tokio task, so the probe must be polled on a tokio runtime.

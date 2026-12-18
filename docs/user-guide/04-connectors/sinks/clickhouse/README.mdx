@@ -437,8 +437,8 @@ e.g. `KeyHashRouter`).
 `ClickHouseSink` implements `SinkBundle`, so `pipeline.sink(sink)` derives
 everything: per-shard queues, per-shard metrics labeled by replica URL, the
 workers, the drain hook, and a readiness probe (`probe_fn`) over **every
-replica of every shard** that drives the sinks-connected half of
-`/readyz`. The probe deliberately uses its own client set, since sharing the
+replica of every shard**, up to 32 at a time, that drives the sinks-connected
+half of `/readyz`. The probe deliberately uses its own client set, since sharing the
 insert clients would report the write path healthy only because probing
 keeps its connections warm. With a `distributed` block, the sink also attaches
 a check that reads the block again after the probe, and asks each replica

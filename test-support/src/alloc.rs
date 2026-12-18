@@ -154,6 +154,12 @@ impl HighWater {
     }
 }
 
+/// Adds `bytes` to the live figure, and raises the peak to it.
+fn add_live(bytes: usize) {
+    let live = LIVE.fetch_add(bytes, Ordering::Relaxed) + bytes;
+    PEAK.fetch_max(live, Ordering::Relaxed);
+}
+
 // SAFETY: each method forwards to `System` with the arguments it was given;
 // the counters are atomics, which allocate nothing.
 unsafe impl GlobalAlloc for HighWater {
@@ -161,8 +167,16 @@ unsafe impl GlobalAlloc for HighWater {
         // SAFETY: forwarded unchanged.
         let ptr = unsafe { System.alloc(layout) };
         if !ptr.is_null() {
-            let live = LIVE.fetch_add(layout.size(), Ordering::Relaxed) + layout.size();
-            PEAK.fetch_max(live, Ordering::Relaxed);
+            add_live(layout.size());
+        }
+        ptr
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: forwarded unchanged.
+        let ptr = unsafe { System.alloc_zeroed(layout) };
+        if !ptr.is_null() {
+            add_live(layout.size());
         }
         ptr
     }
@@ -178,8 +192,7 @@ unsafe impl GlobalAlloc for HighWater {
         let new = unsafe { System.realloc(ptr, layout, new_size) };
         if !new.is_null() {
             LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
-            let live = LIVE.fetch_add(new_size, Ordering::Relaxed) + new_size;
-            PEAK.fetch_max(live, Ordering::Relaxed);
+            add_live(new_size);
         }
         new
     }
@@ -402,7 +415,7 @@ mod tests {
             let base = HighWater::reset();
             let a = HighWater.alloc(layout(100));
             assert_eq!(HighWater::peak(), base + 100);
-            let b = HighWater.alloc(layout(50));
+            let b = HighWater.alloc_zeroed(layout(50));
             assert_eq!(HighWater::peak(), base + 150);
 
             HighWater.dealloc(b, layout(50));

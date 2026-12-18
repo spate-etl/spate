@@ -844,14 +844,14 @@ async fn answer_cluster(
 ///   holds none;
 /// - `counts` reports every listener's counts since the last `counts`.
 ///
+/// It runs under the descriptor limit it inherits, so the parent raises the
+/// limit for both processes before it starts the child.
+///
 /// # Panics
 ///
-/// Panics on a malformed spec or command, or when the descriptor limit
-/// cannot be raised far enough.
+/// Panics on a malformed spec or command.
 pub(crate) fn serve_cluster(spec: &str) {
     let spec = ClusterSpec::from_env(spec);
-    spate_test_support::descriptors::raise_to(descriptors_for(spec.replicas()))
-        .expect("the server's descriptor limit");
     let server = ClusterServer::start(spec);
     let mut out = std::io::stdout().lock();
     let ports: Vec<String> = std::iter::once(server.endpoint_port)
@@ -896,9 +896,10 @@ pub(crate) fn serve_cluster(spec: &str) {
     }
 }
 
-/// Descriptors a process needs for `replicas`: on the server, two
-/// listeners per replica and a connection from each of the sink's two client
-/// sets; on the sink, those connections. Slack for the rest.
+/// Descriptors the sink's process and the server it starts each need for
+/// `replicas`: on the server, two listeners per replica and a connection
+/// from each of the sink's two client sets; on the sink, those connections.
+/// Slack for the rest.
 pub(crate) fn descriptors_for(replicas: usize) -> usize {
     4 * replicas + 64
 }

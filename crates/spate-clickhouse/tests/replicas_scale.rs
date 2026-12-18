@@ -140,14 +140,18 @@ fn the_phases_run_against_a_cluster() {
     assert!(status.success(), "the server exits cleanly: {status}");
 }
 
-/// Each figure covers its own phase: a phase that freed 16 MiB leaves
-/// nothing in the next, which holds 4 MiB and three parked threads.
+/// Each figure covers its own phase: a phase that freed 64 MiB leaves
+/// nothing in the next, which holds 40 MiB and three parked threads.
+///
+/// Both blocks are above glibc's largest mmap threshold, 32 MiB, so each
+/// free returns its pages and the resident figure falls before the phase
+/// ends. The resident check then tells the phase's peak from its end.
 #[test]
 fn the_figures_belong_to_one_phase() {
     let _process = PROCESS.lock().unwrap_or_else(PoisonError::into_inner);
-    measure(|_| drop(std::hint::black_box(touched(16 * MIB))));
+    measure(|_| drop(std::hint::black_box(touched(64 * MIB))));
     let ((), figures) = measure(|sampler| {
-        let held = touched(4 * MIB);
+        let held = touched(40 * MIB);
         let started = Arc::new(Barrier::new(4));
         let release = Arc::new(Barrier::new(4));
         let parked: Vec<_> = (0..3)
@@ -170,15 +174,15 @@ fn the_figures_belong_to_one_phase() {
     });
     let heap = usize::try_from(figures.heap_bytes).expect("a heap figure");
     assert!(
-        (4 * MIB..5 * MIB).contains(&heap),
-        "the heap figure is the 4 MiB phase's alone: {heap}"
+        (40 * MIB..41 * MIB).contains(&heap),
+        "the heap figure is the 40 MiB phase's alone: {heap}"
     );
     assert_eq!(figures.threads, 3, "three threads above the phase's start");
     if cfg!(any(target_os = "linux", target_os = "android")) {
         let resident = figures.resident_bytes.expect("a resident figure");
         assert!(
-            resident >= 3 * MIB as u64,
-            "the 4 MiB touched is resident: {resident}"
+            resident >= 36 * MIB as u64,
+            "the 40 MiB touched is resident: {resident}"
         );
     }
 }

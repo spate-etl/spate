@@ -23,7 +23,10 @@
 //! `getrusage` cannot: its resident figure is the peak. A caller that wants
 //! the peak of one phase samples them while the phase runs. They come from
 //! `proc_pidinfo` on macOS and from `/proc/self/status` on Linux and Android,
-//! and read `None` elsewhere.
+//! and read `None` elsewhere. spate-core's `process_` gauges read the same two
+//! figures through `metrics_process`, but each of its readings also lists every
+//! open file descriptor, so its cost grows with the sockets a run holds. These
+//! read nothing else.
 //!
 //! On macOS freed memory can stay counted as resident, so the current figure
 //! need not fall when a large buffer is dropped. On Linux it falls.

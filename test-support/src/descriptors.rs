@@ -81,11 +81,8 @@ pub fn raise_to(wanted: usize) -> io::Result<()> {
             now.hard
         )));
     }
-    if now.soft < wanted {
-        set_limit(Limit {
-            soft: wanted,
-            hard: now.hard,
-        })?;
-    }
-    Ok(())
+    set_limit(Limit {
+        soft: now.soft.max(wanted),
+        hard: now.hard,
+    })
 }

@@ -1,5 +1,5 @@
 ---
-description: "Keep the per-record path allocation-free, choose a benchmark tier, add a counted bench, allocation snapshot or wall-clock bench, measure a ClickHouse sink at cluster scale, and land the benchmark first."
+description: "Keep the per-record path allocation-free, choose a benchmark tier, add a bench, measure a ClickHouse sink at cluster scale, and land the benchmark first."
 ---
 
 # Performance

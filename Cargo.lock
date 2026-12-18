@@ -4607,6 +4607,7 @@ dependencies = [
  "base64 0.23.1",
  "futures-util",
  "http",
+ "libc",
  "object_store",
  "openssl-sys",
  "rcgen",

@@ -12,7 +12,7 @@ mod common;
 use std::io::{ErrorKind, Write as _};
 use std::net::{SocketAddr, TcpStream};
 
-use common::descriptors::{open_fds, raise_to};
+use common::descriptors::open_fds;
 use spate_core::admin::MAX_CONNECTIONS;
 use spate_core::config::PipelineConfig;
 use spate_core::pipeline::{Pipeline, RuntimeOptions};
@@ -20,6 +20,7 @@ use spate_test::{
     HANG, LogCapture, PipelineRun, TestEncoder, capture_sink, passthrough_runtime, scripted_source,
     unique_name, wait_until,
 };
+use spate_test_support::descriptors::raise_to;
 use spate_test_support::{admin_addr, http};
 
 /// Whether the server has closed `stream`, read without blocking.
@@ -46,7 +47,7 @@ fn slow_client(addr: SocketAddr) -> TcpStream {
 #[test]
 fn admin_clients_hold_a_bounded_number_of_server_descriptors() {
     // Each client below and the server's side of it, with room to spare.
-    raise_to(4 * MAX_CONNECTIONS);
+    raise_to(4 * MAX_CONNECTIONS).expect("enough descriptors for the clients");
     let logs = LogCapture::install_global(tracing::Level::DEBUG);
     let config = PipelineConfig::from_str(&format!(
         "pipeline: {{ name: {name}, threads: 1, io_threads: 1 }}\n\

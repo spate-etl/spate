@@ -263,7 +263,7 @@ A run takes 10 to 15 minutes.
 
 If a change touches what a ClickHouse sink asks its replicas, run the scale bench before and after it.
 That covers `connect`, the readiness probe, and the placement re-read of a `distributed` block.
-The bench reports what each costs the sink's process at 10, 100 and 1000 replicas with one replica per shard, and at 12, 102 and 1002 with three, the nearest multiples of three.
+The bench reports what each costs the sink's process at 10, 100 and 1000 replicas with one replica per shard, and at 12, 102 and 1002 with three, since the shard count rounds up.
 
 ```sh
 cargo bench -p spate-clickhouse --bench replicas_scale --locked

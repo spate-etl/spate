@@ -13,8 +13,10 @@
 //! The suffix is what keeps four tiers of benchmark from colliding:
 //! `*_gungraun.rs` belongs to the instruction-count tier, `*_alloc.rs` to the
 //! allocation snapshots, `*_threads.rs` to the thread check, and this one
-//! globs for `_wall`. [`discover_suffix`] finds the thread check's targets the
-//! same way, and [`build`] builds either. A target that forgets
+//! globs for `_wall`. A target with another suffix, such as
+//! `replicas_scale.rs`, belongs to no driver and runs by `cargo bench` alone.
+//! [`discover_suffix`] finds the thread check's targets the same way, and
+//! [`build`] builds either. A target that forgets
 //! `harness = false` is invisible to this
 //! module, since `cargo metadata` reports no harness setting, and is refused later,
 //! at the runner protocol's handshake, with an error naming the stanza to add.

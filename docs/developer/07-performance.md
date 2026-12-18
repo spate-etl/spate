@@ -1,5 +1,5 @@
 ---
-description: "Keep the per-record path allocation-free, choose a benchmark tier, add a counted bench, allocation snapshot or wall-clock bench, and land the benchmark first."
+description: "Keep the per-record path allocation-free, choose a benchmark tier, add a bench, measure a ClickHouse sink at cluster scale, and land the benchmark first."
 ---
 
 # Performance
@@ -50,6 +50,7 @@ Each tier answers a different question:
 | Allocation snapshots | `cargo xtask bench alloc` | How many allocations and bytes a case requests | Linux x86_64 and aarch64 | Yes: any difference fails |
 | Wall clock | `cargo xtask bench ab`, `cargo xtask bench arms` | Whether a change moved the time on a machine you control | Unix | No |
 | Thread check | `cargo xtask bench threads` | Whether many pipeline threads contend on glibc's allocator | Linux with glibc, and Docker | Advisory on a pull request; the weekly run fails on it |
+| ClickHouse scale | `cargo bench -p spate-clickhouse --bench replicas_scale --locked` | What `connect`, the readiness probe and the placement re-read cost a ClickHouse sink as its cluster grows | macOS and Linux | No |
 
 Every tier but the thread check measures inside one component.
 None of them sweeps Spate's own settings against each other end to end.
@@ -257,6 +258,54 @@ It exits 5 then, and the driver reports that the probe could not read the proces
 A failed gate there is written to the job summary and passes, and a check that cannot judge the build fails the job.
 `weekly.yml` calls it on `main` without `--advisory`, so a failed gate files the weekly issue.
 A run takes 10 to 15 minutes.
+
+## Measure a ClickHouse sink at cluster scale
+
+If a change touches what a ClickHouse sink asks its replicas, run the scale bench before and after it.
+That covers `connect`, the readiness probe, and the placement re-read of a `distributed` block.
+The bench reports what each costs the sink's process at 10, 100 and 1000 replicas with one replica per shard, and at 12, 102 and 1002 with three, since the shard count rounds up.
+
+```sh
+cargo bench -p spate-clickhouse --bench replicas_scale --locked
+cargo bench -p spate-clickhouse --bench replicas_scale --locked -- --replicas 1000 --delay-ms 40 --phase probe,re-read
+```
+
+Each flag takes a comma list and narrows the sweep: `--replicas`, `--per-shard`, `--delay-ms` and `--phase`.
+
+Each cell of the sweep starts a fake cluster in a child process.
+It has one loopback listener per replica and one for the block's endpoint, answers the sink's queries as a ClickHouse server does, and counts what each listener is asked.
+The server's threads and memory belong to the child, so every figure in the table is the sink's.
+
+The sink runs five phases once each, back to back:
+
+- `connect` reads every replica's schema and cluster listing.
+- `probe` asks every replica `SELECT 1`.
+- `re-read` asks the endpoint, then every replica's listing at once.
+- `short` is a re-read where the endpoint lists one shard fewer than the store, so the replicas are asked one at a time.
+- `failing` is a re-read where the endpoint answers `503`, so every replica is asked at once.
+
+The probe and each re-read run under `CHECK_TIMEOUT`, as a pipeline runs them.
+A probe or re-read that takes longer than 30 seconds ends as it would in production, and the outcome column shows its error.
+Nothing bounds `connect` as a whole, so it runs to its end however long that takes.
+
+| Column | What it shows |
+| --- | --- |
+| `wall ms` | One run's elapsed time. Read it as a shape across 10, 100 and 1000, because a shared machine adds noise. |
+| `cpu ms` | The process's CPU time, user and system |
+| `threads` | The most threads alive at once, above the count before the phase, sampled every millisecond |
+| `heap MiB` | The most live heap, above the figure before the phase, counted at every allocation |
+| `resident MiB` | The most resident memory, above the figure before the phase, sampled every millisecond |
+| `in flight` | The most requests the replicas held at once |
+| `endpoint requests`, `replica requests (listings)` | What the server was asked, with the cluster listings among the replica requests |
+| `connections` | The TCP connections every listener accepted |
+
+The `--delay-ms` value holds every answer, for the time the network and the server would take.
+The default sweep runs 0 and 40.
+The listeners are on loopback and speak plain HTTP, so TCP connect round trips and TLS handshakes are not in the figures.
+
+[`tests/replicas_scale.rs`](repo:crates/spate-clickhouse/tests/replicas_scale.rs) runs every phase against a cluster of two shards with two replicas each, in the crate's test suite.
+It pins what each listener is asked in each phase.
+A change to what the sink asks fails it, so update the test's counts in the same pull request.
 
 ## Measure a change to the per-record path
 

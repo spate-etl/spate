@@ -59,7 +59,7 @@ gungraun = { workspace = true }
 # compare the sink's frames against.
 clickhouse = { workspace = true, features = ["lz4", "zstd", "test-util"] }
 spate-test = { workspace = true }
-spate-test-support = { workspace = true, features = ["container", "tls"] }
+spate-test-support = { workspace = true, features = ["container", "descriptors", "tls"] }
 proptest = { workspace = true }
 serde_repr = { workspace = true }
 hyper = { workspace = true, features = ["http1", "server"] }
@@ -69,7 +69,7 @@ spate-bench = { workspace = true }
 tempfile = { workspace = true }
 serde_yaml = { workspace = true }
 testcontainers-modules = { workspace = true, features = ["clickhouse"] }
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 url = { workspace = true }
 
 # Both encode rows through a `chrono` helper.
@@ -108,6 +108,12 @@ harness = false
 # The allocation snapshot, driven by `cargo xtask bench alloc`.
 [[bench]]
 name = "encode_alloc"
+harness = false
+
+# What connect, the probe and the re-read cost as a cluster grows. Run by
+# hand: no driver reads it.
+[[bench]]
+name = "replicas_scale"
 harness = false
 
 [package.metadata.docs.rs]

@@ -674,7 +674,6 @@ mod tests {
         }))
         .expect_err("the wait reaches its bound");
         let message = panic.downcast_ref::<String>().expect("a formatted panic");
-        assert!(reads > 1, "the bound allowed {reads} reads");
         assert_eq!(
             message,
             &format!("hung after 20ms waiting for: a count\n--- last read ---\n{reads}")

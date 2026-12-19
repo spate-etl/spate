@@ -86,8 +86,7 @@ A reply crossing a socket is not work.
 For a test that calls a server, [Answer a client in process under paused tokio time](05-flaky-tests.md#answer-a-client-in-process-under-paused-tokio-time) gives the rule.
 Tokio's `time::advance` completes every timer it moves past at once, in no fixed order.
 To have the timers fire in order, call `tokio::time::sleep` in the test, and the paused runtime moves the clock to each timer in turn.
-To wait for a task's step without moving the clock, use `spate_test::yield_until`, which yields to the runtime between checks.
-`spate_test::wait_until_async` sleeps between checks, so the paused clock moves while it waits.
+[Move a test clock only after the code has read it](05-flaky-tests.md#move-a-test-clock-only-after-the-code-has-read-it) says how to wait for a task's step without moving the clock.
 
 The paused runtime moves the clock to the end of each timer's millisecond, because tokio rounds every timer up to a whole millisecond.
 A timer due less than a millisecond before a deadline can therefore fire at the deadline.

@@ -16,7 +16,7 @@ After them come how CI differs from your machine, and what to do when a test fai
 Before a test acts or asserts, wait for a signal that only the expected state can produce.
 The code under test publishes it as a watch, a notify, a channel, a metric or a log line.
 Await the signal, or poll it with `spate_test::wait_until`.
-An async test polls with `spate_test::wait_until_async`, or with `spate_test::yield_until` when the wait must not move tokio time.
+In an async test, poll with `spate_test::wait_until_async`, or under paused time with `spate_test::yield_until`, as [Move a test clock only after the code has read it](#move-a-test-clock-only-after-the-code-has-read-it) shows.
 
 **Why:** the test and the code run at the same time.
 On another machine the code reaches the state at a different moment, so a test that did not wait for the signal acts too early.
@@ -60,8 +60,7 @@ For a deserializer that returns `NotReady`, `spate_test::deserialize_until_ready
 A test that checks for the retryable error itself asserts on it directly.
 
 When a wait reads a broker, a database or a queue, give each read a bound well inside the wait's own, and count a failed answer as not yet.
-Pass the read and the check to `spate_test::wait_for_value`, which prints the last answer when the wait reaches its bound.
-An async read goes to `spate_test::wait_for_value_async` in the same way:
+Pass the read and the check to `spate_test::wait_for_value`, which prints the last answer when the wait reaches its bound:
 
 ```rust
 wait_for_value(
@@ -75,7 +74,7 @@ wait_for_value(
 
 A read that panics on its first failed answer fails the test while the wait still has time to read again.
 A read with no bound can hold the wait past its own bound, because `wait_for_value` checks its bound only between reads.
-`wait_for_value_async` also ends a read that never resolves when the bound passes.
+For an async read, `spate_test::wait_for_value_async` also bounds each read, so a read that never resolves ends at the bound.
 
 Outside a wait, read again until `HANG` passes, so one failed answer does not fail the test.
 
@@ -256,8 +255,8 @@ until("the fail is sent", || queue.visibility().len() == 1).await;
 tokio::time::advance(HOLD - secs(70)).await;
 ```
 
-`spate_test::yield_until` waits for such a step: it yields to the runtime and never moves tokio time.
-`wait_until_async` sleeps between checks, so under paused time it moves the clock.
+To wait for such a step, use `spate_test::yield_until`, which yields to the runtime and never moves tokio time.
+A wait that sleeps between checks, such as `spate_test::wait_until_async`, moves the paused clock.
 
 ### Answer a client in process under paused tokio time
 

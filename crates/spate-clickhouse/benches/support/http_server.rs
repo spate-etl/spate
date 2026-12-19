@@ -520,6 +520,9 @@ pub(crate) struct Listened {
     pub(crate) accepted: u64,
     /// Requests by kind, in [`Kind::ALL`] order.
     pub(crate) by_kind: [u64; 5],
+    /// Requests by kind that asked to close their connection once answered,
+    /// in [`Kind::ALL`] order.
+    pub(crate) closing: [u64; 5],
 }
 
 impl Listened {
@@ -528,24 +531,38 @@ impl Listened {
         self.by_kind[kind.index()]
     }
 
+    /// Requests of `kind` that asked to close their connection.
+    pub(crate) fn closing(&self, kind: Kind) -> u64 {
+        self.closing[kind.index()]
+    }
+
     /// Requests of every kind.
     pub(crate) fn requests(&self) -> u64 {
         self.by_kind.iter().sum()
     }
 
     fn word(&self) -> String {
-        let kinds: Vec<String> = self.by_kind.iter().map(u64::to_string).collect();
-        format!("{},{}", self.accepted, kinds.join(","))
+        let counts: Vec<String> = self
+            .by_kind
+            .iter()
+            .chain(&self.closing)
+            .map(u64::to_string)
+            .collect();
+        format!("{},{}", self.accepted, counts.join(","))
     }
 
     fn from_word(word: &str) -> Listened {
         let mut fields = word.split(',').map(|f| f.parse::<u64>().expect("a count"));
         let accepted = fields.next().expect("the accepted count");
-        let mut by_kind = [0; 5];
-        for slot in &mut by_kind {
+        let (mut by_kind, mut closing) = ([0; 5], [0; 5]);
+        for slot in by_kind.iter_mut().chain(&mut closing) {
             *slot = fields.next().expect("a count per kind");
         }
-        Listened { accepted, by_kind }
+        Listened {
+            accepted,
+            by_kind,
+            closing,
+        }
     }
 }
 
@@ -554,17 +571,17 @@ impl Listened {
 struct Counters {
     accepted: AtomicU64,
     by_kind: [AtomicU64; 5],
+    closing: [AtomicU64; 5],
 }
 
 impl Counters {
     fn take(&self) -> Listened {
-        let mut by_kind = [0; 5];
-        for (slot, counter) in by_kind.iter_mut().zip(&self.by_kind) {
-            *slot = counter.swap(0, Ordering::Relaxed);
-        }
+        let take =
+            |counters: &[AtomicU64; 5]| counters.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
         Listened {
             accepted: self.accepted.swap(0, Ordering::Relaxed),
-            by_kind,
+            by_kind: take(&self.by_kind),
+            closing: take(&self.closing),
         }
     }
 }
@@ -796,11 +813,20 @@ async fn answer_cluster(
             .any(|v| String::from_utf8_lossy(v.as_bytes()).contains(codec))
     };
     let (accepts_zstd, accepts_lz4) = (accepts("zstd"), accepts("lz4"));
+    let closes = req.headers().get_all("connection").iter().any(|v| {
+        String::from_utf8_lossy(v.as_bytes())
+            .split(',')
+            .any(|token| token.trim().eq_ignore_ascii_case("close"))
+    });
     let Ok(body) = req.into_body().collect().await else {
         return Ok(status(StatusCode::BAD_REQUEST));
     };
     let kind = Kind::of(&body.to_bytes());
-    cluster.counters(at).by_kind[kind.index()].fetch_add(1, Ordering::Relaxed);
+    let counters = cluster.counters(at);
+    counters.by_kind[kind.index()].fetch_add(1, Ordering::Relaxed);
+    if closes {
+        counters.closing[kind.index()].fetch_add(1, Ordering::Relaxed);
+    }
 
     let mode = *cluster.endpoint.lock().expect("the endpoint mode");
     if at == Listener::Endpoint && mode == EndpointMode::Failing {

@@ -39,10 +39,12 @@
 //! run.
 //!
 //! `connect` and a re-read ask the replicas up to [`REPLICAS_AT_ONCE`] at a
-//! time. A full re-read keeps every answer, so a replica that answers it is
-//! another shard fails the run while another cannot be reached, as long as
-//! those that do not answer leave the others slots within the round. A
-//! failed replica is [`Stop::Replica`]. While the endpoint does not answer, each
+//! time. Each replica's listing is reduced to its verdict in its request's
+//! task, and that request closes its connection once answered. A full
+//! re-read judges every answer, so a replica that answers it is another
+//! shard fails the run while another cannot be reached, as long as those
+//! that do not answer leave the others slots within the round. A failed
+//! replica is [`Stop::Replica`]. While the endpoint does not answer, each
 //! replica is asked for its own listing of the cluster `connect` read. One
 //! that names another shard than its place holds readiness, and fails the
 //! run once that has lasted longer than [`SHORT_FOR`]. A shard whose only
@@ -203,7 +205,7 @@ pub(crate) struct Read {
     /// in argument order.
     pub(crate) key_types: Vec<String>,
     /// The cluster's rows as the endpoint lists them.
-    rows: Vec<ClusterReplicaRow>,
+    rows: Arc<[ClusterReplicaRow]>,
     pub(crate) order: ShardOrder,
 }
 
@@ -302,7 +304,7 @@ impl Distributed {
     /// finds fewer shards than the store stops after the topology, and asks
     /// the replicas first while it is within [`SHORT_FOR`]. The replicas are
     /// asked up to [`REPLICAS_AT_ONCE`] at a time: a re-read under
-    /// [`Round`]'s bounds, keeping every answer, and `connect` stopping at the
+    /// [`Round`]'s bounds, judging every answer, and `connect` stopping at the
     /// first that fails.
     pub(crate) async fn read(
         &self,
@@ -359,6 +361,8 @@ impl Distributed {
         // A re-read asks past a failed replica: one that answers it is
         // another shard is a change even while another cannot be reached.
         let asked = every_replica(replicas, |_| true);
+        let rows: Arc<[ClusterReplicaRow]> = rows.into();
+        let expected = Arc::clone(&rows);
         let (views, failed) = match prior {
             Some(prior) => views_of(
                 ask_at_once(
@@ -367,7 +371,9 @@ impl Distributed {
                     &cluster,
                     &self.at,
                     &prior.round.replicas,
-                    |place, answer| Ok::<_, Infallible>((place, answer)),
+                    move |place, answer| {
+                        Ok::<_, Infallible>((place, answer.map(|view| placed(&view, &expected))))
+                    },
                 )
                 .await
                 .unwrap_or_else(|never| match never {}),
@@ -379,7 +385,7 @@ impl Distributed {
                     &cluster,
                     &self.at,
                     &self.startup,
-                    |place, answer| answer.map(|rows| (place, Ok(rows))),
+                    move |place, answer| answer.map(|view| (place, Ok(placed(&view, &expected)))),
                 )
                 .await
                 .map_err(Stop::Fetch)?,
@@ -569,7 +575,7 @@ impl Distributed {
         prior: Option<Prior<'_>>,
         bound: &StartupBound,
     ) -> Result<(Vec<u32>, Vec<ClusterReplicaRow>), Stop> {
-        let rows = cluster_rows(&self.endpoint, cluster, &self.at, bound)
+        let rows = cluster_rows(&self.endpoint, Connection::Keep, cluster, &self.at, bound)
             .await
             .map_err(Stop::Fetch)?;
         let shown_cluster = cut_to(cluster, SHOWN_TYPE);
@@ -735,41 +741,30 @@ impl Distributed {
             !drifted.contains(&(shard, replica))
                 && store[shard][replica].url() != self.endpoint.url()
         });
-        let answers = ask_at_once(
+        let weights: Arc<[u32]> = placement.weights.as_slice().into();
+        let verdicts = ask_at_once(
             store,
             asked,
             &placement.cluster,
             &self.at,
             bound,
-            |place, answer| Ok::<_, Infallible>((place, answer)),
+            move |(shard, replica), answer| {
+                Ok::<_, Infallible>(
+                    answer
+                        .ok()
+                        .and_then(|view| wrong_shard(&view, &weights, shard, replica)),
+                )
+            },
         )
         .await
         .unwrap_or_else(|never| match never {});
-        for ((shard, replica), answer) in answers {
-            let Ok(view) = answer else {
-                continue;
-            };
-            if !matches!(listed_weights(&view), Ok(weights) if weights == placement.weights) {
-                continue;
-            }
-            // At most the cluster's shard count, itself a `u32`.
-            let own = (shard + 1) as u32;
-            let answered = marked(&view);
-            if contradicts(&answered, own, hides_entries(&view)) {
-                let wrong = WrongShard {
-                    shard,
-                    replica,
-                    answered,
-                };
-                return Some(format!(
-                    "{}: {} did not answer, and {}",
-                    self.at,
-                    self.endpoint.display_url(),
-                    wrong_shard_text(&wrong, store, &placement.cluster)
-                ));
-            }
-        }
-        None
+        let wrong = verdicts.into_iter().flatten().next()?;
+        Some(format!(
+            "{}: {} did not answer, and {}",
+            self.at,
+            self.endpoint.display_url(),
+            wrong_shard_text(&wrong, store, &placement.cluster)
+        ))
     }
 
     /// Warn for each `(shard, replica)` in `drifted`, which lists `cluster`
@@ -1140,17 +1135,36 @@ fn fetch_failed(
     })
 }
 
+/// What a listing request does with its connection once answered.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Connection {
+    /// Leaves it in the client's pool for the next request.
+    Keep,
+    /// Closes it. A replica's listing is its last request of a round or of
+    /// `connect`, and an idle connection would keep the listing's read buffer
+    /// until the pool drops it.
+    Close,
+}
+
 /// `cluster`'s rows as the server behind `endpoint` lists them, in
 /// `shard_num`, then replica, order. `at` is the block's place in the config.
 /// The request borrows nothing, so it can run as a task of its own.
 pub(crate) fn cluster_rows(
     endpoint: &ClickHouseEndpoint,
+    connection: Connection,
     cluster: &str,
     at: &str,
     startup: &StartupBound,
 ) -> impl Future<Output = Answer> + Send + 'static {
-    let query = endpoint
-        .client()
+    let closing;
+    let client = match connection {
+        Connection::Keep => endpoint.client(),
+        Connection::Close => {
+            closing = endpoint.client().clone().with_header("connection", "close");
+            &closing
+        }
+    };
+    let query = client
         .query(TOPOLOGY)
         .bind(cluster)
         .fetch_all::<ClusterReplicaRow>();
@@ -1207,12 +1221,65 @@ pub(crate) fn listed_weights(rows: &[ClusterReplicaRow]) -> Result<Vec<u32>, Num
     Ok(weights)
 }
 
-/// Each replica's listing of a cluster, `[shard][replica]`. `None` marks a
-/// replica whose request failed.
-pub(crate) type Views = Vec<Vec<Option<Vec<ClusterReplicaRow>>>>;
+/// What each replica's listing of a cluster says about its place,
+/// `[shard][replica]`. `None` marks a replica whose request failed.
+pub(crate) type Views = Vec<Vec<Option<Placed>>>;
+
+/// What one replica's listing says about its place, kept in place of its
+/// rows.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Placed {
+    /// It lists the cluster differently from the endpoint, so its answer is
+    /// in another numbering.
+    Drifted,
+    /// The `shard_num`s it marks `is_local`, each once.
+    Marks(Vec<u32>),
+}
+
+/// `view`, one replica's listing, reduced to what [`shard_order`] reads from
+/// it: whether it lists each `(shard_num, shard_weight, host_name)` as
+/// `expected`, the endpoint's listing, does, and if so its marks.
+fn placed(view: &[ClusterReplicaRow], expected: &[ClusterReplicaRow]) -> Placed {
+    let same = view.len() == expected.len()
+        && view.iter().zip(expected).all(|(seen, listed)| {
+            seen.shard_num == listed.shard_num
+                && seen.shard_weight == listed.shard_weight
+                && seen.host_name == listed.host_name
+        });
+    if same {
+        Placed::Marks(marked(view))
+    } else {
+        Placed::Drifted
+    }
+}
+
+/// The replica at `(shard, replica)` of the store, by `view`, its own
+/// listing, when that listing holds `weights` and names other shards than its
+/// place only.
+fn wrong_shard(
+    view: &[ClusterReplicaRow],
+    weights: &[u32],
+    shard: usize,
+    replica: usize,
+) -> Option<WrongShard> {
+    if !matches!(listed_weights(view), Ok(listed) if listed == weights) {
+        return None;
+    }
+    // At most the cluster's shard count, itself a `u32`.
+    let own = (shard + 1) as u32;
+    let answered = marked(view);
+    contradicts(&answered, own, hides_entries(view)).then_some(WrongShard {
+        shard,
+        replica,
+        answered,
+    })
+}
 
 /// One replica's listing of a cluster, or why it has none.
 type Answer = Result<Vec<ClusterReplicaRow>, Classed<DistributedError>>;
+
+/// What one replica's listing says about its place, or why it has none.
+type Verdict = Result<Placed, Classed<DistributedError>>;
 
 /// Each `(shard, replica)` of `store` that `pick` keeps, in store order.
 fn every_replica(
@@ -1229,24 +1296,38 @@ fn every_replica(
 
 /// `cluster`'s rows as each of `asked` lists it, up to [`REPLICAS_AT_ONCE`]
 /// at a time, each answer passed through `judge` in its request's task, with
-/// the results in the order of `asked`. A replica that does not answer holds
-/// its place only until `startup` ends its request. The first `Err` from
-/// `judge` ends the asking and aborts every request still running, as
-/// dropping the future does.
-async fn ask_at_once<T: Send + 'static, E: Send + 'static>(
+/// the results in the order of `asked`. Only what `judge` returns outlives
+/// the task, and each request closes its connection once answered. A replica
+/// that does not answer holds its place only until `startup` ends its
+/// request. The first `Err` from `judge` ends the asking and aborts every
+/// request still running, as dropping the future does.
+async fn ask_at_once<T, E, J>(
     store: &[Vec<ClickHouseEndpoint>],
     asked: Vec<(usize, usize)>,
     cluster: &str,
     at: &str,
     startup: &StartupBound,
-    judge: fn((usize, usize), Answer) -> Result<T, E>,
-) -> Result<Vec<T>, E> {
+    judge: J,
+) -> Result<Vec<T>, E>
+where
+    T: Send + 'static,
+    E: Send + 'static,
+    J: Fn((usize, usize), Answer) -> Result<T, E> + Send + Sync + 'static,
+{
+    let judge = Arc::new(judge);
     try_at_once(
         "spate-clickhouse-replicas",
         REPLICAS_AT_ONCE,
         asked,
         |(shard, replica)| {
-            let request = cluster_rows(&store[shard][replica], cluster, at, startup);
+            let request = cluster_rows(
+                &store[shard][replica],
+                Connection::Close,
+                cluster,
+                at,
+                startup,
+            );
+            let judge = Arc::clone(&judge);
             async move { judge((shard, replica), request.await) }
         },
     )
@@ -1255,7 +1336,7 @@ async fn ask_at_once<T: Send + 'static, E: Send + 'static>(
 
 /// [`Views`] from `answers` in store order, every replica of the store among
 /// them, and the first that failed.
-fn views_of(answers: Vec<((usize, usize), Answer)>) -> (Views, Option<Classed<DistributedError>>) {
+fn views_of(answers: Vec<((usize, usize), Verdict)>) -> (Views, Option<Classed<DistributedError>>) {
     let mut views: Views = Vec::new();
     let mut first_failure = None;
     for ((shard, _), answer) in answers {
@@ -1295,8 +1376,9 @@ pub(crate) struct WrongShard {
 }
 
 /// Match each replica's `is_local` answer against its place in the store.
-/// `rows` is the cluster as the endpoint lists it, and `views` the cluster
-/// as each replica lists it, `[shard][replica]`.
+/// `rows` is the cluster as the endpoint lists it, and `views` each
+/// replica's listing as [`placed`] reduced it against `rows`,
+/// `[shard][replica]`.
 ///
 /// A replica places its store shard `i` when it marks exactly
 /// `shard_num = i + 1`. It contradicts the store when it marks other shards
@@ -1312,12 +1394,6 @@ pub(crate) fn shard_order(
     rows: &[ClusterReplicaRow],
     views: &Views,
 ) -> Result<ShardOrder, WrongShard> {
-    let layout = |rows: &[ClusterReplicaRow]| -> Vec<(u32, u32, String)> {
-        rows.iter()
-            .map(|r| (r.shard_num, r.shard_weight, r.host_name.clone()))
-            .collect()
-    };
-    let expected = layout(rows);
     let hidden_entries = hides_entries(rows);
     let mut order = ShardOrder {
         confirmed: vec![false; views.len()],
@@ -1327,19 +1403,21 @@ pub(crate) fn shard_order(
         // At most the cluster's shard count, itself a `u32`.
         let own = (shard + 1) as u32;
         for (replica, view) in replicas.iter().enumerate() {
-            let Some(view) = view else { continue };
-            if layout(view) != expected {
-                order.drifted.push((shard, replica));
-                continue;
-            }
-            let answered = marked(view);
-            if answered == [own] {
+            let answered = match view {
+                None => continue,
+                Some(Placed::Drifted) => {
+                    order.drifted.push((shard, replica));
+                    continue;
+                }
+                Some(Placed::Marks(answered)) => answered,
+            };
+            if *answered == [own] {
                 order.confirmed[shard] = true;
-            } else if contradicts(&answered, own, hidden_entries) {
+            } else if contradicts(answered, own, hidden_entries) {
                 return Err(WrongShard {
                     shard,
                     replica,
-                    answered,
+                    answered: answered.clone(),
                 });
             }
         }
@@ -1743,14 +1821,15 @@ mod tests {
         crate::testing::system_clusters(weights, seen_from)
     }
 
-    /// [`shard_order`] with every replica answering its `views` entry.
+    /// [`shard_order`] with every replica answering its `views` entry, each
+    /// reduced by [`placed`] as its request's task does.
     fn order_of(
         rows: &[ClusterReplicaRow],
         views: &[Vec<Vec<ClusterReplicaRow>>],
     ) -> Result<ShardOrder, WrongShard> {
         let views: Views = views
             .iter()
-            .map(|shard| shard.iter().cloned().map(Some).collect())
+            .map(|shard| shard.iter().map(|view| Some(placed(view, rows))).collect())
             .collect();
         shard_order(rows, &views)
     }
@@ -1900,6 +1979,12 @@ mod tests {
         // A replica row fewer is a different listing too.
         let views = vec![vec![view(&[1], Some(0))], vec![view(&[1, 1], Some(1))]];
         assert_eq!(order_of(&rows, &views).map(|o| o.drifted), Ok(vec![(0, 0)]));
+        // So is the same hosts and weights under other shard numbers: here
+        // both hosts as replicas of one shard.
+        let mut merged = view(&[1, 1], Some(1));
+        merged[1].shard_num = 1;
+        let views = vec![vec![view(&[1, 1], Some(0))], vec![merged]];
+        assert_eq!(order_of(&rows, &views).map(|o| o.drifted), Ok(vec![(1, 0)]));
     }
 
     #[test]

@@ -30,8 +30,9 @@ its metrics.
   writer, the endpoints and the replica labels.
 - `endpoint_probe` takes the replica labels, names the replica in every
   failure, and bounds each replica's probe with the runtime's timer.
-- Bound each replica's probe with a timing thread, as the ClickHouse
-  re-read's `StartupBound` does.
+- Bound each replica's probe with a timing thread, `ThreadBound`, as the
+  ClickHouse sink bounds each request it sends at startup and in its
+  re-read.
 
 ## Decision outcome
 
@@ -44,8 +45,8 @@ A replica's error keeps its class and source, and its reason gains
 `REPLICA_PROBE_TIMEOUT`, 10 seconds from that replica's own start, fails the
 probe `Retryable` as `replica <label> did not answer within 10s`. The bound
 uses the runtime's timer, so a probe of many replicas starts no thread per
-replica. A connector builds its labels once and passes the same set to
-`SinkParts::with_replica_labels` and to `endpoint_probe`, or core's
+replica. A connector builds the probe's labels with the same function as its
+replica labels, so a replica has one name in both, or uses core's
 `default_replica_labels` when it sets none. Labels of another shape panic when
 the probe is built, through the same check the builder applies to the
 replica labels.
@@ -54,10 +55,13 @@ Per-connector text names a replica only where the connector remembers to, and
 it cannot name one that never answers. A trait method or a `Display` bound
 adds a second way to name a replica beside the labels, and a `Display` bound
 breaks every endpoint type. A probe built by the builder leaves the connector
-no way to build its own. The ClickHouse re-read still bounds each request with
-a timing thread. Replacing that with the runtime's timer is tracked in
-[#2797](https://github.com/spate-etl/spate/issues/2797), so this decision adds
-no new user of it.
+no way to build its own. `ThreadBound` times a step that may run on a runtime
+whose timer nothing drives, such as a `connect` under `Handle::block_on`. The
+probe has no such case: the runtime already bounds each sink's probe with its
+own timer, `CHECK_TIMEOUT`, so a thread per replica would add up to 32 threads
+for no bound the timer cannot give.
+[ADR-0137](0137-a-clickhouse-sink-asks-its-replicas-up-to-32-at-once.md) keeps
+the timing thread for the ClickHouse requests, which also run at startup.
 
 ### Consequences
 

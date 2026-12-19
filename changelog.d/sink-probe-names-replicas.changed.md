@@ -1,4 +1,4 @@
-**Breaking:** **A sink's readiness probe names the replica that failed, and ends each replica's probe at 10 seconds** (`spate-core`, `spate-kafka`, `spate-test`)
+**Breaking:** **A sink's readiness probe names the replica that failed, and ends each replica's probe at 10 seconds** (`spate-core`, `spate-clickhouse`, `spate-kafka`, `spate-test`)
 
 A probe built by `spate_core::sink::endpoint_probe`, which the ClickHouse, Kafka and capture sinks use, now names the replica in its error. A replica's failure reads `replica <label>: <reason>` and keeps its class. A replica with no answer within 10 seconds of its own start fails the probe as `replica <label> did not answer within 10s`, class `Retryable`. The label is the one the sink's per-replica metrics use: the redacted URL for ClickHouse, `<brokers>/<topic>` for Kafka. In previous versions the `sink probe failed` warning named no replica, and a replica that never answered held the probe.
 

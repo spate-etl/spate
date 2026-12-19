@@ -7799,8 +7799,8 @@ fn a_probe_that_never_answers_fails_and_the_checks_still_run() {
 #[test]
 fn the_probe_warning_names_a_silent_replica() {
     #[derive(Clone)]
-    struct SecondSilent;
-    impl crate::sink::ShardWriter for SecondSilent {
+    struct SilentWriter;
+    impl crate::sink::ShardWriter for SilentWriter {
         type Endpoint = usize;
         async fn write_batch(
             &self,
@@ -7819,7 +7819,7 @@ fn the_probe_warning_names_a_silent_replica() {
     let health = ready_health();
     let endpoints = Arc::new(vec![vec![0, 1]]);
     let labels = crate::sink::default_replica_labels("b", &endpoints);
-    let probe = crate::sink::endpoint_probe(SecondSilent, endpoints, labels);
+    let probe = crate::sink::endpoint_probe(SilentWriter, endpoints, labels);
     let probe = super::builder::combine_probes(vec![("b".into(), probe)]);
     let logs = LogCapture::new();
     let named = || {

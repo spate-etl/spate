@@ -486,7 +486,9 @@ Make it a list in the connector's store when each shard is one of the system's o
 ### Probe a sink's replicas through `endpoint_probe`
 
 Build a sink's readiness probe with `spate_core::sink::endpoint_probe`, from the writer, an independent set of probe endpoints and the replica labels.
-Build the labels once and pass the same set to `.with_replica_labels` and to `endpoint_probe`, or `default_replica_labels` for a sink that sets none.
+Build the probe's labels with the same function as the labels given to `.with_replica_labels`, so a replica has one name in a metric and in a log line.
+Pass the same set when the probe endpoints have the same shape as the write endpoints, as the ClickHouse sink does.
+Use `default_replica_labels` for a sink that sets none.
 A label is the redacted form of the endpoint, such as a URL through `spate_core::config::redact::url`, and never carries a credential.
 A connector that bounds its own probe call sets that bound under `REPLICA_PROBE_TIMEOUT`, and a const assert holds the two in order.
 

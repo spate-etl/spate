@@ -35,7 +35,8 @@ stores:
 - Any other property can go in either map. A property set in both maps is
   refused, also when the two maps spell it with two names librdkafka reads as
   one property.
-- Loading refuses an empty `brokers`, and in the store's `rdkafka:` each
+- Loading refuses an empty `brokers`, a `brokers` entry with userinfo such as
+  `user:secret@host:9092`, and in the store's `rdkafka:` each
   property that a component reading the store owns, with the reason. While
   `tls.root_ca` is set, the store's map also refuses `ssl.ca.location`,
   `ssl.ca.pem`, `ssl.ca.certificate.stores` and

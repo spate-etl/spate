@@ -85,10 +85,11 @@ fn the_phases_run_against_a_cluster() {
     // the key's column types (`key_args`). At `connect` each replica answers
     // its schema (`schema::validate`), the settings check (`check_settings`)
     // and its cluster listing (`ask_replicas`). The probe asks each replica
-    // `SELECT 1`, all four at once (`endpoint_probe`). A re-read asks each replica for its listing alone: all at
-    // once in full (`ask_at_once`), one at a time when the endpoint lists
-    // fewer shards (`short`), and all at once again when the endpoint fails
-    // (`moved_without_endpoint`), which stops after the engine read.
+    // `SELECT 1`, all four at once (`endpoint_probe`). A re-read asks each
+    // replica for its listing alone: all at once in full (`ask_at_once`), one
+    // at a time when the endpoint lists fewer shards (`short`), and all at
+    // once again when the endpoint fails (`moved_without_endpoint`), which
+    // stops after the engine read.
     let endpoint_reads = kinds(&[(Kind::Tables, 1), (Kind::Clusters, 1), (Kind::Columns, 1)]);
     let expected = [
         (

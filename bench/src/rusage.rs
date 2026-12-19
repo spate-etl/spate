@@ -285,39 +285,20 @@ const PROC_PIDTHREADID64INFO: libc::c_int = 15;
 /// lock, so the answer matches [`thread_count`].
 #[cfg(target_os = "macos")]
 fn thread_listed(id: u64) -> std::io::Result<bool> {
-    let pid = libc::c_int::try_from(std::process::id()).map_err(std::io::Error::other)?;
-    let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_threadinfo>())
-        .map_err(std::io::Error::other)?;
-    // SAFETY: `proc_threadinfo` is a plain struct of integer fields and a
-    // `c_char` array, so the all-zero pattern is a valid value of it.
-    let mut info: libc::proc_threadinfo = unsafe { std::mem::zeroed() };
-    // SAFETY: the buffer is `info`, live and unaliased for the whole call, and
-    // `size` is its exact length, so the kernel writes at most `size` bytes
-    // into it.
-    let written = unsafe {
-        libc::proc_pidinfo(
-            pid,
-            PROC_PIDTHREADID64INFO,
-            id,
-            (&raw mut info).cast(),
-            size,
-        )
-    };
-    if written == size {
-        return Ok(true);
+    // SAFETY: `proc_threadinfo` holds integer fields and a `c_char` array, so
+    // every bit pattern is a valid value of it.
+    listed(unsafe { pid_info::<libc::proc_threadinfo>(PROC_PIDTHREADID64INFO, id) })
+}
+
+/// Whether a thread record lookup found the thread. `ESRCH` is the kernel
+/// finding no thread with the id, and any other error stays an error.
+#[cfg(any(target_os = "macos", test))]
+fn listed<T>(record: std::io::Result<T>) -> std::io::Result<bool> {
+    match record {
+        Ok(_) => Ok(true),
+        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Ok(false),
+        Err(error) => Err(error),
     }
-    if written == 0 {
-        // `ESRCH` is the kernel finding no thread with this id.
-        let error = std::io::Error::last_os_error();
-        return match error.raw_os_error() {
-            Some(libc::ESRCH) => Ok(false),
-            _ => Err(error),
-        };
-    }
-    // A short write sets no errno.
-    Err(std::io::Error::other(format!(
-        "proc_pidinfo wrote {written} of {size} bytes of a thread record"
-    )))
 }
 
 /// This process's resident set at the moment of the call, in bytes, or `None`
@@ -346,18 +327,43 @@ pub fn resident_bytes() -> Option<u64> {
 /// for macOS alone, which is why the other Apple targets read `None`.
 #[cfg(target_os = "macos")]
 fn task_info() -> Option<libc::proc_taskinfo> {
-    let pid = libc::c_int::try_from(std::process::id()).ok()?;
-    let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_taskinfo>()).ok()?;
-    // SAFETY: `proc_taskinfo` is a plain struct of integer fields, so the
-    // all-zero pattern is a valid value of it.
-    let mut info: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
+    // SAFETY: `proc_taskinfo` holds integer fields alone, so every bit pattern
+    // is a valid value of it.
+    unsafe { pid_info(libc::PROC_PIDTASKINFO, 0) }.ok()
+}
+
+/// One `proc_pidinfo` record of `flavor` for this process, with `arg` as the
+/// flavor reads it.
+///
+/// # Errors
+///
+/// The OS error when the call writes nothing, and an error of its own for a
+/// short write, which sets no errno and can be an older record.
+///
+/// # Safety
+///
+/// Every bit pattern is a valid `T`: the kernel writes up to its size in
+/// bytes into it.
+#[cfg(target_os = "macos")]
+unsafe fn pid_info<T>(flavor: libc::c_int, arg: u64) -> std::io::Result<T> {
+    let pid = libc::c_int::try_from(std::process::id()).map_err(std::io::Error::other)?;
+    let size = libc::c_int::try_from(std::mem::size_of::<T>()).map_err(std::io::Error::other)?;
+    // SAFETY: the caller promises every bit pattern, the all-zero one among
+    // them, is a valid `T`.
+    let mut info: T = unsafe { std::mem::zeroed() };
     // SAFETY: the buffer is `info`, live and unaliased for the whole call, and
     // `size` is its exact length, so the kernel writes at most `size` bytes
-    // into it. `info` is fully initialized whatever the call does.
-    let written =
-        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTASKINFO, 0, (&raw mut info).cast(), size) };
-    // A short write is an error or an older record, and is not a reading.
-    (written == size).then_some(info)
+    // into it, and any bytes it writes leave a valid `T`.
+    let written = unsafe { libc::proc_pidinfo(pid, flavor, arg, (&raw mut info).cast(), size) };
+    if written == size {
+        Ok(info)
+    } else if written == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Err(std::io::Error::other(format!(
+            "proc_pidinfo wrote {written} of {size} bytes of flavor {flavor}"
+        )))
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -432,9 +438,28 @@ impl PeakWatch {
 #[cfg(test)]
 mod tests {
     use super::{
-        Figures, PeakWatch, cpu_ns, peak_rss_bytes, status_resident_bytes, status_threads,
+        Figures, PeakWatch, cpu_ns, listed, peak_rss_bytes, status_resident_bytes, status_threads,
         system_ns, timeval_ns,
     };
+
+    #[test]
+    fn only_a_missing_thread_reads_as_not_listed() {
+        assert!(listed(Ok(())).expect("a record is a listed thread"));
+        let missing = std::io::Error::from_raw_os_error(libc::ESRCH);
+        assert!(!listed::<()>(Err(missing)).expect("ESRCH is a missing thread"));
+        let denied = std::io::Error::from_raw_os_error(libc::EPERM);
+        assert_eq!(
+            listed::<()>(Err(denied))
+                .expect_err("another errno stays an error")
+                .raw_os_error(),
+            Some(libc::EPERM)
+        );
+        let short = std::io::Error::other("a short write");
+        assert!(
+            listed::<()>(Err(short)).is_err(),
+            "an error with no errno stays an error"
+        );
+    }
 
     #[test]
     fn the_status_parser_reads_threads_and_resident_kib() {

@@ -59,8 +59,8 @@ pub(crate) type SinkDrainFn = Box<
 /// divide this between them.
 pub const CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// The most replicas a sink's probe asks at once. It keeps the sockets and
-/// threads a probe holds bounded at any store size, and at 40 ms an answer
+/// The most replicas a sink's probe asks at once. It bounds the requests and
+/// threads a probe has in flight at any store size, and at 40 ms an answer
 /// it probes 1000 replicas in under 2 seconds.
 pub const REPLICAS_AT_ONCE: std::num::NonZeroUsize =
     std::num::NonZeroUsize::new(32).expect("non-zero");

@@ -336,7 +336,6 @@ fn the_figures_belong_to_one_phase() {
     }
 }
 
-/// Request counts by kind, in `Kind::ALL` order, from `(kind, count)` pairs.
 /// `phases` against a fake cluster of `spec`, gated as the bench gates it,
 /// with this binary re-run as `test` for the cluster's server. `None` in that
 /// server's process, which serves until the test is done with it.
@@ -362,6 +361,7 @@ fn phases_against(
     Some(readings)
 }
 
+/// Request counts by kind, in `Kind::ALL` order, from `(kind, count)` pairs.
 fn kinds(counts: &[(Kind, u64)]) -> [u64; 5] {
     let mut by_kind = [0; 5];
     for &(kind, n) in counts {

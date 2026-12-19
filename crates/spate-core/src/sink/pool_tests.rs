@@ -16,7 +16,7 @@ use crate::metrics::{ComponentLabels, E2eBasis, SinkShardMetrics, names};
 use crate::record::NO_EVENT_TIME_MS;
 use bytes::Bytes;
 use bytesize::ByteSize;
-use spate_test::{ReplicaTag, wait_until};
+use spate_test::{HANG, ReplicaTag, wait_until};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -1473,18 +1473,18 @@ async fn an_unabortable_write_does_not_hold_the_worker_past_its_grace() {
     let deadline = Duration::from_millis(100);
     let drain = tokio::spawn(f.pool.drain(deadline));
     wait_until(
-        Duration::from_secs(5),
+        HANG,
         "the worker arms its deadline",
         || clock.has_slept_until(t0 + deadline),
     );
     clock.advance(deadline);
     // The sweep's grace timer; the pool's backstop sits a second past the
     // deadline, so the worker's grace must come due first.
-    wait_until(Duration::from_secs(5), "the sweep arms its grace", || {
+    wait_until(HANG, "the sweep arms its grace", || {
         clock.has_slept_until(t0 + deadline + worker::ABORT_GRACE)
     });
     clock.advance(worker::ABORT_GRACE);
-    wait_until(Duration::from_secs(5), "the drain returns", || {
+    wait_until(HANG, "the drain returns", || {
         drain.is_finished()
     });
     let report = drain.await.unwrap();
@@ -1543,7 +1543,7 @@ fn one_blocked_write(clock: &Arc<TestClock>) -> BlockedWrite {
     let (ack, ack_rx) = AckRef::test_pair();
     f.queues.try_send(0, chunk(1, 8, &ack)).unwrap();
     f.budget.add(8);
-    wait_until(Duration::from_secs(5), "the write starts", || {
+    wait_until(HANG, "the write starts", || {
         !f.writer.writes().is_empty()
     });
     BlockedWrite {
@@ -1715,7 +1715,7 @@ fn runtime_teardown_without_drain_fails_unwritten_acks() {
         fx.queues
             .try_send(0, chunk(1, 8, &in_flight_ack))
             .expect("send in-flight");
-        wait_until(Duration::from_secs(5), "the first batch is written", || {
+        wait_until(HANG, "the first batch is written", || {
             fx.writer.writes().len() == 1
         });
         // Sealed with no permit free, it waits in the worker and gates intake.
@@ -1723,7 +1723,7 @@ fn runtime_teardown_without_drain_fails_unwritten_acks() {
             .try_send(0, chunk(1, 8, &waiting_ack))
             .expect("send waiting");
         wait_until(
-            Duration::from_secs(5),
+            HANG,
             "the worker takes the second chunk",
             || fx.queues.all_below(0.0),
         );
@@ -3616,15 +3616,15 @@ async fn drain_counts_the_largest_deadline_as_a_year() {
 
     let t0 = clock.now();
     let drain = tokio::spawn(f.pool.drain(Duration::MAX));
-    wait_until(Duration::from_secs(5), "the worker arms a year", || {
+    wait_until(HANG, "the worker arms a year", || {
         clock.has_slept_until(t0 + year)
     });
     clock.advance(year);
-    wait_until(Duration::from_secs(5), "the sweep arms its grace", || {
+    wait_until(HANG, "the sweep arms its grace", || {
         clock.has_slept_until(t0 + year + worker::ABORT_GRACE)
     });
     clock.advance(worker::ABORT_GRACE);
-    wait_until(Duration::from_secs(5), "the drain returns", || {
+    wait_until(HANG, "the drain returns", || {
         drain.is_finished()
     });
     let report = drain.await.unwrap();

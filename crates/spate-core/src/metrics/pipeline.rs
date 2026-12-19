@@ -568,7 +568,7 @@ mod tests {
         let interval = Duration::from_millis(20);
         let mut s = IoBusySampler::new(interval, SECS(1), Instant::now(), busy_total(&metrics));
         spate_test::wait_for_value(
-            SECS(10),
+            spate_test::HANG,
             "a matching sample",
             || {
                 let (busy, workers) = busy_reading(&metrics);

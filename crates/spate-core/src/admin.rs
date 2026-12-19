@@ -654,6 +654,7 @@ fn plain(status: StatusCode, body: impl Into<Bytes>) -> Response<Full<Bytes>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spate_test::HANG;
     use tokio::sync::{mpsc, oneshot};
 
     fn thresholds(stale_ms: u64, stuck_ms: u64) -> HealthThresholds {
@@ -950,7 +951,7 @@ mod tests {
         );
 
         let stream = client_rx.await.expect("the client finished");
-        let rest = tokio::time::timeout(Duration::from_secs(30), read_until(&stream, |_| false))
+        let rest = tokio::time::timeout(HANG, read_until(&stream, |_| false))
             .await
             .expect("the connection closes when run returns");
         assert_eq!(rest, b"", "no response to an unfinished head");

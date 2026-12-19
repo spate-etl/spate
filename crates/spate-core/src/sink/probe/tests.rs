@@ -209,9 +209,10 @@ async fn a_shard_with_no_replica_fails_the_round() {
     assert_eq!(err.reason(), "shard 1 has no replica to probe");
 }
 
-/// Each round asks the replicas not yet asked from a replica index that moves
-/// on, and the replicas that answered first. Replica 0 of every shard is
-/// silent, more than a round cut off at `CUT` can ask.
+/// A shard with no answer in a round starts one replica further on in the
+/// next, and a shard that answered starts at the replica that answered
+/// first. Replica 0 of every shard is silent, more than a round cut off at
+/// `CUT` can ask.
 #[tokio::test(start_paused = true)]
 async fn a_round_asks_past_a_silent_replica_index() {
     const SHARDS: usize = 100;
@@ -239,8 +240,7 @@ async fn a_round_asks_past_a_silent_replica_index() {
         "{asked:?}"
     );
 
-    // Two rounds on, the index points at replica 0 again, and the replicas
-    // that answered are asked first.
+    // Each shard answered at replica 1, so the next round starts there.
     let (log, task) = round_after(&probe, Duration::from_millis(5)).await;
     assert_eq!(log.decided(), Some(true));
     task.abort();

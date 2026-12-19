@@ -78,8 +78,8 @@ impl std::fmt::Debug for ProbeRound {
     }
 }
 
-/// What one sink's probe reported in the round under way, and which replicas
-/// failed in the last one.
+/// What one sink's probe reported in the round under way, and whether each
+/// replica failed when a round last reported it.
 pub(crate) struct RoundLog {
     sink: String,
     /// Woken when the round's decision changes.

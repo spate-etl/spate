@@ -74,8 +74,11 @@ remembers each replica's last answer and asks first the replicas that answered,
 then those not yet asked, then those that failed from where the last round
 stopped. Each shard starts at the replica that answered first for it in the last
 round, and a shard with no answer starts one replica further on. An outage of
-more than 96 replicas costs a round for each replica of a shard it takes, on a
-running pod and a starting pod alike, however many shards the store has.
+more than 96 replicas that takes the same replica index in every shard costs a
+round for each index it takes, on a running pod and a starting pod alike,
+however many shards the store has. One that takes a different index in
+different shards can cost more rounds, since a shard the cut-off round never
+reached also moves one replica on, and that can be its own silent replica.
 
 The runtime logs a replica at `WARN` when it starts failing and at `INFO` when
 it answers again, with the sink, the shard and the replica's label. The probe
@@ -97,7 +100,9 @@ that has moved on.
 - Good, because a failed replica of a shard that another replica covers is
   named once when it starts failing, where `sink probe failed` named it every
   round. A shard with no replica that answers still fails the round, and
-  `sink probe failed` names it each round.
+  `sink probe failed` logs each such round. It names the shard when the round
+  ends before its 30-second bound, and only the sink when the bound cuts it
+  off.
 - Bad, because `SinkProbeFn` takes a `ProbeRound`, which breaks every probe
   closure and every caller.
 - Bad, because the sinks' probes run at once, so a pipeline with `n` sinks

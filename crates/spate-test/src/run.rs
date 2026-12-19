@@ -1,6 +1,6 @@
-//! Blocking test-wait helpers: bounded pipeline-exit waits and a generic
-//! condition poll. Whole-pipeline tests use these in place of hand-rolled
-//! `deadline + thread::sleep` busy-loops.
+//! Test-wait helpers: bounded pipeline-exit waits, and condition polls for
+//! blocking and async tests. Tests use these in place of hand-rolled
+//! deadline loops.
 
 use spate_core::pipeline::{ExitReport, StartError};
 use std::fmt::Debug;
@@ -147,15 +147,200 @@ pub fn wait_for_value<T: Debug>(
         last = Some(value);
         None
     });
-    value.unwrap_or_else(|| {
-        let last = last.expect("`poll_until` reads at least once");
-        panic!("{}\n--- last read ---\n{last:#?}", hung(timeout, what))
+    value.unwrap_or_else(|| hung_with(timeout, what, last))
+}
+
+/// Poll the async `check` until it returns `true`, sleeping on tokio time
+/// between checks; panics naming `what` if `timeout` passes first.
+///
+/// The async counterpart of [`wait_until`]. `timeout` catches a hang and
+/// never decides a result: pass [`HANG`]. The bound covers each check as
+/// well, so a check that never resolves also ends at it. A `timeout` past
+/// what tokio's clock can represent waits as long as `check` takes.
+///
+/// The sleeps and the bound run on tokio time. Under paused time, each sleep
+/// moves the clock forward when the runtime has nothing else to do, and the
+/// bound passes on that clock. To wait without moving paused time, use
+/// [`yield_until`].
+///
+/// When the value the check reads would explain a hang, use
+/// [`wait_for_value_async`].
+///
+/// # Panics
+///
+/// When `timeout` passes before `check` returns `true`, saying the test hung
+/// waiting for `what`.
+///
+/// # Examples
+///
+/// ```
+/// # tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap().block_on(async {
+/// let mut checks = 0;
+/// spate_test::wait_until_async(spate_test::HANG, "the third check", async || {
+///     checks += 1;
+///     checks == 3
+/// })
+/// .await;
+/// # });
+/// ```
+pub async fn wait_until_async(timeout: Duration, what: &str, mut check: impl AsyncFnMut() -> bool) {
+    if poll_until_async(timeout, async || check().await.then_some(()))
+        .await
+        .is_none()
+    {
+        panic!("{}", hung(timeout, what));
+    }
+}
+
+/// Poll the async `read` until `done` holds for the value it returns, and
+/// return that value; panics naming `what` and the last value read if
+/// `timeout` passes first.
+///
+/// The async counterpart of [`wait_for_value`], with the bound and the clock
+/// of [`wait_until_async`].
+///
+/// # Panics
+///
+/// When `timeout` passes before `done` holds, saying the test hung waiting
+/// for `what`. The message carries the last value `read` returned,
+/// pretty-printed, or says that no read finished.
+///
+/// # Examples
+///
+/// ```
+/// # tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap().block_on(async {
+/// let mut reads = 0;
+/// let reads = spate_test::wait_for_value_async(
+///     spate_test::HANG,
+///     "the third read",
+///     async || {
+///         reads += 1;
+///         reads
+///     },
+///     |reads| *reads == 3,
+/// )
+/// .await;
+/// assert_eq!(reads, 3);
+/// # });
+/// ```
+pub async fn wait_for_value_async<T: Debug>(
+    timeout: Duration,
+    what: &str,
+    mut read: impl AsyncFnMut() -> T,
+    mut done: impl FnMut(&T) -> bool,
+) -> T {
+    let mut last = None;
+    let value = poll_until_async(timeout, async || {
+        let value = read().await;
+        if done(&value) {
+            return Some(value);
+        }
+        last = Some(value);
+        None
     })
+    .await;
+    value.unwrap_or_else(|| hung_with(timeout, what, last))
+}
+
+/// Yield to the tokio runtime until `check` returns `true`; panics naming
+/// `what` if `timeout` of real time passes first.
+///
+/// Yielding never moves tokio time, so this waits on tasks of the same
+/// runtime without moving a paused clock, as well as on another thread. It
+/// spins its thread while it waits. `timeout` catches a hang and never
+/// decides a result: pass [`HANG`]. It is checked between checks, as in
+/// [`wait_until`], and a `timeout` past what [`Instant`] can represent waits
+/// as long as `check` takes.
+///
+/// When the value the check reads would explain a hang, use
+/// [`yield_for_value`].
+///
+/// # Panics
+///
+/// When `timeout` passes before `check` returns `true`, saying the test hung
+/// waiting for `what`.
+///
+/// # Examples
+///
+/// ```
+/// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+/// let mut checks = 0;
+/// spate_test::yield_until(spate_test::HANG, "the third check", || {
+///     checks += 1;
+///     checks == 3
+/// })
+/// .await;
+/// # });
+/// ```
+pub async fn yield_until(timeout: Duration, what: &str, mut check: impl FnMut() -> bool) {
+    if yield_until_some(timeout, || check().then_some(()))
+        .await
+        .is_none()
+    {
+        panic!("{}", hung(timeout, what));
+    }
+}
+
+/// Yield to the tokio runtime until `done` holds for the value `read`
+/// returns, and return that value; panics naming `what` and the last value
+/// read if `timeout` of real time passes first.
+///
+/// The value form of [`yield_until`], with its bound and its clock.
+///
+/// # Panics
+///
+/// When `timeout` passes before `done` holds, saying the test hung waiting
+/// for `what` and carrying the last value `read` returned, pretty-printed.
+///
+/// # Examples
+///
+/// ```
+/// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+/// let mut reads = 0;
+/// let reads = spate_test::yield_for_value(
+///     spate_test::HANG,
+///     "the third read",
+///     || {
+///         reads += 1;
+///         reads
+///     },
+///     |reads| *reads == 3,
+/// )
+/// .await;
+/// assert_eq!(reads, 3);
+/// # });
+/// ```
+pub async fn yield_for_value<T: Debug>(
+    timeout: Duration,
+    what: &str,
+    mut read: impl FnMut() -> T,
+    mut done: impl FnMut(&T) -> bool,
+) -> T {
+    let mut last = None;
+    let value = yield_until_some(timeout, || {
+        let value = read();
+        if done(&value) {
+            return Some(value);
+        }
+        last = Some(value);
+        None
+    })
+    .await;
+    value.unwrap_or_else(|| hung_with(timeout, what, last))
 }
 
 /// The panic message of a wait that reached its bound.
 pub(crate) fn hung(timeout: Duration, what: &str) -> String {
     format!("hung after {timeout:?} waiting for: {what}")
+}
+
+/// Panics for a value wait that reached `timeout`: it hung waiting for
+/// `what`, with the `last` value read, or with none when no read finished.
+fn hung_with<T: Debug>(timeout: Duration, what: &str, last: Option<T>) -> ! {
+    match last {
+        Some(last) => panic!("{}\n--- last read ---\n{last:#?}", hung(timeout, what)),
+        None => panic!("{}\n--- no read finished ---", hung(timeout, what)),
+    }
 }
 
 /// Poll `check` until it returns a value, or `None` once `timeout` elapses.
@@ -168,6 +353,38 @@ pub(crate) fn poll_until<T>(timeout: Duration, mut check: impl FnMut() -> Option
         }
         left(deadline)?;
         std::thread::sleep(POLL_INTERVAL);
+    }
+}
+
+/// Run `check`, sleeping [`POLL_INTERVAL`] of tokio time between runs, until
+/// it returns a value, or `None` once `timeout` of tokio time elapses. The
+/// bound covers a run that never resolves.
+async fn poll_until_async<T>(
+    timeout: Duration,
+    mut check: impl AsyncFnMut() -> Option<T>,
+) -> Option<T> {
+    let poll = async {
+        loop {
+            if let Some(value) = check().await {
+                return value;
+            }
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+    };
+    tokio::time::timeout(timeout, poll).await.ok()
+}
+
+/// Run `check`, yielding to the tokio runtime between runs, until it returns
+/// a value, or `None` once `timeout` of real time elapses. `check` runs at
+/// least once.
+async fn yield_until_some<T>(timeout: Duration, mut check: impl FnMut() -> Option<T>) -> Option<T> {
+    let deadline = deadline(timeout);
+    loop {
+        if let Some(value) = check() {
+            return Some(value);
+        }
+        left(deadline)?;
+        tokio::task::yield_now().await;
     }
 }
 
@@ -191,6 +408,8 @@ pub(crate) fn left(deadline: Option<Instant>) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     /// A bound past what `Instant` can represent waits for the condition.
     /// Regression for #1844.
@@ -276,6 +495,182 @@ mod tests {
                 },
                 |_| false,
             )
+        }))
+        .expect_err("the wait reaches its bound");
+        let message = panic.downcast_ref::<String>().expect("a formatted panic");
+        assert_eq!(
+            message,
+            &format!("hung after 20ms waiting for: a count\n--- last read ---\n{reads}")
+        );
+    }
+
+    /// A current-thread runtime with tokio time paused.
+    fn paused() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .expect("a runtime")
+    }
+
+    /// An async wait sleeps on tokio time between checks, so paused time
+    /// moves by a poll interval for each check that does not hold.
+    #[tokio::test(start_paused = true)]
+    async fn an_async_wait_sleeps_on_tokio_time_between_checks() {
+        let start = tokio::time::Instant::now();
+        let mut checks = 0;
+        wait_until_async(HANG, "the third check", async || {
+            checks += 1;
+            checks == 3
+        })
+        .await;
+        assert!(
+            start.elapsed() >= 2 * POLL_INTERVAL,
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    /// An async wait that reaches its bound says the test hung, naming the
+    /// condition.
+    #[tokio::test(start_paused = true)]
+    #[should_panic(expected = "hung after 0ns waiting for: the flag")]
+    async fn an_async_wait_that_reaches_its_bound_says_the_test_hung() {
+        wait_until_async(Duration::ZERO, "the flag", async || false).await;
+    }
+
+    /// A condition that already holds passes an async wait on a zero bound.
+    #[tokio::test(start_paused = true)]
+    async fn a_condition_that_holds_passes_an_async_wait_on_a_zero_bound() {
+        wait_until_async(Duration::ZERO, "a condition that holds", async || true).await;
+    }
+
+    /// The bound of an async wait covers a check that never resolves.
+    #[tokio::test(start_paused = true)]
+    #[should_panic(expected = "hung after 1s waiting for: a check that never ends")]
+    async fn an_async_wait_ends_a_check_that_never_resolves() {
+        wait_until_async(
+            Duration::from_secs(1),
+            "a check that never ends",
+            async || std::future::pending::<bool>().await,
+        )
+        .await;
+    }
+
+    /// An async wait with a bound past the clock's range waits across its
+    /// sleeps for the condition.
+    #[tokio::test(start_paused = true)]
+    async fn an_async_wait_takes_a_bound_past_the_clock_range() {
+        let mut checks = 0;
+        wait_until_async(Duration::MAX, "the third check", async || {
+            checks += 1;
+            checks == 3
+        })
+        .await;
+    }
+
+    /// The async value wait's panic carries the final read, however many
+    /// reads the bound allowed.
+    #[test]
+    fn an_async_value_wait_that_reaches_its_bound_carries_the_final_read() {
+        let mut reads = 0_u32;
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            paused().block_on(wait_for_value_async(
+                Duration::from_millis(20),
+                "a count",
+                async || {
+                    reads += 1;
+                    reads
+                },
+                |_| false,
+            ))
+        }))
+        .expect_err("the wait reaches its bound");
+        let message = panic.downcast_ref::<String>().expect("a formatted panic");
+        assert!(reads > 1, "the bound allowed {reads} reads");
+        assert_eq!(
+            message,
+            &format!("hung after 20ms waiting for: a count\n--- last read ---\n{reads}")
+        );
+    }
+
+    /// An async value wait whose first read never resolves says that no read
+    /// finished.
+    #[test]
+    fn an_async_value_wait_with_no_finished_read_says_so() {
+        let panic = std::panic::catch_unwind(|| {
+            paused().block_on(wait_for_value_async(
+                Duration::from_secs(1),
+                "a read",
+                async || std::future::pending::<u32>().await,
+                |_| true,
+            ))
+        })
+        .expect_err("the wait reaches its bound");
+        let message = panic.downcast_ref::<String>().expect("a formatted panic");
+        assert_eq!(
+            message,
+            "hung after 1s waiting for: a read\n--- no read finished ---"
+        );
+    }
+
+    /// A yield wait sees what another task does and moves no paused time.
+    #[tokio::test(start_paused = true)]
+    async fn a_yield_wait_moves_no_paused_time() {
+        let set = Arc::new(AtomicBool::new(false));
+        let setter = Arc::clone(&set);
+        let _task = spate_core::task::spawn("set-after-yields", async move {
+            for _ in 0..3 {
+                tokio::task::yield_now().await;
+            }
+            setter.store(true, Ordering::SeqCst);
+        });
+        let start = tokio::time::Instant::now();
+        yield_until(HANG, "the flag", || set.load(Ordering::SeqCst)).await;
+        assert_eq!(tokio::time::Instant::now(), start);
+    }
+
+    /// A condition that already holds passes a yield wait on a zero bound.
+    #[tokio::test]
+    async fn a_condition_that_holds_passes_a_yield_wait_on_a_zero_bound() {
+        yield_until(Duration::ZERO, "a condition that holds", || true).await;
+    }
+
+    /// A yield wait that reaches its bound says the test hung, naming the
+    /// condition.
+    #[tokio::test]
+    #[should_panic(expected = "hung after 0ns waiting for: the flag")]
+    async fn a_yield_wait_that_reaches_its_bound_says_the_test_hung() {
+        yield_until(Duration::ZERO, "the flag", || false).await;
+    }
+
+    /// A yield wait with a bound past the clock's range waits for the
+    /// condition.
+    #[tokio::test]
+    async fn a_yield_wait_takes_a_bound_past_the_clock_range() {
+        let mut checks = 0;
+        yield_until(Duration::MAX, "the third check", || {
+            checks += 1;
+            checks == 3
+        })
+        .await;
+    }
+
+    /// The yield value wait's panic carries the final read, however many
+    /// reads the bound allowed.
+    #[test]
+    fn a_yield_value_wait_that_reaches_its_bound_carries_the_final_read() {
+        let mut reads = 0_u32;
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            paused().block_on(yield_for_value(
+                Duration::from_millis(20),
+                "a count",
+                || {
+                    reads += 1;
+                    reads
+                },
+                |_| false,
+            ))
         }))
         .expect_err("the wait reaches its bound");
         let message = panic.downcast_ref::<String>().expect("a formatted panic");

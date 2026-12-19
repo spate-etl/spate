@@ -111,7 +111,10 @@ pub use fixtures::{
 };
 pub use logs::{LogCapture, capture_logs, show_logs};
 pub use pipeline::passthrough_runtime;
-pub use run::{HANG, PipelineRun, wait_for_value, wait_until};
+pub use run::{
+    HANG, PipelineRun, wait_for_value, wait_for_value_async, wait_until, wait_until_async,
+    yield_for_value, yield_until,
+};
 pub use sink::{
     CaptureSink, CaptureWriter, CapturedWrite, ReplicaTag, ScriptedResult, SinkScript, TestEncoder,
     WriteOutcome, capture_sink, capture_writer, decode_rows,

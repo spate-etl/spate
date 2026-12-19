@@ -40,6 +40,12 @@ attempt with its rows, bytes, dedup token, payload and result.
   `HANG` is the bound for a condition a working test always reaches.
 - `wait_for_value` polls a read until a check holds for its value, and returns
   that value. On a timeout, its panic also prints the last value read.
+- `wait_until_async` and `wait_for_value_async` do the same for an async
+  check or read. They sleep on tokio time between checks, and the bound also
+  ends a check that never resolves.
+- `yield_until` and `yield_for_value` yield to the runtime between checks, so
+  a test on paused tokio time can wait for another task without moving the
+  clock. Their bound is real time.
 
 ## Feeds
 

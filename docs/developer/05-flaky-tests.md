@@ -16,6 +16,7 @@ After them come how CI differs from your machine, and what to do when a test fai
 Before a test acts or asserts, wait for a signal that only the expected state can produce.
 The code under test publishes it as a watch, a notify, a channel, a metric or a log line.
 Await the signal, or poll it with `spate_test::wait_until`.
+In an async test, poll with `spate_test::wait_until_async`, or under paused time with `spate_test::yield_until`, as [Move a test clock only after the code has read it](#move-a-test-clock-only-after-the-code-has-read-it) shows.
 
 **Why:** the test and the code run at the same time.
 On another machine the code reaches the state at a different moment, so a test that did not wait for the signal acts too early.
@@ -72,7 +73,8 @@ wait_for_value(
 ```
 
 A read that panics on its first failed answer fails the test while the wait still has time to read again.
-A read with no bound can hold the wait past its own bound, because the wait checks its bound only between reads.
+A read with no bound can hold the wait past its own bound, because `wait_for_value` checks its bound only between reads.
+For an async read, `spate_test::wait_for_value_async` also bounds each read, so a read that never resolves ends at the bound.
 
 Outside a wait, read again until `HANG` passes, so one failed answer does not fail the test.
 
@@ -137,7 +139,7 @@ The one exception is a librdkafka or broker timer, at the end of this section.
 **Why:** a bound sized for your machine fails on a slower one with nothing wrong.
 `HANG` sits far above any latency a test should see, so reaching it means the test hung.
 
-Pass `HANG` to `wait_until` and to the waits on the `spate-test` handles.
+Pass `HANG` to `wait_until` and the other `spate-test` waits, and to the waits on the `spate-test` handles.
 Never sleep a fixed interval and then assume the code got there.
 This sketch passes on an idle machine and fails on a loaded one:
 
@@ -252,6 +254,9 @@ feed.fail(first.receipt, "handed back").unwrap();
 until("the fail is sent", || queue.visibility().len() == 1).await;
 tokio::time::advance(HOLD - secs(70)).await;
 ```
+
+To wait for such a step, use `spate_test::yield_until`, which yields to the runtime and never moves tokio time.
+A wait that sleeps between checks, such as `spate_test::wait_until_async`, moves the paused clock.
 
 ### Answer a client in process under paused tokio time
 

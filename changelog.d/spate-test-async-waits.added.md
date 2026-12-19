@@ -1,0 +1,3 @@
+**`spate-test` adds waits for async tests** (`spate-test`)
+
+`wait_until_async` and `wait_for_value_async` poll an async check or read under a bound, as `wait_until` and `wait_for_value` do for a blocking one. They sleep on tokio time between checks, and the bound also ends a check that never resolves. Under paused tokio time the sleeps move the clock. `yield_until` and `yield_for_value` yield to the runtime between checks instead, so they never move tokio time, and their bound is real time. Each panics with `hung after … waiting for:` when its bound passes, and the value forms print the last value read.

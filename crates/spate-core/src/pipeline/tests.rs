@@ -8111,6 +8111,84 @@ fn a_replica_a_round_does_not_report_is_forgotten() {
     assert_eq!(count_lines(&logs, &[REPLICA_FAILED, "replica=b-0-1"]), 2);
 }
 
+/// A round that is cut off after one that heard every replica warns, once.
+#[test]
+fn a_cut_off_after_a_full_round_warns() {
+    let health = unprobed_health();
+    let probe = probe_by_round(|n, round| async move {
+        round.covered();
+        if n > 1 {
+            std::future::pending::<()>().await;
+        }
+        Ok(())
+    });
+    let logs = LogCapture::new();
+    logs.during(tracing::Level::WARN, || {
+        paused(async {
+            let task = crate::task::spawn(
+                "sink-probe",
+                super::runtime::probe_sinks(
+                    vec![("b".into(), probe)],
+                    Vec::new(),
+                    Arc::clone(&health),
+                ),
+            );
+            // The second round starts at 30 s and is cut off at 60 s.
+            tokio::time::sleep(Duration::from_secs(61)).await;
+            assert!(health.unready().is_empty(), "{:?}", health.unready());
+            task.abort();
+        })
+    });
+    assert_eq!(count_lines(&logs, &["before every replica answered"]), 1);
+}
+
+/// A round starts undecided, so a sink that was not ready reads ready again
+/// once a later round covers.
+#[test]
+fn a_round_after_a_failed_one_starts_undecided() {
+    let health = unprobed_health();
+    let probe = probe_by_round(|n, _| async move {
+        if n == 1 {
+            Err(SinkError::retryable("down"))
+        } else {
+            Ok(())
+        }
+    });
+    paused(async {
+        let task = crate::task::spawn(
+            "sink-probe",
+            super::runtime::probe_sinks(vec![("b".into(), probe)], Vec::new(), Arc::clone(&health)),
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(health.unready(), ["awaiting sink connection"]);
+        // The second round starts 5 s after a failed one.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert!(health.unready().is_empty(), "{:?}", health.unready());
+        task.abort();
+    });
+}
+
+/// A round that lost a shard stays uncovered when it later reports covered
+/// and ends `Ok`.
+#[test]
+fn an_uncovered_round_stays_uncovered() {
+    let health = unprobed_health();
+    let probe = probe_by_round(|_, round| async move {
+        round.uncovered();
+        round.covered();
+        Ok(())
+    });
+    paused(async {
+        let task = crate::task::spawn(
+            "sink-probe",
+            super::runtime::probe_sinks(vec![("b".into(), probe)], Vec::new(), Arc::clone(&health)),
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(health.unready(), ["awaiting sink connection"]);
+        task.abort();
+    });
+}
+
 /// A probe that panics after its round covered leaves the sinks not
 /// connected, so `/readyz` does not keep the covered answer.
 #[test]

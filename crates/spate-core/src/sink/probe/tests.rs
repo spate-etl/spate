@@ -255,7 +255,10 @@ async fn a_round_asks_past_a_silent_replica_index() {
 /// replica behind more silent ones than one round reaches is asked in turn.
 #[tokio::test(start_paused = true)]
 async fn a_round_resumes_the_failed_replicas_where_the_last_stopped() {
-    const REPLICAS: usize = 101;
+    // Three batches of 32 reach replica 95 before the cut, so the 32 after
+    // it, the last of which answers, fill exactly the next round's first
+    // batch.
+    const REPLICAS: usize = 128;
     let last = REPLICAS - 1;
     let writer = ProbeScript::default().failing((0..REPLICAS).map(|replica| (0, replica)));
     let probe = Arc::new(probe_of(writer.clone(), places(1, REPLICAS)));
@@ -328,4 +331,14 @@ fn a_tally_tells_each_change_once() {
 
     assert_eq!(Tally::new::<()>(&[]).1, Change::Covered);
     assert_eq!(Tally::new::<()>(&[vec![]]).1, Change::Uncovered);
+}
+
+/// A round prints whether it reports anywhere.
+#[test]
+fn a_round_prints_where_it_reports() {
+    assert_eq!(
+        format!("{:?}", ProbeRound::unreported()),
+        "ProbeRound(unreported)"
+    );
+    assert_eq!(format!("{:?}", recorded().0), "ProbeRound(\"s\")");
 }

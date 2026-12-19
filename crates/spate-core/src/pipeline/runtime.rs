@@ -1418,11 +1418,11 @@ impl SinkProbes {
                         Ok(answer) => RoundEnd::Answered(answer),
                         Err(_) => RoundEnd::TimedOut,
                     };
-                    // A probe that never said is decided by how it ended.
+                    // A probe that never said is decided by how it ended. One
+                    // cut off undecided reads not ready when the round ends.
                     match &end {
                         RoundEnd::Answered(Ok(())) => log.decide(true),
                         RoundEnd::Answered(Err(_)) => log.decide(false),
-                        RoundEnd::TimedOut if log.decided() != Some(true) => log.decide(false),
                         RoundEnd::TimedOut => {}
                     }
                     end

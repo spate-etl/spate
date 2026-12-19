@@ -46,7 +46,8 @@ fn the_phases_run_against_a_cluster() {
         per_shard: 2,
         delay: Duration::ZERO,
     };
-    let Some(readings) = phases_against("the_phases_run_against_a_cluster", spec) else {
+    let Some(readings) = phases_against("the_phases_run_against_a_cluster", spec, &Phase::ALL)
+    else {
         return;
     };
 
@@ -142,7 +143,11 @@ fn no_phase_asks_more_than_32_replicas_at_once() {
         per_shard: 1,
         delay: Duration::from_millis(40),
     };
-    let Some(readings) = phases_against("no_phase_asks_more_than_32_replicas_at_once", spec) else {
+    let Some(readings) = phases_against(
+        "no_phase_asks_more_than_32_replicas_at_once",
+        spec,
+        &Phase::ALL,
+    ) else {
         return;
     };
     let seen: Vec<(&str, &str, usize)> = readings
@@ -180,8 +185,11 @@ fn only_replica_listings_close_their_connection() {
         per_shard: 2,
         delay: Duration::ZERO,
     };
-    let Some(readings) = phases_against("only_replica_listings_close_their_connection", spec)
-    else {
+    let Some(readings) = phases_against(
+        "only_replica_listings_close_their_connection",
+        spec,
+        &Phase::ALL,
+    ) else {
         return;
     };
     let mut closed = 0;
@@ -203,29 +211,33 @@ fn only_replica_listings_close_their_connection() {
     assert_eq!(closed, 16, "listings that asked to close");
 }
 
-/// No phase keeps a replica's listing past its request's task. Each of 200
-/// replicas lists all 200 rows, so a phase that kept them would hold 200
-/// listings where the cap has at most 32 in flight.
+/// No phase keeps a replica's listing past its request's task. Each of 600
+/// replicas lists all 600 rows, so a phase that kept them would hold 600
+/// listings where the cap has at most 32 in flight. The probe does not run:
+/// it would leave the re-read an idle connection per replica to reuse and
+/// close, which frees about as much as a kept listing holds.
 #[test]
 fn a_round_keeps_no_listing_past_its_task() {
     let _process = PROCESS.lock().unwrap_or_else(PoisonError::into_inner);
     let spec = ClusterSpec {
-        shards: 200,
+        shards: 600,
         per_shard: 1,
         delay: Duration::ZERO,
     };
-    let Some(readings) = phases_against("a_round_keeps_no_listing_past_its_task", spec) else {
+    let phases = [Phase::Connect, Phase::Reread, Phase::EndpointFailing];
+    let Some(readings) = phases_against("a_round_keeps_no_listing_past_its_task", spec, &phases)
+    else {
         return;
     };
     // Each bound sits between the heap with every listing folded in its task
-    // and the heap with every listing kept to the end: `connect` about 6.8
-    // and 9.7 MiB, where its idle insert connections take most of both, the
-    // re-read 1.1 and 3.9 MiB, the round without the endpoint 1.9 and
-    // 4.0 MiB.
+    // and the heap with one phase's listings kept to its end: `connect` about
+    // 18 and 41 MiB, where its idle insert connections take most of the
+    // first, the re-read 2.1 and 41 MiB, and the round without the endpoint
+    // 2.0 and 40 MiB.
     for (phase, bound) in [
-        ("connect", 8 * MIB),
-        ("re-read", 2 * MIB),
-        ("failing", 3 * MIB),
+        ("connect", 28 * MIB),
+        ("re-read", 8 * MIB),
+        ("failing", 8 * MIB),
     ] {
         let reading = readings
             .iter()
@@ -325,10 +337,14 @@ fn the_figures_belong_to_one_phase() {
 }
 
 /// Request counts by kind, in `Kind::ALL` order, from `(kind, count)` pairs.
-/// Every phase against a fake cluster of `spec`, gated as the bench gates
-/// it, with this binary re-run as `test` for the cluster's server. `None` in
-/// that server's process, which serves until the test is done with it.
-fn phases_against(test: &str, spec: ClusterSpec) -> Option<Vec<replicas::Reading>> {
+/// `phases` against a fake cluster of `spec`, gated as the bench gates it,
+/// with this binary re-run as `test` for the cluster's server. `None` in that
+/// server's process, which serves until the test is done with it.
+fn phases_against(
+    test: &str,
+    spec: ClusterSpec,
+    phases: &[Phase],
+) -> Option<Vec<replicas::Reading>> {
     if let Ok(spec) = std::env::var(SERVER_ENV) {
         serve_cluster(&spec);
         return None;
@@ -339,7 +355,7 @@ fn phases_against(test: &str, spec: ClusterSpec) -> Option<Vec<replicas::Reading
     server.args([test, "--exact", "--nocapture"]);
     let mut child = ClusterChild::spawn(server, spec);
     let runtime = sink_runtime();
-    let readings = run_phases(&runtime, &mut child, spec, &Phase::ALL, true);
+    let readings = run_phases(&runtime, &mut child, spec, phases, true);
     drop(runtime);
     let status = child.close();
     assert!(status.success(), "the server exits cleanly: {status}");

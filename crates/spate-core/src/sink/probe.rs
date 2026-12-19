@@ -450,7 +450,7 @@ impl AskOrder {
                 if step >= replicas {
                     continue;
                 }
-                let replica = (self.rotation % replicas + step) % replicas;
+                let replica = self.rotation.wrapping_add(step) % replicas;
                 if last[replica] == Last::Unknown {
                     asked.push(Place {
                         shard,

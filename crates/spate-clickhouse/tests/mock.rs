@@ -802,6 +802,24 @@ async fn probe_maps_select_one() {
     assert!(sink.writer.probe(&sink.endpoints[0][0]).await.is_err());
 }
 
+/// A failed probe names the replica by its URL, ahead of what failed.
+#[tokio::test]
+async fn a_failed_probe_names_its_replica() {
+    let dead = Mock::new();
+    answer_build(&dead, matching_columns());
+    let sink = sink_for(dead.url()).await;
+    dead.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
+    let err = sink.probe_fn()().await.expect_err("the replica is down");
+    assert_eq!(
+        spate_core::error::chain(&err),
+        format!(
+            "sink error (Retryable): replica {}: probing the replica: bad response: \
+             Service Unavailable",
+            dead.url()
+        )
+    );
+}
+
 // ---- property-based round-trips ----------------------------------------------
 
 /// Arbitrary rows through our serializer, decoded by the crate's

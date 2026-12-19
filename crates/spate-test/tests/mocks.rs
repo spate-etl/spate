@@ -6,11 +6,11 @@ use spate_core::deser::Deserializer;
 use spate_core::error::{DeserErrorKind, ErrorClass};
 use spate_core::framing::FramingContract;
 use spate_core::record::{Flow, PartitionId, RawPayload};
-use spate_core::sink::{ChunkEncoder, SealedBatch, ShardWriter};
+use spate_core::sink::{ChunkEncoder, SealedBatch, ShardWriter, SinkBundle};
 use spate_core::source::{LaneId, PayloadBatch, Source, SourceCtx, SourceEvent, SourceLane};
 use spate_test::{
     EmitCollector, ReplicaTag, ScriptedResult, TestDeserializer, TestEncoder, WriteOutcome,
-    ack_ref, capture_writer, decode_rows, raw_payload, record, scripted_source,
+    ack_ref, capture_sink, capture_writer, decode_rows, raw_payload, record, scripted_source,
 };
 use std::time::Duration;
 
@@ -451,6 +451,20 @@ fn enqueue_global_refuses_a_pending_outcome() {
 #[should_panic(expected = "cannot be scripted to resolve as Pending")]
 fn enqueue_for_refuses_a_pending_outcome() {
     capture_writer().1.enqueue_for(0, 0, pending_outcome());
+}
+
+/// The capture sink's probe names a failing replica by the label its metrics
+/// use.
+#[tokio::test]
+async fn probe_names_the_replica() {
+    let (sink, script) = capture_sink(2, 2);
+    script.fail_probe(0, 1, "replica down");
+    let parts = sink.into_parts();
+    assert_eq!(parts.replica_labels[0][1], "capture-0-1");
+    let err = parts.probe.expect("the bundle carries a probe")()
+        .await
+        .expect_err("replica 0-1 fails its probe");
+    assert_eq!(err.reason(), "replica capture-0-1: replica down");
 }
 
 #[tokio::test]

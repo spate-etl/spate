@@ -8,7 +8,7 @@ use spate_core::hash::FastMap;
 use spate_core::record::Record;
 use spate_core::sink::{
     ChunkEncoder, FrameCodecFactory, SealedBatch, ShardWriter, SinkBundle, SinkMetricsCtx,
-    SinkParts, SinkPoolConfig, endpoint_probe,
+    SinkParts, SinkPoolConfig, default_replica_labels, endpoint_probe,
 };
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -440,9 +440,15 @@ impl SinkBundle for CaptureSink {
         // reuses the capture writer rather than an independent client set.
         // The separate-probe-clients rule matters for real connectors with a
         // live pool, not an in-memory fake.
-        let probe = endpoint_probe(self.writer.clone(), Arc::new(endpoints.clone()));
-        let parts =
-            SinkParts::new(COMPONENT_TYPE, self.writer, endpoints, self.pool).with_probe(probe);
+        let labels = default_replica_labels(COMPONENT_TYPE, &endpoints);
+        let probe = endpoint_probe(
+            self.writer.clone(),
+            Arc::new(endpoints.clone()),
+            labels.clone(),
+        );
+        let parts = SinkParts::new(COMPONENT_TYPE, self.writer, endpoints, self.pool)
+            .with_replica_labels(labels)
+            .with_probe(probe);
         match self.codec {
             Some(codec) => parts.with_frame_codec(codec),
             None => parts,

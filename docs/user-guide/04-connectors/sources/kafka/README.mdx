@@ -114,6 +114,7 @@ Each of these fails at load, with an error that starts at the store's
 position, such as `stores.cluster.kafka`:
 
 - an empty `brokers`;
+- a `brokers` entry with userinfo, such as `user:secret@host:9092`;
 - `bootstrap.servers`, `allow.auto.create.topics` or `statistics.interval.ms`
   in `rdkafka`, under any name librdkafka reads as the same property;
 - a property in `rdkafka` that a component reading the store owns, such as
@@ -128,6 +129,10 @@ position, such as `stores.cluster.kafka`:
 - `tls.root_ca` without `security.protocol` set to `ssl` or `sasl_ssl`;
 - a request for TLS or SASL in `rdkafka`, or a `tls.root_ca`, in a build
   without the `kafka-tls` feature.
+
+librdkafka reads no login in a `brokers` entry, and the sink names each
+replica by its `brokers` value in metrics and log lines. The login goes in the
+store's `rdkafka` as `sasl.username` and `sasl.password`.
 
 A refused property names the key and the reason:
 

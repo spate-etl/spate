@@ -89,6 +89,7 @@ impl KafkaStoreConfig {
     /// [`ConfigError::Component`] naming the refused key, for:
     ///
     /// - an empty `brokers`;
+    /// - a `brokers` entry with userinfo, such as `user:secret@host:9092`;
     /// - `bootstrap.servers`, `allow.auto.create.topics` or
     ///   `statistics.interval.ms` in `rdkafka`, under any spelling;
     /// - a CA property in `rdkafka` while `tls.root_ca` is set;
@@ -102,6 +103,16 @@ impl KafkaStoreConfig {
     pub(crate) fn check(&self, at: &SectionPath) -> Result<(), ConfigError> {
         if self.brokers.trim().is_empty() {
             return Err(at.invalid("brokers", "must not be empty"));
+        }
+        // A host name holds no `@`, and librdkafka reads no userinfo, so an
+        // entry with one carries a login that would print wherever the
+        // brokers do: in each sink metric's replica label and probe error.
+        if self.brokers.contains('@') {
+            return Err(at.invalid(
+                "brokers",
+                "carries userinfo; set the login in `rdkafka` as `sasl.username` and \
+                 `sasl.password`",
+            ));
         }
         store_denied(&self.rdkafka, self.tls.root_ca.is_some())
             .map_err(|refusal| at.error(refusal.to_string()))?;
@@ -152,6 +163,24 @@ mod tests {
             refusal(KafkaStoreConfig::new("").validate()),
             "kafka.brokers: must not be empty"
         );
+    }
+
+    /// A `brokers` entry with userinfo is refused at load, in a store read
+    /// from config or built in code, and the refusal does not echo it. A
+    /// plain list still loads.
+    #[test]
+    fn a_brokers_entry_with_userinfo_is_refused() {
+        const REFUSAL: &str = "brokers: carries userinfo; set the login in `rdkafka` as \
+                               `sasl.username` and `sasl.password`";
+        let err = placed("    kafka: { brokers: \"a:9092,svc:hunter2@b:9092\" }\n")
+            .expect_err("userinfo is refused");
+        assert_eq!(err.to_string(), format!("stores.cluster.kafka.{REFUSAL}"));
+        assert!(!format!("{err:?}").contains("hunter2"), "{err:?}");
+        let err = KafkaStoreConfig::new("SASL_SSL://svc:hunter2@b:9092")
+            .validate()
+            .expect_err("userinfo is refused");
+        assert_eq!(err.to_string(), format!("kafka.{REFUSAL}"));
+        placed("    kafka: { brokers: \"a:9092,b:9092\" }\n").expect("a plain list loads");
     }
 
     /// Each property every client owns is refused in the store's map, with

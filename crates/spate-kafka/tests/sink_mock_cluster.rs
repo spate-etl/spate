@@ -438,6 +438,22 @@ async fn a_topic_with_no_partitions_yet_fails_the_probe_retryably() {
     assert!(err.reason().contains("reports no partitions yet"), "{err}");
 }
 
+/// A failed probe names the endpoint by its label, the brokers and topic.
+#[tokio::test]
+async fn a_failed_probe_names_its_endpoint() {
+    let cluster = MockKafka::new();
+    cluster.create_topic(TOPIC, 0, 1).expect("create topic");
+    let brokers = cluster.bootstrap_servers();
+    let sink = sink(&brokers, "");
+    let err = sink.probe_fn()()
+        .await
+        .expect_err("a topic with no partitions fails the probe");
+    assert_eq!(
+        err.reason(),
+        format!("replica {brokers}/{TOPIC}: topic \"{TOPIC}\" reports no partitions yet")
+    );
+}
+
 /// The readiness probe reports a missing topic as fatal and leaves it
 /// missing: its metadata read never asks the broker to create the topic.
 #[tokio::test]

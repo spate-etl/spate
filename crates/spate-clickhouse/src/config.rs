@@ -730,6 +730,7 @@ impl ClickHouseSinkBuilder {
 
         Ok(ClickHouseSink {
             writer,
+            replica_labels: replica_labels(&self.endpoints),
             endpoints: self.endpoints,
             frame_codec,
             encoding,
@@ -761,6 +762,9 @@ pub struct ClickHouseSink {
     pub writer: ClickHouseWriter,
     /// Per-shard replica endpoints, `shards[i][j]` = shard `i`, replica `j`.
     pub endpoints: Vec<Vec<ClickHouseEndpoint>>,
+    /// Each replica's redacted URL, which names it in metrics and in a failed
+    /// probe. The probe clients reach the same URLs as `endpoints`.
+    replica_labels: Vec<Vec<String>>,
     /// Codes each chunk at seal under `lz4` or `zstd`; `None` under
     /// `compression: none`.
     frame_codec: Option<FrameCodecFactory>,
@@ -836,7 +840,11 @@ impl ClickHouseSink {
     /// sink's independent probe client set (never the insert clients).
     /// This is the probe [`SinkBundle::into_parts`] attaches.
     pub fn probe_fn(&self) -> SinkProbeFn {
-        endpoint_probe(self.writer.clone(), Arc::clone(&self.probe_endpoints))
+        endpoint_probe(
+            self.writer.clone(),
+            Arc::clone(&self.probe_endpoints),
+            self.replica_labels.clone(),
+        )
     }
 
     /// A [`ClickHouseDistributedRouter`] that places each record as the
@@ -883,18 +891,13 @@ impl SinkBundle for ClickHouseSink {
 
     fn into_parts(self) -> SinkParts<ClickHouseWriter> {
         let probe = self.probe_fn();
-        let replica_labels = self
-            .endpoints
-            .iter()
-            .map(|shard| shard.iter().map(|e| e.display_url().to_string()).collect())
-            .collect();
         let parts = SinkParts::new(
             COMPONENT_TYPE,
             self.writer,
             self.endpoints,
             SinkPoolConfig::default(),
         )
-        .with_replica_labels(replica_labels)
+        .with_replica_labels(self.replica_labels)
         .with_probe(probe);
         let parts = match self.recheck {
             Some(recheck) => parts.with_check(recheck.check_fn()),
@@ -993,6 +996,14 @@ fn client_for(
     // the client's default codec follows its features, and another crate in
     // the build can turn them on.
     client.with_compression(clickhouse::Compression::None)
+}
+
+/// Each replica's redacted URL, `[shard][replica]`.
+fn replica_labels(endpoints: &[Vec<ClickHouseEndpoint>]) -> Vec<Vec<String>> {
+    endpoints
+        .iter()
+        .map(|shard| shard.iter().map(|e| e.display_url().to_string()).collect())
+        .collect()
 }
 
 /// One connected client per replica of `store`, `[shard][replica]`.
@@ -1270,6 +1281,19 @@ mod tests {
     }
 
     const MINIMAL: &str = "table: orders\n";
+
+    /// A replica's label, which names it in metrics and in a failed probe,
+    /// is its URL with userinfo and query redacted.
+    #[test]
+    fn replica_labels_are_redacted() {
+        let url = "http://svc:hunter2@h:8123/?password=hunter2";
+        let endpoint =
+            ClickHouseEndpoint::new(clickhouse::Client::default().with_url(url), url.to_owned());
+        assert_eq!(
+            replica_labels(&[vec![endpoint]]),
+            vec![vec!["http://<redacted>@h:8123/?<redacted>".to_owned()]]
+        );
+    }
 
     /// Replica and `distributed.endpoint` URLs print without userinfo
     /// or query, in `Debug` and in the scheme error.

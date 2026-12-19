@@ -197,7 +197,7 @@ sink: { capture: {} }
         .probe
         .expect("the capturing sink ships a readiness probe");
     // The probe is async because a real one talks to a server; a
-    // single-threaded runtime is enough to ask it three questions.
+    // single-threaded runtime is enough to ask it each question.
     let asker = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;

@@ -56,8 +56,9 @@ at a time, and keeps every answer. It calls `ProbeRound::covered` once every
 shard has a replica that answered, and `ProbeRound::uncovered` once a shard has
 no replica left. The round ends `Ok` when every shard is covered. Otherwise it
 ends with the error of the last replica to fail in the first shard with no
-answer, its class and source kept. A shard with no replica fails the round, so
-a topology the builder will refuse no longer panics in `into_parts`.
+answer, its class and source kept. A shard with no replica fails the round
+`Fatal`, since the builder refuses such a topology only after `into_parts` has
+built the probe.
 
 The runtime runs every sink's round at once, each under `CHECK_TIMEOUT` (30
 seconds). The sinks read connected once every sink has covered, and not
@@ -70,10 +71,11 @@ Each replica's probe ends at 10 seconds, so a silent replica holds its place for
 10 seconds at most. A round fits three of those waits in each of its 32 places,
 so one round gets past at most 96 replicas that never answer. The probe
 remembers each replica's last answer and asks first the replicas that answered,
-then those not yet asked from a replica index that moves on each round, then
-those that failed from where the last round stopped. A correlated outage of more
-than 96 replicas costs a running pod one round, and a starting pod up to as many
-rounds as a shard has replicas.
+then those not yet asked, then those that failed from where the last round
+stopped. Each shard starts at the replica that answered first for it in the last
+round, and a shard with no answer starts one replica further on. An outage of
+more than 96 replicas costs a round for each replica of a shard it takes, on a
+running pod and a starting pod alike, however many shards the store has.
 
 The runtime logs a replica at `WARN` when it starts failing and at `INFO` when
 it answers again, with the sink, the shard and the replica's label. The probe
@@ -92,8 +94,10 @@ that has moved on.
   without waiting on a silent replica.
 - Good, because a lost shard turns readiness off at once, before the round
   ends.
-- Good, because a failed replica is named once when it starts failing,
-  where `sink probe failed` named it every round.
+- Good, because a failed replica of a shard that another replica covers is
+  named once when it starts failing, where `sink probe failed` named it every
+  round. A shard with no replica that answers still fails the round, and
+  `sink probe failed` names it each round.
 - Bad, because `SinkProbeFn` takes a `ProbeRound`, which breaks every probe
   closure and every caller.
 - Bad, because the sinks' probes run at once, so a pipeline with `n` sinks
@@ -115,14 +119,22 @@ that has moved on.
 `a_lost_shard_is_told_before_the_round_ends`,
 `a_silent_replica_holds_no_readiness`,
 `a_shard_with_no_replica_fails_the_round`,
-`a_round_asks_past_a_silent_replica_index` and
-`a_round_resumes_the_failed_replicas_where_the_last_stopped`.
+`a_round_asks_past_a_silent_replica_index`,
+`a_shard_starts_at_its_first_answer`,
+`a_round_resumes_the_failed_replicas_where_the_last_stopped` and
+`a_round_that_reaches_no_failed_replica_keeps_the_resume_point`.
+`a_failing_replica_of_a_covered_shard_passes` and
+`a_silent_replica_fails_at_its_bound` replace ADR-0138's
+`a_failed_replica_is_named` and `a_silent_replica_fails_the_probe_at_its_bound`,
+and `probe_labels_of_another_shape_are_refused` moves to this file.
 `crates/spate-core/src/pipeline/tests.rs`:
 `the_sinks_are_ready_once_every_sink_is_covered`,
 `a_lost_shard_clears_readiness_at_once`,
 `a_covered_round_cut_off_at_its_bound_stays_ready`,
 `a_covered_round_that_ends_in_error_is_not_ready`,
-`a_failing_replica_logs_on_change` and
+`a_failing_replica_logs_on_change`,
+`a_replica_a_round_does_not_reach_keeps_its_state`,
+`a_zone_of_answering_replicas_going_silent_costs_one_round` and
 `a_probe_that_panics_after_covering_is_not_ready`.
 
 ## More information

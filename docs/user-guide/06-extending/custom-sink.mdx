@@ -198,7 +198,10 @@ workers, their queues and their metric labels from the topology it carries.
   it not ready at once, and `answered` and `failed` name a replica for the
   runtime's log. A probe that calls neither `covered()` nor `uncovered()`
   counts as covered when it returns `Ok`, and as uncovered when it returns
-  `Err` or has no answer within 30 seconds. A panic stops the probe, and
+  `Err` or has no answer within 30 seconds. A probe that called `covered()`
+  stays covered when it is cut off at 30 seconds, and reads uncovered when it
+  returns `Err`. Once a probe calls `uncovered()`, the round stays uncovered
+  whatever the probe does after. A panic stops the probe, and
   `/readyz` reports not ready for the rest of the run. Probes should use their
   **own** client set. Sharing the writer's connections would report the
   insert path healthy because probing keeps it warm.

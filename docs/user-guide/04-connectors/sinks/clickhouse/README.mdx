@@ -453,8 +453,10 @@ replica that answers reads ready whatever quorum its inserts ask for.
 A probe round ends 30 seconds after it starts, and the sink reads ready when
 every shard had a replica that answered by then. Each of the 32 places fits
 three 10-second waits in a round, so a round gets past at most 96 replicas that
-never answer. The next round asks first the replicas that answered, and then
-those it has not asked yet, starting from a different replica of each shard.
+never answer. Each shard is asked first at the replica that answered first for
+it in the last round. A shard with no answer in the last round starts one
+replica further on, so an outage that takes the same replica of every shard
+costs one round, however many shards the store has.
 With every replica answering, 1000 single-replica shards take 32 turns of 32
 answers, so the sink reads ready while each answer takes under about 0.94
 seconds.

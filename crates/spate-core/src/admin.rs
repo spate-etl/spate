@@ -936,9 +936,10 @@ mod tests {
             write_all(&stream, b"GET /healthz HTTP/1.1\r\nHost: admin\r\n").await;
             // Held here, by the test and by the server: a fourth holder is
             // the connection's task, once accepted.
-            while Arc::strong_count(&held) < 4 {
-                tokio::task::yield_now().await;
-            }
+            spate_test::yield_until(HANG, "the connection's task to hold the state", || {
+                Arc::strong_count(&held) >= 4
+            })
+            .await;
             drop(held);
             shutdown_tx.send(true).expect("signal shutdown");
             let _ = client_tx.send(stream);

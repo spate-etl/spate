@@ -264,9 +264,7 @@ fn controller_passes(h: &Harness) -> usize {
 /// Wait for `n` more controller passes.
 fn passes(h: &Harness, n: usize) {
     let target = controller_passes(h) + n;
-    wait_until(HANG, "controller passes", || {
-        controller_passes(h) >= target
-    });
+    wait_until(HANG, "controller passes", || controller_passes(h) >= target);
 }
 
 /// Advance `clock` by `by` and wait for the commit tick it fires: the tick's
@@ -484,11 +482,9 @@ fn revocation_flushes_parked_acks_before_committing() {
         .push_back(Script::Revoke(vec![LaneId(0)]));
     // StopLanes → flush_until resolves the parked acks; the commit that
     // follows inside `revoke_lanes` must then cover everything consumed.
-    wait_until(
-        HANG,
-        "revocation committed the drained acks",
-        || h.shared.lock().unwrap().committed.get(&PartitionId(0)) == Some(&20),
-    );
+    wait_until(HANG, "revocation committed the drained acks", || {
+        h.shared.lock().unwrap().committed.get(&PartitionId(0)) == Some(&20)
+    });
     h.shutdown.trigger();
     let report = h.join.join().unwrap().unwrap();
     assert_eq!(report.state, ExitState::Completed);
@@ -573,11 +569,9 @@ fn shutdown_during_permanently_blocked_batch_exits_promptly_and_fails_the_batch(
     );
     assign_one_lane(&h, std::slice::from_ref(&(0..10)));
     // A block pauses the lane, so the driver is inside its retry loop.
-    wait_until(
-        HANG,
-        "the blocked batch pauses the lane",
-        || !h.shared.lock().unwrap().pauses.is_empty(),
-    );
+    wait_until(HANG, "the blocked batch pauses the lane", || {
+        !h.shared.lock().unwrap().pauses.is_empty()
+    });
     h.shutdown.trigger();
     wait_until(HANG, "run to return", || h.join.is_finished());
     let report = h.join.join().unwrap().unwrap();
@@ -679,9 +673,7 @@ fn a_stall_fails_only_past_its_limit_on_the_injected_clock() {
     assert!(!h.join.is_finished(), "a stall at its limit must not fail");
 
     clock.advance(Duration::from_secs(60));
-    wait_until(HANG, "the run fails", || {
-        h.join.is_finished()
-    });
+    wait_until(HANG, "the run fails", || h.join.is_finished());
     let report = h.join.join().unwrap().unwrap();
     let ExitState::Failed(failure) = report.state else {
         panic!("a permanent stall must fail the pipeline");
@@ -917,9 +909,7 @@ fn a_short_stall_limit_fails_a_kept_stall_on_the_next_tick() {
     );
 
     clock.advance(Duration::from_secs(5));
-    wait_until(HANG, "the run fails", || {
-        h.join.is_finished()
-    });
+    wait_until(HANG, "the run fails", || h.join.is_finished());
     let report = h.join.join().unwrap().unwrap();
     let ExitState::Failed(failure) = report.state else {
         panic!("a kept stall must fail the run");
@@ -996,9 +986,7 @@ fn a_batch_with_no_payload_retires_through_the_gate() {
 fn a_batch_with_no_payload_keeps_the_next_poll_at_zero_timeout() {
     let h = start_with_config(test_config(1), ok_chain);
     assign_one_lane_scripted(&h, vec![no_payload_batch(9), no_payload_batch(19)]);
-    wait_until(HANG, "the empty poll", || {
-        polls_of(&h, 0) >= 3
-    });
+    wait_until(HANG, "the empty poll", || polls_of(&h, 0) >= 3);
     let timeouts: Vec<Duration> = h.shared.lock().unwrap().lane_polls[..3]
         .iter()
         .map(|(_, timeout)| *timeout)
@@ -1031,9 +1019,7 @@ fn no_payload_batches_stop_at_the_ceiling_behind_a_failed_head() {
     let mut scripted = vec![vec![(0, vec![0u8; 8])]];
     scripted.extend((1..=5).map(|i| no_payload_batch(i * 10 - 1)));
     assign_one_lane_scripted(&h, scripted);
-    wait_until(HANG, "the ceiling fills", || {
-        polls_of(&h, 0) >= 3
-    });
+    wait_until(HANG, "the ceiling fills", || polls_of(&h, 0) >= 3);
     for _ in 0..10 {
         tick(&h, &clock, interval);
     }
@@ -1188,11 +1174,9 @@ fn a_partition_at_the_ceiling_gates_only_its_own_lanes() {
         },
     );
     assign_one_lane(&h, &[0..10, 10..20, 20..30, 30..40, 40..50, 50..60]);
-    wait_until(
-        HANG,
-        "partition 0 reaches its ceiling",
-        || held.lock().unwrap().len() == 3,
-    );
+    wait_until(HANG, "partition 0 reaches its ceiling", || {
+        held.lock().unwrap().len() == 3
+    });
 
     // A fresh lane on a fresh partition joins while partition 0 is gated.
     // Its batch flows immediately; the newcomer's gate counts only its own
@@ -1310,9 +1294,7 @@ fn a_revoked_lane_gets_no_further_resume() {
         .lock()
         .unwrap()
         .push_back(Script::Revoke(vec![LaneId(0)]));
-    wait_until(HANG, "the revoke", || {
-        logged(&h, "revoke-delivered")
-    });
+    wait_until(HANG, "the revoke", || logged(&h, "revoke-delivered"));
     passes(&h, 3);
     let before = h.shared.lock().unwrap().resumes.len();
     assert!(before >= 2, "the fixture left a resume owed and retried");
@@ -1333,9 +1315,7 @@ fn a_retired_lane_gets_no_further_resume() {
         .lock()
         .unwrap()
         .push_back(Script::Retire(vec![LaneId(0)]));
-    wait_until(HANG, "the retirement", || {
-        logged(&h, "retire-delivered")
-    });
+    wait_until(HANG, "the retirement", || logged(&h, "retire-delivered"));
     passes(&h, 3);
     let before = h.shared.lock().unwrap().resumes.len();
     assert!(before >= 2, "the fixture left a resume owed and retried");
@@ -1354,9 +1334,7 @@ fn a_lane_is_told_when_each_batch_is_finished() {
     let h = ok_harness();
     assign_one_lane(&h, &[0..10, 10..20]);
     wait_committed(&h, 0, 20);
-    wait_until(HANG, "empty polls follow", || {
-        polls_of(&h, 0) >= 5
-    });
+    wait_until(HANG, "empty polls follow", || polls_of(&h, 0) >= 5);
     assert_eq!(h.shared.lock().unwrap().releases, [LaneId(0), LaneId(0)]);
     h.shutdown.trigger();
     let _ = h.join.join().unwrap();
@@ -1537,29 +1515,21 @@ fn a_commit_retried_after_revocation_is_not_listed() {
         .lock()
         .unwrap()
         .push_back(Script::Revoke(vec![LaneId(1)]));
-    wait_until(
-        HANG,
-        "the revocation's commit fails",
-        || {
-            let log = h.shared.lock().unwrap();
-            log.log
-                .iter()
-                .position(|e| e == "revoke-delivered")
-                .is_some_and(|at| log.log[at..].iter().any(|e| e == "commit-failed"))
-        },
-    );
+    wait_until(HANG, "the revocation's commit fails", || {
+        let log = h.shared.lock().unwrap();
+        log.log
+            .iter()
+            .position(|e| e == "revoke-delivered")
+            .is_some_and(|at| log.log[at..].iter().any(|e| e == "commit-failed"))
+    });
     h.shared.lock().unwrap().fail_commits = false;
-    wait_until(
-        HANG,
-        "the retry commits partition 1",
-        || {
-            h.shared
-                .lock()
-                .unwrap()
-                .committed
-                .contains_key(&PartitionId(1))
-        },
-    );
+    wait_until(HANG, "the retry commits partition 1", || {
+        h.shared
+            .lock()
+            .unwrap()
+            .committed
+            .contains_key(&PartitionId(1))
+    });
     h.shutdown.trigger();
     let report = h.join.join().unwrap().unwrap();
     assert_eq!(report.state, ExitState::Completed);
@@ -1666,17 +1636,13 @@ fn a_commit_retried_after_revocation_is_listed_once_assigned_back() {
         .lock()
         .unwrap()
         .push_back(Script::Revoke(vec![LaneId(1)]));
-    wait_until(
-        HANG,
-        "the revocation's commit fails",
-        || {
-            let log = h.shared.lock().unwrap();
-            log.log
-                .iter()
-                .position(|e| e == "revoke-delivered")
-                .is_some_and(|at| log.log[at..].iter().any(|e| e == "commit-failed"))
-        },
-    );
+    wait_until(HANG, "the revocation's commit fails", || {
+        let log = h.shared.lock().unwrap();
+        log.log
+            .iter()
+            .position(|e| e == "revoke-delivered")
+            .is_some_and(|at| log.log[at..].iter().any(|e| e == "commit-failed"))
+    });
     h.shared.lock().unwrap().fail_commits = false;
     wait_committed(&h, 1, 5);
     h.script.lock().unwrap().push_back(Script::Assign(vec![
@@ -2007,11 +1973,9 @@ fn a_stored_commit_counts_an_ok_outcome() {
     wait_until(HANG, "all payloads consumed", || {
         h.chain.consumed.load(Ordering::Relaxed) == 10
     });
-    wait_until(
-        HANG,
-        "all ten positions committed",
-        || h.shared.lock().unwrap().committed.get(&PartitionId(0)) == Some(&10),
-    );
+    wait_until(HANG, "all ten positions committed", || {
+        h.shared.lock().unwrap().committed.get(&PartitionId(0)) == Some(&10)
+    });
     h.shutdown.trigger();
     h.join.join().unwrap().unwrap();
 
@@ -2167,17 +2131,13 @@ fn a_commit_ready_hint_commits_only_the_chased_partitions() {
         script.push_back(Script::CommitReady(vec![PartitionId(9)]));
         script.push_back(Script::CommitReady(vec![PartitionId(0)]));
     }
-    wait_until(
-        HANG,
-        "the chased partition committed",
-        || {
-            h.shared
-                .lock()
-                .unwrap()
-                .committed
-                .contains_key(&PartitionId(0))
-        },
-    );
+    wait_until(HANG, "the chased partition committed", || {
+        h.shared
+            .lock()
+            .unwrap()
+            .committed
+            .contains_key(&PartitionId(0))
+    });
     {
         let log = h.shared.lock().unwrap();
         assert!(
@@ -2245,11 +2205,9 @@ fn a_hinted_partition_acked_after_its_window_commits_before_the_tick() {
     });
     release.store(true, Ordering::Relaxed);
     held.lock().unwrap().clear();
-    wait_until(
-        HANG,
-        "the hinted partition committed",
-        || h.shared.lock().unwrap().committed.get(&PartitionId(0)) == Some(&10),
-    );
+    wait_until(HANG, "the hinted partition committed", || {
+        h.shared.lock().unwrap().committed.get(&PartitionId(0)) == Some(&10)
+    });
     {
         let log = h.shared.lock().unwrap();
         assert!(
@@ -2306,11 +2264,9 @@ fn a_hinted_partition_in_its_window_is_polled_at_the_tightened_cadence() {
     }
     release.store(true, Ordering::Relaxed);
     held.lock().unwrap().clear();
-    wait_until(
-        HANG,
-        "the hinted partition committed",
-        || h.shared.lock().unwrap().committed.get(&PartitionId(0)) == Some(&10),
-    );
+    wait_until(HANG, "the hinted partition committed", || {
+        h.shared.lock().unwrap().committed.get(&PartitionId(0)) == Some(&10)
+    });
     h.shutdown.trigger();
     h.join.join().unwrap().unwrap();
 }
@@ -2362,9 +2318,7 @@ fn a_failed_post_window_commit_is_not_retried_every_pass() {
             .filter(|e| *e == "commit-failed")
             .count()
     };
-    wait_until(HANG, "the first commit attempt", || {
-        failed(&h) >= 1
-    });
+    wait_until(HANG, "the first commit attempt", || failed(&h) >= 1);
     let polls = h.shared.lock().unwrap().poll_timeouts.len();
     wait_until(HANG, "forty more passes", || {
         h.shared.lock().unwrap().poll_timeouts.len() >= polls + 40
@@ -2409,11 +2363,9 @@ fn a_post_window_ack_resolved_during_the_poll_commits_on_that_pass() {
         script.push_back(Script::CommitReady(vec![PartitionId(0)]));
         script.push_back(Script::ReleaseHeld(Arc::clone(&held)));
     }
-    wait_until(
-        HANG,
-        "the hinted partition committed",
-        || h.shared.lock().unwrap().committed.get(&PartitionId(0)) == Some(&10),
-    );
+    wait_until(HANG, "the hinted partition committed", || {
+        h.shared.lock().unwrap().committed.get(&PartitionId(0)) == Some(&10)
+    });
     {
         let log = h.shared.lock().unwrap();
         let released_at = log.released_at.unwrap();
@@ -2459,11 +2411,9 @@ fn a_retired_hinted_partition_leaves_the_tightened_cadence() {
         logged(&h, "retire-delivered")
     });
     let after = h.shared.lock().unwrap().poll_timeouts.len();
-    wait_until(
-        HANG,
-        "two polls after the retirement",
-        || h.shared.lock().unwrap().poll_timeouts.len() > after + 2,
-    );
+    wait_until(HANG, "two polls after the retirement", || {
+        h.shared.lock().unwrap().poll_timeouts.len() > after + 2
+    });
     {
         let log = h.shared.lock().unwrap();
         assert!(
@@ -2582,11 +2532,9 @@ fn a_chase_past_its_window_returns_to_the_event_poll_timeout() {
     }
     release.store(true, Ordering::Relaxed);
     held.lock().unwrap().clear();
-    wait_until(
-        HANG,
-        "the hinted partition committed",
-        || h.shared.lock().unwrap().committed.get(&PartitionId(0)) == Some(&10),
-    );
+    wait_until(HANG, "the hinted partition committed", || {
+        h.shared.lock().unwrap().committed.get(&PartitionId(0)) == Some(&10)
+    });
     h.shutdown.trigger();
     h.join.join().unwrap().unwrap();
 }
@@ -2761,9 +2709,7 @@ fn a_retryable_lane_poll_warning_carries_the_source() {
         .lane_poll_errors
         .push_back(SourceError::retryable("scripted poll failure").with_source(ScriptedCause));
     assign_one_lane(&h, std::slice::from_ref(&(0..5)));
-    let line = h
-        .logs
-        .wait_for_line(HANG, "retryable source poll error");
+    let line = h.logs.wait_for_line(HANG, "retryable source poll error");
     assert!(
         line.contains("source error (Retryable): scripted poll failure: scripted cause"),
         "{line}"
@@ -3099,9 +3045,7 @@ fn startup_error_after_driver_spawn_stops_drivers_and_returns_err() {
 /// opens. Waits for the run under a deadline, so a run that opens the source
 /// and keeps going fails the test there.
 fn config_error_before_open(h: Harness) -> String {
-    wait_until(HANG, "run() to return", || {
-        h.join.is_finished()
-    });
+    wait_until(HANG, "run() to return", || h.join.is_finished());
     let result = h.join.join().unwrap();
     let Err(err @ StartError::Config(_)) = result else {
         panic!("expected StartError::Config, got {result:?}");
@@ -4300,11 +4244,9 @@ fn the_inflight_budget_reaches_the_exposition_as_one_series() {
     #[expect(clippy::cast_precision_loss, reason = "7 MiB is exact in an f64")]
     let charged = CHARGED as f64;
 
-    wait_until(
-        HANG,
-        "the budget gauge is published",
-        || series(&handle.render()).iter().any(|s| s.value == charged),
-    );
+    wait_until(HANG, "the budget gauge is published", || {
+        series(&handle.render()).iter().any(|s| s.value == charged)
+    });
 
     let rendered = handle.render();
     let published = series(&rendered);
@@ -4380,11 +4322,9 @@ fn the_io_busy_ratio_is_published_from_start() {
             batches_seen: 0,
         },
     );
-    wait_until(
-        HANG,
-        "the busy gauge is published",
-        || io_busy_ratio(&handle.render(), &pipeline_name) == Some(0.0),
-    );
+    wait_until(HANG, "the busy gauge is published", || {
+        io_busy_ratio(&handle.render(), &pipeline_name) == Some(0.0)
+    });
 
     h.script.lock().unwrap().push_back(Script::Drained);
     let report = h.join.join().unwrap().unwrap();
@@ -4429,11 +4369,9 @@ fn a_busy_io_runtime_reaches_the_exposition() {
             batches_seen: 0,
         },
     );
-    wait_until(
-        HANG,
-        "a busy sample is published",
-        || io_busy_ratio(&handle.render(), &pipeline_name).is_some_and(|r| r > 0.5),
-    );
+    wait_until(HANG, "a busy sample is published", || {
+        io_busy_ratio(&handle.render(), &pipeline_name).is_some_and(|r| r > 0.5)
+    });
 
     stop.store(true, Ordering::Relaxed);
     h.script.lock().unwrap().push_back(Script::Drained);
@@ -4627,15 +4565,11 @@ fn per_partition_pending_reaches_the_exposition_when_detail_is_on() {
 
     // Published on the commit tick, so it is there while the run is live and
     // not only on the final commit at shutdown.
-    wait_until(
-        HANG,
-        "the per-partition series is published",
-        || {
-            pending_series(&handle.render(), &pipeline_name)
-                .iter()
-                .any(|s| s.labels.iter().any(|(k, v)| k == "partition" && v == "0"))
-        },
-    );
+    wait_until(HANG, "the per-partition series is published", || {
+        pending_series(&handle.render(), &pipeline_name)
+            .iter()
+            .any(|s| s.labels.iter().any(|(k, v)| k == "partition" && v == "0"))
+    });
 
     h.script.lock().unwrap().push_back(Script::Drained);
     let report = h.join.join().unwrap().unwrap();
@@ -4709,14 +4643,10 @@ fn per_partition_pending_counts_each_partition_and_zeroes_a_revoked_one() {
     let p0 = format!(r#"{name}{{{labels},partition="0"}} 3"#);
     let p1 = format!(r#"{name}{{{labels},partition="1"}} 1"#);
     let aggregate = format!("{name}{{{labels}}} 3");
-    wait_until(
-        HANG,
-        "each partition publishes its own count",
-        || {
-            let rendered = handle.render();
-            rendered.contains(&p0) && rendered.contains(&p1) && rendered.contains(&aggregate)
-        },
-    );
+    wait_until(HANG, "each partition publishes its own count", || {
+        let rendered = handle.render();
+        rendered.contains(&p0) && rendered.contains(&p1) && rendered.contains(&aggregate)
+    });
 
     // Partition 1 leaves with its batch still held, so the checkpointer drops
     // a tracker whose count is non-zero.
@@ -4915,9 +4845,7 @@ fn start_stopping(
 }
 
 fn joined(h: &Harness) {
-    wait_until(HANG, "run() to return", || {
-        h.join.is_finished()
-    });
+    wait_until(HANG, "run() to return", || h.join.is_finished());
 }
 
 /// A run that holds pipeline threads past their deadline.
@@ -5018,14 +4946,10 @@ impl StuckRun {
     fn release_polls_and_join(self) -> Result<ExitReport, super::runtime::StartError> {
         let held = self.release.len();
         drop(self.release);
-        wait_until(
-            HANG,
-            "each held thread to drop its lane",
-            || {
-                let log = self.h.shared.lock().unwrap();
-                log.log.iter().filter(|e| *e == "lane-dropped").count() == held
-            },
-        );
+        wait_until(HANG, "each held thread to drop its lane", || {
+            let log = self.h.shared.lock().unwrap();
+            log.log.iter().filter(|e| *e == "lane-dropped").count() == held
+        });
         self.h.join.join().unwrap()
     }
 
@@ -5050,9 +4974,7 @@ fn a_thread_that_never_stops_does_not_hold_run() {
     run.h.shutdown.trigger();
     run.wait_for_shutdown();
     run.clock.advance(Duration::from_millis(600));
-    wait_until(HANG, "run to return", || {
-        run.h.join.is_finished()
-    });
+    wait_until(HANG, "run to return", || run.h.join.is_finished());
     let abandoned = run.abandon_lines();
     let budgets = run.h.sink_budgets.lock().unwrap().clone();
     let report = run.release_polls_and_join().expect("the run starts");
@@ -5111,9 +5033,7 @@ fn a_controller_panic_does_not_wait_on_a_thread_that_never_stops() {
     run.h.script.lock().unwrap().push_back(Script::PanicPoll);
     run.wait_for_shutdown();
     run.clock.advance(Duration::from_millis(600));
-    wait_until(HANG, "run to return", || {
-        run.h.join.is_finished()
-    });
+    wait_until(HANG, "run to return", || run.h.join.is_finished());
     let abandoned = run.abandon_lines();
     let report = run.release_polls_and_join().expect("the run starts");
     let ExitState::Failed(failure) = report.state else {
@@ -5168,10 +5088,9 @@ fn a_pipeline_thread_logs_to_the_subscriber_run_was_called_under() {
         flush_calls(&h) > flushed
     });
     clock.advance(Duration::from_millis(100));
-    let line = h.logs.wait_for_line(
-        HANG,
-        "drain deadline exceeded with the chain still blocked",
-    );
+    let line = h
+        .logs
+        .wait_for_line(HANG, "drain deadline exceeded with the chain still blocked");
     assert!(line.trim_start().starts_with("ERROR"), "{line}");
     wait_until(HANG, "run to return", || h.join.is_finished());
 }
@@ -5193,9 +5112,7 @@ fn a_driver_panic_outside_the_batch_guard_fails_the_run() {
         },
     );
     h.shutdown.trigger();
-    wait_until(HANG, "the Shutdown flush", || {
-        logged(&h, "flush")
-    });
+    wait_until(HANG, "the Shutdown flush", || logged(&h, "flush"));
     // Past the deadline, so the drain barrier the thread never reaches ends.
     clock.advance(Duration::from_millis(100));
     wait_until(HANG, "run to return", || h.join.is_finished());
@@ -5355,11 +5272,9 @@ fn a_batch_blocked_during_the_read_phase_is_not_abandoned() {
         },
     );
     assign_one_lane(&h, std::slice::from_ref(&(0..10)));
-    wait_until(
-        HANG,
-        "the blocked batch pauses the lane",
-        || !h.shared.lock().unwrap().pauses.is_empty(),
-    );
+    wait_until(HANG, "the blocked batch pauses the lane", || {
+        !h.shared.lock().unwrap().pauses.is_empty()
+    });
     h.shutdown.trigger();
     let asked = h.shared.lock().unwrap().reading_on_stop_calls;
     wait_until(HANG, "the read phase", || {
@@ -5586,9 +5501,7 @@ fn a_source_that_does_not_read_on_drains_at_once() {
     .with_stop_clock(crate::clock::TestClock::frozen());
     runtime.shutdown_handle().trigger();
     let join = std::thread::spawn(move || runtime.run());
-    wait_until(HANG, "run() to return", || {
-        join.is_finished()
-    });
+    wait_until(HANG, "run() to return", || join.is_finished());
     assert_eq!(join.join().unwrap().unwrap().state, ExitState::Completed);
 }
 
@@ -5621,27 +5534,21 @@ fn a_source_that_failed_to_open_is_not_asked_to_stop_reading() {
 /// waiting on the blocked driver when this returns.
 fn revoke_a_blocked_lane(h: &Harness) {
     assign_one_lane(h, std::slice::from_ref(&(0..10)));
-    wait_until(
-        HANG,
-        "the blocked batch pauses the lane",
-        || !h.shared.lock().unwrap().pauses.is_empty(),
-    );
+    wait_until(HANG, "the blocked batch pauses the lane", || {
+        !h.shared.lock().unwrap().pauses.is_empty()
+    });
     h.script
         .lock()
         .unwrap()
         .push_back(Script::Revoke(vec![LaneId(0)]));
-    wait_until(
-        HANG,
-        "the revocation is delivered",
-        || {
-            h.shared
-                .lock()
-                .unwrap()
-                .log
-                .iter()
-                .any(|e| e == "revoke-delivered")
-        },
-    );
+    wait_until(HANG, "the revocation is delivered", || {
+        h.shared
+            .lock()
+            .unwrap()
+            .log
+            .iter()
+            .any(|e| e == "revoke-delivered")
+    });
 }
 
 fn blocked_chain(shared: Arc<ChainShared>, log: Arc<Mutex<SourceLog>>) -> FakeChain {
@@ -5688,11 +5595,9 @@ fn a_revocation_waiting_on_its_drain_lets_the_source_renew() {
         blocked_chain,
     );
     revoke_a_blocked_lane(&h);
-    wait_until(
-        HANG,
-        "the source renews during the wait",
-        || h.shared.lock().unwrap().renew_held_calls >= 2,
-    );
+    wait_until(HANG, "the source renews during the wait", || {
+        h.shared.lock().unwrap().renew_held_calls >= 2
+    });
     h.shutdown.trigger();
     joined(&h);
     assert_eq!(h.join.join().unwrap().unwrap().state, ExitState::Completed);
@@ -6083,9 +5988,7 @@ fn polls_of(h: &Harness, id: u32) -> usize {
 /// Wait for the poll after `lane`'s one batch, which the driver makes only
 /// once it has read the clock for that batch's lull.
 fn through_batch(h: &Harness, lane: u32) {
-    wait_until(HANG, "the poll after the batch", || {
-        polls_of(h, lane) >= 2
-    });
+    wait_until(HANG, "the poll after the batch", || polls_of(h, lane) >= 2);
 }
 
 fn finished_calls(h: &Harness) -> usize {
@@ -6210,11 +6113,9 @@ fn a_finished_lane_beside_a_gated_one_parks() {
         }
     });
     assign(&h, &[(0, 6), (1, 0)]);
-    wait_until(
-        HANG,
-        "the gate closes and the empty lane finishes",
-        || held.lock().unwrap().len() == 3 && polls_of(&h, 1) == 1,
-    );
+    wait_until(HANG, "the gate closes and the empty lane finishes", || {
+        held.lock().unwrap().len() == 3 && polls_of(&h, 1) == 1
+    });
     let calls = finished_calls(&h);
     let wakes = wake(&h, 5);
     let asked = finished_calls(&h) - calls;
@@ -6259,9 +6160,7 @@ fn a_finished_thread_still_flushes_its_tail_when_idle() {
 fn a_finished_thread_takes_a_new_lane() {
     let h = start_finishing(parked_options(), None, &[0], || ChainMode::Ok);
     assign(&h, &[(0, 1)]);
-    wait_until(HANG, "the lane finishes", || {
-        polls_of(&h, 0) >= 2
-    });
+    wait_until(HANG, "the lane finishes", || polls_of(&h, 0) >= 2);
     h.script
         .lock()
         .unwrap()
@@ -6282,9 +6181,7 @@ fn a_finished_thread_takes_a_new_lane() {
 fn a_finished_thread_stops_a_revoked_lane() {
     let h = start_finishing(parked_options(), None, &[0], || ChainMode::Ok);
     assign(&h, &[(0, 1)]);
-    wait_until(HANG, "the lane finishes", || {
-        polls_of(&h, 0) >= 2
-    });
+    wait_until(HANG, "the lane finishes", || polls_of(&h, 0) >= 2);
     h.script
         .lock()
         .unwrap()
@@ -6302,9 +6199,7 @@ fn a_finished_thread_drops_a_retired_lane() {
     let h = start_finishing(parked_options(), None, &[0], || ChainMode::Ok);
     h.shared.lock().unwrap().log_lane_drops = true;
     assign(&h, &[(0, 1)]);
-    wait_until(HANG, "the lane finishes", || {
-        polls_of(&h, 0) >= 2
-    });
+    wait_until(HANG, "the lane finishes", || polls_of(&h, 0) >= 2);
     wake(&h, 1);
     wait_until(HANG, "partition 0 commits", || {
         h.shared.lock().unwrap().committed.get(&PartitionId(0)) == Some(&10)
@@ -6313,9 +6208,7 @@ fn a_finished_thread_drops_a_retired_lane() {
         .lock()
         .unwrap()
         .push_back(Script::Retire(vec![LaneId(0)]));
-    wait_until(HANG, "the lane is dropped", || {
-        logged(&h, "lane-dropped")
-    });
+    wait_until(HANG, "the lane is dropped", || logged(&h, "lane-dropped"));
     shut_down(h);
 }
 
@@ -6449,9 +6342,7 @@ fn the_commit_tick_fires_at_the_interval_on_the_injected_clock() {
     wait_until(HANG, "the tick commits", || {
         h.shared.lock().unwrap().committed.get(&PartitionId(0)) == Some(&10)
     });
-    wait_until(HANG, "the tick's FlushNow", || {
-        flush_calls(&h) > flushed
-    });
+    wait_until(HANG, "the tick's FlushNow", || flush_calls(&h) > flushed);
     h.shutdown.trigger();
     h.join.join().unwrap().unwrap();
 }
@@ -6644,9 +6535,7 @@ fn a_failed_post_window_commit_is_retried_on_the_tick() {
         h.chain.consumed.load(Ordering::Relaxed) == 10
     });
     hint(&h, PartitionId(0));
-    wait_until(HANG, "a failed commit", || {
-        logged(&h, "commit-failed")
-    });
+    wait_until(HANG, "a failed commit", || logged(&h, "commit-failed"));
 
     h.shared.lock().unwrap().fail_commits = false;
     passes(&h, 3);
@@ -6696,9 +6585,7 @@ fn a_failed_post_window_commit_waits_while_another_partition_is_chased() {
     });
     hint(&h, PartitionId(0));
     clock.advance(window);
-    wait_until(HANG, "a failed commit", || {
-        logged(&h, "commit-failed")
-    });
+    wait_until(HANG, "a failed commit", || logged(&h, "commit-failed"));
     passes(&h, 3);
     let failed = |h: &Harness| {
         h.shared
@@ -6769,18 +6656,14 @@ fn a_post_window_advance_commits_while_another_partition_is_chased() {
             batches: batches(&[]),
         },
     ]));
-    wait_until(HANG, "the batches held", || {
-        held.lock().unwrap().len() == 2
-    });
+    wait_until(HANG, "the batches held", || held.lock().unwrap().len() == 2);
     hint(&h, PartitionId(0));
     clock.advance(window);
     passes(&h, 3);
     hint(&h, PartitionId(1));
 
     held.lock().unwrap().remove(0);
-    wait_until(HANG, "a failed commit", || {
-        logged(&h, "commit-failed")
-    });
+    wait_until(HANG, "a failed commit", || logged(&h, "commit-failed"));
 
     h.shared.lock().unwrap().fail_commits = false;
     held.lock().unwrap().clear();
@@ -6827,9 +6710,7 @@ fn a_revoked_partitions_failed_commit_waits_while_another_is_chased() {
     clock.advance(window);
     passes(&h, 3);
     hint(&h, PartitionId(1));
-    wait_until(HANG, "a failed commit", || {
-        logged(&h, "commit-failed")
-    });
+    wait_until(HANG, "a failed commit", || logged(&h, "commit-failed"));
 
     let flushed = h.shared.lock().unwrap().flush_commits_calls;
     h.script
@@ -7040,9 +6921,7 @@ fn a_pending_head_neither_turns_liveness_nor_counts_as_a_stall() {
     // A lane poll after the advance beats the driver's heart on the moved
     // clock, so only the watermark decides the answer.
     let polled = polls_of(&h, 0);
-    wait_until(HANG, "a lane poll", || {
-        polls_of(&h, 0) > polled
-    });
+    wait_until(HANG, "a lane poll", || polls_of(&h, 0) > polled);
     let status = http_status(addr, "/healthz");
     let finished = h.join.is_finished();
     let stalled = h.shared.lock().unwrap().stalled.clone();
@@ -7091,9 +6970,7 @@ fn a_stuck_watermark_turns_liveness_on_the_injected_clock() {
         // A lane poll after the advance beats the driver's heart on the
         // moved clock, so only the watermark decides the answer.
         let polled = polls_of(&h, 0);
-        wait_until(HANG, "a lane poll", || {
-            polls_of(&h, 0) > polled
-        });
+        wait_until(HANG, "a lane poll", || polls_of(&h, 0) > polled);
         http_status(addr, "/healthz")
     };
 
@@ -7151,19 +7028,15 @@ fn a_blocked_revocation_flush_ends_at_its_deadline_on_the_stop_clock() {
         .lock()
         .unwrap()
         .push_back(Script::Revoke(vec![LaneId(0)]));
-    wait_until(
-        HANG,
-        "the revocation flush running",
-        || {
-            h.shared
-                .lock()
-                .unwrap()
-                .log
-                .iter()
-                .any(|e| e == "revoke-delivered")
-                && flush_calls(&h) >= 3
-        },
-    );
+    wait_until(HANG, "the revocation flush running", || {
+        h.shared
+            .lock()
+            .unwrap()
+            .log
+            .iter()
+            .any(|e| e == "revoke-delivered")
+            && flush_calls(&h) >= 3
+    });
 
     clock.advance(drain - Duration::from_millis(1));
     let flushed = flush_calls(&h);
@@ -7234,9 +7107,7 @@ fn idle_flush_fires_once_at_its_lull_on_the_injected_clock() {
     through_batch(&h, 0);
     let lane_polls = |n: usize| {
         let target = polls_of(&h, 0) + n;
-        wait_until(HANG, "lane polls", || {
-            polls_of(&h, 0) >= target
-        });
+        wait_until(HANG, "lane polls", || polls_of(&h, 0) >= target);
     };
 
     clock.advance(lull - Duration::from_millis(1));
@@ -7244,9 +7115,7 @@ fn idle_flush_fires_once_at_its_lull_on_the_injected_clock() {
     assert_eq!(flush_calls(&h), 0, "the idle flush fired early");
 
     clock.advance(Duration::from_millis(1));
-    wait_until(HANG, "the idle flush", || {
-        flush_calls(&h) == 1
-    });
+    wait_until(HANG, "the idle flush", || flush_calls(&h) == 1);
 
     clock.advance(lull);
     lane_polls(3);
@@ -7274,9 +7143,7 @@ fn a_startup_error_ends_a_blocked_flush_at_the_grace_on_the_stop_clock() {
         },
         blocked_flush_chain,
     );
-    wait_until(HANG, "the stop's flush retrying", || {
-        flush_calls(&h) >= 3
-    });
+    wait_until(HANG, "the stop's flush retrying", || flush_calls(&h) >= 3);
     assert!(!h.join.is_finished(), "the flush ended before the grace");
     clock.advance(drain);
     joined(&h);
@@ -7334,9 +7201,7 @@ fn the_lull_ends_on_time_beside(sibling: Vec<(i64, Vec<u8>)>) -> bool {
     through_batch(&h, 1);
     clock.advance(Duration::from_millis(1));
     let seen = polls_of(&h, 1);
-    wait_until(HANG, "the next pass", || {
-        polls_of(&h, 1) >= seen + 2
-    });
+    wait_until(HANG, "the next pass", || polls_of(&h, 1) >= seen + 2);
     let flushed = flush_calls(&h) > before;
     h.shutdown.trigger();
     h.join.join().unwrap().unwrap();
@@ -7364,14 +7229,10 @@ fn a_finished_thread_flushes_at_its_lull_on_the_injected_clock() {
     let lull = Duration::from_secs(600);
     let h = start_idle_on_clock(&clock, lull, &[0]);
     assign(&h, &[(0, 1)]);
-    wait_until(HANG, "the lane finishes", || {
-        polls_of(&h, 0) == 2
-    });
+    wait_until(HANG, "the lane finishes", || polls_of(&h, 0) == 2);
     let flushed = flush_calls(&h);
     clock.advance(lull);
-    wait_until(HANG, "the idle flush", || {
-        flush_calls(&h) > flushed
-    });
+    wait_until(HANG, "the idle flush", || flush_calls(&h) > flushed);
     h.shutdown.trigger();
     h.join.join().unwrap().unwrap();
 }
@@ -7397,9 +7258,7 @@ fn a_thread_with_no_lanes_flushes_at_its_lull_on_the_injected_clock() {
     });
     let flushed = flush_calls(&h);
     clock.advance(lull);
-    wait_until(HANG, "the idle flush", || {
-        flush_calls(&h) > flushed
-    });
+    wait_until(HANG, "the idle flush", || flush_calls(&h) > flushed);
     h.shutdown.trigger();
     h.join.join().unwrap().unwrap();
 }
@@ -7503,9 +7362,7 @@ fn a_check_without_a_probe_runs_and_fails_the_run() {
     )
     .with_options(test_options());
     let join = std::thread::spawn(move || runtime.run());
-    wait_until(HANG, "the check fails the run", || {
-        join.is_finished()
-    });
+    wait_until(HANG, "the check fails the run", || join.is_finished());
     let report = join.join().unwrap().unwrap();
     let ExitState::Failed(failure) = report.state else {
         panic!("the check must fail the run: {:?}", report.state);
@@ -8191,9 +8048,7 @@ impl HeldRun {
     }
 
     fn report(self) -> ExitReport {
-        wait_until(HANG, "run to return", || {
-            self.join.is_finished()
-        });
+        wait_until(HANG, "run to return", || self.join.is_finished());
         self.join.join().unwrap().unwrap()
     }
 
@@ -8328,9 +8183,7 @@ fn run_gives_up_on_a_source_drop_at_the_drain_deadline_and_its_grace() {
     assert_eq!(cfg.checkpoint.drain_timeout, TEST_DRAIN);
     let run = run_held(cfg, source, None);
     run.shutdown.trigger();
-    entered
-        .recv_timeout(HANG)
-        .expect("the source drops");
+    entered.recv_timeout(HANG).expect("the source drops");
     run.wait_for_the_teardown_start();
     run.clock
         .advance(TEST_DRAIN + Duration::from_secs(3) - Duration::from_millis(1));
@@ -8360,15 +8213,11 @@ fn the_grace_counts_from_a_final_commit_that_ends_after_the_drain_deadline() {
     source.on_flush = Some(flush_hook);
     let run = run_held(test_config(1), source, None);
     run.shutdown.trigger();
-    flushing
-        .recv_timeout(HANG)
-        .expect("the final flush runs");
+    flushing.recv_timeout(HANG).expect("the final flush runs");
     let late = Duration::from_secs(10);
     run.clock.advance(late);
     drop(release_flush);
-    entered
-        .recv_timeout(HANG)
-        .expect("the source drops");
+    entered.recv_timeout(HANG).expect("the source drops");
     run.wait_for_the_teardown_start();
     run.clock
         .advance(Duration::from_secs(3) - Duration::from_millis(1));
@@ -8395,9 +8244,7 @@ fn run_gives_up_on_a_feed_drop_at_the_same_bound() {
     cfg.feed = feed_section("memory: {}");
     let run = run_held(cfg, source, Some(HookedFeed::shared(hook)));
     run.shutdown.trigger();
-    entered
-        .recv_timeout(HANG)
-        .expect("the feed drops");
+    entered.recv_timeout(HANG).expect("the feed drops");
     run.wait_for_the_teardown_start();
     run.clock.advance(TEST_DRAIN + Duration::from_secs(3));
     wait_until(HANG, "run to return", || run.join.is_finished());
@@ -8427,9 +8274,7 @@ fn an_abandoned_feed_drop_keeps_its_series_claimed() {
         Some(HookedFeed::shared(hook)),
     );
     run.shutdown.trigger();
-    entered
-        .recv_timeout(HANG)
-        .expect("the feed drops");
+    entered.recv_timeout(HANG).expect("the feed drops");
     run.wait_for_the_teardown_start();
     run.clock.advance(TEST_DRAIN + Duration::from_secs(3));
     wait_until(HANG, "run to return", || run.join.is_finished());
@@ -8482,16 +8327,13 @@ fn an_abandoned_source_drop_keeps_the_io_runtime() {
     let run = run_held(test_config(1), source, None);
     *io_slot.lock().unwrap() = Some(run.io.clone());
     run.shutdown.trigger();
-    entered
-        .recv_timeout(HANG)
-        .expect("the source drops");
+    entered.recv_timeout(HANG).expect("the source drops");
     run.wait_for_the_teardown_start();
     run.clock.advance(TEST_DRAIN + Duration::from_secs(3));
     wait_until(HANG, "run to return", || run.join.is_finished());
     drop(release);
     assert!(
-        ran.recv_timeout(HANG)
-            .expect("the drop finishes"),
+        ran.recv_timeout(HANG).expect("the drop finishes"),
         "work the abandoned source's Drop spawned did not run"
     );
     run.wait_for_the_teardown();
@@ -8507,9 +8349,7 @@ fn a_controller_panic_gives_a_blocked_source_drop_the_grace() {
     source.on_drop = Some(hook);
     script.lock().unwrap().push_back(Script::PanicPoll);
     let run = run_held(test_config(1), source, None);
-    entered
-        .recv_timeout(HANG)
-        .expect("the source drops");
+    entered.recv_timeout(HANG).expect("the source drops");
     run.wait_for_the_teardown_start();
     run.clock
         .advance(Duration::from_secs(3) - Duration::from_millis(1));
@@ -8568,9 +8408,7 @@ fn the_io_tasks_stop_before_a_teardown_that_outlasts_run() {
     source.on_drop = Some(hook);
     let run = run_held(test_config(1), source, None);
     run.shutdown.trigger();
-    entered
-        .recv_timeout(HANG)
-        .expect("the source drops");
+    entered.recv_timeout(HANG).expect("the source drops");
     run.wait_for_the_teardown_start();
     assert!(
         !run.join.is_finished(),
@@ -8686,9 +8524,7 @@ fn a_run_arms_the_health_state_the_builder_started() {
             partition: PartitionId(0),
             batches: Vec::new(),
         }]));
-    reached
-        .recv_timeout(HANG)
-        .expect("the lane's poll is held");
+    reached.recv_timeout(HANG).expect("the lane's poll is held");
     let held_healthy = health.healthy();
     clock.advance(
         crate::admin::HealthThresholds::default().heartbeat_stale + Duration::from_millis(1),
@@ -8808,9 +8644,7 @@ fn a_rebuild_beside_a_close_left_running_is_refused_on_a_claimed_gauge() {
     first.on_drop = Some(hook);
     let run = run_held(cfg(), first, None);
     run.shutdown.trigger();
-    entered
-        .recv_timeout(HANG)
-        .expect("the source drops");
+    entered.recv_timeout(HANG).expect("the source drops");
     run.wait_for_the_teardown_start();
     run.clock.advance(TEST_DRAIN + Duration::from_secs(3));
     wait_until(HANG, "run to return", || run.join.is_finished());

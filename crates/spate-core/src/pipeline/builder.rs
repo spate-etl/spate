@@ -3195,9 +3195,7 @@ mod tests {
 
         let shutdown = runtime.shutdown_handle();
         let join = std::thread::spawn(move || runtime.run());
-        wait_until(HANG, "source opened", || {
-            shared.lock().unwrap().opened
-        });
+        wait_until(HANG, "source opened", || shared.lock().unwrap().opened);
         shutdown.trigger();
         join.join().unwrap().unwrap();
 
@@ -3271,9 +3269,7 @@ mod tests {
             .into_runtime(source)
             .expect("into_runtime");
         let join = std::thread::spawn(move || runtime.run());
-        wait_until(HANG, "the check fails the run", || {
-            join.is_finished()
-        });
+        wait_until(HANG, "the check fails the run", || join.is_finished());
         let report = join.join().unwrap().unwrap();
         assert_eq!(
             report.state,

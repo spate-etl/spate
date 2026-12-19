@@ -153,13 +153,13 @@ pub enum BoundError {
 mod tests {
     use super::*;
     use crate::clock::TestClock;
+    use spate_test::HANG;
     use std::future::poll_fn;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
     use std::task::Poll;
     use tokio::runtime::Handle;
-    use spate_test::HANG;
     use tokio::sync::mpsc::unbounded_channel;
 
     const LONG: Duration = Duration::from_secs(600);
@@ -258,7 +258,11 @@ mod tests {
         // pass after it is the last.
         for _ in 0..2 {
             let asked = asked.recv_timeout(HANG);
-            assert_ne!(asked, Err(mpsc::RecvTimeoutError::Timeout), "hung waiting for a pass");
+            assert_ne!(
+                asked,
+                Err(mpsc::RecvTimeoutError::Timeout),
+                "hung waiting for a pass"
+            );
         }
         match run.done.recv_timeout(HANG) {
             Ok(Err(BoundError::Elapsed)) => {}

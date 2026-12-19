@@ -16,7 +16,7 @@ use crate::metrics::{ComponentLabels, E2eBasis, SinkShardMetrics, names};
 use crate::record::NO_EVENT_TIME_MS;
 use bytes::Bytes;
 use bytesize::ByteSize;
-use spate_test::{HANG, ReplicaTag, wait_until};
+use spate_test::{HANG, ReplicaTag, wait_until, wait_until_async};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -805,15 +805,12 @@ async fn a_batch_in_backoff_when_its_sink_is_refused_writes_no_more() {
     let (ack, ack_rx) = AckRef::test_pair();
     f.queues.try_send(0, chunk(1, 1, &ack)).unwrap();
     drop(ack);
-    // Paused time moves only by these 1 ms sleeps, so the batch is still in
-    // its 10 s backoff when the refusal lands.
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while f.writer.writes().is_empty() {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
+    // Paused time moves only by this wait's short sleeps, so the batch is
+    // still in its 10 s backoff when the refusal lands.
+    wait_until_async(Duration::from_secs(5), "the first attempt", async || {
+        !f.writer.writes().is_empty()
     })
-    .await
-    .expect("the first attempt runs");
+    .await;
     f.failures.refuse("test", "the remote changed");
     drop(f.queues);
     let report = f.pool.drain(Duration::from_secs(60)).await;
@@ -1472,11 +1469,9 @@ async fn an_unabortable_write_does_not_hold_the_worker_past_its_grace() {
     let t0 = clock.now();
     let deadline = Duration::from_millis(100);
     let drain = tokio::spawn(f.pool.drain(deadline));
-    wait_until(
-        HANG,
-        "the worker arms its deadline",
-        || clock.has_slept_until(t0 + deadline),
-    );
+    wait_until(HANG, "the worker arms its deadline", || {
+        clock.has_slept_until(t0 + deadline)
+    });
     clock.advance(deadline);
     // The sweep's grace timer; the pool's backstop sits a second past the
     // deadline, so the worker's grace must come due first.
@@ -1484,9 +1479,7 @@ async fn an_unabortable_write_does_not_hold_the_worker_past_its_grace() {
         clock.has_slept_until(t0 + deadline + worker::ABORT_GRACE)
     });
     clock.advance(worker::ABORT_GRACE);
-    wait_until(HANG, "the drain returns", || {
-        drain.is_finished()
-    });
+    wait_until(HANG, "the drain returns", || drain.is_finished());
     let report = drain.await.unwrap();
     f.writer.release_blocked();
 
@@ -1543,9 +1536,7 @@ fn one_blocked_write(clock: &Arc<TestClock>) -> BlockedWrite {
     let (ack, ack_rx) = AckRef::test_pair();
     f.queues.try_send(0, chunk(1, 8, &ack)).unwrap();
     f.budget.add(8);
-    wait_until(HANG, "the write starts", || {
-        !f.writer.writes().is_empty()
-    });
+    wait_until(HANG, "the write starts", || !f.writer.writes().is_empty());
     BlockedWrite {
         writer: f.writer,
         pool: f.pool,
@@ -1602,14 +1593,12 @@ fn a_worker_that_ignores_the_deadline_is_force_aborted() {
             let t0 = clock.now();
             let deadline = Duration::from_millis(200);
             let drain = tokio::spawn(pool.drain(deadline));
-            tokio::time::timeout(Duration::from_secs(600), async {
-                while !clock.has_slept_until(t0 + deadline + Duration::from_secs(1)) {
-                    // A timer, so paused time can reach the deadline.
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                }
-            })
-            .await
-            .expect("the drain arms its backstop");
+            wait_until_async(
+                Duration::from_secs(600),
+                "the drain to arm its backstop",
+                async || clock.has_slept_until(t0 + deadline + Duration::from_secs(1)),
+            )
+            .await;
             clock.advance(
                 Duration::from_millis(200) + Duration::from_secs(1) - Duration::from_nanos(1),
             );
@@ -1722,11 +1711,9 @@ fn runtime_teardown_without_drain_fails_unwritten_acks() {
         fx.queues
             .try_send(0, chunk(1, 8, &waiting_ack))
             .expect("send waiting");
-        wait_until(
-            HANG,
-            "the worker takes the second chunk",
-            || fx.queues.all_below(0.0),
-        );
+        wait_until(HANG, "the worker takes the second chunk", || {
+            fx.queues.all_below(0.0)
+        });
         // Intake is gated, so this one stays in the shard queue.
         fx.queues
             .try_send(0, chunk(1, 8, &queued_ack))
@@ -1838,13 +1825,12 @@ fn queue_depth_reads_zero_once_the_worker_drains_the_queue() {
             assert_eq!(depth(), 2, "the senders sample the full queue");
 
             // The senders stay open and send nothing more.
-            tokio::time::timeout(Duration::from_secs(5), async {
-                while depth() != 0 {
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                }
-            })
-            .await
-            .expect("the worker must sample the queue it drained");
+            wait_until_async(
+                HANG,
+                "the worker to sample the queue it drained",
+                async || depth() == 0,
+            )
+            .await;
 
             drop(ack);
             drop(fx.queues);
@@ -1908,13 +1894,12 @@ fn each_shard_worker_samples_its_own_queue_depth() {
             assert_eq!(depth(1), 2, "the senders sample shard 1's full queue");
             assert_eq!(depth(0), 0, "shard 0's queue was never sent to");
 
-            tokio::time::timeout(Duration::from_secs(5), async {
-                while depth(1) != 0 {
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                }
-            })
-            .await
-            .expect("shard 1's worker must sample the queue it drained");
+            wait_until_async(
+                HANG,
+                "shard 1's worker to sample the queue it drained",
+                async || depth(1) == 0,
+            )
+            .await;
             assert_eq!(depth(0), 0, "shard 1's worker leaves shard 0's series");
 
             drop(ack);
@@ -2965,14 +2950,12 @@ async fn a_zero_drain_deadline_sweeps_without_the_clock_moving() {
 
 /// Yield until `writer` has seen `n` calls.
 async fn wait_for_calls(writer: &FakeWriter, n: usize) {
-    tokio::time::timeout(Duration::from_secs(600), async {
-        while writer.writes().len() < n {
-            // A timer, so paused time can reach the deadline.
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-    })
-    .await
-    .expect("the writer is called");
+    wait_until_async(
+        Duration::from_secs(600),
+        "the writer to be called",
+        async || writer.writes().len() >= n,
+    )
+    .await;
 }
 
 /// A replica opened by a failure is probed once its open window passes on the
@@ -3467,14 +3450,12 @@ async fn a_shard_finishing_as_the_backstop_fires_still_reports() {
     let deadline = Duration::from_millis(200);
     let backstop = deadline + Duration::from_secs(1);
     let drain = tokio::spawn(pool.drain(deadline));
-    tokio::time::timeout(Duration::from_secs(600), async {
-        while !clock.has_slept_until(t0 + backstop) {
-            // A timer, so paused time can reach the deadline.
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-    })
-    .await
-    .expect("the drain arms its backstop");
+    wait_until_async(
+        Duration::from_secs(600),
+        "the drain to arm its backstop",
+        async || clock.has_slept_until(t0 + backstop),
+    )
+    .await;
 
     // The worker is woken first, so it has finished by the time the drain
     // task sees its backstop due.
@@ -3624,9 +3605,7 @@ async fn drain_counts_the_largest_deadline_as_a_year() {
         clock.has_slept_until(t0 + year + worker::ABORT_GRACE)
     });
     clock.advance(worker::ABORT_GRACE);
-    wait_until(HANG, "the drain returns", || {
-        drain.is_finished()
-    });
+    wait_until(HANG, "the drain returns", || drain.is_finished());
     let report = drain.await.unwrap();
     f.writer.release_blocked();
     assert_eq!(report.abandoned, 1);

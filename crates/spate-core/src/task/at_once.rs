@@ -138,11 +138,11 @@ mod tests {
     #[test]
     fn outputs_keep_the_order_of_items() {
         paused(async {
-            let outputs = try_at_once("reversed", cap(4), 0..4u64, |n| async move {
+            let call = try_at_once("reversed", cap(4), 0..4u64, |n| async move {
                 tokio::time::sleep(Duration::from_millis(10 - n)).await;
                 Ok::<_, ()>(n)
-            })
-            .await;
+            });
+            let outputs = tokio::time::timeout(DEADLINE, call).await.unwrap();
             assert_eq!(outputs, Ok(vec![0, 1, 2, 3]));
         });
     }
@@ -154,7 +154,7 @@ mod tests {
         paused(async {
             let (guard, dropped) = drop_signal();
             let mut guard = Some(guard);
-            let outcome = try_at_once("failing", cap(2), [false, true], move |fails| {
+            let call = try_at_once("failing", cap(2), [false, true], move |fails| {
                 let guard = guard.take();
                 async move {
                     if fails {
@@ -164,8 +164,8 @@ mod tests {
                     std::future::pending::<()>().await;
                     Ok(())
                 }
-            })
-            .await;
+            });
+            let outcome = tokio::time::timeout(DEADLINE, call).await.unwrap();
             assert_eq!(outcome, Err("refused"));
             signalled(dropped).await;
         });
@@ -211,7 +211,8 @@ mod tests {
     fn a_panic_in_work_reaches_the_caller_and_names_the_task() {
         let (joined, errors) = error_lines(|| {
             paused(async {
-                spawn("caller", try_at_once("at-once", cap(1), [()], |()| boom())).await
+                let call = spawn("caller", try_at_once("at-once", cap(1), [()], |()| boom()));
+                tokio::time::timeout(DEADLINE, call).await.unwrap()
             })
         });
         let err = joined.unwrap_err();

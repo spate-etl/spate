@@ -285,7 +285,9 @@ The sink runs five phases once each, back to back:
 - `failing` is a re-read where the endpoint answers `503`, so each replica is asked for its own listing, up to 32 at a time.
 
 The probe and each re-read run under `CHECK_TIMEOUT`, as a pipeline runs them.
-A probe or re-read that takes longer than 30 seconds ends as it would in production, and the outcome column shows its error.
+The bench probes one sink, and a pipeline probes its sinks at the same time, so a pipeline with `n` sinks holds up to `32 × n` probe requests in flight.
+A re-read that takes longer than 30 seconds ends as it would in production, and the outcome column shows its error.
+A probe that takes longer than 30 seconds shows `Bound`, even when every shard had a replica that answered before then, which a pipeline reads as ready.
 Nothing bounds `connect` as a whole, so it runs to its end however long that takes.
 
 | Column | What it shows |

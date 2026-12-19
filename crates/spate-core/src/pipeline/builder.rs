@@ -50,7 +50,6 @@ use crate::config::{
     CUSTOM, ComponentConfig, ConfigError, LOOKUPS, PipelineConfig, STORES, SectionPath,
     SinkSection, section_entry,
 };
-use crate::error::SinkError;
 use crate::feed::{Feed, FeedOrigin};
 use crate::metrics::{
     ComponentLabels, Meter, MetricRole, MetricsError, MetricsHandle, SharedString, SinkShardMetrics,
@@ -58,9 +57,9 @@ use crate::metrics::{
 use crate::ops::{ChunkConfig, RunnableChain, SplitTarget};
 use crate::pipeline::ExitReport;
 use crate::sink::{
-    BatchSection, BreakerSection, CHECK_TIMEOUT, DrainReport, InflightSection, QueueSection,
-    RetrySection, ShardQueues, ShardWriter, SinkBundle, SinkCheckFn, SinkDrainFn, SinkFailures,
-    SinkMetricsCtx, SinkPool, SinkPoolConfig, SinkProbeFn, shard_queues,
+    BatchSection, BreakerSection, DrainReport, InflightSection, QueueSection, RetrySection,
+    ShardQueues, ShardWriter, SinkBundle, SinkCheckFn, SinkDrainFn, SinkFailures, SinkMetricsCtx,
+    SinkPool, SinkPoolConfig, SinkProbeFn, shard_queues,
 };
 use crate::source::Source;
 use crate::telemetry::{self, LogFormat};
@@ -1303,7 +1302,7 @@ impl Pipeline {
             SinkRuntime {
                 queues: intro_queues,
                 drain: combine_drains(drains),
-                probe: combine_probes(probes),
+                probes,
                 checks,
                 failures: self.sink_failures,
             },
@@ -1397,36 +1396,6 @@ fn combine_drains(drains: Vec<SinkDrainFn>) -> SinkDrainFn {
     })
 }
 
-/// Compose per-sink readiness probes, each with its sink's name, into one.
-/// Every sink is probed and the result is connected only when all succeed
-/// (readiness is not a hot path, so the sequential short-circuit is fine).
-/// Each sink's probe ends at [`CHECK_TIMEOUT`], so a sink with no answer
-/// costs one bound and the others keep their own time. A failure names its
-/// sink.
-pub(super) fn combine_probes(probes: Vec<(String, SinkProbeFn)>) -> Option<SinkProbeFn> {
-    if probes.is_empty() {
-        return None;
-    }
-    let probes = Arc::new(probes);
-    Some(Box::new(move || {
-        let probes = Arc::clone(&probes);
-        Box::pin(async move {
-            for (sink, probe) in probes.iter() {
-                tokio::time::timeout(CHECK_TIMEOUT, probe())
-                    .await
-                    .map_err(|_| {
-                        SinkError::retryable(format!(
-                            "sink `{sink}` probe did not answer within {}s",
-                            CHECK_TIMEOUT.as_secs()
-                        ))
-                    })?
-                    .map_err(|e| e.map_reason(|reason| format!("sink `{sink}` probe: {reason}")))?;
-            }
-            Ok(())
-        })
-    }))
-}
-
 #[expect(
     clippy::disallowed_methods,
     reason = "a test thread ends with the call it runs, or serves a stub until the test process exits"
@@ -1449,70 +1418,8 @@ mod tests {
     use serde_yaml::Value::Null;
     use spate_test::wait_until;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::Ordering;
     use std::time::Duration;
-
-    /// Each sink's probe ends at [`CHECK_TIMEOUT`] on its own, so a sink
-    /// with no answer fails the composed probe one bound after the sinks
-    /// before it answered.
-    #[test]
-    fn a_silent_probe_fails_one_bound_after_the_answered_ones() {
-        let answered: SinkProbeFn = Box::new(|| {
-            Box::pin(async {
-                tokio::time::sleep(Duration::from_secs(10)).await;
-                Ok(())
-            })
-        });
-        let silent: SinkProbeFn = Box::new(|| Box::pin(std::future::pending()));
-        let probe = combine_probes(vec![("a".into(), answered), ("b".into(), silent)])
-            .expect("two probes compose");
-        tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .start_paused(true)
-            .build()
-            .unwrap()
-            .block_on(async {
-                let start = tokio::time::Instant::now();
-                let err = tokio::time::timeout(Duration::from_secs(3600), probe())
-                    .await
-                    .expect("the composed probe ends")
-                    .expect_err("sink `b` never answers");
-                assert_eq!(start.elapsed(), Duration::from_secs(10) + CHECK_TIMEOUT);
-                assert_eq!(err.class(), crate::error::ErrorClass::Retryable);
-                assert_eq!(
-                    err.to_string(),
-                    "sink error (Retryable): sink `b` probe did not answer within 30s"
-                );
-            });
-    }
-
-    /// A sink's own probe error fails the composed probe with its class and
-    /// its text, naming the sink, and the sinks after it are not probed.
-    #[test]
-    fn a_failed_probe_fails_the_composed_probe_naming_its_sink() {
-        let after = Arc::new(AtomicUsize::new(0));
-        let failed: SinkProbeFn =
-            Box::new(|| Box::pin(async { Err(SinkError::fatal("refused".to_owned())) }));
-        let counted = Arc::clone(&after);
-        let later: SinkProbeFn = Box::new(move || {
-            counted.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async { Ok(()) })
-        });
-        let probe = combine_probes(vec![("a".into(), failed), ("b".into(), later)])
-            .expect("two probes compose");
-        let err = tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .build()
-            .unwrap()
-            .block_on(probe())
-            .expect_err("sink `a` fails");
-        assert_eq!(err.class(), crate::error::ErrorClass::Fatal);
-        assert_eq!(
-            err.to_string(),
-            "sink error (Fatal): sink `a` probe: refused"
-        );
-        assert_eq!(after.load(Ordering::SeqCst), 0);
-    }
 
     /// Records each [`SinkMetricsCtx::meter`] the builder hands it.
     struct ProbeWriter {

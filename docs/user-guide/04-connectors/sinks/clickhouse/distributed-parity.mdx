@@ -218,15 +218,14 @@ development and in a sharded deployment.
 ## While the sink runs
 
 While the pipeline runs, the sink reads the block again and compares what it
-reads with what `connect` read. The
-re-read runs after the readiness probe: every 30 seconds, and every 5 seconds
-while the probe fails or a re-read cannot tell. It asks each replica over the
-probe's own clients. The whole re-read is bounded by 30 seconds. A request to
-the endpoint ends 10 seconds into the re-read at the latest, and a request to
-a replica 20 seconds into it. Each request also ends at `startup_timeout`
-when that comes first. The re-read asks the
-replicas up to 32 at a time, also while the cluster lists fewer shards than
-the store.
+reads with what `connect` read. The re-read runs after each readiness probe
+round ends. The next round starts 30 seconds after that, or 5 seconds after
+while the sinks read not ready or a re-read cannot tell. The re-read asks each
+replica over the probe's own clients. The whole re-read is bounded by 30
+seconds. A request to the endpoint ends 10 seconds into the re-read at the
+latest, and a request to a replica 20 seconds into it. Each request also ends at
+`startup_timeout` when that comes first. The re-read asks the replicas up to 32
+at a time, also while the cluster lists fewer shards than the store.
 
 A replica that does not answer holds its place among the 32 until 20 seconds
 into the re-read. The other replicas go through the places left, and a replica

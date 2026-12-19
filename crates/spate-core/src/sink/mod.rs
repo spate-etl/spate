@@ -30,6 +30,7 @@ mod failures;
 mod pool;
 #[cfg(test)]
 mod pool_tests;
+mod probe;
 mod queue;
 mod worker;
 
@@ -42,6 +43,8 @@ pub use config::{
 pub(crate) use failures::{SinkFailures, SinkRefusal};
 pub use pool::DrainReport;
 pub(crate) use pool::SinkPool;
+pub(crate) use probe::RoundLog;
+pub use probe::{ProbeRound, endpoint_probe};
 #[cfg(all(test, not(loom)))]
 pub(crate) use queue::test_chunk;
 pub use queue::{ChunkSendError, ShardQueues, shard_queues};
@@ -54,18 +57,19 @@ pub(crate) type SinkDrainFn = Box<
         + Send,
 >;
 
-/// How long one sink's readiness probe, or one round of its check, may take.
-/// The runtime counts a probe with no answer by then as failed, and a check
-/// as unable to tell. A check that reads its remote in several steps can
-/// divide this between them.
+/// How long one round of a sink's readiness probe, or one round of its check,
+/// may take. The runtime ends a probe's round there: the sink reads ready if
+/// the round had already covered every shard, and not ready otherwise. A check
+/// with no answer by then could not tell. A check that reads its remote in
+/// several steps can divide this between them.
 pub const CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How long [`endpoint_probe`] waits for one replica's answer. The time
 /// counts from when that replica's probe starts. A replica with no answer by
-/// then fails the probe with an error that names it, so one silent replica
-/// ends the probe at this bound. Replicas that each answer slowly, but within
-/// it, can still take the whole probe past [`CHECK_TIMEOUT`] at a large store
-/// size, and that error names only the sink.
+/// then has failed, and holds no readiness while another replica of its shard
+/// answers. Replicas that each answer slowly, but within it, can still keep a
+/// round from covering every shard within [`CHECK_TIMEOUT`] at a large store
+/// size.
 pub const REPLICA_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 const _: () = assert!(REPLICA_PROBE_TIMEOUT.as_secs() < CHECK_TIMEOUT.as_secs());
@@ -78,10 +82,12 @@ pub const REPLICAS_AT_ONCE: std::num::NonZeroUsize =
 
 /// Boxed, repeatable sink connectivity probe (readiness). The runtime
 /// probes at startup and then periodically, driving the sinks-connected
-/// half of `/readyz`. The runtime counts a probe with no answer within
-/// [`CHECK_TIMEOUT`] as failed.
+/// half of `/readyz`, and hands each round a [`ProbeRound`] to report
+/// through. The runtime ends a round at [`CHECK_TIMEOUT`].
 pub type SinkProbeFn = Box<
-    dyn Fn() -> std::pin::Pin<Box<dyn Future<Output = Result<(), SinkError>> + Send>> + Send + Sync,
+    dyn Fn(ProbeRound) -> std::pin::Pin<Box<dyn Future<Output = Result<(), SinkError>> + Send>>
+        + Send
+        + Sync,
 >;
 
 /// Boxed, repeatable check that what a sink read from its remote when it was
@@ -95,79 +101,9 @@ pub type SinkProbeFn = Box<
 /// write already in progress runs to its end. Any other class, a panic, or no
 /// answer within [`CHECK_TIMEOUT`] means the check could not tell: `/readyz`
 /// reports not ready until a later round passes.
-pub type SinkCheckFn = SinkProbeFn;
-
-/// Build a [`SinkProbeFn`] that probes every replica of every shard in
-/// `shard_endpoints` (indexed `[shard][replica]`) via
-/// [`ShardWriter::probe`], up to [`REPLICAS_AT_ONCE`] at a time. The first
-/// failure to arrive ends the probe and drops the probes still running. The
-/// runtime bounds the whole probe by the sink's [`CHECK_TIMEOUT`]. This is
-/// the readiness probe [`SinkParts::with_probe`](crate::sink::SinkParts::with_probe)
-/// expects.
-/// Back `writer` with an independent probe client set, never the insert
-/// clients (see [`SinkParts::probe`](crate::sink::SinkParts)).
-///
-/// `labels` names each replica, in the same `[shard][replica]` shape: pass
-/// the labels the sink's metrics use. A replica's failure has its reason
-/// prefixed with `replica <label>: `. A replica with no answer within
-/// [`REPLICA_PROBE_TIMEOUT`] fails the probe `Retryable`, as
-/// `replica <label> did not answer within <seconds>s`.
-///
-/// # Panics
-///
-/// When `labels` does not have the shape of `shard_endpoints`. The returned
-/// probe panics when polled outside a tokio runtime, or on one without its
-/// timer enabled, since each replica's probe runs as a task under a timeout.
-pub fn endpoint_probe<W>(
-    writer: W,
-    shard_endpoints: std::sync::Arc<Vec<Vec<W::Endpoint>>>,
-    labels: Vec<Vec<String>>,
-) -> SinkProbeFn
-where
-    W: ShardWriter + Clone,
-{
-    if let Some(mismatch) = bundle::label_shape_mismatch("labels", &labels, &shard_endpoints) {
-        panic!("endpoint_probe: {mismatch}");
-    }
-    let labels = std::sync::Arc::new(labels);
-    Box::new(move || {
-        let writer = writer.clone();
-        let shard_endpoints = std::sync::Arc::clone(&shard_endpoints);
-        let labels = std::sync::Arc::clone(&labels);
-        Box::pin(async move {
-            let places: Vec<(usize, usize)> = shard_endpoints
-                .iter()
-                .enumerate()
-                .flat_map(|(shard, replicas)| (0..replicas.len()).map(move |r| (shard, r)))
-                .collect();
-            crate::task::try_at_once(
-                "sink-probe-replica",
-                REPLICAS_AT_ONCE,
-                places,
-                |(shard, replica)| {
-                    let writer = writer.clone();
-                    let shard_endpoints = std::sync::Arc::clone(&shard_endpoints);
-                    let labels = std::sync::Arc::clone(&labels);
-                    async move {
-                        let probe = writer.probe(&shard_endpoints[shard][replica]);
-                        let label = &labels[shard][replica];
-                        match tokio::time::timeout(REPLICA_PROBE_TIMEOUT, probe).await {
-                            Ok(answer) => answer.map_err(|e| {
-                                e.map_reason(|reason| format!("replica {label}: {reason}"))
-                            }),
-                            Err(_) => Err(SinkError::retryable(format!(
-                                "replica {label} did not answer within {}s",
-                                REPLICA_PROBE_TIMEOUT.as_secs()
-                            ))),
-                        }
-                    }
-                },
-            )
-            .await
-            .map(drop)
-        })
-    })
-}
+pub type SinkCheckFn = Box<
+    dyn Fn() -> std::pin::Pin<Box<dyn Future<Output = Result<(), SinkError>> + Send>> + Send + Sync,
+>;
 
 use crate::checkpoint::AckSet;
 use crate::deser::{BytesPassthrough, Owned, RecFamily};
@@ -631,10 +567,9 @@ pub trait ShardWriter: Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// The runtime logs the error, reports the sinks as not connected on
-    /// `/readyz`, and probes again sooner than after a success. A sink's
-    /// probes that have not all answered within [`CHECK_TIMEOUT`] fail the
-    /// same way.
+    /// Under [`endpoint_probe`] the runtime logs the error with the replica's
+    /// label when the replica starts failing. The sinks read not connected on
+    /// `/readyz` only while some shard has no replica that answers.
     fn probe(
         &self,
         endpoint: &Self::Endpoint,
@@ -800,160 +735,6 @@ mod tests {
         assert_eq!(&out[..], serde_json::to_vec(&value).unwrap());
     }
 
-    /// `endpoint_probe` over a scripted writer.
-    mod probe {
-        use super::*;
-        use crate::error::ErrorClass;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::{Arc, Mutex};
-        use std::time::Duration;
-
-        /// A writer whose probe of each `(shard, replica)` waits 1 ms, then
-        /// answers, fails or never answers, and counts the probes in flight.
-        #[derive(Clone, Default)]
-        struct ProbeScript {
-            silent: Option<(usize, usize)>,
-            failing: Option<(usize, usize)>,
-            running: Arc<AtomicUsize>,
-            peak: Arc<AtomicUsize>,
-            asked: Arc<Mutex<Vec<(usize, usize)>>>,
-        }
-
-        impl ShardWriter for ProbeScript {
-            type Endpoint = (usize, usize);
-
-            async fn write_batch(
-                &self,
-                _: &(usize, usize),
-                _: &SealedBatch,
-            ) -> Result<(), SinkError> {
-                Ok(())
-            }
-
-            async fn probe(&self, at: &(usize, usize)) -> Result<(), SinkError> {
-                self.asked.lock().unwrap().push(*at);
-                let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
-                self.peak.fetch_max(now, Ordering::SeqCst);
-                tokio::time::sleep(Duration::from_millis(1)).await;
-                if self.silent == Some(*at) {
-                    std::future::pending::<()>().await;
-                }
-                self.running.fetch_sub(1, Ordering::SeqCst);
-                if self.failing == Some(*at) {
-                    return Err(SinkError::retryable(format!("replica {at:?} refused")));
-                }
-                Ok(())
-            }
-        }
-
-        fn places(shards: usize, replicas: usize) -> Arc<Vec<Vec<(usize, usize)>>> {
-            Arc::new(
-                (0..shards)
-                    .map(|shard| (0..replicas).map(|replica| (shard, replica)).collect())
-                    .collect(),
-            )
-        }
-
-        /// A probe of `endpoints`, each replica labelled `r-{shard}-{replica}`.
-        fn probe_of(writer: ProbeScript, endpoints: Arc<Vec<Vec<(usize, usize)>>>) -> SinkProbeFn {
-            let labels = default_replica_labels("r", &endpoints);
-            endpoint_probe(writer, endpoints, labels)
-        }
-
-        /// Long enough that a probe still waiting has hung. Time is paused,
-        /// so it passes at once when nothing else can run.
-        const HANG: Duration = Duration::from_secs(60);
-
-        /// A replica that never answers keeps no other from being probed, so
-        /// a failing replica after it ends the probe.
-        #[tokio::test(start_paused = true)]
-        async fn a_silent_replica_holds_no_other_from_the_probe() {
-            let writer = ProbeScript {
-                silent: Some((0, 0)),
-                failing: Some((1, 0)),
-                ..ProbeScript::default()
-            };
-            let probe = probe_of(writer, places(2, 1));
-            let err = tokio::time::timeout(HANG, probe())
-                .await
-                .expect("the probe ends without the silent replica")
-                .unwrap_err();
-            assert_eq!(
-                err.to_string(),
-                "sink error (Retryable): replica r-1-0: replica (1, 0) refused"
-            );
-        }
-
-        /// A failing replica's error keeps its class and gains its label.
-        #[tokio::test(start_paused = true)]
-        async fn a_failed_replica_is_named() {
-            let writer = ProbeScript {
-                failing: Some((1, 0)),
-                ..ProbeScript::default()
-            };
-            let err = tokio::time::timeout(HANG, probe_of(writer, places(2, 1))())
-                .await
-                .expect("the probe ends")
-                .unwrap_err();
-            assert_eq!(err.class(), ErrorClass::Retryable, "{err}");
-            assert_eq!(err.reason(), "replica r-1-0: replica (1, 0) refused");
-        }
-
-        /// A replica that never answers fails the probe once it has waited
-        /// `REPLICA_PROBE_TIMEOUT` from its own start. The silent replica is
-        /// the 33rd, so it starts when the first of the 32 before it ends,
-        /// 1 ms in.
-        #[tokio::test(start_paused = true)]
-        async fn a_silent_replica_fails_the_probe_at_its_bound() {
-            let silent = REPLICAS_AT_ONCE.get();
-            let writer = ProbeScript {
-                silent: Some((0, silent)),
-                ..ProbeScript::default()
-            };
-            let probe = probe_of(writer, places(1, silent + 1));
-            let started = tokio::time::Instant::now();
-            let err = tokio::time::timeout(HANG, probe())
-                .await
-                .expect("the probe ends at the replica's bound")
-                .unwrap_err();
-            assert_eq!(
-                started.elapsed(),
-                REPLICA_PROBE_TIMEOUT + Duration::from_millis(1)
-            );
-            assert_eq!(
-                err.to_string(),
-                format!("sink error (Retryable): replica r-0-{silent} did not answer within 10s")
-            );
-        }
-
-        /// Labels of another shape are refused when the probe is built, here
-        /// one shard short of a replica's label.
-        #[test]
-        #[should_panic(
-            expected = "endpoint_probe: labels shape [2, 1] does not match the endpoint topology [2, 2]"
-        )]
-        fn probe_labels_of_another_shape_are_refused() {
-            let labels = vec![vec!["a".into(), "b".into()], vec!["c".into()]];
-            drop(endpoint_probe(ProbeScript::default(), places(2, 2), labels));
-        }
-
-        /// The probe asks every replica once, and no more than
-        /// `REPLICAS_AT_ONCE` at a time.
-        #[tokio::test(start_paused = true)]
-        async fn the_probe_asks_at_most_replicas_at_once() {
-            let writer = ProbeScript::default();
-            let probe = probe_of(writer.clone(), places(8, 5));
-            tokio::time::timeout(HANG, probe())
-                .await
-                .expect("every replica answers")
-                .unwrap();
-            assert_eq!(writer.peak.load(Ordering::SeqCst), REPLICAS_AT_ONCE.get());
-            let mut asked = writer.asked.lock().unwrap().clone();
-            asked.sort_unstable();
-            let every: Vec<(usize, usize)> = places(8, 5).iter().flatten().copied().collect();
-            assert_eq!(asked, every);
-        }
-    }
     use crate::checkpoint::AckRef;
     use crate::record::PartitionId;
 

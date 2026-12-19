@@ -7,7 +7,10 @@ description: "Core names the replica in every failure of a sink probe built by e
 - **Status:** accepted
 - **Date:** 2026-12-19
 - **Supersedes:** —
-- **Superseded by:** —
+- **Superseded by:**
+  [ADR-0139](0139-a-sink-reads-ready-while-every-shard-has-a-replica-that-answers.md)
+  (in part: a silent replica failing the probe at 10 seconds, and the
+  `sink probe failed` warning naming a failed replica each round)
 
 ## Context and problem statement
 

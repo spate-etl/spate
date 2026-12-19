@@ -85,7 +85,7 @@ no scripting; the `SinkScript` handle drives everything else:
 | `enqueue_for(shard, replica, outcome)` | Script the next write to one endpoint: `WriteOutcome::ok()`, `::retryable("...")`, `::fatal("...")`, each optionally `.with_delay(delay)` or `.held()`. |
 | `enqueue_global(outcome)` | Same, for the next otherwise-unscripted write to any endpoint. |
 | `release_writes()` / `held_writes()` | Release every write a `.held()` outcome keeps open, and count the writes still waiting. No amount of time releases a held write, so a test can assert what the pipeline does while a write is outstanding without reading a clock. |
-| `fail_probe(shard, replica, reason)` / `heal_probe(...)` | Drive the readiness probe (and with it `/readyz`) per replica. |
+| `fail_probe(shard, replica, reason)` / `heal_probe(...)` | Drive the readiness probe per replica. `/readyz` reports the sink not connected once every replica of a shard fails. |
 
 Scripting a `retryable` outcome exercises the framework's real retry and
 replica-rotation machinery; a `fatal` outcome abandons the batch and stalls

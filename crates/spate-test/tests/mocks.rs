@@ -6,7 +6,7 @@ use spate_core::deser::Deserializer;
 use spate_core::error::{DeserErrorKind, ErrorClass};
 use spate_core::framing::FramingContract;
 use spate_core::record::{Flow, PartitionId, RawPayload};
-use spate_core::sink::{ChunkEncoder, SealedBatch, ShardWriter, SinkBundle};
+use spate_core::sink::{ChunkEncoder, ProbeRound, SealedBatch, ShardWriter, SinkBundle};
 use spate_core::source::{LaneId, PayloadBatch, Source, SourceCtx, SourceEvent, SourceLane};
 use spate_test::{
     EmitCollector, ReplicaTag, ScriptedResult, TestDeserializer, TestEncoder, WriteOutcome,
@@ -453,18 +453,36 @@ fn enqueue_for_refuses_a_pending_outcome() {
     capture_writer().1.enqueue_for(0, 0, pending_outcome());
 }
 
-/// The capture sink's probe names a failing replica by the label its metrics
-/// use.
+/// The capture sink's probe passes while each shard has a replica that
+/// answers.
 #[tokio::test]
-async fn probe_names_the_replica() {
+async fn probe_passes_with_a_failing_replica() {
     let (sink, script) = capture_sink(2, 2);
+    script.fail_probe(0, 1, "replica down");
+    let probe = sink.into_parts().probe.expect("the bundle carries a probe");
+    probe(ProbeRound::unreported())
+        .await
+        .expect("shard 0 has replica 0-0");
+}
+
+/// The capture sink's probe fails a shard with no replica that answers,
+/// naming the shard and a failing replica by the label its metrics use.
+#[tokio::test]
+async fn probe_names_the_shard_and_the_replica() {
+    let (sink, script) = capture_sink(2, 2);
+    script.fail_probe(0, 0, "replica down");
     script.fail_probe(0, 1, "replica down");
     let parts = sink.into_parts();
     assert_eq!(parts.replica_labels[0][1], "capture-0-1");
-    let err = parts.probe.expect("the bundle carries a probe")()
+    let err = parts.probe.expect("the bundle carries a probe")(ProbeRound::unreported())
         .await
-        .expect_err("replica 0-1 fails its probe");
-    assert_eq!(err.reason(), "replica capture-0-1: replica down");
+        .expect_err("shard 0 has no replica that answers");
+    let reason = err.reason();
+    assert!(
+        reason == "shard 0 has no replica that answers; replica capture-0-0: replica down"
+            || reason == "shard 0 has no replica that answers; replica capture-0-1: replica down",
+        "{reason}"
+    );
 }
 
 #[tokio::test]

@@ -30,7 +30,7 @@ use spate_core::deser::{BytesPassthrough, Owned};
 use spate_core::error::{ErrorClass, SinkError};
 use spate_core::pipeline::{Pipeline, RuntimeOptions};
 use spate_core::record::{PartitionId, Record};
-use spate_core::sink::{SealedBatch, ShardWriter, SinkMetricsCtx};
+use spate_core::sink::{ProbeRound, SealedBatch, ShardWriter, SinkMetricsCtx};
 use spate_core::source::LaneId;
 use spate_kafka::{
     KafkaEncoder, KafkaMessage, KafkaSink, KafkaSinkConfig, KafkaStoreConfig, MessageEncoder,
@@ -404,7 +404,9 @@ async fn probe_verifies_topic_and_fails_fast_on_unknown_topic() {
     let sink = sink(&brokers, "");
     let probe = sink.probe_fn();
 
-    probe().await.expect("existing topic probes healthy");
+    probe(ProbeRound::unreported())
+        .await
+        .expect("existing topic probes healthy");
 
     cluster
         .topic_error(
@@ -412,7 +414,7 @@ async fn probe_verifies_topic_and_fails_fast_on_unknown_topic() {
             RDKafkaRespErr::RD_KAFKA_RESP_ERR_UNKNOWN_TOPIC_OR_PART,
         )
         .expect("inject topic error");
-    let err = probe()
+    let err = probe(ProbeRound::unreported())
         .await
         .expect_err("unknown topic must fail the probe");
     assert_eq!(err.class(), ErrorClass::Fatal, "unknown topic is fatal");
@@ -431,7 +433,7 @@ async fn a_topic_with_no_partitions_yet_fails_the_probe_retryably() {
     let brokers = cluster.bootstrap_servers();
     let sink = sink(&brokers, "");
 
-    let err = sink.probe_fn()()
+    let err = sink.probe_fn()(ProbeRound::unreported())
         .await
         .expect_err("a topic with no partitions fails the probe");
     assert_eq!(err.class(), ErrorClass::Retryable, "{err}");
@@ -445,12 +447,14 @@ async fn a_failed_probe_names_its_endpoint() {
     cluster.create_topic(TOPIC, 0, 1).expect("create topic");
     let brokers = cluster.bootstrap_servers();
     let sink = sink(&brokers, "");
-    let err = sink.probe_fn()()
+    let err = sink.probe_fn()(ProbeRound::unreported())
         .await
         .expect_err("a topic with no partitions fails the probe");
     assert_eq!(
         err.reason(),
-        format!("replica {brokers}/{TOPIC}: topic \"{TOPIC}\" reports no partitions yet")
+        format!(
+            "shard 0 has no replica that answers; replica {brokers}/{TOPIC}: topic \"{TOPIC}\" reports no partitions yet"
+        )
     );
 }
 
@@ -462,7 +466,7 @@ async fn the_probe_does_not_create_a_missing_topic() {
     let brokers = cluster.bootstrap_servers();
     let sink = sink(&brokers, "");
 
-    let err = sink.probe_fn()()
+    let err = sink.probe_fn()(ProbeRound::unreported())
         .await
         .expect_err("a missing topic must fail the probe");
     assert_eq!(

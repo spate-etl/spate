@@ -28,7 +28,7 @@ use spate_clickhouse::{ClickHouseFormat, ClickHouseSink, ClickHouseSinkConfig};
 use spate_core::clock::{SyncClock, TestClock};
 use spate_core::deser::Owned;
 use spate_core::error::{ConnectError, ConnectErrorKind, ErrorClass, SinkError, find_source};
-use spate_core::sink::{SealedBatch, ShardWriter, SinkBundle, SinkCheckFn};
+use spate_core::sink::{ProbeRound, SealedBatch, ShardWriter, SinkBundle, SinkCheckFn};
 use spate_test::record;
 use std::sync::Arc;
 use std::time::Duration;
@@ -746,7 +746,9 @@ async fn probe_fn_covers_every_replica_with_its_own_clients() {
     let sink = sink_for(mock.url()).await;
     mock.add(handlers::provide::<u8>([1u8]));
     let probe = sink.probe_fn();
-    probe().await.expect("probe healthy replica");
+    probe(ProbeRound::unreported())
+        .await
+        .expect("probe healthy replica");
 
     // The bundle decomposition carries the probe, the clickhouse
     // component type, and URL replica labels.
@@ -760,14 +762,36 @@ async fn probe_fn_covers_every_replica_with_its_own_clients() {
     );
     let bundled_probe = parts.probe.expect("bundle carries a probe");
     mock.add(handlers::provide::<u8>([1u8]));
-    bundled_probe().await.expect("bundled probe works");
+    bundled_probe(ProbeRound::unreported())
+        .await
+        .expect("bundled probe works");
 
     // A server that stops answering after the sink is built: the probe fails.
     let dead = Mock::new();
     answer_build(&dead, matching_columns());
     let sink = sink_for(dead.url()).await;
     dead.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
-    assert!(sink.probe_fn()().await.is_err());
+    assert!(sink.probe_fn()(ProbeRound::unreported()).await.is_err());
+}
+
+/// A replica that fails its probe holds no readiness while another replica
+/// of its shard answers.
+#[tokio::test]
+async fn a_failed_replica_of_a_covered_shard_passes_the_probe() {
+    let (a, b) = (Mock::new(), Mock::new());
+    answer_build(&a, matching_columns());
+    answer_build(&b, matching_columns());
+    let cfg: ClickHouseSinkConfig = serde_yaml::from_str("table: orders\n").expect("config yaml");
+    let sink = ClickHouseSinkBuilder::new(cfg, store(&[&[a.url(), b.url()]]))
+        .unwrap()
+        .connect::<Owned<TestRow>>()
+        .await
+        .expect("both replicas agree");
+    a.add(handlers::provide::<u8>([1u8]));
+    b.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
+    sink.probe_fn()(ProbeRound::unreported())
+        .await
+        .expect("replica a answers for the shard");
 }
 
 /// A replica URL carrying a credential in its query builds no sink, so the
@@ -809,12 +833,14 @@ async fn a_failed_probe_names_its_replica() {
     answer_build(&dead, matching_columns());
     let sink = sink_for(dead.url()).await;
     dead.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
-    let err = sink.probe_fn()().await.expect_err("the replica is down");
+    let err = sink.probe_fn()(ProbeRound::unreported())
+        .await
+        .expect_err("the replica is down");
     assert_eq!(
         spate_core::error::chain(&err),
         format!(
-            "sink error (Retryable): replica {}: probing the replica: bad response: \
-             Service Unavailable",
+            "sink error (Retryable): shard 0 has no replica that answers; replica {}: \
+             probing the replica: bad response: Service Unavailable",
             dead.url()
         )
     );

@@ -40,6 +40,7 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 use spate::prelude::*;
+use spate::sink::ProbeRound;
 use spate::source::LaneId;
 use spate_test::{
     BytesPassthrough, CaptureSink, PipelineRun, ScriptedResult, ScriptedSource, TestEncoder,
@@ -171,10 +172,10 @@ sink: { capture: {} }
 // ── 2. A failed readiness probe ────────────────────────────────────────
 //
 // Readiness is a *connectivity* question, answered by a probe the runtime
-// calls on a timer and publishes as `/readyz`. It deliberately says nothing
-// about whether records are landing: a sink with one sick replica out of two
-// is not ready to take a new pod's traffic and is perfectly capable of
-// writing through the one that works.
+// calls on a timer and publishes as `/readyz`. A sink reads ready while every
+// shard has a replica that answers, the same rule the write path uses when it
+// counts a shard as healthy. Whether records are landing is a separate
+// question, and the probe does not answer it.
 fn failed_probe() -> Result<(), Box<dyn std::error::Error>> {
     const CONFIG: &str = r#"
 pipeline: { name: sink-failures-probe, threads: 1, io_threads: 2 }
@@ -196,13 +197,12 @@ sink: { capture: {} }
         .probe
         .expect("the capturing sink ships a readiness probe");
     // The probe is async because a real one talks to a server; a
-    // single-threaded runtime is enough to ask it three questions.
+    // single-threaded runtime is enough to ask it each question.
     let asker = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    asker
-        .block_on(probe())
-        .expect("every replica answers before the outage");
+    let ask = || asker.block_on(probe(ProbeRound::unreported()));
+    ask().expect("every replica answers before the outage");
 
     let runtime = assemble(CONFIG, sink, source)?;
     let shutdown = runtime.shutdown_handle();
@@ -213,16 +213,21 @@ sink: { capture: {} }
     let before = *handle.push_many(p, ORDERS).last().expect("three offsets");
     handle.wait_committed(Duration::from_secs(30), p, before + 1);
 
-    // One replica stops answering. The probe covers every replica of every
-    // shard and returns the first error it meets, so one bad endpoint fails
-    // readiness for the whole sink, giving 503 on `/readyz`, and an orchestrator
-    // keeps new traffic off this instance. The runtime re-probes on a timer
-    // rather than per request (every 30s while connected, every 5s while
-    // failing), so the served endpoint follows within that window.
+    // One replica stops answering. Its shard still has a replica that
+    // answers, so the sink stays ready, and the runtime logs a warning that
+    // names the replica.
     script.fail_probe(0, 1, "orders replica 1 unreachable");
+    ask().expect("one unreachable replica of two leaves the shard covered");
+
+    // The shard's other replica stops answering too. The shard has no
+    // replica that answers, so the probe fails and `/readyz` answers 503: an
+    // orchestrator keeps this instance out of a rollout's count of ready
+    // pods. The runtime probes on a timer (every 30s while ready, every 5s
+    // while not), so the served endpoint follows within that window.
+    script.fail_probe(0, 0, "orders replica 0 unreachable");
     assert!(
-        asker.block_on(probe()).is_err(),
-        "one unreachable replica fails readiness for the sink"
+        ask().is_err(),
+        "a shard with no replica that answers fails readiness for the sink"
     );
 
     // Meanwhile the data plane is untouched. Readiness and the write path
@@ -231,8 +236,8 @@ sink: { capture: {} }
     let during = *handle.push_many(p, ORDERS).last().expect("three offsets");
     handle.wait_committed(Duration::from_secs(30), p, during + 1);
 
-    script.heal_probe(0, 1);
-    asker.block_on(probe()).expect("readiness recovers");
+    script.heal_probe(0, 0);
+    ask().expect("readiness recovers once a replica of the shard answers");
     shutdown.trigger();
     let report = run
         .wait_exit(Duration::from_secs(30))

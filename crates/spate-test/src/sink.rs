@@ -215,7 +215,8 @@ impl SinkScript {
     }
 
     /// Make [`ShardWriter::probe`] of `(shard, replica)` fail with a
-    /// retryable error until [`heal_probe`](Self::heal_probe).
+    /// retryable error until [`heal_probe`](Self::heal_probe). The sink reads
+    /// not connected once every replica of a shard fails.
     pub fn fail_probe(&self, shard: usize, replica: usize, reason: impl Into<String>) {
         self.lock()
             .probe_failures

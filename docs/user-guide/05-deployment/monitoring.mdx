@@ -244,6 +244,10 @@ replica left in the shard; the whole-shard outage escalation, with
 `spate_queue_full_events_total` series described in
 [Metrics](../../METRICS.md).
 
+The replica and shard gauges follow writes. A replica that fails its readiness
+probe logs `sink replica failed its readiness probe` at `WARN`, with the sink,
+the shard and the replica's label, once when it starts failing.
+
 ## Check which SIMD features a host offers
 
 The first pipeline to start in a process logs one line at `INFO`, under the

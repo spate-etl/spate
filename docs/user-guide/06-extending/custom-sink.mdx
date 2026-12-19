@@ -191,19 +191,29 @@ workers, their queues and their metric labels from the topology it carries.
   `"{component_type}-{shard}-{replica}"`, which `default_replica_labels`
   builds.
 - `.with_probe(...)` — an optional repeatable connectivity probe. The runtime
-  polls it at startup and periodically, driving the `awaiting sink connection`
-  condition of `/readyz`. Without one, readiness can't reflect your sink. A
-  probe returns a failure as `Err`, and a probe with no answer within 30
-  seconds fails with an error that names the sink. A panic stops the probe,
-  and `/readyz` reports not ready for the rest of the run. Probes should use
-  their **own** client set. Sharing the writer's connections would report the
-  insert path healthy because probing keeps it warm. `endpoint_probe` builds
-  one from a writer, its endpoints and the replica labels: it calls
-  `ShardWriter::probe` on every replica, up to 32 at a time. A replica's error
-  names it as `replica <label>: <reason>`, and a replica with no answer within
-  10 seconds fails the probe with an error that names it. Pass it the labels
-  you give `.with_replica_labels`, so a log line and a metric name a replica
-  the same way.
+  calls it at startup and periodically, once per round, driving the
+  `awaiting sink connection` condition of `/readyz`. Without one, readiness
+  can't reflect your sink. Each call gets a `ProbeRound` to report through:
+  `covered()` marks the sink ready before the round ends, `uncovered()` marks
+  it not ready at once, and `answered` and `failed` name a replica for the
+  runtime's log. A probe that calls neither `covered()` nor `uncovered()`
+  counts as covered when it returns `Ok`, and as uncovered when it returns
+  `Err` or has no answer within 30 seconds. A panic stops the probe, and
+  `/readyz` reports not ready for the rest of the run. Probes should use their
+  **own** client set. Sharing the writer's connections would report the
+  insert path healthy because probing keeps it warm.
+
+  `endpoint_probe` builds one from a writer, its endpoints and the replica
+  labels. It calls `ShardWriter::probe` on every replica, up to 32 at a time,
+  and covers the sink once every shard has a replica that answers. A replica
+  that fails, or has no answer within 10 seconds, holds no readiness while
+  another replica of its shard answers, and the runtime logs a warning that
+  names it. A shard with no replica that answers fails the round, with the
+  error of its last replica to fail, as
+  `shard <n> has no replica that answers; replica <label>: <reason>`. Pass it
+  the labels you give `.with_replica_labels`, so a log line and a metric name
+  a replica the same way. Call a probe outside a pipeline with
+  `ProbeRound::unreported()`.
 - `.with_check(...)` — an optional repeatable check that something the sink
   read from its remote when it was built still holds, such as the layout it
   places rows by. The runtime runs it with the probes, at startup and

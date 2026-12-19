@@ -492,7 +492,8 @@ Use `default_replica_labels` for a sink that sets none.
 A label is the redacted form of the endpoint, such as a URL through `spate_core::config::redact::url`, and never carries a credential.
 A connector that bounds its own probe call sets that bound under `REPLICA_PROBE_TIMEOUT`, and a const assert holds the two in order.
 
-**Why:** core then names the replica in every probe failure and ends each replica's probe at one bound, so an operator reads the same warning for every sink.
+**Why:** core then applies one readiness rule to every sink: the sink is ready while every shard has a replica that answers.
+Core names the replica in each probe warning and ends each replica's probe at one bound, so an operator reads the same warning for every sink.
 The metric label and the warning name a replica the same way.
 
 **Follow:** `probe_fn` in [`crates/spate-kafka/src/sink/config.rs`](repo:crates/spate-kafka/src/sink/config.rs), and `PROBE_TIMEOUT` in [`crates/spate-kafka/src/sink/writer.rs`](repo:crates/spate-kafka/src/sink/writer.rs).

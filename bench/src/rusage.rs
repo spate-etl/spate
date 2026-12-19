@@ -28,6 +28,11 @@
 //! open file descriptor, so its cost grows with the sockets a run holds. These
 //! read nothing else.
 //!
+//! A joined thread stays in the thread count until the kernel reaps it, and on
+//! Linux and macOS that can be after the join returns. A caller that reads a
+//! baseline after joining a thread takes a [`CountedThread`] on that thread
+//! and waits until it reads uncounted.
+//!
 //! On macOS freed memory can stay counted as resident, so the current figure
 //! need not fall when a large buffer is dropped. On Linux it falls.
 //!
@@ -183,8 +188,9 @@ fn raw_usage() -> Option<libc::rusage> {
 /// How many threads this process has at the moment of the call, or `None` on
 /// a platform this module does not read.
 ///
-/// On macOS a thread that has just been joined can still be counted for a
-/// short while.
+/// A joined thread stays in the count until the kernel reaps it, which on
+/// Linux and on macOS can be after the join returns. [`CountedThread`] tells
+/// when it has left.
 #[must_use]
 pub fn thread_count() -> Option<u64> {
     #[cfg(target_os = "macos")]
@@ -199,6 +205,119 @@ pub fn thread_count() -> Option<u64> {
     {
         None
     }
+}
+
+/// One thread as [`thread_count`] counts it, to tell when a joined thread has
+/// left the count.
+///
+/// Take it on the thread itself with [`CountedThread::current`], and read it
+/// from any thread of the same process.
+#[derive(Debug, Clone)]
+pub struct CountedThread {
+    /// The kernel's 64-bit thread id, which it never reuses.
+    #[cfg(target_os = "macos")]
+    id: u64,
+    /// `/proc/<pid>/task/<tid>`, which goes once the kernel reaps the thread.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    task: std::path::PathBuf,
+}
+
+impl CountedThread {
+    /// The calling thread, or `None` on a platform this module does not read.
+    #[must_use]
+    pub fn current() -> Option<Self> {
+        #[cfg(target_os = "macos")]
+        {
+            let mut id = 0u64;
+            // SAFETY: `pthread_self` names the calling thread, which is alive
+            // for the whole call, and `id` is a live, unaliased `u64` the call
+            // writes its id into.
+            let status = unsafe { libc::pthread_threadid_np(libc::pthread_self(), &raw mut id) };
+            (status == 0).then_some(Self { id })
+        }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            // The link is relative to `/proc`: `<pid>/task/<tid>`.
+            let link = std::fs::read_link("/proc/thread-self").ok()?;
+            Some(Self {
+                task: std::path::Path::new("/proc").join(link),
+            })
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "android")))]
+        {
+            None
+        }
+    }
+
+    /// Whether [`thread_count`] still counts the thread. Once this reads
+    /// `false`, the count has fallen.
+    ///
+    /// # Errors
+    ///
+    /// When the kernel's answer cannot be read.
+    pub fn is_counted(&self) -> std::io::Result<bool> {
+        #[cfg(target_os = "macos")]
+        {
+            thread_listed(self.id)
+        }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            // The kernel drops the directory and the `Threads:` count under
+            // one lock, so a reader sees both changes or neither.
+            self.task.try_exists()
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "android")))]
+        {
+            let _ = self;
+            Ok(false)
+        }
+    }
+}
+
+/// `PROC_PIDTHREADID64INFO` from `<sys/proc_info.h>`: the thread record
+/// `PROC_PIDTHREADINFO` returns, looked up by the 64-bit thread id. libc does
+/// not declare it.
+#[cfg(target_os = "macos")]
+const PROC_PIDTHREADID64INFO: libc::c_int = 15;
+
+/// Whether the kernel lists thread `id` in this task. It removes a thread from
+/// that list in the same step that lowers `pti_threadnum`, under the task's
+/// lock, so the answer matches [`thread_count`].
+#[cfg(target_os = "macos")]
+fn thread_listed(id: u64) -> std::io::Result<bool> {
+    let pid = libc::c_int::try_from(std::process::id()).map_err(std::io::Error::other)?;
+    let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_threadinfo>())
+        .map_err(std::io::Error::other)?;
+    // SAFETY: `proc_threadinfo` is a plain struct of integer fields and a
+    // `c_char` array, so the all-zero pattern is a valid value of it.
+    let mut info: libc::proc_threadinfo = unsafe { std::mem::zeroed() };
+    // SAFETY: the buffer is `info`, live and unaliased for the whole call, and
+    // `size` is its exact length, so the kernel writes at most `size` bytes
+    // into it.
+    let written = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            PROC_PIDTHREADID64INFO,
+            id,
+            (&raw mut info).cast(),
+            size,
+        )
+    };
+    if written == size {
+        return Ok(true);
+    }
+    if written == 0 {
+        // `ESRCH` is the kernel finding no thread with this id.
+        let error = std::io::Error::last_os_error();
+        return match error.raw_os_error() {
+            Some(libc::ESRCH) => Ok(false),
+            _ => Err(error),
+        };
+    }
+    // A short write sets no errno.
+    Err(std::io::Error::other(format!(
+        "proc_pidinfo wrote {written} of {size} bytes of a thread record"
+    )))
 }
 
 /// This process's resident set at the moment of the call, in bytes, or `None`

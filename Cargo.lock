@@ -4253,6 +4253,7 @@ dependencies = [
  "serde",
  "serde_json",
  "spate-core",
+ "spate-test",
  "tempfile",
  "twox-hash",
 ]

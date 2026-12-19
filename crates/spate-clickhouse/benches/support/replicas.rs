@@ -13,7 +13,7 @@
 
 use super::http_server::{ClusterChild, ClusterSpec, Counts, EndpointMode, Kind};
 use serde::Serialize;
-use spate_bench::rusage;
+use spate_bench::rusage::{self, CountedThread};
 use spate_clickhouse::testing::store;
 use spate_clickhouse::{ClickHouseRow, ClickHouseSinkBuilder, ClickHouseSinkConfig};
 use spate_core::deser::Owned;
@@ -22,7 +22,6 @@ use spate_core::sink::{CHECK_TIMEOUT, REPLICAS_AT_ONCE, SinkBundle};
 use spate_core::task::{ThreadHandle, spawn, spawn_thread};
 use spate_test_support::alloc::HighWater;
 use std::fmt::Write as _;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -105,7 +104,7 @@ pub(crate) struct Sampler {
     readings: Arc<AtomicU64>,
     threads: Arc<AtomicU64>,
     resident: Arc<AtomicU64>,
-    handle: ThreadHandle<Option<PathBuf>>,
+    handle: ThreadHandle<Option<CountedThread>>,
     /// The figures once the sampler runs, so its own thread is in the
     /// baseline.
     base_threads: u64,
@@ -113,7 +112,12 @@ pub(crate) struct Sampler {
 }
 
 impl Sampler {
-    fn start() -> Sampler {
+    /// Starts the sampler and reads its baselines.
+    ///
+    /// # Panics
+    ///
+    /// When the platform has no thread count, or the thread cannot start.
+    pub(crate) fn start() -> Sampler {
         let stop = Arc::new(AtomicBool::new(false));
         let readings = Arc::new(AtomicU64::new(0));
         let threads = Arc::new(AtomicU64::new(0));
@@ -122,13 +126,13 @@ impl Sampler {
             let (stop, readings) = (Arc::clone(&stop), Arc::clone(&readings));
             let (threads, resident) = (Arc::clone(&threads), Arc::clone(&resident));
             spawn_thread("scale-sampler", move || {
-                let task = own_task();
+                let mark = CountedThread::current();
                 while !stop.load(Ordering::Relaxed) {
                     take_reading(&threads, &resident);
                     readings.fetch_add(1, Ordering::Release);
                     std::thread::sleep(Duration::from_millis(1));
                 }
-                task
+                mark
             })
             .expect("the sampler thread starts")
         };
@@ -158,27 +162,40 @@ impl Sampler {
     pub(crate) fn wait_for_reading(&self) {
         // The reading under way at the call may have begun before it.
         let wanted = self.readings() + 2;
-        let until = Instant::now() + spate_test::HANG;
-        while self.readings() < wanted {
-            assert!(Instant::now() < until, "the sampler took no reading");
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        spate_test::wait_until(spate_test::HANG, "a sampler reading", || {
+            self.readings() >= wanted
+        });
     }
 
     /// Stops the sampler and returns the peak thread count and resident
-    /// size above its baseline, with one last reading in them.
+    /// size above its baseline, with one last reading in them. Returns once
+    /// the sampler's thread has left the thread count.
     fn stop(self) -> (u64, Option<u64>) {
+        self.stop_with(CountedThread::is_counted)
+    }
+
+    /// [`Sampler::stop`], with `counted` telling whether the joined sampler
+    /// thread is still in the thread count. The kernel counts a joined
+    /// thread until it reaps it, so without the wait the next phase's
+    /// baseline could include this one.
+    ///
+    /// # Panics
+    ///
+    /// When `counted` fails, or still answers `true` at
+    /// [`spate_test::HANG`].
+    pub(crate) fn stop_with(
+        self,
+        counted: impl Fn(&CountedThread) -> std::io::Result<bool>,
+    ) -> (u64, Option<u64>) {
         take_reading(&self.threads, &self.resident);
         self.stop.store(true, Ordering::Relaxed);
-        let task = self.handle.join().expect("the sampler thread ends");
-        // Linux counts a joined thread until it reaps it, so the next
-        // phase's baseline would include this one.
-        if let Some(task) = task {
-            let until = Instant::now() + spate_test::HANG;
-            while task.try_exists().expect("the sampler's task is readable") {
-                assert!(Instant::now() < until, "the sampler thread was not reaped");
-                std::thread::sleep(Duration::from_millis(1));
-            }
+        let mark = self.handle.join().expect("the sampler thread ends");
+        if let Some(mark) = mark {
+            spate_test::wait_until(
+                spate_test::HANG,
+                "the sampler thread leaves the thread count",
+                || !counted(&mark).expect("the sampler thread's state is readable"),
+            );
         }
         let threads = self
             .threads
@@ -188,19 +205,6 @@ impl Sampler {
             .base_resident
             .map(|base| self.resident.load(Ordering::Relaxed).saturating_sub(base));
         (threads, resident)
-    }
-}
-
-/// The calling thread's directory under `/proc`, which goes once the kernel
-/// reaps the thread, or `None` on a platform without one.
-fn own_task() -> Option<PathBuf> {
-    if cfg!(any(target_os = "linux", target_os = "android")) {
-        // The link is relative to `/proc`: `<pid>/task/<tid>`.
-        std::fs::read_link("/proc/thread-self")
-            .ok()
-            .map(|link| PathBuf::from("/proc").join(link))
-    } else {
-        None
     }
 }
 

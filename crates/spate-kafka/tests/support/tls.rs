@@ -69,7 +69,7 @@ pub(crate) fn connector_clients(
         .expect("runtime");
     rt.block_on(sink.writer.write_batch(&sink.endpoints[0][0], &batch))
         .expect("write_batch over TLS");
-    rt.block_on(sink.probe_fn()())
+    rt.block_on(sink.probe_fn()(spate_core::sink::ProbeRound::unreported()))
         .expect("readiness probe over TLS");
 
     let mut source = tls_source(brokers, topic, rdkafka, tls);

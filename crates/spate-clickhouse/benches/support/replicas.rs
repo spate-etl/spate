@@ -18,7 +18,7 @@ use spate_clickhouse::testing::store;
 use spate_clickhouse::{ClickHouseRow, ClickHouseSinkBuilder, ClickHouseSinkConfig};
 use spate_core::deser::Owned;
 use spate_core::error::SinkError;
-use spate_core::sink::{CHECK_TIMEOUT, REPLICAS_AT_ONCE, SinkBundle};
+use spate_core::sink::{CHECK_TIMEOUT, ProbeRound, REPLICAS_AT_ONCE, SinkBundle};
 use spate_core::task::{ThreadHandle, spawn, spawn_thread};
 use spate_test_support::alloc::HighWater;
 use std::fmt::Write as _;
@@ -372,7 +372,8 @@ pub(crate) fn run_phases(
             Phase::Connect => unreachable!("connect runs first"),
             Phase::Probe => measure(|_| {
                 runtime.block_on(async {
-                    match tokio::time::timeout(CHECK_TIMEOUT, probe()).await {
+                    match tokio::time::timeout(CHECK_TIMEOUT, probe(ProbeRound::unreported())).await
+                    {
                         Err(_) => Err(past_the_bound()),
                         Ok(result) => result.map_err(|e| sink_error(&e)),
                     }

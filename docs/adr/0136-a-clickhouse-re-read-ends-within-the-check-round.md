@@ -10,7 +10,11 @@ description: "A ClickHouse re-read asks every replica at once within the 30-seco
   [ADR-0134](0134-a-moved-clickhouse-replica-fails-the-run-while-another-fails.md)
   (in part: replicas asked one at a time, and a replica that names another
   shard while the endpoint does not answer failing the run at once)
-- **Superseded by:** —
+- **Superseded by:**
+  [ADR-0137](0137-a-clickhouse-sink-asks-its-replicas-up-to-32-at-once.md)
+  (in part: one request and one timing thread per replica at once with no
+  cap, `connect` and a short round asking one at a time, and a swap behind a
+  silent node failing the run in its first round)
 
 ## Context and problem statement
 

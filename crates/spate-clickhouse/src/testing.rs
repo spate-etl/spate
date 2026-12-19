@@ -10,6 +10,10 @@
 //! [`system_clusters`] builds. The check that block attaches sends the
 //! block's reads again each time it runs.
 //!
+//! The replicas are asked up to 32 at a time, so a mock answers requests in
+//! the order they reach it. Give each replica a mock of its own when their
+//! answers differ.
+//!
 //! It also exposes the encoders under the sink's format encoder, and the
 //! RowBinary serializer, for benches, tests and fuzzing that encode without a
 //! table, and the shard router built from a sharding expression with no

@@ -8,16 +8,19 @@
 //! once, back to back, on a runtime shaped like the pipeline's IO runtime:
 //!
 //! - `connect`: `ClickHouseSinkBuilder::connect` with a `distributed` block,
-//!   which reads every replica's schema and cluster listing one at a time;
+//!   which asks every replica for its schema, then the settings check, then
+//!   its cluster listing, up to `REPLICAS_AT_ONCE` at a time for each;
 //! - `probe`: the readiness probe, which asks every replica `SELECT 1`, up
 //!   to `REPLICAS_AT_ONCE` at a time, bounded at `CHECK_TIMEOUT` as the
 //!   pipeline bounds it;
 //! - `re-read`: the placement check, spawned and bounded as the runtime runs
-//!   it, which asks every replica for the cluster listing at once;
+//!   it, which asks every replica for the cluster listing, up to
+//!   `REPLICAS_AT_ONCE` at a time;
 //! - `short`: the re-read when the endpoint lists one shard fewer than the
-//!   replicas, which asks the replicas one at a time;
+//!   replicas, which asks the replicas how many shards they list, up to
+//!   `REPLICAS_AT_ONCE` at a time;
 //! - `failing`: the re-read when the endpoint answers `503`, which asks
-//!   every replica at once.
+//!   every replica for its own listing, up to `REPLICAS_AT_ONCE` at a time.
 //!
 //! # Reading these numbers
 //!

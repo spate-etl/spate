@@ -707,41 +707,6 @@ async fn fetch_failures_fail_startup_distinguishably() {
     }
 }
 
-/// A replica that refuses a setting fails startup with the server's code and
-/// that replica's URL, after an earlier replica accepted it.
-#[tokio::test]
-async fn a_replica_refusing_a_setting_fails_startup() {
-    let (accepts, refuses) = (Mock::new(), Mock::new());
-    for mock in [&accepts, &refuses] {
-        mock.add(handlers::provide(matching_columns()));
-    }
-    accepts.add(handlers::provide::<u8>([1u8]));
-    // 115 = UNKNOWN_SETTING.
-    refuses.add(handlers::exception(115));
-    let cfg: ClickHouseSinkConfig = serde_yaml::from_str(
-        r#"
-table: orders
-compression: none
-settings: { insert_qourum: "2" }
-"#,
-    )
-    .expect("config yaml");
-    let err = ClickHouseSinkBuilder::new(cfg, store(&[&[accepts.url(), refuses.url()]]))
-        .expect("valid sink config")
-        .connect::<Owned<TestRow>>()
-        .await
-        .expect_err("a refused setting must fail startup");
-    assert_eq!(err.kind(), ConnectErrorKind::Refused, "{err}");
-    match schema(&err) {
-        SchemaError::Settings { url, source } => {
-            assert_eq!(url, refuses.url());
-            let reason = spate_core::error::chain(source.as_ref());
-            assert!(reason.contains("115"), "{reason}");
-        }
-        other => panic!("expected Settings, got {other:?}"),
-    }
-}
-
 #[tokio::test]
 async fn replica_disagreement_fails_startup() {
     let a = Mock::new();
@@ -955,17 +920,17 @@ trait Store {
     fn replica(&self, shard: usize) -> &Mock;
 }
 
-/// Every replica on one mock. This serves `connect`, which asks one replica
-/// at a time, so the answers arrive in the order they were queued.
+/// A store of one replica on one mock.
 impl Store for Mock {
-    fn replica(&self, _: usize) -> &Mock {
+    fn replica(&self, shard: usize) -> &Mock {
+        assert_eq!(shard, 0, "a store of several replicas has a mock for each");
         self
     }
 }
 
-/// A mock for each shard's replica. A re-read asks every replica at once, so
-/// on a shared mock each answer would go to whichever request came first.
-/// Derefs to shard 0's mock, which also answers the endpoint.
+/// A mock for each shard's replica. `connect` and a re-read ask the replicas
+/// at once, so on a shared mock each answer would go to whichever request
+/// came first. Derefs to shard 0's mock, which also answers the endpoint.
 struct Replicas(Vec<Mock>);
 
 impl Replicas {
@@ -1094,7 +1059,7 @@ const REFUSED: &str = "the ClickHouse sink cannot start: sink.clickhouse.distrib
 
 #[tokio::test]
 async fn the_router_places_by_what_connect_read() {
-    let mock = Mock::new();
+    let mock = Replicas::new(3);
     let builder = distributed_builder(&mock, 3);
     answer_placement(&mock, "cityHash64(name, id)", &[1, 2, 5]);
     let sink = connect(builder).await.expect("a supported placement");
@@ -1148,7 +1113,7 @@ async fn a_shard_count_mismatch_is_refused() {
 /// asks no replica first: the mock fails a request with no queued answer.
 #[tokio::test]
 async fn fewer_shards_are_refused_at_connect() {
-    let mock = Mock::new();
+    let mock = Replicas::new(2);
     let builder = distributed_builder(&mock, 2);
     mock.add(handlers::provide(vec![dist_over_orders("xxHash64(id)")]));
     mock.add(handlers::provide(cluster(&[1])));
@@ -1161,7 +1126,7 @@ async fn fewer_shards_are_refused_at_connect() {
 
 #[tokio::test]
 async fn a_zero_weight_is_accepted_and_all_zero_is_refused() {
-    let mock = Mock::new();
+    let mock = Replicas::new(2);
     let builder = distributed_builder(&mock, 2);
     answer_placement(&mock, "xxHash64(id)", &[0, 3]);
     let sink = connect(builder)
@@ -1172,7 +1137,7 @@ async fn a_zero_weight_is_accepted_and_all_zero_is_refused() {
         assert_eq!(router.shard_for_hash(v), 1, "{v}");
     }
 
-    let mock = Mock::new();
+    let mock = Replicas::new(2);
     let builder = distributed_builder(&mock, 2);
     mock.add(handlers::provide(vec![dist_over_orders("xxHash64(id)")]));
     mock.add(handlers::provide(cluster(&[0, 0])));
@@ -1902,8 +1867,8 @@ fn seen_from(hosts: &[(u32, &str)], local: Option<usize>) -> Vec<ClusterReplicaR
 
 /// Connects `builder` on a runtime of its own and returns the result with
 /// the INFO and WARN lines it logged. `mock` is made on that runtime too.
-fn connect_logged(
-    make: impl FnOnce() -> (Mock, ClickHouseSinkBuilder),
+fn connect_logged<M>(
+    make: impl FnOnce() -> (M, ClickHouseSinkBuilder),
 ) -> (Result<ClickHouseSink, ConnectError>, Vec<String>) {
     let io = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1922,12 +1887,14 @@ fn connect_logged(
 /// store, naming the replica and both shard numbers.
 #[tokio::test]
 async fn a_store_out_of_cluster_order_is_refused() {
-    let mock = Mock::new();
+    let mock = Replicas::new(2);
     let builder = distributed_builder(&mock, 2);
     answer_endpoint(&mock, cluster(&[1, 1]));
     // Store shard 0 is the cluster's shard_num 2, and shard 1 its shard_num 1.
-    mock.add(handlers::provide(system_clusters(&[1, 1], Some(1))));
-    mock.add(handlers::provide(system_clusters(&[1, 1], Some(0))));
+    mock.replica(0)
+        .add(handlers::provide(system_clusters(&[1, 1], Some(1))));
+    mock.replica(1)
+        .add(handlers::provide(system_clusters(&[1, 1], Some(0))));
     let err = connect(builder).await.unwrap_err();
     assert_eq!(err.kind(), ConnectErrorKind::Refused, "{err}");
     assert_eq!(
@@ -1945,28 +1912,22 @@ async fn a_store_out_of_cluster_order_is_refused() {
 /// refuses the store, and the refusal names that replica.
 #[tokio::test]
 async fn a_second_replica_under_the_wrong_shard_is_refused_by_its_url() {
-    let first = Mock::new();
-    let second = Mock::new();
-    // The store is `[[first, second], [first]]`: the build reads every
-    // replica's columns in that order, then checks each one's settings, then
-    // the endpoint, `first`, answers the block.
-    for _ in 0..2 {
-        first.add(handlers::provide(matching_columns()));
+    let (first, second, other) = (Mock::new(), Mock::new(), Mock::new());
+    // The store is `[[first, second], [other]]`, and the endpoint, `first`,
+    // answers the block.
+    for mock in [&first, &second, &other] {
+        answer_build(mock, matching_columns());
     }
-    for _ in 0..2 {
-        first.add(handlers::provide::<u8>([1u8]));
-    }
-    answer_build(&second, matching_columns());
     answer_endpoint(&first, cluster(&[1, 1]));
     first.add(handlers::provide(system_clusters(&[1, 1], Some(0))));
     second.add(handlers::provide(system_clusters(&[1, 1], Some(1))));
-    first.add(handlers::provide(system_clusters(&[1, 1], Some(1))));
+    other.add(handlers::provide(system_clusters(&[1, 1], Some(1))));
     let cfg: ClickHouseSinkConfig = serde_yaml::from_str(
         "table: orders\ncompression: none\ndistributed: { table: orders_dist }\n",
     )
     .unwrap();
     let builder =
-        ClickHouseSinkBuilder::new(cfg, store(&[&[first.url(), second.url()], &[first.url()]]))
+        ClickHouseSinkBuilder::new(cfg, store(&[&[first.url(), second.url()], &[other.url()]]))
             .unwrap();
     let err = connect(builder).await.unwrap_err();
     assert_eq!(err.kind(), ConnectErrorKind::Refused, "{err}");
@@ -1992,11 +1953,13 @@ const MOCK_HOST: &str = "mocked.clickhouse.test";
 fn an_unplaced_shard_falls_back_to_the_hostname_warning() {
     let rows = [(1, MOCK_HOST), (2, "other")];
     let (result, lines) = connect_logged(|| {
-        let mock = Mock::new();
+        let mock = Replicas::new(2);
         let builder = distributed_builder(&mock, 2);
         answer_endpoint(&mock, seen_from(&rows, None));
-        mock.add(handlers::provide(seen_from(&rows, None)));
-        mock.add(handlers::provide(seen_from(&rows, None)));
+        mock.replica(0)
+            .add(handlers::provide(seen_from(&rows, None)));
+        mock.replica(1)
+            .add(handlers::provide(seen_from(&rows, None)));
         (mock, builder)
     });
     result.expect("a warning does not refuse");
@@ -2020,11 +1983,13 @@ fn an_unplaced_shard_falls_back_to_the_hostname_warning() {
 fn a_placed_shard_does_not_warn_on_its_hostname() {
     let rows = [(1, MOCK_HOST), (2, "other")];
     let (result, lines) = connect_logged(|| {
-        let mock = Mock::new();
+        let mock = Replicas::new(2);
         let builder = distributed_builder(&mock, 2);
         answer_endpoint(&mock, seen_from(&rows, None));
-        mock.add(handlers::provide(seen_from(&rows, Some(0))));
-        mock.add(handlers::provide(seen_from(&rows, Some(1))));
+        mock.replica(0)
+            .add(handlers::provide(seen_from(&rows, Some(0))));
+        mock.replica(1)
+            .add(handlers::provide(seen_from(&rows, Some(1))));
         (mock, builder)
     });
     result.expect("a store in cluster order");
@@ -2041,11 +2006,13 @@ fn a_placed_shard_does_not_warn_on_its_hostname() {
 fn a_host_the_cluster_does_not_list_does_not_warn() {
     let rows = [(1, "ch-a"), (2, "ch-b")];
     let (result, lines) = connect_logged(|| {
-        let mock = Mock::new();
+        let mock = Replicas::new(2);
         let builder = distributed_builder(&mock, 2);
         answer_endpoint(&mock, seen_from(&rows, None));
-        mock.add(handlers::provide(seen_from(&rows, None)));
-        mock.add(handlers::provide(seen_from(&rows, None)));
+        mock.replica(0)
+            .add(handlers::provide(seen_from(&rows, None)));
+        mock.replica(1)
+            .add(handlers::provide(seen_from(&rows, None)));
         (mock, builder)
     });
     result.expect("nothing refuses");
@@ -2074,7 +2041,7 @@ fn placement_lines(lines: &[String]) -> Vec<&String> {
 #[test]
 fn a_connected_store_logs_its_placement_once() {
     let (result, lines) = connect_logged(|| {
-        let mock = Mock::new();
+        let mock = Replicas::new(2);
         let builder = distributed_builder(&mock, 2);
         answer_endpoint(&mock, cluster(&[1, 1]));
         answer_views(&mock, &[1, 1]);
@@ -2097,11 +2064,13 @@ fn a_connected_store_logs_its_placement_once() {
 fn a_host_the_cluster_does_not_list_is_logged_unconfirmed() {
     let rows = [(1, "ch-a"), (2, "ch-b")];
     let (result, lines) = connect_logged(|| {
-        let mock = Mock::new();
+        let mock = Replicas::new(2);
         let builder = distributed_builder(&mock, 2);
         answer_endpoint(&mock, seen_from(&rows, None));
-        mock.add(handlers::provide(seen_from(&rows, None)));
-        mock.add(handlers::provide(seen_from(&rows, None)));
+        mock.replica(0)
+            .add(handlers::provide(seen_from(&rows, None)));
+        mock.replica(1)
+            .add(handlers::provide(seen_from(&rows, None)));
         (mock, builder)
     });
     result.expect("nothing refuses");
@@ -2122,11 +2091,13 @@ fn a_host_the_cluster_does_not_list_is_logged_unconfirmed() {
 fn a_proxied_store_whose_replicas_mark_themselves_is_confirmed() {
     let rows = [(1, "ch-a"), (2, "ch-b")];
     let (result, lines) = connect_logged(|| {
-        let mock = Mock::new();
+        let mock = Replicas::new(2);
         let builder = distributed_builder(&mock, 2);
         answer_endpoint(&mock, seen_from(&rows, None));
-        mock.add(handlers::provide(seen_from(&rows, Some(0))));
-        mock.add(handlers::provide(seen_from(&rows, Some(1))));
+        mock.replica(0)
+            .add(handlers::provide(seen_from(&rows, Some(0))));
+        mock.replica(1)
+            .add(handlers::provide(seen_from(&rows, Some(1))));
         (mock, builder)
     });
     result.expect("nothing refuses");
@@ -2144,12 +2115,14 @@ fn a_proxied_store_whose_replicas_mark_themselves_is_confirmed() {
 #[test]
 fn a_refused_store_logs_no_placement() {
     let (result, lines) = connect_logged(|| {
-        let mock = Mock::new();
+        let mock = Replicas::new(2);
         let builder = distributed_builder(&mock, 2);
         answer_endpoint(&mock, cluster(&[1, 1]));
         // Store shard 0 is the cluster's shard_num 2.
-        mock.add(handlers::provide(system_clusters(&[1, 1], Some(1))));
-        mock.add(handlers::provide(system_clusters(&[1, 1], Some(0))));
+        mock.replica(0)
+            .add(handlers::provide(system_clusters(&[1, 1], Some(1))));
+        mock.replica(1)
+            .add(handlers::provide(system_clusters(&[1, 1], Some(0))));
         (mock, builder)
     });
     assert_eq!(
@@ -2193,11 +2166,12 @@ fn the_hostname_warning_caps_the_shard_numbers_it_quotes() {
         (6, "z"),
     ];
     let (result, lines) = connect_logged(|| {
-        let mock = Mock::new();
+        let mock = Replicas::new(6);
         let builder = distributed_builder(&mock, 6);
         answer_endpoint(&mock, seen_from(&rows, None));
-        for _ in 0..6 {
-            mock.add(handlers::provide(seen_from(&rows, None)));
+        for shard in 0..6 {
+            mock.replica(shard)
+                .add(handlers::provide(seen_from(&rows, None)));
         }
         (mock, builder)
     });
@@ -2303,23 +2277,22 @@ async fn placed_sink<F>(format: &str, columns: &[(&str, &str, &str)], expr: &str
 where
     F: spate_clickhouse::ClickHouseRowFamily,
 {
-    let mock = Mock::new();
-    for _ in 0..2 {
-        mock.add(handlers::provide(system_columns(columns)));
-    }
-    for _ in 0..2 {
-        mock.add(handlers::provide::<u8>([1u8]));
+    let mock = Replicas::new(2);
+    for shard in 0..2 {
+        mock.replica(shard)
+            .add(handlers::provide(system_columns(columns)));
+        mock.replica(shard).add(handlers::provide::<u8>([1u8]));
     }
     mock.add(handlers::provide(vec![dist_over_orders(expr)]));
     mock.add(handlers::provide(cluster(&[1, 1])));
     mock.add(handlers::provide(system_columns(columns)));
     answer_views(&mock, &[1, 1]);
-    let url = mock.url();
+    let urls = [mock.replica(0).url(), mock.replica(1).url()];
     let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(
         "table: orders\ncompression: none\nformat: {format}\ndistributed: {{ table: orders_dist }}\n"
     ))
     .expect("config yaml");
-    ClickHouseSinkBuilder::new(cfg, store(&[&[url], &[url]]))
+    ClickHouseSinkBuilder::new(cfg, store(&[&[urls[0]], &[urls[1]]]))
         .expect("valid sink config")
         .connect::<F>()
         .await
@@ -2725,36 +2698,6 @@ async fn fewer_shards_while_a_replica_lists_more_cannot_tell() {
     assert!(reason.ends_with(") lists 2"), "{reason}");
 }
 
-/// A replica that does not answer while the endpoint lists fewer shards
-/// cannot tell, and the reason keeps the client's error.
-#[tokio::test]
-async fn fewer_shards_while_a_replica_does_not_answer_cannot_tell() {
-    let reason = cannot_tell(|mock| {
-        one_shard_left(
-            mock,
-            vec![
-                lists(cluster(&[1])),
-                Box::new(|mock: &Mock| {
-                    mock.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
-                }),
-            ],
-        );
-    })
-    .await;
-    assert!(
-        reason.starts_with(&format!(
-            "{CANNOT_TELL}could not fetch cluster topology from"
-        )),
-        "{reason}"
-    );
-    assert!(
-        reason.ends_with(
-            "; cluster `prod` lists 1 of the store's 2 shard(s): bad response: Service Unavailable"
-        ),
-        "{reason}"
-    );
-}
-
 /// The re-read asks each replica again, so a replica moved to another shard
 /// fails the check.
 #[tokio::test]
@@ -2855,60 +2798,6 @@ async fn the_first_failed_replica_is_the_reason() {
     .await;
     assert!(
         reason.ends_with("bad response: Service Unavailable"),
-        "{reason}"
-    );
-}
-
-/// `connect` stops at the first replica that does not answer, and asks no
-/// other: nothing more is queued.
-#[tokio::test]
-async fn connect_stops_at_the_first_failed_replica() {
-    let mock = Mock::new();
-    let builder = distributed_builder(&mock, 2);
-    mock.add(handlers::provide(vec![dist_over_orders("xxHash64(id)")]));
-    mock.add(handlers::provide(cluster(&[1, 1])));
-    mock.add(handlers::provide(matching_columns()));
-    mock.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
-    let err = connect(builder)
-        .await
-        .expect_err("a replica does not answer");
-    assert_eq!(err.kind(), ConnectErrorKind::Unavailable, "{err}");
-}
-
-/// `connect` refuses with the failed replica's error even when a replica
-/// asked before it answers that it is another shard.
-#[tokio::test]
-async fn connect_refuses_with_the_failure_beside_a_moved_replica() {
-    let mock = Mock::new();
-    let builder = distributed_builder(&mock, 2);
-    mock.add(handlers::provide(vec![dist_over_orders("xxHash64(id)")]));
-    mock.add(handlers::provide(cluster(&[1, 1])));
-    mock.add(handlers::provide(matching_columns()));
-    mock.add(handlers::provide(system_clusters(&[1, 1], Some(1))));
-    mock.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
-    let err = connect(builder)
-        .await
-        .expect_err("a replica does not answer");
-    assert_eq!(err.kind(), ConnectErrorKind::Unavailable, "{err}");
-}
-
-/// While the cluster lists fewer shards, the re-read stops at the first
-/// replica that does not answer: nothing more is queued.
-#[tokio::test]
-async fn fewer_shards_stop_at_the_first_failed_replica() {
-    let reason = cannot_tell(|mock| {
-        one_shard_left(
-            mock,
-            vec![Box::new(|mock: &Mock| {
-                mock.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
-            })],
-        );
-    })
-    .await;
-    assert!(
-        reason.ends_with(
-            "; cluster `prod` lists 1 of the store's 2 shard(s): bad response: Service Unavailable"
-        ),
         "{reason}"
     );
 }

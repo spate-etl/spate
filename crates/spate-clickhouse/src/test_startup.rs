@@ -106,6 +106,73 @@ pub(crate) fn relay(io: &Runtime, mock: &clickhouse::test::Mock, answered: usize
     }
 }
 
+/// A replica on `127.0.0.1` in front of a mock, from [`gated`].
+pub(crate) struct Gated {
+    pub(crate) url: String,
+    /// Yields once each connection held at the gate has arrived.
+    pub(crate) arrived: mpsc::Receiver<()>,
+    release: Arc<tokio::sync::Semaphore>,
+}
+
+impl Gated {
+    /// Lets the next held connection through to the mock.
+    pub(crate) fn release(&self) {
+        self.release.add_permits(1);
+    }
+}
+
+/// A replica on `127.0.0.1` that relays its first `open` connections to
+/// `mock` and holds each later one until [`Gated::release`] lets it through,
+/// so a test decides when that request is answered.
+pub(crate) fn gated(io: &Runtime, mock: &clickhouse::test::Mock, open: usize) -> Gated {
+    let (mocked, port) = mock.url().rsplit_once(':').expect("a mock URL has a port");
+    let upstream = format!("127.0.0.1:{port}");
+    let (arriving, arrived) = mpsc::channel();
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let listener = io
+        .block_on(TcpListener::bind("127.0.0.1:0"))
+        .expect("bind a local port");
+    let url = format!(
+        "{mocked}:{}",
+        listener.local_addr().expect("local address").port()
+    );
+    let gate = Arc::clone(&release);
+    io.spawn(async move {
+        for seen in 0.. {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            if seen >= open {
+                let _ = arriving.send(());
+                gate.acquire()
+                    .await
+                    .expect("the gate is never closed")
+                    .forget();
+            }
+            let mut to = TcpStream::connect(&upstream).await.expect("reach the mock");
+            let _ = tokio::io::copy_bidirectional(&mut stream, &mut to).await;
+        }
+    });
+    Gated {
+        url,
+        arrived,
+        release,
+    }
+}
+
+/// A receiver that yields `call`'s output, run on `io`, once it ends. It
+/// disconnects with nothing sent when `call` panics.
+pub(crate) fn spawned<T: Send + 'static>(
+    io: &Runtime,
+    call: impl Future<Output = T> + Send + 'static,
+) -> mpsc::Receiver<T> {
+    let (tx, done) = mpsc::channel();
+    io.spawn(async move {
+        let _ = tx.send(call.await);
+    });
+    done
+}
+
 /// `call`'s output, with `clock` moved by `limit` once `held` has yielded. A
 /// call that ends before any request is held returns its output at once.
 ///
@@ -118,10 +185,7 @@ pub(crate) fn past_the_bound<T: Send + 'static>(
     held: &mpsc::Receiver<()>,
     call: impl Future<Output = T> + Send + 'static,
 ) -> T {
-    let (tx, done) = mpsc::channel();
-    io.spawn(async move {
-        let _ = tx.send(call.await);
-    });
+    let done = spawned(io, call);
     let mut early = None;
     let mut panicked = false;
     spate_test::wait_until(spate_test::HANG, "a request is held", || {
@@ -158,10 +222,7 @@ pub(crate) fn past_once_ready<T: Send + 'static>(
     ready: &[&mpsc::Receiver<()>],
     call: impl Future<Output = T> + Send + 'static,
 ) -> T {
-    let (tx, done) = mpsc::channel();
-    io.spawn(async move {
-        let _ = tx.send(call.await);
-    });
+    let done = spawned(io, call);
     for signal in ready {
         wait_for(signal, 1, "the call's request arrives");
     }
@@ -170,20 +231,20 @@ pub(crate) fn past_once_ready<T: Send + 'static>(
         .expect("the call ends once the clock has moved")
 }
 
-/// Runs `call` until a request to the replica is held, then drops it, as a
-/// caller that gives up on a call drops it.
-pub(crate) fn abandon_once_held<T: Send + 'static>(
+/// Runs `call` until each of `ready` has yielded, then drops it, as a caller
+/// that gives up on a call drops it.
+pub(crate) fn abandon_once_ready<T: Send + 'static>(
     io: &Runtime,
-    held: &mpsc::Receiver<()>,
+    ready: &[&mpsc::Receiver<()>],
     call: impl Future<Output = T> + Send + 'static,
 ) {
     let task = io.spawn(call);
-    spate_test::wait_until(spate_test::HANG, "a request is held", || {
-        task.is_finished() || held.try_recv().is_ok()
-    });
+    for signal in ready {
+        wait_for(signal, 1, "the call's request arrives");
+    }
     assert!(
         !task.is_finished(),
-        "the call ended before a request was held"
+        "the call ended before it was abandoned"
     );
     task.abort();
     let _ = io.block_on(task);

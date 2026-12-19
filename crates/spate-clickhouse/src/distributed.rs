@@ -38,9 +38,11 @@
 //! listed fewer shards for longer than [`SHORT_FOR`], the re-read fails the
 //! run.
 //!
-//! A re-read asks every replica at once, so a replica that answers it is
-//! another shard fails the run while another cannot be reached. A failed
-//! replica is [`Stop::Replica`]. While the endpoint does not answer, each
+//! `connect` and a re-read ask the replicas up to [`REPLICAS_AT_ONCE`] at a
+//! time. A full re-read keeps every answer, so a replica that answers it is
+//! another shard fails the run while another cannot be reached, as long as
+//! those that do not answer leave the others slots within the round. A
+//! failed replica is [`Stop::Replica`]. While the endpoint does not answer, each
 //! replica is asked for its own listing of the cluster `connect` read. One
 //! that names another shard than its place holds readiness, and fails the
 //! run once that has lasted longer than [`SHORT_FOR`]. A shard whose only
@@ -56,7 +58,10 @@ use crate::schema::{
 use crate::writer::ClickHouseEndpoint;
 use serde::{Deserialize, Serialize};
 use spate_core::error::{REPLY_TEXT_MAX_CHARS, SinkError, cut_to};
-use spate_core::sink::{CHECK_TIMEOUT, SinkCheckFn};
+use spate_core::sink::{CHECK_TIMEOUT, REPLICAS_AT_ONCE, SinkCheckFn};
+use spate_core::task::try_at_once;
+use std::convert::Infallible;
+use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -213,9 +218,6 @@ pub(crate) struct Prior<'a> {
     pub(crate) short_since: &'a Mutex<Option<Instant>>,
     /// The bounds on this re-read's requests.
     pub(crate) round: &'a Round,
-    /// The store being read, shared so a re-read can ask its replicas at
-    /// once.
-    pub(crate) store: &'a Arc<Vec<Vec<ClickHouseEndpoint>>>,
 }
 
 /// The bounds a re-read puts on its requests, counted from its start, so the
@@ -298,9 +300,10 @@ impl Distributed {
     /// macros, cluster topology, columns, then the cluster as each replica of
     /// `replicas` lists it, and the mock tests depend on it. A re-read that
     /// finds fewer shards than the store stops after the topology, and asks
-    /// the replicas first while it is within [`SHORT_FOR`]. A re-read asks
-    /// every replica at once, under [`Round`]'s bounds, and `connect` asks one
-    /// at a time and stops at the first that fails.
+    /// the replicas first while it is within [`SHORT_FOR`]. The replicas are
+    /// asked up to [`REPLICAS_AT_ONCE`] at a time: a re-read under
+    /// [`Round`]'s bounds, keeping every answer, and `connect` stopping at the
+    /// first that fails.
     pub(crate) async fn read(
         &self,
         local: &RowSchema,
@@ -355,24 +358,32 @@ impl Distributed {
         };
         // A re-read asks past a failed replica: one that answers it is
         // another shard is a change even while another cannot be reached.
+        let asked = every_replica(replicas, |_| true);
         let (views, failed) = match prior {
-            Some(prior) => {
-                let asked = every_replica(prior.store, |_| true);
-                views_of(
-                    ask_at_once(
-                        prior.store,
-                        asked,
-                        &cluster,
-                        &self.at,
-                        &prior.round.replicas,
-                    )
-                    .await,
+            Some(prior) => views_of(
+                ask_at_once(
+                    replicas,
+                    asked,
+                    &cluster,
+                    &self.at,
+                    &prior.round.replicas,
+                    |place, answer| Ok::<_, Infallible>((place, answer)),
                 )
-            }
-            None => match ask_replicas(replicas, &cluster, &self.at, &self.startup).await {
-                (_, Some(failed)) => return Err(Stop::Fetch(failed)),
-                (views, None) => (views, None),
-            },
+                .await
+                .unwrap_or_else(|never| match never {}),
+            ),
+            None => views_of(
+                ask_at_once(
+                    replicas,
+                    asked,
+                    &cluster,
+                    &self.at,
+                    &self.startup,
+                    |place, answer| answer.map(|rows| (place, Ok(rows))),
+                )
+                .await
+                .map_err(Stop::Fetch)?,
+            ),
         };
         let order = shard_order(&rows, &views)
             .map_err(|wrong| self.declared(wrong_shard_text(&wrong, replicas, &cluster)))?;
@@ -534,7 +545,7 @@ impl Distributed {
                 Stop::Fetch(fetch_failed(
                     failed,
                     &self.at,
-                    &self.endpoint,
+                    &self.endpoint.display_url().to_string(),
                     "a cluster macro",
                     "a cluster macro (grant SELECT ON system.macros to this user)",
                 ))
@@ -634,8 +645,10 @@ impl Distributed {
     /// [`SHORT_FOR`], counted from `since`, the cluster has changed whatever
     /// the replicas answer, so none is asked. The time starts before the
     /// replicas are asked, so a round cut short by a replica that does not
-    /// answer still counts toward it. The replicas are asked one at a time,
-    /// under the round's bound for replicas.
+    /// answer still counts toward it. The replicas are asked up to
+    /// [`REPLICAS_AT_ONCE`] at a time, under the round's bound for replicas.
+    /// The first that fails ends the round, and with none, the first in
+    /// store order that lists another count is named.
     async fn short(
         &self,
         cluster: &str,
@@ -662,8 +675,25 @@ impl Distributed {
                 SHORT_FOR.as_secs()
             )));
         }
-        let views = match replica_views(store, cluster, &self.at, &prior.round.replicas).await {
-            Ok(views) => views,
+        let listings = ask_at_once(
+            store,
+            every_replica(store, |_| true),
+            cluster,
+            &self.at,
+            &prior.round.replicas,
+            // Rows come in `shard_num` order.
+            |place, answer| {
+                answer.map(|view| {
+                    (
+                        place,
+                        view.chunk_by(|a, b| a.shard_num == b.shard_num).count(),
+                    )
+                })
+            },
+        )
+        .await;
+        let listings = match listings {
+            Ok(listings) => listings,
             Err(failed) => {
                 let reason = format!("{}; {counts}", failed.error);
                 let source = match failed.error {
@@ -673,36 +703,31 @@ impl Distributed {
                 return Err(Stop::Short { reason, source });
             }
         };
-        for (shard, rows) in views.iter().enumerate() {
-            for (replica, view) in rows.iter().enumerate() {
-                // Rows come in `shard_num` order.
-                let theirs = view.chunk_by(|a, b| a.shard_num == b.shard_num).count();
-                if theirs != listed {
-                    return Err(Stop::Short {
-                        reason: format!(
-                            "{}: {counts}, but store shard {shard} (replica {}) lists {theirs}",
-                            self.at,
-                            store[shard][replica].display_url()
-                        ),
-                        source: None,
-                    });
-                }
-            }
+        match listings.into_iter().find(|&(_, theirs)| theirs != listed) {
+            Some(((shard, replica), theirs)) => Err(Stop::Short {
+                reason: format!(
+                    "{}: {counts}, but store shard {shard} (replica {}) lists {theirs}",
+                    self.at,
+                    store[shard][replica].display_url()
+                ),
+                source: None,
+            }),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     /// While the endpoint does not answer a re-read, the contradiction of
     /// the first replica of `store` that names another shard than its place,
     /// by its own listing of `placement`'s cluster. A replica at the
     /// endpoint's URL or in `drifted` is not asked, and the others are asked
-    /// at once under `bound`. One that fails, or whose listing does not hold
-    /// `placement`'s weights, places nothing. No table, macro or column is
-    /// read from a replica, since the table may live on a front node alone.
+    /// up to [`REPLICAS_AT_ONCE`] at a time under `bound`. One that fails, or
+    /// whose listing does not hold `placement`'s weights, places nothing. No
+    /// table, macro or column is read from a replica, since the table may
+    /// live on a front node alone.
     async fn moved_without_endpoint(
         &self,
         placement: &Placement,
-        store: &Arc<Vec<Vec<ClickHouseEndpoint>>>,
+        store: &[Vec<ClickHouseEndpoint>],
         drifted: &[(usize, usize)],
         bound: &StartupBound,
     ) -> Option<String> {
@@ -710,7 +735,16 @@ impl Distributed {
             !drifted.contains(&(shard, replica))
                 && store[shard][replica].url() != self.endpoint.url()
         });
-        let answers = ask_at_once(store, asked, &placement.cluster, &self.at, bound).await;
+        let answers = ask_at_once(
+            store,
+            asked,
+            &placement.cluster,
+            &self.at,
+            bound,
+            |place, answer| Ok::<_, Infallible>((place, answer)),
+        )
+        .await
+        .unwrap_or_else(|never| match never {});
         for ((shard, replica), answer) in answers {
             let Ok(view) = answer else {
                 continue;
@@ -956,7 +990,6 @@ impl Recheck {
             key_types: &self.key_types,
             short_since: &self.short_since,
             round: &round,
-            store: &self.replicas,
         };
         let read = self
             .distributed
@@ -1084,13 +1117,13 @@ fn exception_code(failed: &Classed<StartupFailure>) -> Option<u32> {
     crate::error::exception_code(&failed.error.to_string())
 }
 
-/// A failed request to `endpoint` as a [`DistributedError::Fetch`] of
-/// `what`, or of `denied`, which names the grant, when the server refused
-/// the account.
+/// A failed request to the replica at `url` as a
+/// [`DistributedError::Fetch`] of `what`, or of `denied`, which names the
+/// grant, when the server refused the account.
 fn fetch_failed(
     failed: Classed<StartupFailure>,
     at: &str,
-    endpoint: &ClickHouseEndpoint,
+    url: &str,
     what: &'static str,
     denied: &'static str,
 ) -> Classed<DistributedError> {
@@ -1102,33 +1135,41 @@ fn fetch_failed(
     failed.map(|source| DistributedError::Fetch {
         at: at.to_string(),
         what,
-        url: endpoint.display_url().to_string(),
+        url: url.to_string(),
         source,
     })
 }
 
 /// `cluster`'s rows as the server behind `endpoint` lists them, in
 /// `shard_num`, then replica, order. `at` is the block's place in the config.
-pub(crate) async fn cluster_rows(
+/// The request borrows nothing, so it can run as a task of its own.
+pub(crate) fn cluster_rows(
     endpoint: &ClickHouseEndpoint,
     cluster: &str,
     at: &str,
     startup: &StartupBound,
-) -> Result<Vec<ClusterReplicaRow>, Classed<DistributedError>> {
+) -> impl Future<Output = Answer> + Send + 'static {
     let query = endpoint
         .client()
         .query(TOPOLOGY)
         .bind(cluster)
         .fetch_all::<ClusterReplicaRow>();
-    startup.request(query).await.map_err(|failed| {
-        fetch_failed(
-            failed,
-            at,
-            endpoint,
-            "cluster topology",
-            "cluster topology (grant SELECT ON system.clusters to this user)",
-        )
-    })
+    let (url, at, startup) = (
+        endpoint.display_url().to_string(),
+        at.to_owned(),
+        startup.clone(),
+    );
+    async move {
+        startup.request(query).await.map_err(|failed| {
+            fetch_failed(
+                failed,
+                &at,
+                &url,
+                "cluster topology",
+                "cluster topology (grant SELECT ON system.clusters to this user)",
+            )
+        })
+    }
 }
 
 /// Why a cluster's rows do not map onto shards by position.
@@ -1170,52 +1211,6 @@ pub(crate) fn listed_weights(rows: &[ClusterReplicaRow]) -> Result<Vec<u32>, Num
 /// replica whose request failed.
 pub(crate) type Views = Vec<Vec<Option<Vec<ClusterReplicaRow>>>>;
 
-/// `cluster`'s rows as each replica lists them, `[shard][replica]`, asked
-/// one replica at a time.
-pub(crate) async fn replica_views(
-    replicas: &[Vec<ClickHouseEndpoint>],
-    cluster: &str,
-    at: &str,
-    startup: &StartupBound,
-) -> Result<Vec<Vec<Vec<ClusterReplicaRow>>>, Classed<DistributedError>> {
-    match ask_replicas(replicas, cluster, at, startup).await {
-        (_, Some(failed)) => Err(failed),
-        (views, None) => Ok(views
-            .into_iter()
-            .map(|shard| shard.into_iter().flatten().collect())
-            .collect()),
-    }
-}
-
-/// [`Views`] of `cluster`, asked one replica at a time, and the request that
-/// failed, where the asking stops.
-async fn ask_replicas(
-    replicas: &[Vec<ClickHouseEndpoint>],
-    cluster: &str,
-    at: &str,
-    startup: &StartupBound,
-) -> (Views, Option<Classed<DistributedError>>) {
-    let mut views = Vec::with_capacity(replicas.len());
-    let mut first_failure = None;
-    for shard in replicas {
-        let mut rows = Vec::with_capacity(shard.len());
-        for endpoint in shard {
-            if first_failure.is_some() {
-                break;
-            }
-            match cluster_rows(endpoint, cluster, at, startup).await {
-                Ok(view) => rows.push(Some(view)),
-                Err(failed) => {
-                    rows.push(None);
-                    first_failure.get_or_insert(failed);
-                }
-            }
-        }
-        views.push(rows);
-    }
-    (views, first_failure)
-}
-
 /// One replica's listing of a cluster, or why it has none.
 type Answer = Result<Vec<ClusterReplicaRow>, Classed<DistributedError>>;
 
@@ -1232,46 +1227,30 @@ fn every_replica(
         .collect()
 }
 
-/// `cluster`'s rows as each of `asked` lists it, all asked at once, with the
-/// answers in the order of `asked`. A replica that does not answer holds the
-/// others' answers only until `startup` ends its request. Dropping the future
-/// aborts every request still running.
-async fn ask_at_once(
-    store: &Arc<Vec<Vec<ClickHouseEndpoint>>>,
+/// `cluster`'s rows as each of `asked` lists it, up to [`REPLICAS_AT_ONCE`]
+/// at a time, each answer passed through `judge` in its request's task, with
+/// the results in the order of `asked`. A replica that does not answer holds
+/// its place only until `startup` ends its request. The first `Err` from
+/// `judge` ends the asking and aborts every request still running, as
+/// dropping the future does.
+async fn ask_at_once<T: Send + 'static, E: Send + 'static>(
+    store: &[Vec<ClickHouseEndpoint>],
     asked: Vec<(usize, usize)>,
     cluster: &str,
     at: &str,
     startup: &StartupBound,
-) -> Vec<((usize, usize), Answer)> {
-    let tasks: Vec<_> = asked
-        .iter()
-        .map(|&(shard, replica)| {
-            let (store, cluster, at, startup) = (
-                Arc::clone(store),
-                cluster.to_owned(),
-                at.to_owned(),
-                startup.clone(),
-            );
-            spate_core::task::spawn("spate-clickhouse-reread", async move {
-                cluster_rows(&store[shard][replica], &cluster, &at, &startup).await
-            })
-        })
-        .collect();
-    let mut answers = Vec::with_capacity(asked.len());
-    // Every task runs while the first is awaited. A handle still in the
-    // iterator when this returns early, or is dropped, aborts its request.
-    for (place, task) in asked.into_iter().zip(tasks) {
-        match task.await {
-            Ok(answer) => answers.push((place, answer)),
-            // The core counts a check that panics as one that cannot tell.
-            Err(err) => match err.try_into_panic() {
-                Ok(payload) => std::panic::resume_unwind(payload),
-                // Only the runtime shutting down aborts a task here.
-                Err(_) => panic!("a replica's request was aborted while its re-read ran"),
-            },
-        }
-    }
-    answers
+    judge: fn((usize, usize), Answer) -> Result<T, E>,
+) -> Result<Vec<T>, E> {
+    try_at_once(
+        "spate-clickhouse-replicas",
+        REPLICAS_AT_ONCE,
+        asked,
+        |(shard, replica)| {
+            let request = cluster_rows(&store[shard][replica], cluster, at, startup);
+            async move { judge((shard, replica), request.await) }
+        },
+    )
+    .await
 }
 
 /// [`Views`] from `answers` in store order, every replica of the store among

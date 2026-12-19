@@ -224,16 +224,31 @@ while the probe fails or a re-read cannot tell. It asks each replica over the
 probe's own clients. The whole re-read is bounded by 30 seconds. A request to
 the endpoint ends 10 seconds into the re-read at the latest, and a request to
 a replica 20 seconds into it. Each request also ends at `startup_timeout`
-when that comes first. The re-read asks every
-replica at once, except while the cluster lists fewer shards than the store,
-when it asks them one at a time.
+when that comes first. The re-read asks the
+replicas up to 32 at a time, also while the cluster lists fewer shards than
+the store.
+
+A replica that does not answer holds its place among the 32 until 20 seconds
+into the re-read. The other replicas go through the places left, and a replica
+asked after those 20 seconds fails at once, so the re-read cannot tell. With
+`k` silent replicas, a store of `N` replicas, each taking `t` to list the
+cluster, is read in time while `⌈(N − k) / (32 − k)⌉ × t`, plus the endpoint's
+three reads, stays within 20 seconds. A store of 1000 replicas that answer in
+40 ms is read in time with up to 30 silent replicas, and with up to 27 when
+they answer in 100 ms. With every replica answering, a store of 1000 replicas
+is read in time while each listing takes under about 0.6 seconds, and a store
+of 2400 under about 0.27 seconds. When the endpoint takes its full 10 seconds,
+those listing times halve. Past these limits each re-read cannot tell, and
+`/readyz` reports not ready until the replicas answer faster.
 
 These changes fail the run:
 
 - A cluster with more shards than the store, or a replica that names another
   shard than its place in `shards`. A replica that names another shard fails
-  the run even while another replica does not answer. While the endpoint does
-  not answer, it fails the run only after 5 minutes, as described below.
+  the run even while another replica does not answer, as long as the replicas
+  that do not answer leave the rest time to be asked, as described above.
+  While the endpoint does not answer, it fails the run only after 5 minutes,
+  as described below.
 - A cluster with fewer shards than the store, when every replica of the store
   lists that same count. When a replica does not agree, the re-read cannot
   tell. The run fails once the cluster has listed fewer shards for more than

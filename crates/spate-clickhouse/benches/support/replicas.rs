@@ -47,10 +47,10 @@ pub(crate) enum Phase {
     /// The placement re-read, with every listing the same.
     Reread,
     /// The re-read when the endpoint lists one shard fewer than the
-    /// replicas, so it asks them one at a time.
+    /// replicas, so it asks each how many shards it lists.
     ShortReread,
-    /// The re-read when the endpoint answers `503`, so it asks every replica
-    /// at once.
+    /// The re-read when the endpoint answers `503`, so it asks each replica
+    /// for its own listing.
     EndpointFailing,
 }
 
@@ -299,9 +299,10 @@ pub(crate) fn url(port: u16) -> String {
 /// cluster of `spec`. [`Phase::Connect`] always runs, since the others need
 /// its sink; it is reported only when `phases` names it.
 ///
-/// With `gate`, replica listings and probes are held until as many are in
-/// flight as the phase asks at once: every replica in the re-read and the
-/// failing re-read, and up to [`REPLICAS_AT_ONCE`] in the probe.
+/// With `gate`, replica listings, and replica probes and settings checks, are
+/// held until as many of their kind are in flight as each phase asks at
+/// once: every replica, up to [`REPLICAS_AT_ONCE`]. A phase that asks fewer
+/// at once waits on the gate until its bound ends it.
 ///
 /// # Panics
 ///
@@ -329,6 +330,12 @@ pub(crate) fn run_phases(
     ))
     .expect("the sink config parses");
     let builder = ClickHouseSinkBuilder::new(cfg, store(&shards)).expect("a valid sink config");
+    let at_once = if gate {
+        spec.replicas().min(REPLICAS_AT_ONCE.get())
+    } else {
+        0
+    };
+    child.gate(at_once);
     let (sink, figures) = measure(|_| runtime.block_on(builder.connect::<Owned<IdRow>>()));
     let sink = sink.unwrap_or_else(|e| panic!("connect: {e}"));
     let connected = reading(Phase::Connect, outcome(Ok(())), figures, child);
@@ -354,12 +361,8 @@ pub(crate) fn run_phases(
     };
 
     for phase in Phase::ALL[1..].iter().filter(|p| phases.contains(p)) {
-        let at_once = match phase {
-            Phase::Reread | Phase::EndpointFailing => spec.replicas(),
-            Phase::Probe => spec.replicas().min(REPLICAS_AT_ONCE.get()),
-            Phase::Connect | Phase::ShortReread => 0,
-        };
-        child.gate(if gate { at_once } else { 0 });
+        // Setting the gate again counts each phase's arrivals from zero.
+        child.gate(at_once);
         child.endpoint_mode(match phase {
             Phase::ShortReread => EndpointMode::Short,
             Phase::EndpointFailing => EndpointMode::Failing,

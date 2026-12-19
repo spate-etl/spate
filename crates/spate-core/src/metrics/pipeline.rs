@@ -620,7 +620,8 @@ mod tests {
     #[test]
     fn an_idle_worker_reads_idle() {
         let io = one_worker_runtime();
-        sample_until(&io, |r| r < 0.5);
+        let ratio = sample_until(&io, |r| r < 0.5);
+        assert!(ratio < 0.5, "idle runtime read {ratio}");
     }
 
     /// Both workers of a two-worker runtime, each held for one 500 ms poll,

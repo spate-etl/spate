@@ -240,10 +240,10 @@ that (worked reference:
 rendered below): `into_parts` moves the writer and the topology its config
 produced into `SinkParts::new` with its `component_type`, then chains its
 refinements: per-replica labels built from the endpoints' redacted URLs, which
-also name a failed replica in the probe's error, the connectivity probe a hand-rolled sink
-most often leaves unset, the check
-that reads its `distributed` block again when it has one, and a frame codec
-when its configuration compresses:
+also name a failed replica in the probe's error, the connectivity probe a
+hand-rolled sink most often leaves unset, the check that reads its
+`distributed` block again when it has one, and a frame codec when its
+configuration compresses:
 
 ```rust file=crates/spate-clickhouse/src/config.rs region=bundle title="config.rs"
 ```

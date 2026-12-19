@@ -448,17 +448,8 @@ impl AskOrder {
     /// The replicas to ask this round, in order.
     fn round(&mut self) -> Vec<Place> {
         if self.begun {
-            for ((start, first), last) in self
-                .start
-                .iter_mut()
-                .zip(&mut self.first_answer)
-                .zip(&self.last)
-            {
-                *start = match first.take() {
-                    Some(replica) => replica,
-                    None if last.is_empty() => 0,
-                    None => (*start + 1) % last.len(),
-                };
+            for (start, first) in self.start.iter_mut().zip(&mut self.first_answer) {
+                *start = first.take().unwrap_or(start.wrapping_add(1));
             }
         }
         self.begun = true;
@@ -498,7 +489,7 @@ impl AskOrder {
                 if step >= replicas {
                     continue;
                 }
-                let replica = (self.start[shard] + step) % replicas;
+                let replica = self.start[shard].wrapping_add(step) % replicas;
                 if last[replica] == class {
                     places.push(Place {
                         shard,

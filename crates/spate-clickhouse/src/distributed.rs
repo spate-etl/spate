@@ -752,7 +752,7 @@ impl Distributed {
                 Ok::<_, Infallible>(
                     answer
                         .ok()
-                        .and_then(|view| moved(&view, &weights, shard, replica)),
+                        .and_then(|view| wrong_shard(&view, &weights, shard, replica)),
                 )
             },
         )
@@ -1256,7 +1256,7 @@ fn placed(view: &[ClusterReplicaRow], expected: &[ClusterReplicaRow]) -> Placed 
 /// The replica at `(shard, replica)` of the store, by `view`, its own
 /// listing, when that listing holds `weights` and names other shards than its
 /// place only.
-fn moved(
+fn wrong_shard(
     view: &[ClusterReplicaRow],
     weights: &[u32],
     shard: usize,

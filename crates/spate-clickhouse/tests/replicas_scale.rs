@@ -5,6 +5,7 @@
 //! process-wide figures, and its first test re-runs this binary as the
 //! cluster's server.
 
+use std::cell::Cell;
 use std::io::Write as _;
 use std::net::TcpStream;
 use std::process::Command;
@@ -25,7 +26,7 @@ mod http_server;
 mod replicas;
 
 use http_server::{ClusterChild, ClusterSpec, Kind, SERVER_ENV, descriptors_for, serve_cluster};
-use replicas::{Phase, measure, run_phases, sink_runtime};
+use replicas::{Phase, Sampler, measure, run_phases, sink_runtime};
 
 #[global_allocator]
 static ALLOC: spate_test_support::alloc::HighWater = spate_test_support::alloc::HighWater;
@@ -334,6 +335,24 @@ fn the_figures_belong_to_one_phase() {
             "the 40 MiB touched is resident: {resident}"
         );
     }
+}
+
+/// Stopping the sampler returns only once its joined thread has left the
+/// thread count: a check that answers "still counted" three times is asked a
+/// fourth time, and `stop_with` returns on that answer.
+#[test]
+fn stopping_the_sampler_waits_until_its_thread_leaves_the_count() {
+    let _process = PROCESS.lock().unwrap_or_else(PoisonError::into_inner);
+    let asked = Cell::new(0);
+    Sampler::start().stop_with(|_| {
+        asked.set(asked.get() + 1);
+        Ok(asked.get() <= 3)
+    });
+    assert_eq!(
+        asked.get(),
+        4,
+        "the check is asked until it answers that the thread has gone"
+    );
 }
 
 /// `phases` against a fake cluster of `spec`, gated as the bench gates it,

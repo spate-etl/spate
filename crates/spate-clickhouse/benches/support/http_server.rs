@@ -1038,19 +1038,12 @@ impl ClusterChild {
     ///
     /// When the count is not `n` at the bound.
     pub(crate) fn wait_in_flight(&mut self, n: usize) {
-        let until = std::time::Instant::now() + spate_test::HANG;
-        loop {
-            let now: usize = self.ask("in-flight").parse().expect("an in-flight count");
-            if now == n {
-                return;
-            }
-            assert!(
-                std::time::Instant::now() < until,
-                "{now} replica requests in flight after {:?}, waiting for {n}",
-                spate_test::HANG
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        spate_test::wait_for_value(
+            spate_test::HANG,
+            &format!("{n} replica requests in flight"),
+            || -> usize { self.ask("in-flight").parse().expect("an in-flight count") },
+            |&now| now == n,
+        );
     }
 
     /// Every listener's counts since the last call.
@@ -1077,18 +1070,13 @@ impl ClusterChild {
     /// Panics when the child is still running at the bound.
     pub(crate) fn close(mut self) -> ExitStatus {
         drop(self.stdin.take());
-        let until = std::time::Instant::now() + spate_test::HANG;
-        loop {
-            if let Some(status) = self.child.try_wait().expect("poll the child") {
-                return status;
-            }
-            assert!(
-                std::time::Instant::now() < until,
-                "the child still runs {:?} after its stdin closed",
-                spate_test::HANG
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        spate_test::wait_for_value(
+            spate_test::HANG,
+            "the child to exit after its stdin closed",
+            || self.child.try_wait().expect("poll the child"),
+            Option::is_some,
+        )
+        .expect("the wait returns once the child has exited")
     }
 }
 

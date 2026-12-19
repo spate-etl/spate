@@ -2585,6 +2585,53 @@ settings: { insert_quorum: "auto" }
         );
     }
 
+    /// While the endpoint does not answer, the first replica in store order
+    /// that names another shard is the reason, whichever answers first.
+    #[test]
+    fn the_first_moved_replica_in_store_order_is_named_without_the_endpoint() {
+        let io = test_startup::runtime();
+        let (_clock, given) = test_startup::frozen();
+        let _in = io.enter();
+        let (front, first, second) = (Mock::new(), Mock::new(), Mock::new());
+        let later = test_startup::gated(&io, &first, CONNECT_REQUESTS);
+        let sooner = test_startup::relay(&io, &second, usize::MAX);
+        let check = io.block_on(check_beside(
+            &front,
+            front.url(),
+            &[&first, &second],
+            &[&later.url, &sooner.url],
+            &given,
+        ));
+        test_startup::wait_for(&sooner.answered, CONNECT_REQUESTS, "connect is answered");
+        front.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
+        // Each answers that it is the other's shard.
+        first.add(handlers::provide(crate::testing::system_clusters(
+            &[9, 10],
+            Some(1),
+        )));
+        second.add(handlers::provide(crate::testing::system_clusters(
+            &[9, 10],
+            Some(0),
+        )));
+        let done = test_startup::spawned(&io, check());
+        test_startup::wait_for(&sooner.answered, 1, "the second replica answers");
+        test_startup::wait_for(&later.arrived, 1, "the first replica is asked");
+        later.release();
+        let reason = done
+            .recv_timeout(spate_test::HANG)
+            .expect("the round ends")
+            .map_err(|e| spate_core::error::chain(&e))
+            .unwrap_err();
+        assert!(
+            reason.contains(&format!(
+                "{} did not answer, and store shard 0 (replica {}) answers that it is shard_num 2",
+                front.url(),
+                later.url
+            )),
+            "{reason}"
+        );
+    }
+
     /// An endpoint that does not answer is given the first third of the
     /// round, and the replicas are then asked for their own listings.
     #[test]

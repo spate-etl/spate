@@ -40,24 +40,15 @@ const MIB: usize = 1 << 20;
 /// each listener what the sink's code asks of it.
 #[test]
 fn the_phases_run_against_a_cluster() {
-    if let Ok(spec) = std::env::var(SERVER_ENV) {
-        serve_cluster(&spec);
-        return;
-    }
     let _process = PROCESS.lock().unwrap_or_else(PoisonError::into_inner);
     let spec = ClusterSpec {
         shards: 2,
         per_shard: 2,
         delay: Duration::ZERO,
     };
-    spate_test_support::descriptors::raise_to(descriptors_for(spec.replicas()))
-        .expect("the test's descriptor limit");
-    let mut server = Command::new(std::env::current_exe().expect("this test's path"));
-    server.args(["the_phases_run_against_a_cluster", "--exact", "--nocapture"]);
-    let mut child = ClusterChild::spawn(server, spec);
-    let runtime = sink_runtime();
-    let readings = run_phases(&runtime, &mut child, spec, &Phase::ALL, true);
-    drop(runtime);
+    let Some(readings) = phases_against("the_phases_run_against_a_cluster", spec) else {
+        return;
+    };
 
     let outcomes: Vec<(&str, &str)> = readings
         .iter()
@@ -138,9 +129,6 @@ fn the_phases_run_against_a_cluster() {
             r.outcome
         );
     }
-
-    let status = child.close();
-    assert!(status.success(), "the server exits cleanly: {status}");
 }
 
 /// No phase asks more than 32 replicas at once. The gate holds each kind
@@ -148,28 +136,15 @@ fn the_phases_run_against_a_cluster() {
 /// more at once would show more in flight.
 #[test]
 fn no_phase_asks_more_than_32_replicas_at_once() {
-    if let Ok(spec) = std::env::var(SERVER_ENV) {
-        serve_cluster(&spec);
-        return;
-    }
     let _process = PROCESS.lock().unwrap_or_else(PoisonError::into_inner);
     let spec = ClusterSpec {
         shards: 40,
         per_shard: 1,
         delay: Duration::from_millis(40),
     };
-    spate_test_support::descriptors::raise_to(descriptors_for(spec.replicas()))
-        .expect("the test's descriptor limit");
-    let mut server = Command::new(std::env::current_exe().expect("this test's path"));
-    server.args([
-        "no_phase_asks_more_than_32_replicas_at_once",
-        "--exact",
-        "--nocapture",
-    ]);
-    let mut child = ClusterChild::spawn(server, spec);
-    let runtime = sink_runtime();
-    let readings = run_phases(&runtime, &mut child, spec, &Phase::ALL, true);
-    drop(runtime);
+    let Some(readings) = phases_against("no_phase_asks_more_than_32_replicas_at_once", spec) else {
+        return;
+    };
     let seen: Vec<(&str, &str, usize)> = readings
         .iter()
         .map(|r| {
@@ -191,8 +166,77 @@ fn no_phase_asks_more_than_32_replicas_at_once() {
         ],
         "{readings:#?}"
     );
-    let status = child.close();
-    assert!(status.success(), "the server exits cleanly: {status}");
+}
+
+/// Each replica's cluster listing asks to close its connection once
+/// answered, on every phase that sends one. No other request does: the
+/// endpoint's reads, the schema reads, the settings checks and the probes
+/// keep theirs.
+#[test]
+fn only_replica_listings_close_their_connection() {
+    let _process = PROCESS.lock().unwrap_or_else(PoisonError::into_inner);
+    let spec = ClusterSpec {
+        shards: 2,
+        per_shard: 2,
+        delay: Duration::ZERO,
+    };
+    let Some(readings) = phases_against("only_replica_listings_close_their_connection", spec)
+    else {
+        return;
+    };
+    let mut closed = 0;
+    for r in &readings {
+        let name = r.phase.name();
+        assert_eq!(r.counts.endpoint.closing, [0; 5], "{name}: the endpoint");
+        for (i, replica) in r.counts.replicas.iter().enumerate() {
+            let listings = replica.of(Kind::Clusters);
+            assert_eq!(
+                replica.closing,
+                kinds(&[(Kind::Clusters, listings)]),
+                "{name}: replica {i}"
+            );
+            closed += listings;
+        }
+    }
+    // `connect`, the re-read, the short round and the round without the
+    // endpoint each ask all four replicas once.
+    assert_eq!(closed, 16, "listings that asked to close");
+}
+
+/// No phase keeps a replica's listing past its request's task. Each of 200
+/// replicas lists all 200 rows, so a phase that kept them would hold 200
+/// listings where the cap has at most 32 in flight.
+#[test]
+fn a_round_keeps_no_listing_past_its_task() {
+    let _process = PROCESS.lock().unwrap_or_else(PoisonError::into_inner);
+    let spec = ClusterSpec {
+        shards: 200,
+        per_shard: 1,
+        delay: Duration::ZERO,
+    };
+    let Some(readings) = phases_against("a_round_keeps_no_listing_past_its_task", spec) else {
+        return;
+    };
+    // Each bound sits between the heap with every listing folded in its task
+    // and the heap with every listing kept to the end: `connect` about 6.8
+    // and 9.7 MiB, where its idle insert connections take most of both, the
+    // re-read 1.1 and 3.9 MiB, the round without the endpoint 1.9 and
+    // 4.0 MiB.
+    for (phase, bound) in [
+        ("connect", 8 * MIB),
+        ("re-read", 2 * MIB),
+        ("failing", 3 * MIB),
+    ] {
+        let reading = readings
+            .iter()
+            .find(|r| r.phase.name() == phase)
+            .expect("every phase ran");
+        let heap = usize::try_from(reading.figures.heap_bytes).expect("a heap figure");
+        assert!(
+            heap < bound,
+            "{phase}: {heap} bytes of heap, {bound} at most"
+        );
+    }
 }
 
 /// A request the client drops while the server holds its answer leaves
@@ -281,6 +325,27 @@ fn the_figures_belong_to_one_phase() {
 }
 
 /// Request counts by kind, in `Kind::ALL` order, from `(kind, count)` pairs.
+/// Every phase against a fake cluster of `spec`, gated as the bench gates
+/// it, with this binary re-run as `test` for the cluster's server. `None` in
+/// that server's process, which serves until the test is done with it.
+fn phases_against(test: &str, spec: ClusterSpec) -> Option<Vec<replicas::Reading>> {
+    if let Ok(spec) = std::env::var(SERVER_ENV) {
+        serve_cluster(&spec);
+        return None;
+    }
+    spate_test_support::descriptors::raise_to(descriptors_for(spec.replicas()))
+        .expect("the test's descriptor limit");
+    let mut server = Command::new(std::env::current_exe().expect("this test's path"));
+    server.args([test, "--exact", "--nocapture"]);
+    let mut child = ClusterChild::spawn(server, spec);
+    let runtime = sink_runtime();
+    let readings = run_phases(&runtime, &mut child, spec, &Phase::ALL, true);
+    drop(runtime);
+    let status = child.close();
+    assert!(status.success(), "the server exits cleanly: {status}");
+    Some(readings)
+}
+
 fn kinds(counts: &[(Kind, u64)]) -> [u64; 5] {
     let mut by_kind = [0; 5];
     for &(kind, n) in counts {

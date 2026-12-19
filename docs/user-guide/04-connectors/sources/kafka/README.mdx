@@ -114,6 +114,9 @@ Each of these fails at load, with an error that starts at the store's
 position, such as `stores.cluster.kafka`:
 
 - an empty `brokers`;
+- a `brokers` entry with userinfo, such as `user:secret@host:9092`, since
+  librdkafka reads no login there and the sink's replica label would print
+  it. Set the login as `sasl.username` and `sasl.password` in `rdkafka`;
 - `bootstrap.servers`, `allow.auto.create.topics` or `statistics.interval.ms`
   in `rdkafka`, under any name librdkafka reads as the same property;
 - a property in `rdkafka` that a component reading the store owns, such as

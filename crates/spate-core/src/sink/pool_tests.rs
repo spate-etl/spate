@@ -375,7 +375,7 @@ async fn chunks_from_many_senders_merge_into_one_big_batch() {
     s2.await.unwrap();
     drop(ack);
     drop(f.queues);
-    let report = f.pool.drain(Duration::from_secs(5)).await;
+    let report = f.pool.drain(HANG).await;
 
     let calls = f.writer.writes();
     assert_eq!(
@@ -438,7 +438,7 @@ async fn byte_threshold_seals_independently_of_rows() {
     }
     drop(ack);
     drop(f.queues);
-    let report = f.pool.drain(Duration::from_secs(5)).await;
+    let report = f.pool.drain(HANG).await;
     assert_eq!(report.flushed, 3);
     assert_eq!(f.writer.writes().len(), 3);
 }
@@ -463,7 +463,7 @@ async fn max_bytes_counts_raw_bytes() {
     }
     drop(ack);
     drop(f.queues);
-    f.pool.drain(Duration::from_secs(5)).await;
+    f.pool.drain(HANG).await;
 
     let sealed: Vec<(u64, u64)> = f
         .writer
@@ -490,7 +490,7 @@ async fn settle_releases_what_the_handoff_budgeted() {
     }
     drop(ack);
     drop(f.queues);
-    let report = f.pool.drain(Duration::from_secs(5)).await;
+    let report = f.pool.drain(HANG).await;
     assert_eq!(report.flushed, 3);
     assert_eq!(f.budget.usage(), 0, "every budgeted byte released");
 }
@@ -744,7 +744,7 @@ fn a_refused_sink_abandons_each_batch_without_a_write() {
             fx.queues.try_send(0, chunk(1, 1, &ack)).expect("send");
             drop(ack);
             drop(fx.queues);
-            let report = fx.pool.drain(Duration::from_secs(30)).await;
+            let report = fx.pool.drain(HANG).await;
 
             assert_eq!(
                 report,
@@ -1747,7 +1747,7 @@ fn runtime_teardown_without_drain_fails_unwritten_acks() {
     rt.shutdown_background();
     drop(fx);
 
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + HANG;
     let mut statuses = Vec::new();
     for rx in [in_flight_rx, waiting_rx, queued_rx] {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
@@ -1795,7 +1795,7 @@ fn sink_records_metric_matches_rows_written_exactly() {
             }
             drop(ack);
             drop(fx.queues);
-            let report = fx.pool.drain(Duration::from_secs(5)).await;
+            let report = fx.pool.drain(HANG).await;
             assert_eq!(report.flushed, 2);
             assert_eq!(report.abandoned, 0);
             let written: u64 = fx.writer.writes().iter().map(|c| c.rows).sum();
@@ -1877,7 +1877,7 @@ fn a_closed_queue_keeps_its_last_depth_reading() {
             // Closed before the worker's first poll, so its one intake pass
             // reads both chunks from a closed queue.
             drop(fx.queues);
-            let report = fx.pool.drain(Duration::from_secs(5)).await;
+            let report = fx.pool.drain(HANG).await;
             assert_eq!(report.flushed, 1, "both chunks were read and written");
         });
     });
@@ -1977,7 +1977,7 @@ fn shard_healthy_drops_to_zero_when_every_breaker_opens() {
             fx.queues.try_send(0, chunk(1, 1, &ack)).expect("send");
             drop(ack);
             drop(fx.queues);
-            let report = fx.pool.drain(Duration::from_secs(30)).await;
+            let report = fx.pool.drain(HANG).await;
 
             assert_eq!(
                 report,
@@ -2032,7 +2032,7 @@ fn replica_errors_attribute_failures_asymmetrically() {
             fx.queues.try_send(0, chunk(1, 1, &ack)).expect("send");
             drop(ack);
             drop(fx.queues);
-            let report = fx.pool.drain(Duration::from_secs(30)).await;
+            let report = fx.pool.drain(HANG).await;
 
             assert_eq!(
                 report,
@@ -3586,7 +3586,7 @@ fn sink_errors_metric_counts_each_write_error_under_its_class() {
             fx.queues.try_send(0, chunk(1, 1, &ack)).expect("send");
             drop(ack);
             drop(fx.queues);
-            let report = fx.pool.drain(Duration::from_secs(5)).await;
+            let report = fx.pool.drain(HANG).await;
             assert_eq!(report.abandoned, 1);
             assert_eq!(fx.writer.writes().len(), 2, "one retry, then abandon");
             assert_eq!(ack_rx.try_recv().unwrap().status, AckStatus::Failed);

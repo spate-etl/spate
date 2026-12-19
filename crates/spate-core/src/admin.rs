@@ -815,17 +815,20 @@ mod tests {
 
     #[test]
     fn liveness_detects_a_stale_heartbeat() {
-        let health = HealthState::new(2, thresholds(1_000, 300_000));
+        let clock = crate::clock::TestClock::frozen();
+        let health = HealthState::with_clock(2, thresholds(1_000, 300_000), clock.clone());
         let start = health.epoch();
         // Fresh at creation.
         assert!(health.healthy_at(start + Duration::from_millis(500)));
-        // Thread 1 beats, thread 0 does not: stale after the threshold.
+        // Past the threshold, thread 1 beats and thread 0 does not: stale.
+        let later = start + Duration::from_millis(1_500);
+        clock.advance(Duration::from_millis(1_500));
         health.heartbeat(1);
-        assert!(!health.healthy_at(start + Duration::from_millis(1_501)));
-        // Both beating again: healthy shortly after.
+        assert!(!health.healthy_at(later));
+        // Both beating again: healthy.
         health.heartbeat(0);
         health.heartbeat(1);
-        assert!(health.healthy_at(Instant::now()));
+        assert!(health.healthy_at(later));
         // Out-of-range heartbeat is ignored, not a panic.
         health.heartbeat(99);
     }
@@ -999,7 +1002,9 @@ mod tests {
 
                 let stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
                 write_all(&stream, b"GET /metrics HTTP/1.1\r\nHost: admin\r\n\r\n").await;
-                let reply = read_until(&stream, |_| false).await;
+                let reply = tokio::time::timeout(HANG, read_until(&stream, |_| false))
+                    .await
+                    .expect("the panicking connection closes");
                 assert!(reply.is_empty(), "a panicking connection sends nothing");
 
                 // The panicked connection ended before its client read the

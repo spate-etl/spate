@@ -503,8 +503,8 @@ mod tests {
     /// next, and that a field named `at` stays a field.
     #[test]
     fn the_plain_form_warns_on_the_system_clock() {
-        static LIMIT: RateLimit = RateLimit::new(1, Duration::from_secs(60));
-        static AT_FIELD: RateLimit = RateLimit::new(1, Duration::from_secs(60));
+        static LIMIT: RateLimit = RateLimit::new(1, Duration::from_secs(86_400));
+        static AT_FIELD: RateLimit = RateLimit::new(1, Duration::from_secs(86_400));
         let lines = pretty_lines(|| {
             rate_limited_warn!(LIMIT, code = 7, "first is allowed");
             rate_limited_warn!(LIMIT, code = 8, "second is suppressed");

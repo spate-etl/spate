@@ -285,13 +285,13 @@ fn tick(h: &Harness, clock: &crate::clock::TestClock, by: Duration) {
 /// The controller broadcasts `FlushNow` on every commit tick, so a partial
 /// terminal buffer can never hold acknowledgments (and with them the
 /// partition watermark) longer than the checkpoint interval just because
-/// polls keep returning data. The idle flush is pushed out of reach (60s
+/// polls keep returning data. The idle flush is pushed out of reach (an hour
 /// against a 20ms commit interval), so every flush observed here can only
 /// have come from the tick broadcast.
 #[test]
 fn commit_tick_flushes_chains_without_an_idle_lull() {
     let options = RuntimeOptions {
-        idle_flush: Duration::from_secs(60),
+        idle_flush: Duration::from_secs(3600),
         ..test_options()
     };
     let h = start_with_options(test_config(1), options, |shared, log| FakeChain {
@@ -375,7 +375,7 @@ fn revocation_drains_flushes_and_commits_in_order() {
     let mut config = test_config(1);
     // No commit tick fires during the test, so only the revocation drain can
     // commit.
-    config.checkpoint.interval = Duration::from_secs(60);
+    config.checkpoint.interval = Duration::from_secs(3600);
     let h = start_prepared(
         config,
         test_options(),
@@ -447,17 +447,17 @@ fn revocation_drains_flushes_and_commits_in_order() {
 /// Revocation must flush the chain *before* committing. The drain turns
 /// parked acknowledgments into committable watermarks. The chain here
 /// parks every batch's ack until it is flushed, as a real terminal's partial
-/// chunk buffer does, and both periodic flush paths are out of reach (60s
-/// commit interval, 60s idle flush, sub-second test), so the only thing that
+/// chunk buffer does, and both periodic flush paths are out of reach (an
+/// hour's commit interval and idle flush), so the only thing that
 /// can resolve the acks before the revocation commit is the `StopLanes`
 /// drain itself. Deleting `flush_until` from the `StopLanes` arm fails this
 /// test; `revocation_drains_flushes_and_commits_in_order` cannot see that.
 #[test]
 fn revocation_flushes_parked_acks_before_committing() {
     let mut config = test_config(1);
-    config.checkpoint.interval = Duration::from_secs(60);
+    config.checkpoint.interval = Duration::from_secs(3600);
     let options = RuntimeOptions {
-        idle_flush: Duration::from_secs(60),
+        idle_flush: Duration::from_secs(3600),
         ..test_options()
     };
     let held = Arc::new(Mutex::new(Vec::new()));
@@ -556,15 +556,21 @@ fn a_mid_batch_pause_names_every_lane_of_the_thread() {
 /// A batch that can never unblock must not hold shutdown hostage until the
 /// barrier deadline. The driver's retry loop observes the shutdown flag,
 /// abandons the batch (failing its acknowledgment so the data replays),
-/// and exits promptly.
+/// and exits promptly. The stop clock is frozen, so a run that waits for the
+/// drain deadline never returns.
 #[test]
 fn shutdown_during_permanently_blocked_batch_exits_promptly_and_fails_the_batch() {
-    let h = start(|shared, log| FakeChain {
-        shared,
-        log,
-        mode: ChainMode::BlockForever,
-        batches_seen: 0,
-    });
+    let h = start_with(
+        test_config(1),
+        test_options(),
+        |runtime| runtime.with_stop_clock(crate::clock::TestClock::frozen()),
+        |shared, log| FakeChain {
+            shared,
+            log,
+            mode: ChainMode::BlockForever,
+            batches_seen: 0,
+        },
+    );
     assign_one_lane(&h, std::slice::from_ref(&(0..10)));
     // A block pauses the lane, so the driver is inside its retry loop.
     wait_until(
@@ -572,14 +578,10 @@ fn shutdown_during_permanently_blocked_batch_exits_promptly_and_fails_the_batch(
         "the blocked batch pauses the lane",
         || !h.shared.lock().unwrap().pauses.is_empty(),
     );
-    let begun = std::time::Instant::now();
     h.shutdown.trigger();
+    wait_until(HANG, "run to return", || h.join.is_finished());
     let report = h.join.join().unwrap().unwrap();
     assert_eq!(report.state, ExitState::Completed);
-    assert!(
-        begun.elapsed() < Duration::from_secs(5),
-        "shutdown must not wait for the barrier deadline"
-    );
     // The abandoned batch's offsets never became committable. Nothing was
     // consumed, so no watermark advanced and no commit happened.
     assert_eq!(h.chain.consumed.load(Ordering::Relaxed), 0);
@@ -2101,7 +2103,7 @@ fn rebalances_count_assigned_and_revoked_events() {
 /// reason.
 #[test]
 fn a_fatal_final_commit_fails_the_run_with_its_reason() {
-    let h = start(|shared, log| FakeChain {
+    let h = start_with_config(unhurried_config(), |shared, log| FakeChain {
         shared,
         log,
         mode: ChainMode::Ok,
@@ -2138,7 +2140,7 @@ fn a_fatal_final_commit_fails_the_run_with_its_reason() {
 #[test]
 fn a_commit_ready_hint_commits_only_the_chased_partitions() {
     let mut cfg = test_config(1);
-    cfg.checkpoint.interval = Duration::from_secs(60);
+    cfg.checkpoint.interval = Duration::from_secs(3600);
     let h = start_with_config(cfg, |shared, log| FakeChain {
         shared,
         log,
@@ -2204,7 +2206,7 @@ fn a_hinted_partition_acked_after_its_window_commits_before_the_tick() {
     let held_c = Arc::clone(&held);
     let release_c = Arc::clone(&release);
     let mut cfg = test_config(1);
-    cfg.checkpoint.interval = Duration::from_secs(60);
+    cfg.checkpoint.interval = Duration::from_secs(3600);
     let h = start_with(
         cfg,
         test_options(),
@@ -2269,7 +2271,7 @@ fn a_hinted_partition_in_its_window_is_polled_at_the_tightened_cadence() {
     let held_c = Arc::clone(&held);
     let release_c = Arc::clone(&release);
     let mut cfg = test_config(1);
-    cfg.checkpoint.interval = Duration::from_secs(60);
+    cfg.checkpoint.interval = Duration::from_secs(3600);
     let h = start_with_config(cfg, move |shared, log| FakeChain {
         shared,
         log,
@@ -2322,7 +2324,7 @@ fn a_failed_post_window_commit_is_not_retried_every_pass() {
     let held_c = Arc::clone(&held);
     let release_c = Arc::clone(&release);
     let mut cfg = test_config(1);
-    cfg.checkpoint.interval = Duration::from_secs(60);
+    cfg.checkpoint.interval = Duration::from_secs(3600);
     let h = start_with(
         cfg,
         test_options(),
@@ -2382,7 +2384,7 @@ fn a_post_window_ack_resolved_during_the_poll_commits_on_that_pass() {
     let held_c = Arc::clone(&held);
     let release_c = Arc::clone(&release);
     let mut cfg = test_config(1);
-    cfg.checkpoint.interval = Duration::from_secs(60);
+    cfg.checkpoint.interval = Duration::from_secs(3600);
     let h = start_with(
         cfg,
         test_options(),
@@ -2431,7 +2433,7 @@ fn a_post_window_ack_resolved_during_the_poll_commits_on_that_pass() {
 #[test]
 fn a_retired_hinted_partition_leaves_the_tightened_cadence() {
     let mut cfg = test_config(1);
-    cfg.checkpoint.interval = Duration::from_secs(60);
+    cfg.checkpoint.interval = Duration::from_secs(3600);
     let h = start_with_config(cfg, |shared, log| FakeChain {
         shared,
         log,
@@ -2479,7 +2481,7 @@ fn a_retired_hinted_partition_leaves_the_tightened_cadence() {
 #[test]
 fn a_new_assignment_inside_the_window_ends_the_chase() {
     let mut cfg = test_config(1);
-    cfg.checkpoint.interval = Duration::from_secs(60);
+    cfg.checkpoint.interval = Duration::from_secs(3600);
     let h = start_with_config(cfg, |shared, log| FakeChain {
         shared,
         log,
@@ -2541,7 +2543,7 @@ fn a_chase_past_its_window_returns_to_the_event_poll_timeout() {
     let held_c = Arc::clone(&held);
     let release_c = Arc::clone(&release);
     let mut cfg = test_config(1);
-    cfg.checkpoint.interval = Duration::from_secs(60);
+    cfg.checkpoint.interval = Duration::from_secs(3600);
     let h = start_with(
         cfg,
         test_options(),
@@ -2595,7 +2597,7 @@ fn a_chase_past_its_window_returns_to_the_event_poll_timeout() {
 #[test]
 fn a_new_assignment_ends_the_chase_of_a_reused_partition() {
     let mut cfg = test_config(1);
-    cfg.checkpoint.interval = Duration::from_secs(60);
+    cfg.checkpoint.interval = Duration::from_secs(3600);
     let h = start_with(
         cfg,
         test_options(),
@@ -2656,7 +2658,7 @@ fn a_new_assignment_ends_the_chase_of_a_reused_partition() {
 /// A fatal commit error fails the run.
 #[test]
 fn a_fatal_commit_fails_the_run() {
-    let h = start(|shared, log| FakeChain {
+    let h = start_with_config(unhurried_config(), |shared, log| FakeChain {
         shared,
         log,
         mode: ChainMode::Ok,
@@ -2684,7 +2686,7 @@ fn a_non_fatal_commit_error_is_retried() {
         SourceError::record_level("scripted commit failure"),
     ] {
         let class = error.class();
-        let h = start(|shared, log| FakeChain {
+        let h = start_with_config(unhurried_config(), |shared, log| FakeChain {
             shared,
             log,
             mode: ChainMode::Ok,
@@ -2720,7 +2722,7 @@ fn commits_counter(rendered: &str, pipeline_name: &str, outcome: &str) -> Option
 /// A fatal lane poll error fails the run from the driver that saw it.
 #[test]
 fn a_fatal_lane_poll_error_fails_the_run() {
-    let h = start(|shared, log| FakeChain {
+    let h = start_with_config(unhurried_config(), |shared, log| FakeChain {
         shared,
         log,
         mode: ChainMode::Ok,
@@ -2804,7 +2806,7 @@ fn a_non_fatal_lane_poll_error_does_not_fail_the_run() {
 /// A fatal `poll_events` error fails the run from the source.
 #[test]
 fn a_fatal_poll_events_error_fails_the_run() {
-    let h = start(|shared, log| FakeChain {
+    let h = start_with_config(unhurried_config(), |shared, log| FakeChain {
         shared,
         log,
         mode: ChainMode::Ok,
@@ -3609,7 +3611,7 @@ impl crate::feed::Feed for DeadLetterReadsFeed {
 /// `None`.
 #[test]
 fn the_runtime_reads_dead_letters_only_on_its_interval() {
-    for (interval, expected) in [(None, 0), (Some(Duration::from_secs(60)), 1)] {
+    for (interval, expected) in [(None, 0), (test_options().dead_letter_read_interval, 1)] {
         let mut cfg = test_config(1);
         cfg.feed = feed_section("memory: {}");
         let reads = Arc::new(AtomicUsize::new(0));
@@ -3660,7 +3662,7 @@ fn the_runtime_reads_dead_letters_on_its_clock() {
     wait_until(HANG, "the startup read", || {
         reads.load(Ordering::Relaxed) == 1
     });
-    clock.advance(crate::feed::DEAD_LETTER_READ_INTERVAL);
+    clock.advance(test_options().dead_letter_read_interval.unwrap());
     wait_until(HANG, "the second read", || {
         reads.load(Ordering::Relaxed) == 2
     });
@@ -4357,6 +4359,7 @@ fn install_prometheus(cfg: &PipelineConfig) -> crate::metrics::MetricsHandle {
 }
 
 /// The I/O busy gauge is in the exposition, at 0, before its first sample.
+/// Sampling once an hour keeps that sample out of the test.
 #[test]
 fn the_io_busy_ratio_is_published_from_start() {
     let mut cfg = test_config(1);
@@ -4364,12 +4367,19 @@ fn the_io_busy_ratio_is_published_from_start() {
     let pipeline_name = cfg.pipeline.name.clone();
     let handle = install_prometheus(&cfg);
 
-    let h = start_with_config(cfg, |shared, log| FakeChain {
-        shared,
-        log,
-        mode: ChainMode::Ok,
-        batches_seen: 0,
-    });
+    let h = start_with(
+        cfg,
+        test_options(),
+        |runtime| {
+            runtime.with_io_busy_sampling(Duration::from_secs(3600), Duration::from_secs(3600))
+        },
+        |shared, log| FakeChain {
+            shared,
+            log,
+            mode: ChainMode::Ok,
+            batches_seen: 0,
+        },
+    );
     wait_until(
         HANG,
         "the busy gauge is published",
@@ -4431,30 +4441,28 @@ fn a_busy_io_runtime_reaches_the_exposition() {
     assert_eq!(report.state, ExitState::Completed);
 }
 
-/// A running pipeline divides by its I/O runtime's worker count: one task
-/// holding one of two workers reads about half in the exposition.
+/// A running pipeline hands the sampler its I/O runtime's worker count: with
+/// both of two workers held, the saturation warning names two workers.
 #[test]
-fn one_busy_worker_of_two_reads_half_in_the_exposition() {
-    const WINDOW: Duration = Duration::from_secs(2);
-
+fn a_saturated_two_worker_io_runtime_warns_with_both_workers() {
     let mut cfg = test_config(1);
-    cfg.metrics.exporter = crate::config::MetricsExporter::Prometheus;
     cfg.pipeline.io_threads = 2;
-    let pipeline_name = cfg.pipeline.name.clone();
-    let handle = install_prometheus(&cfg);
 
     let (_metrics, io, assembled) = super::builder::assemble(&cfg).expect("assemble");
     let stop = Arc::new(AtomicBool::new(false));
-    let spin = Arc::clone(&stop);
-    io.spawn(async move {
-        while !spin.load(Ordering::Relaxed) {
-            let polled = Instant::now();
-            while polled.elapsed() < Duration::from_millis(10) {
-                std::hint::spin_loop();
+    for _ in 0..2 {
+        let spin = Arc::clone(&stop);
+        io.spawn(async move {
+            // CPU work inside a poll is what tokio counts as busy.
+            while !spin.load(Ordering::Relaxed) {
+                let polled = Instant::now();
+                while polled.elapsed() < Duration::from_millis(10) {
+                    std::hint::spin_loop();
+                }
+                tokio::task::yield_now().await;
             }
-            tokio::task::yield_now().await;
-        }
-    });
+        });
+    }
 
     let h = start_with(
         cfg,
@@ -4462,7 +4470,7 @@ fn one_busy_worker_of_two_reads_half_in_the_exposition() {
         |runtime| {
             runtime
                 .with_assembly(io, assembled)
-                .with_io_busy_sampling(Duration::from_millis(50), WINDOW)
+                .with_io_busy_sampling(Duration::from_millis(50), Duration::from_secs(1))
         },
         |shared, log| FakeChain {
             shared,
@@ -4471,23 +4479,13 @@ fn one_busy_worker_of_two_reads_half_in_the_exposition() {
             batches_seen: 0,
         },
     );
-    // A reading counted against one worker sits near 1 once the window
-    // fills; against two it stays near half for a whole window. The hold is
-    // timed because one render of a shared process's exposition can take
-    // tens of milliseconds, so a count of polls has no fixed duration.
-    let in_band_since = std::cell::Cell::new(None::<Instant>);
-    wait_until(
-        HANG,
-        "the gauge to hold near half",
-        || {
-            let half = io_busy_ratio(&handle.render(), &pipeline_name)
-                .is_some_and(|r| (0.3..0.7).contains(&r));
-            in_band_since.set(half.then(|| in_band_since.get().unwrap_or_else(Instant::now)));
-            in_band_since
-                .get()
-                .is_some_and(|since| since.elapsed() >= WINDOW)
-        },
-    );
+    let warned = std::cell::RefCell::new(Vec::new());
+    wait_until(HANG, "the saturation warning", || {
+        *warned.borrow_mut() = warn_lines(h.logs.lines());
+        !warned.borrow().is_empty()
+    });
+    let warned = warned.into_inner();
+    assert!(warned[0].contains("io_workers=2 "), "{warned:?}");
 
     stop.store(true, Ordering::Relaxed);
     h.script.lock().unwrap().push_back(Script::Drained);
@@ -5987,16 +5985,18 @@ fn a_sigterm_stops_the_run() {
     let pid = std::process::id().to_string();
     // The runtime's listener may not be installed yet, so the signal is
     // sent until the run ends.
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !h.join.is_finished() {
-        assert!(Instant::now() < deadline, "SIGTERM did not stop the run");
+    wait_until(HANG, "SIGTERM to stop the run", || {
+        if h.join.is_finished() {
+            return true;
+        }
         let sent = std::process::Command::new("kill")
             .args(["-TERM", &pid])
             .status()
             .unwrap();
         assert!(sent.success());
         std::thread::sleep(Duration::from_millis(50));
-    }
+        false
+    });
     let report = h.join.join().unwrap().unwrap();
     assert_eq!(report.state, ExitState::Completed);
     assert_eq!(report.final_watermarks, vec![(PartitionId(0), 10)]);
@@ -6014,16 +6014,26 @@ fn parked_options() -> RuntimeOptions {
     }
 }
 
+/// [`test_config`] with the drain deadline an hour away. A run whose teardown
+/// hangs gives up at that deadline and still returns, so a wait for the run to
+/// end must not reach it.
+fn unhurried_config() -> PipelineConfig {
+    let mut cfg = test_config(1);
+    cfg.checkpoint.drain_timeout = Duration::from_secs(3600);
+    cfg
+}
+
 /// One pipeline thread whose `finishing` lanes report `finished` from the
-/// empty poll after their last batch, with no commit tick inside the test.
+/// empty poll after their last batch, with no commit tick or drain deadline
+/// inside the test.
 fn start_finishing(
     options: RuntimeOptions,
     max_pending_batches: Option<usize>,
     finishing: &[u32],
     mode: impl Fn() -> ChainMode + Send + 'static,
 ) -> Harness {
-    let mut cfg = test_config(1);
-    cfg.checkpoint.interval = Duration::from_secs(60);
+    let mut cfg = unhurried_config();
+    cfg.checkpoint.interval = Duration::from_secs(3600);
     if let Some(limit) = max_pending_batches {
         cfg.checkpoint.max_pending_batches = limit;
     }

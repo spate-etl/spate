@@ -101,7 +101,9 @@ asked this way since `spate_core::sink::endpoint_probe` moved onto
 `the_first_failure_ends_each_connect_stage` and
 `a_silent_replica_holds_no_other_while_shards_are_missing`, which replace
 ADR-0134's `connect_stops_at_the_first_failed_replica` and
-`fewer_shards_stop_at_the_first_failed_replica`;
+`fewer_shards_stop_at_the_first_failed_replica`. The second also takes over
+the failing answer among ADR-0133's tests in `tests/mock.rs`,
+`fewer_shards_while_a_replica_does_not_answer_cannot_tell`;
 `the_schema_refusal_names_the_first_replica_in_store_order`,
 `a_table_missing_on_the_first_replica_is_refused_before_the_others_are_asked`,
 `a_short_round_reports_a_failure_over_a_count_seen_first` and

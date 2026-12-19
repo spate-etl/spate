@@ -138,9 +138,16 @@ pub fn wait_for_value<T: Debug>(
     mut read: impl FnMut() -> T,
     mut done: impl FnMut(&T) -> bool,
 ) -> T {
-    let mut last = LastRead(None);
-    let value = poll_until(timeout, || last.keep(read(), &mut done));
-    value.unwrap_or_else(|| last.hung(timeout, what))
+    let mut last = None;
+    let value = poll_until(timeout, || {
+        let value = read();
+        if done(&value) {
+            return Some(value);
+        }
+        last = Some(value);
+        None
+    });
+    value.unwrap_or_else(|| hung_with(timeout, what, last))
 }
 
 /// Poll the async `check` until it returns `true`, sleeping on tokio time
@@ -222,9 +229,17 @@ pub async fn wait_for_value_async<T: Debug>(
     mut read: impl AsyncFnMut() -> T,
     mut done: impl FnMut(&T) -> bool,
 ) -> T {
-    let mut last = LastRead(None);
-    let value = poll_until_async(timeout, async || last.keep(read().await, &mut done)).await;
-    value.unwrap_or_else(|| last.hung(timeout, what))
+    let mut last = None;
+    let value = poll_until_async(timeout, async || {
+        let value = read().await;
+        if done(&value) {
+            return Some(value);
+        }
+        last = Some(value);
+        None
+    })
+    .await;
+    value.unwrap_or_else(|| hung_with(timeout, what, last))
 }
 
 /// Yield to the tokio runtime until `check` returns `true`; panics naming
@@ -301,37 +316,31 @@ pub async fn yield_for_value<T: Debug>(
     mut read: impl FnMut() -> T,
     mut done: impl FnMut(&T) -> bool,
 ) -> T {
-    let mut last = LastRead(None);
-    let value = yield_until_some(timeout, || last.keep(read(), &mut done)).await;
-    value.unwrap_or_else(|| last.hung(timeout, what))
-}
-
-/// The last value a value wait read, for its panic at the bound.
-struct LastRead<T>(Option<T>);
-
-impl<T: Debug> LastRead<T> {
-    /// `value` when `done` holds for it; otherwise keeps it as the last read.
-    fn keep(&mut self, value: T, done: impl FnOnce(&T) -> bool) -> Option<T> {
+    let mut last = None;
+    let value = yield_until_some(timeout, || {
+        let value = read();
         if done(&value) {
             return Some(value);
         }
-        self.0 = Some(value);
+        last = Some(value);
         None
-    }
-
-    /// Panics for a wait that reached `timeout`: it hung waiting for `what`,
-    /// with the last value read, or with none when no read finished.
-    fn hung(self, timeout: Duration, what: &str) -> ! {
-        match self.0 {
-            Some(last) => panic!("{}\n--- last read ---\n{last:#?}", hung(timeout, what)),
-            None => panic!("{}\n--- no read finished ---", hung(timeout, what)),
-        }
-    }
+    })
+    .await;
+    value.unwrap_or_else(|| hung_with(timeout, what, last))
 }
 
 /// The panic message of a wait that reached its bound.
 pub(crate) fn hung(timeout: Duration, what: &str) -> String {
     format!("hung after {timeout:?} waiting for: {what}")
+}
+
+/// Panics for a value wait that reached `timeout`: it hung waiting for
+/// `what`, with the `last` value read, or with none when no read finished.
+fn hung_with<T: Debug>(timeout: Duration, what: &str, last: Option<T>) -> ! {
+    match last {
+        Some(last) => panic!("{}\n--- last read ---\n{last:#?}", hung(timeout, what)),
+        None => panic!("{}\n--- no read finished ---", hung(timeout, what)),
+    }
 }
 
 /// Poll `check` until it returns a value, or `None` once `timeout` elapses.

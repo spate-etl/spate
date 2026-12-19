@@ -7794,6 +7794,57 @@ fn a_probe_that_never_answers_fails_and_the_checks_still_run() {
     });
 }
 
+/// A replica that never answers fails its sink's probe at
+/// `REPLICA_PROBE_TIMEOUT`, and the warning names the sink and the replica.
+#[test]
+fn the_probe_warning_names_a_silent_replica() {
+    #[derive(Clone)]
+    struct SecondSilent;
+    impl crate::sink::ShardWriter for SecondSilent {
+        type Endpoint = usize;
+        async fn write_batch(
+            &self,
+            _: &usize,
+            _: &crate::sink::SealedBatch,
+        ) -> Result<(), SinkError> {
+            Ok(())
+        }
+        async fn probe(&self, replica: &usize) -> Result<(), SinkError> {
+            if *replica == 1 {
+                std::future::pending::<()>().await;
+            }
+            Ok(())
+        }
+    }
+    let health = ready_health();
+    let endpoints = Arc::new(vec![vec![0, 1]]);
+    let labels = crate::sink::default_replica_labels("b", &endpoints);
+    let probe = crate::sink::endpoint_probe(SecondSilent, endpoints, labels);
+    let probe = super::builder::combine_probes(vec![("b".into(), probe)]);
+    let logs = LogCapture::new();
+    let named = || {
+        logs.lines()
+            .iter()
+            .filter(|line| line.contains("sink probe failed"))
+            .filter(|line| line.contains("sink `b` probe: replica b-0-1 did not answer within 10s"))
+            .count()
+    };
+    logs.during(tracing::Level::WARN, || {
+        paused(async {
+            let task = crate::task::spawn(
+                "sink-probe",
+                super::runtime::probe_sinks(probe, Vec::new(), Arc::clone(&health)),
+            );
+            tokio::time::sleep(crate::sink::REPLICA_PROBE_TIMEOUT - Duration::from_millis(1)).await;
+            assert_eq!(named(), 0);
+            tokio::time::sleep(Duration::from_millis(2)).await;
+            assert_eq!(named(), 1, "{:?}", logs.lines());
+            assert_eq!(health.unready(), ["awaiting sink connection"]);
+            task.abort();
+        })
+    });
+}
+
 /// Each check runs every round, whatever the probe answered and whether
 /// another sink's check panicked.
 #[test]

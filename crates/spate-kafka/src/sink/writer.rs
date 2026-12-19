@@ -47,8 +47,12 @@ pub(crate) const DELIVERY_GRACE: Duration = Duration::from_secs(5);
 const QUEUE_FULL_BACKOFF: Backoff =
     Backoff::new(Duration::from_millis(10), Duration::from_millis(250));
 
-/// How long a readiness probe waits for topic metadata.
+/// How long a readiness probe waits for topic metadata. It sits under core's
+/// bound on each replica's probe, so the probe's own error, which names the
+/// topic and carries librdkafka's code, normally arrives first.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+const _: () = assert!(PROBE_TIMEOUT.as_secs() < spate_core::sink::REPLICA_PROBE_TIMEOUT.as_secs());
 
 /// One connected producer endpoint. The sink's shards all clone the same
 /// underlying producer (see the config module: librdkafka's own broker

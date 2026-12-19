@@ -991,13 +991,12 @@ impl Pipeline {
             return Err(BuildError::Sink(format!("shard {shard} has no replicas")));
         }
         let replica_labels = parts.effective_replica_labels();
-        let label_shape: Vec<usize> = replica_labels.iter().map(Vec::len).collect();
-        let endpoint_shape: Vec<usize> = parts.shard_endpoints.iter().map(Vec::len).collect();
-        if label_shape != endpoint_shape {
-            return Err(BuildError::Sink(format!(
-                "replica_labels shape {label_shape:?} does not match the \
-                 endpoint topology {endpoint_shape:?}"
-            )));
+        if let Some(mismatch) = crate::sink::label_shape_mismatch(
+            "replica_labels",
+            &replica_labels,
+            &parts.shard_endpoints,
+        ) {
+            return Err(BuildError::Sink(mismatch));
         }
 
         let pipeline_name = self.config.pipeline.name.clone();
@@ -2261,7 +2260,8 @@ mod tests {
         .with_replica_labels(vec![vec!["a".into(), "b".into()]]);
         assert!(matches!(
             p.sink(bad_labels).err(),
-            Some(BuildError::Sink(_))
+            Some(BuildError::Sink(msg))
+                if msg == "replica_labels shape [2] does not match the endpoint topology [1]"
         ));
     }
 

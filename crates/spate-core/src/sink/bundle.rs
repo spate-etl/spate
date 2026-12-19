@@ -119,19 +119,44 @@ impl<W: ShardWriter> SinkParts<W> {
     /// `"{component_type}-{shard}-{replica}"` defaults.
     pub(crate) fn effective_replica_labels(&self) -> Vec<Vec<String>> {
         if self.replica_labels.is_empty() {
-            self.shard_endpoints
-                .iter()
-                .enumerate()
-                .map(|(shard, replicas)| {
-                    (0..replicas.len())
-                        .map(|replica| format!("{}-{shard}-{replica}", self.component_type))
-                        .collect()
-                })
-                .collect()
+            default_replica_labels(&self.component_type, &self.shard_endpoints)
         } else {
             self.replica_labels.clone()
         }
     }
+}
+
+/// A label for each replica of `endpoints`, `[shard][replica]`, as
+/// `"{component_type}-{shard}-{replica}"`. These are the replica labels of a
+/// [`SinkParts`] that sets none. A sink that also builds a probe with
+/// [`endpoint_probe`](super::endpoint_probe) passes them to both.
+#[must_use]
+pub fn default_replica_labels<E>(component_type: &str, endpoints: &[Vec<E>]) -> Vec<Vec<String>> {
+    endpoints
+        .iter()
+        .enumerate()
+        .map(|(shard, replicas)| {
+            (0..replicas.len())
+                .map(|replica| format!("{component_type}-{shard}-{replica}"))
+                .collect()
+        })
+        .collect()
+}
+
+/// Why `labels`, named `what`, cannot label `endpoints`: its
+/// `[shard][replica]` shape differs. `None` when the shapes match.
+pub(crate) fn label_shape_mismatch<E>(
+    what: &str,
+    labels: &[Vec<String>],
+    endpoints: &[Vec<E>],
+) -> Option<String> {
+    let label_shape: Vec<usize> = labels.iter().map(Vec::len).collect();
+    let endpoint_shape: Vec<usize> = endpoints.iter().map(Vec::len).collect();
+    (label_shape != endpoint_shape).then(|| {
+        format!(
+            "{what} shape {label_shape:?} does not match the endpoint topology {endpoint_shape:?}"
+        )
+    })
 }
 
 impl<W: ShardWriter> std::fmt::Debug for SinkParts<W> {
@@ -167,6 +192,8 @@ mod tests {
     use super::*;
     use crate::sink::NullWriter;
 
+    /// A sink that sets no labels gets the ones `default_replica_labels`
+    /// builds for its topology.
     #[test]
     fn default_replica_labels_follow_topology_shape() {
         let parts = SinkParts::new(
@@ -175,13 +202,15 @@ mod tests {
             vec![vec![(), ()], vec![()]],
             SinkPoolConfig::default(),
         );
+        let expected = vec![
+            vec!["stdout-0-0".to_string(), "stdout-0-1".to_string()],
+            vec!["stdout-1-0".to_string()],
+        ];
         assert_eq!(
-            parts.effective_replica_labels(),
-            vec![
-                vec!["stdout-0-0".to_string(), "stdout-0-1".to_string()],
-                vec!["stdout-1-0".to_string()]
-            ]
+            default_replica_labels("stdout", &parts.shard_endpoints),
+            expected
         );
+        assert_eq!(parts.effective_replica_labels(), expected);
     }
 
     #[test]

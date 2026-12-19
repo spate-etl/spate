@@ -538,8 +538,21 @@ impl KafkaSink {
     /// metadata fetch, so unknown topics fail fast). This is the probe
     /// [`SinkBundle::into_parts`] attaches.
     pub fn probe_fn(&self) -> SinkProbeFn {
-        endpoint_probe(self.writer.clone(), Arc::clone(&self.probe_endpoints))
+        endpoint_probe(
+            self.writer.clone(),
+            Arc::clone(&self.probe_endpoints),
+            labels(&self.probe_endpoints),
+        )
     }
+}
+
+/// Each endpoint's label, `[shard][replica]`: what names it in metrics and in
+/// a failed probe.
+fn labels(endpoints: &[Vec<KafkaEndpoint>]) -> Vec<Vec<String>> {
+    endpoints
+        .iter()
+        .map(|shard| shard.iter().map(|e| e.label().to_string()).collect())
+        .collect()
 }
 
 impl SinkBundle for KafkaSink {
@@ -547,11 +560,7 @@ impl SinkBundle for KafkaSink {
 
     fn into_parts(self) -> SinkParts<KafkaWriter> {
         let probe = self.probe_fn();
-        let replica_labels = self
-            .endpoints
-            .iter()
-            .map(|shard| shard.iter().map(|e| e.label().to_string()).collect())
-            .collect();
+        let replica_labels = labels(&self.endpoints);
         SinkParts::new(
             COMPONENT_TYPE,
             self.writer,

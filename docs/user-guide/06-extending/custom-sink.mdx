@@ -188,7 +188,8 @@ workers, their queues and their metric labels from the topology it carries.
   ([Sink pool](../07-reference/configuration.mdx#sink-pool)).
 - `.with_replica_labels(...)` — display labels for per-replica metrics,
   same `[shard][replica]` shape; defaults to
-  `"{component_type}-{shard}-{replica}"`.
+  `"{component_type}-{shard}-{replica}"`, which `default_replica_labels`
+  builds.
 - `.with_probe(...)` — an optional repeatable connectivity probe. The runtime
   polls it at startup and periodically, driving the `awaiting sink connection`
   condition of `/readyz`. Without one, readiness can't reflect your sink. A
@@ -196,7 +197,13 @@ workers, their queues and their metric labels from the topology it carries.
   seconds fails with an error that names the sink. A panic stops the probe,
   and `/readyz` reports not ready for the rest of the run. Probes should use
   their **own** client set. Sharing the writer's connections would report the
-  insert path healthy because probing keeps it warm.
+  insert path healthy because probing keeps it warm. `endpoint_probe` builds
+  one from a writer, its endpoints and the replica labels: it calls
+  `ShardWriter::probe` on every replica, up to 32 at a time. A replica's error
+  names it as `replica <label>: <reason>`, and a replica with no answer within
+  10 seconds fails the probe with an error that names it. Pass it the labels
+  you give `.with_replica_labels`, so a log line and a metric name a replica
+  the same way.
 - `.with_check(...)` — an optional repeatable check that something the sink
   read from its remote when it was built still holds, such as the layout it
   places rows by. The runtime runs it with the probes, at startup and
@@ -232,8 +239,9 @@ that (worked reference:
 [`spate-clickhouse/src/config.rs`](repo:crates/spate-clickhouse/src/config.rs),
 rendered below): `into_parts` moves the writer and the topology its config
 produced into `SinkParts::new` with its `component_type`, then chains its
-refinements: per-replica labels derived from the endpoints themselves,
-the connectivity probe a hand-rolled sink most often leaves unset, the check
+refinements: per-replica labels built from the endpoints' redacted URLs, which
+also name a failed replica in the probe's error, the connectivity probe a hand-rolled sink
+most often leaves unset, the check
 that reads its `distributed` block again when it has one, and a frame codec
 when its configuration compresses:
 

@@ -17,7 +17,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 /// round ends, and [`uncovered`](Self::uncovered) marks it not ready at once.
 /// A probe that calls neither counts as covered when it ends `Ok`, and as
 /// uncovered when it ends `Err` or has not answered within
-/// [`CHECK_TIMEOUT`](super::CHECK_TIMEOUT).
+/// [`CHECK_TIMEOUT`](super::CHECK_TIMEOUT). A round that called `covered`
+/// stays covered when the runtime cuts it off at that bound, and reads
+/// uncovered when it ends `Err`. Once a round calls `uncovered`, it stays
+/// uncovered whatever it calls or returns after.
 ///
 /// [`answered`](Self::answered) and [`failed`](Self::failed) name a replica.
 /// The runtime logs a replica when it starts failing and when it answers
@@ -91,7 +94,8 @@ struct LogState {
     decided: Option<bool>,
     /// Each replica reported this round, and whether it failed.
     this: BTreeMap<(usize, String), bool>,
-    /// The same, for the last round.
+    /// The same, for every replica a round has reported, each as its latest
+    /// round left it.
     last: BTreeMap<(usize, String), bool>,
 }
 
@@ -111,11 +115,13 @@ impl RoundLog {
         state.this.clear();
     }
 
-    /// End a round. Its reports replace the last round's, so a replica it did
-    /// not report is forgotten.
+    /// End a round. A replica it reported keeps its new state, and one it did
+    /// not reach keeps the state it had, so a replica warns once when it
+    /// starts failing however many rounds pass before it is asked again.
     pub(crate) fn end(&self) {
         let mut state = lock(&self.state);
-        state.last = std::mem::take(&mut state.this);
+        let this = std::mem::take(&mut state.this);
+        state.last.extend(this);
     }
 
     /// The round's decision so far.
@@ -194,12 +200,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// [`CHECK_TIMEOUT`](super::CHECK_TIMEOUT). With 32 asked at a time, one round
 /// gets past at most 96 replicas that never answer.
 ///
-/// Each round asks first the replicas that answered in the last round, then
-/// those not yet asked, then those that failed. The replicas not yet asked
-/// start at a replica index that moves on by one each round, so a set of
-/// silent replicas at the same index in every shard is passed in the next
-/// round. The replicas that failed start after the last one the previous
-/// round asked, so each is asked again in turn.
+/// Each round asks first the replicas that answered when last asked, then
+/// those not yet asked, then those that failed. Each shard starts at the
+/// replica that answered first for it in the last round. A shard with no
+/// answer in the last round starts one replica further on, so silent
+/// replicas at the same index in every shard cost one round however many
+/// shards there are. The replicas that failed start after the last of them a
+/// round started on, so each is asked again in turn.
 ///
 /// `labels` names each replica, in the same `[shard][replica]` shape: pass
 /// the labels the sink's metrics use.
@@ -411,8 +418,14 @@ struct AskOrder {
     last: Vec<Vec<Last>>,
     /// The most replicas any shard has.
     widest: usize,
-    /// Where the replicas not yet asked start this round.
-    rotation: usize,
+    /// The replica index each shard's answered and unknown replicas start
+    /// from this round.
+    start: Vec<usize>,
+    /// The replica that answered first for each shard in the round under
+    /// way.
+    first_answer: Vec<Option<usize>>,
+    /// Whether a round has been handed out yet.
+    begun: bool,
     /// The last replica that failed before and that a round started on.
     resume_after: Option<(usize, usize)>,
 }
@@ -425,42 +438,32 @@ impl AskOrder {
                 .map(|replicas| vec![Last::Unknown; replicas.len()])
                 .collect(),
             widest: endpoints.iter().map(Vec::len).max().unwrap_or(0),
-            rotation: 0,
+            start: vec![0; endpoints.len()],
+            first_answer: vec![None; endpoints.len()],
+            begun: false,
             resume_after: None,
         }
     }
 
     /// The replicas to ask this round, in order.
     fn round(&mut self) -> Vec<Place> {
-        let mut asked = Vec::new();
-        for replica in 0..self.widest {
-            for (shard, last) in self.last.iter().enumerate() {
-                if last.get(replica) == Some(&Last::Answered) {
-                    asked.push(Place {
-                        shard,
-                        replica,
-                        failed_before: false,
-                    });
-                }
+        if self.begun {
+            for ((start, first), last) in self
+                .start
+                .iter_mut()
+                .zip(&mut self.first_answer)
+                .zip(&self.last)
+            {
+                *start = match first.take() {
+                    Some(replica) => replica,
+                    None if last.is_empty() => 0,
+                    None => (*start + 1) % last.len(),
+                };
             }
         }
-        for step in 0..self.widest {
-            for (shard, last) in self.last.iter().enumerate() {
-                let replicas = last.len();
-                if step >= replicas {
-                    continue;
-                }
-                let replica = self.rotation.wrapping_add(step) % replicas;
-                if last[replica] == Last::Unknown {
-                    asked.push(Place {
-                        shard,
-                        replica,
-                        failed_before: false,
-                    });
-                }
-            }
-        }
-        self.rotation = self.rotation.wrapping_add(1);
+        self.begun = true;
+        let mut asked = self.in_order(Last::Answered);
+        asked.extend(self.in_order(Last::Unknown));
         let failed: Vec<Place> = self
             .last
             .iter()
@@ -485,6 +488,29 @@ impl AskOrder {
         asked
     }
 
+    /// The replicas whose last state is `class`, replica-major from each
+    /// shard's start.
+    fn in_order(&self, class: Last) -> Vec<Place> {
+        let mut places = Vec::new();
+        for step in 0..self.widest {
+            for (shard, last) in self.last.iter().enumerate() {
+                let replicas = last.len();
+                if step >= replicas {
+                    continue;
+                }
+                let replica = (self.start[shard] + step) % replicas;
+                if last[replica] == class {
+                    places.push(Place {
+                        shard,
+                        replica,
+                        failed_before: false,
+                    });
+                }
+            }
+        }
+        places
+    }
+
     /// A round started asking `place`.
     fn started(&mut self, place: Place) {
         if place.failed_before {
@@ -494,6 +520,9 @@ impl AskOrder {
 
     /// The replica answered, or failed.
     fn record(&mut self, shard: usize, replica: usize, answered: bool) {
+        if answered {
+            self.first_answer[shard].get_or_insert(replica);
+        }
         self.last[shard][replica] = if answered {
             Last::Answered
         } else {

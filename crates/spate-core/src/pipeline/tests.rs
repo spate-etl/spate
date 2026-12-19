@@ -7796,15 +7796,15 @@ fn a_probe_that_never_answers_fails_and_the_checks_still_run() {
 /// Replicas `usize` of one shard: each from `silent_from` on never answers,
 /// `failing` fails at once, and the rest answer at once.
 #[derive(Clone)]
-struct ScriptedReplicas {
+struct ReplicaWriter {
     silent_from: usize,
     failing: Option<usize>,
     asked: Arc<AtomicUsize>,
 }
 
-impl ScriptedReplicas {
+impl ReplicaWriter {
     fn new(silent_from: usize, failing: Option<usize>) -> Self {
-        ScriptedReplicas {
+        ReplicaWriter {
             silent_from,
             failing,
             asked: Arc::new(AtomicUsize::new(0)),
@@ -7819,7 +7819,7 @@ impl ScriptedReplicas {
     }
 }
 
-impl crate::sink::ShardWriter for ScriptedReplicas {
+impl crate::sink::ShardWriter for ReplicaWriter {
     type Endpoint = usize;
     async fn write_batch(&self, _: &usize, _: &crate::sink::SealedBatch) -> Result<(), SinkError> {
         Ok(())
@@ -7874,7 +7874,7 @@ const REPLICA_FAILED: &str = "sink replica failed its readiness probe";
 #[test]
 fn the_probe_warning_names_a_silent_replica() {
     let health = unprobed_health();
-    let probe = ScriptedReplicas::new(1, None).probe(2);
+    let probe = ReplicaWriter::new(1, None).probe(2);
     let logs = LogCapture::new();
     let named = || {
         count_lines(
@@ -7913,7 +7913,7 @@ fn the_probe_warning_names_a_silent_replica() {
 #[test]
 fn a_covered_round_cut_off_at_its_bound_stays_ready() {
     let health = unprobed_health();
-    let probe = ScriptedReplicas::new(1, None).probe(201);
+    let probe = ReplicaWriter::new(1, None).probe(201);
     let logs = LogCapture::new();
     let cut_off = || count_lines(&logs, &["before every replica answered", "sink=b"]);
     logs.during(tracing::Level::WARN, || {
@@ -8024,7 +8024,7 @@ fn a_lost_shard_clears_readiness_at_once() {
 #[test]
 fn a_ready_round_with_a_failing_replica_rechecks_in_30_seconds() {
     let health = unprobed_health();
-    let replicas = ScriptedReplicas::new(usize::MAX, Some(1));
+    let replicas = ReplicaWriter::new(usize::MAX, Some(1));
     let probe = replicas.probe(2);
     paused(async {
         let task = crate::task::spawn(
@@ -8082,18 +8082,87 @@ fn a_failing_replica_logs_on_change() {
     );
 }
 
-/// A replica a round does not report is forgotten, so failing again after
-/// that warns again.
+/// A replica a round does not reach keeps the state it had, so it warns
+/// once while it fails across rounds that skip it, and says when it answers
+/// again.
 #[test]
-fn a_replica_a_round_does_not_report_is_forgotten() {
+fn a_replica_a_round_does_not_reach_keeps_its_state() {
     let health = unprobed_health();
     let probe = probe_by_round(|n, round| async move {
-        if n != 2 {
-            round.failed(0, "b-0-1", &SinkError::retryable("refused"));
+        match n {
+            1 | 3 => round.failed(0, "b-0-1", &SinkError::retryable("refused")),
+            4 => round.answered(0, "b-0-1"),
+            _ => {}
         }
         Ok(())
     });
     let logs = LogCapture::new();
+    logs.during(tracing::Level::INFO, || {
+        paused(async {
+            let task = crate::task::spawn(
+                "sink-probe",
+                super::runtime::probe_sinks(
+                    vec![("b".into(), probe)],
+                    Vec::new(),
+                    Arc::clone(&health),
+                ),
+            );
+            // Rounds at 0, 30, 60 and 90 s.
+            tokio::time::sleep(Duration::from_secs(91)).await;
+            task.abort();
+        })
+    });
+    assert_eq!(count_lines(&logs, &[REPLICA_FAILED, "replica=b-0-1"]), 1);
+    assert_eq!(
+        count_lines(
+            &logs,
+            &["answers its readiness probe again", "replica=b-0-1"]
+        ),
+        1
+    );
+}
+
+/// Replicas that answer for every shard, one per shard in the same zone,
+/// stop answering at once, more of them than a round gets past. The sink
+/// reads not ready for at most one round, and each silent replica warns once.
+#[test]
+fn a_zone_of_answering_replicas_going_silent_costs_one_round() {
+    const SHARDS: usize = 1000;
+    #[derive(Clone)]
+    struct ZoneWriter {
+        down: Arc<AtomicBool>,
+    }
+    impl crate::sink::ShardWriter for ZoneWriter {
+        type Endpoint = (usize, usize);
+        async fn write_batch(
+            &self,
+            _: &(usize, usize),
+            _: &crate::sink::SealedBatch,
+        ) -> Result<(), SinkError> {
+            Ok(())
+        }
+        async fn probe(&self, at: &(usize, usize)) -> Result<(), SinkError> {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            if at.1 == 0 && self.down.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
+            Ok(())
+        }
+    }
+    let health = unprobed_health();
+    let down = Arc::new(AtomicBool::new(false));
+    let endpoints: Arc<Vec<Vec<(usize, usize)>>> = Arc::new(
+        (0..SHARDS)
+            .map(|shard| (0..3).map(|replica| (shard, replica)).collect())
+            .collect(),
+    );
+    let labels = crate::sink::default_replica_labels("b", &endpoints);
+    let writer = ZoneWriter {
+        down: Arc::clone(&down),
+    };
+    let probe = crate::sink::endpoint_probe(writer, endpoints, labels);
+    let logs = LogCapture::new();
+    let mut not_ready_secs = 0;
     logs.during(tracing::Level::WARN, || {
         paused(async {
             let task = crate::task::spawn(
@@ -8104,11 +8173,34 @@ fn a_replica_a_round_does_not_report_is_forgotten() {
                     Arc::clone(&health),
                 ),
             );
-            tokio::time::sleep(Duration::from_secs(61)).await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert!(health.unready().is_empty(), "{:?}", health.unready());
+            down.store(true, Ordering::SeqCst);
+            for _ in 0..600 {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if !health.unready().is_empty() {
+                    not_ready_secs += 1;
+                }
+            }
             task.abort();
         })
     });
-    assert_eq!(count_lines(&logs, &[REPLICA_FAILED, "replica=b-0-1"]), 2);
+    // One round cut off with no shard covered, then the 5 s recheck.
+    assert!(not_ready_secs <= 5, "{not_ready_secs} s not ready");
+    let warned: Vec<String> = logs
+        .lines()
+        .iter()
+        .filter(|line| line.contains(REPLICA_FAILED))
+        .filter_map(|line| line.split_whitespace().find(|f| f.starts_with("replica=")))
+        .map(str::to_owned)
+        .collect();
+    let distinct: std::collections::BTreeSet<&String> = warned.iter().collect();
+    assert!(
+        warned.len() > 3 * crate::sink::REPLICAS_AT_ONCE.get(),
+        "{}",
+        warned.len()
+    );
+    assert_eq!(warned.len(), distinct.len(), "a replica warned twice");
 }
 
 /// A round that is cut off after one that heard every replica warns, once.

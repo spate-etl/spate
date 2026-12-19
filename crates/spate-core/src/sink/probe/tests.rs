@@ -342,3 +342,57 @@ fn a_round_prints_where_it_reports() {
     );
     assert_eq!(format!("{:?}", recorded().0), "ProbeRound(\"s\")");
 }
+
+/// A round cut off before it reaches the failed replicas leaves the point
+/// they resume from where it was.
+#[test]
+fn a_round_that_reaches_no_failed_replica_keeps_the_resume_point() {
+    let mut order = AskOrder::new(&[vec![()], vec![()], vec![()]]);
+    order.record(0, 0, true);
+    order.record(1, 0, false);
+    order.record(2, 0, false);
+    let first = order.round();
+    let started: Vec<(usize, usize)> = first.iter().map(|p| (p.shard, p.replica)).collect();
+    assert_eq!(started, [(0, 0), (1, 0), (2, 0)]);
+    order.started(first[0]);
+    order.record(0, 0, true);
+    order.started(first[1]);
+    // Cut off here: (1, 0) never ends, and (2, 0) is never started.
+    order.record(0, 0, true);
+    let next = order.round();
+    let failed: Vec<(usize, usize)> = next
+        .iter()
+        .filter(|p| p.failed_before)
+        .map(|p| (p.shard, p.replica))
+        .collect();
+    assert_eq!(failed, [(2, 0), (1, 0)]);
+    order.started(next[0]);
+    order.record(0, 0, true);
+    // Cut off again before any failed replica starts.
+    let after = order.round();
+    let failed: Vec<(usize, usize)> = after
+        .iter()
+        .filter(|p| p.failed_before)
+        .map(|p| (p.shard, p.replica))
+        .collect();
+    assert_eq!(failed, [(2, 0), (1, 0)]);
+}
+
+/// A shard starts the next round at the replica that answered first for it,
+/// and one with no answer starts one replica further on.
+#[test]
+fn a_shard_starts_at_its_first_answer() {
+    let mut order = AskOrder::new(&[vec![(); 3], vec![(); 3]]);
+    let first = |order: &mut AskOrder| -> Vec<usize> {
+        let round = order.round();
+        (0..2)
+            .map(|shard| round.iter().find(|p| p.shard == shard).unwrap().replica)
+            .collect()
+    };
+    assert_eq!(first(&mut order), [0, 0]);
+    order.record(0, 2, true);
+    order.record(0, 1, true);
+    assert_eq!(first(&mut order), [2, 1]);
+    order.record(0, 2, true);
+    assert_eq!(first(&mut order), [2, 2]);
+}

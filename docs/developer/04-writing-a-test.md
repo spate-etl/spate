@@ -86,6 +86,8 @@ A reply crossing a socket is not work.
 For a test that calls a server, [Answer a client in process under paused tokio time](05-flaky-tests.md#answer-a-client-in-process-under-paused-tokio-time) gives the rule.
 Tokio's `time::advance` completes every timer it moves past at once, in no fixed order.
 To have the timers fire in order, call `tokio::time::sleep` in the test, and the paused runtime moves the clock to each timer in turn.
+To wait for a task's step without moving the clock, use `spate_test::yield_until`, which yields to the runtime between checks.
+`spate_test::wait_until_async` sleeps between checks, so the paused clock moves while it waits.
 
 The paused runtime moves the clock to the end of each timer's millisecond, because tokio rounds every timer up to a whole millisecond.
 A timer due less than a millisecond before a deadline can therefore fire at the deadline.
@@ -285,7 +287,8 @@ Every other CI job, such as `Feature matrix and default-feature tests` or `Loom 
 
 The `ci` profile prints a failing test's output as soon as it fails, and again in the summary at the end.
 A wait that reaches `HANG` panics with `hung after 60s waiting for:` and the description passed to it, so write that description as the state you expected.
-When the value a wait polls would explain a hang, wait with `spate_test::wait_for_value`, whose panic also prints the last value it read.
+When the value a wait polls would explain a hang, wait with `spate_test::wait_for_value`, or with `wait_for_value_async` or `yield_for_value` in an async test.
+The panic of each also prints the last value it read.
 
 To see a component's logs in a failing test, run the code under `spate_test::show_logs`.
 The harness prints those lines when the test fails.

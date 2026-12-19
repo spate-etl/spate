@@ -576,12 +576,14 @@ struct Cluster {
     engine: Bytes,
     select1: Bytes,
     endpoint: Mutex<EndpointMode>,
-    /// Hold replica listings and `SELECT 1` probes until this many have
-    /// arrived since the gate was set; 0 holds none. No held request is
-    /// answered before then, so they are all in flight at once.
+    /// Hold replica listings, and replica `SELECT 1` probes and settings
+    /// checks, until this many of the same kind have arrived since the gate
+    /// was set; 0 holds none. No held request is answered before then, so
+    /// they are all in flight at once.
     gate: AtomicUsize,
-    /// Replica listings and probes that arrived since the gate was set.
-    arrived: watch::Sender<usize>,
+    /// Replica `SELECT 1` requests, then replica listings, that arrived since
+    /// the gate was set, each kind counted on its own.
+    arrived: [watch::Sender<usize>; 2],
     in_flight: AtomicUsize,
     peak_in_flight: AtomicUsize,
     /// The endpoint's, then each replica's.
@@ -684,7 +686,7 @@ impl ClusterServer {
             select1: select1.freeze(),
             endpoint: Mutex::new(EndpointMode::Full),
             gate: AtomicUsize::new(0),
-            arrived: watch::Sender::new(0),
+            arrived: [watch::Sender::new(0), watch::Sender::new(0)],
             in_flight: AtomicUsize::new(0),
             peak_in_flight: AtomicUsize::new(0),
             counters: (0..=spec.replicas()).map(|_| Counters::default()).collect(),
@@ -808,12 +810,17 @@ async fn answer_cluster(
     // Held until the answer is built, or until the client drops the request
     // and hyper drops this future with it.
     let _in_flight = replica.then(|| InFlight::enter(&cluster));
-    let held = replica && matches!(kind, Kind::Clusters | Kind::Select1);
-    if held {
-        cluster.arrived.send_modify(|n| *n += 1);
+    let held = match kind {
+        _ if !replica => None,
+        Kind::Select1 => Some(&cluster.arrived[0]),
+        Kind::Clusters => Some(&cluster.arrived[1]),
+        _ => None,
+    };
+    if let Some(arrived) = held {
+        arrived.send_modify(|n| *n += 1);
         let gate = cluster.gate.load(Ordering::Relaxed);
         if gate > 0 {
-            let mut arrived = cluster.arrived.subscribe();
+            let mut arrived = arrived.subscribe();
             let _ = tokio::time::timeout(spate_test::HANG, arrived.wait_for(|n| *n >= gate)).await;
         }
     }
@@ -853,8 +860,9 @@ async fn answer_cluster(
 /// command on stdin with one `reply` line:
 ///
 /// - `endpoint full|short|failing` sets the endpoint's answers;
-/// - `gate <n>` holds replica listings and probes until `n` have arrived,
-///   `gate 0` holds none;
+/// - `gate <n>` holds replica listings, and replica `SELECT 1` probes and
+///   settings checks, until `n` of the same kind have arrived, `gate 0`
+///   holds none;
 /// - `in-flight` reports the replica requests in flight now;
 /// - `counts` reports every listener's counts since the last `counts`.
 ///
@@ -891,7 +899,9 @@ pub(crate) fn serve_cluster(spec: &str) {
             }
             ("gate", n) => {
                 let n = n.parse().expect("a gate count");
-                server.cluster.arrived.send_replace(0);
+                for arrived in &server.cluster.arrived {
+                    arrived.send_replace(0);
+                }
                 server.cluster.gate.store(n, Ordering::Relaxed);
                 "ok".to_owned()
             }
@@ -989,8 +999,8 @@ impl ClusterChild {
         self.ask(&format!("endpoint {}", mode.word()));
     }
 
-    /// Holds replica listings and probes until `n` have arrived; 0 holds
-    /// none.
+    /// Holds replica listings, and replica `SELECT 1` probes and settings
+    /// checks, until `n` of the same kind have arrived; 0 holds none.
     pub(crate) fn gate(&mut self, n: usize) {
         self.ask(&format!("gate {n}"));
     }

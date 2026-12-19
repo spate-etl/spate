@@ -505,6 +505,39 @@ mod tests {
         }
     }
 
+    /// A request that starts once its share of the round has passed, as one
+    /// queued behind replicas that do not answer, ends with the share's error
+    /// without the clock moving again.
+    #[test]
+    fn a_request_started_past_its_share_ends_at_once() {
+        type Answer = Result<u8, clickhouse::error::Error>;
+        let io = crate::test_startup::runtime();
+        let (clock, given) = crate::test_startup::frozen();
+        let share = Duration::from_secs(20);
+        let bound = StartupBound {
+            limit: Some(Duration::from_secs(30)),
+            clock: given.clone(),
+            share: None,
+        }
+        .by(given.now(), share);
+        clock.advance(share);
+        let reason = io
+            .block_on(async {
+                tokio::time::timeout(
+                    spate_test::HANG,
+                    bound.request(std::future::pending::<Answer>()),
+                )
+                .await
+            })
+            .expect("the request ends without the clock moving")
+            .unwrap_err();
+        assert_eq!(reason.class, ErrorClass::Retryable);
+        assert_eq!(
+            reason.error.to_string(),
+            "no answer within 20s of the re-read's start, this request's share of the 30s round"
+        );
+    }
+
     fn with_root_ca(path: &Path) -> TlsSection {
         let mut tls = TlsSection::default();
         tls.root_ca = Some(path.to_path_buf());

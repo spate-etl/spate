@@ -37,7 +37,10 @@ pub(crate) use probe::Wire;
 use probe::{FieldShape, Shape, compatible};
 use serde::{Deserialize, Serialize};
 use spate_core::error::{SinkError, cut_to};
+use spate_core::sink::REPLICAS_AT_ONCE;
+use spate_core::task::try_at_once;
 use std::fmt::Write as _;
+use std::future::Future;
 use std::sync::Arc;
 use typeparse::ChType;
 
@@ -195,12 +198,13 @@ impl SchemaCheck {
     }
 }
 
-/// Fetch one replica's view of the table.
-pub(crate) async fn fetch_columns(
+/// Fetch one replica's view of the table. The request borrows nothing, so it
+/// can run as a task of its own.
+pub(crate) fn fetch_columns(
     endpoint: &ClickHouseEndpoint,
     check: &SchemaCheck,
     startup: &StartupBound,
-) -> Result<Vec<ColumnRow>, Classed<SchemaError>> {
+) -> impl Future<Output = Result<Vec<ColumnRow>, Classed<SchemaError>>> + Send + 'static {
     let (db, table) = check.target();
     let query = match db {
         Some(db) => endpoint
@@ -219,16 +223,27 @@ pub(crate) async fn fetch_columns(
             )
             .bind(table),
     };
-    startup
-        .request(query.fetch_all::<ColumnRow>())
-        .await
-        .map_err(|failed| {
-            failed.map(|source| SchemaError::Fetch {
-                table: check.display_table(),
-                url: endpoint.display_url().to_string(),
-                source,
-            })
-        })
+    let request = query.fetch_all::<ColumnRow>();
+    let (table, url, startup) = (
+        check.display_table(),
+        endpoint.display_url().to_string(),
+        startup.clone(),
+    );
+    async move {
+        startup
+            .request(request)
+            .await
+            .map_err(|failed| failed.map(|source| SchemaError::Fetch { table, url, source }))
+    }
+}
+
+/// The refusal for a replica at `url` that lists no columns of the table.
+fn not_found(check: &SchemaCheck, url: &str) -> Classed<SchemaError> {
+    SchemaError::Mismatch(format!(
+        "sink.clickhouse: table {} not found (or not visible to this user) on replica {url}",
+        check.display_table(),
+    ))
+    .into()
 }
 
 fn table_column_list(cols: &[ColumnRow]) -> String {
@@ -289,6 +304,17 @@ fn aggregate_function_remedy(col: &str, type_: &str) -> Option<String> {
 }
 
 /// Startup validation against every replica of every shard.
+///
+/// The first replica in store order is read alone, as the reference. The
+/// others are read up to [`REPLICAS_AT_ONCE`] at a time, and each compares
+/// its columns with the reference as it answers, so only a list that differs
+/// is kept. The first failed request ends the reading, and with none, the
+/// first replica in store order that differs is refused.
+///
+/// # Panics
+///
+/// When called outside a tokio runtime, since each replica's read runs as a
+/// task.
 pub(crate) async fn validate(
     check: &SchemaCheck,
     endpoints: &[Vec<ClickHouseEndpoint>],
@@ -297,39 +323,43 @@ pub(crate) async fn validate(
     // Every replica must agree: shard-local tables drift independently,
     // and a broken replica should surface now, not at its first rotated
     // write.
-    let mut reference: Option<(String, Vec<ColumnRow>)> = None;
-    for shard in endpoints {
-        for endpoint in shard {
-            let cols = fetch_columns(endpoint, check, startup).await?;
-            if cols.is_empty() {
-                return Err(SchemaError::Mismatch(format!(
-                    "sink.clickhouse: table {} not found (or not visible to this user) \
-                     on replica {}",
-                    check.display_table(),
-                    endpoint.display_url()
-                ))
-                .into());
-            }
-            match &reference {
-                None => reference = Some((endpoint.display_url().to_string(), cols)),
-                Some((ref_url, ref_cols)) => {
-                    if *ref_cols != cols {
-                        return Err(SchemaError::Mismatch(format!(
-                            "sink.clickhouse: replicas disagree on the schema of {}:\n  \
-                             {ref_url}: {}\n  {}: {}",
-                            check.display_table(),
-                            table_column_list(ref_cols),
-                            endpoint.display_url(),
-                            table_column_list(&cols),
-                        ))
-                        .into());
-                    }
-                }
-            }
-        }
+    let mut replicas = endpoints.iter().flatten();
+    let first = replicas
+        .next()
+        .expect("config validation guarantees at least one replica");
+    let ref_url = first.display_url().to_string();
+    let reference = Arc::new(fetch_columns(first, check, startup).await?);
+    if reference.is_empty() {
+        return Err(not_found(check, &ref_url));
     }
-    let (ref_url, table_cols) =
-        reference.expect("config validation guarantees at least one replica");
+    let differing = try_at_once(
+        "spate-clickhouse-schema",
+        REPLICAS_AT_ONCE,
+        replicas,
+        |endpoint| {
+            let request = fetch_columns(endpoint, check, startup);
+            let (reference, url) = (Arc::clone(&reference), endpoint.display_url().to_string());
+            async move {
+                let cols = request.await?;
+                Ok::<_, Classed<SchemaError>>((cols != *reference).then_some((url, cols)))
+            }
+        },
+    )
+    .await?;
+    if let Some((url, cols)) = differing.into_iter().flatten().next() {
+        if cols.is_empty() {
+            return Err(not_found(check, &url));
+        }
+        return Err(SchemaError::Mismatch(format!(
+            "sink.clickhouse: replicas disagree on the schema of {}:\n  \
+             {ref_url}: {}\n  {url}: {}",
+            check.display_table(),
+            table_column_list(&reference),
+            table_column_list(&cols),
+        ))
+        .into());
+    }
+    let table_cols: &[ColumnRow] = &reference;
 
     let mut findings = Vec::new();
     for &col in check.columns {
@@ -362,7 +392,7 @@ pub(crate) async fn validate(
             }
         }
     }
-    for c in &table_cols {
+    for c in table_cols {
         if !check.columns.contains(&c.name.as_str()) && c.default_kind.is_empty() {
             tracing::warn!(
                 table = %check.display_table(),
@@ -385,7 +415,7 @@ pub(crate) async fn validate(
         let _ = writeln!(
             msg,
             "  table columns:      {}",
-            table_column_list(&table_cols)
+            table_column_list(table_cols)
         );
         let _ = write!(msg, "  declared columns:   {}", check.columns.join(", "));
         return Err(SchemaError::Mismatch(msg).into());

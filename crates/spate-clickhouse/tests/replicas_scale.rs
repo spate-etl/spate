@@ -84,25 +84,25 @@ fn the_phases_run_against_a_cluster() {
     // table's engine (`engine_args`), the cluster's weights (`weights`) and
     // the key's column types (`key_args`). At `connect` each replica answers
     // its schema (`schema::validate`), the settings check (`check_settings`)
-    // and its cluster listing (`ask_replicas`). The probe asks each replica
-    // `SELECT 1`, all four at once (`endpoint_probe`). A re-read asks each
-    // replica for its listing alone: all at once in full (`ask_at_once`), one
-    // at a time when the endpoint lists fewer shards (`short`), and all at
-    // once again when the endpoint fails (`moved_without_endpoint`), which
-    // stops after the engine read.
+    // and its cluster listing (`ask_at_once`), each stage asking all four at
+    // once. The probe asks each replica `SELECT 1`, all four at once
+    // (`endpoint_probe`). A re-read asks each replica for its listing alone,
+    // all four at once: in full, when the endpoint lists fewer shards
+    // (`short`), and when the endpoint fails (`moved_without_endpoint`),
+    // which stops after the engine read.
     let endpoint_reads = kinds(&[(Kind::Tables, 1), (Kind::Clusters, 1), (Kind::Columns, 1)]);
     let expected = [
         (
             endpoint_reads,
             kinds(&[(Kind::Columns, 1), (Kind::Select1, 1), (Kind::Clusters, 1)]),
-            1,
+            4,
         ),
         (kinds(&[]), kinds(&[(Kind::Select1, 1)]), 4),
         (endpoint_reads, kinds(&[(Kind::Clusters, 1)]), 4),
         (
             kinds(&[(Kind::Tables, 1), (Kind::Clusters, 1)]),
             kinds(&[(Kind::Clusters, 1)]),
-            1,
+            4,
         ),
         (
             kinds(&[(Kind::Tables, 1)]),
@@ -115,8 +115,8 @@ fn the_phases_run_against_a_cluster() {
         assert_eq!(r.counts.endpoint.by_kind, endpoint, "{name}: the endpoint");
         let each: Vec<[u64; 5]> = r.counts.replicas.iter().map(|l| l.by_kind).collect();
         assert_eq!(each, vec![replica; spec.replicas()], "{name}: each replica");
-        // The gate holds the at-once phases' listings and probes until all
-        // four have arrived, so their peak is a count.
+        // The gate holds each kind's listings, probes and settings checks
+        // until all four have arrived, so each phase's peak is a count.
         assert_eq!(r.counts.peak_in_flight, in_flight, "{name}: in flight");
     }
     // The probe's clients are apart from the insert clients `connect` used.
@@ -139,6 +139,58 @@ fn the_phases_run_against_a_cluster() {
         );
     }
 
+    let status = child.close();
+    assert!(status.success(), "the server exits cleanly: {status}");
+}
+
+/// No phase asks more than 32 replicas at once. The gate holds each kind
+/// until 32 have arrived, and an answer takes 40 ms, so a phase that asks
+/// more at once would show more in flight.
+#[test]
+fn no_phase_asks_more_than_32_replicas_at_once() {
+    if let Ok(spec) = std::env::var(SERVER_ENV) {
+        serve_cluster(&spec);
+        return;
+    }
+    let _process = PROCESS.lock().unwrap_or_else(PoisonError::into_inner);
+    let spec = ClusterSpec {
+        shards: 40,
+        per_shard: 1,
+        delay: Duration::from_millis(40),
+    };
+    spate_test_support::descriptors::raise_to(descriptors_for(spec.replicas()))
+        .expect("the test's descriptor limit");
+    let mut server = Command::new(std::env::current_exe().expect("this test's path"));
+    server.args([
+        "no_phase_asks_more_than_32_replicas_at_once",
+        "--exact",
+        "--nocapture",
+    ]);
+    let mut child = ClusterChild::spawn(server, spec);
+    let runtime = sink_runtime();
+    let readings = run_phases(&runtime, &mut child, spec, &Phase::ALL, true);
+    drop(runtime);
+    let seen: Vec<(&str, &str, usize)> = readings
+        .iter()
+        .map(|r| {
+            (
+                r.phase.name(),
+                r.outcome.split(':').next().unwrap_or_default(),
+                r.counts.peak_in_flight,
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("connect", "ok", 32),
+            ("probe", "ok", 32),
+            ("re-read", "ok", 32),
+            ("short", "Retryable", 32),
+            ("failing", "Retryable", 32),
+        ],
+        "{readings:#?}"
+    );
     let status = child.close();
     assert!(status.success(), "the server exits cleanly: {status}");
 }

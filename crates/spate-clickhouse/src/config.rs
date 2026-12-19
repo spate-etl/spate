@@ -26,8 +26,10 @@ use spate_core::config::{ComponentConfig, ConfigError, Secret, SectionPath, UrlR
 use spate_core::deser::RecFamily;
 use spate_core::error::ConnectError;
 use spate_core::sink::{
-    FrameCodecFactory, SinkBundle, SinkParts, SinkPoolConfig, SinkProbeFn, endpoint_probe,
+    FrameCodecFactory, REPLICAS_AT_ONCE, SinkBundle, SinkParts, SinkPoolConfig, SinkProbeFn,
+    endpoint_probe,
 };
+use spate_core::task::try_at_once;
 use spate_core::tls::{SystemRoots, TrustError};
 use std::collections::BTreeMap;
 use std::str::FromStr;
@@ -587,9 +589,16 @@ impl ClickHouseSinkBuilder {
     /// it. Once the block is read and the store's order checked, one info
     /// line names what was read and which store shards a replica confirmed.
     ///
+    /// The schema read, the settings check and the replicas' listings each
+    /// ask up to [`REPLICAS_AT_ONCE`](spate_core::sink::REPLICAS_AT_ONCE)
+    /// replicas at a time, as tasks, and the first request that fails ends
+    /// `connect`. With several replicas failing, the error is the first
+    /// failure to arrive. The first replica's schema is read before the
+    /// others, which are compared with it.
+    ///
     /// Run it on the builder's I/O runtime before the chain exists, via
-    /// `pipeline.block_on`. `F` is not inferable from context, so name it:
-    /// `builder.connect::<Owned<OrderRow>>()`.
+    /// `pipeline.block_on`, where its tasks run. `F` is not inferable from
+    /// context, so name it: `builder.connect::<Owned<OrderRow>>()`.
     ///
     /// # Errors
     ///
@@ -622,6 +631,11 @@ impl ClickHouseSinkBuilder {
     /// A failed request is a [`SchemaError::Fetch`] for the schema read,
     /// [`SchemaError::Settings`] for the settings check, and a
     /// `DistributedError::Fetch` for a `distributed` query.
+    ///
+    /// # Panics
+    ///
+    /// When polled outside a tokio runtime, since each replica's request
+    /// runs as a task.
     pub async fn connect<F: crate::ClickHouseRowFamily>(
         self,
     ) -> Result<ClickHouseSink, ConnectError> {
@@ -672,17 +686,23 @@ impl ClickHouseSinkBuilder {
             off_at_zero(self.cfg.send_timeout),
             off_at_zero(self.cfg.end_timeout),
         );
-        for endpoint in self.endpoints.iter().flatten() {
-            self.startup
-                .request(writer.check_settings(endpoint))
-                .await
-                .map_err(|e| {
-                    failed(e.map(|source| SchemaError::Settings {
-                        url: endpoint.display_url().to_string(),
-                        source,
-                    }))
-                })?;
-        }
+        try_at_once(
+            "spate-clickhouse-settings",
+            REPLICAS_AT_ONCE,
+            self.endpoints.iter().flatten(),
+            |endpoint| {
+                let request = writer.check_settings(endpoint);
+                let (url, startup) = (endpoint.display_url().to_string(), self.startup.clone());
+                async move {
+                    startup
+                        .request(request)
+                        .await
+                        .map_err(|e| e.map(|source| SchemaError::Settings { url, source }))
+                }
+            },
+        )
+        .await
+        .map_err(failed)?;
         let (placement, recheck) = match self.distributed {
             Some(block) => {
                 let read = block
@@ -1820,6 +1840,252 @@ settings: { insert_quorum: "auto" }
         );
     }
 
+    /// A builder for table `t` over one shard per URL of `urls`, with
+    /// `extra` appended to its section, on `clock`.
+    fn store_builder(urls: &[&str], extra: &str, clock: &SyncClock) -> ClickHouseSinkBuilder {
+        let shards: Vec<String> = urls
+            .iter()
+            .map(|url| format!("{{replicas: [\"{url}\"]}}"))
+            .collect();
+        let section = placed(
+            &format!("shards: [{}]", shards.join(", ")),
+            &format!("table: t\n{extra}"),
+        );
+        ClickHouseSinkBuilder::from_component_config(&section)
+            .unwrap()
+            .with_clock(clock.clone())
+    }
+
+    /// The stages of `connect` that ask every replica, in order.
+    const STAGES: [&str; 3] = ["schema read", "settings check", "listing"];
+
+    /// Requests the endpoint, store shard 0's replica, answers by the end of
+    /// each of [`STAGES`]: its own request of each stage so far, and before
+    /// the listings the block's engine, cluster and columns.
+    const ENDPOINT_ANSWERS: [usize; 3] = [1, 2, 6];
+
+    /// Queues `mock`'s answers to the first `stages` of [`STAGES`], as store
+    /// shard `shard`'s replica answers them in a three-shard store whose
+    /// `t_dist` is placed over weights 9, 10 and 11. Shard 0's replica also
+    /// answers the block before the listings.
+    fn answer_stages(mock: &Mock, shard: usize, stages: usize) {
+        if stages > 0 {
+            mock.add(handlers::provide(id_column()));
+        }
+        if stages > 1 {
+            mock.add(handlers::provide::<u8>([1u8]));
+        }
+        if stages > 2 {
+            if shard == 0 {
+                answer_listing(mock, &[9, 10, 11]);
+                mock.add(handlers::provide(id_column()));
+            }
+            mock.add(handlers::provide(crate::testing::system_clusters(
+                &[9, 10, 11],
+                Some(shard),
+            )));
+        }
+    }
+
+    /// The URL a failed request of `stage` names under `err`.
+    fn failed_url(err: &ConnectError, stage: usize) -> Option<&str> {
+        match stage {
+            0 => match find_source(err) {
+                Some(SchemaError::Fetch { url, .. }) => Some(url),
+                _ => None,
+            },
+            1 => match find_source(err) {
+                Some(SchemaError::Settings { url, .. }) => Some(url),
+                _ => None,
+            },
+            _ => match find_source(err) {
+                Some(DistributedError::Fetch { url, .. }) => Some(url),
+                _ => None,
+            },
+        }
+        .map(String::as_str)
+    }
+
+    /// Each stage of `connect` asks the replicas at once, and its first
+    /// failed request ends it while another replica's request of that stage
+    /// is still out. That request's connection is closed.
+    #[test]
+    fn the_first_failure_ends_each_connect_stage() {
+        for (stage, name) in STAGES.into_iter().enumerate() {
+            let io = test_startup::runtime();
+            let (_clock, given) = test_startup::frozen();
+            let _in = io.enter();
+            let mocks = [Mock::new(), Mock::new(), Mock::new()];
+            answer_stages(&mocks[0], 0, stage + 1);
+            answer_stages(&mocks[1], 1, stage);
+            answer_stages(&mocks[2], 2, stage);
+            mocks[2].add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
+            let answering = test_startup::relay(&io, &mocks[0], usize::MAX);
+            // The second replica holds its request of `stage`, and the
+            // third's waits until the others are in.
+            let silent = test_startup::relay(&io, &mocks[1], stage);
+            let failing = test_startup::gated(&io, &mocks[2], stage);
+            let build = store_builder(
+                &[&answering.url, &silent.url, &failing.url],
+                "distributed: { table: t_dist }",
+                &given,
+            )
+            .connect::<Owned<IdOnly>>();
+            let done = test_startup::spawned(&io, build);
+            test_startup::wait_for(&answering.answered, ENDPOINT_ANSWERS[stage], name);
+            test_startup::wait_for(&silent.held, 1, name);
+            test_startup::wait_for(&failing.arrived, 1, name);
+            failing.release();
+            let err = done
+                .recv_timeout(spate_test::HANG)
+                .expect("connect ends at the failure")
+                .unwrap_err();
+            assert_eq!(err.kind(), ConnectErrorKind::Unavailable, "{name}: {err}");
+            assert_eq!(
+                failed_url(&err, stage),
+                Some(failing.url.as_str()),
+                "{name}: {err}"
+            );
+            test_startup::wait_for(&silent.closed, 1, name);
+        }
+    }
+
+    /// A replica that refuses a setting fails startup with the server's code
+    /// and that replica's URL, beside a replica that accepted it.
+    #[test]
+    fn a_replica_refusing_a_setting_fails_startup() {
+        let io = test_startup::runtime();
+        let (_clock, given) = test_startup::frozen();
+        let _in = io.enter();
+        let (accepts, refuses) = (Mock::new(), Mock::new());
+        answer_stages(&accepts, 1, 2);
+        refuses.add(handlers::provide(id_column()));
+        // 115 = UNKNOWN_SETTING.
+        refuses.add(handlers::exception(115));
+        let accepting = test_startup::relay(&io, &accepts, usize::MAX);
+        let refusing = test_startup::gated(&io, &refuses, 1);
+        let build = store_builder(
+            &[&accepting.url, &refusing.url],
+            "settings: { insert_qourum: \"2\" }",
+            &given,
+        )
+        .connect::<Owned<IdOnly>>();
+        let done = test_startup::spawned(&io, build);
+        test_startup::wait_for(&accepting.answered, 2, "the first replica accepts");
+        test_startup::wait_for(&refusing.arrived, 1, "the second is asked");
+        refusing.release();
+        let err = done
+            .recv_timeout(spate_test::HANG)
+            .expect("connect ends at the refusal")
+            .unwrap_err();
+        assert_eq!(err.kind(), ConnectErrorKind::Refused, "{err}");
+        let Some(SchemaError::Settings { url, source }) = find_source(&err) else {
+            panic!("expected the settings check to fail: {err}");
+        };
+        assert_eq!(url, &refusing.url);
+        let reason = spate_core::error::chain(source.as_ref());
+        assert!(reason.contains("115"), "{reason}");
+    }
+
+    /// `connect` refuses with a failed listing's error even beside a replica
+    /// that answered first that it is another shard.
+    #[test]
+    fn connect_refuses_with_the_failure_beside_a_moved_replica() {
+        let io = test_startup::runtime();
+        let (_clock, given) = test_startup::frozen();
+        let _in = io.enter();
+        let (moved, failed) = (Mock::new(), Mock::new());
+        answer_stages(&moved, 1, 2);
+        answer_listing(&moved, &[9, 10]);
+        moved.add(handlers::provide(id_column()));
+        moved.add(handlers::provide(crate::testing::system_clusters(
+            &[9, 10],
+            Some(1),
+        )));
+        answer_stages(&failed, 1, 2);
+        failed.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
+        let answering = test_startup::relay(&io, &moved, usize::MAX);
+        let failing = test_startup::gated(&io, &failed, 2);
+        let build = store_builder(
+            &[&answering.url, &failing.url],
+            "distributed: { table: t_dist }",
+            &given,
+        )
+        .connect::<Owned<IdOnly>>();
+        let done = test_startup::spawned(&io, build);
+        test_startup::wait_for(&answering.answered, 6, "the first replica answers");
+        test_startup::wait_for(&failing.arrived, 1, "the second is asked");
+        failing.release();
+        let err = done
+            .recv_timeout(spate_test::HANG)
+            .expect("connect ends at the failure")
+            .unwrap_err();
+        assert_eq!(err.kind(), ConnectErrorKind::Unavailable, "{err}");
+        assert_eq!(failed_url(&err, 2), Some(failing.url.as_str()), "{err}");
+    }
+
+    /// The replicas' schemas are compared in store order once each has
+    /// answered, so the refusal names the first replica in store order that
+    /// differs, though another answered first.
+    #[test]
+    fn the_schema_refusal_names_the_first_replica_in_store_order() {
+        let io = test_startup::runtime();
+        let (_clock, given) = test_startup::frozen();
+        let _in = io.enter();
+        let mocks = [Mock::new(), Mock::new(), Mock::new()];
+        mocks[0].add(handlers::provide(id_column()));
+        mocks[1].add(handlers::provide(crate::testing::system_columns(&[
+            ("id", "UInt64", ""),
+            ("name", "String", ""),
+        ])));
+        mocks[2].add(handlers::provide(crate::testing::system_columns(&[(
+            "id", "UInt32", "",
+        )])));
+        let later = test_startup::gated(&io, &mocks[1], 0);
+        let sooner = test_startup::relay(&io, &mocks[2], usize::MAX);
+        let build = store_builder(&[mocks[0].url(), &later.url, &sooner.url], "", &given)
+            .connect::<Owned<IdOnly>>();
+        let done = test_startup::spawned(&io, build);
+        test_startup::wait_for(&sooner.answered, 1, "the third replica answers");
+        test_startup::wait_for(&later.arrived, 1, "the second is asked");
+        later.release();
+        let err = done
+            .recv_timeout(spate_test::HANG)
+            .expect("connect ends at the refusal")
+            .unwrap_err();
+        assert_eq!(err.kind(), ConnectErrorKind::Refused, "{err}");
+        assert!(
+            err.to_string().ends_with(&format!(
+                "replicas disagree on the schema of `t`:\n  {}: id UInt64\n  {}: id UInt64, \
+                 name String",
+                mocks[0].url(),
+                later.url
+            )),
+            "{err}"
+        );
+    }
+
+    /// A first replica that lists no columns refuses the store before any
+    /// other replica is asked: the second mock fails a request with no
+    /// queued answer.
+    #[tokio::test]
+    async fn a_table_missing_on_the_first_replica_is_refused_before_the_others_are_asked() {
+        let (first, second) = (Mock::new(), Mock::new());
+        first.add(handlers::provide(Vec::<crate::schema::ColumnRow>::new()));
+        let err = store_builder(&[first.url(), second.url()], "", &SyncClock::system())
+            .connect::<Owned<IdOnly>>()
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), ConnectErrorKind::Refused, "{err}");
+        assert!(
+            err.to_string().ends_with(&format!(
+                "table `t` not found (or not visible to this user) on replica {}",
+                first.url()
+            )),
+            "{err}"
+        );
+    }
+
     /// The writer's `Debug` for a sink connected to a mock replica, with
     /// `extra` appended to its section.
     async fn connected_writer(extra: &str) -> String {
@@ -1838,15 +2104,16 @@ settings: { insert_quorum: "auto" }
         format!("{:?}", sink.writer)
     }
 
-    /// A sink connected to a mock that answers each `distributed` query for
-    /// `t_dist`, a two-shard `Distributed` table over `t` sharded by
-    /// `expr`, with weights 9 and 10.
+    /// A sink connected to two replicas, each on its mock, that answer each
+    /// `distributed` query for `t_dist`, a two-shard `Distributed` table over
+    /// `t` sharded by `expr`, with weights 9 and 10.
     async fn distributed_sink<F: crate::ClickHouseRowFamily>(expr: &str) -> ClickHouseSink {
-        let mock = Mock::new();
-        mock.add(handlers::provide(id_column()));
-        mock.add(handlers::provide(id_column()));
-        mock.add(handlers::provide::<u8>([1u8]));
-        mock.add(handlers::provide::<u8>([1u8]));
+        let mocks = [Mock::new(), Mock::new()];
+        for mock in &mocks {
+            mock.add(handlers::provide(id_column()));
+            mock.add(handlers::provide::<u8>([1u8]));
+        }
+        let mock = &mocks[0];
         mock.add(handlers::provide([EngineRow {
             engine: "Distributed".into(),
             engine_full: format!("Distributed('prod', '', 't', {expr})"),
@@ -1859,15 +2126,18 @@ settings: { insert_quorum: "auto" }
             ("id", "UInt64", ""),
             ("name", "String", ""),
         ])));
-        for shard in 0..2 {
+        for (shard, mock) in mocks.iter().enumerate() {
             mock.add(handlers::provide(crate::testing::system_clusters(
                 &[9, 10],
                 Some(shard),
             )));
         }
-        let url = mock.url();
         let section = placed(
-            &format!("shards: [{{replicas: [\"{url}\"]}}, {{replicas: [\"{url}\"]}}]"),
+            &format!(
+                "shards: [{{replicas: [\"{}\"]}}, {{replicas: [\"{}\"]}}]",
+                mocks[0].url(),
+                mocks[1].url()
+            ),
             "table: t\ndistributed: { table: t_dist }",
         );
         ClickHouseSinkBuilder::from_component_config(&section)
@@ -1880,9 +2150,8 @@ settings: { insert_quorum: "auto" }
     /// The check of a sink with one shard per URL of `urls`, each answering
     /// on the mock of `mocks` at its place, connected by `t_dist` over `t`
     /// with weights from 9, its `distributed` block on `clock`. The first is
-    /// the endpoint. A re-read asks every replica at once, so a test whose
-    /// re-read reaches the replicas with an answer for each gives each its
-    /// own mock.
+    /// the endpoint. Each replica is asked at once with the others, so each
+    /// has a mock of its own.
     async fn short_check(
         mocks: &[&Mock],
         clock: &SyncClock,
@@ -1930,14 +2199,35 @@ settings: { insert_quorum: "auto" }
     }
 
     /// Queues a re-read that finds one shard left while the second replica
-    /// does not answer.
+    /// still lists both.
     fn answer_one_left(mocks: [&Mock; 2]) {
         answer_listing(mocks[0], &[9]);
         mocks[0].add(handlers::provide(crate::testing::system_clusters(
             &[9],
             Some(0),
         )));
-        mocks[1].add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
+        mocks[1].add(handlers::provide(crate::testing::system_clusters(
+            &[9, 10],
+            Some(1),
+        )));
+    }
+
+    /// Queues a re-read in which the endpoint, the first replica, fails, so
+    /// the second is asked for its own listing and finds itself in its place.
+    fn endpoint_fails(mocks: [&Mock; 2]) {
+        mocks[0].add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
+        mocks[1].add(handlers::provide(crate::testing::system_clusters(
+            &[9, 10],
+            Some(1),
+        )));
+    }
+
+    /// The listing of a restarting node that answers before it registers
+    /// again: no rows for the cluster.
+    fn answer_none(mock: &Mock) {
+        mock.add(handlers::provide(
+            Vec::<distributed::ClusterReplicaRow>::new(),
+        ));
     }
 
     /// Queues the table engine and the cluster at `weights`, as the endpoint
@@ -1963,19 +2253,20 @@ settings: { insert_quorum: "auto" }
     /// the bound, and fail the run once it has passed.
     #[tokio::test]
     async fn fewer_shards_fail_the_check_once_past_the_bound() {
-        let mock = Mock::new();
+        let mocks = [Mock::new(), Mock::new()];
+        let both = [&mocks[0], &mocks[1]];
         let (clock, given) = test_startup::frozen();
-        let check = short_check(&[&mock, &mock], &given, &[mock.url(), mock.url()]).await;
-        answer_one_left([&mock, &mock]);
+        let check = short_check(&both, &given, &[mocks[0].url(), mocks[1].url()]).await;
+        answer_one_left(both);
         let (class, _) = round(&check).await.unwrap_err();
         assert_eq!(class, ErrorClass::Retryable);
         clock.advance(Duration::from_secs(300));
-        answer_one_left([&mock, &mock]);
+        answer_one_left(both);
         let (class, _) = round(&check).await.unwrap_err();
         assert_eq!(class, ErrorClass::Retryable, "at the bound");
         clock.advance(Duration::from_millis(1));
         // Past the bound no replica is asked.
-        answer_listing(&mock, &[9]);
+        answer_listing(&mocks[0], &[9]);
         let (class, reason) = round(&check).await.unwrap_err();
         assert_eq!(class, ErrorClass::Fatal, "{reason}");
         assert!(
@@ -2017,7 +2308,7 @@ settings: { insert_quorum: "auto" }
         let urls = [first.url(), second.url(), third.url()];
         let check = short_check(&[first, second, third], &given, &urls).await;
         let unavailable = || handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE);
-        // The third node restarts.
+        // The third node restarts, and lists no rows until it registers.
         answer_listing(first, &[9, 10]);
         first.add(handlers::provide(crate::testing::system_clusters(
             &[9, 10],
@@ -2027,7 +2318,7 @@ settings: { insert_quorum: "auto" }
             &[9, 10],
             Some(1),
         )));
-        third.add(unavailable());
+        answer_none(third);
         let (class, reason) = round(&check).await.unwrap_err();
         assert_eq!(class, ErrorClass::Retryable, "{reason}");
         // It is back, and the second node has stopped answering but is
@@ -2054,7 +2345,11 @@ settings: { insert_quorum: "auto" }
             &[9, 11],
             Some(0),
         )));
-        second.add(unavailable());
+        answer_none(second);
+        third.add(handlers::provide(crate::testing::system_clusters(
+            &[9, 11],
+            Some(1),
+        )));
         let (class, reason) = round(&check).await.unwrap_err();
         assert_eq!(class, ErrorClass::Retryable, "{reason}");
     }
@@ -2066,19 +2361,26 @@ settings: { insert_quorum: "auto" }
         let io = test_startup::runtime();
         let (clock, given) = test_startup::frozen();
         let _in = io.enter();
-        let mock = Mock::new();
-        // The second replica answers its schema read, its settings check and
-        // its listing at `connect`, then holds every request.
-        let (silent, held) = test_startup::silent_after(&io, &mock, 3);
-        let check = io.block_on(short_check(&[&mock, &mock], &given, &[mock.url(), &silent]));
-        answer_listing(&mock, &[9]);
-        mock.add(handlers::provide(crate::testing::system_clusters(
+        let (front, first, second) = (Mock::new(), Mock::new(), Mock::new());
+        let answering = test_startup::relay(&io, &first, usize::MAX);
+        // The second replica answers `connect`, then holds every request.
+        let silent = test_startup::relay(&io, &second, CONNECT_REQUESTS);
+        let check = io.block_on(check_beside(
+            &front,
+            front.url(),
+            &[&first, &second],
+            &[&answering.url, &silent.url],
+            &given,
+        ));
+        test_startup::wait_for(&answering.answered, CONNECT_REQUESTS, "connect is answered");
+        answer_listing(&front, &[9]);
+        first.add(handlers::provide(crate::testing::system_clusters(
             &[9],
             Some(0),
         )));
-        test_startup::abandon_once_held(&io, &held, check());
+        test_startup::abandon_once_ready(&io, &[&silent.held, &answering.answered], check());
         clock.advance(Duration::from_secs(301));
-        answer_listing(&mock, &[9]);
+        answer_listing(&front, &[9]);
         let (class, reason) = io.block_on(round(&check)).unwrap_err();
         assert_eq!(class, ErrorClass::Fatal, "{reason}");
     }
@@ -2087,16 +2389,17 @@ settings: { insert_quorum: "auto" }
     /// failed endpoint request, keeps the bound running.
     #[tokio::test]
     async fn a_round_that_reads_no_count_keeps_the_bound() {
-        let mock = Mock::new();
+        let mocks = [Mock::new(), Mock::new()];
+        let both = [&mocks[0], &mocks[1]];
         let (clock, given) = test_startup::frozen();
-        let check = short_check(&[&mock, &mock], &given, &[mock.url(), mock.url()]).await;
-        answer_one_left([&mock, &mock]);
+        let check = short_check(&both, &given, &[mocks[0].url(), mocks[1].url()]).await;
+        answer_one_left(both);
         round(&check).await.unwrap_err();
         clock.advance(Duration::from_secs(240));
-        mock.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
+        endpoint_fails(both);
         round(&check).await.unwrap_err();
         clock.advance(Duration::from_secs(61));
-        answer_listing(&mock, &[9]);
+        answer_listing(&mocks[0], &[9]);
         let (class, reason) = round(&check).await.unwrap_err();
         assert_eq!(class, ErrorClass::Fatal, "{reason}");
     }
@@ -2105,14 +2408,15 @@ settings: { insert_quorum: "auto" }
     /// readiness however long it lasts.
     #[tokio::test]
     async fn only_fewer_shards_start_the_bound() {
-        let mock = Mock::new();
+        let mocks = [Mock::new(), Mock::new()];
+        let both = [&mocks[0], &mocks[1]];
         let (clock, given) = test_startup::frozen();
-        let check = short_check(&[&mock, &mock], &given, &[mock.url(), mock.url()]).await;
-        mock.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
+        let check = short_check(&both, &given, &[mocks[0].url(), mocks[1].url()]).await;
+        endpoint_fails(both);
         let (class, _) = round(&check).await.unwrap_err();
         assert_eq!(class, ErrorClass::Retryable);
         clock.advance(Duration::from_secs(600));
-        answer_one_left([&mock, &mock]);
+        answer_one_left(both);
         let (class, reason) = round(&check).await.unwrap_err();
         assert_eq!(class, ErrorClass::Retryable, "{reason}");
     }
@@ -2334,6 +2638,41 @@ settings: { insert_quorum: "auto" }
         let _in = io.enter();
         let (front, first, second) = (Mock::new(), Mock::new(), Mock::new());
         let silent = test_startup::relay(&io, &first, CONNECT_REQUESTS);
+        let answering = test_startup::relay(&io, &second, usize::MAX);
+        let check = io.block_on(check_beside(
+            &front,
+            front.url(),
+            &[&first, &second],
+            &[&silent.url, &answering.url],
+            &given,
+        ));
+        test_startup::wait_for(&answering.answered, CONNECT_REQUESTS, "connect is answered");
+        answer_listing(&front, &[9]);
+        second.add(handlers::provide(crate::testing::system_clusters(
+            &[9],
+            Some(0),
+        )));
+        let ready = [&silent.held, &answering.answered];
+        let (class, reason) = round_past(&io, &clock, REPLICAS_BY, &ready, &check).unwrap_err();
+        assert_eq!(class, ErrorClass::Retryable, "{reason}");
+        assert!(
+            reason.contains("no answer within 20s of the re-read's start")
+                && reason.contains("cluster `prod` lists 1 of the store's 2 shard(s)"),
+            "{reason}"
+        );
+    }
+
+    /// While the cluster lists fewer shards, the replicas are asked at once,
+    /// so one that does not answer keeps no other from being asked. The first
+    /// failure ends the round with its client error, and the silent
+    /// request's connection is closed.
+    #[test]
+    fn a_silent_replica_holds_no_other_while_shards_are_missing() {
+        let io = test_startup::runtime();
+        let (clock, given) = test_startup::frozen();
+        let _in = io.enter();
+        let (front, first, second) = (Mock::new(), Mock::new(), Mock::new());
+        let silent = test_startup::relay(&io, &first, CONNECT_REQUESTS);
         let check = io.block_on(check_beside(
             &front,
             front.url(),
@@ -2342,12 +2681,96 @@ settings: { insert_quorum: "auto" }
             &given,
         ));
         answer_listing(&front, &[9]);
+        second.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
         let (class, reason) =
-            round_past(&io, &clock, REPLICAS_BY, &[&silent.held], &check).unwrap_err();
+            round_past(&io, &clock, Duration::ZERO, &[&silent.held], &check).unwrap_err();
+        assert_eq!(class, ErrorClass::Retryable, "{reason}");
+        assert_eq!(
+            reason,
+            format!(
+                "sink error (Retryable): sink.clickhouse.distributed: could not fetch cluster \
+                 topology from {}; cluster `prod` lists 1 of the store's 2 shard(s): bad \
+                 response: Service Unavailable",
+                second.url()
+            )
+        );
+        test_startup::wait_for(
+            &silent.closed,
+            1,
+            "the silent request's connection is closed",
+        );
+    }
+
+    /// While the cluster lists fewer shards, a replica's failure is the
+    /// reason though another replica's count that does not match came
+    /// first.
+    #[test]
+    fn a_short_round_reports_a_failure_over_a_count_seen_first() {
+        let io = test_startup::runtime();
+        let (clock, given) = test_startup::frozen();
+        let _in = io.enter();
+        let (front, first, second) = (Mock::new(), Mock::new(), Mock::new());
+        let answering = test_startup::relay(&io, &first, usize::MAX);
+        let silent = test_startup::relay(&io, &second, CONNECT_REQUESTS);
+        let check = io.block_on(check_beside(
+            &front,
+            front.url(),
+            &[&first, &second],
+            &[&answering.url, &silent.url],
+            &given,
+        ));
+        test_startup::wait_for(&answering.answered, CONNECT_REQUESTS, "connect is answered");
+        answer_listing(&front, &[9]);
+        first.add(handlers::provide(crate::testing::system_clusters(
+            &[9, 10],
+            Some(0),
+        )));
+        let ready = [&answering.answered, &silent.held];
+        let (class, reason) = round_past(&io, &clock, REPLICAS_BY, &ready, &check).unwrap_err();
         assert_eq!(class, ErrorClass::Retryable, "{reason}");
         assert!(
-            reason.contains("no answer within 20s of the re-read's start")
-                && reason.contains("cluster `prod` lists 1 of the store's 2 shard(s)"),
+            reason.contains(&format!(
+                "could not fetch cluster topology from {}; cluster `prod` lists 1 of the \
+                 store's 2 shard(s): no answer within 20s of the re-read's start",
+                silent.url
+            )),
+            "{reason}"
+        );
+    }
+
+    /// With every slot of the round held by a replica that does not answer,
+    /// the replica queued behind them is asked past its share and ends at
+    /// once, so the round ends once the share has passed and cannot tell.
+    #[test]
+    fn a_round_with_every_slot_silent_ends_within_the_round() {
+        let io = test_startup::runtime();
+        let (clock, given) = test_startup::frozen();
+        let _in = io.enter();
+        let replicas = spate_core::sink::REPLICAS_AT_ONCE.get() + 1;
+        let front = Mock::new();
+        let mocks: Vec<Mock> = (0..replicas).map(|_| Mock::new()).collect();
+        let silent: Vec<test_startup::Relay> = mocks
+            .iter()
+            .map(|mock| test_startup::relay(&io, mock, CONNECT_REQUESTS))
+            .collect();
+        let check = io.block_on(check_beside(
+            &front,
+            front.url(),
+            &mocks.iter().collect::<Vec<_>>(),
+            &silent.iter().map(|s| s.url.as_str()).collect::<Vec<_>>(),
+            &given,
+        ));
+        let weights: Vec<u32> = (9..).take(replicas).collect();
+        answer_listing(&front, &weights);
+        front.add(handlers::provide(id_column()));
+        // The first replicas in store order fill the slots.
+        let ready: Vec<&mpsc::Receiver<()>> =
+            silent[..replicas - 1].iter().map(|s| &s.held).collect();
+        let (class, reason) = round_past(&io, &clock, REPLICAS_BY, &ready, &check).unwrap_err();
+        assert_eq!(class, ErrorClass::Retryable, "{reason}");
+        assert!(
+            reason.contains(&format!("from {}", silent[0].url))
+                && reason.contains("no answer within 20s of the re-read's start"),
             "{reason}"
         );
     }

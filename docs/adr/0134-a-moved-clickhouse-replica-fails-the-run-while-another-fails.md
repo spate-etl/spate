@@ -13,7 +13,11 @@ description: "A ClickHouse replica that answers it is another shard fails the ru
 - **Superseded by:**
   [ADR-0136](0136-a-clickhouse-re-read-ends-within-the-check-round.md) (in
   part: replicas asked one at a time, and a replica that names another shard
-  while the endpoint does not answer failing the run at once)
+  while the endpoint does not answer failing the run at once),
+  [ADR-0137](0137-a-clickhouse-sink-asks-its-replicas-up-to-32-at-once.md)
+  (in part: a replica that names another shard failing the run while any
+  number of others do not answer, and `connect` and a short round stopping at
+  the first failed replica with no other asked)
 
 ## Context and problem statement
 

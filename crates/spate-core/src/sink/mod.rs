@@ -59,6 +59,12 @@ pub(crate) type SinkDrainFn = Box<
 /// divide this between them.
 pub const CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// The most replicas a sink's probe asks at once. It bounds the requests and
+/// threads a probe has in flight at any store size, and at 40 ms an answer
+/// it probes 1000 replicas in under 2 seconds.
+pub const REPLICAS_AT_ONCE: std::num::NonZeroUsize =
+    std::num::NonZeroUsize::new(32).expect("non-zero");
+
 /// Boxed, repeatable sink connectivity probe (readiness). The runtime
 /// probes at startup and then periodically, driving the sinks-connected
 /// half of `/readyz`. The runtime counts a probe with no answer within
@@ -82,12 +88,18 @@ pub type SinkCheckFn = SinkProbeFn;
 
 /// Build a [`SinkProbeFn`] that probes every replica of every shard in
 /// `shard_endpoints` (indexed `[shard][replica]`) via
-/// [`ShardWriter::probe`], one at a time, and stops at the first failure.
-/// The runtime bounds the whole loop by the sink's [`CHECK_TIMEOUT`]. This is the readiness
-/// loop [`SinkParts::with_probe`](crate::sink::SinkParts::with_probe)
+/// [`ShardWriter::probe`], up to [`REPLICAS_AT_ONCE`] at a time. The first
+/// failure to arrive ends the probe and drops the probes still running. The
+/// runtime bounds the whole probe by the sink's [`CHECK_TIMEOUT`]. This is
+/// the readiness probe [`SinkParts::with_probe`](crate::sink::SinkParts::with_probe)
 /// expects.
 /// Back `writer` with an independent probe client set, never the insert
 /// clients (see [`SinkParts::probe`](crate::sink::SinkParts)).
+///
+/// # Panics
+///
+/// The returned probe panics when polled outside a tokio runtime, since each
+/// replica's probe runs as a task.
 pub fn endpoint_probe<W>(
     writer: W,
     shard_endpoints: std::sync::Arc<Vec<Vec<W::Endpoint>>>,
@@ -99,12 +111,23 @@ where
         let writer = writer.clone();
         let shard_endpoints = std::sync::Arc::clone(&shard_endpoints);
         Box::pin(async move {
-            for shard in shard_endpoints.iter() {
-                for endpoint in shard {
-                    writer.probe(endpoint).await?;
-                }
-            }
-            Ok(())
+            let places: Vec<(usize, usize)> = shard_endpoints
+                .iter()
+                .enumerate()
+                .flat_map(|(shard, replicas)| (0..replicas.len()).map(move |r| (shard, r)))
+                .collect();
+            crate::task::try_at_once(
+                "sink-probe-replica",
+                REPLICAS_AT_ONCE,
+                places,
+                |(shard, replica)| {
+                    let writer = writer.clone();
+                    let shard_endpoints = std::sync::Arc::clone(&shard_endpoints);
+                    async move { writer.probe(&shard_endpoints[shard][replica]).await }
+                },
+            )
+            .await
+            .map(drop)
         })
     })
 }
@@ -735,6 +758,101 @@ mod tests {
         let mut out = BytesMut::new();
         serde_json::to_writer(PayloadWriter::new(&mut out), &value).unwrap();
         assert_eq!(&out[..], serde_json::to_vec(&value).unwrap());
+    }
+
+    /// `endpoint_probe` over a scripted writer.
+    mod probe {
+        use super::*;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+        use std::time::Duration;
+
+        /// A writer whose probe of each `(shard, replica)` waits 1 ms, then
+        /// answers, fails or never answers, and counts the probes in flight.
+        #[derive(Clone, Default)]
+        struct ProbeScript {
+            silent: Option<(usize, usize)>,
+            failing: Option<(usize, usize)>,
+            running: Arc<AtomicUsize>,
+            peak: Arc<AtomicUsize>,
+            asked: Arc<Mutex<Vec<(usize, usize)>>>,
+        }
+
+        impl ShardWriter for ProbeScript {
+            type Endpoint = (usize, usize);
+
+            async fn write_batch(
+                &self,
+                _: &(usize, usize),
+                _: &SealedBatch,
+            ) -> Result<(), SinkError> {
+                Ok(())
+            }
+
+            async fn probe(&self, at: &(usize, usize)) -> Result<(), SinkError> {
+                self.asked.lock().unwrap().push(*at);
+                let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
+                self.peak.fetch_max(now, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                if self.silent == Some(*at) {
+                    std::future::pending::<()>().await;
+                }
+                self.running.fetch_sub(1, Ordering::SeqCst);
+                if self.failing == Some(*at) {
+                    return Err(SinkError::retryable(format!("replica {at:?} refused")));
+                }
+                Ok(())
+            }
+        }
+
+        fn places(shards: usize, replicas: usize) -> Arc<Vec<Vec<(usize, usize)>>> {
+            Arc::new(
+                (0..shards)
+                    .map(|shard| (0..replicas).map(|replica| (shard, replica)).collect())
+                    .collect(),
+            )
+        }
+
+        /// Long enough that a probe still waiting has hung. Time is paused,
+        /// so it passes at once when nothing else can run.
+        const HANG: Duration = Duration::from_secs(60);
+
+        /// A replica that never answers keeps no other from being probed, so
+        /// a failing replica after it ends the probe.
+        #[tokio::test(start_paused = true)]
+        async fn a_silent_replica_holds_no_other_from_the_probe() {
+            let writer = ProbeScript {
+                silent: Some((0, 0)),
+                failing: Some((1, 0)),
+                ..ProbeScript::default()
+            };
+            let probe = endpoint_probe(writer, places(2, 1));
+            let err = tokio::time::timeout(HANG, probe())
+                .await
+                .expect("the probe ends without the silent replica")
+                .unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "sink error (Retryable): replica (1, 0) refused"
+            );
+        }
+
+        /// The probe asks every replica once, and no more than
+        /// `REPLICAS_AT_ONCE` at a time.
+        #[tokio::test(start_paused = true)]
+        async fn the_probe_asks_at_most_replicas_at_once() {
+            let writer = ProbeScript::default();
+            let probe = endpoint_probe(writer.clone(), places(8, 5));
+            tokio::time::timeout(HANG, probe())
+                .await
+                .expect("every replica answers")
+                .unwrap();
+            assert_eq!(writer.peak.load(Ordering::SeqCst), REPLICAS_AT_ONCE.get());
+            let mut asked = writer.asked.lock().unwrap().clone();
+            asked.sort_unstable();
+            let every: Vec<(usize, usize)> = places(8, 5).iter().flatten().copied().collect();
+            assert_eq!(asked, every);
+        }
     }
     use crate::checkpoint::AckRef;
     use crate::record::PartitionId;

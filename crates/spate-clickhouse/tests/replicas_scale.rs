@@ -85,10 +85,11 @@ fn the_phases_run_against_a_cluster() {
     // the key's column types (`key_args`). At `connect` each replica answers
     // its schema (`schema::validate`), the settings check (`check_settings`)
     // and its cluster listing (`ask_replicas`). The probe asks each replica
-    // `SELECT 1`. A re-read asks each replica for its listing alone: all at
-    // once in full (`ask_at_once`), one at a time when the endpoint lists
-    // fewer shards (`short`), and all at once again when the endpoint fails
-    // (`moved_without_endpoint`), which stops after the engine read.
+    // `SELECT 1`, all four at once (`endpoint_probe`). A re-read asks each
+    // replica for its listing alone: all at once in full (`ask_at_once`), one
+    // at a time when the endpoint lists fewer shards (`short`), and all at
+    // once again when the endpoint fails (`moved_without_endpoint`), which
+    // stops after the engine read.
     let endpoint_reads = kinds(&[(Kind::Tables, 1), (Kind::Clusters, 1), (Kind::Columns, 1)]);
     let expected = [
         (
@@ -96,7 +97,7 @@ fn the_phases_run_against_a_cluster() {
             kinds(&[(Kind::Columns, 1), (Kind::Select1, 1), (Kind::Clusters, 1)]),
             1,
         ),
-        (kinds(&[]), kinds(&[(Kind::Select1, 1)]), 1),
+        (kinds(&[]), kinds(&[(Kind::Select1, 1)]), 4),
         (endpoint_reads, kinds(&[(Kind::Clusters, 1)]), 4),
         (
             kinds(&[(Kind::Tables, 1), (Kind::Clusters, 1)]),
@@ -114,8 +115,8 @@ fn the_phases_run_against_a_cluster() {
         assert_eq!(r.counts.endpoint.by_kind, endpoint, "{name}: the endpoint");
         let each: Vec<[u64; 5]> = r.counts.replicas.iter().map(|l| l.by_kind).collect();
         assert_eq!(each, vec![replica; spec.replicas()], "{name}: each replica");
-        // The gate holds the at-once phases' listings until all four have
-        // arrived, so their peak is a count.
+        // The gate holds the at-once phases' listings and probes until all
+        // four have arrived, so their peak is a count.
         assert_eq!(r.counts.peak_in_flight, in_flight, "{name}: in flight");
     }
     // The probe's clients are apart from the insert clients `connect` used.

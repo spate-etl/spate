@@ -6,7 +6,8 @@
 //! Each spawn takes a name, and a panic in the task or thread is logged at
 //! `ERROR` with that name. The panic still reaches a caller that awaits or
 //! joins the handle. [`ThreadBound`] holds a future to a limit timed on such a
-//! thread.
+//! thread. [`try_at_once`] runs work for each item of a list as tokio tasks, a
+//! bounded number at once.
 
 use std::any::Any;
 use std::borrow::Cow;
@@ -23,8 +24,12 @@ use tokio::task::{JoinError, JoinHandle, coop};
 use crate::clock::Clock;
 
 #[cfg(not(loom))]
+mod at_once;
+#[cfg(not(loom))]
 mod bound;
 
+#[cfg(not(loom))]
+pub use at_once::try_at_once;
 #[cfg(not(loom))]
 pub use bound::{BoundError, ThreadBound};
 
@@ -414,11 +419,11 @@ mod tests {
 
     /// How long a test waits on a signal. Time is paused, so a signal that
     /// never comes fails the test at once.
-    const DEADLINE: Duration = Duration::from_secs(10);
+    pub(super) const DEADLINE: Duration = Duration::from_secs(10);
 
     /// Sends on its channel when dropped, which shows the future holding it
     /// was dropped.
-    struct DropSignal(Option<oneshot::Sender<()>>);
+    pub(super) struct DropSignal(Option<oneshot::Sender<()>>);
 
     impl Drop for DropSignal {
         fn drop(&mut self) {
@@ -428,12 +433,12 @@ mod tests {
         }
     }
 
-    fn drop_signal() -> (DropSignal, oneshot::Receiver<()>) {
+    pub(super) fn drop_signal() -> (DropSignal, oneshot::Receiver<()>) {
         let (tx, rx) = oneshot::channel();
         (DropSignal(Some(tx)), rx)
     }
 
-    async fn signalled(rx: oneshot::Receiver<()>) {
+    pub(super) async fn signalled(rx: oneshot::Receiver<()>) {
         tokio::time::timeout(DEADLINE, rx)
             .await
             .expect("signal within the deadline")
@@ -441,7 +446,7 @@ mod tests {
     }
 
     /// The `ERROR` lines logged while `f` runs.
-    fn error_lines<R>(f: impl FnOnce() -> R) -> (R, Vec<String>) {
+    pub(super) fn error_lines<R>(f: impl FnOnce() -> R) -> (R, Vec<String>) {
         let capture = spate_test::LogCapture::new();
         let out = capture.during(tracing::Level::ERROR, f);
         (out, capture.lines())
@@ -449,7 +454,7 @@ mod tests {
 
     /// Runs `f` on a paused current-thread runtime on this thread, so its
     /// tasks log to the subscriber [`error_lines`] installs.
-    fn paused<F: Future>(f: F) -> F::Output {
+    pub(super) fn paused<F: Future>(f: F) -> F::Output {
         tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .start_paused(true)

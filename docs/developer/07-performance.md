@@ -279,7 +279,7 @@ The server's threads and memory belong to the child, so every figure in the tabl
 The sink runs five phases once each, back to back:
 
 - `connect` reads every replica's schema and cluster listing.
-- `probe` asks every replica `SELECT 1`.
+- `probe` asks every replica `SELECT 1`, up to 32 at a time.
 - `re-read` asks the endpoint, then every replica's listing at once.
 - `short` is a re-read where the endpoint lists one shard fewer than the store, so the replicas are asked one at a time.
 - `failing` is a re-read where the endpoint answers `503`, so every replica is asked at once.

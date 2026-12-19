@@ -9,6 +9,7 @@ use spate_core::sink::{SealedBatch, ShardWriter};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::future::Future;
 use std::time::Duration;
 
 /// One connected ClickHouse replica. Wraps a `clickhouse::Client` (its own
@@ -213,11 +214,12 @@ impl ClickHouseWriter {
     /// insert.
     ///
     /// The answer is not read, since a setting such as `offset` can leave
-    /// `SELECT 1` with no row.
-    pub(crate) async fn check_settings(
+    /// `SELECT 1` with no row. The request borrows nothing, so it can run as
+    /// a task of its own.
+    pub(crate) fn check_settings(
         &self,
         endpoint: &ClickHouseEndpoint,
-    ) -> Result<(), clickhouse::error::Error> {
+    ) -> impl Future<Output = Result<(), clickhouse::error::Error>> + Send + 'static {
         let mut query = endpoint
             .client
             .query("SELECT 1")
@@ -225,7 +227,7 @@ impl ClickHouseWriter {
         for (name, value) in &self.settings {
             query = query.with_setting(name.clone(), value.expose());
         }
-        query.execute().await
+        query.execute()
     }
 }
 

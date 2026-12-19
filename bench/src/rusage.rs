@@ -28,6 +28,11 @@
 //! open file descriptor, so its cost grows with the sockets a run holds. These
 //! read nothing else.
 //!
+//! A joined thread stays in the thread count until the kernel reaps it, and on
+//! Linux and macOS that can be after the join returns. A caller that reads a
+//! baseline after joining a thread takes a [`CountedThread`] on that thread
+//! and waits until it reads uncounted.
+//!
 //! On macOS freed memory can stay counted as resident, so the current figure
 //! need not fall when a large buffer is dropped. On Linux it falls.
 //!
@@ -183,8 +188,9 @@ fn raw_usage() -> Option<libc::rusage> {
 /// How many threads this process has at the moment of the call, or `None` on
 /// a platform this module does not read.
 ///
-/// On macOS a thread that has just been joined can still be counted for a
-/// short while.
+/// A joined thread stays in the count until the kernel reaps it, which on
+/// Linux and on macOS can be after the join returns. [`CountedThread`] tells
+/// when it has left.
 #[must_use]
 pub fn thread_count() -> Option<u64> {
     #[cfg(target_os = "macos")]
@@ -198,6 +204,100 @@ pub fn thread_count() -> Option<u64> {
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "android")))]
     {
         None
+    }
+}
+
+/// One thread as [`thread_count`] counts it, to tell when a joined thread has
+/// left the count.
+///
+/// Take it on the thread itself with [`CountedThread::current`], and read it
+/// from any thread of the same process.
+#[derive(Debug, Clone)]
+pub struct CountedThread {
+    /// The kernel's 64-bit thread id, which it never reuses.
+    #[cfg(target_os = "macos")]
+    id: u64,
+    /// `/proc/<pid>/task/<tid>`, which goes once the kernel reaps the thread.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    task: std::path::PathBuf,
+}
+
+impl CountedThread {
+    /// The calling thread, or `None` on a platform this module does not read.
+    #[must_use]
+    pub fn current() -> Option<Self> {
+        #[cfg(target_os = "macos")]
+        {
+            let mut id = 0u64;
+            // SAFETY: `pthread_self` names the calling thread, which is alive
+            // for the whole call, and `id` is a live, unaliased `u64` the call
+            // writes its id into.
+            let status = unsafe { libc::pthread_threadid_np(libc::pthread_self(), &raw mut id) };
+            (status == 0).then_some(Self { id })
+        }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            // The link is relative to `/proc`: `<pid>/task/<tid>`.
+            let link = std::fs::read_link("/proc/thread-self").ok()?;
+            Some(Self {
+                task: std::path::Path::new("/proc").join(link),
+            })
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "android")))]
+        {
+            None
+        }
+    }
+
+    /// Whether [`thread_count`] still counts the thread. Once this reads
+    /// `false`, the count has fallen.
+    ///
+    /// # Errors
+    ///
+    /// When the kernel's answer cannot be read.
+    pub fn is_counted(&self) -> std::io::Result<bool> {
+        #[cfg(target_os = "macos")]
+        {
+            thread_listed(self.id)
+        }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            // The kernel drops the directory and the `Threads:` count under
+            // one lock, so a reader sees both changes or neither.
+            self.task.try_exists()
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "android")))]
+        {
+            let _ = self;
+            Ok(false)
+        }
+    }
+}
+
+/// `PROC_PIDTHREADID64INFO` from `<sys/proc_info.h>`: the thread record
+/// `PROC_PIDTHREADINFO` returns, looked up by the 64-bit thread id. libc does
+/// not declare it.
+#[cfg(target_os = "macos")]
+const PROC_PIDTHREADID64INFO: libc::c_int = 15;
+
+/// Whether the kernel lists thread `id` in this task. It removes a thread from
+/// that list in the same step that lowers `pti_threadnum`, under the task's
+/// lock, so the answer matches [`thread_count`].
+#[cfg(target_os = "macos")]
+fn thread_listed(id: u64) -> std::io::Result<bool> {
+    // SAFETY: `proc_threadinfo` holds integer fields and a `c_char` array, so
+    // every bit pattern is a valid value of it.
+    listed(unsafe { pid_info::<libc::proc_threadinfo>(PROC_PIDTHREADID64INFO, id) })
+}
+
+/// Whether a thread record lookup found the thread. `ESRCH` is the kernel
+/// finding no thread with the id, and any other error stays an error.
+#[cfg(any(target_os = "macos", test))]
+fn listed<T>(record: std::io::Result<T>) -> std::io::Result<bool> {
+    match record {
+        Ok(_) => Ok(true),
+        Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
@@ -227,18 +327,43 @@ pub fn resident_bytes() -> Option<u64> {
 /// for macOS alone, which is why the other Apple targets read `None`.
 #[cfg(target_os = "macos")]
 fn task_info() -> Option<libc::proc_taskinfo> {
-    let pid = libc::c_int::try_from(std::process::id()).ok()?;
-    let size = libc::c_int::try_from(std::mem::size_of::<libc::proc_taskinfo>()).ok()?;
-    // SAFETY: `proc_taskinfo` is a plain struct of integer fields, so the
-    // all-zero pattern is a valid value of it.
-    let mut info: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
+    // SAFETY: `proc_taskinfo` holds integer fields alone, so every bit pattern
+    // is a valid value of it.
+    unsafe { pid_info(libc::PROC_PIDTASKINFO, 0) }.ok()
+}
+
+/// One `proc_pidinfo` record of `flavor` for this process, with `arg` as the
+/// flavor reads it.
+///
+/// # Errors
+///
+/// The OS error when the call writes nothing, and an error of its own for a
+/// short write, which sets no errno and can be an older record.
+///
+/// # Safety
+///
+/// Every bit pattern is a valid `T`: the kernel writes up to its size in
+/// bytes into it.
+#[cfg(target_os = "macos")]
+unsafe fn pid_info<T>(flavor: libc::c_int, arg: u64) -> std::io::Result<T> {
+    let pid = libc::c_int::try_from(std::process::id()).map_err(std::io::Error::other)?;
+    let size = libc::c_int::try_from(std::mem::size_of::<T>()).map_err(std::io::Error::other)?;
+    // SAFETY: the caller promises every bit pattern, the all-zero one among
+    // them, is a valid `T`.
+    let mut info: T = unsafe { std::mem::zeroed() };
     // SAFETY: the buffer is `info`, live and unaliased for the whole call, and
     // `size` is its exact length, so the kernel writes at most `size` bytes
-    // into it. `info` is fully initialized whatever the call does.
-    let written =
-        unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTASKINFO, 0, (&raw mut info).cast(), size) };
-    // A short write is an error or an older record, and is not a reading.
-    (written == size).then_some(info)
+    // into it, and any bytes it writes leave a valid `T`.
+    let written = unsafe { libc::proc_pidinfo(pid, flavor, arg, (&raw mut info).cast(), size) };
+    if written == size {
+        Ok(info)
+    } else if written == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Err(std::io::Error::other(format!(
+            "proc_pidinfo wrote {written} of {size} bytes of flavor {flavor}"
+        )))
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -313,9 +438,28 @@ impl PeakWatch {
 #[cfg(test)]
 mod tests {
     use super::{
-        Figures, PeakWatch, cpu_ns, peak_rss_bytes, status_resident_bytes, status_threads,
+        Figures, PeakWatch, cpu_ns, listed, peak_rss_bytes, status_resident_bytes, status_threads,
         system_ns, timeval_ns,
     };
+
+    #[test]
+    fn only_a_missing_thread_reads_as_not_listed() {
+        assert!(listed(Ok(())).expect("a record is a listed thread"));
+        let missing = std::io::Error::from_raw_os_error(libc::ESRCH);
+        assert!(!listed::<()>(Err(missing)).expect("ESRCH is a missing thread"));
+        let denied = std::io::Error::from_raw_os_error(libc::EPERM);
+        assert_eq!(
+            listed::<()>(Err(denied))
+                .expect_err("another errno stays an error")
+                .raw_os_error(),
+            Some(libc::EPERM)
+        );
+        let short = std::io::Error::other("a short write");
+        assert!(
+            listed::<()>(Err(short)).is_err(),
+            "an error with no errno stays an error"
+        );
+    }
 
     #[test]
     fn the_status_parser_reads_threads_and_resident_kib() {

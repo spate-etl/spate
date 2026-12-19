@@ -19,7 +19,8 @@ driver = ["dep:clap"]
 
 [dependencies]
 # `getrusage`, for the peak resident set and the CPU time in the same call, and
-# `proc_pidinfo` on macOS, for the thread count and current resident set.
+# `proc_pidinfo` on macOS, for the thread count, the current resident set and
+# whether a thread is still counted, with `pthread_threadid_np` for its id.
 libc = { workspace = true }
 # The SIMD feature table a host records, shared with the pipeline's start-up log.
 spate-core = { workspace = true }
@@ -29,6 +30,7 @@ twox-hash = { workspace = true }
 clap = { workspace = true, optional = true }
 
 [dev-dependencies]
+spate-test = { workspace = true }
 tempfile = { workspace = true }
 
 [lints]

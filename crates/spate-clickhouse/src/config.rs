@@ -2991,104 +2991,159 @@ settings: { insert_quorum: "auto" }
     /// A round's outcome, with the error's class and chain.
     type Outcome = Result<(), (ErrorClass, String)>;
 
-    /// Rounds of a store of [`REPLICAS_AT_ONCE`] shards of two replicas, in
-    /// which replica 0 of each shard fills the slots and answers `into` the
-    /// round, so replica 1 starts then. Replica 1 holds its request until the
-    /// share ends it, or with `refuses` answers 503 at once. Each round's
-    /// outcome, and the URL of shard 0's replica 1.
-    fn second_replicas_start_at(
-        into: Duration,
+    /// A store of [`REPLICAS_AT_ONCE`] shards of two replicas, so one half
+    /// fills the slots. Replica 0 of each shard answers once released, and
+    /// replica 1 holds its request until the share ends it, or with
+    /// `refuses` answers 503 at once.
+    struct Halves {
+        clock: Arc<TestClock>,
+        front: Mock,
+        first: Vec<Mock>,
+        second: Vec<Mock>,
+        gates: Vec<test_startup::Gated>,
+        held: Vec<test_startup::Relay>,
         refuses: bool,
-        rounds: usize,
-    ) -> (Vec<Outcome>, String) {
-        let io = test_startup::runtime();
-        let (clock, given) = test_startup::frozen();
-        let _in = io.enter();
-        let shards = REPLICAS_AT_ONCE.get();
-        let front = Mock::new();
-        let first: Vec<Mock> = (0..shards).map(|_| Mock::new()).collect();
-        let mut second: Vec<Mock> = (0..shards).map(|_| Mock::new()).collect();
-        for mock in &mut second {
-            mock.non_exhaustive();
-        }
-        let gates: Vec<test_startup::Gated> = first
-            .iter()
-            .map(|mock| test_startup::gated(&io, mock, CONNECT_REQUESTS))
-            .collect();
-        let held: Vec<test_startup::Relay> = second
-            .iter()
-            .map(|mock| test_startup::relay(&io, mock, CONNECT_REQUESTS))
-            .collect();
-        let url = |shard: usize| {
-            if refuses {
-                second[shard].url()
-            } else {
-                held[shard].url.as_str()
+        weights: Vec<u32>,
+        check: spate_core::sink::SinkCheckFn,
+        io: tokio::runtime::Runtime,
+    }
+
+    impl Halves {
+        fn new(refuses: bool) -> Halves {
+            let io = test_startup::runtime();
+            let (clock, given) = test_startup::frozen();
+            let entered = io.enter();
+            let shards = REPLICAS_AT_ONCE.get();
+            let front = Mock::new();
+            let first: Vec<Mock> = (0..shards).map(|_| Mock::new()).collect();
+            let mut second: Vec<Mock> = (0..shards).map(|_| Mock::new()).collect();
+            for mock in &mut second {
+                mock.non_exhaustive();
             }
-        };
-        let store: Vec<Vec<(&Mock, &str)>> = (0..shards)
-            .map(|shard| {
-                vec![
-                    (&first[shard], gates[shard].url.as_str()),
-                    (&second[shard], url(shard)),
-                ]
-            })
-            .collect();
-        let check = io.block_on(check_over(&front, front.url(), &store, &given));
-        let weights: Vec<u32> = (9..).take(shards).collect();
-        let outcomes = (0..rounds)
-            .map(|_| {
-                answer_listing(&front, &weights);
-                front.add(handlers::provide(id_column()));
-                for (shard, mock) in first.iter().enumerate() {
-                    mock.add(handlers::provide(crate::testing::system_clusters(
-                        &weights,
-                        Some(shard),
-                    )));
+            let gates: Vec<test_startup::Gated> = first
+                .iter()
+                .map(|mock| test_startup::gated(&io, mock, CONNECT_REQUESTS))
+                .collect();
+            let held: Vec<test_startup::Relay> = second
+                .iter()
+                .map(|mock| test_startup::relay(&io, mock, CONNECT_REQUESTS))
+                .collect();
+            let store: Vec<Vec<(&Mock, &str)>> = (0..shards)
+                .map(|shard| {
+                    let second_url = if refuses {
+                        second[shard].url()
+                    } else {
+                        held[shard].url.as_str()
+                    };
+                    vec![
+                        (&first[shard], gates[shard].url.as_str()),
+                        (&second[shard], second_url),
+                    ]
+                })
+                .collect();
+            let check = io.block_on(check_over(&front, front.url(), &store, &given));
+            drop(entered);
+            Halves {
+                clock,
+                front,
+                first,
+                second,
+                gates,
+                held,
+                refuses,
+                weights: (9..).take(shards).collect(),
+                check,
+                io,
+            }
+        }
+
+        /// The URL of shard `shard`'s replica `replica` as the store has it.
+        fn url(&self, shard: usize, replica: usize) -> String {
+            match (replica, self.refuses) {
+                (0, _) => self.gates[shard].url.clone(),
+                (_, true) => self.second[shard].url().to_owned(),
+                (_, false) => self.held[shard].url.clone(),
+            }
+        }
+
+        /// Queue the endpoint's answers, or its 503 with `endpoint_fails`.
+        fn endpoint(&self, endpoint_fails: bool) {
+            if endpoint_fails {
+                self.front
+                    .add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
+            } else {
+                answer_listing(&self.front, &self.weights);
+                self.front.add(handlers::provide(id_column()));
+            }
+        }
+
+        /// Wait until each of `signals` has yielded once.
+        fn each(signals: &[&mpsc::Receiver<()>], what: &str) {
+            let mut seen = vec![false; signals.len()];
+            spate_test::wait_until(spate_test::HANG, what, || {
+                for (seen, signal) in seen.iter_mut().zip(signals) {
+                    *seen |= signal.try_recv().is_ok();
                 }
-                if refuses {
-                    for mock in &second {
-                        mock.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
-                    }
+                seen.iter().all(|&seen| seen)
+            });
+        }
+
+        /// A round in which replica 0 of each shard is asked first and
+        /// answers `into` it, so replica 1 starts then.
+        fn first_at(&self, into: Duration, endpoint_fails: bool) -> Outcome {
+            self.endpoint(endpoint_fails);
+            for (shard, mock) in self.first.iter().enumerate() {
+                mock.add(handlers::provide(crate::testing::system_clusters(
+                    &self.weights,
+                    Some(shard),
+                )));
+            }
+            if self.refuses {
+                for mock in &self.second {
+                    mock.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
                 }
-                let done = test_startup::spawned(&io, check());
-                let mut asked = vec![false; shards];
-                spate_test::wait_until(
-                    spate_test::HANG,
-                    "replica 0 of each shard is asked",
-                    || {
-                        for (shard, gate) in gates.iter().enumerate() {
-                            asked[shard] |= gate.arrived.try_recv().is_ok();
-                        }
-                        asked.iter().all(|&seen| seen)
-                    },
-                );
-                clock.advance(into);
-                for gate in &gates {
-                    gate.release();
-                }
-                if !refuses {
-                    // Replica 1 starts only as a slot frees, so once each has
-                    // arrived every answer of replica 0 is in.
-                    let mut arrived = vec![false; shards];
-                    spate_test::wait_until(
-                        spate_test::HANG,
-                        "replica 1 of each shard is asked",
-                        || {
-                            for (shard, relay) in held.iter().enumerate() {
-                                arrived[shard] |= relay.held.try_recv().is_ok();
-                            }
-                            arrived.iter().all(|&seen| seen)
-                        },
-                    );
-                    clock.advance(REPLICAS_BY.saturating_sub(into));
-                }
-                done.recv_timeout(spate_test::HANG)
-                    .expect("the round ends")
-                    .map_err(|e| (e.class(), spate_core::error::chain(&e)))
-            })
-            .collect();
-        (outcomes, url(0).to_owned())
+            }
+            let done = test_startup::spawned(&self.io, (self.check)());
+            let arrived: Vec<_> = self.gates.iter().map(|gate| &gate.arrived).collect();
+            Self::each(&arrived, "replica 0 of each shard is asked");
+            self.clock.advance(into);
+            for gate in &self.gates {
+                gate.release();
+            }
+            if !self.refuses {
+                // Replica 1 starts only as a slot frees, so once each has
+                // arrived every answer of replica 0 is in.
+                let held: Vec<_> = self.held.iter().map(|relay| &relay.held).collect();
+                Self::each(&held, "replica 1 of each shard is asked");
+                self.clock.advance(REPLICAS_BY.saturating_sub(into));
+            }
+            done.recv_timeout(spate_test::HANG)
+                .expect("the round ends")
+                .map_err(|e| (e.class(), spate_core::error::chain(&e)))
+        }
+
+        /// A round in which replica 1 of each shard is asked first and holds
+        /// every slot until the share ends.
+        fn second_first(&self) -> Outcome {
+            self.endpoint(false);
+            let done = test_startup::spawned(&self.io, (self.check)());
+            let held: Vec<_> = self.held.iter().map(|relay| &relay.held).collect();
+            Self::each(&held, "replica 1 of each shard is asked");
+            self.clock.advance(REPLICAS_BY);
+            done.recv_timeout(spate_test::HANG)
+                .expect("the round ends")
+                .map_err(|e| (e.class(), spate_core::error::chain(&e)))
+        }
+    }
+
+    /// The reason for a round that did not reach shard `shard`'s replica
+    /// `replica` of `halves`.
+    fn not_reached(halves: &Halves, shard: usize, replica: usize) -> String {
+        format!(
+            "store shard {shard} replica {} was not reached within the re-read's share of the \
+             round",
+            halves.url(shard, replica)
+        )
     }
 
     /// A store that cannot be asked in full within the replicas' share
@@ -3097,35 +3152,134 @@ settings: { insert_quorum: "auto" }
     /// and a replica among them that names another shard would go unheard.
     #[test]
     fn a_store_past_the_share_cannot_tell() {
-        let (outcomes, second) = second_replicas_start_at(Duration::from_secs(19), false, 3);
-        for (round, outcome) in outcomes.into_iter().enumerate() {
-            let (class, reason) = outcome.expect_err("replica 1 of each shard was not reached");
-            assert_eq!(class, ErrorClass::Retryable, "round {round}: {reason}");
-            assert!(
-                reason.contains(&format!(
-                    "store shard 0 replica {second} was not reached within the re-read's share \
-                     of the round"
-                )),
-                "round {round}: {reason}"
-            );
-        }
+        let halves = Halves::new(false);
+        let (class, reason) = halves
+            .first_at(Duration::from_secs(19), false)
+            .expect_err("replica 1 of each shard was not reached");
+        assert_eq!(class, ErrorClass::Retryable, "{reason}");
+        assert!(reason.contains(&not_reached(&halves, 0, 1)), "{reason}");
     }
 
-    /// A request the share ends once it has run 10 seconds shows its replica
-    /// does not answer, so that replica fails and holds nothing while its
-    /// shard has another that answers.
+    /// While the endpoint fails transiently, a store past the share cannot
+    /// tell either, with the endpoint's error first.
     #[test]
-    fn a_replica_silent_for_ten_seconds_of_the_share_fails() {
-        let (outcomes, _) = second_replicas_start_at(Duration::from_secs(10), false, 1);
-        assert_eq!(outcomes, [Ok(())]);
+    fn a_store_past_the_share_without_the_endpoint_cannot_tell() {
+        let halves = Halves::new(false);
+        let (class, reason) = halves
+            .first_at(Duration::from_secs(19), true)
+            .expect_err("replica 1 of each shard was not reached");
+        assert_eq!(class, ErrorClass::Retryable, "{reason}");
+        assert!(
+            reason.contains(&format!(
+                "could not fetch table engine from {}",
+                halves.front.url()
+            )),
+            "{reason}"
+        );
+        assert!(
+            reason.contains(&format!("; {}", not_reached(&halves, 0, 1))),
+            "{reason}"
+        );
+    }
+
+    /// A request the share ends once it has had half the share shows its
+    /// replica does not answer, so that replica fails and holds nothing
+    /// while its shard has another that answers.
+    #[test]
+    fn a_replica_silent_for_half_the_share_fails() {
+        let halves = Halves::new(false);
+        assert_eq!(halves.first_at(Duration::from_secs(10), false), Ok(()));
     }
 
     /// A replica asked late in the share that fails before the share ends
     /// failed, and holds nothing while its shard has another that answers.
     #[test]
     fn a_replica_that_fails_late_in_the_share_fails() {
-        let (outcomes, _) = second_replicas_start_at(Duration::from_secs(19), true, 1);
-        assert_eq!(outcomes, [Ok(())]);
+        let halves = Halves::new(true);
+        assert_eq!(halves.first_at(Duration::from_secs(19), false), Ok(()));
+    }
+
+    /// The replicas a round did not reach are asked first in the next, so a
+    /// silent one starts early enough to fail and stops holding readiness.
+    #[test]
+    fn a_replica_not_reached_is_asked_first_next_time() {
+        let halves = Halves::new(false);
+        let (_, reason) = halves
+            .first_at(Duration::from_secs(11), false)
+            .expect_err("replica 1 started with 9 of 20 seconds left");
+        assert!(reason.contains(&not_reached(&halves, 0, 1)), "{reason}");
+        // Replica 1 goes first, has the whole share and fails, and replica 0
+        // is left for the next round, so no shard has a replica that answers.
+        let (_, reason) = halves
+            .second_first()
+            .expect_err("replica 0 was not reached");
+        assert!(
+            reason.contains("store shard 0 has no replica that answers"),
+            "{reason}"
+        );
+        // Replica 1 is failing, so leaving it unreached holds nothing.
+        assert_eq!(halves.first_at(Duration::from_secs(11), false), Ok(()));
+    }
+
+    /// While the endpoint is silent, the replicas have what is left of their
+    /// share once its 10 seconds end. A silent replica asked then has all of
+    /// that, so it fails and holds nothing, and each round passes while each
+    /// shard has a replica that answers.
+    #[test]
+    fn a_silent_endpoint_beside_a_silent_replica_reads_ready() {
+        let io = test_startup::runtime();
+        let (clock, given) = test_startup::frozen();
+        let _in = io.enter();
+        let shards = 2;
+        let front = Mock::new();
+        let endpoint = test_startup::relay(&io, &front, CONNECT_REQUESTS);
+        let quiet: Vec<Mock> = (0..shards).map(|_| Mock::new()).collect();
+        let answering: Vec<Mock> = (0..shards).map(|_| Mock::new()).collect();
+        let silent: Vec<test_startup::Relay> = quiet
+            .iter()
+            .map(|mock| test_startup::relay(&io, mock, CONNECT_REQUESTS))
+            .collect();
+        let live: Vec<test_startup::Relay> = answering
+            .iter()
+            .map(|mock| test_startup::relay(&io, mock, usize::MAX))
+            .collect();
+        let store: Vec<Vec<(&Mock, &str)>> = (0..shards)
+            .map(|shard| {
+                vec![
+                    (&quiet[shard], silent[shard].url.as_str()),
+                    (&answering[shard], live[shard].url.as_str()),
+                ]
+            })
+            .collect();
+        let check = io.block_on(check_over(&front, &endpoint.url, &store, &given));
+        for relay in &live {
+            test_startup::wait_for(&relay.answered, CONNECT_REQUESTS, "connect is answered");
+        }
+        let weights: Vec<u32> = (9..).take(shards).collect();
+        // The endpoint's bound ends a moment past its 10 seconds, as its
+        // timing thread does.
+        let endpoint_ends = Duration::from_secs(10) + Duration::from_millis(1);
+        for round in 0..3 {
+            for (shard, mock) in answering.iter().enumerate() {
+                mock.add(handlers::provide(crate::testing::system_clusters(
+                    &weights,
+                    Some(shard),
+                )));
+            }
+            let done = test_startup::spawned(&io, check());
+            test_startup::wait_for(&endpoint.held, 1, "the endpoint holds its request");
+            clock.advance(endpoint_ends);
+            for (quiet, live) in silent.iter().zip(&live) {
+                test_startup::wait_for(&quiet.held, 1, "the silent replica holds");
+                test_startup::wait_for(&live.answered, 1, "the live replica answers");
+            }
+            clock.advance(REPLICAS_BY.saturating_sub(endpoint_ends));
+            let outcome = done
+                .recv_timeout(spate_test::HANG)
+                .expect("the round ends")
+                .map_err(|e| (e.class(), spate_core::error::chain(&e)));
+            assert_eq!(outcome, Ok(()), "round {round}");
+        }
     }
 
     /// Replicas that keep failing, more than the slots, are asked in turn:

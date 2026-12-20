@@ -48,7 +48,8 @@
 //! [`Stop::Replica`], and so is a replica the re-read did not reach within
 //! its share that did not fail when last asked: in a store too large to ask
 //! in full, the replicas that answered last time would otherwise fill the
-//! share in every round and leave the rest unheard.
+//! share in every round and leave the rest unheard. The next re-read asks
+//! the replicas not reached first.
 //!
 //! While the endpoint does not answer, each replica is asked for its own
 //! listing of the cluster `connect` read. One that names another shard than
@@ -244,10 +245,49 @@ pub(crate) struct Prior<'a> {
     pub(crate) short_since: &'a Mutex<Option<Instant>>,
     /// The bounds on this re-read's requests.
     pub(crate) round: &'a Round,
+    /// How the re-reads ask the replicas.
+    pub(crate) reach: &'a Reach,
+}
+
+/// What the re-reads keep across rounds about asking the replicas.
+#[derive(Debug)]
+pub(crate) struct Reach {
     /// The order the re-reads ask the replicas in.
-    pub(crate) order: &'a Arc<Mutex<AskOrder>>,
+    order: Arc<Mutex<AskOrder>>,
     /// The replicas that failed a re-read when last asked.
-    pub(crate) failing: &'a Mutex<Vec<(usize, usize)>>,
+    failing: Mutex<Vec<(usize, usize)>>,
+    /// The replicas the last re-read did not reach, other than failing ones.
+    /// The next re-read asks them first, so a silent one among them starts
+    /// early enough to fail.
+    first: Mutex<Vec<(usize, usize)>>,
+}
+
+impl Reach {
+    /// Nothing asked yet of the replicas of `store`.
+    fn new<E>(store: &[Vec<E>]) -> Reach {
+        Reach {
+            order: Arc::new(Mutex::new(AskOrder::new(store))),
+            failing: Mutex::new(Vec::new()),
+            first: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// A round of the order, with the replicas in `first` moved ahead, each
+    /// group keeping its order, and those `skip` refuses left out.
+    fn round(&self, skip: impl Fn((usize, usize)) -> bool) -> Vec<(usize, usize)> {
+        let round = self
+            .order
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .round();
+        let first = self.first.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut asked, rest): (Vec<_>, Vec<_>) = round
+            .into_iter()
+            .filter(|&place| !skip(place))
+            .partition(|place| first.contains(place));
+        asked.extend(rest);
+        asked
+    }
 }
 
 /// The bounds a re-read puts on its requests, counted from its start, so the
@@ -394,24 +434,19 @@ impl Distributed {
             // another shard is a change even while another cannot be
             // reached.
             Some(prior) => {
-                let asked = prior
-                    .order
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .round();
                 let Asked { heard, unreached } = ask_in_order(
                     replicas,
-                    asked,
+                    prior.reach.round(|_| false),
                     &cluster,
                     &self.at,
                     &prior.round.replicas,
-                    prior.order,
+                    prior.reach,
                     move |_, view| placed(&view, &expected),
                 )
                 .await;
-                self.note_failing(prior.failing, replicas, &heard);
+                self.note_failing(&prior.reach.failing, replicas, &heard);
                 let (views, failed) = views_of(replicas, heard);
-                (views, failed, first_unreached(prior.failing, &unreached))
+                (views, failed, unreached.first().copied())
             }
             None => {
                 let (views, failed) = views_of(
@@ -856,19 +891,12 @@ impl Distributed {
         store: &[Vec<ClickHouseEndpoint>],
         drifted: &[(usize, usize)],
         bound: &StartupBound,
-        order: &Arc<Mutex<AskOrder>>,
-        failing: &Mutex<Vec<(usize, usize)>>,
+        reach: &Reach,
     ) -> Without {
-        let asked: Vec<(usize, usize)> = order
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .round()
-            .into_iter()
-            .filter(|&(shard, replica)| {
-                !drifted.contains(&(shard, replica))
-                    && store[shard][replica].url() != self.endpoint.url()
-            })
-            .collect();
+        let asked = reach.round(|(shard, replica)| {
+            drifted.contains(&(shard, replica))
+                || store[shard][replica].url() == self.endpoint.url()
+        });
         let weights: Arc<[u32]> = placement.weights.as_slice().into();
         let Asked {
             mut heard,
@@ -879,14 +907,14 @@ impl Distributed {
             &placement.cluster,
             &self.at,
             bound,
-            order,
+            reach,
             move |(shard, replica), view| {
                 let holds = matches!(listed_weights(&view), Ok(listed) if *listed == *weights);
                 (holds, wrong_shard(&view, &weights, shard, replica))
             },
         )
         .await;
-        self.note_failing(failing, store, &heard);
+        self.note_failing(&reach.failing, store, &heard);
         // Answers come in ask order, and the first replica in store order is
         // named.
         heard.sort_by_key(|&(place, _)| place);
@@ -911,8 +939,7 @@ impl Distributed {
                 )
             }),
             uncovered: covered.iter().position(|&covered| !covered),
-            unreached: first_unreached(failing, &unreached)
-                .map(|place| unreached_text(place, store)),
+            unreached: unreached.first().map(|&place| unreached_text(place, store)),
         }
     }
 
@@ -1110,10 +1137,8 @@ pub(crate) struct Recheck {
     moved_since: Mutex<Option<Instant>>,
     /// Whether a re-read passed without the endpoint since it last answered.
     endpoint_unread: Mutex<bool>,
-    /// [`Prior::order`] across rounds.
-    order: Arc<Mutex<AskOrder>>,
-    /// [`Prior::failing`] across rounds.
-    failing: Mutex<Vec<(usize, usize)>>,
+    /// [`Prior::reach`] across rounds.
+    reach: Reach,
 }
 
 impl Recheck {
@@ -1133,13 +1158,12 @@ impl Recheck {
             placement,
             key_types,
             local,
-            order: Arc::new(Mutex::new(AskOrder::new(&replicas))),
+            reach: Reach::new(&replicas),
             replicas,
             drifted: Mutex::new(drifted),
             short_since: Mutex::new(None),
             moved_since: Mutex::new(None),
             endpoint_unread: Mutex::new(false),
-            failing: Mutex::new(Vec::new()),
         }
     }
 
@@ -1160,8 +1184,7 @@ impl Recheck {
             key_types: &self.key_types,
             short_since: &self.short_since,
             round: &round,
-            order: &self.order,
-            failing: &self.failing,
+            reach: &self.reach,
         };
         let read = self
             .distributed
@@ -1223,7 +1246,8 @@ impl Recheck {
     /// Retryable, or one inside a streak of the endpoint listing fewer shards
     /// or of a replica naming another shard. Otherwise the round passes, with
     /// a warning on the first such round since the endpoint answered, while
-    /// every shard has a replica whose listing holds the placement's weights.
+    /// every shard has a replica whose listing holds the placement's weights
+    /// and the round reached every replica that did not fail when last asked.
     async fn without_endpoint(
         &self,
         failed: Classed<DistributedError>,
@@ -1241,8 +1265,7 @@ impl Recheck {
                 &self.replicas,
                 &drifted,
                 &round.replicas,
-                &self.order,
-                &self.failing,
+                &self.reach,
             )
             .await;
         if let Some(moved) = without.moved {
@@ -1599,14 +1622,11 @@ fn listing(
     )
 }
 
-/// How long a re-read's request to a replica runs before the end of the
-/// replicas' share counts as the replica not answering. A request the share
-/// cuts off sooner did not reach its replica.
-const SILENT_AFTER: Duration = Duration::from_secs(10);
-
 /// What a re-read heard from the replicas it asked, and the replicas it did
-/// not reach: those it did not send a request to before the share ended, and
-/// those whose request the share cut off before [`SILENT_AFTER`].
+/// not reach, other than those that failed when last asked, in store order.
+/// It did not reach a replica it sent no request to before the share ended,
+/// or one whose request the share cut off when it had less than half the
+/// time left that the share had as the re-read began asking.
 struct Asked<T> {
     heard: Vec<Heard<T>>,
     unreached: Vec<(usize, usize)>,
@@ -1634,18 +1654,19 @@ type Failed = ((usize, usize), DistributedError);
 /// listing or why it has none.
 type Heard<T> = ((usize, usize), Result<T, Classed<DistributedError>>);
 
-/// [`ask_at_once`] for a re-read: `asked` comes from `order`'s round, and
-/// each request is recorded on `order` as it starts and ends. A replica the
-/// re-read does not reach is not recorded as ending, so `order` keeps its
-/// state, and it is left out of what was heard. The replicas heard come in
-/// the order of `asked`, each listing passed through `judge`.
+/// [`ask_at_once`] for a re-read: `asked` comes from `reach`'s round, and
+/// each request is recorded on its order as it starts and ends. A replica
+/// the re-read does not reach is not recorded as ending, so the order keeps
+/// its state, and it is left out of what was heard. Those not reached that
+/// did not fail when last asked are asked first next time. The replicas
+/// heard come in the order of `asked`, each listing passed through `judge`.
 async fn ask_in_order<T, J>(
     store: &[Vec<ClickHouseEndpoint>],
     asked: Vec<(usize, usize)>,
     cluster: &str,
     at: &str,
     startup: &StartupBound,
-    order: &Arc<Mutex<AskOrder>>,
+    reach: &Reach,
     judge: J,
 ) -> Asked<T>
 where
@@ -1653,6 +1674,10 @@ where
     J: Fn((usize, usize), Vec<ClusterReplicaRow>) -> T + Send + Sync + 'static,
 {
     let judge = Arc::new(judge);
+    let order = &reach.order;
+    // A request with less than half of this left had too little time to show
+    // its replica is silent.
+    let given = startup.share_left();
     let replies = replicas_at_once(asked, |place| {
         // The next request starts as one ends, so this runs as it would be
         // sent.
@@ -1664,7 +1689,7 @@ where
                 .started(place.0, place.1);
             listing(store, place, cluster, at, startup)
         });
-        let late = left.is_some_and(|left| left < SILENT_AFTER);
+        let late = matches!((left, given), (Some(left), Some(given)) if left < given / 2);
         let (judge, order) = (Arc::clone(&judge), Arc::clone(order));
         async move {
             let Some(request) = request else {
@@ -1685,28 +1710,25 @@ where
     .await
     .unwrap_or_else(|never| match never {});
     let (mut heard, mut unreached) = (Vec::new(), Vec::new());
-    for reply in replies {
-        match reply {
-            Ok(one) => heard.push(one),
-            Err(place) => unreached.push(place),
+    {
+        // A replica that keeps failing covers nothing, so the re-read can
+        // leave it unreached.
+        let failing = reach.failing.lock().unwrap_or_else(PoisonError::into_inner);
+        for reply in replies {
+            match reply {
+                Ok(one) => heard.push(one),
+                Err(place) if !failing.contains(&place) => unreached.push(place),
+                Err(_) => {}
+            }
         }
     }
+    unreached.sort_unstable();
+    reach
+        .first
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone_from(&unreached);
     Asked { heard, unreached }
-}
-
-/// The first replica in `unreached`, in store order, that did not fail when
-/// last asked, as `failing` records it. A replica that keeps failing covers
-/// nothing, so the re-read can leave it unreached.
-fn first_unreached(
-    failing: &Mutex<Vec<(usize, usize)>>,
-    unreached: &[(usize, usize)],
-) -> Option<(usize, usize)> {
-    let failing = failing.lock().unwrap_or_else(PoisonError::into_inner);
-    unreached
-        .iter()
-        .copied()
-        .filter(|place| !failing.contains(place))
-        .min()
 }
 
 /// [`Views`] of `store` from `answers`, in any order, and each replica in
@@ -2572,15 +2594,13 @@ mod tests {
             mock.add(handlers::provide(circular));
         }
         let store = Arc::new(vec![vec![at(mocks[0].url())], vec![at(mocks[1].url())]]);
-        let order = Arc::new(Mutex::new(AskOrder::new(&store)));
         let without = distributed
             .without_endpoint(
                 &placement,
                 &store,
                 &[],
                 &distributed.startup,
-                &order,
-                &Mutex::new(Vec::new()),
+                &Reach::new(&store),
             )
             .await;
         assert_eq!(without.moved, None);

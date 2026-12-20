@@ -324,8 +324,9 @@ of such replicas changes.
 
 A replica that fails the re-read holds no readiness while another replica of
 its shard answers. A silent replica fails once its request has had half the
-replicas' time, as above. The re-read logs a warning with its shard, its URL and its error when it starts failing,
-and nothing while it keeps failing or once it answers again. A replica the
+replicas' time, as above. The re-read logs a warning with its shard, its URL
+and its error when it starts failing, and nothing while it keeps failing or
+once it answers again. A replica the
 re-read does not ask keeps its state. The probe logs its own warning for a
 replica that fails it.
 

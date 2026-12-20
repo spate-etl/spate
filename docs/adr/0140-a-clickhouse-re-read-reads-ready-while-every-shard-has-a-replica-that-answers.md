@@ -78,9 +78,9 @@ For a replica that starts failing the re-read:
 
 Chosen options: "hold readiness only for a shard with no replica that
 answers", "pass only for a transient failure", "the probe's order", "hold
-nothing, and ask it early" and "a warning when it joins the set", because `/readyz` then means one thing for
-every sink, and a down replica or a transient endpoint failure no longer stalls
-a rollout while the sink writes.
+nothing, and ask it early" and "a warning when it joins the set", because
+`/readyz` then means one thing for every sink, and a down replica or a
+transient endpoint failure no longer stalls a rollout while the sink writes.
 
 The main re-read still asks every replica it reaches and judges every answer,
 so a replica that answers it is another shard fails the run whatever else
@@ -199,8 +199,9 @@ one caller.
 `failed_replicas_past_the_slots_are_asked_in_turn`, and
 `a_silent_endpoint_ends_at_its_share`, which now passes with one warning.
 `crates/spate-clickhouse/src/distributed.rs`:
-`views_land_at_their_places_in_any_order` and
-`the_longest_unreached_replicas_go_first`.
+`views_land_at_their_places_in_any_order`,
+`the_longest_unreached_replicas_go_first` and
+`a_replica_left_unreached_again_goes_ahead_of_one_left_once`.
 
 ## More information
 

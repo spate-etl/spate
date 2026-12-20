@@ -98,8 +98,14 @@ warning with the endpoint's error. Later rounds log nothing more until the
 endpoint has answered.
 
 The re-read keeps an `AskOrder` across rounds. A request that would start
-after the replicas' 20-second share is not sent and records nothing on the
-order, so the next round asks that replica in turn. A silent zone that takes
+after the replicas' 20-second share is not sent, and one the share cuts off
+less than 10 seconds after it started records nothing on the order. Neither
+replica was reached, and a round that leaves one not reached cannot tell,
+unless it failed the re-read when last asked. The replicas that answered last
+time go first, so in a store too large or slow to ask in full within the share
+they would fill it in every round, and the rest would never be heard. A
+replica that keeps failing covers nothing, and a silent one holds its place for
+the whole share, so it is not one of those. A silent zone that takes
 the same replica of every shard costs one round. `connect` and a round that
 finds fewer shards keep store order, since the first needs every replica and
 the second never reads ready.
@@ -126,9 +132,11 @@ one caller.
   names another shard. With a silent replica in a covered shard, `/readyz`
   turns ready up to the replicas' 20-second share later than the probe alone
   would make it, at start and after each failing streak.
-- Bad, because a replica the re-read does not reach within its share is not
-  checked for its place that round, so a moved replica among those is found a
-  round later.
+- Bad, because a store that cannot be asked in full within the share reads
+  not ready, even while every shard has a replica that answers.
+- Bad, because a request the share cuts off less than 10 seconds after it
+  started counts as not reached, so a silent replica asked late in a round
+  holds readiness until a round reaches it early enough to see it fail.
 - Bad, because a proxy in front of the endpoint that answers 401 or 403 with
   no ClickHouse code is Retryable, so it reads ready behind the warning.
 - Bad, because a round that passes while the endpoint fails is followed by the
@@ -152,7 +160,9 @@ one caller.
 `a_failed_replica_beside_confirmed_ones_cannot_tell` and
 `the_first_failed_replica_is_the_reason`.
 `crates/spate-clickhouse/src/config.rs`:
-`a_silent_zone_costs_the_re_read_one_round`, and
+`a_silent_zone_costs_the_re_read_one_round`,
+`a_store_past_the_share_cannot_tell`,
+`failed_replicas_past_the_slots_are_asked_in_turn`, and
 `a_silent_endpoint_ends_at_its_share`, which now passes with one warning.
 `crates/spate-clickhouse/src/distributed.rs`:
 `views_land_at_their_places_in_any_order`.

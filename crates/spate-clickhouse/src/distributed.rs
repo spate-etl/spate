@@ -44,8 +44,11 @@
 //! asks in the order an [`AskOrder`] learns from the rounds before, and
 //! judges every answer, so a replica that answers it is another shard fails
 //! the run while another cannot be reached. A replica that fails warns once
-//! until it answers again. Only a shard with no replica that answers is
-//! [`Stop::Replica`].
+//! until it answers again. A shard with no replica that answers is
+//! [`Stop::Replica`], and so is a replica the re-read did not reach within
+//! its share that did not fail when last asked: in a store too large to ask
+//! in full, the replicas that answered last time would otherwise fill the
+//! share in every round and leave the rest unheard.
 //!
 //! While the endpoint does not answer, each replica is asked for its own
 //! listing of the cluster `connect` read. One that names another shard than
@@ -56,7 +59,7 @@
 //! shard has a replica that lists the cluster with the weights `connect`
 //! read. Each re-read ends within [`CHECK_TIMEOUT`], by [`Round`].
 
-use crate::http::{Classed, StartupBound, StartupFailure};
+use crate::http::{Classed, PastShare, StartupBound, StartupFailure};
 use crate::placement::{self, ExprError, Form, KeyArg, MAX_ARGS, Placement, SUPPORTED_FORMS};
 use crate::schema::typeparse::{self, ChType};
 use crate::schema::{
@@ -188,8 +191,9 @@ pub(crate) enum Stop {
     Declared(String),
     /// A re-read asked the replicas of the store, none answered that it is
     /// another shard than its place, and a shard has no replica that
-    /// answered. `source` is the error of the failed replica of that shard
-    /// asked last.
+    /// answered, or a replica that did not fail when last asked was not
+    /// reached. `source` is the error of the failed replica of that shard
+    /// asked last, and is `None` for a replica not reached.
     Replica {
         reason: String,
         source: Option<DistributedError>,
@@ -385,7 +389,7 @@ impl Distributed {
         };
         let rows: Arc<[ClusterReplicaRow]> = rows.into();
         let expected = Arc::clone(&rows);
-        let (views, failed) = match prior {
+        let (views, failed, unreached) = match prior {
             // A re-read asks past a failed replica: one that answers it is
             // another shard is a change even while another cannot be
             // reached.
@@ -395,7 +399,7 @@ impl Distributed {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .round();
-                let heard = ask_in_order(
+                let Asked { heard, unreached } = ask_in_order(
                     replicas,
                     asked,
                     &cluster,
@@ -406,21 +410,27 @@ impl Distributed {
                 )
                 .await;
                 self.note_failing(prior.failing, replicas, &heard);
-                views_of(replicas, heard)
+                let (views, failed) = views_of(replicas, heard);
+                (views, failed, first_unreached(prior.failing, &unreached))
             }
-            None => views_of(
-                replicas,
-                ask_at_once(
+            None => {
+                let (views, failed) = views_of(
                     replicas,
-                    every_replica(replicas, |_| true),
-                    &cluster,
-                    &self.at,
-                    &self.startup,
-                    move |place, answer| answer.map(|view| (place, Ok(placed(&view, &expected)))),
-                )
-                .await
-                .map_err(Stop::Fetch)?,
-            ),
+                    ask_at_once(
+                        replicas,
+                        every_replica(replicas, |_| true),
+                        &cluster,
+                        &self.at,
+                        &self.startup,
+                        move |place, answer| {
+                            answer.map(|view| (place, Ok(placed(&view, &expected))))
+                        },
+                    )
+                    .await
+                    .map_err(Stop::Fetch)?,
+                );
+                (views, failed, None)
+            }
         };
         let order = shard_order(&rows, &views)
             .map_err(|wrong| self.declared(wrong_shard_text(&wrong, replicas, &cluster)))?;
@@ -429,6 +439,12 @@ impl Distributed {
             .position(|shard| shard.iter().all(Option::is_none))
         {
             return Err(self.uncovered(shard, failed));
+        }
+        if let Some(place) = unreached {
+            return Err(Stop::Replica {
+                reason: format!("{}: {}", self.at, unreached_text(place, replicas)),
+                source: None,
+            });
         }
         let answered = views
             .iter()
@@ -854,7 +870,10 @@ impl Distributed {
             })
             .collect();
         let weights: Arc<[u32]> = placement.weights.as_slice().into();
-        let mut heard = ask_in_order(
+        let Asked {
+            mut heard,
+            unreached,
+        } = ask_in_order(
             store,
             asked,
             &placement.cluster,
@@ -892,6 +911,8 @@ impl Distributed {
                 )
             }),
             uncovered: covered.iter().position(|&covered| !covered),
+            unreached: first_unreached(failing, &unreached)
+                .map(|place| unreached_text(place, store)),
         }
     }
 
@@ -1058,13 +1079,17 @@ struct Without {
     /// The first store shard with no replica whose listing holds the
     /// placement's weights and places it.
     uncovered: Option<usize>,
+    /// Why the re-read cannot tell for the first replica, in store order,
+    /// that it did not reach and that did not fail when last asked.
+    unreached: Option<String>,
 }
 
 /// The check a sink with a `distributed` block attaches. Each round reads the
 /// block again from its endpoint, asks each replica over the sink's probe
 /// clients, and compares what it reads with what `connect` read. A round
 /// whose endpoint does not answer asks each replica for its listing alone.
-/// A round passes while every shard has a replica that answers it.
+/// A round passes while every shard has a replica that answers it and it
+/// reached every replica that did not fail when last asked.
 #[derive(Debug)]
 pub(crate) struct Recheck {
     distributed: Distributed,
@@ -1243,6 +1268,12 @@ impl Recheck {
                 failed.error
             ))
             .with_source(failed.error));
+        }
+        if let Some(unreached) = without.unreached {
+            return Err(
+                SinkError::retryable(format!("{}; {unreached}", failed.error))
+                    .with_source(failed.error),
+            );
         }
         let mut unread = self
             .endpoint_unread
@@ -1530,23 +1561,70 @@ where
     J: Fn((usize, usize), Answer) -> Result<T, E> + Send + Sync + 'static,
 {
     let judge = Arc::new(judge);
-    try_at_once(
-        "spate-clickhouse-replicas",
-        REPLICAS_AT_ONCE,
-        asked,
-        |(shard, replica)| {
-            let request = cluster_rows(
-                &store[shard][replica],
-                Connection::Close,
-                cluster,
-                at,
-                startup,
-            );
-            let judge = Arc::clone(&judge);
-            async move { judge((shard, replica), request.await) }
-        },
-    )
+    replicas_at_once(asked, |place| {
+        let request = listing(store, place, cluster, at, startup);
+        let judge = Arc::clone(&judge);
+        async move { judge(place, request.await) }
+    })
     .await
+}
+
+/// `work` for each of `asked`, up to [`REPLICAS_AT_ONCE`] at a time, as
+/// [`try_at_once`] runs it.
+async fn replicas_at_once<T, E, W, F>(asked: Vec<(usize, usize)>, work: W) -> Result<Vec<T>, E>
+where
+    T: Send + 'static,
+    E: Send + 'static,
+    W: FnMut((usize, usize)) -> F,
+    F: Future<Output = Result<T, E>> + Send + 'static,
+{
+    try_at_once("spate-clickhouse-replicas", REPLICAS_AT_ONCE, asked, work).await
+}
+
+/// The request for `cluster`'s rows as the replica at `place` of `store`
+/// lists them, closing its connection once answered.
+fn listing(
+    store: &[Vec<ClickHouseEndpoint>],
+    (shard, replica): (usize, usize),
+    cluster: &str,
+    at: &str,
+    startup: &StartupBound,
+) -> impl Future<Output = Answer> + Send + 'static {
+    cluster_rows(
+        &store[shard][replica],
+        Connection::Close,
+        cluster,
+        at,
+        startup,
+    )
+}
+
+/// How long a re-read's request to a replica runs before the end of the
+/// replicas' share counts as the replica not answering. A request the share
+/// cuts off sooner did not reach its replica.
+const SILENT_AFTER: Duration = Duration::from_secs(10);
+
+/// What a re-read heard from the replicas it asked, and the replicas it did
+/// not reach: those it did not send a request to before the share ended, and
+/// those whose request the share cut off before [`SILENT_AFTER`].
+struct Asked<T> {
+    heard: Vec<Heard<T>>,
+    unreached: Vec<(usize, usize)>,
+}
+
+/// Why a re-read cannot tell while the replica at `place` of `store` was not
+/// reached.
+fn unreached_text((shard, replica): (usize, usize), store: &[Vec<ClickHouseEndpoint>]) -> String {
+    format!(
+        "store shard {shard} replica {} was not reached within the re-read's share of the \
+         round, so whether it still lists its place is not known",
+        store[shard][replica].display_url()
+    )
+}
+
+/// Whether `error` is a request the end of the re-read's share cut off.
+fn past_share(error: &DistributedError) -> bool {
+    matches!(error, DistributedError::Fetch { source, .. } if source.is::<PastShare>())
 }
 
 /// A replica's `(shard, replica)` with why its request failed.
@@ -1557,10 +1635,10 @@ type Failed = ((usize, usize), DistributedError);
 type Heard<T> = ((usize, usize), Result<T, Classed<DistributedError>>);
 
 /// [`ask_at_once`] for a re-read: `asked` comes from `order`'s round, and
-/// each request is recorded on `order` as it starts and ends. A request
-/// that would start once `startup`'s share has passed is not sent, and its
-/// replica is left out of the result with its state in `order` kept. The
-/// others come in the order of `asked`, each listing passed through `judge`.
+/// each request is recorded on `order` as it starts and ends. A replica the
+/// re-read does not reach is not recorded as ending, so `order` keeps its
+/// state, and it is left out of what was heard. The replicas heard come in
+/// the order of `asked`, each listing passed through `judge`.
 async fn ask_in_order<T, J>(
     store: &[Vec<ClickHouseEndpoint>],
     asked: Vec<(usize, usize)>,
@@ -1569,53 +1647,66 @@ async fn ask_in_order<T, J>(
     startup: &StartupBound,
     order: &Arc<Mutex<AskOrder>>,
     judge: J,
-) -> Vec<Heard<T>>
+) -> Asked<T>
 where
     T: Send + 'static,
     J: Fn((usize, usize), Vec<ClusterReplicaRow>) -> T + Send + Sync + 'static,
 {
     let judge = Arc::new(judge);
-    let heard = try_at_once(
-        "spate-clickhouse-replicas",
-        REPLICAS_AT_ONCE,
-        asked,
-        |(shard, replica)| {
-            // The next request starts as one ends, so this runs as it would
-            // be sent.
-            let request = (!startup.share_passed()).then(|| {
-                order
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .started(shard, replica);
-                cluster_rows(
-                    &store[shard][replica],
-                    Connection::Close,
-                    cluster,
-                    at,
-                    startup,
-                )
-            });
-            let (judge, order) = (Arc::clone(&judge), Arc::clone(order));
-            async move {
-                let Some(request) = request else {
-                    return Ok::<_, Infallible>(None);
-                };
-                let answer = request.await;
-                {
-                    let mut order = order.lock().unwrap_or_else(PoisonError::into_inner);
-                    match answer {
-                        Ok(_) => order.answered(shard, replica),
-                        Err(_) => order.failed(shard, replica),
-                    }
+    let replies = replicas_at_once(asked, |place| {
+        // The next request starts as one ends, so this runs as it would be
+        // sent.
+        let left = startup.share_left();
+        let request = (left != Some(Duration::ZERO)).then(|| {
+            order
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .started(place.0, place.1);
+            listing(store, place, cluster, at, startup)
+        });
+        let late = left.is_some_and(|left| left < SILENT_AFTER);
+        let (judge, order) = (Arc::clone(&judge), Arc::clone(order));
+        async move {
+            let Some(request) = request else {
+                return Ok::<_, Infallible>(Err(place));
+            };
+            let answer = request.await;
+            {
+                let mut order = order.lock().unwrap_or_else(PoisonError::into_inner);
+                match &answer {
+                    Ok(_) => order.answered(place.0, place.1),
+                    Err(failed) if late && past_share(&failed.error) => return Ok(Err(place)),
+                    Err(_) => order.failed(place.0, place.1),
                 }
-                let place = (shard, replica);
-                Ok(Some((place, answer.map(|view| judge(place, view)))))
             }
-        },
-    )
+            Ok(Ok((place, answer.map(|view| judge(place, view)))))
+        }
+    })
     .await
     .unwrap_or_else(|never| match never {});
-    heard.into_iter().flatten().collect()
+    let (mut heard, mut unreached) = (Vec::new(), Vec::new());
+    for reply in replies {
+        match reply {
+            Ok(one) => heard.push(one),
+            Err(place) => unreached.push(place),
+        }
+    }
+    Asked { heard, unreached }
+}
+
+/// The first replica in `unreached`, in store order, that did not fail when
+/// last asked, as `failing` records it. A replica that keeps failing covers
+/// nothing, so the re-read can leave it unreached.
+fn first_unreached(
+    failing: &Mutex<Vec<(usize, usize)>>,
+    unreached: &[(usize, usize)],
+) -> Option<(usize, usize)> {
+    let failing = failing.lock().unwrap_or_else(PoisonError::into_inner);
+    unreached
+        .iter()
+        .copied()
+        .filter(|place| !failing.contains(place))
+        .min()
 }
 
 /// [`Views`] of `store` from `answers`, in any order, and each replica in

@@ -242,10 +242,11 @@ impl StartupBound {
         }
     }
 
-    /// Whether a re-read's share has ended, so a request started now would
-    /// fail at once. A bound with no share never passes it.
-    pub(crate) fn share_passed(&self) -> bool {
-        self.share.is_some_and(|(end, _)| self.clock.now() >= end)
+    /// The time left before a re-read's share ends, so a request started
+    /// with none left fails at once, or `None` for a bound with no share.
+    pub(crate) fn share_left(&self) -> Option<Duration> {
+        self.share
+            .map(|(end, _)| end.saturating_duration_since(self.clock.now()))
     }
 
     /// `request`'s answer, or the reason it has none with its class.

@@ -2988,6 +2988,165 @@ settings: { insert_quorum: "auto" }
         warned(&lines, 0..0);
     }
 
+    /// A store that cannot be asked in full within the replicas' share
+    /// cannot tell. The replicas that answered last time fill the share, the
+    /// rest start late and the share cuts them off, so they were not reached
+    /// and a replica among them that names another shard would go unheard.
+    #[test]
+    fn a_store_past_the_share_cannot_tell() {
+        let io = test_startup::runtime();
+        let (clock, given) = test_startup::frozen();
+        let _in = io.enter();
+        let shards = 20;
+        let front = Mock::new();
+        let mut mocks: Vec<Mock> = (0..shards * 2).map(|_| Mock::new()).collect();
+        // Replica 1 of shards 12 on, at index `shard * 2 + replica`, is
+        // asked after the 32 slots have been filled once.
+        let tail = |i: usize| i % 2 == 1 && i / 2 >= 12;
+        for (i, mock) in mocks.iter_mut().enumerate() {
+            if tail(i) {
+                mock.non_exhaustive();
+            }
+        }
+        // The first 32 answer once released; the tail holds every request
+        // after `connect`'s until the share cuts it off.
+        let gates: Vec<test_startup::Gated> = mocks
+            .iter()
+            .map(|mock| test_startup::gated(&io, mock, CONNECT_REQUESTS))
+            .collect();
+        let held: Vec<test_startup::Relay> = mocks
+            .iter()
+            .map(|mock| test_startup::relay(&io, mock, CONNECT_REQUESTS))
+            .collect();
+        let url = |i: usize| {
+            if tail(i) {
+                held[i].url.as_str()
+            } else {
+                gates[i].url.as_str()
+            }
+        };
+        let store: Vec<Vec<(&Mock, &str)>> = (0..shards)
+            .map(|shard| {
+                (0..2)
+                    .map(|r| (&mocks[shard * 2 + r], url(shard * 2 + r)))
+                    .collect()
+            })
+            .collect();
+        let check = io.block_on(check_over(&front, front.url(), &store, &given));
+        let weights: Vec<u32> = (9..).take(shards).collect();
+        let mut pending = vec![0usize; mocks.len()];
+        for round in 0..3 {
+            answer_listing(&front, &weights);
+            front.add(handlers::provide(id_column()));
+            for (i, mock) in mocks.iter().enumerate() {
+                if !tail(i) {
+                    mock.add(handlers::provide(crate::testing::system_clusters(
+                        &weights,
+                        Some(i / 2),
+                    )));
+                }
+            }
+            let done = test_startup::spawned(&io, check());
+            let arrived = |count: usize, pending: &mut Vec<usize>| {
+                let mut seen = Vec::new();
+                spate_test::wait_until(spate_test::HANG, "requests arrive", || {
+                    for (i, gate) in gates.iter().enumerate() {
+                        let signal = if tail(i) {
+                            &held[i].held
+                        } else {
+                            &gate.arrived
+                        };
+                        while signal.try_recv().is_ok() {
+                            pending[i] += 1;
+                            seen.push(i);
+                        }
+                    }
+                    seen.len() >= count
+                });
+                seen
+            };
+            let first = arrived(REPLICAS_AT_ONCE.get(), &mut pending);
+            assert!(!first.iter().any(|&i| tail(i)), "round {round}: {first:?}");
+            // The first 32 answer 19 seconds in, and the tail starts then.
+            clock.advance(Duration::from_secs(19));
+            for (i, gate) in gates.iter().enumerate() {
+                if !tail(i) {
+                    for _ in 0..std::mem::take(&mut pending[i]) {
+                        gate.release();
+                    }
+                }
+            }
+            let late = arrived(8, &mut pending);
+            assert!(late.iter().all(|&i| tail(i)), "round {round}: {late:?}");
+            clock.advance(Duration::from_secs(1));
+            let (class, reason) = done
+                .recv_timeout(spate_test::HANG)
+                .expect("the round ends")
+                .map_err(|e| (e.class(), spate_core::error::chain(&e)))
+                .expect_err("the tail was not reached");
+            assert_eq!(class, ErrorClass::Retryable, "round {round}: {reason}");
+            assert!(
+                reason.contains(&format!(
+                    "store shard 12 replica {} was not reached within the re-read's share of \
+                     the round",
+                    held[25].url
+                )),
+                "round {round}: {reason}"
+            );
+        }
+    }
+
+    /// Replicas that keep failing, more than the slots, are asked in turn:
+    /// each round starts after the last failed replica the round before
+    /// started on, so one further on is asked again once it answers.
+    #[test]
+    fn failed_replicas_past_the_slots_are_asked_in_turn() {
+        let io = test_startup::runtime();
+        let (clock, given) = test_startup::frozen();
+        let _in = io.enter();
+        let slots = REPLICAS_AT_ONCE.get();
+        let shards = slots + 8;
+        let front = Mock::new();
+        let quiet: Vec<Mock> = (0..shards).map(|_| Mock::new()).collect();
+        let silent: Vec<test_startup::Relay> = quiet
+            .iter()
+            .map(|mock| test_startup::relay(&io, mock, CONNECT_REQUESTS))
+            .collect();
+        let urls: Vec<&str> = silent.iter().map(|s| s.url.as_str()).collect();
+        let check = io.block_on(check_beside(
+            &front,
+            front.url(),
+            &quiet.iter().collect::<Vec<_>>(),
+            &urls,
+            &given,
+        ));
+        let weights: Vec<u32> = (9..).take(shards).collect();
+        let round = || {
+            answer_listing(&front, &weights);
+            front.add(handlers::provide(id_column()));
+            let mut asked = Vec::new();
+            let wait = || {
+                spate_test::wait_until(spate_test::HANG, "every slot holds a replica", || {
+                    for (shard, relay) in silent.iter().enumerate() {
+                        asked.extend(relay.held.try_iter().map(|()| shard));
+                    }
+                    asked.len() >= slots
+                });
+            };
+            let (outcome, _) = round_logged(&io, &clock, REPLICAS_BY, wait, &check);
+            outcome.expect_err("no shard has a replica that answers");
+            asked.sort_unstable();
+            asked
+        };
+        assert_eq!(round(), (0..slots).collect::<Vec<_>>());
+        // The 8 not yet asked go first, then the failed from the first.
+        let second: Vec<usize> = (0..slots - 8).chain(slots..shards).collect();
+        assert_eq!(round(), second);
+        // The failed start after the last one the round before started on.
+        let third: Vec<usize> = (0..16).chain(slots - 8..shards).collect();
+        assert_eq!(round(), third);
+    }
+
     /// The router places by the table's expression and the cluster's
     /// weights as `connect` read them.
     #[tokio::test]

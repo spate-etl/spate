@@ -2997,99 +2997,76 @@ settings: { insert_quorum: "auto" }
         let io = test_startup::runtime();
         let (clock, given) = test_startup::frozen();
         let _in = io.enter();
-        let shards = 20;
+        // Replica 0 of each shard fills the slots, and replica 1 is asked
+        // once one of them has answered.
+        let shards = REPLICAS_AT_ONCE.get();
         let front = Mock::new();
-        let mut mocks: Vec<Mock> = (0..shards * 2).map(|_| Mock::new()).collect();
-        // Replica 1 of shards 12 on, at index `shard * 2 + replica`, is
-        // asked after the 32 slots have been filled once.
-        let tail = |i: usize| i % 2 == 1 && i / 2 >= 12;
-        for (i, mock) in mocks.iter_mut().enumerate() {
-            if tail(i) {
-                mock.non_exhaustive();
-            }
+        let first: Vec<Mock> = (0..shards).map(|_| Mock::new()).collect();
+        let mut second: Vec<Mock> = (0..shards).map(|_| Mock::new()).collect();
+        for mock in &mut second {
+            mock.non_exhaustive();
         }
-        // The first 32 answer once released; the tail holds every request
-        // after `connect`'s until the share cuts it off.
-        let gates: Vec<test_startup::Gated> = mocks
+        let gates: Vec<test_startup::Gated> = first
             .iter()
             .map(|mock| test_startup::gated(&io, mock, CONNECT_REQUESTS))
             .collect();
-        let held: Vec<test_startup::Relay> = mocks
+        let held: Vec<test_startup::Relay> = second
             .iter()
             .map(|mock| test_startup::relay(&io, mock, CONNECT_REQUESTS))
             .collect();
-        let url = |i: usize| {
-            if tail(i) {
-                held[i].url.as_str()
-            } else {
-                gates[i].url.as_str()
-            }
-        };
         let store: Vec<Vec<(&Mock, &str)>> = (0..shards)
             .map(|shard| {
-                (0..2)
-                    .map(|r| (&mocks[shard * 2 + r], url(shard * 2 + r)))
-                    .collect()
+                vec![
+                    (&first[shard], gates[shard].url.as_str()),
+                    (&second[shard], held[shard].url.as_str()),
+                ]
             })
             .collect();
         let check = io.block_on(check_over(&front, front.url(), &store, &given));
         let weights: Vec<u32> = (9..).take(shards).collect();
-        let mut pending = vec![0usize; mocks.len()];
         for round in 0..3 {
             answer_listing(&front, &weights);
             front.add(handlers::provide(id_column()));
-            for (i, mock) in mocks.iter().enumerate() {
-                if !tail(i) {
-                    mock.add(handlers::provide(crate::testing::system_clusters(
-                        &weights,
-                        Some(i / 2),
-                    )));
-                }
+            for (shard, mock) in first.iter().enumerate() {
+                mock.add(handlers::provide(crate::testing::system_clusters(
+                    &weights,
+                    Some(shard),
+                )));
             }
             let done = test_startup::spawned(&io, check());
-            let arrived = |count: usize, pending: &mut Vec<usize>| {
-                let mut seen = Vec::new();
-                spate_test::wait_until(spate_test::HANG, "requests arrive", || {
-                    for (i, gate) in gates.iter().enumerate() {
-                        let signal = if tail(i) {
-                            &held[i].held
-                        } else {
-                            &gate.arrived
-                        };
-                        while signal.try_recv().is_ok() {
-                            pending[i] += 1;
-                            seen.push(i);
-                        }
-                    }
-                    seen.len() >= count
-                });
-                seen
-            };
-            let first = arrived(REPLICAS_AT_ONCE.get(), &mut pending);
-            assert!(!first.iter().any(|&i| tail(i)), "round {round}: {first:?}");
-            // The first 32 answer 19 seconds in, and the tail starts then.
-            clock.advance(Duration::from_secs(19));
-            for (i, gate) in gates.iter().enumerate() {
-                if !tail(i) {
-                    for _ in 0..std::mem::take(&mut pending[i]) {
-                        gate.release();
-                    }
+            let mut asked = vec![false; shards];
+            spate_test::wait_until(spate_test::HANG, "replica 0 of each shard is asked", || {
+                for (shard, gate) in gates.iter().enumerate() {
+                    asked[shard] |= gate.arrived.try_recv().is_ok();
                 }
+                asked.iter().all(|&seen| seen)
+            });
+            // Replica 0 of each shard answers 19 seconds in. Replica 1 starts
+            // only as a slot frees, so once each has arrived every answer of
+            // replica 0 is in.
+            clock.advance(Duration::from_secs(19));
+            for gate in &gates {
+                gate.release();
             }
-            let late = arrived(8, &mut pending);
-            assert!(late.iter().all(|&i| tail(i)), "round {round}: {late:?}");
+            let mut arrived = vec![false; shards];
+            spate_test::wait_until(spate_test::HANG, "replica 1 of each shard is asked", || {
+                for (shard, relay) in held.iter().enumerate() {
+                    arrived[shard] |= relay.held.try_recv().is_ok();
+                }
+                arrived.iter().all(|&seen| seen)
+            });
             clock.advance(Duration::from_secs(1));
             let (class, reason) = done
                 .recv_timeout(spate_test::HANG)
                 .expect("the round ends")
                 .map_err(|e| (e.class(), spate_core::error::chain(&e)))
-                .expect_err("the tail was not reached");
+                .expect_err("replica 1 of each shard was not reached");
             assert_eq!(class, ErrorClass::Retryable, "round {round}: {reason}");
             assert!(
                 reason.contains(&format!(
-                    "store shard 12 replica {} was not reached within the re-read's share of \
+                    "store shard 0 replica {} was not reached within the re-read's share of \
                      the round",
-                    held[25].url
+                    held[0].url
                 )),
                 "round {round}: {reason}"
             );

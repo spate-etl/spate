@@ -1,9 +1,9 @@
 //! Reads the messages of a topic under `spate_test`'s wait, for the Kafka
-//! tests of more than one crate.
+//! tests.
 //!
-//! This is a crate of its own because it depends on spate-test, which depends
-//! on spate-core. In `spate-test-support`, every crate whose tests use that
-//! crate would depend on them.
+//! This is a crate of its own because it depends on spate-test, and
+//! spate-test's own tests depend on `spate-test-support`. In that crate the
+//! dependency would close a cycle that builds spate-test twice.
 
 use rdkafka::consumer::BaseConsumer;
 use rdkafka::message::BorrowedMessage;

@@ -2988,6 +2988,9 @@ settings: { insert_quorum: "auto" }
         warned(&lines, 0..0);
     }
 
+    /// A round's outcome, with the error's class and chain.
+    type Outcome = Result<(), (ErrorClass, String)>;
+
     /// Rounds of a store of [`REPLICAS_AT_ONCE`] shards of two replicas, in
     /// which replica 0 of each shard fills the slots and answers `into` the
     /// round, so replica 1 starts then. Replica 1 holds its request until the
@@ -2997,7 +3000,7 @@ settings: { insert_quorum: "auto" }
         into: Duration,
         refuses: bool,
         rounds: usize,
-    ) -> (Vec<Result<(), (ErrorClass, String)>>, String) {
+    ) -> (Vec<Outcome>, String) {
         let io = test_startup::runtime();
         let (clock, given) = test_startup::frozen();
         let _in = io.enter();

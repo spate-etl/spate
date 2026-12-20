@@ -238,6 +238,8 @@ fn reported<E: fmt::Display>(
 
 #[cfg(test)]
 mod tests {
+    use spate_test::HANG;
+
     use super::*;
     use crate::container_log::exit_clause;
 
@@ -252,7 +254,7 @@ mod tests {
         let mut asked = 0;
         let ready = wait(
             "Store",
-            Duration::from_secs(60),
+            HANG,
             || Ok(()),
             || {
                 asked += 1;
@@ -267,7 +269,7 @@ mod tests {
     /// or without one when Docker gave none, and keeps the last probe's error.
     #[test]
     fn an_exited_container_fails_the_wait_with_its_exit_code() {
-        let deadline = Duration::from_secs(60);
+        let deadline = HANG;
         assert_eq!(
             wait("Ceph RGW", deadline, refused, || Some(exit_clause(Some(
                 250
@@ -298,7 +300,7 @@ mod tests {
         let mut asked = 0;
         let failure = wait(
             "RustFS",
-            Duration::from_secs(60),
+            HANG,
             || {
                 probes += 1;
                 refused()
@@ -325,7 +327,7 @@ mod tests {
         let mut asked = 0;
         let ready = wait_async(
             "Store",
-            Duration::from_secs(60),
+            HANG,
             || async { Ok(()) },
             || {
                 asked += 1;
@@ -339,7 +341,7 @@ mod tests {
             Err("ClickHouse was not ready within 0ns: connection refused".to_owned())
         );
         let mut asked = 0;
-        let failure = wait_async("ClickHouse", Duration::from_secs(60), refused, || {
+        let failure = wait_async("ClickHouse", HANG, refused, || {
             asked += 1;
             let ended = (asked > 1).then(|| exit_clause(Some(232)));
             async move { ended }

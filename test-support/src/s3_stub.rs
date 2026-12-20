@@ -192,10 +192,8 @@ fn serve_bucket(
 mod tests {
     use super::*;
     use std::io::Read as _;
-    use std::time::Duration;
 
-    /// A read that waits this long has hung.
-    const HANG: Duration = Duration::from_secs(60);
+    use spate_test::HANG;
 
     /// A response: its head, lower-cased, and its body.
     struct Response {

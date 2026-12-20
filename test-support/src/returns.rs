@@ -45,8 +45,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    /// Bounds a hang only.
-    const HANG: Duration = Duration::from_secs(60);
+    use spate_test::HANG;
 
     /// Sets its flag when dropped.
     struct Dropped(Arc<AtomicBool>);

@@ -653,7 +653,8 @@ mod tests {
                 "spate-clickhouse",
                 "spate-kafka",
                 "spate-object-store",
-                "spate-sqs"
+                "spate-sqs",
+                "spate-test-support"
             ]
         );
     }

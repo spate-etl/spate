@@ -16,13 +16,11 @@ use rdkafka::Message as _;
 use rdkafka::admin::{NewTopic, TopicReplication};
 use rdkafka::consumer::Consumer as _;
 use rdkafka::producer::{BaseRecord, Producer as _};
+use spate_test::{HANG, wait_for_value};
 use spate_test_support::{
     ElasticMq, KafkaBroker, Received, S3Store, SingleBroker, Store, consumer, create_topics,
     docker_name, producer, send,
 };
-
-/// Bounds a hang only.
-const HANG: Duration = Duration::from_secs(60);
 
 /// A bucket created through the helper takes a signed put, get, list and
 /// delete, and a put at a raw key that reads back. The `store:` options name
@@ -146,22 +144,23 @@ fn kafka_broker_round_trips_a_record() {
     )
     .unwrap_or_else(|e| panic!("{e}"));
     consumer.subscribe(&["smoke"]).expect("subscribe");
-    // Bounds a hang only: the record is read as soon as the group assigns.
-    // A failed poll counts as no record yet.
-    let until = Instant::now() + HANG;
+    // The record is read as soon as the group assigns. A failed poll counts as
+    // no record yet, and the last one is kept for the hang message.
     let mut failed = None;
-    let payload = loop {
-        match consumer.poll(Duration::from_millis(100)) {
-            Some(Ok(m)) => break m.payload().map(<[u8]>::to_vec),
-            Some(Err(e)) => failed = Some(e),
-            None => {}
-        }
-        assert!(
-            Instant::now() < until,
-            "no record within 60 s; last failed poll: {failed:?}"
-        );
-    };
-    assert_eq!(payload.as_deref(), Some(&b"one"[..]));
+    let read = wait_for_value(
+        HANG,
+        "the record on the smoke topic",
+        || match consumer.poll(Duration::from_millis(100)) {
+            Some(Ok(m)) => Ok(m.payload().map(<[u8]>::to_vec)),
+            Some(Err(e)) => {
+                failed = Some(e);
+                Err(failed.clone())
+            }
+            None => Err(failed.clone()),
+        },
+        Result::is_ok,
+    );
+    assert_eq!(read.ok().flatten().as_deref(), Some(&b"one"[..]));
 }
 
 /// A topic created a second time is refused with the broker's error for it,

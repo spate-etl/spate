@@ -4618,6 +4618,7 @@ dependencies = [
  "serde",
  "serde_json",
  "spate-bench",
+ "spate-test",
  "tempfile",
  "testcontainers",
  "tokio",

@@ -211,10 +211,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use super::*;
     use std::io::{Read as _, Write as _};
-    use std::time::Duration;
 
-    /// A socket wait that takes this long has hung.
-    const HANG: Duration = Duration::from_secs(60);
+    use spate_test::HANG;
 
     /// Sends a GET for `target` with `headers` (each ending `\r\n`) and
     /// returns the whole response.

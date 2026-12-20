@@ -1,0 +1,3 @@
+**`AskOrder` orders requests to a sink's replicas as the readiness probe does** (`spate-core`)
+
+`spate_core::sink::AskOrder` is the order `endpoint_probe` asks a sink's replicas in, learned from the rounds before. Each round asks first the replicas that answered when last asked, then those not yet asked, then those that failed. Each shard starts at the replica that answered first for it in the last round. A shard with no answer in the last round starts one replica further on, so silent replicas at the same index in every shard cost one round. A connector can ask every replica of its store in the same order: call `round()`, then `started`, `answered` or `failed` for each replica as its request starts and ends.

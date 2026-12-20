@@ -15,6 +15,8 @@ use spate_core::clock::{SyncClock, TestClock};
 use spate_core::error::{ErrorClass, SinkError};
 use spate_core::sink::{SinkBundle, SinkCheckFn};
 use spate_test_support::docker_name;
+use std::fmt::Debug;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 const PW: &str = "discovery-secret";
@@ -97,21 +99,19 @@ async fn wait_until<T>(
     query: &str,
     until: impl Fn(&T) -> bool,
 ) where
-    T: clickhouse::RowOwned + clickhouse::RowRead,
+    T: clickhouse::RowOwned + clickhouse::RowRead + Debug,
 {
-    let wait = async {
-        loop {
-            if let Ok(rows) = admin.query(query).fetch_all::<T>().await
-                && rows.first().is_some_and(&until)
-            {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    };
-    tokio::time::timeout(spate_test::HANG, wait)
-        .await
-        .unwrap_or_else(|_| panic!("{what}"));
+    spate_test::wait_for_value_async(
+        spate_test::HANG,
+        what,
+        async || admin.query(query).fetch_all::<T>().await,
+        |rows| {
+            rows.as_ref()
+                .is_ok_and(|rows| rows.first().is_some_and(&until))
+        },
+    )
+    .await
+    .expect("the wait ends on a read");
 }
 
 /// The distinct shards `admin` lists for `disc`.
@@ -168,22 +168,21 @@ async fn until_it_passes(check: &SinkCheckFn, what: &str) {
 /// Runs `check` until a round passes once `done` holds, under
 /// [`spate_test::HANG`], asserting that no round fails the run.
 async fn passes_once(check: &SinkCheckFn, what: &str, done: impl AsyncFn() -> bool) {
-    let last = std::sync::Mutex::new(String::from("no round ended"));
-    let back = async {
-        loop {
-            match check().await {
-                Ok(()) if done().await => return,
-                Ok(()) => *last.lock().expect("last round") = "passed".into(),
-                Err(e) => {
-                    assert_eq!(e.class(), ErrorClass::Retryable, "{e}");
-                    *last.lock().expect("last round") = spate_core::error::chain(&e);
-                }
+    // `None` once a round passes with `done` holding, else the last round.
+    spate_test::wait_for_value_async(
+        spate_test::HANG,
+        what,
+        async || match check().await {
+            Ok(()) if done().await => None,
+            Ok(()) => Some("passed".to_owned()),
+            Err(e) => {
+                assert_eq!(e.class(), ErrorClass::Retryable, "{e}");
+                Some(spate_core::error::chain(&e))
             }
-        }
-    };
-    if tokio::time::timeout(spate_test::HANG, back).await.is_err() {
-        panic!("{what}; last round: {}", last.lock().expect("last round"));
-    }
+        },
+        Option::is_none,
+    )
+    .await;
 }
 
 /// Asserts that a round of `check` holds readiness.
@@ -546,23 +545,25 @@ impl Swap {
 /// asserting that every round before it holds readiness. Returns the
 /// error's chain.
 async fn until_it_fails(check: &SinkCheckFn, what: &str) -> String {
-    let last = std::sync::Mutex::new(String::from("no round ended"));
-    let fails = async {
-        loop {
-            match check().await {
-                Err(e) if e.class() == ErrorClass::Fatal => return spate_core::error::chain(&e),
-                Err(e) => {
-                    assert_eq!(e.class(), ErrorClass::Retryable, "{e}");
-                    *last.lock().expect("last round") = spate_core::error::chain(&e);
-                }
-                Ok(()) => *last.lock().expect("last round") = "passed".into(),
+    // Breaks with the chain of the round that fails the run.
+    spate_test::wait_for_value_async(
+        spate_test::HANG,
+        what,
+        async || match check().await {
+            Err(e) if e.class() == ErrorClass::Fatal => {
+                ControlFlow::Break(spate_core::error::chain(&e))
             }
-        }
-    };
-    match tokio::time::timeout(spate_test::HANG, fails).await {
-        Ok(reason) => reason,
-        Err(_) => panic!("{what}; last round: {}", last.lock().expect("last round")),
-    }
+            Err(e) => {
+                assert_eq!(e.class(), ErrorClass::Retryable, "{e}");
+                ControlFlow::Continue(spate_core::error::chain(&e))
+            }
+            Ok(()) => ControlFlow::Continue("passed".to_owned()),
+        },
+        ControlFlow::is_break,
+    )
+    .await
+    .break_value()
+    .expect("the wait ends on a failing round")
 }
 
 /// A shard leaves and another joins with a lower `<shard>`, so the cluster
@@ -597,19 +598,17 @@ async fn a_swap_behind_a_departed_endpoint_fails_the_run() {
     check().await.expect("the placement holds");
     let _c = swap.swap().await;
     // Rounds hold readiness until one finds A's listing.
-    let found = async {
-        loop {
+    let reason = spate_test::wait_for_value_async(
+        spate_test::HANG,
+        "a round finds A's listing",
+        async || {
             let err = check().await.expect_err("B does not answer");
             assert_eq!(err.class(), ErrorClass::Retryable, "{err}");
-            let reason = spate_core::error::chain(&err);
-            if reason.contains("answers that it is shard_num 1") {
-                return reason;
-            }
-        }
-    };
-    let reason = tokio::time::timeout(spate_test::HANG, found)
-        .await
-        .expect("a round finds A's listing");
+            spate_core::error::chain(&err)
+        },
+        |reason| reason.contains("answers that it is shard_num 1"),
+    )
+    .await;
     assert!(
         reason.contains("did not answer, and store shard 1 (replica ")
             && reason.contains("of the 300s a restarting node is given"),

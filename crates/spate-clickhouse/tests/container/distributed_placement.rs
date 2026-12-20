@@ -446,23 +446,19 @@ async fn reweight(srv: &Server, weights: [u32; 3]) {
     let written = srv.container.exec(write).await.expect("exec");
     assert_eq!(written.exit_code().await.expect("exit code"), Some(0));
     exec(&srv.admin, "SYSTEM RELOAD CONFIG").await;
-    let listed = async {
-        loop {
-            let now = srv
-                .admin
+    spate_test::wait_for_value_async(
+        spate_test::HANG,
+        "the server lists the new weights",
+        async || {
+            srv.admin
                 .query("SELECT shard_weight FROM system.clusters WHERE cluster = 'w125' ORDER BY shard_num")
                 .fetch_all::<u32>()
                 .await
-                .expect("system.clusters");
-            if now == weights {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    };
-    tokio::time::timeout(spate_test::HANG, listed)
-        .await
-        .expect("the server lists the new weights");
+        },
+        |now| now.as_ref().is_ok_and(|now| *now == weights),
+    )
+    .await
+    .expect("the wait ends on a read");
 }
 
 /// A weight change reloaded while the sink runs moves ClickHouse's own

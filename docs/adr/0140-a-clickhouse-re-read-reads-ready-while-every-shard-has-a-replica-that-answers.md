@@ -1,5 +1,5 @@
 ---
-description: "A ClickHouse placement re-read holds readiness only for a shard with no replica that answers, and passes a transient endpoint failure while every shard is covered."
+description: "A ClickHouse re-read holds readiness only for a shard with no replica that answers, and passes a transient endpoint failure when every shard is covered."
 ---
 
 # ADR-0140 — A ClickHouse re-read reads ready while every shard has a replica that answers

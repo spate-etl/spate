@@ -25,6 +25,7 @@ use spate_core::source::{
 };
 use spate_kafka::{KafkaSource, KafkaSourceConfig, KafkaStoreConfig};
 use spate_test::HANG;
+use spate_test_kafka_read::{Take, read_kept};
 use std::ffi::CStr;
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -909,56 +910,6 @@ pub(crate) fn consume<T>(
         &format!("{n} messages kept from {topic}"),
         keep,
     )
-}
-
-/// How many values [`read_kept`] waits for.
-#[derive(Clone, Copy)]
-pub(crate) enum Take {
-    /// Stop at `n`.
-    Exactly(usize),
-    /// Wait for `n`, then keep every message already ready, so a test sees
-    /// a record written more often than it asks for.
-    AtLeast(usize),
-}
-
-/// The values `keep` returns for the messages `consumer` reads, as many as
-/// `take` asks for; `what` names them in a hang. A failed poll counts as
-/// nothing read yet, and a hang prints the last one.
-pub(crate) fn read_kept<T>(
-    consumer: &BaseConsumer,
-    take: Take,
-    what: &str,
-    mut keep: impl FnMut(&BorrowedMessage<'_>) -> Option<T>,
-) -> Vec<T> {
-    let (n, exact) = match take {
-        Take::Exactly(n) => (n, true),
-        Take::AtLeast(n) => (n, false),
-    };
-    let mut got = Vec::new();
-    let mut failed = None;
-    spate_test::wait_for_value(
-        HANG,
-        what,
-        || {
-            while !exact || got.len() < n {
-                match consumer.poll(Duration::from_millis(100)) {
-                    Some(Ok(message)) => {
-                        failed = None;
-                        got.extend(keep(&message));
-                    }
-                    // Ends the turn, so error events cannot hold it open.
-                    Some(Err(e)) => {
-                        failed = Some(e.to_string());
-                        break;
-                    }
-                    None => break,
-                }
-            }
-            (got.len(), failed.clone())
-        },
-        |(kept, _)| *kept >= n,
-    );
-    got
 }
 
 /// One message as read back from a topic: key, value and headers.

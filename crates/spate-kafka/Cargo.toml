@@ -47,6 +47,7 @@ spate-object-store = { workspace = true, features = ["s3", "source", "testing"] 
 spate-core = { workspace = true, features = ["testing"] }
 spate-test = { workspace = true }
 spate-test-support = { workspace = true, features = ["kafka", "kafka-client", "s3", "tls"] }
+spate-test-kafka-read = { workspace = true }
 spate-test-s3-feed = { workspace = true }
 metrics = { workspace = true }
 object_store = { workspace = true }

@@ -233,17 +233,25 @@ that would start after those 20 seconds is not sent, and that replica was not
 reached. Neither was one whose request the 20 seconds cut off before it had
 half the time the replicas had left when the re-read began asking them. That
 is 10 seconds when the endpoint answers at once, and 5 when the endpoint takes
-its full 10 seconds. A re-read that leaves a replica not reached cannot tell,
-unless that replica failed the re-read when last asked, and the next re-read
-asks the replicas it did not reach first. After those, each re-read asks
-first the replicas that answered when last asked, then those not yet asked,
-then those that failed. Each shard
-starts at the replica that answered first for it in the last re-read, and a
-shard with no answer starts one replica further on. An outage that takes the
-same replica of every shard, such as one zone, costs one re-read however many
-shards the store has. A re-read that finds fewer shards than the store is the
-exception: it asks in the store's order, and a replica it asks after those 20
-seconds fails at once, so the re-read cannot tell.
+its full 10 seconds. A replica the re-read did not reach holds no readiness.
+The first re-read that leaves replicas unreached logs a warning with how many
+and the first of them in store order. It is logged again only after a
+re-read that reaches every replica that did not fail when last asked.
+
+Each re-read asks the replicas in three groups. The first holds one replica of
+each shard that answered when last asked. The second holds the replicas the
+last re-read did not reach, those left unreached for the most re-reads in a
+row first. The rest follow: those that answered when last asked, then those
+not yet asked, then those that failed. Within a group, each shard starts at
+the replica that answered first for it in the last re-read, and a shard with
+no answer starts one replica further on. In a store too large to ask in full
+within 20 seconds, each re-read reaches the replicas the last ones left, so
+every replica is heard in turn. An outage that takes the same replica of every
+shard, such as one zone, costs one re-read however many shards the store has.
+One that takes different replicas in different shards can cost more. A
+re-read that finds fewer shards than the store is the exception: it asks in
+the store's order, and a replica it asks after those 20 seconds fails at once,
+so the re-read cannot tell.
 
 With `k` silent replicas, a store of `N` replicas, each taking `t` to list the
 cluster, is asked in full while `⌈(N − k) / (32 − k)⌉ × t`, plus the endpoint's
@@ -252,11 +260,10 @@ three reads, stays within 20 seconds. A store of 1000 replicas that answer in
 they answer in 100 ms. With every replica answering, a store of 1000 replicas
 is read in time while each listing takes under about 0.6 seconds, and a store
 of 2400 under about 0.27 seconds. When the endpoint takes its full 10 seconds,
-those listing times halve. Past these limits each re-read cannot tell, and
-`/readyz` reports not ready until the replicas answer faster. A replica that
-failed when last asked holds nothing, so a store with 32 or more silent
-replicas cannot tell for one re-read, and then reads ready while each shard
-has a replica that answers.
+those listing times halve. Past these limits a re-read leaves replicas
+unreached, and it reads ready while every shard has a replica that answers. A
+replica that names another shard is then found by the re-read that reaches
+it.
 
 A re-read waits for every replica it reaches, so it finds a replica that names
 another shard. With a replica that does not answer, `/readyz` turns
@@ -296,8 +303,6 @@ cannot tell:
 
 - A shard with no replica that answers the re-read, while no replica that
   answers names another shard than its place.
-- A replica the re-read did not reach within its 20 seconds, unless it failed
-  the re-read when last asked.
 - A request to the endpoint that fails, in the cases described below.
 - A table, definition, column list or key column the account can no longer
   see. ClickHouse refuses to drop a column the sharding key names, so a key
@@ -319,9 +324,7 @@ of such replicas changes.
 
 A replica that fails the re-read holds no readiness while another replica of
 its shard answers. A silent replica fails once its request has had half the
-replicas' time, as above, so one asked late in a re-read holds readiness for
-that re-read only. The re-read
-logs a warning with its shard, its URL and its error when it starts failing,
+replicas' time, as above. The re-read logs a warning with its shard, its URL and its error when it starts failing,
 and nothing while it keeps failing or once it answers again. A replica the
 re-read does not ask keeps its state. The probe logs its own warning for a
 replica that fails it.
@@ -355,7 +358,6 @@ The re-read cannot tell, with the endpoint's error, when:
 - No replica of a shard answered the re-read with a listing that covers it, as
   when the endpoint is the only replica of its shard. The error names the
   shard.
-- The re-read did not reach a replica that did not fail when last asked.
 - A re-read since the endpoint last answered found a replica that names
   another shard, or found the endpoint listing fewer shards than the store.
   `/readyz` stays not ready through either until the endpoint answers again.

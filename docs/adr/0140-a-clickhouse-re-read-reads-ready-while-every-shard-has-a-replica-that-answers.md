@@ -62,6 +62,11 @@ For the order the replicas are asked in:
 - The probe's order, `spate_core::sink::AskOrder`, learned from the rounds
   before.
 
+For a replica the re-read does not reach within the replicas' share:
+
+- Hold readiness until a round reaches it, unless it failed when last asked.
+- Hold nothing, and ask it early in the next round.
+
 For a replica that starts failing the re-read:
 
 - No log line, since the probe logs its own.
@@ -72,8 +77,8 @@ For a replica that starts failing the re-read:
 ## Decision outcome
 
 Chosen options: "hold readiness only for a shard with no replica that
-answers", "pass only for a transient failure", "the probe's order" and "a
-warning when it joins the set", because `/readyz` then means one thing for
+answers", "pass only for a transient failure", "the probe's order", "hold
+nothing, and ask it early" and "a warning when it joins the set", because `/readyz` then means one thing for
 every sink, and a down replica or a transient endpoint failure no longer stalls
 a rollout while the sink writes.
 
@@ -101,20 +106,35 @@ The re-read keeps an `AskOrder` across rounds. A request that would start
 after the replicas' 20-second share is not sent. One the share cuts off
 records nothing on the order when it had less than half of the share left
 when the round began asking the replicas: 10 seconds when the endpoint
-answers at once, and 5 when the endpoint's own 10 seconds run out. The bound
-is relative so that a silent endpoint does not leave every request too short
-to show a silent replica. Neither replica was reached, and a round that leaves
-one not reached cannot tell, unless it failed the re-read when last asked.
-The next round asks the replicas not reached first, so a silent one among them
-has the whole share, fails, and holds nothing after that. The replicas that
-answered last time go next, so in a store too large or slow to ask in full
-within the share they would fill it in every round, and the rest would never
-be heard. A
-replica that keeps failing covers nothing, and a silent one holds its place for
-the whole share, so it is not one of those. A silent zone that takes
-the same replica of every shard costs one round. `connect` and a round that
-finds fewer shards keep store order, since the first needs every replica and
-the second never reads ready.
+answers at once, and 5 when the endpoint's own 10 seconds run out. Neither
+replica was reached. One the share cuts off after half the share has failed.
+The bound is relative so that a silent endpoint does not leave every request
+too short to show a silent replica.
+
+A replica a round does not reach holds nothing. Each round asks first one
+replica of each shard that answered when last asked, then the replicas the
+last round did not reach, those left unreached for the most rounds first, then
+the rest in the order's own order. The first group keeps the replicas not
+reached from crowding out a shard's answer. The second keeps a store too large
+or slow to ask in full from leaving the same replicas unheard in every round,
+since the replicas that answered last time would otherwise fill the share. The
+first round that leaves replicas unreached warns, and so does the first after
+a round that reached every replica that did not fail when last asked.
+
+Holding readiness until a round reaches each replica was weighed against this.
+Each silent replica holds one of the 32 places for the whole share, so a round
+can find at most 32 of them failing. A zone of `k` silent replicas would then
+hold `/readyz` for about `k / 32` rounds while every shard has a replica that
+answers: two rounds for 64 silent replicas, and about 31 for a zone of a
+1000-shard store. A store past the limits would read not ready for as long as
+it stays there. Under the chosen option a moved replica in such a store is
+found by the round that reaches it, a round or more later, and then holds
+readiness and fails the run after 5 minutes as before.
+
+A replica that keeps failing covers nothing, and goes last. A silent zone that
+takes the same replica of every shard costs one round. `connect` and a round
+that finds fewer shards keep store order, since the first needs every replica
+and the second never reads ready.
 
 A replica that fails warns when it joins the set of failing replicas, with
 its shard, URL and error. It leaves the set with no line when it answers, and
@@ -138,11 +158,11 @@ one caller.
   names another shard. With a silent replica in a covered shard, `/readyz`
   turns ready up to the replicas' 20-second share later than the probe alone
   would make it, at start and after each failing streak.
-- Bad, because a store that cannot be asked in full within the share reads
-  not ready, even while every shard has a replica that answers.
-- Bad, because a silent replica asked late in a round counts as not reached,
-  so it holds readiness for that round. The next round asks it first and sees
-  it fail.
+- Bad, because in a store that cannot be asked in full within the share, a
+  replica that names another shard is found only by the round that reaches
+  it, which can be a round or more after it moved.
+- Bad, because an outage that takes different replicas in different shards
+  can cost more than one round, as for the probe.
 - Bad, because a proxy in front of the endpoint that answers 401 or 403 with
   no ClickHouse code is Retryable, so it reads ready behind the warning.
 - Bad, because a round that passes while the endpoint fails is followed by the
@@ -167,16 +187,20 @@ one caller.
 `the_first_failed_replica_is_the_reason`.
 `crates/spate-clickhouse/src/config.rs`:
 `a_silent_zone_costs_the_re_read_one_round`,
-`a_store_past_the_share_cannot_tell`,
-`a_store_past_the_share_without_the_endpoint_cannot_tell`,
+`a_wide_silent_zone_costs_one_re_read`,
+`a_store_past_the_share_reads_ready_and_warns`,
+`a_store_past_the_share_without_the_endpoint_reads_ready`,
 `a_replica_silent_for_half_the_share_fails`,
 `a_replica_that_fails_late_in_the_share_fails`,
-`a_replica_not_reached_is_asked_first_next_time`,
+`a_replica_not_reached_warns_once_and_fails_once_asked_early`,
+`the_replicas_not_reached_go_before_other_answering_ones`,
+`a_replica_that_stops_answering_no_longer_covers_its_shard`,
 `a_silent_endpoint_beside_a_silent_replica_reads_ready`,
 `failed_replicas_past_the_slots_are_asked_in_turn`, and
 `a_silent_endpoint_ends_at_its_share`, which now passes with one warning.
 `crates/spate-clickhouse/src/distributed.rs`:
-`views_land_at_their_places_in_any_order`.
+`views_land_at_their_places_in_any_order` and
+`the_longest_unreached_replicas_go_first`.
 
 ## More information
 

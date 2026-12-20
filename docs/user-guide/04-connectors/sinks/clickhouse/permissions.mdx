@@ -78,7 +78,7 @@ same grant shows the table's `system.columns` rows.
 
 | Feature (config) | Extra grant | What the sink reads it for |
 |---|---|---|
-| `distributed:` block present | `SELECT ON system.clusters` on the endpoint and on every replica, plus `SHOW COLUMNS` on the table `distributed.table` names | Read the Distributed table's definition and key columns, and its cluster's shards and weights, which the router places rows by. Each replica's own list of the cluster says which shard the replica is, so a store whose order a replica contradicts is refused. The sink reads them again while it runs, and a grant revoked later holds `/readyz` not ready. |
+| `distributed:` block present | `SELECT ON system.clusters` on the endpoint and on every replica, plus `SHOW COLUMNS` on the table `distributed.table` names | Read the Distributed table's definition and key columns, and its cluster's shards and weights, which the router places rows by. Each replica's own list of the cluster says which shard the replica is, so a store whose order a replica contradicts is refused. The sink reads them again while it runs. A grant revoked later on the endpoint holds `/readyz` not ready, and one revoked on a replica holds it only while no other replica of that shard answers. |
 | `distributed:` block over a cluster named by a macro, such as `'{cluster}'`, on ClickHouse 26.11 | `SELECT ON system.macros` | Expand the macro with `getMacro`. Earlier releases need no grant for it. |
 
 ```sql

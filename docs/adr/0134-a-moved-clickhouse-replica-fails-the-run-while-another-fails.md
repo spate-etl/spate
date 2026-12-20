@@ -17,7 +17,9 @@ description: "A ClickHouse replica that answers it is another shard fails the ru
   [ADR-0137](0137-a-clickhouse-sink-asks-its-replicas-up-to-32-at-once.md)
   (in part: a replica that names another shard failing the run while any
   number of others do not answer, and `connect` and a short round stopping at
-  the first failed replica with no other asked)
+  the first failed replica with no other asked),
+  [ADR-0140](0140-a-clickhouse-re-read-reads-ready-while-every-shard-has-a-replica-that-answers.md)
+  (in part: a failed request with no moved replica holding readiness)
 
 ## Context and problem statement
 

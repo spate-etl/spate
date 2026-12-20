@@ -228,17 +228,30 @@ latest, and a request to a replica 20 seconds into it. Each request also ends at
 at a time, also while the cluster lists fewer shards than the store.
 
 A replica that does not answer holds its place among the 32 until 20 seconds
-into the re-read. The other replicas go through the places left, and a replica
-asked after those 20 seconds fails at once, so the re-read cannot tell. With
-`k` silent replicas, a store of `N` replicas, each taking `t` to list the
-cluster, is read in time while `⌈(N − k) / (32 − k)⌉ × t`, plus the endpoint's
+into the re-read. The other replicas go through the places left. The re-read
+sends no request after those 20 seconds, and a replica it has not asked by then
+waits for the next re-read. Each re-read asks first the replicas that answered
+when last asked, then those not yet asked, then those that failed. Each shard
+starts at the replica that answered first for it in the last re-read, and a
+shard with no answer starts one replica further on. An outage that takes the
+same replica of every shard, such as one zone, costs one re-read however many
+shards the store has.
+
+With `k` silent replicas, a store of `N` replicas, each taking `t` to list the
+cluster, is asked in full while `⌈(N − k) / (32 − k)⌉ × t`, plus the endpoint's
 three reads, stays within 20 seconds. A store of 1000 replicas that answer in
 40 ms is read in time with up to 30 silent replicas, and with up to 27 when
 they answer in 100 ms. With every replica answering, a store of 1000 replicas
 is read in time while each listing takes under about 0.6 seconds, and a store
 of 2400 under about 0.27 seconds. When the endpoint takes its full 10 seconds,
-those listing times halve. Past these limits each re-read cannot tell, and
-`/readyz` reports not ready until the replicas answer faster.
+those listing times halve. Past these limits a re-read leaves the replicas it
+did not reach to a later re-read, and cannot tell when a shard has no replica
+that answered.
+
+A re-read hears every replica it asks before it ends, so it finds a replica
+that names another shard. With a replica that does not answer, `/readyz` turns
+ready up to 20 seconds later than the probe alone would make it. This applies
+at start and after each re-read that cannot tell.
 
 These changes fail the run:
 
@@ -271,8 +284,9 @@ A re-read that cannot tell leaves the sink writing by the placement `connect`
 read, and `/readyz` reports not ready until a later re-read passes. These
 cannot tell:
 
-- A request that fails or gets no answer, while no replica that answers names
-  another shard than its place.
+- A shard with no replica that answers the re-read, while no replica that
+  answers names another shard than its place.
+- A request to the endpoint that fails, in the cases described below.
 - A table, definition, column list or key column the account can no longer
   see. ClickHouse refuses to drop a column the sharding key names, so a key
   column missing from the re-read is hidden from the account.
@@ -291,19 +305,41 @@ A replica that lists the cluster differently from the endpoint passes the
 re-read, as it passes `connect`. Its warning is logged again only when the set
 of such replicas changes.
 
+A replica that fails the re-read, or has no answer within its 20 seconds,
+holds no readiness while another replica of its shard answers. The re-read
+logs a warning with its shard, its URL and its error when it starts failing,
+and nothing while it keeps failing or once it answers again. A replica the
+re-read does not ask keeps its state. The probe logs its own warning for a
+replica that fails it.
+
 When a request to the endpoint fails, the re-read asks each replica of the
 store for its own listing of the cluster `connect` read. It skips a replica at
-the endpoint's URL and one that listed the cluster differently at the last
-read that completed, `connect` included. A replica whose listing has the same
-weights and that
-names another shard than its place holds readiness, with an error that says
-the endpoint did not answer. The first re-read that finds it logs a warning.
-The run fails once re-reads have found such a replica for more than 5
-minutes, counted from the first that found one. Only a re-read the endpoint
-answers starts the count again. Anything else cannot tell, with the
-endpoint's error.
+the endpoint's URL, and one that listed the cluster differently when last
+asked, `connect` included. A replica whose listing has the same weights and
+that names another shard than its place holds readiness, with an error that
+says the endpoint did not answer. The first re-read that finds it logs a
+warning. The run fails once re-reads have found such a replica for more than
+5 minutes, counted from the first that found one. Only a re-read the endpoint
+answers starts the count again.
 The table, its macros and its columns are read from the endpoint alone, since
 the table may live on a front node.
+
+Otherwise the re-read passes while every shard has a replica that lists the
+cluster with the weights `connect` read and does not name another shard. A
+listing with other weights, another shard count or no rows covers no shard.
+The first such re-read since the endpoint last answered logs a warning with
+the endpoint's error. While the endpoint does not answer, the sink writes by
+the placement `connect` read, and a change to the table's definition, its
+columns or its weights is found once the endpoint answers again.
+
+The re-read cannot tell, with the endpoint's error, when:
+
+- The endpoint refuses the account, such as a user it no longer knows, a
+  revoked grant or a failed login.
+- A shard has no replica whose listing covers it. The error names the shard.
+- A re-read since the endpoint last answered found a replica that names
+  another shard, or found the endpoint listing fewer shards than the store.
+  `/readyz` stays not ready through either until the endpoint answers again.
 
 Under cluster discovery, each node registers itself in ClickHouse Keeper while
 it runs. A shard whose only node stops or restarts is missing from

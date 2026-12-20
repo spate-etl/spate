@@ -14,7 +14,10 @@ description: "A ClickHouse re-read asks every replica at once within the 30-seco
   [ADR-0137](0137-a-clickhouse-sink-asks-its-replicas-up-to-32-at-once.md)
   (in part: one request and one timing thread per replica at once with no
   cap, `connect` and a short round asking one at a time, and a swap behind a
-  silent node failing the run in its first round)
+  silent node failing the run in its first round),
+  [ADR-0140](0140-a-clickhouse-re-read-reads-ready-while-every-shard-has-a-replica-that-answers.md)
+  (in part: an endpoint request that needs more than its share holding
+  readiness)
 
 ## Context and problem statement
 

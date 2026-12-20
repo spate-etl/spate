@@ -15,7 +15,10 @@ description: "A ClickHouse sink asks its replicas up to 32 at a time, so a large
   (in part: a replica that names another shard failing the run while any
   number of others do not answer, and `connect` and a short round stopping at
   the first failed replica with no other asked)
-- **Superseded by:** —
+- **Superseded by:**
+  [ADR-0140](0140-a-clickhouse-re-read-reads-ready-while-every-shard-has-a-replica-that-answers.md)
+  (in part: the replicas asked in store order, and a replica asked after the
+  share failing the round)
 
 ## Context and problem statement
 

@@ -326,6 +326,22 @@ impl Reach {
         covering.extend(rest);
         covering
     }
+
+    /// Records `unreached` as the replicas a re-read did not reach, each one
+    /// a re-read older if the last re-read did not reach it either.
+    fn left(&self, unreached: &[(usize, usize)]) {
+        let mut queue = self
+            .unreached
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *queue = unreached
+            .iter()
+            .map(|&place| {
+                let before = queue.iter().find(|&&(at, _)| at == place);
+                (place, before.map_or(1, |&(_, rounds)| rounds + 1))
+            })
+            .collect();
+    }
 }
 
 /// The bounds a re-read puts on its requests, counted from its start, so the
@@ -1753,17 +1769,7 @@ where
         None => *warned = false,
     }
     drop(warned);
-    let mut queue = reach
-        .unreached
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    *queue = unreached
-        .iter()
-        .map(|&place| {
-            let before = queue.iter().find(|&&(at, _)| at == place);
-            (place, before.map_or(1, |&(_, rounds)| rounds + 1))
-        })
-        .collect();
+    reach.left(&unreached);
     heard
 }
 
@@ -2425,6 +2431,17 @@ mod tests {
     /// unreached longest go first, after one answering replica of each shard.
     /// Replicas left unreached as long keep the order's own order, which in
     /// its first round is replica-major.
+    /// A replica the re-reads leave unreached twice in a row goes ahead of
+    /// one left unreached once, which the order alone would put first.
+    #[test]
+    fn a_replica_left_unreached_again_goes_ahead_of_one_left_once() {
+        let store = vec![vec![(); 2]; 4];
+        let reach = Reach::new(&store);
+        reach.left(&[(3, 0)]);
+        reach.left(&[(1, 0), (3, 0)]);
+        assert_eq!(reach.round(|_| false)[..2], [(3, 0), (1, 0)]);
+    }
+
     #[test]
     fn the_longest_unreached_replicas_go_first() {
         let store = vec![vec![(); 2]; 4];

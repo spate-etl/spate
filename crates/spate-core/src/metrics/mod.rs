@@ -437,13 +437,10 @@ mod tests {
                 tokio::task::yield_now().await;
                 assert_eq!(Arc::strong_count(&process), 3, "the task holds a clone");
                 drop(upkeep);
-                for _ in 0..10 {
-                    if Arc::strong_count(&process) == 2 {
-                        break;
-                    }
-                    tokio::task::yield_now().await;
-                }
-                assert_eq!(Arc::strong_count(&process), 2, "the task still runs");
+                spate_test::yield_until(spate_test::HANG, "the task to drop its clone", || {
+                    Arc::strong_count(&process) == 2
+                })
+                .await;
             });
     }
 

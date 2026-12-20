@@ -1416,7 +1416,7 @@ mod tests {
     use crate::source::LaneId;
     use bytesize::ByteSize;
     use serde_yaml::Value::Null;
-    use spate_test::wait_until;
+    use spate_test::{HANG, wait_until};
     use std::sync::Mutex;
     use std::sync::atomic::Ordering;
     use std::time::Duration;
@@ -1598,7 +1598,7 @@ mod tests {
         let addr = pipeline.admin_addr().expect("test_config listens");
         std::net::TcpStream::connect(addr).expect("the server takes connections");
         drop(pipeline);
-        wait_until(spate_test::HANG, "the admin port to refuse", || {
+        wait_until(HANG, "the admin port to refuse", || {
             std::net::TcpStream::connect(addr).is_err()
         });
     }
@@ -2225,7 +2225,7 @@ mod tests {
 
         let shutdown = runtime.shutdown_handle();
         let join = std::thread::spawn(move || runtime.run());
-        wait_until(Duration::from_secs(5), "payloads consumed", || {
+        wait_until(HANG, "payloads consumed", || {
             chain_shared.consumed.load(Ordering::Relaxed) == 20
         });
         shutdown.trigger();
@@ -2567,7 +2567,7 @@ mod tests {
 
         let shutdown = runtime.shutdown_handle();
         let join = std::thread::spawn(move || runtime.run());
-        wait_until(Duration::from_secs(5), "chain factory ran", || {
+        wait_until(HANG, "chain factory ran", || {
             !captured.lock().unwrap().is_empty()
         });
         shutdown.trigger();
@@ -2646,7 +2646,7 @@ mod tests {
 
         let shutdown = runtime.shutdown_handle();
         let join = std::thread::spawn(move || runtime.run());
-        wait_until(Duration::from_secs(5), "every chain factory ran", || {
+        wait_until(HANG, "every chain factory ran", || {
             captured.lock().unwrap().len() == 2
         });
         shutdown.trigger();
@@ -2694,7 +2694,7 @@ mod tests {
 
         let shutdown = runtime.shutdown_handle();
         let join = std::thread::spawn(move || runtime.run());
-        wait_until(Duration::from_secs(5), "chain factory ran", || {
+        wait_until(HANG, "chain factory ran", || {
             !captured.lock().unwrap().is_empty()
         });
         shutdown.trigger();
@@ -3102,9 +3102,7 @@ mod tests {
 
         let shutdown = runtime.shutdown_handle();
         let join = std::thread::spawn(move || runtime.run());
-        wait_until(Duration::from_secs(5), "source opened", || {
-            shared.lock().unwrap().opened
-        });
+        wait_until(HANG, "source opened", || shared.lock().unwrap().opened);
         shutdown.trigger();
         join.join().unwrap().unwrap();
 
@@ -3150,11 +3148,11 @@ mod tests {
         let runtime = pipeline.into_runtime(source).expect("into_runtime");
         let shutdown = runtime.shutdown_handle();
         let run = std::thread::spawn(move || runtime.run());
-        wait_until(spate_test::HANG, "payloads consumed", || {
+        wait_until(HANG, "payloads consumed", || {
             chain_shared.consumed.load(Ordering::Relaxed) == 5
         });
         shutdown.trigger();
-        wait_until(spate_test::HANG, "run to return", || run.is_finished());
+        wait_until(HANG, "run to return", || run.is_finished());
         let report = run.join().unwrap().unwrap();
         assert_eq!(report.state, ExitState::Completed);
         assert_eq!(report.final_watermarks, vec![(PartitionId(0), 5)]);
@@ -3178,9 +3176,7 @@ mod tests {
             .into_runtime(source)
             .expect("into_runtime");
         let join = std::thread::spawn(move || runtime.run());
-        wait_until(spate_test::HANG, "the check fails the run", || {
-            join.is_finished()
-        });
+        wait_until(HANG, "the check fails the run", || join.is_finished());
         let report = join.join().unwrap().unwrap();
         assert_eq!(
             report.state,

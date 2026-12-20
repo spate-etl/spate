@@ -100,7 +100,7 @@ mod tests {
             b2.arrive();
             b2.arrive();
         });
-        assert!(barrier.wait(Duration::from_secs(5)));
+        assert!(barrier.wait(spate_test::HANG));
         assert_eq!(barrier.remaining(), 0);
         t.join().unwrap();
     }

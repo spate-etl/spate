@@ -153,6 +153,7 @@ pub enum BoundError {
 mod tests {
     use super::*;
     use crate::clock::TestClock;
+    use spate_test::HANG;
     use std::future::poll_fn;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -160,9 +161,6 @@ mod tests {
     use std::task::Poll;
     use tokio::runtime::Handle;
     use tokio::sync::mpsc::unbounded_channel;
-
-    /// How long a test waits for a run to end.
-    const DEADLINE: Duration = Duration::from_secs(10);
 
     const LONG: Duration = Duration::from_secs(600);
 
@@ -201,7 +199,7 @@ mod tests {
                 std::future::pending::<()>().await;
             }))
         });
-        started.recv_timeout(DEADLINE).unwrap();
+        started.recv_timeout(HANG).unwrap();
         Hanging { done }
     }
 
@@ -223,7 +221,7 @@ mod tests {
             let clock = TestClock::frozen();
             let run = hanging(io, on(&clock, LONG));
             clock.advance(LONG);
-            match run.done.recv_timeout(DEADLINE) {
+            match run.done.recv_timeout(HANG) {
                 Ok(Err(BoundError::Elapsed)) => {}
                 other => panic!("{name}: expected the bound to pass, got {other:?}"),
             }
@@ -249,19 +247,24 @@ mod tests {
         let clock = TestClock::frozen();
         let (bound, asked) = paced(on(&clock, LONG));
         let run = hanging(io.handle().clone(), bound);
-        asked.recv_timeout(DEADLINE).unwrap();
+        asked.recv_timeout(HANG).unwrap();
         clock.advance(LONG - Duration::from_nanos(1));
         // The read after this call sees the advance, and a thread that fired
         // on it drops its check, so the next receive would fail.
-        asked.recv_timeout(DEADLINE).unwrap();
-        asked.recv_timeout(DEADLINE).unwrap();
+        asked.recv_timeout(HANG).unwrap();
+        asked.recv_timeout(HANG).unwrap();
         clock.advance(Duration::from_nanos(1));
         // A pass under way may have read the clock before this advance, so the
         // pass after it is the last.
         for _ in 0..2 {
-            let _ = asked.recv_timeout(DEADLINE);
+            let asked = asked.recv_timeout(HANG);
+            assert_ne!(
+                asked,
+                Err(mpsc::RecvTimeoutError::Timeout),
+                "hung waiting for a pass"
+            );
         }
-        match run.done.recv_timeout(DEADLINE) {
+        match run.done.recv_timeout(HANG) {
             Ok(Err(BoundError::Elapsed)) => {}
             other => panic!("expected the bound to pass, got {other:?}"),
         }
@@ -273,7 +276,7 @@ mod tests {
         let clock = TestClock::frozen();
         let bound = on(&clock, LONG).with_rejection(|| Some("refused".to_owned()));
         let run = hanging(io.handle().clone(), bound);
-        match run.done.recv_timeout(DEADLINE) {
+        match run.done.recv_timeout(HANG) {
             Ok(Err(BoundError::Rejected(text))) => assert_eq!(text, "refused"),
             other => panic!("expected a rejection, got {other:?}"),
         }
@@ -287,7 +290,7 @@ mod tests {
         let clock = TestClock::frozen();
         let bound = on(&clock, Duration::ZERO).with_rejection(|| Some("refused".to_owned()));
         let run = hanging(io.handle().clone(), bound);
-        match run.done.recv_timeout(DEADLINE) {
+        match run.done.recv_timeout(HANG) {
             Ok(Err(BoundError::Rejected(text))) => assert_eq!(text, "refused"),
             other => panic!("expected a rejection, got {other:?}"),
         }
@@ -300,7 +303,7 @@ mod tests {
         let clock = TestClock::frozen();
         let bound = on(&clock, LONG);
         let done = on_thread(move || current_thread().block_on(bound.run(async { 7 })));
-        match done.recv_timeout(DEADLINE) {
+        match done.recv_timeout(HANG) {
             Ok(Ok(output)) => assert_eq!(output, 7),
             other => panic!("expected the output, got {other:?}"),
         }
@@ -315,12 +318,12 @@ mod tests {
         let (release, released) = oneshot::channel::<()>();
         let done = on_thread(move || current_thread().block_on(bound.run(released)));
         for _ in 0..3 {
-            asked.recv_timeout(DEADLINE).unwrap();
+            asked.recv_timeout(HANG).unwrap();
         }
         // Frees a thread waiting to hand over, so the run's join returns.
         drop(asked);
         release.send(()).unwrap();
-        match done.recv_timeout(DEADLINE) {
+        match done.recv_timeout(HANG) {
             Ok(Ok(Ok(()))) => {}
             other => panic!("expected the output, got {other:?}"),
         }
@@ -342,7 +345,7 @@ mod tests {
         let clock = TestClock::frozen();
         let bound = on(&clock, LONG).with_rejection(|| panic!("the check panicked"));
         let run = hanging(io.handle().clone(), bound);
-        match run.done.recv_timeout(DEADLINE) {
+        match run.done.recv_timeout(HANG) {
             Ok(Err(BoundError::Elapsed)) => {}
             other => panic!("expected the bound to pass, got {other:?}"),
         }
@@ -367,7 +370,7 @@ mod tests {
             }
         });
         let done = on_thread(move || current_thread().block_on(bound.run(work)));
-        match done.recv_timeout(DEADLINE) {
+        match done.recv_timeout(HANG) {
             Ok(Ok(output)) => assert_eq!(output, 7),
             other => panic!("expected the output, got {other:?}"),
         }
@@ -384,12 +387,12 @@ mod tests {
         clock.advance(LONG);
         let done = on_thread(move || current_thread().block_on(run));
         for _ in 0..2 {
-            asked.recv_timeout(DEADLINE).unwrap();
+            asked.recv_timeout(HANG).unwrap();
         }
         // Frees a thread waiting to hand over, so the run's join returns.
         drop(asked);
         release.send(()).unwrap();
-        match done.recv_timeout(DEADLINE) {
+        match done.recv_timeout(HANG) {
             Ok(Ok(Ok(()))) => {}
             other => panic!("expected the output, got {other:?}"),
         }
@@ -410,7 +413,7 @@ mod tests {
                 }
             }))
         });
-        match done.recv_timeout(DEADLINE) {
+        match done.recv_timeout(HANG) {
             Ok(Err(BoundError::Elapsed)) => {}
             other => panic!("expected the bound to pass, got {:?}", other.map(|_| ())),
         }
@@ -431,6 +434,6 @@ mod tests {
                 }
             });
         });
-        done.recv_timeout(DEADLINE).unwrap();
+        done.recv_timeout(HANG).unwrap();
     }
 }

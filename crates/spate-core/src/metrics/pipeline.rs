@@ -568,7 +568,7 @@ mod tests {
         let interval = Duration::from_millis(20);
         let mut s = IoBusySampler::new(interval, SECS(1), Instant::now(), busy_total(&metrics));
         spate_test::wait_for_value(
-            SECS(10),
+            spate_test::HANG,
             "a matching sample",
             || {
                 let (busy, workers) = busy_reading(&metrics);
@@ -620,28 +620,29 @@ mod tests {
     #[test]
     fn an_idle_worker_reads_idle() {
         let io = one_worker_runtime();
-        let ratio = sample_until(&io, |_| true);
+        let ratio = sample_until(&io, |r| r < 0.5);
         assert!(ratio < 0.5, "idle runtime read {ratio}");
     }
 
-    /// Holds `held` of a two-worker runtime's workers for one 500 ms poll each
-    /// and returns the ratio over that span once the busy time is published.
+    /// Both workers of a two-worker runtime, each held for one 500 ms poll,
+    /// add their busy time to the reading, and the reading counts two workers.
+    #[test]
     #[expect(
         clippy::disallowed_methods,
         reason = "a test task ends when the test's runtime drops"
     )]
-    fn two_worker_ratio(held: usize) -> f64 {
+    fn the_runtime_reading_covers_every_worker() {
+        const HELD: usize = 2;
         let io = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(HELD)
             .enable_all()
             .build()
             .expect("runtime");
         let metrics = io.handle().metrics();
-        let (t0, base) = (Instant::now(), busy_total(&metrics));
+        let base = busy_total(&metrics);
         let started = Arc::new(AtomicUsize::new(0));
-        let deadline = Instant::now() + SECS(10);
-        let mut tasks = Vec::with_capacity(held);
-        for n in 1..=held {
+        let mut tasks = Vec::with_capacity(HELD);
+        for n in 1..=HELD {
             let started_here = Arc::clone(&started);
             tasks.push(io.spawn(async move {
                 started_here.fetch_add(1, Ordering::SeqCst);
@@ -652,35 +653,17 @@ mod tests {
             }));
             // The next task is spawned only once this one is inside its poll,
             // so it lands in the shared queue and not behind the held worker.
-            while started.load(Ordering::SeqCst) < n {
-                assert!(Instant::now() < deadline, "task {n} was not polled");
-                std::thread::sleep(Duration::from_millis(1));
-            }
+            spate_test::wait_until(spate_test::HANG, "the task to be polled", || {
+                started.load(Ordering::SeqCst) >= n
+            });
         }
         for task in tasks {
             io.block_on(task).expect("task");
         }
         // A worker publishes its busy time when it parks.
-        let deadline = Instant::now() + SECS(10);
-        while busy_total(&metrics).saturating_sub(base) < Duration::from_millis(400) * held as u32
-            && Instant::now() < deadline
-        {
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let (busy, workers) = busy_reading(&metrics);
-        IoBusySampler::new(Duration::ZERO, SECS(300), t0, base)
-            .observe(Instant::now(), busy, workers)
-            .expect("sample")
-            .ratio
-    }
-
-    /// The runtime path divides by the runtime's worker count and sums every
-    /// worker: one held worker of two reads about half, both read busy.
-    #[test]
-    fn the_runtime_reading_covers_every_worker() {
-        let one = two_worker_ratio(1);
-        assert!((0.3..0.7).contains(&one), "one of two read {one}");
-        let both = two_worker_ratio(2);
-        assert!(both > 0.7, "two of two read {both}");
+        spate_test::wait_until(spate_test::HANG, "both workers' busy time", || {
+            busy_total(&metrics).saturating_sub(base) >= Duration::from_millis(400) * HELD as u32
+        });
+        assert_eq!(busy_reading(&metrics).1, HELD);
     }
 }

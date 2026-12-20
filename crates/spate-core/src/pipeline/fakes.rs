@@ -988,7 +988,8 @@ pub(crate) fn test_options() -> RuntimeOptions {
         blocked_retry: Duration::from_millis(1),
         event_poll_timeout: Duration::from_millis(5),
         version: "test".into(),
-        dead_letter_read_interval: Some(crate::feed::DEAD_LETTER_READ_INTERVAL),
+        // An hour, so no read on the real clock lands inside a test.
+        dead_letter_read_interval: Some(Duration::from_secs(3600)),
     }
 }
 

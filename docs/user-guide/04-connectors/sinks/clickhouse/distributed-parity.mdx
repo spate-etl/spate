@@ -228,14 +228,16 @@ latest, and a request to a replica 20 seconds into it. Each request also ends at
 at a time, also while the cluster lists fewer shards than the store.
 
 A replica that does not answer holds its place among the 32 until 20 seconds
-into the re-read. The other replicas go through the places left. The re-read
-sends no request after those 20 seconds, and a replica it has not asked by then
-waits for the next re-read. Each re-read asks first the replicas that answered
-when last asked, then those not yet asked, then those that failed. Each shard
+into the re-read. The other replicas go through the places left. A request
+that would start after those 20 seconds is not sent, and the next re-read asks
+that replica in turn. Each re-read asks first the replicas that answered when
+last asked, then those not yet asked, then those that failed. Each shard
 starts at the replica that answered first for it in the last re-read, and a
 shard with no answer starts one replica further on. An outage that takes the
 same replica of every shard, such as one zone, costs one re-read however many
-shards the store has.
+shards the store has. A re-read that finds fewer shards than the store is the
+exception: it asks in the store's order, and a replica it asks after those 20
+seconds fails at once, so the re-read cannot tell.
 
 With `k` silent replicas, a store of `N` replicas, each taking `t` to list the
 cluster, is asked in full while `⌈(N − k) / (32 − k)⌉ × t`, plus the endpoint's

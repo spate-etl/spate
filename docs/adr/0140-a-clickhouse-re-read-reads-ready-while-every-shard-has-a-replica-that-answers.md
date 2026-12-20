@@ -162,6 +162,8 @@ one caller.
 `crates/spate-clickhouse/src/config.rs`:
 `a_silent_zone_costs_the_re_read_one_round`,
 `a_store_past_the_share_cannot_tell`,
+`a_replica_silent_for_ten_seconds_of_the_share_fails`,
+`a_replica_that_fails_late_in_the_share_fails`,
 `failed_replicas_past_the_slots_are_asked_in_turn`, and
 `a_silent_endpoint_ends_at_its_share`, which now passes with one warning.
 `crates/spate-clickhouse/src/distributed.rs`:

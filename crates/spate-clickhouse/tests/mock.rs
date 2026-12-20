@@ -826,7 +826,7 @@ async fn probe_maps_select_one() {
     assert!(sink.writer.probe(&sink.endpoints[0][0]).await.is_err());
 }
 
-/// A failed probe names the replica by its URL, ahead of what failed.
+/// A failed probe names the replica by its URL, ahead of the query it ran.
 #[tokio::test]
 async fn a_failed_probe_names_its_replica() {
     let dead = Mock::new();
@@ -840,7 +840,7 @@ async fn a_failed_probe_names_its_replica() {
         spate_core::error::chain(&err),
         format!(
             "sink error (Retryable): shard 0 has no replica that answers; replica {}: \
-             probing the replica: bad response: Service Unavailable",
+             running SELECT 1: bad response: Service Unavailable",
             dead.url()
         )
     );

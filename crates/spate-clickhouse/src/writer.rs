@@ -273,7 +273,7 @@ impl ShardWriter for ClickHouseWriter {
             .fetch_one::<u8>()
             .await
             .map(drop)
-            .map_err(|err| client_error("probing the replica", err))
+            .map_err(|err| client_error("running SELECT 1", err))
     }
 }
 
@@ -551,7 +551,7 @@ mod tests {
         };
         let write = writer.write_batch(&endpoint, &batch).await.unwrap_err();
         let probe = writer.probe(&endpoint).await.unwrap_err();
-        for (err, doing) in [(write, "inserting a batch"), (probe, "probing the replica")] {
+        for (err, doing) in [(write, "inserting a batch"), (probe, "running SELECT 1")] {
             let reason = err.reason();
             assert_eq!(err.class(), ErrorClass::Fatal, "{reason}");
             assert_eq!(
@@ -651,7 +651,7 @@ mod tests {
             None,
         );
         let err = writer.probe(&endpoint).await.unwrap_err();
-        assert_eq!(err.reason(), "probing the replica");
+        assert_eq!(err.reason(), "running SELECT 1");
         let held = find_source::<ClientError>(&err)
             .expect("the client's error is held")
             .to_string();

@@ -440,3 +440,23 @@ fn a_replica_that_answers_again_moves_no_resume_point() {
         .collect();
     assert_eq!(failed, [(4, 0), (3, 0)]);
 }
+
+/// `started` reads the state its own round handed out, so a replica another
+/// round fails in between moves no resume point.
+#[test]
+fn started_reads_the_state_its_round_handed_out() {
+    let mut order = AskOrder::new(&[vec![()], vec![()], vec![()]]);
+    order.answered(0, 0);
+    order.failed(1, 0);
+    order.failed(2, 0);
+    let first = order.round();
+    let second = order.round();
+    assert_eq!(first, [(0, 0), (1, 0), (2, 0)]);
+    assert_eq!(second, first);
+    // The first round fails (0, 0). The second round then starts it, having
+    // handed it out as a replica that answered.
+    order.started(0, 0);
+    order.failed(0, 0);
+    order.started(0, 0);
+    assert_eq!(order.round(), [(0, 0), (1, 0), (2, 0)]);
+}

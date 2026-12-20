@@ -447,10 +447,8 @@ rule the write path follows, which writes to a shard while any of its replicas
 takes writes. A replica that fails, or does not answer within 10 seconds, holds
 no readiness while another replica of its shard answers. The pipeline logs a
 warning with the replica's URL when it starts failing, and logs again when it
-answers. The warning's error reads `running SELECT 1` and then the client's
-error, such as `running SELECT 1: bad response: Service Unavailable`. The rule
-does not take `insert_quorum` into account: a shard with one replica that
-answers reads ready whatever quorum its inserts ask for.
+answers. The rule does not take `insert_quorum` into account: a shard with one
+replica that answers reads ready whatever quorum its inserts ask for.
 
 A probe round ends 30 seconds after it starts, and the sink reads ready when
 every shard had a replica that answered by then. Each of the 32 places fits

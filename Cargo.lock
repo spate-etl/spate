@@ -4465,6 +4465,7 @@ dependencies = [
  "spate-kafka",
  "spate-object-store",
  "spate-test",
+ "spate-test-kafka-read",
  "spate-test-s3-feed",
  "spate-test-support",
  "tempfile",
@@ -4583,6 +4584,15 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "yaml_serde",
+]
+
+[[package]]
+name = "spate-test-kafka-read"
+version = "0.6.0"
+dependencies = [
+ "rdkafka",
+ "spate-test",
+ "spate-test-support",
 ]
 
 [[package]]

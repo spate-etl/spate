@@ -3,7 +3,7 @@
 //! readers of committed offsets and of the retry, dead-letter and attempt
 //! topics.
 
-use super::{Read, Take, from_start, read_kept};
+use super::{Read, from_start};
 use rdkafka::Offset;
 use rdkafka::bindings::{rd_kafka_header_add, rd_kafka_headers_t};
 use rdkafka::consumer::BaseConsumer;
@@ -22,6 +22,7 @@ use spate_json::JsonFormat;
 use spate_kafka::{KafkaFeed, KafkaFeedConfig, KafkaFeedPublisher, KafkaStoreConfig};
 use spate_object_store::s3::S3Source;
 use spate_test::{HANG, SinkScript, WriteOutcome, wait_until};
+use spate_test_kafka_read::{Take, read_kept};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};

@@ -81,7 +81,7 @@ fn the_phases_run_against_a_cluster() {
     // once. The probe asks each replica `SELECT 1`, all four at once
     // (`endpoint_probe`). A re-read asks each replica for its listing alone,
     // all four at once: in full, when the endpoint lists fewer shards
-    // (`short`), and when the endpoint fails (`moved_without_endpoint`),
+    // (`short`), and when the endpoint fails (`without_endpoint`),
     // which stops after the engine read.
     let endpoint_reads = kinds(&[(Kind::Tables, 1), (Kind::Clusters, 1), (Kind::Columns, 1)]);
     let expected = [

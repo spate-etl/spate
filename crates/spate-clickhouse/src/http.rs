@@ -242,6 +242,12 @@ impl StartupBound {
         }
     }
 
+    /// Whether a re-read's share has ended, so a request started now would
+    /// fail at once. A bound with no share never passes it.
+    pub(crate) fn share_passed(&self) -> bool {
+        self.share.is_some_and(|(end, _)| self.clock.now() >= end)
+    }
+
     /// `request`'s answer, or the reason it has none with its class.
     ///
     /// A client error is classed by [`classify_client_error`] with `Fatal` for a variant

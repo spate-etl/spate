@@ -2460,25 +2460,48 @@ settings: { insert_quorum: "auto" }
         urls: &[&str],
         clock: &SyncClock,
     ) -> spate_core::sink::SinkCheckFn {
+        let shards: Vec<Vec<(&Mock, &str)>> = mocks
+            .iter()
+            .zip(urls)
+            .map(|(&mock, &url)| vec![(mock, url)])
+            .collect();
+        check_over(front, front_url, &shards, clock).await
+    }
+
+    /// [`check_beside`] over `shards`, each replica's mock and URL.
+    async fn check_over(
+        front: &Mock,
+        front_url: &str,
+        shards: &[Vec<(&Mock, &str)>],
+        clock: &SyncClock,
+    ) -> spate_core::sink::SinkCheckFn {
         use spate_core::sink::SinkBundle;
-        for mock in mocks {
+        for &(mock, _) in shards.iter().flatten() {
             mock.add(handlers::provide(id_column()));
         }
-        for mock in mocks {
+        for &(mock, _) in shards.iter().flatten() {
             mock.add(handlers::provide::<u8>([1u8]));
         }
-        let weights: Vec<u32> = (9..).take(urls.len()).collect();
+        let weights: Vec<u32> = (9..).take(shards.len()).collect();
         answer_listing(front, &weights);
         front.add(handlers::provide(id_column()));
-        for (shard, mock) in mocks.iter().enumerate() {
-            mock.add(handlers::provide(crate::testing::system_clusters(
-                &weights,
-                Some(shard),
-            )));
+        for (shard, replicas) in shards.iter().enumerate() {
+            for &(mock, _) in replicas {
+                mock.add(handlers::provide(crate::testing::system_clusters(
+                    &weights,
+                    Some(shard),
+                )));
+            }
         }
-        let shards: Vec<String> = urls
+        let shards: Vec<String> = shards
             .iter()
-            .map(|url| format!("{{replicas: [\"{url}\"]}}"))
+            .map(|replicas| {
+                let urls: Vec<String> = replicas
+                    .iter()
+                    .map(|(_, url)| format!("\"{url}\""))
+                    .collect();
+                format!("{{replicas: [{}]}}", urls.join(", "))
+            })
             .collect();
         let section = placed(
             &format!("shards: [{}]", shards.join(", ")),
@@ -2506,6 +2529,30 @@ settings: { insert_quorum: "auto" }
     ) -> Result<(), (ErrorClass, String)> {
         test_startup::past_once_ready(io, clock, by, ready, check())
             .map_err(|e| (e.class(), spate_core::error::chain(&e)))
+    }
+
+    /// One round of `check` on `io`, with `clock` moved by `by` once `wait`
+    /// returns, and the lines it logged at INFO and above. The round's
+    /// future carries the capture's subscriber onto the runtime's worker.
+    fn round_logged(
+        io: &tokio::runtime::Runtime,
+        clock: &TestClock,
+        by: Duration,
+        wait: impl FnOnce(),
+        check: &spate_core::sink::SinkCheckFn,
+    ) -> (Result<(), (ErrorClass, String)>, Vec<String>) {
+        use tracing::instrument::WithSubscriber;
+        let mut outcome = None;
+        let lines = spate_test::capture_logs(tracing::Level::INFO, || {
+            let done = test_startup::spawned(io, check().with_current_subscriber());
+            wait();
+            clock.advance(by);
+            let ended = done
+                .recv_timeout(spate_test::HANG)
+                .expect("the round ends once the clock has moved");
+            outcome = Some(ended.map_err(|e| (e.class(), spate_core::error::chain(&e))));
+        });
+        (outcome.expect("the round ran"), lines)
     }
 
     /// The end of the replicas' share of a re-read's round.
@@ -2657,7 +2704,9 @@ settings: { insert_quorum: "auto" }
     }
 
     /// An endpoint that does not answer is given the first third of the
-    /// round, and the replicas are then asked for their own listings.
+    /// round, and the replicas are then asked for their own listings. With
+    /// each in its place the round passes, and warns with the endpoint's
+    /// error.
     #[test]
     fn a_silent_endpoint_ends_at_its_share() {
         let io = test_startup::runtime();
@@ -2679,24 +2728,26 @@ settings: { insert_quorum: "auto" }
                 Some(shard),
             )));
         }
-        let (class, reason) = round_past(
+        let (outcome, lines) = round_logged(
             &io,
             &clock,
             Duration::from_secs(10),
-            &[&endpoint.held],
+            || test_startup::wait_for(&endpoint.held, 1, "the endpoint holds its request"),
             &check,
-        )
-        .unwrap_err();
-        assert_eq!(class, ErrorClass::Retryable, "{reason}");
+        );
+        assert_eq!(outcome, Ok(()));
+        let [line] = &lines[..] else {
+            panic!("one warning: {lines:#?}");
+        };
         assert!(
-            reason.contains(&format!(
-                "could not fetch table engine from {}",
+            line.contains(&format!(
+                "{} did not answer the placement re-read",
                 endpoint.url
-            )) && reason.contains(
+            )) && line.contains(
                 "no answer within 10s of the re-read's start, this request's share of the \
                      30s round"
             ),
-            "{reason}"
+            "{line}"
         );
     }
 
@@ -2844,6 +2895,97 @@ settings: { insert_quorum: "auto" }
                 && reason.contains("no answer within 20s of the re-read's start"),
             "{reason}"
         );
+    }
+
+    /// A zone that holds replica 0 of every shard silent costs the re-read
+    /// one round. The first round asks replica 0 of each shard first, so the
+    /// silent replicas take every slot and the round cannot tell. The next
+    /// asks the replicas not yet asked first and passes, and so does the one
+    /// after. Each round warns only for a silent replica it asked that was
+    /// not failing already.
+    #[test]
+    fn a_silent_zone_costs_the_re_read_one_round() {
+        let io = test_startup::runtime();
+        let (clock, given) = test_startup::frozen();
+        let _in = io.enter();
+        let shards = spate_core::sink::REPLICAS_AT_ONCE.get() + 1;
+        let front = Mock::new();
+        let quiet: Vec<Mock> = (0..shards).map(|_| Mock::new()).collect();
+        let answering: Vec<Mock> = (0..shards).map(|_| Mock::new()).collect();
+        let silent: Vec<test_startup::Relay> = quiet
+            .iter()
+            .map(|mock| test_startup::relay(&io, mock, CONNECT_REQUESTS))
+            .collect();
+        let store: Vec<Vec<(&Mock, &str)>> = (0..shards)
+            .map(|shard| {
+                vec![
+                    (&quiet[shard], silent[shard].url.as_str()),
+                    (&answering[shard], answering[shard].url()),
+                ]
+            })
+            .collect();
+        let check = io.block_on(check_over(&front, front.url(), &store, &given));
+        let weights: Vec<u32> = (9..).take(shards).collect();
+        let mut held = 0;
+        let mut round = |replicas_answer: bool| {
+            answer_listing(&front, &weights);
+            front.add(handlers::provide(id_column()));
+            if replicas_answer {
+                for (shard, mock) in answering.iter().enumerate() {
+                    mock.add(handlers::provide(crate::testing::system_clusters(
+                        &weights,
+                        Some(shard),
+                    )));
+                }
+            }
+            let slots = held + spate_core::sink::REPLICAS_AT_ONCE.get();
+            let wait = || {
+                spate_test::wait_until(
+                    spate_test::HANG,
+                    "every slot holds a silent replica",
+                    || {
+                        held += silent
+                            .iter()
+                            .map(|s| s.held.try_iter().count())
+                            .sum::<usize>();
+                        held >= slots
+                    },
+                );
+            };
+            round_logged(&io, &clock, REPLICAS_BY, wait, &check)
+        };
+        let warned = |lines: &[String], shards: std::ops::Range<usize>| {
+            assert_eq!(lines.len(), shards.len(), "{lines:#?}");
+            for shard in shards {
+                let named = format!("replica={} ", silent[shard].url);
+                assert!(
+                    lines.iter().any(|line| line.contains(&named)
+                        && line.contains("replica failed the placement re-read")),
+                    "shard {shard}: {lines:#?}"
+                );
+            }
+        };
+
+        let (outcome, lines) = round(false);
+        let (class, reason) = outcome.expect_err("no shard has a replica that answers");
+        assert_eq!(class, ErrorClass::Retryable, "{reason}");
+        assert!(
+            reason.contains(&format!(
+                "store shard 0 has no replica that answers; could not fetch cluster topology \
+                 from {}",
+                silent[0].url
+            )),
+            "{reason}"
+        );
+        warned(&lines, 0..shards - 1);
+
+        let (outcome, lines) = round(true);
+        assert_eq!(outcome, Ok(()));
+        warned(&lines, shards - 1..shards);
+
+        let (outcome, lines) = round(true);
+        assert_eq!(outcome, Ok(()));
+        warned(&lines, 0..0);
     }
 
     /// The router places by the table's expression and the cluster's

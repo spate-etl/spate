@@ -537,10 +537,9 @@ mod tests {
     use rdkafka::producer::DefaultProducerContext;
     use rdkafka::types::{RDKafkaApiKey, RDKafkaRespErr};
 
-    use super::*;
+    use spate_test::HANG;
 
-    /// Bounds a hang only.
-    const HANG: Duration = Duration::from_secs(60);
+    use super::*;
 
     /// An address nothing listens on.
     const NOWHERE: &str = "127.0.0.1:1";

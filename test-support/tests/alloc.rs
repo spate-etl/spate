@@ -5,8 +5,9 @@
 use std::hint::black_box;
 use std::sync::atomic::Ordering::SeqCst;
 use std::sync::atomic::{AtomicBool, AtomicU32};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
+use spate_test::HANG;
 use spate_test_support::alloc::{Counting, Counts, count, measure};
 
 #[global_allocator]
@@ -72,9 +73,6 @@ fn measure_counts_the_counted_pass_only() {
         }
     );
 }
-
-/// How long a wait in this file lasts before it fails as a hang.
-const HANG: Duration = Duration::from_secs(60);
 
 /// Spin until `reached` holds. It allocates nothing, so it can run inside a
 /// counted pass.

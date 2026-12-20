@@ -117,10 +117,8 @@ pub(crate) fn respond(
 mod tests {
     use super::*;
     use std::net::Shutdown;
-    use std::time::Duration;
 
-    /// A socket wait that takes this long has hung.
-    const HANG: Duration = Duration::from_secs(60);
+    use spate_test::HANG;
 
     /// More than a socket's buffers hold, so the write completes only while
     /// the server reads.

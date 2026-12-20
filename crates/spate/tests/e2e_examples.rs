@@ -38,6 +38,7 @@ use apache_avro::Schema;
 use apache_avro::types::Value;
 use rdkafka::producer::{BaseRecord, Producer};
 use spate_test::{HANG, metric_sum, wait_for_value};
+use spate_test_kafka_read::{Take, read_kept};
 use spate_test_support::{
     ACCESS_KEY, ElasticMq, REGION, S3Store, SECRET_KEY, avro_datum, from_start, producer,
     reported_executable, send, topic_partitions_once,
@@ -928,20 +929,12 @@ fn topic_payloads(brokers: &str, topic: &str, partitions: i32, n: usize) -> Vec<
         ("enable.auto.commit", "false"),
     ];
     let reader = from_start(brokers, topic, &all, &settings).unwrap_or_else(|e| panic!("{e}"));
-    let deadline = Instant::now() + HANG;
-    let mut out = Vec::new();
-    while out.len() < n {
-        assert!(
-            Instant::now() < deadline,
-            "read {} of {n} messages on {topic}",
-            out.len()
-        );
-        match reader.poll(Duration::from_millis(200)) {
-            Some(Ok(message)) => out.push(message.payload().unwrap_or_default().to_vec()),
-            Some(Err(e)) => panic!("read {topic}: {e}"),
-            None => {}
-        }
-    }
+    let out = read_kept(
+        &reader,
+        Take::Exactly(n),
+        &format!("{n} messages on {topic}"),
+        |message| Some(message.payload().unwrap_or_default().to_vec()),
+    );
     reader.unassign().expect("unassign");
     out
 }

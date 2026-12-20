@@ -64,6 +64,16 @@ pub(crate) struct Relay {
 /// [`silent_after`], which also reports each answer passed on and each
 /// held connection the client closes.
 pub(crate) fn relay(io: &Runtime, mock: &clickhouse::test::Mock, answered: usize) -> Relay {
+    relay_by(io, mock, move |seen| seen < answered)
+}
+
+/// [`relay`], relaying the connections `relays` takes by their index from 0
+/// in accept order and holding the rest.
+pub(crate) fn relay_by(
+    io: &Runtime,
+    mock: &clickhouse::test::Mock,
+    relays: impl Fn(usize) -> bool + Send + 'static,
+) -> Relay {
     let (mocked, port) = mock.url().rsplit_once(':').expect("a mock URL has a port");
     let upstream = format!("127.0.0.1:{port}");
     let (answering, answers) = mpsc::channel();
@@ -83,7 +93,7 @@ pub(crate) fn relay(io: &Runtime, mock: &clickhouse::test::Mock, answered: usize
             let Ok((mut stream, _)) = listener.accept().await else {
                 return;
             };
-            if seen < answered {
+            if relays(seen) {
                 let mut to = TcpStream::connect(&upstream).await.expect("reach the mock");
                 let _ = tokio::io::copy_bidirectional(&mut stream, &mut to).await;
                 let _ = answering.send(());

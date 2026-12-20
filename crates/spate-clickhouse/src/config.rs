@@ -2955,7 +2955,11 @@ settings: { insert_quorum: "auto" }
             round_logged(&io, &clock, REPLICAS_BY, wait, &check)
         };
         let warned = |lines: &[String], shards: std::ops::Range<usize>| {
-            assert_eq!(lines.len(), shards.len(), "{lines:#?}");
+            let failed = lines
+                .iter()
+                .filter(|line| line.contains("replica failed the placement re-read"))
+                .count();
+            assert_eq!(failed, shards.len(), "{lines:#?}");
             for shard in shards {
                 let named = format!("replica={} ", silent[shard].url);
                 assert!(
@@ -2978,14 +2982,21 @@ settings: { insert_quorum: "auto" }
             "{reason}"
         );
         warned(&lines, 0..shards - 1);
+        // The 33rd silent replica and every answering one were not reached.
+        assert!(warned_unreached(&lines, shards + 1), "{lines:#?}");
 
         let (outcome, lines) = round(true);
         assert_eq!(outcome, Ok(()));
         warned(&lines, shards - 1..shards);
+        assert!(
+            !lines.iter().any(|line| line.contains("did not reach")),
+            "{lines:#?}"
+        );
 
         let (outcome, lines) = round(true);
         assert_eq!(outcome, Ok(()));
         warned(&lines, 0..0);
+        assert!(lines.is_empty(), "{lines:#?}");
     }
 
     /// A round's outcome, with the error's class and chain.
@@ -3057,15 +3068,6 @@ settings: { insert_quorum: "auto" }
             }
         }
 
-        /// The URL of shard `shard`'s replica `replica` as the store has it.
-        fn url(&self, shard: usize, replica: usize) -> String {
-            match (replica, self.refuses) {
-                (0, _) => self.gates[shard].url.clone(),
-                (_, true) => self.second[shard].url().to_owned(),
-                (_, false) => self.held[shard].url.clone(),
-            }
-        }
-
         /// Queue the endpoint's answers, or its 503 with `endpoint_fails`.
         fn endpoint(&self, endpoint_fails: bool) {
             if endpoint_fails {
@@ -3089,8 +3091,18 @@ settings: { insert_quorum: "auto" }
         }
 
         /// A round in which replica 0 of each shard is asked first and
-        /// answers `into` it, so replica 1 starts then.
-        fn first_at(&self, into: Duration, endpoint_fails: bool) -> Outcome {
+        /// answers `into` it, so replica 1 starts then, with the lines the
+        /// round logged.
+        fn first_at(&self, into: Duration, endpoint_fails: bool) -> (Outcome, Vec<String>) {
+            let mut outcome = None;
+            let lines = spate_test::capture_logs(tracing::Level::INFO, || {
+                outcome = Some(self.first_at_unlogged(into, endpoint_fails));
+            });
+            (outcome.expect("the round ran"), lines)
+        }
+
+        fn first_at_unlogged(&self, into: Duration, endpoint_fails: bool) -> Outcome {
+            use tracing::instrument::WithSubscriber;
             self.endpoint(endpoint_fails);
             for (shard, mock) in self.first.iter().enumerate() {
                 mock.add(handlers::provide(crate::testing::system_clusters(
@@ -3103,7 +3115,7 @@ settings: { insert_quorum: "auto" }
                     mock.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
                 }
             }
-            let done = test_startup::spawned(&self.io, (self.check)());
+            let done = test_startup::spawned(&self.io, (self.check)().with_current_subscriber());
             let arrived: Vec<_> = self.gates.iter().map(|gate| &gate.arrived).collect();
             Self::each(&arrived, "replica 0 of each shard is asked");
             self.clock.advance(into);
@@ -3121,104 +3133,383 @@ settings: { insert_quorum: "auto" }
                 .expect("the round ends")
                 .map_err(|e| (e.class(), spate_core::error::chain(&e)))
         }
-
-        /// A round in which replica 1 of each shard is asked first and holds
-        /// every slot until the share ends.
-        fn second_first(&self) -> Outcome {
-            self.endpoint(false);
-            let done = test_startup::spawned(&self.io, (self.check)());
-            let held: Vec<_> = self.held.iter().map(|relay| &relay.held).collect();
-            Self::each(&held, "replica 1 of each shard is asked");
-            self.clock.advance(REPLICAS_BY);
-            done.recv_timeout(spate_test::HANG)
-                .expect("the round ends")
-                .map_err(|e| (e.class(), spate_core::error::chain(&e)))
-        }
     }
 
-    /// The reason for a round that did not reach shard `shard`'s replica
-    /// `replica` of `halves`.
-    fn not_reached(halves: &Halves, shard: usize, replica: usize) -> String {
-        format!(
-            "store shard {shard} replica {} was not reached within the re-read's share of the \
-             round",
-            halves.url(shard, replica)
-        )
+    /// Whether `lines` hold the warning that a re-read left `count` replicas
+    /// unreached.
+    fn warned_unreached(lines: &[String], count: usize) -> bool {
+        lines
+            .iter()
+            .any(|line| line.contains(&format!("did not reach {count} replicas")))
     }
 
-    /// A store that cannot be asked in full within the replicas' share
-    /// cannot tell. The replicas that answered last time fill the share, the
-    /// rest start late and the share cuts them off, so they were not reached
-    /// and a replica among them that names another shard would go unheard.
+    /// Whether `lines` hold the warning that shard `shard`'s replica at `url`
+    /// failed the re-read.
+    fn warned_failed(lines: &[String], shard: usize, url: &str) -> bool {
+        lines.iter().any(|line| {
+            line.contains(&format!(
+                "store shard {shard} replica failed the placement re-read"
+            )) && line.contains(url)
+        })
+    }
+
+    /// A store that cannot be asked in full within the replicas' share reads
+    /// ready while every shard has a replica that answers. The replicas the
+    /// share left unreached hold nothing, and the first such re-read warns.
     #[test]
-    fn a_store_past_the_share_cannot_tell() {
+    fn a_store_past_the_share_reads_ready_and_warns() {
         let halves = Halves::new(false);
-        let (class, reason) = halves
-            .first_at(Duration::from_secs(19), false)
-            .expect_err("replica 1 of each shard was not reached");
-        assert_eq!(class, ErrorClass::Retryable, "{reason}");
-        assert!(reason.contains(&not_reached(&halves, 0, 1)), "{reason}");
-    }
-
-    /// While the endpoint fails transiently, a store past the share cannot
-    /// tell either, with the endpoint's error first.
-    #[test]
-    fn a_store_past_the_share_without_the_endpoint_cannot_tell() {
-        let halves = Halves::new(false);
-        let (class, reason) = halves
-            .first_at(Duration::from_secs(19), true)
-            .expect_err("replica 1 of each shard was not reached");
-        assert_eq!(class, ErrorClass::Retryable, "{reason}");
+        let (outcome, lines) = halves.first_at(Duration::from_secs(19), false);
+        assert_eq!(outcome, Ok(()));
         assert!(
-            reason.contains(&format!(
-                "could not fetch table engine from {}",
-                halves.front.url()
-            )),
-            "{reason}"
+            warned_unreached(&lines, REPLICAS_AT_ONCE.get()),
+            "{lines:#?}"
         );
         assert!(
-            reason.contains(&format!("; {}", not_reached(&halves, 0, 1))),
-            "{reason}"
+            !lines
+                .iter()
+                .any(|line| line.contains("failed the placement re-read")),
+            "a replica cut off late did not fail: {lines:#?}"
+        );
+    }
+
+    /// While the endpoint fails transiently, a store past the share reads
+    /// ready the same way.
+    #[test]
+    fn a_store_past_the_share_without_the_endpoint_reads_ready() {
+        let halves = Halves::new(false);
+        let (outcome, lines) = halves.first_at(Duration::from_secs(19), true);
+        assert_eq!(outcome, Ok(()));
+        assert!(
+            warned_unreached(&lines, REPLICAS_AT_ONCE.get()),
+            "{lines:#?}"
         );
     }
 
     /// A request the share ends once it has had half the share shows its
-    /// replica does not answer, so that replica fails and holds nothing
-    /// while its shard has another that answers.
+    /// replica does not answer, so that replica fails and warns, and the
+    /// re-read reached every replica.
     #[test]
     fn a_replica_silent_for_half_the_share_fails() {
         let halves = Halves::new(false);
-        assert_eq!(halves.first_at(Duration::from_secs(10), false), Ok(()));
+        let (outcome, lines) = halves.first_at(Duration::from_secs(10), false);
+        assert_eq!(outcome, Ok(()));
+        assert!(warned_failed(&lines, 0, &halves.held[0].url), "{lines:#?}");
+        assert!(
+            !warned_unreached(&lines, REPLICAS_AT_ONCE.get()),
+            "{lines:#?}"
+        );
     }
 
     /// A replica asked late in the share that fails before the share ends
-    /// failed, and holds nothing while its shard has another that answers.
+    /// failed, and warns.
     #[test]
     fn a_replica_that_fails_late_in_the_share_fails() {
         let halves = Halves::new(true);
-        assert_eq!(halves.first_at(Duration::from_secs(19), false), Ok(()));
+        let (outcome, lines) = halves.first_at(Duration::from_secs(19), false);
+        assert_eq!(outcome, Ok(()));
+        assert!(
+            warned_failed(&lines, 0, halves.second[0].url()),
+            "{lines:#?}"
+        );
     }
 
-    /// The replicas a round did not reach are asked first in the next, so a
-    /// silent one starts early enough to fail and stops holding readiness.
+    /// A replica a re-read did not reach holds nothing in the re-reads that
+    /// follow, which warn nothing more while the streak lasts. A silent one
+    /// fails in the first re-read that gives it half the share.
     #[test]
-    fn a_replica_not_reached_is_asked_first_next_time() {
+    fn a_replica_not_reached_warns_once_and_fails_once_asked_early() {
         let halves = Halves::new(false);
-        let (_, reason) = halves
-            .first_at(Duration::from_secs(11), false)
-            .expect_err("replica 1 started with 9 of 20 seconds left");
-        assert!(reason.contains(&not_reached(&halves, 0, 1)), "{reason}");
-        // Replica 1 goes first, has the whole share and fails, and replica 0
-        // is left for the next round, so no shard has a replica that answers.
-        let (_, reason) = halves
-            .second_first()
-            .expect_err("replica 0 was not reached");
+        let (outcome, lines) = halves.first_at(Duration::from_secs(11), false);
+        assert_eq!(outcome, Ok(()));
         assert!(
-            reason.contains("store shard 0 has no replica that answers"),
-            "{reason}"
+            warned_unreached(&lines, REPLICAS_AT_ONCE.get()),
+            "{lines:#?}"
         );
-        // Replica 1 is failing, so leaving it unreached holds nothing.
-        assert_eq!(halves.first_at(Duration::from_secs(11), false), Ok(()));
+        let (outcome, lines) = halves.first_at(Duration::from_secs(11), false);
+        assert_eq!(outcome, Ok(()));
+        assert!(lines.is_empty(), "{lines:#?}");
+        let (outcome, lines) = halves.first_at(Duration::ZERO, false);
+        assert_eq!(outcome, Ok(()));
+        assert!(warned_failed(&lines, 0, &halves.held[0].url), "{lines:#?}");
+        assert!(
+            !lines.iter().any(|line| line.contains("did not reach")),
+            "{lines:#?}"
+        );
+    }
+
+    /// The replicas a re-read did not reach are asked right after one
+    /// answering replica of each shard, ahead of the shards' other answering
+    /// replicas, so in a store too large to ask in full each is heard in
+    /// turn.
+    #[test]
+    fn the_replicas_not_reached_go_before_other_answering_ones() {
+        use tracing::instrument::WithSubscriber;
+        let io = test_startup::runtime();
+        let (clock, given) = test_startup::frozen();
+        let _in = io.enter();
+        let shards = REPLICAS_AT_ONCE.get();
+        let front = Mock::new();
+        let mut mocks: Vec<Vec<Mock>> = (0..3)
+            .map(|_| (0..shards).map(|_| Mock::new()).collect())
+            .collect();
+        // The last round leaves replica 1's listings unread.
+        for mock in &mut mocks[1] {
+            mock.non_exhaustive();
+        }
+        // Replicas 0 and 1 answer when released, and replica 2 holds each
+        // request until the share ends it.
+        let gates: Vec<Vec<test_startup::Gated>> = mocks[..2]
+            .iter()
+            .map(|column| {
+                column
+                    .iter()
+                    .map(|mock| test_startup::gated(&io, mock, CONNECT_REQUESTS))
+                    .collect()
+            })
+            .collect();
+        let held: Vec<test_startup::Relay> = mocks[2]
+            .iter()
+            .map(|mock| test_startup::relay(&io, mock, CONNECT_REQUESTS))
+            .collect();
+        let store: Vec<Vec<(&Mock, &str)>> = (0..shards)
+            .map(|shard| {
+                vec![
+                    (&mocks[0][shard], gates[0][shard].url.as_str()),
+                    (&mocks[1][shard], gates[1][shard].url.as_str()),
+                    (&mocks[2][shard], held[shard].url.as_str()),
+                ]
+            })
+            .collect();
+        let check = io.block_on(check_over(&front, front.url(), &store, &given));
+        let weights: Vec<u32> = (9..).take(shards).collect();
+        let round = |front: &Mock| {
+            answer_listing(front, &weights);
+            front.add(handlers::provide(id_column()));
+            for column in &mocks[..2] {
+                for (shard, mock) in column.iter().enumerate() {
+                    mock.add(handlers::provide(crate::testing::system_clusters(
+                        &weights,
+                        Some(shard),
+                    )));
+                }
+            }
+            test_startup::spawned(&io, check().with_current_subscriber())
+        };
+        let ended = |done: mpsc::Receiver<Result<(), spate_core::error::SinkError>>| {
+            let ended = done.recv_timeout(spate_test::HANG).expect("the round ends");
+            assert_eq!(ended.map_err(|e| e.class()), Ok(()));
+        };
+        let logged = |body: &dyn Fn()| spate_test::capture_logs(tracing::Level::INFO, body);
+        let arrive = |replica: usize, what: &str| {
+            let arrived: Vec<_> = gates[replica].iter().map(|gate| &gate.arrived).collect();
+            Halves::each(&arrived, what);
+        };
+        let release = |replica: usize| gates[replica].iter().for_each(test_startup::Gated::release);
+        let holding: Vec<_> = held.iter().map(|relay| &relay.held).collect();
+        // Replicas 0 and 1 answer, and replica 2 starts 11 seconds in and is
+        // cut off late, so the re-read did not reach it.
+        let lines = logged(&|| {
+            let done = round(&front);
+            arrive(0, "replica 0 is asked");
+            release(0);
+            arrive(1, "replica 1 is asked");
+            clock.advance(Duration::from_secs(11));
+            release(1);
+            Halves::each(&holding, "replica 2 is asked");
+            clock.advance(REPLICAS_BY - Duration::from_secs(11));
+            ended(done);
+        });
+        assert!(warned_unreached(&lines, shards), "{lines:#?}");
+        // Replica 0 covers each shard, then replica 2 goes ahead of replica
+        // 1. Replica 2 holds every slot for the share and fails, and replica
+        // 1 is left unreached, with no second warning in the streak.
+        let lines = logged(&|| {
+            let done = round(&front);
+            arrive(0, "replica 0 is asked first");
+            release(0);
+            Halves::each(&holding, "replica 2 is asked next");
+            for gate in &gates[1] {
+                assert!(
+                    gate.arrived.try_recv().is_err(),
+                    "replica 1 waits for a slot"
+                );
+            }
+            clock.advance(REPLICAS_BY);
+            ended(done);
+        });
+        assert!(
+            !lines.iter().any(|line| line.contains("did not reach")),
+            "{lines:#?}"
+        );
+        // Replica 1 is heard next, ahead of failing replica 2, and the round
+        // reaches every replica that does not fail, so the streak ends.
+        let lines = logged(&|| {
+            let done = round(&front);
+            arrive(0, "replica 0 is asked first");
+            release(0);
+            arrive(1, "replica 1 is asked next");
+            release(1);
+            Halves::each(&holding, "failing replica 2 is asked last");
+            clock.advance(REPLICAS_BY);
+            ended(done);
+        });
+        assert!(lines.is_empty(), "{lines:#?}");
+        // A later re-read that leaves replica 1 unreached warns again.
+        let lines = logged(&|| {
+            let done = round(&front);
+            arrive(0, "replica 0 is asked first");
+            clock.advance(Duration::from_secs(11));
+            release(0);
+            arrive(1, "replica 1 is asked late");
+            clock.advance(REPLICAS_BY - Duration::from_secs(11));
+            ended(done);
+        });
+        assert!(warned_unreached(&lines, shards), "{lines:#?}");
+    }
+
+    /// A replica that answered and then fails no longer covers its shard,
+    /// so the next re-read asks the shard's other replicas ahead of it.
+    #[test]
+    fn a_replica_that_stops_answering_no_longer_covers_its_shard() {
+        use tracing::instrument::WithSubscriber;
+        let io = test_startup::runtime();
+        let (clock, given) = test_startup::frozen();
+        let _in = io.enter();
+        let shards = REPLICAS_AT_ONCE.get();
+        let front = Mock::new();
+        let first: Vec<Mock> = (0..shards).map(|_| Mock::new()).collect();
+        let second: Vec<Mock> = (0..shards).map(|_| Mock::new()).collect();
+        // Replica 0 answers when released, and goes silent once it is not.
+        let gates: Vec<test_startup::Gated> = first
+            .iter()
+            .map(|mock| test_startup::gated(&io, mock, CONNECT_REQUESTS))
+            .collect();
+        // Replica 1 holds its first re-read request and answers the rest.
+        let relays: Vec<test_startup::Relay> = second
+            .iter()
+            .map(|mock| test_startup::relay_by(&io, mock, |seen| seen != CONNECT_REQUESTS))
+            .collect();
+        let store: Vec<Vec<(&Mock, &str)>> = (0..shards)
+            .map(|shard| {
+                vec![
+                    (&first[shard], gates[shard].url.as_str()),
+                    (&second[shard], relays[shard].url.as_str()),
+                ]
+            })
+            .collect();
+        let check = io.block_on(check_over(&front, front.url(), &store, &given));
+        for relay in &relays {
+            test_startup::wait_for(&relay.answered, CONNECT_REQUESTS, "connect is answered");
+        }
+        let weights: Vec<u32> = (9..).take(shards).collect();
+        let listings = |column: &[Mock]| {
+            for (shard, mock) in column.iter().enumerate() {
+                mock.add(handlers::provide(crate::testing::system_clusters(
+                    &weights,
+                    Some(shard),
+                )));
+            }
+        };
+        let round = || {
+            answer_listing(&front, &weights);
+            front.add(handlers::provide(id_column()));
+            test_startup::spawned(&io, check().with_current_subscriber())
+        };
+        let ended = |done: mpsc::Receiver<Result<(), spate_core::error::SinkError>>| {
+            done.recv_timeout(spate_test::HANG)
+                .expect("the round ends")
+                .map_err(|e| e.class())
+        };
+        let arrived: Vec<_> = gates.iter().map(|gate| &gate.arrived).collect();
+        // Replica 0 answers 11 seconds in, and replica 1 is cut off late.
+        listings(&first);
+        let done = round();
+        Halves::each(&arrived, "replica 0 is asked");
+        clock.advance(Duration::from_secs(11));
+        gates.iter().for_each(test_startup::Gated::release);
+        let holding: Vec<_> = relays.iter().map(|relay| &relay.held).collect();
+        Halves::each(&holding, "replica 1 is asked late");
+        clock.advance(REPLICAS_BY - Duration::from_secs(11));
+        assert_eq!(ended(done), Ok(()));
+        // Replica 0 covers its shard and goes silent, so the share ends it
+        // and replica 1 is never asked.
+        let done = round();
+        Halves::each(&arrived, "replica 0 is asked first");
+        clock.advance(REPLICAS_BY);
+        assert_eq!(ended(done), Err(ErrorClass::Retryable));
+        // Failing replica 0 no longer covers its shard, so replica 1 goes
+        // first and answers.
+        listings(&second);
+        let done = round();
+        let answered: Vec<_> = relays.iter().map(|relay| &relay.answered).collect();
+        Halves::each(&answered, "replica 1 answers ahead of failing replica 0");
+        clock.advance(REPLICAS_BY);
+        assert_eq!(ended(done), Ok(()));
+    }
+
+    /// A zone that takes the same replica of every shard of a store wider
+    /// than the slots costs one re-read. The silent replicas a re-read does
+    /// not reach hold nothing, and the next re-read asks them after each
+    /// shard's answering replica.
+    #[test]
+    fn a_wide_silent_zone_costs_one_re_read() {
+        let io = test_startup::runtime();
+        let (clock, given) = test_startup::frozen();
+        let _in = io.enter();
+        let slots = REPLICAS_AT_ONCE.get();
+        let shards = 3 * slots;
+        let mut front = Mock::new();
+        front.non_exhaustive();
+        let quiet: Vec<Mock> = (0..shards).map(|_| Mock::new()).collect();
+        let mut answering: Vec<Mock> = (0..shards).map(|_| Mock::new()).collect();
+        for mock in &mut answering {
+            mock.non_exhaustive();
+        }
+        let silent: Vec<test_startup::Relay> = quiet
+            .iter()
+            .map(|mock| test_startup::relay(&io, mock, CONNECT_REQUESTS))
+            .collect();
+        let store: Vec<Vec<(&Mock, &str)>> = (0..shards)
+            .map(|shard| {
+                vec![
+                    (&quiet[shard], silent[shard].url.as_str()),
+                    (&answering[shard], answering[shard].url()),
+                ]
+            })
+            .collect();
+        let check = io.block_on(check_over(&front, front.url(), &store, &given));
+        let weights: Vec<u32> = (9..).take(shards).collect();
+        let mut held = 0;
+        let outcomes: Vec<Outcome> = (0..4)
+            .map(|_| {
+                answer_listing(&front, &weights);
+                front.add(handlers::provide(id_column()));
+                for (shard, mock) in answering.iter().enumerate() {
+                    mock.add(handlers::provide(crate::testing::system_clusters(
+                        &weights,
+                        Some(shard),
+                    )));
+                }
+                let until = held + slots;
+                let wait = || {
+                    spate_test::wait_until(
+                        spate_test::HANG,
+                        "every slot holds a silent replica",
+                        || {
+                            held += silent
+                                .iter()
+                                .map(|relay| relay.held.try_iter().count())
+                                .sum::<usize>();
+                            held >= until
+                        },
+                    );
+                };
+                round_logged(&io, &clock, REPLICAS_BY, wait, &check).0
+            })
+            .collect();
+        let ready: Vec<bool> = outcomes.iter().map(Result::is_ok).collect();
+        assert_eq!(ready, [false, true, true, true], "{outcomes:#?}");
     }
 
     /// While the endpoint is silent, the replicas have what is left of their

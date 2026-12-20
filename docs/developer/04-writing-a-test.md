@@ -19,8 +19,8 @@ A helper that needs `spate-core` or a connector crate goes in a crate of its own
 The tests of `spate-core` use the helpers in `spate-test`, such as `wait_until` and `capture_logs`, through a dev-dependency with no version.
 The `spate-test` crate depends on `spate-core`, so this edge closes a cycle.
 Packaging drops a dev-dependency that has no version, so the cycle never reaches crates.io.
-The tests of `spate-test-support` also take `spate-test` as a dev-dependency, for its waits and `HANG`, which closes a second cycle.
-That crate is never published, so its edge keeps the version.
+The tests of `spate-test-support` also take `spate-test` as a dev-dependency, for its waits and `HANG`, so this edge closes a second cycle.
+That crate is never published, so its edge keeps the version that `[workspace.dependencies]` gives `spate-test`.
 
 In `spate-core`, gate a test module that uses `spate-test` with `#[cfg(all(test, not(loom)))]`, because the dev-dependency is off under `--cfg loom`.
 

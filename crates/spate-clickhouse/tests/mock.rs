@@ -3643,8 +3643,8 @@ async fn an_unanswered_endpoint_with_a_shard_uncovered_cannot_tell() {
         );
         assert!(
             reason.contains(
-                "; store shard 0 has no replica whose listing of the cluster holds the weights \
-                 the sink connected with"
+                "; no replica of store shard 0 answered the re-read with a listing of the \
+                 cluster that holds the weights the sink connected with"
             ),
             "listing {n}: {reason}"
         );
@@ -3997,6 +3997,11 @@ async fn a_failed_request_cannot_tell() {
     .await;
     assert!(
         reason.starts_with(&format!("{CANNOT_TELL}could not fetch table engine from")),
+        "{reason}"
+    );
+    // Shard 0's only replica is the endpoint, so the re-read asked none of it.
+    assert!(
+        reason.contains("; no replica of store shard 0 answered the re-read"),
         "{reason}"
     );
     let reason = cannot_tell(|mock| {

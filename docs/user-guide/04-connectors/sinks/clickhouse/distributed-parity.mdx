@@ -336,9 +336,13 @@ columns or its weights is found once the endpoint answers again.
 
 The re-read cannot tell, with the endpoint's error, when:
 
-- The endpoint refuses the account, such as a user it no longer knows, a
-  revoked grant or a failed login.
-- A shard has no replica whose listing covers it. The error names the shard.
+- The endpoint fails in a way a retry does not clear: it refuses the account,
+  such as a user it no longer knows, a revoked grant or a failed login, or
+  answers with another error code the sink treats as fatal, its TLS
+  certificate is rejected, or its reply cannot be read.
+- No replica of a shard answered the re-read with a listing that covers it, as
+  when the endpoint is the only replica of its shard. The error names the
+  shard.
 - A re-read since the endpoint last answered found a replica that names
   another shard, or found the endpoint listing fewer shards than the store.
   `/readyz` stays not ready through either until the endpoint answers again.

@@ -188,7 +188,8 @@ pub(crate) enum Stop {
     Declared(String),
     /// A re-read asked the replicas of the store, none answered that it is
     /// another shard than its place, and a shard has no replica that
-    /// answered. `source` is the error of that shard's last replica to fail.
+    /// answered. `source` is the error of the failed replica of that shard
+    /// asked last.
     Replica {
         reason: String,
         source: Option<DistributedError>,
@@ -1237,8 +1238,8 @@ impl Recheck {
         }
         if let Some(shard) = without.uncovered {
             return Err(SinkError::retryable(format!(
-                "{}; store shard {shard} has no replica whose listing of the cluster holds the \
-                 weights the sink connected with",
+                "{}; no replica of store shard {shard} answered the re-read with a listing of \
+                 the cluster that holds the weights the sink connected with",
                 failed.error
             ))
             .with_source(failed.error));

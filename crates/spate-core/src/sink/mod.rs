@@ -44,7 +44,7 @@ pub(crate) use failures::{SinkFailures, SinkRefusal};
 pub use pool::DrainReport;
 pub(crate) use pool::SinkPool;
 pub(crate) use probe::RoundLog;
-pub use probe::{ProbeRound, endpoint_probe};
+pub use probe::{AskOrder, ProbeRound, endpoint_probe};
 #[cfg(all(test, not(loom)))]
 pub(crate) use queue::test_chunk;
 pub use queue::{ChunkSendError, ShardQueues, shard_queues};

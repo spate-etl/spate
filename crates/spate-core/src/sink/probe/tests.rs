@@ -348,34 +348,30 @@ fn a_round_prints_where_it_reports() {
 #[test]
 fn a_round_that_reaches_no_failed_replica_keeps_the_resume_point() {
     let mut order = AskOrder::new(&[vec![()], vec![()], vec![()]]);
-    order.record(0, 0, true);
-    order.record(1, 0, false);
-    order.record(2, 0, false);
+    order.answered(0, 0);
+    order.failed(1, 0);
+    order.failed(2, 0);
+    // Shards 1 and 2 hold the failed replicas.
+    let failed = |round: &[(usize, usize)]| -> Vec<(usize, usize)> {
+        round
+            .iter()
+            .copied()
+            .filter(|&(shard, _)| shard != 0)
+            .collect()
+    };
     let first = order.round();
-    let started: Vec<(usize, usize)> = first.iter().map(|p| (p.shard, p.replica)).collect();
-    assert_eq!(started, [(0, 0), (1, 0), (2, 0)]);
-    order.started(first[0]);
-    order.record(0, 0, true);
-    order.started(first[1]);
+    assert_eq!(first, [(0, 0), (1, 0), (2, 0)]);
+    order.started(0, 0);
+    order.answered(0, 0);
+    order.started(1, 0);
     // Cut off here: (1, 0) never ends, and (2, 0) is never started.
-    order.record(0, 0, true);
     let next = order.round();
-    let failed: Vec<(usize, usize)> = next
-        .iter()
-        .filter(|p| p.failed_before)
-        .map(|p| (p.shard, p.replica))
-        .collect();
-    assert_eq!(failed, [(2, 0), (1, 0)]);
-    order.started(next[0]);
-    order.record(0, 0, true);
+    assert_eq!(failed(&next), [(2, 0), (1, 0)]);
+    order.started(0, 0);
+    order.answered(0, 0);
     // Cut off again before any failed replica starts.
     let after = order.round();
-    let failed: Vec<(usize, usize)> = after
-        .iter()
-        .filter(|p| p.failed_before)
-        .map(|p| (p.shard, p.replica))
-        .collect();
-    assert_eq!(failed, [(2, 0), (1, 0)]);
+    assert_eq!(failed(&after), [(2, 0), (1, 0)]);
 }
 
 /// A shard starts the next round at the replica that answered first for it,
@@ -386,13 +382,61 @@ fn a_shard_starts_at_its_first_answer() {
     let first = |order: &mut AskOrder| -> Vec<usize> {
         let round = order.round();
         (0..2)
-            .map(|shard| round.iter().find(|p| p.shard == shard).unwrap().replica)
+            .map(|shard| round.iter().find(|&&(s, _)| s == shard).unwrap().1)
             .collect()
     };
     assert_eq!(first(&mut order), [0, 0]);
-    order.record(0, 2, true);
-    order.record(0, 1, true);
+    order.answered(0, 2);
+    order.answered(0, 1);
     assert_eq!(first(&mut order), [2, 1]);
-    order.record(0, 2, true);
+    order.answered(0, 2);
     assert_eq!(first(&mut order), [2, 2]);
+}
+
+/// Each call panics for a place outside the topology.
+#[test]
+#[should_panic(expected = "index out of bounds")]
+fn started_outside_the_topology_panics() {
+    AskOrder::new(&[vec![()]]).started(0, 1);
+}
+
+#[test]
+#[should_panic(expected = "index out of bounds")]
+fn answered_outside_the_topology_panics() {
+    AskOrder::new(&[vec![()]]).answered(0, 1);
+}
+
+#[test]
+#[should_panic(expected = "index out of bounds")]
+fn failed_outside_the_topology_panics() {
+    AskOrder::new(&[vec![()]]).failed(1, 0);
+}
+
+/// A replica that failed and then answered is not a failed replica when a
+/// later round starts it, so it moves no resume point.
+#[test]
+fn a_replica_that_answers_again_moves_no_resume_point() {
+    let mut order = AskOrder::new(&[vec![()], vec![()], vec![()], vec![()], vec![()]]);
+    for shard in [0, 2] {
+        order.answered(shard, 0);
+    }
+    for shard in [1, 3, 4] {
+        order.failed(shard, 0);
+    }
+    order.round();
+    order.started(1, 0);
+    order.answered(1, 0);
+    order.started(3, 0);
+    order.failed(3, 0);
+    // Cut off before (4, 0). The next round asks (1, 0) among the replicas
+    // that answered, then is cut off before any failed one.
+    order.round();
+    order.started(1, 0);
+    order.answered(1, 0);
+    let failed: Vec<(usize, usize)> = order
+        .round()
+        .into_iter()
+        .filter(|&(shard, _)| shard >= 3)
+        .collect();
+    assert_eq!(failed, [(4, 0), (3, 0)]);
 }

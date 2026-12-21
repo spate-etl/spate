@@ -16,7 +16,6 @@
 #[path = "e2e_support/mod.rs"]
 mod support;
 
-use std::time::Duration;
 use support::*;
 
 #[test]
@@ -64,7 +63,7 @@ fn drain_then_resume(first: (&'static str, usize), second: (&'static str, usize)
     // need rows from every partition.
     let partitions_u64 = u64::try_from(partitions).expect("partitions");
     wait_for_value(
-        Duration::from_secs(60),
+        spate_test::HANG,
         "mid-stream rows on every partition",
         || {
             Ok::<_, String>((

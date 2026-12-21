@@ -451,7 +451,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let join = std::thread::spawn(move || runtime.run());
 
     assert!(
-        commits.wait_for(Duration::from_secs(10), |c| {
+        commits.wait_for(spate_test::HANG, |c| {
             (0..partitions).all(|p| c.get(&p) == Some(&per_partition))
         }),
         "both partitions never committed to the end (committed: {:?})",

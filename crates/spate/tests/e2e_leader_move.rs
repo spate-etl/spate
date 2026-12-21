@@ -13,13 +13,12 @@
 #[path = "e2e_support/mod.rs"]
 mod support;
 
+use spate_test::HANG;
 use spate_test_support::{CLUSTER_NODES, PartitionState};
-use std::time::Duration;
 use support::*;
 
 const IN_SYNC: usize = 3;
 const WAVE: usize = 15_000;
-const DEADLINE: Duration = Duration::from_secs(180);
 
 /// Pins that a rolling restart loses no record and leaves the run able to drain.
 /// A wave follows each restart, and has to reach the sink through the moved leaders
@@ -41,7 +40,7 @@ fn a_rolling_restart_moves_leaders_and_loses_nothing() {
 
     let pipeline = h.spawn_pipeline(&params);
     wait_for_value(
-        DEADLINE,
+        HANG,
         "the first wave",
         || h.uniq_once(&params.table),
         |read| read.as_ref().is_ok_and(|&rows| rows == WAVE as u64),
@@ -61,7 +60,7 @@ fn a_rolling_restart_moves_leaders_and_loses_nothing() {
         if !leads(&h.partition_states(&params.topic)) {
             h.transfer_leader(&params.topic, 0, node);
             spate_test::wait_for_value(
-                DEADLINE,
+                HANG,
                 &format!("node {node} to lead a partition"),
                 || h.partition_states(&params.topic),
                 leads,
@@ -69,13 +68,13 @@ fn a_rolling_restart_moves_leaders_and_loses_nothing() {
         }
 
         h.stop_broker(node);
-        wait_until(DEADLINE, "every partition to lead elsewhere", || {
+        wait_until(HANG, "every partition to lead elsewhere", || {
             h.partition_states(&params.topic)
                 .is_some_and(|states| states.iter().all(|p| p.leader > 0 && p.leader != node))
         });
 
         h.start_broker(node);
-        wait_until(DEADLINE, "the replicas to catch up", || {
+        wait_until(HANG, "the replicas to catch up", || {
             h.assert_brokers_running();
             h.partition_states(&params.topic)
                 .is_some_and(|states| states.iter().all(|p| p.in_sync == IN_SYNC))
@@ -84,7 +83,7 @@ fn a_rolling_restart_moves_leaders_and_loses_nothing() {
         let before = h.uniq(&params.table);
         h.produce(&params.topic, wave);
         wait_for_value(
-            DEADLINE,
+            HANG,
             "the wave through the moved leaders",
             || h.uniq_once(&params.table),
             |read| {

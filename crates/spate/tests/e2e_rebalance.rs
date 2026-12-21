@@ -18,7 +18,7 @@ mod support;
 
 use rdkafka::consumer::Consumer;
 use spate_test_support::consumer;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use support::*;
 
 #[test]
@@ -46,7 +46,7 @@ fn rebalance_under_load_preserves_every_record() {
 
     let pipeline = h.spawn_pipeline(&params);
     wait_for_value(
-        Duration::from_secs(60),
+        spate_test::HANG,
         "pipeline mid-stream",
         || h.count_once(&params.table),
         |read| read.as_ref().is_ok_and(|&rows| rows >= 5_000),
@@ -71,10 +71,16 @@ fn rebalance_under_load_preserves_every_record() {
             )
             .unwrap_or_else(|e| panic!("intruder consumer: {e}"));
             consumer.subscribe(&[&topic]).expect("intruder subscribe");
-            let leave_at = Instant::now() + Duration::from_secs(10);
-            while Instant::now() < leave_at {
-                let _ = consumer.poll(Duration::from_millis(100));
-            }
+            // Polling drives the join. It leaves once the group has given it
+            // partitions, so both rebalances happen on every run.
+            wait_until(
+                spate_test::HANG,
+                "the intruder to be assigned partitions",
+                || {
+                    let _ = consumer.poll(Duration::from_millis(100));
+                    consumer.assignment().is_ok_and(|a| a.count() > 0)
+                },
+            );
             // Dropping the consumer leaves the group: second rebalance.
         })
     };

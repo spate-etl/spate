@@ -13,7 +13,6 @@
 mod support;
 
 use spate_test::metric_sum;
-use std::time::Duration;
 use support::*;
 
 #[test]
@@ -49,7 +48,7 @@ fn poison_payloads_are_skipped_counted_and_do_not_stall() {
     let pipeline = h.spawn_pipeline(&params);
 
     wait_for_value(
-        Duration::from_secs(90),
+        spate_test::HANG,
         "all valid rows present",
         || h.uniq_once(&params.table),
         |read| {

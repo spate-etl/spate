@@ -283,10 +283,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Bounded on purpose, here and below: an unbounded wait turns a wedged
     // pipeline into a hung process rather than a failing one.
-    handle.wait_committed(Duration::from_secs(30), p0, last + 1);
+    handle.wait_committed(spate_test::HANG, p0, last + 1);
     shutdown.trigger();
     let report = run
-        .wait_exit(Duration::from_secs(30))
+        .wait_exit(spate_test::HANG)
         .expect("the pipeline drains after shutdown")?;
 
     let rows: Vec<String> = script

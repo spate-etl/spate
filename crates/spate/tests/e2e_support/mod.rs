@@ -130,7 +130,7 @@ impl Harness {
             KafkaCluster::start(&docker_name("e2e-kafka")).unwrap_or_else(|e| panic!("{e}"));
         let brokers = cluster.bootstrap().to_owned();
         cluster
-            .await_brokers(Duration::from_secs(120))
+            .await_brokers(HANG)
             .unwrap_or_else(|e| panic!("{e}"));
         Self::around(Brokers::Cluster(cluster), brokers, CLUSTER_NODES)
     }
@@ -351,7 +351,7 @@ impl Harness {
 
     /// Produce `events` to `topic` in one transaction, and commit or abort it.
     pub fn produce_transaction(&self, topic: &str, events: &[(i32, Event)], commit: bool) {
-        const TIMEOUT: Duration = Duration::from_secs(60);
+        const TIMEOUT: Duration = HANG;
         let first = events.first().expect("a transaction has records");
         let id = format!("{topic}-{}", first.1.id);
         let producer =
@@ -412,7 +412,7 @@ impl Harness {
             .unwrap_or_else(|e| panic!("{e}"));
         let stable = probe_consumer(&self.brokers, "e2e-metadata");
         let (end, _) = wait_for_value(
-            Duration::from_secs(60),
+            HANG,
             "the transaction's marker",
             || {
                 Ok::<_, String>((
@@ -447,9 +447,7 @@ impl Harness {
                 .key(key.as_bytes());
             send(&producer, record, deadline).unwrap_or_else(|e| panic!("{e}"));
         }
-        producer
-            .flush(Duration::from_secs(30))
-            .expect("producer flush");
+        producer.flush(HANG).expect("producer flush");
     }
 
     /// A payload that fails Avro decoding (valid Confluent header, torn
@@ -466,7 +464,7 @@ impl Harness {
                 .key(b"poison");
             send(&producer, record, deadline).expect("send poison");
         }
-        producer.flush(Duration::from_secs(30)).expect("flush");
+        producer.flush(HANG).expect("flush");
     }
 
     pub fn confluent_frame(&self, event: &Event) -> Vec<u8> {
@@ -747,7 +745,11 @@ impl RunningPipeline {
     /// [`Self::stop`], also returning what the sampler saw.
     pub fn stop_sampled(self) -> (ExitReport, SampleReport) {
         self.shutdown.trigger();
-        let report = self.run.join().expect("pipeline start failed");
+        let report = self
+            .run
+            .wait_exit(spate_test::HANG)
+            .expect("the pipeline exits after shutdown")
+            .expect("pipeline start failed");
         (report, self.sampler.finish())
     }
 
@@ -764,7 +766,7 @@ impl RunningPipeline {
     pub fn assert_drained(&self, h: &Harness, expected: u64) {
         let probe = probe_consumer(&h.brokers, &self.group);
         let mut seen = String::new();
-        wait_until(Duration::from_secs(180), "the run to drain", || {
+        wait_until(HANG, "the run to drain", || {
             let rows = match h.uniq_once(&self.table) {
                 Ok(rows) => rows,
                 Err(e) => {
@@ -824,9 +826,6 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// The gap between samples. No outcome depends on it, and [`Sampler::finish`]
 /// ends the wait at once.
 const SAMPLE_CADENCE: Duration = Duration::from_millis(250);
-
-/// How long the final sample may wait for a server to recover from a fault.
-const FINAL_SAMPLE_DEADLINE: Duration = Duration::from_secs(120);
 
 /// What one pipeline's [`Sampler`] reads.
 struct SampleTarget {
@@ -957,7 +956,7 @@ impl SampleTarget {
                 Ok(()) => break,
             }
         }
-        wait_until(FINAL_SAMPLE_DEADLINE, "a final sample", || {
+        wait_until(HANG, "a final sample", || {
             self.sample(&rt, &probe, &mut sampled, &mut report)
         });
         sampled.report = Some(report);

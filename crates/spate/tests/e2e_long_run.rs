@@ -17,7 +17,6 @@
 #[path = "e2e_support/mod.rs"]
 mod support;
 
-use std::time::Duration;
 use support::*;
 
 const DEFAULT_ROUNDS: u64 = 3;
@@ -72,7 +71,7 @@ fn sustained_traffic_holds_pending_work() {
         // The next wave goes out while the sink still has one to write, so the
         // pipeline never idles and the broker's disk stays bounded.
         wait_for_value(
-            Duration::from_secs(600),
+            spate_test::HANG,
             "the round's rows",
             || {
                 // `count` stays cheap as the table grows. A replayed duplicate
@@ -98,11 +97,9 @@ fn sustained_traffic_holds_pending_work() {
     }
 
     pipeline.assert_drained(&h, produced);
-    wait_until(
-        Duration::from_secs(60),
-        "pending work to reach zero",
-        || pipeline.pending() == Some(0.0),
-    );
+    wait_until(spate_test::HANG, "pending work to reach zero", || {
+        pipeline.pending() == Some(0.0)
+    });
     let (report, sampled) = pipeline.stop_sampled();
     assert!(
         matches!(report.state, spate::pipeline::ExitState::Completed),

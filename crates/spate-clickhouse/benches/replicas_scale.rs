@@ -70,6 +70,7 @@ mod replicas;
 
 use http_server::{ClusterChild, ClusterSpec, SERVER_ENV, descriptors_for, serve_cluster};
 use replicas::{Phase, TABLE_HEAD, run_phases, sink_runtime, table_rows};
+use spate_core::sink::CHECK_TIMEOUT;
 
 #[global_allocator]
 static ALLOC: spate_test_support::alloc::HighWater = spate_test_support::alloc::HighWater;
@@ -156,7 +157,14 @@ fn main() {
     for spec in cells {
         let mut child = ClusterChild::spawn(Command::new(&exe), spec);
         let runtime = sink_runtime();
-        let readings = run_phases(&runtime, &mut child, spec, &sweep.phases, false);
+        let readings = run_phases(
+            &runtime,
+            &mut child,
+            spec,
+            &sweep.phases,
+            false,
+            CHECK_TIMEOUT,
+        );
         drop(runtime);
         out.write_all(table_rows(spec, &readings).as_bytes())
             .expect("write the table");

@@ -5,9 +5,10 @@
 //! child process ([`ClusterChild`]), so every figure here belongs to the
 //! sink's process alone. The phases run back to back on one sink, in the
 //! order a pipeline reaches them: `connect`, the readiness probe, then three
-//! placement re-reads. Each is bounded as the pipeline bounds it: the probe
-//! and each re-read at [`CHECK_TIMEOUT`], and `connect` by its own
-//! `startup_timeout` on each request.
+//! placement re-reads. `connect` is bounded by its own `startup_timeout` on
+//! each request, and the probe and each re-read by the bound the caller
+//! passes: the bench passes [`CHECK_TIMEOUT`](spate_core::sink::CHECK_TIMEOUT),
+//! as the pipeline applies it.
 
 #![allow(dead_code, reason = "each target uses a different subset")]
 
@@ -18,7 +19,7 @@ use spate_clickhouse::testing::store;
 use spate_clickhouse::{ClickHouseRow, ClickHouseSinkBuilder, ClickHouseSinkConfig};
 use spate_core::deser::Owned;
 use spate_core::error::SinkError;
-use spate_core::sink::{CHECK_TIMEOUT, ProbeRound, REPLICAS_AT_ONCE, SinkBundle};
+use spate_core::sink::{ProbeRound, REPLICAS_AT_ONCE, SinkBundle};
 use spate_core::task::{ThreadHandle, spawn, spawn_thread};
 use spate_test_support::alloc::HighWater;
 use std::fmt::Write as _;
@@ -264,12 +265,9 @@ fn sink_error(e: &SinkError) -> (String, String) {
     (format!("{:?}", e.class()), e.reason().to_owned())
 }
 
-/// The bound every probe and re-read runs under, as the pipeline applies it.
-fn past_the_bound() -> (String, String) {
-    (
-        "Bound".to_owned(),
-        format!("no answer within {CHECK_TIMEOUT:?}"),
-    )
+/// The outcome of a probe or re-read that ran past `bound`.
+fn past_the_bound(bound: Duration) -> (String, String) {
+    ("Bound".to_owned(), format!("no answer within {bound:?}"))
 }
 
 /// One phase's result.
@@ -306,7 +304,8 @@ pub(crate) fn url(port: u16) -> String {
 /// With `gate`, replica listings, and replica probes and settings checks, are
 /// held until as many of their kind are in flight as each phase asks at
 /// once: every replica, up to [`REPLICAS_AT_ONCE`]. A phase that asks fewer
-/// at once waits on the gate until its bound ends it.
+/// at once waits on the gate until a bound ends it: the sink's own probe or
+/// re-read bound, or `bound`, which each probe and re-read runs under.
 ///
 /// # Panics
 ///
@@ -317,6 +316,7 @@ pub(crate) fn run_phases(
     spec: ClusterSpec,
     phases: &[Phase],
     gate: bool,
+    bound: Duration,
 ) -> Vec<Reading> {
     let mut readings = Vec::new();
 
@@ -355,8 +355,8 @@ pub(crate) fn run_phases(
         measure(|_| {
             runtime.block_on(async {
                 let task = spawn("scale-reread", check());
-                match tokio::time::timeout(CHECK_TIMEOUT, task).await {
-                    Err(_) => Err(past_the_bound()),
+                match tokio::time::timeout(bound, task).await {
+                    Err(_) => Err(past_the_bound(bound)),
                     Ok(Err(join)) => Err(("Panic".to_owned(), join.to_string())),
                     Ok(Ok(result)) => result.map_err(|e| sink_error(&e)),
                 }
@@ -376,9 +376,8 @@ pub(crate) fn run_phases(
             Phase::Connect => unreachable!("connect runs first"),
             Phase::Probe => measure(|_| {
                 runtime.block_on(async {
-                    match tokio::time::timeout(CHECK_TIMEOUT, probe(ProbeRound::unreported())).await
-                    {
-                        Err(_) => Err(past_the_bound()),
+                    match tokio::time::timeout(bound, probe(ProbeRound::unreported())).await {
+                        Err(_) => Err(past_the_bound(bound)),
                         Ok(result) => result.map_err(|e| sink_error(&e)),
                     }
                 })

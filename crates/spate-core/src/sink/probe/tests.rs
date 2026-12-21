@@ -511,16 +511,18 @@ async fn a_round_asks_only_the_shards_it_is_given() {
 }
 
 /// A shard a round does not ask keeps the replica it starts at for the next
-/// round that does.
+/// round that does. Both of shard 0's replicas answered, so only its start
+/// decides their order.
 #[test]
 fn a_shard_not_asked_keeps_its_place() {
     let mut order = AskOrder::new(&[vec![(); 2], vec![(); 2]]);
     every(&mut order);
+    order.answered(0, 1);
     order.answered(0, 0);
     order.answered(1, 0);
     order.round(&[false, true]);
     order.answered(1, 0);
-    assert_eq!(order.round(&[true, false]), [(0, 0), (0, 1)]);
+    assert_eq!(order.round(&[true, false]), [(0, 1), (0, 0)]);
 }
 
 /// Each shard is told covered as soon as it has an answer, while another

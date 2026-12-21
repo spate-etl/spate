@@ -9830,6 +9830,64 @@ fn a_shard_not_ready_by_its_breakers_keeps_the_5_second_pace() {
     });
 }
 
+/// A shard that went idle on open breakers and was covered by a round reads
+/// not ready as soon as its next batch waits on those breakers.
+#[test]
+fn a_batch_parked_on_open_breakers_after_an_idle_cover_reads_not_ready() {
+    let health = unprobed_health();
+    let writer = RigWriter::default();
+    paused(async {
+        let rig = rig(
+            &writer,
+            1,
+            rig_config(1, Duration::from_secs(300), 1),
+            Some(writer.probe(1)),
+            Vec::new(),
+            &health,
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert!(health.ready(), "covered at start");
+        writer.writes(Answer::Fails);
+        rig.send(0);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert!(!health.ready(), "the breaker opened");
+        assert!(!rig.shards[0].holding().load(Ordering::SeqCst), "abandoned");
+        tokio::time::sleep(Duration::from_secs(70)).await;
+        assert!(health.ready(), "idle, and a round covered it");
+        rig.send(0);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert!(rig.shards[0].holding().load(Ordering::SeqCst), "parked");
+        holds_for(200, || !health.ready(), "parked on open breakers").await;
+        drop(rig.watched);
+    });
+}
+
+/// In a sink with no probe, a round that asks an idle shard gives no verdict
+/// to a quarantined shard that holds a batch.
+#[test]
+fn an_idle_shard_does_not_vouch_for_a_held_quarantined_one() {
+    let health = unprobed_health();
+    let writer = RigWriter::default();
+    writer.writes(Answer::Fails);
+    paused(async {
+        let rig = rig(
+            &writer,
+            2,
+            rig_config(1, Duration::from_secs(600), 0),
+            None,
+            Vec::new(),
+            &health,
+        );
+        rig.send(0);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert!(!health.ready(), "shard 0's breaker opened");
+        // Every round asks shard 1, which never writes. Shard 0 holds its
+        // batch behind an open breaker, so no round asks it.
+        holds_for(120, || !health.ready(), "shard 0 is still quarantined").await;
+        drop(rig.watched);
+    });
+}
+
 /// Once the probe task stops on a panic, a later readiness edge leaves the
 /// sinks not ready.
 #[test]

@@ -133,6 +133,11 @@ impl BreakerSet {
         self.evidence.asked(now, holding, self.shard_healthy)
     }
 
+    /// Record that a write found no replica to take it at `now`.
+    pub(crate) fn parked(&mut self, now: Instant) {
+        self.evidence.parked(now, self.shard_healthy);
+    }
+
     /// Record a probe round's verdict on this shard, stamped with the round's
     /// start.
     pub(crate) fn record_verdict(&mut self, round_start: Instant, covered: bool) {

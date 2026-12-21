@@ -3933,3 +3933,25 @@ async fn an_abandoned_batch_leaves_its_shard_holding_nothing() {
     assert_eq!(ack_rx.try_recv().unwrap().status, AckStatus::Failed);
     assert!(!holding(&f));
 }
+
+/// A shard that recovers on its last write reads ready, as
+/// `spate_sink_shard_healthy` does.
+#[tokio::test(start_paused = true)]
+async fn a_shard_recovered_by_its_last_write_reads_ready() {
+    let mut cfg = small_batches();
+    cfg.breaker.failure_threshold = 1;
+    cfg.breaker.open_for = Duration::from_secs(1);
+    let f = fixture(1, 1, cfg, 16);
+    f.writer
+        .enqueue_for(0, 0, [Outcome::Fail(ErrorClass::Retryable, Duration::ZERO)]);
+    let (ack, ack_rx) = AckRef::test_pair();
+    f.queues.try_send(0, chunk(1, 1, &ack)).unwrap();
+    drop(ack);
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(ack_rx.try_recv().unwrap().status, AckStatus::Delivered);
+    assert_eq!(f.writer.writes().len(), 2, "one failure, then the recovery");
+    assert!(
+        f.pool.readiness()[0].ready(),
+        "the breaker closed on the last write, so the shard reads ready"
+    );
+}

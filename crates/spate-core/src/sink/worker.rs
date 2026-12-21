@@ -691,7 +691,10 @@ impl<W: ShardWriter> ShardWorker<W> {
                             // and a later publisher's bump wakes it. Do not
                             // carry a receiver across iterations instead; that
                             // makes correctness depend on where the re-arm sits.
-                            None => Picked::Park(b.subscribe()),
+                            None => {
+                                b.parked(now);
+                                Picked::Park(b.subscribe())
+                            }
                         };
                         (picked, probe_at)
                     };

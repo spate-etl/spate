@@ -47,6 +47,8 @@ pub(crate) struct ShardWatch {
 /// tasks already take.
 #[derive(Debug)]
 pub(crate) struct ShardEvidence {
+    /// The last write outcome, or the last time a write found no replica to
+    /// take it.
     last_outcome: Option<Instant>,
     last_success: Option<Instant>,
     /// The last probe verdict, stamped with the start of its round, and
@@ -89,6 +91,14 @@ impl ShardEvidence {
         if succeeded {
             self.last_success = Some(at);
         }
+        self.settle(healthy);
+    }
+
+    /// A write found no replica to take it and waits. It produces no outcome
+    /// while it waits, so it counts as one: the breakers decide over an
+    /// earlier verdict.
+    pub(crate) fn parked(&mut self, at: Instant, healthy: bool) {
+        self.last_outcome = Some(at);
         self.settle(healthy);
     }
 
@@ -302,6 +312,19 @@ mod tests {
         assert!(shard.ready(), "below the threshold the breakers decide");
         shard.outcome(at(base, 2.0), false, false);
         assert!(!shard.ready());
+    }
+
+    #[test]
+    fn a_write_parked_on_open_breakers_outranks_a_covered_verdict() {
+        let (mut shard, base) = probed();
+        shard.outcome(at(base, 0.0), false, false);
+        shard.verdict(at(base, 40.0), true, false);
+        assert!(shard.ready(), "an idle shard reads its verdict");
+        shard.parked(at(base, 50.0), false);
+        assert!(
+            !shard.ready(),
+            "the breakers decide once a write waits on them"
+        );
     }
 
     #[test]

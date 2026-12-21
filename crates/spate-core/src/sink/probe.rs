@@ -226,6 +226,7 @@ impl RoundLog {
     }
 
     /// The round's decision for `shard` so far.
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn shard_decided(&self, shard: usize) -> Option<bool> {
         lock(&self.state).decided.get(shard).copied().flatten()
     }

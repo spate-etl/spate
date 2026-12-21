@@ -241,7 +241,8 @@ jobs:
     runs-on: ubuntu-latest
     if: inputs.rust == 'true'
     # Linear; the exhaustive powerset runs in weekly.yml.
-    timeout-minutes: 30
+    # Nextest stops a hung test, so this limit is for slow builds.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -250,7 +251,13 @@ jobs:
         with:
           tools: cargo-hack,nextest
           shared-key: dev-allfeatures
-      - run: cargo xtask hack
+      # A step per part, so the jobs API times each one.
+      - name: Every feature alone
+        run: cargo xtask hack features
+      - name: Every target on default features
+        run: cargo xtask hack targets
+      - name: Tests on default features
+        run: cargo xtask hack tests
 
   alloc-assertions:
     name: Allocation assertions (spate-core)

@@ -131,7 +131,7 @@ reported not ready goes on misplacing rows.
   or receives is abandoned without another attempt so its data replays after a
   restart, and the run fails with the check's error. A condition,
   ``sink `<name>` refused by its check``, reads not ready until the run ends,
-  so a pod whose run is failing stops counting as ready.
+  so a pod with a failing run stops counting as ready.
 - Any other error, a panic, or no answer within 30 seconds: the check cannot
   tell. The sink goes on writing, `/readyz` reads as the probe leaves it, the
   first round of the streak logs at `WARN`, `spate_sink_check_failing` reads

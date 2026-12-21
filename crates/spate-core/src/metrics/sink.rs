@@ -581,6 +581,37 @@ impl SinkShardMetrics {
     }
 }
 
+/// A sink check's handle (`spate_sink_check_failing`).
+#[derive(Debug)]
+pub(crate) struct SinkCheckMetrics {
+    failing: OwnedGauge,
+    _claim: SeriesClaim,
+}
+
+impl SinkCheckMetrics {
+    /// Claim the sink's check series and publish `0`: a check that has not run
+    /// yet has not failed.
+    ///
+    /// # Errors
+    ///
+    /// [`MetricsError::DuplicateSeries`] when another live handle already owns
+    /// the series.
+    pub(crate) fn try_new(labels: &ComponentLabels) -> Result<Self, MetricsError> {
+        let claim = SeriesClaim::try_claim(series_key("sink", labels, "check"))?;
+        let failing = OwnedGauge::new(labels.gauge(names::SINK_CHECK_FAILING), true);
+        failing.set(0.0);
+        Ok(SinkCheckMetrics {
+            failing,
+            _claim: claim,
+        })
+    }
+
+    /// Publish whether the last round failed without refusing the sink.
+    pub(crate) fn set_failing(&self, failing: bool) {
+        self.failing.set(if failing { 1.0 } else { 0.0 });
+    }
+}
+
 /// One batch's contribution to `spate_sink_retry_backoff_seconds`, held for the
 /// duration of a backoff sleep. Returned by
 /// [`SinkShardMetrics::backing_off`]; dropping it (including by the write

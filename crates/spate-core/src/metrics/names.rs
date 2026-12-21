@@ -204,6 +204,10 @@ metric_names! {
         /// while recovery probes continue. The whole-shard escalation of
         /// [`SINK_REPLICA_HEALTHY`].
         SINK_SHARD_HEALTHY = "spate_sink_shard_healthy",
+        /// 1 while the sink's check cannot tell whether its remote still matches
+        /// what the sink read at build, 0 once a round passes. Only a sink that
+        /// attaches a check publishes it.
+        SINK_CHECK_FAILING = "spate_sink_check_failing",
 
         // Checkpointing.
 

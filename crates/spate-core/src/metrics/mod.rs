@@ -95,7 +95,7 @@ pub use pipeline::{PipelineMetrics, PipelineState};
 // The runtime owns the only instance and the sampler that feeds it.
 pub(crate) use pipeline::{IoBusySampler, IoRuntimeMetrics, busy_reading as io_busy_reading};
 pub use queue::QueueMetrics;
-pub(crate) use sink::{FlushReason, SinkShardMetrics};
+pub(crate) use sink::{FlushReason, SinkCheckMetrics, SinkShardMetrics};
 // Labels a family the sink worker alone observes; no connector can produce a
 // write attempt of its own, so this stays crate-internal.
 pub(crate) use sink::AttemptOutcome;
@@ -1414,6 +1414,40 @@ mod tests {
                 Err(MetricsError::DuplicateSeries(_))
             ));
         });
+    }
+
+    /// A sink check's gauge reads `0` before any round, and a second handle
+    /// on the same sink is refused while the first lives (INV-10).
+    #[test]
+    fn a_sink_check_gauge_starts_at_zero_and_has_one_owner() {
+        let recorder = configured_builder().expect("buckets").build_recorder();
+        let handle = recorder.handle();
+        metrics::with_local_recorder(&recorder, || {
+            let labels = labels("check_owner");
+            let owner = SinkCheckMetrics::try_new(&labels).expect("free series");
+            let failing = || gauge_value(&handle.render(), names::SINK_CHECK_FAILING);
+            assert_eq!(failing(), 0.0, "a check that has not run has not failed");
+            owner.set_failing(true);
+            assert_eq!(failing(), 1.0);
+            assert!(matches!(
+                SinkCheckMetrics::try_new(&labels),
+                Err(MetricsError::DuplicateSeries(_))
+            ));
+            owner.set_failing(false);
+            assert_eq!(failing(), 0.0);
+            drop(owner);
+            SinkCheckMetrics::try_new(&labels).expect("the claim frees with its owner");
+        });
+    }
+
+    /// Pins that a sink's check series and its shard series are separate
+    /// claims, so a checked sink builds both.
+    #[test]
+    fn a_sink_check_claim_does_not_collide_with_its_shards() {
+        let labels = labels("check_beside_shard");
+        let _shard = SinkShardMetrics::try_new(&labels, 0, &["r0".into()], E2eBasis::Ingest)
+            .expect("free series");
+        SinkCheckMetrics::try_new(&labels).expect("a check claim beside a shard claim");
     }
 
     /// Both gauges come through the infallible path, so the owner's claim is

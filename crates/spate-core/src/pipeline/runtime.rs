@@ -21,7 +21,8 @@ use crate::feed::{
 use crate::metrics::{
     self, BackpressureMetrics, CheckpointMetrics, ComponentLabels, E2eBasis, Exporter, FeedMetrics,
     InflightBudgetMetrics, IoBusySampler, IoRuntimeMetrics, Meter, MetricRole, MetricsError,
-    MetricsHandle, MetricsSettings, PipelineMetrics, PipelineState, SourceMetrics,
+    MetricsHandle, MetricsSettings, PipelineMetrics, PipelineState, SinkCheckMetrics,
+    SourceMetrics,
 };
 use crate::ops::RunnableChain;
 use crate::sink::{
@@ -592,8 +593,8 @@ impl<S: Source + 'static> PipelineRuntime<S> {
 
         // Sink readiness: probe and check at startup and periodically
         // (tighter while failing), driving the sinks-connected half of
-        // `/readyz` and each check's condition. No probe hook means nothing
-        // to probe, so report connected.
+        // `/readyz` and refusing a sink whose check answers `Fatal`. No probe
+        // hook means nothing to probe, so report connected.
         let probes = std::mem::take(&mut self.sink.probes);
         let checks: Vec<SinkCheckRun> = std::mem::take(&mut self.sink.checks)
             .into_iter()
@@ -1228,8 +1229,10 @@ pub(crate) fn metrics_settings(config: &PipelineConfig) -> MetricsSettings {
 pub(crate) struct SinkCheckRun {
     sink: String,
     check: SinkCheckFn,
-    /// The `/readyz` condition this check keeps.
-    ready: ReadinessInput,
+    /// The `/readyz` condition this check keeps: ready until it refuses the
+    /// sink.
+    refused: ReadinessInput,
+    metrics: SinkCheckMetrics,
     failures: SinkFailures,
     /// The sink's refusal, set by a `Fatal` answer.
     refusal: SinkRefusal,
@@ -1238,11 +1241,15 @@ pub(crate) struct SinkCheckRun {
 }
 
 impl SinkCheckRun {
-    /// `check`, with its `/readyz` condition registered on `health`, not ready
-    /// until its first round passes.
+    /// `check`, with its `/readyz` condition registered on `health`, ready
+    /// until the check refuses the sink.
     pub(crate) fn new(check: SinkCheck, health: &HealthState, failures: &SinkFailures) -> Self {
+        let refused =
+            health.readiness_input(&format!("sink `{}` refused by its check", check.sink));
+        refused.set(true);
         SinkCheckRun {
-            ready: health.readiness_input(&format!("awaiting sink `{}` check", check.sink)),
+            refused,
+            metrics: check.metrics,
             refusal: failures.refusal(&check.sink),
             failures: failures.clone(),
             sink: check.sink,
@@ -1277,7 +1284,7 @@ impl SinkCheckRun {
                     tracing::info!(sink = %self.sink, "sink check passes again");
                 }
                 self.failing = false;
-                self.ready.set(true);
+                self.metrics.set_failing(false);
                 false
             }
             Err(e) if e.class() == ErrorClass::Fatal => {
@@ -1288,7 +1295,9 @@ impl SinkCheckRun {
                     "sink check found its remote changed; the sink starts no further write \
                      and the run fails"
                 );
-                self.ready.set(false);
+                // The gauge keeps the last round's answer: the condition, this
+                // ERROR and the run's failure carry the refusal.
+                self.refused.set(false);
                 self.failures.refuse(&self.sink, &reason);
                 false
             }
@@ -1301,7 +1310,7 @@ impl SinkCheckRun {
                     );
                 }
                 self.failing = true;
-                self.ready.set(false);
+                self.metrics.set_failing(true);
                 true
             }
         }
@@ -1309,7 +1318,8 @@ impl SinkCheckRun {
 }
 
 /// Probe and check the sinks at once and then periodically, keeping the
-/// sinks-connected half of `/readyz` and each check's condition current.
+/// sinks-connected half of `/readyz` current and refusing a sink whose check
+/// answers `Fatal`.
 /// Runs until aborted. Each check runs whatever the probes and the other
 /// checks answered. Each sink's probe round and each check end at
 /// [`CHECK_TIMEOUT`]: one that never answers would otherwise stop every later

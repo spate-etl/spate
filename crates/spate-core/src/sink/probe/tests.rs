@@ -645,3 +645,15 @@ async fn a_shared_probe_fails_a_silent_endpoint_at_its_bound() {
         "sink error (Retryable): shard 0 has no replica that answers; replica b: did not answer within 10s"
     );
 }
+
+/// A recorded round reads back each shard's decision, and names itself.
+#[test]
+fn a_recorded_round_reads_back_each_shards_decision() {
+    let (round, record) = ProbeRound::recorded(3);
+    round.covered(0);
+    round.uncovered(1);
+    assert_eq!(record.decided(0), Some(true));
+    assert_eq!(record.decided(1), Some(false));
+    assert_eq!(record.decided(2), None);
+    assert_eq!(format!("{record:?}"), r#"RoundRecord("recorded")"#);
+}

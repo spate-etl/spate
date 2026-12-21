@@ -7509,7 +7509,7 @@ fn a_fatal_check_refuses_its_sink_for_the_rest_of_the_run() {
     paused(async {
         let task = watch(Vec::new(), runs, &health);
         tokio::time::sleep(Duration::from_secs(120)).await;
-        task.abort();
+        drop(task);
     });
     assert_eq!(
         calls.load(Ordering::SeqCst),
@@ -7545,7 +7545,7 @@ fn a_fatal_check_after_a_failing_round_leaves_its_gauge() {
     paused(async {
         let task = watch(Vec::new(), runs, &health);
         tokio::time::sleep(Duration::from_secs(60)).await;
-        task.abort();
+        drop(task);
     });
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert_eq!(health.unready(), ["sink `a` refused by its check"]);
@@ -7607,7 +7607,7 @@ fn a_check_that_cannot_tell_leaves_readiness_and_sets_its_gauge() {
             assert_eq!(calls.load(Ordering::SeqCst), 3);
             tokio::time::sleep(Duration::from_secs(2)).await;
             assert_eq!(calls.load(Ordering::SeqCst), 4);
-            task.abort();
+            drop(task);
         })
     });
 }
@@ -7668,7 +7668,7 @@ fn a_check_that_never_answers_sets_its_gauge_and_not_the_probe() {
         assert_eq!(probes.load(Ordering::SeqCst), 4);
         assert_eq!(calls.load(Ordering::SeqCst), 4);
         assert!(health.unready().is_empty(), "{:?}", health.unready());
-        task.abort();
+        drop(task);
     });
     assert_eq!(
         failures.fatal(),
@@ -7711,7 +7711,7 @@ fn a_probe_that_never_answers_fails_and_the_checks_still_run() {
             tokio::time::sleep(Duration::from_secs(35)).await;
             assert_eq!(calls.load(Ordering::SeqCst), 2);
             assert_eq!(count(), 2);
-            task.abort();
+            drop(task);
         })
     });
 }
@@ -7768,20 +7768,10 @@ fn unprobed_health() -> Arc<crate::admin::HealthState> {
 }
 
 /// The sinks' probe task and readiness task, as the runtime spawns them.
+/// Dropping it aborts both.
 struct Watched {
     probe: crate::task::TaskHandle<()>,
-    readiness: crate::task::TaskHandle<()>,
-}
-
-impl Watched {
-    fn abort(&self) {
-        self.probe.abort();
-        self.readiness.abort();
-    }
-
-    fn is_finished(&self) -> bool {
-        self.probe.is_finished()
-    }
+    _readiness: crate::task::TaskHandle<()>,
 }
 
 /// Watch `probes`, each a sink of one idle shard with no pool behind it, and
@@ -7832,7 +7822,10 @@ fn watch_readiness(
         &tokio::runtime::Handle::current(),
     )
     .into_parts();
-    Watched { probe, readiness }
+    Watched {
+        probe,
+        _readiness: readiness,
+    }
 }
 
 /// A probe that runs `round` with its round's number, from 1.
@@ -7887,7 +7880,7 @@ fn the_probe_warning_names_a_silent_replica() {
             tokio::time::sleep(Duration::from_secs(45)).await;
             assert_eq!(named(), 1, "{:?}", logs.lines());
             assert_eq!(count_lines(&logs, &["sink probe failed"]), 0);
-            task.abort();
+            drop(task);
         })
     });
 }
@@ -7912,7 +7905,7 @@ fn a_covered_round_cut_off_at_its_bound_stays_ready() {
             tokio::time::sleep(Duration::from_secs(61)).await;
             assert!(health.unready().is_empty(), "{:?}", health.unready());
             assert_eq!(cut_off(), 1, "{:?}", logs.lines());
-            task.abort();
+            drop(task);
         })
     });
 }
@@ -7938,7 +7931,7 @@ fn an_error_uncovers_only_the_shards_a_round_left_undecided() {
         assert!(shards[0].ready(), "covered before the error");
         assert!(!shards[1].ready());
         assert_eq!(health.unready(), ["awaiting sink connection"]);
-        task.abort();
+        drop(task);
     });
 }
 
@@ -7965,7 +7958,7 @@ fn the_sinks_are_ready_once_every_sink_is_covered() {
         assert_eq!(health.unready(), ["awaiting sink connection"]);
         tokio::time::sleep(Duration::from_millis(2)).await;
         assert!(health.unready().is_empty(), "{:?}", health.unready());
-        task.abort();
+        drop(task);
     });
 }
 
@@ -7990,7 +7983,7 @@ fn a_lost_shard_clears_readiness_at_once() {
         assert!(health.unready().is_empty(), "{:?}", health.unready());
         tokio::time::sleep(Duration::from_millis(2)).await;
         assert_eq!(health.unready(), ["awaiting sink connection"]);
-        task.abort();
+        drop(task);
     });
 }
 
@@ -8007,7 +8000,7 @@ fn a_ready_round_with_a_failing_replica_rechecks_in_30_seconds() {
         assert_eq!(replicas.asked.load(Ordering::SeqCst), 2, "one round");
         tokio::time::sleep(Duration::from_secs(25)).await;
         assert_eq!(replicas.asked.load(Ordering::SeqCst), 4, "two rounds");
-        task.abort();
+        drop(task);
     });
 }
 
@@ -8030,7 +8023,7 @@ fn a_failing_replica_logs_on_change() {
             let task = watch(vec![("b".into(), probe)], Vec::new(), &health);
             // Rounds at 0, 30 and 60 s.
             tokio::time::sleep(Duration::from_secs(61)).await;
-            task.abort();
+            drop(task);
         })
     });
     assert_eq!(
@@ -8066,7 +8059,7 @@ fn a_replica_a_round_does_not_reach_keeps_its_state() {
             let task = watch(vec![("b".into(), probe)], Vec::new(), &health);
             // Rounds at 0, 30, 60 and 90 s.
             tokio::time::sleep(Duration::from_secs(91)).await;
-            task.abort();
+            drop(task);
         })
     });
     assert_eq!(count_lines(&logs, &[REPLICA_FAILED, "replica=b-0-1"]), 1);
@@ -8132,7 +8125,7 @@ fn a_zone_of_answering_replicas_going_silent_costs_one_round() {
                     not_ready_secs += 1;
                 }
             }
-            task.abort();
+            drop(task);
         })
     });
     // One round cut off with no shard covered, then the 5 s recheck.
@@ -8171,7 +8164,7 @@ fn a_cut_off_after_a_full_round_warns() {
             // The second round starts at 30 s and is cut off at 60 s.
             tokio::time::sleep(Duration::from_secs(61)).await;
             assert!(health.unready().is_empty(), "{:?}", health.unready());
-            task.abort();
+            drop(task);
         })
     });
     assert_eq!(count_lines(&logs, &["before every replica answered"]), 1);
@@ -8196,7 +8189,7 @@ fn a_round_after_a_failed_one_starts_undecided() {
         // The second round starts 5 s after a failed one.
         tokio::time::sleep(Duration::from_secs(5)).await;
         assert!(health.unready().is_empty(), "{:?}", health.unready());
-        task.abort();
+        drop(task);
     });
 }
 
@@ -8214,7 +8207,7 @@ fn an_uncovered_round_stays_uncovered() {
         let task = watch(vec![("b".into(), probe)], Vec::new(), &health);
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert_eq!(health.unready(), ["awaiting sink connection"]);
-        task.abort();
+        drop(task);
     });
 }
 
@@ -8280,10 +8273,10 @@ fn every_check_runs_past_a_failed_probe_and_a_panicking_check() {
         // A failing probe holds the 5 s cadence: rounds at 0, 5 and 10 s.
         tokio::time::sleep(Duration::from_secs(11)).await;
         assert!(
-            !task.is_finished(),
+            !task.probe.is_finished(),
             "the probe task outlives a panicking check"
         );
-        task.abort();
+        drop(task);
     });
     assert_eq!(calls.load(Ordering::SeqCst), 3);
     assert_eq!(health.unready(), ["awaiting sink connection"]);
@@ -9402,7 +9395,7 @@ fn a_writing_shard_with_every_breaker_open_is_not_ready_while_its_probe_answers(
         assert!(!health.ready(), "every breaker is open");
         holds_for(200, || !health.ready(), "quarantined").await;
         assert_eq!(writer.asked(0), 1, "asked only before the write");
-        rig.watched.abort();
+        drop(rig.watched);
     });
 }
 
@@ -9431,7 +9424,7 @@ fn a_writing_shard_is_ready_while_its_probe_fails() {
             tokio::time::sleep(Duration::from_secs(10)).await;
         }
         assert_eq!(rig.writer.asked(0), 1, "asked only before the first write");
-        rig.watched.abort();
+        drop(rig.watched);
     });
 }
 
@@ -9455,7 +9448,7 @@ fn a_sink_down_at_start_stays_not_ready_through_failed_writes() {
         rig.send(0);
         holds_for(60, || !health.ready(), "failing").await;
         assert!(!rig.shards[0].asked(rig.shards[0].now()), "writing");
-        rig.watched.abort();
+        drop(rig.watched);
     });
 }
 
@@ -9483,7 +9476,7 @@ fn a_success_during_a_round_outranks_its_verdict() {
         tokio::time::sleep(Duration::from_secs(9)).await;
         assert_eq!(writer.asked(0), 1);
         assert!(health.ready(), "{:?}", health.unready());
-        rig.watched.abort();
+        drop(rig.watched);
     });
 }
 
@@ -9520,7 +9513,7 @@ fn a_shard_health_edge_reaches_readyz_during_a_check() {
         rig.send(0);
         tokio::time::sleep(Duration::from_millis(10)).await;
         assert!(!health.ready(), "the check still runs");
-        rig.watched.abort();
+        drop(rig.watched);
     });
 }
 
@@ -9546,7 +9539,7 @@ fn an_idle_shard_is_probed_and_a_writing_shard_is_not() {
         assert_eq!(writer.asked(0), 4, "rounds at 0, 30, 60 and 90 s");
         assert_eq!(writer.asked(1), 1, "asked only before the first write");
         assert!(health.ready());
-        rig.watched.abort();
+        drop(rig.watched);
     });
 }
 
@@ -9578,7 +9571,7 @@ fn a_round_with_no_idle_shard_does_not_call_the_probe() {
             tokio::time::sleep(Duration::from_secs(10)).await;
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1, "only the round at 0 s");
-        rig.watched.abort();
+        drop(rig.watched);
     });
 }
 
@@ -9603,7 +9596,7 @@ fn a_sink_with_no_probe_is_not_ready_while_a_writing_shard_is_quarantined() {
         rig.send(0);
         tokio::time::sleep(Duration::from_millis(10)).await;
         holds_for(200, || !health.ready(), "quarantined").await;
-        rig.watched.abort();
+        drop(rig.watched);
     });
 }
 
@@ -9631,7 +9624,7 @@ fn an_idle_shard_of_a_sink_with_no_probe_reads_ready_again() {
         // Not ready keeps the 5 s pace, so a round asks it by 35 s.
         tokio::time::sleep(Duration::from_secs(6)).await;
         assert!(health.ready(), "{:?}", health.unready());
-        rig.watched.abort();
+        drop(rig.watched);
     });
 }
 
@@ -9651,7 +9644,7 @@ fn a_pipeline_with_no_probe_starts_connected() {
         );
         tokio::task::yield_now().await;
         assert!(health.ready(), "{:?}", health.unready());
-        rig.watched.abort();
+        drop(rig.watched);
     });
 }
 
@@ -9677,7 +9670,7 @@ fn the_sinks_wait_for_the_first_round_at_start() {
         assert_eq!(health.unready(), ["awaiting sink connection"]);
         tokio::time::sleep(Duration::from_millis(5)).await;
         assert!(health.ready(), "{:?}", health.unready());
-        rig.watched.abort();
+        drop(rig.watched);
     });
 }
 
@@ -9713,8 +9706,8 @@ fn a_sink_whose_writes_hang_shuts_down_by_its_deadline_with_readiness_running() 
             "{:?}",
             started.elapsed()
         );
-        assert!(!rig.watched.is_finished());
-        rig.watched.abort();
+        assert!(!rig.watched.probe.is_finished());
+        drop(rig.watched);
     });
 }
 
@@ -9746,7 +9739,7 @@ fn a_shard_whose_writes_hang_reads_not_ready_once_its_replicas_stop_answering() 
         // fails at its 10 s bound.
         tokio::time::sleep(Duration::from_secs(51)).await;
         assert!(!health.ready(), "the round at 60 s asked it");
-        rig.watched.abort();
+        drop(rig.watched);
     });
 }
 
@@ -9777,7 +9770,7 @@ fn a_verdict_for_an_unasked_shard_is_dropped() {
         holds_for(120, || !rig.shards[0].ready(), "quarantined").await;
         assert!(rig.shards[1].ready(), "idle and covered");
         assert!(!health.ready());
-        rig.watched.abort();
+        drop(rig.watched);
     });
 }
 
@@ -9804,8 +9797,8 @@ fn a_shard_out_of_range_is_ignored() {
         tokio::time::sleep(Duration::from_millis(1)).await;
         assert!(health.ready(), "{:?}", health.unready());
         tokio::time::sleep(Duration::from_secs(60)).await;
-        assert!(!rig.watched.is_finished());
-        rig.watched.abort();
+        assert!(!rig.watched.probe.is_finished());
+        drop(rig.watched);
     });
 }
 
@@ -9833,7 +9826,7 @@ fn a_shard_not_ready_by_its_breakers_keeps_the_5_second_pace() {
         tokio::time::sleep(Duration::from_secs(30)).await;
         assert_eq!(writer.asked(1) - before, 6, "a round every 5 s");
         assert_eq!(writer.asked(0), 1);
-        rig.watched.abort();
+        drop(rig.watched);
     });
 }
 
@@ -9864,6 +9857,6 @@ fn a_breaker_edge_after_a_probe_panic_leaves_the_sinks_not_ready() {
         tokio::time::sleep(Duration::from_millis(1)).await;
         assert!(rig.shards[0].ready(), "the write vouches for the shard");
         assert!(!health.ready(), "the probe stopped");
-        rig.watched.abort();
+        drop(rig.watched);
     });
 }

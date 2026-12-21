@@ -1620,7 +1620,8 @@ async fn a_prewarm_refuses_a_schema_above_the_byte_bound() {
 
 /// A schema the cache would hold above its byte bound is refused: its
 /// records fail as schema-unavailable with the size in the reason, and the
-/// id is fetched once.
+/// id is fetched once. The negative cache reads a frozen clock, so the second
+/// record meets the cached refusal however long the first took.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_schema_above_the_byte_bound_poisons_the_id() {
     let oversize = spate_avro::nested_schema(40, 200);
@@ -1628,7 +1629,8 @@ async fn a_schema_above_the_byte_bound_poisons_the_id() {
     assert!(weight > spate_avro::MAX_READY_BYTES);
     let stub = RegistryStub::start();
     stub.script(&by_id(5), 200, schema_body(&oversize), 0);
-    let mut deser = value_deserializer(&stub);
+    let clock = TestClock::frozen();
+    let mut deser = builder_on(stub.addr(), Duration::from_secs(30), &clock).value_deserializer();
     let payload = confluent_payload(5, 1);
 
     let errors = tokio::task::spawn_blocking(move || {

@@ -1317,16 +1317,13 @@ mod tests {
 
     /// Runs the fetcher until it has received every queued request it can.
     async fn until_queued(handle: &RegistryHandle, queued: usize) {
-        for _ in 0..1_000 {
-            if handle.queued() == queued {
-                return;
-            }
-            tokio::task::yield_now().await;
-        }
-        panic!(
-            "{} requests stay queued, expected {queued}",
-            handle.queued()
-        );
+        spate_test::yield_for_value(
+            spate_test::HANG,
+            "the queued count",
+            || handle.queued(),
+            |n| *n == queued,
+        )
+        .await;
     }
 
     /// Replays of one payload queue its id once.

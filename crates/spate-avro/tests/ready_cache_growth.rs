@@ -23,8 +23,12 @@ use std::time::Duration;
 /// log, which grows with each id, and allocator noise.
 const TOLERANCE_BYTES: u64 = 64 << 20;
 const THREADS: u32 = 4;
-/// The hang bound on one wait for commits, which covers thousands of fetches.
-const COMMITTED: Duration = spate_test::HANG.saturating_mul(30);
+/// The bound on one wait for commits. A wait covers up to nine tenths of the
+/// ids, thousands of registry fetches, and the whole test takes up to 83 s on
+/// the macOS CI runners, so a single `HANG` would fail there with nothing
+/// wrong. Three stay under the `ci` profile's 240 s kill, so a hang still
+/// fails this named wait.
+const COMMITTED: Duration = spate_test::HANG.saturating_mul(3);
 
 /// A Confluent frame naming schema `id` over `longs` zero longs.
 fn framed(id: u32, longs: usize) -> Vec<u8> {
@@ -112,7 +116,7 @@ fn holds_flat_memory(name: &str, n: u32, longs: usize, schema: impl Fn(u32) -> S
     eprintln!("{name} at {} ids: rss_bytes={rss_10n}", 10 * n);
 
     shutdown.trigger();
-    run.wait_exit(Duration::from_secs(120))
+    run.wait_exit(spate_test::HANG)
         .expect("the pipeline exits after shutdown")
         .expect("the run succeeds");
 

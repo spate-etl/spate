@@ -483,20 +483,21 @@ Make it a list in the connector's store when each shard is one of the system's o
 
 **Checked by:** review.
 
-### Probe a sink's replicas through `endpoint_probe`
+### Probe a sink's replicas through `endpoint_probe` or `shared_endpoint_probe`
 
-Build a sink's readiness probe with `spate_core::sink::endpoint_probe`, from the writer, an independent set of probe endpoints and the replica labels.
+Build a sink's readiness probe with `spate_core::sink::endpoint_probe`, from the writer, an independent set of probe endpoints and the replica labels, each in the `[shard][replica]` shape of the write endpoints.
+For a sink whose shards all write through one client, build it with `spate_core::sink::shared_endpoint_probe` from the writer, one probe endpoint, its label and the shard count.
 Build the probe's labels with the same function as the labels given to `.with_replica_labels`, so a replica has one name in a metric and in a log line.
-Pass the same set when the probe endpoints have the same shape as the write endpoints, as the ClickHouse sink does.
 Use `default_replica_labels` for a sink that sets none.
 A label is the redacted form of the endpoint, such as a URL through `spate_core::config::redact::url`, and never carries a credential.
 A connector that bounds its own probe call sets that bound under `REPLICA_PROBE_TIMEOUT`, and a const assert holds the two in order.
 
-**Why:** core then applies one readiness rule to every sink: the sink is ready while every shard has a replica that answers.
+**Why:** core asks the probe only for the shards that no write has reached for 30 seconds, by shard index, and reads a shard ready while it has a replica that answers.
+A probe of another shape answers for the wrong shards, and core uncovers an asked shard the probe has no replicas for.
 Core names the replica in each probe warning and ends each replica's probe at one bound, so an operator reads the same warning for every sink.
 The metric label and the warning name a replica the same way.
 
-**Follow:** `probe_fn` in [`crates/spate-kafka/src/sink/config.rs`](repo:crates/spate-kafka/src/sink/config.rs), and `PROBE_TIMEOUT` in [`crates/spate-kafka/src/sink/writer.rs`](repo:crates/spate-kafka/src/sink/writer.rs).
+**Follow:** `probe_fn` in [`crates/spate-kafka/src/sink/config.rs`](repo:crates/spate-kafka/src/sink/config.rs) for `shared_endpoint_probe`, and `PROBE_TIMEOUT` in [`crates/spate-kafka/src/sink/writer.rs`](repo:crates/spate-kafka/src/sink/writer.rs).
 
 **Checked by:** the compiler for the labels argument, and review for where they come from.
 

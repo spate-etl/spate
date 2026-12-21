@@ -10,8 +10,8 @@
 //!
 //! 1. **Retryable** — the same sealed batch, same deduplication token,
 //!    rotated onto the next replica. Costs latency, not progress.
-//! 2. **A failed readiness probe** — what `/readyz` reports, and why it is
-//!    not the same question as "is data still landing".
+//! 2. **A failed readiness probe** — what the probe answers, and when
+//!    `/readyz` reads it in place of the write path.
 //! 3. **Fatal** — the batch is abandoned, and the partition watermark
 //!    *stops* rather than committing past records the sink never
 //!    acknowledged (INV-1). `checkpoint.stalled_fail_after` turns that
@@ -171,11 +171,11 @@ sink: { capture: {} }
 
 // ── 2. A failed readiness probe ────────────────────────────────────────
 //
-// Readiness is a *connectivity* question, answered by a probe the runtime
-// calls on a timer and publishes as `/readyz`. A sink reads ready while every
-// shard has a replica that answers, the same rule the write path uses when it
-// counts a shard as healthy. Whether records are landing is a separate
-// question, and the probe does not answer it.
+// `/readyz` reads each shard from its freshest evidence. A shard that writes
+// reads ready while one of its replicas takes writes. A shard that no write has
+// reached for 30 seconds is asked by a probe the runtime calls on a timer, and
+// reads ready while one of its replicas answers. This part asks the probe
+// directly, to show the probe's half of that rule.
 fn failed_probe() -> Result<(), Box<dyn std::error::Error>> {
     const CONFIG: &str = r#"
 pipeline: { name: sink-failures-probe, threads: 1, io_threads: 2 }
@@ -220,19 +220,19 @@ sink: { capture: {} }
     ask().expect("one unreachable replica of two leaves the shard covered");
 
     // The shard's other replica stops answering too. The shard has no
-    // replica that answers, so the probe fails and `/readyz` answers 503: an
-    // orchestrator keeps this instance out of a rollout's count of ready
-    // pods. The runtime probes on a timer (every 30s while ready, every 5s
-    // while not), so the served endpoint follows within that window.
+    // replica that answers, so the probe fails. Once the shard has written
+    // nothing for 30 seconds, a probe round asks it and `/readyz` answers
+    // 503: an orchestrator keeps this instance out of a rollout's count of
+    // ready pods.
     script.fail_probe(0, 0, "orders replica 0 unreachable");
     assert!(
         ask().is_err(),
         "a shard with no replica that answers fails readiness for the sink"
     );
 
-    // Meanwhile the data plane is untouched. Readiness and the write path
-    // are separate questions, and only the probe was scripted to fail, so
-    // records keep committing through the outage.
+    // Meanwhile the data plane is untouched. Only the probe was scripted to
+    // fail, so records keep committing through the outage, and while they do,
+    // `/readyz` reads the shard from its writes.
     let during = *handle.push_many(p, ORDERS).last().expect("three offsets");
     handle.wait_committed(spate_test::HANG, p, during + 1);
 

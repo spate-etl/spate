@@ -54,8 +54,10 @@ pub struct SinkParts<W: ShardWriter> {
     pub replica_labels: Vec<Vec<String>>,
     /// Optional readiness probe, which the runtime calls once per round with a
     /// [`ProbeRound`](super::ProbeRound) and ends at
-    /// [`CHECK_TIMEOUT`](super::CHECK_TIMEOUT). Probes should use their own
-    /// client set. Sharing the writer's connections would report the insert
+    /// [`CHECK_TIMEOUT`](super::CHECK_TIMEOUT). It answers for a shard that
+    /// no write has reached for 30 seconds. With none, each shard reads its
+    /// breakers while it writes and reads ready while idle. Probes should use
+    /// their own client set. Sharing the writer's connections would report the insert
     /// path healthy because probing keeps it warm.
     pub probe: Option<SinkProbeFn>,
     /// Optional check that what the sink read from its remote still holds.

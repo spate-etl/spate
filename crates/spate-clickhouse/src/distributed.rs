@@ -27,14 +27,14 @@
 //! While the sink runs, [`Recheck`] reads the block again and compares each
 //! value with what `connect` read as soon as it reads it. A change is
 //! [`Stop::Declared`] and fails the run, and an answer that does not resolve
-//! is [`Stop::Unresolved`] and only holds readiness. A key column missing from
+//! is [`Stop::Unresolved`], a round that cannot tell. A key column missing from
 //! the table's columns is unresolved, since ClickHouse refuses to drop one.
 //!
 //! A cluster that lists fewer shards than the store is a change only when
 //! every replica of the store lists that same count. Under cluster discovery
 //! a restarting node's shard is missing until the node registers again, and
 //! the node refuses requests, or may answer with no rows, until then. Such a
-//! re-read is [`Stop::Short`], which holds readiness. Once the endpoint has
+//! re-read is [`Stop::Short`], which cannot tell. Once the endpoint has
 //! listed fewer shards for longer than [`SHORT_FOR`], the re-read fails the
 //! run.
 //!
@@ -46,8 +46,8 @@
 //! that do not answer leave the others slots within the round. A failed
 //! replica is [`Stop::Replica`]. While the endpoint does not answer, each
 //! replica is asked for its own listing of the cluster `connect` read. One
-//! that names another shard than its place holds readiness, and fails the
-//! run once that has lasted longer than [`SHORT_FOR`]. A shard whose only
+//! that names another shard than its place cannot tell, and fails the run
+//! once that has lasted longer than [`SHORT_FOR`]. A shard whose only
 //! node leaves while another joins can renumber the cluster with its count
 //! unchanged. Each re-read ends within [`CHECK_TIMEOUT`], by [`Round`].
 
@@ -1050,8 +1050,8 @@ impl Recheck {
 impl Recheck {
     /// The error for a replica that names another shard while the endpoint
     /// does not answer, by `moved`'s text. A restarting endpoint can leave
-    /// one replica listing the cluster as it was, so this holds readiness
-    /// and fails the run once it has lasted longer than [`SHORT_FOR`] with
+    /// one replica listing the cluster as it was, so this cannot tell, and
+    /// fails the run once it has lasted longer than [`SHORT_FOR`] with
     /// no round in which the endpoint answered. The round that starts it
     /// warns, since the core logs only the first round of a failing streak.
     fn moved(&self, moved: &str) -> SinkError {
@@ -1066,8 +1066,7 @@ impl Recheck {
                 None => {
                     *since = Some(now);
                     tracing::warn!(
-                        "{moved}; the sink holds readiness, and the run fails if this lasts \
-                         longer than {}s",
+                        "{moved}; the run fails if this lasts longer than {}s",
                         SHORT_FOR.as_secs()
                     );
                     now

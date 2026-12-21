@@ -52,7 +52,8 @@ use crate::config::{
 };
 use crate::feed::{Feed, FeedOrigin};
 use crate::metrics::{
-    ComponentLabels, Meter, MetricRole, MetricsError, MetricsHandle, SharedString, SinkShardMetrics,
+    ComponentLabels, Meter, MetricRole, MetricsError, MetricsHandle, SharedString,
+    SinkCheckMetrics, SinkShardMetrics,
 };
 use crate::ops::{ChunkConfig, RunnableChain, SplitTarget};
 use crate::pipeline::ExitReport;
@@ -498,7 +499,8 @@ struct SinkAssembly {
     queues: ShardQueues,
     drain: SinkDrainFn,
     probe: Option<SinkProbeFn>,
-    check: Option<SinkCheckFn>,
+    /// The sink's check, with its gauge claimed at build.
+    check: Option<(SinkCheckFn, SinkCheckMetrics)>,
     /// This sink's resolved terminal-stage chunking, threaded into every
     /// per-thread [`ChainCtx`] (the default sink's becomes [`ChainCtx::chunk`];
     /// named sinks reach it through [`ChainCtx::sink`]).
@@ -605,9 +607,9 @@ impl Pipeline {
     ///    I/O runtime, with the metrics upkeep, so the probes and `/metrics`
     ///    answer while the rest of assembly runs. `/healthz` answers 200
     ///    until the pipeline threads start, and `/readyz` 503 until the
-    ///    source has its assignment, the sinks connect, each sink check
-    ///    passes, and every [`readiness_input`](Self::readiness_input) is
-    ///    marked ready. The address is logged at `INFO` under
+    ///    source has its assignment, the sinks connect, and every
+    ///    [`readiness_input`](Self::readiness_input) is marked ready. A sink
+    ///    check affects it only once it refuses its sink. The address is logged at `INFO` under
     ///    `admin server listening` and returned by
     ///    [`admin_addr`](Self::admin_addr). A pipeline built and
     ///    never run, such as a one-off listing job, holds the address until
@@ -1046,6 +1048,10 @@ impl Pipeline {
                 .map(|m| m.with_queue(queues.metrics(), shard))
             })
             .collect::<Result<_, MetricsError>>()?;
+        let check = parts
+            .check
+            .map(|check| SinkCheckMetrics::try_new(&sink_labels).map(|m| (check, m)))
+            .transpose()?;
         let mut writer = parts.writer;
         crate::metrics::refusing_shadows(|| {
             writer.attach_metrics(SinkMetricsCtx::new(sink_meter))
@@ -1070,7 +1076,7 @@ impl Pipeline {
                     Box::pin(async move { pool.drain(deadline).await })
                 }),
                 probe: parts.probe,
-                check: parts.check,
+                check,
                 chunk,
             },
         ));
@@ -1244,10 +1250,11 @@ impl Pipeline {
         let mut named = Vec::with_capacity(self.sinks.len());
         for (sink_name, assembly) in std::mem::take(&mut self.sinks) {
             intro_queues.push(assembly.queues.clone());
-            if let Some(check) = assembly.check {
+            if let Some((check, metrics)) = assembly.check {
                 checks.push(SinkCheck {
                     sink: sink_name.clone(),
                     check,
+                    metrics,
                 });
             }
             if let Some(probe) = assembly.probe {
@@ -3156,6 +3163,52 @@ mod tests {
         let report = run.join().unwrap().unwrap();
         assert_eq!(report.state, ExitState::Completed);
         assert_eq!(report.final_watermarks, vec![(PartitionId(0), 5)]);
+    }
+
+    /// A sink that attaches a check publishes `spate_sink_check_failing` at
+    /// `0` from build, under the sink's labels. One without a check publishes
+    /// none.
+    #[test]
+    fn only_a_checked_sink_publishes_its_check_gauge() {
+        use crate::metrics::names::SINK_CHECK_FAILING;
+
+        let rendered = |checked: bool| {
+            let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+            let handle = recorder.handle();
+            let config = test_config(1);
+            let pipeline = config.pipeline.name.clone();
+            metrics::with_local_recorder(&recorder, || {
+                let mut sink = null_sink(1);
+                if checked {
+                    sink = sink.with_check(Box::new(|| Box::pin(async { Ok(()) })));
+                }
+                let _built = Pipeline::from_config(config)
+                    .expect("builder")
+                    .sink(sink)
+                    .expect("sink");
+                (handle.render(), pipeline)
+            })
+        };
+        let (text, pipeline) = rendered(true);
+        assert_eq!(
+            spate_test::metric_value(
+                &text,
+                SINK_CHECK_FAILING,
+                &[
+                    ("pipeline", pipeline.as_str()),
+                    ("component", "sink"),
+                    ("component_type", "null"),
+                ],
+            ),
+            Some(0.0),
+            "{text}"
+        );
+        let (text, _) = rendered(false);
+        assert_eq!(
+            spate_test::metric_value(&text, SINK_CHECK_FAILING, &[]),
+            None,
+            "{text}"
+        );
     }
 
     /// A check attached with `SinkParts::with_check` reaches the runtime

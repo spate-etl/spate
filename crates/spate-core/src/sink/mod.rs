@@ -97,10 +97,15 @@ pub type SinkProbeFn = Box<
 /// `Ok` means it holds. An [`ErrorClass::Fatal`](crate::error::ErrorClass)
 /// error means it no longer does: the sink starts no further write, each
 /// batch it holds or receives is abandoned without another attempt, so its
-/// data replays after a restart, and the run fails with the error's text. A
-/// write already in progress runs to its end. Any other class, a panic, or no
-/// answer within [`CHECK_TIMEOUT`] means the check could not tell: `/readyz`
-/// reports not ready until a later round passes.
+/// data replays after a restart, the run fails with the error's text, and
+/// `/readyz` reports not ready until the run ends. A write already in
+/// progress runs to its end.
+///
+/// Any other class, a panic, or no answer within [`CHECK_TIMEOUT`] means the
+/// check could not tell. The sink goes on writing, and `/readyz` reads as the
+/// probe leaves it. The runtime logs the first round of each such streak at
+/// `WARN`, sets `spate_sink_check_failing` to 1 and runs a round every 5
+/// seconds until one passes.
 pub type SinkCheckFn = Box<
     dyn Fn() -> std::pin::Pin<Box<dyn Future<Output = Result<(), SinkError>> + Send>> + Send + Sync,
 >;

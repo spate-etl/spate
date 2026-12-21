@@ -78,20 +78,20 @@ is built, before any connector is built. The server serves:
 
 - `GET /readyz` — 200 once the source has received an assignment (lanes are
   live), every shard of each sink has a replica that answers its connectivity
-  probe, each sink check has passed, and every condition the program
-  registered with `Pipeline::readiness_input` is met. Until then it answers
-  503, and the body names each condition it waits on, one per line, for
-  example `awaiting sink connection`. Wire this to `readinessProbe`, so a
-  rollout counts the pod as ready, and a disruption budget counts it as
+  probe, no sink check has found a change and refused its sink, and every
+  condition the program registered with `Pipeline::readiness_input` is met.
+  Otherwise it answers 503, and the body names each condition not met, one per
+  line, for example `awaiting sink connection`. Wire this to `readinessProbe`,
+  so a rollout counts the pod as ready, and a disruption budget counts it as
   available, only while the pod can write to every shard.
 
   A replica that fails its probe keeps the pod ready while another replica of
-  its shard answers, because the sink writes to a shard through any replica
-  that takes writes. The pipeline logs a warning that names the replica when
-  it starts failing, and logs again when it answers.
+  its shard answers, because the sink writes to a shard through any replica that
+  takes writes. The pipeline logs a warning that names the replica when it
+  starts failing, and logs again when it answers.
 
-  Readiness does not hold back the source. A pod that reads not ready keeps
-  its assignment and keeps reading.
+  Readiness does not hold back the source. A pod that reads not ready keeps its
+  assignment and keeps reading.
 - `GET /healthz` — 200 while the pipeline is being built, whatever that work
   takes. Once the pipeline threads start, it answers 200 while every thread's
   poll loop heartbeat is fresh and no checkpoint watermark has stalled behind

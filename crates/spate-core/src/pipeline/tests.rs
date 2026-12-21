@@ -7348,6 +7348,7 @@ fn a_check_without_a_probe_runs_and_fails_the_run() {
     sink.checks = vec![SinkCheck {
         sink: "default".into(),
         check,
+        metrics: check_gauge("default").0,
     }];
     let chain_shared = Arc::new(ChainShared::default());
     let runtime = assembled_runtime(
@@ -7420,12 +7421,13 @@ fn a_sink_refused_during_the_drain_fails_the_run() {
 }
 
 /// A check run each round by [`super::runtime::probe_sinks`], answering
-/// from `answers` in turn and `Ok` once they run out, and counting its calls.
+/// from `answers` in turn and `Ok` once they run out, and counting its calls,
+/// with a reader of its gauge.
 fn scripted_check(
     sink: &str,
     answers: Vec<Option<ErrorClass>>,
     calls: &Arc<AtomicUsize>,
-) -> SinkCheck {
+) -> (SinkCheck, impl Fn() -> f64 + use<>) {
     let answers = Arc::new(Mutex::new(VecDeque::from(answers)));
     let calls = Arc::clone(calls);
     let check: super::SinkCheckFn = Box::new(move || {
@@ -7438,10 +7440,39 @@ fn scripted_check(
             }
         })
     });
-    SinkCheck {
-        sink: sink.into(),
-        check,
-    }
+    let (metrics, failing) = check_gauge(sink);
+    (
+        SinkCheck {
+            sink: sink.into(),
+            check,
+            metrics,
+        },
+        failing,
+    )
+}
+
+/// A check's `spate_sink_check_failing` handle on a recorder of its own, and
+/// a reader of its value. Each call takes labels of its own, as the series has
+/// one owner per process.
+fn check_gauge(sink: &str) -> (crate::metrics::SinkCheckMetrics, impl Fn() -> f64 + use<>) {
+    use crate::metrics::names;
+
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let labels = crate::metrics::ComponentLabels::new(
+        format!("check-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
+        sink.to_owned(),
+        "test",
+    );
+    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let handle = recorder.handle();
+    let metrics = metrics::with_local_recorder(&recorder, || {
+        crate::metrics::SinkCheckMetrics::try_new(&labels).expect("labels of its own")
+    });
+    let read = move || {
+        spate_test::metric_value(&handle.render(), names::SINK_CHECK_FAILING, &[])
+            .expect("the gauge is registered")
+    };
+    (metrics, read)
 }
 
 /// Run `body` on a paused current-thread runtime, so each `sleep` in it
@@ -7464,15 +7495,17 @@ fn ready_health() -> Arc<crate::admin::HealthState> {
     health
 }
 
-/// A `Fatal` check refuses its sink and fails the run once, and is not run
-/// again: a later `Ok` cannot make the sink ready or writable.
+/// A `Fatal` check refuses its sink and fails the run once, reads not ready
+/// from then on, and is not run again: a later `Ok` cannot make the sink
+/// ready or writable. The gauge keeps the round before's answer, here `0`.
 #[test]
 fn a_fatal_check_refuses_its_sink_for_the_rest_of_the_run() {
     let health = ready_health();
     let failures = SinkFailures::new();
     let calls = Arc::new(AtomicUsize::new(0));
-    let check = scripted_check("a", vec![Some(ErrorClass::Fatal)], &calls);
+    let (check, failing) = scripted_check("a", vec![None, Some(ErrorClass::Fatal)], &calls);
     let runs = vec![super::runtime::SinkCheckRun::new(check, &health, &failures)];
+    assert!(health.unready().is_empty(), "{:?}", health.unready());
     paused(async {
         let task = crate::task::spawn(
             "sink-probe",
@@ -7483,7 +7516,7 @@ fn a_fatal_check_refuses_its_sink_for_the_rest_of_the_run() {
     });
     assert_eq!(
         calls.load(Ordering::SeqCst),
-        1,
+        2,
         "a refused sink's check is not run again"
     );
     assert_eq!(
@@ -7494,28 +7527,58 @@ fn a_fatal_check_refuses_its_sink_for_the_rest_of_the_run() {
         ))
     );
     assert!(failures.refusal("a").get().is_some());
-    assert_eq!(health.unready(), ["awaiting sink `a` check"]);
+    assert_eq!(health.unready(), ["sink `a` refused by its check"]);
+    assert_eq!(failing(), 0.0, "a refusal does not set the gauge");
 }
 
-/// A check that cannot tell, `Retryable` or `RecordLevel`, holds readiness
-/// and refuses nothing, and the next round that passes clears it. It warns on
-/// the first failing round only, and says when it passes again.
+/// A `Fatal` answer after a round that could not tell leaves the gauge at
+/// `1`: the gauge reports the last round that could not tell, and the
+/// condition carries the refusal.
 #[test]
-fn a_check_that_cannot_tell_holds_readiness_until_it_passes() {
+fn a_fatal_check_after_a_failing_round_leaves_its_gauge() {
     let health = ready_health();
     let failures = SinkFailures::new();
     let calls = Arc::new(AtomicUsize::new(0));
-    let check = scripted_check(
+    let (check, failing) = scripted_check(
+        "a",
+        vec![Some(ErrorClass::Retryable), Some(ErrorClass::Fatal)],
+        &calls,
+    );
+    let runs = vec![super::runtime::SinkCheckRun::new(check, &health, &failures)];
+    paused(async {
+        let task = crate::task::spawn(
+            "sink-probe",
+            super::runtime::probe_sinks(Vec::new(), runs, Arc::clone(&health)),
+        );
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        task.abort();
+    });
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(health.unready(), ["sink `a` refused by its check"]);
+    assert_eq!(failing(), 1.0);
+}
+
+/// A check that cannot tell, `Retryable` or `RecordLevel`, leaves readiness
+/// alone, refuses nothing and sets its gauge until a round passes. Rounds run
+/// every 5 s while it fails. It warns on the first failing round only, and
+/// says when it passes again.
+#[test]
+fn a_check_that_cannot_tell_leaves_readiness_and_sets_its_gauge() {
+    let health = ready_health();
+    let failures = SinkFailures::new();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let (check, failing) = scripted_check(
         "a",
         vec![Some(ErrorClass::Retryable), Some(ErrorClass::RecordLevel)],
         &calls,
     );
     let runs = vec![super::runtime::SinkCheckRun::new(check, &health, &failures)];
-    assert_eq!(
-        health.unready(),
-        ["awaiting sink `a` check"],
-        "not ready before a round"
+    assert!(
+        health.unready().is_empty(),
+        "ready before a round: {:?}",
+        health.unready()
     );
+    assert_eq!(failing(), 0.0, "not failing before a round");
     let logs = LogCapture::new();
     let count = |needle: &str| {
         logs.lines()
@@ -7533,11 +7596,12 @@ fn a_check_that_cannot_tell_holds_readiness_until_it_passes() {
             for round in 1..=2 {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 assert_eq!(calls.load(Ordering::SeqCst), round);
-                assert_eq!(
-                    health.unready(),
-                    ["awaiting sink `a` check"],
-                    "round {round}"
+                assert!(
+                    health.unready().is_empty(),
+                    "round {round}: {:?}",
+                    health.unready()
                 );
+                assert_eq!(failing(), 1.0, "round {round}");
                 assert_eq!(failures.fatal(), None, "round {round}");
                 assert!(failures.refusal("a").get().is_none(), "round {round}");
                 assert_eq!(count("could not tell"), 1, "round {round}");
@@ -7545,17 +7609,23 @@ fn a_check_that_cannot_tell_holds_readiness_until_it_passes() {
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
             assert_eq!(calls.load(Ordering::SeqCst), 3);
-            assert!(health.unready().is_empty(), "{:?}", health.unready());
+            assert_eq!(failing(), 0.0);
             assert_eq!(count("passes again"), 1);
+            // Passing, the next round waits 30 s.
+            tokio::time::sleep(Duration::from_secs(28)).await;
+            assert_eq!(calls.load(Ordering::SeqCst), 3);
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            assert_eq!(calls.load(Ordering::SeqCst), 4);
             task.abort();
         })
     });
 }
 
 /// A check that stops answering is cut off after 30 s and counts as unable
-/// to tell, so the probe and the other checks keep running.
+/// to tell, setting its gauge, so the probe and the other checks keep running
+/// and readiness stays as the probe leaves it.
 #[test]
-fn a_check_that_never_answers_holds_its_sink_and_not_the_probe() {
+fn a_check_that_never_answers_sets_its_gauge_and_not_the_probe() {
     let health = ready_health();
     let failures = SinkFailures::new();
     let probes = Arc::new(AtomicUsize::new(0));
@@ -7579,10 +7649,12 @@ fn a_check_that_never_answers_holds_its_sink_and_not_the_probe() {
             })
         })
     };
+    let (metrics, failing) = check_gauge("a");
     let runs = vec![super::runtime::SinkCheckRun::new(
         SinkCheck {
             sink: "a".into(),
             check: hanging,
+            metrics,
         },
         &health,
         &failures,
@@ -7600,13 +7672,14 @@ fn a_check_that_never_answers_holds_its_sink_and_not_the_probe() {
         // counts as unable to tell just after it.
         tokio::time::sleep(Duration::from_secs(28)).await;
         assert_eq!(probes.load(Ordering::SeqCst), 2);
-        assert!(health.unready().is_empty(), "{:?}", health.unready());
+        assert_eq!(failing(), 0.0);
         tokio::time::sleep(Duration::from_secs(2)).await;
-        assert_eq!(health.unready(), ["awaiting sink `a` check"]);
+        assert_eq!(failing(), 1.0);
+        assert!(health.unready().is_empty(), "{:?}", health.unready());
         tokio::time::sleep(Duration::from_secs(40)).await;
         assert_eq!(probes.load(Ordering::SeqCst), 4);
         assert_eq!(calls.load(Ordering::SeqCst), 4);
-        assert_eq!(health.unready(), ["awaiting sink `a` check"]);
+        assert!(health.unready().is_empty(), "{:?}", health.unready());
         task.abort();
     });
     assert_eq!(
@@ -7625,7 +7698,7 @@ fn a_probe_that_never_answers_fails_and_the_checks_still_run() {
     let silent: super::SinkProbeFn = Box::new(|_| Box::pin(std::future::pending()));
     let calls = Arc::new(AtomicUsize::new(0));
     let runs = vec![super::runtime::SinkCheckRun::new(
-        scripted_check("a", Vec::new(), &calls),
+        scripted_check("a", Vec::new(), &calls).0,
         &health,
         &failures,
     )];
@@ -7645,7 +7718,7 @@ fn a_probe_that_never_answers_fails_and_the_checks_still_run() {
             // Probes end at 30 s and 65 s, each followed by the check.
             tokio::time::sleep(Duration::from_secs(29)).await;
             assert_eq!(calls.load(Ordering::SeqCst), 0);
-            assert_eq!(health.unready(), ["awaiting sink `a` check"]);
+            assert!(health.unready().is_empty(), "{:?}", health.unready());
             tokio::time::sleep(Duration::from_secs(2)).await;
             assert_eq!(calls.load(Ordering::SeqCst), 1);
             assert_eq!(health.unready(), ["awaiting sink connection"]);
@@ -8190,17 +8263,19 @@ fn every_check_runs_past_a_failed_probe_and_a_panicking_check() {
         Box::new(|_| Box::pin(async { Err(SinkError::retryable("replica down")) }));
     let panicking: super::SinkCheckFn = Box::new(|| Box::pin(async { panic!("scripted panic") }));
     let calls = Arc::new(AtomicUsize::new(0));
+    let (metrics, failing) = check_gauge("a");
     let runs = vec![
         super::runtime::SinkCheckRun::new(
             SinkCheck {
                 sink: "a".into(),
                 check: panicking,
+                metrics,
             },
             &health,
             &failures,
         ),
         super::runtime::SinkCheckRun::new(
-            scripted_check("b", Vec::new(), &calls),
+            scripted_check("b", Vec::new(), &calls).0,
             &health,
             &failures,
         ),
@@ -8219,10 +8294,8 @@ fn every_check_runs_past_a_failed_probe_and_a_panicking_check() {
         task.abort();
     });
     assert_eq!(calls.load(Ordering::SeqCst), 3);
-    assert_eq!(
-        health.unready(),
-        ["awaiting sink connection", "awaiting sink `a` check"]
-    );
+    assert_eq!(health.unready(), ["awaiting sink connection"]);
+    assert_eq!(failing(), 1.0, "a panic could not tell");
     assert_eq!(failures.fatal(), None, "a panic is no answer");
 }
 

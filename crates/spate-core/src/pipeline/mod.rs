@@ -166,6 +166,8 @@ pub(crate) struct SinkCheck {
     /// The sink's name, as its refusal and its `/readyz` condition carry it.
     pub sink: String,
     pub check: SinkCheckFn,
+    /// The sink's `spate_sink_check_failing` gauge.
+    pub metrics: crate::metrics::SinkCheckMetrics,
 }
 
 /// Terminal state of a pipeline run.

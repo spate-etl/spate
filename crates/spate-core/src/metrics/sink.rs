@@ -9,7 +9,7 @@ use super::{E2eBasis, MetricsError};
 use crate::error::ErrorClass;
 use crate::hash::FastMap;
 use crate::record::NO_EVENT_TIME_MS;
-use metrics::{Counter, Histogram, SharedString};
+use metrics::{Counter, Gauge, Histogram, SharedString};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -578,6 +578,37 @@ impl SinkShardMetrics {
     /// condition; see `SinkPool::drain`.
     pub(crate) fn drain_overrun(&self) {
         self.drain_overrun.increment(1);
+    }
+}
+
+/// A sink check's handle (`spate_sink_check_failing`).
+#[derive(Debug)]
+pub(crate) struct SinkCheckMetrics {
+    failing: Gauge,
+    _claim: SeriesClaim,
+}
+
+impl SinkCheckMetrics {
+    /// Claim the sink's check series and publish `0`: a check that has not run
+    /// yet has not failed.
+    ///
+    /// # Errors
+    ///
+    /// [`MetricsError::DuplicateSeries`] when another live handle already owns
+    /// the series.
+    pub(crate) fn try_new(labels: &ComponentLabels) -> Result<Self, MetricsError> {
+        let claim = SeriesClaim::try_claim(series_key("sink", labels, "check"))?;
+        let failing = labels.gauge(names::SINK_CHECK_FAILING);
+        failing.set(0.0);
+        Ok(SinkCheckMetrics {
+            failing,
+            _claim: claim,
+        })
+    }
+
+    /// Publish whether the last round failed without refusing the sink.
+    pub(crate) fn set_failing(&self, failing: bool) {
+        self.failing.set(if failing { 1.0 } else { 0.0 });
     }
 }
 

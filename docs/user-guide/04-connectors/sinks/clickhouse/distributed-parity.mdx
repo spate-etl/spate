@@ -220,7 +220,7 @@ development and in a sharded deployment.
 While the pipeline runs, the sink reads the block again and compares what it
 reads with what `connect` read. The re-read runs after each readiness probe
 round ends. The next round starts 30 seconds after that, or 5 seconds after
-while the sinks read not ready or a re-read cannot tell. The re-read asks each
+while a sink's probe fails or a re-read cannot tell. The re-read asks each
 replica over the probe's own clients. The whole re-read is bounded by 30
 seconds. A request to the endpoint ends 10 seconds into the re-read at the
 latest, and a request to a replica 20 seconds into it. Each request also ends at
@@ -238,7 +238,7 @@ they answer in 100 ms. With every replica answering, a store of 1000 replicas
 is read in time while each listing takes under about 0.6 seconds, and a store
 of 2400 under about 0.27 seconds. When the endpoint takes its full 10 seconds,
 those listing times halve. Past these limits each re-read cannot tell, and
-`/readyz` reports not ready until the replicas answer faster.
+`spate_sink_check_failing` reads `1` until the replicas answer faster.
 
 These changes fail the run:
 
@@ -260,16 +260,18 @@ These changes fail the run:
 
 The error names what changed, with the old and the new value. The sink starts
 no further write, each batch it holds or receives is abandoned without another
-attempt, and the run fails (see
-[Error handling](../../../02-concepts/04-error-handling.mdx)). A write
-already in progress runs to its end. The abandoned batches replay after a
+attempt, the run fails (see
+[Error handling](../../../02-concepts/04-error-handling.mdx)), and `/readyz`
+reports not ready until the run ends. A write already in progress runs
+to its end. The abandoned batches replay after a
 restart, and the restart's `connect` reads the block again. It follows a new
 weight or a new sharding expression, and refuses a store whose `shards` no
 longer match the cluster until the store is updated.
 
 A re-read that cannot tell leaves the sink writing by the placement `connect`
-read, and `/readyz` reports not ready until a later re-read passes. These
-cannot tell:
+read, and `/readyz` reads as the probe leaves it. The first such re-read logs a
+warning, and `spate_sink_check_failing` reads `1` until a later re-read passes.
+These cannot tell:
 
 - A request that fails or gets no answer, while no replica that answers names
   another shard than its place.
@@ -296,8 +298,8 @@ store for its own listing of the cluster `connect` read. It skips a replica at
 the endpoint's URL and one that listed the cluster differently at the last
 read that completed, `connect` included. A replica whose listing has the same
 weights and that
-names another shard than its place holds readiness, with an error that says
-the endpoint did not answer. The first re-read that finds it logs a warning.
+names another shard than its place cannot tell, with an error that says the
+endpoint did not answer. The first re-read that finds it logs a warning.
 The run fails once re-reads have found such a replica for more than 5
 minutes, counted from the first that found one. Only a re-read the endpoint
 answers starts the count again. Anything else cannot tell, with the
@@ -307,11 +309,11 @@ the table may live on a front node.
 
 Under cluster discovery, each node registers itself in ClickHouse Keeper while
 it runs. A shard whose only node stops or restarts is missing from
-`system.clusters` until that node registers again. A restarting node can
-answer HTTP before it registers, and then lists no rows for the cluster. So a
-restart holds readiness and fails nothing, unless the shard is still missing
-after 5 minutes. A node that joins with a new shard raises the shard count, and
-the run fails as above.
+`system.clusters` until that node registers again. A restarting node can answer
+HTTP before it registers, and then lists no rows for the cluster. So the
+re-reads during a restart cannot tell and fail nothing, unless the shard is
+still missing after 5 minutes. A node that joins with a new shard raises the
+shard count, and the run fails as above.
 
 A node killed without a graceful stop stays listed until its Keeper session
 expires. When it starts again before then, its shard drops out once more as
@@ -319,16 +321,16 @@ the old session expires, and returns when the node registers on its new
 session. The re-reads in between cannot tell.
 
 A shard whose only node leaves while a node joins with another `<shard>` can
-leave the cluster listing as many shards as the store, numbered in a new
-order. A replica that now names another shard than its place fails the run,
-even while the node that left does not answer. When that node was the
-endpoint, the sink holds readiness for 5 minutes first, and goes on writing by
-the placement `connect` read in that time. When no replica moves, as when the
-new node's `<shard>` sorts into the place of the node that left, the re-read
-cannot tell, and writes to the shard that left wait as for any shard with no
-replica answering. When the address of the node that left drops requests
-instead of refusing them, the request to it ends at its share of the re-read,
-and the other replicas' answers are judged as above.
+leave the cluster listing as many shards as the store, numbered in a new order.
+A replica that now names another shard than its place fails the run, even while
+the node that left does not answer. When that node was the endpoint, the
+re-reads cannot tell for 5 minutes first, and the sink goes on writing by the
+placement `connect` read in that time. When no replica moves, as when the new
+node's `<shard>` sorts into the place of the node that left, the re-read cannot
+tell, and writes to the shard that left wait as for any shard with no replica
+answering. When the address of the node that left drops requests instead of
+refusing them, the request to it ends at its share of the re-read, and the other
+replicas' answers are judged as above.
 
 In a rolling restart, each node's restart has its own 5 minutes when a re-read
 finds every shard listed between two restarts. A re-read runs every 5 seconds

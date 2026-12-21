@@ -290,6 +290,7 @@ series carry its name as the `component` label (a single sink uses
 | `spate_sink_breaker_opens_total` | counter | `shard`, `replica` | Circuit-breaker open transitions. |
 | `spate_sink_replica_errors_total` | counter | `shard`, `replica` | Failed write attempts attributed to a replica — which endpoint is erroring (`spate_sink_errors_total` gives the class breakdown per shard). |
 | `spate_sink_shard_healthy` | gauge | `shard` | 1 = the shard has ≥1 circuit-closed replica; 0 = no replica is circuit-closed (every one quarantined or half-open probing) — intake stalls and the shard back-pressures the source while recovery probes keep firing. The probe cadence is `open_for` **plus** the probe's own duration — the re-open deadline is stamped when a failure is reported, not when the attempt began. Concurrency while half-open is budgeted by `breaker.half_open_probes` (default 1) per probe episode, not globally: a failure reported by an earlier attempt re-opens the replica and ends the episode, so a probe still in flight from it can overlap the next one. Size a replica's capacity for that, not for exactly one. |
+| `spate_sink_check_failing` | gauge | | 1 while the sink's check cannot tell whether its remote still matches what the sink read at build, 0 once a round passes. Published as `0` from build, and only by a sink that attaches a check, such as a ClickHouse sink with a `distributed` block. A check that finds a change refuses the sink and fails the run, and leaves this gauge as its last round set it. `/readyz` does not follow it: a check that cannot tell leaves the sink writing and ready. |
 | `spate_sink_abandoned_batches_total` | counter | `shard` | Batches whose acknowledgments failed, so the data replays after restart — a fatal error class, exhausted `retry.max_attempts`, a panicking write task, a sink check that stopped the sink, or a drain deadline expiring at shutdown. Only the last is a shutdown event; see [What a flush contains](#what-a-flush-contains). |
 | `spate_sink_drain_overruns_total` | counter | `shard` | Shard workers force-aborted for failing to return by the drain deadline. **Non-zero is a framework bug, not an operating condition** — a worker is supposed to abandon at the deadline under its own power. Shutdown still terminated and the data still replays (the acknowledgments fail with the worker), but that shard's batches are missing from `abandoned` above and from the `ExitReport`'s drain counts, so the two disagree by an unknown amount. Alert on `> 0`. |
 
@@ -486,6 +487,11 @@ Configured on the exporter, by name suffix or full name:
   re-open deadline is stamped when the failure is reported, so the gauge stays
   0 through failed probe cycles until one succeeds. Pair with a rising
   `spate_sink_replica_errors_total{replica}` to identify the failing endpoints.
+- `spate_sink_check_failing == 1` for more than 10m — the sink's check has not
+  been able to tell whether its remote still matches what the sink read at
+  build, so a change there would go unseen. The sink logs the first failing
+  round at `WARN` under `sink check could not tell whether its remote still
+  matches`, with the error.
 - `spate_sink_retry_backoff_seconds` sustained near `retry.max` — the shard is
   parked between attempts, not idle. Threshold at `(1 - retry.jitter) *
   retry.max`, **not** at `retry.max`: jitter only ever shortens a delay, so at

@@ -2273,8 +2273,8 @@ settings: { insert_quorum: "auto" }
             .map_err(|e| (e.class(), spate_core::error::chain(&e)))
     }
 
-    /// Fewer shards that a replica does not confirm hold readiness up to
-    /// the bound, and fail the run once it has passed.
+    /// Fewer shards that a replica does not confirm cannot tell up to the
+    /// bound, and fail the run once it has passed.
     #[tokio::test]
     async fn fewer_shards_fail_the_check_once_past_the_bound() {
         let mocks = [Mock::new(), Mock::new()];
@@ -2428,8 +2428,8 @@ settings: { insert_quorum: "auto" }
         assert_eq!(class, ErrorClass::Fatal, "{reason}");
     }
 
-    /// Only fewer shards start the bound: a failed endpoint request holds
-    /// readiness however long it lasts.
+    /// Only fewer shards start the bound: a failed endpoint request cannot
+    /// tell however long it lasts.
     #[tokio::test]
     async fn only_fewer_shards_start_the_bound() {
         let mocks = [Mock::new(), Mock::new()];

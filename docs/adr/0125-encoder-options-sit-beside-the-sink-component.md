@@ -1,5 +1,5 @@
 ---
-description: "A sink's format options sit in an encoder: block beside the sink component, claimed by code. ADR-0135 lets the block name a store."
+description: "A sink's format options sit in an encoder: block beside the sink component, claimed by code. ADR-0132 lets the block name a store."
 ---
 
 # ADR-0125 — A sink's format options sit in an `encoder:` block beside the component, claimed by code
@@ -7,7 +7,7 @@ description: "A sink's format options sit in an encoder: block beside the sink c
 - **Status:** accepted
 - **Date:** 2026-12-08
 - **Supersedes:** —
-- **Superseded by:** [ADR-0135](0135-a-sinks-encoder-block-names-a-store.md),
+- **Superseded by:** [ADR-0132](0132-a-sinks-encoder-block-names-a-store.md),
   for the block taking no `store`
 
 ## Context and problem statement

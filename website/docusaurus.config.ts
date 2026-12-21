@@ -47,11 +47,15 @@ import {
 //     moved to developer/writing-a-test).
 //   - guides/manual-assembly -> guides/assembling-a-pipeline (the builder is
 //     the only public assembly path; see ADR-0119).
+//   - six unreleased readiness and sink-check records -> the one record that
+//     replaced them before v0.7.0 (ADR-0134).
 //
 // A redirect whose `to` names a page that no longer exists FAILS the build, so
 // deleting a page means deleting any redirect aimed at it. This is only caught
 // with `CI=true` (see where the plugin is registered below).
 const chConnector = '/docs/user-guide/connectors';
+const adr = '/docs/adr';
+const readiness = `${adr}/a-sink-reads-ready-by-shard-and-its-check-fails-the-run-only-on-a-change`;
 
 const clientRedirects: PluginConfig = [
   '@docusaurus/plugin-client-redirects',
@@ -81,6 +85,12 @@ const clientRedirects: PluginConfig = [
         from: '/docs/user-guide/guides/manual-assembly',
         to: '/docs/user-guide/guides/assembling-a-pipeline',
       },
+      { from: `${adr}/a-changed-clickhouse-placement-fails-the-run-through-a-sink-check`, to: readiness },
+      { from: `${adr}/a-clickhouse-cluster-listing-fewer-shards-holds-readiness-for-a-bound`, to: readiness },
+      { from: `${adr}/a-moved-clickhouse-replica-fails-the-run-while-another-fails`, to: readiness },
+      { from: `${adr}/a-clickhouse-re-read-ends-within-the-check-round`, to: readiness },
+      { from: `${adr}/a-clickhouse-sink-asks-its-replicas-up-to-32-at-once`, to: readiness },
+      { from: `${adr}/a-sink-reads-ready-while-every-shard-has-a-replica-that-answers`, to: readiness },
     ],
   },
 ];

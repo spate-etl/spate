@@ -4,10 +4,10 @@
 //! semantics:
 //!
 //! - **`/readyz`** — 200 once the source has received its assignment, the
-//!   sinks are connected, each sink check has passed, and every condition a
-//!   crate registered through
+//!   sinks are connected, no sink check has refused its sink, and every
+//!   condition a crate registered through
 //!   [`Pipeline::readiness_input`](crate::pipeline::Pipeline::readiness_input)
-//!   is met. A 503 names each condition still waited on, one per line.
+//!   is met. A 503 names each condition not met, one per line.
 //! - **`/healthz`** — 200 while every pipeline thread's poll-loop heartbeat
 //!   is fresh AND no checkpoint watermark has stalled behind a failed batch
 //!   past the threshold while data flows. A stalled poll loop or a stalled
@@ -340,7 +340,8 @@ impl HealthState {
     }
 
     /// Readiness: the source has its assignment, the sinks are connected,
-    /// and every condition registered through
+    /// no sink check has refused its sink, and every condition registered
+    /// through
     /// [`Pipeline::readiness_input`](crate::pipeline::Pipeline::readiness_input)
     /// is marked ready.
     #[must_use]

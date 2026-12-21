@@ -220,14 +220,18 @@ workers, their queues and their metric labels from the topology it carries.
 - `.with_check(...)` — an optional repeatable check that something the sink
   read from its remote when it was built still holds, such as the layout it
   places rows by. The runtime runs it with the probes, at startup and
-  periodically, and `/readyz` reports ``awaiting sink `<name>` check`` until
-  a round passes. An error of class `Fatal` means the sink must not write
-  again: it starts no further write, every batch it holds or receives is
-  abandoned without another attempt so its data replays after a restart, and
-  the run fails with the error's text. A write already in progress runs to
-  its end. Any other error, a panic, or no answer within 30 seconds holds
-  readiness until a later round passes. Use it for a change that writing on
-  would get wrong, and the probe for whether the sink can write at all.
+  periodically. `Ok` means it still holds. An error of class `Fatal` means
+  the sink must not write again: it starts no further write, every batch it
+  holds or receives is abandoned without another attempt so its data
+  replays after a restart, the run fails with the error's text, and
+  `/readyz` reports ``sink `<name>` refused by its check`` until the run
+  ends. A write already in progress runs to its end. Any other error, a
+  panic, or no answer within 30 seconds means the check could not tell: the
+  sink goes on writing and `/readyz` reads as the probe leaves it. The
+  runtime then logs a warning on the first such round, sets
+  `spate_sink_check_failing` to 1, and runs a round every 5 seconds until
+  one passes. Use it for a change that writing on would get wrong, and the
+  probe for whether the sink can write at all.
 - `.with_frame_codec(...)` — an optional `FrameCodecFactory`. The builder
   gives every chain its own codec instance, and each chunk passes through
   it once, on the pipeline thread, when it seals. Each output must decode on

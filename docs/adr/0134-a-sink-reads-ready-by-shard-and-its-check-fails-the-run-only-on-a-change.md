@@ -1,0 +1,415 @@
+---
+description: "A sink reads ready while each shard has a replica that answers. A sink check fails the run on a change and leaves /readyz alone when it cannot tell."
+---
+
+# ADR-0134 — A sink reads ready by shard, and its check fails the run only on a change
+
+- **Status:** accepted
+- **Date:** 2026-12-21
+- **Supersedes:**
+  [ADR-0096](0096-a-seeded-run-fails-back-a-unit-the-sink-abandoned.md) (in
+  part: a batch a sink check abandons on a seeded feed),
+  [ADR-0133](0133-a-sinks-probe-names-and-bounds-each-replica.md) (in part: a
+  silent replica failing the probe at 10 seconds, and the `sink probe failed`
+  warning naming a failed replica each round)
+- **Superseded by:** —
+
+## Context and problem statement
+
+A sink's readiness probe, built by `spate_core::sink::endpoint_probe`, passed
+only while every replica of every shard answered. The write path asks less: a
+shard counts as healthy while one of its replicas has a closed breaker. One
+replica down out of three therefore held `/readyz` at 503 while the store took
+every write. For a pipeline pod, readiness gates a rolling update's count of
+available pods and a disruption budget's count of healthy pods, so one replica
+down stalled deploys and node drains.
+
+The ClickHouse sink reads its `Distributed` table's placement once, at
+`connect`
+([ADR-0131](0131-the-distributed-tables-ddl-declares-the-sinks-placement.md)).
+ClickHouse reloads `remote_servers` without a restart, and a table can be
+dropped and recreated while the pipeline runs. The sink then places new rows by
+a placement the table no longer has, and a read pruned with
+`optimize_skip_unused_shards` misses them. The store lists each replica's HTTP
+URL, so the sink cannot take a new shard, or a replica moved to another shard,
+from the server. Under cluster discovery a restarting node drops out of
+`system.clusters` until it registers again, and a node that leaves while
+another joins can renumber the shards with the count unchanged.
+
+The questions are what `/readyz` reads for a sink with replicas, where a sink
+notices a changed placement while it runs, and what a check that cannot tell
+does.
+
+## Considered options
+
+For readiness:
+
+- Every replica of every shard answers.
+- Every shard has a replica that answers, reported to the runtime mid-round
+  through a handle, `ProbeRound`.
+- The same rule, with a degraded `/readyz` body naming each failed replica
+  while it answers 200.
+- Readiness from the breakers' shard health, with the probe only before the
+  first write and while the source is idle.
+
+For a changed placement:
+
+- A sink check in `spate-core`, run beside the readiness probe, that fails the
+  run on a change. The ClickHouse sink attaches one that reads its
+  `distributed` block again.
+- The ClickHouse probe reads the block again, and a change reports the sink not
+  ready while it goes on writing.
+- The ClickHouse sink reads the block on a timer of its own.
+- The sink follows a weight change in place, and reports a change to the shard
+  count or to a replica's shard.
+- Nothing changes, and the user guide says to restart after a change.
+
+For a check that cannot tell:
+
+- Hold `/readyz` not ready, and bound when a partial re-read can still vouch
+  for readiness.
+- Leave `/readyz` alone, log the first round of a streak, and set a gauge.
+- A marker on a check's error that asks for the 5-second pace only while the
+  check decides within a bound.
+
+## Decision outcome
+
+Chosen options: "every shard has a replica that answers", "a sink check in
+`spate-core` that fails the run on a change", and "leave `/readyz` alone".
+
+### Readiness
+
+A sink reads ready while every shard has a replica that answers its probe,
+because that is the rule the write path follows, so `/readyz` reads not ready
+exactly when some shard's rows cannot be written. The breakers' state says
+nothing before the first write or while the source is idle, so the probe stays.
+The degraded body adds a second state an orchestrator does not read.
+
+`endpoint_probe` asks every replica each round, up to `REPLICAS_AT_ONCE` (32)
+at a time, and keeps every answer. It calls `ProbeRound::covered` once every
+shard has a replica that answered, and `ProbeRound::uncovered` once a shard has
+no replica left, so readiness changes as soon as a round knows the answer. The
+round ends `Ok` when every shard is covered. Otherwise it ends with the error of
+the last replica to fail in the first shard with no answer, its class and
+source kept. A shard with no replica fails the round `Fatal`, since the builder
+refuses such a topology only after `into_parts` has built the probe. A probe
+that returned early would leave requests running into the next round.
+
+The runtime runs every sink's round at once, each under `CHECK_TIMEOUT` (30
+seconds). The sinks read connected once every sink has covered, and not
+connected once any sink loses a shard. At the round's end they read connected
+when every sink ended `Ok` or had covered before its bound. A probe that never
+calls the handle counts as covered when it ends `Ok`, so a hand-written probe
+keeps its meaning. `ProbeRound::unreported` runs a probe outside a pipeline.
+
+Each replica's probe ends at 10 seconds, so one round gets past at most 96
+replicas that never answer. The probe remembers each replica's last answer and
+asks first the replicas that answered, then those not yet asked, then those
+that failed from where the last round stopped. Each shard starts at the replica
+that answered first for it in the last round, and a shard with no answer starts
+one replica further on. An outage of more than 96 replicas that takes the same
+replica index in every shard costs a round for each index it takes, however
+many shards the store has. One that takes a different index in different shards
+can cost more rounds, since a shard the cut-off round never reached also moves
+one replica on, and that can be its own silent replica.
+
+The runtime logs a replica at `WARN` when it starts failing and at `INFO` when
+it answers again, with the sink, the shard and the replica's label. The probe
+does not write `spate_sink_replica_healthy`: INV-10 gives each gauge series one
+owner, and that owner is the breaker.
+
+### The sink check
+
+A sink check (`SinkCheckFn`) runs in the probe loop after every sink's probe,
+each round under `CHECK_TIMEOUT`, so a connector other than ClickHouse can
+attach one and none repeats the loop. A changed layout cannot be written
+correctly by the old one, so the sink has to stop writing, and a sink only
+reported not ready goes on misplacing rows.
+
+- `Ok`: the read still holds.
+- `Fatal`: the sink is refused. It starts no further write, each batch it holds
+  or receives is abandoned without another attempt so its data replays after a
+  restart, and the run fails with the check's error. A condition,
+  ``sink `<name>` refused by its check``, reads not ready until the run ends,
+  so a pod with a failing run stops counting as ready.
+- Any other error, a panic, or no answer within 30 seconds: the check cannot
+  tell. The sink goes on writing, `/readyz` reads as the probe leaves it, the
+  first round of the streak logs at `WARN`, `spate_sink_check_failing` reads
+  `1`, and an `INFO` marks the round that passes again.
+
+A check that cannot tell changes no write, so a hold on `/readyz` only steered
+the orchestrator. Bounding when a partial re-read could vouch for readiness
+took a rule per case, and each rule left a case where replicas went unheard.
+The loop runs every 30 seconds, and every 5 seconds while a probe or a check
+fails. A marker for the faster pace would need a public constructor and a
+decision by an error source's type, which `SinkError::with_source` tells
+callers not to make.
+
+On a seeded feed
+([ADR-0096](0096-a-seeded-run-fails-back-a-unit-the-sink-abandoned.md)), a
+batch the check abandons fails the run, and no unit fails back. Each later
+batch of the run would be abandoned too, so failing back its units would read
+each one again into the same refusal before dead-lettering it.
+
+### The ClickHouse re-read
+
+The ClickHouse sink's check reads the block again from its endpoint, then asks
+each replica of the store which shard it is. Every change fails the run: the
+shard count, a replica's shard, the weights, the sharding expression, a key
+column's type, the table's engine, its local table and database, and its
+cluster. A weight change counts although a restart follows it, because it
+re-homes keys, and following it in place would put a swap of the router's
+weights on the per-record path.
+
+A cluster that lists fewer shards than the store fails the run only when every
+replica lists that same count, or once the lower count has lasted 5 minutes, a
+constant with no configuration key. Agreement lets a discovery node's restart
+pass, and the bound ends the one removal that never agrees: a shard removed
+from `remote_servers` on the other nodes while its own server stays up with its
+old config. A re-read that finds as many shards as the store clears the time
+the lower count was first seen, so each step of a rolling restart has its own
+bound when a re-read lands between two steps. The time starts before the
+replicas are asked, and a re-read past the bound fails the run without asking
+them.
+
+A re-read asks every replica even after one fails, so a renumbered replica is
+read while the node that left refuses requests. While the endpoint does not
+answer, each replica is asked for its own listing of the cluster `connect`
+read, which needs no grant beyond `SELECT ON system.clusters`. A replica that
+lists the same weights and names another shard than its place cannot tell
+alone, since a replica can list the cluster as it was while the endpoint
+restarts. The run fails once that has lasted 5 minutes, and only a round where
+the endpoint answers starts the count again. The round that finds it logs one
+`WARN`, since the core logs only the first round of a streak, and that round is
+usually the endpoint's plain failure. Reading the whole block from a replica
+would fail the run on a routine restart of a front-node endpoint, where a
+replica's table is missing or defined differently.
+
+A re-read splits the round into thirds from its start. Requests to the endpoint
+end by 10 seconds and requests to the replicas by 20 seconds, each at the
+sooner of that share and `startup_timeout`. The last third leaves room for the
+judgement and the lateness of the timing thread.
+
+`connect`, the probe and every re-read ask up to `REPLICAS_AT_ONCE` replicas at
+a time through `spate_core::task::try_at_once`, each request with a timing
+thread of its own. The re-read and the round without the endpoint keep every
+answer and judge in store order once all are in. `connect`'s three stages and a
+round that finds fewer shards end at the first request that fails, and abort
+the requests still running, since `connect` refuses the store on any failure
+and the 5-minute bound covers the short round. The short round compares the
+counts in store order once every replica has answered, so a failed request wins
+over a count that differs. `connect` reads the first replica's schema alone,
+then the others at once, and refuses the first difference in store order.
+
+A slot frees only when its request ends, and a request that never answers holds
+its slot until the replicas' share ends. With k replicas silent among the first
+32, the other N − k go through 32 − k slots, so they are all asked within the
+share when ⌈(N − k) / (32 − k)⌉ × t, plus the endpoint's three reads, is at
+most 20 seconds, where t is one listing's time. A replica asked after the share
+fails at once. That limit is 30 silent replicas at 1000 replicas and 40 ms, 27
+at 1000 replicas and 100 ms, and 27 at 2400 replicas and 40 ms. With none
+silent, a store reads in time while one listing takes at most 20 s ÷ ⌈N / 32⌉.
+
+### Consequences
+
+- Good, because one replica down keeps the pod ready while its shard has another
+  replica, so deploys and drains proceed while the sink writes.
+- Good, because readiness turns on as soon as every shard has an answer, and a
+  lost shard turns it off before the round ends.
+- Good, because a sink stops misplacing rows within one round and the write in
+  progress, and the error names what changed, with the old and new values.
+- Good, because a check needs no readiness logic: a connector attaches one with
+  `Ok`, `Fatal` and "cannot tell" as its whole contract, and the router's
+  per-record path is unchanged.
+- Good, because a discovery node's restart, a revoked grant or a silent replica
+  writes on and holds no rollout, and `spate_sink_check_failing` alerts on a
+  blind check.
+- Good, because every lower count and every moved replica still fails the run,
+  within 5 minutes and one round.
+- Good, because every phase starts at most 32 requests and timing threads at
+  once, whatever the store's size, and each re-read ends within the core's
+  round whatever `startup_timeout` is set to.
+- Bad, because `SinkProbeFn` takes a `ProbeRound`, which breaks every probe
+  closure and every caller.
+- Bad, because the sinks' probes run at once, so a pipeline with `n` sinks
+  holds up to `32 × n` probe requests in flight, and one blocking thread per
+  Kafka sink.
+- Bad, because `spate_sink_replica_healthy` follows writes only, so a replica no
+  write reaches shows its failure in a log line and nowhere else.
+- Bad, because the readiness rule does not consider `insert_quorum`: a shard
+  with one replica that answers reads ready whatever quorum its inserts ask for.
+- Bad, because a deploy goes on while a check cannot tell, so a placement change
+  during a blind window shows only on the gauge until a round sees it.
+- Bad, because rows written between a change and the round that reads it follow
+  the old placement, for up to 5 minutes and one round while a removed shard or
+  a moved replica waits on its bound.
+- Bad, because a weight change, which a restart follows, still fails the run,
+  and a server upgrade that prints `engine_full` or a column type differently
+  reads as a change.
+- Bad, because a discovery node that takes longer than 5 minutes to restart
+  fails the run, and restarts with no re-read between them that finds every
+  shard count as one.
+- Bad, because each round sends up to 11 queries to the endpoint and one to each
+  replica, and with more silent replicas than the limit above, or a store slower
+  per listing than 20 s ÷ ⌈N / 32⌉, a round cannot tell.
+- Bad, because a seeded run that a check stops ends `Failed`, and the code that
+  seeded the feed reads every unit as failed, including those the sink wrote.
+- Neutral, because a node that takes a departed endpoint's address without the
+  table answers that the table is gone, which starts the count again each
+  round, so that wait does not end until the store is updated.
+
+### Confirmation
+
+`crates/spate-core/src/sink/probe/tests.rs`:
+`a_failing_replica_of_a_covered_shard_passes`,
+`a_shard_with_no_replica_that_answers_fails_the_round`,
+`a_lost_shard_is_told_before_the_round_ends`,
+`a_silent_replica_holds_no_readiness`, `a_silent_replica_fails_at_its_bound`,
+`a_shard_with_no_replica_fails_the_round`,
+`a_round_asks_past_a_silent_replica_index`,
+`a_shard_starts_at_its_first_answer`,
+`a_round_resumes_the_failed_replicas_where_the_last_stopped`,
+`a_round_that_reaches_no_failed_replica_keeps_the_resume_point` and
+`probe_labels_of_another_shape_are_refused`.
+
+`crates/spate-core/src/pipeline/tests.rs`:
+`the_sinks_are_ready_once_every_sink_is_covered`,
+`a_lost_shard_clears_readiness_at_once`,
+`a_covered_round_cut_off_at_its_bound_stays_ready`,
+`a_covered_round_that_ends_in_error_is_not_ready`,
+`a_failing_replica_logs_on_change`,
+`a_replica_a_round_does_not_reach_keeps_its_state`,
+`a_zone_of_answering_replicas_going_silent_costs_one_round`,
+`a_probe_that_panics_after_covering_is_not_ready`,
+`a_fatal_check_refuses_its_sink_for_the_rest_of_the_run`,
+`a_fatal_check_after_a_failing_round_leaves_its_gauge`,
+`a_check_that_cannot_tell_leaves_readiness_and_sets_its_gauge` and
+`a_check_that_never_answers_sets_its_gauge_and_not_the_probe`.
+`crates/spate-core/src/metrics/mod.rs`:
+`a_sink_check_gauge_starts_at_zero_and_has_one_owner` (INV-10).
+`crates/spate-core/src/pipeline/builder.rs`:
+`only_a_checked_sink_publishes_its_check_gauge`.
+
+`crates/spate-clickhouse/src/config.rs`:
+`fewer_shards_fail_the_check_once_past_the_bound`,
+`a_passing_round_restarts_the_bound`,
+`a_rolling_restart_holds_each_node_to_its_own_bound`,
+`the_bound_starts_before_a_silent_replica_is_asked`,
+`a_round_that_reads_no_count_keeps_the_bound`,
+`only_fewer_shards_start_the_bound`,
+`a_silent_replica_holds_no_other_from_the_round`,
+`a_silent_replica_holds_no_other_without_the_endpoint`,
+`a_silent_endpoint_ends_at_its_share`,
+`a_silent_replica_ends_at_its_share_while_shards_are_missing`,
+`a_silent_replica_holds_no_other_while_shards_are_missing`,
+`the_first_failure_ends_each_connect_stage`,
+`the_schema_refusal_names_the_first_replica_in_store_order`,
+`a_table_missing_on_the_first_replica_is_refused_before_the_others_are_asked`,
+`a_short_round_reports_a_failure_over_a_count_seen_first` and
+`a_round_with_every_slot_silent_ends_within_the_round`.
+`crates/spate-clickhouse/src/http.rs`:
+`a_reread_request_ends_at_the_sooner_bound` and
+`a_request_started_past_its_share_ends_at_once`.
+`crates/spate-clickhouse/tests/mock.rs`: one test per change and per read that
+cannot tell, `fewer_shards_are_refused_at_connect`,
+`a_moved_replica_fails_the_check_beside_a_failed_one`,
+`a_moved_replica_after_a_failed_one_fails_the_check`,
+`a_drifted_replica_is_not_asked_without_the_endpoint`,
+`a_moved_replica_cannot_tell_while_the_endpoint_does_not_answer`,
+`a_moved_replica_fails_the_run_once_held_past_five_minutes`,
+`rounds_without_the_endpoint_keep_the_count`,
+`a_round_the_endpoint_answers_clears_the_count`,
+`a_short_round_the_endpoint_answers_clears_the_count` and
+`a_moved_replica_warns_when_it_is_found`.
+`crates/spate-clickhouse/tests/replicas_scale.rs`:
+`no_phase_asks_more_than_32_replicas_at_once` and
+`the_phases_run_against_a_cluster`.
+
+`crates/spate-clickhouse/tests/container/distributed_placement.rs`:
+`a_reloaded_weight_change_fails_the_check`,
+`a_recreated_table_with_another_expression_fails_the_check` and
+`a_revoked_key_column_grant_cannot_tell`.
+`crates/spate-clickhouse/tests/container/distributed_discovery.rs`:
+`a_restarted_discovery_node_cannot_tell`,
+`a_rolling_restart_holds_each_discovery_node_to_its_own_bound`,
+`a_shard_swapped_under_the_store_fails_the_run`,
+`a_swap_behind_a_departed_endpoint_fails_the_run`,
+`a_swap_behind_a_silent_node_fails_the_run` and
+`a_swap_behind_a_silent_endpoint_cannot_tell`. The container tests run on each
+ClickHouse release lane.
+
+## Evidence
+
+A restarted discovery node refused HTTP for 0.4 to 0.7 seconds after its
+container's start returned. In 4 of 9 restarts it then answered with no rows for
+the cluster for 26 to 46 milliseconds, while the other node still listed one
+shard. In every restart both nodes then listed both shards at the same poll,
+0.43 to 0.74 seconds after the container's start returned. Spike-measured on the
+`lts`, `lts-previous` and `stable` ClickHouse lanes, three restarts each, by a
+probe the repository does not carry. It polled `system.clusters` about every 20
+milliseconds, so a shorter state can be missed. It restarted only the node that
+was not the check's endpoint, and stopped each node gracefully.
+
+Before a re-read asked every replica after one failed, a container test with a
+discovery shard swapped under the store could not tell for every round of 20
+seconds, between 1,330 and 3,327 rounds, on the `lts`, `lts-previous` and
+`stable` lanes: once with the replica that moved first in the store, once with
+the node that left as the endpoint. Each ran once per lane, by a probe the
+repository does not carry. In each run the node that left refused its requests
+through a relay.
+
+Before each request had its share of the round, the same two swaps with the node
+that left behind an address that takes requests and never answers ended every
+round with the check not answering, until `spate_test::HANG`. Each ran once on
+the `lts` lane, by a probe the repository does not carry. With
+`startup_timeout: 10s`, each failed the run in its first round.
+
+Measured by `crates/spate-clickhouse/benches/replicas_scale.rs`, before and
+after the cap of 32 at a time, on an 18-core Apple silicon laptop and in an
+arm64 Linux container (`rust:1.100.0-bookworm`, `--ulimit nofile=256:65536`),
+one run each. At 1000 replicas in 1000 shards answering in 40 ms, on macOS:
+
+| phase | before | after |
+| --- | --- | --- |
+| `connect` | ok, 131,082 ms, 1 in flight | ok, 4,354 ms, 32 in flight |
+| re-read | ok, 1,511 threads, 323 in flight | ok, 34 threads, 32 in flight |
+| short | a fetch error at the 20 s share, 20,012 ms, after 455 listings | the count comparison, 999 of 1000 shards, 1,502 ms, 32 in flight |
+| failing | cannot tell, 1,329 threads, 335 in flight | cannot tell, 32 threads, 32 in flight |
+
+In the Linux container, the same rows went from 133,009 ms to 4,598 ms for
+`connect`, from 1,017 threads and 1,000 in flight to 32 and 32 for the re-read,
+from a fetch error at 20,009 ms after 451 listings to the count comparison at
+1,610 ms for the short round, and from 1,000 threads and 948 in flight to 32 and
+32 for the failing round. Every other row of the sweep (10, 100 and 1000
+replicas, one and three per shard, 0 and 40 ms) kept its outcome, and every row
+held at most 32 requests in flight. The rig answers on loopback, so these
+figures say nothing of a store with silent replicas, which the limits above
+cover by arithmetic.
+
+## More information
+
+- Landed across the pull requests that close
+  [#2761](https://github.com/spate-etl/spate/issues/2761),
+  [#2781](https://github.com/spate-etl/spate/issues/2781),
+  [#2784](https://github.com/spate-etl/spate/issues/2784),
+  [#2790](https://github.com/spate-etl/spate/issues/2790),
+  [#2797](https://github.com/spate-etl/spate/issues/2797),
+  [#2807](https://github.com/spate-etl/spate/issues/2807) and
+  [#2836](https://github.com/spate-etl/spate/issues/2836). This record replaces
+  the one each of them wrote, which were removed before any was released.
+- [ADR-0131](0131-the-distributed-tables-ddl-declares-the-sinks-placement.md)
+  still declares the placement. Its consequence that the sink reads the cluster
+  once no longer holds: a change fails the run, and the restart reads the new
+  placement.
+- [ADR-0096](0096-a-seeded-run-fails-back-a-unit-the-sink-abandoned.md) still
+  holds for a batch abandoned after a write error.
+- [ADR-0133](0133-a-sinks-probe-names-and-bounds-each-replica.md) names and
+  bounds each replica, which this record keeps.
+- Readiness from the write path is
+  [#2837](https://github.com/spate-etl/spate/issues/2837).
+- [Docker, probes and the admin server](../user-guide/05-deployment/docker.mdx#probes-and-the-admin-server)
+  describes what `/readyz` reports,
+  [Custom sink](../user-guide/06-extending/custom-sink.mdx) states the check's
+  contract, and
+  [ClickHouse Distributed parity](../user-guide/04-connectors/sinks/clickhouse/distributed-parity.mdx)
+  describes what the re-read reads and what fails the run.

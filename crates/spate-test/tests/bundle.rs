@@ -16,6 +16,8 @@ use spate_test::{
 
 /// A one-thread pipeline config under a name no other test in this binary
 /// uses, since gauge ownership is process-wide (INV-10).
+// A drain that runs out of its deadline still exits clean, so the deadline
+// sits out of the exit wait's reach.
 fn config() -> PipelineConfig {
     let name = unique_name("bundle-test");
     PipelineConfig::from_str(&format!(
@@ -23,6 +25,7 @@ fn config() -> PipelineConfig {
 pipeline: {{ name: {name}, threads: 1, io_threads: 1 }}
 admin: {{ listen: none }}
 metrics: {{ exporter: none }}
+checkpoint: {{ drain_timeout: 1h }}
 source: {{ scripted: {{}} }}
 sink: {{ capture: {{}} }}
 "#

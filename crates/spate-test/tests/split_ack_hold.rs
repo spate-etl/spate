@@ -56,12 +56,9 @@ sinks:
   rare: { capture: {} }
 "#;
 
-/// Sum of the unlabeled `spate_checkpoint_pending_batches` samples in the
-/// exposition.
-///
-/// The `partition`-labeled series share the name and carry one partition's
-/// count each, so summing them alongside the aggregate would add the max
-/// across partitions to the partitions themselves.
+/// Assemble the two-branch split pipeline: first payload byte `h` → sink
+/// "hot", `r` → sink "rare". Mirrors a per-record-type split where one type
+/// is orders of magnitude colder than the rest.
 fn build_pipeline(
     config: &str,
     source: ScriptedSource,

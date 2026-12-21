@@ -24,7 +24,8 @@ use spate_core::source::Source;
 /// use spate_core::config::PipelineConfig;
 /// use spate_core::pipeline::{Pipeline, RuntimeOptions};
 /// use spate_test::{
-///     PipelineRun, TestEncoder, capture_sink, scripted_source, passthrough_runtime, unique_name,
+///     HANG, PipelineRun, TestEncoder, capture_sink, scripted_source, passthrough_runtime,
+///     unique_name,
 /// };
 ///
 /// let config = PipelineConfig::from_str(&format!(
@@ -46,7 +47,7 @@ use spate_core::source::Source;
 /// let shutdown = runtime.shutdown_handle();
 /// let run = PipelineRun::spawn(move || runtime.run());
 /// shutdown.trigger();
-/// run.join().expect("clean exit");
+/// run.wait_exit(HANG).expect("the run exits").expect("clean exit");
 /// ```
 #[must_use]
 pub fn passthrough_runtime<S, B, E>(

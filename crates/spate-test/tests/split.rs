@@ -15,10 +15,13 @@ use spate_test::{
     BytesPassthrough, PipelineRun, TestEncoder, capture_sink, decode_rows, scripted_source,
 };
 
+// A drain that runs out of its deadline still exits clean, so the deadline
+// sits out of the exit wait's reach.
 const CONFIG: &str = r#"
 pipeline: { name: split-test, threads: 1, io_threads: 1 }
 admin: { listen: none }
 metrics: { exporter: none }
+checkpoint: { drain_timeout: 1h }
 source: { scripted: {} }
 sinks:
   a: { capture: {} }
@@ -112,7 +115,7 @@ fn split_unmatched_fail_stops_the_pipeline() {
 pipeline: { name: split-fail, threads: 1, io_threads: 1 }
 admin: { listen: none }
 metrics: { exporter: none }
-checkpoint: { interval: 200ms, drain_timeout: 2s, stalled_fail_after: 1h }
+checkpoint: { interval: 200ms, drain_timeout: 1h, stalled_fail_after: 1h }
 source: { scripted: {} }
 sinks:
   a: { capture: {} }

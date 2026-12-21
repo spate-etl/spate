@@ -23,7 +23,7 @@ fn pipeline(name: &str, metrics: &str) -> Pipeline {
 pipeline: {{ name: {name}, threads: 1, io_threads: 1 }}
 admin: {{ listen: none }}
 metrics: {metrics}
-checkpoint: {{ interval: 100ms }}
+checkpoint: {{ interval: 100ms, drain_timeout: 1h }}
 source: {{ scripted: {{}} }}
 sink: {{ capture: {{}} }}
 "

@@ -15,10 +15,13 @@ use spate_test::{TestEncoder, capture_sink, decode_rows, passthrough_runtime, sc
 
 // Prometheus exporter so the mocks' families are recorded; port 0 lets the OS
 // pick a free admin port (no collision with a real deployment).
+// A drain that runs out of its deadline still exits clean, so the deadline
+// sits out of the exit wait's reach.
 const CONFIG: &str = r#"
 pipeline: { name: seam-test, threads: 1, io_threads: 1 }
 admin: { listen: "127.0.0.1:0" }
 metrics: { exporter: prometheus }
+checkpoint: { drain_timeout: 1h }
 source: { scripted: {} }
 sink: { capture: {} }
 "#;

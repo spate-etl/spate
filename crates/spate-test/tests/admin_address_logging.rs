@@ -17,10 +17,13 @@ use spate_test_support::{admin_addr, http};
 
 // Port 0 is the case under test. `exporter: none` leaves `/metrics` a 404 and
 // installs no process-global recorder; the probes do not depend on one.
+// A drain that runs out of its deadline still exits clean, so the deadline
+// sits out of the exit wait's reach.
 const CONFIG: &str = r#"
 pipeline: { name: admin-addr-test, threads: 1, io_threads: 1 }
 admin: { listen: "127.0.0.1:0" }
 metrics: { exporter: none }
+checkpoint: { drain_timeout: 1h }
 source: { scripted: {} }
 sink: { capture: {} }
 "#;

@@ -16,11 +16,13 @@ use spate_core::source::LaneId;
 use spate_test::{TestEncoder, capture_sink, decode_rows, passthrough_runtime, scripted_source};
 use std::collections::BTreeSet;
 
+// A drain that runs out of its deadline still exits clean, so the deadline
+// sits out of the exit wait's reach.
 const CONFIG: &str = r#"
 pipeline: { name: coverage, threads: 2, io_threads: 1 }
 admin: { listen: "127.0.0.1:0" }
 metrics: { exporter: prometheus }
-checkpoint: { interval: 100ms }
+checkpoint: { interval: 100ms, drain_timeout: 1h }
 source: { scripted: {} }
 sink: { capture: {} }
 "#;
@@ -31,7 +33,7 @@ const DETAIL_CONFIG: &str = r#"
 pipeline: { name: coverage-detail, threads: 2, io_threads: 1 }
 admin: { listen: "127.0.0.1:0" }
 metrics: { exporter: prometheus, per_partition_detail: true }
-checkpoint: { interval: 100ms }
+checkpoint: { interval: 100ms, drain_timeout: 1h }
 source: { scripted: {} }
 sink: { capture: {} }
 "#;

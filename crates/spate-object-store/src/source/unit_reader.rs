@@ -1431,7 +1431,7 @@ mod tests {
         end.set_waker(reader.waker.clone());
         reader.end = Some(end);
         start(reader);
-        spate_test::wait_until(Duration::from_secs(30), "the window opens", || {
+        spate_test::wait_until(spate_test::HANG, "the window opens", || {
             poll(reader);
             script.read_depth_calls(spate_core::feed::DepthOf::Feed) == 1
         });
@@ -1633,7 +1633,7 @@ mod tests {
             opened.notify_all();
         }
         assert!(
-            reader.park.park(Duration::from_secs(30)),
+            reader.park.park(spate_test::HANG),
             "the marker read did not wake the reader"
         );
     }
@@ -1980,13 +1980,8 @@ mod tests {
         assert_eq!(lanes.len(), 1);
 
         rt.block_on(async {
-            tokio::time::timeout(Duration::from_secs(10), async {
-                while gets() == 0 {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .expect("the fetcher's first GET within the deadline");
+            spate_test::yield_until(spate_test::HANG, "the fetcher's first GET", || gets() > 0)
+                .await;
             assert_eq!(gets(), 1);
             drop(lanes);
             // Past every backoff a fetcher could take before its last
@@ -2033,13 +2028,8 @@ mod tests {
             let lanes = lanes_added(poll(&mut reader));
             assert_eq!(lanes.len(), 1);
             rt.block_on(async {
-                tokio::time::timeout(Duration::from_secs(10), async {
-                    while gets() == 0 {
-                        tokio::task::yield_now().await;
-                    }
-                })
-                .await
-                .expect("the fetcher's first GET within the deadline");
+                spate_test::yield_until(spate_test::HANG, "the fetcher's first GET", || gets() > 0)
+                    .await;
                 // Into the backoff that follows the failed GET.
                 tokio::time::sleep(Duration::from_millis(1)).await;
                 drop(lanes);
@@ -2405,7 +2395,7 @@ mod tests {
                 }
                 assert_eq!(lanes_revoked(poll(&mut reader)).len(), 2);
                 spate_test::wait_until(
-                    Duration::from_secs(10),
+                    spate_test::HANG,
                     "the released range reaches its end of input",
                     || {
                         let _ = lanes[1].poll(1024, Duration::from_millis(10));

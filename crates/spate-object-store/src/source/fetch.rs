@@ -1914,7 +1914,7 @@ mod tests {
         };
         let task = tokio::spawn(run_fetcher(params));
         drop(rx);
-        tokio::time::timeout(Duration::from_secs(5), task)
+        tokio::time::timeout(spate_test::HANG, task)
             .await
             .expect("fetcher must end promptly when the lane is dropped")
             .unwrap();
@@ -3315,10 +3315,11 @@ mod tests {
             None,
             None,
         );
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
         let mut out = Vec::new();
-        loop {
-            match lane
+        spate_test::wait_until(
+            spate_test::HANG,
+            "the lane reaches end of input",
+            || match lane
                 .poll(1024, Duration::from_millis(20))
                 .expect("the lane polls")
             {
@@ -3326,19 +3327,17 @@ mod tests {
                     for p in spate_test::drain_batch(&mut batch, 1024) {
                         out.push((p.offset, p.bytes.to_vec()));
                     }
+                    false
                 }
-                None if tracker.terminal().is_some() => return out,
                 None => {
                     if let Ok(report) = poison_rx.try_recv() {
                         panic!("the split poisoned: {}", report.reason);
                     }
-                    assert!(
-                        std::time::Instant::now() < deadline,
-                        "the lane never reached end of input"
-                    );
+                    tracker.terminal().is_some()
                 }
-            }
-        }
+            },
+        );
+        out
     }
 
     fn bytes_of(records: Vec<(i64, Vec<u8>)>) -> Vec<Vec<u8>> {

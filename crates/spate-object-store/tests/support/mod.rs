@@ -29,9 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// How long the suites wait for a run to exit or a double to reach a state.
-/// #1851 moves each wait onto `spate_test::HANG` once its timers are read.
-pub(crate) const DEADLINE: Duration = Duration::from_secs(30);
+pub(crate) use spate_test::HANG;
 
 /// The job location the lister and job-end suites write under.
 pub(crate) const LOCATION: &str = "s3://ops/jobs/backfill-1/";
@@ -454,7 +452,7 @@ pub(crate) fn stop(l: &Launched) {
 /// Wait for a run to exit and return its report.
 pub(crate) fn exit(l: &Launched) -> ExitReport {
     l.run
-        .wait_exit(DEADLINE)
+        .wait_exit(HANG)
         .expect("the run exits")
         .expect("the run starts")
 }
@@ -474,7 +472,7 @@ pub(crate) fn failure_reason(report: &ExitReport) -> String {
 
 /// Wait until the location store has answered `n` reads in all.
 pub(crate) fn wait_for_gets(hooks: &location::LocationHooks, n: usize) {
-    wait_until(DEADLINE, &format!("{n} location reads"), || {
+    wait_until(HANG, &format!("{n} location reads"), || {
         hooks.get_calls() >= n
     });
 }

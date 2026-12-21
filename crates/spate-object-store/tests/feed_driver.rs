@@ -31,8 +31,8 @@ use std::time::Duration;
 use support::scripted_store::{HeadAnswer, ScriptedStore};
 use support::spy::{SpyOptions, spying_local_store};
 use support::{
-    DEADLINE, DRAIN_TIMEOUT, Launched, NO_BUCKET, PipelineYaml, captured_rows, data_dir, etag_of,
-    exit, key_of, launch_customized, launch_customized_on_clock, launch_keyed_customized,
+    DRAIN_TIMEOUT, HANG, Launched, NO_BUCKET, PipelineYaml, captured_rows, data_dir, etag_of, exit,
+    key_of, launch_customized, launch_customized_on_clock, launch_keyed_customized,
     launch_keyed_on_notifications, launch_on_notifications, launch_with_feed,
     launch_with_feed_on_clock, line_framer, lines_bytes, notification, recs, sorted, stop,
     test_options, two_range_unit, unit_over,
@@ -83,7 +83,7 @@ fn a_redelivered_unit_is_read_again_from_its_start() {
     let l = launch_on_feed(&data, Arc::new(feed), |sink| {
         sink.enqueue_global(WriteOutcome::ok().held());
     });
-    wait_until(DEADLINE, "the first delivery's write is held", || {
+    wait_until(HANG, "the first delivery's write is held", || {
         l.script.held_writes() == 1
     });
     assert!(
@@ -93,10 +93,10 @@ fn a_redelivered_unit_is_read_again_from_its_start() {
 
     let second = script.redeliver(first);
     l.script.release_writes();
-    wait_until(DEADLINE, "the redelivery is acknowledged", || {
+    wait_until(HANG, "the redelivery is acknowledged", || {
         script.acknowledged() == vec![second]
     });
-    wait_until(DEADLINE, "the lapsed receipt is answered Gone", || {
+    wait_until(HANG, "the lapsed receipt is answered Gone", || {
         script.gone().contains(&first)
     });
     stop(&l);
@@ -126,7 +126,7 @@ fn a_duplicate_delivery_of_a_held_unit_is_read_twice() {
     let second = script.deliver(unit_over(&data, "d.ndjson"));
     let l = launch_on_feed(&data, Arc::new(feed), |_| {});
 
-    wait_until(DEADLINE, "both receipts acknowledged", || {
+    wait_until(HANG, "both receipts acknowledged", || {
         script.acknowledged().len() == 2
     });
     stop(&l);
@@ -165,7 +165,7 @@ fn a_publish_is_confirmed_through_the_feed_trait() {
     let l = launch_on_feed(&data, Arc::clone(&feed), |_| {});
     // The source has received and finished a unit before anything is
     // published, so the publishes below reach a reader already polling.
-    wait_until(DEADLINE, "the scripted unit is acknowledged", || {
+    wait_until(HANG, "the scripted unit is acknowledged", || {
         script.acknowledged() == vec![early]
     });
 
@@ -180,7 +180,7 @@ fn a_publish_is_confirmed_through_the_feed_trait() {
     script.release_publishes();
     assert!(matches!(held.try_outcome(), Some(Ok(()))));
 
-    wait_until(DEADLINE, "the confirmed unit is acknowledged", || {
+    wait_until(HANG, "the confirmed unit is acknowledged", || {
         script.acknowledged().len() == 2
     });
     stop(&l);
@@ -216,7 +216,7 @@ fn a_unit_is_acknowledged_only_after_its_last_record_is_acknowledged() {
         }
     });
 
-    wait_until(DEADLINE, "the unit is acknowledged", || {
+    wait_until(HANG, "the unit is acknowledged", || {
         !script.acknowledged().is_empty()
     });
     // Read at once: an acknowledgment that came before the sink's first
@@ -295,7 +295,7 @@ fn in_process_units_are_acknowledged_or_dead_lettered_at_the_cap() {
     let l = launch_on_feed(&data, Arc::new(feed.clone()), |_| {});
 
     let counts = |c: FeedCounts| (c.visible, c.held, c.dead_lettered, c.acknowledged);
-    wait_until(DEADLINE, "every unit settled", || {
+    wait_until(HANG, "every unit settled", || {
         let c = feed.counts();
         c.visible == 0 && c.held == 0
     });
@@ -410,7 +410,7 @@ fn a_whole_unit_over_a_large_object_is_read_in_ranges() {
         |_| {},
         move |source, _io| source.with_store(store).with_feed(Arc::new(feed)),
     );
-    wait_until(DEADLINE, "the unit is acknowledged", || {
+    wait_until(HANG, "the unit is acknowledged", || {
         script.acknowledged() == vec![receipt]
     });
     stop(&l);
@@ -456,7 +456,7 @@ fn renew_held_renews_the_unit_the_source_holds() {
     source
         .open(SourceCtx::new(Checkpointer::new().handle()))
         .unwrap();
-    wait_until(DEADLINE, "the unit is held", || {
+    wait_until(HANG, "the unit is held", || {
         source.poll_events(Duration::ZERO).unwrap();
         script.held() == vec![receipt]
     });
@@ -558,7 +558,7 @@ fn units_held_at_start(name: &str, threads: u32, explicit: Option<usize>) -> usi
         Arc::new(feed),
         |source, _io| source.with_store(store),
     );
-    wait_until(DEADLINE, "the first receive lands", || {
+    wait_until(HANG, "the first receive lands", || {
         !script.held().is_empty()
     });
     let held = script.held().len();
@@ -619,7 +619,7 @@ fn a_source_opened_without_a_thread_count_holds_96() {
     source
         .open(SourceCtx::new(Checkpointer::new().handle()))
         .unwrap();
-    wait_until(DEADLINE, "the first receive lands", || {
+    wait_until(HANG, "the first receive lands", || {
         source.poll_events(Duration::ZERO).unwrap();
         !script.held().is_empty()
     });
@@ -795,7 +795,7 @@ fn a_unit_over_several_writes_is_acknowledged_with_every_row_written() {
         sink.enqueue_global(WriteOutcome::ok().held());
     });
 
-    wait_until(DEADLINE, "the third write is held", || {
+    wait_until(HANG, "the third write is held", || {
         l.script.held_writes() == 1
     });
     assert!(
@@ -816,7 +816,7 @@ fn a_unit_over_several_writes_is_acknowledged_with_every_row_written() {
     );
 
     l.script.release_writes();
-    wait_until(DEADLINE, "the unit is acknowledged", || {
+    wait_until(HANG, "the unit is acknowledged", || {
         !script.acknowledged().is_empty()
     });
     assert_eq!(script.acknowledged(), vec![receipt]);
@@ -841,16 +841,16 @@ fn a_receipt_answered_gone_on_renewal_is_let_go() {
     let l = launch_on_feed(&data, Arc::new(feed), |sink| {
         sink.enqueue_global(WriteOutcome::ok().held());
     });
-    wait_until(DEADLINE, "the first delivery's write is held", || {
+    wait_until(HANG, "the first delivery's write is held", || {
         l.script.held_writes() == 1
     });
 
     let second = script.redeliver(first);
-    wait_until(DEADLINE, "a renewal is answered Gone", || {
+    wait_until(HANG, "a renewal is answered Gone", || {
         script.gone().contains(&first)
     });
     l.script.release_writes();
-    wait_until(DEADLINE, "the redelivery is acknowledged", || {
+    wait_until(HANG, "the redelivery is acknowledged", || {
         script.acknowledged() == vec![second]
     });
     stop(&l);
@@ -876,7 +876,7 @@ fn a_retryable_acknowledgement_is_sent_again() {
     script.refuse_next_acknowledge(FeedErrorKind::Retryable);
     let receipt = script.deliver(unit_over(&data, "rows.ndjson"));
     let l = launch_on_feed(&data, Arc::new(feed), |_| {});
-    wait_until(DEADLINE, "the unit is acknowledged", || {
+    wait_until(HANG, "the unit is acknowledged", || {
         script.acknowledged() == vec![receipt]
     });
     stop(&l);
@@ -895,9 +895,7 @@ fn a_retryable_fail_of_a_failed_lane_is_sent_again() {
     script.refuse_next_fail(FeedErrorKind::Retryable);
     let receipt = script.deliver(unit_over(&data, "missing.ndjson"));
     let l = launch_on_feed(&data, Arc::new(feed), |_| {});
-    wait_until(DEADLINE, "the unit is failed", || {
-        !script.failed().is_empty()
-    });
+    wait_until(HANG, "the unit is failed", || !script.failed().is_empty());
     stop(&l);
     let failed: Vec<Receipt> = script.failed().into_iter().map(|(r, _)| r).collect();
     assert_eq!(failed, vec![receipt]);
@@ -915,9 +913,7 @@ fn a_retryable_fail_of_an_unread_unit_is_sent_again() {
     script.refuse_next_fail(FeedErrorKind::Retryable);
     let receipt = script.deliver(Unit::new("not-a-descriptor", b"{".to_vec()));
     let l = launch_on_feed(&data, Arc::new(feed), |_| {});
-    wait_until(DEADLINE, "the unit is failed", || {
-        !script.failed().is_empty()
-    });
+    wait_until(HANG, "the unit is failed", || !script.failed().is_empty());
     stop(&l);
     let failed: Vec<Receipt> = script.failed().into_iter().map(|(r, _)| r).collect();
     assert_eq!(failed, vec![receipt]);
@@ -939,14 +935,12 @@ fn a_retryable_receive_or_renewal_is_tried_again() {
     let l = launch_on_feed(&data, Arc::new(feed), |sink| {
         sink.enqueue_global(WriteOutcome::ok().held());
     });
-    wait_until(DEADLINE, "the write is held", || {
-        l.script.held_writes() == 1
-    });
-    wait_until(DEADLINE, "the receive and the renewal are refused", || {
+    wait_until(HANG, "the write is held", || l.script.held_writes() == 1);
+    wait_until(HANG, "the receive and the renewal are refused", || {
         script.refusals_left() == 0
     });
     l.script.release_writes();
-    wait_until(DEADLINE, "the unit is acknowledged", || {
+    wait_until(HANG, "the unit is acknowledged", || {
         script.acknowledged() == vec![receipt]
     });
     stop(&l);
@@ -954,8 +948,8 @@ fn a_retryable_receive_or_renewal_is_tried_again() {
 }
 
 /// Pins that a lane reaching the end of its unit wakes the control plane:
-/// the unit is acknowledged long before the reader's 60 s park would time
-/// out. The unit's GET is held until the reader has renewed it, so the
+/// the unit is acknowledged though the reader's park and the commit tick are
+/// both an hour away. The unit's GET is held until the reader has renewed it, so the
 /// reader is parked when the lane ends.
 #[test]
 fn a_finished_unit_is_acknowledged_before_the_poll_timeout() {
@@ -973,12 +967,12 @@ fn a_finished_unit_is_acknowledged_before_the_poll_timeout() {
         ..SpyOptions::default()
     });
 
-    // The checkpoint interval also bounds the chase that follows the lane's
-    // signal. Past it, a sink write still in flight leaves the acknowledgment
-    // to the 60 s park, so the interval outlasts any write under load.
+    // Out of real time's reach: a commit tick or the reader's park timing out
+    // also acknowledges the unit, so only the lane's signal may. The interval
+    // also bounds the chase that follows that signal, which an hour outlasts.
     let yaml = PipelineYaml::file("s3-feed-wake", &data)
         .fed_by_code()
-        .checkpoint("30s")
+        .checkpoint("1h")
         .build();
     let mut config = PipelineConfig::from_str(&yaml).unwrap();
     config.pipeline.name = spate_test::unique_name(&config.pipeline.name);
@@ -997,26 +991,26 @@ fn a_finished_unit_is_acknowledged_before_the_poll_timeout() {
         sink.with_pool_config(pool),
         TestEncoder,
         RuntimeOptions {
-            event_poll_timeout: Duration::from_secs(60),
+            event_poll_timeout: Duration::from_hours(1),
             ..test_options()
         },
     );
     let shutdown = runtime.shutdown_handle();
     let run = PipelineRun::spawn(move || runtime.run());
 
-    wait_until(DEADLINE, "the reader renews the unit", || {
+    wait_until(HANG, "the reader renews the unit", || {
         renewals_of(&script, receipt) > 0
     });
     spy.release_gets();
-    wait_until(DEADLINE, "the unit is acknowledged", || {
+    wait_until(HANG, "the unit is acknowledged", || {
         script.acknowledged() == vec![receipt]
     });
 
     shutdown.trigger();
-    // The reader is parked for up to the poll timeout; a scripted call wakes
-    // it to see the shutdown.
+    // The reader is parked for up to the poll timeout; only a scripted call
+    // wakes it to see the shutdown.
     script.hold_publishes();
-    let report = run.wait_exit(DEADLINE).expect("the run exits").unwrap();
+    let report = run.wait_exit(HANG).expect("the run exits").unwrap();
     assert_eq!(report.state, ExitState::Completed);
     assert_eq!(sorted(written_rows(&sink_script)), sorted(recs("w", 30)));
 }
@@ -1061,16 +1055,14 @@ fn a_unit_whose_write_outlasts_the_chase_is_acknowledged_before_the_tick() {
     let shutdown = runtime.shutdown_handle();
     let run = PipelineRun::spawn(move || runtime.run());
 
-    wait_until(DEADLINE, "the write is held", || {
-        sink_script.held_writes() == 1
-    });
+    wait_until(HANG, "the write is held", || sink_script.held_writes() == 1);
     sink_script.release_writes();
-    wait_until(DEADLINE, "the unit is acknowledged", || {
+    wait_until(HANG, "the unit is acknowledged", || {
         script.acknowledged() == vec![receipt]
     });
 
     shutdown.trigger();
-    let report = run.wait_exit(DEADLINE).expect("the run exits").unwrap();
+    let report = run.wait_exit(HANG).expect("the run exits").unwrap();
     assert_eq!(report.state, ExitState::Completed);
     assert_eq!(sorted(written_rows(&sink_script)), sorted(recs("w", 30)));
 }
@@ -1092,7 +1084,7 @@ fn a_zero_byte_folder_marker_unit_is_acknowledged() {
     let feed = MemoryFeed::new();
     drop(feed.publish(Unit::new("folder-marker", body)));
     let l = launch_on_feed(&data, Arc::new(feed.clone()), |_| {});
-    wait_until(DEADLINE, "the unit settled", || {
+    wait_until(HANG, "the unit settled", || {
         let c = feed.counts();
         c.visible == 0 && c.held == 0
     });
@@ -1156,7 +1148,7 @@ fn a_message_with_two_records_is_acknowledged_after_both_units() {
         }
     });
 
-    wait_until(DEADLINE, "the notification is acknowledged", || {
+    wait_until(HANG, "the notification is acknowledged", || {
         !script.acknowledged().is_empty()
     });
     // Read at once: an acknowledgment that came before either object's last
@@ -1201,7 +1193,7 @@ fn a_removal_and_a_test_event_are_acknowledged_by_the_reader() {
     ));
     let l = launch_on_notifications("s3", dir.path(), Arc::new(feed), |_| {});
 
-    wait_until(DEADLINE, "both units are acknowledged", || {
+    wait_until(HANG, "both units are acknowledged", || {
         script.acknowledged().len() == 2
     });
     let mut acknowledged = script.acknowledged();
@@ -1231,7 +1223,7 @@ fn a_notification_under_an_s3a_url_is_read_from_the_urls_bucket() {
     let receipt = script.deliver(notification(&[("data/a.ndjson", size)]));
     let l = launch_on_notifications("s3a", dir.path(), Arc::new(feed), |_| {});
 
-    wait_until(DEADLINE, "the notification is acknowledged", || {
+    wait_until(HANG, "the notification is acknowledged", || {
         !script.acknowledged().is_empty()
     });
     assert_eq!(script.acknowledged(), vec![receipt]);
@@ -1257,7 +1249,7 @@ fn a_notification_outside_the_urls_prefix_is_failed_back() {
     let receipt = script.deliver(notification(&[("other/a.ndjson", size)]));
     let l = launch_on_notifications("s3", dir.path(), Arc::new(feed), |_| {});
 
-    wait_until(DEADLINE, "the notification is failed back", || {
+    wait_until(HANG, "the notification is failed back", || {
         !script.failed().is_empty()
     });
     let failed = script.failed();
@@ -1308,12 +1300,12 @@ fn the_lane_clock_reaches_the_lanes() {
         },
     );
 
-    wait_until(DEADLINE, "the object's GET is held", || store.holding());
-    wait_until(DEADLINE, "the idle lane waits on the clock", || {
+    wait_until(HANG, "the object's GET is held", || store.holding());
+    wait_until(HANG, "the idle lane waits on the clock", || {
         clock.has_slept_until(deadline)
     });
     store.release_gets();
-    wait_until(DEADLINE, "the object is read and acknowledged", || {
+    wait_until(HANG, "the object is read and acknowledged", || {
         script.acknowledged().len() == 1
     });
     assert_eq!(sorted(captured_rows(&l.script)), sorted(rows));
@@ -1322,7 +1314,7 @@ fn the_lane_clock_reaches_the_lanes() {
     // The lanes wait out each poll on the frozen lane clock, so the run is
     // polled between clock steps where `exit` would block.
     let mut report = None;
-    wait_until(DEADLINE, "the run exits", || {
+    wait_until(HANG, "the run exits", || {
         report = l.run.wait_exit(Duration::ZERO);
         if report.is_none() && clock.has_slept_until(clock.now() + poll) {
             clock.advance(poll);
@@ -1401,8 +1393,8 @@ fn a_finished_lane_waiting_on_the_sink_does_not_starve_its_sibling() {
     );
     // The first object's write is held, so its lane stays on the thread,
     // finished and unacknowledged, while the second object's bytes arrive.
-    wait_until(DEADLINE, "the second GET is held", || store.holding());
-    wait_until(DEADLINE, "the first object's write is held", || {
+    wait_until(HANG, "the second GET is held", || store.holding());
+    wait_until(HANG, "the first object's write is held", || {
         l.script.held_writes() == 1
     });
     store.release_gets();
@@ -1410,7 +1402,7 @@ fn a_finished_lane_waiting_on_the_sink_does_not_starve_its_sibling() {
     // sink in a second write, read while the first object's lane is still
     // on the thread, finished and held.
     wait_until(
-        DEADLINE,
+        HANG,
         "the second object is read beside the finished lane",
         || l.script.writes().len() >= 2,
     );
@@ -1421,7 +1413,7 @@ fn a_finished_lane_waiting_on_the_sink_does_not_starve_its_sibling() {
         "the first unit is still held"
     );
     l.script.release_writes();
-    wait_until(DEADLINE, "both units are acknowledged", || {
+    wait_until(HANG, "both units are acknowledged", || {
         script.acknowledged().len() == 2
     });
     stop(&l);
@@ -1492,7 +1484,7 @@ fn a_412_re_enqueues_the_key_at_its_current_etag_before_acknowledging() {
     let store = ScriptedStore::new(dir.path());
     let l = launch_on_store(Arc::clone(&store), Arc::new(feed), |_| {});
 
-    wait_until(DEADLINE, "the key is re-enqueued", || {
+    wait_until(HANG, "the key is re-enqueued", || {
         script.published().len() == 1
     });
     let published = &script.published()[0];
@@ -1502,7 +1494,7 @@ fn a_412_re_enqueues_the_key_at_its_current_etag_before_acknowledging() {
         ("data/a.ndjson".to_owned(), etag, size, 1)
     );
     let renewed = renewals_of(&script, first);
-    wait_until(DEADLINE, "the old unit is renewed while it waits", || {
+    wait_until(HANG, "the old unit is renewed while it waits", || {
         renewals_of(&script, first) >= renewed + 2
     });
     assert!(
@@ -1511,7 +1503,7 @@ fn a_412_re_enqueues_the_key_at_its_current_etag_before_acknowledging() {
     );
 
     script.release_publishes();
-    wait_until(DEADLINE, "both units are acknowledged", || {
+    wait_until(HANG, "both units are acknowledged", || {
         script.acknowledged().len() == 2
     });
     stop(&l);
@@ -1540,22 +1532,20 @@ fn a_412_mid_read_acknowledges_only_after_emitted_records_are_acknowledged() {
     let l = launch_on_store(Arc::clone(&store), Arc::new(feed), |sink| {
         sink.enqueue_global(WriteOutcome::ok().held());
     });
-    wait_until(DEADLINE, "the second window's GET is held", || {
-        store.holding()
-    });
+    wait_until(HANG, "the second window's GET is held", || store.holding());
     let current = recs("current", 3);
     stage(&data, "a.ndjson", &current);
     store.release_gets();
 
-    wait_until(DEADLINE, "the key is re-enqueued", || {
+    wait_until(HANG, "the key is re-enqueued", || {
         script.published().len() == 1
     });
-    wait_until(DEADLINE, "the first write is held", || {
+    wait_until(HANG, "the first write is held", || {
         l.script.held_writes() == 1
     });
     let renewed = renewals_of(&script, first);
     wait_until(
-        DEADLINE,
+        HANG,
         "the old unit is renewed while its records are held",
         || renewals_of(&script, first) >= renewed + 2,
     );
@@ -1564,10 +1554,10 @@ fn a_412_mid_read_acknowledges_only_after_emitted_records_are_acknowledged() {
         "acknowledged before the sink acknowledged its records"
     );
     l.script.release_writes();
-    wait_until(DEADLINE, "the old unit is acknowledged", || {
+    wait_until(HANG, "the old unit is acknowledged", || {
         script.acknowledged().contains(&first)
     });
-    wait_until(DEADLINE, "the re-enqueued unit is acknowledged", || {
+    wait_until(HANG, "the re-enqueued unit is acknowledged", || {
         script.acknowledged().len() == 2
     });
     stop(&l);
@@ -1611,7 +1601,7 @@ fn a_412_notification_unit_is_acknowledged_without_dead_lettering() {
     rt_block_on(feed.publish(pinned_notification("a.ndjson", old_size, &old_etag, 0))).unwrap();
     let store = ScriptedStore::new(dir.path());
     let l = launch_on_store(store, Arc::new(feed.clone()), |_| {});
-    wait_until(DEADLINE, "both units are acknowledged", || {
+    wait_until(HANG, "both units are acknowledged", || {
         feed.counts().acknowledged == 2
     });
     stop(&l);
@@ -1632,7 +1622,7 @@ fn a_unit_at_the_re_enqueue_cap_412s_and_is_acknowledged() {
     let (feed, script) = scripted_feed();
     let first = script.deliver(pinned_notification("a.ndjson", old_size, &old_etag, 10));
     let l = launch_on_store(ScriptedStore::new(dir.path()), Arc::new(feed), |_| {});
-    wait_until(DEADLINE, "the unit is acknowledged", || {
+    wait_until(HANG, "the unit is acknowledged", || {
         script.acknowledged() == vec![first]
     });
     stop(&l);
@@ -1660,7 +1650,7 @@ fn a_head_after_a_412_classifies_404_and_403_as_the_read_does() {
         let l = launch_on_store(Arc::clone(&store), Arc::new(feed), |_| {});
         match answer {
             HeadAnswer::NotFound => {
-                wait_until(DEADLINE, "the unit is failed back", || {
+                wait_until(HANG, "the unit is failed back", || {
                     !script.failed().is_empty()
                 });
                 stop(&l);
@@ -1706,7 +1696,7 @@ fn a_head_after_a_412_with_a_large_error_is_failed_back_cut() {
     store.answer_head(HeadAnswer::NotFound);
     store.head_error_text("x".repeat(64 * 1024));
     let l = launch_on_store(Arc::clone(&store), Arc::new(feed), |_| {});
-    wait_until(DEADLINE, "the unit is failed back", || {
+    wait_until(HANG, "the unit is failed back", || {
         !script.failed().is_empty()
     });
     stop(&l);
@@ -1742,7 +1732,7 @@ fn a_412_on_a_lister_unit_is_failed_back() {
     ));
     let store = ScriptedStore::new(dir.path());
     let l = launch_on_store(Arc::clone(&store), Arc::new(feed), |_| {});
-    wait_until(DEADLINE, "the unit is failed back", || {
+    wait_until(HANG, "the unit is failed back", || {
         !script.failed().is_empty()
     });
     stop(&l);
@@ -1765,7 +1755,7 @@ fn a_412_unit_with_an_unsettled_publish_is_not_acknowledged_at_shutdown() {
     script.hold_publishes();
     script.deliver(pinned_notification("a.ndjson", old_size, &old_etag, 0));
     let l = launch_on_store(ScriptedStore::new(dir.path()), Arc::new(feed), |_| {});
-    wait_until(DEADLINE, "the key is re-enqueued", || {
+    wait_until(HANG, "the key is re-enqueued", || {
         script.published().len() == 1
     });
     stop(&l);
@@ -1804,15 +1794,15 @@ fn a_stopping_reader_reads_on_until_the_reserve_then_hands_back() {
     let receipt = script.deliver(unit);
     let clock = TestClock::frozen();
     let l = launch_stopping(&data, Arc::new(feed), Arc::clone(&clock));
-    wait_until(DEADLINE, "the first write is held", || {
+    wait_until(HANG, "the first write is held", || {
         l.script.held_writes() == 1
     });
     l.shutdown.trigger();
-    wait_until(DEADLINE, "the stop begins", || {
+    wait_until(HANG, "the stop begins", || {
         script.stop_receiving_calls() == 1
     });
     let renewals = renewals_of(&script, receipt);
-    wait_until(DEADLINE, "the held unit is renewed", || {
+    wait_until(HANG, "the held unit is renewed", || {
         renewals_of(&script, receipt) > renewals
     });
     assert!(
@@ -1820,7 +1810,7 @@ fn a_stopping_reader_reads_on_until_the_reserve_then_hands_back() {
         "handed back before the reserve"
     );
     clock.advance(DRAIN_TIMEOUT - STOP_RESERVE);
-    wait_until(DEADLINE, "the unit is handed back", || {
+    wait_until(HANG, "the unit is handed back", || {
         script.handed_back() == vec![receipt]
     });
     l.script.release_writes();
@@ -1844,11 +1834,11 @@ fn a_unit_finished_during_the_stop_is_acknowledged_and_not_handed_back() {
     script.hand_back_on_stop();
     let receipt = script.deliver(unit);
     let l = launch_stopping(&data, Arc::new(feed), TestClock::frozen());
-    wait_until(DEADLINE, "the first write is held", || {
+    wait_until(HANG, "the first write is held", || {
         l.script.held_writes() == 1
     });
     l.shutdown.trigger();
-    wait_until(DEADLINE, "the stop begins", || {
+    wait_until(HANG, "the stop begins", || {
         script.stop_receiving_calls() == 1
     });
     script.deliver(unit_over(&data, "late.ndjson"));
@@ -1874,7 +1864,7 @@ fn a_feed_that_does_not_hand_back_drains_at_once_on_a_stop() {
     let (feed, script) = scripted_feed();
     script.deliver(unit);
     let l = launch_stopping(&data, Arc::new(feed), TestClock::frozen());
-    wait_until(DEADLINE, "the first write is held", || {
+    wait_until(HANG, "the first write is held", || {
         l.script.held_writes() == 1
     });
     l.shutdown.trigger();
@@ -1895,13 +1885,13 @@ fn a_failed_run_hands_back_its_unread_units_at_once() {
     script.hand_back_on_stop();
     let receipt = script.deliver(unit);
     let l = launch_stopping(&data, Arc::new(feed), TestClock::frozen());
-    wait_until(DEADLINE, "the first write is held", || {
+    wait_until(HANG, "the first write is held", || {
         l.script.held_writes() == 1
     });
     // The section holds one unit, so the next renewal is of this one, and
     // a `Fatal` renewal fails the run.
     script.refuse_next_renew(FeedErrorKind::Fatal);
-    wait_until(DEADLINE, "the unit is handed back", || {
+    wait_until(HANG, "the unit is handed back", || {
         script.handed_back() == vec![receipt]
     });
     l.script.release_writes();
@@ -1932,11 +1922,11 @@ fn a_412_unit_still_publishing_at_the_reserve_is_handed_back() {
             Arc::new(feed),
             Arc::clone(&clock),
         );
-        wait_until(DEADLINE, "the key is re-enqueued", || {
+        wait_until(HANG, "the key is re-enqueued", || {
             script.published().len() == 1
         });
         l.shutdown.trigger();
-        wait_until(DEADLINE, "the stop begins", || {
+        wait_until(HANG, "the stop begins", || {
             script.stop_receiving_calls() == 1
         });
         if confirm {
@@ -2020,7 +2010,7 @@ fn a_notification_record_reports_its_decoded_key() {
     let receipt = script.deliver(notification(&[("data/caf%C3%A9+%2B.ndjson", size)]));
     let l = launch_keyed_on_notifications("s3", dir.path(), Arc::new(feed));
 
-    wait_until(DEADLINE, "the notification is acknowledged", || {
+    wait_until(HANG, "the notification is acknowledged", || {
         !script.acknowledged().is_empty()
     });
     assert_eq!(script.acknowledged(), vec![receipt]);
@@ -2054,7 +2044,7 @@ fn a_ceph_notification_reports_its_key_as_written() {
     ));
     let l = launch_keyed_on_notifications("s3", dir.path(), Arc::new(feed));
 
-    wait_until(DEADLINE, "the notification is acknowledged", || {
+    wait_until(HANG, "the notification is acknowledged", || {
         !script.acknowledged().is_empty()
     });
     assert_eq!(script.acknowledged(), vec![receipt]);
@@ -2083,7 +2073,7 @@ fn a_unit_record_reports_its_named_key() {
         source.with_feed(feed)
     });
 
-    wait_until(DEADLINE, "the unit is acknowledged", || {
+    wait_until(HANG, "the unit is acknowledged", || {
         !script.acknowledged().is_empty()
     });
     assert_eq!(script.acknowledged(), vec![receipt]);

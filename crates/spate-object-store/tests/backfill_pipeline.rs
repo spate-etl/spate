@@ -138,7 +138,7 @@ fn one_huge_object_spans_many_batches_in_order() {
         ..RuntimeOptions::default()
     };
     let l = launch(&fx.config_yaml(""), options);
-    let report = l.run.wait_exit(Duration::from_secs(60)).unwrap().unwrap();
+    let report = l.run.wait_exit(spate_test::HANG).unwrap().unwrap();
     assert_eq!(report.state, ExitState::Completed);
     let rows = captured_rows(&l.script);
     assert_eq!(
@@ -156,7 +156,7 @@ fn more_units_than_threads_still_completes() {
         fx.write_plain(&format!("obj-{i:02}.ndjson"), &recs(&format!("o{i}"), 25));
     }
     let l = launch(&fx.config_yaml(""), test_options());
-    let report = l.run.wait_exit(Duration::from_secs(60)).unwrap().unwrap();
+    let report = l.run.wait_exit(spate_test::HANG).unwrap().unwrap();
     assert_eq!(report.state, ExitState::Completed);
     assert_eq!(captured_rows(&l.script).len(), 48 * 25);
 }
@@ -176,7 +176,7 @@ fn slow_sink_backpressure_does_not_deadlock_the_backfill() {
             script.enqueue_global(WriteOutcome::ok().with_delay(Duration::from_millis(250)));
         }
     });
-    let report = l.run.wait_exit(Duration::from_secs(90)).unwrap().unwrap();
+    let report = l.run.wait_exit(spate_test::HANG).unwrap().unwrap();
     assert_eq!(report.state, ExitState::Completed);
     assert_eq!(captured_rows(&l.script).len(), 4 * 500);
 }
@@ -190,7 +190,7 @@ fn a_corrupt_object_dead_letters_its_unit_and_stalls() {
     // The corrupt object fails its unit on every delivery, so the bounded job
     // must end stalled: a loud failure, never a silently partial "Completed".
     let l = launch(&fx.config_yaml(""), test_options());
-    let report = l.run.wait_exit(Duration::from_secs(60)).unwrap().unwrap();
+    let report = l.run.wait_exit(spate_test::HANG).unwrap().unwrap();
     let ExitState::Failed(failure) = report.state else {
         panic!(
             "a corrupt object must stall the bounded job, got {:?}",
@@ -222,7 +222,7 @@ fn forced_gzip_without_extension_is_read_whole() {
         .source("compression", "gzip")
         .build();
     let l = launch(&yaml, test_options());
-    let report = l.run.wait_exit(Duration::from_secs(60)).unwrap().unwrap();
+    let report = l.run.wait_exit(spate_test::HANG).unwrap().unwrap();
     assert_eq!(report.state, ExitState::Completed);
     assert_eq!(sorted(captured_rows(&l.script)), sorted(lines));
 }

@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use support::location::{LocationHooks, location_store};
 use support::{
-    DEADLINE, FINGERPRINT_KEY, LOCATION, Launched, PipelineYaml, captured_rows, data_dir, exit,
+    FINGERPRINT_KEY, LOCATION, Launched, PipelineYaml, captured_rows, data_dir, exit,
     failure_reason, fingerprint, launch_customized, launch_with_feed, launch_with_feed_on_clock,
     launch_with_seeded_feed, line_framer, lines_bytes, recs, running, sorted, stop, test_options,
     two_range_unit, unit_over, wait_for_gets,
@@ -121,7 +121,7 @@ fn check_reads(script: &FeedScript, of: DepthOf) -> usize {
 
 /// Wait until the end check has taken `n` depth reads of `of`.
 fn wait_for_reads(script: &FeedScript, of: DepthOf, n: usize) {
-    wait_until(DEADLINE, &format!("{n} reads of {of:?}"), || {
+    wait_until(HANG, &format!("{n} reads of {of:?}"), || {
         check_reads(script, of) >= n
     });
 }
@@ -307,7 +307,7 @@ fn a_unit_taken_during_the_window_restarts_it() {
     wait_for_reads(&script, DepthOf::Feed, 1);
     let reads = step_reads(&clock, &script, 1, 1);
     let receipt = script.deliver(unit_over(&data, "a.ndjson"));
-    wait_until(DEADLINE, "the unit is acknowledged", || {
+    wait_until(HANG, "the unit is acknowledged", || {
         script.acknowledged() == vec![receipt]
     });
     let gets = hooks.get_calls();
@@ -437,7 +437,7 @@ fn an_empty_dead_letter_destination_ends_the_job_completed() {
     let clock = IoTestClock::frozen();
     let l = launch_bounded(&data, Arc::new(feed), &hooks, store, &clock, "");
 
-    wait_until(DEADLINE, "the unit is acknowledged", || {
+    wait_until(HANG, "the unit is acknowledged", || {
         script.acknowledged() == vec![receipt]
     });
     wait_for_reads(&script, DepthOf::Feed, 1);
@@ -503,12 +503,12 @@ fn a_continuous_job_does_not_end_on_an_empty_feed() {
         move |source, _io| source.with_io_clock(worker_clock),
     );
     let fresh = script.deliver(unit_over(&data, "missing.ndjson"));
-    wait_until(DEADLINE, "the worker takes a unit", || {
+    wait_until(HANG, "the worker takes a unit", || {
         script.delivered().iter().any(|d| d.receipt == fresh)
     });
     clock.advance(STEP * (2 * STEPS as u32 + 2));
     let late = script.deliver(Unit::new("late", b"x".to_vec()));
-    wait_until(DEADLINE, "the worker still receives", || {
+    wait_until(HANG, "the worker still receives", || {
         script.delivered().iter().any(|d| d.receipt == late)
     });
     assert!(running(&l));
@@ -600,7 +600,7 @@ fn a_settling_window_without_a_location_is_refused() {
     );
     let err = l
         .run
-        .wait_exit(DEADLINE)
+        .wait_exit(HANG)
         .expect("the run exits")
         .expect_err("startup refuses the section")
         .to_string();
@@ -669,11 +669,11 @@ fn a_bounded_job_stopping_on_its_last_unit_reads_no_marker_or_depth() {
         |sink| sink.enqueue_global(WriteOutcome::ok().held()),
         Some(TestClock::frozen()),
     );
-    wait_until(DEADLINE, "the first write is held", || {
+    wait_until(HANG, "the first write is held", || {
         l.script.held_writes() == 1
     });
     l.shutdown.trigger();
-    wait_until(DEADLINE, "the stop begins", || {
+    wait_until(HANG, "the stop begins", || {
         script.stop_receiving_calls() == 1
     });
     let gets = hooks.get_calls();
@@ -938,7 +938,7 @@ fn a_failed_closing_receive_restarts_the_check() {
     // A restarted window reads again one step after its last read.
     clock.advance(STEP);
     let mut exited = None;
-    wait_until(DEADLINE, "the run ends or reads the marker again", || {
+    wait_until(HANG, "the run ends or reads the marker again", || {
         exited = l.run.wait_exit(Duration::ZERO);
         exited.is_some() || hooks.get_calls() >= gets + 2
     });
@@ -972,11 +972,11 @@ fn a_unit_failed_back_in_the_poll_that_took_it_restarts_the_check() {
     wait_for_reads(&script, DepthOf::Feed, 1);
     step_reads(&clock, &script, 1, STEPS);
     // The startup probe's reading is the first.
-    wait_until(DEADLINE, "the dead-letter read starts", || {
+    wait_until(HANG, "the dead-letter read starts", || {
         pending.lock().unwrap().len() == 2
     });
     let receipt = script.deliver(Unit::new("unreadable", b"not a unit".to_vec()));
-    wait_until(DEADLINE, "the unit is failed back", || {
+    wait_until(HANG, "the unit is failed back", || {
         script.failed().iter().any(|(r, _)| *r == receipt)
     });
     let gets = hooks.get_calls();
@@ -989,7 +989,7 @@ fn a_unit_failed_back_in_the_poll_that_took_it_restarts_the_check() {
     // A restarted window reads again one step after its last read.
     clock.advance(STEP);
     let mut exited = None;
-    wait_until(DEADLINE, "the run ends or reads the marker again", || {
+    wait_until(HANG, "the run ends or reads the marker again", || {
         exited = l.run.wait_exit(Duration::ZERO);
         exited.is_some() || hooks.get_calls() > gets
     });
@@ -1023,17 +1023,15 @@ fn a_failed_receive_during_the_dead_letter_read_restarts_the_check() {
     wait_for_reads(&script, DepthOf::Feed, 1);
     step_reads(&clock, &script, 1, STEPS);
     // The startup probe's reading is the first.
-    wait_until(DEADLINE, "the dead-letter read starts", || {
+    wait_until(HANG, "the dead-letter read starts", || {
         pending.lock().unwrap().len() == 2
     });
     throttle(&throttled, &refused);
     let unit = script.deliver(Unit::new("late", b"x".to_vec()));
     let seen = refused.load(Ordering::SeqCst);
-    wait_until(
-        DEADLINE,
-        "a receive fails with the unit in the feed",
-        || refused.load(Ordering::SeqCst) >= seen + 2,
-    );
+    wait_until(HANG, "a receive fails with the unit in the feed", || {
+        refused.load(Ordering::SeqCst) >= seen + 2
+    });
     for reporter in pending.lock().unwrap().drain(..) {
         reporter.report(Ok(Depth::new(
             "the scripted dead-letter destination",
@@ -1044,7 +1042,7 @@ fn a_failed_receive_during_the_dead_letter_read_restarts_the_check() {
     // A restarted window reads again one step after its last read.
     clock.advance(STEP);
     let mut exited = None;
-    wait_until(DEADLINE, "the run ends or reads the marker again", || {
+    wait_until(HANG, "the run ends or reads the marker again", || {
         exited = l.run.wait_exit(Duration::ZERO);
         exited.is_some() || hooks.get_calls() > gets
     });
@@ -1165,14 +1163,14 @@ fn a_solo_run_given_a_feed_in_code_keeps_running() {
         Arc::new(feed.clone()),
         |source, _io| source,
     );
-    wait_until(DEADLINE, "the listed object is read", || {
+    wait_until(HANG, "the listed object is read", || {
         sorted(captured_rows(&l.script)) == sorted(a.clone()) && feed.counts().acknowledged == 1
     });
     let b = recs("b", 5);
     fs::write(data.join("b.ndjson"), lines_bytes(&b)).unwrap();
     drop(feed.publish(unit_over(&data, "b.ndjson")));
     let both: Vec<String> = a.iter().chain(&b).cloned().collect();
-    wait_until(DEADLINE, "the unit published later is read", || {
+    wait_until(HANG, "the unit published later is read", || {
         sorted(captured_rows(&l.script)) == sorted(both.clone())
     });
     assert!(running(&l));

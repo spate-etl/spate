@@ -8,7 +8,6 @@ use spate_core::metrics::{Exporter, MetricsSettings, install};
 use spate_test::{metric_value, scripted_feed, wait_until};
 use std::fs;
 use std::sync::Arc;
-use std::time::Duration;
 use support::spy::{RangeKind, SpyOptions, spying_local_store};
 use support::{
     PipelineYaml, data_dir, launch_customized, line_starts, lines_bytes, ranged_spec, recs, stop,
@@ -45,7 +44,7 @@ fn a_ranged_split_counts_every_fetched_byte_as_read() {
         |_| {},
         move |source, _| source.with_feed(Arc::new(feed)).with_store(spy_store),
     );
-    wait_until(Duration::from_secs(30), "the unit is acknowledged", || {
+    wait_until(spate_test::HANG, "the unit is acknowledged", || {
         script.acknowledged().len() == 1
     });
     stop(&l);

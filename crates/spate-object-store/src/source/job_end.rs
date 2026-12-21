@@ -470,7 +470,7 @@ mod tests {
         let (feed, _script) = spate_test::scripted_feed();
         assert!(!end.idle(&feed, || Ok(Some(0))).unwrap());
         assert!(
-            park.park(Duration::from_secs(30)),
+            park.park(spate_test::HANG),
             "the marker read did not wake the reader"
         );
     }
@@ -503,10 +503,7 @@ mod tests {
         end.set_waker(waker);
         let (feed, script) = spate_test::scripted_feed();
         assert!(!end.idle(&feed, || Ok(Some(0))).unwrap());
-        assert!(
-            park.park(Duration::from_secs(30)),
-            "the marker read finishes"
-        );
+        assert!(park.park(spate_test::HANG), "the marker read finishes");
         assert!(!end.idle(&feed, || Ok(Some(0))).unwrap());
         assert_eq!(
             script.read_depth_calls(DepthOf::Feed),
@@ -548,10 +545,7 @@ mod tests {
         end.set_waker(waker);
         let (feed, _script) = spate_test::scripted_feed();
         assert!(!end.idle(&feed, || Ok(Some(0))).unwrap());
-        assert!(
-            park.park(Duration::from_secs(30)),
-            "the marker read finishes"
-        );
+        assert!(park.park(spate_test::HANG), "the marker read finishes");
         let err = end.idle(&feed, || Ok(Some(0))).unwrap_err().to_string();
         assert!(err.contains("not a lister run's end marker"), "{err}");
     }
@@ -613,16 +607,14 @@ mod tests {
         );
         let (feed, _script) = spate_test::scripted_feed();
         assert!(!end.idle(&feed, || Ok(Some(0))).unwrap());
-        spate_test::wait_until(Duration::from_secs(30), "the marker read starts", || {
+        spate_test::wait_until(spate_test::HANG, "the marker read starts", || {
             STARTED.load(Ordering::SeqCst)
         });
         assert!(!DROPPED.load(Ordering::SeqCst), "the read ended on its own");
         end.busy();
-        spate_test::wait_until(
-            Duration::from_secs(30),
-            "the marker read is aborted",
-            || DROPPED.load(Ordering::SeqCst),
-        );
+        spate_test::wait_until(spate_test::HANG, "the marker read is aborted", || {
+            DROPPED.load(Ordering::SeqCst)
+        });
     }
 
     /// Pins that a feed that reports no depth is fatal and is named. Direct,

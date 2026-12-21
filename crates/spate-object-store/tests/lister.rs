@@ -26,10 +26,10 @@ use std::time::Duration;
 use support::location::{OnCreate, location_store};
 use support::spy::{SpyOptions, spying_local_store};
 use support::{
-    DEADLINE, FINGERPRINT_KEY, LOCATION, Launched, PipelineYaml, captured_rows, data_dir, exit,
-    failure_reason, fingerprint, launch_customized, launch_with_feed, launch_with_feed_on_clock,
-    line_framer, lines_bytes, recs, running, sorted, stage_two_ranges, stop, test_options,
-    unit_over, wait_for_gets,
+    FINGERPRINT_KEY, HANG, LOCATION, Launched, PipelineYaml, captured_rows, data_dir, exit,
+    failure_reason, fingerprint, launch_customized, launch_customized_on_clock, launch_with_feed,
+    launch_with_feed_on_clock, line_framer, lines_bytes, recs, running, sorted, stage_two_ranges,
+    stop, test_options, unit_over, wait_for_gets,
 };
 
 const WINDOW: Duration = Duration::from_secs(5 * 60);
@@ -175,7 +175,7 @@ fn a_fingerprint_written_within_the_window_lets_the_worker_start() {
     wait_for_gets(&hooks, 2);
     hooks.seed(FINGERPRINT_KEY, fingerprint(&data, "Auto", "0a").as_bytes());
     clock.advance(POLL);
-    wait_until(DEADLINE, "the unit is acknowledged", || {
+    wait_until(HANG, "the unit is acknowledged", || {
         script.acknowledged() == vec![receipt]
     });
     stop(&l);
@@ -230,7 +230,7 @@ fn a_transient_location_error_is_retried_within_the_window() {
     );
     wait_for_gets(&hooks, 1);
     clock.advance(POLL);
-    wait_until(DEADLINE, "the unit is acknowledged", || {
+    wait_until(HANG, "the unit is acknowledged", || {
         script.acknowledged() == vec![receipt]
     });
     stop(&l);
@@ -393,7 +393,7 @@ fn a_read_in_flight_is_kept_across_poll_steps() {
     wait_for_gets(&hooks, 1);
     clock.advance_stepped(3 * POLL, POLL, || {
         let next = clock.now() + POLL;
-        wait_until(DEADLINE, "the wait re-arms at the next step", || {
+        wait_until(HANG, "the wait re-arms at the next step", || {
             clock.has_slept_until(next)
         });
     });
@@ -466,7 +466,7 @@ fn a_read_in_flight_is_checked_at_the_next_step_only() {
     };
     wait_for_gets(&hooks, 1);
     test_clock.advance(POLL);
-    wait_until(DEADLINE, "the wait re-arms past the first step", || {
+    wait_until(HANG, "the wait re-arms past the first step", || {
         clock.wakeups.load(Ordering::SeqCst) >= 2
     });
     l.shutdown.trigger();
@@ -682,7 +682,7 @@ fn a_continuous_job_reads_no_marker_or_fingerprint() {
         Arc::new(feed),
         move |source, _io| source.with_store(store),
     );
-    wait_until(DEADLINE, "the unit is acknowledged", || {
+    wait_until(HANG, "the unit is acknowledged", || {
         script.acknowledged() == vec![receipt]
     });
     stop(&l);
@@ -1830,7 +1830,7 @@ fn a_restarted_solo_run_lists_from_the_beginning() {
 
     let (store, spy) = spying_local_store(SpyOptions::default());
     let l = launch_solo(&data, store);
-    wait_until(DEADLINE, "the first run reads a.ndjson", || {
+    wait_until(HANG, "the first run reads a.ndjson", || {
         sorted(captured_rows(&l.script)) == sorted(a.clone())
     });
     stop(&l);
@@ -1840,7 +1840,7 @@ fn a_restarted_solo_run_lists_from_the_beginning() {
     let (store, spy) = spying_local_store(SpyOptions::default());
     let l = launch_solo(&data, store);
     let both: Vec<String> = a.iter().chain(&b).cloned().collect();
-    wait_until(DEADLINE, "the restart reads both objects", || {
+    wait_until(HANG, "the restart reads both objects", || {
         sorted(captured_rows(&l.script)) == sorted(both.clone())
     });
     stop(&l);
@@ -1918,12 +1918,12 @@ fn a_solo_run_reads_while_it_lists() {
         move |source, _io| source.with_store(store),
     );
     wait_until(
-        DEADLINE,
+        HANG,
         "the first unit is read while the listing is held",
         || feed.counts().acknowledged >= 1 && spy.held_lists() == 1,
     );
     spy.release_lists();
-    wait_until(DEADLINE, "both units are read", || {
+    wait_until(HANG, "both units are read", || {
         feed.counts().acknowledged == 2
     });
     stop(&l);
@@ -1956,7 +1956,7 @@ fn a_solo_run_reads_small_objects_as_one_unit() {
         Arc::new(feed.clone()),
         move |source, _io| source.with_store(store),
     );
-    wait_until(DEADLINE, "every row is written", || {
+    wait_until(HANG, "every row is written", || {
         captured_rows(&l.script).len() == all.len() && feed.counts().acknowledged >= 1
     });
     stop(&l);
@@ -2038,16 +2038,16 @@ fn a_stopping_solo_run_receives_nothing_more_from_its_lister() {
     );
     // The lister cuts `a.ndjson` into two range units, and `b` and `c`
     // share a unit unless `a` lists between them.
-    wait_until(DEADLINE, "the lister publishes the prefix", || {
+    wait_until(HANG, "the lister publishes the prefix", || {
         let keys = published_keys(&script);
         let named = |name: &str| keys.iter().filter(|k| k.ends_with(name)).count();
         named("a.ndjson") == 2 && named("b.ndjson") == 1 && named("c.ndjson") == 1
     });
-    wait_until(DEADLINE, "the first write is held", || {
+    wait_until(HANG, "the first write is held", || {
         l.script.held_writes() == 1
     });
     l.shutdown.trigger();
-    wait_until(DEADLINE, "the stop begins", || {
+    wait_until(HANG, "the stop begins", || {
         script.stop_receiving_calls() == 1
     });
     l.script.release_writes();
@@ -2067,8 +2067,20 @@ fn a_solo_run_stops_while_its_lister_lists() {
         list_gate: Some(0),
         ..SpyOptions::default()
     });
-    let l = launch_solo(&data, store);
-    wait_until(DEADLINE, "the listing is held", || spy.held_lists() == 1);
+    // The stop runs on a frozen clock, so the drain deadline never gives up
+    // a teardown that waits on the lister: only the lister ending lets the
+    // run exit.
+    let yaml = PipelineYaml::file("s3-solo-lister", &data)
+        .section("feed:\n  memory: {}\n")
+        .build();
+    let l = launch_customized_on_clock(
+        &yaml,
+        test_options(),
+        |_| {},
+        TestClock::frozen(),
+        move |source, _io| source.with_store(store),
+    );
+    wait_until(HANG, "the listing is held", || spy.held_lists() == 1);
     stop(&l);
 }
 
@@ -2095,9 +2107,9 @@ fn a_dropped_solo_source_stops_its_lister() {
     source
         .open(SourceCtx::new(Checkpointer::new().handle()))
         .unwrap();
-    wait_until(DEADLINE, "the listing is held", || spy.held_lists() == 1);
+    wait_until(HANG, "the listing is held", || spy.held_lists() == 1);
     drop(source);
-    wait_until(DEADLINE, "the listing is dropped", || spy.held_lists() == 0);
+    wait_until(HANG, "the listing is dropped", || spy.held_lists() == 0);
 }
 
 /// Pins that a solo run whose listing fails ends as failed, naming the

@@ -16,8 +16,8 @@ use tokio::time::Instant;
 /// round, and the probe reports through it as answers arrive.
 ///
 /// A round asks some of the sink's shards: those with no write outcome for
-/// [`IDLE_AFTER`](super::IDLE_AFTER), unless the shard holds a sealed batch
-/// and no replica is `Closed`. A shard that writes reads its breakers, and
+/// 30 seconds, unless the shard holds a sealed batch and no replica is
+/// `Closed`. A shard that writes reads its breakers, and
 /// the round leaves it alone. [`asks`](Self::asks) says which.
 ///
 /// [`covered`](Self::covered) marks an asked shard ready, and

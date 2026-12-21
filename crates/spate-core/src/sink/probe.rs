@@ -200,8 +200,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// [`CHECK_TIMEOUT`](super::CHECK_TIMEOUT). With 32 asked at a time, one round
 /// gets past at most 96 replicas that never answer.
 ///
-/// Each round asks the replicas in the order [`AskOrder`] learns from the
-/// rounds before.
+/// Each round asks first the replicas that answered when last asked, then
+/// those not yet asked, then those that failed. Each shard starts at the
+/// replica that answered first for it in the last round. A shard with no
+/// answer in the last round starts one replica further on, so silent
+/// replicas at the same index in every shard cost one round however many
+/// shards there are. The replicas that failed start after the last of them a
+/// round started on, so each is asked again in turn.
 ///
 /// `labels` names each replica, in the same `[shard][replica]` shape: pass
 /// the labels the sink's metrics use.
@@ -421,25 +426,6 @@ enum Last {
 /// requests left past a deadline, calls nothing for them. `started` refers
 /// to the replicas the latest `round` handed out.
 ///
-/// ```
-/// use spate_core::sink::AskOrder;
-///
-/// let mut order = AskOrder::new(&[vec!["a0", "a1"], vec!["b0", "b1"]]);
-/// // A first round asks replica 0 of each shard first. Shard 0's replica 0
-/// // fails and replica 1 answers; shard 1's replica 0 answers.
-/// assert_eq!(order.round(), [(0, 0), (1, 0), (0, 1), (1, 1)]);
-/// order.started(0, 0);
-/// order.failed(0, 0);
-/// order.started(1, 0);
-/// order.answered(1, 0);
-/// order.started(0, 1);
-/// order.answered(0, 1);
-/// // Each shard now starts at the replica that answered first for it. The
-/// // replica the round never started is still not asked, and the failed
-/// // one is asked last.
-/// assert_eq!(order.round(), [(0, 1), (1, 0), (1, 1), (0, 0)]);
-/// ```
-///
 /// # Panics
 ///
 /// [`started`](Self::started), [`answered`](Self::answered) and
@@ -447,7 +433,7 @@ enum Last {
 /// `shard_endpoints` given to [`new`](Self::new), before they change
 /// anything.
 #[derive(Debug)]
-pub struct AskOrder {
+pub(crate) struct AskOrder {
     last: Vec<Vec<Last>>,
     /// Which replicas the latest round handed out as failed before.
     failed_before: Vec<Vec<bool>>,
@@ -469,7 +455,7 @@ impl AskOrder {
     /// The order for `shard_endpoints`, indexed `[shard][replica]`, with
     /// nothing asked yet.
     #[must_use]
-    pub fn new<E>(shard_endpoints: &[Vec<E>]) -> Self {
+    pub(crate) fn new<E>(shard_endpoints: &[Vec<E>]) -> Self {
         let endpoints = shard_endpoints;
         AskOrder {
             last: endpoints
@@ -490,7 +476,7 @@ impl AskOrder {
 
     /// Start a round: every replica, as `(shard, replica)`, in the order to
     /// ask them.
-    pub fn round(&mut self) -> Vec<(usize, usize)> {
+    pub(crate) fn round(&mut self) -> Vec<(usize, usize)> {
         if self.begun {
             for (start, first) in self.start.iter_mut().zip(&mut self.first_answer) {
                 *start = first.take().unwrap_or(start.wrapping_add(1));
@@ -544,20 +530,20 @@ impl AskOrder {
     }
 
     /// The round started asking the replica.
-    pub fn started(&mut self, shard: usize, replica: usize) {
+    pub(crate) fn started(&mut self, shard: usize, replica: usize) {
         if self.failed_before[shard][replica] {
             self.resume_after = Some((shard, replica));
         }
     }
 
     /// The replica answered.
-    pub fn answered(&mut self, shard: usize, replica: usize) {
+    pub(crate) fn answered(&mut self, shard: usize, replica: usize) {
         self.last[shard][replica] = Last::Answered;
         self.first_answer[shard].get_or_insert(replica);
     }
 
     /// The replica failed, or had no answer within the caller's bound.
-    pub fn failed(&mut self, shard: usize, replica: usize) {
+    pub(crate) fn failed(&mut self, shard: usize, replica: usize) {
         self.last[shard][replica] = Last::Failed;
     }
 }

@@ -393,6 +393,26 @@ fn a_shard_starts_at_its_first_answer() {
     assert_eq!(first(&mut order), [2, 2]);
 }
 
+/// A round asks the replicas that answered first, then those not yet asked,
+/// then the failed ones, and each shard starts at its first answer.
+#[test]
+fn a_round_asks_answered_then_unknown_then_failed() {
+    let mut order = AskOrder::new(&[vec!["a0", "a1"], vec!["b0", "b1"]]);
+    // A first round asks replica 0 of each shard first. Shard 0's replica 0
+    // fails and replica 1 answers; shard 1's replica 0 answers.
+    assert_eq!(order.round(), [(0, 0), (1, 0), (0, 1), (1, 1)]);
+    order.started(0, 0);
+    order.failed(0, 0);
+    order.started(1, 0);
+    order.answered(1, 0);
+    order.started(0, 1);
+    order.answered(0, 1);
+    // Each shard now starts at the replica that answered first for it. The
+    // replica the round never started is still not asked, and the failed one
+    // is asked last.
+    assert_eq!(order.round(), [(0, 1), (1, 0), (1, 1), (0, 0)]);
+}
+
 /// Each call panics for a place outside the topology.
 #[test]
 #[should_panic(expected = "index out of bounds")]

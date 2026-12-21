@@ -15,6 +15,7 @@
 //! reporting. [`BreakerSet::subscribe`] is that event.
 
 use super::config::BreakerSection;
+use super::readiness::ShardEvidence;
 use crate::clock::deadline_after;
 use crate::metrics::SinkShardMetrics;
 use std::sync::Arc;
@@ -87,6 +88,9 @@ pub(crate) struct BreakerSet {
     /// the numbers distinguish one episode from another and are not dense per
     /// replica.
     next_episode: u64,
+    /// What the shard reads for `/readyz`, from its write outcomes and its
+    /// probe verdicts.
+    evidence: ShardEvidence,
 }
 
 impl BreakerSet {
@@ -94,6 +98,7 @@ impl BreakerSet {
         replicas: usize,
         cfg: BreakerSection,
         metrics: Arc<SinkShardMetrics>,
+        evidence: ShardEvidence,
     ) -> Self {
         assert!(replicas > 0, "a shard needs at least one replica");
         for r in 0..replicas {
@@ -114,7 +119,35 @@ impl BreakerSet {
             shard_healthy: true,
             wake_tx: watch::Sender::new(0),
             next_episode: 0,
+            evidence,
         }
+    }
+
+    /// Whether the shard reads ready (see [`super::readiness`]).
+    pub(crate) fn ready(&self) -> bool {
+        self.evidence.ready()
+    }
+
+    /// Whether a probe round that starts at `now` asks this shard.
+    pub(crate) fn asked(&self, now: Instant, holding: bool) -> bool {
+        self.evidence.asked(now, holding, self.shard_healthy)
+    }
+
+    /// Record that a write picked a replica, or found none, at `now`. While
+    /// no replica is closed, the pick counts as an outcome with no success:
+    /// a half-open trial or a wait produces none until it ends, and the
+    /// breakers have to decide over an earlier verdict meanwhile.
+    pub(crate) fn picked(&mut self, now: Instant) {
+        if !self.shard_healthy {
+            self.evidence.outcome(now, false, false);
+        }
+    }
+
+    /// Record a probe round's verdict on this shard, stamped with the round's
+    /// start.
+    pub(crate) fn record_verdict(&mut self, round_start: Instant, covered: bool) {
+        self.evidence
+            .verdict(round_start, covered, self.shard_healthy);
     }
 
     /// A receiver for the wake signal, whose cursor is the version of the
@@ -271,13 +304,19 @@ impl BreakerSet {
 
     /// Record a successful write on `replica`. Returns the shard-health
     /// transition, if any, for the caller to log outside the lock.
-    pub(crate) fn on_success(&mut self, replica: usize) -> Option<ShardHealthTransition> {
+    pub(crate) fn on_success(
+        &mut self,
+        replica: usize,
+        now: Instant,
+    ) -> Option<ShardHealthTransition> {
         self.states[replica] = State::Closed {
             consecutive_failures: 0,
         };
         self.publish_replica_health(replica);
         self.publish_wake();
-        self.refresh_shard_health()
+        let transition = self.refresh_shard_health();
+        self.evidence.outcome(now, true, self.shard_healthy);
+        transition
     }
 
     /// Record a failed write on `replica`. Returns the shard-health
@@ -317,7 +356,9 @@ impl BreakerSet {
             self.metrics.breaker_opened(replica);
         }
         self.publish_wake();
-        self.refresh_shard_health()
+        let transition = self.refresh_shard_health();
+        self.evidence.outcome(now, false, self.shard_healthy);
+        transition
     }
 
     /// Republish one replica's health gauge from its current state.
@@ -395,7 +436,35 @@ impl ShardHealthTransition {
 mod tests {
     use super::*;
     use crate::metrics::ComponentLabels;
+    use crate::sink::readiness::ReadinessWake;
     use std::time::Duration;
+
+    fn evidence() -> ShardEvidence {
+        ShardEvidence::new(true, Instant::now(), ReadinessWake::default())
+    }
+
+    /// A write that picks with no closed breaker, a half-open trial or a
+    /// wait, outranks a verdict an idle round gave the shard.
+    #[test]
+    fn a_pick_with_no_closed_breaker_outranks_a_covered_verdict() {
+        let mut b = set(1, 1);
+        let start = Instant::now();
+        b.on_failure(0, start);
+        b.record_verdict(start + Duration::from_secs(40), true);
+        assert!(b.ready(), "an idle shard reads its verdict");
+        b.picked(start + Duration::from_secs(50));
+        assert!(!b.ready(), "the breakers decide once a write picks");
+    }
+
+    /// A pick on a closed breaker leaves the time the shard went idle from.
+    #[test]
+    fn a_pick_on_a_closed_breaker_is_no_outcome() {
+        let mut b = set(1, 3);
+        let start = Instant::now();
+        b.on_success(0, start);
+        b.picked(start + Duration::from_secs(20));
+        assert!(b.asked(start + Duration::from_secs(30), false));
+    }
 
     fn set(replicas: usize, threshold: u32) -> BreakerSet {
         let labels = ComponentLabels::new(
@@ -417,6 +486,7 @@ mod tests {
                 &names,
                 crate::metrics::E2eBasis::Ingest,
             )),
+            evidence(),
         )
     }
 
@@ -459,7 +529,7 @@ mod tests {
         let now = Instant::now();
         b.on_failure(0, now);
         b.on_failure(0, now);
-        b.on_success(0);
+        b.on_success(0, Instant::now());
         b.on_failure(0, now);
         b.on_failure(0, now);
         assert!(
@@ -487,7 +557,7 @@ mod tests {
         assert!(matches!(b.states[0], State::Open { .. }));
         let t2 = t1 + Duration::from_secs(6);
         assert_eq!(pick(&mut b, t2), Some(0));
-        b.on_success(0);
+        b.on_success(0, Instant::now());
         assert_eq!(pick(&mut b, t2), Some(0), "closed again");
     }
 
@@ -613,7 +683,7 @@ mod tests {
         let episode = b.next_replica(t1).expect("probe").probe.expect("budgeted");
 
         // The probe succeeded, so the replica is closed.
-        b.on_success(0);
+        b.on_success(0, Instant::now());
         b.release_probe(0, episode);
         assert!(
             matches!(b.states[0], State::Closed { .. }),
@@ -650,6 +720,7 @@ mod tests {
                 &["r0".to_string()],
                 crate::metrics::E2eBasis::Ingest,
             )),
+            evidence(),
         );
         let t0 = Instant::now();
         b.on_failure(0, t0);
@@ -707,7 +778,10 @@ mod tests {
         assert_eq!(pick(&mut b, t1), Some(0));
         assert!(!b.shard_healthy, "probing, not yet confirmed healthy");
         // Only a successful probe (→ Closed) flips it back.
-        assert_eq!(b.on_success(0), Some(ShardHealthTransition::Recovered));
+        assert_eq!(
+            b.on_success(0, Instant::now()),
+            Some(ShardHealthTransition::Recovered)
+        );
         assert!(b.shard_healthy, "probe closed the breaker");
     }
 
@@ -778,6 +852,7 @@ mod tests {
                     half_open_probes: 1,
                 },
                 Arc::clone(&metrics),
+                evidence(),
             );
 
             // Quarantine both replicas: the shard is down and stays down.

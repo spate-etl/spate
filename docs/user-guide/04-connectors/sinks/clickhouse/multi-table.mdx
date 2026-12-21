@@ -103,11 +103,11 @@ Each branch is a full ClickHouse sink, so everything on the
   applies: set `non_replicated_deduplication_window` on **every** target table,
   or retries duplicate silently.
 - **Replica rotation, circuit breaker, readiness probe** per table. `/readyz`
-  reports connected only when every shard of every table has a replica that
-  answers its probe, and ready only when each table's `distributed` re-read,
-  if it has one, has passed. The tables' probes run at the same time, each
-  with up to 32 requests in flight, so a pipeline with `n` tables has up to
-  `32 × n` probe requests in flight.
+  reports connected only when every shard of every table reads ready, by its
+  breakers while it writes and by its probe while idle, and ready only when each
+  table's `distributed` re-read, if it has one, has passed. The tables' probes
+  run at the same time, each with up to 32 requests in flight, so a pipeline
+  with `n` tables has up to `32 × n` probe requests in flight.
 - **Metrics per table**: each sink's `spate_sink_*` series carry the sink name
   as their `component` label, so
   `spate_sink_records_total{component="payments"}` and `{component="refunds"}`

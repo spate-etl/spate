@@ -191,32 +191,41 @@ workers, their queues and their metric labels from the topology it carries.
   `"{component_type}-{shard}-{replica}"`, which `default_replica_labels`
   builds.
 - `.with_probe(...)` — an optional repeatable connectivity probe. The runtime
-  calls it at startup and periodically, once per round, driving the
-  `awaiting sink connection` condition of `/readyz`. Without one, readiness
-  can't reflect your sink. Each call gets a `ProbeRound` to report through:
-  `covered()` marks the sink ready before the round ends, `uncovered()` marks
-  it not ready at once, and `answered` and `failed` name a replica for the
-  runtime's log. A probe that calls neither `covered()` nor `uncovered()`
-  counts as covered when it returns `Ok`, and as uncovered when it returns
-  `Err` or has no answer within 30 seconds. A probe that called `covered()`
-  stays covered when it is cut off at 30 seconds, and reads uncovered when it
-  returns `Err`. Once a probe calls `uncovered()`, the round stays uncovered
-  whatever the probe does after. A panic stops the probe, and
+  calls it at startup and periodically, once per round, for the shards no
+  write has reached for 30 seconds. A shard that writes reads ready while one
+  of its replicas takes writes, and a failed write never makes a shard ready.
+  Each shard's readiness drives the `awaiting sink connection` condition of
+  `/readyz`. Without a probe, each shard reads its breakers while it writes,
+  and reads ready while it is idle.
+
+  Each call gets a `ProbeRound` to report through. `asks(shard)` says whether
+  the round asks a shard, `covered(shard)` marks an asked shard ready before
+  the round ends, `uncovered(shard)` marks it not ready at once, and
+  `answered` and `failed` name a replica for the runtime's log. A shard the
+  probe neither covers nor uncovers reads covered when the probe returns `Ok`,
+  and uncovered when it returns `Err` or has no answer within 30 seconds. A
+  shard the probe covered stays covered when the round is cut off at 30
+  seconds, or ends `Err`. Once a probe uncovers a shard, the shard stays
+  uncovered for the round whatever the probe does after. A decision for a
+  shard the round does not ask is dropped. A panic stops the probe, and
   `/readyz` reports not ready for the rest of the run. Probes should use their
   **own** client set. Sharing the writer's connections would report the
   insert path healthy because probing keeps it warm.
 
   `endpoint_probe` builds one from a writer, its endpoints and the replica
-  labels. It calls `ShardWriter::probe` on every replica, up to 32 at a time,
-  and covers the sink once every shard has a replica that answers. A replica
+  labels, each in the shape of the write endpoints. It calls
+  `ShardWriter::probe` on every replica of each shard the round asks, up to 32
+  at a time, and covers a shard once one of its replicas answers. A replica
   that fails, or has no answer within 10 seconds, holds no readiness while
   another replica of its shard answers, and the runtime logs a warning that
   names it. A shard with no replica that answers fails the round, with the
   error of its last replica to fail, as
   `shard <n> has no replica that answers; replica <label>: <reason>`. Pass it
   the labels you give `.with_replica_labels`, so a log line and a metric name
-  a replica the same way. Call a probe outside a pipeline with
-  `ProbeRound::unreported()`.
+  a replica the same way. For a sink that writes every shard through one
+  client, `shared_endpoint_probe` probes that client once a round and answers
+  for each shard the round asks. Call a probe outside a pipeline with
+  `ProbeRound::unreported()`, which asks every shard.
 - `.with_check(...)` — an optional repeatable check that something the sink
   read from its remote when it was built still holds, such as the layout it
   places rows by. The runtime runs it with the probes, at startup and
@@ -227,7 +236,7 @@ workers, their queues and their metric labels from the topology it carries.
   `/readyz` reports ``sink `<name>` refused by its check`` until the run
   ends. A write already in progress runs to its end. Any other error, a
   panic, or no answer within 30 seconds means the check could not tell: the
-  sink goes on writing and `/readyz` reads as the probe leaves it. The
+  sink goes on writing and `/readyz` reads as the sink's shards leave it. The
   runtime then logs a warning on the first such round, sets
   `spate_sink_check_failing` to 1, and runs a round every 5 seconds until
   one passes. Use it for a change that writing on would get wrong, and the

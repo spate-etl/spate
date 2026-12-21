@@ -77,18 +77,29 @@ The admin server binds `admin.listen` (default `0.0.0.0:9090`) when the pipeline
 is built, before any connector is built. The server serves:
 
 - `GET /readyz` — 200 once the source has received an assignment (lanes are
-  live), every shard of each sink has a replica that answers its connectivity
-  probe, no sink check has found a change and refused its sink, and every
-  condition the program registered with `Pipeline::readiness_input` is met.
+  live), every shard of each sink reads ready, no sink check has found a change
+  and refused its sink, and every condition the program registered with
+  `Pipeline::readiness_input` is met.
   Otherwise it answers 503, and the body names each condition not met, one per
   line, for example `awaiting sink connection`. Wire this to `readinessProbe`,
   so a rollout counts the pod as ready, and a disruption budget counts it as
   available, only while the pod can write to every shard.
 
-  A replica that fails its probe keeps the pod ready while another replica of
-  its shard answers, because the sink writes to a shard through any replica that
-  takes writes. The pipeline logs a warning that names the replica when it
-  starts failing, and logs again when it answers.
+  A shard that writes reads ready while one of its replicas takes writes, the
+  rule `spate_sink_shard_healthy` reports. It reads not ready as soon as every
+  replica is quarantined, whatever the connectivity probe answers. A failed
+  write never makes a shard ready, so a sink that is down at start stays not
+  ready until a write succeeds or the probe answers for it.
+
+  A shard that no write has reached for 30 seconds is probed, and reads ready
+  while one of its replicas answers. A replica that fails its probe keeps the
+  pod ready while another replica of its shard answers, because the sink
+  writes to a shard through any replica that takes writes. The pipeline logs a
+  warning that names the replica when it starts failing, and logs again when it
+  answers. A shard that went down while idle can read ready for about 2 minutes
+  before a probe round reaches it, and 30 seconds more for each sink check that
+  runs to its bound. A sink with no probe reads its
+  shards ready while they are idle.
 
   Readiness does not hold back the source. A pod that reads not ready keeps its
   assignment and keeps reading.

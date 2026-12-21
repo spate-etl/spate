@@ -32,6 +32,7 @@ mod pool;
 mod pool_tests;
 mod probe;
 mod queue;
+mod readiness;
 mod worker;
 
 pub(crate) use bundle::label_shape_mismatch;
@@ -44,10 +45,16 @@ pub(crate) use failures::{SinkFailures, SinkRefusal};
 pub use pool::DrainReport;
 pub(crate) use pool::SinkPool;
 pub(crate) use probe::RoundLog;
-pub use probe::{ProbeRound, endpoint_probe};
+#[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
+pub use probe::RoundRecord;
+pub use probe::{ProbeRound, endpoint_probe, shared_endpoint_probe};
 #[cfg(all(test, not(loom)))]
 pub(crate) use queue::test_chunk;
 pub use queue::{ChunkSendError, ShardQueues, shard_queues};
+pub(crate) use readiness::{
+    IDLE_AFTER, Readiness, ReadinessWake, ShardReadiness, ShardWatch, SinkReadiness,
+};
 
 /// Boxed sink drain hook: budget in, report out. Produced by sink
 /// assemblies (wrapping [`SinkPool::drain`]), consumed once at shutdown by
@@ -58,13 +65,15 @@ pub(crate) type SinkDrainFn = Box<
 >;
 
 /// How long one round of a sink's readiness probe, or one round of its check,
-/// may take. The runtime ends a probe's round there: the sink reads ready if
-/// the round had already covered every shard, and not ready otherwise. A check
+/// may take. The runtime ends a probe's round there: each shard the round
+/// asks reads ready if the round had already covered it, and not ready
+/// otherwise. A check
 /// with no answer by then could not tell. A check that reads its remote in
 /// several steps can divide this between them.
 pub const CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// How long [`endpoint_probe`] waits for one replica's answer. The time
+/// How long [`endpoint_probe`] waits for one replica's answer, and
+/// [`shared_endpoint_probe`] for its endpoint's. The time
 /// counts from when that replica's probe starts. A replica with no answer by
 /// then has failed, and holds no readiness while another replica of its shard
 /// answers. Replicas that each answer slowly, but within it, can still keep a
@@ -81,9 +90,10 @@ pub const REPLICAS_AT_ONCE: std::num::NonZeroUsize =
     std::num::NonZeroUsize::new(32).expect("non-zero");
 
 /// Boxed, repeatable sink connectivity probe (readiness). The runtime
-/// probes at startup and then periodically, driving the sinks-connected
-/// half of `/readyz`, and hands each round a [`ProbeRound`] to report
-/// through. The runtime ends a round at [`CHECK_TIMEOUT`].
+/// probes at startup and then periodically, and hands each round a
+/// [`ProbeRound`] to report through. A round asks each shard that no write
+/// has reached for 30 seconds; a shard that writes reads its breakers. The
+/// runtime ends a round at [`CHECK_TIMEOUT`].
 pub type SinkProbeFn = Box<
     dyn Fn(ProbeRound) -> std::pin::Pin<Box<dyn Future<Output = Result<(), SinkError>> + Send>>
         + Send
@@ -103,7 +113,7 @@ pub type SinkProbeFn = Box<
 ///
 /// Any other class, a panic, or no answer within [`CHECK_TIMEOUT`] means the
 /// check could not tell. The sink goes on writing, and `/readyz` reads as the
-/// probe leaves it. The runtime logs the first round of each such streak at
+/// sink's shards leave it. The runtime logs the first round of each such streak at
 /// `WARN`, sets `spate_sink_check_failing` to 1 and runs a round every 5
 /// seconds until one passes.
 pub type SinkCheckFn = Box<
@@ -567,14 +577,15 @@ pub trait ShardWriter: Send + Sync + 'static {
 
     /// Connectivity probe for readiness. Defaults to healthy.
     ///
-    /// Under [`endpoint_probe`], the future is dropped once it has run for
-    /// [`REPLICA_PROBE_TIMEOUT`] without an answer.
+    /// Under [`endpoint_probe`] or [`shared_endpoint_probe`], the future is
+    /// dropped once it has run for [`REPLICA_PROBE_TIMEOUT`] without an
+    /// answer.
     ///
     /// # Errors
     ///
     /// Under [`endpoint_probe`] the runtime logs the error with the replica's
-    /// label when the replica starts failing. The sinks read not connected on
-    /// `/readyz` only while some shard has no replica that answers.
+    /// label when the replica starts failing. A shard the probe asks reads
+    /// not ready on `/readyz` only while it has no replica that answers.
     fn probe(
         &self,
         endpoint: &Self::Endpoint,

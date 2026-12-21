@@ -164,7 +164,8 @@ scripting. For failure paths in the sink:
 - `script.enqueue_global(...)` — same, for the next write to any endpoint.
 - `script.fail_probe(shard, replica, "down")` / `heal_probe` — drive the
   readiness probe per replica. `/readyz` reports the sink not connected once
-  every replica of a shard fails.
+  every replica of a shard fails, for a shard that no write has reached for 30
+  seconds.
 
 For failure paths in the source, the source handle refuses the next call with
 a chosen `SourceErrorKind`:

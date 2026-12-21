@@ -250,9 +250,12 @@ sink read at build, and the sink logs the first such round at `WARN`. `/readyz`
 does not follow it, so alert on it, for example on
 `spate_sink_check_failing == 1` for more than 10 minutes.
 
-The replica and shard gauges follow writes. A replica that fails its readiness
-probe logs `sink replica failed its readiness probe` at `WARN`, with the sink,
-the shard and the replica's label, once when it starts failing.
+The replica and shard gauges follow writes. While a shard writes,
+`spate_sink_shard_healthy` also decides its half of `/readyz`: `0` reads not
+ready. A shard that no write has reached for 30 seconds is probed instead, and a
+replica that fails its readiness probe logs
+`sink replica failed its readiness probe` at `WARN`, with the sink, the shard
+and the replica's label, once when it starts failing.
 
 ## Check which SIMD features a host offers
 

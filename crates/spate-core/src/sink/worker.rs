@@ -26,6 +26,7 @@ use crate::metrics::{AttemptOutcome, FlushReason, SinkShardMetrics};
 use crate::record::NO_EVENT_TIME_MS;
 use crate::rng::SplitMix64;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{Semaphore, mpsc, watch};
@@ -193,6 +194,12 @@ pub(crate) struct ShardWorker<W: ShardWriter> {
     pub(crate) seed_base: u64,
     /// Every timer and timestamp the worker and its write tasks take.
     pub(crate) clock: SharedClock,
+    /// The shard's breakers, which the pool builds so the runtime can read
+    /// the shard's readiness from them.
+    pub(crate) breakers: Arc<Mutex<BreakerSet>>,
+    /// Whether the ledger holds a sealed batch. A probe round never asks a
+    /// shard that holds one with no replica `Closed`.
+    pub(crate) holding: Arc<AtomicBool>,
 }
 
 /// Worker-loop state that outcome handling needs together.
@@ -262,11 +269,7 @@ impl<W: ShardWriter> ShardWorker<W> {
         };
         let mut tasks: JoinSet<WriteDone> = JoinSet::new();
         let semaphore = Arc::new(Semaphore::new(self.cfg.inflight.max_per_shard));
-        let breakers = Arc::new(Mutex::new(BreakerSet::new(
-            self.endpoints.len(),
-            self.cfg.breaker,
-            Arc::clone(&self.metrics),
-        )));
+        let breakers = Arc::clone(&self.breakers);
         // A private clone of the deadline watch. The intake loop breaks into
         // drain the moment a deadline is published even with the queue still
         // open (a leaked chunk sender would otherwise keep `recv_many` from
@@ -555,8 +558,15 @@ impl<W: ShardWriter> ShardWorker<W> {
         self.budget
             .sub(usize::try_from(p.bytes).unwrap_or(usize::MAX));
         self.metrics.set_inflight(ledger.pending.len());
+        self.hold(ledger);
         ledger.report.flushed += 1;
         p.acks.deliver();
+    }
+
+    /// Publish whether the ledger holds a sealed batch, for the probe round.
+    fn hold(&self, ledger: &Ledger) {
+        self.holding
+            .store(!ledger.pending.is_empty(), Ordering::Relaxed);
     }
 
     fn abandon(&self, seq: u64, reason: &str, ledger: &mut Ledger) {
@@ -578,6 +588,7 @@ impl<W: ShardWriter> ShardWorker<W> {
         self.budget
             .sub(usize::try_from(p.bytes).unwrap_or(usize::MAX));
         self.metrics.set_inflight(ledger.pending.len());
+        self.hold(ledger);
         ledger.report.abandoned += 1;
     }
 
@@ -617,6 +628,7 @@ impl<W: ShardWriter> ShardWorker<W> {
             },
         );
         self.metrics.set_inflight(ledger.pending.len());
+        self.hold(ledger);
         (this_seq, batch)
     }
 
@@ -672,7 +684,9 @@ impl<W: ShardWriter> ShardWorker<W> {
                     let (picked, probe_at) = {
                         let mut b = breakers.lock().expect("breaker lock");
                         let probe_at = b.next_probe_at(now);
-                        let picked = match b.next_replica(now) {
+                        let next = b.next_replica(now);
+                        b.picked(now);
+                        let picked = match next {
                             Some(p) => Picked::Replica(p),
                             // Subscribed *inside* the section that found nothing
                             // pickable, so the cursor is that state's version
@@ -739,7 +753,10 @@ impl<W: ShardWriter> ShardWorker<W> {
                 }
                 match outcome {
                     Ok(()) => {
-                        let transition = breakers.lock().expect("breaker lock").on_success(replica);
+                        let transition = breakers
+                            .lock()
+                            .expect("breaker lock")
+                            .on_success(replica, clock.now());
                         if let Some(t) = transition {
                             t.log(shard);
                         }

@@ -58,9 +58,10 @@ use crate::metrics::{
 use crate::ops::{ChunkConfig, RunnableChain, SplitTarget};
 use crate::pipeline::ExitReport;
 use crate::sink::{
-    BatchSection, BreakerSection, DrainReport, InflightSection, QueueSection, RetrySection,
-    ShardQueues, ShardWriter, SinkBundle, SinkCheckFn, SinkDrainFn, SinkFailures, SinkMetricsCtx,
-    SinkPool, SinkPoolConfig, SinkProbeFn, shard_queues,
+    BatchSection, BreakerSection, DrainReport, InflightSection, QueueSection, Readiness,
+    ReadinessWake, RetrySection, ShardQueues, ShardReadiness, ShardWatch, ShardWriter, SinkBundle,
+    SinkCheckFn, SinkDrainFn, SinkFailures, SinkMetricsCtx, SinkPool, SinkPoolConfig, SinkProbeFn,
+    SinkReadiness, shard_queues,
 };
 use crate::source::Source;
 use crate::telemetry::{self, LogFormat};
@@ -499,6 +500,8 @@ struct SinkAssembly {
     queues: ShardQueues,
     drain: SinkDrainFn,
     probe: Option<SinkProbeFn>,
+    /// Each shard's readiness, read from its pool's breakers.
+    shards: Vec<ShardReadiness>,
     /// The sink's check, with its gauge claimed at build.
     check: Option<(SinkCheckFn, SinkCheckMetrics)>,
     /// This sink's resolved terminal-stage chunking, threaded into every
@@ -557,6 +560,9 @@ pub struct Pipeline {
     io: tokio::runtime::Runtime,
     budget: Arc<InflightBudget>,
     sink_failures: SinkFailures,
+    /// Wakes the runtime's readiness task when any sink shard's readiness
+    /// changes.
+    readiness_wake: ReadinessWake,
     sinks: Vec<(String, SinkAssembly)>,
     chains: Option<ChainFactoryFn>,
     options: RuntimeOptions,
@@ -648,6 +654,7 @@ impl Pipeline {
             io,
             budget: Arc::new(InflightBudget::new()),
             sink_failures: SinkFailures::new(),
+            readiness_wake: ReadinessWake::default(),
             sinks: Vec::new(),
             chains: None,
             options: RuntimeOptions::default(),
@@ -1066,8 +1073,13 @@ impl Pipeline {
             &pipeline_name,
             &sink_name,
             self.sink_failures.clone(),
+            ShardWatch {
+                probed: parts.probe.is_some(),
+                wake: self.readiness_wake.clone(),
+            },
             self.io.handle(),
         );
+        let shards = pool.readiness();
         self.sinks.push((
             sink_name,
             SinkAssembly {
@@ -1076,6 +1088,7 @@ impl Pipeline {
                     Box::pin(async move { pool.drain(deadline).await })
                 }),
                 probe: parts.probe,
+                shards,
                 check,
                 chunk,
             },
@@ -1245,7 +1258,10 @@ impl Pipeline {
         // hooks (composed into one of each for the runtime).
         let mut intro_queues = Vec::with_capacity(self.sinks.len());
         let mut drains = Vec::with_capacity(self.sinks.len());
-        let mut probes = Vec::new();
+        let mut readiness = Readiness {
+            sinks: Vec::new(),
+            wake: self.readiness_wake.clone(),
+        };
         let mut checks = Vec::new();
         let mut named = Vec::with_capacity(self.sinks.len());
         for (sink_name, assembly) in std::mem::take(&mut self.sinks) {
@@ -1257,9 +1273,11 @@ impl Pipeline {
                     metrics,
                 });
             }
-            if let Some(probe) = assembly.probe {
-                probes.push((sink_name.clone(), probe));
-            }
+            readiness.sinks.push(SinkReadiness {
+                sink: sink_name.clone(),
+                probe: assembly.probe,
+                shards: assembly.shards,
+            });
             named.push(
                 SplitTarget::new(sink_name, assembly.queues, Arc::clone(&self.budget))
                     .with_chunk(assembly.chunk),
@@ -1309,7 +1327,7 @@ impl Pipeline {
             SinkRuntime {
                 queues: intro_queues,
                 drain: combine_drains(drains),
-                probes,
+                readiness,
                 checks,
                 failures: self.sink_failures,
             },

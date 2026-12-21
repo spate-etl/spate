@@ -1,5 +1,5 @@
 ---
-description: "A sink reads ready while each shard has a replica that answers. A sink check fails the run on a change and leaves /readyz alone when it cannot tell."
+description: "A sink shard reads its breakers while it writes and its probe while idle. A check fails the run on a change and leaves /readyz alone when it cannot tell."
 ---
 
 # ADR-0134 — A sink reads ready by shard, and its check fails the run only on a change
@@ -7,6 +7,8 @@ description: "A sink reads ready while each shard has a replica that answers. A 
 - **Status:** accepted
 - **Date:** 2026-12-21
 - **Supersedes:**
+  [ADR-0006](0006-per-shard-sink-workers.md) (in part: readiness confirmed by
+  the sink's probe alone),
   [ADR-0096](0096-a-seeded-run-fails-back-a-unit-the-sink-abandoned.md) (in
   part: a batch a sink check abandons on a seeded feed),
   [ADR-0133](0133-a-sinks-probe-names-and-bounds-each-replica.md) (in part: a
@@ -49,8 +51,8 @@ For readiness:
   through a handle, `ProbeRound`.
 - The same rule, with a degraded `/readyz` body naming each failed replica
   while it answers 200.
-- Readiness from the breakers' shard health, with the probe only before the
-  first write and while the source is idle.
+- Each shard reads its breakers' shard health while it writes, and its probe
+  once no write has ended for 30 seconds.
 
 For a changed placement:
 
@@ -74,33 +76,82 @@ For a check that cannot tell:
 
 ## Decision outcome
 
-Chosen options: "every shard has a replica that answers", "a sink check in
-`spate-core` that fails the run on a change", and "leave `/readyz` alone".
+Chosen options: "each shard reads its breakers while it writes, and its probe
+once no write has ended for 30 seconds", with "every shard has a replica that
+answers" as the probe's rule, "a sink check in `spate-core` that fails the run
+on a change", and "leave `/readyz` alone".
 
 ### Readiness
 
-A sink reads ready while every shard has a replica that answers its probe,
-because that is the rule the write path follows, so `/readyz` reads not ready
-exactly when some shard's rows cannot be written. The breakers' state says
-nothing before the first write or while the source is idle, so the probe stays.
-The degraded body adds a second state an orchestrator does not read.
+A shard reads its freshest evidence: its breakers while it writes, and its
+probe while it writes nothing. A shard counts as healthy on the write path while
+one of its replicas has a closed breaker, the rule `spate_sink_shard_healthy`
+follows, so `/readyz` reads not ready when a shard's rows cannot be written. The
+breakers say nothing before the first write, and a breaker left open by an
+outage goes stale once the shard stops writing, so the probe answers for a shard
+no write has reached for a while. The degraded body adds a second state an
+orchestrator does not read.
 
-`endpoint_probe` asks every replica each round, up to `REPLICAS_AT_ONCE` (32)
-at a time, and keeps every answer. It calls `ProbeRound::covered` once every
-shard has a replica that answered, and `ProbeRound::uncovered` once a shard has
-no replica left, so readiness changes as soon as a round knows the answer. The
-round ends `Ok` when every shard is covered. Otherwise it ends with the error of
-the last replica to fail in the first shard with no answer, its class and
-source kept. A shard with no replica fails the round `Fatal`, since the builder
-refuses such a topology only after `into_parts` has built the probe. A probe
-that returned early would leave requests running into the next round.
+Each shard keeps the time of its last write outcome, of its last successful
+write, and of its last probe verdict, which carries the start of the round that
+gave it. A write that picks a replica, or finds none, while no replica has a
+closed breaker counts as an outcome with no success, because a half-open trial
+write or a wait produces none until it ends. Without that, a shard that went
+idle on open breakers and was covered by a round would read ready while its
+next batch tries or waits on them.
+
+- While the verdict is newer than the last write outcome, or no write has
+  ended, the shard reads the verdict. A shard of a sink with a probe and no
+  evidence yet reads not ready.
+- Otherwise the shard reads ready while it has a replica with a closed breaker,
+  and either its verdict covered it or a write has succeeded since its round
+  started. A failed write never makes a shard ready, so a sink down at start
+  stays not ready while its writes fail below the breaker's threshold.
+
+A sink reads ready while every shard does. A task of its own sets the
+sinks-connected condition of `/readyz` each time a shard's readiness changes, so
+a shard reaches `/readyz` at once when its breakers open, whatever probe round
+or check is running.
+
+A probe round asks a shard when no write has ended for it, or its last write
+ended 30 seconds ago or more, unless the shard holds a sealed batch and none of
+its replicas has a closed breaker. The 30 seconds is the probe's pace while
+every shard reads ready, `IDLE_AFTER`, with no configuration key. A shard that
+writes is not asked, so a replica that misses a round holds no readiness while
+writes succeed, and a replica open in its breaker does not read ready because it
+answers the probe. A held batch with every breaker open is never asked, whatever
+`open_for` is. A held batch with a write that has not returned, with a closed
+breaker, is asked like an idle shard, because the core puts no bound on a write.
+A sink with no probe covers each shard a round asks, so its shards follow their
+breakers while they write, and read ready again once idle. The probe never
+writes a breaker.
+
+`endpoint_probe` asks every replica of each shard the round asks, up to
+`REPLICAS_AT_ONCE` (32) at a time, and keeps every answer. It calls
+`ProbeRound::covered` for a shard once one of its replicas answers, and
+`ProbeRound::uncovered` once the shard has no replica left, so a shard's
+readiness changes as soon as the round knows. The round ends `Ok` when every
+asked shard is covered. Otherwise it ends with the error of the last replica to
+fail in the first asked shard with no answer, its class and source kept. A
+shard with no replica fails the round `Fatal`, since the builder refuses such a
+topology only after `into_parts` has built the probe, and so does a shard the
+round asks past the probe's endpoints. A probe that returned early would leave
+requests running into the next round. A shard the round does not ask keeps the
+replica it starts at for the next round that asks it.
+
+`shared_endpoint_probe` serves a sink that writes every shard through one
+client. It probes the client once a round and answers for each shard the round
+asks, so a failed answer warns once for each of them. The Kafka sink uses it.
 
 The runtime runs every sink's round at once, each under `CHECK_TIMEOUT` (30
-seconds). The sinks read connected once every sink has covered, and not
-connected once any sink loses a shard. At the round's end they read connected
-when every sink ended `Ok` or had covered before its bound. A probe that never
-calls the handle counts as covered when it ends `Ok`, so a hand-written probe
-keeps its meaning. `ProbeRound::unreported` runs a probe outside a pipeline.
+seconds). A shard the probe left undecided reads covered when the probe ends
+`Ok`, and uncovered when it ends `Err` or is cut off. A shard covered before the
+cut stays covered, and a shard uncovered stays uncovered for the round. A
+decision for a shard the round does not ask is dropped, so a hand-written probe
+cannot vouch for a shard that writes. A probe that never calls the handle keeps
+its meaning. `ProbeRound::unreported` runs a probe outside a pipeline and asks
+every shard. A panic in the probe task reads the sinks not connected for the
+rest of the run, since nothing asks an idle shard after it.
 
 Each replica's probe ends at 10 seconds, so one round gets past at most 96
 replicas that never answer. The probe remembers each replica's last answer and
@@ -133,17 +184,17 @@ reported not ready goes on misplacing rows.
   ``sink `<name>` refused by its check``, reads not ready until the run ends,
   so a pod with a failing run stops counting as ready.
 - Any other error, a panic, or no answer within 30 seconds: the check cannot
-  tell. The sink goes on writing, `/readyz` reads as the probe leaves it, the
+  tell. The sink goes on writing, `/readyz` reads as its shards leave it, the
   first round of the streak logs at `WARN`, `spate_sink_check_failing` reads
   `1`, and an `INFO` marks the round that passes again.
 
 A check that cannot tell changes no write, so a hold on `/readyz` only steered
-the orchestrator. Bounding when a partial re-read could vouch for readiness
-took a rule per case, and each rule left a case where replicas went unheard.
-The loop runs every 30 seconds, and every 5 seconds while a probe or a check
-fails. A marker for the faster pace would need a public constructor and a
-decision by an error source's type, which `SinkError::with_source` tells
-callers not to make.
+the orchestrator. Bounding when a partial re-read could vouch for readiness took
+a rule per case, and each rule left a case where replicas went unheard. The loop
+runs every 30 seconds, and every 5 seconds while a shard reads not ready or a
+check fails. A marker for the faster pace would need a public constructor and a
+decision by an error source's type, which `SinkError::with_source` tells callers
+not to make.
 
 On a seeded feed
 ([ADR-0096](0096-a-seeded-run-fails-back-a-unit-the-sink-abandoned.md)), a
@@ -214,8 +265,14 @@ silent, a store reads in time while one listing takes at most 20 s ÷ ⌈N / 32�
 
 - Good, because one replica down keeps the pod ready while its shard has another
   replica, so deploys and drains proceed while the sink writes.
+- Good, because `/readyz` and `spate_sink_shard_healthy` agree for a shard that
+  writes, and readiness turns off at once when a shard's breakers open.
+- Good, because a sink with no probe reports a shard with every breaker
+  open.
 - Good, because readiness turns on as soon as every shard has an answer, and a
   lost shard turns it off before the round ends.
+- Good, because a round asks no replica of a shard that writes, so a busy sink
+  sends fewer probes.
 - Good, because a sink stops misplacing rows within one round and the write in
   progress, and the error names what changed, with the old and new values.
 - Good, because a check needs no readiness logic: a connector attaches one with
@@ -236,6 +293,21 @@ silent, a store reads in time while one listing takes at most 20 s ÷ ⌈N / 32�
   Kafka sink.
 - Bad, because `spate_sink_replica_healthy` follows writes only, so a replica no
   write reaches shows its failure in a log line and nowhere else.
+- Bad, because an idle shard's readiness can trail an outage. The shard becomes
+  askable 30 seconds after its last write. A round that starts just before that
+  skips it and runs up to 30 seconds, each check after it up to 30 seconds more,
+  then the loop sleeps 30 seconds, and the next round fails a replica at 10
+  seconds, or at 30 for a store too large to ask in time. That is 100 to 120
+  seconds with no check, and 30 seconds more for each check that runs its whole
+  bound. A shard with a write that has not returned trails by the same.
+- Bad, because the first write after an idle spell can still try a replica that
+  went down while nothing wrote.
+- Bad, because a shard with writes that fail after a covered round reads ready
+  until its breakers open, as the gauge does: `failure_threshold` failures on
+  each replica, each under 30 seconds after the last, plus the backoff between
+  them. That is 6 failures for 2 replicas at the default threshold of 3, and has
+  no bound at a very high threshold. Failures 30 seconds apart or more let a
+  round ask the shard between them.
 - Bad, because the readiness rule does not consider `insert_quorum`: a shard
   with one replica that answers reads ready whatever quorum its inserts ask for.
 - Bad, because a deploy goes on while a check cannot tell, so a placement change
@@ -269,18 +341,51 @@ silent, a store reads in time while one listing takes at most 20 s ÷ ⌈N / 32�
 `a_round_asks_past_a_silent_replica_index`,
 `a_shard_starts_at_its_first_answer`,
 `a_round_resumes_the_failed_replicas_where_the_last_stopped`,
-`a_round_that_reaches_no_failed_replica_keeps_the_resume_point` and
-`probe_labels_of_another_shape_are_refused`.
+`a_round_that_reaches_no_failed_replica_keeps_the_resume_point`,
+`probe_labels_of_another_shape_are_refused`,
+`a_round_asks_only_the_shards_it_is_given`, `a_shard_not_asked_keeps_its_place`,
+`each_shard_is_told_when_it_is_covered`, `a_lost_shard_is_told_alone`,
+`an_asked_shard_outside_the_probes_topology_is_uncovered`,
+`a_shared_probe_asks_once_and_answers_each_asked_shard`,
+`a_shared_probe_answers_no_shard_it_was_not_asked` and
+`a_shared_probe_fails_a_silent_endpoint_at_its_bound`.
+`crates/spate-core/src/sink/breaker.rs`:
+`a_pick_with_no_closed_breaker_outranks_a_covered_verdict` and
+`a_pick_on_a_closed_breaker_is_no_outcome`.
+`crates/spate-core/src/sink/readiness.rs`: one test for each branch of the rule,
+the 30-second window and the wake. `crates/spate-core/src/sink/pool_tests.rs`:
+`a_shard_holds_while_a_batch_waits_on_open_breakers`,
+`a_settled_shard_holds_nothing` and
+`an_abandoned_batch_leaves_its_shard_holding_nothing`.
+`crates/spate-kafka/tests/sink_mock_cluster.rs`:
+`a_three_shard_sinks_probe_covers_each_shard`.
 
 `crates/spate-core/src/pipeline/tests.rs`:
 `the_sinks_are_ready_once_every_sink_is_covered`,
 `a_lost_shard_clears_readiness_at_once`,
 `a_covered_round_cut_off_at_its_bound_stays_ready`,
-`a_covered_round_that_ends_in_error_is_not_ready`,
+`an_error_uncovers_only_the_shards_a_round_left_undecided`,
 `a_failing_replica_logs_on_change`,
 `a_replica_a_round_does_not_reach_keeps_its_state`,
 `a_zone_of_answering_replicas_going_silent_costs_one_round`,
 `a_probe_that_panics_after_covering_is_not_ready`,
+`a_writing_shard_with_every_breaker_open_is_not_ready_while_its_probe_answers`,
+`a_batch_parked_on_open_breakers_after_an_idle_cover_reads_not_ready`,
+`a_hanging_half_open_write_after_an_idle_cover_reads_not_ready`,
+`an_idle_shard_does_not_vouch_for_a_held_quarantined_one`,
+`a_writing_shard_is_ready_while_its_probe_fails`,
+`a_sink_down_at_start_stays_not_ready_through_failed_writes`,
+`a_success_during_a_round_outranks_its_verdict`,
+`a_shard_health_edge_reaches_readyz_during_a_check`,
+`an_idle_shard_is_probed_and_a_writing_shard_is_not`,
+`a_round_with_no_idle_shard_does_not_call_the_probe`,
+`a_sink_with_no_probe_is_not_ready_while_a_writing_shard_is_quarantined`,
+`an_idle_shard_of_a_sink_with_no_probe_reads_ready_again`,
+`a_shard_whose_writes_hang_reads_not_ready_once_its_replicas_stop_answering`,
+`a_verdict_for_an_unasked_shard_is_dropped`,
+`a_shard_not_ready_by_its_breakers_keeps_the_5_second_pace`,
+`a_breaker_edge_after_a_probe_panic_leaves_the_sinks_not_ready`,
+`a_sink_whose_writes_hang_shuts_down_by_its_deadline_with_readiness_running`,
 `a_fatal_check_refuses_its_sink_for_the_rest_of_the_run`,
 `a_fatal_check_after_a_failing_round_leaves_its_gauge`,
 `a_check_that_cannot_tell_leaves_readiness_and_sets_its_gauge` and
@@ -394,8 +499,9 @@ cover by arithmetic.
   [#2784](https://github.com/spate-etl/spate/issues/2784),
   [#2790](https://github.com/spate-etl/spate/issues/2790),
   [#2797](https://github.com/spate-etl/spate/issues/2797),
-  [#2807](https://github.com/spate-etl/spate/issues/2807) and
-  [#2836](https://github.com/spate-etl/spate/issues/2836). This record replaces
+  [#2807](https://github.com/spate-etl/spate/issues/2807),
+  [#2836](https://github.com/spate-etl/spate/issues/2836) and
+  [#2837](https://github.com/spate-etl/spate/issues/2837). This record replaces
   the one each of them wrote, which were removed before any was released.
 - [ADR-0131](0131-the-distributed-tables-ddl-declares-the-sinks-placement.md)
   still declares the placement. Its consequence that the sink reads the cluster
@@ -405,8 +511,6 @@ cover by arithmetic.
   holds for a batch abandoned after a write error.
 - [ADR-0133](0133-a-sinks-probe-names-and-bounds-each-replica.md) names and
   bounds each replica, which this record keeps.
-- Readiness from the write path is
-  [#2837](https://github.com/spate-etl/spate/issues/2837).
 - [Docker, probes and the admin server](../user-guide/05-deployment/docker.mdx#probes-and-the-admin-server)
   describes what `/readyz` reports,
   [Custom sink](../user-guide/06-extending/custom-sink.mdx) states the check's

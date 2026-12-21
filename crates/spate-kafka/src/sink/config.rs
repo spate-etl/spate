@@ -48,7 +48,7 @@ use spate_core::clock::tokio::{SharedClock as IoSharedClock, SystemClock as IoSy
 use spate_core::config::{ComponentConfig, ConfigError, SectionPath, redact};
 use spate_core::deser::RecFamily;
 use spate_core::sink::{
-    PayloadEncoder, SinkBundle, SinkParts, SinkPoolConfig, SinkProbeFn, endpoint_probe,
+    PayloadEncoder, SinkBundle, SinkParts, SinkPoolConfig, SinkProbeFn, shared_endpoint_probe,
 };
 use spate_core::tls::TlsSection;
 use std::borrow::Cow;
@@ -503,9 +503,9 @@ pub struct KafkaSink {
     /// shared producer.
     pub endpoints: Vec<Vec<KafkaEndpoint>>,
     /// A probe-only producer (no statistics), independent of the write
-    /// path. One entry: every shard shares the producer, so probing once
-    /// probes them all.
-    probe_endpoints: Arc<Vec<Vec<KafkaEndpoint>>>,
+    /// path. Every shard writes through the one producer, so one probe
+    /// answers for them all.
+    probe_endpoint: KafkaEndpoint,
     /// The configured encode-time size guard.
     max_message_bytes: usize,
 }
@@ -535,13 +535,15 @@ impl KafkaSink {
     }
 
     /// A readiness probe over the sink's probe-only producer (topic
-    /// metadata fetch, so unknown topics fail fast). This is the probe
+    /// metadata fetch, so unknown topics fail fast). A round fetches once
+    /// and answers for each shard it asks. This is the probe
     /// [`SinkBundle::into_parts`] attaches.
     pub fn probe_fn(&self) -> SinkProbeFn {
-        endpoint_probe(
+        shared_endpoint_probe(
             self.writer.clone(),
-            Arc::clone(&self.probe_endpoints),
-            labels(&self.probe_endpoints),
+            self.probe_endpoint.clone(),
+            self.probe_endpoint.label().to_owned(),
+            self.endpoints.len(),
         )
     }
 }
@@ -726,7 +728,7 @@ fn construct(
             SinkHooks::detached(clock),
         )
         .map_err(|reason| at.error(format!("probe producer creation failed: {reason}")))?;
-    let probe_endpoints = Arc::new(vec![vec![KafkaEndpoint::new(probe_producer, label)]]);
+    let probe_endpoint = KafkaEndpoint::new(probe_producer, label);
 
     let rejection_window = cfg.rejection_window();
 
@@ -740,7 +742,7 @@ fn construct(
             io_clock,
         ),
         endpoints,
-        probe_endpoints,
+        probe_endpoint,
         max_message_bytes: cfg.max_message_bytes.as_u64() as usize,
     })
 }

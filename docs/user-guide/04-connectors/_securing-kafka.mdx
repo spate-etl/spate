@@ -189,8 +189,9 @@ holds for a delivery bound for any broker. The batch fails once
 each unit in the batch back to its feed. The `sink write failed` warning names
 how long ago the rejection arrived and librdkafka's text, such as
 `a broker rejected the connection 33.5300315s ago: … Invalid username or password`.
-The `sink probe failed` warning carries the same text, and `/readyz` reports not
-ready.
+`/readyz` reports not ready once the shard's breaker opens. A shard that no
+write has reached for 30 seconds is probed instead, and the `sink probe failed`
+warning carries the same text.
 
 Any other timed-out delivery is retryable. Under the default
 [`retry` settings](../07-reference/configuration.mdx#sink-pool) the pipeline

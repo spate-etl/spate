@@ -138,10 +138,10 @@ pub(crate) struct SinkRuntime {
     /// acknowledgments of anything abandoned, and report. For multi-sink
     /// pipelines this is the composed hook that drains every sink.
     pub drain: SinkDrainFn,
-    /// Each sink's connectivity probe, under the sink's name. The runtime
-    /// probes at startup and then periodically, driving the sinks-connected
-    /// half of `/readyz`. With no probe the flag is set unconditionally.
-    pub probes: Vec<(String, SinkProbeFn)>,
+    /// Each sink's shards and probe. Each shard reads its breakers while it
+    /// writes and its probe while idle, driving the sinks-connected half of
+    /// `/readyz`.
+    pub readiness: crate::sink::Readiness,
     /// Each sink's check, run with the probe.
     pub checks: Vec<SinkCheck>,
     /// The register every sink pool records an abandoned batch's reason in

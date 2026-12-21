@@ -1,42 +1,32 @@
 //! TLS against a broker whose CA exists only in a trust store the client
 //! container holds.
 //!
-//! The clients run as a test binary inside a pinned container, so the host's
-//! trust store and environment play no part. One test runs this binary, built
-//! against vendored OpenSSL, with the CA in the system bundle. The other builds
-//! the binary against the system OpenSSL and puts the CA only in the hashed
-//! certificate directory.
+//! The clients run inside a pinned container, so the host's trust store and
+//! environment play no part. One test runs this test binary, built against
+//! vendored OpenSSL, with the CA in the system bundle. The other builds
+//! `tls_system_client` against the system OpenSSL and puts the CA only in the
+//! hashed certificate directory.
 #![cfg(all(feature = "tls", target_os = "linux"))]
 
 mod support;
 
-use support::Raw as _;
-
-use rdkafka::ClientConfig;
-use rdkafka::client::ClientContext;
-use rdkafka::config::RDKafkaLogLevel;
-use rdkafka::consumer::{BaseConsumer, ConsumerContext};
-use rdkafka::error::KafkaError;
-use spate_core::tls::TlsSection;
-use spate_test::HANG;
 use spate_test_support::{TestCa, container_image, pem};
+use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use std::{collections::BTreeMap, fs};
-use support::tls::{create_topic, raw, start_tls_broker};
+use support::tls::{SYSTEM_CLIENT_DONE, raw, start_tls_broker, system_ca_clients, verifies};
 use testcontainers::core::wait::ExitWaitStrategy;
 use testcontainers::core::{AccessMode, Mount, WaitFor};
 use testcontainers::runners::SyncRunner;
 use testcontainers::{Container, ContainerRequest, CopyTargetOptions, GenericImage, ImageExt};
 
 const BUNDLE: &str = "probe_ca_default_completes_a_tls_handshake";
-const HASHED: &str = "system_openssl_default_preserves_hashed_directory_trust";
 const ARM: &str = "SPATE_TEST_PROBE_ARM";
 const BROKERS: &str = "SPATE_TEST_PROBE_BROKERS";
-const TOPIC: &str = "tls-system-ca";
-const CLIENT_BINARY: &str = "/spate/tls_system_ca";
+const CLIENT_BINARY: &str = "/spate/client";
+/// The binary the nested build makes.
+const SYSTEM_CLIENT: &str = "tls_system_client";
 /// The nested build's target directory inside the builder container.
 const BUILDER_TARGET_DIR: &str = "/tmp/target";
 const HASHED_CA: &str = "/etc/ssl/certs/spate-test-ca.pem";
@@ -60,21 +50,23 @@ fn probe_ca_default_completes_a_tls_handshake() {
         let client = GenericImage::new(&image, &tag)
             .with_wait_for(WaitFor::exit(ExitWaitStrategy::new()))
             .with_entrypoint(CLIENT_BINARY);
-        let client = client_request(
-            client,
-            &std::env::current_exe().expect("test binary"),
-            arm,
-            &brokers,
-        )
-        // The first bundle `probe` finds in this image.
-        .with_copy_to(
-            "/etc/ssl/certs/ca-certificates.crt",
-            ca_pem.clone().into_bytes(),
-        )
-        .with_cmd(["--exact", BUNDLE, "--ignored", "--nocapture"])
-        .start()
-        .expect("run the client container");
-        passed(&client, arm);
+        let client = client_request(client, &std::env::current_exe().expect("test binary"))
+            .with_env_var(ARM, arm)
+            .with_env_var(BROKERS, &brokers)
+            // The first bundle `probe` finds in this image.
+            .with_copy_to(
+                "/etc/ssl/certs/ca-certificates.crt",
+                ca_pem.clone().into_bytes(),
+            )
+            .with_cmd(["--exact", BUNDLE, "--ignored", "--nocapture"])
+            .start()
+            .expect("run the client container");
+        let stdout = succeeded(&client, arm);
+        // A filter that matches nothing also exits 0.
+        assert!(
+            stdout.lines().any(|l| l == "running 1 test") && stdout.contains("1 passed"),
+            "{arm} arm ran no test: {stdout}"
+        );
     }
 }
 
@@ -86,9 +78,6 @@ fn probe_ca_default_completes_a_tls_handshake() {
 #[test]
 #[ignore = "requires Docker"]
 fn system_openssl_default_preserves_hashed_directory_trust() {
-    if client_arm() {
-        return;
-    }
     // `ci/rust/` pins the image, pulled by digest. It builds the client and
     // runs it, with the system libssl the build links.
     let (image, tag) = container_image(&["--pull", "rust"]);
@@ -102,28 +91,24 @@ fn system_openssl_default_preserves_hashed_directory_trust() {
         .with_entrypoint("sh");
     let script = format!(
         "ldd {CLIENT_BINARY} && openssl rehash /etc/ssl/certs && \
-         exec {CLIENT_BINARY} --exact {HASHED} --ignored --nocapture"
+         exec {CLIENT_BINARY} {brokers} {HASHED_CA}"
     );
-    let client = client_request(client, &binary, "system", &brokers)
+    let client = client_request(client, &binary)
         .with_copy_to(HASHED_CA, ca_pem.into_bytes())
         .with_cmd(["-c", &script])
         .start()
         .expect("run the client container");
-    let stdout = passed(&client, "system");
+    let stdout = succeeded(&client, "system");
+    assert!(
+        stdout.lines().any(|l| l == SYSTEM_CLIENT_DONE),
+        "the client did not reach its last check: {stdout}"
+    );
     for lib in ["libssl.so.3 =>", "libcrypto.so.3 =>"] {
         assert!(
             stdout.contains(lib),
             "the client does not link {lib}: {stdout}"
         );
     }
-}
-
-/// Runs a sink, its readiness probe and a source over TLS with the connector's
-/// CA default, after creating the topic with a raw client naming `ca_location`.
-fn connector_clients(brokers: &str, ca_location: &str) {
-    create_topic(raw(brokers).set("ssl.ca.location", ca_location), TOPIC);
-    let tls = BTreeMap::from([("security.protocol".to_string(), "ssl".to_string())]);
-    support::tls::connector_clients(brokers, TOPIC, &tls, &TlsSection::default());
 }
 
 /// Runs the client arm named by the environment, if any, and reports whether it did.
@@ -133,7 +118,7 @@ fn client_arm() -> bool {
     };
     let brokers = std::env::var(BROKERS).expect("broker address");
     match arm.as_str() {
-        "probe" => connector_clients(&brokers, "probe"),
+        "probe" => system_ca_clients(&brokers, "probe"),
         "untrusted" => {
             let unrelated = TestCa::new("spate-kafka-test unrelated CA");
             let pem = pem("CERTIFICATE", &unrelated.der());
@@ -142,45 +127,13 @@ fn client_arm() -> bool {
                 "a client naming an unrelated CA verified the broker"
             );
         }
-        "system" => system_arm(&brokers),
         other => panic!("unknown arm {other}"),
     }
     true
 }
 
-fn system_arm(brokers: &str) {
-    for var in ["SSL_CERT_FILE", "SSL_CERT_DIR"] {
-        assert!(std::env::var_os(var).is_none(), "{var} is set");
-    }
-    let ca = fs::read_to_string(HASHED_CA).expect("test CA");
-    assert!(
-        verifies(&raw(brokers)),
-        "raw default must trust the hashed directory"
-    );
-    assert!(
-        verifies(raw(brokers).set("ssl.ca.location", "/etc/ssl/certs")),
-        "explicit directory must verify"
-    );
-    assert!(
-        verifies(raw(brokers).set("ssl.ca.pem", ca)),
-        "explicit PEM must verify"
-    );
-    // The image's bundle is the first `probe` finds, and it lacks the CA.
-    assert!(
-        !verifies(raw(brokers).set("ssl.ca.location", "probe")),
-        "explicit probe verified with the CA outside the bundle"
-    );
-    // `probe` misses the CA here, so the topic is created through the directory.
-    connector_clients(brokers, "/etc/ssl/certs");
-}
-
-/// A client container on the host network that runs `binary` as `arm`.
-fn client_request(
-    image: GenericImage,
-    binary: &Path,
-    arm: &str,
-    brokers: &str,
-) -> ContainerRequest<GenericImage> {
+/// A client container on the host network that holds `binary`.
+fn client_request(image: GenericImage, binary: &Path) -> ContainerRequest<GenericImage> {
     image
         // Past the child's own deadlines, so the child reports why it failed.
         .with_startup_timeout(Duration::from_secs(300))
@@ -189,31 +142,26 @@ fn client_request(
             CopyTargetOptions::new(CLIENT_BINARY).with_mode(0o755),
             binary.to_path_buf(),
         )
-        .with_env_var(ARM, arm)
-        .with_env_var(BROKERS, brokers)
 }
 
-/// Asserts that the client ran exactly one test and passed, and returns its stdout.
-fn passed(client: &Container<GenericImage>, arm: &str) -> String {
+/// Asserts that the client exited 0, and returns its stdout.
+fn succeeded(client: &Container<GenericImage>, arm: &str) -> String {
     let code = client.exit_code().expect("exit code");
     let stdout = String::from_utf8_lossy(&client.stdout_to_vec().expect("stdout")).into_owned();
-    // A filter that matches nothing also exits 0.
     assert!(
-        code == Some(0)
-            && stdout.lines().any(|l| l == "running 1 test")
-            && stdout.contains("1 passed"),
+        code == Some(0),
         "{arm} arm exited {code:?}: {stdout}{}",
         String::from_utf8_lossy(&client.stderr_to_vec().expect("stderr"))
     );
     stdout
 }
 
-/// Builds this test binary against the system OpenSSL in `image`, offline and
+/// Builds [`SYSTEM_CLIENT`] against the system OpenSSL in `image`, offline and
 /// from the host's cargo registry, and returns its path under `out`.
 ///
 /// The build runs as the owner of `out`, so the test can remove what it writes.
-/// Cargo runs the binary through a runner that copies it to `out`, because
-/// where cargo puts a test binary is internal to cargo.
+/// The client is in a crate of its own, so the build leaves out this crate's
+/// dev-dependencies.
 #[allow(clippy::print_stderr)]
 fn build_system_linked(image: &str, tag: &str, out: &Path) -> PathBuf {
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -233,10 +181,9 @@ fn build_system_linked(image: &str, tag: &str, out: &Path) -> PathBuf {
         "set -eu
         mkdir -p \"$CARGO_HOME/registry\"
         cp -R /registry/index /registry/cache \"$CARGO_HOME/registry/\"
-        printf '#!/bin/sh\\ncp \"$1\" /out/tls_system_ca\\n' > /tmp/export
-        chmod +x /tmp/export
-        cargo test -p spate-kafka --features tls --test tls_system_ca --offline --locked \
-          --config \"target.'cfg(all())'.runner = '/tmp/export'\"
+        cargo build -p spate-test-kafka-client --features tls --bin {SYSTEM_CLIENT} \
+          --offline --locked
+        cp {BUILDER_TARGET_DIR}/debug/{SYSTEM_CLIENT} /out/
         du -sh /registry/cache \"$CARGO_HOME\" {BUILDER_TARGET_DIR}
         df -h /"
     );
@@ -244,7 +191,7 @@ fn build_system_linked(image: &str, tag: &str, out: &Path) -> PathBuf {
         .with_wait_for(WaitFor::exit(ExitWaitStrategy::new()))
         .with_entrypoint("sh")
         .with_cmd(["-c", &script])
-        // A cold build of librdkafka and every dev-dependency.
+        // A cold build of librdkafka and the client's dependencies.
         .with_startup_timeout(Duration::from_secs(1800))
         .with_network("none")
         .with_user(format!("{}:{}", owner.uid(), owner.gid()))
@@ -281,7 +228,7 @@ fn build_system_linked(image: &str, tag: &str, out: &Path) -> PathBuf {
         "nested build disk figures:\n{}",
         String::from_utf8_lossy(&builder.stdout_to_vec().expect("stdout"))
     );
-    out.join("tls_system_ca")
+    out.join(SYSTEM_CLIENT)
 }
 
 /// The debuginfo profile keys the process sets, with their values, for the
@@ -338,52 +285,3 @@ impl Drop for Scratch {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
-
-/// Whether a consumer on `cc` verifies the broker's certificate, read from
-/// librdkafka's security debug log.
-fn verifies(cc: &ClientConfig) -> bool {
-    let lines = Lines::default();
-    let consumer: BaseConsumer<Lines> = cc
-        .clone()
-        .set("debug", "security")
-        .set_log_level(RDKafkaLogLevel::Debug)
-        .build_with(lines.clone())
-        .expect("raw consumer");
-    let mut verified = None;
-    spate_test::wait_until(HANG, "a certificate verification outcome", || {
-        let _ = consumer.poll(Duration::from_millis(100));
-        let lines = lines.0.lock().expect("lines");
-        let seen = |text| lines.iter().any(|l| l.contains(text));
-        verified = if seen("Broker SSL certificate verified") {
-            Some(true)
-        } else if seen("certificate verify failed") {
-            Some(false)
-        } else {
-            None
-        };
-        verified.is_some()
-    });
-    verified.expect("outcome")
-}
-
-/// A client's log and error lines.
-#[derive(Clone, Default)]
-struct Lines(Arc<Mutex<Vec<String>>>);
-
-impl ClientContext for Lines {
-    fn log(&self, _: RDKafkaLogLevel, facility: &str, message: &str) {
-        self.0
-            .lock()
-            .expect("lines")
-            .push(format!("{facility}: {message}"));
-    }
-
-    fn error(&self, error: KafkaError, reason: &str) {
-        self.0
-            .lock()
-            .expect("lines")
-            .push(format!("{error}: {reason}"));
-    }
-}
-
-impl ConsumerContext for Lines {}

@@ -15,6 +15,8 @@ use rdkafka::message::ToBytes;
 use rdkafka::producer::{BaseProducer, BaseRecord, Producer as _, ProducerContext};
 use rdkafka::{Offset, TopicPartitionList};
 
+use crate::kafka_config::{Raw as _, raw_config};
+
 /// How long one metadata request waits on a cluster that may be electing.
 pub(crate) const METADATA_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -41,26 +43,16 @@ const PRODUCER: &[(&str, &str)] = &[("message.timeout.ms", "30000")];
 const TRANSACTIONAL: &[(&str, &str)] = &[("transaction.timeout.ms", "600000")];
 
 /// A client of `bootstrap` with `settings`, outside every connector role.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "test helpers build their clients outside spate-kafka's factory"
-)]
 fn client<T: FromClientConfig>(bootstrap: &str, settings: &[(&str, &str)]) -> Result<T, String> {
     config(bootstrap, settings)
-        .create()
+        .build()
         .map_err(|e| format!("Kafka client: {e}"))
 }
 
 /// The configuration of every client this module builds: `bootstrap` with
-/// `settings`. OpenSSL is initialised first, as
-/// [`leave_openssl_running`](crate::leave_openssl_running) says.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "test helpers build their clients outside spate-kafka's factory"
-)]
+/// `settings`.
 fn config(bootstrap: &str, settings: &[(&str, &str)]) -> rdkafka::ClientConfig {
-    crate::leave_openssl_running();
-    let mut config = rdkafka::ClientConfig::new();
+    let mut config = raw_config();
     config.set("bootstrap.servers", bootstrap);
     for &(key, value) in settings {
         config.set(key, value);
@@ -544,14 +536,10 @@ mod tests {
     /// An address nothing listens on.
     const NOWHERE: &str = "127.0.0.1:1";
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "a test producer with its own context, outside spate-kafka's factory"
-    )]
     fn one_slot<C: ProducerContext>(settings: &[(&str, &str)], context: C) -> BaseProducer<C> {
         let mut all = vec![("queue.buffering.max.messages", "1")];
         all.extend_from_slice(settings);
-        config(NOWHERE, &all).create_with_context(context).unwrap()
+        config(NOWHERE, &all).build_with(context).unwrap()
     }
 
     /// Records the payload of each delivery report the producer serves.
@@ -578,15 +566,11 @@ mod tests {
     /// unregistered. Every client this module builds starts there.
     #[cfg(feature = "kafka-tls")]
     #[test]
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the client is built straight from `config`, as each builder here does"
-    )]
     fn a_client_leaves_openssl_running_through_process_exit() {
         crate::assert_openssl_runs_through_exit(
             "kafka_client::tests::a_client_leaves_openssl_running_through_process_exit",
             || {
-                let client: BaseProducer = config(NOWHERE, &[]).create().expect("producer");
+                let client: BaseProducer = config(NOWHERE, &[]).build().expect("producer");
                 drop(client);
             },
         );

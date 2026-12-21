@@ -8,9 +8,9 @@
 /// client alive.
 ///
 /// A test calls it before it builds a Kafka client of its own. It does nothing
-/// without `kafka-tls`.
+/// without `kafka-config-tls`.
 pub fn leave_openssl_running() {
-    #[cfg(feature = "kafka-tls")]
+    #[cfg(feature = "kafka-config-tls")]
     openssl_sys::init();
 }
 

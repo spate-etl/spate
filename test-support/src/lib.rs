@@ -31,7 +31,9 @@ mod http;
 mod kafka;
 #[cfg(feature = "kafka-client")]
 mod kafka_client;
-#[cfg(feature = "kafka-client")]
+#[cfg(feature = "kafka-config")]
+mod kafka_config;
+#[cfg(feature = "kafka-config")]
 mod openssl;
 mod registry_stub;
 mod returns;
@@ -70,9 +72,11 @@ pub use kafka_client::{
     from_start, high_watermark, high_watermark_once, producer, send, topic_partitions_once,
     transactional_producer,
 };
+#[cfg(feature = "kafka-config")]
+pub use kafka_config::{Raw, raw_config};
 #[cfg(feature = "kafka-tls")]
 pub use openssl::assert_openssl_runs_through_exit;
-#[cfg(feature = "kafka-client")]
+#[cfg(feature = "kafka-config")]
 pub use openssl::leave_openssl_running;
 pub use registry_stub::{RegistryRequest, RegistryStub};
 pub use returns::{assert_returns, returns_within};

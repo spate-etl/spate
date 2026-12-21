@@ -17,6 +17,7 @@ members = [
     "crates/spate-sqs",
     "crates/spate-test",
     "test-support",
+    "test-support/kafka-client",
     "test-support/kafka-read",
     "test-support/s3-feed",
     "fuzz",
@@ -51,6 +52,7 @@ spate-test = { version = "=0.6.0", path = "crates/spate-test" }
 # letting a published crate dev-depend on these unpublished crates.
 spate-bench = { path = "bench" }
 spate-test-support = { path = "test-support" }
+spate-test-kafka-client = { path = "test-support/kafka-client" }
 spate-test-kafka-read = { path = "test-support/kafka-read" }
 spate-test-s3-feed = { path = "test-support/s3-feed" }
 # The facade, for the unpublished Lambda example. Versionless: no published

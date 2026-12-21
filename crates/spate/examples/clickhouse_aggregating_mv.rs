@@ -77,7 +77,6 @@ use spate::source::LaneId;
 use spate_test::{TestDeserializer, scripted_source};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::Duration;
 
 /// One placed order, already collapsed to a per-SKU quantity. `Serialize`
 /// writes it as RowBinary into the Null landing table, where field order is
@@ -185,7 +184,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Watermarks advance once the sink acknowledges durably. Wait for the
     // commit covering the last event, then drain gracefully.
-    handle.wait_committed(Duration::from_secs(10), p0, last + 1);
+    handle.wait_committed(spate_test::HANG, p0, last + 1);
     shutdown.trigger();
     let report = join.join().expect("pipeline thread")?;
 

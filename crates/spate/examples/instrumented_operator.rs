@@ -199,7 +199,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .as_bytes(),
     );
 
-    handle.wait_committed(Duration::from_secs(10), p0, last + 1);
+    handle.wait_committed(spate_test::HANG, p0, last + 1);
     shutdown.trigger();
     let report = join.join().expect("pipeline thread")?;
 

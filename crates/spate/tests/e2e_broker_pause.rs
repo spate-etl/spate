@@ -15,7 +15,6 @@ mod support;
 
 use spate_test::{HANG, metric_sum};
 use std::sync::mpsc;
-use std::time::Duration;
 use support::*;
 
 /// Pins that a broker going silent mid-stream ends neither the run nor a record.
@@ -43,7 +42,7 @@ fn a_silent_broker_mid_stream_loses_nothing() {
 
     let pipeline = h.spawn_pipeline(&params);
     wait_for_value(
-        Duration::from_secs(60),
+        HANG,
         "pipeline mid-stream",
         || h.count_once(&params.table),
         |read| read.as_ref().is_ok_and(|&rows| rows >= 5_000),
@@ -52,7 +51,7 @@ fn a_silent_broker_mid_stream_loses_nothing() {
 
     h.pause_broker();
     wait_until(
-        Duration::from_secs(120),
+        HANG,
         "the client to time out a request and leave its settled state",
         || {
             let (_, body) = http_get(pipeline.admin, "/metrics");
@@ -98,7 +97,7 @@ fn a_stop_during_a_silent_broker_ends_the_run() {
     h.produce(&params.topic, &events(3, 20_000));
     let pipeline = h.spawn_pipeline(&params);
     wait_for_value(
-        Duration::from_secs(60),
+        HANG,
         "mid-stream",
         || h.count_once(&params.table),
         |read| read.as_ref().is_ok_and(|&rows| rows >= 5_000),
@@ -113,7 +112,7 @@ fn a_stop_during_a_silent_broker_ends_the_run() {
     h.pause_broker();
     let started = std::time::Instant::now();
     shutdown.trigger();
-    let exited = run.wait_exit(Duration::from_secs(120));
+    let exited = run.wait_exit(HANG);
     let waited = started.elapsed();
     let finished = exited.is_some();
     h.unpause_broker();

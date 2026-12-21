@@ -135,12 +135,12 @@ sink: { capture: {} }
 
     // The watermark still reaches one-past-last. A retryable failure buys
     // the sink time; it does not cost the pipeline progress.
-    handle.wait_committed(Duration::from_secs(30), p, last + 1);
+    handle.wait_committed(spate_test::HANG, p, last + 1);
     shutdown.trigger();
     // Bounded on purpose, here and below: an unbounded wait turns a wedged
     // pipeline into a hung process rather than a failing one.
     let report = run
-        .wait_exit(Duration::from_secs(30))
+        .wait_exit(spate_test::HANG)
         .expect("the pipeline drains after shutdown")?;
     assert_eq!(report.exit_code(), 0, "a retried write still drains clean");
 
@@ -211,7 +211,7 @@ sink: { capture: {} }
     let p = PartitionId(0);
     handle.assign_lanes(&[(LaneId(0), p)]);
     let before = *handle.push_many(p, ORDERS).last().expect("three offsets");
-    handle.wait_committed(Duration::from_secs(30), p, before + 1);
+    handle.wait_committed(spate_test::HANG, p, before + 1);
 
     // One replica stops answering. Its shard still has a replica that
     // answers, so the sink stays ready, and the runtime logs a warning that
@@ -234,13 +234,13 @@ sink: { capture: {} }
     // are separate questions, and only the probe was scripted to fail, so
     // records keep committing through the outage.
     let during = *handle.push_many(p, ORDERS).last().expect("three offsets");
-    handle.wait_committed(Duration::from_secs(30), p, during + 1);
+    handle.wait_committed(spate_test::HANG, p, during + 1);
 
     script.heal_probe(0, 0);
     ask().expect("readiness recovers once a replica of the shard answers");
     shutdown.trigger();
     let report = run
-        .wait_exit(Duration::from_secs(30))
+        .wait_exit(spate_test::HANG)
         .expect("the pipeline drains after shutdown")?;
     assert_eq!(report.exit_code(), 0, "a red probe does not fail the run");
 
@@ -277,7 +277,7 @@ sink: { capture: {} }
     let p = PartitionId(0);
     handle.assign_lanes(&[(LaneId(0), p)]);
     let healthy = *handle.push_many(p, ORDERS).last().expect("three offsets");
-    handle.wait_committed(Duration::from_secs(30), p, healthy + 1);
+    handle.wait_committed(spate_test::HANG, p, healthy + 1);
     let committed_before = handle.last_committed(p).expect("first wave committed");
 
     // The destination breaks for good, and a second wave arrives into it.
@@ -289,7 +289,7 @@ sink: { capture: {} }
     // on its own, which is the behavior an operator sees as a crash-looping
     // pod rather than a silently idle one.
     let report = run
-        .wait_exit(Duration::from_secs(30))
+        .wait_exit(spate_test::HANG)
         .expect("the stall watchdog fails the pipeline")?;
 
     // The watermark is where it was before the fatal write, never advanced
@@ -354,11 +354,10 @@ sink: { capture: {}, chunk: { target_bytes: 256B } }
     let (source, handle) = scripted_source();
     let (sink, script) = capture_sink(1, 1);
     let sink = sink.with_pool_config(prompt_pool());
-    // Every write takes its time. Unscripted writes are instant, so the
-    // scenario recovers on its own once these are consumed.
-    for _ in 0..6 {
-        script.enqueue_global(WriteOutcome::ok().with_delay(Duration::from_millis(300)));
-    }
+    // The first write stays open until the lanes pause, and the queue fills
+    // behind it. Unscripted writes are instant, so the scenario recovers once
+    // that write is let go.
+    script.enqueue_global(WriteOutcome::ok().held());
 
     let runtime = assemble(CONFIG, sink, source)?;
     let shutdown = runtime.shutdown_handle();
@@ -371,16 +370,17 @@ sink: { capture: {}, chunk: { target_bytes: 256B } }
 
     // The lane the source is polling is paused, by the source's own `pause`
     // call. The mock records it; a Kafka source would pause the partition.
-    wait_until(Duration::from_secs(30), "lanes paused under load", || {
+    wait_until(spate_test::HANG, "lanes paused under load", || {
         !handle.paused_lanes().is_empty()
     });
 
-    // And it recovers: the budget drains as writes acknowledge, the lanes
-    // resume, and every record commits.
-    handle.wait_committed(Duration::from_secs(60), p, last + 1);
+    // And it recovers: once the write answers, the budget drains as writes
+    // acknowledge, the lanes resume, and every record commits.
+    script.release_writes();
+    handle.wait_committed(spate_test::HANG, p, last + 1);
     shutdown.trigger();
     let report = run
-        .wait_exit(Duration::from_secs(30))
+        .wait_exit(spate_test::HANG)
         .expect("the pipeline drains after shutdown")?;
     assert_eq!(report.exit_code(), 0, "a slow sink still drains clean");
 

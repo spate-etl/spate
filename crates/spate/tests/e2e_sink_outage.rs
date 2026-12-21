@@ -18,7 +18,6 @@ mod support;
 
 use spate::pipeline::RuntimeOptions;
 use spate_test::{HANG, metric_sum};
-use std::time::{Duration, Instant};
 use support::*;
 
 /// Records the two scenarios deliver, split across a wave before the outage and
@@ -76,25 +75,14 @@ fn sink_outage_backpressures_and_loses_nothing() {
     let pipeline = start_outage(&h, &params);
 
     // ── Outage ─────────────────────────────────────────────────────────
-    let outage = Duration::from_secs(15);
-    let start = Instant::now();
-    let mut saw_paused = false;
-    while start.elapsed() < outage {
+    // The sink stays down until backpressure has paused the source and the
+    // sampler has seen batches pending, so recovery always starts from both.
+    wait_until(HANG, "backpressure to engage with batches pending", || {
         let (_, body) = http_get(pipeline.admin, "/metrics");
-        if metric_sum(&body, "spate_backpressure_paused", &[]).unwrap_or(0.0) >= 1.0 {
-            saw_paused = true;
-        }
-        std::thread::sleep(Duration::from_millis(500));
-    }
+        metric_sum(&body, "spate_backpressure_pause_events_total", &[]).unwrap_or(0.0) >= 1.0
+            && pipeline.sampler.peak_pending() > 0
+    });
     h.unpause_clickhouse();
-
-    let (_, body) = http_get(pipeline.admin, "/metrics");
-    let pause_events =
-        metric_sum(&body, "spate_backpressure_pause_events_total", &[]).unwrap_or(0.0);
-    assert!(
-        saw_paused || pause_events >= 1.0,
-        "backpressure engaged during the outage (gauge seen: {saw_paused}, events: {pause_events})"
-    );
 
     // ── Recovery: zero loss, duplicates bounded and reported ───────────
     pipeline.assert_drained(&h, total as u64);

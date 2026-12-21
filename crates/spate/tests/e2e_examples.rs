@@ -51,15 +51,6 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use support::{CH_PASSWORD, Harness, committed_total, http_get};
 
-/// How long an example may take to reach its expected output before the test
-/// gives up. Sized for a cold start against a freshly booted broker, where
-/// metadata refreshes dominate the wait rather than the records themselves.
-const OUTPUT_DEADLINE: Duration = Duration::from_secs(180);
-
-/// How long a drain may take after `SIGTERM`. The shipped configs set
-/// `drain_timeout: 25s`, and the runtime abandons loudly past it.
-const DRAIN_DEADLINE: Duration = Duration::from_secs(90);
-
 /// Registry id the flagship example's payloads are framed under. The harness
 /// stub already serves its own `Event` schema; `OrderPlaced` gets one of its
 /// own.
@@ -270,12 +261,20 @@ fn spawn(name: &'static str, config: Option<&Path>, env: &[(&str, String)]) -> E
 
 /// Kill any example still running when its handle goes away. `Child` does not
 /// reap on drop, so without this a panicking assertion leaves the example
-/// alive after testcontainers has removed the servers under it.
+/// alive after testcontainers has removed the servers under it. A failing test
+/// also prints the example's log, which a wait's own panic does not carry.
 impl Drop for Example {
+    #[expect(
+        clippy::print_stderr,
+        reason = "a failing test shows the example's log in its output"
+    )]
     fn drop(&mut self) {
         if matches!(self.child.try_wait(), Ok(None)) {
             let _ = self.child.kill();
             let _ = self.child.wait();
+        }
+        if std::thread::panicking() {
+            eprintln!("--- {} log ---\n{}", self.name, self.log());
         }
     }
 }
@@ -287,36 +286,29 @@ impl Example {
     }
 
     /// Read until `done` holds for the value `read` returns, and return it,
-    /// failing early (and printing the log) if the example exits first. A hang
-    /// prints the last value read.
+    /// failing early if the example exits first.
     fn wait_for<T: std::fmt::Debug>(
         &mut self,
         what: &str,
         mut read: impl FnMut() -> T,
         done: impl Fn(&T) -> bool,
     ) -> T {
-        let deadline = Instant::now() + OUTPUT_DEADLINE;
-        loop {
-            let value = read();
-            if done(&value) {
-                return value;
-            }
-            if let Some(status) = self.child.try_wait().expect("try_wait") {
-                panic!(
-                    "{}: exited {status} before {what}\n--- last read ---\n{value:#?}\n--- log \
-                     ---\n{}",
-                    self.name,
-                    self.log()
-                );
-            }
-            assert!(
-                Instant::now() < deadline,
-                "{}: timed out waiting for {what}\n--- last read ---\n{value:#?}\n--- log ---\n{}",
-                self.name,
-                self.log()
-            );
-            std::thread::sleep(Duration::from_millis(250));
-        }
+        let name = self.name;
+        let child = &mut self.child;
+        wait_for_value(
+            HANG,
+            what,
+            || {
+                let value = read();
+                if !done(&value)
+                    && let Some(status) = child.try_wait().expect("try_wait")
+                {
+                    panic!("{name}: exited {status} before {what}\n--- last read ---\n{value:#?}");
+                }
+                value
+            },
+            |value| done(value),
+        )
     }
 
     /// Wait for an example that stops on its own, and require a clean exit.
@@ -325,7 +317,7 @@ impl Example {
     }
 
     /// Stop an example the way production does, with `SIGTERM` and then a
-    /// drain, and require a clean exit within [`DRAIN_DEADLINE`].
+    /// drain, and require a clean exit.
     ///
     /// Exit status 0 is `ExitState::Completed`: the drain ran without a fatal
     /// error. It does not on its own say the tail was acknowledged. The
@@ -340,32 +332,25 @@ impl Example {
             .status()
             .expect("run kill");
         assert!(killed.success(), "{}: SIGTERM to {pid} failed", self.name);
-        self.reap("drain after SIGTERM", DRAIN_DEADLINE)
+        self.reap("drain after SIGTERM", HANG)
     }
 
     fn reap(&mut self, what: &str, within: Duration) -> String {
-        let deadline = Instant::now() + within;
-        loop {
-            if let Some(status) = self.child.try_wait().expect("try_wait") {
-                let log = self.log();
-                assert!(
-                    status.success(),
-                    "{}: {what} exited {status}\n--- log ---\n{log}",
-                    self.name
-                );
-                return log;
-            }
-            if Instant::now() >= deadline {
-                let _ = self.child.kill();
-                let _ = self.child.wait();
-                panic!(
-                    "{}: {what} did not finish within {within:?}\n--- log ---\n{}",
-                    self.name,
-                    self.log()
-                );
-            }
-            std::thread::sleep(Duration::from_millis(250));
-        }
+        let child = &mut self.child;
+        let status = wait_for_value(
+            within,
+            what,
+            || child.try_wait().expect("try_wait"),
+            Option::is_some,
+        )
+        .expect("the wait ends on an exit");
+        let log = self.log();
+        assert!(
+            status.success(),
+            "{}: {what} exited {status}\n--- log ---\n{log}",
+            self.name
+        );
+        log
     }
 }
 
@@ -393,12 +378,12 @@ fn ch_env(h: &Harness) -> Vec<(&'static str, String)> {
 /// real producer would give it.
 fn produce_raw(brokers: &str, topic: &str, payloads: &[(Vec<u8>, Vec<u8>)]) {
     let producer = producer(brokers).unwrap_or_else(|e| panic!("{e}"));
-    let deadline = Instant::now() + spate_test::HANG;
+    let deadline = Instant::now() + HANG;
     for (key, payload) in payloads {
         let record = BaseRecord::to(topic).payload(payload).key(key);
         send(&producer, record, deadline).unwrap_or_else(|e| panic!("{e}"));
     }
-    producer.flush(Duration::from_secs(30)).expect("flush");
+    producer.flush(HANG).expect("flush");
 }
 
 fn encode(schema: &Schema, fields: Vec<(&str, Value)>) -> Vec<u8> {
@@ -1071,7 +1056,7 @@ fn clickhouse_aggregating_mv_example_builds_states() {
         ("CLICKHOUSE_URL", h.ch_url.clone()),
         ("CLICKHOUSE_PASSWORD", CH_PASSWORD.to_string()),
     ];
-    spawn("clickhouse_aggregating_mv", Some(&config.path), &env).wait_exit(OUTPUT_DEADLINE);
+    spawn("clickhouse_aggregating_mv", Some(&config.path), &env).wait_exit(HANG);
 
     // The view aggregated the five demo orders into their two regions, and
     // the states finalize to the values those orders carry.
@@ -1187,7 +1172,7 @@ fn clickhouse_load_completes_and_repeats_its_workload() {
             Some(path),
             &env,
         )
-        .wait_exit(OUTPUT_DEADLINE);
+        .wait_exit(HANG);
         let summary = load_summary(&log);
         assert_eq!(summary["state"], "completed", "run {run}: {summary}");
         assert!(summary["wall_ms"].is_u64(), "run {run}: {summary}");
@@ -1335,7 +1320,9 @@ fn s3_sqs_bounded_example_ends_on_its_own() {
             ("AWS_SECRET_ACCESS_KEY", "x".to_owned()),
         ],
     )
-    .wait_exit(OUTPUT_DEADLINE);
+    // The job ends a full settling window after its last unit, and `sqs`
+    // refuses a window under a minute, so the wait starts past that window.
+    .wait_exit(Duration::from_mins(1) + HANG);
 
     assert_eq!(
         log.lines()

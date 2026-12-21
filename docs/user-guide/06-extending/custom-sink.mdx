@@ -224,8 +224,8 @@ workers, their queues and their metric labels from the topology it carries.
   the sink must not write again: it starts no further write, every batch it
   holds or receives is abandoned without another attempt so its data
   replays after a restart, the run fails with the error's text, and
-  `/readyz` reports ``sink `<name>` refused by its check`` until the process
-  exits. A write already in progress runs to its end. Any other error, a
+  `/readyz` reports ``sink `<name>` refused by its check`` until the run
+  ends. A write already in progress runs to its end. Any other error, a
   panic, or no answer within 30 seconds means the check could not tell: the
   sink goes on writing and `/readyz` reads as the probe leaves it. The
   runtime then logs a warning on the first such round, sets

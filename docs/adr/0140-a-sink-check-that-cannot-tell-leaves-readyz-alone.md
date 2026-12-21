@@ -1,5 +1,5 @@
 ---
-description: "A sink check that cannot tell leaves /readyz as the probe sets it and sets a gauge, and one that finds a change refuses the sink and reads not ready until exit."
+description: "A sink check that cannot tell leaves /readyz to the probe and sets a gauge. One that finds a change refuses the sink, which reads not ready until the run ends."
 ---
 
 # ADR-0140 — A sink check that cannot tell leaves `/readyz` alone
@@ -37,7 +37,7 @@ unheard. Readiness for a sink's shards belongs to its probe (ADR-0139).
 
 - A check that cannot tell leaves `/readyz` alone. It logs the first round of
   a streak and sets a gauge, and a check that finds a change refuses the sink
-  and holds its condition not ready until the process exits.
+  and holds its condition not ready until the run ends.
 - Keep the hold, and bound again when a partial re-read can vouch for
   readiness.
 - Read readiness from the write path, with the check unchanged.
@@ -71,7 +71,7 @@ misplaced insert succeeds and commits, and it is left to its own issue.
   change during a blind window shows only on the gauge until a round sees it.
 - Bad, because an operator who alerted on `/readyz` for a blind check has to
   alert on the gauge.
-- Neutral, because the 5-minute bounds of ADR-0133 and ADR-0134 still fail the
+- Neutral, because the 5-minute bounds of ADR-0133 and ADR-0136 still fail the
   run, at the same pace.
 
 ### Confirmation

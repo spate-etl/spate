@@ -98,7 +98,7 @@ pub type SinkProbeFn = Box<
 /// error means it no longer does: the sink starts no further write, each
 /// batch it holds or receives is abandoned without another attempt, so its
 /// data replays after a restart, the run fails with the error's text, and
-/// `/readyz` reports not ready until the process exits. A write already in
+/// `/readyz` reports not ready until the run ends. A write already in
 /// progress runs to its end.
 ///
 /// Any other class, a panic, or no answer within [`CHECK_TIMEOUT`] means the

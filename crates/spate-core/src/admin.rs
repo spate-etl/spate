@@ -340,7 +340,8 @@ impl HealthState {
     }
 
     /// Readiness: the source has its assignment, the sinks are connected,
-    /// and every condition registered through
+    /// no sink check has refused its sink, and every condition registered
+    /// through
     /// [`Pipeline::readiness_input`](crate::pipeline::Pipeline::readiness_input)
     /// is marked ready.
     #[must_use]

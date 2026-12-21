@@ -262,7 +262,7 @@ The error names what changed, with the old and the new value. The sink starts
 no further write, each batch it holds or receives is abandoned without another
 attempt, the run fails (see
 [Error handling](../../../02-concepts/04-error-handling.mdx)), and `/readyz`
-reports not ready until the process exits. A write already in progress runs
+reports not ready until the run ends. A write already in progress runs
 to its end. The abandoned batches replay after a
 restart, and the restart's `connect` reads the block again. It follows a new
 weight or a new sharding expression, and refuses a store whose `shards` no

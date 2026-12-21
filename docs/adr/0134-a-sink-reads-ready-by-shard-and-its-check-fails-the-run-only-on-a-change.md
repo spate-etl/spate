@@ -7,6 +7,8 @@ description: "A sink shard reads its breakers while it writes and its probe whil
 - **Status:** accepted
 - **Date:** 2026-12-21
 - **Supersedes:**
+  [ADR-0006](0006-per-shard-sink-workers.md) (in part: readiness confirmed by
+  the sink's probe alone),
   [ADR-0096](0096-a-seeded-run-fails-back-a-unit-the-sink-abandoned.md) (in
   part: a batch a sink check abandons on a seeded feed),
   [ADR-0133](0133-a-sinks-probe-names-and-bounds-each-replica.md) (in part: a
@@ -92,7 +94,10 @@ orchestrator does not read.
 
 Each shard keeps the time of its last write outcome, of its last successful
 write, and of its last probe verdict, which carries the start of the round that
-gave it.
+gave it. A write that finds no replica to take it counts as an outcome when it
+starts to wait, because it produces none while it waits. Without that, a shard
+that went idle on open breakers and was covered by a round would read ready
+while its next batch waits on them.
 
 - While the verdict is newer than the last write outcome, or no write has
   ended, the shard reads the verdict. A shard of a sink with a probe and no
@@ -362,6 +367,7 @@ the 30-second window and the wake. `crates/spate-core/src/sink/pool_tests.rs`:
 `a_zone_of_answering_replicas_going_silent_costs_one_round`,
 `a_probe_that_panics_after_covering_is_not_ready`,
 `a_writing_shard_with_every_breaker_open_is_not_ready_while_its_probe_answers`,
+`a_batch_parked_on_open_breakers_after_an_idle_cover_reads_not_ready`,
 `a_writing_shard_is_ready_while_its_probe_fails`,
 `a_sink_down_at_start_stays_not_ready_through_failed_writes`,
 `a_success_during_a_round_outranks_its_verdict`,

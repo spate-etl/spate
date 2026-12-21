@@ -42,8 +42,8 @@ spate-json = { workspace = true, features = ["simd-json"] }
 # `testing`: `S3Source::with_io_clock`, so a bounded job's end check and the
 # lanes' receive deadline run on a test clock.
 spate-object-store = { workspace = true, features = ["s3", "source", "testing"] }
-# `testing`: `TestClock`, and `Meter::runtime_scope` for the families
-# under their production names.
+# `testing`: `TestClock`, `ProbeRound::recorded`, and `Meter::runtime_scope`
+# for the families under their production names.
 spate-core = { workspace = true, features = ["testing"] }
 spate-test = { workspace = true }
 spate-test-support = { workspace = true, features = ["kafka", "kafka-client", "s3", "tls"] }

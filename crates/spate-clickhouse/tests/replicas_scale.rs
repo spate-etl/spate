@@ -373,7 +373,9 @@ fn phases_against(
     server.args([test, "--exact", "--nocapture"]);
     let mut child = ClusterChild::spawn(server, spec);
     let runtime = sink_runtime();
-    let readings = run_phases(&runtime, &mut child, spec, phases, true);
+    // The bench bounds each probe and re-read as the pipeline does; a test
+    // bounds them at `HANG`, so a slow runner never reads as `Bound`.
+    let readings = run_phases(&runtime, &mut child, spec, phases, true, spate_test::HANG);
     drop(runtime);
     let status = child.close();
     assert!(status.success(), "the server exits cleanly: {status}");

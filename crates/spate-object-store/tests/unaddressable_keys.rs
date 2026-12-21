@@ -5,7 +5,6 @@ mod support;
 
 use spate_core::pipeline::ExitState;
 use spate_test_support::bucket_server;
-use std::time::Duration;
 use support::{PipelineYaml, captured_rows, launch, sorted, test_options};
 
 /// Every object beside a key with an empty segment is read, the key's own
@@ -22,7 +21,7 @@ fn a_listing_with_an_unaddressable_key_reads_every_other_object() {
     let l = launch(&yaml, test_options());
     let report = l
         .run
-        .wait_exit(Duration::from_secs(60))
+        .wait_exit(spate_test::HANG)
         .expect("the job reaches a verdict")
         .expect("no start error");
     assert_eq!(
@@ -55,7 +54,7 @@ fn an_empty_key_that_decodes_alike_does_not_hide_one_with_bytes() {
     let l = launch(&yaml, test_options());
     let report = l
         .run
-        .wait_exit(Duration::from_secs(60))
+        .wait_exit(spate_test::HANG)
         .expect("the job reaches a verdict")
         .expect("no start error");
     assert!(

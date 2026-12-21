@@ -15,7 +15,6 @@
 mod support;
 
 use spate_core::pipeline::ExitState;
-use std::time::Duration;
 use support::store::Gateway;
 use support::{
     PipelineYaml, captured_rows, launch, launch_keyed, lines_bytes, recs, sorted, test_options,
@@ -51,7 +50,7 @@ fn paginated_listing_backfills_completely() {
     let l = launch(&config_yaml(&gw), test_options());
     let report = l
         .run
-        .wait_exit(Duration::from_secs(180))
+        .wait_exit(spate_test::HANG)
         .expect("bounded job exits on its own")
         .expect("no start error");
     assert_eq!(report.state, ExitState::Completed);
@@ -90,7 +89,7 @@ fn windowed_reads_with_read_ahead_deliver_every_row() {
     let l = launch(&yaml, test_options());
     let report = l
         .run
-        .wait_exit(Duration::from_secs(180))
+        .wait_exit(spate_test::HANG)
         .expect("bounded job exits on its own")
         .expect("no start error");
     assert_eq!(report.state, ExitState::Completed);
@@ -126,7 +125,7 @@ fn a_record_reports_its_key_as_listed() {
     let l = launch_keyed(&config_yaml(&gw), test_options());
     let report = l
         .run
-        .wait_exit(Duration::from_secs(180))
+        .wait_exit(spate_test::HANG)
         .expect("bounded job exits on its own")
         .expect("no start error");
     assert_eq!(report.state, ExitState::Completed);

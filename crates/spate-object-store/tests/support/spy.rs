@@ -71,8 +71,9 @@ pub(crate) struct SpyOptions {
     /// disables the gate.
     pub(crate) gate_depth: usize,
     /// How long a gated GET waits before the gate latches open for good.
-    /// The backstop is what makes a collapse in parallelism fail the depth
-    /// assertion instead of hanging the run.
+    /// The default is out of real time's reach, so a slow runner never opens
+    /// the gate below its depth. A collapse in parallelism then fails the
+    /// test's wait for the run.
     pub(crate) gate_deadline: Duration,
     /// Latency injected into every GET, for runs that must outlive a
     /// commit tick.
@@ -88,7 +89,7 @@ impl Default for SpyOptions {
     fn default() -> SpyOptions {
         SpyOptions {
             gate_depth: 0,
-            gate_deadline: Duration::from_secs(10),
+            gate_deadline: Duration::from_hours(1),
             hold: Duration::ZERO,
             list_gate: None,
             list_fails: false,

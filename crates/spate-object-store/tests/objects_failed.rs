@@ -14,8 +14,8 @@ use std::path::Path;
 use std::sync::Arc;
 use support::spy::{SpyOptions, spying_local_store};
 use support::{
-    DEADLINE, Launched, PipelineYaml, data_dir, etag_of, launch_customized,
-    launch_on_notifications, lines_bytes, notification, recs, stop, test_options, unit_over,
+    HANG, Launched, PipelineYaml, data_dir, etag_of, launch_customized, launch_on_notifications,
+    lines_bytes, notification, recs, stop, test_options, unit_over,
 };
 
 /// Each reason the S3 page documents for the counter, in the order the
@@ -70,7 +70,7 @@ fn a_missing_object_counts_not_found_once_per_delivery() {
         |_| {},
         move |source, _| source.with_feed(source_feed).with_store(spy_store),
     );
-    wait_until(DEADLINE, "the unit is dead-lettered", || {
+    wait_until(HANG, "the unit is dead-lettered", || {
         feed.counts().dead_lettered == 1
     });
     stop(&l);
@@ -115,7 +115,7 @@ fn a_missing_member_fails_its_whole_unit() {
         |_| {},
         move |source, _| source.with_feed(source_feed).with_store(spy_store),
     );
-    wait_until(DEADLINE, "the unit is dead-lettered", || {
+    wait_until(HANG, "the unit is dead-lettered", || {
         feed.counts().dead_lettered == 1
     });
     stop(&l);
@@ -155,7 +155,7 @@ fn read_until_dead_lettered(name: &str, data: &Path, unit: Unit) -> Launched {
         |_| {},
         move |source, _| source.with_feed(source_feed),
     );
-    wait_until(DEADLINE, "the unit is dead-lettered", || {
+    wait_until(HANG, "the unit is dead-lettered", || {
         feed.counts().dead_lettered == 1
     });
     stop(&l);
@@ -221,9 +221,7 @@ fn a_notification_naming_a_missing_object_counts_not_found() {
     let (feed, script) = scripted_feed();
     script.deliver(notification(&[("data/missing.ndjson", 10)]));
     let l = launch_on_notifications("s3", dir.path(), Arc::new(feed), |_| {});
-    wait_until(DEADLINE, "the unit is failed", || {
-        !script.failed().is_empty()
-    });
+    wait_until(HANG, "the unit is failed", || !script.failed().is_empty());
     stop(&l);
 
     assert_eq!(script.failed().len(), 1);

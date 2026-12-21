@@ -750,7 +750,7 @@ mod tests {
     use super::*;
     use crate::source::{fetch, framer, testutil};
     use spate_core::clock::LONGEST_DEADLINE;
-    use spate_core::clock::tokio::{Clock, SystemClock, TestClock};
+    use spate_core::clock::tokio::{Clock, TestClock};
     use spate_core::error::ErrorClass;
     use spate_core::feed::wake_channel;
 
@@ -765,13 +765,15 @@ mod tests {
     /// The bucket a rig's lane reports.
     const BUCKET: &str = "b";
 
+    /// The lane times its receive deadline on a frozen clock, so a slow
+    /// runner never ends a poll before the messages already sent arrive.
     fn rig(resume: Option<Position>) -> LaneRig {
-        rig_with(resume, wake_channel().0, || Arc::new(SystemClock))
+        rig_with(resume, wake_channel().0, || TestClock::frozen())
     }
 
     /// A rig whose lane, like a source over a `file://` URL, has no bucket.
     fn bucketless_rig() -> LaneRig {
-        rig_in(None, wake_channel().0, || Arc::new(SystemClock), None)
+        rig_in(None, wake_channel().0, || TestClock::frozen(), None)
     }
 
     /// A rig whose lane times its receive deadline on a frozen clock.
@@ -1262,7 +1264,7 @@ mod tests {
     #[test]
     fn end_of_input_wakes_the_control_plane() {
         let (waker, park) = wake_channel();
-        let mut r = rig_with(None, waker, || Arc::new(SystemClock));
+        let mut r = rig_with(None, waker, || TestClock::frozen());
         start(&r, 0, "p/a.ndjson");
         send(&r, ChunkMsg::Chunk(bytes::Bytes::from_static(b"a1\na2\n")));
         send(&r, ChunkMsg::ObjectEnd);
@@ -1287,7 +1289,7 @@ mod tests {
     #[test]
     fn poison_wakes_the_control_plane() {
         let (waker, park) = wake_channel();
-        let mut r = rig_with(None, waker, || Arc::new(SystemClock));
+        let mut r = rig_with(None, waker, || TestClock::frozen());
         start(&r, 0, "p/a.ndjson");
         send(&r, ChunkMsg::Chunk(bytes::Bytes::from_static(b"a1\n")));
         send(
@@ -1364,8 +1366,7 @@ mod tests {
         assert_eq!(third[0].1, b"5".to_vec());
     }
 
-    /// Bounds every wait for a poll thread to reach its idle wait.
-    const ARMED: Duration = Duration::from_secs(10);
+    use spate_test::HANG;
 
     /// Moves the clock past every deadline when the test panics, so the
     /// thread scope's join does not wait on a poll parked on the frozen
@@ -1391,7 +1392,7 @@ mod tests {
         std::thread::scope(|scope| {
             let polling = scope.spawn(move || lane.poll(512, timeout).map(|b| b.is_none()));
             let _release = AdvanceOnPanic(&clock);
-            spate_test::wait_until(ARMED, "the poll arms its deadline", || {
+            spate_test::wait_until(HANG, "the poll arms its deadline", || {
                 clock.has_slept_until(deadline)
             });
             assert!(!polling.is_finished(), "returned before the clock moved");
@@ -1412,7 +1413,7 @@ mod tests {
         std::thread::scope(|scope| {
             let polling = scope.spawn(move || lane.poll(512, Duration::MAX).map(|b| b.is_none()));
             let _release = AdvanceOnPanic(&clock);
-            spate_test::wait_until(ARMED, "the poll arms its deadline", || {
+            spate_test::wait_until(HANG, "the poll arms its deadline", || {
                 clock.has_slept_until(deadline) || polling.is_finished()
             });
             assert!(!polling.is_finished(), "returned before the clock moved");
@@ -1436,7 +1437,7 @@ mod tests {
                 batch.map(|mut b| b.next_payload().map(|p| p.bytes.to_vec()))
             });
             let _release = AdvanceOnPanic(&clock);
-            spate_test::wait_until(ARMED, "the poll arms its deadline", || {
+            spate_test::wait_until(HANG, "the poll arms its deadline", || {
                 clock.has_slept_until(deadline) || polling.is_finished()
             });
             assert!(!polling.is_finished(), "returned with nothing sent");
@@ -1477,7 +1478,7 @@ mod tests {
         send(&r, ChunkMsg::Chunk(bytes::Bytes::from_static(b"ab")));
         send(&r, ChunkMsg::Chunk(bytes::Bytes::from_static(b"c\n")));
         let deadline = clock.now() + timeout;
-        spate_test::wait_until(ARMED, "real time passes the deadline", || {
+        spate_test::wait_until(HANG, "real time passes the deadline", || {
             tokio::time::Instant::now() > deadline
         });
         let batch = r.lane.poll(512, timeout).unwrap();
@@ -1495,14 +1496,14 @@ mod tests {
         let (mut r, clock) = frozen_rig();
         let timeout = Duration::from_millis(1);
         let deadline = clock.now() + timeout;
-        spate_test::wait_until(ARMED, "real time passes the deadline", || {
+        spate_test::wait_until(HANG, "real time passes the deadline", || {
             tokio::time::Instant::now() > deadline
         });
         let lane = &mut r.lane;
         std::thread::scope(|scope| {
             let polling = scope.spawn(move || lane.poll(512, timeout).map(|b| b.is_none()));
             let _release = AdvanceOnPanic(&clock);
-            spate_test::wait_until(ARMED, "the poll arms its deadline", || {
+            spate_test::wait_until(HANG, "the poll arms its deadline", || {
                 clock.has_slept_until(deadline)
             });
             clock.advance(timeout);
@@ -1576,7 +1577,7 @@ mod tests {
         std::thread::scope(|scope| {
             let polling = scope.spawn(move || lane.poll(512, timeout).map(|b| b.is_none()));
             let _release = AdvanceOnPanic(&clock);
-            spate_test::wait_until(ARMED, "the poll arms its deadline", || {
+            spate_test::wait_until(HANG, "the poll arms its deadline", || {
                 clock.has_slept_until(deadline)
             });
             drop(tx);

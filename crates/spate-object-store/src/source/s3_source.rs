@@ -1289,18 +1289,14 @@ mod tests {
         .with_feed(Arc::new(feed));
         source.open(ctx()).unwrap();
         let mut added = None;
-        spate_test::wait_until(
-            Duration::from_secs(30),
-            "the source adds the unit's lane",
-            || {
-                if let SourceEvent::LanesAdded(mut lanes) =
-                    source.poll_events(Duration::from_millis(50)).unwrap()
-                {
-                    added = Some(lanes.remove(0).id());
-                }
-                added.is_some()
-            },
-        );
+        spate_test::wait_until(spate_test::HANG, "the source adds the unit's lane", || {
+            if let SourceEvent::LanesAdded(mut lanes) =
+                source.poll_events(Duration::from_millis(50)).unwrap()
+            {
+                added = Some(lanes.remove(0).id());
+            }
+            added.is_some()
+        });
         let lane = added.expect("a lane was added");
         let paused = |source: &S3Source| match &source.state {
             State::Feed(reader) => reader.is_paused(lane),

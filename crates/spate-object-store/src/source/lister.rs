@@ -577,7 +577,7 @@ mod tests {
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
-    const DEADLINE: Duration = Duration::from_secs(30);
+    use spate_test::HANG;
 
     fn packing() -> Packing {
         Packing {
@@ -767,7 +767,7 @@ mod tests {
 
         let mut settled = 0;
         while settled < total {
-            spate_test::wait_until(DEADLINE, "the lister fills its window or ends", || {
+            spate_test::wait_until(HANG, "the lister fills its window or ends", || {
                 let held = feed.held.lock().unwrap().len();
                 held == LISTER_IN_FLIGHT || *feed.published.lock().unwrap() == total
             });
@@ -1045,7 +1045,7 @@ mod tests {
         lister.packing.target_bytes = 64;
         let run = rt.spawn(lister.run());
         while !run.is_finished() {
-            spate_test::wait_until(DEADLINE, "a held unit or the run's end", || {
+            spate_test::wait_until(HANG, "a held unit or the run's end", || {
                 !feed.held.lock().unwrap().is_empty() || run.is_finished()
             });
             feed.confirm_newest();
@@ -1113,12 +1113,12 @@ mod tests {
             _ => Reply::Confirm,
         });
         let run = rt.spawn(job.lister(Arc::clone(&feed) as Arc<dyn Feed>, 2).run());
-        spate_test::wait_until(DEADLINE, "data/d is confirmed while data/c is held", || {
+        spate_test::wait_until(HANG, "data/d is confirmed while data/c is held", || {
             feed.keys().contains(&"data/d".to_owned())
         });
         let mut rejected = 0;
         while !run.is_finished() {
-            spate_test::wait_until(DEADLINE, "a held data/c or the run's end", || {
+            spate_test::wait_until(HANG, "a held data/c or the run's end", || {
                 !feed.held.lock().unwrap().is_empty() || run.is_finished()
             });
             if let Some((_, held)) = feed.held.lock().unwrap().pop() {
@@ -1988,7 +1988,7 @@ mod tests {
         let feed = KeyedFeed::new(&job.events, |_, _| Reply::Hold);
         let run = rt.spawn(job.lister(Arc::clone(&feed) as Arc<dyn Feed>, 1).run());
         while !run.is_finished() {
-            spate_test::wait_until(DEADLINE, "a held unit or the run's end", || {
+            spate_test::wait_until(HANG, "a held unit or the run's end", || {
                 !feed.held.lock().unwrap().is_empty() || run.is_finished()
             });
             feed.confirm_newest();
@@ -2658,7 +2658,7 @@ mod tests {
                 spate_core::checkpoint::Checkpointer::new().handle(),
             ))
             .unwrap();
-        spate_test::wait_until(DEADLINE, "both objects are published", || {
+        spate_test::wait_until(HANG, "both objects are published", || {
             feed.counts().visible == 2
         });
     }
@@ -2880,7 +2880,7 @@ mod tests {
         let lister = job.lister(Arc::clone(&feed) as Arc<dyn Feed>, 3);
         let run = rt.spawn(lister.run());
         while !run.is_finished() {
-            spate_test::wait_until(DEADLINE, "a held unit or the run's end", || {
+            spate_test::wait_until(HANG, "a held unit or the run's end", || {
                 !feed.held.lock().unwrap().is_empty() || run.is_finished()
             });
             feed.confirm_newest();

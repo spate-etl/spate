@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 use support::spy::{SpyOptions, spying_local_store};
 use support::{
-    DEADLINE, PipelineYaml, captured_rows, key_of, launch_customized, launch_on_notifications,
+    HANG, PipelineYaml, captured_rows, key_of, launch_customized, launch_on_notifications,
     lines_bytes, notification, recs, stop, test_options,
 };
 
@@ -60,7 +60,7 @@ fn a_unit_naming_a_key_outside_the_prefix_is_failed_back() {
     let described = script.deliver(descriptor_unit("secret/a.ndjson".to_owned(), size));
     let l = launch_on_notifications("s3", dir.path(), Arc::new(feed), |_| {});
 
-    wait_until(DEADLINE, "both units are settled", || {
+    wait_until(HANG, "both units are settled", || {
         script.failed().len() + script.acknowledged().len() >= 2
     });
     let read = secret_rows(&l.script);
@@ -104,7 +104,7 @@ fn a_descriptor_naming_a_file_outside_a_file_url_is_failed_back() {
         move |source, _io| source.with_store(store).with_feed(feed),
     );
 
-    wait_until(DEADLINE, "the unit is settled", || {
+    wait_until(HANG, "the unit is settled", || {
         !script.failed().is_empty() || !script.acknowledged().is_empty()
     });
     let read = secret_rows(&l.script);

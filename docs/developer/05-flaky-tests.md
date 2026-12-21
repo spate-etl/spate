@@ -172,7 +172,7 @@ assert!(matches!(source.members[0].phase, Phase::Assigned));
 
 The public seam for the same injection is `KafkaSource::with_clock`, behind the crate's `testing` feature.
 
-Real time is allowed in one case: the property is a librdkafka or broker timer running out, such as `session.timeout.ms` or a broker's `segment.ms`.
+Real time is allowed in one case: the property is a librdkafka or broker timer running out, such as `session.timeout.ms`, a broker's `segment.ms` or an SQS queue's visibility timeout.
 No test clock controls those timers, so the test has to let real time pass.
 It may wait past the timer, or assert that at least that much time has passed, and a comment starting `Elapsed time is the property` names the timer.
 A slow machine can only make elapsed time longer.

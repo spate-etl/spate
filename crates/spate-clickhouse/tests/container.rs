@@ -81,10 +81,10 @@ impl Server {
     }
 }
 
-/// How long `docker start` itself gets. Readiness is not in here; the
-/// fixtures wait for that in [`answering`], which reports a server that exits
-/// or never answers with its exit code and output.
-const START_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long `docker start` itself gets, as a hang bound. Readiness is not in
+/// here; the fixtures wait for that in [`answering`], which reports a server
+/// that exits or never answers with its exit code and output.
+const START_TIMEOUT: Duration = spate_test::HANG;
 
 /// The password every fixture in this binary gives the `default` user.
 const SERVER_PASSWORD: &str = "container-secret";

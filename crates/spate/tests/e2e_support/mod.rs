@@ -745,7 +745,11 @@ impl RunningPipeline {
     /// [`Self::stop`], also returning what the sampler saw.
     pub fn stop_sampled(self) -> (ExitReport, SampleReport) {
         self.shutdown.trigger();
-        let report = self.run.join().expect("pipeline start failed");
+        let report = self
+            .run
+            .wait_exit(spate_test::HANG)
+            .expect("the pipeline exits after shutdown")
+            .expect("pipeline start failed");
         (report, self.sampler.finish())
     }
 

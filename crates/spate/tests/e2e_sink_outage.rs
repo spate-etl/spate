@@ -24,6 +24,9 @@ use support::*;
 /// a wave during it.
 const TOTAL: usize = 40_000;
 
+/// Records produced before ClickHouse freezes. The rest follow the freeze.
+const FIRST_WAVE: usize = 15_000;
+
 /// Partitions of the scenario topic.
 const PARTITIONS: i32 = 3;
 
@@ -48,7 +51,7 @@ fn start_outage(h: &Harness, params: &PipelineParams) -> RunningPipeline {
     h.create_topic(&params.topic, PARTITIONS);
     h.create_table(&params.table);
     let all = events(PARTITIONS, TOTAL);
-    let (first_wave, second_wave) = all.split_at(15_000);
+    let (first_wave, second_wave) = all.split_at(FIRST_WAVE);
     h.produce(&params.topic, first_wave);
 
     let pipeline = h.spawn_pipeline(params);
@@ -75,12 +78,19 @@ fn sink_outage_backpressures_and_loses_nothing() {
     let pipeline = start_outage(&h, &params);
 
     // ── Outage ─────────────────────────────────────────────────────────
-    // The sink stays down until backpressure has paused the source and the
-    // sampler has seen batches pending, so recovery always starts from both.
-    wait_until(HANG, "backpressure to engage with batches pending", || {
+    // The first wave already paused the source under a healthy sink, so the
+    // sink stays down until the source has read records produced after the
+    // freeze. The frozen sink cannot write those, so they make the backlog
+    // the recovery starts from.
+    wait_until(HANG, "the source reads past the first wave", || {
         let (_, body) = http_get(pipeline.admin, "/metrics");
-        metric_sum(&body, "spate_backpressure_pause_events_total", &[]).unwrap_or(0.0) >= 1.0
-            && pipeline.sampler.peak_pending() > 0
+        metric_sum(&body, "spate_source_records_total", &[]).unwrap_or(0.0) > FIRST_WAVE as f64
+    });
+    // Recovery then starts from a paused source and batches pending.
+    wait_until(HANG, "the source paused with batches pending", || {
+        let (_, body) = http_get(pipeline.admin, "/metrics");
+        metric_sum(&body, "spate_backpressure_paused", &[]).unwrap_or(0.0) >= 1.0
+            && pipeline.pending().is_some_and(|pending| pending > 0.0)
     });
     h.unpause_clickhouse();
 

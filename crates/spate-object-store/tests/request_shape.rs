@@ -145,7 +145,7 @@ fn a_bounded_backfill_lists_once_and_reads_each_object_in_one_get() {
     let yaml = config_yaml(&staged.data, "8MiB", "512KiB", 4);
     let (l, spy) = launch_spied(&yaml, SpyOptions::default());
 
-    let report = l.run.wait_exit(spate_test::HANG).unwrap().unwrap();
+    let report = exit(&l);
     assert_eq!(report.state, ExitState::Completed);
     assert_eq!(
         sorted(captured_rows(&l.script)),
@@ -186,7 +186,7 @@ fn windowed_reads_tile_each_object_without_overlap_or_repeat() {
     let yaml = config_yaml(&staged.data, "4KiB", "1KiB", 4);
     let (l, spy) = launch_spied(&yaml, SpyOptions::default());
 
-    let report = l.run.wait_exit(spate_test::HANG).unwrap().unwrap();
+    let report = exit(&l);
     assert_eq!(report.state, ExitState::Completed);
     assert_eq!(
         sorted(captured_rows(&l.script)),
@@ -214,8 +214,8 @@ fn concurrent_reads_reach_the_in_flight_budget() {
     // `units_held: 4` must put four reads in flight
     // together. The spy holds each GET until four are
     // in flight, so the observation is the source's parallelism and not a
-    // scheduler artifact; its deadline latches the gate open, so a collapse to
-    // one fetcher fails this assertion instead of hanging the run.
+    // scheduler artifact. A collapse to one fetcher holds its GET at the gate,
+    // so the run never exits and the wait below fails at `HANG`.
     let staged = stage(64, 20);
     let yaml = config_yaml(&staged.data, "8MiB", "512KiB", 4);
     let (l, spy) = launch_spied(
@@ -226,7 +226,7 @@ fn concurrent_reads_reach_the_in_flight_budget() {
         },
     );
 
-    let report = l.run.wait_exit(spate_test::HANG).unwrap().unwrap();
+    let report = exit(&l);
     assert_eq!(report.state, ExitState::Completed);
     assert_eq!(
         sorted(captured_rows(&l.script)),

@@ -146,6 +146,7 @@ impl ShardReadiness {
     #[cfg(test)]
     pub(crate) fn detached(replicas: usize, probed: bool, wake: &ReadinessWake) -> Self {
         use crate::metrics::{ComponentLabels, E2eBasis, SinkShardMetrics};
+        use crate::clock::tokio::SystemClock;
         let labels = ComponentLabels::new(
             spate_test::unique_name("test"),
             spate_test::unique_name("readiness"),
@@ -153,7 +154,7 @@ impl ShardReadiness {
         );
         let names: Vec<String> = (0..replicas).map(|r| format!("r{r}")).collect();
         let metrics = Arc::new(SinkShardMetrics::new(&labels, 0, &names, E2eBasis::Ingest));
-        let clock: SharedClock = Arc::new(crate::clock::tokio::SystemClock);
+        let clock: SharedClock = Arc::new(SystemClock);
         let evidence = ShardEvidence::new(probed, clock.now(), wake.clone());
         ShardReadiness::new(
             Arc::new(Mutex::new(BreakerSet::new(

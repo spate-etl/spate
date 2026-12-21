@@ -425,6 +425,23 @@ async fn probe_verifies_topic_and_fails_fast_on_unknown_topic() {
     );
 }
 
+/// The probe of a sink with three shards answers for each of them: every
+/// shard writes through the one producer.
+#[tokio::test]
+async fn a_three_shard_sinks_probe_covers_each_shard() {
+    let cluster = MockKafka::new();
+    cluster.create_topic(TOPIC, 1, 1).expect("create topic");
+    let brokers = cluster.bootstrap_servers();
+    let sink = sink(&brokers, "shards: 3\n");
+    let (round, record) = ProbeRound::recorded(3);
+    sink.probe_fn()(round)
+        .await
+        .expect("the topic probes healthy");
+    for shard in 0..3 {
+        assert_eq!(record.decided(shard), Some(true), "shard {shard}");
+    }
+}
+
 /// A topic that reports no partitions yet fails the probe as retryable.
 #[tokio::test]
 async fn a_topic_with_no_partitions_yet_fails_the_probe_retryably() {

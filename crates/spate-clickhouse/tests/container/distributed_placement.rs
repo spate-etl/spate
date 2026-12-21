@@ -548,8 +548,8 @@ async fn a_recreated_table_with_another_expression_fails_the_check() {
     );
 }
 
-/// `SHOW COLUMNS` revoked on the key column after `connect` holds readiness
-/// and fails nothing. Before 26.11 it hides the column from
+/// `SHOW COLUMNS` revoked on the key column after `connect` cannot tell and
+/// fails nothing. Before 26.11 it hides the column from
 /// `system.columns`. 26.11 blanks the whole definition.
 #[tokio::test]
 #[ignore = "requires Docker"]

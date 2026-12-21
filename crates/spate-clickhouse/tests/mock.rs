@@ -2937,10 +2937,10 @@ fn endpoint_fails_at(front: &Mock, fails: usize) {
 
 /// While the endpoint does not answer, whichever of its requests fails, a
 /// replica that lists the cluster with the same weights and answers it is
-/// another shard holds readiness. The reason says the endpoint did not
+/// another shard cannot tell. The reason says the endpoint did not
 /// answer, how long this has lasted, and keeps the endpoint's error.
 #[tokio::test]
-async fn a_moved_replica_holds_while_the_endpoint_does_not_answer() {
+async fn a_moved_replica_cannot_tell_while_the_endpoint_does_not_answer() {
     for fails in 0..4 {
         let (front, replicas) = (Mock::new(), Replicas::new(2));
         let check = in_place_beside(&front, &replicas).await;
@@ -2979,10 +2979,9 @@ fn moved_first(replicas: &Replicas) {
 }
 
 /// While the endpoint does not answer, a replica whose listing fails is
-/// passed over, and another that answers it is another shard holds
-/// readiness.
+/// passed over, and another that answers it is another shard cannot tell.
 #[tokio::test]
-async fn a_moved_replica_beside_a_failed_listing_holds_without_the_endpoint() {
+async fn a_moved_replica_beside_a_failed_listing_cannot_tell_without_the_endpoint() {
     let (front, replicas) = (Mock::new(), Replicas::new(2));
     let check = in_place_beside(&front, &replicas).await;
     endpoint_fails_at(&front, 0);
@@ -3084,8 +3083,7 @@ fn in_place(replicas: &Replicas) {
 const SECOND: Duration = Duration::from_secs(1);
 const SHORT_FOR: Duration = Duration::from_secs(300);
 
-/// A moved replica holds readiness up to the time a restarting node is
-/// given, counted from the first round that found it, and fails the run
+/// A moved replica cannot tell up to the time a restarting node is given, counted from the first round that found it, and fails the run
 /// once that has passed.
 #[tokio::test]
 async fn a_moved_replica_fails_the_run_once_held_past_five_minutes() {
@@ -3264,9 +3262,7 @@ fn a_moved_replica_warns_when_it_is_found() {
             );
             assert!(line.contains("answers that it is shard_num 2"), "{line}");
             assert!(
-                line.contains(
-                    "the sink holds readiness, and the run fails if this lasts longer than 300s"
-                ),
+                line.contains("; the run fails if this lasts longer than 300s"),
                 "{line}"
             );
         }
@@ -3465,8 +3461,8 @@ async fn a_distributed_table_over_another_database_fails_the_check() {
     );
 }
 
-/// Each answer that does not resolve to a placement holds readiness, and
-/// names why.
+/// Each answer that does not resolve to a placement cannot tell, and names
+/// why.
 #[tokio::test]
 async fn an_answer_that_does_not_resolve_cannot_tell() {
     type Answer = Box<dyn FnOnce(&Mock)>;

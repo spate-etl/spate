@@ -185,8 +185,8 @@ async fn passes_once(check: &SinkCheckFn, what: &str, done: impl AsyncFn() -> bo
     .await;
 }
 
-/// Asserts that a round of `check` holds readiness.
-async fn holds(check: &SinkCheckFn, what: &str) {
+/// Asserts that a round of `check` cannot tell.
+async fn cannot_tell(check: &SinkCheckFn, what: &str) {
     let err = check().await.expect_err(what);
     assert_eq!(err.class(), ErrorClass::Retryable, "{what}: {err}");
 }
@@ -237,12 +237,12 @@ async fn check_with(
 }
 
 /// While the only node of a discovery shard is stopped, the cluster lists
-/// one shard fewer, and the sink's check holds readiness without failing
-/// the run. From the restart until the node has registered again, no round
+/// one shard fewer, and the sink's check cannot tell without failing the
+/// run. From the restart until the node has registered again, no round
 /// fails the run, and the check then passes.
 #[tokio::test]
 #[ignore = "requires Docker"]
-async fn a_restarted_discovery_node_holds_readiness() {
+async fn a_restarted_discovery_node_cannot_tell() {
     let net = docker_name("spate-disc-net");
     let h0 = docker_name("spate-disc0");
     let h1 = docker_name("spate-disc1");
@@ -258,7 +258,7 @@ async fn a_restarted_discovery_node_holds_readiness() {
 
     node1.container.stop().await.expect("stop node 1");
     wait_until::<u64>(&node0.admin, "node 0 lists one shard", LISTED, |&n| n == 1).await;
-    holds(&check, "node 1 is down").await;
+    cannot_tell(&check, "node 1 is down").await;
 
     let node1_admin = restart_behind(&node1, &h1, &relay).await;
     until_it_passes(&check, "the check passes once node 1 has registered again").await;
@@ -270,7 +270,7 @@ async fn a_restarted_discovery_node_holds_readiness() {
 /// round between: the one round between them reads every shard while node 1
 /// has closed its sockets and is still registered. Node 1 has been missing
 /// for a minute when the first restart began more than 5 minutes ago, on the
-/// sink's clock, and the round holds readiness.
+/// sink's clock, and the round cannot tell.
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn a_rolling_restart_holds_each_discovery_node_to_its_own_bound() {
@@ -302,20 +302,20 @@ async fn a_rolling_restart_holds_each_discovery_node_to_its_own_bound() {
 
     node2.container.stop().await.expect("stop node 2");
     wait_until::<u64>(&node0.admin, "node 0 lists two shards", LISTED, |&n| n == 2).await;
-    holds(&check, "node 2 is down").await;
+    cannot_tell(&check, "node 2 is down").await;
     clock.advance(Duration::from_secs(240));
     restart_behind(&node2, &h2, &relay2).await;
     wait_until::<u64>(&node0.admin, "node 2 is listed again", LISTED, |&n| n == 3).await;
 
     relay1.repoint(REFUSED);
-    holds(&check, "node 1 no longer answers").await;
+    cannot_tell(&check, "node 1 no longer answers").await;
     node1.container.stop().await.expect("stop node 1");
     wait_until::<u64>(&node0.admin, "node 1 is no longer listed", LISTED, |&n| {
         n == 2
     })
     .await;
     clock.advance(Duration::from_secs(61));
-    holds(&check, "node 1 has been missing for 61s").await;
+    cannot_tell(&check, "node 1 has been missing for 61s").await;
 
     restart_behind(&node1, &h1, &relay1).await;
     until_it_passes(&check, "the check passes once node 1 has registered again").await;
@@ -382,7 +382,7 @@ async fn owner(admin: &clickhouse::Client, uuid: &str) -> Option<i64> {
 /// its new session. No round fails the run.
 #[tokio::test]
 #[ignore = "requires Docker"]
-async fn a_killed_discovery_node_holds_readiness() {
+async fn a_killed_discovery_node_cannot_tell() {
     let pair = Pair::start("kill").await;
     let check = check(&[&pair.node0.url, pair.relay.url()], None, None).await;
     check().await.expect("the placement holds");
@@ -410,7 +410,7 @@ async fn a_killed_discovery_node_holds_readiness() {
         Some(137),
         "node 1 was killed"
     );
-    holds(&check, "node 1 is down").await;
+    cannot_tell(&check, "node 1 is down").await;
 
     restart_behind(&pair.node1, &pair.h1, &pair.relay).await;
     let registered_again = async || {
@@ -431,7 +431,7 @@ async fn a_killed_discovery_node_holds_readiness() {
 /// the new one. No round fails the run.
 #[tokio::test]
 #[ignore = "requires Docker"]
-async fn an_endpoint_losing_its_keeper_session_holds_readiness() {
+async fn an_endpoint_losing_its_keeper_session_cannot_tell() {
     let pair = Pair::start("sess").await;
     let check = check(&[&pair.node0.url, pair.relay.url()], None, None).await;
     check().await.expect("the placement holds");
@@ -467,11 +467,11 @@ async fn an_endpoint_losing_its_keeper_session_holds_readiness() {
     .await;
 }
 
-/// The endpoint node restarts. While it is down the check holds readiness,
-/// and it passes once the node is back.
+/// The endpoint node restarts. While it is down the check cannot tell, and
+/// it passes once the node is back.
 #[tokio::test]
 #[ignore = "requires Docker"]
-async fn a_restarted_endpoint_node_holds_readiness() {
+async fn a_restarted_endpoint_node_cannot_tell() {
     let pair = Pair::start("endp").await;
     let check = check(
         &[&pair.node0.url, pair.relay.url()],
@@ -482,7 +482,7 @@ async fn a_restarted_endpoint_node_holds_readiness() {
     check().await.expect("the placement holds");
 
     pair.node1.container.stop().await.expect("stop node 1");
-    holds(&check, "the endpoint is down").await;
+    cannot_tell(&check, "the endpoint is down").await;
     restart_behind(&pair.node1, &pair.h1, &pair.relay).await;
     until_it_passes(&check, "the check passes once the endpoint is back").await;
 }
@@ -542,8 +542,8 @@ impl Swap {
 }
 
 /// Runs `check` until a round fails the run, under [`spate_test::HANG`],
-/// asserting that every round before it holds readiness. Returns the
-/// error's chain.
+/// asserting that every round before it cannot tell. Returns the error's
+/// chain.
 async fn until_it_fails(check: &SinkCheckFn, what: &str) -> String {
     // Breaks with the chain of the round that fails the run.
     spate_test::wait_for_value_async(
@@ -586,8 +586,9 @@ async fn a_shard_swapped_under_the_store_fails_the_run() {
 
 /// The same swap when B is the block's endpoint, as the first replica of
 /// store shard 0: C joins with a higher `<shard>`, and A is shard_num 1.
-/// While B does not answer, A's own listing holds readiness, and fails the
-/// run once it has lasted past the 5 minutes a restarting node is given.
+/// While B does not answer, a round that reads A's own listing cannot tell,
+/// and the run fails once that has lasted past the 5 minutes a restarting
+/// node is given.
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn a_swap_behind_a_departed_endpoint_fails_the_run() {
@@ -597,7 +598,7 @@ async fn a_swap_behind_a_departed_endpoint_fails_the_run() {
     let check = check(&[swap.relay_b.url(), &swap.a.url], None, Some(&given)).await;
     check().await.expect("the placement holds");
     let _c = swap.swap().await;
-    // Rounds hold readiness until one finds A's listing.
+    // Rounds cannot tell until one finds A's listing.
     let reason = spate_test::wait_for_value_async(
         spate_test::HANG,
         "a round finds A's listing",
@@ -677,10 +678,10 @@ async fn a_swap_behind_a_silent_node_fails_the_run() {
 
 /// The swap of [`a_swap_behind_a_departed_endpoint_fails_the_run`] while B,
 /// the endpoint, takes requests and never answers. The first round after
-/// the swap holds readiness on A's own listing.
+/// the swap reads A's own listing and cannot tell.
 #[tokio::test]
 #[ignore = "requires Docker"]
-async fn a_swap_behind_a_silent_endpoint_holds() {
+async fn a_swap_behind_a_silent_endpoint_cannot_tell() {
     let swap = Swap::start("sile", 2, 1, 3).await;
     let check = check_with(&[swap.relay_b.url(), &swap.a.url], None, None, PAST_HANG).await;
     check().await.expect("the placement holds");

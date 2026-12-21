@@ -69,14 +69,8 @@ fn start_clocked(visibility: Duration) -> (SqsFeed, Arc<ScriptedQueue>, Arc<IoTe
 }
 
 /// Yield to the feed's tasks until `cond` holds. Never moves tokio time.
-async fn until(what: &str, mut cond: impl FnMut() -> bool) {
-    for _ in 0..10_000 {
-        if cond() {
-            return;
-        }
-        tokio::task::yield_now().await;
-    }
-    panic!("never happened: {what}");
+async fn until(what: &str, cond: impl FnMut() -> bool) {
+    spate_test::yield_until(spate_test::HANG, what, cond).await;
 }
 
 /// Let the feed's tasks run every step they can without time moving.
@@ -899,9 +893,6 @@ async fn past_the_deadline_a_fail_is_gone_and_an_acknowledge_still_deletes() {
     );
 }
 
-/// How long a connect bound test waits for a step or a verdict.
-const BOUND_DEADLINE: Duration = Duration::from_secs(10);
-
 /// Work that sets its step to `on` when first polled, then never ends.
 async fn hangs_on(step: Arc<Mutex<&'static str>>, on: &'static str) -> Result<(), ConnectError> {
     *step.lock().unwrap() = on;
@@ -939,10 +930,12 @@ impl BoundRun {
     /// Wait until the work is on `step`, move the clock to the bound, and
     /// return the verdict.
     fn fire_on(self, step: &str) -> Result<(), ConnectError> {
-        spate_test::wait_until(BOUND_DEADLINE, step, || *self.step.lock().unwrap() == step);
+        spate_test::wait_until(spate_test::HANG, step, || {
+            *self.step.lock().unwrap() == step
+        });
         self.clock.advance(CONNECT_BOUND);
         self.done
-            .recv_timeout(BOUND_DEADLINE)
+            .recv_timeout(spate_test::HANG)
             .expect("the bound did not fire")
     }
 }
@@ -1690,7 +1683,7 @@ fn connect_ends_at_the_bound_on_the_clock_it_is_given() {
     // The bound reads its deadline when `connect` starts it, which this
     // thread cannot see, so each pass moves the clock by a whole bound.
     let mut got = None;
-    spate_test::wait_until(BOUND_DEADLINE, "connect ends", || {
+    spate_test::wait_until(spate_test::HANG, "connect ends", || {
         clock.advance(CONNECT_BOUND);
         got = done.recv_timeout(Duration::from_millis(100)).ok();
         got.is_some()
@@ -1743,7 +1736,7 @@ fn connect_refuses_a_config_validate_refuses() {
     // A connect that reaches the endpoint reads its deadline on a thread this
     // one cannot see, so each pass moves the clock by a whole bound.
     let mut got = None;
-    spate_test::wait_until(BOUND_DEADLINE, "connect ends", || {
+    spate_test::wait_until(spate_test::HANG, "connect ends", || {
         clock.advance(CONNECT_BOUND);
         got = done.recv_timeout(Duration::from_millis(100)).ok();
         got.is_some()
@@ -4584,12 +4577,12 @@ async fn dropping_the_feed_ends_a_credentials_load_in_flight() {
         })
     });
     let (feed, _held, _) = holding_one_unit(Duration::from_secs(3), &credentials).await;
-    for _ in 0..100 {
-        if credentials.started() >= 2 {
-            break;
-        }
-        step(Duration::from_millis(100)).await;
-    }
+    spate_test::wait_until_async(
+        Duration::from_secs(10),
+        "a tick starts a reload",
+        async || credentials.started() >= 2,
+    )
+    .await;
     assert_eq!(credentials.started(), 2, "a tick started a reload");
     assert!(dropped.try_recv().is_err(), "the load is under way");
     drop(feed);
@@ -6159,12 +6152,10 @@ async fn a_failing_receive_backs_off_from_200ms_to_5s_and_restarts_after_a_reply
     // The next receive long-polls 20 s and answers empty; the receive after
     // it fails, and its retry follows within 200 ms.
     queue.receive_down.store(false, Ordering::SeqCst);
-    for _ in 0..50 {
-        if queue.receives_at.lock().unwrap().len() == 9 {
-            break;
-        }
-        pass(Duration::from_millis(100)).await;
-    }
+    spate_test::wait_until_async(Duration::from_secs(5), "the ninth receive", async || {
+        queue.receives_at.lock().unwrap().len() >= 9
+    })
+    .await;
     assert_eq!(queue.receives_at.lock().unwrap().len(), 9);
     queue.receive_down.store(true, Ordering::SeqCst);
     pass(Duration::from_millis(20_200)).await;

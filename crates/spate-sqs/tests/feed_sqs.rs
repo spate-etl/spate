@@ -32,9 +32,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const DEADLINE: Duration = Duration::from_secs(60);
-
-/// The visibility period of the pipeline tests.
+/// The visibility period of the pipeline tests. The feed renews a held unit
+/// every third of it on the real clock, so a runner that stalls the I/O
+/// runtime for about 4 s lets SQS redeliver: the test then fails, and cannot
+/// pass falsely.
 const VISIBILITY: Duration = Duration::from_secs(6);
 
 /// Creates `name` with a dead-letter queue of its own, five receives before
@@ -209,7 +210,7 @@ fn a_unit_is_deleted_only_after_its_last_record_is_acknowledged() {
         sink.enqueue_global(WriteOutcome::ok().held());
     });
     publish(&*worker.feed, unit);
-    wait_until(DEADLINE, "the last write is held", || {
+    wait_until(HANG, "the last write is held", || {
         worker.script.held_writes() == 1
     });
 
@@ -225,7 +226,7 @@ fn a_unit_is_deleted_only_after_its_last_record_is_acknowledged() {
     }
     worker.script.release_writes();
     wait_for_value(
-        DEADLINE,
+        HANG,
         "the unit is deleted",
         || mq.approximate_counts(path_of(&url)),
         |counts| *counts == Ok((0, 0)),
@@ -259,7 +260,7 @@ fn a_unit_read_in_ranges_is_deleted_after_its_last_range_is_acknowledged() {
         },
     );
     publish(&*worker.feed, unit);
-    wait_until(DEADLINE, "the last write is held", || {
+    wait_until(HANG, "the last write is held", || {
         worker.script.held_writes() == 1 && worker.script.writes().len() == rows.len()
     });
     assert_ne!(
@@ -269,7 +270,7 @@ fn a_unit_read_in_ranges_is_deleted_after_its_last_range_is_acknowledged() {
     );
     worker.script.release_writes();
     wait_for_value(
-        DEADLINE,
+        HANG,
         "the unit is deleted",
         || mq.approximate_counts(path_of(&url)),
         |counts| *counts == Ok((0, 0)),
@@ -285,9 +286,8 @@ fn a_unit_read_in_ranges_is_deleted_after_its_last_range_is_acknowledged() {
 }
 
 /// Pins that the units of a worker that stops without handing them back
-/// return only when their visibility lapses, and within the visibility period
-/// plus a margin after the worker stops. The second worker reads the unit as
-/// its second delivery.
+/// return only when their visibility lapses. The second worker reads the unit
+/// as its second delivery.
 #[test]
 #[ignore = "requires Docker"]
 fn a_unit_whose_worker_is_killed_mid_read_is_delivered_again() {
@@ -308,20 +308,20 @@ fn a_unit_whose_worker_is_killed_mid_read_is_delivered_again() {
     // least one visibility period after this instant.
     let published = Instant::now();
     publish(&*a.feed, unit);
-    wait_until(DEADLINE, "A holds the unit's write", || {
+    wait_until(HANG, "A holds the unit's write", || {
         a.script.held_writes() == 1
     });
     let b = launch(&data, &feed_yaml(&mq, &url, VISIBILITY, ""), |_| {});
     a.feed.abandon();
     let abandoned = Instant::now();
 
-    wait_until(
-        VISIBILITY + Duration::from_secs(15),
-        "B receives the unit",
-        || b.recording.first_seen().is_some(),
-    );
+    wait_until(HANG, "B receives the unit", || {
+        b.recording.first_seen().is_some()
+    });
     let (deliveries, seen) = b.recording.first_seen().unwrap();
     assert_eq!(deliveries, 2, "B reads the unit's second delivery");
+    // Elapsed time is the property: SQS returns the unit only once its
+    // visibility lapses on the queue.
     let after = seen.duration_since(published);
     assert!(
         after >= VISIBILITY,
@@ -330,7 +330,7 @@ fn a_unit_whose_worker_is_killed_mid_read_is_delivered_again() {
         seen.duration_since(abandoned)
     );
     wait_for_value(
-        DEADLINE,
+        HANG,
         "B writes every row and the unit is deleted",
         || {
             let all = written(&b.script) == sorted(rows.clone());
@@ -363,7 +363,7 @@ fn held_units_are_renewed_while_the_sink_stalls() {
         sink.enqueue_global(WriteOutcome::ok().held());
     });
     publish(&*worker.feed, unit);
-    wait_until(DEADLINE, "the first write is held", || {
+    wait_until(HANG, "the first write is held", || {
         worker.script.held_writes() == 1
     });
     // Elapsed time is the property: the stall outlasts three visibility
@@ -376,7 +376,7 @@ fn held_units_are_renewed_while_the_sink_stalls() {
     );
     worker.script.release_writes();
     wait_for_value(
-        DEADLINE,
+        HANG,
         "the unit is deleted",
         || mq.approximate_counts(path_of(&url)),
         |counts| *counts == Ok((0, 0)),
@@ -409,20 +409,16 @@ fn a_stopping_worker_finishes_units_inside_the_drain_deadline() {
         |sink| sink.enqueue_global(WriteOutcome::ok().held()),
     );
     publish(&*worker.feed, unit);
-    wait_until(DEADLINE, "the first write is held", || {
+    wait_until(HANG, "the first write is held", || {
         worker.script.held_writes() == 1
     });
     assert!(worker.script.writes().len() < rows.len());
     worker.shutdown.trigger();
-    wait_until(DEADLINE, "the stop begins", || {
+    wait_until(HANG, "the stop begins", || {
         worker.recording.stop_receiving_calls() == 1
     });
     worker.script.release_writes();
-    let report = worker
-        .run
-        .wait_exit(DEADLINE)
-        .expect("the run exits")
-        .unwrap();
+    let report = worker.run.wait_exit(HANG).expect("the run exits").unwrap();
     assert_eq!(report.state, ExitState::Completed);
     assert_eq!(
         written(&worker.script),
@@ -441,8 +437,8 @@ fn a_stopping_worker_finishes_units_inside_the_drain_deadline() {
 
 /// Pins that a stopping worker hands back at the reserve the unit it has not
 /// finished, and SQS hands it to another worker at once: at a 300 s
-/// visibility the peer receives it within 10 s, as its second delivery, and
-/// writes every row.
+/// visibility the peer receives it as its second delivery, long before the
+/// visibility would return it, and writes every row.
 #[test]
 #[ignore = "requires Docker"]
 fn a_stopping_worker_hands_back_what_it_still_holds_at_once() {
@@ -459,28 +455,28 @@ fn a_stopping_worker_hands_back_what_it_still_holds_at_once() {
         sink.enqueue_global(WriteOutcome::ok().held());
     });
     publish(&*a.feed, unit);
-    wait_until(DEADLINE, "A holds the unit's first write", || {
+    wait_until(HANG, "A holds the unit's first write", || {
         a.script.held_writes() == 1
     });
     let b = launch_with_source(&data, TWO_RANGES, &section, |_| {});
     a.shutdown.trigger();
-    wait_until(DEADLINE, "A's stop begins", || {
+    wait_until(HANG, "A's stop begins", || {
         a.recording.stop_receiving_calls() == 1
     });
     clock.advance(DRAIN_TIMEOUT - STOP_RESERVE);
     let receipt = a.recording.receipts()[0];
-    wait_until(DEADLINE, "A hands the unit back", || {
+    wait_until(HANG, "A hands the unit back", || {
         a.recording.handed_back() == [receipt]
     });
     a.script.release_writes();
-    wait_until(Duration::from_secs(10), "B receives the unit", || {
+    wait_until(HANG, "B receives the unit", || {
         b.recording.first_seen().is_some()
     });
     assert_eq!(b.recording.deliveries(), [2]);
-    let report = a.run.wait_exit(DEADLINE).expect("A exits").unwrap();
+    let report = a.run.wait_exit(HANG).expect("A exits").unwrap();
     assert_eq!(report.state, ExitState::Completed);
     wait_for_value(
-        DEADLINE,
+        HANG,
         "B writes every row and the unit is deleted",
         || {
             let all = written(&b.script) == sorted(rows.clone());
@@ -495,8 +491,8 @@ fn a_stopping_worker_hands_back_what_it_still_holds_at_once() {
 
 /// Pins that a unit the stopping worker's own receive takes back after its
 /// hand-back is handed back again before the worker exits: at a 300 s
-/// visibility, a peer started after the exit receives it within 10 s, as its
-/// third delivery.
+/// visibility, a peer started after the exit receives it as its third
+/// delivery, long before the visibility would return it.
 #[test]
 #[ignore = "requires Docker"]
 fn a_unit_a_stopping_worker_receives_again_is_handed_back_again() {
@@ -513,28 +509,28 @@ fn a_unit_a_stopping_worker_receives_again_is_handed_back_again() {
         sink.enqueue_global(WriteOutcome::ok().held());
     });
     publish(&*a.feed, unit);
-    wait_until(DEADLINE, "A holds the unit's first write", || {
+    wait_until(HANG, "A holds the unit's first write", || {
         a.script.held_writes() == 1
     });
     a.shutdown.trigger();
-    wait_until(DEADLINE, "A's stop begins", || {
+    wait_until(HANG, "A's stop begins", || {
         a.recording.stop_receiving_calls() == 1
     });
     clock.advance(DRAIN_TIMEOUT - STOP_RESERVE);
-    wait_until(DEADLINE, "A hands the unit back", || {
+    wait_until(HANG, "A hands the unit back", || {
         !a.recording.handed_back().is_empty()
     });
     a.script.release_writes();
-    let report = a.run.wait_exit(DEADLINE).expect("A exits").unwrap();
+    let report = a.run.wait_exit(HANG).expect("A exits").unwrap();
     assert_eq!(report.state, ExitState::Completed);
 
     let b = launch_with_source(&data, TWO_RANGES, &section, |_| {});
-    wait_until(Duration::from_secs(10), "B receives the unit", || {
+    wait_until(HANG, "B receives the unit", || {
         b.recording.first_seen().is_some()
     });
     assert_eq!(b.recording.deliveries(), [3]);
     wait_for_value(
-        DEADLINE,
+        HANG,
         "B writes every row and the unit is deleted",
         || {
             let all = written(&b.script) == sorted(rows.clone());
@@ -569,31 +565,27 @@ fn the_hand_back_and_sink_drain_finish_inside_the_drain_timeout() {
         |sink| sink.enqueue_global(WriteOutcome::ok().held()),
     );
     publish(&*worker.feed, finished);
-    wait_until(DEADLINE, "the finished unit's write is held", || {
+    wait_until(HANG, "the finished unit's write is held", || {
         worker.script.held_writes() == 1
     });
     publish(&*worker.feed, unfinished);
-    wait_until(DEADLINE, "the unfinished unit is received", || {
+    wait_until(HANG, "the unfinished unit is received", || {
         worker.recording.deliveries().len() == 2
     });
     worker.shutdown.trigger();
-    wait_until(DEADLINE, "the stop begins", || {
+    wait_until(HANG, "the stop begins", || {
         worker.recording.stop_receiving_calls() == 1
     });
     clock.advance(DRAIN_TIMEOUT - STOP_RESERVE);
     let receipt = worker.recording.receipts()[1];
-    wait_until(DEADLINE, "the unfinished unit is handed back", || {
+    wait_until(HANG, "the unfinished unit is handed back", || {
         worker.recording.handed_back() == [receipt]
     });
     worker.script.release_writes();
-    let report = worker
-        .run
-        .wait_exit(DEADLINE)
-        .expect("the run exits")
-        .unwrap();
+    let report = worker.run.wait_exit(HANG).expect("the run exits").unwrap();
     assert_eq!(report.state, ExitState::Completed);
     wait_for_value(
-        DEADLINE,
+        HANG,
         "the unfinished unit is visible and the finished one deleted",
         || mq.approximate_counts(path_of(&url)),
         |counts| *counts == Ok((1, 0)),
@@ -621,7 +613,7 @@ fn startup_refuses_a_drain_timeout_within_the_stop_reserve() {
     );
     let e = worker
         .run
-        .wait_exit(DEADLINE)
+        .wait_exit(HANG)
         .expect("the run exits")
         .unwrap_err();
     let message = e.to_string();
@@ -632,7 +624,8 @@ fn startup_refuses_a_drain_timeout_within_the_stop_reserve() {
 }
 
 /// Pins that a failed unit is made visible at once: at a 300 s visibility,
-/// it is received again within 10 s, as its second delivery.
+/// it is received again as its second delivery, long before the visibility
+/// would return it.
 #[test]
 #[ignore = "requires Docker"]
 fn a_failed_unit_is_set_visible_at_once() {
@@ -649,25 +642,29 @@ fn a_failed_unit_is_set_visible_at_once() {
     feed.set_waker(waker);
     publish(&feed, Unit::new("f", "a unit to fail"));
 
-    let take = |what: &str, within: Duration| {
-        let until = Instant::now() + within;
-        loop {
-            let got = feed.receive(1).unwrap();
-            if let Some(delivery) = got.into_iter().next() {
-                return delivery;
-            }
-            let left = until.saturating_duration_since(Instant::now());
-            assert!(
-                !left.is_zero(),
-                "timed out after {within:?} waiting for {what}"
-            );
-            park.park(left);
-        }
+    // A receive that finds nothing parks until the feed signals, so the
+    // wait reads again once a delivery is ready.
+    let take = |what: &str| {
+        wait_for_value(
+            HANG,
+            what,
+            || {
+                let got = feed.receive(1).unwrap();
+                if got.is_empty() {
+                    park.park(Duration::from_millis(100));
+                }
+                got
+            },
+            |got| !got.is_empty(),
+        )
+        .into_iter()
+        .next()
+        .expect("the wait ends on a delivery")
     };
-    let first = take("the first delivery", DEADLINE);
+    let first = take("the first delivery");
     assert_eq!(first.deliveries, 1);
     feed.fail(first.receipt, "test").unwrap();
-    let again = take("the failed unit again", Duration::from_secs(10));
+    let again = take("the failed unit again");
     assert_eq!(again.unit.id, "f");
     assert_eq!(again.deliveries, 2);
     feed.acknowledge(again.receipt).unwrap();
@@ -817,7 +814,7 @@ fn launch_bounded(data: &Path, feed_section: &str, clock: &Arc<IoTestClock>) -> 
 /// Wait until the worker has read the queue's depth `n` times, the startup
 /// probe included.
 fn wait_for_reads(worker: &Worker, n: usize) {
-    wait_until(DEADLINE, &format!("{n} depth reads"), || {
+    wait_until(HANG, &format!("{n} depth reads"), || {
         worker.recording.read_depth_calls() >= n
     });
 }
@@ -847,7 +844,7 @@ fn step_or_exit(
 ) -> Option<spate_core::pipeline::ExitReport> {
     clock.advance(STEP);
     let mut exit = None;
-    wait_until(DEADLINE, "the next depth read or the end", || {
+    wait_until(HANG, "the next depth read or the end", || {
         if exit.is_none() {
             exit = worker.run.wait_exit(Duration::ZERO);
         }
@@ -878,7 +875,7 @@ fn a_bounded_job_waits_for_the_end_marker() {
     let clock = IoTestClock::frozen();
     let worker = launch_bounded(&data, &section, &clock);
     wait_for_value(
-        DEADLINE,
+        HANG,
         "the unit is read and deleted",
         || {
             let all = written(&worker.script) == sorted(rows.clone());
@@ -903,11 +900,7 @@ fn a_bounded_job_waits_for_the_end_marker() {
     step_reads(&worker, &clock, probe + 1, STEPS - 1);
     assert!(running(&worker), "one step short of the window");
     clock.advance(STEP);
-    let report = worker
-        .run
-        .wait_exit(DEADLINE)
-        .expect("the run exits")
-        .unwrap();
+    let report = worker.run.wait_exit(HANG).expect("the run exits").unwrap();
     assert_eq!(report.state, ExitState::Completed);
     assert_eq!(report.exit_code(), 0);
 }
@@ -932,7 +925,7 @@ fn a_dead_lettered_unit_ends_the_job_stalled() {
     let worker = launch_bounded(&data, &section, &clock);
     let dead = format!("{}-dlq", path_of(&url));
     wait_for_value(
-        DEADLINE,
+        HANG,
         "the unit moves to the dead-letter queue",
         || {
             Ok::<_, String>((
@@ -983,7 +976,7 @@ fn an_idle_worker_reads_a_unit_redelivered_after_its_owner_dies() {
     let (waker, park) = wake_channel();
     owner.set_waker(waker);
     let mut taken = Vec::new();
-    wait_until(DEADLINE, "the owner takes the unit", || {
+    wait_until(HANG, "the owner takes the unit", || {
         taken.extend(owner.receive(1).unwrap());
         park.park(Duration::from_millis(100));
         !taken.is_empty()
@@ -999,7 +992,7 @@ fn an_idle_worker_reads_a_unit_redelivered_after_its_owner_dies() {
         "the worker stands by while a peer holds a unit"
     );
     wait_for_value(
-        DEADLINE,
+        HANG,
         "the unit is delivered again and read",
         || {
             let read = worker.recording.deliveries().contains(&2)

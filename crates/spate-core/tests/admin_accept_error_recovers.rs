@@ -8,8 +8,6 @@
 
 mod common;
 
-use std::time::Duration;
-
 use common::descriptors;
 use spate_core::admin::{AdminServer, HealthState, HealthThresholds};
 use spate_test::{HANG, LogCapture};
@@ -42,17 +40,12 @@ fn the_admin_server_serves_on_after_accept_fails() {
         let mut full = descriptors::fill();
         full.take_last();
         let first = tokio::net::TcpStream::connect(addr).await.expect("connect");
-        tokio::time::timeout(HANG, async {
-            while !logs
-                .lines()
+        spate_test::wait_until_async(HANG, "the failed accept is logged", async || {
+            logs.lines()
                 .iter()
                 .any(|l| l.contains("cannot accept a connection"))
-            {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
         })
-        .await
-        .expect("the failed accept is logged");
+        .await;
 
         // With descriptors free again, a new client is served.
         drop(first);

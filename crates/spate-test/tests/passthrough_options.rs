@@ -7,12 +7,12 @@ use spate_core::pipeline::{Pipeline, RuntimeOptions};
 use spate_test::{
     PipelineRun, TestEncoder, capture_sink, metric_value, passthrough_runtime, scripted_source,
 };
-use std::time::Duration;
 
 const CONFIG: &str = r#"
 pipeline: { name: options-apply, threads: 1, io_threads: 1 }
 admin: { listen: "127.0.0.1:0" }
 metrics: { exporter: prometheus }
+checkpoint: { drain_timeout: 1h }
 source: { scripted: {} }
 sink: { capture: {} }
 "#;
@@ -39,7 +39,7 @@ fn the_options_given_are_the_options_the_run_uses() {
     let run = PipelineRun::spawn(move || runtime.run());
     shutdown.trigger();
     let report = run
-        .wait_exit(Duration::from_secs(20))
+        .wait_exit(spate_test::HANG)
         .expect("the run exits")
         .expect("run");
     assert_eq!(report.exit_code(), 0, "clean drain");

@@ -11,11 +11,13 @@ use spate_core::sink::KeyHashRouter;
 use spate_core::source::LaneId;
 use spate_test::{BytesPassthrough, HANG, PipelineRun, TestEncoder, capture_sink, scripted_source};
 
+// A drain that runs out of its deadline still exits clean, so the deadline
+// sits out of the exit wait's reach.
 const CONFIG: &str = r"
 pipeline: { name: event-basis-latency, threads: 1, io_threads: 1 }
 admin: { listen: none }
 metrics: { exporter: none, e2e_basis: event }
-checkpoint: { interval: 100ms, drain_timeout: 2s }
+checkpoint: { interval: 100ms, drain_timeout: 1h }
 source: { scripted: {} }
 sinks:
   a: { capture: {} }

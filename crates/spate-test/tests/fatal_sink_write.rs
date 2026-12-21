@@ -12,7 +12,6 @@ use spate_core::source::LaneId;
 use spate_test::{
     BytesPassthrough, PipelineRun, TestEncoder, WriteOutcome, capture_sink, scripted_source,
 };
-use std::time::Duration;
 
 const CONFIG: &str = r#"
 pipeline: { name: fatal-sink-write, threads: 1, io_threads: 1 }
@@ -67,7 +66,7 @@ fn the_stall_failure_names_the_sink_and_its_error() {
     handle.push(p, None, b"banana");
 
     let report = run
-        .wait_exit(Duration::from_secs(10))
+        .wait_exit(spate_test::HANG)
         .expect("pipeline did not stop on its own after a fatal sink write")
         .expect("run");
     let ExitState::Failed(failure) = report.state else {

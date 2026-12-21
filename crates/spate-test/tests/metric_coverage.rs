@@ -15,13 +15,14 @@ use spate_core::record::PartitionId;
 use spate_core::source::LaneId;
 use spate_test::{TestEncoder, capture_sink, decode_rows, passthrough_runtime, scripted_source};
 use std::collections::BTreeSet;
-use std::time::Duration;
 
+// A drain that runs out of its deadline still exits clean, so the deadline
+// sits out of the exit wait's reach.
 const CONFIG: &str = r#"
 pipeline: { name: coverage, threads: 2, io_threads: 1 }
 admin: { listen: "127.0.0.1:0" }
 metrics: { exporter: prometheus }
-checkpoint: { interval: 100ms }
+checkpoint: { interval: 100ms, drain_timeout: 1h }
 source: { scripted: {} }
 sink: { capture: {} }
 "#;
@@ -32,7 +33,7 @@ const DETAIL_CONFIG: &str = r#"
 pipeline: { name: coverage-detail, threads: 2, io_threads: 1 }
 admin: { listen: "127.0.0.1:0" }
 metrics: { exporter: prometheus, per_partition_detail: true }
-checkpoint: { interval: 100ms }
+checkpoint: { interval: 100ms, drain_timeout: 1h }
 source: { scripted: {} }
 sink: { capture: {} }
 "#;
@@ -50,10 +51,6 @@ struct Coverage {
 }
 
 /// Run a scripted pipeline to a clean drain and report what it wrote.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test joins the pipeline thread"
-)]
 fn run_scenario(config: &str) -> Coverage {
     // Installed before anything builds. `spate-core`'s own `install` then finds
     // the global slot taken, warns, and runs against this recorder with a
@@ -80,7 +77,7 @@ fn run_scenario(config: &str) -> Coverage {
     witness.reset();
 
     let shutdown = runtime.shutdown_handle();
-    let join = std::thread::spawn(move || runtime.run());
+    let run = spate_test::PipelineRun::spawn(move || runtime.run());
 
     let p = PartitionId(0);
     handle.assign_lanes(&[(LaneId(0), p)]);
@@ -88,9 +85,12 @@ fn run_scenario(config: &str) -> Coverage {
     for payload in [&b"alpha"[..], b"beta", b"gamma"] {
         last = handle.push(p, Some(b"key"), payload);
     }
-    handle.wait_committed(Duration::from_secs(10), p, last + 1);
+    handle.wait_committed(spate_test::HANG, p, last + 1);
     shutdown.trigger();
-    let report = join.join().expect("join").expect("run");
+    let report = run
+        .wait_exit(spate_test::HANG)
+        .expect("the run exits after shutdown")
+        .expect("run");
     assert_eq!(report.exit_code(), 0, "clean drain");
 
     // The run moved records, so the witness describes a working pipeline.

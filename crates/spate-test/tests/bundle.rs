@@ -13,10 +13,11 @@ use spate_test::{
     BytesPassthrough, CaptureSink, TestEncoder, capture_sink, decode_rows, scripted_source,
     unique_name,
 };
-use std::time::Duration;
 
 /// A one-thread pipeline config under a name no other test in this binary
 /// uses, since gauge ownership is process-wide (INV-10).
+// A drain that runs out of its deadline still exits clean, so the deadline
+// sits out of the exit wait's reach.
 fn config() -> PipelineConfig {
     let name = unique_name("bundle-test");
     PipelineConfig::from_str(&format!(
@@ -24,6 +25,7 @@ fn config() -> PipelineConfig {
 pipeline: {{ name: {name}, threads: 1, io_threads: 1 }}
 admin: {{ listen: none }}
 metrics: {{ exporter: none }}
+checkpoint: {{ drain_timeout: 1h }}
 source: {{ scripted: {{}} }}
 sink: {{ capture: {{}} }}
 "#
@@ -112,10 +114,6 @@ fn a_capture_sinks_codec_codes_every_captured_frame() {
 
 /// Run `alpha`, `beta` and `gamma` through a one-thread pipeline into `sink`,
 /// and stop once the source commits past them.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test joins the pipeline thread"
-)]
 fn run_three_records(sink: CaptureSink) {
     let (source, handle) = scripted_source();
 
@@ -143,7 +141,7 @@ fn run_three_records(sink: CaptureSink) {
         .expect("into_runtime");
 
     let shutdown = runtime.shutdown_handle();
-    let join = std::thread::spawn(move || runtime.run());
+    let run = spate_test::PipelineRun::spawn(move || runtime.run());
 
     let p = PartitionId(0);
     handle.assign_lanes(&[(LaneId(0), p)]);
@@ -154,8 +152,11 @@ fn run_three_records(sink: CaptureSink) {
 
     // At-least-once: the watermark (one-past-last) only reaches past
     // `last` once the capture writer durably acknowledged every record.
-    handle.wait_committed(Duration::from_secs(10), p, last + 1);
+    handle.wait_committed(spate_test::HANG, p, last + 1);
     shutdown.trigger();
-    let report = join.join().expect("join").expect("run");
+    let report = run
+        .wait_exit(spate_test::HANG)
+        .expect("the run exits after shutdown")
+        .expect("run");
     assert_eq!(report.exit_code(), 0, "clean drain");
 }

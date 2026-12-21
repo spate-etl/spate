@@ -7,16 +7,13 @@ use spate_core::pipeline::{Pipeline, RuntimeOptions};
 use spate_core::record::PartitionId;
 use spate_core::source::LaneId;
 use spate_test::{PipelineRun, TestEncoder, capture_sink, passthrough_runtime, scripted_source};
-use std::time::Duration;
 use tokio::signal::unix::{SignalKind, signal};
-
-const DEADLINE: Duration = Duration::from_secs(10);
 
 const CONFIG: &str = r#"
 pipeline: { name: signal-off, threads: 1, io_threads: 1 }
 admin: { listen: none }
 metrics: { exporter: none }
-checkpoint: { interval: 100ms }
+checkpoint: { interval: 100ms, drain_timeout: 1h }
 source: { scripted: {} }
 sink: { capture: {} }
 "#;
@@ -57,20 +54,20 @@ fn a_sigterm_leaves_the_run_going() {
     // has had time to start any listener the run was given.
     for _ in 0..5 {
         let last = handle.push(p, None, b"row");
-        handle.wait_committed(DEADLINE, p, last + 1);
+        handle.wait_committed(spate_test::HANG, p, last + 1);
         let sent = std::process::Command::new("kill")
             .args(["-TERM", &pid])
             .status()
             .unwrap();
         assert!(sent.success());
         signals
-            .block_on(async { tokio::time::timeout(DEADLINE, listener.recv()).await })
+            .block_on(async { tokio::time::timeout(spate_test::HANG, listener.recv()).await })
             .expect("the test's listener saw the signal");
     }
 
     shutdown.trigger();
     let report = run
-        .wait_exit(DEADLINE)
+        .wait_exit(spate_test::HANG)
         .expect("the run exits")
         .expect("run");
     assert_eq!(report.exit_code(), 0, "clean drain");

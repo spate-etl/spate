@@ -12,23 +12,21 @@ use spate_core::pipeline::{Pipeline, RuntimeOptions};
 use spate_core::record::PartitionId;
 use spate_core::source::LaneId;
 use spate_test::{TestEncoder, capture_sink, decode_rows, passthrough_runtime, scripted_source};
-use std::time::Duration;
 
 // Prometheus exporter so the mocks' families are recorded; port 0 lets the OS
 // pick a free admin port (no collision with a real deployment).
+// A drain that runs out of its deadline still exits clean, so the deadline
+// sits out of the exit wait's reach.
 const CONFIG: &str = r#"
 pipeline: { name: seam-test, threads: 1, io_threads: 1 }
 admin: { listen: "127.0.0.1:0" }
 metrics: { exporter: prometheus }
+checkpoint: { drain_timeout: 1h }
 source: { scripted: {} }
 sink: { capture: {} }
 "#;
 
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test joins the pipeline thread"
-)]
 fn source_and_sink_receive_role_scoped_meters() {
     let (source, handle) = scripted_source();
     let (sink, script) = capture_sink(1, 1);
@@ -44,7 +42,7 @@ fn source_and_sink_receive_role_scoped_meters() {
     );
 
     let shutdown = runtime.shutdown_handle();
-    let join = std::thread::spawn(move || runtime.run());
+    let run = spate_test::PipelineRun::spawn(move || runtime.run());
 
     let p = PartitionId(0);
     handle.assign_lanes(&[(LaneId(0), p)]);
@@ -52,9 +50,12 @@ fn source_and_sink_receive_role_scoped_meters() {
     for payload in [&b"alpha"[..], b"beta"] {
         last = handle.push(p, Some(b"key"), payload);
     }
-    handle.wait_committed(Duration::from_secs(10), p, last + 1);
+    handle.wait_committed(spate_test::HANG, p, last + 1);
     shutdown.trigger();
-    let report = join.join().expect("join").expect("run");
+    let report = run
+        .wait_exit(spate_test::HANG)
+        .expect("the run exits after shutdown")
+        .expect("run");
     assert_eq!(report.exit_code(), 0, "clean drain");
 
     // Records still flowed end-to-end.

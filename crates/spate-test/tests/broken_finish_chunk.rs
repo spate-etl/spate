@@ -46,7 +46,7 @@ const CONFIG: &str = r#"
 pipeline: { name: broken-finish, threads: 1, io_threads: 1 }
 admin: { listen: none }
 metrics: { exporter: none }
-checkpoint: { interval: 30s, drain_timeout: 5s, stalled_fail_after: 60s }
+checkpoint: { interval: 1h, drain_timeout: 1h, stalled_fail_after: 1h }
 source: { scripted: {} }
 sink: { capture: {} }
 "#;
@@ -78,15 +78,16 @@ fn a_finalize_failure_on_the_shutdown_drain_fails_the_run() {
     handle.assign_lanes(&[(LaneId(0), p)]);
     handle.push(p, None, b"row");
 
-    // Buffered well short of the 30s commit tick, so only the shutdown drain
-    // finalizes it.
-    wait_until(Duration::from_secs(10), "the row is buffered", || {
+    // Out of real time's reach: a commit tick finalizes the chunk too, and a
+    // driver held past the drain deadline also fails the run, so only the
+    // shutdown drain's finalize may.
+    wait_until(spate_test::HANG, "the row is buffered", || {
         encoded.load(Ordering::SeqCst) == 1
     });
     shutdown.trigger();
 
     let report = run
-        .wait_exit(Duration::from_secs(20))
+        .wait_exit(spate_test::HANG)
         .expect("pipeline did not exit")
         .expect("run");
     assert!(

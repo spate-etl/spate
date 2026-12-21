@@ -15,9 +15,7 @@
 //! the buffer. Every record reaches its sink there, so what the first test
 //! measures is when the held acks resolve.
 
-// The sample table on stderr is the test's diagnostic payload on failure.
-#![allow(clippy::print_stderr)]
-
+use spate_core::clock::TestClock;
 use spate_core::config::PipelineConfig;
 use spate_core::deser::Owned;
 use spate_core::error::ErrorPolicy;
@@ -27,24 +25,25 @@ use spate_core::record::PartitionId;
 use spate_core::sink::KeyHashRouter;
 use spate_core::source::LaneId;
 use spate_test::{
-    BytesPassthrough, CaptureSink, ScriptedSource, TestEncoder, capture_sink, metric_series,
-    scripted_source,
+    BytesPassthrough, CaptureSink, HANG, PipelineRun, ScriptedSource, TestEncoder, capture_sink,
+    scripted_source, wait_until,
 };
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-// Keep `admin.listen` at `none`. A fixed port is one a concurrent test can
-// hold, and the exposition is read in process through `Pipeline::metrics()`.
 const SUSTAINED_CONFIG: &str = r#"
 pipeline: { name: age-seal-repro, threads: 1, io_threads: 1 }
 admin: { listen: none }
-metrics: { exporter: prometheus }
+metrics: { exporter: none }
 checkpoint: { interval: 200ms, max_pending_batches: 1000000, drain_timeout: 10s }
 source: { scripted: {} }
 sinks:
   hot: { capture: {} }
   rare: { capture: {} }
 "#;
+
+/// `checkpoint.interval` in [`SUSTAINED_CONFIG`].
+const INTERVAL: Duration = Duration::from_millis(200);
 
 const CONTROL_CONFIG: &str = r#"
 pipeline: { name: age-seal-control, threads: 1, io_threads: 1 }
@@ -57,45 +56,16 @@ sinks:
   rare: { capture: {} }
 "#;
 
-/// Sum of the unlabeled `spate_checkpoint_pending_batches` samples in the
-/// exposition.
-///
-/// The `partition`-labeled series share the name and carry one partition's
-/// count each, so summing them alongside the aggregate would add the max
-/// across partitions to the partitions themselves.
-fn pending_gauge(render: &dyn Fn() -> String) -> f64 {
-    metric_series(&render(), "spate_checkpoint_pending_batches", &[])
-        .iter()
-        .filter(|s| s.label("partition").is_none())
-        .map(|s| s.value)
-        .sum()
-}
-
-struct Sample {
-    at: Duration,
-    pushed: i64,
-    committed: Option<i64>,
-    pending: f64,
-    hot_writes: usize,
-    rare_writes: usize,
-}
-
 /// Assemble the two-branch split pipeline: first payload byte `h` → sink
 /// "hot", `r` → sink "rare". Mirrors a per-record-type split where one type
 /// is orders of magnitude colder than the rest.
-///
-/// Returns the exporter's render function alongside the runtime, so a caller
-/// reads the exposition in process.
 fn build_pipeline(
     config: &str,
     source: ScriptedSource,
     sink_hot: CaptureSink,
     sink_rare: CaptureSink,
     options: RuntimeOptions,
-) -> (
-    Arc<dyn Fn() -> String + Send + Sync>,
-    PipelineRuntime<ScriptedSource>,
-) {
+) -> PipelineRuntime<ScriptedSource> {
     let pipeline = Pipeline::from_config(PipelineConfig::from_str(config).expect("config"))
         .expect("builder")
         .add_sink("hot", sink_hot)
@@ -118,48 +88,41 @@ fn build_pipeline(
                 })
                 .build()
         });
-    let render = pipeline.metrics().render_fn();
-    let runtime = pipeline
+    pipeline
         .with_options(options)
         .into_runtime(source)
-        .expect("into_runtime");
-    (render, runtime)
+        .expect("into_runtime")
 }
 
 /// The contract this test pins down: a record routed to a low-volume split
-/// branch must not hold the partition watermark for longer than a bounded
-/// interval **while ingest continues**. The commit tick supplies that bound
+/// branch must not hold the partition watermark past the commit tick that
+/// follows its write **while ingest continues**. The tick supplies that bound
 /// by sealing the branch's partial shard buffer before it reaches
 /// `target_bytes`.
+///
+/// The pipeline clock is frozen, so `idle_flush` never fires and only a tick
+/// the test makes can seal the buffer. One tick seals it, the sink writes it
+/// a linger later, and the next tick commits past it.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test joins the pipeline thread"
-)]
 fn commits_advance_past_low_volume_branch_under_sustained_load() {
     let (source, handle) = scripted_source();
     let (sink_hot, script_hot) = capture_sink(1, 1);
     let (sink_rare, script_rare) = capture_sink(1, 1);
 
-    let (render, runtime) = build_pipeline(
+    let runtime = build_pipeline(
         SUSTAINED_CONFIG,
         source,
         sink_hot,
         sink_rare,
         RuntimeOptions {
             handle_signals: false,
-            // Model continuous ingest: at production rates a lane poll never
-            // comes back empty, so the driver's idle-flush path is never
-            // reached and only the commit tick seals a partial buffer. A large
-            // value here removes scheduler-jitter flakiness without changing
-            // what is being tested; the bound below must hold *without* an
-            // idle lull.
-            idle_flush: Duration::from_secs(30),
             ..RuntimeOptions::default()
         },
     );
+    let clock = TestClock::frozen();
+    let runtime = runtime.with_clock(Arc::clone(&clock) as _);
     let shutdown = runtime.shutdown_handle();
-    let join = std::thread::spawn(move || runtime.run());
+    let run = PipelineRun::spawn(move || runtime.run());
 
     let p = PartitionId(0);
     handle.assign_lanes(&[(LaneId(0), p)]);
@@ -169,115 +132,43 @@ fn commits_advance_past_low_volume_branch_under_sustained_load() {
 
     // The first record routes to the cold branch: its ack goes into that
     // branch's shard buffer and the watermark is pinned at offset 0 until the
-    // buffer seals. ~5 more rares trickle in below, together a few hundred
-    // bytes against a 64 KiB target, a cold DNS-type table's arrival pattern.
+    // buffer seals. A few hundred bytes sit against a 64 KiB target, a cold
+    // DNS-type table's arrival pattern.
     let rare0 = handle.push(p, None, &rare_payload);
-    let mut pushed = rare0;
-
-    let started = Instant::now();
-    let mut bursts: u32 = 0;
-    let mut samples: Vec<Sample> = Vec::new();
-    let mut watermark_passed_rare: Option<Duration> = None;
-    while started.elapsed() < Duration::from_secs(6) {
+    // Each read of the waits below pushes a burst, so polls never come back
+    // empty.
+    let load = || {
         for _ in 0..64 {
-            pushed = handle.push(p, None, &hot_payload);
+            handle.push(p, None, &hot_payload);
         }
-        bursts += 1;
-        if bursts.is_multiple_of(256) {
-            pushed = handle.push(p, None, &rare_payload);
-        }
-        if bursts.is_multiple_of(100) {
-            let committed = handle.last_committed(p);
-            samples.push(Sample {
-                at: started.elapsed(),
-                pushed,
-                committed,
-                pending: pending_gauge(&*render),
-                hot_writes: script_hot.writes().len(),
-                rare_writes: script_rare.writes().len(),
-            });
-            if watermark_passed_rare.is_none() && committed.is_some_and(|c| c > rare0) {
-                watermark_passed_rare = Some(started.elapsed());
-            }
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let final_sample = Sample {
-        at: started.elapsed(),
-        pushed,
-        committed: handle.last_committed(p),
-        pending: pending_gauge(&*render),
-        hot_writes: script_hot.writes().len(),
-        rare_writes: script_rare.writes().len(),
     };
-    if watermark_passed_rare.is_none() && final_sample.committed.is_some_and(|c| c > rare0) {
-        watermark_passed_rare = Some(final_sample.at);
-    }
-    samples.push(final_sample);
 
-    // A startup failure stops the drivers, so every sample above reads zero.
-    // Report it before the table, which has nothing to show for a pipeline
-    // that never ran, and before assertions that would describe it as
-    // something else.
-    if join.is_finished() {
-        let outcome = join.join().expect("join");
-        panic!("the pipeline exited during the load window: {outcome:?}");
-    }
-
-    eprintln!("      t   pushed      committed  pending  hot_writes  rare_writes");
-    for s in &samples {
-        eprintln!(
-            "{:>6.1}s  {:>7}  {:>13}  {:>7.0}  {:>10}  {:>11}",
-            s.at.as_secs_f64(),
-            s.pushed,
-            s.committed.map_or_else(|| "-".into(), |c| c.to_string()),
-            s.pending,
-            s.hot_writes,
-            s.rare_writes,
-        );
-    }
-
-    let last = samples.last().expect("at least one sample");
-    // Delivery-health precondition: the hot branch flushed throughout, so a
+    // Delivery-health precondition: the hot branch flushes on size, so a
     // failure below is an acknowledgment hold, not a wedged sink.
+    wait_until(HANG, "the hot branch delivers under load", || {
+        load();
+        script_hot.writes().len() >= 3
+    });
     assert!(
-        last.hot_writes >= 3,
-        "hot branch delivered only {} writes; the repro premise (healthy \
-         delivery under load) did not hold",
-        last.hot_writes
+        script_rare.writes().is_empty(),
+        "the cold branch flushed with no commit tick"
     );
+
+    clock.advance(INTERVAL);
+    wait_until(HANG, "the tick seals and writes the cold branch", || {
+        load();
+        !script_rare.writes().is_empty()
+    });
+    clock.advance(INTERVAL);
+    wait_until(HANG, "the watermark passes the cold-branch record", || {
+        load();
+        handle.last_committed(p).is_some_and(|c| c > rare0)
+    });
 
     shutdown.trigger();
-    if let Some(at) = watermark_passed_rare {
-        // Healthy behavior: the commit tick sealed the cold branch's partial
-        // buffer and the watermark moved past it while ingest continued.
-        // Bound: commit interval (200ms flush cadence) + capture-sink linger
-        // (1s) + write + one more tick, with generous slack. A regression to
-        // a laxer cadence (e.g. leaning on batch-size alone) fails here.
-        eprintln!("watermark passed the cold-branch record after {at:?} of sustained load");
-        assert!(
-            at <= Duration::from_secs(4),
-            "watermark took {at:?} to pass the cold-branch record; the \
-             commit-tick flush bounds this to ~commit interval + linger"
-        );
-        join.join().expect("join").expect("run");
-        return;
-    }
-    panic!(
-        "watermark never passed the cold split branch's first record during \
-         {:.1}s of sustained load: committed={:?} (needs > {rare0}), while \
-         checkpoint pending batches grew to {:.0} and the hot branch \
-         delivered {} writes ({} rows pushed). The cold branch flushed {} \
-         times. Its shard buffer sits below the 64 KiB chunk target holding \
-         its acks, so the commit tick's flush is what has to seal it while \
-         polls keep returning data.",
-        last.at.as_secs_f64(),
-        last.committed,
-        last.pending,
-        last.hot_writes,
-        last.pushed + 1,
-        last.rare_writes,
-    );
+    run.wait_exit(HANG)
+        .expect("the run exits after shutdown")
+        .expect("run");
 }
 
 /// Control: the *same* topology and record mix commits completely once the
@@ -285,16 +176,12 @@ fn commits_advance_past_low_volume_branch_under_sustained_load() {
 /// buffer. Every record reaches its sink here, so what the test above
 /// measures is when the held acks resolve.
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test joins the pipeline thread"
-)]
 fn low_volume_branch_acks_resolve_once_load_stops() {
     let (source, handle) = scripted_source();
     let (sink_hot, _script_hot) = capture_sink(1, 1);
     let (sink_rare, _script_rare) = capture_sink(1, 1);
 
-    let (_render, runtime) = build_pipeline(
+    let runtime = build_pipeline(
         CONTROL_CONFIG,
         source,
         sink_hot,
@@ -305,7 +192,7 @@ fn low_volume_branch_acks_resolve_once_load_stops() {
         },
     );
     let shutdown = runtime.shutdown_handle();
-    let join = std::thread::spawn(move || runtime.run());
+    let run = PipelineRun::spawn(move || runtime.run());
 
     let p = PartitionId(0);
     handle.assign_lanes(&[(LaneId(0), p)]);
@@ -322,7 +209,9 @@ fn low_volume_branch_acks_resolve_once_load_stops() {
 
     // Load has stopped: polls come back empty, `idle_flush` runs
     // `flush_terminal`, the cold buffer seals, and everything commits.
-    handle.wait_committed(Duration::from_secs(15), p, last + 1);
+    handle.wait_committed(HANG, p, last + 1);
     shutdown.trigger();
-    join.join().expect("join").expect("run");
+    run.wait_exit(HANG)
+        .expect("the run exits after shutdown")
+        .expect("run");
 }

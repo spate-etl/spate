@@ -23,7 +23,7 @@ fn pipeline(name: &str, metrics: &str) -> Pipeline {
 pipeline: {{ name: {name}, threads: 1, io_threads: 1 }}
 admin: {{ listen: none }}
 metrics: {metrics}
-checkpoint: {{ interval: 100ms }}
+checkpoint: {{ interval: 100ms, drain_timeout: 1h }}
 source: {{ scripted: {{}} }}
 sink: {{ capture: {{}} }}
 "
@@ -67,7 +67,10 @@ fn a_not_ready_payload_is_replayed_and_delivered() {
     let last = handle.push(P, None, b"c");
     handle.wait_committed(HANG, P, last + 1);
     shutdown.trigger();
-    let report = run.join().expect("run");
+    let report = run
+        .wait_exit(HANG)
+        .expect("the run exits after shutdown")
+        .expect("run");
     assert!(
         matches!(report.state, ExitState::Completed),
         "{:?}",

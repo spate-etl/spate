@@ -10,15 +10,12 @@ use spate_core::source::LaneId;
 use spate_test::{
     PipelineRun, TestEncoder, capture_sink, metric_value, passthrough_runtime, scripted_source,
 };
-use std::time::Duration;
-
-const DEADLINE: Duration = Duration::from_secs(10);
 
 const CONFIG: &str = r#"
 pipeline: { name: chain-name, threads: 1, io_threads: 1 }
 admin: { listen: "127.0.0.1:0" }
 metrics: { exporter: prometheus }
-checkpoint: { interval: 100ms }
+checkpoint: { interval: 100ms, drain_timeout: 1h }
 source: { scripted: {} }
 sink: { capture: {} }
 "#;
@@ -43,10 +40,10 @@ fn the_chain_is_named_main() {
     let p = PartitionId(0);
     handle.assign_lanes(&[(LaneId(0), p)]);
     let last = handle.push(p, None, b"row");
-    handle.wait_committed(DEADLINE, p, last + 1);
+    handle.wait_committed(spate_test::HANG, p, last + 1);
     shutdown.trigger();
     let report = run
-        .wait_exit(DEADLINE)
+        .wait_exit(spate_test::HANG)
         .expect("the run exits")
         .expect("run");
     assert_eq!(report.exit_code(), 0, "clean drain");

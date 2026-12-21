@@ -219,13 +219,12 @@ pub(crate) mod tests {
 
     /// Yields until `clock` has a sleep armed for `deadline`.
     async fn armed(clock: &IoTestClock, deadline: tokio::time::Instant) {
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while !clock.has_slept_until(deadline) {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("the wait arms its deadline");
+        spate_test::yield_until(
+            Duration::from_secs(10),
+            "the wait arms its deadline",
+            || clock.has_slept_until(deadline),
+        )
+        .await;
     }
 
     #[tokio::test]

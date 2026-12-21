@@ -2,7 +2,7 @@
 //! and the handle a round reports through.
 //!
 //! A sink reads ready while every shard has a replica that answers, the rule
-//! the write path follows when it counts a shard as healthy (ADR-0139).
+//! the write path follows when it counts a shard as healthy (ADR-0134).
 
 use super::{REPLICA_PROBE_TIMEOUT, REPLICAS_AT_ONCE, ShardWriter, SinkProbeFn};
 use crate::error::SinkError;

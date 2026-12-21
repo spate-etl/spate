@@ -2,13 +2,13 @@
 description: "Core names the replica in every failure of a sink probe built by endpoint_probe, from labels the connector passes, and ends each replica's probe at 10 seconds."
 ---
 
-# ADR-0138 — A sink's probe names each failed replica and ends each replica's probe at 10 seconds
+# ADR-0133 — A sink's probe names each failed replica and ends each replica's probe at 10 seconds
 
 - **Status:** accepted
 - **Date:** 2026-12-19
 - **Supersedes:** —
 - **Superseded by:**
-  [ADR-0139](0139-a-sink-reads-ready-while-every-shard-has-a-replica-that-answers.md)
+  [ADR-0134](0134-a-sink-reads-ready-by-shard-and-its-check-fails-the-run-only-on-a-change.md)
   (in part: a silent replica failing the probe at 10 seconds, and the
   `sink probe failed` warning naming a failed replica each round)
 
@@ -54,17 +54,17 @@ replica labels, so a replica has one name in both, or uses core's
 the probe is built, through the same check the builder applies to the
 replica labels.
 
-Per-connector text names a replica only where the connector remembers to, and
-it cannot name one that never answers. A trait method or a `Display` bound
-adds a second way to name a replica beside the labels, and a `Display` bound
-breaks every endpoint type. A probe built by the builder leaves the connector
-no way to build its own. `ThreadBound` times a step that may run on a runtime
-whose timer nothing drives, such as a `connect` under `Handle::block_on`. The
-probe has no such case: the runtime already bounds each sink's probe with its
-own timer, `CHECK_TIMEOUT`, so a thread per replica would add up to 32 threads
-for no bound the timer cannot give.
-[ADR-0137](0137-a-clickhouse-sink-asks-its-replicas-up-to-32-at-once.md) keeps
-the timing thread for the ClickHouse requests, which also run at startup.
+Per-connector text names a replica only where the connector remembers to, and it
+cannot name one that never answers. A trait method or a `Display` bound adds a
+second way to name a replica beside the labels, and a `Display` bound breaks
+every endpoint type. A probe built by the builder leaves the connector no way to
+build its own. `ThreadBound` times a step that may run on a runtime whose timer
+nothing drives, such as a `connect` under `Handle::block_on`. The probe has no
+such case: the runtime already bounds each sink's probe with its own timer,
+`CHECK_TIMEOUT`, so a thread per replica would add up to 32 threads for no bound
+the timer cannot give.
+[ADR-0134](0134-a-sink-reads-ready-by-shard-and-its-check-fails-the-run-only-on-a-change.md)
+keeps the timing thread for the ClickHouse requests, which also run at startup.
 
 ### Consequences
 
@@ -103,7 +103,7 @@ A const assert in `crates/spate-core/src/sink/mod.rs` holds
 
 - Landed in the pull request that is part of
   [#2806](https://github.com/spate-etl/spate/issues/2806).
-- [ADR-0136](0136-a-clickhouse-re-read-ends-within-the-check-round.md)
+- [ADR-0134](0134-a-sink-reads-ready-by-shard-and-its-check-fails-the-run-only-on-a-change.md)
   bounds the ClickHouse re-read, which this probe does not run.
 - [Custom sinks](../user-guide/06-extending/custom-sink.mdx)
   describes `endpoint_probe` and its labels.

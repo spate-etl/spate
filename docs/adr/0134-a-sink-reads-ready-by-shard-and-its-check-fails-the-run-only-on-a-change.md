@@ -1,5 +1,5 @@
 ---
-description: "A sink shard reads its breakers while it writes and its probe while idle, ready while it has a replica that answers. A sink check fails the run on a change and leaves /readyz alone when it cannot tell."
+description: "A sink shard reads its breakers while it writes and its probe while idle. A check fails the run on a change and leaves /readyz alone when it cannot tell."
 ---
 
 # ADR-0134 — A sink reads ready by shard, and its check fails the run only on a change

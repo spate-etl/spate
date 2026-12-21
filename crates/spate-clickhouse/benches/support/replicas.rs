@@ -304,9 +304,8 @@ pub(crate) fn url(port: u16) -> String {
 /// With `gate`, replica listings, and replica probes and settings checks, are
 /// held until as many of their kind are in flight as each phase asks at
 /// once: every replica, up to [`REPLICAS_AT_ONCE`]. A phase that asks fewer
-/// at once waits on the gate until its bound ends it.
-///
-/// Each probe and re-read runs under `bound`.
+/// at once waits on the gate until a bound ends it: the sink's own probe or
+/// re-read bound, or `bound`, which each probe and re-read runs under.
 ///
 /// # Panics
 ///

@@ -28,7 +28,7 @@ const KEYS: [&str; 17] = [
     "rust",
     "site",
     "fuzz",
-    "containers",
+    "container-suites",
     "container-args",
     "semver",
     "semver-pkgs",
@@ -49,7 +49,7 @@ const KEYS: [&str; 17] = [
 const SITE_ONLY: &str = "rust=false\n\
      site=true\n\
      fuzz=false\n\
-     containers=false\n\
+     container-suites=[]\n\
      container-args=\n\
      semver=false\n\
      semver-pkgs=\n\
@@ -1355,8 +1355,27 @@ fn the_arm64_lane_runs_what_the_x64_jobs_run() {
 
     let containers = yaml(&read_workflow("containers.yml"));
     let job = &containers["jobs"]["containers"];
-    assert_eq!(job["runs-on"].as_str(), Some("${{ matrix.runner }}"));
-    let legs = job["strategy"]["matrix"]["include"].as_sequence().unwrap();
+    assert_eq!(
+        job["runs-on"].as_str(),
+        Some("${{ matrix.platform.runner }}")
+    );
+    assert_eq!(job["if"].as_str(), Some("inputs.container-suites != '[]'"));
+    let matrix = &job["strategy"]["matrix"];
+    assert_eq!(
+        matrix["suite"].as_str(),
+        Some("${{ fromJSON(inputs.container-suites) }}")
+    );
+    let steps = job["steps"].as_sequence().unwrap();
+    let suites = &steps[step_at(steps, "Container suites", |s| {
+        s["name"].as_str() == Some("Container suites")
+    })];
+    assert_eq!(
+        suites["env"]["FILTER"].as_str(),
+        Some("${{ matrix.suite.filter }}")
+    );
+    let run = suites["run"].as_str().unwrap();
+    assert!(run.contains(r#" -E "$FILTER""#), "{run}");
+    let legs = matrix["platform"].as_sequence().unwrap();
     assert_eq!(
         *legs,
         vec![
@@ -1527,8 +1546,8 @@ fn the_miri_job_gates_every_rust_change() {
 
 /// Each JUnit check and artifact in a CI run has its own name: upload-artifact
 /// rejects a duplicate within one run, and two checks sharing a name cannot be
-/// told apart. A matrix job's name carries a matrix value, since every leg
-/// publishes one.
+/// told apart. A matrix job's name carries a value from each axis the matrix
+/// declares, since every leg publishes one.
 #[test]
 fn each_report_and_artifact_in_a_ci_run_has_its_own_name() {
     let mut texts = vec![ci_yml()];
@@ -1536,7 +1555,15 @@ fn each_report_and_artifact_in_a_ci_run_has_its_own_name() {
     let mut seen = std::collections::BTreeSet::new();
     for text in &texts {
         for (job_name, job) in jobs(&yaml(text)) {
-            let matrix = job["strategy"].get("matrix").is_some();
+            let axes: Vec<String> = job["strategy"]["matrix"]
+                .as_mapping()
+                .into_iter()
+                .flat_map(|m| m.keys())
+                .map(|axis| match axis.as_str().unwrap() {
+                    "include" => "${{ matrix.".to_owned(),
+                    axis => format!("${{{{ matrix.{axis}"),
+                })
+                .collect();
             for step in job["steps"].as_sequence().into_iter().flatten() {
                 let uses = step["uses"].as_str().unwrap_or_default();
                 let key = if uses.starts_with("mikepenz/action-junit-report@") {
@@ -1547,10 +1574,9 @@ fn each_report_and_artifact_in_a_ci_run_has_its_own_name() {
                     continue;
                 };
                 let name = step["with"][key].as_str().unwrap().to_owned();
-                assert!(
-                    !matrix || name.contains("${{ matrix."),
-                    "{job_name}: {name:?}"
-                );
+                for axis in &axes {
+                    assert!(name.contains(axis), "{job_name}: {name:?} lacks {axis}");
+                }
                 assert!(seen.insert((key, name.clone())), "{job_name}: {name:?}");
             }
         }

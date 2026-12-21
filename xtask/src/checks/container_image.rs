@@ -1078,8 +1078,8 @@ mod tests {
         }
     }
 
-    /// The primary S3 lane runs in `containers` with no filter, so it runs
-    /// every S3 store suite and has to declare every capability they need.
+    /// The primary S3 lane runs in `containers`, which leaves out no S3 store
+    /// suite, so it has to declare every capability they need.
     #[test]
     fn the_primary_s3_lane_declares_every_capability() {
         let root = crate::repo_root().unwrap();

@@ -148,7 +148,43 @@ impl BrokerLane {
     }
 }
 
+/// The package that runs in a container job of its own, because its suites take
+/// longer than every other package's together.
+const KAFKA_SUITE: &str = "spate-kafka";
+
+/// One entry of the container job's `suite` matrix axis: a name, and the
+/// nextest filterset selecting its share of the packages `container-args`
+/// names.
+///
+/// Every entry builds the same packages, so all of them share one build cache.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct ContainerSuite {
+    name: &'static str,
+    filter: String,
+}
+
 impl Outputs {
+    /// The container job's suites. A suite with no selected package is left
+    /// out, because nextest fails a run that selects no test.
+    fn container_suites(&self) -> Vec<ContainerSuite> {
+        let kafka = format!("package({KAFKA_SUITE})");
+        let rest = format!("not {kafka}");
+        let mut suites = Vec::new();
+        if self.container_pkgs.contains(KAFKA_SUITE) {
+            suites.push(ContainerSuite {
+                name: "kafka",
+                filter: kafka,
+            });
+        }
+        if self.container_pkgs.iter().any(|p| p != KAFKA_SUITE) {
+            suites.push(ContainerSuite {
+                name: "rest",
+                filter: rest,
+            });
+        }
+        suites
+    }
+
     /// The `-p` arguments naming every selected container suite.
     fn container_args(&self) -> String {
         self.container_pkgs
@@ -161,12 +197,15 @@ impl Outputs {
 
 impl fmt::Display for Outputs {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let container_args = self.container_args();
         writeln!(f, "rust={}", self.rust)?;
         writeln!(f, "site={}", self.site)?;
         writeln!(f, "fuzz={}", self.fuzz)?;
-        writeln!(f, "containers={}", !container_args.is_empty())?;
-        writeln!(f, "container-args={container_args}")?;
+        writeln!(
+            f,
+            "container-suites={}",
+            compact_json(&self.container_suites())
+        )?;
+        writeln!(f, "container-args={}", self.container_args())?;
         writeln!(f, "semver={}", !self.semver_pkgs.is_empty())?;
         writeln!(
             f,
@@ -205,6 +244,28 @@ fn compact_json<T: Serialize>(value: &T) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each selected package runs in one suite, and a suite with no selected
+    /// package is left out.
+    #[test]
+    fn the_container_suites_split_the_kafka_package_from_the_rest() {
+        let suites = |pkgs: &[&str]| {
+            let out = Outputs {
+                container_pkgs: pkgs.iter().map(|p| (*p).to_owned()).collect(),
+                ..Outputs::default()
+            };
+            compact_json(&out.container_suites())
+        };
+        let kafka = r#"{"name":"kafka","filter":"package(spate-kafka)"}"#;
+        let rest = r#"{"name":"rest","filter":"not package(spate-kafka)"}"#;
+        assert_eq!(suites(&[]), "[]");
+        assert_eq!(suites(&["spate-kafka"]), format!("[{kafka}]"));
+        assert_eq!(suites(&["spate", "spate-sqs"]), format!("[{rest}]"));
+        assert_eq!(
+            suites(&["spate", "spate-kafka"]),
+            format!("[{kafka},{rest}]")
+        );
+    }
 
     /// A store without notifications drops the notification suite from its
     /// lane, so the lane reports no failure for a store that cannot publish.

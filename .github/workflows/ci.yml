@@ -30,7 +30,10 @@ jobs:
       rust: ${{ steps.classify.outputs.rust }}
       site: ${{ steps.classify.outputs.site }}
       fuzz: ${{ steps.classify.outputs.fuzz }}
-      containers: ${{ steps.classify.outputs.containers }}
+      # A JSON array of `{name, filter}` objects: the suites the `containers` job
+      # splits the selected packages into, each with the nextest filterset
+      # selecting its share.
+      container-suites: ${{ steps.classify.outputs.container-suites }}
       container-args: ${{ steps.classify.outputs.container-args }}
       semver: ${{ steps.classify.outputs.semver }}
       semver-pkgs: ${{ steps.classify.outputs.semver-pkgs }}
@@ -125,7 +128,7 @@ jobs:
       checks: write
     uses: ./.github/workflows/containers.yml
     with:
-      containers: ${{ needs.changes.outputs.containers }}
+      container-suites: ${{ needs.changes.outputs.container-suites }}
       container-args: ${{ needs.changes.outputs.container-args }}
       clickhouse-lanes: ${{ needs.changes.outputs.clickhouse-lanes }}
       s3-lanes: ${{ needs.changes.outputs.s3-lanes }}

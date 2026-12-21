@@ -1199,6 +1199,7 @@ mod tests {
         let out = classify(&paths, Event::PullRequest, &ctx, &graph(), NONE);
         assert!(out.macos);
         assert!(out.container_pkgs.is_empty());
+        assert!(out.to_string().contains("\ncontainer-suites=[]\n"));
     }
 
     #[test]

@@ -99,9 +99,10 @@ async fn the_units_a_stop_leaves_are_reported() {
     };
     let held = script.clone();
     let stop = async move {
-        while held.held_writes() == 0 {
-            tokio::task::yield_now().await;
-        }
+        spate_test::yield_until(spate_test::HANG, "the sink holds a write", || {
+            held.held_writes() > 0
+        })
+        .await;
         // The deadline counts from the first trigger, so the clock moves
         // past it only once the stop has begun.
         handle

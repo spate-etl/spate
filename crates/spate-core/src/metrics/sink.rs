@@ -9,7 +9,7 @@ use super::{E2eBasis, MetricsError};
 use crate::error::ErrorClass;
 use crate::hash::FastMap;
 use crate::record::NO_EVENT_TIME_MS;
-use metrics::{Counter, Histogram, SharedString};
+use metrics::{Counter, Gauge, Histogram, SharedString};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -584,7 +584,7 @@ impl SinkShardMetrics {
 /// A sink check's handle (`spate_sink_check_failing`).
 #[derive(Debug)]
 pub(crate) struct SinkCheckMetrics {
-    failing: OwnedGauge,
+    failing: Gauge,
     _claim: SeriesClaim,
 }
 
@@ -598,7 +598,7 @@ impl SinkCheckMetrics {
     /// the series.
     pub(crate) fn try_new(labels: &ComponentLabels) -> Result<Self, MetricsError> {
         let claim = SeriesClaim::try_claim(series_key("sink", labels, "check"))?;
-        let failing = OwnedGauge::new(labels.gauge(names::SINK_CHECK_FAILING), true);
+        let failing = labels.gauge(names::SINK_CHECK_FAILING);
         failing.set(0.0);
         Ok(SinkCheckMetrics {
             failing,

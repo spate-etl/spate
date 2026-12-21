@@ -463,10 +463,10 @@ seconds.
 
 With a `distributed` block, the sink also attaches a check that reads the block
 again after each probe round, and asks each replica over the probe's clients. A
-changed placement fails the run, and a re-read that cannot tell holds `/readyz`
-not ready. A re-read cannot tell when any replica fails to answer it, so with a
-`distributed` block one replica that is down holds `/readyz` not ready, even
-while its shard has another replica that answers the probe; see
+changed placement fails the run, and `/readyz` reads not ready until the
+process exits. A re-read cannot tell when any replica fails to answer it. The
+sink then goes on writing, `/readyz` reads as the probe leaves it, and
+`spate_sink_check_failing` reads `1` until a re-read passes; see
 [While the sink runs](./distributed-parity.mdx#while-the-sink-runs).
 
 ## Metrics
@@ -482,7 +482,9 @@ sits behind `metrics.per_partition_detail` and both are always on.
 The ones worth watching here are `spate_sink_shard_healthy`, which reads `0`
 when no replica of a shard is circuit-closed;
 `spate_sink_replica_errors_total`, which attributes failures to a replica URL;
-and `spate_sink_write_duration_seconds{outcome}` for insert latency. See
+`spate_sink_write_duration_seconds{outcome}` for insert latency; and, with a
+`distributed` block, `spate_sink_check_failing`, which reads `1` while a
+re-read of the placement cannot tell. See
 [Metrics](../../../../METRICS.md).
 
 ## Related

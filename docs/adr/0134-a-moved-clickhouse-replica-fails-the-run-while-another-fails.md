@@ -1,5 +1,5 @@
 ---
-description: "A ClickHouse replica that answers it is another shard fails the run while another replica or the endpoint does not answer."
+description: "A ClickHouse replica that answers it is another shard fails the run while another replica or the endpoint does not answer. ADR-0140 drops its hold."
 ---
 
 # ADR-0134 — A moved ClickHouse replica fails the run while another fails
@@ -17,7 +17,9 @@ description: "A ClickHouse replica that answers it is another shard fails the ru
   [ADR-0137](0137-a-clickhouse-sink-asks-its-replicas-up-to-32-at-once.md)
   (in part: a replica that names another shard failing the run while any
   number of others do not answer, and `connect` and a short round stopping at
-  the first failed replica with no other asked)
+  the first failed replica with no other asked),
+  [ADR-0140](0140-a-sink-check-that-cannot-tell-leaves-readyz-alone.md)
+  (in part: a failed request holds readiness)
 
 ## Context and problem statement
 

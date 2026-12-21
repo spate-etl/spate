@@ -1,5 +1,5 @@
 ---
-description: "A ClickHouse cluster that lists fewer shards than the store fails the run when every replica agrees, and otherwise holds readiness for up to 5 minutes first."
+description: "A ClickHouse cluster listing fewer shards than the store fails the run when every replica agrees, else after 5 minutes. ADR-0140 drops the readiness hold."
 ---
 
 # ADR-0133 — A ClickHouse cluster listing fewer shards holds readiness for a bound
@@ -9,7 +9,9 @@ description: "A ClickHouse cluster that lists fewer shards than the store fails 
 - **Supersedes:**
   [ADR-0132](0132-a-changed-clickhouse-placement-fails-the-run-through-a-sink-check.md)
   (in part: a cluster that lists fewer shards than the store)
-- **Superseded by:** —
+- **Superseded by:**
+  [ADR-0140](0140-a-sink-check-that-cannot-tell-leaves-readyz-alone.md)
+  (in part: a cluster listing fewer shards holds readiness within its bound)
 
 ## Context and problem statement
 

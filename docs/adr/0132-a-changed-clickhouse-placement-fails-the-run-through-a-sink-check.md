@@ -1,5 +1,5 @@
 ---
-description: "A sink check reads the ClickHouse sink's Distributed placement again while it runs, and a changed placement stops the sink and fails the run."
+description: "A sink check re-reads the ClickHouse sink's Distributed placement while it runs, and a change fails the run. ADR-0140 drops its readiness hold."
 ---
 
 # ADR-0132 — A changed ClickHouse placement fails the run through a sink check
@@ -13,7 +13,9 @@ description: "A sink check reads the ClickHouse sink's Distributed placement aga
   [ADR-0133](0133-a-clickhouse-cluster-listing-fewer-shards-holds-readiness-for-a-bound.md),
   for a cluster that lists fewer shards than the store;
   [ADR-0134](0134-a-moved-clickhouse-replica-fails-the-run-while-another-fails.md),
-  for a failed request beside a replica that answers it is another shard
+  for a failed request beside a replica that answers it is another shard;
+  [ADR-0140](0140-a-sink-check-that-cannot-tell-leaves-readyz-alone.md) (in
+  part: a check that cannot tell holds `/readyz` not ready)
 
 ## Context and problem statement
 

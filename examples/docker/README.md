@@ -42,9 +42,9 @@ but the drain does its job when given the time.
 The admin server (`admin.listen`, default `:9090`) serves:
 
 - `GET /readyz` — 200 once the source has an assignment, every shard of
-  each sink has a replica that answers its probe, each sink check has
-  passed, and every condition registered with `Pipeline::readiness_input` is
-  met. A 503 names each condition it waits on. Wire this to
+  each sink has a replica that answers its probe, no sink check has refused
+  its sink, and every condition registered with `Pipeline::readiness_input`
+  is met. A 503 names each condition not met. Wire this to
   `readinessProbe`. A not-ready pod keeps its assignment and keeps reading.
 - `GET /healthz` — 200 while the pipeline is being built, when the builder
   binds the server. Once the pipeline threads start, 200 while every thread's poll loop beats and no checkpoint

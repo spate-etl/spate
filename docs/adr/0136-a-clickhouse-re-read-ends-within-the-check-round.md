@@ -1,5 +1,5 @@
 ---
-description: "A ClickHouse re-read asks every replica at once within the 30-second check round, and a moved replica holds readiness for 5 minutes while the endpoint is down."
+description: "A ClickHouse re-read ends within the 30-second check round, and a moved replica fails the run after 5 minutes of a silent endpoint. ADR-0140 drops the hold."
 ---
 
 # ADR-0136 — A ClickHouse re-read ends within the check round, and a moved replica waits for the endpoint
@@ -14,7 +14,9 @@ description: "A ClickHouse re-read asks every replica at once within the 30-seco
   [ADR-0137](0137-a-clickhouse-sink-asks-its-replicas-up-to-32-at-once.md)
   (in part: one request and one timing thread per replica at once with no
   cap, `connect` and a short round asking one at a time, and a swap behind a
-  silent node failing the run in its first round)
+  silent node failing the run in its first round),
+  [ADR-0140](0140-a-sink-check-that-cannot-tell-leaves-readyz-alone.md)
+  (in part: a moved replica holds readiness while the endpoint is down)
 
 ## Context and problem statement
 

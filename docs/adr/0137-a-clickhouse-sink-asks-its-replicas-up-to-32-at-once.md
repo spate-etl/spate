@@ -1,5 +1,5 @@
 ---
-description: "A ClickHouse sink asks its replicas up to 32 at a time, so a large store with silent or slow replicas can read cannot tell."
+description: "A ClickHouse sink asks its replicas up to 32 at a time, so a large store with silent or slow replicas can read cannot tell. ADR-0140 narrows it."
 ---
 
 # ADR-0137 — A ClickHouse sink asks its replicas up to 32 at a time
@@ -15,7 +15,9 @@ description: "A ClickHouse sink asks its replicas up to 32 at a time, so a large
   (in part: a replica that names another shard failing the run while any
   number of others do not answer, and `connect` and a short round stopping at
   the first failed replica with no other asked)
-- **Superseded by:** —
+- **Superseded by:**
+  [ADR-0140](0140-a-sink-check-that-cannot-tell-leaves-readyz-alone.md)
+  (in part: a round that cannot tell holds readiness)
 
 ## Context and problem statement
 

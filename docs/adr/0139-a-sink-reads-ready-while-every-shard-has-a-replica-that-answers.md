@@ -1,5 +1,5 @@
 ---
-description: "A sink reads ready while every shard has a replica that answers its probe, and a probe reports each round through a ProbeRound so readiness changes mid-round."
+description: "A sink reads ready while every shard has a replica that answers its probe, reported mid-round through a ProbeRound. ADR-0140 narrows it."
 ---
 
 # ADR-0139 — A sink reads ready while every shard has a replica that answers
@@ -10,7 +10,9 @@ description: "A sink reads ready while every shard has a replica that answers it
   [ADR-0138](0138-a-sinks-probe-names-and-bounds-each-replica.md)
   (in part: a silent replica failing the probe at 10 seconds, and the
   `sink probe failed` warning naming a failed replica each round)
-- **Superseded by:** —
+- **Superseded by:**
+  [ADR-0140](0140-a-sink-check-that-cannot-tell-leaves-readyz-alone.md)
+  (in part: the placement re-read holds `/readyz` on its own condition)
 
 ## Context and problem statement
 

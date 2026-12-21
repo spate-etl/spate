@@ -6,7 +6,7 @@ name: Containers
 on:
   workflow_call:
     inputs:
-      containers:
+      container-suites:
         type: string
         required: true
       container-args:
@@ -27,11 +27,12 @@ permissions:
 
 jobs:
   containers:
-    # Each name below carries the arch, for the reason given at the lane names
-    # in `clickhouse-versions`.
-    name: Container suites (${{ matrix.arch }})
-    runs-on: ${{ matrix.runner }}
-    if: inputs.containers == 'true'
+    # Each name below carries the suite and the arch, for the reason given at
+    # the lane names in `clickhouse-versions`.
+    name: Container suites (${{ matrix.suite.name }}, ${{ matrix.platform.arch }})
+    runs-on: ${{ matrix.platform.runner }}
+    # A false `if:` prevents a zero-leg matrix, as in `clickhouse-versions`.
+    if: inputs.container-suites != '[]'
     timeout-minutes: 60
     # `checks: write` for the JUnit report: without it the publish step logs
     # `Resource not accessible by integration` and leaves the job green.
@@ -42,7 +43,8 @@ jobs:
       # As in `clickhouse-versions`: a cancelled leg fails `CI gate` too.
       fail-fast: false
       matrix:
-        include:
+        suite: ${{ fromJSON(inputs.container-suites) }}
+        platform:
           - {arch: x64, runner: ubuntu-latest}
           - {arch: arm64, runner: ubuntu-26.04-arm}
     steps:
@@ -56,6 +58,7 @@ jobs:
         with:
           tools: nextest
           # Separate key: the `#[ignore]`d suites link binaries `test` does not.
+          # Every suite builds the same packages, so any leg may save it.
           shared-key: docker
       # By digest, and re-tagged locally, so the suite runs the pinned bytes.
       # testcontainers creates the container before it pulls, so the local tag
@@ -65,7 +68,7 @@ jobs:
         run: cargo xtask container-image --pull clickhouse
       # The workspace and Docker's data root may share the root device, so the
       # figures are read together.
-      - name: Disk before the suites (${{ matrix.arch }})
+      - name: Disk before the suites (${{ matrix.suite.name }}, ${{ matrix.platform.arch }})
         run: |
           df -h / "$GITHUB_WORKSPACE" "$(docker info --format '{{.DockerRootDir}}')"
           docker system df
@@ -74,18 +77,19 @@ jobs:
       - name: Container suites
         env:
           PKGS: ${{ inputs.container-args }}
+          FILTER: ${{ matrix.suite.filter }}
         # "This happens to split correctly" is a property that breaks silently.
         run: |
           read -ra pkgs <<< "$PKGS"
           cargo nextest run --profile docker "${pkgs[@]}" --all-features --locked \
-            --run-ignored ignored-only --test-threads 1
+            --run-ignored ignored-only --test-threads 1 -E "$FILTER"
 
       - name: Publish container test report
         uses: mikepenz/action-junit-report@a16be3a69023e9bd7e748ede768b3282ea7b30ce # v6.7.1
         if: always()
         with:
           report_paths: target/nextest/docker/junit.xml
-          check_name: Container test results (${{ matrix.arch }})
+          check_name: Container test results (${{ matrix.suite.name }}, ${{ matrix.platform.arch }})
           detailed_summary: true
           include_passed: false
           flaky_summary: true
@@ -93,7 +97,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: junit-nextest-docker-${{ matrix.arch }}
+          name: junit-nextest-docker-${{ matrix.suite.name }}-${{ matrix.platform.arch }}
           path: target/nextest/docker/junit.xml
 
   # The ClickHouse server versions beyond the one `containers` runs: the older

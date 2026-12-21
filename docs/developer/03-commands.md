@@ -94,7 +94,7 @@ Its other jobs run commands of their own, so a green `cargo xtask ci` on your ma
 | `Miri over unsafe code` | The lib tests that enter an `unsafe` block, under Miri on nightly |
 | `Check (MSRV)` | The type check on the declared minimum Rust version |
 | `Allocation assertions`, `Allocation snapshots` | The per-record allocation tests and the committed counts |
-| `Container suites`, `ClickHouse <lane>`, `S3 <lane>`, `Kafka <lane>` | The container suites the change can reach |
+| `Container suites (<suite>, <arch>)`, `ClickHouse <lane>`, `S3 <lane>`, `Kafka <lane>` | The container suites the change can reach |
 | `Instruction counts` | The counted benches the change can reach |
 | `Semver` | `cargo semver-checks` on the crates whose public API the change can move |
 | `Declared version floors build` | The type check with each direct dependency at its lowest declared version, when a manifest changes |
@@ -227,6 +227,7 @@ CI's `Detect changes` job reads the paths a pull request changed, and selects th
 
 - **Container suites.**
   A change to a crate selects the container suites of that crate and of every crate that depends on it, over normal and dev edges.
+  The `spate-kafka` suites run in a job of their own, and the other selected suites share a second job.
 - **Counted benches.**
   The same closure selects the crates that own a counted bench.
   A change to the root `Cargo.toml`, which holds the build profiles, selects every one.

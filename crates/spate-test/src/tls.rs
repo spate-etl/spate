@@ -2,7 +2,6 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::time::Duration;
 
 /// A TCP server on `127.0.0.1` that answers every TLS client with the fatal
 /// alert whose description is `alert` (RFC 8446 numbering, e.g. 40 for
@@ -35,7 +34,7 @@ pub fn tls_alert_server(preamble: &'static [u8], alert: u8) -> SocketAddr {
 }
 
 fn refuse(mut stream: TcpStream, preamble: &[u8], alert: u8) -> std::io::Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    stream.set_read_timeout(Some(crate::HANG))?;
     stream.write_all(preamble)?;
     let mut header = [0u8; 5];
     stream.read_exact(&mut header)?;

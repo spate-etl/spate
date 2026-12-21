@@ -26,10 +26,6 @@ sink: { capture: {} }
 "#;
 
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test joins the pipeline thread"
-)]
 fn the_bound_admin_address_is_logged_and_serves() {
     // `info` is the level a deployment runs at, and the level
     // `spate_core::telemetry` assigns to a startup milestone.
@@ -49,7 +45,7 @@ fn the_bound_admin_address_is_logged_and_serves() {
     );
 
     let shutdown = runtime.shutdown_handle();
-    let join = std::thread::spawn(move || runtime.run());
+    let run = spate_test::PipelineRun::spawn(move || runtime.run());
 
     // The parsed field is read, because a formatter that stopped rendering it
     // would also pass a check that the line lacks `:0`.
@@ -73,6 +69,9 @@ fn the_bound_admin_address_is_logged_and_serves() {
     assert_eq!(body, "ok");
 
     shutdown.trigger();
-    let report = join.join().expect("join").expect("run");
+    let report = run
+        .wait_exit(spate_test::HANG)
+        .expect("the run exits after shutdown")
+        .expect("run");
     assert_eq!(report.exit_code(), 0, "clean drain");
 }

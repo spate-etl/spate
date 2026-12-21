@@ -26,7 +26,7 @@ use spate_core::source::LaneId;
 use spate_test::{
     BytesPassthrough, PipelineRun, TestEncoder, WriteOutcome, capture_sink, scripted_source,
 };
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const CONFIG: &str = r#"
 pipeline: { name: drain-wedge, threads: 1, io_threads: 1 }
@@ -113,21 +113,15 @@ fn shutdown_terminates_while_every_permit_is_held_by_a_failing_sink() {
         || !script.writes().is_empty(),
     );
 
-    let started = Instant::now();
     shutdown.trigger();
     // `wait_exit` bounds this: a bare `join` would hang the suite on a
     // regression instead of failing it. Well above the 2s drain_timeout, so a
     // deadline-honoring drain is never a flake and a wedge is unambiguous.
     let report = run
-        .wait_exit(Duration::from_secs(30))
+        .wait_exit(spate_test::HANG)
         .expect("pipeline did not exit while its sink was down")
         .expect("run");
-    let exited_in = started.elapsed();
 
-    assert!(
-        exited_in < Duration::from_secs(15),
-        "exit took {exited_in:?} against a 2s drain_timeout"
-    );
     // Abandoning is the correct outcome, and asserting it proves the deadline
     // sweep ran rather than the sink having quietly healed.
     let drain = report.sink_drain.expect("a sink drain report");

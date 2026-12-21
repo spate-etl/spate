@@ -666,7 +666,6 @@ where
 mod tests {
     use super::*;
     use spate_core::checkpoint::Checkpointer;
-    use std::time::Instant;
 
     /// A batch that yields `left` payloads.
     struct Yields {
@@ -807,29 +806,34 @@ mod tests {
         source.open(SourceCtx::new(cp.handle())).unwrap();
         cp.begin_epoch(&[PartitionId(0)], 1);
         handle.assign_lanes(&[(LaneId(0), PartitionId(0))]);
-        let SourceEvent::LanesAssigned(mut lanes) =
+        let SourceEvent::LanesAssigned(lanes) =
             source.poll_events(Duration::from_millis(100)).unwrap()
         else {
             panic!("expected an assignment");
         };
-        let pusher = handle.clone();
-        let t = std::thread::spawn(move || {
-            // Pushed only once the poll is parked, so it must wake on the notify.
-            crate::wait_until(crate::HANG, "the poll parks", || {
-                pusher.shared.lock().parked_polls == 1
-            });
-            pusher.push(PartitionId(0), None, b"late");
+        let mut lane = lanes.into_iter().next().expect("one lane");
+        let result = Arc::new(Mutex::new(None));
+        // The poll has no bound, so only the push's notify can return it.
+        let t = {
+            let result = Arc::clone(&result);
+            std::thread::spawn(move || {
+                let polled = lane.poll(16, Duration::MAX).unwrap();
+                *result.lock().unwrap() = Some(polled.is_some());
+            })
+        };
+        // Pushed only once the poll is parked, so it must wake on the notify.
+        crate::wait_until(crate::HANG, "the poll parks", || {
+            handle.shared.lock().parked_polls == 1
         });
-        let timeout = Duration::from_secs(30);
-        let started = Instant::now();
-        let batch = lanes[0].poll(16, timeout).unwrap();
-        let woken = started.elapsed();
-        assert!(batch.is_some(), "poll returns the pushed payload");
-        assert!(
-            woken < timeout / 2,
-            "the push must wake the poll, but it waited {woken:?} of {timeout:?}"
+        handle.push(PartitionId(0), None, b"late");
+        crate::wait_until(crate::HANG, "the push wakes the poll", || {
+            result.lock().unwrap().is_some()
+        });
+        assert_eq!(
+            result.lock().unwrap().take(),
+            Some(true),
+            "poll returns the pushed payload"
         );
-        drop(batch);
         t.join().unwrap();
     }
 

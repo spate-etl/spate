@@ -25,6 +25,8 @@ tracing-subscriber = { workspace = true, features = ["fmt"] }
 bytesize = { workspace = true }
 metrics = { workspace = true }
 metrics-exporter-prometheus = { workspace = true }
+# `testing` lets a test run the pipeline on a clock it moves.
+spate-core = { workspace = true, features = ["testing"] }
 spate-test-support = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }
 

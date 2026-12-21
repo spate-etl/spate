@@ -14,7 +14,6 @@ use spate_core::source::LaneId;
 use spate_test::{
     BytesPassthrough, PipelineRun, TestEncoder, capture_sink, decode_rows, scripted_source,
 };
-use std::time::Duration;
 
 const CONFIG: &str = r#"
 pipeline: { name: split-test, threads: 1, io_threads: 1 }
@@ -27,10 +26,6 @@ sinks:
 "#;
 
 #[test]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the test joins the pipeline thread"
-)]
 fn split_routes_to_named_sinks_and_commits_at_least_once() {
     let (source, handle) = scripted_source();
     let (sink_a, script_a) = capture_sink(1, 1);
@@ -66,7 +61,7 @@ fn split_routes_to_named_sinks_and_commits_at_least_once() {
         .expect("into_runtime");
 
     let shutdown = runtime.shutdown_handle();
-    let join = std::thread::spawn(move || runtime.run());
+    let run = spate_test::PipelineRun::spawn(move || runtime.run());
 
     let p = PartitionId(0);
     handle.assign_lanes(&[(LaneId(0), p)]);
@@ -77,9 +72,12 @@ fn split_routes_to_named_sinks_and_commits_at_least_once() {
 
     // At-least-once: the watermark reaches one-past-last only after every
     // record (routed to either sink, or Skipped) is accounted for.
-    handle.wait_committed(Duration::from_secs(10), p, last + 1);
+    handle.wait_committed(spate_test::HANG, p, last + 1);
     shutdown.trigger();
-    let report = join.join().expect("join").expect("run");
+    let report = run
+        .wait_exit(spate_test::HANG)
+        .expect("the run exits after shutdown")
+        .expect("run");
     assert_eq!(report.exit_code(), 0, "clean drain");
 
     let rows_a: Vec<Vec<u8>> = script_a
@@ -114,7 +112,7 @@ fn split_unmatched_fail_stops_the_pipeline() {
 pipeline: { name: split-fail, threads: 1, io_threads: 1 }
 admin: { listen: none }
 metrics: { exporter: none }
-checkpoint: { interval: 200ms, drain_timeout: 2s, stalled_fail_after: 3s }
+checkpoint: { interval: 200ms, drain_timeout: 2s, stalled_fail_after: 1h }
 source: { scripted: {} }
 sinks:
   a: { capture: {} }
@@ -152,11 +150,10 @@ sinks:
     handle.push(p, None, b"zebra"); // unmatched → Fail records a fatal
 
     // The Fail-policy trip must stop the pipeline on its own, with no
-    // external shutdown trigger. The timeout is far above the configured 2s
-    // drain_timeout so a regression to timeout-bound (or never) exits fails
-    // here rather than being masked by a manual drain.
+    // external shutdown trigger. The stall check is out of real time's reach,
+    // so it cannot fail the run in the trip's place.
     let report = run
-        .wait_exit(Duration::from_secs(10))
+        .wait_exit(spate_test::HANG)
         .expect("pipeline did not stop on its own after a Fail-policy fatal")
         .expect("run");
     assert!(

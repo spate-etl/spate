@@ -439,10 +439,7 @@ where
                 Err(never) => match never {},
             }
             lock(&tally).result()?;
-            match outside.first() {
-                Some(shard) => Err(no_replica(*shard)),
-                None => Ok(()),
-            }
+            none_outside(&outside)
         })
     })
 }
@@ -481,9 +478,7 @@ pub fn shared_endpoint_probe<W: ShardWriter>(
                 round.uncovered(shard);
             }
             let Some(&first) = asked.first() else {
-                return outside
-                    .first()
-                    .map_or(Ok(()), |&shard| Err(no_replica(shard)));
+                return none_outside(&outside);
             };
             let answer = asked_within_bound(writer.probe(endpoint)).await;
             for &shard in &asked {
@@ -498,15 +493,8 @@ pub fn shared_endpoint_probe<W: ShardWriter>(
                     }
                 }
             }
-            answer.map_err(|error| {
-                error.map_reason(|reason| {
-                    format!("shard {first} has no replica that answers; replica {label}: {reason}")
-                })
-            })?;
-            match outside.first() {
-                Some(shard) => Err(no_replica(*shard)),
-                None => Ok(()),
-            }
+            answer.map_err(|error| no_answer(first, label, error))?;
+            none_outside(&outside)
         })
     })
 }
@@ -520,6 +508,22 @@ fn asked_outside(round: &ProbeRound, shards: usize) -> Vec<usize> {
 
 fn no_replica(shard: usize) -> SinkError {
     SinkError::fatal(format!("shard {shard} has no replica to probe"))
+}
+
+/// The round's end once every shard it could probe answered: `Ok`, or
+/// [`no_replica`] for the first asked shard the probe has no endpoints for.
+fn none_outside(outside: &[usize]) -> Result<(), SinkError> {
+    outside
+        .first()
+        .map_or(Ok(()), |&shard| Err(no_replica(shard)))
+}
+
+/// `shard` has no replica that answers, and `error` is from the last one
+/// that failed, named by `label`. The class and source are kept.
+fn no_answer(shard: usize, label: &str, error: SinkError) -> SinkError {
+    error.map_reason(|reason| {
+        format!("shard {shard} has no replica that answers; replica {label}: {reason}")
+    })
 }
 
 /// `probe`'s answer, or a `Retryable` failure once it has not answered within
@@ -624,9 +628,7 @@ impl Tally {
                 continue;
             }
             return Err(match at.last_failure.take() {
-                Some((label, error)) => error.map_reason(|reason| {
-                    format!("shard {shard} has no replica that answers; replica {label}: {reason}")
-                }),
+                Some((label, error)) => no_answer(shard, &label, error),
                 None => no_replica(shard),
             });
         }

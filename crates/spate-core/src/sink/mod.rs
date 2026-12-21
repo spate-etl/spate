@@ -32,6 +32,7 @@ mod pool;
 mod pool_tests;
 mod probe;
 mod queue;
+mod readiness;
 mod worker;
 
 pub(crate) use bundle::label_shape_mismatch;
@@ -44,7 +45,13 @@ pub(crate) use failures::{SinkFailures, SinkRefusal};
 pub use pool::DrainReport;
 pub(crate) use pool::SinkPool;
 pub(crate) use probe::RoundLog;
-pub use probe::{ProbeRound, endpoint_probe};
+pub(crate) use readiness::{
+    IDLE_AFTER, Readiness, ReadinessWake, ShardReadiness, ShardWatch, SinkReadiness,
+};
+#[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
+pub use probe::RoundRecord;
+pub use probe::{ProbeRound, endpoint_probe, shared_endpoint_probe};
 #[cfg(all(test, not(loom)))]
 pub(crate) use queue::test_chunk;
 pub use queue::{ChunkSendError, ShardQueues, shard_queues};

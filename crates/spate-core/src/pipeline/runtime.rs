@@ -26,7 +26,8 @@ use crate::metrics::{
 };
 use crate::ops::RunnableChain;
 use crate::sink::{
-    CHECK_TIMEOUT, ProbeRound, RoundLog, SinkCheckFn, SinkFailures, SinkProbeFn, SinkRefusal,
+    CHECK_TIMEOUT, IDLE_AFTER, ProbeRound, Readiness, ReadinessWake, RoundLog, ShardReadiness,
+    SinkCheckFn, SinkFailures, SinkProbeFn, SinkReadiness, SinkRefusal,
 };
 use crate::source::{DrainBarrier, Source, SourceMetricsCtx};
 use crate::task;
@@ -591,25 +592,20 @@ impl<S: Source + 'static> PipelineRuntime<S> {
             )
         });
 
-        // Sink readiness: probe and check at startup and periodically
-        // (tighter while failing), driving the sinks-connected half of
-        // `/readyz` and refusing a sink whose check answers `Fatal`. No probe
-        // hook means nothing to probe, so report connected.
-        let probes = std::mem::take(&mut self.sink.probes);
+        // Sink readiness: each shard reads its breakers while it writes and
+        // its probe while idle, driving the sinks-connected half of `/readyz`.
+        // The checks run with the probe and refuse a sink that answers
+        // `Fatal`. A pipeline with no probe starts connected.
+        let readiness = std::mem::take(&mut self.sink.readiness);
         let checks: Vec<SinkCheckRun> = std::mem::take(&mut self.sink.checks)
             .into_iter()
             .map(|check| SinkCheckRun::new(check, &health, &self.sink.failures))
             .collect();
-        if probes.is_empty() {
+        if readiness.sinks.iter().all(|sink| sink.probe.is_none()) {
             health.set_sinks_connected(true);
         }
-        let probe_task = (!probes.is_empty() || !checks.is_empty()).then(|| {
-            task::spawn_on(
-                "sink-probe",
-                probe_sinks(probes, checks, Arc::clone(&health)),
-                io.handle(),
-            )
-        });
+        let probe_task = (!readiness.sinks.is_empty() || !checks.is_empty())
+            .then(|| watch_sinks(readiness, checks, Arc::clone(&health), io.handle()));
 
         // Wiring.
         let (events_tx, events_rx) = crossbeam_channel::unbounded::<DriverEvent>();
@@ -1317,39 +1313,109 @@ impl SinkCheckRun {
     }
 }
 
-/// Probe and check the sinks at once and then periodically, keeping the
-/// sinks-connected half of `/readyz` current and refusing a sink whose check
-/// answers `Fatal`.
+/// The tasks that keep the sinks-connected half of `/readyz` current.
+/// Dropping it aborts both.
+pub(crate) struct SinkWatch {
+    // Each held for its drop, which aborts the task.
+    _probe: task::TaskHandle<()>,
+    _readiness: task::TaskHandle<()>,
+}
+
+#[cfg(test)]
+impl SinkWatch {
+    /// The probe task and the readiness task.
+    pub(crate) fn into_parts(self) -> (task::TaskHandle<()>, task::TaskHandle<()>) {
+        (self._probe, self._readiness)
+    }
+}
+
+/// Spawn onto `io` the readiness task, which sets the sinks-connected half of
+/// `/readyz` from every shard's readiness as it changes, and the probe task,
+/// which runs [`probe_sinks`].
+pub(crate) fn watch_sinks(
+    readiness: Readiness,
+    checks: Vec<SinkCheckRun>,
+    health: Arc<HealthState>,
+    io: &tokio::runtime::Handle,
+) -> SinkWatch {
+    let stopped = Arc::new(AtomicBool::new(false));
+    let shards: Vec<ShardReadiness> = readiness
+        .sinks
+        .iter()
+        .flat_map(|sink| sink.shards.iter().cloned())
+        .collect();
+    SinkWatch {
+        _readiness: task::spawn_on(
+            "sink-readiness",
+            keep_sinks_ready(shards, readiness.wake.clone(), Arc::clone(&stopped), health),
+            io,
+        ),
+        _probe: task::spawn_on(
+            "sink-probe",
+            probe_sinks(readiness.sinks, checks, readiness.wake, stopped),
+            io,
+        ),
+    }
+}
+
+/// Set the sinks connected while every shard reads ready, each time one
+/// changes. Once `stopped` is set they read not connected for the rest of the
+/// run. Runs until aborted.
+async fn keep_sinks_ready(
+    shards: Vec<ShardReadiness>,
+    wake: ReadinessWake,
+    stopped: Arc<AtomicBool>,
+    health: Arc<HealthState>,
+) {
+    loop {
+        let connected = !stopped.load(Ordering::SeqCst) && shards.iter().all(ShardReadiness::ready);
+        health.set_sinks_connected(connected);
+        wake.changed().await;
+    }
+}
+
+/// Probe and check the sinks at once and then periodically, and refuse a
+/// sink whose check answers `Fatal`. Each round asks a shard once its last
+/// write outcome is [`IDLE_AFTER`] old, unless it holds a sealed batch and no
+/// replica is `Closed`, and records each verdict in the shard's readiness. A
+/// sink with no probe covers each shard the round asks.
+///
 /// Runs until aborted. Each check runs whatever the probes and the other
 /// checks answered. Each sink's probe round and each check end at
 /// [`CHECK_TIMEOUT`]: one that never answers would otherwise stop every later
-/// round.
+/// round. The next round starts [`IDLE_AFTER`] later while every shard reads
+/// ready and no check fails, and 5 seconds later otherwise.
 ///
-/// A panic in a probe marks the sinks not connected, so readiness does not
-/// keep the last probe's answer once nothing updates it.
+/// A panic in a probe sets `stopped` and wakes the readiness task, so the
+/// sinks read not connected once nothing updates an idle shard.
 pub(crate) async fn probe_sinks(
-    probes: Vec<(String, SinkProbeFn)>,
+    sinks: Vec<SinkReadiness>,
     mut checks: Vec<SinkCheckRun>,
-    health: Arc<HealthState>,
+    wake: ReadinessWake,
+    stopped: Arc<AtomicBool>,
 ) {
-    struct NotConnectedOnPanic<'a>(&'a HealthState);
-    impl Drop for NotConnectedOnPanic<'_> {
+    struct StoppedOnPanic {
+        stopped: Arc<AtomicBool>,
+        wake: ReadinessWake,
+    }
+    impl Drop for StoppedOnPanic {
         fn drop(&mut self) {
             if std::thread::panicking() {
-                self.0.set_sinks_connected(false);
+                self.stopped.store(true, Ordering::SeqCst);
+                self.wake.wake();
             }
         }
     }
-    let _guard = NotConnectedOnPanic(&health);
-    let mut probes = SinkProbes::new(probes);
+    let _guard = StoppedOnPanic { stopped, wake };
+    let mut probes = SinkProbes::new(sinks);
     loop {
-        let connected = probes.round(&health).await;
+        probes.round().await;
         let mut failing = false;
         for check in &mut checks {
             failing |= check.round().await;
         }
-        let recheck = if connected && !failing {
-            Duration::from_secs(30)
+        let recheck = if probes.ready() && !failing {
+            IDLE_AFTER
         } else {
             Duration::from_secs(5)
         };
@@ -1360,125 +1426,115 @@ pub(crate) async fn probe_sinks(
 /// Every sink's readiness probe, run a round at a time.
 struct SinkProbes {
     runs: Vec<SinkProbeRun>,
-    /// Woken when a sink's round covers every shard or loses one.
-    changed: Arc<tokio::sync::Notify>,
 }
 
 /// One sink's probe as the probe task runs it.
 struct SinkProbeRun {
     sink: String,
-    probe: SinkProbeFn,
+    probe: Option<SinkProbeFn>,
+    shards: Vec<ShardReadiness>,
     log: Arc<RoundLog>,
-    /// The last round covered every shard but reached its bound before every
-    /// replica answered.
+    /// The last round covered every shard it asked but reached its bound
+    /// before every replica answered.
     cut_off: bool,
 }
 
 /// How one sink's round ended.
 enum RoundEnd {
     Answered(Result<(), SinkError>),
-    TimedOut,
+    /// Cut off at [`CHECK_TIMEOUT`], with whether the round had covered every
+    /// shard it asked by then.
+    TimedOut { covered: bool },
 }
 
 impl SinkProbes {
-    fn new(probes: Vec<(String, SinkProbeFn)>) -> Self {
-        let changed = Arc::new(tokio::sync::Notify::new());
-        let runs = probes
+    fn new(sinks: Vec<SinkReadiness>) -> Self {
+        let runs = sinks
             .into_iter()
-            .map(|(sink, probe)| SinkProbeRun {
-                log: Arc::new(RoundLog::new(sink.clone(), Arc::clone(&changed))),
-                sink,
-                probe,
+            .map(|sink| SinkProbeRun {
+                log: Arc::new(RoundLog::new(sink.sink.clone(), sink.shards.clone())),
+                sink: sink.sink,
+                probe: sink.probe,
+                shards: sink.shards,
                 cut_off: false,
             })
             .collect();
-        SinkProbes { runs, changed }
+        SinkProbes { runs }
     }
 
-    /// What the sinks' rounds have decided so far: not connected once any
-    /// sink has lost a shard, and connected once every sink is covered.
-    fn decided(&self) -> Option<bool> {
-        let mut covered = true;
-        for run in &self.runs {
-            match run.log.decided() {
-                Some(false) => return Some(false),
-                Some(true) => {}
-                None => covered = false,
-            }
-        }
-        covered.then_some(true)
-    }
-
-    /// Run one round of every sink's probe at once, keeping `health` current
-    /// as each round decides. True when every sink ended the round covered.
-    /// With no probe this does nothing, and the sinks stay connected.
-    async fn round(&mut self, health: &HealthState) -> bool {
-        let Some(sinks) = std::num::NonZeroUsize::new(self.runs.len()) else {
-            return true;
-        };
-        let rounds: Vec<_> = self
-            .runs
+    /// Whether every shard of every sink reads ready.
+    fn ready(&self) -> bool {
+        self.runs
             .iter()
-            .map(|run| {
-                run.log.begin();
-                let answer = (run.probe)(ProbeRound::reporting(Arc::clone(&run.log)));
-                let log = Arc::clone(&run.log);
-                async move {
-                    let end = match tokio::time::timeout(CHECK_TIMEOUT, answer).await {
-                        Ok(answer) => RoundEnd::Answered(answer),
-                        Err(_) => RoundEnd::TimedOut,
-                    };
-                    // A probe that never said is decided by how it ended. One
-                    // cut off undecided reads not ready when the round ends.
-                    match &end {
-                        RoundEnd::Answered(Ok(())) => log.decide(true),
-                        RoundEnd::Answered(Err(_)) => log.decide(false),
-                        RoundEnd::TimedOut => {}
-                    }
-                    end
-                }
-            })
-            .collect();
-        let all = task::try_at_once("sink-probe", sinks, rounds, |round| async move {
-            Ok::<_, std::convert::Infallible>(round.await)
-        });
-        tokio::pin!(all);
-        let ends = loop {
-            tokio::select! {
-                ends = &mut all => break ends,
-                () = self.changed.notified() => {
-                    if let Some(connected) = self.decided() {
-                        health.set_sinks_connected(connected);
-                    }
-                }
+            .flat_map(|run| &run.shards)
+            .all(ShardReadiness::ready)
+    }
+
+    /// Run one round of every sink's probe at once, over the shards each
+    /// round asks.
+    async fn round(&mut self) {
+        let mut rounds = Vec::new();
+        for (at, run) in self.runs.iter().enumerate() {
+            let Some(start) = run.shards.first().map(ShardReadiness::now) else {
+                continue;
+            };
+            let asks: Vec<bool> = run.shards.iter().map(|shard| shard.asked(start)).collect();
+            if !asks.contains(&true) {
+                continue;
             }
+            let Some(probe) = &run.probe else {
+                for (shard, asked) in run.shards.iter().zip(&asks) {
+                    if *asked {
+                        shard.record_verdict(start, true);
+                    }
+                }
+                continue;
+            };
+            run.log.begin(start, asks);
+            let answer = probe(ProbeRound::reporting(Arc::clone(&run.log)));
+            let log = Arc::clone(&run.log);
+            rounds.push(async move {
+                let end = match tokio::time::timeout(CHECK_TIMEOUT, answer).await {
+                    Ok(answer) => RoundEnd::Answered(answer),
+                    Err(_) => RoundEnd::TimedOut {
+                        covered: log.decided() == Some(true),
+                    },
+                };
+                // A shard the probe left undecided is decided by how it ended.
+                // One cut off undecided reads not ready.
+                log.settle(matches!(end, RoundEnd::Answered(Ok(()))));
+                (at, end)
+            });
+        }
+        let Some(sinks) = std::num::NonZeroUsize::new(rounds.len()) else {
+            return;
         };
-        let ends = match ends {
+        let ends = match task::try_at_once("sink-probe", sinks, rounds, |round| async move {
+            Ok::<_, std::convert::Infallible>(round.await)
+        })
+        .await
+        {
             Ok(ends) => ends,
             Err(never) => match never {},
         };
-        let connected = self.decided() == Some(true);
-        for (run, end) in self.runs.iter_mut().zip(ends) {
-            run.ended(end);
+        for (at, end) in ends {
+            self.runs[at].ended(end);
         }
-        health.set_sinks_connected(connected);
-        connected
     }
 }
 
 impl SinkProbeRun {
     /// Log how the round ended, and close it.
     fn ended(&mut self, end: RoundEnd) {
-        let covered = self.log.decided() == Some(true);
         let sink = &self.sink;
-        let cut_off = matches!(end, RoundEnd::TimedOut) && covered;
+        let cut_off = matches!(end, RoundEnd::TimedOut { covered: true });
         match end {
             RoundEnd::Answered(Ok(())) => {}
             RoundEnd::Answered(Err(e)) => {
                 let e = e.map_reason(|reason| format!("sink `{sink}` probe: {reason}"));
                 tracing::warn!(error = %crate::error::chain(&e), "sink probe failed");
             }
-            RoundEnd::TimedOut if covered => {
+            RoundEnd::TimedOut { covered: true } => {
                 if !self.cut_off {
                     tracing::warn!(
                         sink = %sink,
@@ -1487,7 +1543,7 @@ impl SinkProbeRun {
                     );
                 }
             }
-            RoundEnd::TimedOut => {
+            RoundEnd::TimedOut { covered: false } => {
                 let e = SinkError::retryable(format!(
                     "sink `{sink}` probe did not answer within {}s",
                     CHECK_TIMEOUT.as_secs()
@@ -1555,7 +1611,7 @@ mod tests {
         let sink = SinkRuntime {
             queues: vec![queues],
             drain: Box::new(|_budget| Box::pin(async { crate::sink::DrainReport::default() })),
-            probes: Vec::new(),
+            readiness: crate::sink::Readiness::default(),
             checks: Vec::new(),
             failures: crate::sink::SinkFailures::new(),
         };

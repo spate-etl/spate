@@ -51,7 +51,7 @@ fn test_sink_recording(budgets: Arc<Mutex<Vec<Duration>>>) -> (SinkRuntime, Arc<
         SinkRuntime {
             queues: vec![queues],
             drain,
-            probes: Vec::new(),
+            readiness: crate::sink::Readiness::default(),
             checks: Vec::new(),
             failures: SinkFailures::new(),
         },
@@ -2878,7 +2878,7 @@ fn the_given_io_runtime_is_used_and_shut_down_by_run() {
     let sink = SinkRuntime {
         queues: vec![queues],
         drain,
-        probes: Vec::new(),
+        readiness: crate::sink::Readiness::default(),
         checks: Vec::new(),
         failures: SinkFailures::new(),
     };
@@ -2980,7 +2980,7 @@ fn the_source_drops_before_the_io_runtime_stops() {
     let sink = SinkRuntime {
         queues: vec![queues],
         drain,
-        probes: Vec::new(),
+        readiness: crate::sink::Readiness::default(),
         checks: Vec::new(),
         failures: SinkFailures::new(),
     };
@@ -7393,7 +7393,7 @@ fn a_sink_refused_during_the_drain_fails_the_run() {
     let sink = SinkRuntime {
         queues: vec![queues],
         drain,
-        probes: Vec::new(),
+        readiness: crate::sink::Readiness::default(),
         checks: Vec::new(),
         failures,
     };
@@ -7507,10 +7507,7 @@ fn a_fatal_check_refuses_its_sink_for_the_rest_of_the_run() {
     let runs = vec![super::runtime::SinkCheckRun::new(check, &health, &failures)];
     assert!(health.unready().is_empty(), "{:?}", health.unready());
     paused(async {
-        let task = crate::task::spawn(
-            "sink-probe",
-            super::runtime::probe_sinks(Vec::new(), runs, Arc::clone(&health)),
-        );
+        let task = watch(Vec::new(), runs, &health);
         tokio::time::sleep(Duration::from_secs(120)).await;
         task.abort();
     });
@@ -7546,10 +7543,7 @@ fn a_fatal_check_after_a_failing_round_leaves_its_gauge() {
     );
     let runs = vec![super::runtime::SinkCheckRun::new(check, &health, &failures)];
     paused(async {
-        let task = crate::task::spawn(
-            "sink-probe",
-            super::runtime::probe_sinks(Vec::new(), runs, Arc::clone(&health)),
-        );
+        let task = watch(Vec::new(), runs, &health);
         tokio::time::sleep(Duration::from_secs(60)).await;
         task.abort();
     });
@@ -7588,10 +7582,7 @@ fn a_check_that_cannot_tell_leaves_readiness_and_sets_its_gauge() {
     };
     logs.during(tracing::Level::INFO, || {
         paused(async {
-            let task = crate::task::spawn(
-                "sink-probe",
-                super::runtime::probe_sinks(Vec::new(), runs, Arc::clone(&health)),
-            );
+            let task = watch(Vec::new(), runs, &health);
             // Rounds at 0 s and 5 s fail; the round at 10 s passes.
             for round in 1..=2 {
                 tokio::time::sleep(Duration::from_secs(1)).await;
@@ -7660,10 +7651,7 @@ fn a_check_that_never_answers_sets_its_gauge_and_not_the_probe() {
         &failures,
     )];
     paused(async {
-        let task = crate::task::spawn(
-            "sink-probe",
-            super::runtime::probe_sinks(vec![("b".into(), probe)], runs, Arc::clone(&health)),
-        );
+        let task = watch(vec![("b".into(), probe)], runs, &health);
         // Rounds start at 0 s and 30 s; the second check is cut off at 60 s,
         // and rounds then start at 65 s and 100 s.
         tokio::time::sleep(Duration::from_secs(31)).await;
@@ -7711,14 +7699,11 @@ fn a_probe_that_never_answers_fails_and_the_checks_still_run() {
     };
     logs.during(tracing::Level::WARN, || {
         paused(async {
-            let task = crate::task::spawn(
-                "sink-probe",
-                super::runtime::probe_sinks(vec![("b".into(), silent)], runs, Arc::clone(&health)),
-            );
+            let task = watch(vec![("b".into(), silent)], runs, &health);
             // Probes end at 30 s and 65 s, each followed by the check.
             tokio::time::sleep(Duration::from_secs(29)).await;
             assert_eq!(calls.load(Ordering::SeqCst), 0);
-            assert!(health.unready().is_empty(), "{:?}", health.unready());
+            assert_eq!(health.unready(), ["awaiting sink connection"]);
             tokio::time::sleep(Duration::from_secs(2)).await;
             assert_eq!(calls.load(Ordering::SeqCst), 1);
             assert_eq!(health.unready(), ["awaiting sink connection"]);
@@ -7782,6 +7767,74 @@ fn unprobed_health() -> Arc<crate::admin::HealthState> {
     health
 }
 
+/// The sinks' probe task and readiness task, as the runtime spawns them.
+struct Watched {
+    probe: crate::task::TaskHandle<()>,
+    readiness: crate::task::TaskHandle<()>,
+}
+
+impl Watched {
+    fn abort(&self) {
+        self.probe.abort();
+        self.readiness.abort();
+    }
+
+    fn is_finished(&self) -> bool {
+        self.probe.is_finished()
+    }
+}
+
+/// Watch `probes`, each a sink of one idle shard with no pool behind it, and
+/// run `checks` with them.
+fn watch(
+    probes: Vec<(String, super::SinkProbeFn)>,
+    checks: Vec<super::runtime::SinkCheckRun>,
+    health: &Arc<crate::admin::HealthState>,
+) -> Watched {
+    let wake = crate::sink::ReadinessWake::default();
+    let sinks = probes
+        .into_iter()
+        .map(|(sink, probe)| crate::sink::SinkReadiness {
+            sink,
+            probe: Some(probe),
+            shards: vec![crate::sink::ShardReadiness::detached(1, true, &wake)],
+        })
+        .collect();
+    watch_readiness(crate::sink::Readiness { sinks, wake }, checks, health)
+}
+
+/// One sink of `shards` idle shards with no pool behind them, probed by
+/// `probe`.
+fn probed(sink: &str, probe: super::SinkProbeFn, shards: usize) -> crate::sink::Readiness {
+    let wake = crate::sink::ReadinessWake::default();
+    crate::sink::Readiness {
+        sinks: vec![crate::sink::SinkReadiness {
+            sink: sink.into(),
+            probe: Some(probe),
+            shards: (0..shards)
+                .map(|_| crate::sink::ShardReadiness::detached(1, true, &wake))
+                .collect(),
+        }],
+        wake,
+    }
+}
+
+/// Spawn the runtime's probe task and readiness task over `readiness`.
+fn watch_readiness(
+    readiness: crate::sink::Readiness,
+    checks: Vec<super::runtime::SinkCheckRun>,
+    health: &Arc<crate::admin::HealthState>,
+) -> Watched {
+    let (probe, readiness) = super::runtime::watch_sinks(
+        readiness,
+        checks,
+        Arc::clone(health),
+        &tokio::runtime::Handle::current(),
+    )
+    .into_parts();
+    Watched { probe, readiness }
+}
+
 /// A probe that runs `round` with its round's number, from 1.
 fn probe_by_round<F, Fut>(round: F) -> super::SinkProbeFn
 where
@@ -7822,14 +7875,7 @@ fn the_probe_warning_names_a_silent_replica() {
     };
     logs.during(tracing::Level::INFO, || {
         paused(async {
-            let task = crate::task::spawn(
-                "sink-probe",
-                super::runtime::probe_sinks(
-                    vec![("b".into(), probe)],
-                    Vec::new(),
-                    Arc::clone(&health),
-                ),
-            );
+            let task = watch(vec![("b".into(), probe)], Vec::new(), &health);
             tokio::time::sleep(Duration::from_millis(1)).await;
             assert!(health.unready().is_empty(), "{:?}", health.unready());
             tokio::time::sleep(crate::sink::REPLICA_PROBE_TIMEOUT - Duration::from_millis(2)).await;
@@ -7856,14 +7902,7 @@ fn a_covered_round_cut_off_at_its_bound_stays_ready() {
     let cut_off = || count_lines(&logs, &["before every replica answered", "sink=b"]);
     logs.during(tracing::Level::WARN, || {
         paused(async {
-            let task = crate::task::spawn(
-                "sink-probe",
-                super::runtime::probe_sinks(
-                    vec![("b".into(), probe)],
-                    Vec::new(),
-                    Arc::clone(&health),
-                ),
-            );
+            let task = watch(vec![("b".into(), probe)], Vec::new(), &health);
             tokio::time::sleep(Duration::from_millis(1)).await;
             assert!(health.unready().is_empty(), "{:?}", health.unready());
             tokio::time::sleep(crate::sink::CHECK_TIMEOUT).await;
@@ -7878,23 +7917,26 @@ fn a_covered_round_cut_off_at_its_bound_stays_ready() {
     });
 }
 
-/// A round that covered and then ends `Err` leaves the sink not ready.
+/// A round that ends `Err` uncovers each shard it left undecided, and a shard
+/// it covered stays covered.
 #[test]
-fn a_covered_round_that_ends_in_error_is_not_ready() {
+fn an_error_uncovers_only_the_shards_a_round_left_undecided() {
     let health = unprobed_health();
     let probe = probe_by_round(|_, round| async move {
-        round.covered();
+        round.covered(0);
         tokio::time::sleep(Duration::from_millis(5)).await;
         Err(SinkError::retryable("lost"))
     });
+    let readiness = probed("b", probe, 2);
+    let shards = readiness.sinks[0].shards.clone();
     paused(async {
-        let task = crate::task::spawn(
-            "sink-probe",
-            super::runtime::probe_sinks(vec![("b".into(), probe)], Vec::new(), Arc::clone(&health)),
-        );
+        let task = watch_readiness(readiness, Vec::new(), &health);
         tokio::time::sleep(Duration::from_millis(1)).await;
-        assert!(health.unready().is_empty(), "{:?}", health.unready());
+        assert!(shards[0].ready());
+        assert!(!shards[1].ready(), "undecided");
         tokio::time::sleep(Duration::from_millis(5)).await;
+        assert!(shards[0].ready(), "covered before the error");
+        assert!(!shards[1].ready());
         assert_eq!(health.unready(), ["awaiting sink connection"]);
         task.abort();
     });
@@ -7908,7 +7950,7 @@ fn the_sinks_are_ready_once_every_sink_is_covered() {
     let covered_after = |millis: u64| {
         probe_by_round(move |_, round| async move {
             tokio::time::sleep(Duration::from_millis(millis)).await;
-            round.covered();
+            round.covered(0);
             tokio::time::sleep(Duration::from_secs(10)).await;
             Ok(())
         })
@@ -7918,10 +7960,7 @@ fn the_sinks_are_ready_once_every_sink_is_covered() {
         ("b".to_owned(), covered_after(5)),
     ];
     paused(async {
-        let task = crate::task::spawn(
-            "sink-probe",
-            super::runtime::probe_sinks(probes, Vec::new(), Arc::clone(&health)),
-        );
+        let task = watch(probes, Vec::new(), &health);
         tokio::time::sleep(Duration::from_millis(4)).await;
         assert_eq!(health.unready(), ["awaiting sink connection"]);
         tokio::time::sleep(Duration::from_millis(2)).await;
@@ -7940,15 +7979,12 @@ fn a_lost_shard_clears_readiness_at_once() {
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(3)).await;
-        round.uncovered();
+        round.uncovered(0);
         tokio::time::sleep(Duration::from_secs(10)).await;
         Err(SinkError::retryable("shard 0 has no replica that answers"))
     });
     paused(async {
-        let task = crate::task::spawn(
-            "sink-probe",
-            super::runtime::probe_sinks(vec![("b".into(), probe)], Vec::new(), Arc::clone(&health)),
-        );
+        let task = watch(vec![("b".into(), probe)], Vec::new(), &health);
         // The second round starts at 30 s.
         tokio::time::sleep(Duration::from_secs(30) + Duration::from_millis(2)).await;
         assert!(health.unready().is_empty(), "{:?}", health.unready());
@@ -7965,10 +8001,7 @@ fn a_ready_round_with_a_failing_replica_rechecks_in_30_seconds() {
     let replicas = ReplicaWriter::new(usize::MAX, Some(1));
     let probe = replicas.probe(2);
     paused(async {
-        let task = crate::task::spawn(
-            "sink-probe",
-            super::runtime::probe_sinks(vec![("b".into(), probe)], Vec::new(), Arc::clone(&health)),
-        );
+        let task = watch(vec![("b".into(), probe)], Vec::new(), &health);
         tokio::time::sleep(Duration::from_secs(6)).await;
         assert!(health.unready().is_empty(), "{:?}", health.unready());
         assert_eq!(replicas.asked.load(Ordering::SeqCst), 2, "one round");
@@ -7994,14 +8027,7 @@ fn a_failing_replica_logs_on_change() {
     let logs = LogCapture::new();
     logs.during(tracing::Level::INFO, || {
         paused(async {
-            let task = crate::task::spawn(
-                "sink-probe",
-                super::runtime::probe_sinks(
-                    vec![("b".into(), probe)],
-                    Vec::new(),
-                    Arc::clone(&health),
-                ),
-            );
+            let task = watch(vec![("b".into(), probe)], Vec::new(), &health);
             // Rounds at 0, 30 and 60 s.
             tokio::time::sleep(Duration::from_secs(61)).await;
             task.abort();
@@ -8037,14 +8063,7 @@ fn a_replica_a_round_does_not_reach_keeps_its_state() {
     let logs = LogCapture::new();
     logs.during(tracing::Level::INFO, || {
         paused(async {
-            let task = crate::task::spawn(
-                "sink-probe",
-                super::runtime::probe_sinks(
-                    vec![("b".into(), probe)],
-                    Vec::new(),
-                    Arc::clone(&health),
-                ),
-            );
+            let task = watch(vec![("b".into(), probe)], Vec::new(), &health);
             // Rounds at 0, 30, 60 and 90 s.
             tokio::time::sleep(Duration::from_secs(91)).await;
             task.abort();
@@ -8103,14 +8122,7 @@ fn a_zone_of_answering_replicas_going_silent_costs_one_round() {
     let mut not_ready_secs = 0;
     logs.during(tracing::Level::WARN, || {
         paused(async {
-            let task = crate::task::spawn(
-                "sink-probe",
-                super::runtime::probe_sinks(
-                    vec![("b".into(), probe)],
-                    Vec::new(),
-                    Arc::clone(&health),
-                ),
-            );
+            let task = watch_readiness(probed("b", probe, SHARDS), Vec::new(), &health);
             tokio::time::sleep(Duration::from_secs(1)).await;
             assert!(health.unready().is_empty(), "{:?}", health.unready());
             down.store(true, Ordering::SeqCst);
@@ -8146,7 +8158,7 @@ fn a_zone_of_answering_replicas_going_silent_costs_one_round() {
 fn a_cut_off_after_a_full_round_warns() {
     let health = unprobed_health();
     let probe = probe_by_round(|n, round| async move {
-        round.covered();
+        round.covered(0);
         if n > 1 {
             std::future::pending::<()>().await;
         }
@@ -8155,14 +8167,7 @@ fn a_cut_off_after_a_full_round_warns() {
     let logs = LogCapture::new();
     logs.during(tracing::Level::WARN, || {
         paused(async {
-            let task = crate::task::spawn(
-                "sink-probe",
-                super::runtime::probe_sinks(
-                    vec![("b".into(), probe)],
-                    Vec::new(),
-                    Arc::clone(&health),
-                ),
-            );
+            let task = watch(vec![("b".into(), probe)], Vec::new(), &health);
             // The second round starts at 30 s and is cut off at 60 s.
             tokio::time::sleep(Duration::from_secs(61)).await;
             assert!(health.unready().is_empty(), "{:?}", health.unready());
@@ -8185,10 +8190,7 @@ fn a_round_after_a_failed_one_starts_undecided() {
         }
     });
     paused(async {
-        let task = crate::task::spawn(
-            "sink-probe",
-            super::runtime::probe_sinks(vec![("b".into(), probe)], Vec::new(), Arc::clone(&health)),
-        );
+        let task = watch(vec![("b".into(), probe)], Vec::new(), &health);
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert_eq!(health.unready(), ["awaiting sink connection"]);
         // The second round starts 5 s after a failed one.
@@ -8204,15 +8206,12 @@ fn a_round_after_a_failed_one_starts_undecided() {
 fn an_uncovered_round_stays_uncovered() {
     let health = unprobed_health();
     let probe = probe_by_round(|_, round| async move {
-        round.uncovered();
-        round.covered();
+        round.uncovered(0);
+        round.covered(0);
         Ok(())
     });
     paused(async {
-        let task = crate::task::spawn(
-            "sink-probe",
-            super::runtime::probe_sinks(vec![("b".into(), probe)], Vec::new(), Arc::clone(&health)),
-        );
+        let task = watch(vec![("b".into(), probe)], Vec::new(), &health);
         tokio::time::sleep(Duration::from_secs(1)).await;
         assert_eq!(health.unready(), ["awaiting sink connection"]);
         task.abort();
@@ -8225,7 +8224,7 @@ fn an_uncovered_round_stays_uncovered() {
 fn a_probe_that_panics_after_covering_is_not_ready() {
     let health = unprobed_health();
     let probe = probe_by_round(|_, round| async move {
-        round.covered();
+        round.covered(0);
         tokio::time::sleep(Duration::from_millis(5)).await;
         panic!("scripted panic");
     });
@@ -8235,19 +8234,15 @@ fn a_probe_that_panics_after_covering_is_not_ready() {
         .build()
         .unwrap()
         .block_on(async {
-            let probing = crate::task::spawn(
-                "sink-probe",
-                super::runtime::probe_sinks(
-                    vec![("b".into(), probe)],
-                    Vec::new(),
-                    Arc::clone(&health),
-                ),
-            );
+            let mut probing = watch(vec![("b".into(), probe)], Vec::new(), &health);
             tokio::time::sleep(Duration::from_millis(1)).await;
             assert!(health.ready(), "covered at once");
-            tokio::time::timeout(Duration::from_secs(120), probing)
+            let joined = tokio::time::timeout(Duration::from_secs(120), &mut probing.probe)
                 .await
-                .expect("the probe loop ends within the deadline")
+                .expect("the probe loop ends within the deadline");
+            // The readiness task runs on the wake the panic leaves.
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            joined
         });
     assert!(joined.unwrap_err().is_panic());
     assert!(!health.ready(), "readiness kept the covered answer");
@@ -8281,10 +8276,7 @@ fn every_check_runs_past_a_failed_probe_and_a_panicking_check() {
         ),
     ];
     paused(async {
-        let task = crate::task::spawn(
-            "sink-probe",
-            super::runtime::probe_sinks(vec![("p".into(), probe)], runs, Arc::clone(&health)),
-        );
+        let task = watch(vec![("p".into(), probe)], runs, &health);
         // A failing probe holds the 5 s cadence: rounds at 0, 5 and 10 s.
         tokio::time::sleep(Duration::from_secs(11)).await;
         assert!(
@@ -8319,18 +8311,14 @@ fn a_panicking_probe_does_not_leave_readiness_stale() {
         .build()
         .unwrap()
         .block_on(async {
-            let probing = crate::task::spawn(
-                "sink-probe",
-                super::runtime::probe_sinks(
-                    vec![("p".into(), probe)],
-                    Vec::new(),
-                    Arc::clone(&health),
-                ),
-            );
+            let mut probing = watch(vec![("p".into(), probe)], Vec::new(), &health);
             // Time is paused, so the 30 s recheck passes at once.
-            tokio::time::timeout(Duration::from_secs(120), probing)
+            let joined = tokio::time::timeout(Duration::from_secs(120), &mut probing.probe)
                 .await
-                .expect("the probe loop ends within the deadline")
+                .expect("the probe loop ends within the deadline");
+            // The readiness task runs on the wake the panic leaves.
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            joined
         });
     assert!(joined.unwrap_err().is_panic());
     assert_eq!(calls.load(Ordering::SeqCst), 2);
@@ -8656,7 +8644,14 @@ fn run_held(
     let sink = SinkRuntime {
         queues: vec![queues],
         drain,
-        probes: vec![("s".into(), probe)],
+        readiness: crate::sink::Readiness {
+            sinks: vec![crate::sink::SinkReadiness {
+                sink: "s".into(),
+                probe: Some(probe),
+                shards: Vec::new(),
+            }],
+            wake: crate::sink::ReadinessWake::default(),
+        },
         checks: Vec::new(),
         failures: SinkFailures::new(),
     };

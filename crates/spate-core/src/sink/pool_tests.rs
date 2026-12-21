@@ -275,6 +275,7 @@ fn fixture_with_basis(
             "test",
             "test",
             failures.clone(),
+            ShardWatch::default(),
             &runtime,
             clock,
         ),
@@ -289,6 +290,7 @@ fn fixture_with_basis(
             "test",
             "test",
             failures.clone(),
+            ShardWatch::default(),
             &runtime,
         ),
     };
@@ -3706,6 +3708,7 @@ mod linger_alloc {
                 "sink_linger_alloc",
                 "sink",
                 SinkFailures::new(),
+                ShardWatch::default(),
                 &tokio::runtime::Handle::current(),
             );
             let mut chunks: Vec<EncodedChunk> = (0..N + 1).map(|_| linger_chunk()).collect();
@@ -3825,6 +3828,7 @@ mod endpoint_drop {
             "test",
             "test",
             SinkFailures::new(),
+            ShardWatch::default(),
             rt.handle(),
             Arc::clone(&clock) as _,
         );
@@ -3870,4 +3874,62 @@ mod endpoint_drop {
             dropped_in != Some(drain_id)
         );
     }
+}
+
+/// Whether shard 0 of `f` holds a sealed batch.
+fn holding(f: &Fixture) -> bool {
+    f.pool.readiness()[0].holding().load(Ordering::Relaxed)
+}
+
+/// A shard whose batch waits on open breakers holds it past the 30 s a probe
+/// round waits for, so no round asks it.
+#[tokio::test(start_paused = true)]
+async fn a_shard_holds_while_a_batch_waits_on_open_breakers() {
+    let mut cfg = small_batches();
+    cfg.breaker.failure_threshold = 1;
+    cfg.breaker.open_for = Duration::from_secs(60);
+    let f = fixture(1, 1, cfg, 16);
+    f.writer
+        .set_default(Outcome::Fail(ErrorClass::Retryable, Duration::ZERO));
+    assert!(!holding(&f));
+    let (ack, _ack_rx) = AckRef::test_pair();
+    f.queues.try_send(0, chunk(1, 1, &ack)).unwrap();
+    tokio::time::sleep(Duration::from_secs(45)).await;
+    assert!(holding(&f));
+    let shard = &f.pool.readiness()[0];
+    assert!(!shard.ready(), "every breaker is open");
+    assert!(!shard.asked(shard.now()), "held and quarantined");
+}
+
+/// A shard holds nothing once its batch is written.
+#[tokio::test(start_paused = true)]
+async fn a_settled_shard_holds_nothing() {
+    let f = fixture(1, 1, small_batches(), 16);
+    f.writer.set_default(Outcome::Write(Duration::from_secs(1)));
+    let (ack, ack_rx) = AckRef::test_pair();
+    f.queues.try_send(0, chunk(1, 1, &ack)).unwrap();
+    drop(ack);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(holding(&f), "the write is under way");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(ack_rx.try_recv().unwrap().status, AckStatus::Delivered);
+    assert!(!holding(&f));
+}
+
+/// A shard holds nothing once it abandons its batch.
+#[tokio::test(start_paused = true)]
+async fn an_abandoned_batch_leaves_its_shard_holding_nothing() {
+    let mut cfg = small_batches();
+    cfg.retry.max_attempts = 1;
+    let f = fixture(1, 1, cfg, 16);
+    f.writer
+        .set_default(Outcome::Fail(ErrorClass::Retryable, Duration::from_secs(1)));
+    let (ack, ack_rx) = AckRef::test_pair();
+    f.queues.try_send(0, chunk(1, 1, &ack)).unwrap();
+    drop(ack);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(holding(&f), "the write is under way");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(ack_rx.try_recv().unwrap().status, AckStatus::Failed);
+    assert!(!holding(&f));
 }

@@ -1,26 +1,34 @@
-//! A sink's readiness probe: one round over every replica of every shard,
-//! and the handle a round reports through.
+//! A sink's readiness probe: one round over every replica of each shard the
+//! round asks, and the handle a round reports through.
 //!
-//! A sink reads ready while every shard has a replica that answers, the rule
+//! An asked shard reads ready while it has a replica that answers, the rule
 //! the write path follows when it counts a shard as healthy (ADR-0134).
 
+use super::readiness::ShardReadiness;
 use super::{REPLICA_PROBE_TIMEOUT, REPLICAS_AT_ONCE, ShardWriter, SinkProbeFn};
 use crate::error::SinkError;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use tokio::time::Instant;
 
 /// One round of a sink's readiness probe. The runtime hands a new one to each
 /// round, and the probe reports through it as answers arrive.
 ///
-/// [`covered`](Self::covered) lets the runtime mark the sink ready before the
-/// round ends, and [`uncovered`](Self::uncovered) marks it not ready at once.
-/// A probe that calls neither counts as covered when it ends `Ok`, and as
-/// uncovered when it ends `Err` or has not answered within
-/// [`CHECK_TIMEOUT`](super::CHECK_TIMEOUT). A round that called `covered`
-/// stays covered when the runtime cuts it off at that bound, and reads
-/// uncovered when it ends `Err`. Once a round calls `uncovered`, it stays
-/// uncovered whatever it calls or returns after.
+/// A round asks some of the sink's shards: those with no write outcome for
+/// [`IDLE_AFTER`](super::IDLE_AFTER), unless the shard holds a sealed batch
+/// and no replica is `Closed`. A shard that writes reads its breakers, and
+/// the round leaves it alone. [`asks`](Self::asks) says which.
+///
+/// [`covered`](Self::covered) marks an asked shard ready, and
+/// [`uncovered`](Self::uncovered) marks it not ready, each at once. An asked
+/// shard the probe leaves undecided counts as covered when the probe ends
+/// `Ok`, and as uncovered when it ends `Err` or has not answered within
+/// [`CHECK_TIMEOUT`](super::CHECK_TIMEOUT). A shard covered before the
+/// runtime cuts the round off stays covered. Once a round calls `uncovered`
+/// for a shard, the shard stays uncovered whatever the round calls or
+/// returns after. A decision for a shard the round does not ask, or past the
+/// sink's last shard, is dropped.
 ///
 /// [`answered`](Self::answered) and [`failed`](Self::failed) name a replica.
 /// The runtime logs a replica when it starts failing and when it answers
@@ -29,7 +37,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 pub struct ProbeRound(Option<Arc<RoundLog>>);
 
 impl ProbeRound {
-    /// A round that reports nowhere, for calling a probe outside a pipeline.
+    /// A round that reports nowhere and asks every shard, for calling a probe
+    /// outside a pipeline.
     #[must_use]
     pub fn unreported() -> Self {
         ProbeRound(None)
@@ -40,17 +49,39 @@ impl ProbeRound {
         ProbeRound(Some(log))
     }
 
-    /// Every shard of the sink has a replica that answered this round.
-    pub fn covered(&self) {
+    /// A round over `shards` shards that asks every one and records what the
+    /// probe decides for each, for a test to read.
+    #[cfg(any(test, feature = "testing"))]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn recorded(shards: usize) -> (Self, RoundRecord) {
+        let log = Arc::new(RoundLog::detached("recorded".into(), vec![true; shards]));
+        (ProbeRound::reporting(Arc::clone(&log)), RoundRecord(log))
+    }
+
+    /// Whether this round asks shard `shard`. An unreported round asks every
+    /// shard.
+    #[must_use]
+    pub fn asks(&self, shard: usize) -> bool {
+        self.0.as_ref().is_none_or(|log| log.asks(shard))
+    }
+
+    /// The sink's shard count, when the round knows it.
+    pub(crate) fn shard_count(&self) -> Option<usize> {
+        self.0.as_ref().map(|log| log.shard_count())
+    }
+
+    /// Shard `shard` has a replica that answered this round.
+    pub fn covered(&self, shard: usize) {
         if let Some(log) = &self.0 {
-            log.decide(true);
+            log.decide(shard, true);
         }
     }
 
-    /// Some shard of the sink has no replica left that can answer this round.
-    pub fn uncovered(&self) {
+    /// Shard `shard` has no replica left that can answer this round.
+    pub fn uncovered(&self, shard: usize) {
         if let Some(log) = &self.0 {
-            log.decide(false);
+            log.decide(shard, false);
         }
     }
 
@@ -78,20 +109,49 @@ impl std::fmt::Debug for ProbeRound {
     }
 }
 
+/// What a [`ProbeRound::recorded`] round decided for each shard.
+#[cfg(any(test, feature = "testing"))]
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct RoundRecord(Arc<RoundLog>);
+
+#[cfg(any(test, feature = "testing"))]
+impl RoundRecord {
+    /// `Some(true)` once the round covered `shard`, `Some(false)` once it
+    /// uncovered it, and `None` while undecided.
+    #[must_use]
+    pub fn decided(&self, shard: usize) -> Option<bool> {
+        self.0.shard_decided(shard)
+    }
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl std::fmt::Debug for RoundRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("RoundRecord").field(&self.0.sink).finish()
+    }
+}
+
 /// What one sink's probe reported in the round under way, and whether each
 /// replica failed when a round last reported it.
 pub(crate) struct RoundLog {
     sink: String,
-    /// Woken when the round's decision changes.
-    changed: Arc<tokio::sync::Notify>,
+    /// Each shard's readiness, which takes the round's verdicts. Empty for a
+    /// round that only records them.
+    shards: Vec<ShardReadiness>,
+    shard_count: usize,
     state: Mutex<LogState>,
 }
 
-#[derive(Default)]
 struct LogState {
-    /// `Some(true)` once covered, `Some(false)` once uncovered. Uncovered
-    /// holds over a later `covered`.
-    decided: Option<bool>,
+    /// The instant the round started, which stamps its verdicts. `None` for
+    /// a log that passes no verdict on.
+    start: Option<Instant>,
+    /// Which shards the round asks.
+    asked: Vec<bool>,
+    /// Each shard's decision: `Some(true)` once covered, `Some(false)` once
+    /// uncovered. Uncovered holds over a later `covered`.
+    decided: Vec<Option<bool>>,
     /// Each replica reported this round, and whether it failed.
     this: BTreeMap<(usize, String), bool>,
     /// The same, for every replica a round has reported, each as its latest
@@ -99,19 +159,56 @@ struct LogState {
     last: BTreeMap<(usize, String), bool>,
 }
 
+impl LogState {
+    fn new(shards: usize) -> Self {
+        LogState {
+            start: None,
+            asked: vec![false; shards],
+            decided: vec![None; shards],
+            this: BTreeMap::new(),
+            last: BTreeMap::new(),
+        }
+    }
+}
+
 impl RoundLog {
-    pub(crate) fn new(sink: String, changed: Arc<tokio::sync::Notify>) -> Self {
+    /// The log of `sink`, whose round verdicts go to `shards`.
+    pub(crate) fn new(sink: String, shards: Vec<ShardReadiness>) -> Self {
+        let shard_count = shards.len();
         RoundLog {
             sink,
-            changed,
-            state: Mutex::new(LogState::default()),
+            shards,
+            shard_count,
+            state: Mutex::new(LogState::new(shard_count)),
         }
     }
 
-    /// Start a round: nothing decided or reported yet.
-    pub(crate) fn begin(&self) {
+    /// A log that records its round's decisions and passes them nowhere, with
+    /// a round under way that asks `asked`.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn detached(sink: String, asked: Vec<bool>) -> Self {
+        let shard_count = asked.len();
+        let mut state = LogState::new(shard_count);
+        state.asked = asked;
+        RoundLog {
+            sink,
+            shards: Vec::new(),
+            shard_count,
+            state: Mutex::new(state),
+        }
+    }
+
+    pub(crate) fn shard_count(&self) -> usize {
+        self.shard_count
+    }
+
+    /// Start a round at `start` that asks `asked`: nothing decided or
+    /// reported yet.
+    pub(crate) fn begin(&self, start: Instant, asked: Vec<bool>) {
         let mut state = lock(&self.state);
-        state.decided = None;
+        state.start = Some(start);
+        state.decided = vec![None; asked.len()];
+        state.asked = asked;
         state.this.clear();
     }
 
@@ -124,21 +221,72 @@ impl RoundLog {
         state.last.extend(this);
     }
 
-    /// The round's decision so far.
-    pub(crate) fn decided(&self) -> Option<bool> {
-        lock(&self.state).decided
+    fn asks(&self, shard: usize) -> bool {
+        lock(&self.state).asked.get(shard).copied().unwrap_or(false)
     }
 
-    pub(crate) fn decide(&self, covered: bool) {
-        let mut state = lock(&self.state);
-        let decided = match state.decided {
-            Some(false) => false,
-            _ => covered,
+    /// The round's decision for `shard` so far.
+    pub(crate) fn shard_decided(&self, shard: usize) -> Option<bool> {
+        lock(&self.state).decided.get(shard).copied().flatten()
+    }
+
+    /// The round's decision over every shard it asks: not covered once any is
+    /// uncovered, and covered once every one is covered.
+    pub(crate) fn decided(&self) -> Option<bool> {
+        let state = lock(&self.state);
+        let mut covered = true;
+        for (asked, decided) in state.asked.iter().zip(&state.decided) {
+            match (asked, decided) {
+                (false, _) | (true, Some(true)) => {}
+                (true, Some(false)) => return Some(false),
+                (true, None) => covered = false,
+            }
+        }
+        covered.then_some(true)
+    }
+
+    /// Settle every shard the round asks and left undecided as `covered`, and
+    /// pass each asked shard's final decision to its readiness.
+    pub(crate) fn settle(&self, covered: bool) {
+        let (start, decided) = {
+            let mut state = lock(&self.state);
+            let LogState { asked, decided, .. } = &mut *state;
+            for (asked, decided) in asked.iter().zip(decided.iter_mut()) {
+                if *asked && decided.is_none() {
+                    *decided = Some(covered);
+                }
+            }
+            (state.start, state.decided.clone())
         };
-        if state.decided != Some(decided) {
-            state.decided = Some(decided);
-            drop(state);
-            self.changed.notify_one();
+        let Some(start) = start else {
+            return;
+        };
+        for (shard, decided) in self.shards.iter().zip(decided) {
+            if let Some(covered) = decided {
+                shard.record_verdict(start, covered);
+            }
+        }
+    }
+
+    pub(crate) fn decide(&self, shard: usize, covered: bool) {
+        // The log's lock is released before the shard's breaker lock is taken.
+        let verdict = {
+            let mut state = lock(&self.state);
+            if !state.asked.get(shard).copied().unwrap_or(false) {
+                return;
+            }
+            let decided = match state.decided[shard] {
+                Some(false) => false,
+                _ => covered,
+            };
+            if state.decided[shard] == Some(decided) {
+                return;
+            }
+            state.decided[shard] = Some(decided);
+            (state.start, decided)
+        };
+        if let (Some(start), Some(target)) = (verdict.0, self.shards.get(shard)) {
+            target.record_verdict(start, verdict.1);
         }
     }
 
@@ -177,22 +325,27 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Build a [`SinkProbeFn`] that probes every replica of every shard in
+/// Build a [`SinkProbeFn`] that probes the replicas of each shard in
 /// `shard_endpoints` (indexed `[shard][replica]`) via [`ShardWriter::probe`],
 /// up to [`REPLICAS_AT_ONCE`] at a time. This is the readiness probe
 /// [`SinkParts::with_probe`](crate::sink::SinkParts::with_probe) expects.
-/// Back `writer` with an independent probe client set, never the insert
-/// clients (see [`SinkParts::probe`](crate::sink::SinkParts)).
+/// `shard_endpoints` has the shape of the sink's write endpoints, one entry
+/// per shard. Back `writer` with an independent probe client set, never the
+/// insert clients (see [`SinkParts::probe`](crate::sink::SinkParts)). For
+/// shards that write through one shared client, use
+/// [`shared_endpoint_probe`].
 ///
-/// A round asks every replica and reports each answer to its
-/// [`ProbeRound`]. It calls [`ProbeRound::covered`] once every shard has a
-/// replica that answered, without waiting for the rest, and
-/// [`ProbeRound::uncovered`] once some shard has no replica left to answer.
-/// The round ends `Ok` when every shard is covered. Otherwise it ends with
-/// the error of the last replica to fail in the first shard with no answer,
-/// its class and source kept and its reason prefixed with the shard and the
-/// replica: `shard <n> has no replica that answers; replica <label>:
-/// <reason>`. A shard with no replica to probe ends the round `Fatal`.
+/// A round asks every replica of each shard its [`ProbeRound`] asks, and
+/// reports each answer to it. It calls [`ProbeRound::covered`] for a shard
+/// once one of its replicas answers, without waiting for the rest, and
+/// [`ProbeRound::uncovered`] once the shard has no replica left to answer.
+/// The round ends `Ok` when every asked shard is covered. Otherwise it ends
+/// with the error of the last replica to fail in the first asked shard with
+/// no answer, its class and source kept and its reason prefixed with the
+/// shard and the replica: `shard <n> has no replica that answers; replica
+/// <label>: <reason>`. An asked shard with no replica to probe, in
+/// `shard_endpoints` or past its end, is uncovered and ends the round
+/// `Fatal`.
 ///
 /// A replica with no answer within [`REPLICA_PROBE_TIMEOUT`] of its own start
 /// fails `Retryable`, as `did not answer within <seconds>s`. The probe sets
@@ -202,11 +355,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 ///
 /// Each round asks first the replicas that answered when last asked, then
 /// those not yet asked, then those that failed. Each shard starts at the
-/// replica that answered first for it in the last round. A shard with no
-/// answer in the last round starts one replica further on, so silent
-/// replicas at the same index in every shard cost one round however many
-/// shards there are. The replicas that failed start after the last of them a
-/// round started on, so each is asked again in turn.
+/// replica that answered first for it in the last round that asked it. A
+/// shard with no answer in that round starts one replica further on, so
+/// silent replicas at the same index in every shard cost one round however
+/// many shards there are. The replicas that failed start after the last of
+/// them a round started on, so each is asked again in turn.
 ///
 /// `labels` names each replica, in the same `[shard][replica]` shape: pass
 /// the labels the sink's metrics use.
@@ -236,14 +389,21 @@ where
         let labels = Arc::clone(&labels);
         let order = Arc::clone(&order);
         Box::pin(async move {
-            let asked = lock(&order).round();
-            let (tally, opening) = Tally::new(&endpoints);
-            opening.tell(&round);
+            let asks: Vec<bool> = (0..endpoints.len()).map(|s| round.asks(s)).collect();
+            let places = lock(&order).round(&asks);
+            let (tally, opening) = Tally::new(&endpoints, &asks);
+            for change in opening {
+                change.tell(&round);
+            }
+            let outside = asked_outside(&round, endpoints.len());
+            for &shard in &outside {
+                round.uncovered(shard);
+            }
             let tally = Arc::new(Mutex::new(tally));
             let asking = crate::task::try_at_once(
                 "sink-probe-replica",
                 REPLICAS_AT_ONCE,
-                asked,
+                places,
                 |(shard, replica): (usize, usize)| {
                     lock(&order).started(shard, replica);
                     let writer = writer.clone();
@@ -253,15 +413,8 @@ where
                     let tally = Arc::clone(&tally);
                     let round = round.clone();
                     async move {
-                        let probe = writer.probe(&endpoints[shard][replica]);
-                        let answer = match tokio::time::timeout(REPLICA_PROBE_TIMEOUT, probe).await
-                        {
-                            Ok(answer) => answer,
-                            Err(_) => Err(SinkError::retryable(format!(
-                                "did not answer within {}s",
-                                REPLICA_PROBE_TIMEOUT.as_secs()
-                            ))),
-                        };
+                        let answer =
+                            asked_within_bound(writer.probe(&endpoints[shard][replica])).await;
                         if answer.is_ok() {
                             lock(&order).answered(shard, replica);
                         } else {
@@ -273,48 +426,137 @@ where
                             Err(error) => round.failed(shard, label, error),
                         }
                         let change = lock(&tally).record(shard, label, answer);
-                        change.tell(&round);
+                        if let Some(change) = change {
+                            change.tell(&round);
+                        }
                         Ok::<(), Infallible>(())
                     }
                 },
             );
             match asking.await {
-                Ok(_) => lock(&tally).result(),
+                Ok(_) => {}
                 Err(never) => match never {},
+            }
+            lock(&tally).result()?;
+            match outside.first() {
+                Some(shard) => Err(no_replica(*shard)),
+                None => Ok(()),
             }
         })
     })
 }
 
-/// A change in a round's decision, told to its [`ProbeRound`].
+/// Build a [`SinkProbeFn`] for a sink whose `shards` shards all write through
+/// one client: a round probes `endpoint` once via [`ShardWriter::probe`] and
+/// answers for every shard it asks. `label` names the endpoint in the logs.
+///
+/// The answer reaches each asked shard: [`ProbeRound::covered`] when the
+/// endpoint answers within [`REPLICA_PROBE_TIMEOUT`], and
+/// [`ProbeRound::uncovered`] when it fails or does not, so one failed
+/// answer warns once for each asked shard. The round ends as
+/// [`endpoint_probe`]'s does: `Ok`, or the endpoint's error for the first
+/// asked shard, `shard <n> has no replica that answers; replica <label>:
+/// <reason>`. A round that asks no shard probes nothing and ends `Ok`. An
+/// asked shard past `shards` is uncovered and ends the round `Fatal`.
+///
+/// # Panics
+///
+/// The returned probe panics when polled outside a tokio runtime, or on one
+/// without its timer enabled.
+pub fn shared_endpoint_probe<W: ShardWriter>(
+    writer: W,
+    endpoint: W::Endpoint,
+    label: String,
+    shards: usize,
+) -> SinkProbeFn {
+    let shared = Arc::new((writer, endpoint, label));
+    Box::new(move |round: ProbeRound| {
+        let shared = Arc::clone(&shared);
+        Box::pin(async move {
+            let (writer, endpoint, label) = &*shared;
+            let asked: Vec<usize> = (0..shards).filter(|&s| round.asks(s)).collect();
+            let outside = asked_outside(&round, shards);
+            for &shard in &outside {
+                round.uncovered(shard);
+            }
+            let Some(&first) = asked.first() else {
+                return outside.first().map_or(Ok(()), |&shard| Err(no_replica(shard)));
+            };
+            let answer = asked_within_bound(writer.probe(endpoint)).await;
+            for &shard in &asked {
+                match &answer {
+                    Ok(()) => {
+                        round.answered(shard, label);
+                        round.covered(shard);
+                    }
+                    Err(error) => {
+                        round.failed(shard, label, error);
+                        round.uncovered(shard);
+                    }
+                }
+            }
+            answer.map_err(|error| {
+                error.map_reason(|reason| {
+                    format!("shard {first} has no replica that answers; replica {label}: {reason}")
+                })
+            })?;
+            match outside.first() {
+                Some(shard) => Err(no_replica(*shard)),
+                None => Ok(()),
+            }
+        })
+    })
+}
+
+/// The shards `round` asks past the `shards` a probe has endpoints for.
+fn asked_outside(round: &ProbeRound, shards: usize) -> Vec<usize> {
+    round
+        .shard_count()
+        .map_or(Vec::new(), |count| (shards..count).filter(|&s| round.asks(s)).collect())
+}
+
+fn no_replica(shard: usize) -> SinkError {
+    SinkError::fatal(format!("shard {shard} has no replica to probe"))
+}
+
+/// `probe`'s answer, or a `Retryable` failure once it has not answered within
+/// [`REPLICA_PROBE_TIMEOUT`].
+async fn asked_within_bound(
+    probe: impl std::future::Future<Output = Result<(), SinkError>>,
+) -> Result<(), SinkError> {
+    match tokio::time::timeout(REPLICA_PROBE_TIMEOUT, probe).await {
+        Ok(answer) => answer,
+        Err(_) => Err(SinkError::retryable(format!(
+            "did not answer within {}s",
+            REPLICA_PROBE_TIMEOUT.as_secs()
+        ))),
+    }
+}
+
+/// A shard's decision in a round, told to its [`ProbeRound`].
 #[derive(Debug, PartialEq, Eq)]
 enum Change {
-    None,
-    Covered,
-    Uncovered,
+    Covered(usize),
+    Uncovered(usize),
 }
 
 impl Change {
     fn tell(&self, round: &ProbeRound) {
-        match self {
-            Change::None => {}
-            Change::Covered => round.covered(),
-            Change::Uncovered => round.uncovered(),
+        match *self {
+            Change::Covered(shard) => round.covered(shard),
+            Change::Uncovered(shard) => round.uncovered(shard),
         }
     }
 }
 
-/// Which shards one round has covered, and the last failure of each shard
-/// with no answer yet.
+/// Which asked shards one round has covered, and the last failure of each
+/// asked shard with no answer yet.
 struct Tally {
     shards: Vec<ShardTally>,
-    /// Shards with no answer yet.
-    waiting: usize,
-    /// Some shard has no replica left to answer.
-    lost: bool,
 }
 
 struct ShardTally {
+    asked: bool,
     answered: bool,
     /// Replicas not yet failed.
     left: usize,
@@ -323,76 +565,61 @@ struct ShardTally {
 }
 
 impl Tally {
-    /// A tally of `endpoints` with nothing asked, and what that already
-    /// decides: a shard with no replica is lost, and no shard at all is
-    /// covered.
-    fn new<E>(endpoints: &[Vec<E>]) -> (Self, Change) {
+    /// A tally of `endpoints` with the shards in `asks` asked and nothing
+    /// answered, and what that already decides: an asked shard with no
+    /// replica is lost.
+    fn new<E>(endpoints: &[Vec<E>], asks: &[bool]) -> (Self, Vec<Change>) {
         let shards: Vec<ShardTally> = endpoints
             .iter()
-            .map(|replicas| ShardTally {
+            .zip(asks)
+            .map(|(replicas, &asked)| ShardTally {
+                asked,
                 answered: false,
                 left: replicas.len(),
                 last_failure: None,
             })
             .collect();
-        let lost = shards.iter().any(|shard| shard.left == 0);
-        let tally = Tally {
-            waiting: shards.len(),
-            shards,
-            lost,
-        };
-        let change = if lost {
-            Change::Uncovered
-        } else if tally.waiting == 0 {
-            Change::Covered
-        } else {
-            Change::None
-        };
-        (tally, change)
+        let lost = shards
+            .iter()
+            .enumerate()
+            .filter(|(_, shard)| shard.asked && shard.left == 0)
+            .map(|(shard, _)| Change::Uncovered(shard))
+            .collect();
+        (Tally { shards }, lost)
     }
 
-    fn record(&mut self, shard: usize, label: &str, answer: Result<(), SinkError>) -> Change {
+    fn record(&mut self, shard: usize, label: &str, answer: Result<(), SinkError>) -> Option<Change> {
         let at = &mut self.shards[shard];
         match answer {
             Ok(()) => {
                 if at.answered {
-                    return Change::None;
+                    return None;
                 }
                 at.answered = true;
-                self.waiting -= 1;
-                if self.waiting == 0 {
-                    Change::Covered
-                } else {
-                    Change::None
-                }
+                Some(Change::Covered(shard))
             }
             Err(error) => {
                 at.left -= 1;
                 if at.answered {
-                    return Change::None;
+                    return None;
                 }
                 at.last_failure = Some((label.to_owned(), error));
-                if at.left == 0 && !self.lost {
-                    self.lost = true;
-                    Change::Uncovered
-                } else {
-                    Change::None
-                }
+                (at.left == 0).then_some(Change::Uncovered(shard))
             }
         }
     }
 
-    /// The round's answer once every replica has reported.
+    /// The round's answer once every asked replica has reported.
     fn result(&mut self) -> Result<(), SinkError> {
         for (shard, at) in self.shards.iter_mut().enumerate() {
-            if at.answered {
+            if !at.asked || at.answered {
                 continue;
             }
             return Err(match at.last_failure.take() {
                 Some((label, error)) => error.map_reason(|reason| {
                     format!("shard {shard} has no replica that answers; replica {label}: {reason}")
                 }),
-                None => SinkError::fatal(format!("shard {shard} has no replica to probe")),
+                None => no_replica(shard),
             });
         }
         Ok(())
@@ -436,8 +663,8 @@ struct AskOrder {
     /// The replica that answered first for each shard in the round under
     /// way.
     first_answer: Vec<Option<usize>>,
-    /// Whether a round has been handed out yet.
-    begun: bool,
+    /// Whether a round has asked each shard yet.
+    begun: Vec<bool>,
     /// The last replica that failed before and that a round started on.
     resume_after: Option<(usize, usize)>,
 }
@@ -460,26 +687,33 @@ impl AskOrder {
             widest: endpoints.iter().map(Vec::len).max().unwrap_or(0),
             start: vec![0; endpoints.len()],
             first_answer: vec![None; endpoints.len()],
-            begun: false,
+            begun: vec![false; endpoints.len()],
             resume_after: None,
         }
     }
 
-    /// Start a round: every replica, as `(shard, replica)`, in the order to
-    /// ask them.
-    fn round(&mut self) -> Vec<(usize, usize)> {
-        if self.begun {
-            for (start, first) in self.start.iter_mut().zip(&mut self.first_answer) {
-                *start = first.take().unwrap_or(start.wrapping_add(1));
+    /// Start a round: every replica of each shard `asks` marks, as
+    /// `(shard, replica)`, in the order to ask them. A shard the round does
+    /// not ask keeps its place for the next round that does.
+    fn round(&mut self, asks: &[bool]) -> Vec<(usize, usize)> {
+        for (shard, &asked) in asks.iter().enumerate() {
+            if asked && self.begun[shard] {
+                let start = &mut self.start[shard];
+                *start = self.first_answer[shard]
+                    .take()
+                    .unwrap_or(start.wrapping_add(1));
             }
         }
-        self.begun = true;
-        let mut asked = self.in_order(Last::Answered);
-        asked.extend(self.in_order(Last::Unknown));
+        for (begun, &asked) in self.begun.iter_mut().zip(asks) {
+            *begun |= asked;
+        }
+        let mut asked = self.in_order(Last::Answered, asks);
+        asked.extend(self.in_order(Last::Unknown, asks));
         let failed: Vec<(usize, usize)> = self
             .last
             .iter()
             .enumerate()
+            .filter(|(shard, _)| asks[*shard])
             .flat_map(|(shard, last)| {
                 last.iter()
                     .enumerate()
@@ -501,14 +735,14 @@ impl AskOrder {
         asked
     }
 
-    /// The replicas whose last state is `class`, replica-major from each
-    /// shard's start.
-    fn in_order(&self, class: Last) -> Vec<(usize, usize)> {
+    /// The replicas of each shard `asks` marks whose last state is `class`,
+    /// replica-major from each shard's start.
+    fn in_order(&self, class: Last, asks: &[bool]) -> Vec<(usize, usize)> {
         let mut places = Vec::new();
         for step in 0..self.widest {
             for (shard, last) in self.last.iter().enumerate() {
                 let replicas = last.len();
-                if step >= replicas {
+                if step >= replicas || !asks[shard] {
                     continue;
                 }
                 let replica = self.start[shard].wrapping_add(step) % replicas;

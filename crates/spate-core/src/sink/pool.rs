@@ -1,13 +1,16 @@
 //! The sink pool: one worker task per shard on the I/O runtime.
 
+use super::breaker::BreakerSet;
 use super::config::SinkPoolConfig;
+use super::readiness::{ShardEvidence, ShardReadiness, ShardWatch};
 use super::worker::{ShardWorker, WorkerReport};
 use super::{EncodedChunk, ShardWriter, SinkFailures};
 use crate::backpressure::InflightBudget;
 use crate::clock::deadline_after;
 use crate::clock::tokio::{SharedClock, SystemClock, before};
 use crate::metrics::SinkShardMetrics;
-use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
@@ -35,6 +38,8 @@ pub(crate) struct SinkPool {
     metrics: Vec<Arc<SinkShardMetrics>>,
     /// The clock every deadline in the pool and its workers runs on.
     clock: SharedClock,
+    /// Each shard's readiness, for the runtime.
+    readiness: Vec<ShardReadiness>,
     /// The writer and its endpoints, held so they drop after `drain` joins
     /// every worker, where a slow client shutdown cannot cost a shard its
     /// count.
@@ -72,7 +77,8 @@ impl SinkPool {
     /// handles. All three must have equal length, with at least one replica
     /// per shard. A worker that abandons a batch records the reason in
     /// `failures` under `sink_name`. `config` has passed
-    /// [`SinkPoolConfig::validate`].
+    /// [`SinkPoolConfig::validate`]. Each shard reports its readiness as
+    /// `watch` says, through [`readiness`](Self::readiness).
     ///
     /// # Panics
     ///
@@ -93,6 +99,7 @@ impl SinkPool {
         pipeline_name: &str,
         sink_name: &str,
         failures: SinkFailures,
+        watch: ShardWatch,
         io: &tokio::runtime::Handle,
     ) -> Self {
         Self::spawn_on_clock(
@@ -105,6 +112,7 @@ impl SinkPool {
             pipeline_name,
             sink_name,
             failures,
+            watch,
             io,
             Arc::new(SystemClock),
         )
@@ -125,6 +133,7 @@ impl SinkPool {
         pipeline_name: &str,
         sink_name: &str,
         failures: SinkFailures,
+        watch: ShardWatch,
         io: &tokio::runtime::Handle,
         clock: SharedClock,
     ) -> Self {
@@ -166,6 +175,23 @@ impl SinkPool {
         // Shared with the workers rather than moved into them; `drain` needs
         // the handles too, to report a shard that overruns its deadline.
         let metrics: Vec<Arc<SinkShardMetrics>> = metrics.into_iter().map(Arc::new).collect();
+        let readiness: Vec<ShardReadiness> = endpoints
+            .iter()
+            .zip(&metrics)
+            .map(|(replicas, shard_metrics)| {
+                let evidence = ShardEvidence::new(watch.probed, clock.now(), watch.wake.clone());
+                ShardReadiness::new(
+                    Arc::new(Mutex::new(BreakerSet::new(
+                        replicas.len(),
+                        config.breaker,
+                        Arc::clone(shard_metrics),
+                        evidence,
+                    ))),
+                    Arc::new(AtomicBool::new(false)),
+                    Arc::clone(&clock),
+                )
+            })
+            .collect();
         #[expect(
             clippy::disallowed_methods,
             reason = "`SinkPool::drain` awaits each worker, and the io runtime's shutdown ends any it did not"
@@ -190,6 +216,8 @@ impl SinkPool {
                     token_prefix: format!("{pipeline_name}-{nonce}-{shard}-"),
                     seed_base: seed,
                     clock: Arc::clone(&clock),
+                    breakers: readiness[shard].breakers(),
+                    holding: readiness[shard].holding(),
                 };
                 io.spawn(worker.run())
             })
@@ -200,8 +228,14 @@ impl SinkPool {
             drain_tx,
             metrics,
             clock,
+            readiness,
             held: Box::new((writer, endpoints)),
         }
+    }
+
+    /// Each shard's readiness, in shard order.
+    pub(crate) fn readiness(&self) -> Vec<ShardReadiness> {
+        self.readiness.clone()
     }
 
     /// A pool around arbitrary worker handles, so the drain backstop can be
@@ -218,6 +252,7 @@ impl SinkPool {
             drain_tx,
             metrics,
             clock,
+            readiness: Vec::new(),
             held: Box::new(()),
         }
     }
@@ -246,6 +281,7 @@ impl SinkPool {
             drain_tx,
             metrics,
             clock,
+            readiness: _,
             held,
         } = self;
         let deadline_at = deadline_after(clock.now(), deadline);

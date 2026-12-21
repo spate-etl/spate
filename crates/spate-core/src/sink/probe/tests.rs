@@ -338,7 +338,10 @@ fn a_tally_tells_each_change_once() {
     assert_eq!(tally.record(0, "b", down()), Some(Change::Uncovered(0)));
     assert_eq!(tally.record(1, "c", Ok(())), Some(Change::Covered(1)));
 
-    assert_eq!(Tally::new::<()>(&[vec![]], &[true]).1, [Change::Uncovered(0)]);
+    assert_eq!(
+        Tally::new::<()>(&[vec![]], &[true]).1,
+        [Change::Uncovered(0)]
+    );
     assert_eq!(Tally::new::<()>(&[vec![]], &[false]).1, []);
 }
 
@@ -608,7 +611,11 @@ async fn a_shared_probe_answers_no_shard_it_was_not_asked() {
     assert_eq!(log.shard_decided(0), None);
     assert_eq!(log.shard_decided(1), Some(false));
     assert_eq!(log.shard_decided(2), None);
-    assert!(err.reason().starts_with("shard 1 has no replica that answers"), "{err}");
+    assert!(
+        err.reason()
+            .starts_with("shard 1 has no replica that answers"),
+        "{err}"
+    );
 
     writer.take_asked();
     let (round, _) = asking(vec![false; 3]);

@@ -745,7 +745,10 @@ mod tests {
         assert_eq!(pick(&mut b, t1), Some(0));
         assert!(!b.shard_healthy, "probing, not yet confirmed healthy");
         // Only a successful probe (→ Closed) flips it back.
-        assert_eq!(b.on_success(0, Instant::now()), Some(ShardHealthTransition::Recovered));
+        assert_eq!(
+            b.on_success(0, Instant::now()),
+            Some(ShardHealthTransition::Recovered)
+        );
         assert!(b.shard_healthy, "probe closed the breaker");
     }
 

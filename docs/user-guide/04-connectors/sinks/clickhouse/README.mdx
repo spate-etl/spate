@@ -438,29 +438,29 @@ e.g. `KeyHashRouter`).
 everything: per-shard queues, per-shard metrics labeled by replica URL, the
 workers, the drain hook, and a readiness probe (`probe_fn`) that answers for
 each shard no write has reached for 30 seconds. The probe asks every replica of
-each such shard with `SELECT 1`, up to 32 at a time. The probe deliberately uses its own client
-set, since sharing the insert clients would report the write path healthy only
-because probing keeps its connections warm.
+each such shard with `SELECT 1`, up to 32 at a time. The probe deliberately uses
+its own client set, since sharing the insert clients would report the write path
+healthy only because probing keeps its connections warm.
 
 The sink reads ready while every shard does. A shard that writes reads ready
 while one of its replicas takes writes, the rule `spate_sink_shard_healthy`
 reports. A shard that no write has reached for 30 seconds reads ready while one
-of its replicas answers the probe. A replica that fails, or does not answer within 10 seconds, holds
-no readiness while another replica of its shard answers. The pipeline logs a
-warning with the replica's URL when it starts failing, and logs again when it
-answers. The rule does not take `insert_quorum` into account: a shard with one
-replica that answers reads ready whatever quorum its inserts ask for.
+of its replicas answers the probe. A replica that fails, or does not answer
+within 10 seconds, holds no readiness while another replica of its shard
+answers. The pipeline logs a warning with the replica's URL when it starts
+failing, and logs again when it answers. The rule does not take `insert_quorum`
+into account: a shard with one replica that answers reads ready whatever quorum
+its inserts ask for.
 
 A probe round ends 30 seconds after it starts, and each shard it asks reads
-ready when the shard had a replica that answered by then. Each of the 32 places fits
-three 10-second waits in a round, so a round gets past at most 96 replicas that
-never answer. Each shard is asked first at the replica that answered first for
-it in the last round. A shard with no answer in the last round starts one
+ready when the shard had a replica that answered by then. Each of the 32 places
+fits three 10-second waits in a round, so a round gets past at most 96 replicas
+that never answer. Each shard is asked first at the replica that answered first
+for it in the last round. A shard with no answer in the last round starts one
 replica further on, so an outage that takes the same replica of every shard
-costs one round, however many shards the store has.
-With every replica answering, 1000 single-replica shards take 32 turns of 32
-answers, so the sink reads ready while each answer takes under about 0.94
-seconds.
+costs one round, however many shards the store has. With every replica
+answering, 1000 single-replica shards take 32 turns of 32 answers, so the sink
+reads ready while each answer takes under about 0.94 seconds.
 
 With a `distributed` block, the sink also attaches a check that reads the block
 again after each probe round, and asks each replica over the probe's clients. A

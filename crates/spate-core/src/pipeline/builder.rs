@@ -58,9 +58,9 @@ use crate::metrics::{
 use crate::ops::{ChunkConfig, RunnableChain, SplitTarget};
 use crate::pipeline::ExitReport;
 use crate::sink::{
-    BatchSection, BreakerSection, DrainReport, InflightSection, QueueSection, RetrySection,
-    ShardQueues, ShardWriter, SinkBundle, SinkCheckFn, SinkDrainFn, SinkFailures, SinkMetricsCtx,
-    ReadinessWake, Readiness, ShardReadiness, ShardWatch, SinkPool, SinkPoolConfig, SinkProbeFn,
+    BatchSection, BreakerSection, DrainReport, InflightSection, QueueSection, Readiness,
+    ReadinessWake, RetrySection, ShardQueues, ShardReadiness, ShardWatch, ShardWriter, SinkBundle,
+    SinkCheckFn, SinkDrainFn, SinkFailures, SinkMetricsCtx, SinkPool, SinkPoolConfig, SinkProbeFn,
     SinkReadiness, shard_queues,
 };
 use crate::source::Source;

@@ -104,8 +104,8 @@ gave it.
 
 A sink reads ready while every shard does. A task of its own sets the
 sinks-connected condition of `/readyz` each time a shard's readiness changes, so
-a shard whose breakers open reaches `/readyz` at once, whatever probe round or
-check is running.
+a shard reaches `/readyz` at once when its breakers open, whatever probe round
+or check is running.
 
 A probe round asks a shard when no write has ended for it, or its last write
 ended 30 seconds ago or more, unless the shard holds a sealed batch and none of
@@ -114,9 +114,9 @@ every shard reads ready, `IDLE_AFTER`, with no configuration key. A shard that
 writes is not asked, so a replica that misses a round holds no readiness while
 writes succeed, and a replica open in its breaker does not read ready because it
 answers the probe. A held batch with every breaker open is never asked, whatever
-`open_for` is. A held batch whose write has not returned, with a closed breaker,
-is asked like an idle shard, because the core puts no bound on a write. A sink
-with no probe covers each shard a round asks, so its shards follow their
+`open_for` is. A held batch with a write that has not returned, with a closed
+breaker, is asked like an idle shard, because the core puts no bound on a write.
+A sink with no probe covers each shard a round asks, so its shards follow their
 breakers while they write, and read ready again once idle. The probe never
 writes a breaker.
 
@@ -133,7 +133,7 @@ round asks past the probe's endpoints. A probe that returned early would leave
 requests running into the next round. A shard the round does not ask keeps the
 replica it starts at for the next round that asks it.
 
-`shared_endpoint_probe` serves a sink whose shards all write through one
+`shared_endpoint_probe` serves a sink that writes every shard through one
 client. It probes the client once a round and answers for each shard the round
 asks, so a failed answer warns once for each of them. The Kafka sink uses it.
 
@@ -183,12 +183,12 @@ reported not ready goes on misplacing rows.
   `1`, and an `INFO` marks the round that passes again.
 
 A check that cannot tell changes no write, so a hold on `/readyz` only steered
-the orchestrator. Bounding when a partial re-read could vouch for readiness
-took a rule per case, and each rule left a case where replicas went unheard.
-The loop runs every 30 seconds, and every 5 seconds while a shard reads not
-ready or a check fails. A marker for the faster pace would need a public constructor and a
-decision by an error source's type, which `SinkError::with_source` tells
-callers not to make.
+the orchestrator. Bounding when a partial re-read could vouch for readiness took
+a rule per case, and each rule left a case where replicas went unheard. The loop
+runs every 30 seconds, and every 5 seconds while a shard reads not ready or a
+check fails. A marker for the faster pace would need a public constructor and a
+decision by an error source's type, which `SinkError::with_source` tells callers
+not to make.
 
 On a seeded feed
 ([ADR-0096](0096-a-seeded-run-fails-back-a-unit-the-sink-abandoned.md)), a
@@ -260,8 +260,8 @@ silent, a store reads in time while one listing takes at most 20 s ÷ ⌈N / 32�
 - Good, because one replica down keeps the pod ready while its shard has another
   replica, so deploys and drains proceed while the sink writes.
 - Good, because `/readyz` and `spate_sink_shard_healthy` agree for a shard that
-  writes, and a shard whose breakers open turns readiness off at once.
-- Good, because a sink with no probe reports a shard whose every breaker is
+  writes, and readiness turns off at once when a shard's breakers open.
+- Good, because a sink with no probe reports a shard with every breaker
   open.
 - Good, because readiness turns on as soon as every shard has an answer, and a
   lost shard turns it off before the round ends.
@@ -293,10 +293,10 @@ silent, a store reads in time while one listing takes at most 20 s ÷ ⌈N / 32�
   then the loop sleeps 30 seconds, and the next round fails a replica at 10
   seconds, or at 30 for a store too large to ask in time. That is 100 to 120
   seconds with no check, and 30 seconds more for each check that runs its whole
-  bound. A shard whose write has not returned trails by the same.
+  bound. A shard with a write that has not returned trails by the same.
 - Bad, because the first write after an idle spell can still try a replica that
   went down while nothing wrote.
-- Bad, because a shard whose writes fail after a covered round reads ready
+- Bad, because a shard with writes that fail after a covered round reads ready
   until its breakers open, as the gauge does: `failure_threshold` failures on
   each replica, each under 30 seconds after the last, plus the backoff between
   them. That is 6 failures for 2 replicas at the default threshold of 3, and has

@@ -1444,7 +1444,9 @@ enum RoundEnd {
     Answered(Result<(), SinkError>),
     /// Cut off at [`CHECK_TIMEOUT`], with whether the round had covered every
     /// shard it asked by then.
-    TimedOut { covered: bool },
+    TimedOut {
+        covered: bool,
+    },
 }
 
 impl SinkProbes {

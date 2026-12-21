@@ -145,8 +145,8 @@ impl ShardReadiness {
     /// runtime's clock.
     #[cfg(test)]
     pub(crate) fn detached(replicas: usize, probed: bool, wake: &ReadinessWake) -> Self {
-        use crate::metrics::{ComponentLabels, E2eBasis, SinkShardMetrics};
         use crate::clock::tokio::SystemClock;
+        use crate::metrics::{ComponentLabels, E2eBasis, SinkShardMetrics};
         let labels = ComponentLabels::new(
             spate_test::unique_name("test"),
             spate_test::unique_name("readiness"),
@@ -226,7 +226,10 @@ mod tests {
 
     fn probed() -> (ShardEvidence, Instant) {
         let base = Instant::now();
-        (ShardEvidence::new(true, base, ReadinessWake::default()), base)
+        (
+            ShardEvidence::new(true, base, ReadinessWake::default()),
+            base,
+        )
     }
 
     #[test]
@@ -258,7 +261,10 @@ mod tests {
         let (mut shard, base) = probed();
         shard.outcome(at(base, 0.0), false, false);
         shard.verdict(at(base, 1.0), true, false);
-        assert!(shard.ready(), "covered after the last write, breakers stale");
+        assert!(
+            shard.ready(),
+            "covered after the last write, breakers stale"
+        );
         shard.verdict(at(base, 2.0), false, true);
         assert!(!shard.ready(), "uncovered after the last write");
     }
@@ -304,7 +310,10 @@ mod tests {
         shard.verdict(at(base, 0.0), true, false);
         assert!(shard.ready());
         shard.outcome(at(base, 0.0), false, false);
-        assert!(!shard.ready(), "the outcome outranks a verdict at its instant");
+        assert!(
+            !shard.ready(),
+            "the outcome outranks a verdict at its instant"
+        );
         let (mut shard, base) = probed();
         shard.verdict(at(base, 0.0), false, true);
         shard.outcome(at(base, 0.0), true, true);
@@ -325,7 +334,10 @@ mod tests {
         let (mut shard, base) = probed();
         shard.outcome(at(base, 0.0), false, false);
         assert!(!shard.asked(at(base, 3600.0), true, false));
-        assert!(shard.asked(at(base, 30.0), false, false), "idle and quarantined");
+        assert!(
+            shard.asked(at(base, 30.0), false, false),
+            "idle and quarantined"
+        );
     }
 
     #[test]
@@ -333,7 +345,10 @@ mod tests {
         let (mut shard, base) = probed();
         shard.outcome(at(base, 0.0), true, true);
         assert!(!shard.asked(at(base, 29.0), true, true));
-        assert!(shard.asked(at(base, 30.0), true, true), "a write that hangs");
+        assert!(
+            shard.asked(at(base, 30.0), true, true),
+            "a write that hangs"
+        );
     }
 
     /// Whether a wake is waiting, taking it.

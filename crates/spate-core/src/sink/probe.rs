@@ -480,7 +480,9 @@ pub fn shared_endpoint_probe<W: ShardWriter>(
                 round.uncovered(shard);
             }
             let Some(&first) = asked.first() else {
-                return outside.first().map_or(Ok(()), |&shard| Err(no_replica(shard)));
+                return outside
+                    .first()
+                    .map_or(Ok(()), |&shard| Err(no_replica(shard)));
             };
             let answer = asked_within_bound(writer.probe(endpoint)).await;
             for &shard in &asked {
@@ -510,9 +512,9 @@ pub fn shared_endpoint_probe<W: ShardWriter>(
 
 /// The shards `round` asks past the `shards` a probe has endpoints for.
 fn asked_outside(round: &ProbeRound, shards: usize) -> Vec<usize> {
-    round
-        .shard_count()
-        .map_or(Vec::new(), |count| (shards..count).filter(|&s| round.asks(s)).collect())
+    round.shard_count().map_or(Vec::new(), |count| {
+        (shards..count).filter(|&s| round.asks(s)).collect()
+    })
 }
 
 fn no_replica(shard: usize) -> SinkError {
@@ -588,7 +590,12 @@ impl Tally {
         (Tally { shards }, lost)
     }
 
-    fn record(&mut self, shard: usize, label: &str, answer: Result<(), SinkError>) -> Option<Change> {
+    fn record(
+        &mut self,
+        shard: usize,
+        label: &str,
+        answer: Result<(), SinkError>,
+    ) -> Option<Change> {
         let at = &mut self.shards[shard];
         match answer {
             Ok(()) => {

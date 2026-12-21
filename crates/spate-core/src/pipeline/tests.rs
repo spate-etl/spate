@@ -9238,7 +9238,12 @@ impl RigWriter {
 
     /// How many probes asked `shard`.
     fn asked(&self, shard: usize) -> usize {
-        self.asked.lock().unwrap().iter().filter(|&&s| s == shard).count()
+        self.asked
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|&&s| s == shard)
+            .count()
     }
 
     /// An `endpoint_probe` of `shards` shards over this writer.
@@ -9288,7 +9293,11 @@ impl Rig {
 
 /// A pool config that seals a batch per chunk and retries at once. A replica
 /// opens after `threshold` failures, for `open_for`.
-fn rig_config(threshold: u32, open_for: Duration, max_attempts: u32) -> crate::sink::SinkPoolConfig {
+fn rig_config(
+    threshold: u32,
+    open_for: Duration,
+    max_attempts: u32,
+) -> crate::sink::SinkPoolConfig {
     let mut cfg = crate::sink::SinkPoolConfig::default();
     cfg.batch.max_rows = 1;
     cfg.batch.linger = Duration::from_secs(3600);

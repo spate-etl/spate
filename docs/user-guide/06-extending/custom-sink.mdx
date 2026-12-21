@@ -222,7 +222,7 @@ workers, their queues and their metric labels from the topology it carries.
   error of its last replica to fail, as
   `shard <n> has no replica that answers; replica <label>: <reason>`. Pass it
   the labels you give `.with_replica_labels`, so a log line and a metric name
-  a replica the same way. For a sink whose shards all write through one
+  a replica the same way. For a sink that writes every shard through one
   client, `shared_endpoint_probe` probes that client once a round and answers
   for each shard the round asks. Call a probe outside a pipeline with
   `ProbeRound::unreported()`, which asks every shard.

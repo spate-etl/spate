@@ -45,9 +45,6 @@ pub(crate) use failures::{SinkFailures, SinkRefusal};
 pub use pool::DrainReport;
 pub(crate) use pool::SinkPool;
 pub(crate) use probe::RoundLog;
-pub(crate) use readiness::{
-    IDLE_AFTER, Readiness, ReadinessWake, ShardReadiness, ShardWatch, SinkReadiness,
-};
 #[cfg(any(test, feature = "testing"))]
 #[doc(hidden)]
 pub use probe::RoundRecord;
@@ -55,6 +52,9 @@ pub use probe::{ProbeRound, endpoint_probe, shared_endpoint_probe};
 #[cfg(all(test, not(loom)))]
 pub(crate) use queue::test_chunk;
 pub use queue::{ChunkSendError, ShardQueues, shard_queues};
+pub(crate) use readiness::{
+    IDLE_AFTER, Readiness, ReadinessWake, ShardReadiness, ShardWatch, SinkReadiness,
+};
 
 /// Boxed sink drain hook: budget in, report out. Produced by sink
 /// assemblies (wrapping [`SinkPool::drain`]), consumed once at shutdown by

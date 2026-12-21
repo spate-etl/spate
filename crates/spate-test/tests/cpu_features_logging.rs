@@ -15,11 +15,14 @@ use spate_test::{
 
 /// Start a pipeline named `name`, stop it, and wait for its clean exit.
 fn run_once(name: &str) {
+    // A drain that runs out of its deadline still exits clean, so the deadline
+    // sits out of the exit wait's reach.
     let config = format!(
         r#"
 pipeline: {{ name: {name}, threads: 1, io_threads: 1 }}
 admin: {{ listen: none }}
 metrics: {{ exporter: none }}
+checkpoint: {{ drain_timeout: 1h }}
 source: {{ scripted: {{}} }}
 sink: {{ capture: {{}} }}
 "#

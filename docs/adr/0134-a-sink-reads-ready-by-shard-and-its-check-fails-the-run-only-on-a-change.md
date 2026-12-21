@@ -94,10 +94,11 @@ orchestrator does not read.
 
 Each shard keeps the time of its last write outcome, of its last successful
 write, and of its last probe verdict, which carries the start of the round that
-gave it. A write that finds no replica to take it counts as an outcome when it
-starts to wait, because it produces none while it waits. Without that, a shard
-that went idle on open breakers and was covered by a round would read ready
-while its next batch waits on them.
+gave it. A write that picks a replica, or finds none, while no replica has a
+closed breaker counts as an outcome with no success, because a half-open trial
+write or a wait produces none until it ends. Without that, a shard that went
+idle on open breakers and was covered by a round would read ready while its
+next batch tries or waits on them.
 
 - While the verdict is newer than the last write outcome, or no write has
   ended, the shard reads the verdict. A shard of a sink with a probe and no
@@ -342,13 +343,15 @@ silent, a store reads in time while one listing takes at most 20 s ÷ ⌈N / 32�
 `a_round_resumes_the_failed_replicas_where_the_last_stopped`,
 `a_round_that_reaches_no_failed_replica_keeps_the_resume_point`,
 `probe_labels_of_another_shape_are_refused`,
-`a_round_asks_only_the_shards_it_is_given`,
-`a_shard_not_asked_keeps_its_place`, `each_shard_is_told_when_it_is_covered`,
-`a_lost_shard_is_told_alone`,
+`a_round_asks_only_the_shards_it_is_given`, `a_shard_not_asked_keeps_its_place`,
+`each_shard_is_told_when_it_is_covered`, `a_lost_shard_is_told_alone`,
 `an_asked_shard_outside_the_probes_topology_is_uncovered`,
 `a_shared_probe_asks_once_and_answers_each_asked_shard`,
 `a_shared_probe_answers_no_shard_it_was_not_asked` and
 `a_shared_probe_fails_a_silent_endpoint_at_its_bound`.
+`crates/spate-core/src/sink/breaker.rs`:
+`a_pick_with_no_closed_breaker_outranks_a_covered_verdict` and
+`a_pick_on_a_closed_breaker_is_no_outcome`.
 `crates/spate-core/src/sink/readiness.rs`: one test for each branch of the rule,
 the 30-second window and the wake. `crates/spate-core/src/sink/pool_tests.rs`:
 `a_shard_holds_while_a_batch_waits_on_open_breakers`,
@@ -368,6 +371,8 @@ the 30-second window and the wake. `crates/spate-core/src/sink/pool_tests.rs`:
 `a_probe_that_panics_after_covering_is_not_ready`,
 `a_writing_shard_with_every_breaker_open_is_not_ready_while_its_probe_answers`,
 `a_batch_parked_on_open_breakers_after_an_idle_cover_reads_not_ready`,
+`a_hanging_half_open_write_after_an_idle_cover_reads_not_ready`,
+`an_idle_shard_does_not_vouch_for_a_held_quarantined_one`,
 `a_writing_shard_is_ready_while_its_probe_fails`,
 `a_sink_down_at_start_stays_not_ready_through_failed_writes`,
 `a_success_during_a_round_outranks_its_verdict`,

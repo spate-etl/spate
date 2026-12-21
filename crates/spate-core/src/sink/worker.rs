@@ -684,17 +684,16 @@ impl<W: ShardWriter> ShardWorker<W> {
                     let (picked, probe_at) = {
                         let mut b = breakers.lock().expect("breaker lock");
                         let probe_at = b.next_probe_at(now);
-                        let picked = match b.next_replica(now) {
+                        let next = b.next_replica(now);
+                        b.picked(now);
+                        let picked = match next {
                             Some(p) => Picked::Replica(p),
                             // Subscribed *inside* the section that found nothing
                             // pickable, so the cursor is that state's version
                             // and a later publisher's bump wakes it. Do not
                             // carry a receiver across iterations instead; that
                             // makes correctness depend on where the re-arm sits.
-                            None => {
-                                b.parked(now);
-                                Picked::Park(b.subscribe())
-                            }
+                            None => Picked::Park(b.subscribe()),
                         };
                         (picked, probe_at)
                     };

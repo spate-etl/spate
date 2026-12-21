@@ -133,9 +133,14 @@ impl BreakerSet {
         self.evidence.asked(now, holding, self.shard_healthy)
     }
 
-    /// Record that a write found no replica to take it at `now`.
-    pub(crate) fn parked(&mut self, now: Instant) {
-        self.evidence.parked(now, self.shard_healthy);
+    /// Record that a write picked a replica, or found none, at `now`. While
+    /// no replica is closed, the pick counts as an outcome with no success:
+    /// a half-open trial or a wait produces none until it ends, and the
+    /// breakers have to decide over an earlier verdict meanwhile.
+    pub(crate) fn picked(&mut self, now: Instant) {
+        if !self.shard_healthy {
+            self.evidence.outcome(now, false, false);
+        }
     }
 
     /// Record a probe round's verdict on this shard, stamped with the round's
@@ -436,6 +441,29 @@ mod tests {
 
     fn evidence() -> ShardEvidence {
         ShardEvidence::new(true, Instant::now(), ReadinessWake::default())
+    }
+
+    /// A write that picks with no closed breaker, a half-open trial or a
+    /// wait, outranks a verdict an idle round gave the shard.
+    #[test]
+    fn a_pick_with_no_closed_breaker_outranks_a_covered_verdict() {
+        let mut b = set(1, 1);
+        let start = Instant::now();
+        b.on_failure(0, start);
+        b.record_verdict(start + Duration::from_secs(40), true);
+        assert!(b.ready(), "an idle shard reads its verdict");
+        b.picked(start + Duration::from_secs(50));
+        assert!(!b.ready(), "the breakers decide once a write picks");
+    }
+
+    /// A pick on a closed breaker leaves the time the shard went idle from.
+    #[test]
+    fn a_pick_on_a_closed_breaker_is_no_outcome() {
+        let mut b = set(1, 3);
+        let start = Instant::now();
+        b.on_success(0, start);
+        b.picked(start + Duration::from_secs(20));
+        assert!(b.asked(start + Duration::from_secs(30), false));
     }
 
     fn set(replicas: usize, threshold: u32) -> BreakerSet {

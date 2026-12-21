@@ -9862,6 +9862,39 @@ fn a_batch_parked_on_open_breakers_after_an_idle_cover_reads_not_ready() {
     });
 }
 
+/// A shard that went idle on open breakers and was covered by a round reads
+/// not ready while its next batch's half-open trial write hangs.
+#[test]
+fn a_hanging_half_open_write_after_an_idle_cover_reads_not_ready() {
+    let health = unprobed_health();
+    let writer = RigWriter::default();
+    paused(async {
+        let rig = rig(
+            &writer,
+            1,
+            rig_config(1, Duration::from_secs(40), 1),
+            Some(writer.probe(1)),
+            Vec::new(),
+            &health,
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert!(health.ready(), "covered at start");
+        writer.writes(Answer::Fails);
+        rig.send(0);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert!(!health.ready(), "the breaker opened");
+        tokio::time::sleep(Duration::from_secs(70)).await;
+        assert!(health.ready(), "idle, and a round covered it");
+        writer.writes(Answer::Silent);
+        writer.probes(Answer::Silent);
+        rig.send(0);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert!(rig.shards[0].holding().load(Ordering::SeqCst), "writing");
+        holds_for(300, || !health.ready(), "a half-open write that hangs").await;
+        drop(rig.watched);
+    });
+}
+
 /// In a sink with no probe, a round that asks an idle shard gives no verdict
 /// to a quarantined shard that holds a batch.
 #[test]

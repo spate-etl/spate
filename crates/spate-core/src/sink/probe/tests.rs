@@ -4,6 +4,7 @@ use super::*;
 use crate::error::ErrorClass;
 use crate::hash::FastSet;
 use crate::sink::{SealedBatch, default_replica_labels};
+use spate_test::HANG;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -85,10 +86,6 @@ fn recorded() -> (ProbeRound, Arc<RoundLog>) {
     log.begin();
     (ProbeRound::reporting(Arc::clone(&log)), log)
 }
-
-/// Long enough that a probe still waiting has hung. Time is paused, so it
-/// passes at once when nothing else can run.
-const HANG: Duration = Duration::from_secs(60);
 
 /// A round bound that falls between two starts of a replica in a slot that
 /// only silent replicas hold, which start at 0, 10 and 20 seconds.

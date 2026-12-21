@@ -105,20 +105,14 @@ fn a_failing_accept_pauses_and_hears_shutdown() {
         });
         let _ = done_tx.send(());
     });
-    let start = std::time::Instant::now();
-    loop {
-        match done_rx.recv_timeout(Duration::from_millis(100)) {
-            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                let seen = failures(&watched);
-                assert!(
-                    seen < RUNAWAY,
-                    "{seen} failed accepts with no pause between them"
-                );
-                assert!(start.elapsed() < HANG, "hung waiting for the server");
-            }
-        }
-    }
+    spate_test::wait_until(HANG, "the test thread ends", || {
+        let seen = failures(&watched);
+        assert!(
+            seen < RUNAWAY,
+            "{seen} failed accepts with no pause between them"
+        );
+        !matches!(done_rx.try_recv(), Err(mpsc::TryRecvError::Empty))
+    });
     if let Err(panic) = test.join() {
         std::panic::resume_unwind(panic);
     }

@@ -1,4 +1,4 @@
-**Breaking:** **A sink reads ready while every shard has a replica that answers its probe** (`spate-core`, `spate-clickhouse`, `spate-kafka`, `spate-test`)
+**Breaking:** **A sink's readiness probe covers a shard while one of its replicas answers** (`spate-core`, `spate-clickhouse`, `spate-kafka`, `spate-test`)
 
 A sink's readiness probe now covers a shard while the shard has at least one replica that answers it. A replica that fails, or has no answer within 10 seconds, holds no readiness while another replica of its shard answers. This matches the write path, which writes to a shard through any replica that takes writes. In previous versions one replica that failed its probe reported the sink not connected, which held a rollout or a node drain while the sink still wrote through the other replicas.
 

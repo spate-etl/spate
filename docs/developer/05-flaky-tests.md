@@ -400,9 +400,9 @@ CI runs the workspace suite in up to four jobs:
 | `Test and coverage` | `ubuntu-latest` | `cargo llvm-cov nextest --profile ci --workspace --all-features --locked` |
 | `Test (arm64)` | `ubuntu-26.04-arm` | `cargo nextest run --profile ci --workspace --all-features --locked` |
 | `Test (macOS)` | `macos-26` | `cargo nextest run --profile ci --workspace --all-features --locked` |
-| `Feature matrix and default-feature tests` | `ubuntu-latest` | `cargo xtask hack` |
+| `Feature matrix and default-feature tests` | `ubuntu-latest` | `cargo xtask hack tests` |
 
-The `cargo xtask hack` command runs the suite on default features under the `default` nextest profile, so it runs the tests that `--all-features` skips.
+The `cargo xtask hack tests` command runs the suite on default features under the `default` nextest profile, so it runs the tests that `--all-features` skips.
 
 On a pull request, `Test (macOS)` runs only when the change touches a build input such as `Cargo.lock` or the nextest config.
 In the merge queue it runs on every entry that builds.

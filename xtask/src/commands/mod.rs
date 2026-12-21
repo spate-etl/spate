@@ -17,7 +17,7 @@ mod step_summary;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use clap::Subcommand;
+use clap::{Subcommand, ValueEnum};
 
 use crate::checks::container_image::{
     Capability, Mode, pull_all, selected_capabilities, selected_is_primary,
@@ -104,8 +104,11 @@ pub(crate) enum Command {
     Loom,
 
     /// Every feature alone, the feature-off combinations, every target, and
-    /// the tests on default features
-    Hack,
+    /// the tests on default features; name a part to run it alone
+    Hack {
+        #[arg(value_enum)]
+        part: Option<HackPart>,
+    },
 
     /// Every combination of features, in shards the weekly workflow runs in
     /// parallel
@@ -279,6 +282,20 @@ pub(crate) enum HooksCommand {
     Install,
 }
 
+/// One part of the feature matrix, in the order they run.
+///
+/// `cargo hack` restores each Cargo.toml only when it is finished, so every
+/// locked part goes after it.
+#[derive(Copy, Clone, Debug, ValueEnum)]
+pub(crate) enum HackPart {
+    /// Every feature alone and the feature-off combinations
+    Features,
+    /// Every target, on default features
+    Targets,
+    /// The test suite, on default features
+    Tests,
+}
+
 /// Runs one command.
 pub(crate) fn dispatch(root: &Path, explain: bool, cmd: Command) -> Outcome {
     match cmd {
@@ -327,7 +344,7 @@ pub(crate) fn dispatch(root: &Path, explain: bool, cmd: Command) -> Outcome {
             )
             .env("RUSTFLAGS", "--cfg loom"),
         ),
-        Command::Hack => hack(root, explain, &Select::Workspace),
+        Command::Hack { part } => hack(root, explain, &Select::Workspace, part),
         Command::Powerset { cmd } => powerset::dispatch(root, explain, cmd),
         Command::Bench { cmd } => bench::dispatch(root, explain, cmd),
         Command::Deny {
@@ -476,7 +493,7 @@ fn full_ci(root: &Path, explain: bool) -> Outcome {
     dispatch(root, explain, Command::Test)?;
     dispatch(root, explain, Command::Doctest)?;
     dispatch(root, explain, Command::Doc)?;
-    dispatch(root, explain, Command::Hack)?;
+    dispatch(root, explain, Command::Hack { part: None })?;
     // The blocking half first. Locally an advisory is reported, as on a pull
     // request that leaves the dependency inputs alone.
     deny::run(root, explain, Some(deny::DenyCheck::Policy), None)?;
@@ -521,7 +538,7 @@ fn scoped_ci(root: &Path, explain: bool, base: &str, pkgs: &BTreeSet<String>) ->
         test(root, explain, &sel)?;
         doctest(root, explain, &sel)?;
         doc(root, explain, &sel)?;
-        hack(root, explain, &sel)?;
+        hack(root, explain, &sel, None)?;
     }
     tidy_gates(root, explain)?;
     if explain {
@@ -622,14 +639,14 @@ const FEATURE_EXCLUDES: [&str; 4] = ["--exclude", "spate-xtask", "--exclude", "s
 const FEATURE_RUSTFLAGS: (&str, &str) = ("RUSTFLAGS", "-D warnings");
 
 /// The feature matrix, and the test suite on default features.
-fn hack(root: &Path, explain: bool, sel: &Select) -> Outcome {
+fn hack(root: &Path, explain: bool, sel: &Select, part: Option<HackPart>) -> Outcome {
     let probe = Step::new("cargo", ["--version"]);
     if explain {
         println!("{}", probe.display());
     } else {
         require_deny_warnings(&run::capture(root, &probe)?)?;
     }
-    run::steps(root, explain, &hack_steps(sel))
+    run::steps(root, explain, &hack_steps(sel, part))
 }
 
 /// Refuses the cargo that printed `version` when it ignores `build.warnings`.
@@ -650,52 +667,47 @@ fn require_deny_warnings(version: &str) -> Outcome {
     )))
 }
 
-fn hack_steps(sel: &Select) -> Vec<Step<'static>> {
-    let (key, value) = DENY_WARNINGS;
+/// The step of the named part, or every part's when none is named.
+fn hack_steps(sel: &Select, part: Option<HackPart>) -> Vec<Step<'static>> {
     // `--exclude` needs `--workspace`, so a package selection already names
     // what to leave out.
     let (fuzz, fuzz_and_xtask): (&[&str], &[&str]) = match sel {
         Select::Workspace => (&["--exclude", "spate-fuzz"], &FEATURE_EXCLUDES[..]),
         Select::Packages(_) => (&[], &[]),
     };
-    let mut steps = vec![
-        // `cargo hack --no-dev-deps` rewrites each Cargo.toml as it runs,
-        // which a locked build refuses. Do not add `--locked`; it fails.
-        // It restores each Cargo.toml only when it is finished, so every
-        // locked step goes after it.
-        // The stripped manifests inherit no dev-only workspace dependency, and
-        // cargo warns that each is unused. `RUSTFLAGS` denies rustc's warnings
-        // and leaves that false one a warning.
-        Step::new("cargo", ["hack", "check"])
-            .args(sel.args())
-            .args(["--each-feature", "--no-dev-deps"])
-            .args(fuzz_and_xtask)
-            .env(FEATURE_RUSTFLAGS.0, FEATURE_RUSTFLAGS.1),
-    ];
-    // Stripping dev-dependencies drops test and bench targets, so the run
-    // above reaches no test target in any crate. This step builds them on the
-    // default feature set.
-    // The workspace-wide build on default features. spate-fuzz is excluded
-    // because the `fuzz` CI job builds it under nightly with libFuzzer
-    // instrumentation.
-    steps.push(
-        Step::new("cargo", ["check"])
-            .args(sel.args())
-            .args(["--all-targets", "--locked"])
-            .args(fuzz)
-            .env(key, value),
-    );
-    // The test suite on default features, which runs the feature-off arm of
-    // tests that `--all-features` skips. spate-fuzz has no tests, and
-    // spate-xtask has no features. It builds the targets the step above
-    // already checked, so it adds no warning to deny.
-    steps.push(
-        Step::new("cargo", ["nextest", "run"])
-            .args(sel.args())
-            .args(["--locked"])
-            .args(fuzz_and_xtask),
-    );
-    steps
+    part.as_ref()
+        .map_or(HackPart::value_variants(), std::slice::from_ref)
+        .iter()
+        .map(|part| match part {
+            // `cargo hack --no-dev-deps` rewrites each Cargo.toml as it runs,
+            // which a locked build refuses. Do not add `--locked`; it fails.
+            // The stripped manifests inherit no dev-only workspace dependency,
+            // and cargo warns that each is unused. `RUSTFLAGS` denies rustc's
+            // warnings and leaves that false one a warning.
+            HackPart::Features => Step::new("cargo", ["hack", "check"])
+                .args(sel.args())
+                .args(["--each-feature", "--no-dev-deps"])
+                .args(fuzz_and_xtask)
+                .env(FEATURE_RUSTFLAGS.0, FEATURE_RUSTFLAGS.1),
+            // Stripping dev-dependencies drops test and bench targets, so the
+            // features part reaches no test target in any crate. spate-fuzz is
+            // excluded because the `fuzz` CI job builds it under nightly with
+            // libFuzzer instrumentation.
+            HackPart::Targets => Step::new("cargo", ["check"])
+                .args(sel.args())
+                .args(["--all-targets", "--locked"])
+                .args(fuzz)
+                .env(DENY_WARNINGS.0, DENY_WARNINGS.1),
+            // Runs the feature-off arm of tests that `--all-features` skips.
+            // spate-fuzz has no tests, and spate-xtask has no features. The
+            // targets part already checked these targets, so this one has no
+            // warning to deny.
+            HackPart::Tests => Step::new("cargo", ["nextest", "run"])
+                .args(sel.args())
+                .args(["--locked"])
+                .args(fuzz_and_xtask),
+        })
+        .collect()
 }
 
 /// Every Docker-gated suite, leaving out those the selected S3 store's
@@ -734,7 +746,7 @@ fn integration_test(capabilities: &[Capability], primary_broker: bool) -> Step<'
 mod tests {
     use clap::{Parser, ValueEnum};
 
-    use super::TidyCheck;
+    use super::{HackPart, TidyCheck};
     use crate::Cli;
     use crate::checks::container_image::Capability;
 
@@ -771,26 +783,6 @@ mod tests {
             format!(
                 "{all} -E 'not (package(spate-kafka) & binary(feed_notifications)) & {broker}'"
             )
-        );
-    }
-
-    /// Both builds in the feature matrix deny warnings. The test run builds
-    /// targets the second step already checked.
-    #[test]
-    fn the_feature_matrix_builds_deny_warnings() {
-        let steps: Vec<String> = super::hack_steps(&super::Select::Workspace)
-            .iter()
-            .map(super::Step::display)
-            .collect();
-        assert_eq!(
-            steps,
-            [
-                "RUSTFLAGS=\"-D warnings\" cargo hack check --workspace --each-feature \
-                 --no-dev-deps --exclude spate-xtask --exclude spate-fuzz",
-                "CARGO_BUILD_WARNINGS=\"deny\" cargo check --workspace --all-targets --locked \
-                 --exclude spate-fuzz",
-                "cargo nextest run --workspace --locked --exclude spate-xtask --exclude spate-fuzz",
-            ]
         );
     }
 
@@ -926,6 +918,31 @@ mod tests {
             }
         }
         assert!(checked > 0, "no workflow invokes this binary");
+    }
+
+    /// A part with no step in the `features` job would stop running in CI with
+    /// every check green.
+    #[test]
+    fn ci_runs_every_part_of_the_feature_matrix() {
+        let path = crate::repo_root()
+            .unwrap()
+            .join(".github/workflows/tests.yml");
+        let workflow: serde_yaml::Value =
+            serde_yaml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let runs: Vec<&str> = workflow["jobs"]["features"]["steps"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|step| step["run"].as_str())
+            .collect();
+        let parts: Vec<String> = HackPart::value_variants()
+            .iter()
+            .map(|part| {
+                let value = part.to_possible_value().unwrap();
+                format!("cargo xtask hack {}", value.get_name())
+            })
+            .collect();
+        assert_eq!(runs, parts);
     }
 
     /// Each non-comment line of a YAML file as `(indent, key, value)`, with a

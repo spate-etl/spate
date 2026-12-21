@@ -23,12 +23,13 @@ use std::time::Duration;
 /// log, which grows with each id, and allocator noise.
 const TOLERANCE_BYTES: u64 = 64 << 20;
 const THREADS: u32 = 4;
-/// The bound on one wait for commits. A wait covers up to nine tenths of the
-/// ids, thousands of registry fetches, and the whole test takes up to 83 s on
-/// the macOS CI runners, so a single `HANG` would fail there with nothing
-/// wrong. Three stay under the `ci` profile's 240 s kill, so a hang still
-/// fails this named wait.
-const COMMITTED: Duration = spate_test::HANG.saturating_mul(3);
+/// The bound on one wait for commits. The waits run one partition after
+/// another, and partition 0's covers most of the decode at `10 * n` ids:
+/// about 66 s of a test that takes up to 83 s on the macOS CI runners, so a
+/// single `HANG` would fail there with nothing wrong. With two, a hang in the
+/// last partition's wait still fails here, near 200 s, before the `ci`
+/// profile kills the test at 240 s.
+const COMMITTED: Duration = spate_test::HANG.saturating_mul(2);
 
 /// A Confluent frame naming schema `id` over `longs` zero longs.
 fn framed(id: u32, longs: usize) -> Vec<u8> {

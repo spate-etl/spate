@@ -3293,6 +3293,7 @@ mod tests {
         let chain_shared = Arc::new(ChainShared::default());
         let mut config = test_config(1);
         config.metrics.exporter = crate::config::MetricsExporter::Prometheus;
+        let pipeline = config.pipeline.name.clone();
         let handle = crate::metrics::install(&metrics_settings(&config)).expect("the exporter");
         let sink = null_sink(1);
         let label = sink.effective_replica_labels()[0][0].clone();
@@ -3312,7 +3313,7 @@ mod tests {
         let shutdown = runtime.shutdown_handle();
         let run = std::thread::spawn(move || runtime.run());
         wait_until(HANG, "the replica reads failing", || {
-            let failing = [("replica", label.as_str())];
+            let failing = [("pipeline", pipeline.as_str()), ("replica", label.as_str())];
             spate_test::metric_value(&handle.render(), SINK_REPLICA_PROBE_FAILING, &failing)
                 == Some(1.0)
         });
@@ -3323,7 +3324,7 @@ mod tests {
             spate_test::metric_value(
                 &handle.render(),
                 CHECKPOINT_COMMIT_FLUSHES_TOTAL,
-                &[("outcome", "ok")],
+                &[("pipeline", pipeline.as_str()), ("outcome", "ok")],
             ),
             Some(1.0)
         );

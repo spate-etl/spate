@@ -2077,6 +2077,33 @@ fn a_fatal_final_commit_is_in_the_exit_report() {
     assert_eq!(error.class(), crate::error::ErrorClass::Fatal);
 }
 
+/// A stop fails the run when its last commit fails fatally, and the exit
+/// report holds the error.
+#[test]
+fn a_stop_with_a_fatal_final_commit_fails_the_run() {
+    let mut cfg = unhurried_config();
+    // No tick commits before the stop.
+    cfg.checkpoint.interval = Duration::from_secs(3600);
+    let h = start_with_config(cfg, |shared, log| FakeChain {
+        shared,
+        log,
+        mode: ChainMode::Ok,
+        batches_seen: 0,
+    });
+    h.shared.lock().unwrap().fatal_commits = true;
+    assign_one_lane(&h, std::slice::from_ref(&(0..10)));
+    wait_until(HANG, "all payloads consumed", || {
+        h.chain.consumed.load(Ordering::Relaxed) == 10
+    });
+    assert!(!h.join.is_finished(), "still running before the stop");
+    h.shutdown.trigger();
+    let report = h.join.join().unwrap().unwrap();
+    assert!(matches!(report.state, ExitState::Failed(_)), "{report:?}");
+    assert_eq!(report.exit_code(), 1);
+    let error = report.final_commit_error.expect("the commit failed");
+    assert_eq!(error.class(), crate::error::ErrorClass::Fatal);
+}
+
 /// A tick commit that fails, retryably or fatally, is not a final commit
 /// error when the last commit succeeds.
 #[test]

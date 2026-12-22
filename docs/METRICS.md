@@ -490,9 +490,9 @@ Configured on the exporter, by name suffix or full name:
   idle shard does not answer, so the shard has one replica fewer when writes
   come back. The sink logs `sink replica failed its readiness probe` at `WARN`
   when the replica starts failing, with the error. Alert on
-  `spate_sink_replica_healthy == 0` as well: a shard that writes about once a
-  minute moves between the two gauges, and this one can drop to `0` at each
-  write until the replica's breaker opens.
+  `spate_sink_replica_healthy == 0` as well: on a shard that writes about once a
+  minute, this gauge drops to `0` at the probe round after each write, and
+  `spate_sink_replica_healthy` reads `0` once the replica's breaker opens.
 - `spate_sink_shard_healthy == 0` — no replica of the shard is circuit-closed;
   intake stalls and the shard back-pressures the source (the whole-shard
   escalation of the per-replica `replica_healthy` signal). Recovery probes keep

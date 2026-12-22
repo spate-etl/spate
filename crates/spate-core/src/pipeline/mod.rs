@@ -180,8 +180,10 @@ pub enum ExitState {
     /// exhausting its input. For the drained case this additionally
     /// guarantees every batch was acknowledged and the final watermark
     /// commit persisted (anything less exits `Failed`). A requested shutdown
-    /// reads `Completed` even when its final commit failed, and
-    /// [`ExitReport::final_commit_error`] holds the error.
+    /// also reads `Completed` when its final flush failed, or its final commit
+    /// failed with an error that is not
+    /// [`Fatal`](crate::error::ErrorClass::Fatal).
+    /// [`ExitReport::final_commit_error`] then holds the error.
     Completed,
     /// A fatal error stopped the pipeline; the process should exit
     /// non-zero.
@@ -208,8 +210,8 @@ pub struct ExitReport {
     /// Why the run's last [`Source::commit`](crate::source::Source::commit) or
     /// the [`Source::flush_commits`](crate::source::Source::flush_commits)
     /// after it failed: the first error when both did. Records after the last
-    /// durable position replay on the next start. It does not change
-    /// [`exit_code`](Self::exit_code). `None` when both succeeded or neither
+    /// durable position replay on the next start. The run can
+    /// still read [`ExitState::Completed`]. `None` when both succeeded or neither
     /// ran, as after a controller panic. An earlier commit that failed is not
     /// listed.
     pub final_commit_error: Option<SourceError>,

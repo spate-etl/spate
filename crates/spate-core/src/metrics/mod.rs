@@ -100,6 +100,7 @@ pub(crate) use sink::{FlushReason, SinkCheckMetrics, SinkProbeMetrics, SinkShard
 // write attempt of its own, so this stays crate-internal.
 pub(crate) use sink::AttemptOutcome;
 pub use source::SourceMetrics;
+pub(crate) use source::SourceOp;
 
 // The framework's instrumentation API *is* the `metrics` facade, so its
 // handle types are part of this crate's public surface. A connector storing
@@ -488,6 +489,8 @@ mod tests {
             src.set_partition_lag(PartitionId(7), 40);
             src.rebalance_assigned();
             src.set_active_lanes(4);
+            src.error(SourceOp::Poll, ErrorClass::RecordLevel);
+            src.revocation_timeout();
 
             let deser = DeserMetrics::new(&labels("orders_kafka"));
             deser.batch(510, 2, Duration::from_millis(1));
@@ -548,6 +551,9 @@ mod tests {
         for needle in [
             r#"spate_source_records_total{pipeline="orders",component="orders_kafka",component_type="kafka"} 512"#,
             r#"partition="7""#,
+            r#"spate_source_errors_total{pipeline="orders",component="orders_kafka",component_type="kafka",op="poll",error_type="record_level"} 1"#,
+            r#"spate_source_errors_total{pipeline="orders",component="orders_kafka",component_type="kafka",op="poll_events",error_type="retryable"} 0"#,
+            r#"spate_source_revocation_timeouts_total{pipeline="orders",component="orders_kafka",component_type="kafka"} 1"#,
             r#"spate_deser_records_total{pipeline="orders",component="orders_kafka",component_type="kafka",outcome="ok"} 510"#,
             r#"spate_operator_records_dropped_total{pipeline="orders",component="orders_kafka",component_type="kafka",reason="filtered"} 130"#,
             r#"spate_operator_errors_total{pipeline="orders",component="orders_kafka",component_type="kafka",error_type="record_level"} 1"#,

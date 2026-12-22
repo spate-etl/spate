@@ -391,7 +391,9 @@ client_error_methods!(
      of any class from `pause`, `resume`, `stop_reading` or a revocation's \
      `flush_commits` is logged and the run goes on. One from the last \
      `commit` or `flush_commits` of a run is also in \
-     [`ExitReport::final_commit_error`](crate::pipeline::ExitReport::final_commit_error)."
+     [`ExitReport::final_commit_error`](crate::pipeline::ExitReport::final_commit_error), \
+     and one from `stop_reading` in \
+     [`ExitReport::hand_back_error`](crate::pipeline::ExitReport::hand_back_error)."
 );
 
 /// How the framework reacts to a [`SinkError`].

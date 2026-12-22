@@ -468,6 +468,8 @@ sink the *best-latency* configuration also had the *most* pauses.
   inside it too, and it must be more than 5s.
   Keep it below `terminationGracePeriodSeconds`. See [Docker](docker.mdx)
   and [Graceful shutdown](../03-guides/graceful-shutdown.mdx).
+  `spate_source_revocation_timeouts_total` counts the revocations that used the
+  whole budget.
 - `stalled_fail_after` (default **120s**): a partition watermark stalled behind
   a *failed* batch this long fails the pipeline, converting a permanent sink
   failure into a restart-and-replay instead of a process that consumes but

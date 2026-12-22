@@ -1,7 +1,7 @@
 //! Sink-shard handles (`spate_sink_*`), one struct per shard worker, plus the
 //! end-to-end latency histogram observed at the terminal stage.
 
-use super::labels::{ComponentLabels, OwnedGauge};
+use super::labels::{ComponentLabels, ErrorClassCounters, OwnedGauge};
 use super::names;
 use super::ownership::{SeriesClaim, series_key};
 use super::queue::QueueMetrics;
@@ -85,9 +85,7 @@ pub(crate) struct SinkShardMetrics {
     /// gauge publishes the max; the map is bounded by `inflight.max_per_shard`
     /// and empties back to nothing whenever the shard stops backing off.
     backoff_steps: Mutex<FastMap<u64, f64>>,
-    err_retryable: Counter,
-    err_record: Counter,
-    err_fatal: Counter,
+    errors: ErrorClassCounters,
     inflight: OwnedGauge,
     abandoned: Counter,
     drain_overrun: Counter,
@@ -274,26 +272,11 @@ impl SinkShardMetrics {
             retries: labels.counter1(names::SINK_RETRIES_TOTAL, names::L_SHARD, shard.clone()),
             retry_backoff,
             backoff_steps: Mutex::new(FastMap::default()),
-            err_retryable: labels.counter2(
+            errors: ErrorClassCounters::new(
+                labels,
                 names::SINK_ERRORS_TOTAL,
                 names::L_SHARD,
                 shard.clone(),
-                names::L_ERROR_TYPE,
-                ErrorClass::Retryable.label(),
-            ),
-            err_record: labels.counter2(
-                names::SINK_ERRORS_TOTAL,
-                names::L_SHARD,
-                shard.clone(),
-                names::L_ERROR_TYPE,
-                ErrorClass::RecordLevel.label(),
-            ),
-            err_fatal: labels.counter2(
-                names::SINK_ERRORS_TOTAL,
-                names::L_SHARD,
-                shard.clone(),
-                names::L_ERROR_TYPE,
-                ErrorClass::Fatal.label(),
             ),
             inflight: OwnedGauge::new(
                 labels.gauge1(names::SINK_INFLIGHT_BATCHES, names::L_SHARD, shard.clone()),
@@ -508,11 +491,7 @@ impl SinkShardMetrics {
     /// Count write errors of one taxonomy class.
     #[inline]
     pub(crate) fn errors(&self, class: ErrorClass, n: u64) {
-        match class {
-            ErrorClass::Retryable => self.err_retryable.increment(n),
-            ErrorClass::RecordLevel => self.err_record.increment(n),
-            ErrorClass::Fatal => self.err_fatal.increment(n),
-        }
+        self.errors.increment(class, n);
     }
 
     /// Set the number of sealed batches currently in flight.

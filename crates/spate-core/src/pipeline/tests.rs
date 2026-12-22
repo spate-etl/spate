@@ -2142,32 +2142,43 @@ fn an_exit_report_is_unwind_safe() {
     unwind_safe::<ExitReport>();
 }
 
-/// The report's log line carries the final commit's error, with its cause,
-/// for a run that completed and one that failed. A clean run's line has no
-/// such field.
+/// The report's log line carries the final commit's error and the hand-back's,
+/// each with its cause, for a run that completed and one that failed. A clean
+/// run's line has neither field. Each line counts the unacknowledged batches.
 #[test]
-fn the_exit_log_names_a_final_commit_error() {
-    let line = |state: ExitState, error: Option<SourceError>| {
+fn the_exit_log_names_each_error_a_stop_left() {
+    let line = |state: ExitState, commit: Option<SourceError>, hand_back: Option<SourceError>| {
         let report = ExitReport {
             state,
             sink_drain: None,
             final_watermarks: Vec::new(),
-            final_commit_error: error,
+            final_commit_error: commit,
+            unacknowledged_batches: Some(7),
+            hand_back_error: hand_back,
         };
         let logs = LogCapture::new();
         logs.during(tracing::Level::INFO, || report.log());
         logs.lines().join("\n")
     };
     let failed = || ExitState::Failed(FatalError::new("sink", "boom"));
-    let error = || Some(SourceError::retryable("sync commit").with_source(ScriptedCause));
+    let error = |doing: &str| Some(SourceError::retryable(doing).with_source(ScriptedCause));
     for state in [ExitState::Completed, failed()] {
-        let line = line(state, error());
-        assert!(line.contains("final_commit_error="), "{line}");
-        assert!(line.contains("sync commit: scripted cause"), "{line}");
+        let line = line(state, error("sync commit"), error("handing back"));
+        for part in [
+            "final_commit_error=",
+            "sync commit: scripted cause",
+            "hand_back_error=",
+            "handing back: scripted cause",
+            "unacknowledged_batches=7",
+        ] {
+            assert!(line.contains(part), "no {part} in {line}");
+        }
     }
     for state in [ExitState::Completed, failed()] {
-        let line = line(state, None);
+        let line = line(state, None, None);
         assert!(!line.contains("final_commit_error"), "{line}");
+        assert!(!line.contains("hand_back_error"), "{line}");
+        assert!(line.contains("unacknowledged_batches=7"), "{line}");
     }
 }
 
@@ -3059,6 +3070,7 @@ fn controller_panic_stops_drivers_and_fails_instead_of_hanging() {
         panic!("a controller panic must fail the run");
     };
     assert_eq!(failure.component, "controller");
+    assert_eq!(report.unacknowledged_batches, None);
 }
 
 /// The I/O runtime the builder hands over is the one `run()` uses (tasks
@@ -9282,6 +9294,8 @@ fn a_failed_report_converts_to_its_fatal_error() {
         sink_drain: None,
         final_watermarks: Vec::new(),
         final_commit_error: None,
+        unacknowledged_batches: None,
+        hand_back_error: None,
     };
     let err = report.ok().expect_err("a failed run is an error");
     assert_eq!(err.to_string(), "fatal error in sink: boom");
@@ -10331,4 +10345,383 @@ fn a_breaker_edge_after_a_probe_panic_leaves_the_sinks_not_ready() {
         assert!(!health.ready(), "the probe stopped");
         drop(rig.watched);
     });
+}
+
+// ---------------------------------------------- failures of a running source --
+
+/// The `spate_source_errors_total` values of one pipeline that are not zero,
+/// as `(op, error_type, count)`.
+fn source_errors(rendered: &str, pipeline_name: &str) -> Vec<(&'static str, &'static str, f64)> {
+    let mut found = Vec::new();
+    for op in ["poll", "poll_events"] {
+        for class in ["retryable", "record_level", "fatal"] {
+            let count = spate_test::metric_value(
+                rendered,
+                names::SOURCE_ERRORS_TOTAL,
+                &[
+                    ("pipeline", pipeline_name),
+                    ("op", op),
+                    ("error_type", class),
+                ],
+            )
+            .unwrap_or_else(|| panic!("no {op}/{class} series in:\n{rendered}"));
+            if count != 0.0 {
+                found.push((op, class, count));
+            }
+        }
+    }
+    found
+}
+
+/// The `spate_source_revocation_timeouts_total` value of one pipeline.
+fn revocation_timeouts(rendered: &str, pipeline_name: &str) -> Option<f64> {
+    spate_test::metric_value(
+        rendered,
+        names::SOURCE_REVOCATION_TIMEOUTS_TOTAL,
+        &[("pipeline", pipeline_name)],
+    )
+}
+
+/// Each error `poll_events` returns counts once under its class, and none
+/// counts as a lane poll error.
+#[test]
+fn poll_events_errors_count_by_class() {
+    let name = "poll-events-errors";
+    let (h, handle) = start_measured(name);
+    h.script.lock().unwrap().extend([
+        Script::PollError(SourceError::retryable("scripted control failure")),
+        Script::PollError(SourceError::retryable("scripted control failure")),
+        Script::PollError(SourceError::record_level("scripted control failure")),
+        Script::PollError(SourceError::fatal("scripted control failure")),
+    ]);
+    joined(&h);
+    let report = h.join.join().unwrap().unwrap();
+    assert!(matches!(report.state, ExitState::Failed(_)), "{report:?}");
+    assert_eq!(
+        source_errors(&handle.render(), name),
+        vec![
+            ("poll_events", "retryable", 2.0),
+            ("poll_events", "record_level", 1.0),
+            ("poll_events", "fatal", 1.0),
+        ]
+    );
+}
+
+/// Each error a lane's `poll` returns counts once under its class, and none
+/// counts as a control-plane error.
+#[test]
+fn lane_poll_errors_count_by_class() {
+    let name = "lane-poll-errors";
+    let (h, handle) = start_measured(name);
+    h.shared.lock().unwrap().lane_poll_errors.extend([
+        SourceError::retryable("scripted poll failure"),
+        SourceError::retryable("scripted poll failure"),
+        SourceError::record_level("scripted poll failure"),
+        SourceError::fatal("scripted poll failure"),
+    ]);
+    assign_one_lane(&h, std::slice::from_ref(&(0..5)));
+    joined(&h);
+    let report = h.join.join().unwrap().unwrap();
+    assert!(matches!(report.state, ExitState::Failed(_)), "{report:?}");
+    assert_eq!(
+        source_errors(&handle.render(), name),
+        vec![
+            ("poll", "retryable", 2.0),
+            ("poll", "record_level", 1.0),
+            ("poll", "fatal", 1.0),
+        ]
+    );
+}
+
+/// The drain deadline of [`start_revoking`], out of reach of a frozen clock.
+const REVOKE_DRAIN: Duration = Duration::from_secs(600);
+
+/// Start a run named `name` on the Prometheus exporter, with its stop clock
+/// on `clock` and every periodic flush an hour away.
+fn start_revoking(
+    name: &str,
+    clock: &Arc<crate::clock::TestClock>,
+    mode_factory: impl Fn(Arc<ChainShared>, Arc<Mutex<SourceLog>>) -> FakeChain + Send + 'static,
+) -> (Harness, crate::metrics::MetricsHandle) {
+    let mut cfg = stop_config(REVOKE_DRAIN);
+    cfg.pipeline.name = name.into();
+    cfg.checkpoint.interval = Duration::from_secs(3600);
+    cfg.metrics.exporter = crate::config::MetricsExporter::Prometheus;
+    let handle = install_prometheus(&cfg);
+    let clock = Arc::clone(clock);
+    let h = start_with(
+        cfg,
+        no_idle_flush(),
+        |runtime| runtime.with_stop_clock(clock),
+        mode_factory,
+    );
+    (h, handle)
+}
+
+/// Wait until the controller is waiting on a revocation's drain, so that its
+/// deadline is set.
+fn wait_for_revocation_wait(h: &Harness) {
+    wait_until(HANG, "the wait on the drain", || {
+        h.shared.lock().unwrap().renew_held_calls > 0
+    });
+}
+
+/// Stop the run and return the revocation timeouts it counted.
+fn timeouts_at_exit(h: Harness, handle: &crate::metrics::MetricsHandle, name: &str) -> Option<f64> {
+    h.shutdown.trigger();
+    joined(&h);
+    let report = h.join.join().unwrap().unwrap();
+    assert_eq!(report.state, ExitState::Completed);
+    revocation_timeouts(&handle.render(), name)
+}
+
+/// A revocation whose driver never arrives counts one timeout.
+#[test]
+fn a_revocation_past_its_deadline_counts_a_timeout() {
+    let name = "revocation-timeout";
+    let clock = crate::clock::TestClock::frozen();
+    let (h, handle) = start_revoking(name, &clock, blocked_chain);
+    revoke_a_blocked_lane(&h);
+    wait_for_revocation_wait(&h);
+    clock.advance(REVOKE_DRAIN);
+    wait_until(HANG, "the revocation's flush", || {
+        h.shared.lock().unwrap().flush_commits_calls > 0
+    });
+    assert_eq!(timeouts_at_exit(h, &handle, name), Some(1.0));
+}
+
+/// A revocation whose driver arrives when the clock is already at the deadline
+/// counts one timeout, as one that gave up its flush there does.
+#[test]
+fn a_revocation_that_arrives_at_its_deadline_counts_a_timeout() {
+    let name = "revocation-at-deadline";
+    let clock = crate::clock::TestClock::frozen();
+    let advanced = Arc::new(AtomicBool::new(false));
+    let hook_clock = Arc::clone(&clock);
+    let hook: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        // The revocation's flush alone.
+        if !advanced.swap(true, Ordering::Relaxed) {
+            hook_clock.advance(REVOKE_DRAIN);
+        }
+    });
+    let (h, handle) = start_revoking(name, &clock, move |shared, log| FakeChain {
+        shared,
+        log,
+        mode: ChainMode::OnFlush(Arc::clone(&hook)),
+        batches_seen: 0,
+    });
+    assign_one_lane(&h, std::slice::from_ref(&(0..10)));
+    revoke_and_wait(&h, vec![LaneId(0)]);
+    assert_eq!(timeouts_at_exit(h, &handle, name), Some(1.0));
+}
+
+/// A revocation that starts during a stop's reading has the stop reserve as
+/// its deadline, and counts a timeout there.
+#[test]
+fn a_revocation_that_ends_at_the_stop_reserve_counts_a_timeout() {
+    let name = "revocation-at-reserve";
+    let clock = crate::clock::TestClock::frozen();
+    let (h, handle) = start_revoking(name, &clock, blocked_chain);
+    h.shared.lock().unwrap().read_on_stop = true;
+    h.shutdown.trigger();
+    wait_until(HANG, "the read phase", || {
+        h.shared.lock().unwrap().reading_on_stop_calls > 0
+    });
+    revoke_a_blocked_lane(&h);
+    wait_for_revocation_wait(&h);
+    clock.advance(REVOKE_DRAIN - crate::feed::STOP_RESERVE);
+    assert_eq!(timeouts_at_exit(h, &handle, name), Some(1.0));
+}
+
+/// A revocation that drains before its deadline counts no timeout.
+#[test]
+fn a_revocation_that_drains_in_time_counts_no_timeout() {
+    let name = "revocation-in-time";
+    let clock = crate::clock::TestClock::frozen();
+    let (h, handle) = start_revoking(name, &clock, ok_chain);
+    assign_one_lane(&h, std::slice::from_ref(&(0..10)));
+    revoke_and_wait(&h, vec![LaneId(0)]);
+    assert_eq!(timeouts_at_exit(h, &handle, name), Some(0.0));
+}
+
+/// An assignment that replaces live lanes drains them first, and counts a
+/// timeout when that drain reaches its deadline.
+#[test]
+fn an_assignment_over_a_blocked_lane_counts_a_timeout() {
+    let name = "assignment-timeout";
+    let clock = crate::clock::TestClock::frozen();
+    let (h, handle) = start_revoking(name, &clock, blocked_chain);
+    assign_one_lane(&h, std::slice::from_ref(&(0..10)));
+    wait_until(HANG, "the blocked batch pauses the lane", || {
+        !h.shared.lock().unwrap().pauses.is_empty()
+    });
+    h.script
+        .lock()
+        .unwrap()
+        .push_back(Script::Assign(vec![lane(1, 1, &[])]));
+    wait_for_revocation_wait(&h);
+    clock.advance(REVOKE_DRAIN);
+    wait_until(HANG, "the drain's flush", || {
+        h.shared.lock().unwrap().flush_commits_calls > 0
+    });
+    assert_eq!(timeouts_at_exit(h, &handle, name), Some(1.0));
+}
+
+// -------------------------------------------------- what a stop leaves --
+
+/// Trigger a stop and return its report, which must be a clean exit.
+fn stop_cleanly(h: Harness) -> ExitReport {
+    h.shutdown.trigger();
+    joined(&h);
+    let report = h.join.join().unwrap().unwrap();
+    assert_eq!(report.state, ExitState::Completed);
+    assert_eq!(report.exit_code(), 0);
+    report
+}
+
+/// A batch the stop abandons while the chain blocks it is unacknowledged.
+#[test]
+fn a_stop_counts_a_blocked_batch_as_unacknowledged() {
+    let h = start(blocked_chain);
+    assign_one_lane(&h, std::slice::from_ref(&(0..10)));
+    wait_until(HANG, "the blocked batch pauses the lane", || {
+        !h.shared.lock().unwrap().pauses.is_empty()
+    });
+    assert_eq!(stop_cleanly(h).unacknowledged_batches, Some(1));
+}
+
+/// The count covers every partition the source held.
+#[test]
+fn unacknowledged_batches_sum_over_partitions() {
+    let held = Arc::new(Mutex::new(Vec::new()));
+    // Dropping the last handle would acknowledge the batches before the count.
+    let _keep = Arc::clone(&held);
+    let h = start(move |shared, log| FakeChain {
+        shared,
+        log,
+        mode: ChainMode::HoldAcks {
+            held: Arc::clone(&held),
+            release: Arc::new(AtomicBool::new(false)),
+        },
+        batches_seen: 0,
+    });
+    h.script.lock().unwrap().push_back(Script::Assign(vec![
+        lane(0, 0, &[0..10, 10..20]),
+        lane(1, 1, std::slice::from_ref(&(0..5))),
+    ]));
+    wait_until(HANG, "all payloads consumed", || {
+        h.chain.consumed.load(Ordering::Relaxed) == 25
+    });
+    assert_eq!(stop_cleanly(h).unacknowledged_batches, Some(3));
+}
+
+/// A batch the sink took behind a failed one counts too, since the position
+/// never passes the failed one and both replay.
+#[test]
+fn a_batch_behind_a_failed_one_is_unacknowledged() {
+    let h = start(|shared, log| FakeChain {
+        shared,
+        log,
+        mode: ChainMode::FailAckAtBatch(1),
+        batches_seen: 0,
+    });
+    assign_one_lane(&h, &[0..10, 10..20]);
+    wait_until(HANG, "all payloads consumed", || {
+        h.chain.consumed.load(Ordering::Relaxed) == 20
+    });
+    assert_eq!(stop_cleanly(h).unacknowledged_batches, Some(2));
+}
+
+/// A batch that only the stop's own flush acknowledges is not counted.
+#[test]
+fn a_batch_the_stop_flushes_is_acknowledged() {
+    let mut cfg = test_config(1);
+    cfg.checkpoint.interval = Duration::from_secs(3600);
+    let held = Arc::new(Mutex::new(Vec::new()));
+    let h = start_with_options(cfg, no_idle_flush(), move |shared, log| FakeChain {
+        shared,
+        log,
+        mode: ChainMode::HoldAcksUntilFlush {
+            held: Arc::clone(&held),
+        },
+        batches_seen: 0,
+    });
+    assign_one_lane(&h, std::slice::from_ref(&(0..10)));
+    wait_until(HANG, "all payloads consumed", || {
+        h.chain.consumed.load(Ordering::Relaxed) == 10
+    });
+    passes(&h, 2);
+    assert_eq!(stop_cleanly(h).unacknowledged_batches, Some(0));
+}
+
+/// Records a pipeline thread still holds when it gives up its flush at the
+/// drain deadline are unacknowledged. The chain ends in the real terminal
+/// stage, over a shard queue that stays full.
+#[test]
+fn a_flush_abandoned_at_the_deadline_leaves_its_batch_unacknowledged() {
+    let drain = Duration::from_secs(600);
+    let mut cfg = stop_config(drain);
+    cfg.checkpoint.interval = Duration::from_secs(3600);
+    let clock = crate::clock::TestClock::frozen();
+    let stop_clock = Arc::clone(&clock);
+    let (queues, _receivers) = shard_queues(1, 1);
+    queues.try_send(0, crate::sink::test_chunk()).unwrap();
+    let h = start_chains(
+        cfg,
+        no_idle_flush(),
+        |_| {},
+        move |runtime, _| runtime.with_stop_clock(stop_clock),
+        move |_, _, _| {
+            crate::ops::chain_owned(crate::deser::BytesPassthrough, "test", "main")
+                .sink(
+                    VecEncoder,
+                    crate::sink::KeyHashRouter,
+                    crate::ops::ChunkConfig::default(),
+                    queues.clone(),
+                    Arc::new(crate::backpressure::InflightBudget::new()),
+                )
+                .build()
+        },
+    );
+    assign_one_lane(&h, std::slice::from_ref(&(0..10)));
+    // The poll after the batch's shows that the chain took the batch.
+    wait_until(HANG, "the batch taken", || {
+        h.shared.lock().unwrap().lane_polls.len() >= 2
+    });
+    h.shutdown.trigger();
+    clock.advance(drain);
+    joined(&h);
+    let gave_up = h
+        .logs
+        .lines()
+        .iter()
+        .any(|line| line.contains("drain deadline exceeded with the chain still blocked"));
+    let report = h.join.join().unwrap().unwrap();
+    assert!(gave_up, "the thread did not give up its flush");
+    assert_eq!(report.state, ExitState::Completed);
+    assert_eq!(report.unacknowledged_batches, Some(1));
+}
+
+/// A stop whose hand-back fails still completes, and the report holds the
+/// error. A run that drained its input hands nothing back, so it has none.
+#[test]
+fn a_failed_hand_back_is_in_the_exit_report() {
+    let refuse = |h: &Harness| {
+        h.shared.lock().unwrap().hand_back_error =
+            Some(SourceError::fatal("scripted hand-back failure"));
+    };
+    let h = ok_harness();
+    refuse(&h);
+    let error = stop_cleanly(h)
+        .hand_back_error
+        .expect("the hand-back failed");
+    assert_eq!(error.reason(), "scripted hand-back failure");
+
+    let h = ok_harness();
+    refuse(&h);
+    h.script.lock().unwrap().push_back(Script::Drained);
+    joined(&h);
+    let report = h.join.join().unwrap().unwrap();
+    assert_eq!(report.state, ExitState::Completed);
+    assert!(report.hand_back_error.is_none(), "{report:?}");
 }

@@ -119,6 +119,9 @@ pub(crate) struct SourceLog {
     pub(crate) stalled: Vec<Vec<PartitionId>>,
     /// How many times the controller called `stop_reading`.
     pub(crate) stop_reading_calls: usize,
+    /// The error `stop_reading` returns, modeling a feed that refuses a
+    /// hand-back.
+    pub(crate) hand_back_error: Option<SourceError>,
     /// When set, a dropped lane logs `lane-dropped`, which a stop's drain
     /// does once the drivers have their `Shutdown`.
     pub(crate) log_lane_drops: bool,
@@ -424,7 +427,7 @@ impl Source for FakeSource {
         let mut log = self.shared.lock().unwrap();
         log.stop_reading_calls += 1;
         log.log.push("stop_reading".into());
-        Ok(())
+        log.hand_back_error.clone().map_or(Ok(()), Err)
     }
 
     fn configure_feed(
@@ -723,6 +726,8 @@ pub(crate) enum ChainMode {
     BlockEveryOtherPush(AtomicBool),
     /// Take every batch, and block every other flush, starting with the first.
     BlockEveryOtherFlush(AtomicBool),
+    /// Take every batch, and run the hook in every flush, which then succeeds.
+    OnFlush(Arc<dyn Fn() + Send + Sync>),
     /// Panic in every flush, which runs outside the driver's batch guard.
     PanicOnFlush,
 }
@@ -812,6 +817,9 @@ impl RunnableChain for FakeChain {
                 resume_at: 0,
                 reason: BlockReason::Capacity,
             };
+        }
+        if let ChainMode::OnFlush(hook) = &self.mode {
+            hook();
         }
         if let ChainMode::HoldAcksUntilFlush { held } = &self.mode {
             // Dropping the stashed clones resolves the batches Delivered, the

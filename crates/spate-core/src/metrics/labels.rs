@@ -420,6 +420,42 @@ impl ErrorClass {
     }
 }
 
+/// One error family's counters for one value of its other label, by
+/// [`L_ERROR_TYPE`](names::L_ERROR_TYPE).
+#[derive(Debug)]
+pub(crate) struct ErrorClassCounters {
+    retryable: Counter,
+    record_level: Counter,
+    fatal: Counter,
+}
+
+impl ErrorClassCounters {
+    pub(crate) fn new(
+        labels: &ComponentLabels,
+        name: &'static str,
+        key: &'static str,
+        value: SharedString,
+    ) -> Self {
+        let class = |class: ErrorClass| {
+            labels.counter2(name, key, value.clone(), names::L_ERROR_TYPE, class.label())
+        };
+        ErrorClassCounters {
+            retryable: class(ErrorClass::Retryable),
+            record_level: class(ErrorClass::RecordLevel),
+            fatal: class(ErrorClass::Fatal),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn increment(&self, class: ErrorClass, n: u64) {
+        match class {
+            ErrorClass::Retryable => self.retryable.increment(n),
+            ErrorClass::RecordLevel => self.record_level.increment(n),
+            ErrorClass::Fatal => self.fatal.increment(n),
+        }
+    }
+}
+
 /// Dynamic per-partition gauge family, gated by `per_partition_detail`.
 /// Registration happens on the control plane (rebalance/commit paths); the hot
 /// path never touches this.

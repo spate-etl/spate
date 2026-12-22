@@ -150,6 +150,26 @@ another reason.
 `ExitState::Failed` carries the failing component and reason; Kubernetes
 restarts the pod and the data replays.
 
+Two more fields say what a stop left behind. Neither changes the exit code.
+
+- **`unacknowledged_batches`** counts the batches past the last acknowledged
+  position of each partition assigned when the run ended, including those of a
+  unit the source handed back. Their records are read again, on the next start
+  or by another instance. A stop that finds the sink behind can leave some, so a
+  value above `0` is no fault by itself. It covers records a pipeline thread
+  could not flush before the deadline, which `sink_drain` does not count.
+  Partitions revoked before the final commit are left out. It is `None` after a
+  controller panic.
+
+  At `0`, acknowledged records can still replay:
+
+  - The final commit failed, so records past the last durable position replay.
+  - The source handed back a unit it had partly read.
+  - The feed's close could not send an acknowledgment. Only the log shows this.
+- **`hand_back_error`** holds the error the source's `stop_reading` returned.
+  Units it still held can then come back later than handed-back ones do. A
+  hand-back that fails in the feed's close is only in the log.
+
 ## Abandoned batches: replay, not loss
 
 If the sink cannot flush everything by the deadline (a destination outage

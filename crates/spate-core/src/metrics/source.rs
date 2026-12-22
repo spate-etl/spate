@@ -9,14 +9,34 @@
 //! [the metrics reference]: https://spate.kainth.dev/docs/METRICS
 
 use super::MetricsError;
-use super::labels::{ComponentLabels, OwnedGauge, PartitionGauges};
+use super::labels::{ComponentLabels, ErrorClassCounters, OwnedGauge, PartitionGauges};
 use super::names;
 use super::ownership::{SeriesClaim, series_key};
+use crate::error::ErrorClass;
 use crate::hash::FastMap;
 use crate::record::PartitionId;
 use metrics::{Counter, Histogram};
 use std::sync::Mutex;
 use std::time::Duration;
+
+/// The source call an error came from, the `op` label of
+/// `spate_source_errors_total`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SourceOp {
+    /// [`SourceLane::poll`](crate::source::SourceLane::poll).
+    Poll,
+    /// [`Source::poll_events`](crate::source::Source::poll_events).
+    PollEvents,
+}
+
+impl SourceOp {
+    fn label(self) -> &'static str {
+        match self {
+            SourceOp::Poll => "poll",
+            SourceOp::PollEvents => "poll_events",
+        }
+    }
+}
 
 /// Source-stage handles (`spate_source_*`).
 #[derive(Debug)]
@@ -26,6 +46,9 @@ pub struct SourceMetrics {
     poll_duration: Histogram,
     rebalance_assign: Counter,
     rebalance_revoke: Counter,
+    poll_errors: ErrorClassCounters,
+    poll_events_errors: ErrorClassCounters,
+    revocation_timeouts: Counter,
     active_lanes: OwnedGauge,
     partition_lag: PartitionGauges,
     _claim: Option<SeriesClaim>,
@@ -88,6 +111,14 @@ impl SourceMetrics {
 
     fn build(labels: &ComponentLabels, claim: Option<SeriesClaim>) -> Self {
         let owned = claim.is_some();
+        let errors = |op: SourceOp| {
+            ErrorClassCounters::new(
+                labels,
+                names::SOURCE_ERRORS_TOTAL,
+                names::L_OP,
+                op.label().into(),
+            )
+        };
         SourceMetrics {
             records: labels.counter(names::SOURCE_RECORDS_TOTAL),
             bytes: labels.counter(names::SOURCE_BYTES_TOTAL),
@@ -102,6 +133,9 @@ impl SourceMetrics {
                 names::L_EVENT,
                 "revoke",
             ),
+            poll_errors: errors(SourceOp::Poll),
+            poll_events_errors: errors(SourceOp::PollEvents),
+            revocation_timeouts: labels.counter(names::SOURCE_REVOCATION_TIMEOUTS_TOTAL),
             active_lanes: OwnedGauge::new(labels.gauge(names::SOURCE_ACTIVE_LANES), owned),
             partition_lag: PartitionGauges {
                 name: names::SOURCE_LAG_RECORDS,
@@ -162,6 +196,20 @@ impl SourceMetrics {
     /// whatever its lane count.
     pub fn rebalance_revoked(&self) {
         self.rebalance_revoke.increment(1);
+    }
+
+    /// Count one error `op` returned, under its class.
+    pub(crate) fn error(&self, op: SourceOp, class: ErrorClass) {
+        let counters = match op {
+            SourceOp::Poll => &self.poll_errors,
+            SourceOp::PollEvents => &self.poll_events_errors,
+        };
+        counters.increment(class, 1);
+    }
+
+    /// Count one drain of live lanes that reached its deadline.
+    pub(crate) fn revocation_timeout(&self) {
+        self.revocation_timeouts.increment(1);
     }
 
     /// Set the number of currently assigned lanes.

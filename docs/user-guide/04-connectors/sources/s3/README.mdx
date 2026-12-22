@@ -581,7 +581,10 @@ The source then hands back every other unit it holds, including a delivery
 still waiting for its ranges to open. Another instance reads a handed-back unit
 from its start, so records read from it before the stop reach the sink twice.
 A unit with an object failure is failed back to the feed. A failed run hands
-back at once, with no reading.
+back at once, with no reading. When the feed refuses a call for good during the
+hand-back, the run goes on with its drain and `ExitReport::hand_back_error`
+holds the error. The feed's own rules decide when the units that were not
+handed back come round again.
 [Graceful shutdown](../../../03-guides/graceful-shutdown.mdx#the-drain-choreography)
 describes the drain around it. Among the built-in feeds,
 [SQS](../../feeds/sqs/README.mdx#stop) and

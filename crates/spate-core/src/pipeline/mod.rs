@@ -183,7 +183,11 @@ pub enum ExitState {
     /// also reads `Completed` when its final flush failed, or its final commit
     /// failed with an error that is not
     /// [`Fatal`](crate::error::ErrorClass::Fatal).
-    /// [`ExitReport::final_commit_error`] then holds the error.
+    /// [`ExitReport::final_commit_error`] then holds the error. A requested
+    /// shutdown can also read `Completed` with batches left unacknowledged or
+    /// units not handed back, which
+    /// [`ExitReport::unacknowledged_batches`] and
+    /// [`ExitReport::hand_back_error`] report.
     Completed,
     /// A fatal error stopped the pipeline; the process should exit
     /// non-zero.
@@ -215,6 +219,25 @@ pub struct ExitReport {
     /// ran, as after a controller panic. An earlier commit that failed is not
     /// listed.
     pub final_commit_error: Option<SourceError>,
+    /// How many batches stayed past the last acknowledged position of the
+    /// partitions assigned when the run ended, including those of a unit the
+    /// source handed back. Their records are read again, on the next start or
+    /// by another instance, and so are those of a batch the sink wrote behind
+    /// one it did not. A stop that finds the sink behind can leave some.
+    ///
+    /// Batches of a partition revoked during the run are not counted.
+    /// Acknowledged batches are not either, and they can replay when the final
+    /// commit fails, when their unit is handed back, or when the feed's close
+    /// cannot send their acknowledgment. `None` after a controller panic, when
+    /// the count is unknown.
+    pub unacknowledged_batches: Option<usize>,
+    /// Why [`Source::stop_reading`](crate::source::Source::stop_reading)
+    /// failed. Units the source did not hand back come back from the feed. A
+    /// hand-back that fails in the feed's close is only logged. The run can
+    /// still read [`ExitState::Completed`]. `None` when the call succeeded or
+    /// was not made, as on a run that drained its input, and after a controller
+    /// panic.
+    pub hand_back_error: Option<SourceError>,
 }
 
 // A caller can move or borrow a report across `catch_unwind`. The error's
@@ -224,20 +247,25 @@ impl std::panic::UnwindSafe for ExitReport {}
 impl std::panic::RefUnwindSafe for ExitReport {}
 
 impl ExitReport {
-    /// Log the outcome (state, sink drain, final watermarks, and the final
-    /// commit's error when it failed) at the level matching it (`info` for a
-    /// clean exit, `error` for a failure).
+    /// Log the outcome (state, sink drain, final watermarks, unacknowledged
+    /// batches, and the errors of a failed final commit or hand-back) at the
+    /// level matching it (`info` for a clean exit, `error` for a failure).
     pub fn log(&self) {
-        let final_commit_error = self
-            .final_commit_error
-            .as_ref()
-            .map(|e| tracing::field::display(crate::error::chain(e)));
+        let shown = |error: &Option<SourceError>| {
+            error
+                .as_ref()
+                .map(|e| tracing::field::display(crate::error::chain(e)))
+        };
+        let final_commit_error = shown(&self.final_commit_error);
+        let hand_back_error = shown(&self.hand_back_error);
         match &self.state {
             ExitState::Completed => tracing::info!(
                 state = ?self.state,
                 drain = ?self.sink_drain,
                 watermarks = ?self.final_watermarks,
                 final_commit_error,
+                unacknowledged_batches = self.unacknowledged_batches,
+                hand_back_error,
                 "pipeline finished"
             ),
             ExitState::Failed(failure) => tracing::error!(
@@ -246,6 +274,8 @@ impl ExitReport {
                 drain = ?self.sink_drain,
                 watermarks = ?self.final_watermarks,
                 final_commit_error,
+                unacknowledged_batches = self.unacknowledged_batches,
+                hand_back_error,
                 "pipeline failed"
             ),
         }

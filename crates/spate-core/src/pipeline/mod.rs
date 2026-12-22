@@ -40,7 +40,7 @@ mod runtime;
 pub use builder::{BuildError, ChainCtx, Pipeline, PipelineError, SinkOptions};
 pub use runtime::{PipelineRuntime, RuntimeOptions, ShutdownHandle, StartError};
 
-use crate::error::FatalError;
+use crate::error::{FatalError, SourceError};
 use crate::record::PartitionId;
 use crate::sink::{ShardQueues, SinkFailures};
 use crate::source::{DrainBarrier, LaneId};
@@ -179,7 +179,9 @@ pub enum ExitState {
     /// [`SourceEvent::Drained`](crate::source::SourceEvent::Drained) after
     /// exhausting its input. For the drained case this additionally
     /// guarantees every batch was acknowledged and the final watermark
-    /// commit persisted (anything less exits `Failed`).
+    /// commit persisted (anything less exits `Failed`). A requested shutdown
+    /// reads `Completed` even when its final commit failed, and
+    /// [`ExitReport::final_commit_error`] holds the error.
     Completed,
     /// A fatal error stopped the pipeline; the process should exit
     /// non-zero.
@@ -199,19 +201,35 @@ pub struct ExitReport {
     /// final commit. A partition whose lanes were retired or revoked during
     /// the run is left out. One that the next assignment hands back keeps
     /// its entry when no lanes were added since its revocation; otherwise it
-    /// is listed once it commits again.
+    /// is listed once it commits again. With
+    /// [`final_commit_error`](Self::final_commit_error) set, a position listed
+    /// here may not be durable, and its records may replay.
     pub final_watermarks: Vec<(PartitionId, i64)>,
+    /// Why the run's last [`Source::commit`](crate::source::Source::commit) or
+    /// the [`Source::flush_commits`](crate::source::Source::flush_commits)
+    /// after it failed: the first error when both did. Records after the last
+    /// durable position replay on the next start. It does not change
+    /// [`exit_code`](Self::exit_code). `None` when both succeeded or neither
+    /// ran, as after a controller panic. An earlier commit that failed is not
+    /// listed.
+    pub final_commit_error: Option<SourceError>,
 }
 
 impl ExitReport {
-    /// Log the outcome (state, sink drain, final watermarks) at the level
-    /// matching it (`info` for a clean exit, `error` for a failure).
+    /// Log the outcome (state, sink drain, final watermarks, and the final
+    /// commit's error when it failed) at the level matching it (`info` for a
+    /// clean exit, `error` for a failure).
     pub fn log(&self) {
+        let final_commit_error = self
+            .final_commit_error
+            .as_ref()
+            .map(|e| tracing::field::display(crate::error::chain(e)));
         match &self.state {
             ExitState::Completed => tracing::info!(
                 state = ?self.state,
                 drain = ?self.sink_drain,
                 watermarks = ?self.final_watermarks,
+                final_commit_error,
                 "pipeline finished"
             ),
             ExitState::Failed(failure) => tracing::error!(
@@ -219,6 +237,7 @@ impl ExitReport {
                 reason = %failure.reason,
                 drain = ?self.sink_drain,
                 watermarks = ?self.final_watermarks,
+                final_commit_error,
                 "pipeline failed"
             ),
         }

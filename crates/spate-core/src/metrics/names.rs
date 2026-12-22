@@ -130,6 +130,9 @@ metric_names! {
 
         /// Source commit calls, by [`L_OUTCOME`].
         CHECKPOINT_COMMITS_TOTAL = "spate_checkpoint_commits_total",
+        /// Source commit flushes, by [`L_OUTCOME`]: one after each revocation
+        /// and one at the end of a run.
+        CHECKPOINT_COMMIT_FLUSHES_TOTAL = "spate_checkpoint_commit_flushes_total",
         /// Times a partition held at `checkpoint.max_pending_batches` had its
         /// lanes paused at the source.
         CHECKPOINT_CEILING_PAUSES_TOTAL = "spate_checkpoint_ceiling_pauses_total",

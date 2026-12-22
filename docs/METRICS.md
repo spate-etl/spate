@@ -382,7 +382,8 @@ way to reason about where a flush went, not an identity to compute.
 | Metric | Type | Extra labels | Description |
 |---|---|---|---|
 | `spate_checkpoint_pending_batches` | gauge | `partition` ⚠ | Unacknowledged batches tracked. The unlabeled series is the max across partitions; a labeled series is published for every partition the checkpointer tracks, including one with nothing unacknowledged. A partition that leaves the assignment is zeroed rather than deleted, on the first commit cycle after it goes, for the reason in [Absent, zero, and stale](#absent-zero-and-stale). Select the aggregate with `{partition=""}`. A `sum` over the bare name adds the max to the per-partition counts. Bounded by `checkpoint.max_pending_batches` — a reading above the limit is a defect. |
-| `spate_checkpoint_commits_total` | counter | `outcome` (`ok`\|`error`) | Source commit calls. The final commit of a stop counts as one call. |
+| `spate_checkpoint_commits_total` | counter | `outcome` (`ok`\|`error`) | Source commit calls. The final commit of a stop counts as one call. A source can store the positions and make them durable later, so `spate_checkpoint_commit_flushes_total` counts the flush apart. |
+| `spate_checkpoint_commit_flushes_total` | counter | `outcome` (`ok`\|`error`) | Flushes of the source's stored commits: one for each revocation, after its lanes drain, and one at the end of a run. After an `error`, the records past the last committed position replay. The process can exit before a scrape reads the flush at the end of a run, so read `ExitReport::final_commit_error` for that one. A source with nothing to flush counts `ok`. |
 | `spate_checkpoint_commit_duration_seconds` | histogram | | Commit round-trip. |
 | `spate_checkpoint_ceiling_pauses_total` | counter | | Times a partition held at `checkpoint.max_pending_batches` for `backpressure.min_pause` had its lanes paused at the source. A source can stop fetching some time after its lanes are paused. |
 | `spate_checkpoint_watermark_age_seconds` | gauge | | How long the longest-waiting partition watermark has waited on its head batch, pending or failed. It restarts when the watermark moves and reads 0 when nothing is pending. A partition revoked with batches still in flight keeps counting until they resolve, so it can read above 0 while `spate_checkpoint_pending_batches` reads 0. The primary "stuck pipeline" alert signal. |
@@ -457,6 +458,10 @@ Configured on the exporter, by name suffix or full name:
   pending. A healthy pipeline at low volume reads up to `checkpoint.interval`
   plus the longest sink `batch.linger` plus the write, so keep the threshold
   above that.
+- `increase(spate_checkpoint_commit_flushes_total{outcome="error"}[15m]) > 0` —
+  a revocation ended without its commits stored, and the partitions' next owner
+  replays the records past the last committed position. The controller logs
+  `flush of stored commits failed during revocation` at `WARN`, with the error.
 - `spate_backpressure_paused == 1` sustained — the sink cannot keep up, or a
   shard queue is too shallow to ride out slow writes. Pauses with
   `spate_queue_full_events_total` rising and `spate_sink_inflight_batches`

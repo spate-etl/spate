@@ -11,7 +11,7 @@ use crate::admin::HealthState;
 use crate::backpressure::InflightBudget;
 use crate::checkpoint::Checkpointer;
 use crate::clock::{Clock, SharedClock, Stopwatch, SystemClock};
-use crate::error::{ErrorClass, FatalError};
+use crate::error::{ErrorClass, FatalError, SourceError};
 use crate::feed::STOP_RESERVE;
 use crate::hash::{FastMap, FastSet};
 use crate::metrics::{
@@ -59,6 +59,7 @@ pub(crate) enum ControllerSignal {
 pub(crate) struct ControllerReport {
     pub state: ExitState,
     pub final_watermarks: Vec<(PartitionId, i64)>,
+    pub final_commit_error: Option<SourceError>,
     /// The drain deadline, read on the stop clock: the feed's close must end
     /// by then.
     pub close_by: Instant,
@@ -145,6 +146,7 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
         pending_commit: BTreeMap::new(),
         committed: BTreeMap::new(),
         revoked_committed: BTreeMap::new(),
+        final_commit_error: None,
         failure: None,
     };
 
@@ -549,8 +551,11 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
         true,
     );
     // A source that did not open read nothing and stored no offset.
-    let final_flush_failed = if opened && let Err(e) = source.flush_commits() {
+    let final_flush_failed = if opened
+        && let Err(e) = flush_commits(&mut source, &checkpoint_metrics)
+    {
         tracing::error!(error = %crate::error::chain(&e), "final commit flush failed; offsets will replay");
+        state.final_commit_error.get_or_insert(e);
         true
     } else {
         false
@@ -612,6 +617,7 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
             None => ExitState::Completed,
         },
         final_watermarks: state.committed.into_iter().collect(),
+        final_commit_error: state.final_commit_error,
         close_by: deadline,
     };
     let _ = to_main.send(ControllerSignal::Finished(report));
@@ -727,6 +733,8 @@ struct State {
     /// rest; a lane gain drops them all, since a revoked partition returns
     /// only in a new epoch.
     revoked_committed: BTreeMap<PartitionId, i64>,
+    /// The first error of the run's last commit and its flush.
+    final_commit_error: Option<SourceError>,
     failure: Option<FatalError>,
 }
 
@@ -1014,16 +1022,30 @@ fn commit_cycle<S: Source>(
                 component: "source".into(),
                 reason: format!("commit failed fatally: {}", crate::error::chain(&e)),
             });
+            if final_pass {
+                state.final_commit_error = Some(e);
+            }
         }
         Err(e) if final_pass => {
             metrics.commit(false, started.elapsed(&SystemClock));
             tracing::warn!(error = %crate::error::chain(&e), "final commit failed; uncommitted positions may replay");
+            state.final_commit_error = Some(e);
         }
         Err(e) => {
             metrics.commit(false, started.elapsed(&SystemClock));
             tracing::warn!(error = %crate::error::chain(&e), "commit failed; retrying next tick");
         }
     }
+}
+
+/// Flush the source's stored commits and count the outcome.
+fn flush_commits<S: Source>(
+    source: &mut S,
+    metrics: &CheckpointMetrics,
+) -> Result<(), SourceError> {
+    let flushed = source.flush_commits();
+    metrics.commit_flush(flushed.is_ok());
+    flushed
 }
 
 /// Apply a new assignment. Assignments must describe the FULL new lane set
@@ -1315,7 +1337,7 @@ fn revoke_lanes<S: Source>(
         None,
         false,
     );
-    if let Err(e) = source.flush_commits() {
+    if let Err(e) = flush_commits(source, checkpoint_metrics) {
         tracing::warn!(error = %crate::error::chain(&e), "flush of stored commits failed during revocation");
     }
 
@@ -1376,6 +1398,7 @@ mod tests {
                 pending_commit: BTreeMap::new(),
                 committed: BTreeMap::new(),
                 revoked_committed: BTreeMap::new(),
+                final_commit_error: None,
                 failure: None,
             };
             state.assignment.insert(LaneId(0), (PartitionId(0), 0));

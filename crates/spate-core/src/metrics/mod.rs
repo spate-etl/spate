@@ -536,6 +536,7 @@ mod tests {
             let cp = CheckpointMetrics::new(&labels("orders_kafka"), false);
             cp.set_pending_max(12);
             cp.commit(true, Duration::from_millis(4));
+            cp.commit_flush(false);
             cp.set_watermark_age(Duration::from_secs(1));
 
             let pl = PipelineMetrics::new(&labels("orders_kafka"), "0.1.0");
@@ -559,6 +560,7 @@ mod tests {
             r#"spate_sink_replica_errors_total{pipeline="orders",component="orders_kafka",component_type="kafka",shard="3",replica="ch-3-1"} 1"#,
             r#"spate_sink_shard_healthy{pipeline="orders",component="orders_kafka",component_type="kafka",shard="3"} 0"#,
             r#"spate_checkpoint_commits_total{pipeline="orders",component="orders_kafka",component_type="kafka",outcome="ok"} 1"#,
+            r#"spate_checkpoint_commit_flushes_total{pipeline="orders",component="orders_kafka",component_type="kafka",outcome="error"} 1"#,
             r#"spate_pipeline_state{pipeline="orders",component="orders_kafka",component_type="kafka",state="running"} 1"#,
             r#"spate_pipeline_info{pipeline="orders",component="orders_kafka",component_type="kafka",version="0.1.0"} 1"#,
         ] {

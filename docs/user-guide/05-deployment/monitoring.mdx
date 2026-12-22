@@ -226,6 +226,14 @@ of [Metrics](../../METRICS.md).
   there. `spate_pipeline_io_busy_ratio` near 1, averaged over the last 5
   minutes (since start while shorter), shows that case.
 
+- **Failed commit flushes** —
+  `increase(spate_checkpoint_commit_flushes_total{outcome="error"}[15m]) > 0`.
+  The source could not make its commits durable at a revocation, so the next
+  owner of the partitions replays the records past the last committed position.
+  The flush at the end of a run counts here too, but the process can exit
+  before a scrape reads it. `ExitReport::final_commit_error` holds that error
+  ([Graceful shutdown](../03-guides/graceful-shutdown.mdx#exit-codes-via-exitreport)).
+
 - **Dead-lettered work units** — on a pipeline that reads a
   [work feed](../02-concepts/09-work-feed.mdx),
   `max by (pipeline) (spate_feed_dead_letter_units) > 0`. A unit in the feed's

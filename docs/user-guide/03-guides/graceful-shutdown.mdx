@@ -136,6 +136,10 @@ from the other, or take `report.ok()` when your `main` prefers `?`.
 `ExitState::Completed` means the drain finished and the final commit ran. A
 signal-initiated drain reports it even where the sink deadline expired and
 batches were abandoned (see below; the report's `sink_drain` field says so).
+It reports it with exit code `0` even where the final commit failed. The
+report's `final_commit_error` field then holds the error, and `report.log()`
+writes it. A position in `final_watermarks` may not be durable in that case, and
+the next start replays the records past the last position that is.
 A source that reaches the end of its input is held to more, needing every
 batch acknowledged and the final commit persisted, or the run exits `Failed`.
 A pipeline thread that does not stop also fails the run, with the component

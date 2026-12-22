@@ -471,16 +471,21 @@ pub trait Source: Send {
     /// pipeline. The controller logs any other error and sends the positions
     /// again on the next commit tick. The last commit of a stop has no next
     /// tick: a run that drained its input then ends as failed, and after a
-    /// shutdown signal the positions replay on the next start.
+    /// shutdown signal the positions replay on the next start. Either way
+    /// [`ExitReport::final_commit_error`](crate::pipeline::ExitReport::final_commit_error)
+    /// holds the error.
     fn commit(&mut self, watermarks: &[(PartitionId, i64)]) -> Result<(), SourceError>;
 
     /// Synchronously flush stored positions (shutdown, revocation).
     ///
     /// # Errors
     ///
-    /// The controller logs the error whatever its class. A failed flush at
-    /// the end of a run that drained its input ends the run as failed; at
-    /// any other point the positions replay.
+    /// The controller logs the error whatever its class and counts it in
+    /// `spate_checkpoint_commit_flushes_total`. A failed flush at the end of a
+    /// run that drained its input ends the run as failed; at any other point
+    /// the positions replay. A failed flush at the end of a run is also in
+    /// [`ExitReport::final_commit_error`](crate::pipeline::ExitReport::final_commit_error),
+    /// unless the last commit failed before it.
     fn flush_commits(&mut self) -> Result<(), SourceError> {
         Ok(())
     }

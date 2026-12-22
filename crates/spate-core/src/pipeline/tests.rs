@@ -1950,6 +1950,193 @@ fn a_failed_final_commit_counts_one_error_outcome() {
     );
 }
 
+/// Start a one-thread run named `name` on the Prometheus exporter, with a
+/// chain that acknowledges what it takes.
+fn start_measured(name: &str) -> (Harness, crate::metrics::MetricsHandle) {
+    let mut cfg = unhurried_config();
+    cfg.pipeline.name = name.into();
+    cfg.metrics.exporter = crate::config::MetricsExporter::Prometheus;
+    let handle = crate::metrics::install(&crate::metrics::MetricsSettings {
+        exporter: crate::metrics::Exporter::Prometheus,
+        per_partition_detail: false,
+        e2e_basis: crate::metrics::E2eBasis::Ingest,
+    })
+    .expect("install the exporter");
+    let h = start_with_config(cfg, |shared, log| FakeChain {
+        shared,
+        log,
+        mode: ChainMode::Ok,
+        batches_seen: 0,
+    });
+    (h, handle)
+}
+
+/// The `spate_checkpoint_commit_flushes_total` value for one pipeline and
+/// outcome.
+fn flushes_counter(rendered: &str, pipeline_name: &str, outcome: &str) -> Option<f64> {
+    spate_test::metric_value(
+        rendered,
+        names::CHECKPOINT_COMMIT_FLUSHES_TOTAL,
+        &[("pipeline", pipeline_name), ("outcome", outcome)],
+    )
+}
+
+/// A failed flush during a revocation counts as a flush error and leaves the
+/// commit count and the exit report alone.
+#[test]
+fn a_failed_revocation_flush_counts_one_flush_error() {
+    let name = "revocation-flush";
+    let (h, handle) = start_measured(name);
+    two_committed_partitions(&h);
+    let flushes = {
+        let mut shared = h.shared.lock().unwrap();
+        shared.fail_flushes = true;
+        shared.flush_commits_calls
+    };
+    h.script
+        .lock()
+        .unwrap()
+        .push_back(Script::Revoke(vec![LaneId(1)]));
+    wait_until(HANG, "the revocation's flush", || {
+        h.shared.lock().unwrap().flush_commits_calls > flushes
+    });
+    h.shared.lock().unwrap().fail_flushes = false;
+    h.shutdown.trigger();
+    let report = h.join.join().unwrap().unwrap();
+    assert_eq!(report.state, ExitState::Completed);
+    assert!(report.final_commit_error.is_none(), "{report:?}");
+
+    let rendered = handle.render();
+    assert_eq!(flushes, 0, "nothing flushes before a revocation");
+    assert_eq!(flushes_counter(&rendered, name, "error"), Some(1.0));
+    assert_eq!(flushes_counter(&rendered, name, "ok"), Some(1.0));
+    assert_eq!(commits_counter(&rendered, name, "error"), Some(0.0));
+}
+
+/// A stop with a failed final flush still completes, and the failure is in
+/// the exit report and the flush count.
+#[test]
+fn a_stop_with_a_failed_final_flush_reports_the_error() {
+    let name = "final-flush";
+    let (h, handle) = start_measured(name);
+    h.shared.lock().unwrap().fail_flushes = true;
+    two_committed_partitions(&h);
+    h.shutdown.trigger();
+    let report = h.join.join().unwrap().unwrap();
+    assert_eq!(report.state, ExitState::Completed);
+    assert_eq!(report.exit_code(), 0);
+    let error = report.final_commit_error.expect("the flush failed");
+    assert!(
+        error.to_string().contains("scripted flush failure"),
+        "{error}"
+    );
+
+    let rendered = handle.render();
+    assert_eq!(flushes_counter(&rendered, name, "error"), Some(1.0));
+    assert_eq!(flushes_counter(&rendered, name, "ok"), Some(0.0));
+}
+
+/// When the last commit and its flush both fail, the exit report holds the
+/// commit's error.
+#[test]
+fn the_exit_report_keeps_the_first_final_commit_error() {
+    let h = start(|shared, log| FakeChain {
+        shared,
+        log,
+        mode: ChainMode::Ok,
+        batches_seen: 0,
+    });
+    h.shared.lock().unwrap().fail_commits = true;
+    assign_one_lane(&h, std::slice::from_ref(&(0..10)));
+    wait_until(HANG, "a tick commit", || logged(&h, "commit-failed"));
+    h.shutdown.trigger();
+    let report = h.join.join().unwrap().unwrap();
+    assert_eq!(report.state, ExitState::Completed);
+    let error = report.final_commit_error.expect("the commit failed");
+    assert!(
+        error.to_string().contains("scripted commit failure"),
+        "{error}"
+    );
+}
+
+/// A last commit that fails fatally is in the exit report too.
+#[test]
+fn a_fatal_final_commit_is_in_the_exit_report() {
+    let h = start_with_config(unhurried_config(), |shared, log| FakeChain {
+        shared,
+        log,
+        mode: ChainMode::Ok,
+        batches_seen: 0,
+    });
+    h.shared.lock().unwrap().fatal_commits = true;
+    assign_one_lane(&h, std::slice::from_ref(&(0..10)));
+    wait_until(HANG, "the run ends", || h.join.is_finished());
+    let report = h.join.join().unwrap().unwrap();
+    assert!(matches!(report.state, ExitState::Failed(_)), "{report:?}");
+    let error = report.final_commit_error.expect("the commit failed");
+    assert_eq!(error.class(), crate::error::ErrorClass::Fatal);
+}
+
+/// A tick commit that fails, retryably or fatally, is not a final commit
+/// error when the last commit succeeds.
+#[test]
+fn a_failed_tick_commit_is_not_a_final_commit_error() {
+    for (error, fails) in [
+        (SourceError::retryable("scripted tick failure"), false),
+        (SourceError::fatal("scripted tick failure"), true),
+    ] {
+        let h = start_with_config(unhurried_config(), |shared, log| FakeChain {
+            shared,
+            log,
+            mode: ChainMode::Ok,
+            batches_seen: 0,
+        });
+        h.shared.lock().unwrap().commit_errors.push_back(error);
+        assign_one_lane(&h, std::slice::from_ref(&(0..10)));
+        wait_until(HANG, "a commit after the failed one", || {
+            h.shared.lock().unwrap().committed.get(&PartitionId(0)) == Some(&10)
+        });
+        h.shutdown.trigger();
+        let report = h.join.join().unwrap().unwrap();
+        assert!(h.shared.lock().unwrap().commit_errors.is_empty());
+        assert_eq!(
+            matches!(report.state, ExitState::Failed(_)),
+            fails,
+            "{report:?}"
+        );
+        assert!(report.final_commit_error.is_none(), "{report:?}");
+    }
+}
+
+/// The report's log line carries the final commit's error, with its cause,
+/// for a run that completed and one that failed. A clean run's line has no
+/// such field.
+#[test]
+fn the_exit_log_names_a_final_commit_error() {
+    let line = |state: ExitState, error: Option<SourceError>| {
+        let report = ExitReport {
+            state,
+            sink_drain: None,
+            final_watermarks: Vec::new(),
+            final_commit_error: error,
+        };
+        let logs = LogCapture::new();
+        logs.during(tracing::Level::INFO, || report.log());
+        logs.lines().join("\n")
+    };
+    let failed = || ExitState::Failed(FatalError::new("sink", "boom"));
+    let error = || Some(SourceError::retryable("sync commit").with_source(ScriptedCause));
+    for state in [ExitState::Completed, failed()] {
+        let line = line(state, error());
+        assert!(line.contains("final_commit_error="), "{line}");
+        assert!(line.contains("sync commit: scripted cause"), "{line}");
+    }
+    for state in [ExitState::Completed, failed()] {
+        let line = line(state, None);
+        assert!(!line.contains("final_commit_error"), "{line}");
+    }
+}
+
 /// A stored commit records an `ok` outcome and no `error` outcome.
 #[test]
 fn a_stored_commit_counts_an_ok_outcome() {
@@ -8992,6 +9179,7 @@ fn a_failed_report_converts_to_its_fatal_error() {
         state: ExitState::Failed(FatalError::new("sink", "boom")),
         sink_drain: None,
         final_watermarks: Vec::new(),
+        final_commit_error: None,
     };
     let err = report.ok().expect_err("a failed run is an error");
     assert_eq!(err.to_string(), "fatal error in sink: boom");

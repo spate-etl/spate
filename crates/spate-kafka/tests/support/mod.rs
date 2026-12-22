@@ -17,9 +17,9 @@ use rdkafka::producer::{BaseProducer, BaseRecord, Producer};
 use rdkafka::types::RDKafkaRespErr;
 use rdkafka::{Offset, TopicPartitionList};
 use spate_core::checkpoint::Checkpointer;
-use spate_core::error::{ErrorClass, SourceError};
+use spate_core::error::SourceError;
 use spate_core::metrics::{MetricRole, names};
-use spate_core::record::{PartitionId, RawPayload};
+use spate_core::record::PartitionId;
 use spate_core::source::{
     DrainBarrier, LaneId, Source, SourceCtx, SourceEvent, SourceLane, SourceMetricsCtx,
 };
@@ -48,6 +48,8 @@ pub(crate) mod wire;
 pub(crate) use mock::MockKafka;
 #[allow(unused_imports, reason = "each target uses a different subset")]
 pub(crate) use raw::{Raw, raw_config};
+#[allow(unused_imports, reason = "each target uses a different subset")]
+pub(crate) use spate_test_kafka_client::{drain_lane, drain_lane_with, retryable, serve_events};
 #[allow(unused_imports, reason = "each target uses a different subset")]
 pub(crate) use wire::{
     BatchCrc, Marker, RawBatch, control_batch, corrupt_batch, produce_batch, try_produce_batch,
@@ -994,26 +996,6 @@ pub(crate) fn from_start(
         .unwrap_or_else(|e| panic!("{e}"))
 }
 
-/// The reason `outcome` failed retryably, which the runtime logs and carries
-/// on from. Panics with `call` on any other failure.
-pub(crate) fn retryable<T>(call: &str, outcome: Result<T, SourceError>) -> Result<T, String> {
-    match outcome {
-        Ok(value) => Ok(value),
-        Err(e) if e.class() == ErrorClass::Retryable => Err(spate_core::error::chain(&e)),
-        Err(e) => panic!("{call}: {e}"),
-    }
-}
-
-/// Serve the source's control plane once. Panics on any event but `Idle` and
-/// on a non-retryable error; retryable errors are appended to `errors`.
-pub(crate) fn serve_events(source: &mut KafkaSource, errors: &mut Vec<String>) {
-    match retryable("poll_events", source.poll_events(Duration::from_millis(50))) {
-        Ok(SourceEvent::Idle) => {}
-        Ok(other) => panic!("unexpected source event: {other:?}"),
-        Err(reason) => errors.push(reason),
-    }
-}
-
 /// A second member joins a group and stays polling until the guard drops, forcing
 /// a revocation.
 pub(crate) struct Joiner {
@@ -1098,54 +1080,6 @@ pub(crate) fn complete_revocation(
     }
     source.commit(watermarks).expect("commit");
     source.flush_commits()
-}
-
-/// Poll a lane until `want` payloads arrive, serving the source between
-/// polls; returns (payload, key, offset). Panics if they do not arrive within
-/// `timeout`.
-pub(crate) fn drain_lane(
-    source: &mut KafkaSource,
-    lane: &mut <KafkaSource as Source>::Lane,
-    want: usize,
-    timeout: Duration,
-) -> Vec<(Vec<u8>, Vec<u8>, i64)> {
-    drain_lane_with(source, lane, want, timeout, |raw| {
-        (
-            raw.bytes.to_vec(),
-            raw.key.unwrap_or(&[]).to_vec(),
-            raw.offset,
-        )
-    })
-}
-
-/// [`drain_lane`], keeping what `keep` takes from each payload.
-pub(crate) fn drain_lane_with<T>(
-    source: &mut KafkaSource,
-    lane: &mut <KafkaSource as Source>::Lane,
-    want: usize,
-    timeout: Duration,
-    mut keep: impl FnMut(&RawPayload<'_>) -> T,
-) -> Vec<T> {
-    let mut got = Vec::new();
-    let mut errors = Vec::new();
-    spate_test::wait_for_value(
-        timeout,
-        &format!("{want} payloads from the lane"),
-        || {
-            serve_events(source, &mut errors);
-            if let Some(mut batch) = lane
-                .poll(64, Duration::from_millis(500))
-                .expect("lane poll")
-            {
-                for raw in spate_test::drain_batch(&mut batch, 64) {
-                    got.push(keep(&raw));
-                }
-            }
-            (got.len(), errors.clone())
-        },
-        |(delivered, _)| *delivered >= want,
-    );
-    got
 }
 
 /// Serve `source` until `partitions` partitions publish

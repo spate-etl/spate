@@ -12,9 +12,15 @@ keywords.workspace = true
 categories.workspace = true
 
 [features]
-# `spate-test-support/kafka-tls` reaches test builds only: packaging drops a
+# The `spate-test-*` features reach test builds only: packaging drops a
 # dev-dependency's feature.
-tls = ["rdkafka/ssl-vendored", "dep:openssl-sys", "spate-core/tls-roots", "spate-test-support/kafka-tls"]
+tls = [
+    "rdkafka/ssl-vendored",
+    "dep:openssl-sys",
+    "spate-core/tls-roots",
+    "spate-test-kafka-client/tls",
+    "spate-test-support/kafka-tls",
+]
 # Test-only. Off by default, not enabled by the `spate` facade, and outside
 # the semver surface.
 testing = []
@@ -47,6 +53,7 @@ spate-object-store = { workspace = true, features = ["s3", "source", "testing"] 
 spate-core = { workspace = true, features = ["testing"] }
 spate-test = { workspace = true }
 spate-test-support = { workspace = true, features = ["kafka", "kafka-client", "s3", "tls"] }
+spate-test-kafka-client = { workspace = true }
 spate-test-kafka-read = { workspace = true }
 spate-test-s3-feed = { workspace = true }
 metrics = { workspace = true }

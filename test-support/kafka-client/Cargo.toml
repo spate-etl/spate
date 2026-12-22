@@ -1,0 +1,36 @@
+[package]
+name = "spate-test-kafka-client"
+description = "Kafka connector round trips for spate-kafka's tests (not published)."
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# The `tls` module and the `tls_system_client` binary.
+tls = [
+    "dep:rdkafka",
+    "dep:spate-test-support",
+    "dep:tokio",
+    "spate-kafka/tls",
+    "spate-test-support/kafka-config-tls",
+]
+
+[dependencies]
+bytes = { workspace = true }
+rdkafka = { workspace = true, optional = true }
+spate-core = { workspace = true }
+spate-kafka = { workspace = true }
+spate-test = { workspace = true }
+spate-test-support = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["rt"], optional = true }
+
+[[bin]]
+name = "tls_system_client"
+required-features = ["tls"]

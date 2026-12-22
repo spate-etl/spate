@@ -32,6 +32,9 @@ A `spate-core` type that a `spate-test` item names is the second copy's type, so
 A `spate-test` function that calls `spate-core`, such as `render_metrics`, compiles and runs the second copy's code and statics.
 An integration test under `tests/` links one copy, so it can use any `spate-test` item.
 
+The tests of `spate-kafka` depend on `spate-test-kafka-client`, which depends on `spate-kafka`, so the same rule holds there.
+In a `spate-kafka` unit test, use nothing from `spate-test-kafka-client`.
+
 ## Choose the harness
 
 Use the first harness in this list that can run the code under test:

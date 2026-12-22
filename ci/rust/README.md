@@ -7,10 +7,11 @@ covers what is specific to the Rust image.
 | --- | --- |
 | `stable` | The newest Rust release on Debian 12. **Primary**, and the only lane. |
 
-It is a builder and client image. `spate-kafka`'s `tls_system_ca` builds its
-own test binary in it with `OPENSSL_NO_VENDOR=1`, offline from the host's cargo
-registry, then runs that binary in it with a test CA in the hashed certificate
-directory `/etc/ssl/certs`. The image ships the system libssl the build links,
+It is a builder and client image. `spate-kafka`'s `tls_system_ca` builds
+`tls_system_client` from `test-support/kafka-client/` in it with
+`OPENSSL_NO_VENDOR=1`, offline from the host's cargo registry, then runs that
+binary in it with a test CA in the hashed certificate directory
+`/etc/ssl/certs`. The image ships the system libssl the build links,
 `ca-certificates`, and the `openssl` tool that hashes the directory.
 
 ## Why this line

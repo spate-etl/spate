@@ -69,6 +69,9 @@ touches one of them cites its number and says how the property still holds.
 
 ## Stability
 
+[Compatibility](https://spate.kainth.dev/docs/user-guide/reference/compatibility)
+lists what a release keeps and what can change in any release.
+
 - Every publishable Spate crate releases at one version. The `spate` facade
   depends on exactly that version of `spate-core`.
 - Before 1.0, a breaking change ships in a minor release, such as 0.4 to 0.5. A
@@ -82,9 +85,9 @@ touches one of them cites its number and says how the property still holds.
 - [ADR-0011](https://spate.kainth.dev/docs/adr/msrv-and-dependency-policy) and
   [INV-6](https://spate.kainth.dev/docs/INVARIANTS#inv-6) limit which
   dependency types the public API can carry.
-- The `testing` feature is for tests only, and it is off by default. The semver
-  check does not exempt its items, so a break in them needs a `**Breaking:**`
-  entry too.
+- The `testing` feature is for tests only, and it is off by default. Its items
+  are `#[doc(hidden)]`, so they can change in any release, and the semver check
+  skips them.
 - The minimum supported Rust version is 1.96.
   [Installation](https://spate.kainth.dev/docs/user-guide/getting-started/installation#toolchain-requirements)
   states the policy.

@@ -72,6 +72,12 @@ There are six on purpose. A **breaking** change is not a seventh type — it is
 one of these six, opened with a `**Breaking:**` marker. Pre-1.0 a breaking
 change ships in a minor bump, which is easy to miss in a version number, so say
 it in words.
+[Compatibility](../docs/user-guide/07-reference/compatibility.mdx) says which
+changes are breaking.
+
+A reworded error or log line is not a breaking change. When an operator is likely
+to have seen the old text, write an entry that records the old and the new text.
+Leave out advice to update log searches, because no release promises that text.
 
 The marker is also what the tooling reads. The release derives a minor bump
 when any fragment opens with it, and the semver gate lets an API break through

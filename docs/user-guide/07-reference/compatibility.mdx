@@ -1,0 +1,78 @@
+---
+description: "Which names, values and behavior a Spate release keeps, which text can change in any release, and what the changelog marks Breaking."
+---
+
+# Compatibility
+
+A Spate release keeps the names and values that code, configs, dashboards and
+policies match on. A change to one of them is marked **Breaking:** in the
+[changelog](repo:CHANGELOG.md), and
+[`RELEASING.md`](repo:RELEASING.md) says which release it ships in.
+
+## What a release keeps
+
+A change to any of these is breaking:
+
+- **The Rust API**: every documented public item of a published crate, and the
+  name of each Cargo feature.
+- **Config**: every key, and the values it accepts.
+- **Metrics**: each metric's name, type and unit, its label names, and the label
+  values that Spate defines. [Metrics](../../METRICS.md) lists them.
+- **The admin server**: the endpoint paths, and what each status code means.
+- **The exit code**: the value `ExitReport::exit_code` returns for a clean run
+  and for a failed one.
+- **Error kinds**: the values that `kind()` and `class()` return, and what each
+  value means.
+- **Values another system matches on**: for example, a request header that an
+  access policy compares.
+
+## Behavior
+
+A change in behavior is breaking when an existing application, config, dashboard
+or policy has to change because of it. This holds even when every name stays the
+same. Examples are:
+
+- a config that loaded in the previous release is refused;
+- a default changes, and a pipeline that relied on it has to set the key;
+- a failure that was retried stops the pipeline.
+
+A fix that restores the documented behavior is not breaking, unless an existing
+setup has to change because of it.
+
+## What can change in any release
+
+Text written for a person to read can change in any release:
+
+- **Error text**: the wording of an error's reason and of its source, and the
+  output of `Display` and `Debug`. To decide in code, match on `kind()` or
+  `class()`.
+- **Log lines**: the message, the field names, the level and the target. A page
+  that quotes a log line describes what the current release writes. An alert on a
+  metric keeps working across releases, and an alert on a log line can stop
+  matching.
+- **The `/readyz` body**: the names of the conditions it lists. The status code
+  carries the result.
+
+Two parts of the Rust API are also outside the promise:
+
+- **Hidden items**: an item marked `#[doc(hidden)]`, which includes everything
+  behind a `testing` feature.
+- **Re-exported client libraries**: the items of a vendor's crate that a
+  connector re-exports. They follow that crate's own releases.
+
+## What is not a breaking change
+
+- An addition: a new config key with a default, a new metric, or a new variant
+  of a `#[non_exhaustive]` enum.
+- A higher minimum Rust version.
+  [Installation](../01-getting-started/01-installation.mdx#toolchain-requirements)
+  states the policy.
+
+## Related
+
+- [Monitoring](../05-deployment/monitoring.mdx) — the metrics to alert on, and
+  the labels they carry.
+- [Error handling](../02-concepts/04-error-handling.mdx) — what each error class
+  does to a running pipeline.
+- [ADR-0135](../../adr/0135-compatibility-covers-what-a-machine-matches-on.md)
+  — why log lines and error text are outside the promise.

@@ -146,7 +146,8 @@ messages are being skipped. See
   its sink fails no unit back: the run fails first.
 - **Exit codes are the contract with the orchestrator**: `run` returns an
   exit report; `report.exit_code()` is non-zero for any failed state. Wire
-  it through `std::process::exit` as the examples do.
+  it through `std::process::exit` as the examples do. A release keeps the codes
+  ([Compatibility](../07-reference/compatibility.mdx)).
 
 ## Choosing policies
 

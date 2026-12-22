@@ -811,7 +811,14 @@ impl<S: Source + 'static> PipelineRuntime<S> {
             .dead_letter_read_interval
             .map(|interval| DeadLetterSampler::new(interval, self.clock.now()));
 
-        let (mut state, final_watermarks, final_commit_error, close_by) = loop {
+        let (
+            mut state,
+            final_watermarks,
+            final_commit_error,
+            unacknowledged_batches,
+            hand_back_error,
+            close_by,
+        ) = loop {
             let (busy, workers) = metrics::io_busy_reading(&io_runtime_metrics);
             sample_io_busy(
                 &mut io_busy,
@@ -847,6 +854,8 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                         report.state,
                         report.final_watermarks,
                         report.final_commit_error,
+                        Some(report.unacknowledged_batches),
+                        report.hand_back_error,
                         Some(report.close_by),
                     );
                 }
@@ -879,6 +888,8 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                             reason: "controller thread panicked".into(),
                         }),
                         Vec::new(),
+                        None,
+                        None,
                         None,
                         None,
                     );
@@ -945,6 +956,8 @@ impl<S: Source + 'static> PipelineRuntime<S> {
             sink_drain,
             final_watermarks,
             final_commit_error,
+            unacknowledged_batches,
+            hand_back_error,
         })
     }
 }

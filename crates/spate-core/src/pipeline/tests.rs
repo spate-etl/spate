@@ -2142,32 +2142,43 @@ fn an_exit_report_is_unwind_safe() {
     unwind_safe::<ExitReport>();
 }
 
-/// The report's log line carries the final commit's error, with its cause,
-/// for a run that completed and one that failed. A clean run's line has no
-/// such field.
+/// The report's log line carries the final commit's error and the hand-back's,
+/// each with its cause, for a run that completed and one that failed. A clean
+/// run's line has neither field. Each line counts the unacknowledged batches.
 #[test]
-fn the_exit_log_names_a_final_commit_error() {
-    let line = |state: ExitState, error: Option<SourceError>| {
+fn the_exit_log_names_each_error_a_stop_left() {
+    let line = |state: ExitState, commit: Option<SourceError>, hand_back: Option<SourceError>| {
         let report = ExitReport {
             state,
             sink_drain: None,
             final_watermarks: Vec::new(),
-            final_commit_error: error,
+            final_commit_error: commit,
+            unacknowledged_batches: Some(7),
+            hand_back_error: hand_back,
         };
         let logs = LogCapture::new();
         logs.during(tracing::Level::INFO, || report.log());
         logs.lines().join("\n")
     };
     let failed = || ExitState::Failed(FatalError::new("sink", "boom"));
-    let error = || Some(SourceError::retryable("sync commit").with_source(ScriptedCause));
+    let error = |doing: &str| Some(SourceError::retryable(doing).with_source(ScriptedCause));
     for state in [ExitState::Completed, failed()] {
-        let line = line(state, error());
-        assert!(line.contains("final_commit_error="), "{line}");
-        assert!(line.contains("sync commit: scripted cause"), "{line}");
+        let line = line(state, error("sync commit"), error("handing back"));
+        for part in [
+            "final_commit_error=",
+            "sync commit: scripted cause",
+            "hand_back_error=",
+            "handing back: scripted cause",
+            "unacknowledged_batches=7",
+        ] {
+            assert!(line.contains(part), "no {part} in {line}");
+        }
     }
     for state in [ExitState::Completed, failed()] {
-        let line = line(state, None);
+        let line = line(state, None, None);
         assert!(!line.contains("final_commit_error"), "{line}");
+        assert!(!line.contains("hand_back_error"), "{line}");
+        assert!(line.contains("unacknowledged_batches=7"), "{line}");
     }
 }
 
@@ -3059,6 +3070,7 @@ fn controller_panic_stops_drivers_and_fails_instead_of_hanging() {
         panic!("a controller panic must fail the run");
     };
     assert_eq!(failure.component, "controller");
+    assert_eq!(report.unacknowledged_batches, None);
 }
 
 /// The I/O runtime the builder hands over is the one `run()` uses (tasks
@@ -9282,6 +9294,8 @@ fn a_failed_report_converts_to_its_fatal_error() {
         sink_drain: None,
         final_watermarks: Vec::new(),
         final_commit_error: None,
+        unacknowledged_batches: None,
+        hand_back_error: None,
     };
     let err = report.ok().expect_err("a failed run is an error");
     assert_eq!(err.to_string(), "fatal error in sink: boom");
@@ -10533,4 +10547,163 @@ fn an_assignment_over_a_blocked_lane_counts_a_timeout() {
         h.shared.lock().unwrap().flush_commits_calls > 0
     });
     assert_eq!(timeouts_at_exit(h, &handle, name), Some(1.0));
+}
+
+// -------------------------------------------------- what a stop leaves --
+
+/// Trigger a stop and return its report, which must be a clean exit.
+fn stop_cleanly(h: Harness) -> ExitReport {
+    h.shutdown.trigger();
+    joined(&h);
+    let report = h.join.join().unwrap().unwrap();
+    assert_eq!(report.state, ExitState::Completed);
+    assert_eq!(report.exit_code(), 0);
+    report
+}
+
+/// A batch the stop abandons while the chain blocks it is unacknowledged.
+#[test]
+fn a_stop_counts_a_blocked_batch_as_unacknowledged() {
+    let h = start(blocked_chain);
+    assign_one_lane(&h, std::slice::from_ref(&(0..10)));
+    wait_until(HANG, "the blocked batch pauses the lane", || {
+        !h.shared.lock().unwrap().pauses.is_empty()
+    });
+    assert_eq!(stop_cleanly(h).unacknowledged_batches, Some(1));
+}
+
+/// The count covers every partition the source held.
+#[test]
+fn unacknowledged_batches_sum_over_partitions() {
+    let held = Arc::new(Mutex::new(Vec::new()));
+    // Dropping the last handle would acknowledge the batches before the count.
+    let _keep = Arc::clone(&held);
+    let h = start(move |shared, log| FakeChain {
+        shared,
+        log,
+        mode: ChainMode::HoldAcks {
+            held: Arc::clone(&held),
+            release: Arc::new(AtomicBool::new(false)),
+        },
+        batches_seen: 0,
+    });
+    h.script.lock().unwrap().push_back(Script::Assign(vec![
+        lane(0, 0, &[0..10, 10..20]),
+        lane(1, 1, std::slice::from_ref(&(0..5))),
+    ]));
+    wait_until(HANG, "all payloads consumed", || {
+        h.chain.consumed.load(Ordering::Relaxed) == 25
+    });
+    assert_eq!(stop_cleanly(h).unacknowledged_batches, Some(3));
+}
+
+/// A batch the sink took behind a failed one counts too, since the position
+/// never passes the failed one and both replay.
+#[test]
+fn a_batch_behind_a_failed_one_is_unacknowledged() {
+    let h = start(|shared, log| FakeChain {
+        shared,
+        log,
+        mode: ChainMode::FailAckAtBatch(1),
+        batches_seen: 0,
+    });
+    assign_one_lane(&h, &[0..10, 10..20]);
+    wait_until(HANG, "all payloads consumed", || {
+        h.chain.consumed.load(Ordering::Relaxed) == 20
+    });
+    assert_eq!(stop_cleanly(h).unacknowledged_batches, Some(2));
+}
+
+/// A batch that only the stop's own flush acknowledges is not counted.
+#[test]
+fn a_batch_the_stop_flushes_is_acknowledged() {
+    let mut cfg = test_config(1);
+    cfg.checkpoint.interval = Duration::from_secs(3600);
+    let held = Arc::new(Mutex::new(Vec::new()));
+    let h = start_with_options(cfg, no_idle_flush(), move |shared, log| FakeChain {
+        shared,
+        log,
+        mode: ChainMode::HoldAcksUntilFlush {
+            held: Arc::clone(&held),
+        },
+        batches_seen: 0,
+    });
+    assign_one_lane(&h, std::slice::from_ref(&(0..10)));
+    wait_until(HANG, "all payloads consumed", || {
+        h.chain.consumed.load(Ordering::Relaxed) == 10
+    });
+    passes(&h, 2);
+    assert_eq!(stop_cleanly(h).unacknowledged_batches, Some(0));
+}
+
+/// Records a pipeline thread still holds when it gives up its flush at the
+/// drain deadline are unacknowledged. The chain ends in the real terminal
+/// stage, over a shard queue that stays full.
+#[test]
+fn a_flush_abandoned_at_the_deadline_leaves_its_batch_unacknowledged() {
+    let drain = Duration::from_secs(600);
+    let mut cfg = stop_config(drain);
+    cfg.checkpoint.interval = Duration::from_secs(3600);
+    let clock = crate::clock::TestClock::frozen();
+    let stop_clock = Arc::clone(&clock);
+    let (queues, _receivers) = shard_queues(1, 1);
+    queues.try_send(0, crate::sink::test_chunk()).unwrap();
+    let h = start_chains(
+        cfg,
+        no_idle_flush(),
+        |_| {},
+        move |runtime, _| runtime.with_stop_clock(stop_clock),
+        move |_, _, _| {
+            crate::ops::chain_owned(crate::deser::BytesPassthrough, "test", "main")
+                .sink(
+                    VecEncoder,
+                    crate::sink::KeyHashRouter,
+                    crate::ops::ChunkConfig::default(),
+                    queues.clone(),
+                    Arc::new(crate::backpressure::InflightBudget::new()),
+                )
+                .build()
+        },
+    );
+    assign_one_lane(&h, std::slice::from_ref(&(0..10)));
+    // The poll after the batch's shows that the chain took the batch.
+    wait_until(HANG, "the batch taken", || {
+        h.shared.lock().unwrap().lane_polls.len() >= 2
+    });
+    h.shutdown.trigger();
+    clock.advance(drain);
+    joined(&h);
+    let gave_up = h
+        .logs
+        .lines()
+        .iter()
+        .any(|line| line.contains("drain deadline exceeded with the chain still blocked"));
+    let report = h.join.join().unwrap().unwrap();
+    assert!(gave_up, "the thread did not give up its flush");
+    assert_eq!(report.state, ExitState::Completed);
+    assert_eq!(report.unacknowledged_batches, Some(1));
+}
+
+/// A stop whose hand-back fails still completes, and the report holds the
+/// error. A run that drained its input hands nothing back, so it has none.
+#[test]
+fn a_failed_hand_back_is_in_the_exit_report() {
+    let refuse = |h: &Harness| {
+        h.shared.lock().unwrap().hand_back_error =
+            Some(SourceError::fatal("scripted hand-back failure"));
+    };
+    let h = ok_harness();
+    refuse(&h);
+    let error = stop_cleanly(h)
+        .hand_back_error
+        .expect("the hand-back failed");
+    assert_eq!(error.reason(), "scripted hand-back failure");
+
+    let h = ok_harness();
+    refuse(&h);
+    h.script.lock().unwrap().push_back(Script::Drained);
+    joined(&h);
+    let report = h.join.join().unwrap().unwrap();
+    assert_eq!(report.state, ExitState::Completed);
+    assert!(report.hand_back_error.is_none(), "{report:?}");
 }

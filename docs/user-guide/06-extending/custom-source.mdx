@@ -423,7 +423,9 @@ Your source follows these rules:
   `false` or at the stop reserve (`STOP_RESERVE`, 5s before the drain
   deadline): `hand_back` every unit you have not read to its end there, and let
   go of it. A unit read to its end stays held and is acknowledged by the final
-  commit. A failed run calls `stop_reading` at once, with no reading.
+  commit. A failed run calls `stop_reading` at once, with no reading. An error
+  from `stop_reading` is logged and is in `ExitReport::hand_back_error`, and the
+  drain goes on.
 
 The scripted feed in `spate-test` lets a test play the feed's side. This
 reader, from [`spate-test/tests/feed.rs`](repo:crates/spate-test/tests/feed.rs),

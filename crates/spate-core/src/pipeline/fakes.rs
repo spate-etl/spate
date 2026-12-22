@@ -119,6 +119,9 @@ pub(crate) struct SourceLog {
     pub(crate) stalled: Vec<Vec<PartitionId>>,
     /// How many times the controller called `stop_reading`.
     pub(crate) stop_reading_calls: usize,
+    /// The error `stop_reading` returns, modeling a feed that refuses a
+    /// hand-back.
+    pub(crate) hand_back_error: Option<SourceError>,
     /// When set, a dropped lane logs `lane-dropped`, which a stop's drain
     /// does once the drivers have their `Shutdown`.
     pub(crate) log_lane_drops: bool,
@@ -424,7 +427,7 @@ impl Source for FakeSource {
         let mut log = self.shared.lock().unwrap();
         log.stop_reading_calls += 1;
         log.log.push("stop_reading".into());
-        Ok(())
+        log.hand_back_error.clone().map_or(Ok(()), Err)
     }
 
     fn configure_feed(

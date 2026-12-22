@@ -562,8 +562,10 @@ pub trait Source: Send {
     ///
     /// # Errors
     ///
-    /// The runtime logs an error and goes on with the drain; units it did not
-    /// hand back return through redelivery.
+    /// The runtime logs an error, returns it in
+    /// [`ExitReport::hand_back_error`](crate::pipeline::ExitReport::hand_back_error)
+    /// and goes on with the drain; units it did not hand back return through
+    /// redelivery.
     fn stop_reading(&mut self) -> Result<(), SourceError> {
         Ok(())
     }

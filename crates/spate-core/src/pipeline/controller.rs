@@ -61,6 +61,8 @@ pub(crate) struct ControllerReport {
     pub state: ExitState,
     pub final_watermarks: Vec<(PartitionId, i64)>,
     pub final_commit_error: Option<SourceError>,
+    pub unacknowledged_batches: usize,
+    pub hand_back_error: Option<SourceError>,
     /// The drain deadline, read on the stop clock: the feed's close must end
     /// by then.
     pub close_by: Instant,
@@ -490,11 +492,13 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
     // Hand back what the stop's reading did not finish, before the drivers
     // drain, so a peer can take it while this instance drains its sink. A
     // failed run reads nothing more and hands back at once.
-    if opened
-        && !drained_exit
-        && let Err(e) = source.stop_reading()
-    {
-        tracing::warn!(error = %crate::error::chain(&e), "the source could not hand back the units it holds");
+    let hand_back_error = if opened && !drained_exit {
+        source.stop_reading().err()
+    } else {
+        None
+    };
+    if let Some(e) = &hand_back_error {
+        tracing::warn!(error = %crate::error::chain(e), "the source could not hand back the units it holds");
     }
     // A graceful stop's deadline counts from its trigger, so the reading
     // above spends from the same `drain_timeout`.
@@ -554,6 +558,11 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
         None,
         true,
     );
+    let unacknowledged_batches = checkpointer
+        .pending_by_partition()
+        .iter()
+        .map(|&(_, pending)| pending)
+        .sum();
     // A source that did not open read nothing and stored no offset.
     let final_flush_failed = if opened
         && let Err(e) = flush_commits(&mut source, &checkpoint_metrics)
@@ -622,6 +631,8 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
         },
         final_watermarks: state.committed.into_iter().collect(),
         final_commit_error: state.final_commit_error,
+        unacknowledged_batches,
+        hand_back_error,
         close_by: deadline,
     };
     let _ = to_main.send(ControllerSignal::Finished(report));

@@ -49,8 +49,9 @@ pub struct SinkParts<W: ShardWriter> {
     /// `component_type` label on its series and the namespace of its
     /// custom-metrics `Meter`.
     pub component_type: String,
-    /// Per-replica display labels for shard metrics, same shape as
-    /// `shard_endpoints`. Defaults to `"{component_type}-{shard}-{replica}"`.
+    /// Per-replica display labels for shard and probe metrics, same shape as
+    /// `shard_endpoints`. A probe names its replicas by the same labels.
+    /// Defaults to `"{component_type}-{shard}-{replica}"`.
     pub replica_labels: Vec<Vec<String>>,
     /// Optional readiness probe, which the runtime calls once per round with a
     /// [`ProbeRound`](super::ProbeRound) and ends at

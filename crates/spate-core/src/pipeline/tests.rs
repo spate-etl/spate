@@ -7961,6 +7961,42 @@ struct Watched {
     _readiness: crate::task::TaskHandle<()>,
 }
 
+/// `probe` with its gauges, for a sink of `shards` shards of two replicas
+/// labelled `{sink}-{shard}-{replica}`.
+fn measured(
+    sink: &str,
+    shards: usize,
+    probe: super::SinkProbeFn,
+) -> (super::SinkProbeFn, crate::metrics::SinkProbeMetrics) {
+    let labels = crate::metrics::ComponentLabels::new(
+        spate_test::unique_name("test"),
+        spate_test::unique_name(sink),
+        "fake",
+    );
+    let replicas = crate::sink::default_replica_labels(sink, &vec![vec![(); 2]; shards]);
+    let metrics =
+        crate::metrics::SinkProbeMetrics::try_new(&labels, &replicas).expect("labels of its own");
+    (probe, metrics)
+}
+
+/// Run `body` on a paused runtime with a recorder of its own, and a reader of
+/// the probe gauge by replica label.
+fn paused_measured<Fut: std::future::Future<Output = ()>>(
+    body: impl FnOnce(Box<dyn Fn(&str) -> f64>) -> Fut,
+) {
+    let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+    let handle = recorder.handle();
+    let failing = Box::new(move |replica: &str| {
+        spate_test::metric_value(
+            &handle.render(),
+            names::SINK_REPLICA_PROBE_FAILING,
+            &[("replica", replica)],
+        )
+        .expect("registered with the probe")
+    });
+    metrics::with_local_recorder(&recorder, || paused(body(failing)));
+}
+
 /// Watch `probes`, each a sink of one idle shard with no pool behind it, and
 /// run `checks` with them.
 fn watch(
@@ -7972,8 +8008,8 @@ fn watch(
     let sinks = probes
         .into_iter()
         .map(|(sink, probe)| crate::sink::SinkReadiness {
+            probe: Some(measured(&sink, 1, probe)),
             sink,
-            probe: Some(probe),
             shards: vec![crate::sink::ShardReadiness::detached(1, true, &wake)],
         })
         .collect();
@@ -7987,7 +8023,7 @@ fn probed(sink: &str, probe: super::SinkProbeFn, shards: usize) -> crate::sink::
     crate::sink::Readiness {
         sinks: vec![crate::sink::SinkReadiness {
             sink: sink.into(),
-            probe: Some(probe),
+            probe: Some(measured(sink, shards, probe)),
             shards: (0..shards)
                 .map(|_| crate::sink::ShardReadiness::detached(1, true, &wake))
                 .collect(),
@@ -8257,6 +8293,36 @@ fn a_replica_a_round_does_not_reach_keeps_its_state() {
         ),
         1
     );
+}
+
+/// The probe gauge reads 1 for the replica that fails and 0 for its peer,
+/// keeps that through a round that does not reach the replica, and reads 0
+/// once it answers. A label the sink does not have moves nothing.
+#[test]
+fn the_probe_gauge_follows_each_replicas_answer() {
+    let health = unprobed_health();
+    let probe = probe_by_round(|n, round| async move {
+        round.answered(0, "b-0-0");
+        round.failed(0, "stranger", &SinkError::retryable("refused"));
+        match n {
+            1 => round.failed(0, "b-0-1", &SinkError::retryable("refused")),
+            3 => round.answered(0, "b-0-1"),
+            _ => {}
+        }
+        Ok(())
+    });
+    paused_measured(|failing| async move {
+        let task = watch(vec![("b".into(), probe)], Vec::new(), &health);
+        assert_eq!(failing("b-0-1"), 0.0, "before the first round");
+        // Rounds at 0, 30 and 60 s.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!((failing("b-0-0"), failing("b-0-1")), (0.0, 1.0));
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        assert_eq!(failing("b-0-1"), 1.0, "not reached this round");
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        assert_eq!(failing("b-0-1"), 0.0, "answered");
+        drop(task);
+    });
 }
 
 /// Replicas that answer for every shard, one per shard in the same zone,
@@ -8827,7 +8893,7 @@ fn run_held(
         readiness: crate::sink::Readiness {
             sinks: vec![crate::sink::SinkReadiness {
                 sink: "s".into(),
-                probe: Some(probe),
+                probe: Some(measured("s", 1, probe)),
                 shards: Vec::new(),
             }],
             wake: crate::sink::ReadinessWake::default(),
@@ -9538,7 +9604,7 @@ fn rig(
     let readiness = crate::sink::Readiness {
         sinks: vec![crate::sink::SinkReadiness {
             sink: "rig".into(),
-            probe,
+            probe: probe.map(|probe| measured("rig", shards, probe)),
             shards: shard_readiness.clone(),
         }],
         wake,
@@ -9583,6 +9649,91 @@ fn a_writing_shard_with_every_breaker_open_is_not_ready_while_its_probe_answers(
         assert!(!health.ready(), "every breaker is open");
         holds_for(200, || !health.ready(), "quarantined").await;
         assert_eq!(writer.asked(0), 1, "asked only before the write");
+        drop(rig.watched);
+    });
+}
+
+/// The probe gauge of a sink's only shard clears at the first round after a
+/// write, and reads 1 again once the shard is idle and its probe still fails.
+#[test]
+fn the_probe_gauge_clears_while_its_only_shard_writes() {
+    let health = unprobed_health();
+    let writer = RigWriter::default();
+    writer.probes(Answer::Fails);
+    paused_measured(|failing| async move {
+        let rig = rig(
+            &writer,
+            1,
+            rig_config(3, Duration::from_secs(5), 0),
+            Some(writer.probe(1)),
+            Vec::new(),
+            &health,
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!(failing("rig-0-0"), 1.0, "failed its first probe");
+        rig.send(0);
+        // Rounds run every 5 s while the shard reads not ready.
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        assert_eq!(failing("rig-0-0"), 0.0, "the shard writes");
+        // The round after that comes 30 s later, with the shard idle.
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(failing("rig-0-0"), 1.0, "idle, and still failing");
+        drop(rig.watched);
+    });
+}
+
+/// A round clears the gauges of the shard that writes and keeps those of the
+/// shard it asks.
+#[test]
+fn the_probe_gauge_clears_only_for_the_shard_that_writes() {
+    let health = unprobed_health();
+    let writer = RigWriter::default();
+    writer.probes(Answer::Fails);
+    paused_measured(|failing| async move {
+        let rig = rig(
+            &writer,
+            2,
+            rig_config(3, Duration::from_secs(5), 0),
+            Some(writer.probe(2)),
+            Vec::new(),
+            &health,
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!((failing("rig-0-0"), failing("rig-1-0")), (1.0, 1.0));
+        rig.send(0);
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        assert_eq!((failing("rig-0-0"), failing("rig-1-0")), (0.0, 1.0));
+        drop(rig.watched);
+    });
+}
+
+/// A probe that reports a replica of a shard the round does not ask leaves
+/// its gauge at 0.
+#[test]
+fn a_report_for_a_shard_the_round_skips_moves_no_gauge() {
+    let health = unprobed_health();
+    let writer = RigWriter::default();
+    let probe = probe_by_round(|_, round| async move {
+        for replica in ["rig-0-0", "rig-0-1"] {
+            round.failed(0, replica, &SinkError::retryable("refused"));
+        }
+        round.failed(1, "rig-1-0", &SinkError::retryable("refused"));
+        Err(SinkError::retryable("refused"))
+    });
+    paused_measured(|failing| async move {
+        let rig = rig(
+            &writer,
+            2,
+            rig_config(3, Duration::from_secs(5), 0),
+            Some(probe),
+            Vec::new(),
+            &health,
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!((failing("rig-0-0"), failing("rig-1-0")), (1.0, 1.0));
+        rig.send(0);
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        assert_eq!((failing("rig-0-0"), failing("rig-1-0")), (0.0, 1.0));
         drop(rig.watched);
     });
 }

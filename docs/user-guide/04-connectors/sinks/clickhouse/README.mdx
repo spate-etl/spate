@@ -474,15 +474,18 @@ sink then goes on writing, `/readyz` reads as the sink's shards leave it, and
 
 This sink registers no families of its own. Its behavior is fully described by
 the framework's `spate_sink_*` stage families, labeled
-`component_type="clickhouse"`. Most are per shard; the replica-level
-families (`spate_sink_replica_healthy`, `spate_sink_replica_errors_total` and
-`spate_sink_breaker_opens_total`) carry `replica` as well. Both labels are
-bounded by the configured topology rather than by the assignment, so neither
-sits behind `metrics.per_partition_detail` and both are always on.
+`component_type="clickhouse"`. Most are per shard; the replica-level families
+(`spate_sink_replica_healthy`, `spate_sink_replica_probe_failing`,
+`spate_sink_replica_errors_total` and `spate_sink_breaker_opens_total`) carry
+`replica` as well. Both labels are bounded by the configured topology rather
+than by the assignment, so neither sits behind `metrics.per_partition_detail`
+and both are always on.
 
 The ones worth watching here are `spate_sink_shard_healthy`, which reads `0`
 when no replica of a shard is circuit-closed;
 `spate_sink_replica_errors_total`, which attributes failures to a replica URL;
+`spate_sink_replica_probe_failing`, which reads `1` for a replica of an idle
+shard that fails its readiness probe;
 `spate_sink_write_duration_seconds{outcome}` for insert latency; and, with a
 `distributed` block, `spate_sink_check_failing`, which reads `1` while a
 re-read of the placement cannot tell. See

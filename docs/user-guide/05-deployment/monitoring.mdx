@@ -265,10 +265,15 @@ does not follow it, so alert on it, for example on
 
 The replica and shard gauges follow writes. While a shard writes,
 `spate_sink_shard_healthy` also decides its half of `/readyz`: `0` reads not
-ready. A shard that no write has reached for 30 seconds is probed instead, and a
-replica that fails its readiness probe logs
-`sink replica failed its readiness probe` at `WARN`, with the sink, the shard
-and the replica's label, once when it starts failing.
+ready. A shard that no write has reached for 30 seconds is probed instead, and
+`spate_sink_replica_probe_failing` reads `1` for each replica that fails its
+readiness probe. It reads `0` once the replica answers, or at the first probe
+round after writes reach the shard again. `/readyz` stays ready while another
+replica of the shard answers, so alert on the gauge, for example on
+`spate_sink_replica_probe_failing == 1` for more than 10 minutes. Keep an alert
+on `spate_sink_replica_healthy == 0` beside it for the shards that write. The
+sink logs `sink replica failed its readiness probe` at `WARN`, with the sink,
+the shard and the replica's label, once when the replica starts failing.
 
 ## Check which SIMD features a host offers
 

@@ -96,7 +96,8 @@ is built, before any connector is built. The server serves:
   pod ready while another replica of its shard answers, because the sink
   writes to a shard through any replica that takes writes. The pipeline logs a
   warning that names the replica when it starts failing, and logs again when it
-  answers. A shard that went down while idle can read ready for about 2 minutes
+  answers. `spate_sink_replica_probe_failing` reads `1` for the replica in
+  between. A shard that went down while idle can read ready for about 2 minutes
   before a probe round reaches it, and 30 seconds more for each sink check that
   runs to its bound. A sink with no probe reads its
   shards ready while they are idle.

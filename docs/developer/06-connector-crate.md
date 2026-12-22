@@ -489,6 +489,7 @@ Make it a list in the connector's store when each shard is one of the system's o
 Build a sink's readiness probe with `spate_core::sink::endpoint_probe`, from the writer, an independent set of probe endpoints and the replica labels, each in the `[shard][replica]` shape of the write endpoints.
 For a sink that writes every shard through one client, build it with `spate_core::sink::shared_endpoint_probe` from the writer, one probe endpoint, its label and the shard count.
 Build the probe's labels with the same function as the labels given to `.with_replica_labels`, so a replica has one name in a metric and in a log line.
+Core sets `spate_sink_replica_probe_failing` by that label, and a label the sink does not have sets no gauge.
 Use `default_replica_labels` for a sink that sets none.
 A label is the redacted form of the endpoint, such as a URL through `spate_core::config::redact::url`, and never carries a credential.
 A connector that bounds its own probe call sets that bound under `REPLICA_PROBE_TIMEOUT`, and a const assert holds the two in order.

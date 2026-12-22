@@ -1460,12 +1460,19 @@ impl SinkProbes {
     fn new(sinks: Vec<SinkReadiness>) -> Self {
         let runs = sinks
             .into_iter()
-            .map(|sink| SinkProbeRun {
-                log: Arc::new(RoundLog::new(sink.sink.clone(), sink.shards.clone())),
-                sink: sink.sink,
-                probe: sink.probe,
-                shards: sink.shards,
-                cut_off: false,
+            .map(|sink| {
+                let (probe, metrics) = sink.probe.unzip();
+                SinkProbeRun {
+                    log: Arc::new(RoundLog::new(
+                        sink.sink.clone(),
+                        sink.shards.clone(),
+                        metrics,
+                    )),
+                    sink: sink.sink,
+                    probe,
+                    shards: sink.shards,
+                    cut_off: false,
+                }
             })
             .collect();
         SinkProbes { runs }
@@ -1488,6 +1495,9 @@ impl SinkProbes {
                 continue;
             };
             let asks: Vec<bool> = run.shards.iter().map(|shard| shard.asked(start)).collect();
+            // Before the exit below, so the gauges clear when every shard
+            // writes.
+            run.log.begin(start, asks.clone());
             if !asks.contains(&true) {
                 continue;
             }
@@ -1499,7 +1509,6 @@ impl SinkProbes {
                 }
                 continue;
             };
-            run.log.begin(start, asks);
             let answer = probe(ProbeRound::reporting(Arc::clone(&run.log)));
             let log = Arc::clone(&run.log);
             rounds.push(async move {

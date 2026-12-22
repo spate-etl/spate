@@ -8,6 +8,7 @@
 use super::SinkProbeFn;
 use super::breaker::BreakerSet;
 use crate::clock::tokio::SharedClock;
+use crate::metrics::SinkProbeMetrics;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -205,7 +206,8 @@ fn lock(breakers: &Mutex<BreakerSet>) -> MutexGuard<'_, BreakerSet> {
 /// One sink as the probe loop and the readiness task see it.
 pub(crate) struct SinkReadiness {
     pub(crate) sink: String,
-    pub(crate) probe: Option<SinkProbeFn>,
+    /// The sink's probe, with its gauges claimed at build.
+    pub(crate) probe: Option<(SinkProbeFn, SinkProbeMetrics)>,
     pub(crate) shards: Vec<ShardReadiness>,
 }
 

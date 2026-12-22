@@ -1,3 +1,5 @@
-**Metrics for failed commit flushes** (`spate-core`)
+**Metrics for failed commit flushes and failing sink replicas** (`spate-core`)
 
 `spate_checkpoint_commit_flushes_total` now counts each flush of the source's stored commits, with the label `outcome` set to `ok` or `error`. The controller flushes after each revocation and at the end of a run. In previous versions a failed flush appeared only in the log. The process can exit before a scrape reads the last flush, so `ExitReport` has a new field, `final_commit_error`, with the error of the run's last commit or flush. `ExitReport::log` writes it. The exit code is unchanged: a run that a signal stopped still exits with `0`, and the next start replays the records past the last durable position.
+
+`spate_sink_replica_probe_failing` is a new gauge with the labels `shard` and `replica`. It reads `1` while a replica of an idle shard fails the sink's readiness probe, and `0` once the replica answers or its shard writes again. `spate_sink_replica_healthy` follows writes, so a replica that no write reached previously showed this failure only in the log. A custom probe sets the gauge through `ProbeRound::answered` and `ProbeRound::failed`, with the labels given to `SinkParts::with_replica_labels`.

@@ -10,6 +10,7 @@ use crate::error::ErrorClass;
 use crate::hash::FastMap;
 use crate::record::NO_EVENT_TIME_MS;
 use metrics::{Counter, Gauge, Histogram, SharedString};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -609,6 +610,77 @@ impl SinkCheckMetrics {
     /// Publish whether the last round failed without refusing the sink.
     pub(crate) fn set_failing(&self, failing: bool) {
         self.failing.set(if failing { 1.0 } else { 0.0 });
+    }
+}
+
+/// A sink's probe handles (`spate_sink_replica_probe_failing`), one gauge per
+/// replica.
+#[derive(Debug)]
+pub(crate) struct SinkProbeMetrics {
+    /// Each shard's gauges, by replica label.
+    shards: Vec<BTreeMap<String, Gauge>>,
+    _claim: SeriesClaim,
+}
+
+impl SinkProbeMetrics {
+    /// Claim the sink's probe series and publish `0` for every replica: one
+    /// that no round has asked has not failed. `replicas` holds the
+    /// `[shard][replica]` labels that [`SinkShardMetrics`] takes.
+    ///
+    /// # Errors
+    ///
+    /// [`MetricsError::DuplicateSeries`] when another live handle already owns
+    /// the series.
+    pub(crate) fn try_new(
+        labels: &ComponentLabels,
+        replicas: &[Vec<String>],
+    ) -> Result<Self, MetricsError> {
+        let claim = SeriesClaim::try_claim(series_key("sink", labels, "probe"))?;
+        let shards = replicas
+            .iter()
+            .enumerate()
+            .map(|(shard, replicas)| {
+                let shard = SharedString::from(shard.to_string());
+                replicas
+                    .iter()
+                    .map(|replica| {
+                        let failing = labels.gauge2(
+                            names::SINK_REPLICA_PROBE_FAILING,
+                            names::L_SHARD,
+                            shard.clone(),
+                            names::L_REPLICA,
+                            replica.clone(),
+                        );
+                        failing.set(0.0);
+                        (replica.clone(), failing)
+                    })
+                    .collect()
+            })
+            .collect();
+        Ok(SinkProbeMetrics {
+            shards,
+            _claim: claim,
+        })
+    }
+
+    /// Publish whether `replica` of shard `shard` failed its last probe. A
+    /// label the sink does not have is ignored.
+    pub(crate) fn set_failing(&self, shard: usize, replica: &str, failing: bool) {
+        if let Some(gauge) = self.shards.get(shard).and_then(|s| s.get(replica)) {
+            gauge.set(if failing { 1.0 } else { 0.0 });
+        }
+    }
+
+    /// Publish `0` for every replica of shard `shard`.
+    pub(crate) fn clear(&self, shard: usize) {
+        for gauge in self
+            .shards
+            .get(shard)
+            .into_iter()
+            .flat_map(BTreeMap::values)
+        {
+            gauge.set(0.0);
+        }
     }
 }
 

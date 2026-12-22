@@ -201,7 +201,10 @@ workers, their queues and their metric labels from the topology it carries.
   Each call gets a `ProbeRound` to report through. `asks(shard)` says whether
   the round asks a shard, `covered(shard)` marks an asked shard ready before
   the round ends, `uncovered(shard)` marks it not ready at once, and
-  `answered` and `failed` name a replica for the runtime's log. A shard the
+  `answered` and `failed` name a replica for the runtime's log and set its
+  `spate_sink_replica_probe_failing` gauge. Name it by its label from
+  `.with_replica_labels`: another label reaches the log and no gauge, and the
+  gauge of a replica the probe never names stays at `0`. A shard the
   probe neither covers nor uncovers reads covered when the probe returns `Ok`,
   and uncovered when it returns `Err` or has no answer within 30 seconds. A
   shard the probe covered stays covered when the round is cut off at 30

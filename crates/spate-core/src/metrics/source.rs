@@ -9,7 +9,7 @@
 //! [the metrics reference]: https://spate.kainth.dev/docs/METRICS
 
 use super::MetricsError;
-use super::labels::{ComponentLabels, OwnedGauge, PartitionGauges};
+use super::labels::{ComponentLabels, ErrorClassCounters, OwnedGauge, PartitionGauges};
 use super::names;
 use super::ownership::{SeriesClaim, series_key};
 use crate::error::ErrorClass;
@@ -38,33 +38,6 @@ impl SourceOp {
     }
 }
 
-/// One call's error counters, by class.
-#[derive(Debug)]
-struct ErrorCounters {
-    retryable: Counter,
-    record_level: Counter,
-    fatal: Counter,
-}
-
-impl ErrorCounters {
-    fn new(labels: &ComponentLabels, op: SourceOp) -> Self {
-        let class = |class: ErrorClass| {
-            labels.counter2(
-                names::SOURCE_ERRORS_TOTAL,
-                names::L_OP,
-                op.label(),
-                names::L_ERROR_TYPE,
-                class.label(),
-            )
-        };
-        ErrorCounters {
-            retryable: class(ErrorClass::Retryable),
-            record_level: class(ErrorClass::RecordLevel),
-            fatal: class(ErrorClass::Fatal),
-        }
-    }
-}
-
 /// Source-stage handles (`spate_source_*`).
 #[derive(Debug)]
 pub struct SourceMetrics {
@@ -73,8 +46,8 @@ pub struct SourceMetrics {
     poll_duration: Histogram,
     rebalance_assign: Counter,
     rebalance_revoke: Counter,
-    poll_errors: ErrorCounters,
-    poll_events_errors: ErrorCounters,
+    poll_errors: ErrorClassCounters,
+    poll_events_errors: ErrorClassCounters,
     revocation_timeouts: Counter,
     active_lanes: OwnedGauge,
     partition_lag: PartitionGauges,
@@ -138,6 +111,14 @@ impl SourceMetrics {
 
     fn build(labels: &ComponentLabels, claim: Option<SeriesClaim>) -> Self {
         let owned = claim.is_some();
+        let errors = |op: SourceOp| {
+            ErrorClassCounters::new(
+                labels,
+                names::SOURCE_ERRORS_TOTAL,
+                names::L_OP,
+                op.label().into(),
+            )
+        };
         SourceMetrics {
             records: labels.counter(names::SOURCE_RECORDS_TOTAL),
             bytes: labels.counter(names::SOURCE_BYTES_TOTAL),
@@ -152,8 +133,8 @@ impl SourceMetrics {
                 names::L_EVENT,
                 "revoke",
             ),
-            poll_errors: ErrorCounters::new(labels, SourceOp::Poll),
-            poll_events_errors: ErrorCounters::new(labels, SourceOp::PollEvents),
+            poll_errors: errors(SourceOp::Poll),
+            poll_events_errors: errors(SourceOp::PollEvents),
             revocation_timeouts: labels.counter(names::SOURCE_REVOCATION_TIMEOUTS_TOTAL),
             active_lanes: OwnedGauge::new(labels.gauge(names::SOURCE_ACTIVE_LANES), owned),
             partition_lag: PartitionGauges {
@@ -223,11 +204,7 @@ impl SourceMetrics {
             SourceOp::Poll => &self.poll_errors,
             SourceOp::PollEvents => &self.poll_events_errors,
         };
-        match class {
-            ErrorClass::Retryable => counters.retryable.increment(1),
-            ErrorClass::RecordLevel => counters.record_level.increment(1),
-            ErrorClass::Fatal => counters.fatal.increment(1),
-        }
+        counters.increment(class, 1);
     }
 
     /// Count one drain of live lanes that reached its deadline.

@@ -223,11 +223,14 @@ pub struct ExitReport {
     /// commit stayed past the last acknowledged position. Their records replay
     /// on the next start, including those of a batch the sink wrote behind one
     /// it did not. A stop that finds the sink behind can leave some. Batches
-    /// of a partition revoked during the run are not counted. `None` after a
+    /// of a partition revoked during the run are not counted, and neither are
+    /// acknowledged batches that replay because the final commit failed or
+    /// their unit was handed back. `None` after a
     /// controller panic, when the count is unknown.
     pub unacknowledged_batches: Option<usize>,
     /// Why [`Source::stop_reading`](crate::source::Source::stop_reading)
-    /// failed. Units the source did not hand back return through redelivery.
+    /// failed. Units the source did not hand back come back from the feed. A
+    /// hand-back that fails in the feed's close is only logged.
     /// The run can still read [`ExitState::Completed`]. `None` when the call
     /// succeeded or was not made, as on a run that drained its input, and
     /// after a controller panic.

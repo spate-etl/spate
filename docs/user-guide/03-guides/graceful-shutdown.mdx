@@ -158,9 +158,12 @@ Two more fields say what a stop left behind. Neither changes the exit code.
   `0` is no fault by itself. It covers records a pipeline thread could not flush
   before the deadline, which `sink_drain` does not count. Partitions revoked
   before the final commit are left out. It is `None` after a controller panic.
-- **`hand_back_error`** holds the error when the source could not hand back the
-  units it held. They return through the feed's redelivery, which can take
-  longer than a hand-back.
+  At `0`, acknowledged records can still replay: those past the last durable
+  position when the final commit failed, and those of a unit the source handed
+  back partly read.
+- **`hand_back_error`** holds the error the source's `stop_reading` returned.
+  Units it still held can then come back later than handed-back ones do. A
+  hand-back that fails in the feed's close is only in the log.
 
 ## Abandoned batches: replay, not loss
 

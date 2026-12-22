@@ -245,8 +245,9 @@ partitions the source still held when the run ended. A partition handed back
 after a revocation is listed straight away when no lanes were added in between,
 and otherwise once it commits again. When the final commit fails, the report's
 `final_commit_error` field holds the error. `unacknowledged_batches` counts the
-batches that replay on the next start, and `hand_back_error` holds the error of
-a source that could not hand back its units. These methods cover the common
+batches past the last acknowledged position of each of those partitions, and
+`hand_back_error` holds the error the source's `stop_reading` returned. These
+methods cover the common
 endings of `main`:
 
 - `report.log()` — log the outcome at the matching level (`info` clean,

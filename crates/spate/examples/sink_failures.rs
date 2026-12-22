@@ -370,8 +370,10 @@ sink: { capture: {}, chunk: { target_bytes: 256B } }
 
     // The lane the source is polling is paused, by the source's own `pause`
     // call. The mock records it; a Kafka source would pause the partition.
-    wait_until(spate_test::HANG, "lanes paused under load", || {
-        !handle.paused_lanes().is_empty()
+    // Queued records can pause it before the first write starts, and a release
+    // frees only a write that has started.
+    wait_until(spate_test::HANG, "a held write and paused lanes", || {
+        script.held_writes() == 1 && !handle.paused_lanes().is_empty()
     });
 
     // And it recovers: once the write answers, the budget drains as writes

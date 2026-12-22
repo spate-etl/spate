@@ -18,7 +18,9 @@ sibling with `=`, so the workspace version is the only number. One tag
 `vX.Y.Z`, one GitHub release, and `git show vX.Y.Z` is the whole release: a
 single commit carrying every generated artifact.
 
-Pre-1.0, **a breaking change ships in a minor bump**. Cargo treats `0.x`
+Pre-1.0, **a breaking change ships in a minor bump**.
+[Compatibility](docs/user-guide/07-reference/compatibility.mdx) says which
+changes are breaking. Cargo treats `0.x`
 minors as incompatible, so `0.2 -> 0.3` is the breaking step and `0.2.0 ->
 0.2.1` must not be. An MSRV move is a minor bump for the same reason: the
 Cargo book calls raising `rust-version` a minor incompatibility. A new feature

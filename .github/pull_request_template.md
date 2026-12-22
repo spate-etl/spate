@@ -41,7 +41,7 @@ does.
 
 <!-- Delete all but one. Pre-1.0, a breaking change is fine if it is announced. -->
 
-- [ ] Additive — nothing existing changes
+- [ ] Additive — nothing `docs/user-guide/07-reference/compatibility.mdx` calls breaking
 - [ ] Breaking — and a fragment under `changelog.d/` opens with `**Breaking:**`
 
 ## Checks

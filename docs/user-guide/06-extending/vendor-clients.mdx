@@ -73,8 +73,9 @@ library accepts. Pass the error that `Denylist::check` returns to
 Keep the client and its config types out of `spate-core`'s public API, and
 keep 0.x dependency types out of any public trait bound
 ([INV-6](../../INVARIANTS.md#inv-6)). If your crate re-exports its client
-library for advanced use, document the re-export as exempt from the stability
-promise ([ADR-0011](../../adr/0011-msrv-and-dependency-policy.md)).
+library for advanced use, document the re-export as exempt from the
+[stability promise](../07-reference/compatibility.mdx)
+([ADR-0011](../../adr/0011-msrv-and-dependency-policy.md)).
 
 ## Trust roots
 

@@ -84,6 +84,7 @@ When a change elsewhere makes a sentence there wrong, correct that sentence and 
 See [`changelog.d/README.md`](repo:changelog.d/README.md) for when a change carries a fragment, and when a `Changelog: none` line instead.
 The review reads the fragment's scope against the diff.
 A breaking change's fragment opens with `**Breaking:**`, and the pull request template's semver box has to match it.
+[Compatibility](../user-guide/07-reference/compatibility.mdx) says which changes are breaking.
 
 ## Write the body
 

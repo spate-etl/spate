@@ -75,6 +75,11 @@ returns it.
 
 ## Conventions you can rely on
 
+A release keeps metric names, label names and the label values that Spate
+defines. A log line can change in any release, so alert on a metric where one
+exists. [Compatibility](../07-reference/compatibility.mdx) lists everything a
+release keeps.
+
 - **Prefix**: all framework metrics start with `spate_`; process metrics
   (`process_*`) follow their own standard. Counters end in `_total`; units
   get suffixes (`_seconds`, `_bytes`, `_rows`).

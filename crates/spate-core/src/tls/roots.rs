@@ -46,6 +46,7 @@ impl SystemRoots {
     }
 
     /// A store that yielded `certs` and no errors.
+    #[doc(hidden)]
     #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn from_certs(certs: Vec<CertificateDer<'static>>) -> Self {

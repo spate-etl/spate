@@ -236,6 +236,7 @@ When a log line renders a client's error itself and the text has no bound, rende
 When a role error holds the client's error in a `ClientError`, the text is already cut, so render the role error with `chain`.
 
 **Why:** the cause then appears once, in the same place for every connector, and a caller decides by `kind()` or `class()` without parsing text.
+[Compatibility](../user-guide/07-reference/compatibility.mdx) says a release keeps the kinds and classes, and can change the text.
 The source is for logging, and its type can change when Spate updates a client crate.
 
 **Follow:** `chain`, `tls_hint!`, `ClientError`, `cut_to` and `cut_chain` in [`crates/spate-core/src/error.rs`](repo:crates/spate-core/src/error.rs).

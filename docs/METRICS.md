@@ -98,6 +98,8 @@ framework families below, labeled with its `component_type`.
 | `spate_source_poll_duration_seconds` | histogram | | Time spent inside `poll` per call. |
 | `spate_source_lag_records` | gauge | `partition` | Consumer lag (the end of what the source can read − committed), **always per partition** — there is no aggregate series. Aggregate in the query layer: `sum` for total backlog (comparable with the broker's group lag), `max` for the worst partition. A partition whose lag the client has not measured yet is **absent**; a partition the member no longer owns reads `0`. |
 | `spate_source_rebalances_total` | counter | `event` (`assign`\|`revoke`) | Lane-set events the source reported. `assign` counts each new set of lanes that replaces the previous one, an empty set included. `revoke` counts each drain of live lanes the source asks for, whether a rebalance or the source itself started it. One event counts once, however many lanes it carries. Lanes added to or retired from the current set count nothing, and neither does the drain the runtime runs when an assignment arrives over live lanes. |
+| `spate_source_errors_total` | counter | `op` (`poll`\|`poll_events`), `error_type` (`retryable`\|`record_level`\|`fatal`) | Errors the source returned. `op="poll"` is a lane's read on a pipeline thread, and `op="poll_events"` is the source's control plane. `error_type` is the class the source gave the error. A `fatal` error stops the pipeline, and the runtime polls again after any other. An error that a source handles itself, or replaces with an event in the same call, is not counted. |
+| `spate_source_revocation_timeouts_total` | counter | | Drains of live lanes that reached `checkpoint.drain_timeout`, or the stop reserve during a graceful stop. A revocation drains its lanes, and so does an assignment that replaces lanes still live. Records still unflushed at the deadline replay on the partitions' next owner. A drain that finishes as the deadline passes counts too. |
 | `spate_source_active_lanes` | gauge | | Currently assigned lanes (partitions). |
 
 ### Alerting on consumer lag
@@ -463,6 +465,13 @@ Configured on the exporter, by name suffix or full name:
   a revocation ended without its commits stored, and the partitions' next owner
   replays the records past the last committed position. The controller logs
   `flush of stored commits failed during revocation` at `WARN`, with the error.
+- `rate(spate_source_errors_total{error_type!="fatal"}[5m]) > 0` sustained —
+  the source keeps failing and the runtime keeps polling it. Both probes can
+  stay green. The runtime logs `retryable source poll error`, at a limited
+  rate, or `retryable source control-plane error` at `WARN`, with the error.
+- `increase(spate_source_revocation_timeouts_total[15m]) > 0` — a pipeline
+  thread could not flush within `checkpoint.drain_timeout`, usually because the
+  sink is too slow, and the partitions' next owner replays its records.
 - `spate_backpressure_paused == 1` sustained — the sink cannot keep up, or a
   shard queue is too shallow to ride out slow writes. Pauses with
   `spate_queue_full_events_total` rising and `spate_sink_inflight_batches`

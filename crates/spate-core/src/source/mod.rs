@@ -84,8 +84,9 @@ pub trait SourceLane: Send {
     /// # Errors
     ///
     /// A [`Fatal`](crate::error::ErrorClass::Fatal)-class error stops the
-    /// pipeline. The pipeline thread logs any other error, counts the call as
-    /// an empty poll and polls again.
+    /// pipeline. The pipeline thread logs any other error, treats the call as
+    /// an empty poll and polls again. Every error counts in
+    /// `spate_source_errors_total`, under `op="poll"`.
     fn poll(
         &mut self,
         max_records: usize,
@@ -453,7 +454,8 @@ pub trait Source: Send {
     ///
     /// A [`Fatal`](crate::error::ErrorClass::Fatal)-class error stops the
     /// pipeline. The controller logs any other error and calls again on its
-    /// next pass.
+    /// next pass. Every error counts in `spate_source_errors_total`, under
+    /// `op="poll_events"`.
     fn poll_events(&mut self, timeout: Duration) -> Result<SourceEvent<Self::Lane>, SourceError>;
 
     /// Store per-partition committable positions (each is the offset one

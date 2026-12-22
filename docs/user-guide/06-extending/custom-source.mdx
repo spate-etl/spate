@@ -157,7 +157,10 @@ them wherever your source resumes from instead.
   [Epochs and rebalances](#epochs-and-rebalances)). The runtime calls it
   regularly **regardless of backpressure state**. Pausing data never
   pauses the control plane, which is how group liveness survives a slow
-  sink.
+  sink. A `Fatal` error stops the pipeline. After any other error the runtime
+  logs it and calls again at once, so wait out `timeout` before you return an
+  error that repeats. A lane's `poll` also stops the pipeline only on a `Fatal`
+  error. `spate_source_errors_total` counts the errors of both, by `op`.
 - **`commit`** receives per-partition committable watermarks. Each is
   **one past the last acknowledged offset**; store it as-is. This is the
   framework's convention everywhere, and the industry's. Interval-driven;

@@ -16,6 +16,7 @@ use crate::feed::STOP_RESERVE;
 use crate::hash::{FastMap, FastSet};
 use crate::metrics::{
     CheckpointMetrics, InflightBudgetMetrics, PipelineMetrics, PipelineState, SourceMetrics,
+    SourceOp,
 };
 use crate::record::PartitionId;
 use crate::sink::SinkFailures;
@@ -304,7 +305,10 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
         } else {
             event_poll_timeout.min(FAST_COMMIT_POLL)
         };
-        match source.poll_events(poll_timeout) {
+        let polled = source
+            .poll_events(poll_timeout)
+            .inspect_err(|e| source_metrics.error(SourceOp::PollEvents, e.class()));
+        match polled {
             Ok(SourceEvent::LanesAssigned(lanes)) => {
                 handle_assign(
                     lanes,
@@ -674,6 +678,13 @@ fn wait_revocation<S: Source>(
             watch.shutdown.store(true, Ordering::Relaxed);
         }
     }
+}
+
+/// Whether a drain that ended at `now` used all of its time. A driver that
+/// gives up its flush at `deadline` still arrives, often before the wait on it
+/// ends, so an arrival alone does not show that the drain finished.
+fn drain_timed_out(arrived: bool, now: Instant, deadline: Instant) -> bool {
+    !arrived || now >= deadline
 }
 
 /// The instants a graceful stop runs to, both counted from its trigger.
@@ -1086,6 +1097,7 @@ fn handle_assign<S: Source>(
             checkpointer,
             state,
             control_txs,
+            source_metrics,
             checkpoint_metrics,
             health,
             drain_timeout,
@@ -1215,6 +1227,7 @@ fn handle_revoke<S: Source>(
         checkpointer,
         state,
         control_txs,
+        source_metrics,
         checkpoint_metrics,
         health,
         drain_timeout,
@@ -1293,6 +1306,7 @@ fn revoke_lanes<S: Source>(
     checkpointer: &mut Checkpointer,
     state: &mut State,
     control_txs: &[crossbeam_channel::Sender<ThreadControl<S::Lane>>],
+    source_metrics: &SourceMetrics,
     checkpoint_metrics: &CheckpointMetrics,
     health: &Arc<HealthState>,
     drain_timeout: Duration,
@@ -1318,7 +1332,9 @@ fn revoke_lanes<S: Source>(
             deadline,
         });
     }
-    if !wait_revocation(&barrier, deadline, source, watch) {
+    let arrived = wait_revocation(&barrier, deadline, source, watch);
+    if drain_timed_out(arrived, watch.clock.now(), deadline) {
+        source_metrics.revocation_timeout();
         tracing::error!(
             remaining = barrier.remaining(),
             "lane drain did not finish before the deadline; unflushed \
@@ -1604,6 +1620,18 @@ mod tests {
             Some(0.0),
             "{rendered}"
         );
+    }
+
+    /// A drain timed out when its drivers did not all arrive, or when the
+    /// clock reached the deadline before the wait ended.
+    #[test]
+    fn a_drain_that_reaches_its_deadline_timed_out() {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let ms = Duration::from_millis(1);
+        assert!(!drain_timed_out(true, deadline - ms, deadline));
+        assert!(drain_timed_out(true, deadline, deadline));
+        assert!(drain_timed_out(true, deadline + ms, deadline));
+        assert!(drain_timed_out(false, deadline - ms, deadline));
     }
 
     /// Pins that the reserve sits `STOP_RESERVE` before the deadline, and at

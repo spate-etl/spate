@@ -33,8 +33,9 @@ pub const L_EVENT: &str = "event";
 /// Error class label. [`SINK_ERRORS_TOTAL`] carries the class the connector
 /// assigned (`retryable`, `record_level`, `fatal`); [`OPERATOR_ERRORS_TOTAL`]
 /// carries what the stage did with the error (`record_level`, `fatal`);
-/// [`FEED_ERRORS_TOTAL`] carries the feed's error kind (`gone`, `refused`,
-/// `retryable`, `fatal`).
+/// [`SOURCE_ERRORS_TOTAL`] carries the class the source assigned
+/// (`retryable`, `record_level`, `fatal`); [`FEED_ERRORS_TOTAL`] carries the
+/// feed's error kind (`gone`, `refused`, `retryable`, `fatal`).
 pub const L_ERROR_TYPE: &str = "error_type";
 /// Queue edge label (`<upstream>-><downstream>`).
 pub const L_QUEUE: &str = "queue";
@@ -42,8 +43,9 @@ pub const L_QUEUE: &str = "queue";
 pub const L_STATE: &str = "state";
 /// Build version label on `spate_pipeline_info`.
 pub const L_VERSION: &str = "version";
-/// Feed call label (`receive`, `renew`, `acknowledge`, `fail`, `hand_back`,
-/// `publish`).
+/// Call label. The feed families carry the feed's call (`receive`, `renew`,
+/// `acknowledge`, `fail`, `hand_back`, `publish`); [`SOURCE_ERRORS_TOTAL`]
+/// carries the source's (`poll`, `poll_events`).
 pub const L_OP: &str = "op";
 
 // Declares each name as a constant and builds the kind's list from the same entries.
@@ -66,6 +68,12 @@ metric_names! {
         /// `LanesAssigned` and `LanesRevoked` events the source returned, one
         /// count each, labeled by [`L_EVENT`].
         SOURCE_REBALANCES_TOTAL = "spate_source_rebalances_total",
+        /// Errors `SourceLane::poll` and `Source::poll_events` returned, by
+        /// [`L_OP`] and [`L_ERROR_TYPE`].
+        SOURCE_ERRORS_TOTAL = "spate_source_errors_total",
+        /// Drains of live lanes, for a revocation or an assignment that
+        /// replaces them, that reached their deadline.
+        SOURCE_REVOCATION_TIMEOUTS_TOTAL = "spate_source_revocation_timeouts_total",
 
         // Deserializer.
 

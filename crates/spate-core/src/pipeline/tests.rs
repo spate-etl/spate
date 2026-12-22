@@ -10332,3 +10332,205 @@ fn a_breaker_edge_after_a_probe_panic_leaves_the_sinks_not_ready() {
         drop(rig.watched);
     });
 }
+
+// ---------------------------------------------- failures of a running source --
+
+/// The `spate_source_errors_total` values of one pipeline that are not zero,
+/// as `(op, error_type, count)`.
+fn source_errors(rendered: &str, pipeline_name: &str) -> Vec<(&'static str, &'static str, f64)> {
+    let mut found = Vec::new();
+    for op in ["poll", "poll_events"] {
+        for class in ["retryable", "record_level", "fatal"] {
+            let count = spate_test::metric_value(
+                rendered,
+                names::SOURCE_ERRORS_TOTAL,
+                &[
+                    ("pipeline", pipeline_name),
+                    ("op", op),
+                    ("error_type", class),
+                ],
+            )
+            .unwrap_or_else(|| panic!("no {op}/{class} series in:\n{rendered}"));
+            if count != 0.0 {
+                found.push((op, class, count));
+            }
+        }
+    }
+    found
+}
+
+/// The `spate_source_revocation_timeouts_total` value of one pipeline.
+fn revocation_timeouts(rendered: &str, pipeline_name: &str) -> Option<f64> {
+    spate_test::metric_value(
+        rendered,
+        names::SOURCE_REVOCATION_TIMEOUTS_TOTAL,
+        &[("pipeline", pipeline_name)],
+    )
+}
+
+/// Each error `poll_events` returns counts once under its class, and none
+/// counts as a lane poll error.
+#[test]
+fn poll_events_errors_count_by_class() {
+    let name = "poll-events-errors";
+    let (h, handle) = start_measured(name);
+    h.script.lock().unwrap().extend([
+        Script::PollError(SourceError::retryable("scripted control failure")),
+        Script::PollError(SourceError::retryable("scripted control failure")),
+        Script::PollError(SourceError::record_level("scripted control failure")),
+        Script::PollError(SourceError::fatal("scripted control failure")),
+    ]);
+    joined(&h);
+    let report = h.join.join().unwrap().unwrap();
+    assert!(matches!(report.state, ExitState::Failed(_)), "{report:?}");
+    assert_eq!(
+        source_errors(&handle.render(), name),
+        vec![
+            ("poll_events", "retryable", 2.0),
+            ("poll_events", "record_level", 1.0),
+            ("poll_events", "fatal", 1.0),
+        ]
+    );
+}
+
+/// Each error a lane's `poll` returns counts once under its class, and none
+/// counts as a control-plane error.
+#[test]
+fn lane_poll_errors_count_by_class() {
+    let name = "lane-poll-errors";
+    let (h, handle) = start_measured(name);
+    h.shared.lock().unwrap().lane_poll_errors.extend([
+        SourceError::retryable("scripted poll failure"),
+        SourceError::retryable("scripted poll failure"),
+        SourceError::record_level("scripted poll failure"),
+        SourceError::fatal("scripted poll failure"),
+    ]);
+    assign_one_lane(&h, std::slice::from_ref(&(0..5)));
+    joined(&h);
+    let report = h.join.join().unwrap().unwrap();
+    assert!(matches!(report.state, ExitState::Failed(_)), "{report:?}");
+    assert_eq!(
+        source_errors(&handle.render(), name),
+        vec![
+            ("poll", "retryable", 2.0),
+            ("poll", "record_level", 1.0),
+            ("poll", "fatal", 1.0),
+        ]
+    );
+}
+
+/// The drain deadline of [`start_revoking`], out of reach of a frozen clock.
+const REVOKE_DRAIN: Duration = Duration::from_secs(600);
+
+/// Start a run named `name` on the Prometheus exporter, with its stop clock
+/// on `clock` and every periodic flush an hour away.
+fn start_revoking(
+    name: &str,
+    clock: &Arc<crate::clock::TestClock>,
+    mode_factory: impl Fn(Arc<ChainShared>, Arc<Mutex<SourceLog>>) -> FakeChain + Send + 'static,
+) -> (Harness, crate::metrics::MetricsHandle) {
+    let mut cfg = stop_config(REVOKE_DRAIN);
+    cfg.pipeline.name = name.into();
+    cfg.checkpoint.interval = Duration::from_secs(3600);
+    cfg.metrics.exporter = crate::config::MetricsExporter::Prometheus;
+    let handle = install_prometheus(&cfg);
+    let clock = Arc::clone(clock);
+    let h = start_with(
+        cfg,
+        no_idle_flush(),
+        |runtime| runtime.with_stop_clock(clock),
+        mode_factory,
+    );
+    (h, handle)
+}
+
+/// Wait until the controller is waiting on a revocation's drain, so that its
+/// deadline is set.
+fn wait_for_revocation_wait(h: &Harness) {
+    wait_until(HANG, "the wait on the drain", || {
+        h.shared.lock().unwrap().renew_held_calls > 0
+    });
+}
+
+/// Stop the run and return the revocation timeouts it counted.
+fn timeouts_at_exit(h: Harness, handle: &crate::metrics::MetricsHandle, name: &str) -> Option<f64> {
+    h.shutdown.trigger();
+    joined(&h);
+    let report = h.join.join().unwrap().unwrap();
+    assert_eq!(report.state, ExitState::Completed);
+    revocation_timeouts(&handle.render(), name)
+}
+
+/// A revocation whose driver never arrives counts one timeout.
+#[test]
+fn a_revocation_past_its_deadline_counts_a_timeout() {
+    let name = "revocation-timeout";
+    let clock = crate::clock::TestClock::frozen();
+    let (h, handle) = start_revoking(name, &clock, blocked_chain);
+    revoke_a_blocked_lane(&h);
+    wait_for_revocation_wait(&h);
+    clock.advance(REVOKE_DRAIN);
+    wait_until(HANG, "the revocation's flush", || {
+        h.shared.lock().unwrap().flush_commits_calls > 0
+    });
+    assert_eq!(timeouts_at_exit(h, &handle, name), Some(1.0));
+}
+
+/// A revocation whose driver arrives when the clock is already at the deadline
+/// counts one timeout, as one that gave up its flush there does.
+#[test]
+fn a_revocation_that_arrives_at_its_deadline_counts_a_timeout() {
+    let name = "revocation-at-deadline";
+    let clock = crate::clock::TestClock::frozen();
+    let advanced = Arc::new(AtomicBool::new(false));
+    let hook_clock = Arc::clone(&clock);
+    let hook: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        // The revocation's flush alone.
+        if !advanced.swap(true, Ordering::Relaxed) {
+            hook_clock.advance(REVOKE_DRAIN);
+        }
+    });
+    let (h, handle) = start_revoking(name, &clock, move |shared, log| FakeChain {
+        shared,
+        log,
+        mode: ChainMode::OnFlush(Arc::clone(&hook)),
+        batches_seen: 0,
+    });
+    assign_one_lane(&h, std::slice::from_ref(&(0..10)));
+    revoke_and_wait(&h, vec![LaneId(0)]);
+    assert_eq!(timeouts_at_exit(h, &handle, name), Some(1.0));
+}
+
+/// A revocation that drains before its deadline counts no timeout.
+#[test]
+fn a_revocation_that_drains_in_time_counts_no_timeout() {
+    let name = "revocation-in-time";
+    let clock = crate::clock::TestClock::frozen();
+    let (h, handle) = start_revoking(name, &clock, ok_chain);
+    assign_one_lane(&h, std::slice::from_ref(&(0..10)));
+    revoke_and_wait(&h, vec![LaneId(0)]);
+    assert_eq!(timeouts_at_exit(h, &handle, name), Some(0.0));
+}
+
+/// An assignment that replaces live lanes drains them first, and counts a
+/// timeout when that drain reaches its deadline.
+#[test]
+fn an_assignment_over_a_blocked_lane_counts_a_timeout() {
+    let name = "assignment-timeout";
+    let clock = crate::clock::TestClock::frozen();
+    let (h, handle) = start_revoking(name, &clock, blocked_chain);
+    assign_one_lane(&h, std::slice::from_ref(&(0..10)));
+    wait_until(HANG, "the blocked batch pauses the lane", || {
+        !h.shared.lock().unwrap().pauses.is_empty()
+    });
+    h.script
+        .lock()
+        .unwrap()
+        .push_back(Script::Assign(vec![lane(1, 1, &[])]));
+    wait_for_revocation_wait(&h);
+    clock.advance(REVOKE_DRAIN);
+    wait_until(HANG, "the drain's flush", || {
+        h.shared.lock().unwrap().flush_commits_calls > 0
+    });
+    assert_eq!(timeouts_at_exit(h, &handle, name), Some(1.0));
+}

@@ -723,6 +723,8 @@ pub(crate) enum ChainMode {
     BlockEveryOtherPush(AtomicBool),
     /// Take every batch, and block every other flush, starting with the first.
     BlockEveryOtherFlush(AtomicBool),
+    /// Take every batch, and run the hook in every flush, which then succeeds.
+    OnFlush(Arc<dyn Fn() + Send + Sync>),
     /// Panic in every flush, which runs outside the driver's batch guard.
     PanicOnFlush,
 }
@@ -812,6 +814,9 @@ impl RunnableChain for FakeChain {
                 resume_at: 0,
                 reason: BlockReason::Capacity,
             };
+        }
+        if let ChainMode::OnFlush(hook) = &self.mode {
+            hook();
         }
         if let ChainMode::HoldAcksUntilFlush { held } = &self.mode {
             // Dropping the stashed clones resolves the batches Delivered, the

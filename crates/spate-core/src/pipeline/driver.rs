@@ -16,7 +16,7 @@ use crate::clock::{Clock, SharedClock, Stopwatch, SystemClock};
 use crate::config::{BackpressureSection, CheckpointSection};
 use crate::error::{ErrorClass, FatalError};
 use crate::hash::FastMap;
-use crate::metrics::{BackpressureMetrics, SourceMetrics};
+use crate::metrics::{BackpressureMetrics, SourceMetrics, SourceOp};
 use crate::ops::{BlockReason, PushOutcome, RunnableChain};
 use crate::record::{PartitionId, RawPayload};
 use crate::sink::ShardQueues;
@@ -441,7 +441,9 @@ pub(crate) fn run_driver<L: SourceLane>(ctx: DriverContext<L>) -> DriverExit {
         let (fatal_reported, polled_batch) = {
             let (lane, owned) = split_for_poll(&mut lanes, lane_idx);
             let poll_started = Stopwatch::start(&SystemClock);
-            let polled = lane.poll(params.max_records, lane_timeout);
+            let polled = lane
+                .poll(params.max_records, lane_timeout)
+                .inspect_err(|e| source_metrics.error(SourceOp::Poll, e.class()));
             source_metrics.poll_duration(poll_started.elapsed(&SystemClock));
 
             let mut fatal_reported = false;

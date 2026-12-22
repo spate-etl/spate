@@ -7986,22 +7986,22 @@ fn measured(
     (probe, metrics)
 }
 
-/// Run `body` on a paused runtime with a recorder of its own, and a reader of
-/// the probe gauge by replica label.
-fn paused_measured<Fut: std::future::Future<Output = ()>>(
-    body: impl FnOnce(Box<dyn Fn(&str) -> f64>) -> Fut,
+/// A recorder for one test, and a reader of its probe gauge by replica label.
+fn probe_gauge() -> (
+    metrics_exporter_prometheus::PrometheusRecorder,
+    impl Fn(&str) -> f64,
 ) {
     let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
     let handle = recorder.handle();
-    let failing = Box::new(move |replica: &str| {
+    let failing = move |replica: &str| {
         spate_test::metric_value(
             &handle.render(),
             names::SINK_REPLICA_PROBE_FAILING,
             &[("replica", replica)],
         )
         .expect("registered with the probe")
-    });
-    metrics::with_local_recorder(&recorder, || paused(body(failing)));
+    };
+    (recorder, failing)
 }
 
 /// Watch `probes`, each a sink of one idle shard with no pool behind it, and
@@ -8318,7 +8318,8 @@ fn the_probe_gauge_follows_each_replicas_answer() {
         }
         Ok(())
     });
-    paused_measured(|failing| async move {
+    let (recorder, failing) = probe_gauge();
+    let body = async move {
         let task = watch(vec![("b".into(), probe)], Vec::new(), &health);
         assert_eq!(failing("b-0-1"), 0.0, "before the first round");
         // Rounds at 0, 30 and 60 s.
@@ -8329,7 +8330,8 @@ fn the_probe_gauge_follows_each_replicas_answer() {
         tokio::time::sleep(Duration::from_secs(30)).await;
         assert_eq!(failing("b-0-1"), 0.0, "answered");
         drop(task);
-    });
+    };
+    metrics::with_local_recorder(&recorder, || paused(body));
 }
 
 /// Replicas that answer for every shard, one per shard in the same zone,
@@ -9667,7 +9669,8 @@ fn the_probe_gauge_clears_while_its_only_shard_writes() {
     let health = unprobed_health();
     let writer = RigWriter::default();
     writer.probes(Answer::Fails);
-    paused_measured(|failing| async move {
+    let (recorder, failing) = probe_gauge();
+    let body = async move {
         let rig = rig(
             &writer,
             1,
@@ -9686,7 +9689,8 @@ fn the_probe_gauge_clears_while_its_only_shard_writes() {
         tokio::time::sleep(Duration::from_secs(60)).await;
         assert_eq!(failing("rig-0-0"), 1.0, "idle, and still failing");
         drop(rig.watched);
-    });
+    };
+    metrics::with_local_recorder(&recorder, || paused(body));
 }
 
 /// A round clears the gauges of the shard that writes and keeps those of the
@@ -9696,7 +9700,8 @@ fn the_probe_gauge_clears_only_for_the_shard_that_writes() {
     let health = unprobed_health();
     let writer = RigWriter::default();
     writer.probes(Answer::Fails);
-    paused_measured(|failing| async move {
+    let (recorder, failing) = probe_gauge();
+    let body = async move {
         let rig = rig(
             &writer,
             2,
@@ -9711,7 +9716,8 @@ fn the_probe_gauge_clears_only_for_the_shard_that_writes() {
         tokio::time::sleep(Duration::from_secs(6)).await;
         assert_eq!((failing("rig-0-0"), failing("rig-1-0")), (0.0, 1.0));
         drop(rig.watched);
-    });
+    };
+    metrics::with_local_recorder(&recorder, || paused(body));
 }
 
 /// A probe that reports a replica of a shard the round does not ask leaves
@@ -9727,7 +9733,8 @@ fn a_report_for_a_shard_the_round_skips_moves_no_gauge() {
         round.failed(1, "rig-1-0", &SinkError::retryable("refused"));
         Err(SinkError::retryable("refused"))
     });
-    paused_measured(|failing| async move {
+    let (recorder, failing) = probe_gauge();
+    let body = async move {
         let rig = rig(
             &writer,
             2,
@@ -9742,7 +9749,8 @@ fn a_report_for_a_shard_the_round_skips_moves_no_gauge() {
         tokio::time::sleep(Duration::from_secs(6)).await;
         assert_eq!((failing("rig-0-0"), failing("rig-1-0")), (0.0, 1.0));
         drop(rig.watched);
-    });
+    };
+    metrics::with_local_recorder(&recorder, || paused(body));
 }
 
 /// A shard that writes reads ready while its probe fails, and no round asks

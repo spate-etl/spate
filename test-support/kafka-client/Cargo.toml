@@ -14,16 +14,22 @@ workspace = true
 
 [features]
 # The `tls` module and the `tls_system_client` binary.
-tls = ["spate-kafka/tls", "spate-test-support/kafka-config-tls"]
+tls = [
+    "dep:rdkafka",
+    "dep:spate-test-support",
+    "dep:tokio",
+    "spate-kafka/tls",
+    "spate-test-support/kafka-config-tls",
+]
 
 [dependencies]
 bytes = { workspace = true }
-rdkafka = { workspace = true }
+rdkafka = { workspace = true, optional = true }
 spate-core = { workspace = true }
 spate-kafka = { workspace = true }
 spate-test = { workspace = true }
-spate-test-support = { workspace = true, features = ["kafka-config"] }
-tokio = { workspace = true, features = ["rt"] }
+spate-test-support = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["rt"], optional = true }
 
 [[bin]]
 name = "tls_system_client"

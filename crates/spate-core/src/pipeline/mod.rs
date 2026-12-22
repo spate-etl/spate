@@ -215,6 +215,12 @@ pub struct ExitReport {
     pub final_commit_error: Option<SourceError>,
 }
 
+// A caller can move or borrow a report across `catch_unwind`. The error's
+// source is a `dyn Error`, which would take both traits away, and nothing can
+// change a finished report halfway.
+impl std::panic::UnwindSafe for ExitReport {}
+impl std::panic::RefUnwindSafe for ExitReport {}
+
 impl ExitReport {
     /// Log the outcome (state, sink drain, final watermarks, and the final
     /// commit's error when it failed) at the level matching it (`info` for a

@@ -2108,6 +2108,13 @@ fn a_failed_tick_commit_is_not_a_final_commit_error() {
     }
 }
 
+/// The error it holds leaves `ExitReport` `UnwindSafe` and `RefUnwindSafe`.
+#[test]
+fn an_exit_report_is_unwind_safe() {
+    fn unwind_safe<T: std::panic::UnwindSafe + std::panic::RefUnwindSafe>() {}
+    unwind_safe::<ExitReport>();
+}
+
 /// The report's log line carries the final commit's error, with its cause,
 /// for a run that completed and one that failed. A clean run's line has no
 /// such field.

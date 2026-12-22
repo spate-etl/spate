@@ -811,7 +811,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
             .dead_letter_read_interval
             .map(|interval| DeadLetterSampler::new(interval, self.clock.now()));
 
-        let (mut state, final_watermarks, close_by) = loop {
+        let (mut state, final_watermarks, final_commit_error, close_by) = loop {
             let (busy, workers) = metrics::io_busy_reading(&io_runtime_metrics);
             sample_io_busy(
                 &mut io_busy,
@@ -843,7 +843,12 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                     let _ = sink_drained_tx.send(());
                 }
                 Ok(ControllerSignal::Finished(report)) => {
-                    break (report.state, report.final_watermarks, Some(report.close_by));
+                    break (
+                        report.state,
+                        report.final_watermarks,
+                        report.final_commit_error,
+                        Some(report.close_by),
+                    );
                 }
                 Err(crossbeam_channel::RecvTimeoutError::Timeout)
                     if !controller_handle.is_finished() =>
@@ -874,6 +879,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                             reason: "controller thread panicked".into(),
                         }),
                         Vec::new(),
+                        None,
                         None,
                     );
                 }
@@ -938,6 +944,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
             state,
             sink_drain,
             final_watermarks,
+            final_commit_error,
         })
     }
 }
@@ -1453,12 +1460,19 @@ impl SinkProbes {
     fn new(sinks: Vec<SinkReadiness>) -> Self {
         let runs = sinks
             .into_iter()
-            .map(|sink| SinkProbeRun {
-                log: Arc::new(RoundLog::new(sink.sink.clone(), sink.shards.clone())),
-                sink: sink.sink,
-                probe: sink.probe,
-                shards: sink.shards,
-                cut_off: false,
+            .map(|sink| {
+                let (probe, metrics) = sink.probe.unzip();
+                SinkProbeRun {
+                    log: Arc::new(RoundLog::new(
+                        sink.sink.clone(),
+                        sink.shards.clone(),
+                        metrics,
+                    )),
+                    sink: sink.sink,
+                    probe,
+                    shards: sink.shards,
+                    cut_off: false,
+                }
             })
             .collect();
         SinkProbes { runs }
@@ -1481,6 +1495,9 @@ impl SinkProbes {
                 continue;
             };
             let asks: Vec<bool> = run.shards.iter().map(|shard| shard.asked(start)).collect();
+            // Before the exit below, so the gauges clear when every shard
+            // writes.
+            run.log.begin(start, asks.clone());
             if !asks.contains(&true) {
                 continue;
             }
@@ -1492,7 +1509,6 @@ impl SinkProbes {
                 }
                 continue;
             };
-            run.log.begin(start, asks);
             let answer = probe(ProbeRound::reporting(Arc::clone(&run.log)));
             let log = Arc::clone(&run.log);
             rounds.push(async move {

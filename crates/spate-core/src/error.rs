@@ -389,7 +389,9 @@ client_error_methods!(
      [`Source::commit`](crate::source::Source::commit) or \
      [`SourceLane::poll`](crate::source::SourceLane::poll) returns it. An error \
      of any class from `pause`, `resume`, `stop_reading` or a revocation's \
-     `flush_commits` is logged and the run goes on."
+     `flush_commits` is logged and the run goes on. One from the last \
+     `commit` or `flush_commits` of a run is also in \
+     [`ExitReport::final_commit_error`](crate::pipeline::ExitReport::final_commit_error)."
 );
 
 /// How the framework reacts to a [`SinkError`].

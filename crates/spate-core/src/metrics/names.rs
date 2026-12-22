@@ -130,6 +130,9 @@ metric_names! {
 
         /// Source commit calls, by [`L_OUTCOME`].
         CHECKPOINT_COMMITS_TOTAL = "spate_checkpoint_commits_total",
+        /// Source commit flushes, by [`L_OUTCOME`]: one after each revocation
+        /// and one at the end of a run.
+        CHECKPOINT_COMMIT_FLUSHES_TOTAL = "spate_checkpoint_commit_flushes_total",
         /// Times a partition held at `checkpoint.max_pending_batches` had its
         /// lanes paused at the source.
         CHECKPOINT_CEILING_PAUSES_TOTAL = "spate_checkpoint_ceiling_pauses_total",
@@ -204,6 +207,11 @@ metric_names! {
         /// while recovery probes continue. The whole-shard escalation of
         /// [`SINK_REPLICA_HEALTHY`].
         SINK_SHARD_HEALTHY = "spate_sink_shard_healthy",
+        /// 1 while the replica fails the readiness probe, by [`L_SHARD`] and
+        /// [`L_REPLICA`]; 0 once it answers, or once a probe round skips its
+        /// shard because writes reach it. [`SINK_REPLICA_HEALTHY`] covers a
+        /// shard that writes. Only a sink with a probe publishes it.
+        SINK_REPLICA_PROBE_FAILING = "spate_sink_replica_probe_failing",
         /// 1 while the sink's check cannot tell whether its remote still matches
         /// what the sink read at build, 0 once a round passes. Only a sink that
         /// attaches a check publishes it.

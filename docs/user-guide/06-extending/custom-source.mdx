@@ -163,7 +163,10 @@ them wherever your source resumes from instead.
   framework's convention everywhere, and the industry's. Interval-driven;
   durability is per your source's own policy.
 - **`flush_commits`** (default no-op) must synchronously flush stored
-  positions; the runtime calls it at shutdown and revocation.
+  positions; the runtime calls it at shutdown and revocation. It counts each
+  call in `spate_checkpoint_commit_flushes_total` by outcome. An error at a
+  revocation is logged and the run goes on. An error at the end of a run is in
+  `ExitReport::final_commit_error`, and fails a run that drained its input.
 - **`Drop`** closes your client. After the final commit the runtime drops
   the source and then the feed, both while the I/O runtime still runs.
   `run` waits for them for a short grace. A `Drop` still running after it

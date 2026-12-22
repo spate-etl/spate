@@ -82,6 +82,8 @@ pub(crate) struct SourceLog {
     /// When set, `commit` and `flush_commits` fail retryably, modeling a
     /// checkpoint store outage; nothing is recorded as committed.
     pub(crate) fail_commits: bool,
+    /// When set, `flush_commits` fails retryably and `commit` still records.
+    pub(crate) fail_flushes: bool,
     /// When set, `commit` fails with a fatal error.
     pub(crate) fatal_commits: bool,
     /// Errors the next lane polls return, one per poll, before any batch.
@@ -382,7 +384,7 @@ impl Source for FakeSource {
         let mut log = self.shared.lock().unwrap();
         log.flush_commits_calls += 1;
         log.log.push("flush_commits".into());
-        if log.fail_commits {
+        if log.fail_commits || log.fail_flushes {
             return Err(SourceError::retryable("scripted flush failure"));
         }
         Ok(())

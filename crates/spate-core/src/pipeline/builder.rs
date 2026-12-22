@@ -53,7 +53,7 @@ use crate::config::{
 use crate::feed::{Feed, FeedOrigin};
 use crate::metrics::{
     ComponentLabels, Meter, MetricRole, MetricsError, MetricsHandle, SharedString,
-    SinkCheckMetrics, SinkShardMetrics,
+    SinkCheckMetrics, SinkProbeMetrics, SinkShardMetrics,
 };
 use crate::ops::{ChunkConfig, RunnableChain, SplitTarget};
 use crate::pipeline::ExitReport;
@@ -499,7 +499,8 @@ pub(crate) struct ResolvedSink {
 struct SinkAssembly {
     queues: ShardQueues,
     drain: SinkDrainFn,
-    probe: Option<SinkProbeFn>,
+    /// The sink's probe, with its gauges claimed at build.
+    probe: Option<(SinkProbeFn, SinkProbeMetrics)>,
     /// Each shard's readiness, read from its pool's breakers.
     shards: Vec<ShardReadiness>,
     /// The sink's check, with its gauge claimed at build.
@@ -1059,6 +1060,12 @@ impl Pipeline {
             .check
             .map(|check| SinkCheckMetrics::try_new(&sink_labels).map(|m| (check, m)))
             .transpose()?;
+        let probe = parts
+            .probe
+            .map(|probe| {
+                SinkProbeMetrics::try_new(&sink_labels, &replica_labels).map(|m| (probe, m))
+            })
+            .transpose()?;
         let mut writer = parts.writer;
         crate::metrics::refusing_shadows(|| {
             writer.attach_metrics(SinkMetricsCtx::new(sink_meter))
@@ -1074,7 +1081,7 @@ impl Pipeline {
             &sink_name,
             self.sink_failures.clone(),
             ShardWatch {
-                probed: parts.probe.is_some(),
+                probed: probe.is_some(),
                 wake: self.readiness_wake.clone(),
             },
             self.io.handle(),
@@ -1087,7 +1094,7 @@ impl Pipeline {
                 drain: Box::new(move |deadline| {
                     Box::pin(async move { pool.drain(deadline).await })
                 }),
-                probe: parts.probe,
+                probe,
                 shards,
                 check,
                 chunk,
@@ -3226,6 +3233,100 @@ mod tests {
             spate_test::metric_value(&text, SINK_CHECK_FAILING, &[]),
             None,
             "{text}"
+        );
+    }
+
+    /// A sink with a probe publishes `spate_sink_replica_probe_failing` at `0`
+    /// from build, under the labels `spate_sink_replica_healthy` carries. One
+    /// without a probe publishes none.
+    #[test]
+    fn only_a_probed_sink_publishes_its_probe_gauges() {
+        use crate::metrics::names::{SINK_REPLICA_HEALTHY, SINK_REPLICA_PROBE_FAILING};
+
+        let rendered = |probed: bool| {
+            let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+            let handle = recorder.handle();
+            metrics::with_local_recorder(&recorder, || {
+                let mut sink = null_sink(2);
+                if probed {
+                    sink = sink.with_probe(Box::new(|_| Box::pin(async { Ok(()) })));
+                }
+                let _built = Pipeline::from_config(test_config(1))
+                    .expect("builder")
+                    .sink(sink)
+                    .expect("sink");
+                handle.render()
+            })
+        };
+        let series = |text: &str, name: &str| -> Vec<String> {
+            text.lines()
+                .filter_map(|line| line.strip_prefix(name)?.strip_prefix('{'))
+                .filter_map(|rest| rest.split_once('}').map(|(labels, _)| labels.to_owned()))
+                .collect()
+        };
+        let text = rendered(true);
+        let mut healthy = series(&text, SINK_REPLICA_HEALTHY);
+        let mut failing = series(&text, SINK_REPLICA_PROBE_FAILING);
+        healthy.sort();
+        failing.sort();
+        assert_eq!(healthy.len(), 2, "{text}");
+        assert_eq!(failing, healthy, "{text}");
+        assert_eq!(
+            spate_test::metric_value(&text, SINK_REPLICA_PROBE_FAILING, &[("shard", "1")]),
+            Some(0.0),
+            "{text}"
+        );
+        let text = rendered(false);
+        assert!(
+            series(&text, SINK_REPLICA_PROBE_FAILING).is_empty(),
+            "{text}"
+        );
+    }
+
+    /// A pipeline that runs publishes a failing replica while it is idle, and
+    /// counts the flush of its stop.
+    #[test]
+    fn a_run_publishes_a_failing_replica_and_its_final_flush() {
+        use crate::metrics::names::{CHECKPOINT_COMMIT_FLUSHES_TOTAL, SINK_REPLICA_PROBE_FAILING};
+
+        let (source, shared, _script) = FakeSource::new();
+        let chain_shared = Arc::new(ChainShared::default());
+        let mut config = test_config(1);
+        config.metrics.exporter = crate::config::MetricsExporter::Prometheus;
+        let pipeline = config.pipeline.name.clone();
+        let handle = crate::metrics::install(&metrics_settings(&config)).expect("the exporter");
+        let sink = null_sink(1);
+        let label = sink.effective_replica_labels()[0][0].clone();
+        let reported = label.clone();
+        let sink = sink.with_probe(Box::new(move |round| {
+            round.failed(0, &reported, &SinkError::retryable("refused"));
+            Box::pin(async { Ok(()) })
+        }));
+        let runtime = Pipeline::from_config(config)
+            .expect("builder")
+            .sink(sink)
+            .expect("sink")
+            .chains(move |_ctx| fake_chain(&chain_shared, &shared))
+            .with_options(test_options())
+            .into_runtime(source)
+            .expect("into_runtime");
+        let shutdown = runtime.shutdown_handle();
+        let run = std::thread::spawn(move || runtime.run());
+        wait_until(HANG, "the replica reads failing", || {
+            let failing = [("pipeline", pipeline.as_str()), ("replica", label.as_str())];
+            spate_test::metric_value(&handle.render(), SINK_REPLICA_PROBE_FAILING, &failing)
+                == Some(1.0)
+        });
+        shutdown.trigger();
+        wait_until(HANG, "run to return", || run.is_finished());
+        run.join().unwrap().unwrap();
+        assert_eq!(
+            spate_test::metric_value(
+                &handle.render(),
+                CHECKPOINT_COMMIT_FLUSHES_TOTAL,
+                &[("pipeline", pipeline.as_str()), ("outcome", "ok")],
+            ),
+            Some(1.0)
         );
     }
 

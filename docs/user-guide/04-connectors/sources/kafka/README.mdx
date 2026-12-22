@@ -291,8 +291,11 @@ The framework never uses librdkafka's position-based auto-commit. Instead:
   coordinator that stops answering holds a revocation or a stop for no longer.
   A commit with no answer in that time counts as failed. It can still land
   later, and if it does not, its partitions are read again from their last
-  committed offset. A failed final commit does not fail the run: the controller
-  logs `final commit flush failed; offsets will replay` at `ERROR`.
+  committed offset. Each failed one counts in
+  `spate_checkpoint_commit_flushes_total{outcome="error"}`. A failed final
+  commit does not fail a run that a signal stopped: the controller logs
+  `final commit flush failed; offsets will replay` at `ERROR`, and the exit
+  report's `final_commit_error` holds the error.
 - When the source closes, it waits up to 10 seconds for its consumers' close. A
   close the coordinator has not answered by then goes on in the background, so a
   stop ends while the coordinator is silent, with or without a commit to make.

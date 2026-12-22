@@ -95,7 +95,7 @@ pub use pipeline::{PipelineMetrics, PipelineState};
 // The runtime owns the only instance and the sampler that feeds it.
 pub(crate) use pipeline::{IoBusySampler, IoRuntimeMetrics, busy_reading as io_busy_reading};
 pub use queue::QueueMetrics;
-pub(crate) use sink::{FlushReason, SinkCheckMetrics, SinkShardMetrics};
+pub(crate) use sink::{FlushReason, SinkCheckMetrics, SinkProbeMetrics, SinkShardMetrics};
 // Labels a family the sink worker alone observes; no connector can produce a
 // write attempt of its own, so this stays crate-internal.
 pub(crate) use sink::AttemptOutcome;
@@ -536,6 +536,7 @@ mod tests {
             let cp = CheckpointMetrics::new(&labels("orders_kafka"), false);
             cp.set_pending_max(12);
             cp.commit(true, Duration::from_millis(4));
+            cp.commit_flush(false);
             cp.set_watermark_age(Duration::from_secs(1));
 
             let pl = PipelineMetrics::new(&labels("orders_kafka"), "0.1.0");
@@ -559,6 +560,7 @@ mod tests {
             r#"spate_sink_replica_errors_total{pipeline="orders",component="orders_kafka",component_type="kafka",shard="3",replica="ch-3-1"} 1"#,
             r#"spate_sink_shard_healthy{pipeline="orders",component="orders_kafka",component_type="kafka",shard="3"} 0"#,
             r#"spate_checkpoint_commits_total{pipeline="orders",component="orders_kafka",component_type="kafka",outcome="ok"} 1"#,
+            r#"spate_checkpoint_commit_flushes_total{pipeline="orders",component="orders_kafka",component_type="kafka",outcome="error"} 1"#,
             r#"spate_pipeline_state{pipeline="orders",component="orders_kafka",component_type="kafka",state="running"} 1"#,
             r#"spate_pipeline_info{pipeline="orders",component="orders_kafka",component_type="kafka",version="0.1.0"} 1"#,
         ] {
@@ -1448,6 +1450,60 @@ mod tests {
         let _shard = SinkShardMetrics::try_new(&labels, 0, &["r0".into()], E2eBasis::Ingest)
             .expect("free series");
         SinkCheckMetrics::try_new(&labels).expect("a check claim beside a shard claim");
+    }
+
+    /// A sink's probe gauges read `0` before any round, move one replica at a
+    /// time, and have one owner (INV-10). A shard or a label the sink does not
+    /// have moves none.
+    #[test]
+    fn a_sink_probe_gauge_starts_at_zero_and_has_one_owner() {
+        let recorder = configured_builder().expect("buckets").build_recorder();
+        let handle = recorder.handle();
+        metrics::with_local_recorder(&recorder, || {
+            let labels = labels("probe_owner");
+            let replicas = [vec!["a".to_owned(), "b".to_owned()], vec!["c".to_owned()]];
+            let owner = SinkProbeMetrics::try_new(&labels, &replicas).expect("free series");
+            let failing = || {
+                ["a", "b", "c"].map(|replica| {
+                    spate_test::metric_value(
+                        &handle.render(),
+                        names::SINK_REPLICA_PROBE_FAILING,
+                        &[("replica", replica)],
+                    )
+                    .expect("registered at build")
+                })
+            };
+            assert_eq!(failing(), [0.0; 3], "a replica not asked has not failed");
+            owner.set_failing(0, "b", true);
+            owner.set_failing(1, "c", true);
+            assert_eq!(failing(), [0.0, 1.0, 1.0]);
+            owner.set_failing(0, "c", true);
+            owner.set_failing(2, "a", true);
+            owner.clear(2);
+            assert_eq!(failing(), [0.0, 1.0, 1.0]);
+            owner.clear(0);
+            assert_eq!(failing(), [0.0, 0.0, 1.0]);
+            assert!(matches!(
+                SinkProbeMetrics::try_new(&labels, &replicas),
+                Err(MetricsError::DuplicateSeries(_))
+            ));
+            owner.set_failing(1, "c", false);
+            assert_eq!(failing(), [0.0; 3]);
+            drop(owner);
+            SinkProbeMetrics::try_new(&labels, &replicas).expect("the claim frees with its owner");
+        });
+    }
+
+    /// Pins that a sink's shard, check and probe series are separate claims,
+    /// so a sink with all three builds.
+    #[test]
+    fn a_sink_probe_claim_does_not_collide_with_its_shards_or_check() {
+        let labels = labels("probe_beside_shard");
+        let replicas = vec!["r0".to_owned()];
+        let _shard = SinkShardMetrics::try_new(&labels, 0, &replicas, E2eBasis::Ingest)
+            .expect("free series");
+        let _check = SinkCheckMetrics::try_new(&labels).expect("a check claim beside a shard");
+        SinkProbeMetrics::try_new(&labels, &[replicas]).expect("a probe claim beside both");
     }
 
     /// Both gauges come through the infallible path, so the owner's claim is

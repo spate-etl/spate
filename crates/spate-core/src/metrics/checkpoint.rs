@@ -16,6 +16,8 @@ pub struct CheckpointMetrics {
     pending_max: OwnedGauge,
     commits_ok: Counter,
     commits_err: Counter,
+    commit_flushes_ok: Counter,
+    commit_flushes_err: Counter,
     commit_duration: Histogram,
     ceiling_pauses: Counter,
     watermark_age: OwnedGauge,
@@ -63,6 +65,16 @@ impl CheckpointMetrics {
             commits_ok: labels.counter1(names::CHECKPOINT_COMMITS_TOTAL, names::L_OUTCOME, "ok"),
             commits_err: labels.counter1(
                 names::CHECKPOINT_COMMITS_TOTAL,
+                names::L_OUTCOME,
+                "error",
+            ),
+            commit_flushes_ok: labels.counter1(
+                names::CHECKPOINT_COMMIT_FLUSHES_TOTAL,
+                names::L_OUTCOME,
+                "ok",
+            ),
+            commit_flushes_err: labels.counter1(
+                names::CHECKPOINT_COMMIT_FLUSHES_TOTAL,
                 names::L_OUTCOME,
                 "error",
             ),
@@ -145,6 +157,15 @@ impl CheckpointMetrics {
             self.commits_err.increment(1);
         }
         self.commit_duration.record(d.as_secs_f64());
+    }
+
+    /// Count one flush of the source's stored commits.
+    pub(crate) fn commit_flush(&self, ok: bool) {
+        if ok {
+            self.commit_flushes_ok.increment(1);
+        } else {
+            self.commit_flushes_err.increment(1);
+        }
     }
 
     /// Set how long the longest-waiting partition watermark has waited on its

@@ -7,6 +7,7 @@
 use super::readiness::ShardReadiness;
 use super::{REPLICA_PROBE_TIMEOUT, REPLICAS_AT_ONCE, ShardWriter, SinkProbeFn};
 use crate::error::SinkError;
+use crate::metrics::SinkProbeMetrics;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -32,7 +33,10 @@ use tokio::time::Instant;
 ///
 /// [`answered`](Self::answered) and [`failed`](Self::failed) name a replica.
 /// The runtime logs a replica when it starts failing and when it answers
-/// again, with the sink's name, the shard and the replica's label.
+/// again, with the sink's name, the shard and the replica's label. While a
+/// replica of an asked shard fails, `spate_sink_replica_probe_failing` reads 1
+/// for it. The gauge reads 0 once the replica answers, or once a round does
+/// not ask its shard.
 #[derive(Clone)]
 pub struct ProbeRound(Option<Arc<RoundLog>>);
 
@@ -85,7 +89,10 @@ impl ProbeRound {
         }
     }
 
-    /// The replica labelled `replica`, of shard `shard`, answered.
+    /// The replica labelled `replica`, of shard `shard`, answered. The label
+    /// is one of the sink's
+    /// [`replica_labels`](crate::sink::SinkParts::replica_labels): another
+    /// label reaches the log and no metric.
     pub fn answered(&self, shard: usize, replica: &str) {
         if let Some(log) = &self.0 {
             log.report(shard, replica, None);
@@ -93,6 +100,7 @@ impl ProbeRound {
     }
 
     /// The replica labelled `replica`, of shard `shard`, failed with `error`.
+    /// The label is one of the sink's, as for [`answered`](Self::answered).
     pub fn failed(&self, shard: usize, replica: &str, error: &SinkError) {
         if let Some(log) = &self.0 {
             log.report(shard, replica, Some(error));
@@ -140,6 +148,9 @@ pub(crate) struct RoundLog {
     /// round that only records them.
     shards: Vec<ShardReadiness>,
     shard_count: usize,
+    /// The sink's probe gauges. `None` for a sink with no probe, and for a
+    /// round that only records.
+    metrics: Option<SinkProbeMetrics>,
     state: Mutex<LogState>,
 }
 
@@ -172,13 +183,19 @@ impl LogState {
 }
 
 impl RoundLog {
-    /// The log of `sink`, whose round verdicts go to `shards`.
-    pub(crate) fn new(sink: String, shards: Vec<ShardReadiness>) -> Self {
+    /// The log of `sink`, whose round verdicts go to `shards` and whose
+    /// replica answers go to `metrics`.
+    pub(crate) fn new(
+        sink: String,
+        shards: Vec<ShardReadiness>,
+        metrics: Option<SinkProbeMetrics>,
+    ) -> Self {
         let shard_count = shards.len();
         RoundLog {
             sink,
             shards,
             shard_count,
+            metrics,
             state: Mutex::new(LogState::new(shard_count)),
         }
     }
@@ -194,6 +211,7 @@ impl RoundLog {
             sink,
             shards: Vec::new(),
             shard_count,
+            metrics: None,
             state: Mutex::new(state),
         }
     }
@@ -203,9 +221,15 @@ impl RoundLog {
     }
 
     /// Start a round at `start` that asks `asked`: nothing decided or
-    /// reported yet.
+    /// reported yet. The gauges of a shard it does not ask read 0, since the
+    /// shard's breakers speak for its replicas.
     pub(crate) fn begin(&self, start: Instant, asked: Vec<bool>) {
         let mut state = lock(&self.state);
+        if let Some(metrics) = &self.metrics {
+            for (shard, _) in asked.iter().enumerate().filter(|(_, asked)| !**asked) {
+                metrics.clear(shard);
+            }
+        }
         state.start = Some(start);
         state.decided = vec![None; asked.len()];
         state.asked = asked;
@@ -296,6 +320,13 @@ impl RoundLog {
         let was_failing = {
             let mut state = lock(&self.state);
             let was = state.last.get(&key).copied();
+            // Under the lock, so a report that lands as the next round begins
+            // cannot set the gauge of a shard that round has cleared.
+            if let Some(metrics) = &self.metrics
+                && state.asked.get(shard).copied().unwrap_or(false)
+            {
+                metrics.set_failing(shard, replica, error.is_some());
+            }
             state.this.insert(key, error.is_some());
             was
         };
@@ -363,7 +394,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// them a round started on, so each is asked again in turn.
 ///
 /// `labels` names each replica, in the same `[shard][replica]` shape: pass
-/// the labels the sink's metrics use.
+/// the labels the sink's metrics use, which also select the replica's
+/// `spate_sink_replica_probe_failing` series.
 ///
 /// # Panics
 ///
@@ -446,7 +478,9 @@ where
 
 /// Build a [`SinkProbeFn`] for a sink whose `shards` shards all write through
 /// one client: a round probes `endpoint` once via [`ShardWriter::probe`] and
-/// answers for every shard it asks. `label` names the endpoint in the logs.
+/// answers for every shard it asks. `label` names the endpoint in the logs and
+/// selects its `spate_sink_replica_probe_failing` series, so pass the label
+/// the sink's metrics use.
 ///
 /// The answer reaches each asked shard: [`ProbeRound::covered`] when the
 /// endpoint answers within [`REPLICA_PROBE_TIMEOUT`], and

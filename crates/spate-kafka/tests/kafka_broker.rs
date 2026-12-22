@@ -19,6 +19,7 @@ use spate_core::record::PartitionId;
 use spate_core::source::{Source, SourceCtx, SourceEvent, SourceLane, SourceMetricsCtx};
 use spate_kafka::{KafkaSource, KafkaSourceConfig, KafkaStoreConfig};
 use spate_test::HANG;
+use spate_test_kafka_read::{Take, read_kept};
 use spate_test_support::{
     Broker, CLUSTER_NODES, KafkaBroker, KafkaCluster, SingleBroker, docker_name,
 };
@@ -362,27 +363,35 @@ fn start_transactional_broker() -> SingleBroker {
     SingleBroker::start(KafkaBroker::selected().transactional()).expect("start kafka container")
 }
 
-/// One round of the aborting producer: a transaction of one large record,
-/// aborted, then a transaction of one small record, committed.
-fn abort_and_commit(producer: &BaseProducer, rounds: std::ops::Range<usize>) {
+/// `rounds` rounds of an aborting producer. A round is one transaction of
+/// `records` large records, aborted, then one of `records` small records,
+/// committed. The small records are numbered in order from `first`.
+fn abort_and_commit(producer: &BaseProducer, first: usize, rounds: usize, records: usize) {
     /// Under the one-megabyte fetch size per partition, so a fetch response
-    /// holds one aborted record and the marker behind it.
+    /// holds one aborted record.
     const ABORTED: usize = 900_000;
     let aborted = vec![7u8; ABORTED];
     let deadline = Instant::now() + HANG;
     let send = |payload: &[u8]| {
         let record = BaseRecord::<(), _>::to(TOPIC).partition(0).payload(payload);
         spate_test_support::send(producer, record, deadline).expect("enqueue");
-        producer.flush(support::TRANSACTION_TIMEOUT).expect("flush");
     };
-    for round in rounds {
+    for round in 0..rounds {
         producer.begin_transaction().expect("begin");
-        send(&aborted);
+        for _ in 0..records {
+            send(&aborted);
+        }
+        // An abort fails while a delivery report is waiting to be polled.
+        producer.flush(support::TRANSACTION_TIMEOUT).expect("flush");
         producer
             .abort_transaction(support::TRANSACTION_TIMEOUT)
             .expect("abort");
         producer.begin_transaction().expect("begin");
-        send(format!("round-{round}").as_bytes());
+        let start = first + round * records;
+        for record in start..start + records {
+            send(format!("record-{record}").as_bytes());
+        }
+        producer.flush(support::TRANSACTION_TIMEOUT).expect("flush");
         producer
             .commit_transaction(support::TRANSACTION_TIMEOUT)
             .expect("commit");
@@ -399,6 +408,10 @@ fn real_broker_a_partition_at_the_ceiling_stops_fetching() {
     /// The default `queued.max.messages.kbytes`.
     const PREFETCH_BYTES: f64 = 65_536.0 * 1024.0;
     const ONE_X: usize = 40;
+    /// The large records written behind the pause, five times
+    /// [`PREFETCH_BYTES`], and the small ones beside them.
+    const BEHIND: usize = 9 * ONE_X;
+    const RECORDS: usize = ONE_X + BEHIND;
     let kafka = start_transactional_broker();
     let brokers = kafka.bootstrap().to_owned();
     let producer = support::transactional_producer(&brokers, TOPIC, "ceiling");
@@ -497,7 +510,7 @@ fn real_broker_a_partition_at_the_ceiling_stops_fetching() {
 
     // The first rounds land before the pause, so the purge it makes runs over
     // queued records and markers.
-    abort_and_commit(&producer, 0..ONE_X);
+    abort_and_commit(&producer, 0, ONE_X, 1);
     spate_test::wait_until(HANG, "the partition is paused at the source", || {
         metric(names::CHECKPOINT_CEILING_PAUSES_TOTAL) >= 1.0
     });
@@ -508,16 +521,36 @@ fn real_broker_a_partition_at_the_ceiling_stops_fetching() {
     // still hold fetches made before the client was paused.
     received_after_a_snapshot();
     let before = received_after_a_snapshot();
-    abort_and_commit(&producer, ONE_X..ONE_X * 10);
+    let start = settled_end(&brokers, TOPIC, 0);
+    // A transaction takes about 100 ms however many records it holds.
+    abort_and_commit(&producer, ONE_X, BEHIND / ONE_X, ONE_X);
+    let end = settled_end(&brokers, TOPIC, 0);
+    // An aborted record that never reached the broker fails neither the flush
+    // nor the abort.
+    assert!(
+        end - start >= 2 * BEHIND as i64,
+        "the log grew by {} offsets, short of {BEHIND} aborted and {BEHIND} committed records",
+        end - start,
+    );
+    // A client that is not paused reads the whole log, so the source's client
+    // has had at least the time that takes on this machine.
+    let control = support::from_start(&brokers, TOPIC, 1, &[("isolation.level", "read_committed")]);
+    read_kept(
+        &control,
+        Take::Exactly(2 + RECORDS),
+        "every committed record",
+        |_| Some(()),
+    );
+    drop(control);
+    // The first snapshot can be from before the control's last read.
+    received_after_a_snapshot();
     let received = received_after_a_snapshot() - before;
     assert!(
         received < PREFETCH_BYTES,
-        "the client received {received} bytes over {} aborted transactions behind a paused \
+        "the client received {received} bytes over {BEHIND} aborted records behind a paused \
          partition",
-        ONE_X * 9,
     );
 
-    let end = settled_end(&brokers, TOPIC, 0);
     script.release_writes();
     let delivered = || -> Vec<Vec<u8>> {
         script
@@ -526,7 +559,7 @@ fn real_broker_a_partition_at_the_ceiling_stops_fetching() {
             .flat_map(|write| spate_test::decode_rows(&write.payload))
             .collect()
     };
-    let last = format!("round-{}", ONE_X * 10 - 1).into_bytes();
+    let last = format!("record-{}", RECORDS - 1).into_bytes();
     spate_test::wait_until(HANG, "the last record reaches the sink", || {
         delivered().last() == Some(&last)
     });
@@ -542,7 +575,7 @@ fn real_broker_a_partition_at_the_ceiling_stops_fetching() {
     assert!(exit.is_ok(), "{exit:?}");
 
     let mut want = vec![b"head".to_vec(), b"next".to_vec()];
-    want.extend((0..ONE_X * 10).map(|round| format!("round-{round}").into_bytes()));
+    want.extend((0..RECORDS).map(|record| format!("record-{record}").into_bytes()));
     assert_eq!(delivered(), want, "every committed record, once, in order");
 }
 

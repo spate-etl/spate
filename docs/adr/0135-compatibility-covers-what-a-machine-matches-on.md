@@ -39,15 +39,15 @@ For behavior:
 
 ## Decision outcome
 
-Chosen options: "No log line is covered" and "A change that an existing setup has
-to act on is breaking".
+Chosen options: "No log line is covered" and "A change that an existing setup
+has to act on is breaking".
 
 A log line and an error's text are written for a person, and rewording them is
 how they improve. Covering the quoted lines would make quoting one in the docs a
 commitment, and each would need a test that pins its words. Covering the field
 names alone gives an operator little, because a query needs the message or the
-target to find the line. Metrics and error kinds carry the same facts as bounded
-values.
+target to find the line. Metrics and error kinds give a program bounded values
+to match on.
 
 A list of names alone would leave out breaks that already ship with the marker,
 such as a config value that a new ceiling refuses.
@@ -58,7 +58,8 @@ such as a config value that a new ceiling refuses.
 - Good, because a contributor and a reviewer read one page to choose the marker.
 - Bad, because two failures have no covered signal. A failed flush of the final
   commit, and an idle replica that fails its readiness probe while its shard
-  still answers, appear only in the log.
+  still answers, appear only in the log
+  ([#2873](https://github.com/spate-etl/spate/issues/2873)).
 - Bad, because a partition that stops fetching has a gauge of its own only with
   `metrics.per_partition_detail` on. By default its lag is the covered signal.
 - Bad, because the behavior rule needs judgment for each change.

@@ -47,13 +47,12 @@ Text written for a person to read can change in any release:
   output of `Display` and `Debug`. To decide in code, match on `kind()` or
   `class()`.
 - **Log lines**: the message, the field names, the level and the target. A page
-  that quotes a log line describes what the current release writes. An alert on a
-  metric keeps working across releases, and an alert on a log line can stop
-  matching.
+  that quotes a log line describes what the current release writes. After an
+  upgrade, an alert on a log line can stop matching.
 - **The `/readyz` body**: the names of the conditions it lists. The status code
   carries the result.
 
-Two parts of the Rust API are also outside the promise:
+These parts of the Rust API are also outside the promise:
 
 - **Hidden items**: an item marked `#[doc(hidden)]`, which includes everything
   behind a `testing` feature.

@@ -219,21 +219,24 @@ pub struct ExitReport {
     /// ran, as after a controller panic. An earlier commit that failed is not
     /// listed.
     pub final_commit_error: Option<SourceError>,
-    /// How many batches read from the partitions the source held at the final
-    /// commit stayed past the last acknowledged position. Their records replay
-    /// on the next start, including those of a batch the sink wrote behind one
-    /// it did not. A stop that finds the sink behind can leave some. Batches
-    /// of a partition revoked during the run are not counted, and neither are
-    /// acknowledged batches that replay because the final commit failed or
-    /// their unit was handed back. `None` after a
-    /// controller panic, when the count is unknown.
+    /// How many batches stayed past the last acknowledged position of the
+    /// partitions assigned when the run ended, including those of a unit the
+    /// source handed back. Their records are read again, on the next start or
+    /// by another instance, and so are those of a batch the sink wrote behind
+    /// one it did not. A stop that finds the sink behind can leave some.
+    ///
+    /// Batches of a partition revoked during the run are not counted.
+    /// Acknowledged batches are not either, and they can replay when the final
+    /// commit fails, when their unit is handed back, or when the feed's close
+    /// cannot send their acknowledgment. `None` after a controller panic, when
+    /// the count is unknown.
     pub unacknowledged_batches: Option<usize>,
     /// Why [`Source::stop_reading`](crate::source::Source::stop_reading)
     /// failed. Units the source did not hand back come back from the feed. A
-    /// hand-back that fails in the feed's close is only logged.
-    /// The run can still read [`ExitState::Completed`]. `None` when the call
-    /// succeeded or was not made, as on a run that drained its input, and
-    /// after a controller panic.
+    /// hand-back that fails in the feed's close is only logged. The run can
+    /// still read [`ExitState::Completed`]. `None` when the call succeeded or
+    /// was not made, as on a run that drained its input, and after a controller
+    /// panic.
     pub hand_back_error: Option<SourceError>,
 }
 

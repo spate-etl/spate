@@ -10515,6 +10515,24 @@ fn a_revocation_that_arrives_at_its_deadline_counts_a_timeout() {
     assert_eq!(timeouts_at_exit(h, &handle, name), Some(1.0));
 }
 
+/// A revocation that starts during a stop's reading has the stop reserve as
+/// its deadline, and counts a timeout there.
+#[test]
+fn a_revocation_that_ends_at_the_stop_reserve_counts_a_timeout() {
+    let name = "revocation-at-reserve";
+    let clock = crate::clock::TestClock::frozen();
+    let (h, handle) = start_revoking(name, &clock, blocked_chain);
+    h.shared.lock().unwrap().read_on_stop = true;
+    h.shutdown.trigger();
+    wait_until(HANG, "the read phase", || {
+        h.shared.lock().unwrap().reading_on_stop_calls > 0
+    });
+    revoke_a_blocked_lane(&h);
+    wait_for_revocation_wait(&h);
+    clock.advance(REVOKE_DRAIN - crate::feed::STOP_RESERVE);
+    assert_eq!(timeouts_at_exit(h, &handle, name), Some(1.0));
+}
+
 /// A revocation that drains before its deadline counts no timeout.
 #[test]
 fn a_revocation_that_drains_in_time_counts_no_timeout() {

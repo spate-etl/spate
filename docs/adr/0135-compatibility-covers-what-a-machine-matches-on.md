@@ -56,10 +56,11 @@ such as a config value that a new ceiling refuses.
 
 - Good, because rewording a message is an ordinary changelog entry.
 - Good, because a contributor and a reviewer read one page to choose the marker.
-- Bad, because two failures have no covered signal. A failed flush of the final
-  commit, and an idle replica that fails its readiness probe while its shard
-  still answers, appear only in the log
-  ([#2873](https://github.com/spate-etl/spate/issues/2873)).
+- Bad, because some failures appear only in the log
+  ([#2873](https://github.com/spate-etl/spate/issues/2873)). One is a failed
+  flush of stored commits, during a revocation or when a signal stops the run.
+  Another is an idle replica that fails its readiness probe while its shard
+  still answers.
 - Bad, because a partition that stops fetching has a gauge of its own only with
   `metrics.per_partition_detail` on. By default its lag is the covered signal.
 - Bad, because the behavior rule needs judgment for each change.

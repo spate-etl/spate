@@ -211,8 +211,8 @@ fn build_system_linked(image: &str, tag: &str, out: &Path) -> PathBuf {
         .with_env_var("HOME", "/tmp")
         .with_env_var("CARGO_TARGET_DIR", BUILDER_TARGET_DIR)
         .with_env_var("CARGO_TERM_COLOR", "never");
-    for (key, value) in builder_profile_env(|key| std::env::var(key).ok()) {
-        builder = builder.with_env_var(key, value);
+    if let Some((key, level)) = builder_debuginfo(|key| std::env::var(key).ok()) {
+        builder = builder.with_env_var(key, level);
     }
     let builder = builder.start().expect("run the builder container");
     let code = builder.exit_code().expect("exit code");
@@ -231,42 +231,26 @@ fn build_system_linked(image: &str, tag: &str, out: &Path) -> PathBuf {
     out.join(SYSTEM_CLIENT)
 }
 
-/// The debuginfo profile keys the process sets, with their values, for the
-/// builder to inherit: the builder container gets none of the host's
+/// The debuginfo level the process sets for the profile `cargo build` uses, for
+/// the builder to inherit: the builder container gets none of the host's
 /// environment, and cargo's default debuginfo fills the runner's disk.
-fn builder_profile_env(lookup: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, String)> {
-    ["CARGO_PROFILE_DEV_DEBUG", "CARGO_PROFILE_TEST_DEBUG"]
-        .into_iter()
-        .filter_map(|key| lookup(key).map(|value| (key, value)))
-        .collect()
+fn builder_debuginfo(
+    lookup: impl Fn(&'static str) -> Option<String>,
+) -> Option<(&'static str, String)> {
+    const KEY: &str = "CARGO_PROFILE_DEV_DEBUG";
+    lookup(KEY).map(|level| (KEY, level))
 }
 
-/// The builder inherits exactly the two profile keys the process sets, with
-/// their values, and nothing when it sets neither.
+/// The builder inherits the `dev` level the process sets, and nothing when it
+/// sets none.
 #[test]
-fn builder_profile_env_forwards_the_host_level() {
-    fn host(set: &'static [(&'static str, &'static str)]) -> impl Fn(&str) -> Option<String> {
-        move |key| {
-            set.iter()
-                .find(|(k, _)| *k == key)
-                .map(|(_, v)| (*v).to_owned())
-        }
-    }
+fn builder_debuginfo_forwards_the_host_level() {
+    let host = |key| (key == "CARGO_PROFILE_DEV_DEBUG").then(|| "line-tables-only".to_owned());
     assert_eq!(
-        builder_profile_env(host(&[("CARGO_PROFILE_DEV_DEBUG", "line-tables-only")])),
-        vec![("CARGO_PROFILE_DEV_DEBUG", "line-tables-only".to_owned())],
+        builder_debuginfo(host),
+        Some(("CARGO_PROFILE_DEV_DEBUG", "line-tables-only".to_owned())),
     );
-    assert_eq!(
-        builder_profile_env(host(&[
-            ("CARGO_PROFILE_DEV_DEBUG", "line-tables-only"),
-            ("CARGO_PROFILE_TEST_DEBUG", "full"),
-        ])),
-        vec![
-            ("CARGO_PROFILE_DEV_DEBUG", "line-tables-only".to_owned()),
-            ("CARGO_PROFILE_TEST_DEBUG", "full".to_owned()),
-        ],
-    );
-    assert!(builder_profile_env(host(&[])).is_empty());
+    assert_eq!(builder_debuginfo(|_| None), None);
 }
 
 /// A directory, emptied on creation and removed on drop.

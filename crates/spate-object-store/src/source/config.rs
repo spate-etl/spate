@@ -358,8 +358,8 @@ mod tests {
         }
     }
 
-    /// Regression for #2893: the escapes a refused `#` or `?` is told to use
-    /// load, and name the prefix holding the character itself.
+    /// The escapes a refused `#` or `?` is told to use load, and name the
+    /// prefix holding the character itself.
     #[test]
     fn an_escaped_hash_or_question_mark_names_the_prefix() {
         for (url, prefix) in [
@@ -393,7 +393,8 @@ mod tests {
         err.to_string()
     }
 
-    /// Each rule names the key it refuses under `source.s3`.
+    /// Each rule names the key it refuses under `source.s3`. Regression for
+    /// #2893.
     #[test]
     fn each_rule_names_the_key_it_refuses() {
         let scheme = "the source reads s3://, s3a://, file://, and https:// on an S3 or R2 \

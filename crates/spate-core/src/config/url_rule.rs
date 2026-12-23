@@ -141,8 +141,8 @@ impl<'a> UrlRule<'a> {
                 hint: hint.to_owned(),
             }));
         }
-        // No client sends a fragment, and one that appends a path to the URL
-        // loses the path into it.
+        // An HTTP request target has no fragment, and a client that appends a
+        // path to the URL loses the path into it.
         if url.fragment().is_some() {
             return Err(UrlRuleError(Refusal::Fragment));
         }

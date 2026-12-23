@@ -293,6 +293,9 @@ Every other CI job, such as `Feature matrix and default-feature tests` or `Loom 
 
 The `ci` profile prints a failing test's output as soon as it fails, and again in the summary at the end.
 A wait that reaches `HANG` panics with `hung after 60s waiting for:` and the description passed to it, so write that description as the state you expected.
+The panic names the line that called the wait.
+The async waits name a line inside `spate-test`, so find those by their description.
+Put `#[track_caller]` on a test helper that wraps a wait, and the panic names the line that called the helper.
 When the value a wait polls would explain a hang, wait with `spate_test::wait_for_value`, or with `wait_for_value_async` or `yield_for_value` in an async test.
 The panic of each also prints the last value it read.
 

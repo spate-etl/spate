@@ -343,6 +343,7 @@ impl SourceScript {
     ///
     /// When `timeout` passes first, naming the partition and the target and
     /// carrying the last offset committed for the partition.
+    #[track_caller]
     pub fn wait_committed(&self, timeout: Duration, partition: PartitionId, offset: i64) {
         crate::wait_for_value(
             timeout,
@@ -398,6 +399,7 @@ impl DrainBarrierProbe {
     /// # Panics
     ///
     /// When `timeout` passes first, carrying the parties still outstanding.
+    #[track_caller]
     pub fn wait(&self, timeout: Duration) {
         if !self.barrier.wait(timeout) {
             panic!(

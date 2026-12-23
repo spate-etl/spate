@@ -98,7 +98,7 @@ impl ClickHouseStoreConfig {
     ///
     /// - an empty `shards`, or a shard with no replicas;
     /// - a replica URL that is not `http://` or `https://`, or that carries
-    ///   credentials or a query;
+    ///   credentials, a query or a fragment;
     /// - `tls.root_ca` set while no replica is `https://`.
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.check(&SectionPath::unplaced(COMPONENT_TYPE))
@@ -181,6 +181,10 @@ mod tests {
                 "shards: [{replicas: [\"http://a\", \"http://svc:hunter2@b\"]}]",
                 "shards[0].replicas[1]: carries userinfo; set them in the store's `username` \
                  and `password`",
+            ),
+            (
+                "shards: [{replicas: [\"http://a/#x\"]}]",
+                "shards[0].replicas[0]: carries a fragment; write a `#` in the path as `%23`",
             ),
             (
                 "shards: [{replicas: [\"ftp://a\"]}]",

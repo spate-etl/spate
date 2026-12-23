@@ -56,7 +56,7 @@ pub(crate) const ENDPOINT: UrlRule<'static> = URL.refuse_query(CREDENTIALS);
 /// # Errors
 ///
 /// [`ConfigError::Component`] at `feed.sqs.queue_url` when it is not an
-/// `http` or `https` URL, or carries userinfo.
+/// `http` or `https` URL, or carries userinfo or a fragment.
 pub(crate) fn queue_url(queue_url: &str) -> Result<Url, ConfigError> {
     URL.check(queue_url)
         .map_err(|e| SectionPath::feed(COMPONENT_TYPE).invalid("queue_url", e.to_string()))
@@ -168,7 +168,8 @@ impl SqsFeedConfig {
     ///
     /// [`ConfigError::Component`], starting at `feed.sqs`, for a
     /// `visibility` outside 3 s to 12 h or not in whole seconds, a
-    /// `queue_url` that is not an `http` or `https` URL or carries userinfo,
+    /// `queue_url` that is not an `http` or `https` URL or carries userinfo or
+    /// a fragment,
     /// and a `queue_url` that names a FIFO queue.
     pub fn validate(&self) -> Result<(), ConfigError> {
         let at = SectionPath::feed(COMPONENT_TYPE);
@@ -458,6 +459,11 @@ pub(crate) mod tests {
                 at("queue_url"),
                 "feed.sqs.queue_url: carries userinfo; credentials come from the store's \
                  identity keys or the AWS SDK's default provider chain",
+            ),
+            (
+                "sqs: { queue_url: \"https://sqs.eu-west-2.amazonaws.com/1/q#x\" }",
+                at("queue_url"),
+                "feed.sqs.queue_url: carries a fragment; write a `#` in the path as `%23`",
             ),
             (
                 "sqs: { queue_url: \"https://sqs.eu-west-2.amazonaws.com/1/q.fifo\" }",

@@ -100,7 +100,7 @@ unknown fields are rejected with the offending key.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `shards` | list of `{ replicas: [url] }` | `required` | One entry per shard, each with its replica HTTP(S) URLs. A URL that carries credentials or a query fails at load. |
+| `shards` | list of `{ replicas: [url] }` | `required` | One entry per shard, each with its replica HTTP(S) URLs. A URL that carries credentials, a query or a fragment fails at load. |
 | `username` | string | `none` | The user every request logs in as (interpolate secrets via `${VAR}` or `${file:/path}`). |
 | `password` | string | `none` | The password for `username` (interpolate secrets via `${VAR}` or `${file:/path}`). Renders `<redacted>` in `Debug` output. |
 | `tls.root_ca` | path | `none` | PEM bundle of root CAs trusted in addition to the system trust store. Requires an `https://` replica. See [Security](#security-tls). |
@@ -198,8 +198,8 @@ connection is encrypted (rustls is always compiled in), with the store's
 `username` and `password` authenticating over it. Keep the password out of the
 file with `${VAR}` or `${file:/path}`
 [interpolation](../../../03-guides/configuring-pipelines.mdx#environment-interpolation).
-A replica or `distributed.endpoint` URL that carries credentials is
-rejected at load.
+A replica or `distributed.endpoint` URL that carries credentials or a
+fragment is rejected at load.
 
 So is one that carries a query, even a bare `?`, because the client replaces
 the query on every request. The login goes in the store's `username` and

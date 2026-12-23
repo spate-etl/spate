@@ -163,7 +163,8 @@ const REGISTRY_URL: UrlRule<'static> =
 /// # Errors
 ///
 /// [`ConfigError::Component`] at `url` under `at`, the store's path, when it
-/// is not an `http` or `https` URL, or carries userinfo or a query.
+/// is not an `http` or `https` URL, or carries userinfo, a query or a
+/// fragment.
 pub(crate) fn registry_url(url: &str, at: &SectionPath) -> Result<Url, ConfigError> {
     REGISTRY_URL
         .check(url)
@@ -242,14 +243,10 @@ impl std::fmt::Display for Failure {
 impl Endpoint {
     /// The endpoint at `base`, a URL [`registry_url`] returned.
     pub(crate) fn new(base: Url, basic_auth: Option<(String, Option<Secret>)>) -> Endpoint {
-        // `registry_url` refused userinfo and a query, so only the fragment
-        // stays out of messages.
-        let mut registry = base.clone();
-        registry.set_fragment(None);
         Endpoint {
+            registry: base.as_str().into(),
             base,
             basic_auth,
-            registry: registry.as_str().into(),
         }
     }
 
@@ -275,7 +272,6 @@ impl Endpoint {
     /// `segments` appended to the configured URL's path.
     fn url(&self, segments: &[&str]) -> Url {
         let mut url = self.base.clone();
-        url.set_fragment(None);
         url.path_segments_mut()
             .expect("registry_url admits only http(s) URLs")
             .pop_if_empty()
@@ -1617,19 +1613,16 @@ mod tests {
             ("https://sr/?token=hunter2", QUERY_REFUSAL),
             ("https://sr/?hunter2", QUERY_REFUSAL),
             ("https://sr?", QUERY_REFUSAL),
+            (
+                "https://sr/#hunter2",
+                "carries a fragment; write a `#` in the path as `%23`",
+            ),
         ] {
             let err = registry_url(url, &test_path())
                 .expect_err("the URL is rejected")
                 .to_string();
             assert_eq!(err, format!("schema_registry.url: {expected}"), "{url}");
         }
-    }
-
-    /// Messages name the registry without the URL's fragment.
-    #[test]
-    fn the_registry_name_drops_the_fragment() {
-        let endpoint = endpoint("https://sr:8081/registry#f");
-        assert_eq!(endpoint.registry(), "https://sr:8081/registry");
     }
 
     /// An `http://` registry builds a client with no usable system root,

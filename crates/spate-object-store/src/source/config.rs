@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use spate_core::config::{ComponentConfig, ConfigError, SectionPath, redact};
 use url::Url;
 
-use crate::s3::STORE_URL;
+use crate::s3::PREFIX_URL;
 use crate::source::location::{BAD_PREFIX, offline_store};
 
 /// The source's component type, and the key its section sits under.
@@ -100,8 +100,8 @@ pub struct ObjectSourceConfig {
     pub chunk_bytes: ByteSize,
 }
 
-// Hand-written: the `url` can carry userinfo or a query. The destructure
-// lists every field so a new one cannot reach `Debug` unredacted.
+// Hand-written: the `url` can carry userinfo, a query or a fragment. The
+// destructure lists every field so a new one cannot reach `Debug` unredacted.
 impl std::fmt::Debug for ObjectSourceConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let ObjectSourceConfig {
@@ -197,7 +197,7 @@ fn parse_url(at: &SectionPath, field: &str, value: &str) -> Result<Url, ConfigEr
     if value.trim().is_empty() {
         return Err(at.invalid(field, "must not be empty"));
     }
-    let url = STORE_URL
+    let url = PREFIX_URL
         .check(value)
         .map_err(|e| at.invalid(field, e.to_string()))?;
     // `memory://` builds a fresh empty store on every parse, so the source
@@ -358,6 +358,23 @@ mod tests {
         }
     }
 
+    /// The escapes a refused `#` or `?` is told to use load, and name the
+    /// prefix holding the character itself.
+    #[test]
+    fn an_escaped_hash_or_question_mark_names_the_prefix() {
+        for (url, prefix) in [
+            ("s3://bucket/data/run%231/", "data/run#1"),
+            ("s3://bucket/data/run%3F1/", "data/run?1"),
+            ("file:///data/run%231/", "data/run#1"),
+            ("file:///data/run%3F1/", "data/run?1"),
+        ] {
+            let body = format!("  url: \"{url}\"\n");
+            let cfg = ObjectSourceConfig::from_component_config(&section(&body)).expect(url);
+            let (_, path) = ObjectStoreScheme::parse(&Url::parse(&cfg.url).unwrap()).unwrap();
+            assert_eq!(path.as_ref(), prefix, "{url}");
+        }
+    }
+
     /// Pins that an S3 URL with a bad prefix is told about the prefix, as
     /// `ObjectStoreScheme::parse` fails on it as it does on a scheme.
     #[test]
@@ -376,7 +393,8 @@ mod tests {
         err.to_string()
     }
 
-    /// Each rule names the key it refuses under `source.s3`.
+    /// Each rule names the key it refuses under `source.s3`. Regression for
+    /// #2893.
     #[test]
     fn each_rule_names_the_key_it_refuses() {
         let scheme = "the source reads s3://, s3a://, file://, and https:// on an S3 or R2 \
@@ -394,9 +412,13 @@ mod tests {
             ),
             (
                 "  url: \"s3://bucket/data/?token=t\"\n".to_owned(),
-                "url: carries a query; the store does not read it; set credentials under the \
-                 `s3` store's `object_store` or the environment"
+                "url: carries a query; write a `?` in the prefix as `%3F`; set credentials under \
+                 the `s3` store's `object_store` or the environment"
                     .to_owned(),
+            ),
+            (
+                "  url: \"s3://bucket/data/run#1/\"\n".to_owned(),
+                "url: carries a fragment; write a `#` in the path as `%23`".to_owned(),
             ),
             (
                 "  url: \"s3://u:p@bucket/data/\"\n".to_owned(),

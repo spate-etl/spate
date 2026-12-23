@@ -100,7 +100,7 @@ fields are rejected with the offending key.
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `url` | string | `required` | Base URL of a Confluent-compatible schema registry. Credentials or a query in the URL are rejected at startup. |
+| `url` | string | `required` | Base URL of a Confluent-compatible schema registry. Credentials, a query or a fragment in the URL are rejected at startup. |
 | `username` | string | `none` | Basic-auth user (interpolate secrets via `${VAR}` or `${file:/path}`). |
 | `password` | string | `none` | Basic-auth password (interpolate secrets via `${VAR}` or `${file:/path}`). Requires `username`. The password and any userinfo in `url` render `<redacted>` in `Debug` output. |
 | `tls.root_ca` | path | `none` | PEM bundle of root CAs trusted in addition to the system trust store. Requires an `https://` URL. See [Security](#security-tls-and-registry-credentials). |
@@ -112,8 +112,8 @@ loading, TLS client construction or prewarm. Credentials belong in the store's
 supplied. A `password` without a `username` fails at the same point. A username
 without a password is accepted.
 
-A `url` with a query, even a bare `?`, also fails there, because the registry
-client sends no query from it:
+A `url` with a fragment also fails there. So does one with a query, even a bare
+`?`, because the registry client sends no query from it:
 
 ```text
 stores.registry.schema_registry.url: carries a query; the registry client does not send it; set the login in the store's `username` and `password`

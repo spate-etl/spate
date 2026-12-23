@@ -657,6 +657,13 @@ mod tests {
             )
         );
         assert_eq!(
+            sdk_endpoint_refusal(Some("http://elasticmq:9324/#hunter2"), None),
+            (
+                "stores.q.sqs".to_owned(),
+                format!("{SET_BY} carries a fragment; write a `#` in the path as `%23`")
+            )
+        );
+        assert_eq!(
             sdk_endpoint_refusal(Some(""), None),
             (
                 "stores.q.sqs".to_owned(),
@@ -786,6 +793,10 @@ mod tests {
         assert_eq!(
             refused(&store, "http://u:hunter2@sts:1", &[]),
             format!("{files} carries userinfo; {HINT}")
+        );
+        assert_eq!(
+            refused(&store, "http://sts:1/#hunter2", &[]),
+            format!("{files} carries a fragment; write a `#` in the path as `%23`")
         );
         assert_eq!(
             refused(&store, "", &[]),

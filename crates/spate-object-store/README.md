@@ -58,7 +58,8 @@ their defaults.
 
 - `url` takes `s3://`, `s3a://`, `file://`, or `https://` on an S3 or R2
   endpoint host. Another S3-compatible store takes `s3://<bucket>/<prefix>` with
-  its endpoint in the store's `object_store`. A URL carrying userinfo or a query fails at load,
+  its endpoint in the store's `object_store`. A URL carrying userinfo, a query or a
+  fragment fails at load,
   and so do `memory://` and an S3 or R2 host in a form the client does not
   parse, such as `s3.amazonaws.com`. The `url` row of the page linked below
   lists the forms it parses.
@@ -74,8 +75,9 @@ their defaults.
   key fails at load, because the bucket comes from `url`, and so does a key
   that is not an `object_store` S3 option.
 - An endpoint, `metadata_endpoint` or `endpoint_url_sts` fails at load when it
-  is not a URL or carries userinfo or a query, and a
-  `container_credentials_full_uri` when it is not a URL or carries userinfo.
+  is not a URL or carries userinfo, a query or a fragment, and a
+  `container_credentials_full_uri` when it is not a URL or carries userinfo or a
+  fragment.
   The same values from the `AWS_` environment fail when the client is built at
   connect, naming the variable. `proxy_url` and
   `container_credentials_relative_uri` are not checked.

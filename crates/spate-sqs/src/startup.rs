@@ -312,7 +312,6 @@ pub(crate) fn dead_letter_url(source: &Url, arn: &str) -> Option<Url> {
     let mut url = source.clone();
     url.set_path(&path);
     url.set_query(None);
-    url.set_fragment(None);
     Some(url)
 }
 

@@ -142,10 +142,18 @@ pub(crate) const STORE_KIND: &str = "s3";
 const CREDENTIALS: &str = "the store does not read it; set credentials under the `s3` store's \
                            `object_store` or the environment";
 
-/// The rule a source URL, a job location and a store endpoint meet. The
+/// The rule a store endpoint meets, and the base of [`PREFIX_URL`]. The
 /// client reads neither userinfo nor a query, a signed query is a credential,
 /// and `object_store` quotes each request URI whole in its errors.
-pub(crate) const STORE_URL: UrlRule<'static> = UrlRule::new(CREDENTIALS).refuse_query(CREDENTIALS);
+const STORE_URL: UrlRule<'static> = UrlRule::new(CREDENTIALS).refuse_query(CREDENTIALS);
+
+/// The rule a source URL and a job location meet: [`STORE_URL`], with a query
+/// refusal that also covers a `?` meant as part of the prefix.
+#[cfg(feature = "source")]
+pub(crate) const PREFIX_URL: UrlRule<'static> = STORE_URL.refuse_query(
+    "write a `?` in the prefix as `%3F`; set credentials under the `s3` store's `object_store` \
+     or the environment",
+);
 
 /// The S3 store `spec` names, at the listing prefix `prefix`.
 ///

@@ -1390,11 +1390,12 @@ mod tests {
         }
     }
 
-    /// Pins that `Debug` redacts the source URL's fragment, which validation
-    /// lets through.
+    /// Pins that `Debug` redacts the source URL. Validation refuses every part
+    /// that is redacted, so the URL is set past it.
     #[test]
     fn debug_redacts_the_source_url() {
-        let (source, _rt) = fed_source("url: \"s3://bucket/p/#hunter2\"\n");
+        let (mut source, _rt) = fed_source("url: \"s3://bucket/p/\"\n");
+        source.config.url = "s3://bucket/p/#hunter2".to_owned();
         assert_eq!(
             format!("{source:?}"),
             r#"S3Source { url: "s3://bucket/p/#<redacted>", opened: false }"#
@@ -1733,8 +1734,10 @@ mod tests {
         );
         assert!(err.reason().contains("nope"), "{err}");
 
-        // Validation leaves a fragment in the URL, and the error redacts it.
-        let (mut source, _rt) = fed_with_bad_checksum("s3://bucket/p/#hunter2");
+        // The error redacts the URL. Validation refuses every part that is
+        // redacted, so the URL is set past it.
+        let (mut source, _rt) = fed_with_bad_checksum("s3://bucket/p/");
+        source.config.url = "s3://bucket/p/#hunter2".to_owned();
         let err = source.open(ctx()).unwrap_err();
         assert!(
             err.reason()

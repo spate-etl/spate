@@ -67,7 +67,7 @@ source:
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `url` | string | `required` | Bucket and prefix to backfill. Every object under the prefix is read. `s3://`, `s3a://`, `https://` on an S3 endpoint host, and `file://`, which works for local runs, are read. The endpoint hosts are `s3.<region>.amazonaws.com/<bucket>`, `<bucket>.s3.amazonaws.com`, `<bucket>.s3.<region>.amazonaws.com`, their `dualstack` forms, `<account>.r2.cloudflarestorage.com/<bucket>` and `<account>.<jurisdiction>.r2.cloudflarestorage.com/<bucket>`. Another `amazonaws.com` or `r2.cloudflarestorage.com` host, such as `s3.amazonaws.com` or `s3-<region>.amazonaws.com`, fails at load. Another S3-compatible store takes `s3://` with its endpoint in the [`s3` store](#the-s3-store)'s `object_store`. A URL carrying userinfo or a query fails at load, because the store reads neither. Credentials go in the `s3` store or the environment. `memory://` fails at load, because it builds a fresh empty store per component and so cannot be shared, and so does any other scheme. Part of the job fingerprint — byte-identical across every worker of a [bounded job](#bounded-jobs-and-the-job-location). |
+| `url` | string | `required` | Bucket and prefix to backfill. Every object under the prefix is read. `s3://`, `s3a://`, `https://` on an S3 endpoint host, and `file://`, which works for local runs, are read. The endpoint hosts are `s3.<region>.amazonaws.com/<bucket>`, `<bucket>.s3.amazonaws.com`, `<bucket>.s3.<region>.amazonaws.com`, their `dualstack` forms, `<account>.r2.cloudflarestorage.com/<bucket>` and `<account>.<jurisdiction>.r2.cloudflarestorage.com/<bucket>`. Another `amazonaws.com` or `r2.cloudflarestorage.com` host, such as `s3.amazonaws.com` or `s3-<region>.amazonaws.com`, fails at load. Another S3-compatible store takes `s3://` with its endpoint in the [`s3` store](#the-s3-store)'s `object_store`. A URL carrying userinfo, a query or a fragment fails at load, because the store reads none of them. Credentials go in the `s3` store or the environment. Write a `#` in the prefix as `%23` and a `?` as `%3F`. `memory://` fails at load, because it builds a fresh empty store per component and so cannot be shared, and so does any other scheme. Part of the job fingerprint — byte-identical across every worker of a [bounded job](#bounded-jobs-and-the-job-location). |
 | `compression` | `auto` \| `none` \| `gzip` \| `zstd` | `auto` | Object codec. `auto` decides per object by extension (`.gz`/`.gzip`, `.zst`/`.zstd`, else uncompressed). Multi-member gzip and multi-frame zstd are read fully; truncated or corrupt streams [fail their unit](#object-errors-fail-the-unit). Part of the job fingerprint. |
 | `split_target_bytes` | bytes | `64MiB` | Objects read whole are packed into shared units of at most this many bytes and 16 objects, in listing order, except one whose key is longer than 1,024 bytes or whose ETag is longer than 256. A larger object is [cut into byte ranges](#large-objects-and-byte-ranges) of at most this size when it qualifies, one unit each, and any other is one unit. Floor `1MiB`. Part of the job fingerprint. |
 | `prefetch_bytes` | bytes | `8MiB` | Target window size for ETag-pinned ranged GETs; see [read-ahead memory sizing](#read-parallelism). Must be at least `chunk_bytes`; a smaller value fails at load. |
@@ -176,13 +176,15 @@ load, under any spelling of either key, because the client builds each request
 URI from it. So does one carrying userinfo, because the client never reads it
 and its errors quote each request URI. So does one carrying a query, because
 the client appends each object's path to the endpoint, which would put the
-path inside the query.
+path inside the query. A fragment fails for the same reason: the path would
+land in the fragment, which is never sent.
 
 The credential URLs meet a rule of their own. A `metadata_endpoint` or
-`endpoint_url_sts` fails at load when it is not a URL or carries userinfo or a
-query: the client never reads userinfo, it appends the metadata path to the
-endpoint, and it replaces an STS endpoint's query with its own. A
-`container_credentials_full_uri` fails when it is not a URL or carries userinfo.
+`endpoint_url_sts` fails at load when it is not a URL or carries userinfo, a
+query or a fragment: the client never reads userinfo, it appends the metadata
+path to the endpoint, and it replaces an STS endpoint's query with its own. A
+`container_credentials_full_uri` fails when it is not a URL or carries userinfo
+or a fragment.
 Its query loads, because the client sends that URI as written. The client's
 errors quote that URI whole, query included. A `proxy_url` is not checked,
 because its userinfo carries the proxy's credentials.
@@ -999,7 +1001,7 @@ or `s3a://<bucket>/<prefix>`, with the endpoint and region in the store, or as
   naming a host, and a prefix with an empty segment, a control character or
   bytes that are not UTF-8;
 - a location carrying userinfo, a query or a fragment; credentials go in the
-  store;
+  store, and a `#` or a `?` in the prefix is written `%23` or `%3F`;
 - an S3 location beside a source `url` that names a store other than AWS by
   its `https://` host, unless the store's `object_store` sets that store's
   endpoint;

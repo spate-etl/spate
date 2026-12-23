@@ -51,7 +51,7 @@ feed:
 
 - `visibility` takes whole seconds from `3s` to `12h`. The feed extends units
   every third of it, as Unit lifecycle describes.
-- `queue_url` takes an `http` or `https` URL with no user or password. A URL
+- `queue_url` takes an `http` or `https` URL with no user, password or fragment. A URL
   whose path ends in `.fifo` is refused, because the feed reads standard queues
   only.
 - Unset, the store's `region` comes from the queue URL's host when the AWS SDK builds that
@@ -59,7 +59,8 @@ feed:
   file's profile (`profile` when set) or instance metadata, and connecting
   fails when none of them names one.
 - The store's `endpoint` replaces the region's endpoint, for a local emulator or a VPC
-  endpoint. It takes an `http` or `https` URL with no user, password or query. Unset, an
+  endpoint. It takes an `http` or `https` URL with no user, password, query or
+  fragment. Unset, an
   endpoint from `AWS_ENDPOINT_URL_SQS`, `AWS_ENDPOINT_URL` or the shared config file meets
   the same rule when the feed connects.
 - The store's `profile` is the only source of its credentials. With `role_arn`,

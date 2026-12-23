@@ -6,8 +6,8 @@
 // node registers itself with an ephemeral Keeper node, so while a node is
 // stopped the cluster lists one shard fewer.
 //
-// The store reaches each node but node 0 through a relay, which a restarted
-// node is repointed behind when it comes back on another host port.
+// The store reaches each node but node 0 through a relay, which a test can
+// point at another address while the store keeps the one it was given.
 
 use super::proxy::Proxy;
 use super::*;

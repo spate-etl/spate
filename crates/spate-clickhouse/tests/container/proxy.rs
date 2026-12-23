@@ -73,8 +73,7 @@ impl Proxy {
 }
 
 impl Proxy {
-    /// Relays later requests to `upstream`, as when the server behind it
-    /// comes back on another host port.
+    /// Relays later requests to `upstream`.
     pub(crate) fn repoint(&self, upstream: &str) {
         *self.relay.upstream.lock().expect("the upstream lock") = upstream.to_owned();
     }

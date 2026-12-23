@@ -26,6 +26,8 @@ mod docker_name;
 mod elasticmq;
 #[cfg(feature = "events")]
 pub mod events;
+#[cfg(any(feature = "kafka", feature = "container"))]
+mod host_port;
 mod http;
 #[cfg(feature = "kafka")]
 mod kafka;
@@ -59,6 +61,8 @@ pub use corpus::{fnv1a, pin};
 pub use docker_name::docker_name;
 #[cfg(feature = "elasticmq")]
 pub use elasticmq::{ElasticMq, QUERY_PORT, Received};
+#[cfg(any(feature = "kafka", feature = "container"))]
+pub use host_port::{free_port, free_ports};
 pub use http::{http, http_with_body, http_with_headers};
 #[cfg(feature = "kafka-client")]
 pub use kafka::PartitionState;

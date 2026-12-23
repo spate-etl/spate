@@ -22,10 +22,10 @@ use object_store::path::Path as StorePath;
 use object_store::signer::Signer as _;
 use testcontainers::core::IntoContainerPort;
 use testcontainers::runners::SyncRunner;
-use testcontainers::{Container, GenericImage, ImageExt};
+use testcontainers::{Container, ContainerRequest, GenericImage, ImageExt};
 
 use crate::kafka::BROKER_FROM_INSIDE;
-use crate::{container_image, http, http_with_headers, selected_lane, started};
+use crate::{container_image, free_ports, http, http_with_headers, selected_lane, started};
 
 /// The access key id every store accepts.
 pub const ACCESS_KEY: &str = "spate-test";
@@ -179,15 +179,7 @@ impl S3Store {
     /// as [`Store::selected`] does, and as [`container_image`] does.
     pub fn start(network: Option<&str>) -> Result<S3Store, String> {
         let store = Store::selected()?;
-        let mut image = pinned(store).with_exposed_port(store.container_port().tcp());
-        if store.ready_port() != store.container_port() {
-            image = image.with_exposed_port(store.ready_port().tcp());
-        }
-        let request = match store {
-            Store::Rustfs => rustfs::configure(image),
-            Store::Rgw => rgw::configure(image),
-            Store::Garage => garage::configure(image),
-        };
+        let request = reachable(store, pinned(store))?;
         let name = network.map(|n| format!("{n}-{}", store.lane()));
         let request = match (network, &name) {
             (Some(network), Some(name)) => request.with_network(network).with_container_name(name),
@@ -470,6 +462,27 @@ fn object_store_options(endpoint: &str) -> String {
     )
 }
 
+/// The request running `store` on `image`, with its API port and its readiness
+/// port each mapped to a chosen host port.
+fn reachable(store: Store, image: GenericImage) -> Result<ContainerRequest<GenericImage>, String> {
+    let request = match store {
+        Store::Rustfs => rustfs::configure(image),
+        Store::Rgw => rgw::configure(image),
+        Store::Garage => garage::configure(image),
+    };
+    let mut ports = vec![store.container_port()];
+    if store.ready_port() != store.container_port() {
+        ports.push(store.ready_port());
+    }
+    let hosts = free_ports(ports.len())?;
+    Ok(ports
+        .into_iter()
+        .zip(hosts)
+        .fold(request, |request, (port, host)| {
+            request.with_mapped_port(host, port.tcp())
+        }))
+}
+
 /// The image `store`'s lane pins, pulled by digest.
 fn pinned(store: Store) -> GenericImage {
     let (image, tag) = container_image(&["--pull", SERVICE, store.lane()]);
@@ -512,6 +525,24 @@ pub fn stub_store_builder(endpoint: &str) -> AmazonS3Builder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host_port::mapped;
+
+    /// Each store has its API port mapped to a chosen host port, and Garage its
+    /// admin port too, where its readiness path is.
+    #[test]
+    fn a_store_maps_its_ports() {
+        for (store, ports) in [
+            (Store::Rustfs, vec![rustfs::PORT.tcp()]),
+            (Store::Rgw, vec![rgw::PORT.tcp()]),
+            (
+                Store::Garage,
+                vec![garage::PORT.tcp(), garage::ADMIN_PORT.tcp()],
+            ),
+        ] {
+            let request = reachable(store, GenericImage::new("store", "1")).unwrap();
+            assert_eq!(mapped(&request), ports, "{store}");
+        }
+    }
 
     /// A stub store builder names bucket `b` at the endpoint over plain HTTP,
     /// and turns the client's own retries off.

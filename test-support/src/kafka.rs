@@ -9,7 +9,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::net::{SocketAddr, TcpListener};
+use std::net::SocketAddr;
 #[cfg(feature = "kafka-client")]
 use std::time::Duration;
 
@@ -25,7 +25,7 @@ use testcontainers::runners::SyncRunner;
 use testcontainers::{Container, ContainerRequest, Image, ImageExt, TestcontainersError};
 
 use crate::container_log::{container_output, container_tails, exit_clause};
-use crate::{container_image, selected_lane};
+use crate::{container_image, free_port, free_ports, selected_lane};
 
 /// The container port of the listener a client on the host reaches.
 pub const KAFKA_PORT: ContainerPort = ContainerPort::Tcp(9092);
@@ -71,16 +71,18 @@ pub struct SingleBroker {
 
 impl SingleBroker {
     /// Starts `request`: a [`KafkaBroker`], or a request built from one with
-    /// the container settings a test asks of it.
+    /// the container settings a test asks of it. [`KAFKA_PORT`] is mapped to a
+    /// [`free_port`], unless the request maps ports itself, and then
+    /// [`KAFKA_PORT`] has to be one of them.
     ///
     /// # Errors
     ///
     /// Fails, naming the broker, when the container does not start or its
-    /// host port cannot be read.
+    /// host port cannot be read, and when no host port can be chosen.
     pub fn start(
         request: impl Into<ContainerRequest<KafkaBroker>>,
     ) -> Result<SingleBroker, String> {
-        let request = request.into();
+        let request = with_client_port(request.into())?;
         let broker = request.image().broker();
         let container = request
             .start()
@@ -567,7 +569,7 @@ impl KafkaCluster {
     pub fn start(network: &str) -> Result<KafkaCluster, String> {
         let template = KafkaBroker::selected();
         let broker = template.broker();
-        let ports = free_ports()?;
+        let ports = free_ports((1..=CLUSTER_NODES).count())?;
         let nodes = (1..=CLUSTER_NODES)
             .zip(&ports)
             .map(|(node, &port)| {
@@ -1039,25 +1041,21 @@ fn health_command(broker: Broker) -> Option<Vec<String>> {
     }
 }
 
-/// A host port per node, each free when chosen. All three are held until the
-/// last is bound, so no two are the same.
-fn free_ports() -> Result<Vec<u16>, String> {
-    let listeners = (0..CLUSTER_NODES)
-        .map(|_| TcpListener::bind("127.0.0.1:0").map_err(|e| format!("choose a host port: {e}")))
-        .collect::<Result<Vec<_>, _>>()?;
-    listeners
-        .iter()
-        .map(|l| {
-            l.local_addr()
-                .map(|a| a.port())
-                .map_err(|e| format!("read a chosen host port: {e}"))
-        })
-        .collect()
+/// `request` with [`KAFKA_PORT`] mapped to a [`free_port`], or as it is when it
+/// maps a port already.
+fn with_client_port(
+    request: ContainerRequest<KafkaBroker>,
+) -> Result<ContainerRequest<KafkaBroker>, String> {
+    if request.ports().is_some_and(|ports| !ports.is_empty()) {
+        return Ok(request);
+    }
+    Ok(request.with_mapped_port(free_port()?, KAFKA_PORT))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host_port::mapped;
 
     fn apache() -> KafkaBroker {
         KafkaBroker::new(Broker::Apache, "apache/kafka-native".into(), "1".into())
@@ -1510,16 +1508,17 @@ mod tests {
         assert_eq!(env.len(), 9, "{env:?}");
     }
 
-    /// Each node gets its own port, so no two nodes map the same one.
+    /// A request that maps no port has the client port mapped to a chosen host
+    /// port. One that maps a port is left as it is.
     #[test]
-    fn each_cluster_node_gets_its_own_free_port() {
-        let ports = free_ports().unwrap();
-        assert_eq!(ports.len(), usize::try_from(CLUSTER_NODES).unwrap());
-        let mut distinct = ports.clone();
-        distinct.sort_unstable();
-        distinct.dedup();
-        assert_eq!(distinct.len(), ports.len(), "{ports:?}");
-        assert!(ports.iter().all(|&p| p != 0), "{ports:?}");
+    fn a_broker_maps_its_client_port_unless_the_request_maps_one() {
+        let request = with_client_port(apache().into()).unwrap();
+        assert_eq!(mapped(&request), [KAFKA_PORT]);
+
+        let request = with_client_port(apache().with_mapped_port(19092, KAFKA_PORT)).unwrap();
+        let ports = request.ports().expect("mapped ports");
+        assert_eq!(ports.len(), 1);
+        assert_eq!(ports[0].host_port(), 19092);
     }
 
     #[test]

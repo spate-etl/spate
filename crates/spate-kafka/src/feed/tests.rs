@@ -2396,11 +2396,22 @@ mod cluster {
 
     /// [`section`] with `rdkafka` appended to its passthrough.
     fn section_with(group: &str, rdkafka: &str) -> FeedSection {
+        section_in(Duration::from_secs(6), group, rdkafka)
+    }
+
+    /// A group session that outlasts every wait of a test. A client whose
+    /// requests go unanswered for its `session.timeout.ms` gives its
+    /// membership up, and the commit it waits on then fails.
+    const LONG_SESSION: Duration = Duration::from_secs(120);
+
+    /// [`section_with`] on a group session of `session`.
+    fn section_in(session: Duration, group: &str, rdkafka: &str) -> FeedSection {
         serde_yaml::from_str(&format!(
             "kafka:\n  group_id: {group}\n  topic: units\n  \
              retry_topic: units-retry\n  dead_letter_topic: units-dead\n  \
              attempt_topic: {ATTEMPTS}\n  statistics_interval: 0s\n  rdkafka:\n    \
-             session.timeout.ms: \"6000\"\n    heartbeat.interval.ms: \"2000\"\n{rdkafka}"
+             session.timeout.ms: \"{}\"\n    heartbeat.interval.ms: \"2000\"\n{rdkafka}",
+            session.as_millis()
         ))
         .unwrap()
     }
@@ -2557,34 +2568,33 @@ mod cluster {
         parts_on(brokers, group, SyncClock::system())
     }
 
-    /// [`parts_for`] with the feed's timed reads on `clock`.
+    /// [`parts_for`] with the feed's timed reads on `clock`, and a
+    /// [`LONG_SESSION`].
     fn parts_on(
         brokers: &str,
         group: &str,
         clock: SyncClock,
     ) -> (Trusted, Arc<Core>, Producer, Driver) {
-        let config = Trusted::from_section(&section(group), brokers).unwrap();
+        let config = Trusted::from_section(&section_in(LONG_SESSION, group, ""), brokers).unwrap();
         let (core, producer, d) = super::super::parts(&config, TWO, clock).unwrap();
         (config, core, producer, d)
     }
 
     /// Run one pass of `gate`, on `core`, with its warnings going to
-    /// `capture`, and advance `clock` by `by` once `at` holds or the pass
-    /// has ended.
-    fn pass_advancing(
+    /// `capture`, and call `act` once `at` holds or the pass has ended.
+    fn pass_during(
         core: &Core,
         gate: &Arc<Gate>,
         capture: &spate_test::LogCapture,
-        clock: &TestClock,
-        by: Duration,
         at: impl Fn() -> bool,
+        act: impl FnOnce(),
     ) {
         let pass = capture.during(tracing::Level::WARN, || gate.start_pass());
         let _stop = StopOnPanic(core);
-        wait_until(HANG, "the pass reaches the advance", || {
+        wait_until(HANG, "the pass reaches the point to act at", || {
             at() || pass.returned_within(Duration::ZERO)
         });
-        clock.advance(by);
+        act();
         join_pass(core, pass);
     }
 
@@ -3006,7 +3016,7 @@ mod cluster {
             .broker_round_trip_time(1, Duration::from_millis(300))
             .unwrap();
         feed.acknowledge(delivery.receipt).unwrap();
-        consumer::run(d);
+        ends_answered(&cluster, d);
         assert_eq!(committed(&brokers, &group), Some(1));
     }
 
@@ -4855,9 +4865,13 @@ mod cluster {
                 ],
             );
             let waited = attempt::lock(&core.ledger).gate_waits;
-            pass_advancing(&core, &gate, &capture, &clock, bound, || {
-                attempt::lock(&core.ledger).gate_waits > waited
-            });
+            pass_during(
+                &core,
+                &gate,
+                &capture,
+                || attempt::lock(&core.ledger).gate_waits > waited,
+                || clock.advance(bound),
+            );
             assert_eq!(core.lock().gating.len(), 1, "admitted with an empty ledger");
             capture
                 .lines()
@@ -4998,20 +5012,20 @@ mod cluster {
             )
             .with_step(Duration::from_secs(1)),
         );
-        let pass = capture.during(tracing::Level::WARN, || gate.start_pass());
         // Three requests read empty partition 0; the fourth is partition 1's,
         // which its broker holds until the bound has passed.
-        {
-            let _stop = StopOnPanic(&core);
-            wait_until(HANG, "the pass begins the read of partition 1", || {
-                core.gate_reads.load(Ordering::SeqCst) == 4
-            });
-            clock.advance(bound);
-            // The mock works out a reply's delay as it writes it, so this
-            // lets the held reply go.
-            cluster.broker_round_trip_time(2, Duration::ZERO).unwrap();
-        }
-        join_pass(&core, pass);
+        pass_during(
+            &core,
+            &gate,
+            &capture,
+            || core.gate_reads.load(Ordering::SeqCst) == 4,
+            || {
+                clock.advance(bound);
+                // The mock works out a reply's delay as it writes it, so this
+                // lets the held reply go.
+                cluster.broker_round_trip_time(2, Duration::ZERO).unwrap();
+            },
+        );
         let waiting: Vec<String> = core
             .lock()
             .gating
@@ -5038,8 +5052,8 @@ mod cluster {
 
     /// Pins that equal watermarks are read again only before the pass's
     /// bound: with a bound of an hour on the feed's clock, passed while the
-    /// watermark read of empty attempt partition 0 waits on a broker that
-    /// answers after 300 ms, the read returns past the bound, the unit waits at the gate, and the warning
+    /// broker holds the watermark read of empty attempt partition 0, the read
+    /// returns past the bound, the unit waits at the gate, and the warning
     /// names partition 0 as not read.
     #[test]
     fn equal_watermarks_read_past_the_bound_are_not_read_again() {
@@ -5082,9 +5096,7 @@ mod cluster {
                 .fetch_watermarks(ATTEMPTS, 0, Duration::from_millis(500))
                 .is_ok()
         });
-        cluster
-            .broker_round_trip_time(2, Duration::from_millis(300))
-            .unwrap();
+        cluster.broker_round_trip_time(2, 2 * HANG).unwrap();
         let capture = spate_test::LogCapture::new();
         let bound = Duration::from_secs(3600);
         let gate = Arc::new(
@@ -5096,10 +5108,16 @@ mod cluster {
             )
             .with_step(Duration::from_secs(1)),
         );
-        // Advanced while the round trip holds the watermark read.
-        pass_advancing(&core, &gate, &capture, &clock, bound, || {
-            core.gate_reads.load(Ordering::SeqCst) == 1
-        });
+        pass_during(
+            &core,
+            &gate,
+            &capture,
+            || core.gate_reads.load(Ordering::SeqCst) == 1,
+            || {
+                clock.advance(bound);
+                cluster.broker_round_trip_time(2, Duration::ZERO).unwrap();
+            },
+        );
         assert_eq!(core.gate_reads.load(Ordering::SeqCst), 1, "read again");
         let st = core.lock();
         assert_eq!(st.gating.len(), 1, "the unit was admitted");
@@ -6147,8 +6165,8 @@ mod cluster {
             .broker_round_trip_time(1, Duration::from_millis(300))
             .unwrap();
         feed.acknowledge(deliveries[0].receipt).unwrap();
-        let mut closing = feed.close(Duration::from_secs(10)).expect("a close");
-        consumer::run(d);
+        let mut closing = feed.close(HOUR).expect("a close");
+        ends_answered(&cluster, d);
         assert_eq!(closing.try_outcome(), Some(Ok(())));
         assert_eq!(committed(&brokers, &group), Some(1));
         assert!(returns_within(HANG, move || drop(feed)));
@@ -6168,8 +6186,8 @@ mod cluster {
         feed.acknowledge(deliveries[0].receipt).unwrap();
         feed.hand_back(deliveries[1].receipt).unwrap();
         feed.acknowledge(deliveries[2].receipt).unwrap();
-        let mut closing = feed.close(Duration::from_secs(10)).expect("a close");
-        consumer::run(d);
+        let mut closing = feed.close(HOUR).expect("a close");
+        ends_answered(&cluster, d);
         assert_eq!(closing.try_outcome(), Some(Ok(())));
         assert_eq!(committed(&brokers, &group), Some(1));
     }
@@ -6211,8 +6229,8 @@ mod cluster {
         let deliveries = received(&mut d, &feed, admission, 1);
         feed.acknowledge(deliveries[0].receipt).unwrap();
         served_to(&mut d, 2);
-        let mut closing = feed.close(Duration::from_secs(10)).expect("a close");
-        consumer::run(d);
+        let mut closing = feed.close(HOUR).expect("a close");
+        ends_answered(&cluster, d);
         assert_eq!(closing.try_outcome(), Some(Ok(())));
         assert_eq!(committed(&brokers, &group), Some(2));
     }
@@ -6232,7 +6250,7 @@ mod cluster {
         feed.acknowledge(deliveries[0].receipt).unwrap();
         served_to(&mut d, 2);
         drop(feed);
-        consumer::run(d);
+        ends_answered(&cluster, d);
         assert_eq!(committed(&brokers, &group), Some(2));
     }
 
@@ -6252,8 +6270,8 @@ mod cluster {
         feed.hand_back(deliveries[1].receipt).unwrap();
         feed.acknowledge(deliveries[2].receipt).unwrap();
         served_to(&mut d, 4);
-        let mut closing = feed.close(Duration::from_secs(10)).expect("a close");
-        consumer::run(d);
+        let mut closing = feed.close(HOUR).expect("a close");
+        ends_answered(&cluster, d);
         assert_eq!(closing.try_outcome(), Some(Ok(())));
         assert_eq!(committed(&brokers, &group), Some(1));
     }
@@ -6370,8 +6388,8 @@ mod cluster {
         let end = i64::try_from(units).unwrap() + 1;
         finish_every_unit(&mut d, &feed, units, end);
         admission.stop();
-        let mut closing = feed.close(Duration::from_secs(10)).expect("a close");
-        consumer::run(d);
+        let mut closing = feed.close(HOUR).expect("a close");
+        ends_answered(&cluster, d);
         assert_eq!(closing.try_outcome(), Some(Ok(())));
         assert_eq!(committed(&brokers, &group), Some(end));
     }
@@ -6457,8 +6475,8 @@ mod cluster {
         admission.stop();
         feed.acknowledge(delivery.receipt).unwrap();
         served_to(&mut d, 2);
-        let mut closing = feed.close(Duration::from_secs(10)).expect("a close");
-        consumer::run(d);
+        let mut closing = feed.close(HOUR).expect("a close");
+        ends_answered(&cluster, d);
         assert_eq!(closing.try_outcome(), Some(Ok(())));
         assert_eq!(committed(&brokers, &group), Some(2));
         drop(cluster);
@@ -6604,12 +6622,15 @@ mod cluster {
         let feed = feed_over(&core, &producer, None);
         let admission = admission(&config, &core, &producer, STEP);
         let deliveries = received(&mut d, &feed, admission, 2);
-        cluster
-            .broker_round_trip_time(1, Duration::from_millis(300))
-            .unwrap();
+        // The client retries this refusal, so the tombstone stays in flight.
+        cluster.request_errors(
+            RDKafkaApiKey::Produce,
+            &[RDKafkaRespErr::RD_KAFKA_RESP_ERR_NOT_ENOUGH_REPLICAS; 1000],
+        );
         feed.acknowledge(deliveries[0].receipt).unwrap();
         let mut closing = feed.close(Duration::ZERO).expect("a close");
-        consumer::run(d);
+        let context = Arc::downgrade(d.consumer.context());
+        ends(&cluster, d);
         let err = closing.try_outcome().expect("settled").unwrap_err();
         assert_eq!(err.kind(), FeedErrorKind::Retryable);
         assert!(
@@ -6617,6 +6638,11 @@ mod cluster {
             "{}",
             err.reason()
         );
+        // The consumer closes behind its last commit's answer, off the thread
+        // that ended, so no commit lands after this.
+        wait_until(HANG, "the consumer has closed", || {
+            context.strong_count() == 0
+        });
         assert_ne!(committed(&brokers, &group), Some(1));
     }
 
@@ -6637,8 +6663,8 @@ mod cluster {
             RDKafkaApiKey::OffsetCommit,
             &[RDKafkaRespErr::RD_KAFKA_RESP_ERR_OFFSET_METADATA_TOO_LARGE],
         );
-        let mut closing = feed.close(Duration::from_secs(10)).expect("a close");
-        let lines = spate_test::capture_logs(tracing::Level::WARN, || consumer::run(d));
+        let mut closing = feed.close(HOUR).expect("a close");
+        let lines = ends_answered(&cluster, d);
         let err = closing.try_outcome().expect("settled").unwrap_err();
         assert_eq!(err.kind(), FeedErrorKind::Retryable);
         assert!(
@@ -6658,8 +6684,8 @@ mod cluster {
 
     /// Pins that a gate pass under way when the feed stops receiving admits
     /// none of what it took: the unit goes back to the gate with no attempt
-    /// record. The broker's round trip is slowed so the pass is still
-    /// reading watermarks when the stop lands.
+    /// record. The broker holds the pass's watermark read until the stop has
+    /// landed.
     #[test]
     fn a_pass_under_way_at_the_stop_admits_nothing() {
         let cluster = cluster_with(1);
@@ -6670,9 +6696,7 @@ mod cluster {
         drive(&mut d, "the unit waits at the gate", |d| {
             d.core.lock().gating.len() == 1
         });
-        cluster
-            .broker_round_trip_time(1, Duration::from_millis(500))
-            .unwrap();
+        cluster.broker_round_trip_time(1, 2 * HANG).unwrap();
         let gate = Arc::new(
             Gate::new(
                 Arc::clone(&core),
@@ -6687,8 +6711,8 @@ mod cluster {
             core.gate_reads.load(Ordering::SeqCst) > 0
         });
         feed.stop_receiving();
-        pass.join("the pass returns");
         cluster.broker_round_trip_time(1, Duration::ZERO).unwrap();
+        pass.join("the pass returns");
         let st = core.lock();
         assert_eq!(st.gating.len(), 1, "the unit left the gate");
         assert_eq!(st.admitting, 0);
@@ -6707,7 +6731,8 @@ mod cluster {
             "attempt_cap: 1\nkafka:\n  group_id: {group}\n  \
              topic: units\n  retry_topic: units-retry\n  dead_letter_topic: units-dead\n  \
              attempt_topic: {ATTEMPTS}\n  statistics_interval: 0s\n  rdkafka:\n    \
-             session.timeout.ms: \"6000\"\n    heartbeat.interval.ms: \"2000\"\n"
+             session.timeout.ms: \"{}\"\n    heartbeat.interval.ms: \"2000\"\n",
+            LONG_SESSION.as_millis()
         ))
         .unwrap();
         let config = Trusted::from_section(&section, &brokers).unwrap();
@@ -6728,8 +6753,8 @@ mod cluster {
             !core.lock().resends.is_empty()
         });
         admission.stop();
-        let mut closing = feed.close(Duration::from_secs(10)).expect("a close");
-        consumer::run(d);
+        let mut closing = feed.close(HOUR).expect("a close");
+        ends_answered(&cluster, d);
         assert_eq!(closing.try_outcome(), Some(Ok(())));
         assert_eq!(committed(&brokers, &group), Some(1));
     }
@@ -6745,19 +6770,25 @@ mod cluster {
         let feed = feed_over(&core, &producer, None);
         let admission = admission(&config, &core, &producer, STEP);
         let deliveries = received(&mut d, &feed, admission, 2);
-        // The tombstone, the commit and the leave each wait out the round
-        // trip, so the latch lands while the thread is still closing.
-        cluster
-            .broker_round_trip_time(1, Duration::from_millis(500))
-            .unwrap();
+        // The broker holds the tombstone's answer until the feed has latched,
+        // so the latch lands while the close waits for that write.
+        cluster.broker_round_trip_time(1, 2 * HANG).unwrap();
         feed.acknowledge(deliveries[0].receipt).unwrap();
-        let mut closing = feed.close(Duration::from_secs(10)).expect("a close");
-        let thread = std::thread::spawn(move || consumer::run(d));
-        wait_until(HANG, "the consumer thread takes the close", || {
-            core.lock().close.is_none()
+        let mut closing = feed.close(HOUR).expect("a close");
+        let waits = Arc::clone(&d.waits);
+        let latching = std::thread::spawn({
+            let cluster = cluster.clone();
+            move || {
+                wait_until(HANG, "the close waits for the write in flight", || {
+                    let waits = waits.lock().unwrap();
+                    waits.iter().any(|w| matches!(w, Wait::Flush(_)))
+                });
+                core.latch("a test latch");
+                cluster.broker_round_trip_time(1, Duration::ZERO).unwrap();
+            }
         });
-        core.latch("a test latch");
-        thread.join().expect("the consumer thread ends");
+        ends(&cluster, d);
+        latching.join().expect("the feed latched");
         let err = closing.try_outcome().expect("settled").unwrap_err();
         assert_eq!(err.kind(), FeedErrorKind::Fatal, "{}", err.reason());
         assert_eq!(err.reason(), "a test latch");
@@ -7043,18 +7074,26 @@ mod cluster {
         group: &str,
         clock: SyncClock,
     ) -> (MockKafka, String, Arc<Core>, Producer, Driver) {
+        served_a_marker(group, clock, |group| {
+            section_with(
+                group,
+                "    socket.timeout.ms: \"1000\"\n    max.poll.interval.ms: \"8000\"\n",
+            )
+        })
+    }
+
+    /// A feed's consumer thread past a marker on the work topic, its feed
+    /// configured by the section `section` gives for the group.
+    fn served_a_marker(
+        group: &str,
+        clock: SyncClock,
+        section: impl FnOnce(&str) -> FeedSection,
+    ) -> (MockKafka, String, Arc<Core>, Producer, Driver) {
         let cluster = cluster_with(0);
         let brokers = cluster.bootstrap_servers();
         write_marker(&brokers);
         let group = spate_test::unique_name(group);
-        let config = Trusted::from_section(
-            &section_with(
-                &group,
-                "    socket.timeout.ms: \"1000\"\n    max.poll.interval.ms: \"8000\"\n",
-            ),
-            &brokers,
-        )
-        .unwrap();
+        let config = Trusted::from_section(&section(&group), &brokers).unwrap();
         let (core, producer, mut d) = super::super::parts(&config, TWO, clock).unwrap();
         drive(&mut d, "the marker is served", |d| {
             position(d) == Offset::Offset(1)
@@ -7177,13 +7216,38 @@ mod cluster {
         drop((d, cluster));
     }
 
-    /// Run the consumer thread's end, `d` on a thread of its own, and fail when
-    /// it does not return.
-    fn ends(cluster: &MockKafka, d: Driver) {
+    /// Run the consumer thread's end, `d` on a thread of its own, and return
+    /// the warnings it logged. Fails when it does not return.
+    fn ends(cluster: &MockKafka, d: Driver) -> Vec<String> {
+        let (tx, rx) = mpsc::channel();
         // Its clients are still connected, and dropping it would wait on them.
         assert_returns(cluster.clone(), HANG, "the consumer thread", move || {
-            consumer::run(d);
+            let warned = spate_test::capture_logs(tracing::Level::WARN, move || consumer::run(d));
+            let _ = tx.send(warned);
         });
+        rx.recv().expect("sent")
+    }
+
+    /// Run the consumer thread's end as [`ends`] does, and assert that the
+    /// group answered its last commit: only an answer or the close ends the
+    /// commit's wait, it had more than `HANG` to run, and nothing is held.
+    /// Close the feed with [`HOUR`].
+    fn ends_answered(cluster: &MockKafka, mut d: Driver) -> Vec<String> {
+        d.call_bound = HOUR;
+        d.stop_settle = HOUR;
+        let waits = Arc::clone(&d.waits);
+        let before = waits.lock().unwrap().len();
+        let warned = ends(cluster, d);
+        let waits = waits.lock().unwrap();
+        let commits: Vec<_> = waits[before..]
+            .iter()
+            .filter(|w| !matches!(w, Wait::Flush(_)))
+            .collect();
+        assert!(
+            matches!(commits[..], [Wait::Sent(b)] if *b > HANG),
+            "{waits:?}"
+        );
+        warned
     }
 
     /// Pins that a close whose last commit the group does not answer settles as
@@ -7196,12 +7260,7 @@ mod cluster {
         let feed = feed_over(&core, &producer, None);
         let mut closing = feed.close(Duration::from_secs(10)).expect("a close");
         slow(&cluster);
-        let (tx, rx) = mpsc::channel();
-        assert_returns(cluster.clone(), HANG, "the consumer thread", move || {
-            let warned = spate_test::capture_logs(tracing::Level::WARN, move || consumer::run(d));
-            let _ = tx.send(warned);
-        });
-        let warned = rx.recv().expect("sent");
+        let warned = ends(&cluster, d);
         assert!(
             warned
                 .iter()
@@ -7338,8 +7397,8 @@ mod cluster {
     /// clock ends a commit's wait.
     const HOUR: Duration = Duration::from_secs(3600);
 
-    /// Answer every request after 300 ms: past the first slice of a commit's
-    /// wait, and inside `socket.timeout.ms`.
+    /// Answer every request after 300 ms, past the first slice of a commit's
+    /// wait.
     fn answering_late(cluster: &MockKafka) {
         cluster
             .broker_round_trip_time(-1, Duration::from_millis(300))
@@ -7574,18 +7633,15 @@ mod cluster {
         let (cluster, group, core, producer, mut d) =
             past_a_marker("revoke-close-tie", SyncClock::new(clock));
         let brokers = cluster.bootstrap_servers();
-        d.call_bound = Duration::from_secs(10);
+        d.call_bound = HOUR;
         retire(&d);
         revoke_work(&d);
         let waits = Arc::clone(&d.waits);
         let feed = feed_over(&core, &producer, None);
-        let _closing = feed.close(Duration::from_secs(10)).expect("a close");
+        let _closing = feed.close(HOUR).expect("a close");
         answering_late(&cluster);
         let (cluster, d, ()) = on_driver(cluster, d, "the revocation", Driver::serve_intents);
-        assert_eq!(
-            *waits.lock().unwrap(),
-            [Wait::Sent(Duration::from_secs(10))]
-        );
+        assert_eq!(*waits.lock().unwrap(), [Wait::Sent(HOUR)]);
         assert_eq!(committed(&brokers, &group), Some(1));
         drop((d, cluster, feed));
     }
@@ -7610,7 +7666,12 @@ mod cluster {
     #[test]
     fn a_commit_answered_after_the_first_slice_is_made() {
         let clock = TestClock::frozen();
-        let (cluster, group, _, _, mut d) = past_a_marker("answered-late", SyncClock::new(clock));
+        // The default `socket.timeout.ms`, and a session that outlasts the
+        // wait, so that only the group's answer ends it.
+        let (cluster, group, _, _, mut d) =
+            served_a_marker("answered-late", SyncClock::new(clock), |group| {
+                section_in(LONG_SESSION, group, "")
+            });
         let brokers = cluster.bootstrap_servers();
         d.call_bound = HOUR;
         answering_late(&cluster);
@@ -8663,7 +8724,7 @@ mod docker {
         Broker, KafkaBroker, SingleBroker, create_topics, producer, send, transactional_producer,
     };
     use std::num::NonZeroU32;
-    use std::sync::Arc;
+    use std::sync::{Arc, mpsc};
     use std::time::{Duration, Instant};
 
     /// Units on the work topic, fewer than the buffer holds.
@@ -8707,7 +8768,15 @@ mod docker {
             io.handle(),
         )
         .unwrap();
-        drive(&mut a, "A serves the revocation", |d| owns(d) == 0);
+        a.call_bound = HANG * 2;
+        let (tx, rx) = mpsc::channel();
+        let served = crate::testutil::returns_within(HANG, move || {
+            drive(&mut a, "A serves the revocation", |d| owns(d) == 0);
+            let _ = tx.send(a);
+        });
+        assert!(served, "A did not serve the revocation");
+        let a = rx.recv().expect("sent");
+        assert!(a.consumer.held.is_none(), "the revocation's commit is held");
         assert_eq!(
             committed(&brokers, &group),
             Some(i64::try_from(UNITS).unwrap()),

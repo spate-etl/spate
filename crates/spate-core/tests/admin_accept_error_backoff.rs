@@ -8,14 +8,14 @@
 
 mod common;
 
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use common::descriptors;
 use spate_core::admin::{AdminServer, HealthState, HealthThresholds};
-use spate_test::{HANG, LogCapture};
+use spate_core::clock::tokio::{Clock as _, TestClock};
+use spate_test::{HANG, LogCapture, yield_until};
 use tokio::sync::watch;
-use tokio::time::Instant;
 
 /// The pause between failed accepts that the user guide states.
 const ACCEPT_BACKOFF: Duration = Duration::from_secs(1);
@@ -31,17 +31,9 @@ fn failures(logs: &LogCapture) -> usize {
     logs.lines().iter().filter(|l| l.contains(FAILED)).count()
 }
 
-/// How often the test looks at the log, on the paused clock.
-const POLL: Duration = Duration::from_millis(1);
-
-/// Waits on the paused clock until `n` failed accepts are logged, and returns
-/// the instant it saw the last, at most `POLL` after it was written. Each
-/// sleep lets the paused runtime move its clock on.
-async fn wait_for_failures(logs: &LogCapture, n: usize) -> Instant {
-    while failures(logs) < n {
-        tokio::time::sleep(POLL).await;
-    }
-    Instant::now()
+/// Waits until `n` failed accepts are logged.
+async fn wait_for_failures(logs: &LogCapture, n: usize) {
+    yield_until(HANG, "a failed accept is logged", || failures(logs) >= n).await;
 }
 
 #[test]
@@ -49,9 +41,9 @@ fn a_failing_accept_pauses_and_hears_shutdown() {
     let logs = LogCapture::install_global(tracing::Level::DEBUG);
     let watched = logs.clone();
     let (done_tx, done_rx) = mpsc::channel();
-    // A server that retries at once never leaves its runtime idle, so the
-    // paused clock never moves and the test below would wait forever. The
-    // test runs on a thread of its own and this one watches for that.
+    // A server that retries at once can keep the test's own task from running,
+    // and its waits with it. The test runs on a thread of its own and this one
+    // watches for that.
     #[expect(
         clippy::disallowed_methods,
         reason = "joined below, after the watch loop sees the test end"
@@ -59,14 +51,16 @@ fn a_failing_accept_pauses_and_hears_shutdown() {
     let test = std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
-            .start_paused(true)
             .build()
             .expect("runtime");
         runtime.block_on(async {
             let health = HealthState::new(0, HealthThresholds::default());
+            let clock = TestClock::frozen();
+            let started = clock.now();
             let server = AdminServer::bind("127.0.0.1:0".parse().expect("addr"), None, health)
                 .await
-                .expect("bind");
+                .expect("bind")
+                .with_io_clock(Arc::clone(&clock) as _);
             let addr = server.local_addr();
             let (shutdown_tx, shutdown_rx) = watch::channel(false);
             #[expect(
@@ -81,26 +75,29 @@ fn a_failing_accept_pauses_and_hears_shutdown() {
             let mut full = descriptors::fill();
             full.take_last();
             let first_client = tokio::net::TcpStream::connect(addr).await.expect("connect");
-            let first = wait_for_failures(&logs, 1).await;
+            wait_for_failures(&logs, 1).await;
             drop(first_client);
+            let retry = started + ACCEPT_BACKOFF;
+            yield_until(HANG, "the server to pause before it retries", || {
+                clock.has_slept_until(retry)
+            })
+            .await;
+            assert_eq!(failures(&logs), 1, "the server retried before its pause");
             let _second_client = tokio::net::TcpStream::connect(addr).await.expect("connect");
-            let second = wait_for_failures(&logs, 2).await;
-            assert!(
-                second - first + POLL >= ACCEPT_BACKOFF,
-                "the server retried after {:?}",
-                second - first
-            );
+            clock.advance(ACCEPT_BACKOFF);
+            wait_for_failures(&logs, 2).await;
 
-            // The server is in its pause: a shutdown ends it with the paused
-            // clock where it stands.
-            let stopped_at = Instant::now();
+            // The server is in its next pause, on a clock that stays still, so
+            // only the shutdown can end it.
+            yield_until(HANG, "the server to pause again", || {
+                clock.has_slept_until(retry + ACCEPT_BACKOFF)
+            })
+            .await;
             shutdown_tx.send(true).expect("signal shutdown");
-            running.await.expect("the server task joins");
-            assert_eq!(
-                Instant::now(),
-                stopped_at,
-                "the shutdown waited out the pause"
-            );
+            tokio::time::timeout(HANG, running)
+                .await
+                .expect("the shutdown ends the pause")
+                .expect("the server task joins");
             full.release();
         });
         let _ = done_tx.send(());

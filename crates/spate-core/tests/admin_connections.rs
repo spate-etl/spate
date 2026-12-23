@@ -13,15 +13,13 @@ use std::io::{ErrorKind, Write as _};
 use std::net::{SocketAddr, TcpStream};
 
 use common::descriptors::open_fds;
-use spate_core::admin::MAX_CONNECTIONS;
-use spate_core::config::PipelineConfig;
-use spate_core::pipeline::{Pipeline, RuntimeOptions};
-use spate_test::{
-    HANG, LogCapture, PipelineRun, TestEncoder, capture_sink, passthrough_runtime, scripted_source,
-    unique_name, wait_until,
-};
+use spate_core::admin::{AdminServer, HealthState, HealthThresholds, MAX_CONNECTIONS};
+use spate_core::clock::tokio::TestClock;
+use spate_core::task::spawn_on;
+use spate_test::{HANG, LogCapture, wait_until};
 use spate_test_support::descriptors::raise_to;
-use spate_test_support::{admin_addr, http};
+use spate_test_support::http;
+use tokio::sync::watch;
 
 /// Whether the server has closed `stream`, read without blocking.
 fn closed(stream: &TcpStream) -> bool {
@@ -49,31 +47,24 @@ fn admin_clients_hold_a_bounded_number_of_server_descriptors() {
     // Each client below and the server's side of it, with room to spare.
     raise_to(4 * MAX_CONNECTIONS).expect("enough descriptors for the clients");
     let logs = LogCapture::install_global(tracing::Level::DEBUG);
-    let config = PipelineConfig::from_str(&format!(
-        "pipeline: {{ name: {name}, threads: 1, io_threads: 1 }}\n\
-         admin: {{ listen: 127.0.0.1:0 }}\n\
-         metrics: {{ exporter: none }}\n\
-         source: {{ scripted: {{}} }}\n\
-         sink: {{ capture: {{}} }}\n",
-        name = unique_name("admin-conns"),
-    ))
-    .expect("config");
-    let (source, _handle) = scripted_source();
-    let (sink, _script) = capture_sink(1, 1);
-    let pipeline = Pipeline::from_config(config).expect("pipeline");
-    let runtime = passthrough_runtime(
-        pipeline,
-        source,
-        sink,
-        TestEncoder,
-        RuntimeOptions::default(),
-    );
-    let shutdown = runtime.shutdown_handle();
-    let run = PipelineRun::spawn(move || runtime.run());
-    // The line follows the bind, so the port takes connections from here on.
-    let addr = logs.wait_for(HANG, "the admin server listens", || {
-        admin_addr(&logs.lines())
-    });
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("runtime");
+    // The clock stays still, so no connection reaches its own deadline and
+    // only the cap closes one.
+    let server = runtime
+        .block_on(AdminServer::bind(
+            "127.0.0.1:0".parse().expect("addr"),
+            None,
+            HealthState::new(0, HealthThresholds::default()),
+        ))
+        .expect("bind")
+        .with_io_clock(TestClock::frozen());
+    let addr = server.local_addr();
+    let (shutdown, stop) = watch::channel(false);
+    let running = spawn_on("admin-server", server.run(stop), runtime.handle());
     let (status, _) = http(addr, "GET", "/healthz").expect("the first probe");
     assert_eq!(status, 200);
 
@@ -98,13 +89,7 @@ fn admin_clients_hold_a_bounded_number_of_server_descriptors() {
     wait_until(HANG, "the server holds at most the cap", || {
         open_fds().saturating_sub(before + held.len()) <= MAX_CONNECTIONS
     });
-    // Each connection's own deadline also closes it, after 30 s. None got
-    // that far: the cap closed them.
     let lines = logs.lines();
-    assert!(
-        !lines.iter().any(|l| l.contains("closed at its deadline")),
-        "the deadline, not the cap, closed a connection"
-    );
     assert!(
         lines
             .iter()
@@ -134,8 +119,9 @@ fn admin_clients_hold_a_bounded_number_of_server_descriptors() {
     );
     drop(slow);
 
-    shutdown.trigger();
-    run.wait_exit(HANG)
-        .expect("the pipeline exits")
-        .expect("clean run");
+    shutdown.send(true).expect("signal shutdown");
+    runtime
+        .block_on(async { tokio::time::timeout(HANG, running).await })
+        .expect("the server stops")
+        .expect("the server task joins");
 }

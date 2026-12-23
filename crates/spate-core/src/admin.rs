@@ -32,7 +32,9 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::clock::tokio::{Clock as _, Sleep, SystemClock as IoSystemClock, before};
+use crate::clock::tokio::{
+    SharedClock as IoSharedClock, Sleep, SystemClock as IoSystemClock, before,
+};
 use crate::clock::{SharedClock, SystemClock};
 use crate::telemetry::RateLimit;
 
@@ -391,6 +393,7 @@ pub struct AdminServer {
     local_addr: SocketAddr,
     render: Option<RenderFn>,
     health: Arc<HealthState>,
+    clock: IoSharedClock,
 }
 
 impl std::fmt::Debug for AdminServer {
@@ -423,7 +426,18 @@ impl AdminServer {
             local_addr,
             render,
             health,
+            clock: Arc::new(IoSystemClock),
         })
+    }
+
+    /// Read the connection deadline and the accept backoff on `clock`, so a
+    /// test moves them by hand.
+    #[cfg(any(test, feature = "testing"))]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_io_clock(mut self, clock: IoSharedClock) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// The bound address (relevant with port 0).
@@ -462,7 +476,7 @@ impl AdminServer {
                                     error = %err,
                                     "the admin server cannot accept a connection; retrying"
                                 );
-                                backoff = Some(IoSystemClock.sleep_until(IoSystemClock.now() + ACCEPT_BACKOFF));
+                                backoff = Some(self.clock.sleep_until(self.clock.now() + ACCEPT_BACKOFF));
                             }
                             continue;
                         }
@@ -475,6 +489,7 @@ impl AdminServer {
                         hyper_util::rt::TokioIo::new(stream),
                         self.render.clone(),
                         Arc::clone(&self.health),
+                        Arc::clone(&self.clock),
                     ));
                     if let Some(oldest) = live.admit(handle) {
                         oldest.abort();
@@ -519,8 +534,12 @@ impl AdminServer {
 
 /// Serves one admin connection: one request, closed by
 /// [`CONNECTION_DEADLINE`] at the latest.
-pub(crate) async fn serve<IO>(io: IO, render: Option<RenderFn>, health: Arc<HealthState>)
-where
+pub(crate) async fn serve<IO>(
+    io: IO,
+    render: Option<RenderFn>,
+    health: Arc<HealthState>,
+    clock: IoSharedClock,
+) where
     IO: hyper::rt::Read + hyper::rt::Write + Unpin,
 {
     let service = service_fn(move |req| {
@@ -531,8 +550,8 @@ where
     let mut builder = http1::Builder::new();
     builder.keep_alive(false).max_buf_size(READ_BUFFER);
     let conn = builder.serve_connection(io, service);
-    let deadline = IoSystemClock.now() + CONNECTION_DEADLINE;
-    match before(&IoSystemClock, deadline, conn).await {
+    let deadline = clock.now() + CONNECTION_DEADLINE;
+    match before(&*clock, deadline, conn).await {
         Some(Ok(())) => {}
         Some(Err(err)) => tracing::debug!(error = %err, "admin connection error"),
         None => tracing::debug!("admin connection closed at its deadline"),
@@ -655,6 +674,7 @@ fn plain(status: StatusCode, body: impl Into<Bytes>) -> Response<Full<Bytes>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::tokio::{Clock as _, TestClock as IoTestClock};
     use spate_test::HANG;
     use tokio::sync::{mpsc, oneshot};
 
@@ -914,6 +934,35 @@ mod tests {
         buf
     }
 
+    /// Pins that the server closes a connection when its clock reaches the
+    /// connection's deadline.
+    #[tokio::test]
+    async fn a_connection_closes_at_its_deadline_on_the_given_clock() {
+        let clock = IoTestClock::frozen();
+        let deadline = clock.now() + CONNECTION_DEADLINE;
+        let health = HealthState::new(0, HealthThresholds::default());
+        let server = AdminServer::bind("127.0.0.1:0".parse().expect("addr"), None, health)
+            .await
+            .expect("bind")
+            .with_io_clock(Arc::clone(&clock) as _);
+        let addr = server.local_addr();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let client = async {
+            let stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
+            write_all(&stream, b"GET /healthz HTTP/1.1\r\nHost: admin\r\n").await;
+            spate_test::yield_until(HANG, "the connection to arm its deadline", || {
+                clock.has_slept_until(deadline)
+            })
+            .await;
+            clock.advance(CONNECTION_DEADLINE);
+            tokio::time::timeout(HANG, read_until(&stream, |_| false))
+                .await
+                .expect("the server closes the connection");
+            shutdown_tx.send(true).expect("signal shutdown");
+        };
+        tokio::join!(server.run(shutdown_rx), client);
+    }
+
     /// Pins that a connection still open is closed by the time `run`
     /// returns: the client reads end of stream and the connection releases
     /// the health state it held.
@@ -926,7 +975,8 @@ mod tests {
             Arc::clone(&health),
         )
         .await
-        .expect("bind");
+        .expect("bind")
+        .with_io_clock(IoTestClock::frozen());
         let addr = server.local_addr();
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let (client_tx, client_rx) = oneshot::channel();
@@ -997,7 +1047,8 @@ mod tests {
                 let server =
                     AdminServer::bind("127.0.0.1:0".parse().expect("addr"), Some(render), health)
                         .await
-                        .expect("bind");
+                        .expect("bind")
+                        .with_io_clock(IoTestClock::frozen());
                 let addr = server.local_addr();
                 let (shutdown_tx, shutdown_rx) = watch::channel(false);
                 let running = tokio::spawn(server.run(shutdown_rx));
@@ -1039,7 +1090,12 @@ mod tests {
     ) -> (tokio::io::DuplexStream, tokio::task::JoinHandle<()>) {
         let (client, server) = tokio::io::duplex(buffer);
         let health = HealthState::new(0, HealthThresholds::default());
-        let task = tokio::spawn(serve(hyper_util::rt::TokioIo::new(server), render, health));
+        let task = tokio::spawn(serve(
+            hyper_util::rt::TokioIo::new(server),
+            render,
+            health,
+            Arc::new(IoSystemClock),
+        ));
         (client, task)
     }
 

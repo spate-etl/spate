@@ -87,19 +87,22 @@ impl LogCapture {
     ///
     /// When `timeout` passes first, saying the test hung waiting for `what`
     /// and carrying every line captured so far.
+    #[track_caller]
     pub fn wait_for<T>(
         &self,
         timeout: Duration,
         what: &str,
         check: impl FnMut() -> Option<T>,
     ) -> T {
-        poll_until(timeout, check).unwrap_or_else(|| {
+        // A closure here would be the panic's location in place of the caller.
+        let Some(value) = poll_until(timeout, check) else {
             panic!(
                 "{}\n--- captured ---\n{}",
                 hung(timeout, what),
                 self.lines().join("\n")
             )
-        })
+        };
+        value
     }
 
     /// The first captured line containing `needle`, waiting up to `timeout`
@@ -108,6 +111,7 @@ impl LogCapture {
     /// # Panics
     ///
     /// When `timeout` passes first, as [`wait_for`](Self::wait_for) does.
+    #[track_caller]
     pub fn wait_for_line(&self, timeout: Duration, needle: &str) -> String {
         self.wait_for(timeout, &format!("a line containing {needle:?}"), || {
             self.lines().into_iter().find(|l| l.contains(needle))

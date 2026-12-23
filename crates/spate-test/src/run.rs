@@ -99,6 +99,7 @@ pub const HANG: Duration = Duration::from_secs(60);
 ///     polls == 3
 /// });
 /// ```
+#[track_caller]
 pub fn wait_until(timeout: Duration, what: &str, mut check: impl FnMut() -> bool) {
     if poll_until(timeout, || check().then_some(())).is_none() {
         panic!("{}", hung(timeout, what));
@@ -132,6 +133,7 @@ pub fn wait_until(timeout: Duration, what: &str, mut check: impl FnMut() -> bool
 /// );
 /// assert_eq!(polls, 3);
 /// ```
+#[track_caller]
 pub fn wait_for_value<T: Debug>(
     timeout: Duration,
     what: &str,
@@ -147,7 +149,11 @@ pub fn wait_for_value<T: Debug>(
         last = Some(value);
         None
     });
-    value.unwrap_or_else(|| hung_with(timeout, what, last))
+    // A closure here would be the panic's location in place of the caller.
+    match value {
+        Some(value) => value,
+        None => hung_with(timeout, what, last),
+    }
 }
 
 /// Poll the async `check` until it returns `true`, sleeping on tokio time
@@ -336,6 +342,7 @@ pub(crate) fn hung(timeout: Duration, what: &str) -> String {
 
 /// Panics for a value wait that reached `timeout`: it hung waiting for
 /// `what`, with the `last` value read, or with none when no read finished.
+#[track_caller]
 fn hung_with<T: Debug>(timeout: Duration, what: &str, last: Option<T>) -> ! {
     match last {
         Some(last) => panic!("{}\n--- last read ---\n{last:#?}", hung(timeout, what)),

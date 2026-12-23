@@ -23,7 +23,7 @@ tls = [
     "dep:tokio-rustls",
 ]
 # `KafkaBroker`, `SingleBroker` and `KafkaCluster`.
-kafka = ["dep:testcontainers"]
+kafka = ["dep:spate-xtask", "dep:testcontainers"]
 # What a test does through a Kafka client: `create_topics`, `producer`,
 # `transactional_producer` and `send`; the readers of committed offsets, high
 # watermarks and a topic's partition count; and `KafkaCluster::await_brokers`
@@ -42,8 +42,9 @@ kafka-config-tls = ["kafka-config", "rdkafka/ssl-vendored", "dep:openssl-sys"]
 s3 = ["container", "kafka", "dep:http", "dep:object_store", "dep:tokio"]
 # `ElasticMq`.
 elasticmq = ["container"]
-# `ready` and `ready_async`, which wait for a started container's service.
-container = ["dep:testcontainers", "dep:tokio"]
+# `container_image` and `selected_lane`, which `kafka` turns on too, and `ready`
+# and `ready_async`, which wait for a started container's service.
+container = ["dep:spate-xtask", "dep:testcontainers", "dep:tokio"]
 # The `events` corpus.
 events = ["dep:serde", "dep:spate-bench"]
 # `reported_executable`.
@@ -72,6 +73,7 @@ rustls-native-certs = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 spate-bench = { workspace = true, optional = true }
+spate-xtask = { workspace = true, optional = true }
 testcontainers = { workspace = true, optional = true, features = ["blocking"] }
 tokio = { workspace = true, optional = true, features = ["io-util", "net", "rt", "time"] }
 tokio-rustls = { workspace = true, optional = true }

@@ -52,6 +52,7 @@ spate-test = { version = "=0.6.0", path = "crates/spate-test" }
 # letting a published crate dev-depend on these unpublished crates.
 spate-bench = { path = "bench" }
 spate-test-support = { path = "test-support" }
+spate-xtask = { path = "xtask" }
 spate-test-kafka-client = { path = "test-support/kafka-client" }
 spate-test-kafka-read = { path = "test-support/kafka-read" }
 spate-test-s3-feed = { path = "test-support/s3-feed" }

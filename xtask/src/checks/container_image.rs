@@ -16,7 +16,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::run::{self, Completed, Error, Outcome, Step, Streams};
+use crate::run::{self, Completed, Error, Step, Streams};
 
 /// The tree holding one directory per service.
 const DIR: &str = "ci";
@@ -71,29 +71,23 @@ pub(crate) enum Mode {
 }
 
 /// Resolves one lane of one service, taking the selected lane when none is
-/// named.
+/// named, and returns the lines to print. Under `explain` they say what it would
+/// read or run.
 pub(crate) fn run(
     root: &Path,
     explain: bool,
     mode: Mode,
     service: &str,
     lane: Option<&str>,
-) -> Outcome {
+) -> Result<Vec<String>, Error> {
     let lane = requested_lane(root, service, lane)?;
-    let reported = match mode {
-        Mode::Tagged | Mode::Reference => {
-            if explain {
-                println!("(reads {})", manifest_name(service, &lane));
-                return Ok(());
-            }
-            resolve(root, mode, service, &lane)?
+    match mode {
+        Mode::Tagged | Mode::Reference if explain => {
+            Ok(vec![format!("(reads {})", manifest_name(service, &lane))])
         }
-        Mode::Pull => pull_lane(root, explain, service, &lane)?,
-    };
-    if !explain {
-        println!("{reported}");
+        Mode::Tagged | Mode::Reference => Ok(vec![resolve(root, mode, service, &lane)?]),
+        Mode::Pull => pull_lane(root, explain, service, &lane),
     }
-    Ok(())
 }
 
 /// The lane to resolve: the one named, or the service's selected lane when no
@@ -114,46 +108,56 @@ fn resolve(root: &Path, mode: Mode, service: &str, lane: &str) -> Result<String,
     })
 }
 
-/// Pulls every service's selected lane.
-pub(crate) fn pull_all(root: &Path, explain: bool) -> Outcome {
+/// Pulls every service's selected lane. It returns no lines, or the commands it
+/// would run under `explain`.
+pub(crate) fn pull_all(root: &Path, explain: bool) -> Result<Vec<String>, Error> {
+    let mut plan = Vec::new();
     for service in services(root) {
         let lane = selected_lane(root, &service)?;
         if !explain {
             eprintln!("{service}: {lane}");
         }
-        pull_lane(root, explain, &service, &lane)?;
+        let lines = pull_lane(root, explain, &service, &lane)?;
+        if explain {
+            plan.extend(lines);
+        }
     }
-    Ok(())
+    Ok(plan)
 }
 
-/// Prints the lanes needing a CI job of their own, one per line.
-pub(crate) fn print_extra_lanes(root: &Path, explain: bool, service: &str) -> Outcome {
+/// The lanes needing a CI job of their own, one per line.
+pub(crate) fn report_extra_lanes(
+    root: &Path,
+    explain: bool,
+    service: &str,
+) -> Result<Vec<String>, Error> {
     if explain {
-        println!("(reads {DIR}/{service}/)");
-        return Ok(());
+        return Ok(vec![format!("(reads {DIR}/{service}/)")]);
     }
-    for lane in extra_lanes(root, service)? {
-        println!("{lane}");
-    }
-    Ok(())
+    extra_lanes(root, service)
 }
 
-/// Prints the lane a service's suites run against: the one its lane variable
+/// The lane a service's suites run against: the one its lane variable
 /// names, or its primary lane.
 ///
 /// # Errors
 ///
 /// When the selected lane has no pinned `Dockerfile`, so a misspelt lane fails
 /// here instead of starting another lane's image.
-pub(crate) fn print_selected_lane(root: &Path, explain: bool, service: &str) -> Outcome {
+pub(crate) fn report_selected_lane(
+    root: &Path,
+    explain: bool,
+    service: &str,
+) -> Result<Vec<String>, Error> {
     if explain {
-        println!("(reads {} and {DIR}/{service}/)", lane_var(service));
-        return Ok(());
+        return Ok(vec![format!(
+            "(reads {} and {DIR}/{service}/)",
+            lane_var(service)
+        )]);
     }
     let lane = selected_lane(root, service)?;
     reference_for(root, service, &lane)?;
-    println!("{lane}");
-    Ok(())
+    Ok(vec![lane])
 }
 
 /// The `name:tag` a lane pins.
@@ -253,17 +257,15 @@ fn is_primary(root: &Path, service: &str, lane: &str) -> Result<bool, Error> {
 }
 
 /// Fetches a lane by digest unless docker already holds it, re-tags it locally,
-/// and returns the local `name:tag`. A pull failing on a [`transient`] error
+/// and returns the local `name:tag`, or the commands this would run under
+/// `explain`. A pull failing on a [`transient`] error
 /// runs again, up to [`PULL_ATTEMPTS`] runs in all.
-fn pull_lane(root: &Path, explain: bool, service: &str, lane: &str) -> Result<String, Error> {
+fn pull_lane(root: &Path, explain: bool, service: &str, lane: &str) -> Result<Vec<String>, Error> {
     let reference = reference_for(root, service, lane)?;
     let local = tagged(&reference).to_owned();
     let [inspect, pull, retag] = pull_plan(&reference);
     if explain {
-        for step in [inspect, pull, retag] {
-            println!("{}", step.display());
-        }
-        return Ok(local);
+        return Ok([inspect, pull, retag].iter().map(Step::display).collect());
     }
     // Lines about the pull belong on stderr, so stdout carries the reference
     // alone and a caller can pull and use the result in one invocation.
@@ -281,7 +283,7 @@ fn pull_lane(root: &Path, explain: bool, service: &str, lane: &str) -> Result<St
         eprint!("{pulled}");
     }
     run::quiet(root, false, &retag)?;
-    Ok(local)
+    Ok(vec![local])
 }
 
 /// Runs `pull` until it succeeds, fails on an error [`transient`] does not
@@ -953,6 +955,22 @@ mod tests {
     fn the_extra_lanes_drop_the_primary_and_anything_matching_it() {
         let s = Tree::new("extra");
         assert_eq!(extra_lanes(s.root(), "db").unwrap(), vec!["old"]);
+    }
+
+    /// The mode reports one line per extra lane, and under `explain` the tree it
+    /// would read.
+    #[test]
+    fn the_extra_lanes_are_reported_one_per_line() {
+        let s = Tree::new("extra-report");
+        s.lane("db", "older", "FROM vendor/db:1@sha256:cc\n");
+        assert_eq!(
+            report_extra_lanes(s.root(), false, "db").unwrap(),
+            ["old", "older"]
+        );
+        assert_eq!(
+            report_extra_lanes(s.root(), true, "db").unwrap(),
+            ["(reads ci/db/)"]
+        );
     }
 
     /// A lane that does not resolve differs from the primary reference, so it

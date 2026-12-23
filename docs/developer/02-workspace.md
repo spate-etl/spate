@@ -23,7 +23,7 @@ These members set `publish = false`:
 
 | Path | Package | What it holds |
 | --- | --- | --- |
-| `xtask/` | `spate-xtask` | The repository automation that `cargo xtask` runs: the gates, CI's change detection and the release tooling |
+| `xtask/` | `spate-xtask` | The repository automation that `cargo xtask` runs: the gates, CI's change detection and the release tooling. Its library lets a test read a pinned container image without running `cargo` |
 | `bench/` | `spate-bench` | The wall-clock A/B benchmark harness |
 | `bench/pipeline/` | `spate-pipeline-bench` | Wall-clock benches of pipelines that run through more than one connector crate |
 | `bench/threads/` | `spate-threads-bench` | The thread check's pipeline: Kafka to Avro to ClickHouse Native, run at 8 and 16 threads under the glibc arena probe |

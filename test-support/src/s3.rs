@@ -168,8 +168,9 @@ impl S3Store {
     ///
     /// # Errors
     ///
-    /// Fails when the selected lane is pinned but names no store, or the
-    /// container does not start, exits, or is not ready within 60 seconds.
+    /// Fails when the selected lane is pinned but names no store, no host port
+    /// can be chosen, or the container does not start, exits, or is not ready
+    /// within 60 seconds.
     /// A container that exits or is not ready writes the tail of its output
     /// to stderr.
     ///

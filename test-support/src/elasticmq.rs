@@ -55,9 +55,9 @@ impl ElasticMq {
     ///
     /// # Errors
     ///
-    /// Fails when the container does not start, exits, or its API does not
-    /// answer within 30 seconds. A container that exits or does not answer
-    /// writes the tail of its output to stderr.
+    /// Fails when no host port can be chosen, or the container does not start,
+    /// exits, or its API does not answer within 30 seconds. A container that
+    /// exits or does not answer writes the tail of its output to stderr.
     ///
     /// # Panics
     ///

@@ -68,9 +68,8 @@ description: "REPLACE-ME"
   Fixing a typo, a broken link or a wrong file path is not rewriting. Changing
   what the record claims was decided is.
 
-  Numbers are monotonic, and a number in a release is never reused, the same
-  rule the invariants follow. A withdrawn ADR that was released keeps its
-  number.
+  Numbers are monotonic, and a number in a release is never reused. A withdrawn
+  ADR that was released keeps its number.
 
   Every `REPLACE-ME` below must be gone before the record lands.
   `cargo xtask tidy` fails while one remains.

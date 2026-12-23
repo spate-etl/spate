@@ -6,3 +6,32 @@
 # `effectiveUntil` needs osv-scanner 2.7.1 or later. osv-scanner 2.7.0 rejects a
 # file that uses it and reports every advisory the file would ignore.
 
+[[IgnoredVulns]]
+id = "GHSA-67qx-9g9r-35qr"
+effectiveUntil = 2027-02-23
+reason = "domutils reaches this tree only through the Docusaurus build, by way of cheerio, css-select and htmlparser2. The pages it reads are built from this repository, and the deployed site is static files. cheerio-select 2.1.0, its newest release, calls a helper that domutils 4 removed, so no override clears the advisory. Remove this entry once every domutils in the lockfile is a patched release (#2885)."
+
+[[IgnoredVulns]]
+id = "GHSA-42h4-gpjh-8xhf"
+effectiveUntil = 2027-02-23
+reason = "domutils reaches this tree only through the Docusaurus build, by way of cheerio, css-select and htmlparser2. The pages it reads are built from this repository, and the deployed site is static files. cheerio-select 2.1.0, its newest release, calls a helper that domutils 4 removed, so no override clears the advisory. Remove this entry once every domutils in the lockfile is a patched release (#2885)."
+
+[[IgnoredVulns]]
+id = "GHSA-qx47-vpjg-465w"
+effectiveUntil = 2027-02-23
+reason = "domutils reaches this tree only through the Docusaurus build, by way of cheerio, css-select and htmlparser2. The pages it reads are built from this repository, and the deployed site is static files. cheerio-select 2.1.0, its newest release, calls a helper that domutils 4 removed, so no override clears the advisory. Remove this entry once every domutils in the lockfile is a patched release (#2885)."
+
+[[IgnoredVulns]]
+id = "GHSA-f3vc-4w2g-4762"
+effectiveUntil = 2027-02-23
+reason = "domutils reaches this tree only through the Docusaurus build, by way of cheerio, css-select and htmlparser2. The pages it reads are built from this repository, and the deployed site is static files. cheerio-select 2.1.0, its newest release, calls a helper that domutils 4 removed, so no override clears the advisory. Remove this entry once every domutils in the lockfile is a patched release (#2885)."
+
+[[IgnoredVulns]]
+id = "GHSA-5pwf-qwq7-cwxj"
+effectiveUntil = 2027-02-23
+reason = "domutils reaches this tree only through the Docusaurus build, by way of cheerio, css-select and htmlparser2. The pages it reads are built from this repository, and the deployed site is static files. cheerio-select 2.1.0, its newest release, calls a helper that domutils 4 removed, so no override clears the advisory. Remove this entry once every domutils in the lockfile is a patched release (#2885)."
+
+[[IgnoredVulns]]
+id = "GHSA-pvqx-4ghw-x6gp"
+effectiveUntil = 2027-02-23
+reason = "domutils reaches this tree only through the Docusaurus build, by way of cheerio, css-select and htmlparser2. The pages it reads are built from this repository, and the deployed site is static files. cheerio-select 2.1.0, its newest release, calls a helper that domutils 4 removed, so no override clears the advisory. Remove this entry once every domutils in the lockfile is a patched release (#2885)."

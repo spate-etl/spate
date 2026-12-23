@@ -817,6 +817,7 @@ fn unsettled() -> FeedError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
 
     #[derive(Debug, thiserror::Error)]
     #[error("client error")]
@@ -1019,19 +1020,38 @@ mod tests {
         assert!(!park.park(Duration::ZERO));
     }
 
-    /// Pins that a park whose wakers have all dropped still waits out its
-    /// timeout, so a reader that loses its feed does not spin.
+    /// Pins that a park waits for its wake. One that returned at once would
+    /// have to find the wake already sent in every round.
     #[test]
-    fn a_park_with_no_waker_left_waits_out_its_timeout() {
+    fn a_park_waits_for_its_wake() {
+        let (waker, park) = wake_channel();
+        let (ask, asked) = mpsc::channel();
+        let thread = crate::task::spawn_thread("waker", move || {
+            for () in asked {
+                waker.wake();
+            }
+        })
+        .unwrap();
+        // Dropped before `thread`, whose drop joins, so a failed round ends.
+        let ask = ask;
+        for round in 0..100 {
+            ask.send(()).unwrap();
+            assert!(park.park(spate_test::HANG), "round {round}");
+        }
+        drop(ask);
+        thread.join().unwrap();
+    }
+
+    /// Pins that the channel stays connected once every waker has dropped. A
+    /// disconnected one ends every park at once, and a reader that lost its
+    /// feed would spin.
+    #[test]
+    fn a_park_stays_connected_with_no_waker_left() {
         let (waker, park) = wake_channel();
         drop(waker);
-        let timeout = Duration::from_millis(20);
-        let start = std::time::Instant::now();
-        assert!(!park.park(timeout));
-        assert!(
-            start.elapsed() >= timeout,
-            "park returned after {:?}, before its timeout",
-            start.elapsed()
+        assert_eq!(
+            park.rx.try_recv(),
+            Err(crossbeam_channel::TryRecvError::Empty)
         );
     }
 

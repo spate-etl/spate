@@ -6,7 +6,7 @@ use super::{DriverEvent, ExitReport, ExitState, SinkCheck, SinkRuntime, ThreadCo
 use crate::admin::{AdminServer, HealthState, HealthThresholds, ReadinessInput};
 use crate::backpressure::{InflightBudget, WatermarkController};
 use crate::checkpoint::Checkpointer;
-use crate::clock::{Clock, SharedClock, SystemClock, deadline_after};
+use crate::clock::{Clock, SharedClock, SyncClock, SystemClock, deadline_after};
 use crate::config::{
     ConfigError, HANDING_BACK_DRAIN_TIMEOUT, MetricsExporter, PinningMode, PipelineConfig,
     check_duration,
@@ -199,7 +199,7 @@ pub struct PipelineRuntime<S: Source> {
     shutdown: Arc<AtomicBool>,
     stop_clock: SharedClock,
     // Drives the commit tick, the fast-commit window, the stall check, the
-    // idle flush and the health probe.
+    // idle flush, the minimum pause and the health probe.
     clock: SharedClock,
     // How long a `CommitReady` partition keeps the tightened cadence; `None`
     // is one `checkpoint.interval`.
@@ -339,10 +339,11 @@ impl<S: Source + 'static> PipelineRuntime<S> {
     }
 
     /// Read the commit tick, the fast-commit window, the stall check, the
-    /// idle flush, the health probe, the feed's call timings and its
-    /// dead-letter reads on `clock`, so a test moves them by hand. Every drain
-    /// deadline is computed on the stop clock set by `with_stop_clock`, and the
-    /// sink pool counts its share down on its own tokio clock.
+    /// idle flush, the minimum pause, the health probe, the feed's call
+    /// timings and its dead-letter reads on `clock`, so a test moves them by
+    /// hand. Every drain deadline is computed on the stop clock set by
+    /// `with_stop_clock`, and the sink pool counts its share down on its own
+    /// tokio clock.
     #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     #[must_use]
@@ -656,7 +657,10 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                 control: control_rx,
                 events: events_tx.clone(),
                 chain,
-                bp: WatermarkController::new(bp_params),
+                bp: WatermarkController::new_with_clock(
+                    bp_params,
+                    SyncClock::new(Arc::clone(&self.clock)),
+                ),
                 budget: Arc::clone(&self.budget),
                 queues: self.sink.queues.clone(),
                 health: Arc::clone(&health),
@@ -932,13 +936,14 @@ impl<S: Source + 'static> PipelineRuntime<S> {
         let feed_backend = kept_feed
             .as_ref()
             .map(|feed| feed.component_type().to_owned());
-        // The controller drops the source on its way out. The source's `Drop`
-        // and the feed's may still need the io runtime (the S3 source aborts
-        // its lister there), so both drop before it stops.
         let teardown = move || {
-            let _ = controller_handle.join();
-            drop(kept_feed);
-            io.shutdown_timeout(Duration::from_secs(2));
+            tear_down(
+                || {
+                    let _ = controller_handle.join();
+                },
+                kept_feed,
+                io,
+            );
         };
         if !tear_down_by(teardown, give_up_at, &*self.stop_clock) {
             tracing::warn!(
@@ -1013,6 +1018,21 @@ fn passed_to(origin: FeedOrigin) -> &'static str {
         FeedOrigin::Seeded => "Pipeline::with_seeded_feed",
         FeedOrigin::Section | FeedOrigin::Given => "Pipeline::with_feed",
     }
+}
+
+/// Wait for the controller through `join_controller`, then drop `feed`, then
+/// stop `io`.
+///
+/// The controller drops the source on its way out. The source's `Drop` and the
+/// feed's may still need `io` (the S3 source aborts its lister there).
+pub(super) fn tear_down<F: Feed>(
+    join_controller: impl FnOnce(),
+    feed: Option<Arc<F>>,
+    io: tokio::runtime::Runtime,
+) {
+    join_controller();
+    drop(feed);
+    io.shutdown_timeout(Duration::from_secs(2));
 }
 
 /// Run `teardown` on a thread of its own and wait for it until `clock` reads

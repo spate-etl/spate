@@ -21,6 +21,9 @@ const GHOST: &str = "ghost-lane";
 /// prints there.
 const PULLED: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000000";
 
+/// The shell body of an `image inspect` for an image docker does not hold.
+const ABSENT: &str = "exit 1";
+
 /// A directory holding a `docker` that records its argv and pulls nothing.
 struct Shim(support::Scratch);
 
@@ -29,9 +32,16 @@ impl Shim {
         Self::pulling(name, &format!("echo '{PULLED}'"))
     }
 
-    /// A shim that runs `pull` as the shell body of each `docker pull`, and
-    /// exits 0 from every invocation that body does not end.
+    /// A shim holding no image, which runs `pull` as the shell body of each
+    /// `docker pull`.
     fn pulling(name: &str, pull: &str) -> Self {
+        Self::answering(name, ABSENT, pull)
+    }
+
+    /// A shim that runs `inspect` as the shell body of each `docker image
+    /// inspect` and `pull` as that of each `docker pull`, and exits 0 from
+    /// every invocation neither body ends.
+    fn answering(name: &str, inspect: &str, pull: &str) -> Self {
         let dir = support::Scratch::new(&format!("spate-xtask-docker-{name}")).unwrap();
         // One NUL-terminated field per argument, one line per invocation.
         support::shim(
@@ -41,6 +51,7 @@ impl Shim {
                 "#!/bin/sh\n\
                  for a in \"$@\"; do printf '%s\\0' \"$a\" >>\"$SPATE_DOCKER_LOG\"; done\n\
                  printf '\\n' >>\"$SPATE_DOCKER_LOG\"\n\
+                 if [ \"$1\" = image ]; then\n{inspect}\nfi\n\
                  if [ \"$1\" = pull ]; then\n{pull}\nfi\n\
                  exit 0\n"
             ),
@@ -115,11 +126,64 @@ fn a_pull_reaches_the_digest_and_prints_the_local_tag_alone() {
     assert_eq!(stderr(&out), format!("{PULLED}\n"));
 
     let calls = shim.calls();
-    assert_eq!(calls.len(), 2, "{calls:?}");
-    let by_digest = calls[0].get(2).cloned().unwrap_or_default();
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    let by_digest = calls[1].get(2).cloned().unwrap_or_default();
     assert!(by_digest.contains("@sha256:"), "{calls:?}");
-    assert_eq!(calls[0], ["pull", "--quiet", &by_digest]);
+    assert_eq!(calls[0], inspecting(&by_digest));
+    assert_eq!(calls[1], ["pull", "--quiet", &by_digest]);
+    assert_eq!(calls[2], ["tag", &by_digest, &tagged]);
+}
+
+/// The argv that asks docker whether it holds an image.
+fn inspecting(by_digest: &str) -> [&str; 5] {
+    ["image", "inspect", "--format", "{{.Id}}", by_digest]
+}
+
+/// An image docker already holds under the pinned digest is re-tagged and not
+/// pulled, so the registry is not asked. stdout holds the local tag alone.
+#[test]
+fn an_image_docker_holds_is_retagged_and_not_pulled() {
+    let shim = Shim::answering(
+        "present",
+        &format!("echo '{PULLED}'\necho 'from inspect' >&2"),
+        "exit 1",
+    );
+    let tagged = primary_tag(&shim);
+    let out = xtask(&shim, None, &["--ref", SERVICE]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let reference = stdout(&out);
+    let digest = reference.trim().rsplit_once('@').expect("a digest").1;
+    let name = tagged.rsplit_once(':').expect("a tag").0;
+    let by_digest = format!("{name}@{digest}");
+
+    let out = xtask(&shim, None, &["--pull", SERVICE]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), format!("{tagged}\n"));
+    assert_eq!(
+        stderr(&out),
+        format!("container-image: {by_digest} is already here; not pulled\n")
+    );
+    let calls = shim.calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(calls[0], inspecting(&by_digest));
     assert_eq!(calls[1], ["tag", &by_digest, &tagged]);
+}
+
+/// Any failed inspect leads to a pull, whichever status docker gave.
+#[test]
+fn an_inspect_that_fails_in_any_way_leads_to_a_pull() {
+    for code in [1, 125] {
+        let shim = Shim::answering(
+            &format!("inspect-{code}"),
+            &format!("exit {code}"),
+            &format!("echo '{PULLED}'"),
+        );
+        let out = xtask(&shim, None, &["--pull", SERVICE]);
+        assert!(out.status.success(), "{code}: {}", stderr(&out));
+        let calls = shim.calls();
+        let run: Vec<&str> = calls.iter().map(|call| call[0].as_str()).collect();
+        assert_eq!(run, ["image", "pull", "tag"], "{code}");
+    }
 }
 
 /// The lane variable selects the lane every mode resolves. A lane no tree holds
@@ -246,7 +310,7 @@ fn pull_all_names_each_service_and_pulls_its_selected_lane() {
     let lines: Vec<&str> = reported.lines().collect();
     let calls = shim.calls();
     assert_eq!(lines.len(), 2 * services.len(), "{lines:?}");
-    assert_eq!(calls.len(), 2 * services.len(), "{calls:?}");
+    assert_eq!(calls.len(), 3 * services.len(), "{calls:?}");
     for (i, service) in services.iter().enumerate() {
         // The lane a service selects is the tree's to choose, so its line is
         // held to the service it names.
@@ -255,10 +319,11 @@ fn pull_all_names_each_service_and_pulls_its_selected_lane() {
             "{lines:?}"
         );
         assert_eq!(lines[2 * i + 1], PULLED, "{lines:?}");
-        assert_eq!(calls[2 * i][0], "pull");
+        assert_eq!(calls[3 * i][0], "image");
+        assert_eq!(calls[3 * i + 1][0], "pull");
         assert_eq!(
-            calls[2 * i + 1],
-            ["tag", &calls[2 * i][2], &tagged[i]],
+            calls[3 * i + 2],
+            ["tag", &calls[3 * i + 1][2], &tagged[i]],
             "{calls:?}"
         );
     }
@@ -273,9 +338,13 @@ fn explain_prints_the_plan_and_runs_nothing() {
 
     let printed = stdout(&out);
     let lines: Vec<&str> = printed.lines().collect();
-    assert_eq!(lines.len(), 2, "{lines:?}");
-    assert!(lines[0].starts_with("docker pull --quiet "), "{lines:?}");
-    assert!(lines[1].starts_with("docker tag "), "{lines:?}");
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert!(
+        lines[0].starts_with("docker image inspect --format "),
+        "{lines:?}"
+    );
+    assert!(lines[1].starts_with("docker pull --quiet "), "{lines:?}");
+    assert!(lines[2].starts_with("docker tag "), "{lines:?}");
     assert!(shim.calls().is_empty(), "{:?}", shim.calls());
 
     // Resolving reads a manifest and runs nothing, so `--explain` names the
@@ -318,15 +387,15 @@ fn a_pull_reset_once_is_tried_again() {
         stderr(&out),
         format!(
             "{RESET}\n\
-             container-image: the pull failed on a transport error; pull 2 of 3 in 2s\n\
+             container-image: the pull failed on an error that can pass; pull 2 of 3 in 2s\n\
              {PULLED}\n"
         )
     );
     let calls = shim.calls();
-    assert_eq!(calls.len(), 3, "{calls:?}");
-    assert_eq!(calls[0], calls[1]);
-    assert_eq!(calls[1][0], "pull");
-    assert_eq!(calls[2], ["tag", &calls[0][2], &tagged]);
+    assert_eq!(calls.len(), 4, "{calls:?}");
+    assert_eq!(calls[1], calls[2]);
+    assert_eq!(calls[2][0], "pull");
+    assert_eq!(calls[3], ["tag", &calls[1][2], &tagged]);
 }
 
 /// A pull the registry refuses fails on its first run, and nothing is tagged.
@@ -339,8 +408,8 @@ fn a_refused_pull_fails_at_once() {
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert_eq!(stdout(&out), "");
     let calls = shim.calls();
-    assert_eq!(calls.len(), 1, "{calls:?}");
-    let by_digest = &calls[0][2];
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    let by_digest = &calls[1][2];
     assert_eq!(
         stderr(&out),
         format!("{unknown}\nxtask: `docker pull --quiet {by_digest}` exited 1\n")

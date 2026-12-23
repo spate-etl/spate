@@ -72,22 +72,24 @@ SPATE_CLICKHOUSE_LANE=stable cargo xtask integration-test
 ```
 
 `--pull` fetches by digest and re-tags locally, which is what makes a run use the
-pinned bytes. testcontainers builds its image reference as `name:tag` and has no
-digest form, and it creates the container before it pulls, so the local tag is
-what it finds. `cargo xtask integration-test` runs it first, and so does CI for a
-suite that does not pull its own image.
+pinned bytes. An image docker already holds under that digest is re-tagged
+without a request to the registry. testcontainers builds its image reference as
+`name:tag` and has no digest form, and it creates the container before it pulls,
+so the local tag is what it finds. `cargo xtask integration-test` runs it first,
+and so does CI for a suite that does not pull its own image.
 
-A pull whose error names a transport failure, such as a connection reset or a
-timeout, runs again: three runs at most, 2 s and then 4 s apart. Any other
-error, such as a digest the registry does not hold, a denied repository or a
-rate limit, fails the first run. docker's message is the only signal, so the
-patterns live in `TRANSIENT` in `xtask/src/checks/container_image.rs`.
+A pull that fails on a connection error, such as a reset or a timeout, or on a
+500, 502, 503 or 504 from the registry runs again: three runs at most, 2 s and
+then 4 s apart. Any other error, such as a digest the registry does not hold, a
+denied repository or a rate limit, fails the first run. docker's message is the
+only signal, so the patterns live in `TRANSIENT` and `CLOSED` in
+`xtask/src/checks/container_image.rs`.
 
 A bare `cargo nextest run --profile docker` skips that step, and testcontainers
 then pulls the tag unverified. An exact release tag is not re-pushed, so the
 bytes are the same; the digest is simply not checked. A suite that reads its
-image with `--pull`, through `spate_test_support::container_image`, pulls by
-digest on every run.
+image with `--pull`, through `spate_test_support::container_image`, gets the
+pinned digest on every run.
 
 **Exact tags**, the vendor's full release version, so a bump diff names the
 release it moved to: `YY.M.P.B` for ClickHouse, `MAJOR.POINT` for Debian,

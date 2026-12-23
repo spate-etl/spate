@@ -8,8 +8,9 @@
 //!
 //! [`Mode::Pull`] fetches by digest and re-tags locally. testcontainers builds
 //! its image reference as `name:tag` and has no digest form, so a run reaches
-//! the pinned bytes through the local tag. A pull that fails on a transport
-//! error runs again.
+//! the pinned bytes through the local tag. An image docker already holds under
+//! the digest is not fetched, and a pull that fails on an error a later one can
+//! get past runs again.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -29,15 +30,16 @@ const CAPABILITIES: &str = "CAPABILITIES";
 /// The digest marker a pinned reference carries.
 const DIGEST: &str = "@sha256:";
 
-/// How many times a pull runs before a transport failure fails it.
+/// How many times a pull runs before a [`transient`] error fails it.
 const PULL_ATTEMPTS: u32 = 3;
 
 /// The wait before the second pull. Each later wait doubles it.
 const FIRST_WAIT: Duration = Duration::from_secs(2);
 
-/// Text in docker's error when the pull never got the registry's answer: the
-/// connection failed, timed out or was reset. A missing digest, a denied
-/// repository and a rate limit match none of these.
+/// Text in docker's error when a later pull can succeed: the connection failed,
+/// timed out or was reset, or the registry answered with a server error. A
+/// missing digest, a denied repository and a rate limit match none of these.
+/// Docker Hub also answers "authentication required" while it limits a client.
 const TRANSIENT: &[&str] = &[
     "dial tcp",
     "connection refused",
@@ -47,7 +49,15 @@ const TRANSIENT: &[&str] = &[
     "client.timeout exceeded",
     "request canceled",
     "connection reset",
+    "500 internal server error",
+    "502 bad gateway",
+    "503 service unavailable",
+    "504 gateway timeout",
 ];
+
+/// How a line of docker's error ends when the registry closed the connection
+/// before it answered in full.
+const CLOSED: &[&str] = &[": eof", ": unexpected eof"];
 
 /// How a resolved lane is reported.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,26 +252,34 @@ fn is_primary(root: &Path, service: &str, lane: &str) -> Result<bool, Error> {
     Ok(lane == primary_lane(root, service)?)
 }
 
-/// Fetches a lane by digest, re-tags it locally, and returns the local
-/// `name:tag`. A pull failing on a transport error runs again, up to
-/// [`PULL_ATTEMPTS`] runs in all.
+/// Fetches a lane by digest unless docker already holds it, re-tags it locally,
+/// and returns the local `name:tag`. A pull failing on a [`transient`] error
+/// runs again, up to [`PULL_ATTEMPTS`] runs in all.
 fn pull_lane(root: &Path, explain: bool, service: &str, lane: &str) -> Result<String, Error> {
     let reference = reference_for(root, service, lane)?;
     let local = tagged(&reference).to_owned();
-    let (pull, retag) = pull_plan(&reference);
+    let [inspect, pull, retag] = pull_plan(&reference);
     if explain {
-        println!("{}", pull.display());
-        println!("{}", retag.display());
+        for step in [inspect, pull, retag] {
+            println!("{}", step.display());
+        }
         return Ok(local);
     }
-    // docker's own line belongs on stderr, so stdout carries the reference
+    // Lines about the pull belong on stderr, so stdout carries the reference
     // alone and a caller can pull and use the result in one invocation.
-    let pulled = pull_retrying(
-        &pull.display(),
-        &mut || run::complete(root, &pull, Streams::Capture),
-        &|wait| std::thread::sleep(wait),
-    )?;
-    eprint!("{pulled}");
+    if run::complete(root, &inspect, Streams::Discard)?.code == 0 {
+        eprintln!(
+            "container-image: {} is already here; not pulled",
+            by_digest(&reference)
+        );
+    } else {
+        let pulled = pull_retrying(
+            &pull.display(),
+            &mut || run::complete(root, &pull, Streams::Capture),
+            &|wait| std::thread::sleep(wait),
+        )?;
+        eprint!("{pulled}");
+    }
     run::quiet(root, false, &retag)?;
     Ok(local)
 }
@@ -292,7 +310,7 @@ fn pull_retrying(
         }
         attempt += 1;
         eprintln!(
-            "container-image: the pull failed on a transport error; pull {attempt} of {PULL_ATTEMPTS} in {}s",
+            "container-image: the pull failed on an error that can pass; pull {attempt} of {PULL_ATTEMPTS} in {}s",
             wait.as_secs()
         );
         pause(wait);
@@ -300,22 +318,28 @@ fn pull_retrying(
     }
 }
 
-/// Whether docker's error names a transport failure, one a later pull can get
-/// past.
+/// Whether docker's error is one a later pull can get past.
 fn transient(stderr: &str) -> bool {
     let stderr = stderr.to_ascii_lowercase();
     TRANSIENT.iter().any(|pattern| stderr.contains(pattern))
+        || stderr
+            .lines()
+            .any(|line| CLOSED.iter().any(|end| line.trim_end().ends_with(end)))
 }
 
-/// The two steps a pull takes: fetching the digest, then pointing the local tag
-/// at those bytes.
-fn pull_plan(reference: &str) -> (Step<'static>, Step<'static>) {
+/// The steps a pull takes, in order: asking docker whether it holds the digest,
+/// fetching it when docker does not, then pointing the local tag at those bytes.
+fn pull_plan(reference: &str) -> [Step<'static>; 3] {
     let local = tagged(reference);
     let by_digest = by_digest(reference);
-    (
+    [
+        Step::new(
+            "docker",
+            ["image", "inspect", "--format", "{{.Id}}", &by_digest],
+        ),
         Step::new("docker", ["pull", "--quiet", &by_digest]),
         Step::new("docker", ["tag", &by_digest, local]),
-    )
+    ]
 }
 
 /// The `name:tag@sha256:...` a lane pins, from its Dockerfile's first `FROM`.
@@ -563,8 +587,18 @@ mod tests {
     /// The fetch names the digest and the re-tag points the local tag at it, so
     /// a caller reaching the image by tag gets the pinned bytes.
     #[test]
-    fn the_pull_plan_fetches_the_digest_and_retags_it_locally() {
-        let (pull, retag) = pull_plan("vendor/db:9.4@sha256:aa");
+    fn the_pull_plan_asks_for_the_digest_fetches_it_and_retags_it() {
+        let [inspect, pull, retag] = pull_plan("vendor/db:9.4@sha256:aa");
+        assert_eq!(
+            inspect.args,
+            [
+                "image",
+                "inspect",
+                "--format",
+                "{{.Id}}",
+                "vendor/db@sha256:aa"
+            ]
+        );
         assert_eq!(pull.display(), "docker pull --quiet vendor/db@sha256:aa");
         assert_eq!(
             retag.display(),
@@ -999,7 +1033,7 @@ mod tests {
 
     /// The waits double, and the last run's status is the error.
     #[test]
-    fn a_pull_that_keeps_failing_in_transport_stops_after_the_last_attempt() {
+    fn a_pull_that_keeps_failing_stops_after_the_last_attempt() {
         let (count, waits, got) = retry(vec![ran(1, RESET), ran(1, RESET), ran(7, RESET)]);
         assert_eq!(count, 3);
         assert_eq!(waits, [Duration::from_secs(2), Duration::from_secs(4)]);
@@ -1017,7 +1051,7 @@ mod tests {
     }
 
     #[test]
-    fn a_transport_failure_is_told_from_a_refusal_by_dockers_text() {
+    fn a_failure_that_can_pass_is_told_from_a_refusal_by_dockers_text() {
         for line in [
             "dial tcp: lookup registry-1.docker.io: server misbehaving",
             "connect: connection refused",
@@ -1027,6 +1061,12 @@ mod tests {
             "context deadline exceeded (Client.Timeout exceeded while awaiting headers)",
             "net/http: request canceled while waiting for connection",
             RESET,
+            "unexpected status from POST request to https://auth.docker.io/token: 500 Internal Server Error",
+            "unexpected status from POST request to https://auth.docker.io/token: 502 Bad Gateway",
+            "unexpected status from POST request to https://auth.docker.io/token: 503 Service Unavailable",
+            "unexpected status from POST request to https://auth.docker.io/token: 504 Gateway Timeout",
+            "failed to do request: Head \"https://127.0.0.1:47393/v2/vendor/db/manifests/sha256:00\": EOF\n",
+            "failed to copy: httpReadSeeker: failed open: unexpected EOF\n",
         ] {
             assert!(transient(line), "{line}");
         }
@@ -1035,6 +1075,9 @@ mod tests {
             "pull access denied for vendor/db, repository does not exist or may require 'docker login'",
             "unauthorized: authentication required",
             "toomanyrequests: You have reached your unauthenticated pull rate limit.",
+            "unexpected status from POST request to https://auth.docker.io/token: 429 Too Many Requests",
+            "authentication required - incorrect username or password",
+            "failed to resolve reference \"localhost/vendor/geofence: eof-db\": not found",
         ] {
             assert!(!transient(line), "{line}");
         }

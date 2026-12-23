@@ -12,7 +12,7 @@ use crate::admin::HealthState;
 use crate::backoff::Backoff;
 use crate::backpressure::{BackpressureParams, InflightBudget, Transition, WatermarkController};
 use crate::checkpoint::{AckRef, AdvanceCounter};
-use crate::clock::{Clock, SharedClock, Stopwatch, SystemClock};
+use crate::clock::{Clock, SharedClock, Stopwatch, SyncClock, SystemClock};
 use crate::config::{BackpressureSection, CheckpointSection};
 use crate::error::{ErrorClass, FatalError};
 use crate::hash::FastMap;
@@ -107,7 +107,7 @@ pub(crate) struct DriverContext<L> {
     pub control: crossbeam_channel::Receiver<ThreadControl<L>>,
     pub events: crossbeam_channel::Sender<DriverEvent>,
     pub chain: Box<dyn RunnableChain>,
-    pub bp: WatermarkController,
+    pub bp: WatermarkController<SyncClock>,
     pub budget: Arc<InflightBudget>,
     /// Introspection clones of every installed sink's shard queues; the
     /// backpressure resume gate requires *all* of them below the low ratio.
@@ -119,7 +119,7 @@ pub(crate) struct DriverContext<L> {
     /// long-running inner loops (blocked-batch retries) so a wedged batch
     /// cannot defer shutdown to the barrier timeout.
     pub shutdown: Arc<AtomicBool>,
-    /// Drives the idle flush.
+    /// Drives the idle flush and, through `bp`, the minimum pause.
     pub clock: SharedClock,
     /// Reads the drain deadlines, which the stop path cuts on this clock.
     pub stop_clock: SharedClock,
@@ -161,7 +161,10 @@ impl<L> DriverContext<L> {
             control,
             events,
             chain,
-            bp: WatermarkController::new(backpressure_params(backpressure)),
+            bp: WatermarkController::new_with_clock(
+                backpressure_params(backpressure),
+                SyncClock::new(clock.clone()),
+            ),
             budget: Arc::clone(&budget),
             queues,
             health: Arc::clone(&health),
@@ -716,7 +719,7 @@ fn park_until_shutdown<L: SourceLane>(
 fn drive_batch(
     chain: &mut dyn RunnableChain,
     batch: &mut dyn PayloadBatch<'_>,
-    bp: &mut WatermarkController,
+    bp: &mut WatermarkController<SyncClock>,
     budget: &InflightBudget,
     queues: &[ShardQueues],
     params: &DriverParams,
@@ -868,7 +871,7 @@ fn flush_until(
     chain: &mut dyn RunnableChain,
     deadline: Instant,
     stop_clock: &dyn Clock,
-    bp: &mut WatermarkController,
+    bp: &mut WatermarkController<SyncClock>,
     budget: &InflightBudget,
     events: &crossbeam_channel::Sender<DriverEvent>,
     health: &HealthState,
@@ -916,7 +919,7 @@ fn idle_flush(
     quiet_for: Duration,
     flushed_since_data: &mut bool,
     after: Duration,
-    bp: &mut WatermarkController,
+    bp: &mut WatermarkController<SyncClock>,
     budget: &InflightBudget,
     events: &crossbeam_channel::Sender<DriverEvent>,
     thread: usize,
@@ -1631,11 +1634,16 @@ mod tests {
             Some(usize::MAX),
             false,
             |d| {
-                let start = std::time::Instant::now();
-                wait_until(HANG, "batches over four minimum pauses", || {
-                    start.elapsed() >= MIN_PAUSE * 4
-                        && d.shared.consumed.load(Ordering::Relaxed) >= 4
-                });
+                let consumed = || d.shared.consumed.load(Ordering::Relaxed);
+                for _ in 0..4 {
+                    d.clock.advance(MIN_PAUSE);
+                    // The second batch from here is rejected on the moved
+                    // clock, and taken after the tick that reads the rejection.
+                    let taken = consumed();
+                    wait_until(HANG, "a batch after the clock moves", || {
+                        consumed() >= taken + 2
+                    });
+                }
                 assert!(!d.paused());
             },
         );
@@ -1679,10 +1687,7 @@ mod tests {
                     Site::DriveBatch => unreachable!("pushes have their own test"),
                 }
                 d.wait_for_flushes(2);
-                let start = std::time::Instant::now();
-                wait_until(HANG, "two minimum pauses pass", || {
-                    start.elapsed() >= MIN_PAUSE * 2
-                });
+                d.clock.advance(MIN_PAUSE * 2);
                 d.driver.control.send(ThreadControl::FlushNow).unwrap();
                 d.wait_for_flushes(3);
                 d.wait_for_a_later_pass();
@@ -1713,15 +1718,16 @@ mod tests {
         let open = Arc::new(AtomicBool::new(false));
         with_driver(
             ChainMode::BlockUntil(Arc::clone(&open)),
-            Duration::from_millis(10),
+            AN_HOUR,
             AN_HOUR,
             Some(1),
             false,
             |d| {
-                assert!(matches!(
-                    d.driver.events.recv_timeout(HANG),
-                    Ok(DriverEvent::PauseLanes { .. })
-                ));
+                // The first step can land before the first rejection.
+                wait_until(HANG, "the thread pauses", || {
+                    d.clock.advance(AN_HOUR);
+                    d.paused()
+                });
                 // Let the batch through so the thread can serve the shutdown.
                 open.store(true, Ordering::Relaxed);
             },

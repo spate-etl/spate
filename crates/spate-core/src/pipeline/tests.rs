@@ -519,6 +519,36 @@ fn blocked_chain_pauses_then_resumes() {
     assert_eq!(report.state, ExitState::Completed);
 }
 
+/// The minimum pause runs on the pipeline's clock.
+#[test]
+fn a_blocked_push_pauses_on_the_pipeline_clock() {
+    const MIN_PAUSE: Duration = Duration::from_secs(3600);
+    let clock = crate::clock::TestClock::frozen();
+    let mut cfg = test_config(1);
+    cfg.backpressure.min_pause = MIN_PAUSE;
+    let given = Arc::clone(&clock) as _;
+    let h = start_with(
+        cfg,
+        test_options(),
+        |runtime| runtime.with_clock(given),
+        |shared, log| FakeChain {
+            shared,
+            log,
+            mode: ChainMode::BlockForever,
+            batches_seen: 0,
+        },
+    );
+    assign_one_lane(&h, std::slice::from_ref(&(0..10)));
+    wait_until(HANG, "the blocked push pauses", || {
+        clock.advance(MIN_PAUSE);
+        !h.shared.lock().unwrap().pauses.is_empty()
+    });
+    h.shutdown.trigger();
+    wait_until(HANG, "run to return", || h.join.is_finished());
+    let report = h.join.join().unwrap().unwrap();
+    assert_eq!(report.state, ExitState::Completed);
+}
+
 /// A pause raised while the second lane's batch is blocked names both lanes.
 /// The lanes share a partition, so the controller hands them over in order and
 /// the first is held before the second can be polled.

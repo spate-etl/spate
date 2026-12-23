@@ -17,8 +17,8 @@
 //! The thread is built in the `#[bench]` argument, outside the collected
 //! region. The loop handles the lane assignments and the stop itself, so both
 //! are counted once per case. Every case runs with the controller unpaused and
-//! no push blocked: the paused and blocked paths sleep between iterations and
-//! hold a pause on the real clock, so no count of them would be stable.
+//! no push blocked: the paused and blocked paths sleep between iterations, so
+//! no count of them would be stable.
 //!
 //! The loop reads the system clock twice per poll, for its poll-duration
 //! histogram. That read is in the code under measurement, so every case

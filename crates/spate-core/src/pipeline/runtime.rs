@@ -6,7 +6,7 @@ use super::{DriverEvent, ExitReport, ExitState, SinkCheck, SinkRuntime, ThreadCo
 use crate::admin::{AdminServer, HealthState, HealthThresholds, ReadinessInput};
 use crate::backpressure::{InflightBudget, WatermarkController};
 use crate::checkpoint::Checkpointer;
-use crate::clock::{Clock, SharedClock, SystemClock, deadline_after};
+use crate::clock::{Clock, SharedClock, SyncClock, SystemClock, deadline_after};
 use crate::config::{
     ConfigError, HANDING_BACK_DRAIN_TIMEOUT, MetricsExporter, PinningMode, PipelineConfig,
     check_duration,
@@ -199,7 +199,7 @@ pub struct PipelineRuntime<S: Source> {
     shutdown: Arc<AtomicBool>,
     stop_clock: SharedClock,
     // Drives the commit tick, the fast-commit window, the stall check, the
-    // idle flush and the health probe.
+    // idle flush, the minimum pause and the health probe.
     clock: SharedClock,
     // How long a `CommitReady` partition keeps the tightened cadence; `None`
     // is one `checkpoint.interval`.
@@ -339,10 +339,11 @@ impl<S: Source + 'static> PipelineRuntime<S> {
     }
 
     /// Read the commit tick, the fast-commit window, the stall check, the
-    /// idle flush, the health probe, the feed's call timings and its
-    /// dead-letter reads on `clock`, so a test moves them by hand. Every drain
-    /// deadline is computed on the stop clock set by `with_stop_clock`, and the
-    /// sink pool counts its share down on its own tokio clock.
+    /// idle flush, the minimum pause, the health probe, the feed's call
+    /// timings and its dead-letter reads on `clock`, so a test moves them by
+    /// hand. Every drain deadline is computed on the stop clock set by
+    /// `with_stop_clock`, and the sink pool counts its share down on its own
+    /// tokio clock.
     #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     #[must_use]
@@ -656,7 +657,10 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                 control: control_rx,
                 events: events_tx.clone(),
                 chain,
-                bp: WatermarkController::new(bp_params),
+                bp: WatermarkController::new_with_clock(
+                    bp_params,
+                    SyncClock::new(Arc::clone(&self.clock)),
+                ),
                 budget: Arc::clone(&self.budget),
                 queues: self.sink.queues.clone(),
                 health: Arc::clone(&health),

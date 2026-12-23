@@ -62,6 +62,14 @@ impl std::ops::Deref for SyncClock {
 }
 
 #[cfg(not(loom))]
+impl Clock for SyncClock {
+    #[inline]
+    fn now(&self) -> Instant {
+        self.0.now()
+    }
+}
+
+#[cfg(not(loom))]
 impl std::fmt::Debug for SyncClock {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("SyncClock")

@@ -203,11 +203,13 @@ impl ProducerHooks for SinkHooks {
 pub(crate) mod tests {
     use super::*;
     use crate::testutil::raw::{Raw as _, raw_config};
+    use futures_util::FutureExt as _;
     use rdkafka::client::ClientContext;
     use rdkafka::producer::ProducerContext;
     use spate_core::clock::TestClock;
     use spate_core::clock::tokio::{SystemClock as IoSystemClock, TestClock as IoTestClock};
     use spate_test::HANG;
+    use std::pin::pin;
     use std::time::Duration;
 
     /// A detached context on a frozen clock, and that clock.
@@ -215,16 +217,6 @@ pub(crate) mod tests {
         let clock = TestClock::frozen();
         let ctx = SinkHooks::detached(SyncClock::new(Arc::clone(&clock) as _));
         (ctx, clock)
-    }
-
-    /// Yields until `clock` has a sleep armed for `deadline`.
-    async fn armed(clock: &IoTestClock, deadline: tokio::time::Instant) {
-        spate_test::yield_until(
-            Duration::from_secs(10),
-            "the wait arms its deadline",
-            || clock.has_slept_until(deadline),
-        )
-        .await;
     }
 
     #[tokio::test]
@@ -261,28 +253,20 @@ pub(crate) mod tests {
         let clock = IoTestClock::frozen();
         let window = Duration::from_secs(5);
 
-        let inflight = Arc::new(BatchInflight::new(2));
+        let inflight = BatchInflight::new(2);
         inflight.complete_one();
-        let deadline = clock.now() + window;
-        let waiter = tokio::spawn({
-            let (inflight, clock) = (Arc::clone(&inflight), Arc::clone(&clock));
-            async move { inflight.wait(deadline, &*clock).await }
-        });
-        armed(&clock, deadline).await;
+        let mut wait = pin!(inflight.wait(clock.now() + window, &*clock));
+        assert_eq!(wait.as_mut().now_or_never(), None);
         clock.advance(window - Duration::from_nanos(1));
-        tokio::task::yield_now().await;
+        assert_eq!(wait.as_mut().now_or_never(), None);
         inflight.complete_one();
-        assert!(waiter.await.unwrap(), "timed out before the deadline");
+        assert_eq!(wait.as_mut().now_or_never(), Some(true));
 
-        let inflight = Arc::new(BatchInflight::new(1));
-        let deadline = clock.now() + window;
-        let waiter = tokio::spawn({
-            let (inflight, clock) = (Arc::clone(&inflight), Arc::clone(&clock));
-            async move { inflight.wait(deadline, &*clock).await }
-        });
-        armed(&clock, deadline).await;
+        let inflight = BatchInflight::new(1);
+        let mut wait = pin!(inflight.wait(clock.now() + window, &*clock));
+        assert_eq!(wait.as_mut().now_or_never(), None);
         clock.advance(window);
-        assert!(!waiter.await.unwrap(), "one report missing → false");
+        assert_eq!(wait.as_mut().now_or_never(), Some(false));
     }
 
     /// A last report whose decrement has landed but whose wake has not still
@@ -291,19 +275,13 @@ pub(crate) mod tests {
     async fn a_countdown_finished_before_its_wake_counts_at_the_deadline() {
         let clock = IoTestClock::frozen();
         let window = Duration::from_secs(5);
-        let inflight = Arc::new(BatchInflight::new(1));
-        let deadline = clock.now() + window;
-        let waiter = tokio::spawn({
-            let (inflight, clock) = (Arc::clone(&inflight), Arc::clone(&clock));
-            async move { inflight.wait(deadline, &*clock).await }
-        });
-        armed(&clock, deadline).await;
+        let inflight = BatchInflight::new(1);
+        let mut wait = pin!(inflight.wait(clock.now() + window, &*clock));
+        assert_eq!(wait.as_mut().now_or_never(), None);
         inflight.remaining.fetch_sub(1, Ordering::AcqRel);
+        assert_eq!(wait.as_mut().now_or_never(), None);
         clock.advance(window);
-        assert!(
-            waiter.await.unwrap(),
-            "the batch finished before the deadline"
-        );
+        assert_eq!(wait.as_mut().now_or_never(), Some(true));
     }
 
     #[tokio::test]

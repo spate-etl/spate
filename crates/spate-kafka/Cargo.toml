@@ -41,6 +41,7 @@ zstd-sys = { workspace = true }
 
 [dev-dependencies]
 spate-kafka = { path = ".", features = ["testing"] }
+futures-util = { workspace = true }
 gungraun = { workspace = true }
 spate-bench = { workspace = true }
 # `simd-json`: the encode bench measures both JSON serializers in one build.

@@ -246,6 +246,9 @@ wait_until(HANG, "a poll after the hint", || {
 clock.advance(window);
 ```
 
+Code that restarts can set its next deadline from the time after your advance, and one step then never reaches it.
+A unit delivered to a bounded job restarts its end check this way, so `Worker::step_to_read` in [`test-support/s3-feed/src/lib.rs`](repo:test-support/s3-feed/src/lib.rs) moves the clock one more step each time it finds the worker has taken a delivery.
+
 Under paused tokio time, `tokio::time::advance` moves every timer at once.
 The SQS feed tests in [`spate-sqs/src/feed/tests.rs`](repo:crates/spate-sqs/src/feed/tests.rs) wait for the code's step, then advance:
 

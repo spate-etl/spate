@@ -13,6 +13,7 @@
 
 use object_store::ObjectStoreExt as _;
 use spate_core::clock::TestClock;
+use spate_core::clock::tokio::TestClock as IoTestClock;
 use spate_core::config::{ConfigError, FeedSection, PipelineConfig};
 use spate_core::error::ConnectError;
 use spate_core::feed::{
@@ -258,6 +259,39 @@ impl<F> Worker<F> {
             .expect("the run exits")
             .unwrap()
             .state
+    }
+
+    /// Moves `clock`, the source's I/O clock, one [`STEP`] and waits for the
+    /// end check's next read of the feed's depth. Returns the report when the
+    /// run exits first. The run hands its report out once, so a caller keeps
+    /// it.
+    ///
+    /// The wait moves the clock one more step each time it finds the worker
+    /// has taken deliveries. A delivery restarts the end check, and drops a
+    /// read of the end marker still in flight, so the next read can fall due
+    /// a step after it.
+    ///
+    /// # Panics
+    ///
+    /// Panics when neither happens within [`HANG`], or the run exited without
+    /// a report.
+    pub fn step_to_read(&self, clock: &IoTestClock) -> Option<ExitReport> {
+        let reads = self.recording.read_depth_calls();
+        let mut taken = self.recording.deliveries().len();
+        clock.advance(STEP);
+        let mut exit = None;
+        wait_until(HANG, "the next depth read or the end", || {
+            let now = self.recording.deliveries().len();
+            if now > taken {
+                taken = now;
+                clock.advance(STEP);
+            }
+            if exit.is_none() {
+                exit = self.run.wait_exit(Duration::ZERO);
+            }
+            exit.is_some() || self.recording.read_depth_calls() > reads
+        });
+        exit.map(|report| report.expect("the run reports its exit"))
     }
 }
 

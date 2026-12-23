@@ -6,7 +6,7 @@
 
 use std::time::{Duration, Instant};
 
-use rdkafka::admin::{AdminClient, AdminOptions, NewTopic};
+use rdkafka::admin::{AdminClient, AdminOptions, NewTopic, TopicResult};
 use rdkafka::client::DefaultClientContext;
 use rdkafka::config::FromClientConfig;
 use rdkafka::consumer::{BaseConsumer, Consumer, ConsumerContext};
@@ -20,9 +20,9 @@ use crate::kafka_config::{Raw as _, raw_config};
 /// How long one metadata request waits on a cluster that may be electing.
 pub(crate) const METADATA_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The longest one offset or watermark request waits before it is sent
-/// again, and the bound of a `_once` offset or watermark read. A broker can
-/// drop a request while a coordinator or leader moves.
+/// The longest one offset, watermark or topic request waits before it is
+/// sent again, and the bound of a `_once` offset or watermark read. A broker
+/// can drop a request while a coordinator or leader moves.
 const READ_EVERY: Duration = Duration::from_secs(10);
 
 /// How long [`send`] serves delivery reports before it asks a full queue
@@ -317,18 +317,24 @@ fn request_bound(deadline: Instant, now: Instant) -> Duration {
 }
 
 /// Creates `topics` on `bootstrap` and waits until its metadata lists each
-/// one with every partition. `bound` limits the request and the wait
+/// one with every partition. `bound` limits the requests and the wait
 /// together. A metadata read under way when it passes finishes first, which
 /// can take up to 5 s more.
+///
+/// A request that gets no answer, because the client dropped the broker or
+/// lost the connection to it, or none came within 10 s, is sent again. The
+/// broker may have created the topics by then, so a topic it then reports as
+/// existing counts as created.
 ///
 /// A broker can report a topic it has just created as missing for a while,
 /// so a test that reads or writes it straight away waits here first.
 ///
 /// # Errors
 ///
-/// Fails when the request fails, when the broker refuses a topic, naming it
-/// and the error, and when `bound` passes before every topic is listed, with
-/// the last metadata read's error or what it listed.
+/// Fails when the broker refuses the request or a topic, naming the topic
+/// and the error, and when `bound` passes before a request is answered or
+/// before every topic is listed, with the last request's or metadata read's
+/// error, or what it listed.
 pub fn create_topics(
     bootstrap: &str,
     topics: &[NewTopic<'_>],
@@ -339,19 +345,61 @@ pub fn create_topics(
     wait_listed(bootstrap, topics, deadline)
 }
 
-/// Sends the request that creates `topics`, bounded by `bound`.
+/// Sends the request that creates `topics` until it is answered, or `bound`
+/// passes.
 fn create(bootstrap: &str, topics: &[NewTopic<'_>], bound: Duration) -> Result<(), String> {
     let admin: AdminClient<DefaultClientContext> = client(bootstrap, &[])?;
-    let options = AdminOptions::new().request_timeout(Some(bound));
-    let results = tokio::runtime::Builder::new_current_thread()
+    let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
-        .map_err(|e| format!("runtime for the topic request: {e}"))?
-        .block_on(admin.create_topics(topics, &options))
-        .map_err(|e| format!("create topics: {e}"))?;
-    for result in results {
-        result.map_err(|(topic, code)| format!("create topic {topic}: {code}"))?;
+        .map_err(|e| format!("runtime for the topic request: {e}"))?;
+    create_with(bound, |timeout| {
+        let options = AdminOptions::new().request_timeout(Some(timeout));
+        runtime.block_on(admin.create_topics(topics, &options))
+    })
+}
+
+/// [`create`] with each request sent by `send`, which is handed the longest
+/// it may wait.
+fn create_with(
+    bound: Duration,
+    mut send: impl FnMut(Duration) -> KafkaResult<Vec<TopicResult>>,
+) -> Result<(), String> {
+    let mut lost = false;
+    let answer = read_again(
+        "the request to create topics",
+        bound,
+        |timeout| match send(timeout) {
+            Err(e) if unanswered(&e) => {
+                lost = true;
+                Err(e)
+            }
+            answer => Ok(answer),
+        },
+    )?;
+    for result in answer.map_err(|e| format!("create topics: {e}"))? {
+        match result {
+            Ok(_) => {}
+            // An earlier request, its answer lost, created the topic.
+            Err((_, RDKafkaErrorCode::TopicAlreadyExists)) if lost => {}
+            Err((topic, code)) => return Err(format!("create topic {topic}: {code}")),
+        }
     }
     Ok(())
+}
+
+/// Whether `error` says that an admin request got no answer. librdkafka fails
+/// a request in flight with `DestroyBroker` when it drops the broker it went
+/// to from its list, as when a metadata answer leaves that broker out.
+fn unanswered(error: &KafkaError) -> bool {
+    // `rdkafka_error_code` gives no code for an admin error.
+    matches!(
+        error,
+        KafkaError::AdminOp(
+            RDKafkaErrorCode::DestroyBroker
+                | RDKafkaErrorCode::BrokerTransportFailure
+                | RDKafkaErrorCode::OperationTimedOut
+        )
+    )
 }
 
 /// Waits until `bootstrap`'s metadata lists each of `topics` with every
@@ -775,6 +823,90 @@ mod tests {
         .unwrap();
         let handed = handed.unwrap();
         assert!(handed > Duration::ZERO && handed <= bound, "{handed:?}");
+    }
+
+    /// The answer to a topic request in which the broker refuses `t`, as one
+    /// that exists already.
+    fn exists() -> KafkaResult<Vec<TopicResult>> {
+        Ok(vec![Err((
+            "t".to_owned(),
+            RDKafkaErrorCode::TopicAlreadyExists,
+        ))])
+    }
+
+    #[test]
+    fn a_topic_request_that_gets_no_answer_is_sent_again() {
+        for code in [
+            RDKafkaErrorCode::DestroyBroker,
+            RDKafkaErrorCode::BrokerTransportFailure,
+            RDKafkaErrorCode::OperationTimedOut,
+        ] {
+            let mut sent = 0;
+            let created = create_with(HANG, |_| {
+                sent += 1;
+                if sent == 1 {
+                    Err(KafkaError::AdminOp(code))
+                } else {
+                    Ok(vec![Ok("t".to_owned())])
+                }
+            });
+            assert_eq!(created, Ok(()), "{code:?}");
+            assert_eq!(sent, 2, "{code:?}");
+        }
+    }
+
+    #[test]
+    fn an_existing_topic_passes_only_after_a_lost_answer() {
+        assert_eq!(
+            create_with(HANG, |_| exists()),
+            Err(format!(
+                "create topic t: {}",
+                RDKafkaErrorCode::TopicAlreadyExists
+            ))
+        );
+        let mut lost = false;
+        let created = create_with(HANG, |_| {
+            if std::mem::replace(&mut lost, true) {
+                exists()
+            } else {
+                Err(KafkaError::AdminOp(RDKafkaErrorCode::DestroyBroker))
+            }
+        });
+        assert_eq!(created, Ok(()));
+    }
+
+    #[test]
+    fn a_topic_request_the_broker_refuses_is_sent_once() {
+        let denied = KafkaError::AdminOp(RDKafkaErrorCode::ClusterAuthorizationFailed);
+        let mut sent = 0;
+        let failed = create_with(HANG, |_| {
+            sent += 1;
+            Err(denied.clone())
+        });
+        assert_eq!(failed, Err(format!("create topics: {denied}")));
+        assert_eq!(sent, 1);
+    }
+
+    #[test]
+    fn a_topic_request_never_answered_ends_at_its_bound() {
+        let lost = KafkaError::AdminOp(RDKafkaErrorCode::DestroyBroker);
+        let failed = create_with(Duration::ZERO, |_| Err(lost.clone())).unwrap_err();
+        assert!(
+            failed.starts_with("the request to create topics was not ready within 0ns: "),
+            "{failed}"
+        );
+        assert!(failed.ends_with(&lost.to_string()), "{failed}");
+    }
+
+    #[test]
+    fn a_topic_request_waits_at_most_ten_seconds() {
+        let mut handed = None;
+        create_with(HANG, |timeout| {
+            handed = Some(timeout);
+            Ok(Vec::new())
+        })
+        .unwrap();
+        assert_eq!(handed, Some(READ_EVERY));
     }
 
     #[test]

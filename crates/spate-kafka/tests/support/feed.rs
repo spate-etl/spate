@@ -853,21 +853,6 @@ pub(crate) fn read_depth(feed: &dyn Feed, of: DepthOf) -> Result<Depth, FeedErro
     outcome.expect("answered")
 }
 
-/// Step `clock` once and wait for the worker's next depth read. The run hands
-/// its report out once, so this returns it when the worker exits instead.
-fn step_to_read(worker: &Worker, clock: &IoTestClock) -> Option<spate_core::pipeline::ExitReport> {
-    let reads = worker.recording.read_depth_calls();
-    clock.advance(STEP);
-    let mut exit = None;
-    wait_until(HANG, "the next depth read or the end", || {
-        if exit.is_none() {
-            exit = worker.run.wait_exit(Duration::ZERO);
-        }
-        exit.is_some() || worker.recording.read_depth_calls() > reads
-    });
-    exit.map(|report| report.unwrap())
-}
-
 /// Step `clock` until the worker exits, waiting after each step for its
 /// next depth read. Bounded by [`spate_test::HANG`] and no count of steps,
 /// since a worker reads depth long before its group forms.
@@ -881,7 +866,7 @@ pub(crate) fn run_to_exit(
 ) -> spate_core::pipeline::ExitReport {
     let mut report = None;
     wait_until(HANG, "the job ends", || {
-        report = step_to_read(worker, clock);
+        report = worker.step_to_read(clock);
         report.is_some()
     });
     report.expect("the job ended")
@@ -889,6 +874,7 @@ pub(crate) fn run_to_exit(
 
 /// Step `clock` through two settling windows, the most a job ending on an
 /// unchanged depth could take, with the worker reading depth at each step.
+/// Units the worker takes meanwhile add steps.
 ///
 /// # Panics
 ///
@@ -898,13 +884,14 @@ pub(crate) fn hold_open(worker: &Worker, clock: &IoTestClock) {
 }
 
 /// Step `clock` through `span`, with the worker reading depth at each step.
+/// Units the worker takes meanwhile add steps.
 ///
 /// # Panics
 ///
 /// When the worker exits, naming the state it reported.
 pub(crate) fn hold_for(worker: &Worker, clock: &IoTestClock, span: Duration) {
     for _ in 0..span.as_secs() / STEP.as_secs() {
-        if let Some(report) = step_to_read(worker, clock) {
+        if let Some(report) = worker.step_to_read(clock) {
             panic!("the job ended while held open: {:?}", report.state);
         }
     }

@@ -4615,6 +4615,8 @@ dependencies = [
 name = "spate-test-s3-feed"
 version = "0.6.0"
 dependencies = [
+ "async-trait",
+ "futures-util",
  "object_store",
  "serde",
  "spate-core",

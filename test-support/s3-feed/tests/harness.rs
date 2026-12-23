@@ -1,10 +1,17 @@
 //! The harness over a scripted feed: what a worker records and writes, how
 //! it stops, and the stalled check on a real bounded job.
 
-use spate_core::clock::tokio::TestClock;
+use futures_util::stream::BoxStream;
+use object_store::local::LocalFileSystem;
+use object_store::path::Path as StorePath;
+use object_store::{
+    CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore,
+    PutMultipartOptions, PutOptions, PutPayload, PutResult,
+};
+use spate_core::clock::tokio::{Clock as _, TestClock};
 use spate_core::config::{FeedSection, PipelineConfig};
 use spate_core::feed::memory::MemoryFeed;
-use spate_core::feed::{DepthOf, Feed, FeedErrorKind, Unit, wake_channel};
+use spate_core::feed::{Depth, DepthOf, Feed, FeedErrorKind, Unit, wake_channel};
 use spate_core::pipeline::{ExitReport, ExitState};
 use spate_json::JsonFormat;
 use spate_object_store::SplitDescriptor;
@@ -17,6 +24,7 @@ use spate_test_s3_feed::{
 };
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 const SCRIPTED: &str = "feed:\n  scripted: {}\n";
@@ -302,21 +310,12 @@ fn the_pipeline_file_carries_each_section() {
 
 // ------------------------------------------------------------ stalled --
 
-/// A bounded job whose one unit is on the dead-letter destination, run until
-/// it ends.
-fn stalled_report() -> ExitReport {
-    let dir = tempfile::tempdir().unwrap();
-    let data = data_dir(&dir);
-    let jobs = dir.path().join("jobs");
-    let section = format!("{SCRIPTED}  location: \"file://{}/\"\n", jobs.display());
-
-    // The lister writes the job's fingerprint and end marker.
-    let config = PipelineConfig::from_str(&pipeline_yaml(
-        &file_source(&data, ""),
-        &section,
-        CHECKPOINT,
-    ))
-    .unwrap();
+/// Run the job's lister once over `data`: it writes the job's fingerprint
+/// and end marker at the location `section` names.
+fn list_once(data: &Path, section: &str) {
+    let config =
+        PipelineConfig::from_str(&pipeline_yaml(&file_source(data, ""), section, CHECKPOINT))
+            .unwrap();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -331,6 +330,17 @@ fn stalled_report() -> ExitReport {
     .unwrap()
     .list_once(config.feed.as_ref().unwrap(), Arc::new(lister))
     .unwrap();
+}
+
+/// A bounded job whose one unit is on the dead-letter destination, run until
+/// it ends.
+fn stalled_report() -> ExitReport {
+    let dir = tempfile::tempdir().unwrap();
+    let data = data_dir(&dir);
+    let jobs = dir.path().join("jobs");
+    let section = format!("{SCRIPTED}  location: \"file://{}/\"\n", jobs.display());
+
+    list_once(&data, &section);
 
     let (feed, script) = scripted_feed();
     let poison = script.deliver(Unit::new("poison", b"x".to_vec()));
@@ -350,17 +360,12 @@ fn stalled_report() -> ExitReport {
     };
     let mut exit = None;
     for _ in 0..100 {
-        let reads = worker.recording.read_depth_calls();
-        clock.advance(STEP);
-        wait_until(HANG, "the next depth read or the end", || {
-            exit = worker.run.wait_exit(Duration::ZERO);
-            exit.is_some() || worker.recording.read_depth_calls() > reads
-        });
+        exit = worker.step_to_read(&clock);
         if exit.is_some() {
             break;
         }
     }
-    exit.expect("the job ends").expect("the run starts")
+    exit.expect("the job ends")
 }
 
 #[test]
@@ -412,4 +417,137 @@ fn the_stalled_check_wants_a_failed_exit() {
         .expect("the run exits")
         .expect("the run starts");
     assert_stalled(&report, &[]);
+}
+
+// ------------------------------------------------------- step_to_read --
+
+/// The local file system, leaving each read of an end marker unanswered
+/// while `hold` is set.
+#[derive(Debug, Default)]
+struct HeldMarker {
+    files: LocalFileSystem,
+    hold: AtomicBool,
+    held: AtomicUsize,
+}
+
+impl std::fmt::Display for HeldMarker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "HeldMarker({})", self.files)
+    }
+}
+
+#[async_trait::async_trait]
+impl ObjectStore for HeldMarker {
+    async fn put_opts(
+        &self,
+        location: &StorePath,
+        payload: PutPayload,
+        opts: PutOptions,
+    ) -> object_store::Result<PutResult> {
+        self.files.put_opts(location, payload, opts).await
+    }
+
+    async fn put_multipart_opts(
+        &self,
+        location: &StorePath,
+        opts: PutMultipartOptions,
+    ) -> object_store::Result<Box<dyn MultipartUpload>> {
+        self.files.put_multipart_opts(location, opts).await
+    }
+
+    async fn get_opts(
+        &self,
+        location: &StorePath,
+        options: GetOptions,
+    ) -> object_store::Result<GetResult> {
+        if location.filename() == Some("end") && self.hold.load(Ordering::SeqCst) {
+            self.held.fetch_add(1, Ordering::SeqCst);
+            std::future::pending::<()>().await;
+        }
+        self.files.get_opts(location, options).await
+    }
+
+    fn delete_stream(
+        &self,
+        locations: BoxStream<'static, object_store::Result<StorePath>>,
+    ) -> BoxStream<'static, object_store::Result<StorePath>> {
+        self.files.delete_stream(locations)
+    }
+
+    fn list(
+        &self,
+        prefix: Option<&StorePath>,
+    ) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
+        self.files.list(prefix)
+    }
+
+    async fn list_with_delimiter(
+        &self,
+        prefix: Option<&StorePath>,
+    ) -> object_store::Result<ListResult> {
+        self.files.list_with_delimiter(prefix).await
+    }
+
+    async fn copy_opts(
+        &self,
+        from: &StorePath,
+        to: &StorePath,
+        options: CopyOptions,
+    ) -> object_store::Result<()> {
+        self.files.copy_opts(from, to, options).await
+    }
+}
+
+/// Pins that a step reaches the next depth read when a delivery restarts the
+/// end check during its read of the end marker. The check then reads again
+/// one step after the read it dropped, where a single step never gets.
+#[test]
+fn a_step_passes_an_end_check_restarted_during_its_marker_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = data_dir(&dir);
+    let jobs = dir.path().join("jobs");
+    let section = format!("{SCRIPTED}  location: \"file://{}/\"\n", jobs.display());
+    list_once(&data, &section);
+
+    let (feed, script) = scripted_feed();
+    // The startup probe and the check's first read find a peer's unit, so
+    // the check's next step reads the marker again.
+    let mut peer_held = Depth::new("the scripted feed", true);
+    peer_held.in_flight = 1;
+    for _ in 0..2 {
+        script.answer_depth(DepthOf::Feed, Ok(peer_held.clone()));
+    }
+    let store = Arc::new(HeldMarker::default());
+    let clock = TestClock::frozen();
+    let worker = {
+        let (store, clock) = (Arc::clone(&store), Arc::clone(&clock));
+        launch_customized(
+            move |_, _| Ok(feed),
+            &file_source(&data, ""),
+            &section,
+            |_| {},
+            move |source| source.with_location_store(store).with_io_clock(clock),
+            CHECKPOINT,
+            None,
+        )
+    };
+    wait_until(HANG, "the check's first depth read", || {
+        worker.recording.read_depth_calls() == 2
+    });
+    store.hold.store(true, Ordering::SeqCst);
+    let from = clock.now();
+    let exit = std::thread::scope(|scope| {
+        let step = scope.spawn(|| worker.step_to_read(&clock));
+        wait_until(HANG, "the check reads the end marker", || {
+            store.held.load(Ordering::SeqCst) == 1
+        });
+        store.hold.store(false, Ordering::SeqCst);
+        script.deliver(stage(&data, "late.ndjson", &recs("late", 1)));
+        step.join().expect("the step ends")
+    });
+    assert!(exit.is_none(), "the job ended");
+    assert_eq!(worker.recording.deliveries(), [1]);
+    assert_eq!(worker.recording.read_depth_calls(), 3);
+    assert_eq!(clock.now() - from, 2 * STEP, "one step, and one delivery's");
+    assert_eq!(worker.stop(), ExitState::Completed);
 }

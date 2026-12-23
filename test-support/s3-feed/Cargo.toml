@@ -23,6 +23,8 @@ tempfile = { workspace = true }
 tokio = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]
+async-trait = { workspace = true }
+futures-util = { workspace = true }
 serde_yaml = { workspace = true }
 # `S3Source::with_io_clock`, for a bounded job's end check.
 spate-object-store = { workspace = true, features = ["s3", "source", "testing"] }

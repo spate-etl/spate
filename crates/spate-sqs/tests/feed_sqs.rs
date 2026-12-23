@@ -819,38 +819,21 @@ fn wait_for_reads(worker: &Worker, n: usize) {
     });
 }
 
-/// Advance `steps` steps, waiting after each for one more depth read, from
-/// `reads` already taken. Returns the count.
-fn step_reads(worker: &Worker, clock: &IoTestClock, mut reads: usize, steps: usize) -> usize {
+/// Advance `steps` steps, the worker reading the queue's depth after each.
+///
+/// # Panics
+///
+/// When the worker exits, naming the state it reported.
+fn step_reads(worker: &Worker, clock: &IoTestClock, steps: usize) {
     for _ in 0..steps {
-        clock.advance(STEP);
-        reads += 1;
-        wait_for_reads(worker, reads);
+        if let Some(report) = worker.step_to_read(clock) {
+            panic!("the job ended while held open: {:?}", report.state);
+        }
     }
-    reads
 }
 
 fn running(worker: &Worker) -> bool {
     worker.run.wait_exit(Duration::ZERO).is_none()
-}
-
-/// Advance one step and wait until the worker takes one more depth read
-/// than `reads`, or exits. Returns its exit report once it has exited; the
-/// run hands its report out once, so this keeps it.
-fn step_or_exit(
-    worker: &Worker,
-    clock: &IoTestClock,
-    reads: usize,
-) -> Option<spate_core::pipeline::ExitReport> {
-    clock.advance(STEP);
-    let mut exit = None;
-    wait_until(HANG, "the next depth read or the end", || {
-        if exit.is_none() {
-            exit = worker.run.wait_exit(Duration::ZERO);
-        }
-        exit.is_some() || worker.recording.read_depth_calls() > reads
-    });
-    exit.map(|report| report.expect("the run starts"))
 }
 
 /// Pins that a bounded job on SQS waits for its lister's end marker: with
@@ -897,7 +880,7 @@ fn a_bounded_job_waits_for_the_end_marker() {
     std::fs::write(&end, marker).unwrap();
     clock.advance(STEP);
     wait_for_reads(&worker, probe + 1);
-    step_reads(&worker, &clock, probe + 1, STEPS - 1);
+    step_reads(&worker, &clock, STEPS - 1);
     assert!(running(&worker), "one step short of the window");
     clock.advance(STEP);
     let report = worker.run.wait_exit(HANG).expect("the run exits").unwrap();
@@ -941,7 +924,7 @@ fn a_dead_lettered_unit_ends_the_job_stalled() {
     let first = worker.recording.read_depth_calls();
     let report = loop {
         let reads = worker.recording.read_depth_calls();
-        if let Some(report) = step_or_exit(&worker, &clock, reads) {
+        if let Some(report) = worker.step_to_read(&clock) {
             break report;
         }
         assert!(reads < first + 4 * STEPS, "the job never ended");
@@ -986,7 +969,8 @@ fn an_idle_worker_reads_a_unit_redelivered_after_its_owner_dies() {
     let clock = IoTestClock::frozen();
     let worker = launch_bounded(&data, &section, &clock);
     wait_for_reads(&worker, 2);
-    let reads = step_reads(&worker, &clock, 2, STEPS);
+    step_reads(&worker, &clock, STEPS);
+    let reads = worker.recording.read_depth_calls();
     assert!(
         running(&worker),
         "the worker stands by while a peer holds a unit"
@@ -1005,7 +989,7 @@ fn an_idle_worker_reads_a_unit_redelivered_after_its_owner_dies() {
     .expect("the wait ends on a read");
     let report = loop {
         let now = worker.recording.read_depth_calls();
-        if let Some(report) = step_or_exit(&worker, &clock, now) {
+        if let Some(report) = worker.step_to_read(&clock) {
             break report;
         }
         assert!(now < reads + 4 * STEPS, "the job never ended");
@@ -1030,7 +1014,7 @@ fn a_delayed_unit_keeps_the_job_running() {
     let clock = IoTestClock::frozen();
     let worker = launch_bounded(&data, &section, &clock);
     wait_for_reads(&worker, 2);
-    step_reads(&worker, &clock, 2, STEPS + 2);
+    step_reads(&worker, &clock, STEPS + 2);
     assert!(running(&worker), "a delayed unit holds the window open");
     assert_eq!(worker.stop(), ExitState::Completed);
 }

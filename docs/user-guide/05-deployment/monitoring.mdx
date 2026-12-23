@@ -287,7 +287,9 @@ replica of the shard answers, so alert on the gauge, for example on
 `spate_sink_replica_probe_failing == 1` for more than 10 minutes. Keep an alert
 on `spate_sink_replica_healthy == 0` beside it for the shards that write. The
 sink logs `sink replica failed its readiness probe` at `WARN`, with the sink,
-the shard and the replica's label, once when the replica starts failing.
+the shard and the replica's label, once when the replica starts failing. It logs
+`sink write failed` at `WARN` for each failed write attempt, with the same three
+fields, the attempt number and the error.
 
 ## Check which SIMD features a host offers
 

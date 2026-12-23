@@ -496,7 +496,7 @@ A connector that bounds its own probe call sets that bound under `REPLICA_PROBE_
 
 **Why:** core asks the probe only for the shards that no write has reached for 30 seconds, by shard index, and reads a shard ready while it has a replica that answers.
 A probe of another shape answers for the wrong shards, and core uncovers an asked shard the probe has no replicas for.
-Core names the replica in each probe warning and ends each replica's probe at one bound, so an operator reads the same warning for every sink.
+Core names the replica by its label in each probe warning and each failed-write warning, and ends each replica's probe at one bound, so an operator reads the same warning for every sink.
 The metric label and the warning name a replica the same way.
 
 **Follow:** `probe_fn` in [`crates/spate-kafka/src/sink/config.rs`](repo:crates/spate-kafka/src/sink/config.rs) for `shared_endpoint_probe`, and `PROBE_TIMEOUT` in [`crates/spate-kafka/src/sink/writer.rs`](repo:crates/spate-kafka/src/sink/writer.rs).

@@ -133,7 +133,8 @@ builder:
 
 - `SinkParts::with_replica_labels(...)` supplies the display names bound to the
   `replica` label, so per-replica health and error series identify the right
-  endpoint.
+  endpoint. The warnings for a failed write and a failed probe name the replica
+  by the same label, so never put a credential in one.
 
 [Custom sinks](custom-sink.mdx) is the reference for both, and this page doesn't
 repeat the plumbing. Pick a stable, low-cardinality

@@ -9643,6 +9643,7 @@ fn rig(
         metrics,
         "test",
         "rig",
+        vec![vec!["r0".to_owned()]; shards],
         SinkFailures::new(),
         crate::sink::ShardWatch {
             probed: probe.is_some(),

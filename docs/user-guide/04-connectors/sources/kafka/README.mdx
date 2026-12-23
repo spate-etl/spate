@@ -143,9 +143,9 @@ stores.cluster.kafka: rdkafka."group.id" cannot be overridden: owned by the type
 Some properties apply to one client role only. A producer property such as
 `linger.ms`, set in a store that a source also names, reaches the source's
 consumers, which ignore it. Each such client logs a warning under the
-`librdkafka` target once, on its first poll. The warning names the property
-under the name librdkafka writes, so an alias appears under its target, such
-as `queue.buffering.max.ms` for `linger.ms`:
+`librdkafka` target once, after it starts polling. The warning names the
+property under the name librdkafka writes, so an alias appears under its target,
+such as `queue.buffering.max.ms` for `linger.ms`:
 
 ```text
 Configuration property queue.buffering.max.ms is a producer property and will be ignored by this consumer instance

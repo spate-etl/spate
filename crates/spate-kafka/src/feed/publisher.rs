@@ -60,8 +60,10 @@ impl KafkaFeedPublisher {
     /// Check `config` and `store`, build the publisher they name and check
     /// its topics.
     ///
-    /// It takes the config a worker takes and refuses any config a worker
-    /// refuses. Its writes use the store, `topic`, `delivery_timeout`,
+    /// It takes the config a worker takes and refuses any [`KafkaFeedConfig`]
+    /// a worker refuses. It accepts a store property that only a worker's
+    /// consumers own, such as `group.id`, and a worker refuses that store. Its
+    /// writes use the store, `topic`, `delivery_timeout`,
     /// `statistics_interval` and the `rdkafka` passthrough; the other
     /// three topic names serve its checks. Connecting runs the checks
     /// [`KafkaFeed::connect`](super::KafkaFeed::connect) runs, on the runtime

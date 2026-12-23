@@ -11,10 +11,10 @@
 //!
 //! Without the feature, librdkafka rejects a security request only when the
 //! client is created: the sink eagerly in its constructors, the source in
-//! `open()`. Both call this guard from `validate()` before that point, and
-//! both again at config-load via their config's `from_component_config`, so a
-//! misconfiguration fails identically with an actionable message instead of
-//! late and asymmetrically.
+//! `open()`. The store calls this guard on its `rdkafka` and `tls` when its
+//! section is read, and `KafkaStoreConfig::validate` calls it for a store built
+//! in code. Every component that names the store then fails the same way, with
+//! an actionable message, before it creates a client.
 
 use crate::client::Passthrough;
 use spate_core::config::{ConfigError, SectionPath};

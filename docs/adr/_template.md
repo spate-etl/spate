@@ -44,18 +44,32 @@ description: "REPLACE-ME"
 
   One decision per record. A record arguing three things is three records.
 
-  Accepted records are immutable. Never rewrite the body of an accepted ADR to
-  say something different. That is the failure that motivated moving off the
+  Record the rule and the reason for it. A bound, a cap, a time share or a count
+  that a later measurement could move belongs in the rustdoc of the item that
+  holds it, and the record links to the item.
+
+  A record lands with the pull request that completes its decision. In a stack,
+  that is the last pull request that changes what the record says.
+
+  A record that no release contains is revised in place by the pull request that
+  changes its decision, with its `Date` moved to the day of the change. One
+  whose decision is dropped before a release is deleted, and its number may be
+  used again. `git tag --contains <commit that added it>` prints nothing for
+  such a record.
+
+  Records in a release are immutable. Never rewrite the body of one to say
+  something different. That is the failure that motivated moving off the
   decision-log table, where reversals were written over the decisions they
   reversed and the originals were lost. A changed decision is a NEW ADR.
   The old one keeps its body, gains `Superseded by`, and the new one names what
-  it replaces. Both directions, always.
+  it replaces. Both directions, always. When only part of a record is replaced,
+  its status stays `accepted` and `Superseded by` names the part.
 
   Fixing a typo, a broken link or a wrong file path is not rewriting. Changing
   what the record claims was decided is.
 
-  Numbers are monotonic and never reused, the same rule the invariants follow.
-  A withdrawn ADR keeps its number.
+  Numbers are monotonic, and a number in a release is never reused. A withdrawn
+  ADR that was released keeps its number.
 
   Every `REPLACE-ME` below must be gone before the record lands.
   `cargo xtask tidy` fails while one remains.

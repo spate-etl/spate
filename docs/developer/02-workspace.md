@@ -55,8 +55,8 @@ A change that would add a second copy moves the first one to `spate-core`, the h
   Cite a property by its number, such as INV-6.
   The pull request template asks which numbers a change touches.
 - [`docs/adr/`](../adr/README.mdx) holds the architecture decision records, one file per decision.
-  An accepted record is never rewritten.
-  A later record supersedes it, and both stay.
+  A record is revised in place until a release contains it.
+  After that it is never rewritten: a later record supersedes it, and both stay.
   `cargo xtask adr new <slug>` starts a record from `docs/adr/_template.md`, which states when a decision needs one.
 - [Architecture](../user-guide/02-concepts/01-architecture.mdx) in the user guide describes how the engine is put together today.
 - [`docs/METRICS.md`](../METRICS.md) lists every metric family and its labels.

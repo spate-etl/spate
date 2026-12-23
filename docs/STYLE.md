@@ -465,22 +465,25 @@ The rules above do not all hold here, and each departure is deliberate:
 |---|---|---|
 | § 1 vendor neutrality | Suspended | A decision about a connector cannot be restated in neutral vocabulary without becoming a different decision. |
 | § 7 present-tense, "never a changelog" | Suspended | A record is a point-in-time artifact by construction. It describes the decision as it stood, and dates it. |
-| § 7 insertion-safe prose | Suspended | Same reason. A count that was right when the decision was made stays right, because nothing is added to a record later. |
+| § 7 insertion-safe prose | Suspended | Same reason. A count that was right when the decision was made stays right, because nothing is added to a released record later. |
 | § 8 frontmatter | **Applies** | Records are published pages: each carries a `description` and no `title:`, which would render twice. Status is a body line, and the description of a superseded record says so. |
 
-**Accepted records are immutable.** Never rewrite one to say something
+**Records in a release are immutable.** Never rewrite one to say something
 different. That is the failure this section exists to prevent, and it has
 happened here. The decision-log table it replaced recorded reversals by
 overwriting the rows they reversed, so the superseded reasoning was lost. A
-changed decision is a new record; the old one keeps its body and gains a pointer
-to its replacement. Correcting a typo, a broken link or a wrong path is not
-rewriting; changing what the record claims was decided is.
+released decision that changes is a new record; the old one keeps its body and
+gains a pointer to its replacement. Correcting a typo, a broken link or a wrong
+path is not rewriting; changing what the record claims was decided is.
+
+A record that no release contains is revised in place, by the rules in
+`docs/adr/_template.md`.
 
 Everything else follows the rest of this file: sentence case, relative
 extension-qualified links, and an em-dash gloss on every `## Related` entry.
 
-`cargo xtask tidy adr` holds the mechanical half. It checks that numbers are
-unique and never reused, that statuses come from the permitted set, that no
+`cargo xtask tidy adr` holds the mechanical half. It checks that no two
+records share a number, that statuses come from the permitted set, that no
 placeholder is left unfilled, and that every record is present in
 `docs/adr/README.mdx`. Whether a decision warranted a record at all is review's
 job.

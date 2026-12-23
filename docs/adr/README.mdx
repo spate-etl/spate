@@ -8,8 +8,9 @@ Architecture Decision Records: one file per decision, recording what was chosen,
 what else was on the table, and what the choice cost.
 
 These are **historical records, not documentation**. Each one describes the
-decision as it stood when it was taken, and an accepted record is never
-rewritten to say something different. When a decision changes, a new record
+decision as it stood when it was taken, and a record in a release is never
+rewritten to say something different. Until a release contains it, a record is
+revised in place. When a released decision changes, a new record
 supersedes the old one and both stay — the superseded record keeps its body and
 gains a pointer to its replacement, so the reasoning that was abandoned remains
 readable next to the reasoning that replaced it. For how the system behaves

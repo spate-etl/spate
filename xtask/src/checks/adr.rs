@@ -165,10 +165,7 @@ fn audit(records: &[Record], index: &str) -> Vec<String> {
     let mut previous = "";
     for record in records {
         if record.number == previous {
-            problems.push(format!(
-                "two records claim number {}. Numbers are never reused",
-                record.number
-            ));
+            problems.push(format!("two records claim number {}", record.number));
         }
         previous = &record.number;
 
@@ -498,10 +495,7 @@ It leaves ADR-0000 deprecated.
             ],
             index,
         );
-        assert_eq!(
-            problems,
-            ["two records claim number 0001. Numbers are never reused"]
-        );
+        assert_eq!(problems, ["two records claim number 0001"]);
     }
 
     #[test]

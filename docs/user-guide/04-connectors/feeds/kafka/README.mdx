@@ -319,10 +319,12 @@ and once more after each newer watermark it moves to.
 
 Redpanda can remove every record at the end of a compacted partition and keep
 its high watermark. This happens to a tombstone at the end of the attempt
-topic once `delete.retention.ms` has passed and the broker leading the
-partition has restarted. A unit that a worker started afterwards reads on that
-partition then waits at the gate for one second, until the pass writes its
-fence and the follower reads it.
+topic when the cleaner compacts the partition again after
+`delete.retention.ms` has passed. A partition that gets no new records is
+compacted again once the broker leading it restarts, or at any time with
+`min.cleanable.dirty.ratio` at 0. A unit that a worker started afterwards
+reads on that partition then waits at the gate for one second, until the pass
+writes its fence and the follower reads it.
 
 On any broker, a pass also writes a fence when the follower reads nothing
 below the watermark for a second, such as during a leader election.

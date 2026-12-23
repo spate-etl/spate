@@ -186,6 +186,9 @@ let waited = killed.elapsed();
 assert!(waited >= SESSION - HEARTBEAT, "B read the unit inside A's session");
 ```
 
+Raising a wait's bound to `HANG` or above does not help while a shorter client timer can end what it waits for.
+The Kafka feed's close tests also raise `session.timeout.ms`, because librdkafka gives up its group membership when the broker does not answer for that long, and the commit under test then fails.
+
 A maximum on elapsed time is still not allowed, and neither is a fixed wait that assumes nothing happened.
 On a slow machine the first fails with nothing wrong, and the second can pass without checking anything.
 

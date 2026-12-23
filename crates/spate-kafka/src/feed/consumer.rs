@@ -133,6 +133,9 @@ pub(crate) struct Driver {
     pub(crate) paused: BTreeSet<Tp>,
     /// The bound on each blocking group call.
     pub(crate) call_bound: Duration,
+    /// How long a stop without a close waits for the writes in flight:
+    /// [`STOP_SETTLE`], unless a test sets its own.
+    pub(crate) stop_settle: Duration,
     /// The partitions whose seek to their commit librdkafka refused. Each is
     /// paused, apart from [`paused`](Self::paused), until a seek is accepted.
     pub(crate) validating: Validating<Tp>,
@@ -252,6 +255,7 @@ impl Driver {
             producer,
             paused: BTreeSet::new(),
             call_bound,
+            stop_settle: STOP_SETTLE,
             validating: Validating::new(call_bound),
             #[cfg(test)]
             seek_with: None,
@@ -302,7 +306,7 @@ pub(crate) fn run(mut d: Driver) {
     let flushed = if core.latched() {
         true
     } else {
-        let wait = close.as_ref().map_or(STOP_SETTLE, |c| d.flush_wait(c));
+        let wait = close.as_ref().map_or(d.stop_settle, |c| d.flush_wait(c));
         #[cfg(test)]
         d.waits.lock().expect("waits lock").push(Wait::Flush(wait));
         // A tombstone queued once its dead-letter write was confirmed goes

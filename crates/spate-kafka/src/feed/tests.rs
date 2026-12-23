@@ -2988,9 +2988,8 @@ mod cluster {
 
     /// Pins that stopping the feed waits for a tombstone in flight and
     /// commits the offset it finishes. The broker's round trip is slowed so
-    /// the tombstone is confirmed hundreds of milliseconds after it is sent,
-    /// well inside the 1 s wait; a stop that commits at once commits the
-    /// unit's own offset. No test bounds the wait from above.
+    /// the tombstone is confirmed hundreds of milliseconds after it is sent;
+    /// a stop that commits at once commits the unit's own offset.
     #[test]
     fn stopping_commits_what_finished() {
         let cluster = cluster_with(1);

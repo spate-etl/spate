@@ -21,6 +21,10 @@ use spate_test_support::descriptors::raise_to;
 use spate_test_support::http;
 use tokio::sync::watch;
 
+/// The clients the test lets wait for the server to accept them. macOS queues
+/// 128 by default, and the clients past the cap wait on top of these.
+const MAX_WAITING: usize = 64;
+
 /// Whether the server has closed `stream`, read without blocking.
 fn closed(stream: &TcpStream) -> bool {
     stream.set_nonblocking(true).expect("nonblocking");
@@ -71,7 +75,15 @@ fn admin_clients_hold_a_bounded_number_of_server_descriptors() {
     // More clients than the cap, each with a request head it never finishes.
     let offered = MAX_CONNECTIONS + 32;
     let before = open_fds();
-    let held: Vec<TcpStream> = (0..offered).map(|_| slow_client(addr)).collect();
+    let mut held = Vec::with_capacity(offered);
+    for _ in 0..offered {
+        held.push(slow_client(addr));
+        // The kernel refuses a client once enough of them wait to be accepted.
+        wait_until(HANG, "the server keeps up with the clients", || {
+            let taken = open_fds().saturating_sub(before + held.len());
+            held.len().min(MAX_CONNECTIONS) <= taken + MAX_WAITING
+        });
+    }
     // Accept is FIFO: a probe behind the held set is answered once the server
     // has taken every one of them.
     let (status, _) = http(addr, "GET", "/healthz").expect("the probe behind the clients");

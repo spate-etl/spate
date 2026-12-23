@@ -40,8 +40,8 @@ use rdkafka::producer::{BaseRecord, Producer};
 use spate_test::{HANG, metric_sum, wait_for_value};
 use spate_test_kafka_read::{Take, read_kept};
 use spate_test_support::{
-    ACCESS_KEY, ElasticMq, REGION, S3Store, SECRET_KEY, avro_datum, from_start, producer,
-    reported_executable, send, topic_partitions_once,
+    ACCESS_KEY, ElasticMq, REGION, S3Store, SECRET_KEY, avro_datum, free_port, from_start,
+    producer, reported_executable, send, topic_partitions_once,
 };
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -153,20 +153,6 @@ struct Rendered {
     admin: Option<SocketAddr>,
 }
 
-/// Take a free loopback port from the kernel and give it straight back, so a
-/// rendered config can name it as a literal.
-///
-/// Nothing holds the port between here and the example's own bind. A lost race
-/// fails as `BuildError::AdminBind` naming the address, which is louder than a
-/// fixed port shared across concurrent runs.
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("bind an ephemeral port")
-        .local_addr()
-        .expect("local_addr")
-        .port()
-}
-
 /// Copy an example's shipped YAML into `CARGO_TARGET_TMPDIR`, rebinding the
 /// admin server to a free loopback port.
 ///
@@ -177,7 +163,9 @@ fn free_port() -> u16 {
 /// server needs no rebinding and gets none.
 ///
 /// The port comes from [`free_port`] rather than staying `0`, so a caller can
-/// scrape the example's `/metrics` at the returned address.
+/// scrape the example's `/metrics` at the returned address. Nothing holds the
+/// port until the example binds it, and a lost race fails as
+/// `BuildError::AdminBind` naming the address.
 fn render_config(name: &str) -> Rendered {
     // Build the example now, before a port is taken and released: the build
     // would otherwise sit between the release and the example's own bind.
@@ -189,7 +177,7 @@ fn render_config(name: &str) -> Rendered {
         std::fs::read_to_string(&src).unwrap_or_else(|e| panic!("read {}: {e}", src.display()));
     let admin = shipped
         .contains("0.0.0.0:9090")
-        .then(|| SocketAddr::from(([127, 0, 0, 1], free_port())));
+        .then(|| SocketAddr::from(([127, 0, 0, 1], free_port().expect("a port"))));
     let rendered = match admin {
         Some(addr) => shipped.replace("0.0.0.0:9090", &addr.to_string()),
         None => shipped,

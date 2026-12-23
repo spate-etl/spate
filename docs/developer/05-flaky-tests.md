@@ -317,6 +317,8 @@ let addr = listener.local_addr().expect("addr");
 drop(listener);
 ```
 
+Map a container's port to a host port from `spate_test_support::free_port`, as [Add a container suite](06-connector-crate.md#add-a-container-suite-and-its-lanes) describes.
+
 Name each resource other than a Docker network or container with `spate_test::unique_name`, from [`spate-test/src/fixtures.rs`](repo:crates/spate-test/src/fixtures.rs), which never returns the same name twice in one process:
 
 ```rust

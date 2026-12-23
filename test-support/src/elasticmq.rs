@@ -11,9 +11,9 @@ use std::time::Duration;
 
 use testcontainers::core::IntoContainerPort;
 use testcontainers::runners::SyncRunner;
-use testcontainers::{Container, GenericImage};
+use testcontainers::{Container, ContainerRequest, GenericImage, ImageExt};
 
-use crate::{container_image, http, started};
+use crate::{container_image, free_port, http, started};
 
 /// The container port of the SQS query API.
 pub const QUERY_PORT: u16 = 9324;
@@ -44,23 +44,27 @@ impl fmt::Debug for ElasticMq {
     }
 }
 
+/// The request running `image` with [`QUERY_PORT`] mapped to a [`free_port`].
+fn reachable(image: GenericImage) -> Result<ContainerRequest<GenericImage>, String> {
+    Ok(image.with_mapped_port(free_port()?, QUERY_PORT.tcp()))
+}
+
 impl ElasticMq {
     /// Starts the image `ci/elasticmq/` pins, pulled by digest, and waits
     /// until the query API answers.
     ///
     /// # Errors
     ///
-    /// Fails when the container does not start, exits, or its API does not
-    /// answer within 30 seconds. A container that exits or does not answer
-    /// writes the tail of its output to stderr.
+    /// Fails when no host port can be chosen, or the container does not start,
+    /// exits, or its API does not answer within 30 seconds. A container that
+    /// exits or does not answer writes the tail of its output to stderr.
     ///
     /// # Panics
     ///
     /// Panics as [`container_image`] does.
     pub fn start() -> Result<ElasticMq, String> {
         let (image, tag) = container_image(&["--pull", "elasticmq"]);
-        let container = GenericImage::new(image, tag)
-            .with_exposed_port(QUERY_PORT.tcp())
+        let container = reachable(GenericImage::new(image, tag))?
             .start()
             .map_err(|e| format!("start ElasticMQ: {e}"))?;
         let port = started::host_port("ElasticMQ", &container, QUERY_PORT, "port")?;
@@ -350,7 +354,15 @@ fn unescape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host_port::mapped;
     use crate::http::tests::serve_once;
+
+    /// The query API's port is mapped to a chosen host port.
+    #[test]
+    fn the_server_maps_its_query_port() {
+        let request = reachable(GenericImage::new("elasticmq", "1")).unwrap();
+        assert_eq!(mapped(&request), [QUERY_PORT.tcp()]);
+    }
 
     /// Unreserved characters pass through and every other byte, multibyte
     /// UTF-8 included, is percent-encoded.

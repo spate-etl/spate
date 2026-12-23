@@ -13,14 +13,14 @@ use spate_core::deser::Owned;
 use spate_core::error::{ConnectError, ConnectErrorKind, find_source};
 use spate_core::sink::SealedBatch;
 use spate_test::record;
-use spate_test_support::container_image;
+use spate_test_support::{container_image, free_port};
 // The concern modules under tests/container/ reach the writer trait through
 // `use super::*`; re-export it so that stays a no-op for the root helpers.
 use serde::{Deserialize, Serialize};
 pub(crate) use spate_core::sink::ShardWriter;
 use std::time::Duration;
 use testcontainers_modules::clickhouse::ClickHouse;
-use testcontainers_modules::testcontainers::core::WaitFor;
+use testcontainers_modules::testcontainers::core::{ContainerPort, WaitFor};
 use testcontainers_modules::testcontainers::runners::AsyncRunner;
 use testcontainers_modules::testcontainers::{ContainerAsync, ContainerRequest, ImageExt};
 
@@ -30,6 +30,9 @@ struct Order {
     name: String,
     amount: Option<f64>,
 }
+
+/// The container port of ClickHouse's HTTP interface.
+const HTTP_PORT: ContainerPort = ContainerPort::Tcp(8123);
 
 struct Server {
     container: testcontainers_modules::testcontainers::ContainerAsync<ClickHouse>,
@@ -119,10 +122,23 @@ fn image_for_lane(lane: &str) -> (String, String) {
 /// `CLICKHOUSE_PASSWORD`, and it is awaited inside `.start()`, which drops
 /// the container handle on failure. Waiting ourselves buys the stronger
 /// condition, and the container's exit code and output when it never answers.
+///
+/// The HTTP port is mapped to a [`free_port`], which a restarted server keeps.
 fn started_only(req: impl Into<ContainerRequest<ClickHouse>>) -> ContainerRequest<ClickHouse> {
     req.into()
         .with_ready_conditions(vec![WaitFor::Nothing])
         .with_startup_timeout(START_TIMEOUT)
+        .with_mapped_port(free_port().expect("a host port"), HTTP_PORT)
+}
+
+/// A server's request maps its HTTP port to a chosen host port.
+#[test]
+fn a_server_maps_its_http_port() {
+    let request = started_only(ClickHouse::default());
+    let ports = request.ports().expect("mapped ports");
+    assert_eq!(ports.len(), 1, "{ports:?}");
+    assert_eq!(ports[0].container_port(), HTTP_PORT);
+    assert_ne!(ports[0].host_port(), 0);
 }
 
 /// A single readiness probe's own bound.
@@ -171,7 +187,7 @@ async fn answering(
 /// The URL of `container`'s HTTP interface on the host.
 async fn http_url(container: &ContainerAsync<ClickHouse>) -> Result<String, String> {
     let port = container
-        .get_host_port_ipv4(8123)
+        .get_host_port_ipv4(HTTP_PORT)
         .await
         .map_err(|e| format!("HTTP port: {e}"))?;
     Ok(format!("http://127.0.0.1:{port}"))

@@ -1,5 +1,5 @@
 //! Test helpers shared across this workspace's crates. Not published: some
-//! depend on this repository's layout and its `cargo xtask` task runner.
+//! depend on this repository's layout and its `xtask` package.
 
 mod admin;
 pub mod alloc;
@@ -26,6 +26,8 @@ mod docker_name;
 mod elasticmq;
 #[cfg(feature = "events")]
 pub mod events;
+#[cfg(any(feature = "kafka", feature = "container"))]
+mod host_port;
 mod http;
 #[cfg(feature = "kafka")]
 mod kafka;
@@ -59,6 +61,8 @@ pub use corpus::{fnv1a, pin};
 pub use docker_name::docker_name;
 #[cfg(feature = "elasticmq")]
 pub use elasticmq::{ElasticMq, QUERY_PORT, Received};
+#[cfg(any(feature = "kafka", feature = "container"))]
+pub use host_port::{free_port, free_ports};
 pub use http::{http, http_with_body, http_with_headers};
 #[cfg(feature = "kafka-client")]
 pub use kafka::PartitionState;
@@ -92,58 +96,52 @@ pub use started::{ready, ready_async};
 #[cfg(feature = "tls")]
 pub use tls::{TestCa, closing_https_server, native_certs, pem, serve_tls};
 
-use std::path::Path;
-use std::process::Command;
-
-/// Runs `cargo xtask container-image` with `args` and returns the image it
-/// prints, as `name` and `tag`.
+/// The image `cargo xtask container-image` prints for `args`, as `name` and
+/// `tag`.
 ///
 /// `ci/<service>/` pins each image by tag and digest, and the task runner is
 /// its one parser. testcontainers references an image as `name:tag` only, so
-/// the digest is dropped; `--pull` fetches by digest and re-tags locally first.
+/// the digest is dropped; `--pull` fetches by digest, unless Docker already
+/// holds the image, and re-tags locally first.
+///
+/// The task runner's code runs in this process. On macOS each `cargo xtask`
+/// call replaces the binary it runs, so a call made while another starts can
+/// find no file there.
 ///
 /// # Panics
 ///
-/// Panics when the task runner fails, with its stderr, or prints no tag.
+/// Panics when the lookup or the pull fails, or the image carries no tag.
+/// Docker's own error goes to stderr.
+#[cfg(any(feature = "kafka", feature = "container"))]
 #[must_use]
 pub fn container_image(args: &[&str]) -> (String, String) {
     split_reference(&xtask_container_image(args))
 }
 
-/// Runs `cargo xtask container-image --selected-lane <service>` and returns the
-/// lane the service's suites run against: the one `SPATE_<SERVICE>_LANE`
+/// The lane the service's suites run against: the one `SPATE_<SERVICE>_LANE`
 /// names, or its primary lane.
 ///
 /// # Panics
 ///
-/// Panics when the task runner fails, with its stderr.
+/// Panics when that lane has no pinned `Dockerfile`.
+#[cfg(any(feature = "kafka", feature = "container"))]
 #[must_use]
 pub fn selected_lane(service: &str) -> String {
     xtask_container_image(&["--selected-lane", service])
 }
 
 /// The line `cargo xtask container-image` prints for `args`.
+#[cfg(any(feature = "kafka", feature = "container"))]
 fn xtask_container_image(args: &[&str]) -> String {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let out = Command::new("cargo")
-        .args(["xtask", "container-image"])
-        .args(args)
-        .current_dir(&root)
-        .output()
-        .unwrap_or_else(|e| panic!("run cargo xtask container-image {args:?}: {e}"));
-    assert!(
-        out.status.success(),
-        "cargo xtask container-image {args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    spate_xtask::container_image(args)
+        .unwrap_or_else(|e| panic!("cargo xtask container-image {args:?} failed: {e}"))
 }
 
 /// The lane directories under `ci/<service>/`. Only directories are listed;
 /// the task runner stays the one parser of the pins.
 #[cfg(all(test, any(feature = "kafka", feature = "s3")))]
 fn lane_dirs(service: &str) -> Vec<String> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../ci")
         .join(service);
     std::fs::read_dir(&dir)
@@ -154,6 +152,7 @@ fn lane_dirs(service: &str) -> Vec<String> {
         .collect()
 }
 
+#[cfg(any(feature = "kafka", feature = "container"))]
 fn split_reference(reference: &str) -> (String, String) {
     let (name, tag) = reference
         .rsplit_once(':')
@@ -161,9 +160,31 @@ fn split_reference(reference: &str) -> (String, String) {
     (name.to_owned(), tag.to_owned())
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "kafka", feature = "container")))]
 mod tests {
     use super::*;
+
+    /// Set in the child [`an_image_is_looked_up_without_cargo`] starts.
+    const CHILD: &str = "SPATE_TEST_SUPPORT_NO_CARGO";
+
+    /// An image and a lane are read with no `cargo` to run, as they must be:
+    /// tests look them up at once, and `cargo xtask` replaces its own binary.
+    /// Regression for #2793.
+    #[test]
+    fn an_image_is_looked_up_without_cargo() {
+        if std::env::var_os(CHILD).is_some() {
+            let (name, tag) = container_image(&["elasticmq"]);
+            assert!(!name.is_empty() && !tag.is_empty(), "{name}:{tag}");
+            assert_eq!(selected_lane("s3"), "rustfs");
+            return;
+        }
+        run_in_child("tests::an_image_is_looked_up_without_cargo", |child| {
+            child
+                .env(CHILD, "1")
+                .env("PATH", "")
+                .env_remove("SPATE_S3_LANE")
+        });
+    }
 
     /// The tag is split at the last colon, so a registry port stays in the name.
     #[test]

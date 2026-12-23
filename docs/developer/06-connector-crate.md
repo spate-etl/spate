@@ -686,8 +686,13 @@ The feature-off arm of a default feature, or of a feature a dev-dependency turns
 Mark a test that needs the real server `#[ignore = "requires Docker"]`.
 Read its image through `spate_test_support::container_image`, which takes the image pinned under `ci/<service>/`.
 
-Pass `--pull` to `container_image`, so the call fetches the pinned image by its digest.
+Pass `--pull` to `container_image`, so the call fetches the pinned image by its digest unless Docker already holds it.
 **Why:** without `--pull`, the call resolves the tag alone, and the suite runs whatever image the host holds under that tag.
+
+Map each container port the test reaches with `with_mapped_port`, to a host port from `spate_test_support::free_port`.
+Take the ports from one `free_ports` call when the container maps more than one, so no two are the same.
+**Why:** a request that maps no port leaves the choice to Docker, and Docker Desktop can choose a host port another program holds.
+The container then starts with that port unpublished.
 
 A service's lanes are directories under `ci/<service>/`.
 See [`ci/README.md`](repo:ci/README.md) for how the lanes are laid out and how to add a service.

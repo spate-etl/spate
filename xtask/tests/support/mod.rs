@@ -2,7 +2,7 @@
 //! share.
 //!
 //! `Scratch` is the binary's own `checks/scratch.rs`, included by path because
-//! spate-xtask has no library target for a test to import it from.
+//! the library keeps it private.
 
 // A per-item `expect` goes unfulfilled in whichever target uses the item.
 #![allow(

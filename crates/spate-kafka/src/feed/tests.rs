@@ -8654,13 +8654,11 @@ mod docker {
     use spate_core::feed::Unit;
     use spate_test::{HANG, wait_until};
     use spate_test_support::{
-        Broker, KAFKA_PORT, KafkaBroker, SingleBroker, create_topics, producer, send,
-        transactional_producer,
+        Broker, KafkaBroker, SingleBroker, create_topics, producer, send, transactional_producer,
     };
     use std::num::NonZeroU32;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
-    use testcontainers::ImageExt as _;
 
     /// Units on the work topic, fewer than the buffer holds.
     const UNITS: usize = 5;
@@ -9100,14 +9098,9 @@ mod docker {
         if broker.broker() != Broker::Redpanda {
             return;
         }
-        // A fixed host port, so the address the broker advertises holds
-        // across its restarts.
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .and_then(|l| l.local_addr())
-            .expect("a free port")
-            .port();
-        let kafka = SingleBroker::start(broker.with_mapped_port(port, KAFKA_PORT))
-            .expect("start kafka container");
+        // `start` maps the client port to a fixed host port, so the address the
+        // broker advertises holds across its restarts.
+        let kafka = SingleBroker::start(broker).expect("start kafka container");
         let brokers = kafka.bootstrap().to_owned();
         let topic = "removed-tail";
         create_compacted(&brokers, topic);

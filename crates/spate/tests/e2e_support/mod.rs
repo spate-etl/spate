@@ -39,8 +39,8 @@ use spate_test::{HANG, PipelineRun, metric_series, metric_value};
 use spate_test_support::{
     CLUSTER_NODES, KafkaBroker, KafkaCluster, PartitionState, RegistryStub, SingleBroker,
     avro_datum, committed_offsets, consumer, container_image, create_topics, docker_name,
-    high_watermark, high_watermark_once, http, producer, ready, send, topic_partitions_once,
-    transactional_producer,
+    free_port, high_watermark, high_watermark_once, http, producer, ready, send,
+    topic_partitions_once, transactional_producer,
 };
 use std::net::SocketAddr;
 use std::ops::Range;
@@ -50,6 +50,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+use testcontainers::core::IntoContainerPort as _;
 use testcontainers::runners::SyncRunner;
 use testcontainers::{Container, GenericImage, ImageExt};
 
@@ -152,6 +153,7 @@ impl Harness {
                 "/etc/clickhouse-server/config.d/storefront.xml",
                 storefront_cluster().into_bytes(),
             )
+            .with_mapped_port(free_port().expect("a host port"), 8123.tcp())
             .start()
             .unwrap_or_else(|e| panic!("start ClickHouse container {ch_image}:{ch_tag}: {e}"));
         // GenericImage has no ready condition. `/ping` answers before the

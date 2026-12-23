@@ -176,7 +176,7 @@ The `ci` and `docker` profiles write a JUnit report to `junit.xml`.
 
 The container suites need Docker.
 Their tests are marked `#[ignore]`, so a normal run skips them.
-Run them with `cargo xtask integration-test`, which pulls each service's selected lane and then runs them under the `docker` profile.
+Run them with `cargo xtask integration-test`, which pulls the image of each service's selected lane if Docker does not hold it, and then runs them under the `docker` profile.
 
 A suite that boots a real server runs it at a pinned version.
 A `SPATE_<SERVICE>_LANE` variable selects the lane:

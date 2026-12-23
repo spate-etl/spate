@@ -324,7 +324,7 @@ pub(crate) fn dispatch(root: &Path, explain: bool, cmd: Command) -> Outcome {
         Command::Docsrs { toolchain } => docsrs::run(root, explain, toolchain.nightly()),
         Command::Miri { toolchain } => miri::run(root, explain, toolchain.nightly()),
         Command::IntegrationTest => {
-            pull_all(root, explain)?;
+            print_lines(&pull_all(root, explain)?);
             let capabilities = selected_capabilities(root, "s3")?;
             let primary_broker = selected_is_primary(root, "kafka")?;
             run::run(
@@ -409,7 +409,10 @@ pub(crate) fn dispatch(root: &Path, explain: bool, cmd: Command) -> Outcome {
                 ))
             }
         }
-        Command::ContainerImage(args) => container_image(root, explain, &args),
+        Command::ContainerImage(args) => {
+            print_lines(&container_image(root, explain, &args)?);
+            Ok(())
+        }
         Command::ExampleImage => example_image::run(root, explain),
         Command::SyncLabels { dry_run, repo } => {
             // `DRY_RUN=true` is how the workflow selects it on a pull request.
@@ -419,11 +422,21 @@ pub(crate) fn dispatch(root: &Path, explain: bool, cmd: Command) -> Outcome {
     }
 }
 
-/// Resolves or pulls a pinned container image.
+fn print_lines(lines: &[String]) {
+    for line in lines {
+        println!("{line}");
+    }
+}
+
+/// Resolves or pulls a pinned container image, and returns the lines to print.
 ///
 /// Each mode takes a fixed number of positional arguments, and clap holds the
 /// modes apart, so only their arity is checked here.
-fn container_image(root: &Path, explain: bool, args: &ImageArgs) -> Outcome {
+pub(crate) fn container_image(
+    root: &Path,
+    explain: bool,
+    args: &ImageArgs,
+) -> Result<Vec<String>, Error> {
     use crate::checks::container_image as image;
 
     let spare = args.service.is_some();
@@ -439,7 +452,7 @@ fn container_image(root: &Path, explain: bool, args: &ImageArgs) -> Outcome {
                 "usage: cargo xtask container-image --extra-lanes <service>",
             ));
         }
-        return image::print_extra_lanes(root, explain, svc);
+        return image::report_extra_lanes(root, explain, svc);
     }
     if let Some(svc) = &args.selected_lane {
         if spare {
@@ -447,7 +460,7 @@ fn container_image(root: &Path, explain: bool, args: &ImageArgs) -> Outcome {
                 "usage: cargo xtask container-image --selected-lane <service>",
             ));
         }
-        return image::print_selected_lane(root, explain, svc);
+        return image::report_selected_lane(root, explain, svc);
     }
     let Some(svc) = &args.service else {
         return Err(Error::msg(

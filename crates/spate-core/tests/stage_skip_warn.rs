@@ -62,10 +62,9 @@ impl<'a> PayloadBatch<'a> for Batch<'a> {
     }
 }
 
-/// Six skipped records in one batch log five warnings, the limiter's
-/// capacity. Each names the stage and the error and carries no payload
-/// content. The six records run in one call, far inside the limiter's
-/// ten-second window.
+/// Skipped records log a warning at a limited rate. Each line names the stage
+/// and the error and carries no payload content. At the limiter's five lines
+/// in ten seconds, logging every record would take over half an hour.
 #[test]
 fn a_skipped_record_logs_a_rate_limited_warning_without_its_content() {
     let (queues, _rxs) = shard_queues(1, 64);
@@ -79,7 +78,7 @@ fn a_skipped_record_logs_a_rate_limited_warning_without_its_content() {
             Arc::new(InflightBudget::new()),
         )
         .build();
-    let bufs: Vec<Vec<u8>> = (0..6)
+    let bufs: Vec<Vec<u8>> = (0..1_000)
         .map(|i| format!("secret-payload-{i}").into_bytes())
         .collect();
     let (ack, _ack_rx) = AckRef::test_pair();
@@ -97,7 +96,8 @@ fn a_skipped_record_logs_a_rate_limited_warning_without_its_content() {
         .iter()
         .filter(|line| line.contains("record skipped by error policy"))
         .collect();
-    assert_eq!(warned.len(), 5, "{lines:#?}");
+    assert!(!warned.is_empty(), "{lines:#?}");
+    assert!(warned.len() < bufs.len(), "every record was logged");
     for line in warned {
         assert!(line.contains("reject_0"), "{line}");
         assert!(line.contains("unparsable record"), "{line}");

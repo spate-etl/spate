@@ -3184,100 +3184,6 @@ fn the_given_io_runtime_is_used_and_shut_down_by_run() {
     );
 }
 
-/// The source drops while the io runtime still runs, so work its `Drop`
-/// spawns there completes. Regression for #854.
-#[test]
-fn the_source_drops_before_the_io_runtime_stops() {
-    struct NeedsIoOnDrop {
-        inner: FakeSource,
-        io: tokio::runtime::Handle,
-        ran: Arc<AtomicBool>,
-    }
-    impl Source for NeedsIoOnDrop {
-        type Lane = FakeLane;
-
-        fn component_type(&self) -> &str {
-            "source"
-        }
-        fn open(&mut self, ctx: SourceCtx) -> Result<(), SourceError> {
-            self.inner.open(ctx)
-        }
-        fn poll_events(&mut self, timeout: Duration) -> Result<SourceEvent<FakeLane>, SourceError> {
-            self.inner.poll_events(timeout)
-        }
-        fn commit(&mut self, watermarks: &[(PartitionId, i64)]) -> Result<(), SourceError> {
-            self.inner.commit(watermarks)
-        }
-    }
-    impl Drop for NeedsIoOnDrop {
-        fn drop(&mut self) {
-            let (tx, rx) = mpsc::channel();
-            // Outlives the moment main would stop the runtime if it did not
-            // wait for this thread. A stopped runtime drops the task, and
-            // with it the sender.
-            self.io.spawn(async move {
-                tokio::time::sleep(Duration::from_millis(300)).await;
-                let _ = tx.send(());
-            });
-            let ran = rx.recv_timeout(HANG).is_ok();
-            self.ran.store(ran, Ordering::Relaxed);
-        }
-    }
-
-    let cfg = test_config(1);
-    let (_metrics, io, assembled) = super::builder::assemble(&cfg).expect("assemble");
-    let ran = Arc::new(AtomicBool::new(false));
-    let (inner, _shared, _script) = FakeSource::new();
-    let source = NeedsIoOnDrop {
-        inner,
-        io: io.handle().clone(),
-        ran: Arc::clone(&ran),
-    };
-    let (queues, receivers) = shard_queues(1, 8);
-    let drain: super::SinkDrainFn = Box::new(move |_budget| {
-        Box::pin(async move {
-            let _receivers = receivers;
-            DrainReport::default()
-        })
-    });
-    let sink = SinkRuntime {
-        queues: vec![queues],
-        drain,
-        readiness: crate::sink::Readiness::default(),
-        checks: Vec::new(),
-        failures: SinkFailures::new(),
-    };
-    let chain_shared = Arc::new(ChainShared::default());
-    let log = Arc::new(Mutex::new(SourceLog::default()));
-    let runtime = PipelineRuntime::new(
-        cfg,
-        source,
-        move |_thread| {
-            Box::new(FakeChain {
-                shared: Arc::clone(&chain_shared),
-                log: Arc::clone(&log),
-                mode: ChainMode::Ok,
-                batches_seen: 0,
-            }) as Box<dyn RunnableChain>
-        },
-        sink,
-        Arc::new(crate::backpressure::InflightBudget::new()),
-        io,
-        assembled,
-    )
-    .with_options(test_options());
-    let shutdown = runtime.shutdown_handle();
-    let join = std::thread::spawn(move || runtime.run());
-    shutdown.trigger();
-    let report = join.join().unwrap().unwrap();
-
-    assert_eq!(report.state, ExitState::Completed);
-    assert!(
-        ran.load(Ordering::Relaxed),
-        "work the source's Drop spawns on the io runtime must run"
-    );
-}
-
 /// A startup step that fails after the driver threads spawn (here, the
 /// controller thread's) stops every driver, which flushes its chain, and
 /// returns the error, never leaking the running driver threads.
@@ -8789,13 +8695,17 @@ struct HookedFeed {
 }
 
 impl HookedFeed {
-    fn shared(on_drop: impl FnOnce() + Send + 'static) -> Arc<dyn crate::feed::Feed> {
-        Arc::new(HookedFeed {
+    fn new(on_drop: impl FnOnce() + Send + 'static) -> Self {
+        HookedFeed {
             inner: MemoryFeed::new(),
             on_drop: Mutex::new(Some(Box::new(on_drop))),
             claim_gauge: false,
             claimed: Mutex::new(None),
-        })
+        }
+    }
+
+    fn shared(on_drop: impl FnOnce() + Send + 'static) -> Arc<dyn crate::feed::Feed> {
+        Arc::new(HookedFeed::new(on_drop))
     }
 
     fn claiming() -> Arc<dyn crate::feed::Feed> {
@@ -9232,6 +9142,40 @@ fn a_controller_panic_gives_a_blocked_source_drop_the_grace() {
         panic!("a controller panic fails the run");
     };
     assert_eq!(failure.component, "controller");
+}
+
+/// The teardown waits for the controller, then drops the feed, then stops the
+/// I/O runtime, so work the source's or the feed's `Drop` spawns there
+/// completes. Regression for #854.
+#[test]
+fn the_teardown_stops_the_io_runtime_last() {
+    /// Whether work spawned on `io` now runs. A stopped runtime drops the
+    /// task, and with it the sender.
+    fn runs(io: &tokio::runtime::Handle) -> bool {
+        let (done_tx, done) = mpsc::channel();
+        io.spawn(async move {
+            let _ = done_tx.send(());
+        });
+        done.recv_timeout(HANG).is_ok()
+    }
+
+    let io = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let steps = Arc::new(Mutex::new(Vec::new()));
+    let step = |name: &'static str| {
+        let (steps, io) = (Arc::clone(&steps), io.handle().clone());
+        move || steps.lock().unwrap().push((name, runs(&io)))
+    };
+    let feed = HookedFeed::new(step("feed"));
+    super::runtime::tear_down(step("controller"), Some(Arc::new(feed)), io);
+    assert_eq!(
+        *steps.lock().unwrap(),
+        [("controller", true), ("feed", true)],
+        "each step, and whether the I/O runtime still ran"
+    );
 }
 
 /// The feed drops while the I/O runtime still runs, so work its `Drop`

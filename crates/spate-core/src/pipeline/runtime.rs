@@ -936,13 +936,14 @@ impl<S: Source + 'static> PipelineRuntime<S> {
         let feed_backend = kept_feed
             .as_ref()
             .map(|feed| feed.component_type().to_owned());
-        // The controller drops the source on its way out. The source's `Drop`
-        // and the feed's may still need the io runtime (the S3 source aborts
-        // its lister there), so both drop before it stops.
         let teardown = move || {
-            let _ = controller_handle.join();
-            drop(kept_feed);
-            io.shutdown_timeout(Duration::from_secs(2));
+            tear_down(
+                || {
+                    let _ = controller_handle.join();
+                },
+                kept_feed,
+                io,
+            );
         };
         if !tear_down_by(teardown, give_up_at, &*self.stop_clock) {
             tracing::warn!(
@@ -1017,6 +1018,21 @@ fn passed_to(origin: FeedOrigin) -> &'static str {
         FeedOrigin::Seeded => "Pipeline::with_seeded_feed",
         FeedOrigin::Section | FeedOrigin::Given => "Pipeline::with_feed",
     }
+}
+
+/// Wait for the controller through `join_controller`, then drop `feed`, then
+/// stop `io`.
+///
+/// The controller drops the source on its way out. The source's `Drop` and the
+/// feed's may still need `io` (the S3 source aborts its lister there).
+pub(super) fn tear_down<F: Feed>(
+    join_controller: impl FnOnce(),
+    feed: Option<Arc<F>>,
+    io: tokio::runtime::Runtime,
+) {
+    join_controller();
+    drop(feed);
+    io.shutdown_timeout(Duration::from_secs(2));
 }
 
 /// Run `teardown` on a thread of its own and wait for it until `clock` reads

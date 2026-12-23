@@ -117,7 +117,7 @@ impl SqsStoreConfig {
     /// [`ConfigError::Component`] naming the refused key, for:
     ///
     /// - an `endpoint` that is not an `http` or `https` URL or carries
-    ///   userinfo or a query;
+    ///   userinfo, a query or a fragment;
     /// - an empty `profile`;
     /// - a `role_arn` that is not an IAM role ARN;
     /// - an `external_id` or `role_session_name` without `role_arn`;
@@ -333,6 +333,11 @@ mod tests {
                 "endpoint",
                 "carries a query; credentials come from the store's identity keys or the AWS SDK's \
                  default provider chain",
+            ),
+            (
+                "endpoint: \"http://localhost:9324/#x\"",
+                "endpoint",
+                "carries a fragment; write a `#` in the path as `%23`",
             ),
             (
                 "endpoint: \"http://127.0.0.1:9324\", tls: { root_ca: /etc/ca.pem }",

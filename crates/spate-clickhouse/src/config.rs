@@ -349,8 +349,8 @@ impl ClickHouseSinkConfig {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct ClickHouseShardSection {
-    /// HTTP(S) URLs of this shard's replicas. A URL with credentials or a
-    /// query is rejected; the login goes in the store's `username` and
+    /// HTTP(S) URLs of this shard's replicas. A URL with credentials, a
+    /// query or a fragment is rejected; the login goes in the store's `username` and
     /// `password`, and the database and settings in the sink's `database` and
     /// `settings`.
     pub replicas: Vec<String>,
@@ -413,7 +413,7 @@ pub struct ClickHouseDistributedSection {
     /// `Distributed` table may live on a front node outside the store's
     /// `shards:` list; defaults to the first replica of the store's shard 0.
     /// It uses the store's login and trust roots. Rejected like a replica URL
-    /// when it carries credentials or a query.
+    /// when it carries credentials, a query or a fragment.
     #[serde(default)]
     pub endpoint: Option<String>,
 }
@@ -3666,6 +3666,10 @@ settings: { insert_quorum: "auto" }
             (
                 block("table: d, endpoint: \"ftp://e\""),
                 "distributed.endpoint: must be a URL with scheme http or https; found ftp",
+            ),
+            (
+                block("table: d, endpoint: \"http://e/#x\""),
+                "distributed.endpoint: carries a fragment; write a `#` in the path as `%23`",
             ),
         ];
         for (body, want) in cases {

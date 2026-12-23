@@ -1,6 +1,6 @@
 //! A load-time check that a URL in a config parses, uses a scheme the
-//! connector reads and carries no userinfo, and, where the connector's client
-//! drops it, no query.
+//! connector reads and carries no userinfo and no fragment, and, where the
+//! connector's client drops it, no query.
 //!
 //! A [`UrlRule`] holds the accepted schemes, where credentials go instead of
 //! the URL, and whether a query is refused. [`UrlRule::check`] returns the parsed [`Url`], or a
@@ -25,7 +25,8 @@ pub struct UrlRule<'a> {
 }
 
 impl<'a> UrlRule<'a> {
-    /// A rule that accepts any scheme and any query, and refuses userinfo.
+    /// A rule that accepts any scheme and any query, and refuses userinfo and
+    /// a fragment.
     ///
     /// `credentials` tells the user where credentials go instead, such as
     /// `set them in user and password`. The refusal of a URL carrying
@@ -89,8 +90,9 @@ impl<'a> UrlRule<'a> {
     ///
     /// [`UrlRuleError`] when `value` is not a URL, when no `//` follows its
     /// scheme, when its scheme is not one of the rule's, when it names a
-    /// user or a password, or when it carries a query and the rule
-    /// [refuses one](Self::refuse_query). The checks run in that order.
+    /// user or a password, when it carries a query and the rule
+    /// [refuses one](Self::refuse_query), or when it carries a fragment, even
+    /// an empty one. The checks run in that order.
     ///
     /// # Examples
     ///
@@ -139,6 +141,11 @@ impl<'a> UrlRule<'a> {
                 hint: hint.to_owned(),
             }));
         }
+        // No client sends a fragment, and one that appends a path to the URL
+        // loses the path into it.
+        if url.fragment().is_some() {
+            return Err(UrlRuleError(Refusal::Fragment));
+        }
         Ok(url)
     }
 }
@@ -167,6 +174,7 @@ enum Refusal {
     Query {
         hint: String,
     },
+    Fragment,
 }
 
 impl fmt::Display for Refusal {
@@ -189,6 +197,9 @@ impl fmt::Display for Refusal {
             }
             Refusal::Userinfo { credentials } => write!(f, "carries userinfo; {credentials}"),
             Refusal::Query { hint } => write!(f, "carries a query; {hint}"),
+            Refusal::Fragment => {
+                f.write_str("carries a fragment; write a `#` in the path as `%23`")
+            }
         }
     }
 }
@@ -314,13 +325,46 @@ mod tests {
 
     #[test]
     fn a_rule_refusing_queries_accepts_a_url_without_one() {
-        for value in [
-            "https://ch-0",
-            "https://ch-0:8443/orders",
-            "https://ch-0/#f",
-        ] {
+        for value in ["https://ch-0", "https://ch-0:8443/orders"] {
             assert!(NO_QUERY.check(value).is_ok(), "{value}");
         }
+    }
+
+    /// An empty fragment counts: `#` alone is refused too.
+    #[test]
+    fn every_rule_refuses_a_fragment() {
+        for rule in [ANY, HTTP, NO_QUERY] {
+            for value in [
+                "https://ch-0/#hunter2",
+                "https://ch-0#hunter2",
+                "https://ch-0/data/run#hunter2/",
+                "https://ch-0/#",
+            ] {
+                let err = rule
+                    .check(value)
+                    .expect_err(&format!("{value} should be refused"));
+                assert_eq!(
+                    err.to_string(),
+                    "carries a fragment; write a `#` in the path as `%23`",
+                    "{value}"
+                );
+                assert!(!format!("{err:?}").contains("hunter2"), "{err:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_encoded_hash_in_the_path_is_accepted() {
+        let url = NO_QUERY.check("https://ch-0/data/run%231/").unwrap();
+        assert_eq!(url.path(), "/data/run%231/");
+    }
+
+    #[test]
+    fn a_query_is_reported_before_the_fragment() {
+        assert_eq!(
+            refused(NO_QUERY, "https://ch-0/?database=orders#f"),
+            "carries a query; set the database in database"
+        );
     }
 
     #[test]

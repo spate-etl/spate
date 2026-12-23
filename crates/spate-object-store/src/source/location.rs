@@ -9,7 +9,7 @@
 //! [`read_end`] is a worker's read of the end marker, which its end check
 //! compares at the start and the end of a settling window.
 
-use crate::s3::STORE_URL;
+use crate::s3::PREFIX_URL;
 use crate::source::config::ObjectCompression;
 use crate::source::error::store_error;
 use bytes::Bytes;
@@ -57,7 +57,7 @@ impl Location {
     /// # Errors
     ///
     /// A [`ConfigError`] naming the key, with the value redacted, for an
-    /// empty value, one [`STORE_URL`](crate::s3::STORE_URL) refuses, one with a fragment, any
+    /// empty value, one [`PREFIX_URL`](crate::s3::PREFIX_URL) refuses, any
     /// scheme but `s3`, `s3a` and `file`, an `s3` or `s3a`
     /// location naming no bucket, a `file` location naming a host, a prefix
     /// with an empty segment, a control character or bytes that are not
@@ -74,15 +74,9 @@ impl Location {
                 message: "`location` must not be empty".into(),
             });
         }
-        let url = STORE_URL
+        let url = PREFIX_URL
             .check(location)
             .map_err(|e| refuse(e.to_string()))?;
-        // A fragment would silently name a shorter prefix.
-        if url.fragment().is_some() {
-            return Err(refuse(
-                "carries a fragment, which names nothing in the location's store".into(),
-            ));
-        }
         // Only these forms name the bucket in the same place for every
         // store; an `https://` URL's bucket depends on how its host is read.
         match url.scheme() {
@@ -621,18 +615,32 @@ mod tests {
         );
         assert_eq!(
             refused("s3://ops/jobs/a/?X-Amz-Signature=tok3n", SOURCE),
-            "feed: `location` s3://ops/jobs/a/?<redacted>: carries a query; the store does not \
-             read it; set credentials under the `s3` store's `object_store` or the environment"
+            "feed: `location` s3://ops/jobs/a/?<redacted>: carries a query; write a \
+             `?` in the prefix as `%3F`; set credentials under the `s3` store's `object_store` or \
+             the environment"
         );
         assert_eq!(
             refused("s3://ops/jobs/run#1/", SOURCE),
-            "feed: `location` s3://ops/jobs/run#<redacted>: carries a fragment, which names \
-             nothing in the location's store"
+            "feed: `location` s3://ops/jobs/run#<redacted>: carries a fragment; write a \
+             `#` in the path as `%23`"
         );
         assert_eq!(
             refused("user:hunter2@ops/jobs/a/", SOURCE),
             "feed: `location` <redacted>@ops/jobs/a/: has no `//` after its scheme"
         );
+    }
+
+    /// Pins that a location's `#` and `?` written as escapes name the prefix
+    /// holding the characters themselves.
+    #[test]
+    fn an_escaped_hash_or_question_mark_names_the_location_prefix() {
+        for (location, prefix) in [
+            ("s3://ops/jobs/run%231/", "jobs/run#1"),
+            ("s3://ops/jobs/run%3F1/", "jobs/run?1"),
+        ] {
+            let parsed = Location::parse(location, SOURCE).expect(location);
+            assert_eq!(parsed.prefix.as_ref(), prefix, "{location}");
+        }
     }
 
     /// Pins that an S3 location that names no bucket is refused when the

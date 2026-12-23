@@ -54,7 +54,7 @@ lists them.
 
 Loading the store fails when it lists no shards, a shard has no replicas, a
 replica URL does not parse, has a scheme other than `http` or `https` in any
-case, or carries credentials or a query. It also fails when
+case, or carries credentials, a query or a fragment. It also fails when
 `tls.root_ca` is set and no replica is `https://`. Its errors name the store's
 keys, such as `stores.warehouse.clickhouse.shards`. `tls.root_ca` names a PEM
 bundle of CAs trusted beside the system store.

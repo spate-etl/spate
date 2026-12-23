@@ -478,7 +478,7 @@ fn connect_check(held: &[Held], options: &[Pair], vars: &[Pair]) -> Result<(), S
 #[test]
 fn the_connect_check_names_what_set_a_refused_url() {
     const QUERY: &str = "http://h/?t=urlsecret";
-    let cases: [Case; 6] = [
+    let cases: [Case; 7] = [
         (
             &[(AmazonS3ConfigKey::Endpoint, QUERY)],
             &[],
@@ -505,6 +505,14 @@ fn the_connect_check_names_what_set_a_refused_url() {
             &[],
             &[("AWS_METADATA_ENDPOINT", "http://u:urlsecret@127.0.0.1")],
             format!("at: the value AWS_METADATA_ENDPOINT sets carries userinfo; {STORE_HINT}"),
+        ),
+        (
+            &[(AmazonS3ConfigKey::Endpoint, "http://h/#urlsecret")],
+            &[],
+            &[("AWS_ENDPOINT_URL", "http://h/#urlsecret")],
+            "at: the value AWS_ENDPOINT_URL sets carries a fragment; write a `#` in the path as \
+             `%23`"
+                .to_owned(),
         ),
         (
             &[(AmazonS3ConfigKey::StsEndpoint, "")],
@@ -536,8 +544,8 @@ fn the_connect_check_names_what_set_a_refused_url() {
 }
 
 /// The connect check passes what the load check passes: an endpoint with no
-/// userinfo or query, a full URI's query, a proxy's userinfo and a relative
-/// URI.
+/// userinfo, query or fragment, a full URI's query, a proxy's userinfo and a
+/// relative URI.
 #[test]
 fn the_connect_check_passes_the_values_load_passes() {
     connect_check(

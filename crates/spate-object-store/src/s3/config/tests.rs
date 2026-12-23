@@ -87,6 +87,18 @@ fn each_rule_names_the_key_it_refuses() {
              a base",
         ),
         (
+            "object_store:\n  endpoint: \"http://127.0.0.1:9000/#x\"\n",
+            "object_store.\"endpoint\": carries a fragment; write a `#` in the path as `%23`",
+        ),
+        (
+            "object_store:\n  metadata_endpoint: \"http://169.254.169.254/#x\"\n",
+            "object_store.\"metadata_endpoint\": carries a fragment; write a `#` in the path as `%23`",
+        ),
+        (
+            "object_store:\n  container_credentials_full_uri: \"http://127.0.0.1/creds#x\"\n",
+            "object_store.\"container_credentials_full_uri\": carries a fragment; write a `#` in the path as `%23`",
+        ),
+        (
             "object_store:\n  endpont: http://127.0.0.1:9000\n",
             "object_store.\"endpont\": is not an object_store S3 option",
         ),

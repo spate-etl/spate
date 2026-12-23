@@ -156,9 +156,10 @@ clients.
 
 In code, `KafkaSource::new`, `KafkaSink::new`, `KafkaFeed::connect` and
 `KafkaFeedPublisher::connect` take the store as a `KafkaStoreConfig` from
-`spate::kafka`, and refuse what loading refuses. Their store errors name the
-keys under `kafka`, such as `kafka.brokers`, since a store built in code has no
-name.
+`spate::kafka`, and refuse what loading refuses for the clients they create.
+`KafkaFeedPublisher::connect` creates no consumer group member, so it accepts a
+store that sets `group.id`. Their store errors name the keys under `kafka`, such
+as `kafka.brokers`, since a store built in code has no name.
 
 ## The `rdkafka` passthrough and the denylist
 

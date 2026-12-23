@@ -13,8 +13,10 @@
 //! client is created: the sink eagerly in its constructors, the source in
 //! `open()`. The store calls this guard on its `rdkafka` and `tls` when its
 //! section is read, and `KafkaStoreConfig::validate` calls it for a store built
-//! in code. Every component that names the store then fails the same way, with
-//! an actionable message, before it creates a client.
+//! in code. Each component's config calls it on its own `rdkafka`, where
+//! `builtin.features` can still ask for OpenSSL. A refused request then fails
+//! the same way everywhere, with an actionable message, before any client is
+//! created.
 
 use crate::client::Passthrough;
 use spate_core::config::{ConfigError, SectionPath};

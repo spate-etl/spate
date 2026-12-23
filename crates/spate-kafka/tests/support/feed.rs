@@ -874,7 +874,7 @@ pub(crate) fn run_to_exit(
 
 /// Step `clock` through two settling windows, the most a job ending on an
 /// unchanged depth could take, with the worker reading depth at each step.
-/// Each unit the worker takes adds a step.
+/// Units the worker takes meanwhile add steps.
 ///
 /// # Panics
 ///
@@ -884,7 +884,7 @@ pub(crate) fn hold_open(worker: &Worker, clock: &IoTestClock) {
 }
 
 /// Step `clock` through `span`, with the worker reading depth at each step.
-/// Each unit the worker takes adds a step.
+/// Units the worker takes meanwhile add steps.
 ///
 /// # Panics
 ///

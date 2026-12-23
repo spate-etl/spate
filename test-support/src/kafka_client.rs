@@ -20,9 +20,9 @@ use crate::kafka_config::{Raw as _, raw_config};
 /// How long one metadata request waits on a cluster that may be electing.
 pub(crate) const METADATA_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The longest one offset or watermark request waits before it is sent
-/// again, and the bound of a `_once` offset or watermark read. A broker can
-/// drop a request while a coordinator or leader moves.
+/// The longest one offset, watermark or topic request waits before it is
+/// sent again, and the bound of a `_once` offset or watermark read. A broker
+/// can drop a request while a coordinator or leader moves.
 const READ_EVERY: Duration = Duration::from_secs(10);
 
 /// How long [`send`] serves delivery reports before it asks a full queue

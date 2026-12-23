@@ -266,9 +266,10 @@ impl<F> Worker<F> {
     /// run exits first. The run hands its report out once, so a caller keeps
     /// it.
     ///
-    /// Each delivery the worker takes meanwhile moves the clock one more
-    /// step. A delivery restarts the end check, and drops a read of the end
-    /// marker still in flight, so the next read can fall due a step after it.
+    /// The wait moves the clock one more step each time it finds the worker
+    /// has taken deliveries. A delivery restarts the end check, and drops a
+    /// read of the end marker still in flight, so the next read can fall due
+    /// a step after it.
     ///
     /// # Panics
     ///

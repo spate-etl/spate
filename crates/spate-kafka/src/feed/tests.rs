@@ -8786,13 +8786,14 @@ mod docker {
     }
 
     /// Create the one-partition topic `name`, compacted, with segments that
-    /// roll and clean within a test's time.
-    fn create_compacted(brokers: &str, name: &str) {
+    /// roll and clean within a test's time. `dirty_ratio` and `retention_ms`
+    /// are its `min.cleanable.dirty.ratio` and `delete.retention.ms`.
+    fn create_compacted(brokers: &str, name: &str, dirty_ratio: &str, retention_ms: &str) {
         let topic = NewTopic::new(name, 1, TopicReplication::Fixed(1))
             .set("cleanup.policy", "compact")
             .set("segment.ms", "100")
-            .set("min.cleanable.dirty.ratio", "0.01")
-            .set("delete.retention.ms", "0");
+            .set("min.cleanable.dirty.ratio", dirty_ratio)
+            .set("delete.retention.ms", retention_ms);
         create_topics(brokers, &[topic], HANG).unwrap_or_else(|e| panic!("{e}"));
     }
 
@@ -9131,7 +9132,7 @@ mod docker {
     fn a_follower_catches_up_on_a_compacted_live_tail() {
         let kafka = start_broker();
         let brokers = kafka.bootstrap().to_owned();
-        create_compacted(&brokers, "live-tail");
+        create_compacted(&brokers, "live-tail", "0.01", "0");
         let one: &[u8] = br#"{"v":1,"attempts":1}"#;
         write(
             &brokers,
@@ -9148,17 +9149,6 @@ mod docker {
         follower_catches_up(&brokers, "live-tail");
     }
 
-    /// The restarts a removed-tail test makes before it gives up on the
-    /// broker removing the partition's last record. Each one starts a new
-    /// leader term, which rolls the segment the cleaner then empties; four
-    /// have sufficed on Redpanda v26.2.
-    const TAIL_RESTARTS: usize = 12;
-
-    /// How long each leader term in that test is watched for the removal
-    /// before the next restart: ten passes of the lane's cleaner, which runs
-    /// every `log_compaction_interval_ms`, 500 ms.
-    const TERM_WATCH: Duration = Duration::from_secs(5);
-
     /// Pins that a gate pass admits a unit on an attempt partition whose
     /// last record the broker removed while keeping its high watermark. A
     /// follower started afterwards is fetched nothing, and reaches the
@@ -9173,12 +9163,13 @@ mod docker {
         if broker.broker() != Broker::Redpanda {
             return;
         }
-        // `start` maps the client port to a fixed host port, so the address the
-        // broker advertises holds across its restarts.
         let kafka = SingleBroker::start(broker).expect("start kafka container");
         let brokers = kafka.bootstrap().to_owned();
         let topic = "removed-tail";
-        create_compacted(&brokers, topic);
+        // Redpanda sets the timer that lets a tombstone go from the retention,
+        // and with 0 the timer's length is random. A log it has cleaned once
+        // is cleaned again only at a dirty ratio of 0.
+        create_compacted(&brokers, topic, "0", "240");
         let one: &[u8] = br#"{"v":1,"attempts":1}"#;
         write(
             &brokers,
@@ -9189,46 +9180,26 @@ mod docker {
             .set("bootstrap.servers", &brokers)
             .build()
             .unwrap();
-        let removed = (0..TAIL_RESTARTS).any(|_| {
-            let status = std::process::Command::new("docker")
-                .args(["restart", kafka.container().id()])
-                .status()
-                .expect("run docker");
-            assert!(status.success(), "docker restart: {status}");
-            let mut marks = (0, 0);
-            wait_until(HANG, "the broker answers after its restart", || {
-                reader
-                    .fetch_watermarks(topic, 0, Duration::from_secs(5))
-                    .map(|m| marks = m)
-                    .is_ok()
-            });
-            // Elapsed time is the property: the cleaner removes the record
-            // on its own timer, `log_compaction_interval_ms`.
-            let term = std::time::Instant::now();
-            loop {
+        // Elapsed time is the property: the cleaner removes the record on its
+        // own timer, `log_compaction_interval_ms`.
+        wait_until(
+            HANG,
+            "the broker removes the partition's last record",
+            || {
+                let timeout = Duration::from_secs(5);
+                let Ok((start, end)) = reader.fetch_watermarks(topic, 0, timeout) else {
+                    return false;
+                };
                 let mut from_start = TopicPartitionList::new();
                 from_start
                     .add_partition_offset(topic, 0, Offset::Offset(0))
                     .unwrap();
                 let first = reader
-                    .offsets_for_times(from_start, Duration::from_secs(5))
+                    .offsets_for_times(from_start, timeout)
                     .ok()
                     .and_then(|tpl| tpl.find_partition(topic, 0).map(|e| e.offset()));
-                if marks.0 < marks.1 && first == Some(Offset::End) {
-                    return true;
-                }
-                if term.elapsed() >= TERM_WATCH {
-                    return false;
-                }
-                std::thread::sleep(Duration::from_millis(100));
-                if let Ok(m) = reader.fetch_watermarks(topic, 0, Duration::from_secs(5)) {
-                    marks = m;
-                }
-            }
-        });
-        assert!(
-            removed,
-            "the broker kept the partition's last record over {TAIL_RESTARTS} restarts"
+                start < end && first == Some(Offset::End)
+            },
         );
         let section: spate_core::config::FeedSection = serde_yaml::from_str(&format!(
             "kafka:\n  group_id: {}\n  topic: units\n  \
@@ -9257,7 +9228,7 @@ mod docker {
     fn a_follower_catches_up_when_the_tail_is_a_tombstone() {
         let kafka = start_broker();
         let brokers = kafka.bootstrap().to_owned();
-        create_compacted(&brokers, "tombstone-tail");
+        create_compacted(&brokers, "tombstone-tail", "0.01", "0");
         let one: &[u8] = br#"{"v":1,"attempts":1}"#;
         write(
             &brokers,

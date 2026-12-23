@@ -4912,13 +4912,13 @@ mod cluster {
     }
 
     /// Pins that a pass which reaches its bound while reading watermarks
-    /// keeps what it read: with a bound of an hour on the feed's clock, and
-    /// attempt partition 1 led by a broker that answers after 5 s, the unit on
-    /// partition 0, read first, is admitted, the units on partitions 1 and
-    /// 2 wait at the gate, and the warning names partition 2 as not read
-    /// and partition 1 as the slowest read. Partition 2 holds a record, so
-    /// its watermarks differ and only the check before its first request
-    /// keeps it unread.
+    /// keeps what it read: with a bound of an hour on the feed's clock, passed
+    /// while the broker that leads attempt partition 1 holds its reply, the
+    /// unit on partition 0, read first, is admitted, the units on partitions
+    /// 1 and 2 wait at the gate, and the warning names both as not read and
+    /// partition 1 as the slowest read. Partition 2 holds a record, so its
+    /// watermarks differ and only the check before its first request keeps
+    /// it unread.
     #[test]
     fn a_pass_that_reaches_its_bound_while_reading_admits_what_it_read() {
         let cluster = MockKafka::with_brokers(2);
@@ -4986,9 +4986,7 @@ mod cluster {
                     .is_ok()
             })
         });
-        cluster
-            .broker_round_trip_time(2, Duration::from_secs(5))
-            .unwrap();
+        cluster.broker_round_trip_time(2, 2 * HANG).unwrap();
         let capture = spate_test::LogCapture::new();
         let bound = Duration::from_secs(3600);
         let gate = Arc::new(
@@ -4998,14 +4996,22 @@ mod cluster {
                 attempt::test_lister(&config),
                 bound,
             )
-            .with_step(Duration::from_secs(1))
-            .with_request_bound(Duration::from_secs(1)),
+            .with_step(Duration::from_secs(1)),
         );
+        let pass = capture.during(tracing::Level::WARN, || gate.start_pass());
         // Three requests read empty partition 0; the fourth is partition 1's,
-        // which its broker holds past the read's one-second step.
-        pass_advancing(&core, &gate, &capture, &clock, bound, || {
-            core.gate_reads.load(Ordering::SeqCst) == 4
-        });
+        // which its broker holds until the bound has passed.
+        {
+            let _stop = StopOnPanic(&core);
+            wait_until(HANG, "the pass begins the read of partition 1", || {
+                core.gate_reads.load(Ordering::SeqCst) == 4
+            });
+            clock.advance(bound);
+            // The mock works out a reply's delay as it writes it, so this
+            // lets the held reply go.
+            cluster.broker_round_trip_time(2, Duration::ZERO).unwrap();
+        }
+        join_pass(&core, pass);
         let waiting: Vec<String> = core
             .lock()
             .gating
@@ -5023,7 +5029,7 @@ mod cluster {
         assert_eq!(core.lock().ready[0].unit.id, format!("u{}", offsets[0]));
         let warning = capture.lines().join("\n");
         assert!(
-            warning.contains("partitions [2]")
+            warning.contains("partitions [1, 2]")
                 && warning.contains("slowest read, of partition 1, took 3600s"),
             "{warning}"
         );

@@ -187,7 +187,9 @@ tombstone, retry or dead-letter write that times out is sent again.
 topic and reads none, for a process that only publishes, such as a lister run
 (see [The lister run](../../sources/s3/README.mdx#the-lister-run)). It takes
 the workers' own `KafkaFeedConfig` and a `KafkaStoreConfig`, and refuses any
-config a worker refuses, so every key stays required.
+`KafkaFeedConfig` a worker refuses, so every key stays required. It accepts a
+store property that only a worker's consumers own, such as `group.id`, and a
+worker refuses that store.
 `KafkaFeedPublisher::from_section` builds the handle from the `feed:` section
 and the `kafka` store it names. Its writes use the store, `topic`,
 `delivery_timeout`, `statistics_interval` and the `rdkafka` passthrough, and

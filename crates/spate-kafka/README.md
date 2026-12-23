@@ -44,8 +44,8 @@ stores:
   `ssl` or `sasl_ssl`.
 - A property that one client role reads, such as the producer property
   `linger.ms`, set in a store that a source also names, is ignored by the
-  source's consumers. Each of them logs a librdkafka warning once, on its first
-  poll, naming the property under the name librdkafka writes, such as
+  source's consumers. Each of them logs a librdkafka warning once, after it
+  starts polling, naming the property under the name librdkafka writes, such as
   `queue.buffering.max.ms` for `linger.ms`.
 - A store's errors name its keys, such as `stores.cluster.kafka.brokers`.
   `KafkaSource::new`, `KafkaSink::new`, `KafkaFeed::connect` and

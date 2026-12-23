@@ -149,6 +149,13 @@ async fn create_tables(node: &Node) {
     }
 }
 
+/// Stops `node` with `relay` refusing first: Docker can give the node's old
+/// address to another container.
+async fn stop_behind(node: &Node, relay: &Proxy) {
+    relay.repoint(REFUSED);
+    node.container.stop().await.expect("stop the node");
+}
+
 /// Restarts `node` behind `relay`, returning once it answers HTTP.
 async fn restart_behind(node: &Node, host: &str, relay: &Proxy) -> clickhouse::Client {
     node.container.start().await.expect("start the node");
@@ -256,7 +263,7 @@ async fn a_restarted_discovery_node_cannot_tell() {
     let check = check(&[&node0.url, relay.url()], None, None).await;
     check().await.expect("the placement holds");
 
-    node1.container.stop().await.expect("stop node 1");
+    stop_behind(&node1, &relay).await;
     wait_until::<u64>(&node0.admin, "node 0 lists one shard", LISTED, |&n| n == 1).await;
     cannot_tell(&check, "node 1 is down").await;
 
@@ -300,7 +307,7 @@ async fn a_rolling_restart_holds_each_discovery_node_to_its_own_bound() {
     .await;
     check().await.expect("the placement holds");
 
-    node2.container.stop().await.expect("stop node 2");
+    stop_behind(&node2, &relay2).await;
     wait_until::<u64>(&node0.admin, "node 0 lists two shards", LISTED, |&n| n == 2).await;
     cannot_tell(&check, "node 2 is down").await;
     clock.advance(Duration::from_secs(240));
@@ -309,7 +316,7 @@ async fn a_rolling_restart_holds_each_discovery_node_to_its_own_bound() {
 
     relay1.repoint(REFUSED);
     cannot_tell(&check, "node 1 no longer answers").await;
-    node1.container.stop().await.expect("stop node 1");
+    stop_behind(&node1, &relay1).await;
     wait_until::<u64>(&node0.admin, "node 1 is no longer listed", LISTED, |&n| {
         n == 2
     })
@@ -391,6 +398,7 @@ async fn a_killed_discovery_node_cannot_tell() {
         .await
         .expect("node 1 is registered");
 
+    pair.relay.repoint(REFUSED);
     // Frozen first, the node cannot run its shutdown, which closes its
     // Keeper session.
     pair.node1.container.pause().await.expect("freeze node 1");
@@ -481,7 +489,7 @@ async fn a_restarted_endpoint_node_cannot_tell() {
     .await;
     check().await.expect("the placement holds");
 
-    pair.node1.container.stop().await.expect("stop node 1");
+    stop_behind(&pair.node1, &pair.relay).await;
     cannot_tell(&check, "the endpoint is down").await;
     restart_behind(&pair.node1, &pair.h1, &pair.relay).await;
     until_it_passes(&check, "the check passes once the endpoint is back").await;
@@ -529,7 +537,7 @@ impl Swap {
 
     /// B stops and C joins. Returns C once A lists two shards again.
     async fn swap(&self) -> Node {
-        self.b.container.stop().await.expect("stop node B");
+        stop_behind(&self.b, &self.relay_b).await;
         wait_until::<u64>(&self.a.admin, "A lists one shard", LISTED, |&n| n == 1).await;
         let hc = docker_name("spate-swapc");
         let c = Node::start(&self.net, &hc, node_xml(&self.keeper, &hc, self.c_shard)).await;

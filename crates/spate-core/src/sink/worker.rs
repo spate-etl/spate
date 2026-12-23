@@ -172,13 +172,21 @@ impl Accumulator {
     }
 }
 
-pub(crate) struct ShardWorker<W: ShardWriter> {
+/// What names one shard and its replicas in a log line.
+#[derive(Debug)]
+pub(crate) struct ShardName {
     pub(crate) sink: Arc<str>,
+    pub(crate) shard: u32,
+    /// Each replica's label, the one its metrics carry.
+    pub(crate) replicas: Vec<String>,
+}
+
+pub(crate) struct ShardWorker<W: ShardWriter> {
+    pub(crate) name: Arc<ShardName>,
     pub(crate) failures: SinkFailures,
     /// Set when the sink's check finds the remote changed. Each write
     /// attempt reads it first.
     pub(crate) refusal: SinkRefusal,
-    pub(crate) shard: u32,
     pub(crate) writer: Arc<W>,
     pub(crate) endpoints: Arc<Vec<W::Endpoint>>,
     pub(crate) rx: mpsc::Receiver<EncodedChunk>,
@@ -495,7 +503,8 @@ impl<W: ShardWriter> ShardWorker<W> {
             .is_some();
         if !shut_down {
             tracing::error!(
-                shard = self.shard,
+                sink = %self.name.sink,
+                shard = self.name.shard,
                 grace = ?ABORT_GRACE,
                 "sink write tasks did not abort within the grace period; abandoning without them"
             );
@@ -530,12 +539,19 @@ impl<W: ShardWriter> ShardWorker<W> {
                 // A panicked write task loses its seq but not its task id, so
                 // abandon exactly the batch that died.
                 let id = join_err.id();
-                tracing::error!(error = %join_err, "sink write task panicked");
+                tracing::error!(
+                    sink = %self.name.sink,
+                    shard = self.name.shard,
+                    error = %join_err,
+                    "sink write task panicked"
+                );
                 match ledger.ids.remove(&id) {
                     Some(seq) => {
                         self.abandon(seq, &format!("the write task panicked: {join_err}"), ledger);
                     }
                     None => tracing::error!(
+                        sink = %self.name.sink,
+                        shard = self.name.shard,
                         "panicked sink task had no ledger entry; batch already resolved"
                     ),
                 }
@@ -574,7 +590,8 @@ impl<W: ShardWriter> ShardWorker<W> {
             return;
         };
         tracing::error!(
-            sink = %self.sink,
+            sink = %self.name.sink,
+            shard = self.name.shard,
             rows = p.rows,
             bytes = p.bytes,
             reason,
@@ -582,7 +599,7 @@ impl<W: ShardWriter> ShardWorker<W> {
         );
         // Recorded before the acks fail, so a controller that sees the failed
         // ack also finds the reason.
-        self.failures.record(&self.sink, reason.to_owned());
+        self.failures.record(&self.name.sink, reason.to_owned());
         drop(p.acks); // AckSet drop resolution: Failed
         self.metrics.abandoned(1);
         self.budget
@@ -654,8 +671,8 @@ impl<W: ShardWriter> ShardWorker<W> {
         let clock = Arc::clone(&self.clock);
         let retry = self.cfg.retry;
         let backstop = quarantine_backstop(self.cfg.breaker.open_for);
-        let shard = self.shard;
-        let seed = batch_seed(self.seed_base, shard, this_seq);
+        let name = Arc::clone(&self.name);
+        let seed = batch_seed(self.seed_base, name.shard, this_seq);
         #[expect(
             clippy::disallowed_methods,
             reason = "the worker joins each write task through its set, and dropping the set aborts the rest"
@@ -758,7 +775,7 @@ impl<W: ShardWriter> ShardWorker<W> {
                             .expect("breaker lock")
                             .on_success(replica, clock.now());
                         if let Some(t) = transition {
-                            t.log(shard);
+                            t.log(&name);
                         }
                         return WriteDone {
                             seq: this_seq,
@@ -771,12 +788,19 @@ impl<W: ShardWriter> ShardWorker<W> {
                             .expect("breaker lock")
                             .on_failure(replica, clock.now());
                         if let Some(t) = transition {
-                            t.log(shard);
+                            t.log(&name);
                         }
                         let class = err.class();
                         metrics.errors(class, 1);
                         metrics.replica_error(replica);
-                        tracing::warn!(replica, attempts, error = %crate::error::chain(&err), "sink write failed");
+                        tracing::warn!(
+                            sink = %name.sink,
+                            shard = name.shard,
+                            replica = %name.replicas[replica],
+                            attempts,
+                            error = %crate::error::chain(&err),
+                            "sink write failed"
+                        );
                         if class != ErrorClass::Retryable
                             || (retry.max_attempts > 0 && attempts >= retry.max_attempts)
                         {

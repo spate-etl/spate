@@ -3,8 +3,8 @@
 use super::breaker::BreakerSet;
 use super::config::SinkPoolConfig;
 use super::readiness::{ShardEvidence, ShardReadiness, ShardWatch};
-use super::worker::{ShardWorker, WorkerReport};
-use super::{EncodedChunk, ShardWriter, SinkFailures};
+use super::worker::{ShardName, ShardWorker, WorkerReport};
+use super::{EncodedChunk, ShardWriter, SinkFailures, label_shape_mismatch};
 use crate::backpressure::InflightBudget;
 use crate::clock::deadline_after;
 use crate::clock::tokio::{SharedClock, SystemClock, before};
@@ -36,6 +36,8 @@ pub(crate) struct SinkPool {
     workers: Vec<JoinHandle<WorkerReport>>,
     drain_tx: watch::Sender<Option<Instant>>,
     metrics: Vec<Arc<SinkShardMetrics>>,
+    /// Each shard's name in a log line, shared with its worker.
+    names: Vec<Arc<ShardName>>,
     /// The clock every deadline in the pool and its workers runs on.
     clock: SharedClock,
     /// Each shard's readiness, for the runtime.
@@ -75,15 +77,16 @@ impl SinkPool {
     /// `shard_endpoints[s]` are shard `s`'s replica endpoints;
     /// `receivers[s]` its chunk queue; `metrics[s]` its pre-registered
     /// handles. All three must have equal length, with at least one replica
-    /// per shard. A worker that abandons a batch records the reason in
-    /// `failures` under `sink_name`. `config` has passed
+    /// per shard. `replica_labels` has the shape of `shard_endpoints` and
+    /// names each replica in the log. A worker that abandons a batch records
+    /// the reason in `failures` under `sink_name`. `config` has passed
     /// [`SinkPoolConfig::validate`]. Each shard reports its readiness as
     /// `watch` says, through [`readiness`](Self::readiness).
     ///
     /// # Panics
     ///
-    /// Panics when the lengths disagree or a shard has no replicas
-    /// (construction-time wiring errors).
+    /// Panics when the lengths disagree, a shard has no replicas, or
+    /// `replica_labels` has another shape (construction-time wiring errors).
     #[must_use]
     #[expect(
         clippy::too_many_arguments,
@@ -98,6 +101,7 @@ impl SinkPool {
         metrics: Vec<SinkShardMetrics>,
         pipeline_name: &str,
         sink_name: &str,
+        replica_labels: Vec<Vec<String>>,
         failures: SinkFailures,
         watch: ShardWatch,
         io: &tokio::runtime::Handle,
@@ -111,6 +115,7 @@ impl SinkPool {
             metrics,
             pipeline_name,
             sink_name,
+            replica_labels,
             failures,
             watch,
             io,
@@ -132,6 +137,7 @@ impl SinkPool {
         metrics: Vec<SinkShardMetrics>,
         pipeline_name: &str,
         sink_name: &str,
+        replica_labels: Vec<Vec<String>>,
         failures: SinkFailures,
         watch: ShardWatch,
         io: &tokio::runtime::Handle,
@@ -151,10 +157,16 @@ impl SinkPool {
             shard_endpoints.iter().all(|r| !r.is_empty()),
             "every shard needs at least one replica"
         );
+        if let Some(mismatch) =
+            label_shape_mismatch("replica_labels", &replica_labels, &shard_endpoints)
+        {
+            panic!("{mismatch}");
+        }
         // Warn once per pool, from the seam every sink passes through, so no
         // connector has to mirror the check.
         if config.retry.stalls_indefinitely() {
             tracing::warn!(
+                sink = %sink_name,
                 retry_max = ?config.retry.max,
                 "retry.max_attempts is 0 (unbounded) and retry.max is over 5m: once a \
                  shard backs off to its ceiling it sleeps that long between attempts and \
@@ -172,6 +184,17 @@ impl SinkPool {
         let seed = crate::rng::fresh_seed();
         let nonce = token_nonce(seed);
         let sink: Arc<str> = Arc::from(sink_name);
+        let names: Vec<Arc<ShardName>> = replica_labels
+            .into_iter()
+            .enumerate()
+            .map(|(shard, replicas)| {
+                Arc::new(ShardName {
+                    sink: Arc::clone(&sink),
+                    shard: u32::try_from(shard).unwrap_or(u32::MAX),
+                    replicas,
+                })
+            })
+            .collect();
         // Shared with the workers rather than moved into them; `drain` needs
         // the handles too, to report a shard that overruns its deadline.
         let metrics: Vec<Arc<SinkShardMetrics>> = metrics.into_iter().map(Arc::new).collect();
@@ -202,10 +225,9 @@ impl SinkPool {
             .enumerate()
             .map(|(shard, (rx, shard_metrics))| {
                 let worker = ShardWorker {
-                    sink: Arc::clone(&sink),
+                    name: Arc::clone(&names[shard]),
                     failures: failures.clone(),
                     refusal: failures.refusal(sink_name),
-                    shard: u32::try_from(shard).unwrap_or(u32::MAX),
                     writer: Arc::clone(&writer),
                     endpoints: Arc::clone(&endpoints[shard]),
                     rx,
@@ -227,6 +249,7 @@ impl SinkPool {
             workers,
             drain_tx,
             metrics,
+            names,
             clock,
             readiness,
             held: Box::new((writer, endpoints)),
@@ -247,10 +270,20 @@ impl SinkPool {
         metrics: Vec<Arc<SinkShardMetrics>>,
         clock: SharedClock,
     ) -> Self {
+        let names = (0..workers.len())
+            .map(|shard| {
+                Arc::new(ShardName {
+                    sink: Arc::from("test"),
+                    shard: u32::try_from(shard).unwrap_or(u32::MAX),
+                    replicas: Vec::new(),
+                })
+            })
+            .collect();
         SinkPool {
             workers,
             drain_tx,
             metrics,
+            names,
             clock,
             readiness: Vec::new(),
             held: Box::new(()),
@@ -280,6 +313,7 @@ impl SinkPool {
             workers,
             drain_tx,
             metrics,
+            names,
             clock,
             readiness: _,
             held,
@@ -293,11 +327,12 @@ impl SinkPool {
         let mut report = WorkerReport::default();
         let mut forced = 0usize;
         for (shard, mut handle) in workers.into_iter().enumerate() {
+            let sink = &names[shard].sink;
             let joined = before(&*clock, hard_at, &mut handle).await;
             match joined {
                 Some(Ok(r)) => report.absorb(r),
                 Some(Err(join_err)) => {
-                    tracing::error!(shard, error = %join_err, "sink shard worker panicked");
+                    tracing::error!(sink = %sink, shard, error = %join_err, "sink shard worker panicked");
                 }
                 None => {
                     handle.abort();
@@ -310,6 +345,7 @@ impl SinkPool {
                     // blocking runtime threads) starves them all.
                     if forced == 0 {
                         tracing::error!(
+                            sink = %sink,
                             shard,
                             grace = ?BACKSTOP_GRACE,
                             "sink shard worker did not return by the drain deadline and was \
@@ -319,6 +355,7 @@ impl SinkPool {
                         );
                     } else {
                         tracing::error!(
+                            sink = %sink,
                             shard,
                             "sink shard worker force-aborted: the drain budget was already spent \
                              by an earlier shard, so this one was given no time of its own. It \

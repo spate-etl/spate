@@ -51,6 +51,7 @@ use crate::config::{
     SinkSection, section_entry,
 };
 use crate::feed::{Feed, FeedOrigin};
+use crate::hash::FastMap;
 use crate::metrics::{
     ComponentLabels, Meter, MetricRole, MetricsError, MetricsHandle, SharedString,
     SinkCheckMetrics, SinkProbeMetrics, SinkShardMetrics,
@@ -1079,6 +1080,7 @@ impl Pipeline {
             shard_metrics,
             &pipeline_name,
             &sink_name,
+            replica_labels,
             self.sink_failures.clone(),
             ShardWatch {
                 probed: probe.is_some(),
@@ -1286,10 +1288,10 @@ impl Pipeline {
                 shards: assembly.shards,
             });
             named.push(
-                SplitTarget::new(sink_name, assembly.queues, Arc::clone(&self.budget))
+                SplitTarget::new(sink_name.clone(), assembly.queues, Arc::clone(&self.budget))
                     .with_chunk(assembly.chunk),
             );
-            drains.push(assembly.drain);
+            drains.push((sink_name, assembly.drain));
         }
         // A declared sink section whose name nothing installed can carry
         // framework blocks that no install-time resolution will ever read, the
@@ -1395,16 +1397,19 @@ pub(super) fn assemble(
 /// Compose per-sink drain hooks into one. Every sink drains concurrently under
 /// the shared deadline and their reports are summed, so a multi-sink drain
 /// respects one wall-clock budget instead of N sequential ones.
-fn combine_drains(drains: Vec<SinkDrainFn>) -> SinkDrainFn {
+fn combine_drains(drains: Vec<(String, SinkDrainFn)>) -> SinkDrainFn {
     Box::new(move |deadline| {
         Box::pin(async move {
             let mut set = tokio::task::JoinSet::new();
-            for drain in drains {
+            // A panicked drain's `JoinError` carries only its task id.
+            let mut sinks: FastMap<tokio::task::Id, String> = FastMap::default();
+            for (sink, drain) in drains {
                 #[expect(
                     clippy::disallowed_methods,
                     reason = "the set drops with the drain future, which aborts every sink's drain still running"
                 )]
-                set.spawn(drain(deadline));
+                let handle = set.spawn(drain(deadline));
+                sinks.insert(handle.id(), sink);
             }
             let mut total = DrainReport::default();
             while let Some(res) = set.join_next().await {
@@ -1417,6 +1422,7 @@ fn combine_drains(drains: Vec<SinkDrainFn>) -> SinkDrainFn {
                     // acks still fail on drop, so at-least-once holds. The
                     // report is incomplete and says so.
                     Err(e) => tracing::error!(
+                        sink = sinks.get(&e.id()).map(tracing::field::display),
                         error = %e,
                         "a sink drain task panicked; its counts are missing \
                          from the drain report"
@@ -3001,6 +3007,48 @@ mod tests {
             err.starts_with("invalid configuration: sink: retry.initial"),
             "{err}"
         );
+    }
+
+    /// A sink drain that panics is named, and the other sinks' counts still
+    /// reach the report.
+    #[test]
+    fn a_panicked_sink_drain_is_named() {
+        let mut report = DrainReport::default();
+        let lines = spate_test::capture_logs(tracing::Level::ERROR, || {
+            let drains: Vec<(String, SinkDrainFn)> = vec![
+                (
+                    "a".into(),
+                    Box::new(|_| {
+                        Box::pin(async {
+                            DrainReport {
+                                flushed: 2,
+                                abandoned: 1,
+                            }
+                        })
+                    }),
+                ),
+                (
+                    "b".into(),
+                    Box::new(|_| Box::pin(async { panic!("scripted drain panic") })),
+                ),
+            ];
+            report = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .expect("runtime")
+                .block_on(combine_drains(drains)(Duration::ZERO));
+        });
+        assert_eq!(
+            report,
+            DrainReport {
+                flushed: 2,
+                abandoned: 1
+            }
+        );
+        let line = lines
+            .iter()
+            .find(|l| l.contains("a sink drain task panicked"))
+            .unwrap_or_else(|| panic!("no line for the panicked drain: {lines:#?}"));
+        assert!(line.contains(" sink=b "), "{line}");
     }
 
     /// A framework block on a sink section that nothing installs is warned

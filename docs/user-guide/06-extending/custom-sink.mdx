@@ -186,10 +186,11 @@ workers, their queues and their metric labels from the topology it carries.
   replaces it. The builder runs `SinkPoolConfig::validate` on the result
   before anything spawns and rejects a pool that fails, naming the key
   ([Sink pool](../07-reference/configuration.mdx#sink-pool)).
-- `.with_replica_labels(...)` — display labels for per-replica metrics,
-  same `[shard][replica]` shape; defaults to
-  `"{component_type}-{shard}-{replica}"`, which `default_replica_labels`
-  builds.
+- `.with_replica_labels(...)` — display labels, same `[shard][replica]`
+  shape; defaults to `"{component_type}-{shard}-{replica}"`, which
+  `default_replica_labels` builds. A label names its replica in the
+  per-replica metrics, and in the warnings for a failed write and a failed
+  probe. Never put a credential in one.
 - `.with_probe(...)` — an optional repeatable connectivity probe. The runtime
   calls it at startup and periodically, once per round, for the shards no
   write has reached for 30 seconds. A shard that writes reads ready while one

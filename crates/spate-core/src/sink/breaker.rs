@@ -16,6 +16,7 @@
 
 use super::config::BreakerSection;
 use super::readiness::ShardEvidence;
+use super::worker::ShardName;
 use crate::clock::deadline_after;
 use crate::metrics::SinkShardMetrics;
 use std::sync::Arc;
@@ -417,13 +418,15 @@ pub(crate) enum ShardHealthTransition {
 }
 
 impl ShardHealthTransition {
-    pub(crate) fn log(self, shard: u32) {
+    pub(crate) fn log(self, name: &ShardName) {
+        let ShardName { sink, shard, .. } = name;
         match self {
             ShardHealthTransition::Recovered => {
-                tracing::info!(shard, "shard recovered a healthy replica");
+                tracing::info!(sink = %sink, shard, "shard recovered a healthy replica");
             }
             ShardHealthTransition::AllQuarantined => {
                 tracing::error!(
+                    sink = %sink,
                     shard,
                     "all replicas quarantined; sink is back-pressuring the source"
                 );

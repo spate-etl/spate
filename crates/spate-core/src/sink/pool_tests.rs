@@ -256,6 +256,7 @@ fn fixture_with_basis(
         })
         .collect();
     let replica_names: Vec<String> = (0..replicas).map(|r| format!("r{r}")).collect();
+    let replica_labels = default_replica_labels("fake", &endpoints);
     let metrics: Vec<SinkShardMetrics> = (0..shards)
         .map(|s| {
             SinkShardMetrics::new(&labels, u32::try_from(s).unwrap(), &replica_names, basis)
@@ -272,8 +273,9 @@ fn fixture_with_basis(
             cfg,
             Arc::clone(&budget),
             metrics,
+            "pipe",
             "test",
-            "test",
+            replica_labels,
             failures.clone(),
             ShardWatch::default(),
             &runtime,
@@ -287,8 +289,9 @@ fn fixture_with_basis(
             cfg,
             Arc::clone(&budget),
             metrics,
+            "pipe",
             "test",
-            "test",
+            replica_labels,
             failures.clone(),
             ShardWatch::default(),
             &runtime,
@@ -3655,6 +3658,189 @@ async fn finished_shards_behind_an_overrun_still_report() {
     );
 }
 
+/// The lines at `level` and above that `run` logs on a paused runtime.
+fn lines_of(level: tracing::Level, run: impl Future<Output = ()>) -> Vec<String> {
+    spate_test::capture_logs(level, || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .unwrap()
+            .block_on(run);
+    })
+}
+
+/// The one line of `lines` that contains `message`.
+fn line_with<'a>(lines: &'a [String], message: &str) -> &'a str {
+    let found: Vec<&String> = lines.iter().filter(|l| l.contains(message)).collect();
+    assert_eq!(found.len(), 1, "{message}: {lines:#?}");
+    found[0]
+}
+
+/// Each failed write names its sink, its shard and the label of the replica
+/// it reached.
+#[test]
+fn a_failed_write_names_its_sink_shard_and_replica() {
+    let lines = lines_of(tracing::Level::WARN, async {
+        let f = fixture(2, 2, small_batches(), 16);
+        for replica in 0..2 {
+            f.writer.enqueue_for(
+                1,
+                replica,
+                [Outcome::Fail(ErrorClass::Retryable, Duration::ZERO)],
+            );
+        }
+        let (ack, _ack_rx) = AckRef::test_pair();
+        f.queues.try_send(1, chunk(1, 8, &ack)).unwrap();
+        drop(ack);
+        drop(f.queues);
+        assert_eq!(f.pool.drain(Duration::from_secs(30)).await.flushed, 1);
+    });
+    let failed: Vec<&String> = lines
+        .iter()
+        .filter(|l| l.contains("sink write failed"))
+        .collect();
+    assert_eq!(failed.len(), 2, "{lines:#?}");
+    assert!(
+        failed[0].contains("sink=test shard=1 replica=fake-1-0 attempts=1 "),
+        "{lines:#?}"
+    );
+    assert!(
+        failed[1].contains("sink=test shard=1 replica=fake-1-1 attempts=2 "),
+        "{lines:#?}"
+    );
+}
+
+/// A shard that loses its last closed replica, and one that gets it back,
+/// name their sink.
+#[test]
+fn a_shards_health_lines_name_its_sink() {
+    let lines = lines_of(tracing::Level::INFO, async {
+        let mut cfg = small_batches();
+        cfg.breaker.failure_threshold = 1;
+        let f = fixture(2, 1, cfg, 16);
+        f.writer
+            .enqueue_for(1, 0, [Outcome::Fail(ErrorClass::Retryable, Duration::ZERO)]);
+        let (ack, _ack_rx) = AckRef::test_pair();
+        f.queues.try_send(1, chunk(1, 8, &ack)).unwrap();
+        drop(ack);
+        drop(f.queues);
+        assert_eq!(f.pool.drain(Duration::from_secs(600)).await.flushed, 1);
+    });
+    for message in [
+        "all replicas quarantined",
+        "shard recovered a healthy replica",
+    ] {
+        let line = line_with(&lines, message);
+        assert!(line.contains("sink=test shard=1"), "{line}");
+    }
+}
+
+/// A write task that panics, and the batch abandoned with it, name the sink
+/// and the shard.
+#[test]
+fn a_panicked_write_and_its_batch_name_the_sink_and_shard() {
+    let lines = lines_of(tracing::Level::ERROR, async {
+        let f = fixture(2, 1, small_batches(), 16);
+        f.writer.enqueue_for(1, 0, [Outcome::Panic(Duration::ZERO)]);
+        let (ack, _ack_rx) = AckRef::test_pair();
+        f.queues.try_send(1, chunk(1, 8, &ack)).unwrap();
+        drop(ack);
+        drop(f.queues);
+        assert_eq!(f.pool.drain(Duration::from_secs(30)).await.abandoned, 1);
+    });
+    for message in ["sink write task panicked", "abandoning sink batch"] {
+        let line = line_with(&lines, message);
+        assert!(line.contains("sink=test shard=1"), "{line}");
+    }
+}
+
+/// A drain names the sink of a worker that panicked and of each one it
+/// force-aborts.
+#[test]
+fn the_drains_lines_name_the_sink() {
+    let lines = lines_of(tracing::Level::ERROR, async {
+        let labels = ComponentLabels::new(
+            spate_test::unique_name("test"),
+            spate_test::unique_name("sink"),
+            "fake",
+        );
+        let metrics = (0..3)
+            .map(|s| {
+                Arc::new(SinkShardMetrics::new(
+                    &labels,
+                    s,
+                    &["r0".into()],
+                    E2eBasis::Ingest,
+                ))
+            })
+            .collect();
+        let mut workers = vec![tokio::spawn(async { panic!("scripted worker panic") })];
+        for _ in 0..2 {
+            workers.push(tokio::spawn(std::future::pending()));
+        }
+        let (drain_tx, _drain_rx) = watch::channel(None);
+        let pool = SinkPool::from_workers(workers, drain_tx, metrics, Arc::new(SystemClock) as _);
+        assert_eq!(
+            pool.drain(Duration::from_millis(200)).await,
+            DrainReport::default()
+        );
+    });
+    for (message, shard) in [
+        ("sink shard worker panicked", 0),
+        ("did not return by the drain deadline", 1),
+        ("drain budget was already spent", 2),
+    ] {
+        let line = line_with(&lines, message);
+        assert!(line.contains(&format!("sink=test shard={shard}")), "{line}");
+    }
+}
+
+/// The warning about an unbounded retry that sleeps past five minutes names
+/// the sink.
+#[test]
+fn the_unbounded_retry_warning_names_its_sink() {
+    let lines = lines_of(tracing::Level::WARN, async {
+        let mut cfg = small_batches();
+        cfg.retry.max = Duration::from_secs(301);
+        let f = fixture(1, 1, cfg, 16);
+        drop(f.queues);
+        f.pool.drain(Duration::ZERO).await;
+    });
+    let line = line_with(&lines, "retry.max_attempts is 0");
+    assert!(line.contains("sink=test "), "{line}");
+}
+
+/// A pool refuses replica labels of another shape than its endpoints.
+#[tokio::test]
+#[should_panic(expected = "replica_labels shape [2] does not match the endpoint topology [1]")]
+async fn labels_of_another_shape_are_refused() {
+    let (_queues, receivers) = shard_queues(1, 16);
+    let labels = ComponentLabels::new(
+        spate_test::unique_name("test"),
+        spate_test::unique_name("sink"),
+        "fake",
+    );
+    let metrics = SinkShardMetrics::new(&labels, 0, &["r0".into()], E2eBasis::Ingest);
+    let _ = SinkPool::spawn(
+        FakeWriter::new(),
+        vec![vec![ReplicaTag {
+            shard: 0,
+            replica: 0,
+        }]],
+        receivers,
+        small_batches(),
+        Arc::new(InflightBudget::new()),
+        vec![metrics],
+        "pipe",
+        "test",
+        vec![vec!["a".into(), "b".into()]],
+        SinkFailures::new(),
+        ShardWatch::default(),
+        &tokio::runtime::Handle::current(),
+    );
+}
+
 /// Allocation bound for the worker's intake loop while a batch lingers: an
 /// intake pass that parks on the linger timer does not allocate.
 mod linger_alloc {
@@ -3707,6 +3893,7 @@ mod linger_alloc {
                 metrics,
                 "sink_linger_alloc",
                 "sink",
+                vec![vec!["r0".into()]],
                 SinkFailures::new(),
                 ShardWatch::default(),
                 &tokio::runtime::Handle::current(),
@@ -3827,6 +4014,7 @@ mod endpoint_drop {
             metrics,
             "test",
             "test",
+            vec![vec!["r0".into()]],
             SinkFailures::new(),
             ShardWatch::default(),
             rt.handle(),

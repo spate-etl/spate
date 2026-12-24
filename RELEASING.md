@@ -222,9 +222,10 @@ refuses fails the rehearsal. Without it, either listing reads as empty on a
 clone with no remote on a GitHub host, such as one whose only remote is a
 local path. The run stops before attesting and prints what a real run would do
 next. It needs `gh` authenticated, and `curl`, `cargo-about` and
-`cargo-cyclonedx` on the path; the preflight names anything missing. The generator versions in CI come from
-the `taiki-e/install-action` pin, so the inventory a local run produces can
-differ from CI's when the installed versions differ. A successful run removes
+`cargo-cyclonedx` on the path; the preflight names anything missing, and
+refuses a `cargo-cyclonedx` too old to write the SBOMs. The generator versions
+in CI come from the `taiki-e/install-action` pin, so the inventory a local run
+produces can differ from CI's when the installed versions differ. A successful run removes
 its worktree; `--keep` keeps it for inspection, and a failed run always keeps
 it and prints the command that removes it.
 
@@ -390,9 +391,9 @@ prefix. Passing the release's `spate-vX.Y.Z.intoto.jsonl` asset to `--bundle`
 skips the attestation lookup; the Sigstore trust root is still fetched unless
 `--custom-trusted-root` is given.
 
-The SBOMs (CycloneDX 1.5) are generated from the release commit's
-`Cargo.lock` with `SOURCE_DATE_EPOCH` set to the commit time, so each one
-describes exactly the tree that was published. Each `bom-ref` carries the
+The SBOMs are CycloneDX JSON, and each names its spec version in `specVersion`.
+They are generated from the release commit's `Cargo.lock` with
+`SOURCE_DATE_EPOCH` set to the commit time, so each one describes exactly the tree that was published. Each `bom-ref` carries the
 absolute checkout path, so a regenerated SBOM matches byte for byte only from
 the same path.
 They, `SHA256SUMS` and the joined attestation bundle land among the release

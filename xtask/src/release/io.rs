@@ -22,6 +22,9 @@ const BOT_EMAIL: &str = "spate-release[bot]@users.noreply.github.com";
 
 const API: &str = "https://crates.io/api/v1/crates";
 
+/// The CycloneDX version the release SBOMs are written at.
+pub(super) const SBOM_SPEC: &str = "1.6";
+
 /// The collaborators one release step works through.
 pub(crate) struct Host<'a> {
     pub(crate) git: &'a dyn Git,
@@ -1365,7 +1368,7 @@ impl Workspace for LocalWorkspace<'_> {
                     "--target",
                     "all",
                     "--spec-version",
-                    "1.5",
+                    SBOM_SPEC,
                     "-q",
                 ],
             )

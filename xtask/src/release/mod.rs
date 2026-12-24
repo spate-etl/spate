@@ -16,7 +16,9 @@ use clap::Subcommand;
 use crate::checks::changelog;
 use crate::checks::scratch::{Scratch, unique_name};
 use crate::run::{self, Error, Outcome, Step, Streams};
-use io::{CratesIo, DryForge, DryGit, Gh, Git, Host, LocalWorkspace, ProcessGit, Workspace};
+use io::{
+    CratesIo, DryForge, DryGit, Gh, Git, Host, LocalWorkspace, ProcessGit, SBOM_SPEC, Workspace,
+};
 use version::Version;
 
 #[derive(Subcommand)]
@@ -193,7 +195,7 @@ pub(crate) fn dispatch(root: &Path, explain: bool, cmd: ReleaseCommand) -> Outco
             out,
         } => {
             if dry_run || out.is_some() {
-                preflight_sbom(root)?;
+                preflight_sbom(root, SBOM_SPEC)?;
             }
             let expected = expected_sha.filter(|s| !s.is_empty());
             let prepared = sequence::prepare(&host, expected.as_deref())?;
@@ -403,17 +405,22 @@ fn preflight(root: &Path, sbom: bool) -> Outcome {
         "cargo-about (cargo install cargo-about --locked --features cli)",
     )?;
     if sbom {
-        preflight_sbom(root)?;
+        preflight_sbom(root, SBOM_SPEC)?;
     }
     Ok(())
 }
 
-fn preflight_sbom(root: &Path) -> Outcome {
+/// Fails unless the installed `cargo-cyclonedx` can write CycloneDX `spec`.
+/// The tool parses `--spec-version` before it answers `--version`.
+fn preflight_sbom(root: &Path, spec: &str) -> Outcome {
     run::require(
         root,
         false,
-        &Step::new("cargo", ["cyclonedx", "--version"]),
-        "cargo-cyclonedx (cargo install cargo-cyclonedx --locked)",
+        &Step::new("cargo", ["cyclonedx", "--spec-version", spec, "--version"]),
+        &format!(
+            "a cargo-cyclonedx that writes CycloneDX {spec} \
+             (cargo install cargo-cyclonedx --locked)"
+        ),
     )
 }
 
@@ -888,6 +895,19 @@ mod tests {
         assert_eq!(
             apply(&["cargo xtask", "release", "milestone", "0.4.0", "--apply"]),
             ("0.4.0".to_owned(), true)
+        );
+    }
+
+    /// No `cargo-cyclonedx` writes CycloneDX 0.0, so the probe fails with the
+    /// tool installed and without it.
+    #[test]
+    fn a_cyclonedx_version_the_tool_cannot_write_is_refused() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let err = preflight_sbom(root, "0.0").unwrap_err();
+        assert_eq!(
+            err.message,
+            "needs a cargo-cyclonedx that writes CycloneDX 0.0 \
+             (cargo install cargo-cyclonedx --locked)"
         );
     }
 

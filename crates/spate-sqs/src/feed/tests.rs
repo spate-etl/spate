@@ -3535,9 +3535,10 @@ async fn a_close_that_drops_a_delete_settles_err() {
         .unwrap_err()
         .reason()
         .to_owned();
-    assert!(
-        e.starts_with("the close gave up 1 of its deletes, fails and hand-backs unapplied"),
-        "{e}"
+    assert_eq!(
+        e,
+        "the close gave up 1 of its deletes, fails and hand-backs unconfirmed; those units \
+         may return after their visibility period"
     );
 }
 

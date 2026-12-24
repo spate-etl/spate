@@ -252,7 +252,8 @@ struct Closing {
     /// runtime's.
     bound: Option<Instant>,
     confirmer: Option<Confirmer>,
-    /// Entries given up unapplied since the close began.
+    /// Entries given up, with no answer that SQS applied them, since the close
+    /// began.
     dropped: usize,
 }
 
@@ -332,7 +333,8 @@ impl State {
         )
     }
 
-    /// Count `n` entries given up unapplied, toward a close under way.
+    /// Count `n` entries given up, with no answer that SQS applied them, toward
+    /// a close under way.
     fn dropped(&mut self, n: usize) {
         if let Some(close) = &mut self.close {
             close.dropped += n;
@@ -1091,7 +1093,7 @@ impl Feed for SqsFeed {
     /// once, all within `within`, at most a year. With a receive in flight
     /// that may take a unit just handed back, it waits up to a second after
     /// the last hand-back for that receive, and hands back what it took. The
-    /// confirmation is rejected when an entry was given up unapplied, and
+    /// confirmation is rejected when an entry was given up unconfirmed, and
     /// with the feed's Fatal error once it has stopped. `None` after the
     /// test-only `abandon`.
     fn close(&self, within: Duration) -> Option<Confirmation> {
@@ -1188,7 +1190,8 @@ fn settle_close(st: &mut State, unsent: usize, receiving: bool) {
     let reason = if unsent > 0 && dropped > 0 {
         format!(
             "the close reached its bound with {unsent} deletes, fails or hand-backs unsent \
-             and gave up {dropped} unapplied; those units return after their visibility period"
+             and gave up {dropped} unconfirmed; those units may return after their visibility \
+             period"
         )
     } else if unsent > 0 {
         format!(
@@ -1197,8 +1200,8 @@ fn settle_close(st: &mut State, unsent: usize, receiving: bool) {
         )
     } else if dropped > 0 {
         format!(
-            "the close gave up {dropped} of its deletes, fails and hand-backs unapplied; \
-             those units return after their visibility period"
+            "the close gave up {dropped} of its deletes, fails and hand-backs unconfirmed; \
+             those units may return after their visibility period"
         )
     } else if receiving {
         "the close reached its bound with a receive in flight; a unit it takes returns \
@@ -1819,7 +1822,7 @@ impl Settling {
 /// failure until the oldest entry's deadline, or a close's bound if that
 /// comes first. `call` takes the close's bound, and gives each entry its index
 /// in `chunk` as its id. An entry SQS fails, or leaves out of its answer, is
-/// dropped: the unit returns at its deadline, which the ack contract allows.
+/// dropped: the unit may return at its deadline, which the ack contract allows.
 ///
 /// Returns how many entries SQS did not report as applied, or `Err` when the
 /// feed has stopped.

@@ -133,6 +133,10 @@ whatever point it arrives.
 (`0` for a clean drain, `1` for a failure) so your orchestrator can tell one
 from the other, or take `report.ok()` when your `main` prefers `?`.
 
+The log line lists the final watermarks of at most 64 partitions, lowest ids
+first, and counts the rest. The report's `final_watermarks` field holds every
+one.
+
 `ExitState::Completed` means the drain finished and the final commit ran. A
 signal-initiated drain reports it even where the sink deadline expired and
 batches were abandoned (see below; the report's `sink_drain` field says so).

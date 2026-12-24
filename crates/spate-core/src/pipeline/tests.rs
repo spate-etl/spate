@@ -2212,6 +2212,47 @@ fn the_exit_log_names_each_error_a_stop_left() {
     }
 }
 
+/// The report's log line lists the watermarks of at most 64 partitions and
+/// counts the rest, for a run that completed and one that failed. The fields
+/// after the list stay.
+#[test]
+fn the_exit_log_lists_at_most_64_watermarks() {
+    let entries = |n: u32| {
+        (0..n)
+            .map(|p| format!("{p}: {}", p + 100))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    for (partitions, list) in [
+        (0, "[]".to_owned()),
+        (1, "[0: 100]".to_owned()),
+        (2, "[0: 100, 1: 101]".to_owned()),
+        (64, format!("[{}]", entries(64))),
+        (65, format!("[{} and 1 more]", entries(64))),
+    ] {
+        for state in [
+            ExitState::Completed,
+            ExitState::Failed(FatalError::new("sink", "boom")),
+        ] {
+            let report = ExitReport {
+                state,
+                sink_drain: None,
+                final_watermarks: (0..partitions)
+                    .map(|p| (PartitionId(p), i64::from(p) + 100))
+                    .collect(),
+                final_commit_error: None,
+                unacknowledged_batches: Some(7),
+                hand_back_error: None,
+            };
+            let logs = LogCapture::new();
+            logs.during(tracing::Level::INFO, || report.log());
+            let line = logs.lines().join("\n");
+            let fields = format!("watermarks={list} unacknowledged_batches=7");
+            assert!(line.contains(&fields), "no {fields} in {line}");
+        }
+    }
+}
+
 /// A stored commit records an `ok` outcome and no `error` outcome.
 #[test]
 fn a_stored_commit_counts_an_ok_outcome() {

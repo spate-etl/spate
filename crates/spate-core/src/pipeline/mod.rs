@@ -246,10 +246,26 @@ pub struct ExitReport {
 impl std::panic::UnwindSafe for ExitReport {}
 impl std::panic::RefUnwindSafe for ExitReport {}
 
+/// How many partitions the exit line lists with their final watermarks.
+const MAX_SHOWN_WATERMARKS: usize = 64;
+
+/// `watermarks` as the exit line lists them, each as `partition: position`: at
+/// most [`MAX_SHOWN_WATERMARKS`], then a count of the rest.
+fn shown_watermarks(watermarks: &[(PartitionId, i64)]) -> String {
+    let shown = watermarks.iter().map(|(p, at)| format!("{}: {at}", p.0));
+    format!(
+        "[{}]",
+        crate::error::capped_list(shown, MAX_SHOWN_WATERMARKS)
+    )
+}
+
 impl ExitReport {
     /// Log the outcome (state, sink drain, final watermarks, unacknowledged
     /// batches, and the errors of a failed final commit or hand-back) at the
     /// level matching it (`info` for a clean exit, `error` for a failure).
+    ///
+    /// The line lists the final watermarks of at most 64 partitions and counts
+    /// the rest. [`final_watermarks`](Self::final_watermarks) holds them all.
     pub fn log(&self) {
         let shown = |error: &Option<SourceError>| {
             error
@@ -262,7 +278,7 @@ impl ExitReport {
             ExitState::Completed => tracing::info!(
                 state = ?self.state,
                 drain = ?self.sink_drain,
-                watermarks = ?self.final_watermarks,
+                watermarks = %shown_watermarks(&self.final_watermarks),
                 final_commit_error,
                 unacknowledged_batches = self.unacknowledged_batches,
                 hand_back_error,
@@ -272,7 +288,7 @@ impl ExitReport {
                 component = %failure.component,
                 reason = %failure.reason,
                 drain = ?self.sink_drain,
-                watermarks = ?self.final_watermarks,
+                watermarks = %shown_watermarks(&self.final_watermarks),
                 final_commit_error,
                 unacknowledged_batches = self.unacknowledged_batches,
                 hand_back_error,

@@ -647,8 +647,9 @@ pub fn cut_to(text: &str, max_chars: usize) -> String {
 
 /// `items` joined with `, ` as a message lists them: at most `max`, then
 /// ` and N more` for the rest. A `max` of 0 lists none and prints `N more`.
-/// It is for a list whose length only a server's reply decides. It does not
-/// cut the items, so cut each one with [`cut_to`].
+/// It is for a list whose length a server's reply decides, or one that grows
+/// with what a run holds, such as its partitions. It does not cut the items,
+/// so cut each one that has no bound with [`cut_to`].
 #[doc(hidden)]
 #[must_use]
 pub fn capped_list<I>(items: I, max: usize) -> String

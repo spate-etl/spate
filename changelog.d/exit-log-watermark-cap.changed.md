@@ -1,0 +1,3 @@
+**The exit log line lists at most 64 final watermarks** (`spate-core`)
+
+The `watermarks` field of the `pipeline finished` and `pipeline failed` log lines now lists at most 64 partitions, lowest ids first, and ends with a count of the rest. An entry reads `partition: position`, as in `watermarks=[0: 10, 1: 20]`, and a longer list ends with ` and 8 more]`. In previous versions the field listed every partition, as in `watermarks=[(PartitionId(0), 10), (PartitionId(1), 20)]`, so a run with thousands of partitions wrote one very long line. `ExitReport::final_watermarks` still holds every partition's watermark.

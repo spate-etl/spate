@@ -61,10 +61,10 @@ pub(crate) fn classify_store_error(e: &object_store::Error) -> ErrorClass {
 /// for every object on every instance, and no peer will fare better, so they
 /// stay pipeline-fatal. A credential service refusing the client
 /// ([`refused`]) and a credential the client cannot send
-/// ([`unsendable_header`]) are among them. The rest of the non-retryable classes (`NotFound`,
-/// `Precondition`, `NotModified`, `AlreadyExists`) are facts about **one
-/// object** (deleted after listing, overwritten under its ETag pin) and
-/// are handled as unit poison: the unit is failed back to the feed, delivered
+/// ([`unsendable_header`]) are among them. The rest of the non-retryable
+/// classes (`NotFound`, `Precondition`, `NotModified`, `AlreadyExists`) are
+/// facts about **one object** (deleted after listing, overwritten under its
+/// ETag pin) and are handled as unit poison: the unit is failed back to the feed, delivered
 /// again, and dead-lettered at the feed's cap instead of killing a
 /// fleet-wide backfill.
 pub(crate) fn is_pipeline_fatal(e: &object_store::Error) -> bool {
@@ -88,9 +88,9 @@ pub(crate) fn is_pipeline_fatal(e: &object_store::Error) -> bool {
 /// credentials endpoint.
 ///
 /// object_store reports a credential service's answer and an S3 Express
-/// session's as `Generic`, so this reads [`status`]. Instance metadata's 401 is included:
-/// it answers a stale session token, and object_store asks for a new one on
-/// every fetch, so a 401 that comes back does not clear.
+/// session's as `Generic`, so this reads [`status`]. Instance metadata's 401
+/// is included: it answers a stale session token, and object_store asks for a
+/// new one on every fetch, so a 401 that comes back does not clear.
 fn refused(e: &object_store::Error) -> bool {
     matches!(status(e), Some(401 | 403))
 }

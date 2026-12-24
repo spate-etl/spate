@@ -30,7 +30,7 @@ use spate_core::clock::{Clock as _, SystemClock};
 use spate_core::config::{
     ConfigError, Denylist, DurationBounds, ReservedKeyError, Secret, SectionPath, check_duration,
 };
-use spate_core::error::{REPLY_TEXT_MAX_CHARS, cut_to};
+use spate_core::error::{REPLY_TEXT_MAX_CHARS, capped_list, cut_to};
 use spate_core::hash::FastSet;
 use spate_core::task::spawn_thread;
 use std::borrow::Cow;
@@ -834,6 +834,48 @@ pub(crate) fn set_epoch(tpl: &mut TopicPartitionList, topic: &str, partition: i3
 /// the source pauses and resumes each one in turn as it accepts them.
 pub(crate) const MAX_ASSIGNED: usize = 10_000;
 
+/// The most partitions one list in a message names. A message can hold
+/// several lists, such as one per topic.
+pub(crate) const MAX_SHOWN_PARTITIONS: usize = 64;
+
+/// `partitions` as a message lists them: at most [`MAX_SHOWN_PARTITIONS`],
+/// then a count of the rest.
+pub(crate) fn shown_partitions<I>(partitions: I) -> String
+where
+    I: IntoIterator<Item: fmt::Display, IntoIter: ExactSizeIterator>,
+{
+    capped_list(partitions, MAX_SHOWN_PARTITIONS)
+}
+
+/// `topic` and its `partitions` as a message names them, listed by
+/// [`shown_partitions`]. An item can carry more than the number, such as an
+/// offset beside it.
+pub(crate) fn named_partitions<I>(topic: &str, partitions: I) -> String
+where
+    I: IntoIterator<Item: fmt::Display, IntoIter: ExactSizeIterator>,
+{
+    let partitions = partitions.into_iter();
+    let noun = if partitions.len() == 1 {
+        "partition"
+    } else {
+        "partitions"
+    };
+    format!("`{topic}` {noun} {}", shown_partitions(partitions))
+}
+
+/// [`named_partitions`] for each topic of `partitions`, joined with `; `.
+pub(crate) fn named_by_topic<'a>(partitions: impl IntoIterator<Item = (&'a str, i32)>) -> String {
+    let mut topics: BTreeMap<&str, Vec<i32>> = BTreeMap::new();
+    for (topic, partition) in partitions {
+        topics.entry(topic).or_default().push(partition);
+    }
+    topics
+        .iter()
+        .map(|(topic, partitions)| named_partitions(topic, partitions))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 /// Why [`check_assignment`] refused a group's assignment.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Refused {
@@ -1320,6 +1362,34 @@ mod tests {
         assert_eq!(
             check_assignment(&TopicPartitionList::with_capacity(0), &both),
             Ok(())
+        );
+    }
+
+    /// A message names every partition up to the cap, and past it a count of
+    /// the rest.
+    #[test]
+    fn a_message_names_partitions_up_to_the_cap() {
+        let listed = (0..64)
+            .map(|p| p.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        for (count, text) in [
+            (1, "`units` partition 0".to_owned()),
+            (2, "`units` partitions 0, 1".to_owned()),
+            (64, format!("`units` partitions {listed}")),
+            (65, format!("`units` partitions {listed} and 1 more")),
+        ] {
+            let partitions: Vec<i32> = (0..count).collect();
+            assert_eq!(named_partitions("units", &partitions), text);
+        }
+    }
+
+    /// Each topic is named once, with its own partitions in the order given.
+    #[test]
+    fn partitions_are_named_under_their_topic() {
+        assert_eq!(
+            named_by_topic([("units", 4), ("units-retry", 3), ("units", 0)]),
+            "`units` partitions 4, 0; `units-retry` partition 3"
         );
     }
 

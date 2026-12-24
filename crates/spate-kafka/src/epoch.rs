@@ -6,7 +6,7 @@
 //! leader where that epoch ended and moves the start down when the log was
 //! truncated below it.
 
-use crate::client::{epoch_of, list_offsets, listed_offset, set_epoch};
+use crate::client::{epoch_of, list_offsets, listed_offset, named_by_topic, set_epoch};
 use rdkafka::client::{Client, ClientContext};
 use rdkafka::error::{KafkaError, KafkaResult, RDKafkaErrorCode};
 use rdkafka::{Offset, TopicPartitionList};
@@ -152,8 +152,9 @@ pub(crate) fn log_first_below(topic: &str, partition: i32, committed: i64, first
 }
 
 /// The end offset of each partition in `ends`, read within `budget`. A failed
-/// read, or no time left, logs a warning naming the partitions and gives
-/// `None`, and each of them is then sought to its commit.
+/// read, or no time left, logs a warning naming the partitions, as
+/// [`named_by_topic`] lists them, and gives `None`, and each of them is then
+/// sought to its commit.
 pub(crate) fn read_ends<C: ClientContext>(
     client: &Client<C>,
     mut ends: TopicPartitionList,
@@ -169,14 +170,10 @@ pub(crate) fn read_ends<C: ClientContext>(
     match read {
         Ok(()) => Some(ends),
         Err(e) => {
-            let partitions: Vec<(String, i32)> = ends
-                .elements()
-                .iter()
-                .map(|e| (e.topic().to_owned(), e.partition()))
-                .collect();
+            let unread = ends.elements();
             tracing::warn!(
                 error = %e,
-                ?partitions,
+                partitions = %named_by_topic(unread.iter().map(|e| (e.topic(), e.partition()))),
                 "reading end offsets failed; each of these partitions is sought to its \
                  commit, and one whose commit is above its end reads only later writes \
                  until its next assignment"
@@ -698,7 +695,7 @@ mod tests {
     }
 
     /// An end read with no time left sends nothing, gives `None`, and warns
-    /// with the partitions it could not read.
+    /// with the partitions it could not read, up to the cap.
     #[test]
     fn an_end_read_with_no_time_left_names_its_partitions() {
         use crate::testutil::raw::{Raw as _, raw_config};
@@ -707,8 +704,10 @@ mod tests {
             .build()
             .expect("consumer");
         let mut ends = TopicPartitionList::new();
-        ends.add_partition_offset("work", 3, Offset::End)
-            .expect("list entry");
+        for partition in 0..65 {
+            ends.add_partition_offset("work", partition, Offset::End)
+                .expect("list entry");
+        }
         let mut read = Some(TopicPartitionList::new());
         let lines = spate_test::capture_logs(tracing::Level::WARN, || {
             read = read_ends(
@@ -724,7 +723,12 @@ mod tests {
             "{}",
             lines[0]
         );
-        assert!(lines[0].contains(r#"("work", 3)"#), "{}", lines[0]);
+        assert!(
+            lines[0].contains("partitions=`work` partitions 0, 1, "),
+            "{}",
+            lines[0]
+        );
+        assert!(lines[0].contains(", 63 and 1 more"), "{}", lines[0]);
     }
 
     #[test]

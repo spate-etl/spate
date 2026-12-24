@@ -354,9 +354,10 @@ The framework never uses librdkafka's position-based auto-commit. Instead:
   records left, while the commit is at or above the log start.
 - Under `earliest`, and under `latest` when every partition of the assignment
   has a commit, a failed read of the partitions' ends leaves a commit above the
-  end sought as well, and a warning names those partitions. So does an end read
-  with no time left. When the leader answers that the epoch's records end at
-  the log's end, the lane starts there and reads only records written after it.
+  end sought as well, and a warning names up to 64 of those partitions and
+  counts the rest. So does an end read with no time left. When the leader
+  answers that the epoch's records end at the log's end, the lane starts there
+  and reads only records written after it.
 - The seek is refused while librdkafka defers the partition's start, such as
   while a commit is still waiting for the group's answer. The partition stays
   paused until a seek is accepted. Once the refusals have lasted a quarter of

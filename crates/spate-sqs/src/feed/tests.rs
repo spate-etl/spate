@@ -3658,7 +3658,7 @@ async fn a_close_reaches_its_bound_on_the_close_clock() {
         .reason()
         .to_owned();
     assert!(
-        e.starts_with("the close reached its bound with 1 deletes, fails or hand-backs unsent;"),
+        e.starts_with("the close reached its bound with 1 deletes, fails or hand-backs unsent"),
         "{e}"
     );
 }

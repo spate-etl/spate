@@ -56,7 +56,7 @@ use rdkafka::Offset;
 use rdkafka::consumer::Consumer as _;
 use rdkafka::error::{KafkaError, KafkaResult};
 use spate_core::clock::Stopwatch;
-use spate_core::error::ErrorClass;
+use spate_core::error::{ErrorClass, with_hint};
 use spate_core::feed::{FeedError, FeedErrorKind, Receipt};
 use spate_core::task::{ThreadHandle, spawn_thread};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1121,16 +1121,14 @@ fn late_reason(
     late: &[i32],
     slowest: Option<(i32, Duration)>,
 ) -> String {
-    let mut reason = format!(
+    let reason = format!(
         "the pass reached its bound of {bound:?} before reading {}",
         named_partitions(topic, late)
     );
-    if let Some((partition, took)) = slowest {
-        reason.push_str(&format!(
-            "; its slowest read, of partition {partition}, took {took:?}"
-        ));
-    }
-    reason
+    let detail = slowest.map(|(partition, took)| {
+        format!("its slowest read, of partition {partition}, took {took:?}")
+    });
+    with_hint(reason, detail)
 }
 
 /// The reason for the partitions of attempt topic `topic` the follower had
@@ -1387,6 +1385,19 @@ mod tests {
         );
         assert_eq!(unread.partitions, [2, 1, 0]);
         assert_eq!(unread.failed, [2, 1, 0]);
+    }
+
+    /// Pins the reason for partitions a pass did not read in time, with and
+    /// without a read it timed.
+    #[test]
+    fn the_late_reason_names_the_slowest_read_when_there_is_one() {
+        let bound = Duration::from_secs(30);
+        let reason = "the pass reached its bound of 30s before reading `attempts` partition 4";
+        assert_eq!(late_reason("attempts", bound, &[4], None), reason);
+        assert_eq!(
+            late_reason("attempts", bound, &[4], Some((2, Duration::from_secs(29)))),
+            format!("{reason}; its slowest read, of partition 2, took 29s")
+        );
     }
 
     /// Pins that each partition the follower is behind on is listed with its

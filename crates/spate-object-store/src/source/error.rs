@@ -64,9 +64,9 @@ pub(crate) fn classify_store_error(e: &object_store::Error) -> ErrorClass {
 /// ([`unsendable_header`]) are among them. The rest of the non-retryable
 /// classes (`NotFound`, `Precondition`, `NotModified`, `AlreadyExists`) are
 /// facts about **one object** (deleted after listing, overwritten under its
-/// ETag pin) and are handled as unit poison: the unit is failed back to the feed, delivered
-/// again, and dead-lettered at the feed's cap instead of killing a
-/// fleet-wide backfill.
+/// ETag pin) and are handled as unit poison: the unit is failed back to the
+/// feed, delivered again, and dead-lettered at the feed's cap instead of
+/// killing a fleet-wide backfill.
 pub(crate) fn is_pipeline_fatal(e: &object_store::Error) -> bool {
     use object_store::Error as E;
     spate_core::tls_rejection!(rustls, e).is_some()

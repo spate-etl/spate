@@ -1,7 +1,7 @@
 //! A bound on a future, timed on a thread of its own.
 //!
-//! [`ThreadBound`] holds for a connect or startup step that may run on a
-//! runtime whose timer nothing drives.
+//! [`ThreadBound`] holds for a connect, startup or stop step that may run on
+//! a runtime whose timer nothing drives.
 
 use super::{TICK, Waited, spawn_thread, wait_for};
 use crate::clock::SyncClock;

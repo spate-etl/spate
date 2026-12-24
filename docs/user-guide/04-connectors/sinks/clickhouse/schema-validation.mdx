@@ -82,9 +82,16 @@ sink:
 **Building the sink** fetches `system.columns` from every replica and checks
 `OrderRow`'s *derived columns* against the *live tables*. Because it queries
 every replica independently, it also catches replica drift, a replica whose
-table was altered out of step with the others. Under `format: native` it also
+table was altered out of step with the others. That error lists each replica's
+columns from the first one that differs. Under `format: native` it also
 refuses a column whose type the Native format does not write. The encoder from
 `sink.encoder()` carries the parsed schema.
+
+An ordinary table column that the row does not declare, one with no `DEFAULT`,
+`MATERIALIZED`, `ALIAS` or `EPHEMERAL` expression, does not stop the pipeline.
+The server fills it with its type's default value, and the sink logs one
+warning at startup that lists such columns. Each list of table columns in these
+messages names at most 64, then counts the rest.
 
 **The first record** is where the struct is compared against that schema, on
 each pipeline thread. For an ordinary `#[derive(Serialize)]` struct this agrees

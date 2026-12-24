@@ -5631,6 +5631,52 @@ fn a_close_that_never_settles_ends_at_the_deadline() {
     );
 }
 
+/// Pins that the wait for the close runs on the stop clock: a millisecond
+/// short of an hour it still waits, and at the hour the run ends with a
+/// warning.
+#[test]
+fn the_wait_for_the_close_ends_on_the_stop_clock() {
+    let drain_timeout = Duration::from_secs(3600);
+    let short = Duration::from_millis(1);
+    for settles in [true, false] {
+        let clock = Arc::new(RunClock {
+            clock: crate::clock::TestClock::frozen(),
+            reader: Mutex::new(None),
+            reads: AtomicUsize::new(0),
+        });
+        let mut cfg = stop_config(drain_timeout);
+        cfg.feed = feed_section("sqs: {}");
+        let feed = Arc::new(HandingBackFeed::new("sqs").holding_its_close());
+        let (stop_clock, given) = (Arc::clone(&clock), Arc::clone(&feed));
+        let h = start_prepared(
+            cfg,
+            test_options(),
+            |log| log.accept_feed = true,
+            move |runtime, _| runtime.with_stop_clock(stop_clock).with_feed(given),
+            ok_chain,
+        );
+        h.shutdown.trigger();
+        wait_until(HANG, "the close begins", || {
+            !feed.closes.lock().unwrap().is_empty()
+        });
+        // The first read after the close begins sets the deadline.
+        clock.wait_for_reads();
+        clock.advance(drain_timeout - short);
+        clock.wait_for_reads();
+        if settles {
+            feed.settle_held_closes();
+        } else {
+            clock.advance(short);
+        }
+        joined(&h);
+        assert_eq!(h.join.join().unwrap().unwrap().state, ExitState::Completed);
+        let gave_up = warn_lines(h.logs.lines())
+            .iter()
+            .any(|line| line.contains("did not close before the drain deadline"));
+        assert_eq!(gave_up, !settles, "settled a millisecond short: {settles}");
+    }
+}
+
 /// Pins that a source keeping `Source::reading_on_stop`'s default reads
 /// nothing on after the stop, so it drains without waiting for the reserve.
 #[test]
@@ -8761,8 +8807,9 @@ impl Drop for HookedFeed {
     }
 }
 
-/// A frozen stop clock that counts the reads made on `run`'s thread, so a
-/// test knows `run` has read the time it set.
+/// A frozen stop clock that counts the reads made on `run`'s thread, or on
+/// any thread when no `reader` is set, so a test knows the time it set has
+/// been read.
 struct RunClock {
     clock: Arc<crate::clock::TestClock>,
     reader: Mutex<Option<std::thread::ThreadId>>,
@@ -8786,7 +8833,8 @@ impl RunClock {
 
 impl crate::clock::Clock for RunClock {
     fn now(&self) -> Instant {
-        if *self.reader.lock().unwrap() == Some(std::thread::current().id()) {
+        let reader = *self.reader.lock().unwrap();
+        if reader.is_none_or(|id| id == std::thread::current().id()) {
             self.reads.fetch_add(1, Ordering::SeqCst);
         }
         self.clock.now()

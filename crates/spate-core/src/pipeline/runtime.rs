@@ -30,7 +30,7 @@ use crate::sink::{
     SinkCheckFn, SinkFailures, SinkProbeFn, SinkReadiness, SinkRefusal,
 };
 use crate::source::{DrainBarrier, Source, SourceMetricsCtx};
-use crate::task;
+use crate::task::{self, BoundError, ThreadBound};
 use crate::telemetry::cpu;
 use humantime_serde::re::humantime::format_duration;
 use std::net::SocketAddr;
@@ -326,9 +326,9 @@ impl<S: Source + 'static> PipelineRuntime<S> {
         ShutdownHandle(Arc::clone(&self.stop))
     }
 
-    /// Read a graceful stop's reserve and deadlines, the revocation drain
-    /// deadline, the startup-error grace and the sink's drain budget on
-    /// `clock`, so a test moves them by hand.
+    /// Read a graceful stop's reserve and deadlines, the wait for the feed's
+    /// close, the revocation drain deadline, the startup-error grace and the
+    /// sink's drain budget on `clock`, so a test moves them by hand.
     #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     #[must_use]
@@ -923,6 +923,7 @@ impl<S: Source + 'static> PipelineRuntime<S> {
                 &io,
                 feed.as_ref(),
                 close_by.saturating_duration_since(self.stop_clock.now()),
+                SyncClock::new(Arc::clone(&self.stop_clock)),
             );
         }
         if let Some(admin) = &admin {
@@ -1061,25 +1062,31 @@ fn tear_down_by<F: FnOnce() + Send + 'static>(teardown: F, by: Instant, clock: &
     thread.join_by(by, clock).is_some()
 }
 
-/// Close `feed` and wait for it at most `within`. A close that fails or does
-/// not settle in time leaves the units the feed held to its redelivery.
-fn close_feed(io: &tokio::runtime::Runtime, feed: &dyn Feed, within: Duration) {
+/// Close `feed` and wait for it at most `within` on `clock`. A close that
+/// fails or does not settle in time leaves the units the feed held to its
+/// redelivery.
+fn close_feed(io: &tokio::runtime::Runtime, feed: &dyn Feed, within: Duration, clock: SyncClock) {
     let Some(confirmation) = feed.close(within) else {
         return;
     };
-    // The timer is built inside `block_on`, where the runtime's reactor is.
-    match io.block_on(async { tokio::time::timeout(within, confirmation).await }) {
+    let bound = ThreadBound::new("spate-feed-close-bound", within).with_clock(clock);
+    match io.block_on(bound.run(confirmation)) {
         Ok(Ok(())) => {}
         Ok(Err(e)) => tracing::warn!(
             feed = feed.component_type(),
             error = %crate::error::chain(&e),
             "the feed did not close cleanly; the units it still held return through redelivery"
         ),
-        Err(_) => tracing::warn!(
+        Err(BoundError::Elapsed) => tracing::warn!(
             feed = feed.component_type(),
             ?within,
             "the feed did not close before the drain deadline; the units it still held return \
              through redelivery"
+        ),
+        Err(e) => tracing::warn!(
+            feed = feed.component_type(),
+            error = %crate::error::chain(&e),
+            "could not wait for the feed to close; the units it still held return through redelivery"
         ),
     }
 }

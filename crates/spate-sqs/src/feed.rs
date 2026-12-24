@@ -78,7 +78,8 @@ const STOP_EXTENSION_BOUND: Duration = Duration::from_secs(1);
 /// How long after its last hand-back a close waits for a receive in flight.
 /// SQS answers a long poll as soon as a message is visible, so a receive
 /// that takes a unit just handed back has answered by then, and the feed
-/// hands that unit back again.
+/// hands that unit back again. Counted on [`State::close_clock`] if a test
+/// set one.
 const RECEIVE_GRACE: Duration = Duration::from_secs(1);
 
 /// The retry schedule of a receive, settle or publish call that fails
@@ -246,8 +247,9 @@ struct Settle {
 #[derive(Debug)]
 struct Closing {
     within: Duration,
-    /// When the close gives up. Set from the feed's clock by the first task
-    /// that reads it, since the caller of `close` may run off the runtime,
+    /// When the close gives up, on [`State::close_clock`] if a test set one
+    /// and on the feed's clock otherwise. Set by the first task that reads
+    /// it, since the caller of `close` may run off the runtime,
     /// where the system clock reads the OS clock in place of a paused
     /// runtime's.
     bound: Option<Instant>,
@@ -295,6 +297,9 @@ struct State {
     /// A receive is in flight.
     receiving: bool,
     close: Option<Closing>,
+    /// The clock a close's bound and receive grace count on, when a test
+    /// gives one. The feed's own clock otherwise.
+    close_clock: Option<SharedClock>,
     publishes: Vec<Publish>,
     /// The batch the publish task is sending, in entry order.
     sending: Vec<Publish>,
@@ -324,13 +329,30 @@ impl State {
     /// When the close gives up, once one has begun. Call it only on the
     /// runtime.
     fn close_bound(&mut self, clock: &dyn Clock) -> Option<Instant> {
-        let close = self.close.as_mut()?;
-        let within = close.within;
-        Some(
-            *close
-                .bound
-                .get_or_insert_with(|| deadline_after(clock.now(), within)),
-        )
+        let within = self.close.as_ref()?.within;
+        let now = self.close_now(clock);
+        let bound = *self
+            .close
+            .as_mut()?
+            .bound
+            .get_or_insert_with(|| deadline_after(now, within));
+        Some(self.on_feed_clock(bound, clock))
+    }
+
+    /// The time on the clock a close counts on, which is `clock` unless a
+    /// test gave another.
+    fn close_now(&self, clock: &dyn Clock) -> Instant {
+        self.close_clock
+            .as_ref()
+            .map_or_else(|| clock.now(), |close| close.now())
+    }
+
+    /// `at`, read on the clock a close counts on, as an instant on `clock`.
+    fn on_feed_clock(&self, at: Instant, clock: &dyn Clock) -> Instant {
+        match &self.close_clock {
+            None => at,
+            Some(close) => deadline_after(clock.now(), at.saturating_duration_since(close.now())),
+        }
     }
 
     /// Count `n` entries given up, with no answer that SQS applied them, toward
@@ -378,7 +400,8 @@ struct Shared {
     queue_url: String,
     dead_letter_url: String,
     settings: Settings,
-    /// The clock every deadline in the feed is read and waited on.
+    /// The clock every deadline in the feed is read and waited on. A test can
+    /// count a close on [`State::close_clock`] instead.
     clock: SharedClock,
     /// The feed's own metric handles, once the runtime hands it a `Meter`.
     /// A leaf lock: taken last, and never held across an `.await`.
@@ -733,6 +756,17 @@ impl SqsFeed {
             tasks,
             io: io.clone(),
         }
+    }
+
+    /// Count a close's bound, and its wait for a receive in flight, on
+    /// `clock`, so a test keeps both out of real time's reach. Renewals,
+    /// retries and the SDK's own timeouts stay on real time.
+    #[cfg(feature = "testing")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_close_clock(self, clock: SharedClock) -> Self {
+        self.shared.lock().close_clock = Some(clock);
+        self
     }
 
     /// Stop the feed as a crashed worker would: its tasks end, and buffered
@@ -1139,10 +1173,10 @@ impl Feed for SqsFeed {
 /// Settles the close's confirmation once nothing is left to send and no
 /// receive in flight may hold a unit just handed back, or at its bound.
 async fn close_task(shared: Arc<Shared>) {
-    let Some(bound) = shared.lock().close_bound(&*shared.clock) else {
-        return;
-    };
     loop {
+        let Some(bound) = shared.lock().close_bound(&*shared.clock) else {
+            return;
+        };
         // Made before the state is read, so a batch settled in between
         // still ends the wait.
         let progress = shared.progress.notified();
@@ -1154,7 +1188,7 @@ async fn close_task(shared: Arc<Shared>) {
             let unsent = st.unsent();
             let grace = st
                 .last_hand_back
-                .map(|at| at + RECEIVE_GRACE)
+                .map(|at| st.on_feed_clock(at + RECEIVE_GRACE, &*shared.clock))
                 .filter(|end| st.receiving && now < *end);
             let wake_at = if now >= bound {
                 None
@@ -1650,7 +1684,7 @@ async fn send_hand_backs(shared: &Shared) -> Result<(), ()> {
             // One lock, so a close counts the batch once.
             let mut st = shared.lock();
             st.handing_back -= chunk.len();
-            st.last_hand_back = Some(shared.now());
+            st.last_hand_back = Some(st.close_now(&*shared.clock));
             match sent {
                 Some(Ok(unapplied)) => st.dropped(unapplied),
                 Some(Err(())) => {}

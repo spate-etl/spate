@@ -3619,6 +3619,50 @@ async fn a_close_reaching_its_bound_with_entries_unsent_settles_err() {
     );
 }
 
+/// Pins that a close given a clock of its own counts its bound there: the
+/// feed's clock passing the bound settles nothing, and the close settles
+/// rejected once its own clock reaches it.
+#[tokio::test(start_paused = true)]
+async fn a_close_reaches_its_bound_on_the_close_clock() {
+    let clock = IoTestClock::frozen();
+    let (feed, queue) = start_gated(MINUTE);
+    let feed = feed.with_close_clock(Arc::clone(&clock) as SharedClock);
+    let (waker, park) = wake_channel();
+    feed.set_waker(waker);
+    queue.inner.ready(Message::new("u"));
+    receive_n(&feed, &park, 1).await;
+    queue.hold_visibility();
+    step(Duration::from_secs(20)).await;
+    until("the extension is held", || {
+        queue.inner.visibility().len() == 1
+    })
+    .await;
+    let within = Duration::from_secs(2);
+    let short = Duration::from_millis(100);
+    let mut closed = feed.close(within).unwrap();
+    step(within + short).await;
+    assert!(
+        closed.try_outcome().is_none(),
+        "settled on the feed's clock"
+    );
+    clock.advance(within - short);
+    step(within + short).await;
+    assert!(closed.try_outcome().is_none(), "settled before the bound");
+    clock.advance(short);
+    // The close reads its clock again within the time it last had left.
+    step(short * 2).await;
+    let e = closed
+        .try_outcome()
+        .unwrap()
+        .unwrap_err()
+        .reason()
+        .to_owned();
+    assert!(
+        e.starts_with("the close reached its bound with 1 deletes, fails or hand-backs unsent;"),
+        "{e}"
+    );
+}
+
 /// Pins that a receive answered with nothing does not wake the reader.
 #[tokio::test(start_paused = true)]
 async fn an_empty_receive_does_not_wake_the_reader() {
@@ -3947,6 +3991,32 @@ async fn a_close_waits_one_second_for_a_receive_in_flight() {
     step(Duration::from_millis(900)).await;
     assert!(closed.try_outcome().is_none(), "settled within the second");
     step(Duration::from_millis(100)).await;
+    assert!(closed.try_outcome().unwrap().is_ok());
+}
+
+/// Pins that a close given a clock of its own counts its wait for a receive
+/// in flight there.
+#[tokio::test(start_paused = true)]
+async fn a_close_waits_for_a_receive_on_the_close_clock() {
+    let clock = IoTestClock::frozen();
+    let (feed, queue) = start(MINUTE);
+    let feed = feed.with_close_clock(Arc::clone(&clock) as SharedClock);
+    queue.ready(Message::new("a"));
+    assert!(feed.receive(2).unwrap().is_empty());
+    until("the unit is buffered", || feed.buffered() == 1).await;
+    until("the next poll is sent", || queue.receives().len() == 2).await;
+    // Moves the feed's clock ahead, so a hand-back timed on it shows.
+    step(RECEIVE_GRACE).await;
+    let mut closed = feed.close(Duration::from_secs(10)).unwrap();
+    settle_tasks().await;
+    assert_eq!(handed_back(&queue.visibility()), ["h0"]);
+    step(Duration::from_secs(2)).await;
+    assert!(
+        closed.try_outcome().is_none(),
+        "settled on the feed's clock"
+    );
+    clock.advance(RECEIVE_GRACE);
+    step(RECEIVE_GRACE).await;
     assert!(closed.try_outcome().unwrap().is_ok());
 }
 

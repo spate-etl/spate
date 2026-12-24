@@ -8,20 +8,24 @@ const LISTENING: &str = "admin server listening";
 /// The `addr` field of the first `admin server listening` line in `lines`,
 /// or `None` while no such line has been written.
 ///
-/// `lines` are what a `tracing` fmt subscriber writes, such as
-/// `spate_test::LogCapture::lines`. A capture that saw two pipelines start
-/// holds two such lines, and this returns the first, so give each pipeline a
-/// capture of its own.
+/// `lines` are what a `tracing` fmt subscriber writes, as text or as JSON, such
+/// as `spate_test::LogCapture::lines` or an example's log file. A capture that
+/// saw two pipelines start holds two such lines, and this returns the first, so
+/// give each pipeline a capture of its own.
 ///
 /// # Panics
 ///
-/// When the line has no `addr=` field that parses as a socket address. Read
+/// When the line has no `addr` field that parses as a socket address. Read
 /// as "not yet", a changed log format would turn into a hang.
 pub fn admin_addr(lines: &[String]) -> Option<SocketAddr> {
     let line = lines.iter().find(|line| line.contains(LISTENING))?;
     let addr = line
         .split_whitespace()
         .find_map(|field| field.strip_prefix("addr="))
+        .or_else(|| {
+            let (_, rest) = line.split_once(r#""addr":""#)?;
+            rest.split('"').next()
+        })
         .unwrap_or_else(|| panic!("no `addr` field on the admin server's line: {line}"));
     let addr = addr
         .parse()
@@ -44,6 +48,23 @@ mod tests {
             " INFO spate_core::pipeline::runtime: admin server listening addr=127.0.0.1:41234",
         ]);
         assert_eq!(admin_addr(&lines), Some("127.0.0.1:41234".parse().unwrap()));
+    }
+
+    #[test]
+    fn reads_the_address_off_a_json_line() {
+        let lines = lines(&[
+            r#"{"level":"INFO","message":"connected","addr":"127.0.0.1:9092"}"#,
+            r#"{"level":"INFO","message":"admin server listening","addr":"127.0.0.1:41234","target":"spate_core::pipeline::runtime"}"#,
+        ]);
+        assert_eq!(admin_addr(&lines), Some("127.0.0.1:41234".parse().unwrap()));
+    }
+
+    #[test]
+    #[should_panic(expected = "no `addr` field on the admin server's line")]
+    fn a_json_line_without_an_addr_field_panics() {
+        admin_addr(&lines(&[
+            r#"{"level":"INFO","message":"admin server listening"}"#,
+        ]));
     }
 
     #[test]

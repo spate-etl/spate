@@ -115,7 +115,7 @@
 use crate::KafkaStoreConfig;
 use crate::client::{
     CLOSE_WAIT, PendingCommit, check_assignment, close_in_background, epoch_of, list_offsets,
-    listed_offset, send_commit, set_epoch,
+    listed_offset, send_commit, set_epoch, shown_partitions,
 };
 use crate::config::KafkaSourceConfig;
 use crate::context::{Intent, SourceContext, SourceHooks};
@@ -2561,7 +2561,7 @@ impl KafkaSource {
                     }
                     tracing::debug!(
                         consumer = k,
-                        partitions = ?ready,
+                        partitions = %shown_partitions(&ready),
                         "paused partitions at the client"
                     );
                 }
@@ -2571,7 +2571,7 @@ impl KafkaSource {
                         self.client_pause_warn,
                         at: now,
                         consumer = k,
-                        partitions = ?ready,
+                        partitions = %shown_partitions(&ready),
                         error = %e,
                         "client pause failed; retrying on the next poll"
                     );
@@ -3011,6 +3011,33 @@ mod tests {
         clock.advance(CLIENT_PAUSE_WAIT / 4);
         poll_quiet(&mut source);
         assert_eq!(client_pause(&source, 1), Some(EnginePause::Landed));
+    }
+
+    /// The log line for a landing names partitions up to the cap, and the
+    /// pause still lands on every one.
+    #[test]
+    fn a_landing_logs_partitions_up_to_the_cap() {
+        let lanes: Vec<(u32, i32)> = (0..65).zip(0..65).collect();
+        let ids: Vec<LaneId> = lanes.iter().map(|&(lane, _)| LaneId(lane)).collect();
+        let mut source = opened_source(&lanes);
+        let clock = freeze(&mut source);
+        source.pause(&ids).expect("pause");
+        clock.advance(CLIENT_PAUSE_WAIT);
+        let lines = spate_test::capture_logs(tracing::Level::DEBUG, || poll_quiet(&mut source));
+        let landed: Vec<&String> = lines
+            .iter()
+            .filter(|l| l.contains("paused partitions at the client"))
+            .collect();
+        assert_eq!(landed.len(), 1, "{lines:#?}");
+        assert!(landed[0].contains("partitions=0, 1, "), "{}", landed[0]);
+        assert!(landed[0].contains(", 63 and 1 more"), "{}", landed[0]);
+        for (_, partition) in lanes {
+            assert_eq!(
+                client_pause(&source, partition),
+                Some(EnginePause::Landed),
+                "partition {partition}"
+            );
+        }
     }
 
     /// A pause for a partition the consumer no longer holds is dropped when

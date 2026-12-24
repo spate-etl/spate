@@ -86,7 +86,7 @@ use super::write::{
 use super::{Closing, Core, Gating, LatchOnPanic, State, Topics};
 use crate::client::{
     CLOSE_WAIT, PendingCommit, check_assignment, close_in_background, create_partitions, epoch_of,
-    last_header, message_epoch, read_position, send_commit, set_epoch,
+    last_header, message_epoch, named_by_topic, read_position, send_commit, set_epoch,
 };
 use crate::context::{Intent, SourceContext};
 #[cfg(test)]
@@ -760,7 +760,7 @@ impl Driver {
         if let Err(e) = self.consumer.pause(&tpl_of(&tps)) {
             tracing::warn!(
                 error = %e,
-                partitions = ?tps,
+                partitions = %named_by_topic(tps.iter().map(|tp| (&*tp.topic, tp.partition))),
                 "pausing partitions until their committed offset is checked failed; they read \
                  from it unchecked"
             );

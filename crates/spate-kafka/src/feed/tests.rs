@@ -2538,14 +2538,21 @@ mod cluster {
         cluster_holding(keys.iter().map(|k| Some(&k[..])))
     }
 
-    /// The topics of [`cluster_with`], with one message on the work topic
-    /// for each of `keys`, in order, `None` producing a message with no key.
-    fn cluster_holding<'k>(keys: impl IntoIterator<Item = Option<&'k [u8]>>) -> MockKafka {
+    /// A cluster with one partition each of the work, retry and dead-letter
+    /// topics and `attempts` of the attempt topic, all empty.
+    fn cluster_of(attempts: i32) -> MockKafka {
         let cluster = MockKafka::new();
         for topic in ["units", "units-retry", "units-dead"] {
             cluster.create_topic(topic, 1, 1).unwrap();
         }
-        cluster.create_topic(ATTEMPTS, 2, 1).unwrap();
+        cluster.create_topic(ATTEMPTS, attempts, 1).unwrap();
+        cluster
+    }
+
+    /// The topics of [`cluster_with`], with one message on the work topic
+    /// for each of `keys`, in order, `None` producing a message with no key.
+    fn cluster_holding<'k>(keys: impl IntoIterator<Item = Option<&'k [u8]>>) -> MockKafka {
+        let cluster = cluster_of(2);
         let producer: BaseProducer = raw_config()
             .set("bootstrap.servers", cluster.bootstrap_servers())
             .build()
@@ -4191,6 +4198,48 @@ mod cluster {
         assert!(!st.buffer_full(), "the buffer filled before its size");
     }
 
+    /// Pins that a pass over more attempt partitions than a message names
+    /// lists them up to the cap and puts back the units of every one: the
+    /// failed reads share one reason, and so do the partitions a pass at its
+    /// bound did not read.
+    #[test]
+    fn a_pass_names_unread_partitions_up_to_the_cap() {
+        const PARTITIONS: std::num::NonZeroU32 = std::num::NonZeroU32::new(65).unwrap();
+        for (bound, starts) in [
+            (Duration::from_secs(3600), "reading the watermarks of"),
+            (
+                Duration::ZERO,
+                "the pass reached its bound of 0ns before reading",
+            ),
+        ] {
+            let cluster = cluster_of(65);
+            let group = spate_test::unique_name("capped-unread");
+            let config =
+                Trusted::from_section(&section(&group), &cluster.bootstrap_servers()).unwrap();
+            let core = Arc::new(Core::new(&config, PARTITIONS, SyncClock::system()));
+            core.lock().tracker.assign([super::tp(0)]);
+            for partition in 0..65 {
+                cluster.partition_leader(ATTEMPTS, partition, None).unwrap();
+            }
+            let gate = gate_over(&cluster, &config, &core, bound);
+            let mut offsets: Vec<i64> = (0..65).map(|p| offset_on(&core, p)).collect();
+            offsets.sort_unstable();
+            gate_units(&core, &offsets);
+            let lines = spate_test::capture_logs(tracing::Level::WARN, || gate.run_pass());
+            let back: Vec<&String> = lines.iter().filter(|l| l.contains("tried again")).collect();
+            assert_eq!(back.len(), 1, "{lines:#?}");
+            assert!(back[0].contains("units=65"), "{}", back[0]);
+            assert_eq!(back[0].matches(starts).count(), 1, "{}", back[0]);
+            assert!(
+                back[0].contains("`units-attempts` partitions 0, 1, 2, "),
+                "{}",
+                back[0]
+            );
+            assert!(back[0].contains(", 63 and 1 more"), "{}", back[0]);
+            assert_eq!(core.lock().gating.len(), 65, "after a bound of {bound:?}");
+        }
+    }
+
     /// Pins that units the pass reached its bound before reading stay at the
     /// gate with a full buffer: only a failed read parks.
     #[test]
@@ -5042,7 +5091,7 @@ mod cluster {
         assert_eq!(core.lock().ready[0].unit.id, format!("u{}", offsets[0]));
         let warning = capture.lines().join("\n");
         assert!(
-            warning.contains("partitions [1, 2]")
+            warning.contains("`units-attempts` partitions 1, 2;")
                 && warning.contains("slowest read, of partition 1, took 3600s"),
             "{warning}"
         );
@@ -5122,7 +5171,10 @@ mod cluster {
         assert_eq!(st.gating.len(), 1, "the unit was admitted");
         assert!(st.signal.latched().is_none());
         let warning = capture.lines().join("\n");
-        assert!(warning.contains("partitions [0]"), "{warning}");
+        assert!(
+            warning.contains("`units-attempts` partition 0;"),
+            "{warning}"
+        );
     }
 
     /// Pins that a pass which put deliveries back for a failed watermark read
@@ -7764,7 +7816,17 @@ mod cluster {
     /// [`fencing`] with `request` as the bound on each watermark request and
     /// `step` as the gate's step.
     fn fencing_with(stalled: &[i32], request: Duration, step: Duration) -> Fencing {
-        let cluster = cluster_with(0);
+        fencing_over(TWO, stalled, request, step)
+    }
+
+    /// [`fencing_with`] over an attempt topic of `attempts` partitions.
+    fn fencing_over(
+        attempts: std::num::NonZeroU32,
+        stalled: &[i32],
+        request: Duration,
+        step: Duration,
+    ) -> Fencing {
+        let cluster = cluster_of(attempts.get().try_into().unwrap());
         let brokers = cluster.bootstrap_servers();
         let records: BaseProducer = raw_config()
             .set("bootstrap.servers", &brokers)
@@ -7790,7 +7852,7 @@ mod cluster {
             clock: TestClock::frozen(),
             jump: std::sync::Mutex::new(None),
         });
-        let core = Arc::new(Core::new(&config, TWO, SyncClock::new(clock.clone())));
+        let core = Arc::new(Core::new(&config, attempts, SyncClock::new(clock.clone())));
         let producer: Producer = feed_producer(&config, &core);
         {
             let mut st = core.lock();
@@ -8091,9 +8153,8 @@ mod cluster {
             let warning = capture.lines().join("\n");
             assert!(
                 warning.contains("did not catch up")
-                    && warning.contains(&format!("partitions [{lagging}]"))
-                    && warning.contains("units=1")
-                    && warning.contains("offsets [none]"),
+                    && warning.contains(&format!("partition {lagging} (read to none);"))
+                    && warning.contains("units=1"),
                 "{case}: {warning}"
             );
             assert!(rig.core.lock().step_waits > rested, "no rest, {case}");
@@ -8104,6 +8165,42 @@ mod cluster {
             );
             assert_eq!(rig.fences(lagging), Vec::<i64>::new(), "a fence, {case}");
         }
+    }
+
+    /// Pins that a pass whose follower is behind on more attempt partitions
+    /// than a message names lists them up to the cap, and puts back the unit
+    /// of every one.
+    #[test]
+    fn a_pass_names_lagging_partitions_up_to_the_cap() {
+        let stalled: Vec<i32> = (0..65).collect();
+        let rig = fencing_over(
+            std::num::NonZeroU32::new(65).unwrap(),
+            &stalled,
+            REQUEST_OUT_OF_REACH,
+            STEP,
+        );
+        let capture = spate_test::LogCapture::new();
+        {
+            let _stop = StopOnPanic(&rig.core);
+            let pass = capture.during(tracing::Level::WARN, || rig.gate.start_pass());
+            rig.waits(1);
+            rig.clock.advance(PASS_BOUND);
+            join_pass(&rig.core, pass);
+        }
+        let lines = capture.lines();
+        let back: Vec<&String> = lines
+            .iter()
+            .filter(|l| l.contains("did not catch up"))
+            .collect();
+        assert_eq!(back.len(), 1, "{lines:#?}");
+        assert!(back[0].contains("units=65"), "{}", back[0]);
+        assert!(
+            back[0].contains(", 63 (read to none) and 1 more;"),
+            "{}",
+            back[0]
+        );
+        assert_eq!(rig.at_gate().len(), 65);
+        assert_eq!(rig.gate.lagging(), stalled);
     }
 
     /// Pins that a pass woken as the clock passes its bound writes no fence

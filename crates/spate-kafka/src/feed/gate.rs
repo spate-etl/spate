@@ -51,6 +51,7 @@ use super::attempt::{self, Lister, partition_of};
 use super::events::Cause;
 use super::write::{self, Attempt, Destination, Finish, Move, Outgoing, Producer, Write};
 use super::{Core, Gating, LatchOnPanic};
+use crate::client::named_partitions;
 use rdkafka::Offset;
 use rdkafka::consumer::Consumer as _;
 use rdkafka::error::{KafkaError, KafkaResult};
@@ -186,7 +187,7 @@ enum Halt {
 enum Read {
     /// The partition's low and high watermarks.
     Marks(i64, i64),
-    /// The read failed in a way retrying can fix; the text says how.
+    /// The read failed in a way retrying can fix, with this error's text.
     Failed(String),
     /// The pass reached its bound before the read finished.
     Late,
@@ -197,6 +198,9 @@ enum Read {
 #[derive(Default)]
 struct Unread {
     partitions: Vec<i32>,
+    /// The partitions whose watermark read failed, under the error's text.
+    errors: BTreeMap<String, BTreeSet<i32>>,
+    /// Why the pass did not read, or did not wait for, the others.
     reasons: Vec<String>,
     /// The partitions whose watermark read failed, as opposed to the pass
     /// reaching its bound before it read them or the follower not catching
@@ -210,6 +214,24 @@ struct Unread {
 }
 
 impl Unread {
+    /// Record that the watermark read of `partition` failed with `error`.
+    fn fail(&mut self, partition: i32, error: String) {
+        self.partitions.push(partition);
+        self.failed.push(partition);
+        self.errors.entry(error).or_default().insert(partition);
+    }
+
+    /// Why the pass puts deliveries back, for attempt topic `topic`: one
+    /// reason per distinct error, then the others.
+    fn reason(&self, topic: &str) -> String {
+        self.errors
+            .iter()
+            .map(|(error, partitions)| failed_reason(topic, partitions, error))
+            .chain(self.reasons.iter().cloned())
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
     /// Whether the pass holds back the delivery of `partition` with
     /// `receipt` for a lag.
     fn holds(&self, partition: i32, receipt: Receipt) -> bool {
@@ -371,7 +393,8 @@ impl Gate {
                         rest = Some(!unread.failed.is_empty());
                     }
                     if !back.is_empty() {
-                        self.put_back(back, Halt::Behind(unread.reasons.join("; ")));
+                        let reason = unread.reason(&self.core.topics.attempt);
+                        self.put_back(back, Halt::Behind(reason));
                     }
                     if !held.is_empty() {
                         self.restore(held);
@@ -421,10 +444,10 @@ impl Gate {
             }
             match self.read(self.core.clock().now(), partition)? {
                 Read::Marks(..) => self.due(&[partition]),
-                Read::Failed(reason) => {
+                Read::Failed(error) => {
                     tracing::debug!(
                         partition,
-                        reason,
+                        reason = failed_reason(&self.core.topics.attempt, &[partition], &error),
                         "an attempt partition with parked units still cannot be read"
                     );
                     failed = true;
@@ -605,11 +628,7 @@ impl Gate {
                     marks.push((partition, lwm, hwm));
                     unread.read.push(partition);
                 }
-                Read::Failed(reason) => {
-                    unread.partitions.push(partition);
-                    unread.reasons.push(reason);
-                    unread.failed.push(partition);
-                }
+                Read::Failed(error) => unread.fail(partition, error),
                 Read::Late => late.push(partition),
             }
             let took = begun.elapsed(&**self.core.clock());
@@ -618,17 +637,13 @@ impl Gate {
             }
         }
         if !late.is_empty() {
-            let mut reason = format!(
-                "the pass reached its bound of {:?} before reading `{}` partitions {late:?}",
-                self.delivery_timeout, self.core.topics.attempt
-            );
-            if let Some((partition, took)) = slowest {
-                reason.push_str(&format!(
-                    "; its slowest read, of partition {partition}, took {took:?}"
-                ));
-            }
+            unread.reasons.push(late_reason(
+                &self.core.topics.attempt,
+                self.delivery_timeout,
+                &late,
+                slowest,
+            ));
             unread.partitions.extend(late);
-            unread.reasons.push(reason);
         }
         // The partitions read fresh come first in `marks`, then the kept
         // marks in the order of `lags`.
@@ -664,23 +679,16 @@ impl Gate {
                 // The clock alone: `late` reads the latch, under the state
                 // lock, which is never taken under the ledger's.
                 if self.past_bound(started, self.core.clock().now()) {
-                    let partitions: Vec<i32> = waiting.iter().map(|&(p, _, _)| p).collect();
-                    let read_to: Vec<String> = partitions
+                    let read_to: Vec<(i32, Option<i64>)> = waiting
                         .iter()
-                        .map(|&p| {
-                            ledger
-                                .read_to(p)
-                                .map_or_else(|| "none".to_owned(), |o| o.to_string())
-                        })
+                        .map(|&(p, _, _)| (p, ledger.read_to(p)))
                         .collect();
-                    unread.reasons.push(format!(
-                        "the attempt follower did not catch up on `{}` partitions {partitions:?} \
-                         within {:?}; it has read them up to offsets [{}]",
-                        self.core.topics.attempt,
+                    unread.reasons.push(behind_reason(
+                        &self.core.topics.attempt,
                         self.delivery_timeout,
-                        read_to.join(", ")
+                        &read_to,
                     ));
-                    unread.partitions.extend(partitions);
+                    unread.partitions.extend(read_to.iter().map(|&(p, _)| p));
                     behind = waiting;
                     break;
                 }
@@ -783,11 +791,7 @@ impl Gate {
                     marks.push((partition, lwm, hwm));
                     unread.read.push(partition);
                 }
-                Read::Failed(reason) => {
-                    unread.partitions.push(partition);
-                    unread.reasons.push(reason);
-                    unread.failed.push(partition);
-                }
+                Read::Failed(error) => unread.fail(partition, error),
                 Read::Late => late.push(partition),
             }
             lags.remove(&partition);
@@ -864,8 +868,9 @@ impl Gate {
                         };
                     }
                 }
-                Read::Failed(reason) => {
-                    warn_back(newer, &reason);
+                Read::Failed(error) => {
+                    let topic = &self.core.topics.attempt;
+                    warn_back(newer, &failed_reason(topic, &[partition], &error));
                     unread.failed.push(partition);
                     lags.remove(&partition);
                 }
@@ -1032,10 +1037,14 @@ impl Gate {
     /// The read of `partition` that failed with `error`. `Err`, latching
     /// the feed, on a Fatal error.
     fn failed(&self, partition: i32, error: &KafkaError) -> Result<Read, Halt> {
-        match self.watermark_error(partition, error) {
-            Halt::Behind(reason) => Ok(Read::Failed(reason)),
-            Halt::Ended => Err(Halt::Ended),
+        if crate::error::classify_kafka_error(error, true) == ErrorClass::Fatal {
+            let reason = reading(&self.core.topics.attempt, &[partition]);
+            self.core.latch_error(
+                FeedError::new(FeedErrorKind::Fatal, reason).with_source(error.clone()),
+            );
+            return Err(Halt::Ended);
         }
+        Ok(Read::Failed(error.to_string()))
     }
 
     /// The offset `at` names on attempt `partition`, `Beginning` for the
@@ -1049,22 +1058,6 @@ impl Gate {
             at,
             self.request,
         )
-    }
-
-    /// The halt for a failed watermark read of `partition`, latching the
-    /// feed on a Fatal error.
-    fn watermark_error(&self, partition: i32, error: &KafkaError) -> Halt {
-        let reason = format!(
-            "reading the watermarks of `{}` partition {partition}",
-            self.core.topics.attempt
-        );
-        if crate::error::classify_kafka_error(error, true) == ErrorClass::Fatal {
-            self.core.latch_error(
-                FeedError::new(FeedErrorKind::Fatal, reason).with_source(error.clone()),
-            );
-            return Halt::Ended;
-        }
-        Halt::Behind(format!("{reason}: {error}"))
     }
 
     /// Return `entries` to the front of the gate's queue, in their order,
@@ -1097,6 +1090,60 @@ impl Gate {
             }
         }
     }
+}
+
+/// What the gate was doing when it read the watermarks of `partitions` of
+/// attempt topic `topic`.
+fn reading<'a, I>(topic: &str, partitions: I) -> String
+where
+    I: IntoIterator<Item = &'a i32, IntoIter: ExactSizeIterator>,
+{
+    format!(
+        "reading the watermarks of {}",
+        named_partitions(topic, partitions)
+    )
+}
+
+/// The reason for `partitions` of attempt topic `topic` whose watermark read
+/// failed with `error`.
+fn failed_reason<'a, I>(topic: &str, partitions: I, error: &str) -> String
+where
+    I: IntoIterator<Item = &'a i32, IntoIter: ExactSizeIterator>,
+{
+    format!("{}: {error}", reading(topic, partitions))
+}
+
+/// The reason for the partitions `late` of attempt topic `topic` that a pass
+/// did not read within `bound`, with its slowest read when it timed one.
+fn late_reason(
+    topic: &str,
+    bound: Duration,
+    late: &[i32],
+    slowest: Option<(i32, Duration)>,
+) -> String {
+    let mut reason = format!(
+        "the pass reached its bound of {bound:?} before reading {}",
+        named_partitions(topic, late)
+    );
+    if let Some((partition, took)) = slowest {
+        reason.push_str(&format!(
+            "; its slowest read, of partition {partition}, took {took:?}"
+        ));
+    }
+    reason
+}
+
+/// The reason for the partitions of attempt topic `topic` the follower had
+/// not caught up on within `bound`, each with the offset it has read up to.
+fn behind_reason(topic: &str, bound: Duration, read_to: &[(i32, Option<i64>)]) -> String {
+    let partitions = read_to.iter().map(|(partition, offset)| match offset {
+        Some(offset) => format!("{partition} (read to {offset})"),
+        None => format!("{partition} (read to none)"),
+    });
+    format!(
+        "the attempt follower did not catch up within {bound:?} on {}",
+        named_partitions(topic, partitions)
+    )
 }
 
 /// Warn that `units` deliveries go back to the gate, for `reason`.
@@ -1322,6 +1369,46 @@ mod tests {
         assert_eq!(core.lock().gating.len(), 1);
     }
 
+    /// Pins that failed reads are reported once per distinct error, each with
+    /// its own partitions, ahead of the pass's other reasons, and that every
+    /// one of them is put back and counts as failed.
+    #[test]
+    fn failed_reads_are_grouped_by_their_error() {
+        let mut unread = Unread::default();
+        unread.fail(2, "timed out".to_owned());
+        unread.fail(1, "no leader".to_owned());
+        unread.fail(0, "timed out".to_owned());
+        unread.reasons.push("another reason".to_owned());
+        assert_eq!(
+            unread.reason("attempts"),
+            "reading the watermarks of `attempts` partition 1: no leader; \
+             reading the watermarks of `attempts` partitions 0, 2: timed out; \
+             another reason"
+        );
+        assert_eq!(unread.partitions, [2, 1, 0]);
+        assert_eq!(unread.failed, [2, 1, 0]);
+    }
+
+    /// Pins that each partition the follower is behind on is listed with its
+    /// own offset, up to the cap.
+    #[test]
+    fn the_follower_reason_pairs_each_partition_with_its_offset() {
+        let bound = Duration::from_secs(30);
+        assert_eq!(
+            behind_reason("attempts", bound, &[(3, None)]),
+            "the attempt follower did not catch up within 30s on `attempts` partition 3 \
+             (read to none)"
+        );
+        assert_eq!(
+            behind_reason("attempts", bound, &[(1, None), (2, Some(41))]),
+            "the attempt follower did not catch up within 30s on `attempts` partitions 1 \
+             (read to none), 2 (read to 41)"
+        );
+        let many: Vec<(i32, Option<i64>)> = (0..65).map(|p| (p, Some(7))).collect();
+        let reason = behind_reason("attempts", bound, &many);
+        assert!(reason.ends_with(", 63 (read to 7) and 1 more"), "{reason}");
+    }
+
     /// Pins how a failed watermark read ends a pass: a refusal retrying
     /// cannot fix stops the feed, naming the read, and a timeout leaves the
     /// feed running for the next pass.
@@ -1349,12 +1436,12 @@ mod tests {
             config.delivery_timeout,
         );
 
-        let halt = gate.watermark_error(0, &KafkaError::MetadataFetch(C::OperationTimedOut));
-        assert!(matches!(halt, Halt::Behind(_)));
+        let read = gate.failed(0, &KafkaError::MetadataFetch(C::OperationTimedOut));
+        assert!(matches!(read, Ok(Read::Failed(_))));
         assert!(!core.latched());
 
-        let halt = gate.watermark_error(1, &KafkaError::MetadataFetch(C::TopicAuthorizationFailed));
-        assert!(matches!(halt, Halt::Ended));
+        let read = gate.failed(1, &KafkaError::MetadataFetch(C::TopicAuthorizationFailed));
+        assert!(matches!(read, Err(Halt::Ended)));
         let reason = core
             .lock()
             .signal

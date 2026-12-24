@@ -3612,9 +3612,10 @@ async fn a_close_reaching_its_bound_with_entries_unsent_settles_err() {
         .unwrap_err()
         .reason()
         .to_owned();
-    assert!(
-        e.starts_with("the close reached its bound with 1 deletes, fails or hand-backs unsent;"),
-        "{e}"
+    assert_eq!(
+        e,
+        "the close reached its bound with 1 deletes, fails or hand-backs unsent or unanswered; \
+         those units may return after their visibility period"
     );
 }
 

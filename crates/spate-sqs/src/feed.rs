@@ -1190,13 +1190,13 @@ fn settle_close(st: &mut State, unsent: usize, receiving: bool) {
     let reason = if unsent > 0 && dropped > 0 {
         format!(
             "the close reached its bound with {unsent} deletes, fails or hand-backs unsent \
-             and gave up {dropped} unconfirmed; those units may return after their visibility \
-             period"
+             or unanswered and gave up {dropped} unconfirmed; those units may return after \
+             their visibility period"
         )
     } else if unsent > 0 {
         format!(
-            "the close reached its bound with {unsent} deletes, fails or hand-backs unsent; \
-             those units return after their visibility period"
+            "the close reached its bound with {unsent} deletes, fails or hand-backs unsent \
+             or unanswered; those units may return after their visibility period"
         )
     } else if dropped > 0 {
         format!(

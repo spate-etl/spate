@@ -4,4 +4,4 @@ When SQS answered a batch and left an entry out of its reply, the feed logged no
 
 A reply that lists more failures than the batch has entries no longer raises that count or logs a line for each extra failure.
 
-The close's error now reads `the close gave up 1 of its deletes, fails and hand-backs unconfirmed; those units may return after their visibility period`. In previous versions it called them `unapplied` and said that the units return, which is wrong for a delete that SQS applied without saying so.
+The close's errors now say that those units may return after their visibility period, where previous versions said that they return. That was wrong for a delete that SQS applied and did not answer. The text for entries given up changes from `unapplied` to `unconfirmed`, and the text for entries left at the close's bound changes from `unsent` to `unsent or unanswered`.

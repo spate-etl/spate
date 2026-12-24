@@ -896,6 +896,11 @@ fn a_bounded_job_waits_for_the_end_marker() {
     let report = worker.run.wait_exit(HANG).expect("the run exits").unwrap();
     assert_eq!(report.state, ExitState::Completed);
     assert_eq!(report.exit_code(), 0);
+    assert_eq!(
+        worker.recording.read_depth_calls(),
+        probe + 1 + STEPS,
+        "one read opens the window and one follows each step"
+    );
 }
 
 /// Pins that a unit SQS moved to the dead-letter queue ends a bounded job

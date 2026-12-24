@@ -154,7 +154,7 @@ Start its image through `spate_test_support::container_image`, which reads the i
 [Run the container suites](03-commands.md#run-the-container-suites) says how to run them.
 
 Start a container fixture through an associated `start` function, as `SingleBroker::start` and `ElasticMq::start` do.
-Name its Docker network or container with `spate_test_support::docker_name`, as [Own every name, port and metric label](05-flaky-tests.md#own-every-name-port-and-metric-label) says.
+Name its Docker network or container, and any bucket or ClickHouse password inside it, with `spate_test_support::docker_name`, as [Own every name, port and metric label](05-flaky-tests.md#own-every-name-port-and-metric-label) says.
 
 ## Know what a test binary shares
 

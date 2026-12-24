@@ -280,11 +280,14 @@ pub(crate) struct Reading {
 }
 
 /// The sink's runtime: shaped like the pipeline's IO runtime, two workers
-/// and tokio's default blocking pool.
+/// and tokio's default blocking pool, except that an idle pool thread stays.
+/// By default it leaves after 10 seconds. One that left mid-phase would lower
+/// that phase's `threads`, which counts above the threads alive at its start.
 pub(crate) fn sink_runtime() -> Runtime {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .thread_name("scale-sink")
+        .thread_keep_alive(Duration::from_secs(60 * 60))
         .enable_all()
         .build()
         .expect("the sink runtime builds")

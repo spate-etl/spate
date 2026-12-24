@@ -5,7 +5,8 @@
 //! Each cell starts a fake cluster in a child process: one loopback listener
 //! per replica and one for the `distributed` block's endpoint, answering the
 //! sink's queries as a ClickHouse server does. The sink then runs each phase
-//! once, back to back, on a runtime shaped like the pipeline's IO runtime:
+//! once, back to back, on a runtime shaped like the pipeline's IO runtime,
+//! which here keeps its idle blocking-pool threads:
 //!
 //! - `connect`: `ClickHouseSinkBuilder::connect` with a `distributed` block,
 //!   which asks every replica for its schema, then the settings check, then

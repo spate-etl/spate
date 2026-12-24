@@ -6,6 +6,7 @@
 
 use super::readiness::ShardReadiness;
 use super::{REPLICA_PROBE_TIMEOUT, REPLICAS_AT_ONCE, ShardWriter, SinkProbeFn};
+use crate::clock::tokio::{Clock, SharedClock, SystemClock, before};
 use crate::error::SinkError;
 use crate::metrics::SinkProbeMetrics;
 use std::collections::BTreeMap;
@@ -38,19 +39,39 @@ use tokio::time::Instant;
 /// for it. The gauge reads 0 once the replica answers, or once a round does
 /// not ask its shard.
 #[derive(Clone)]
-pub struct ProbeRound(Option<Arc<RoundLog>>);
+pub struct ProbeRound {
+    /// Where the round reports, `None` for one that reports nowhere.
+    log: Option<Arc<RoundLog>>,
+    /// The clock each replica's [`REPLICA_PROBE_TIMEOUT`] runs on.
+    clock: SharedClock,
+}
 
 impl ProbeRound {
     /// A round that reports nowhere and asks every shard, for calling a probe
     /// outside a pipeline.
     #[must_use]
     pub fn unreported() -> Self {
-        ProbeRound(None)
+        ProbeRound {
+            log: None,
+            clock: Arc::new(SystemClock),
+        }
     }
 
     /// A round that reports to `log`.
     pub(crate) fn reporting(log: Arc<RoundLog>) -> Self {
-        ProbeRound(Some(log))
+        ProbeRound {
+            log: Some(log),
+            clock: Arc::new(SystemClock),
+        }
+    }
+
+    /// This round with each replica's bound on `clock`, so a test moves it by
+    /// hand.
+    #[cfg(any(test, feature = "testing"))]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_io_clock(self, clock: SharedClock) -> Self {
+        ProbeRound { clock, ..self }
     }
 
     /// A round over `shards` shards that asks every one and records what the
@@ -67,24 +88,24 @@ impl ProbeRound {
     /// shard.
     #[must_use]
     pub fn asks(&self, shard: usize) -> bool {
-        self.0.as_ref().is_none_or(|log| log.asks(shard))
+        self.log.as_ref().is_none_or(|log| log.asks(shard))
     }
 
     /// The sink's shard count, when the round knows it.
     pub(crate) fn shard_count(&self) -> Option<usize> {
-        self.0.as_ref().map(|log| log.shard_count())
+        self.log.as_ref().map(|log| log.shard_count())
     }
 
     /// Shard `shard` has a replica that answered this round.
     pub fn covered(&self, shard: usize) {
-        if let Some(log) = &self.0 {
+        if let Some(log) = &self.log {
             log.decide(shard, true);
         }
     }
 
     /// Shard `shard` has no replica left that can answer this round.
     pub fn uncovered(&self, shard: usize) {
-        if let Some(log) = &self.0 {
+        if let Some(log) = &self.log {
             log.decide(shard, false);
         }
     }
@@ -94,7 +115,7 @@ impl ProbeRound {
     /// [`replica_labels`](crate::sink::SinkParts::replica_labels): another
     /// label reaches the log and no metric.
     pub fn answered(&self, shard: usize, replica: &str) {
-        if let Some(log) = &self.0 {
+        if let Some(log) = &self.log {
             log.report(shard, replica, None);
         }
     }
@@ -102,7 +123,7 @@ impl ProbeRound {
     /// The replica labelled `replica`, of shard `shard`, failed with `error`.
     /// The label is one of the sink's, as for [`answered`](Self::answered).
     pub fn failed(&self, shard: usize, replica: &str, error: &SinkError) {
-        if let Some(log) = &self.0 {
+        if let Some(log) = &self.log {
             log.report(shard, replica, Some(error));
         }
     }
@@ -110,7 +131,7 @@ impl ProbeRound {
 
 impl std::fmt::Debug for ProbeRound {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.0 {
+        match &self.log {
             Some(log) => f.debug_tuple("ProbeRound").field(&log.sink).finish(),
             None => f.write_str("ProbeRound(unreported)"),
         }
@@ -446,8 +467,8 @@ where
                     let tally = Arc::clone(&tally);
                     let round = round.clone();
                     async move {
-                        let answer =
-                            asked_within_bound(writer.probe(&endpoints[shard][replica])).await;
+                        let asked = writer.probe(&endpoints[shard][replica]);
+                        let answer = asked_within_bound(&*round.clock, asked).await;
                         if answer.is_ok() {
                             lock(&order).answered(shard, replica);
                         } else {
@@ -514,7 +535,7 @@ pub fn shared_endpoint_probe<W: ShardWriter>(
             let Some(&first) = asked.first() else {
                 return none_outside(&outside);
             };
-            let answer = asked_within_bound(writer.probe(endpoint)).await;
+            let answer = asked_within_bound(&*round.clock, writer.probe(endpoint)).await;
             for &shard in &asked {
                 match &answer {
                     Ok(()) => {
@@ -561,13 +582,14 @@ fn no_answer(shard: usize, label: &str, error: SinkError) -> SinkError {
 }
 
 /// `probe`'s answer, or a `Retryable` failure once it has not answered within
-/// [`REPLICA_PROBE_TIMEOUT`].
-async fn asked_within_bound(
+/// [`REPLICA_PROBE_TIMEOUT`] on `clock`.
+async fn asked_within_bound<C: Clock + ?Sized>(
+    clock: &C,
     probe: impl std::future::Future<Output = Result<(), SinkError>>,
 ) -> Result<(), SinkError> {
-    match tokio::time::timeout(REPLICA_PROBE_TIMEOUT, probe).await {
-        Ok(answer) => answer,
-        Err(_) => Err(SinkError::retryable(format!(
+    match before(clock, clock.now() + REPLICA_PROBE_TIMEOUT, probe).await {
+        Some(answer) => answer,
+        None => Err(SinkError::retryable(format!(
             "did not answer within {}s",
             REPLICA_PROBE_TIMEOUT.as_secs()
         ))),

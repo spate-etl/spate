@@ -12,7 +12,7 @@ async fn a_server_that_exits_at_start_fails_the_wait_at_once() {
         ClickHouse::default()
             .with_name(name)
             .with_tag(tag)
-            .with_env_var("CLICKHOUSE_PASSWORD", SERVER_PASSWORD)
+            .with_env_var("CLICKHOUSE_PASSWORD", password())
             .with_copy_to(
                 "/etc/clickhouse-server/config.d/broken.xml",
                 b"<clickhouse><broken>\n".to_vec(),
@@ -21,7 +21,7 @@ async fn a_server_that_exits_at_start_fails_the_wait_at_once() {
     .start()
     .await
     .expect("start clickhouse");
-    let failure = answering(&container, SERVER_PASSWORD, "clickhouse")
+    let failure = answering(&container, "clickhouse")
         .await
         .expect_err("a server with a broken config never answers");
     assert!(
@@ -41,7 +41,7 @@ async fn a_server_that_never_answers_fails_at_its_deadline() {
         ClickHouse::default()
             .with_name(name)
             .with_tag(tag)
-            .with_env_var("CLICKHOUSE_PASSWORD", SERVER_PASSWORD),
+            .with_env_var("CLICKHOUSE_PASSWORD", password()),
     )
     .start()
     .await

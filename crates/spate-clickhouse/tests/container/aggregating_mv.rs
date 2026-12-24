@@ -108,7 +108,7 @@ async fn null_sink(url: &str) -> ClickHouseSink {
     sink_with::<Owned<OrderRollup>>(
         url,
         "orders_null",
-        "username: default\npassword: agg-secret\n",
+        &credentials("default"),
         "settings: { deduplicate_blocks_in_dependent_materialized_views: \"1\" }",
     )
     .await
@@ -150,7 +150,7 @@ async fn merged_sum(admin: &clickhouse::Client, region: &str, key: &str) -> u64 
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn aggregate_states_round_trip_through_null_and_mv() {
-    let srv = Server::start_bare("agg-secret").await;
+    let srv = Server::start_bare().await;
     create_target(&srv.admin).await;
     create_null_and_mv(&srv.admin).await;
     let sink = null_sink(&srv.url).await;
@@ -181,7 +181,7 @@ async fn aggregate_states_round_trip_through_null_and_mv() {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn mv_dedup_keeps_retries_exactly_once() {
-    let srv = Server::start_bare("agg-secret").await;
+    let srv = Server::start_bare().await;
     create_target(&srv.admin).await;
     create_null_and_mv(&srv.admin).await;
     let sink = null_sink(&srv.url).await;
@@ -227,7 +227,7 @@ async fn mv_dedup_keeps_retries_exactly_once() {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn direct_insert_into_aggregate_function_column_is_rejected() {
-    let srv = Server::start_bare("agg-secret").await;
+    let srv = Server::start_bare().await;
     create_target(&srv.admin).await;
 
     #[derive(Clone, Serialize, ClickHouseRow)]
@@ -237,14 +237,10 @@ async fn direct_insert_into_aggregate_function_column_is_rejected() {
         last_placed_at: u32,
         qty_by_sku: u64,
     }
-    let err = try_sink_with::<Owned<AggDirectRow>>(
-        &srv.url,
-        "orders_agg",
-        "username: default\npassword: agg-secret\n",
-        "",
-    )
-    .await
-    .expect_err("the sink must refuse to write aggregate states directly");
+    let err =
+        try_sink_with::<Owned<AggDirectRow>>(&srv.url, "orders_agg", &credentials("default"), "")
+            .await
+            .expect_err("the sink must refuse to write aggregate states directly");
     let msg = err.to_string();
     assert!(msg.contains("AggregateFunction"), "{msg}");
     assert!(msg.contains("Null"), "{msg}");

@@ -51,8 +51,7 @@ fn rows() -> Vec<NestedRow> {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn nested_native_format_round_trips_through_a_real_server() {
-    let password = "nested-native-secret";
-    let srv = Server::start_bare(password).await;
+    let srv = Server::start_bare().await;
     srv.admin
         .query(&ddl("nested_native"))
         .execute()
@@ -62,7 +61,7 @@ async fn nested_native_format_round_trips_through_a_real_server() {
     let sink = sink_with::<Owned<NestedRow>>(
         &srv.url,
         "nested_native",
-        &format!("username: default\npassword: {password}\n"),
+        &credentials("default"),
         "format: native\n",
     )
     .await;
@@ -95,8 +94,7 @@ async fn nested_native_format_round_trips_through_a_real_server() {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn nested_rowbinary_format_round_trips_through_a_real_server() {
-    let password = "nested-rowbinary-secret";
-    let srv = Server::start_bare(password).await;
+    let srv = Server::start_bare().await;
     srv.admin
         .query(&ddl("nested_rowbinary"))
         .execute()
@@ -106,7 +104,7 @@ async fn nested_rowbinary_format_round_trips_through_a_real_server() {
     let sink = sink_with::<Owned<NestedRow>>(
         &srv.url,
         "nested_rowbinary",
-        &format!("username: default\npassword: {password}\n"),
+        &credentials("default"),
         "format: rowbinary\n",
     )
     .await;

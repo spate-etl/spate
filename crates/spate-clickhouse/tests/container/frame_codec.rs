@@ -76,7 +76,7 @@ async fn coded_frames_insert_under_every_compression() {
             let sink = sink_with::<Owned<Order>>(
                 &srv.url,
                 "orders",
-                SERVER_CREDENTIALS,
+                &credentials("default"),
                 &settings(format, compression),
             )
             .await;
@@ -107,7 +107,7 @@ async fn a_block_the_server_rejects_is_fatal() {
         let sink = sink_with::<Owned<Order>>(
             &srv.url,
             "orders",
-            SERVER_CREDENTIALS,
+            &credentials("default"),
             &settings("native", compression),
         )
         .await;
@@ -153,7 +153,7 @@ async fn a_block_header_the_server_cannot_read_fails_fatally() {
     let sink = sink_with::<Owned<Order>>(
         &srv.url,
         "orders",
-        SERVER_CREDENTIALS,
+        &credentials("default"),
         &settings("native", "none"),
     )
     .await;
@@ -197,7 +197,8 @@ async fn a_value_over_the_binary_string_cap_fails_fatally() {
         "{}settings: {{ format_binary_max_string_size: \"4\" }}\n",
         settings("rowbinary", "none")
     );
-    let sink = sink_with::<Owned<Order>>(&srv.url, "orders", SERVER_CREDENTIALS, &capped).await;
+    let sink =
+        sink_with::<Owned<Order>>(&srv.url, "orders", &credentials("default"), &capped).await;
     let row = Order {
         id: 1,
         name: "sixteen bytes ok".into(),
@@ -238,7 +239,7 @@ async fn one_insert_carries_blocks_of_very_different_sizes() {
             let sink = sink_with::<Owned<Order>>(
                 &srv.url,
                 "orders",
-                SERVER_CREDENTIALS,
+                &credentials("default"),
                 &settings(format, compression),
             )
             .await;
@@ -297,7 +298,7 @@ async fn incompressible_rows_insert_and_read_back() {
             let sink = sink_with::<Owned<Noise>>(
                 &srv.url,
                 "noise",
-                SERVER_CREDENTIALS,
+                &credentials("default"),
                 &settings(format, compression),
             )
             .await;
@@ -340,7 +341,7 @@ async fn empty_and_one_row_batches() {
             let sink = sink_with::<Owned<Order>>(
                 proxy.url(),
                 "orders",
-                SERVER_CREDENTIALS,
+                &credentials("default"),
                 &settings(format, compression),
             )
             .await;
@@ -382,7 +383,7 @@ async fn a_retry_resends_identical_bytes_and_inserts_once() {
     let sink = sink_with::<Owned<Order>>(
         proxy.url(),
         "orders",
-        SERVER_CREDENTIALS,
+        &credentials("default"),
         &settings("native", "lz4"),
     )
     .await;

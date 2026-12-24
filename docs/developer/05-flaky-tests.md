@@ -325,7 +325,7 @@ drop(listener);
 
 Map a container's port to a host port from `spate_test_support::free_port`, as [Add a container suite](06-connector-crate.md#add-a-container-suite-and-its-lanes) describes.
 
-Name each resource other than a Docker network or container with `spate_test::unique_name`, from [`spate-test/src/fixtures.rs`](repo:crates/spate-test/src/fixtures.rs), which never returns the same name twice in one process:
+Name a Kafka topic or group, a ClickHouse table, and anything that stays inside the test process with `spate_test::unique_name`, from [`spate-test/src/fixtures.rs`](repo:crates/spate-test/src/fixtures.rs), which never returns the same name twice in one process:
 
 ```rust
 let group = spate_test::unique_name("two-workers");
@@ -334,6 +334,12 @@ let group = spate_test::unique_name("two-workers");
 Name a Docker network or container with `spate_test_support::docker_name`, from [`test-support/src/docker_name.rs`](repo:test-support/src/docker_name.rs).
 Every process on the host shares Docker's names, and an aborted run leaves its containers and networks behind, so a name distinct within one process can still collide.
 That helper adds the process id and the time to the name.
+
+A queue, a bucket and a ClickHouse password must also differ between runs, so make each with `docker_name`.
+A test that ends while a client is still calling its container can leave a request behind, and Docker can deliver that request to the next container.
+A server that acts on a single HTTP request applies it when the name and the login match: a leftover receive hides a message, and a leftover write adds a row or an object.
+`ElasticMq` names its queues this way for you, and the ClickHouse fixtures make their own password.
+A Kafka client waits for the broker's reply to a first request before it sends any other, so a leftover connection changes nothing on the next broker.
 
 A gauge series has one live owner per process ([INV-10](../INVARIANTS.md)).
 Give each fixture its own `pipeline` and `component` labels from `unique_name`, and filter an exposition on your own label before you read a value from it.

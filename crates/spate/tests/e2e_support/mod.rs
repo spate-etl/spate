@@ -45,9 +45,9 @@ use spate_test_support::{
 use std::net::SocketAddr;
 use std::ops::Range;
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, LazyLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use testcontainers::core::IntoContainerPort as _;
@@ -64,7 +64,13 @@ pub struct Event {
 
 pub const SCHEMA_ID: u32 = 42;
 pub const SCHEMA_JSON: &str = r#"{"type":"record","name":"Event","fields":[{"name":"id","type":"long"},{"name":"name","type":"string"}]}"#;
-pub const CH_PASSWORD: &str = "e2e";
+
+/// The password of this process's ClickHouse server. An insert left over from
+/// another run's server can reach this one, which refuses its login.
+pub fn ch_password() -> &'static str {
+    static PASSWORD: LazyLock<String> = LazyLock::new(|| docker_name("e2e"));
+    &PASSWORD
+}
 
 /// A one-shard cluster `storefront` over the server itself, for the
 /// `Distributed` table an example's `distributed:` block names.
@@ -72,8 +78,9 @@ fn storefront_cluster() -> String {
     format!(
         "<clickhouse><remote_servers><storefront><shard><replica>\
          <host>localhost</host><port>9000</port><user>default</user>\
-         <password>{CH_PASSWORD}</password></replica></shard></storefront>\
-         </remote_servers></clickhouse>"
+         <password>{}</password></replica></shard></storefront>\
+         </remote_servers></clickhouse>",
+        ch_password()
     )
 }
 
@@ -148,7 +155,7 @@ impl Harness {
         // and re-tagged so this starts the pinned bytes.
         let (ch_image, ch_tag) = container_image(&["--pull", "clickhouse"]);
         let ch = GenericImage::new(&ch_image, &ch_tag)
-            .with_env_var("CLICKHOUSE_PASSWORD", CH_PASSWORD)
+            .with_env_var("CLICKHOUSE_PASSWORD", ch_password())
             .with_copy_to(
                 "/etc/clickhouse-server/config.d/storefront.xml",
                 storefront_cluster().into_bytes(),
@@ -161,7 +168,7 @@ impl Harness {
         // a query as the user the pipeline connects as. Each probe looks up
         // the port, so a server that exits before Docker maps it fails as an
         // exit.
-        let query = format!("/?user=default&password={CH_PASSWORD}&query=SELECT%201");
+        let query = format!("/?user=default&password={}&query=SELECT%201", ch_password());
         ready(
             "ClickHouse",
             spate_test::HANG,
@@ -211,7 +218,7 @@ impl Harness {
         clickhouse::Client::default()
             .with_url(&self.ch_url)
             .with_user("default")
-            .with_password(CH_PASSWORD)
+            .with_password(ch_password())
     }
 
     /// Create the target table with a deduplication window (without it,
@@ -713,7 +720,7 @@ sink:
             registry = h.registry_url,
             table = self.table,
             shards_yaml = shard_lines,
-            password = CH_PASSWORD,
+            password = ch_password(),
             max_rows = self.batch_max_rows,
             linger = self.linger,
             inflight = self.inflight_max_per_shard,

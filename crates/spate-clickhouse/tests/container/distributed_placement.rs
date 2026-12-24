@@ -22,8 +22,6 @@ use spate_core::error::ErrorClass;
 use spate_core::sink::{RecordRouter, SinkBundle, SinkCheckFn};
 use testcontainers_modules::testcontainers::core::{CmdWaitFor, ExecCommand};
 
-const PW: &str = "placement-secret";
-
 /// The three clusters, by name and weights.
 const CLUSTERS: [(&str, [u32; 3]); 3] = [
     ("w111", [1, 1, 1]),
@@ -61,11 +59,12 @@ fn cluster_xml() -> String {
 
 /// The cluster config with `clusters` in place of [`CLUSTERS`].
 fn cluster_xml_with(clusters: &[(&str, [u32; 3])]) -> String {
+    let pw = password();
     let shard = |weight: u32, db: &str| {
         format!(
             "<shard><weight>{weight}</weight><internal_replication>true</internal_replication>\
              <replica><host>localhost</host><port>9000</port><user>default</user>\
-             <password>{PW}</password><default_database>{db}</default_database></replica>\
+             <password>{pw}</password><default_database>{db}</default_database></replica>\
              </shard>"
         )
     };
@@ -83,7 +82,7 @@ fn cluster_xml_with(clusters: &[(&str, [u32; 3])]) -> String {
     let swap = |port: u16| {
         format!(
             "<shard><replica><host>localhost</host><port>{port}</port><user>default</user>\
-             <password>{PW}</password></replica></shard>"
+             <password>{pw}</password></replica></shard>"
         )
     };
     format!(
@@ -102,7 +101,7 @@ async fn start() -> Server {
             .with_name(name)
             .with_tag(tag)
             .with_env_var("CLICKHOUSE_USER", "default")
-            .with_env_var("CLICKHOUSE_PASSWORD", PW)
+            .with_env_var("CLICKHOUSE_PASSWORD", password())
             .with_env_var("CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT", "1")
             .with_copy_to(
                 "/etc/clickhouse-server/config.d/zz-cluster.xml",
@@ -112,7 +111,7 @@ async fn start() -> Server {
     .start()
     .await
     .expect("start clickhouse");
-    let (url, admin) = answering(&container, PW, "clickhouse")
+    let (url, admin) = answering(&container, "clickhouse")
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     for db in ["s1", "s2", "s3"] {
@@ -161,7 +160,8 @@ async fn sink(srv: &Server, t: &str) -> Result<ClickHouseSink, ConnectError> {
     let url = &srv.url;
     let store: ClickHouseStoreConfig = serde_yaml::from_str(&format!(
         "shards:\n  - replicas: [\"{url}\"]\n  - replicas: [\"{url}\"]\n  - replicas: [\"{url}\"]\n\
-         username: default\npassword: {PW}\n"
+         {}",
+        credentials("default")
     ))
     .expect("store yaml");
     ClickHouseSinkBuilder::new(cfg, store)
@@ -302,7 +302,8 @@ async fn a_store_out_of_cluster_order_is_refused() {
     let url = &srv.url;
     let store: ClickHouseStoreConfig = serde_yaml::from_str(&format!(
         "shards:\n  - replicas: [\"{url}\"]\n  - replicas: [\"{url}\"]\n\
-         username: default\npassword: {PW}\n"
+         {}",
+        credentials("default")
     ))
     .unwrap();
     let err = ClickHouseSinkBuilder::new(cfg, store)
@@ -349,7 +350,8 @@ async fn a_bare_small_signed_key_is_refused() {
     let url = &srv.url;
     let store: ClickHouseStoreConfig = serde_yaml::from_str(&format!(
         "shards:\n  - replicas: [\"{url}\"]\n  - replicas: [\"{url}\"]\n  - replicas: [\"{url}\"]\n\
-         username: default\npassword: {PW}\n"
+         {}",
+        credentials("default")
     ))
     .unwrap();
     let err = ClickHouseSinkBuilder::new(cfg, store)
@@ -372,7 +374,7 @@ async fn a_macro_cluster_needs_select_on_system_macros() {
     let srv = start().await;
     create(&srv, "t_grant", "{cluster}", "xxHash64(s)").await;
     for stmt in [
-        "CREATE USER writer IDENTIFIED BY 'writer-secret'",
+        &create_user("writer"),
         "GRANT INSERT ON default.t_grant TO writer",
         "GRANT SHOW COLUMNS ON default.t_grant_dist TO writer",
         "GRANT SELECT ON system.clusters TO writer",
@@ -385,7 +387,8 @@ async fn a_macro_cluster_needs_select_on_system_macros() {
         let url = &srv.url;
         let store: ClickHouseStoreConfig = serde_yaml::from_str(&format!(
             "shards:\n  - replicas: [\"{url}\"]\n  - replicas: [\"{url}\"]\n  - replicas: [\"{url}\"]\n\
-             username: writer\npassword: writer-secret\n"
+             {}",
+            credentials("writer")
         ))
         .unwrap();
         ClickHouseSinkBuilder::new(cfg, store)
@@ -557,7 +560,7 @@ async fn a_revoked_key_column_grant_cannot_tell() {
     let srv = start().await;
     create(&srv, "t_cg", "w111", "xxHash64(s)").await;
     for stmt in [
-        "CREATE USER cg IDENTIFIED BY 'cg-secret'",
+        &create_user("cg"),
         "GRANT INSERT ON default.t_cg TO cg",
         "GRANT SHOW COLUMNS ON default.t_cg_dist TO cg",
         "GRANT SELECT ON system.clusters TO cg",
@@ -569,7 +572,8 @@ async fn a_revoked_key_column_grant_cannot_tell() {
     let url = &srv.url;
     let store: ClickHouseStoreConfig = serde_yaml::from_str(&format!(
         "shards:\n  - replicas: [\"{url}\"]\n  - replicas: [\"{url}\"]\n  - replicas: [\"{url}\"]\n\
-         username: cg\npassword: cg-secret\n"
+         {}",
+        credentials("cg")
     ))
     .unwrap();
     let check = ClickHouseSinkBuilder::new(cfg, store)

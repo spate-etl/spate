@@ -5,7 +5,7 @@
 use object_store::aws::AmazonS3;
 use object_store::path::Path as StorePath;
 use object_store::{ObjectStore, ObjectStoreExt as _, PutPayload};
-use spate_test_support::{S3Store, Store};
+use spate_test_support::{S3Store, Store, docker_name};
 use std::sync::Arc;
 
 pub(crate) struct Gateway {
@@ -19,20 +19,23 @@ pub(crate) struct Gateway {
 }
 
 impl Gateway {
-    /// Start the selected store and create the test bucket.
-    pub(crate) fn start(bucket: &str) -> Gateway {
+    /// Start the selected store and create the test bucket, named for `name`
+    /// by [`docker_name`]. A write left over from another run's store can
+    /// reach this one, which has no bucket of that run's name.
+    pub(crate) fn start(name: &str) -> Gateway {
+        let bucket = docker_name(name);
         let container = S3Store::start(None)
             .expect("start the S3 store (is Docker running? first run pulls the image)");
-        container.create_bucket(bucket).expect("create the bucket");
+        container.create_bucket(&bucket).expect("create the bucket");
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
             .unwrap();
-        let client = build_client(&container, bucket);
+        let client = build_client(&container, &bucket);
         Gateway {
             container,
-            bucket: bucket.to_string(),
+            bucket,
             rt,
             client,
         }

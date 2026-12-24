@@ -15,8 +15,6 @@ use spate_clickhouse::testing::{distributed_router, shard_hash};
 use spate_clickhouse::{ClickHouseFormat, Int256, UInt256};
 use spate_core::deser::RecFamily;
 
-const PW: &str = "oracle-secret";
-
 /// Random rows drawn per type, beside its edges.
 const RANDOM: usize = 2000;
 
@@ -124,7 +122,7 @@ macro_rules! oracle {
             struct K {
                 k: $rust,
             }
-            let srv = Server::start_bare(PW).await;
+            let srv = Server::start_bare().await;
             let rows = answers(&srv.admin, &$inner, $value, $ih).await;
             let build: fn(&str) -> $rust = $build;
             check::<K>($ty, &rows, $ih, |v| K { k: build(v) });
@@ -256,7 +254,7 @@ async fn several_arguments_hash_as_the_server() {
         u: u32,
         i: i64,
     }
-    let srv = Server::start_bare(PW).await;
+    let srv = Server::start_bare().await;
     let rows = srv
         .admin
         .query(&format!(

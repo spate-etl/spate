@@ -56,18 +56,19 @@ fn s3_store_round_trips_an_object() {
             .any(|n| n == network),
         "{joined:?}"
     );
-    s3_store.create_bucket("smoke").expect("create the bucket");
+    let bucket = docker_name("smoke");
+    s3_store.create_bucket(&bucket).expect("create the bucket");
     match s3_store.store() {
         Store::Rustfs => {}
         Store::Rgw => {
             let err = s3_store
-                .put_bucket_notification("smoke")
+                .put_bucket_notification(&bucket)
                 .expect_err("a store with no topic refuses");
             assert!(err.contains("start_notifying"), "{err}");
         }
         Store::Garage => {
             let err = s3_store
-                .put_bucket_notification("smoke")
+                .put_bucket_notification(&bucket)
                 .expect_err("Garage refuses a notification configuration");
             assert!(err.contains("notifications"), "{err}");
             let err = S3Store::start_notifying("no-such-container", 0, "smoke")
@@ -76,7 +77,7 @@ fn s3_store_round_trips_an_object() {
         }
     }
 
-    let store = s3_store.client_builder("smoke").build().unwrap();
+    let store = s3_store.client_builder(&bucket).build().unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -102,7 +103,7 @@ fn s3_store_round_trips_an_object() {
     });
 
     s3_store
-        .put_raw("smoke", "raw/two.ndjson", "{\"k\":2}\n")
+        .put_raw(&bucket, "raw/two.ndjson", "{\"k\":2}\n")
         .expect("put at a raw key");
     runtime.block_on(async {
         let key = StorePath::from("raw/two.ndjson");
@@ -183,7 +184,6 @@ fn a_topic_created_twice_is_refused_the_second_time() {
 fn elasticmq_sends_receives_and_deletes() {
     let elasticmq = ElasticMq::start().expect("start ElasticMQ");
     let queue = elasticmq.create_queue("smoke").unwrap();
-    assert_eq!(queue, "/000000000000/smoke");
     let body = "a & b <c> / #d\r\n";
     elasticmq.send_message(&queue, body).unwrap();
 
@@ -201,6 +201,30 @@ fn elasticmq_sends_receives_and_deletes() {
     assert_eq!(elasticmq.approximate_counts(&queue).unwrap(), (0, 1));
     elasticmq.delete_message(&queue, receipt_handle).unwrap();
     assert_eq!(elasticmq.approximate_counts(&queue).unwrap(), (0, 0));
+}
+
+/// Two servers asked for one queue name create two different queues, each
+/// named for this process, so a request meant for one names no queue on the
+/// other. A dead-letter queue is found by its source queue's path.
+#[test]
+#[ignore = "requires Docker"]
+fn elasticmq_queue_names_differ_between_servers() {
+    let servers = [(); 2].map(|()| ElasticMq::start().expect("start ElasticMQ"));
+    let [a, b] = servers.each_ref().map(|server| {
+        let queue = server.create_queue("same").unwrap();
+        let dead = server.create_queue("same-dlq").unwrap();
+        assert_eq!(dead, format!("{queue}-dlq"));
+        queue
+    });
+    assert_ne!(a, b);
+    let process = format!("-{}-", std::process::id());
+    for queue in [&a, &b] {
+        assert!(queue.contains(&process), "{queue}");
+    }
+    let [first, second] = &servers;
+    first.receive_messages(&a).expect("a queue of its own");
+    let refused = second.receive_messages(&a);
+    assert!(refused.is_err(), "{refused:?}");
 }
 
 /// ElasticMQ counts a message sent with a delay as delayed, neither visible
@@ -245,7 +269,7 @@ fn elasticmq_reports_a_redrive_policy() {
     let elasticmq = ElasticMq::start().expect("start ElasticMQ");
     let dead = elasticmq.create_queue("smoke-dlq").unwrap();
     let arn = elasticmq.queue_arn(&dead).unwrap();
-    assert!(arn.ends_with(":smoke-dlq"), "{arn}");
+    assert!(arn.ends_with("-smoke-dlq"), "{arn}");
     let policy = format!(r#"{{"deadLetterTargetArn":"{arn}","maxReceiveCount":"5"}}"#);
     let queue = elasticmq
         .create_queue_with_attributes("smoke-src", &[("RedrivePolicy", &policy)])

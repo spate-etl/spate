@@ -120,7 +120,7 @@ fn rows() -> Vec<NativeRow> {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn native_format_round_trips_through_a_real_server() {
-    let srv = Server::start_bare("native-secret").await;
+    let srv = Server::start_bare().await;
     srv.admin
         .query(DDL)
         .execute()
@@ -130,7 +130,7 @@ async fn native_format_round_trips_through_a_real_server() {
     let sink = sink_with::<Owned<NativeRow>>(
         &srv.url,
         "native_wide",
-        "username: default\npassword: native-secret\n",
+        &credentials("default"),
         "format: native\n",
     )
     .await;
@@ -170,7 +170,7 @@ async fn the_native_encoder_gates_datetime64_scale_against_a_real_table() {
     use spate_clickhouse::DateTime64Micros;
     use spate_core::error::ErrorClass;
 
-    let srv = Server::start_bare("native-secret3").await;
+    let srv = Server::start_bare().await;
     srv.admin
         .query(
             "CREATE TABLE dt_micro (id UInt64, ts DateTime64(6, 'UTC')) \
@@ -190,7 +190,7 @@ async fn the_native_encoder_gates_datetime64_scale_against_a_real_table() {
     let sink = sink_with::<Owned<MilliRow>>(
         &srv.url,
         "dt_micro",
-        "username: default\npassword: native-secret3\n",
+        &credentials("default"),
         "format: native\n",
     )
     .await;
@@ -251,7 +251,7 @@ async fn the_native_encoder_gates_datetime64_scale_against_a_real_table() {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn native_lowcardinality_composites_render_correctly() {
-    let srv = Server::start_bare("native-secret2").await;
+    let srv = Server::start_bare().await;
     srv.admin
         .query(DDL)
         .execute()
@@ -261,7 +261,7 @@ async fn native_lowcardinality_composites_render_correctly() {
     let sink = sink_with::<Owned<NativeRow>>(
         &srv.url,
         "native_wide",
-        "username: default\npassword: native-secret2\n",
+        &credentials("default"),
         "format: native\n",
     )
     .await;

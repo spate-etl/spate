@@ -15,14 +15,14 @@ use super::*;
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn insert_alone_reaches_system_columns() {
-    let srv = Server::start_bare("admin-secret").await;
+    let srv = Server::start_bare().await;
     for ddl in [
         "CREATE TABLE orders (id UInt64, name String, amount Nullable(Float64)) \
          ENGINE = MergeTree ORDER BY id \
          SETTINGS non_replicated_deduplication_window = 100",
         "CREATE TABLE ledger (id UInt64, name String, amount Nullable(Float64)) \
          ENGINE = MergeTree ORDER BY id",
-        "CREATE USER writer IDENTIFIED BY 'writer-secret'",
+        &create_user("writer"),
         // The only grant. Notably not `SELECT ON system.columns`.
         "GRANT INSERT ON default.orders TO writer",
     ] {
@@ -30,13 +30,7 @@ async fn insert_alone_reaches_system_columns() {
     }
 
     let as_writer = async |table: &str| {
-        try_sink_with::<Owned<Order>>(
-            &srv.url,
-            table,
-            "username: writer\npassword: writer-secret\n",
-            "",
-        )
-        .await
+        try_sink_with::<Owned<Order>>(&srv.url, table, &credentials("writer"), "").await
     };
 
     // The grant it holds: the fetch reads the table's columns and validates.
@@ -89,7 +83,7 @@ async fn insert_alone_reaches_system_columns() {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn distributed_sees_the_table_through_a_grant_on_it() {
-    let srv = Server::start_bare("admin-secret").await;
+    let srv = Server::start_bare().await;
     let cluster = single_shard_cluster(&srv.admin).await;
 
     let mut ddl = vec![
@@ -119,7 +113,7 @@ async fn distributed_sees_the_table_through_a_grant_on_it() {
             ["SHOW COLUMNS ON default.orders_dist"].as_slice(),
         ),
     ] {
-        ddl.push(format!("CREATE USER {user} IDENTIFIED BY '{user}-secret'"));
+        ddl.push(create_user(user));
         // Each account needs INSERT on the local table for the sink to build
         // at all, before the `distributed` block's queries run.
         ddl.push(format!("GRANT INSERT ON default.orders TO {user}"));
@@ -135,7 +129,7 @@ async fn distributed_sees_the_table_through_a_grant_on_it() {
         try_sink_with::<Owned<Order>>(
             &srv.url,
             "orders",
-            &format!("username: {user}\npassword: {user}-secret\n"),
+            &credentials(user),
             "distributed: { table: orders_dist }\n",
         )
         .await
@@ -188,11 +182,11 @@ async fn distributed_sees_the_table_through_a_grant_on_it() {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn insert_alone_passes_the_settings_check() {
-    let srv = Server::start_bare("admin-secret").await;
+    let srv = Server::start_bare().await;
     for ddl in [
         "CREATE TABLE orders (id UInt64, name String, amount Nullable(Float64)) \
          ENGINE = MergeTree ORDER BY id",
-        "CREATE USER writer IDENTIFIED BY 'writer-secret'",
+        &create_user("writer"),
         "GRANT INSERT ON default.orders TO writer",
     ] {
         srv.admin.query(ddl).execute().await.expect("ddl");
@@ -200,7 +194,7 @@ async fn insert_alone_passes_the_settings_check() {
     try_sink_with::<Owned<Order>>(
         &srv.url,
         "orders",
-        "username: writer\npassword: writer-secret\n",
+        &credentials("writer"),
         "settings: { insert_quorum: \"0\" }\n",
     )
     .await

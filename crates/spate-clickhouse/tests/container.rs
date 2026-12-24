@@ -1,7 +1,11 @@
 //! End-to-end tests against a real ClickHouse server (Docker).
 //!
 //! Ignored by default; run explicitly:
-//! `cargo test -p spate-clickhouse --test container -- --ignored`
+//!
+//! ```sh
+//! cargo nextest run --profile docker -p spate-clickhouse --all-features \
+//!   --locked --test container --run-ignored ignored-only
+//! ```
 
 mod support;
 
@@ -13,11 +17,12 @@ use spate_core::deser::Owned;
 use spate_core::error::{ConnectError, ConnectErrorKind, find_source};
 use spate_core::sink::SealedBatch;
 use spate_test::record;
-use spate_test_support::{container_image, free_port};
+use spate_test_support::{container_image, docker_name, free_port};
 // The concern modules under tests/container/ reach the writer trait through
 // `use super::*`; re-export it so that stays a no-op for the root helpers.
 use serde::{Deserialize, Serialize};
 pub(crate) use spate_core::sink::ShardWriter;
+use std::sync::LazyLock;
 use std::time::Duration;
 use testcontainers_modules::clickhouse::ClickHouse;
 use testcontainers_modules::testcontainers::core::{ContainerPort, WaitFor};
@@ -43,7 +48,7 @@ struct Server {
 impl Server {
     /// [`Self::start_bare`] with `orders` already created.
     async fn start() -> Server {
-        let srv = Self::start_bare(SERVER_PASSWORD).await;
+        let srv = Self::start_bare().await;
         srv.admin
             .query(
                 "CREATE TABLE orders (id UInt64, name String, amount Nullable(Float64)) \
@@ -60,20 +65,20 @@ impl Server {
     ///
     /// `default` holds `access_management`, which the image otherwise withholds,
     /// so a test can mint a restricted user and check what that user can reach.
-    async fn start_bare(password: &str) -> Server {
+    async fn start_bare() -> Server {
         let (name, tag) = lane_image();
         let container = started_only(
             ClickHouse::default()
                 .with_name(name)
                 .with_tag(tag)
                 .with_env_var("CLICKHOUSE_USER", "default")
-                .with_env_var("CLICKHOUSE_PASSWORD", password)
+                .with_env_var("CLICKHOUSE_PASSWORD", password())
                 .with_env_var("CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT", "1"),
         )
         .start()
         .await
         .expect("start clickhouse");
-        let (url, admin) = answering(&container, password, "clickhouse")
+        let (url, admin) = answering(&container, "clickhouse")
             .await
             .unwrap_or_else(|e| panic!("{e}"));
         Server {
@@ -89,12 +94,22 @@ impl Server {
 /// that exits or never answers with its exit code and output.
 const START_TIMEOUT: Duration = spate_test::HANG;
 
-/// The password every fixture in this binary gives the `default` user.
-const SERVER_PASSWORD: &str = "container-secret";
+/// The password of every user in this process's servers. An insert left over
+/// from another run's server can reach one of these, which refuses its login.
+fn password() -> &'static str {
+    static PASSWORD: LazyLock<String> = LazyLock::new(|| docker_name("secret"));
+    &PASSWORD
+}
 
-/// The store fragment logging in as `default` with [`SERVER_PASSWORD`], for
-/// the helpers that take one.
-const SERVER_CREDENTIALS: &str = "username: default\npassword: container-secret\n";
+/// The store fragment logging in as `user` with [`password`].
+fn credentials(user: &str) -> String {
+    format!("username: {user}\npassword: {}\n", password())
+}
+
+/// The statement creating `user` with [`password`].
+fn create_user(user: &str) -> String {
+    format!("CREATE USER {user} IDENTIFIED BY '{}'", password())
+}
 
 /// The image pinned by the lane in `SPATE_CLICKHOUSE_LANE`, as `name` and
 /// `tag`, falling back to the lane named in `ci/clickhouse/PRIMARY`.
@@ -162,17 +177,11 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// server's output to stderr.
 async fn answering(
     container: &ContainerAsync<ClickHouse>,
-    password: &str,
     who: &str,
 ) -> Result<(String, clickhouse::Client), String> {
     let probe = move || async move {
         let url = http_url(container).await?;
-        match tokio::time::timeout(
-            PROBE_TIMEOUT,
-            admin(&url, password).query("SELECT 1").execute(),
-        )
-        .await
-        {
+        match tokio::time::timeout(PROBE_TIMEOUT, admin(&url).query("SELECT 1").execute()).await {
             Ok(Ok(())) => Ok(()),
             Ok(Err(e)) => Err(e.to_string()),
             Err(_) => Err(format!("no response within {PROBE_TIMEOUT:?}")),
@@ -180,7 +189,7 @@ async fn answering(
     };
     spate_test_support::ready_async(who, spate_test::HANG, probe, container).await?;
     let url = http_url(container).await?;
-    let admin = admin(&url, password);
+    let admin = admin(&url);
     Ok((url, admin))
 }
 
@@ -193,12 +202,12 @@ async fn http_url(container: &ContainerAsync<ClickHouse>) -> Result<String, Stri
     Ok(format!("http://127.0.0.1:{port}"))
 }
 
-/// A client for `url` as `default` with `password`.
-fn admin(url: &str, password: &str) -> clickhouse::Client {
+/// A client for `url` as `default` with [`password`].
+fn admin(url: &str) -> clickhouse::Client {
     clickhouse::Client::default()
         .with_url(url)
         .with_user("default")
-        .with_password(password)
+        .with_password(password())
 }
 
 /// [`support::sealed_for`] under the sinks' default compression, which every
@@ -209,7 +218,7 @@ fn sealed<T: Serialize>(rows: &[T], token: &str, frames: usize) -> SealedBatch {
 
 async fn sink_for(url: &str) -> ClickHouseSink {
     let cfg: ClickHouseSinkConfig = serde_yaml::from_str("table: orders\n").expect("config yaml");
-    ClickHouseSinkBuilder::new(cfg, store(url, SERVER_CREDENTIALS))
+    ClickHouseSinkBuilder::new(cfg, store(url, &credentials("default")))
         .expect("valid sink config")
         .connect::<Owned<Order>>()
         .await

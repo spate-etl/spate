@@ -3,7 +3,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// A Docker-safe name that starts with `tag`, for a network or a container.
+/// A Docker-safe name that starts with `tag`, for a network or a container, or
+/// for a queue, a bucket or a password inside one.
 ///
 /// `spate_test::unique_name` is distinct within one process only. Docker
 /// names are shared by every process on the host, and a run that aborts
@@ -11,6 +12,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// process id and the time. The counter keeps two calls in one process apart
 /// when the clock reads the same value for both, as macOS's coarse
 /// `SystemTime` can.
+///
+/// A request left over from a removed container can reach the next one, where
+/// it takes effect if the name and the login match. A name that differs between
+/// runs makes the next server refuse it.
 ///
 /// # Panics
 ///

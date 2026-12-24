@@ -228,7 +228,8 @@ struct Cluster {
 /// single-replica shards each, native port 9000, addressed by container
 /// hostname. Each replica embeds the `default` credentials so node 0
 /// authenticates to node 1 for distributed inserts and subqueries.
-fn cluster_xml(pw: &str, h0: &str, h1: &str) -> String {
+fn cluster_xml(h0: &str, h1: &str) -> String {
+    let pw = password();
     let replica = |h: &str| {
         format!(
             "<replica><host>{h}</host><port>9000</port>\
@@ -271,14 +272,14 @@ impl Node {
     /// Start one node on the selected lane: password auth, joined to `net` under
     /// the hostname `host`, with the cluster XML dropped into `config.d` before
     /// boot.
-    async fn start(pw: &str, net: &str, host: &str, xml: &str) -> Node {
+    async fn start(net: &str, host: &str, xml: &str) -> Node {
         let (image, tag) = lane_image();
         let container = started_only(
             ClickHouse::default()
                 .with_name(image)
                 .with_tag(tag)
                 .with_env_var("CLICKHOUSE_USER", "default")
-                .with_env_var("CLICKHOUSE_PASSWORD", pw)
+                .with_env_var("CLICKHOUSE_PASSWORD", password())
                 .with_network(net)
                 .with_container_name(host)
                 .with_copy_to(
@@ -289,7 +290,7 @@ impl Node {
         .start()
         .await
         .unwrap_or_else(|e| panic!("start clickhouse node {host}: {e}"));
-        let (url, admin) = answering(&container, pw, host)
+        let (url, admin) = answering(&container, host)
             .await
             .unwrap_or_else(|e| panic!("{e}"));
         Node {
@@ -304,17 +305,17 @@ impl Node {
 impl Cluster {
     /// Bring up the two-node `parity` cluster and assert its topology resolves
     /// in config order before any real test runs.
-    async fn start(pw: &str) -> Cluster {
+    async fn start() -> Cluster {
         let net = docker_name("spate-parity-net");
         let h0 = docker_name("spate-ch0");
         let h1 = docker_name("spate-ch1");
-        let xml = cluster_xml(pw, &h0, &h1);
+        let xml = cluster_xml(&h0, &h1);
 
         // Node 0 also creates the shared network; node 1 joins it. Node 0 boots
         // fine though h1 is not up yet; cluster hosts resolve lazily, only when
         // a distributed query runs (after both are up and the cache is dropped).
-        let node0 = Node::start(pw, &net, &h0, &xml).await;
-        let node1 = Node::start(pw, &net, &h1, &xml).await;
+        let node0 = Node::start(&net, &h0, &xml).await;
+        let node1 = Node::start(&net, &h1, &xml).await;
         let cluster = Cluster { node0, node1 };
 
         for n in [&cluster.node0, &cluster.node1] {
@@ -431,13 +432,13 @@ struct Parity {
 /// The store over the given shards in order, logged in as `default`, and a
 /// sink writing the given shard-local table as RowBinary, placed by the
 /// `Distributed` table `dist`.
-fn parity(table: &str, shards: &[&str], pw: &str, dist: &str) -> Parity {
+fn parity(table: &str, shards: &[&str], dist: &str) -> Parity {
     let shard_lines: String = shards
         .iter()
         .map(|url| format!("  - replicas: [\"{url}\"]\n"))
         .collect();
     Parity {
-        store: format!("shards:\n{shard_lines}username: default\npassword: {pw}\n"),
+        store: format!("shards:\n{shard_lines}{}", credentials("default")),
         sink: format!("table: {table}\ndistributed: {{ table: {dist} }}\n"),
     }
 }
@@ -592,8 +593,7 @@ async fn remote_subqueries(admin: &clickhouse::Client, initial_query_id: &str) -
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires Docker"]
 async fn distributed_insert_and_sink_place_rows_identically() {
-    let pw = "parity-secret";
-    let c = Cluster::start(pw).await;
+    let c = Cluster::start().await;
     create_tables(&c).await;
 
     let (payloads, rows) = make_data(12, 3);
@@ -607,12 +607,7 @@ async fn distributed_insert_and_sink_place_rows_identically() {
     );
 
     // Run the real pipeline: rows land directly in each node's lines_local.
-    let bodies = parity(
-        "lines_local",
-        &[&c.node0.url, &c.node1.url],
-        pw,
-        "lines_dist",
-    );
+    let bodies = parity("lines_local", &[&c.node0.url, &c.node1.url], "lines_dist");
     let report = run_pipeline(&bodies, &payloads);
     assert_eq!(
         report.abandoned, 0,
@@ -681,8 +676,7 @@ async fn distributed_insert_and_sink_place_rows_identically() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires Docker"]
 async fn select_on_sharding_key_queries_exactly_one_shard() {
-    let pw = "pruning-secret";
-    let c = Cluster::start(pw).await;
+    let c = Cluster::start().await;
     create_tables(&c).await;
 
     // Populate via a synchronous distributed insert (both shards fill).
@@ -769,8 +763,7 @@ async fn select_on_sharding_key_queries_exactly_one_shard() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires Docker"]
 async fn weighted_distributed_insert_and_sink_place_rows_identically() {
-    let pw = "weighted-secret";
-    let c = Cluster::start(pw).await;
+    let c = Cluster::start().await;
     create_weighted_tables(&c).await;
 
     // The live cluster must report the weights the proof depends on.
@@ -816,7 +809,6 @@ async fn weighted_distributed_insert_and_sink_place_rows_identically() {
     let bodies = parity(
         "lines_w_local",
         &[&c.node0.url, &c.node1.url],
-        pw,
         "lines_w_dist",
     );
     let report = run_pipeline(&bodies, &payloads);
@@ -877,13 +869,13 @@ async fn weighted_distributed_insert_and_sink_place_rows_identically() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires Docker"]
 async fn a_store_listing_the_two_nodes_swapped_is_refused() {
-    let pw = "parity-secret";
-    let c = Cluster::start(pw).await;
+    let c = Cluster::start().await;
     create_tables(&c).await;
     let store: ClickHouseStoreConfig = serde_yaml::from_str(&format!(
-        "shards:\n  - replicas: [\"{}\"]\n  - replicas: [\"{}\"]\n\
-         username: default\npassword: {pw}\n",
-        c.node1.url, c.node0.url
+        "shards:\n  - replicas: [\"{}\"]\n  - replicas: [\"{}\"]\n{}",
+        c.node1.url,
+        c.node0.url,
+        credentials("default")
     ))
     .unwrap();
     let cfg: ClickHouseSinkConfig = serde_yaml::from_str(&format!(

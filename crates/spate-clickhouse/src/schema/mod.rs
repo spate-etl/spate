@@ -36,7 +36,7 @@ use bytes::{Bytes, BytesMut};
 pub(crate) use probe::Wire;
 use probe::{FieldShape, Shape, compatible};
 use serde::{Deserialize, Serialize};
-use spate_core::error::{SinkError, cut_to};
+use spate_core::error::{SinkError, capped_list, cut_to};
 use spate_core::sink::REPLICAS_AT_ONCE;
 use spate_core::task::try_at_once;
 use std::fmt::Write as _;
@@ -246,17 +246,49 @@ fn not_found(check: &SchemaCheck, url: &str) -> Classed<SchemaError> {
     .into()
 }
 
-fn table_column_list(cols: &[ColumnRow]) -> String {
+/// The refusal for a replica at `url` whose columns `cols` differ from
+/// `reference`, which the replica at `ref_url` lists. Each list starts at the
+/// first column that differs, so the cap on a list never hides the difference.
+fn disagreement(
+    check: &SchemaCheck,
+    (ref_url, reference): (&str, &[ColumnRow]),
+    (url, cols): (&str, &[ColumnRow]),
+) -> SchemaError {
+    let same = reference
+        .iter()
+        .zip(cols)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let rest = |cols: &[ColumnRow]| match &cols[same..] {
+        [] => "no more columns".to_owned(),
+        rest => table_column_list(rest),
+    };
+    SchemaError::Mismatch(format!(
+        "sink.clickhouse: replicas disagree on the schema of {} from column {}:\n  \
+         {ref_url}: {}\n  {url}: {}",
+        check.display_table(),
+        same + 1,
+        rest(reference),
+        rest(cols),
+    ))
+}
+
+fn table_column_list<'a>(
+    cols: impl IntoIterator<Item = &'a ColumnRow, IntoIter: ExactSizeIterator>,
+) -> String {
     column_list(
-        cols.iter()
+        cols.into_iter()
             .map(|c| (c.name.as_str(), c.type_.as_str(), c.default_kind.as_str())),
     )
 }
 
-/// `(name, type, default kind)` columns as a message lists them: each part
-/// cut to [`SHOWN_TYPE`] characters, an empty default kind left out.
-pub(crate) fn column_list<'a>(cols: impl Iterator<Item = (&'a str, &'a str, &'a str)>) -> String {
-    cols.map(|(name, ty, default_kind)| {
+/// `(name, type, default kind)` columns as a message lists them: at most
+/// [`MAX_SHOWN_COLUMNS`], then a count of the rest. Each part is cut to
+/// [`SHOWN_TYPE`] characters, and an empty default kind is left out.
+pub(crate) fn column_list<'a>(
+    cols: impl ExactSizeIterator<Item = (&'a str, &'a str, &'a str)>,
+) -> String {
+    let shown = cols.map(|(name, ty, default_kind)| {
         let name = cut_to(name, SHOWN_TYPE);
         let ty = cut_to(ty, SHOWN_TYPE);
         if default_kind.is_empty() {
@@ -264,10 +296,12 @@ pub(crate) fn column_list<'a>(cols: impl Iterator<Item = (&'a str, &'a str, &'a 
         } else {
             format!("{name} {ty} {}", cut_to(default_kind, SHOWN_TYPE))
         }
-    })
-    .collect::<Vec<_>>()
-    .join(", ")
+    });
+    capped_list(shown, MAX_SHOWN_COLUMNS)
 }
+
+/// The most columns one list in a message names.
+const MAX_SHOWN_COLUMNS: usize = 64;
 
 /// The characters of a column's name, type or default kind from
 /// `system.columns` that a message shows before it cuts the value with `…`.
@@ -350,14 +384,7 @@ pub(crate) async fn validate(
         if cols.is_empty() {
             return Err(not_found(check, &url));
         }
-        return Err(SchemaError::Mismatch(format!(
-            "sink.clickhouse: replicas disagree on the schema of {}:\n  \
-             {ref_url}: {}\n  {url}: {}",
-            check.display_table(),
-            table_column_list(&reference),
-            table_column_list(&cols),
-        ))
-        .into());
+        return Err(disagreement(check, (&ref_url, &reference), (&url, &cols)).into());
     }
     let table_cols: &[ColumnRow] = &reference;
 
@@ -392,16 +419,17 @@ pub(crate) async fn validate(
             }
         }
     }
-    for c in table_cols {
-        if !check.columns.contains(&c.name.as_str()) && c.default_kind.is_empty() {
-            tracing::warn!(
-                table = %check.display_table(),
-                column = %cut_to(&c.name, SHOWN_TYPE),
-                r#type = %cut_to(&c.type_, SHOWN_TYPE),
-                "table column is not in the declared insert columns and has no DEFAULT; \
-                 the server will fill type-default values"
-            );
-        }
+    let undeclared: Vec<&ColumnRow> = table_cols
+        .iter()
+        .filter(|c| !check.columns.contains(&c.name.as_str()) && c.default_kind.is_empty())
+        .collect();
+    if !undeclared.is_empty() {
+        tracing::warn!(
+            table = %check.display_table(),
+            columns = %table_column_list(undeclared),
+            "table columns are not in the declared insert columns and have no DEFAULT; \
+             the server will fill type-default values"
+        );
     }
 
     if !findings.is_empty() {
@@ -668,22 +696,38 @@ mod tests {
         assert_eq!(cut(&wide), format!("{}…", "é".repeat(SHOWN_TYPE)));
     }
 
-    /// Runs `validate` for `columns` against a mock replica that answers
-    /// `system.columns` with `rows`, and returns its outcome and the WARN
-    /// lines it logged.
+    /// [`validate_replicas`] for a store of one replica.
     fn validate_against(
         columns: &'static [&'static str],
         rows: Vec<ColumnRow>,
     ) -> (Result<(), String>, Vec<String>) {
+        let ([_], outcome, lines) = validate_replicas(columns, [rows]);
+        (outcome, lines)
+    }
+
+    /// Runs `validate` for `columns` against one shard of mock replicas that
+    /// answer `system.columns` with `rows` in order. Returns their URLs, the
+    /// outcome and the WARN lines it logged.
+    fn validate_replicas<const N: usize>(
+        columns: &'static [&'static str],
+        rows: [Vec<ColumnRow>; N],
+    ) -> ([String; N], Result<(), String>, Vec<String>) {
         use clickhouse::test::{Mock, handlers};
         let io = crate::test_startup::runtime();
         let _in = io.enter();
-        let mock = Mock::new();
-        mock.add(handlers::provide(rows));
-        let endpoint = ClickHouseEndpoint::new(
-            clickhouse::Client::default().with_url(mock.url()),
-            mock.url().to_owned(),
-        );
+        let mocks = rows.map(|rows| {
+            let mock = Mock::new();
+            mock.add(handlers::provide(rows));
+            mock
+        });
+        let urls = mocks.each_ref().map(|mock| mock.url().to_owned());
+        let shard = urls
+            .iter()
+            .map(|url| {
+                let client = clickhouse::Client::default().with_url(url);
+                ClickHouseEndpoint::new(client, url.clone())
+            })
+            .collect();
         let check = SchemaCheck {
             wire: Wire::RowBinary,
             database: None,
@@ -692,22 +736,31 @@ mod tests {
         };
         let mut outcome = None;
         let lines = spate_test::capture_logs(tracing::Level::WARN, || {
-            let validated = io.block_on(validate(
-                &check,
-                &[vec![endpoint]],
-                &StartupBound::new(None),
-            ));
+            let validated = io.block_on(validate(&check, &[shard], &StartupBound::new(None)));
             outcome = Some(validated.map(drop).map_err(|e| e.error.to_string()));
         });
-        (outcome.expect("validate ran"), lines)
+        (urls, outcome.expect("validate ran"), lines)
     }
 
-    /// The value of `field` in a logged line, up to the next space.
-    fn field_of<'l>(line: &'l str, field: &str) -> &'l str {
-        let marker = format!(" {field}=");
-        let start = line.find(&marker).unwrap_or_else(|| panic!("{line}")) + marker.len();
-        let len = line[start..].find(' ').unwrap_or(line.len() - start);
-        &line[start..start + len]
+    /// The columns the one WARN line in `lines` lists, its last field.
+    fn warned_columns(lines: &[String]) -> &str {
+        let [line] = lines else {
+            panic!("one line: {lines:#?}");
+        };
+        line.split_once(" columns=").expect(line).1
+    }
+
+    /// `n` columns named `c1` up, each a `UInt64`.
+    fn numbered(n: usize) -> Vec<ColumnRow> {
+        (1..=n)
+            .map(|i| column(&format!("c{i}"), "UInt64"))
+            .collect()
+    }
+
+    /// Columns `from` to `to` of [`numbered`] as a message lists them.
+    fn listed(from: usize, to: usize) -> String {
+        let shown: Vec<String> = (from..=to).map(|i| format!("c{i} UInt64")).collect();
+        shown.join(", ")
     }
 
     fn column(name: &str, type_: &str) -> ColumnRow {
@@ -716,6 +769,88 @@ mod tests {
             type_: type_.to_owned(),
             default_kind: String::new(),
         }
+    }
+
+    /// The refusal lists a table of [`MAX_SHOWN_COLUMNS`] columns whole, and
+    /// a longer one up to that many and a count of the rest.
+    #[test]
+    fn the_refusal_lists_at_most_the_shown_columns() {
+        for (columns, list) in [
+            (64, listed(1, 64)),
+            (65, format!("{} and 1 more", listed(1, 64))),
+            (2000, format!("{} and 1936 more", listed(1, 64))),
+        ] {
+            let (outcome, _) = validate_against(&["absent"], numbered(columns));
+            let msg = outcome.unwrap_err();
+            assert!(
+                msg.contains(&format!("  table columns:      {list}\n")),
+                "{columns} columns: {msg}"
+            );
+        }
+    }
+
+    /// Replicas that differ are listed from the first column that differs,
+    /// each up to [`MAX_SHOWN_COLUMNS`] columns.
+    #[test]
+    fn a_disagreement_is_listed_from_the_first_difference() {
+        let mut drifted = numbered(300);
+        drifted[199].type_ = "UInt32".into();
+        let ([a, b], outcome, _) = validate_replicas(&["c1"], [numbered(300), drifted]);
+        assert_eq!(
+            outcome.unwrap_err(),
+            format!(
+                "sink.clickhouse: replicas disagree on the schema of `t` from column 200:\n  \
+                 {a}: {} and 37 more\n  \
+                 {b}: c200 UInt32, {} and 37 more",
+                listed(200, 263),
+                listed(201, 263)
+            )
+        );
+    }
+
+    /// A replica whose columns end where the other's go on says so, whichever
+    /// of the two it is.
+    #[test]
+    fn a_disagreement_names_the_replica_with_no_more_columns() {
+        for (counts, lists) in [
+            ([2, 3], ["no more columns", "c3 UInt64"]),
+            ([3, 2], ["c3 UInt64", "no more columns"]),
+        ] {
+            let ([a, b], outcome, _) = validate_replicas(&["c1"], counts.map(numbered));
+            assert_eq!(
+                outcome.unwrap_err(),
+                format!(
+                    "sink.clickhouse: replicas disagree on the schema of `t` from column 3:\n  \
+                     {a}: {}\n  {b}: {}",
+                    lists[0], lists[1]
+                )
+            );
+        }
+    }
+
+    /// The columns the row does not declare share one warning, which lists
+    /// up to [`MAX_SHOWN_COLUMNS`]. A declared column and one with a `DEFAULT`
+    /// are not among them.
+    #[test]
+    fn the_undeclared_columns_share_one_warning() {
+        let mut cols = numbered(68);
+        cols[1].default_kind = "DEFAULT".into();
+        let (outcome, lines) = validate_against(&["c1"], cols);
+        outcome.unwrap();
+        assert_eq!(
+            warned_columns(&lines),
+            format!("{} and 2 more", listed(3, 66))
+        );
+    }
+
+    /// A table whose every other column has a `DEFAULT` logs no warning.
+    #[test]
+    fn columns_with_a_default_are_not_warned_about() {
+        let mut cols = numbered(2);
+        cols[1].default_kind = "DEFAULT".into();
+        let (outcome, lines) = validate_against(&["c1"], cols);
+        outcome.unwrap();
+        assert!(lines.is_empty(), "{lines:?}");
     }
 
     /// Pins the warning for a table column the row does not declare: its
@@ -727,14 +862,10 @@ mod tests {
         let (outcome, lines) =
             validate_against(&["id"], vec![column("id", "UInt64"), column(&name, &ty)]);
         outcome.unwrap();
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        for (field, value) in [("column", &name), ("type", &ty)] {
-            assert_eq!(
-                field_of(&lines[0], field),
-                cut_to(value, SHOWN_TYPE),
-                "{field}"
-            );
-        }
+        assert_eq!(
+            warned_columns(&lines),
+            format!("{} {}", cut_to(&name, SHOWN_TYPE), cut_to(&ty, SHOWN_TYPE))
+        );
     }
 
     /// Pins that the checks compare a column's whole name: a declared name

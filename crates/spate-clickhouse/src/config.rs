@@ -2080,8 +2080,8 @@ settings: { insert_quorum: "auto" }
         assert_eq!(err.kind(), ConnectErrorKind::Refused, "{err}");
         assert!(
             err.to_string().ends_with(&format!(
-                "replicas disagree on the schema of `t`:\n  {}: id UInt64\n  {}: id UInt64, \
-                 name String",
+                "replicas disagree on the schema of `t` from column 2:\n  {}: no more \
+                 columns\n  {}: name String",
                 mocks[0].url(),
                 later.url
             )),

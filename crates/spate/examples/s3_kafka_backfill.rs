@@ -43,10 +43,10 @@ use spate::kafka::KafkaFeed;
 use spate::object_store::{DescriptorObject, SplitDescriptor};
 use spate::prelude::*;
 use spate::s3::S3Source;
-use spate_test::{TestDeserializer, TestEncoder, capture_sink, decode_rows};
+use spate_test::{HANG, TestDeserializer, TestEncoder, capture_sink, decode_rows, wait_until};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const OBJECTS: usize = 12;
 const RECORDS_PER_OBJECT: usize = 20;
@@ -208,13 +208,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(|w| decode_rows(&w.payload).len())
             .sum()
     };
-    let deadline = Instant::now() + Duration::from_secs(120);
-    while rows() < OBJECTS * RECORDS_PER_OBJECT && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    // A unit's offset is committed after its last record; give the last
-    // ones a moment.
-    std::thread::sleep(Duration::from_secs(2));
+    // The drain commits the offset of every unit whose records are written.
+    wait_until(HANG, "every record written", || {
+        rows() >= OBJECTS * RECORDS_PER_OBJECT
+    });
     shutdown.trigger();
     let report = run.join().map_err(|_| "the pipeline thread panicked")??;
     println!(

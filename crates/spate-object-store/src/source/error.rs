@@ -20,7 +20,8 @@ use std::fmt;
 /// - Authentication, permission, and configuration errors hold for every
 ///   object on every instance: non-retryable *and* pipeline-fatal. That
 ///   covers a 401 or 403 from the store on any request, and from a service
-///   the client gets credentials from ([`refused`]). A listing the store
+///   the client gets credentials from ([`refused`]), and a credential the
+///   client cannot send ([`unsendable_header`]). A listing the store
 ///   answers 404 is non-retryable, and the lister run fails on it: a store
 ///   answers a listing 404 for a bucket that does not exist. A listing page
 ///   that names its own request's continuation token is non-retryable too:
@@ -32,7 +33,7 @@ pub(crate) fn classify_store_error(e: &object_store::Error) -> ErrorClass {
     use object_store::Error as E;
     match e {
         _ if refused(e)
-            || list_not_found(e)
+            || unsendable_header(e)
             || delete_rejected(e)
             || find_source::<crate::ListingStalled>(e).is_some()
             || spate_core::tls_rejection!(rustls, e).is_some() =>
@@ -59,7 +60,8 @@ pub(crate) fn classify_store_error(e: &object_store::Error) -> ErrorClass {
 /// Credentials, permissions, TLS rejections and client misconfiguration hold
 /// for every object on every instance, and no peer will fare better, so they
 /// stay pipeline-fatal. A credential service refusing the client
-/// ([`refused`]) is one of them. The rest of the non-retryable classes (`NotFound`,
+/// ([`refused`]) and a credential the client cannot send
+/// ([`unsendable_header`]) are among them. The rest of the non-retryable classes (`NotFound`,
 /// `Precondition`, `NotModified`, `AlreadyExists`) are facts about **one
 /// object** (deleted after listing, overwritten under its ETag pin) and
 /// are handled as unit poison: the unit is failed back to the feed, delivered
@@ -69,6 +71,7 @@ pub(crate) fn is_pipeline_fatal(e: &object_store::Error) -> bool {
     use object_store::Error as E;
     spate_core::tls_rejection!(rustls, e).is_some()
         || refused(e)
+        || unsendable_header(e)
         || matches!(
             e,
             E::InvalidPath { .. }
@@ -84,42 +87,29 @@ pub(crate) fn is_pipeline_fatal(e: &object_store::Error) -> bool {
 /// client gets credentials from: instance metadata, STS, or the container
 /// credentials endpoint.
 ///
-/// object_store reports a credential service's answer, a listing's and an S3
-/// Express session's as `Generic`, and keeps the type that holds the status
-/// private, so this reads [`statuses`]. Instance metadata's 401 is included:
+/// object_store reports a credential service's answer and an S3 Express
+/// session's as `Generic`, so this reads [`status`]. Instance metadata's 401 is included:
 /// it answers a stale session token, and object_store asks for a new one on
 /// every fetch, so a 401 that comes back does not clear.
 fn refused(e: &object_store::Error) -> bool {
-    statuses(e).any(|status| matches!(status, 401 | 403))
+    matches!(status(e), Some(401 | 403))
 }
 
-/// Whether `e` is a listing the store answered with 404, which it sends for a
-/// bucket that does not exist.
-fn list_not_found(e: &object_store::Error) -> bool {
-    let object_store::Error::Generic { source, .. } = e else {
-        return false;
-    };
-    source
-        .to_string()
-        .starts_with("Error performing list request: ")
-        && statuses(e).any(|status| status == 404)
-}
-
-/// The statuses object_store names in `e`'s chain: the status of each link
-/// whose text starts with [`STATUS_MARKER`].
+/// Whether the client could not write a request header, which happens when a
+/// credential holds a byte no header value can carry.
 ///
-/// object_store writes that text for an answer it reads a status from, and
-/// keeps the error type private. A key or a response body that quotes the
-/// marker sits inside another link's text, so it never starts one. The tests
-/// against a local server fail if that text changes.
-fn statuses(e: &object_store::Error) -> impl Iterator<Item = u16> + '_ {
-    std::iter::successors(Some(e as &(dyn std::error::Error + 'static)), |link| {
-        link.source()
-    })
-    .filter_map(|link| {
-        let text = link.to_string();
-        text.strip_prefix(STATUS_MARKER)?.get(..3)?.parse().ok()
-    })
+/// The one header value a unit supplies is its ETag, which the unit reader
+/// checks before a request is built.
+fn unsendable_header(e: &object_store::Error) -> bool {
+    find_source::<http::header::InvalidHeaderValue>(e).is_some()
+}
+
+/// The status of the answer that failed the request behind `e`, at any depth
+/// of its chain.
+fn status(e: &object_store::Error) -> Option<u16> {
+    find_source::<object_store::RetryError>(e)?
+        .status()
+        .map(|status| status.as_u16())
 }
 
 /// Whether `e` is a `DeleteObjects` entry the store refused with
@@ -249,9 +239,9 @@ pub(crate) fn is_overwrite(e: &object_store::Error, origin: &Origin) -> bool {
 }
 
 /// Whether `e` is a request the store answered with 416. object_store
-/// reports it as `Generic`, so this reads [`statuses`].
+/// reports it as `Generic`, so this reads [`status`].
 fn range_not_satisfiable(e: &object_store::Error) -> bool {
-    statuses(e).any(|status| status == 416)
+    status(e) == Some(416)
 }
 
 /// The byte offset of the status after the first [`STATUS_MARKER`] in
@@ -425,34 +415,55 @@ mod tests {
         }
     }
 
-    /// A listing the store answers 401, 403 or 404 is `Fatal`; a listing
-    /// answered 500 stays `Retryable`. A rejected listing that arrives typed
-    /// fails the test, since the classifier would then read it by type and
-    /// `list_not_found` would match nothing.
+    /// A listing the store answers 401, 403, 404 or 412 arrives typed and is
+    /// `Fatal`, and only the first two are pipeline-fatal. A listing answered
+    /// 500 stays `Retryable`.
     #[tokio::test]
     async fn a_rejected_listing_is_fatal() {
-        use futures_util::StreamExt as _;
-        use object_store::ObjectStore as _;
-        for (status, expected) in [
-            ("403 Forbidden", ErrorClass::Fatal),
-            ("401 Unauthorized", ErrorClass::Fatal),
-            ("404 Not Found", ErrorClass::Fatal),
-            ("500 Internal Server Error", ErrorClass::Retryable),
-        ] {
+        use object_store::Error as E;
+        type Typed = fn(&E) -> bool;
+        let cases: [(&str, Typed, ErrorClass, bool); 5] = [
+            (
+                "403 Forbidden",
+                |e| matches!(e, E::PermissionDenied { .. }),
+                ErrorClass::Fatal,
+                true,
+            ),
+            (
+                "401 Unauthorized",
+                |e| matches!(e, E::Unauthenticated { .. }),
+                ErrorClass::Fatal,
+                true,
+            ),
+            (
+                "404 Not Found",
+                |e| matches!(e, E::NotFound { .. }),
+                ErrorClass::Fatal,
+                false,
+            ),
+            (
+                "412 Precondition Failed",
+                |e| matches!(e, E::Precondition { .. }),
+                ErrorClass::Fatal,
+                false,
+            ),
+            (
+                "500 Internal Server Error",
+                |e| matches!(e, E::Generic { .. }),
+                ErrorClass::Retryable,
+                false,
+            ),
+        ];
+        for (status, typed, class, fatal) in cases {
             let store = test_servers::store_at(&test_servers::reply_server(
                 status,
                 test_servers::ACCESS_DENIED,
             ));
-            let e = store.list(None).next().await.unwrap().unwrap_err();
+            let e = list_error(&store).await;
             assert!(e.to_string().contains(status), "{e}");
-            if expected == ErrorClass::Fatal {
-                assert!(
-                    matches!(e, object_store::Error::Generic { .. }),
-                    "object_store reports a rejected listing as a typed error, so \
-                     `list_not_found` is dead and can be deleted: {e:?}"
-                );
-            }
-            assert_eq!(classify_store_error(&e), expected, "{e}");
+            assert!(typed(&e), "{e:?}");
+            assert_eq!(classify_store_error(&e), class, "{e}");
+            assert_eq!(is_pipeline_fatal(&e), fatal, "{e}");
         }
     }
 
@@ -502,79 +513,135 @@ mod tests {
         }
     }
 
-    /// One link of an error chain, with the text it prints and its source.
-    #[derive(Debug)]
-    struct Link(String, Option<Box<Link>>);
-
-    impl fmt::Display for Link {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str(&self.0)
-        }
-    }
-
-    impl std::error::Error for Link {
-        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-            self.1.as_deref().map(|l| l as _)
-        }
-    }
-
-    /// A request link whose source is the link `status` prints, as
-    /// object_store chains a request to the answer it read.
-    fn request_answered(status: &str) -> Link {
-        Link(
-            format!("Error performing GET http://127.0.0.1/b in 1ms - {status}"),
-            Some(Box::new(Link(status.to_owned(), None))),
-        )
-    }
-
-    /// A 401 or 403 under any wrapper link is `Fatal`, and a 404 is `Fatal`
-    /// only under a list request. A status quoted inside a link's text, and
-    /// not at its start, is read as no status.
-    #[test]
-    fn a_refused_status_is_read_from_any_wrapped_request() {
-        let marked = |code: &str| format!("{STATUS_MARKER}{code}: denied");
-        let wrapped = |top: &str, request: Link| object_store::Error::Generic {
+    /// `inner` under a wrapper link of its own, as object_store reports an S3
+    /// Express session's failure.
+    fn wrapped(inner: object_store::Error) -> object_store::Error {
+        object_store::Error::Generic {
             store: "S3",
-            source: Box::new(Link(format!("{top}: {request}"), Some(Box::new(request)))),
+            source: Box::new(object_store::Error::Generic {
+                store: "S3",
+                source: Box::new(inner),
+            }),
+        }
+    }
+
+    /// The error of a read the store answers with `status`.
+    async fn answered(status: &'static str) -> object_store::Error {
+        let url = test_servers::reply_server(status, test_servers::ACCESS_DENIED);
+        get_error(&test_servers::store_at(&url)).await
+    }
+
+    /// A 401 or 403 under wrapper links is `Fatal` and pipeline-fatal, as a
+    /// read refused mid-stream or an S3 Express session arrives. A wrapped 404
+    /// stays `Retryable`.
+    #[tokio::test]
+    async fn a_refused_status_is_read_from_any_wrapped_request() {
+        for (status, class, fatal) in [
+            ("403 Forbidden", ErrorClass::Fatal, true),
+            ("401 Unauthorized", ErrorClass::Fatal, true),
+            ("404 Not Found", ErrorClass::Retryable, false),
+        ] {
+            let e = wrapped(answered(status).await);
+            assert_eq!(classify_store_error(&e), class, "{e}");
+            assert_eq!(is_pipeline_fatal(&e), fatal, "{e}");
+        }
+    }
+
+    /// A session token or access key id no header can carry fails a read and
+    /// a listing as `Fatal` and pipeline-fatal, and the error shows neither.
+    #[tokio::test]
+    async fn a_credential_the_client_cannot_send_is_fatal() {
+        let url = test_servers::reply_server("200 OK", "");
+        let connected = || {
+            crate::testutil::stub_store_through(
+                &url,
+                crate::connector::StoreConnector::new(crate::UnaddressableKeys::default()),
+            )
         };
-        let list = "Error performing list request";
-        let session = "Error performing CreateSession request";
-        for (top, status, expected) in [
-            (list, marked("403 Forbidden"), ErrorClass::Fatal),
-            (list, marked("404 Not Found"), ErrorClass::Fatal),
-            (session, marked("403 Forbidden"), ErrorClass::Fatal),
-            (session, marked("401 Unauthorized"), ErrorClass::Fatal),
-            (session, marked("404 Not Found"), ErrorClass::Retryable),
+        for (credential, store) in [
             (
-                session,
-                format!("denied: {}", marked("403 Forbidden")),
-                ErrorClass::Retryable,
+                "token",
+                connected().with_token("hunter2\nx").build().unwrap(),
+            ),
+            (
+                "access key id",
+                connected()
+                    .with_access_key_id("hunter2\nx")
+                    .build()
+                    .unwrap(),
             ),
         ] {
-            let e = wrapped(top, request_answered(&status));
-            assert_eq!(classify_store_error(&e), expected, "{e}");
-        }
-        for status in ["403 Forbidden", "401 Unauthorized"] {
-            let e = wrapped(session, request_answered(&marked(status)));
-            assert!(is_pipeline_fatal(&e), "{e}");
+            for e in [get_error(&store).await, list_error(&store).await] {
+                assert_eq!(
+                    classify_store_error(&e),
+                    ErrorClass::Fatal,
+                    "{credential}: {e}"
+                );
+                assert!(is_pipeline_fatal(&e), "{credential}: {e}");
+                let shown = store_error("reading", &e);
+                let shown = format!("{} {shown:?}", spate_core::error::chain(&shown));
+                assert!(!shown.contains("hunter2"), "{credential}: {shown}");
+            }
         }
     }
 
-    /// A re-read the store refuses mid-stream, which object_store wraps in
-    /// `Generic`, is `Fatal` and pipeline-fatal, as a refused first read is.
-    #[test]
-    fn a_refused_reread_is_fatal() {
-        let e = object_store::Error::Generic {
-            store: "S3",
-            source: Box::new(object_store::Error::PermissionDenied {
-                path: "k".into(),
-                source: Box::new(request_answered(&format!(
-                    "{STATUS_MARKER}403 Forbidden: denied"
-                ))),
-            }),
+    /// A request that fails for any other reason stays `Retryable`: an
+    /// `http://` endpoint the client may not call, a refused connection, a
+    /// timeout, and a connection closed before the answer.
+    #[tokio::test]
+    async fn a_failed_request_the_store_never_answered_is_retried() {
+        use object_store::client::HttpErrorKind;
+        let kind = |e: &object_store::Error| {
+            find_source::<object_store::client::HttpError>(e)
+                .map(object_store::client::HttpError::kind)
         };
-        assert_eq!(classify_store_error(&e), ErrorClass::Fatal, "{e}");
-        assert!(is_pipeline_fatal(&e), "{e}");
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let silent_url = format!("http://{}", silent.local_addr().unwrap());
+        let closing = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closing_url = format!("http://{}", closing.local_addr().unwrap());
+        let close = async move {
+            drop(closing.accept().await);
+        };
+        let store = |url: &str, options: object_store::ClientOptions| {
+            test_servers::stub_store_builder(url)
+                .with_client_options(options)
+                .with_access_key_id("AKIDTEST")
+                .with_secret_access_key("secret")
+                .build()
+                .unwrap()
+        };
+        let http = || object_store::ClientOptions::new().with_allow_http(true);
+        let assert_retried = |what: &str, e: &object_store::Error| {
+            assert_eq!(
+                classify_store_error(e),
+                ErrorClass::Retryable,
+                "{what}: {e}"
+            );
+            assert!(!is_pipeline_fatal(e), "{what}: {e}");
+        };
+        for (what, store, want) in [
+            (
+                "plain HTTP not allowed",
+                store(&silent_url, http().with_allow_http(false)),
+                HttpErrorKind::InvalidRequest,
+            ),
+            ("refused", store(UNREACHED, http()), HttpErrorKind::Connect),
+            (
+                "timeout",
+                store(
+                    &silent_url,
+                    http().with_timeout(std::time::Duration::from_millis(100)),
+                ),
+                HttpErrorKind::Timeout,
+            ),
+        ] {
+            let e = get_error(&store).await;
+            assert_eq!(kind(&e), Some(want), "{what}: {e}");
+            assert_retried(what, &e);
+        }
+        let store = store(&closing_url, http());
+        let (e, ()) = tokio::join!(get_error(&store), close);
+        assert_retried("closed", &e);
     }
 
     /// An STS endpoint over TLS under `ca` that answers every request with

@@ -23,7 +23,7 @@ const NO_SUCH_KEY: &str = "<Error><Code>NoSuchKey</Code></Error>";
 /// # Panics
 ///
 /// Panics when no local port can be bound.
-pub fn reply_server(status_line: &'static str, body: impl Into<String>) -> String {
+pub fn reply_server(status_line: &'static str, body: impl Into<Vec<u8>>) -> String {
     recording_reply_server(status_line, body).0
 }
 
@@ -35,9 +35,9 @@ pub fn reply_server(status_line: &'static str, body: impl Into<String>) -> Strin
 /// Panics when no local port can be bound.
 pub fn recording_reply_server(
     status_line: &'static str,
-    body: impl Into<String>,
+    body: impl Into<Vec<u8>>,
 ) -> (String, RequestHeads) {
-    let body: String = body.into();
+    let body: Vec<u8> = body.into();
     let heads = RequestHeads::default();
     let kept = heads.clone();
     let url = url(serve_each(move |mut stream| {
@@ -48,7 +48,7 @@ pub fn recording_reply_server(
                 status_line,
                 XML,
                 "connection: close\r\n",
-                body.as_bytes(),
+                &body,
             )
         });
     }));

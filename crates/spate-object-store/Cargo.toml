@@ -21,6 +21,7 @@ source = [
     "dep:bytesize",
     "dep:chrono",
     "dep:flate2",
+    "dep:http",
     "dep:rustls",
     "dep:serde_json",
     "dep:sha2",
@@ -41,6 +42,8 @@ bytesize = { workspace = true, optional = true }
 chrono = { workspace = true, optional = true }
 flate2 = { workspace = true, optional = true }
 futures-util = { workspace = true }
+# The header error `object_store` reports is this crate's type.
+http = { workspace = true, optional = true }
 object_store = { workspace = true }
 quick-xml = { workspace = true }
 # `tls_rejection!` expands against this crate's rustls.

@@ -212,6 +212,20 @@ Each of these replaces the same option read from the environment, so
 `AWS_CONNECT_TIMEOUT`, `AWS_READ_TIMEOUT`, `AWS_POOL_IDLE_TIMEOUT` and
 `AWS_USER_AGENT` have no effect. Set the option in `object_store` to change it.
 
+`use_dualstack_endpoint: "true"` sends requests to AWS's dual-stack hosts, which
+answer over IPv4 and IPv6. `AWS_USE_DUALSTACK_ENDPOINT` sets the same option.
+It adds `.dualstack` to the host the client builds:
+
+| Bucket addressing | Host |
+|---|---|
+| Path style, the default | `s3.dualstack.<region>.amazonaws.com` |
+| `virtual_hosted_style_request` | `<bucket>.s3.dualstack.<region>.amazonaws.com` |
+| `s3_express` | `<bucket>.s3express-<zone>.dualstack.<region>.amazonaws.com` |
+
+An egress allowlist needs the host in use. The option has no effect on requests
+sent to an `endpoint`, `aws_endpoint_url_s3` or their environment variables.
+Set `use_dualstack_endpoint: "false"` to ignore the environment variable.
+
 The source does not set the overall request `timeout`. It is `object_store`'s
 default of 30 seconds unless `object_store` or `AWS_TIMEOUT` sets it.
 
@@ -306,6 +320,10 @@ pipeline at once, at the first request that needs a credential. The services
 are instance metadata, STS for a web identity role, and the container
 credentials endpoint that ECS task roles and EKS Pod Identity use. The error
 names the status.
+
+A credential holding a byte that no HTTP header can carry, such as a newline in
+a session token, fails the pipeline at the first request too. The error reads
+`failed to parse header value` and does not show the credential.
 
 Instance metadata's `401` is a refusal here, because `object_store` asks
 instance metadata for a new session token on every fetch, so a `401` that comes

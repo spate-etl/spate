@@ -3538,9 +3538,9 @@ mod tests {
     struct HeadStore {
         inner: InMemory,
         /// The GET, counted from 1 and HEADs not counted, that answers 412,
-        /// or 416 when `range_refused` is set.
+        /// or `range_refusal` when it holds one.
         precondition_on: u32,
-        range_refused: bool,
+        range_refusal: std::sync::Mutex<Option<object_store::Error>>,
         /// GETs, counted from 1, up to this one fail with a retryable error.
         transient_gets: u32,
         get_calls: AtomicU32,
@@ -3559,7 +3559,7 @@ mod tests {
             HeadStore {
                 inner,
                 precondition_on,
-                range_refused: false,
+                range_refusal: std::sync::Mutex::new(None),
                 transient_gets: 0,
                 get_calls: AtomicU32::new(0),
                 head_instants: std::sync::Mutex::new(Vec::new()),
@@ -3568,8 +3568,14 @@ mod tests {
             }
         }
 
-        fn refusing_the_range(mut self) -> HeadStore {
-            self.range_refused = true;
+        /// Answers the failing GET with a store's own 416.
+        async fn refusing_the_range(self) -> HeadStore {
+            let url = test_servers::reply_server("416 Range Not Satisfiable", "");
+            let refusal = test_servers::store_at(&url)
+                .get_opts(&"k".into(), GetOptions::default())
+                .await
+                .unwrap_err();
+            *self.range_refusal.lock().unwrap() = Some(refusal);
             self
         }
 
@@ -3648,12 +3654,8 @@ mod tests {
                 });
             }
             if nth == self.precondition_on {
-                if self.range_refused {
-                    return Err(object_store::Error::Generic {
-                        store: "head",
-                        source: "Server returned non-2xx status code: 416 Range Not Satisfiable: "
-                            .into(),
-                    });
+                if let Some(refusal) = self.range_refusal.lock().unwrap().take() {
+                    return Err(refusal);
                 }
                 return Err(object_store::Error::Precondition {
                     path: location.to_string(),
@@ -4046,6 +4048,7 @@ mod tests {
         let store = Arc::new(
             HeadStore::new(inner, 2)
                 .refusing_the_range()
+                .await
                 .head_answers(vec![Ok(meta(Some("new"), 5))]),
         );
         let msgs = fetch_from(Arc::clone(&store), entry, notified(None), None).await;

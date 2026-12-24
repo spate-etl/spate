@@ -352,12 +352,13 @@ async fn a_credential_option_reaches_the_request_as_written() {
 #[test]
 fn the_defaults_replace_the_environment_and_options_replace_them() {
     const NAME: &str = "s3::tests::the_defaults_replace_the_environment_and_options_replace_them";
-    const ENV: [(&str, &str); 5] = [
+    const ENV: [(&str, &str); 6] = [
         ("AWS_REGION", "env-region"),
         ("AWS_CONNECT_TIMEOUT", "99s"),
         ("AWS_READ_TIMEOUT", "99s"),
         ("AWS_POOL_IDLE_TIMEOUT", "99s"),
         ("AWS_USER_AGENT", "env/1"),
+        ("AWS_USE_DUALSTACK_ENDPOINT", "true"),
     ];
     if std::env::var("AWS_USER_AGENT").as_deref() != Ok("env/1") {
         spate_test_support::run_in_child(NAME, |child| child.envs(ENV));
@@ -370,22 +371,24 @@ fn the_defaults_replace_the_environment_and_options_replace_them() {
             AmazonS3ConfigKey::Client(ClientConfigKey::ReadTimeout),
             AmazonS3ConfigKey::Client(ClientConfigKey::PoolIdleTimeout),
             AmazonS3ConfigKey::Client(ClientConfigKey::UserAgent),
+            AmazonS3ConfigKey::UseDualstackEndpoint,
         ]
         .map(|key| b.get_config_value(&key).unwrap_or_default())
     };
     assert_eq!(
         read(&layered(&BTreeMap::new(), AGENT)),
-        ["env-region", "5s", "30s", "30s", AGENT].map(str::to_owned)
+        ["env-region", "5s", "30s", "30s", AGENT, "true"].map(str::to_owned)
     );
     let options = map(&[
         ("connect_timeout", "1s"),
         ("read_timeout", "2s"),
         ("pool_idle_timeout", "3s"),
         ("user_agent", "ops/1"),
+        ("use_dualstack_endpoint", "false"),
     ]);
     assert_eq!(
         read(&layered(&options, AGENT)),
-        ["env-region", "1s", "2s", "3s", "ops/1"].map(str::to_owned)
+        ["env-region", "1s", "2s", "3s", "ops/1", "false"].map(str::to_owned)
     );
 }
 

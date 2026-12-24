@@ -40,7 +40,7 @@ use rdkafka::producer::{BaseRecord, Producer};
 use spate_test::{HANG, metric_sum, wait_for_value};
 use spate_test_kafka_read::{Take, read_kept};
 use spate_test_support::{
-    ACCESS_KEY, ElasticMq, REGION, S3Store, SECRET_KEY, avro_datum, free_port, from_start,
+    ACCESS_KEY, ElasticMq, REGION, S3Store, SECRET_KEY, admin_addr, avro_datum, from_start,
     producer, reported_executable, send, topic_partitions_once,
 };
 use std::collections::BTreeMap;
@@ -145,62 +145,29 @@ fn example_bin(name: &str) -> PathBuf {
     bin
 }
 
-/// A rendered config and the admin address it names.
-struct Rendered {
-    path: PathBuf,
-    /// `None` where the file asks for no server, as `clickhouse_aggregating_mv`
-    /// does with `listen: none`.
-    admin: Option<SocketAddr>,
-}
-
-/// Copy an example's shipped YAML into `CARGO_TARGET_TMPDIR`, rebinding the
-/// admin server to a free loopback port.
+/// Copy an example's shipped YAML into `CARGO_TARGET_TMPDIR`, with the admin
+/// server on a loopback port the kernel picks. [`Example::admin`] reads it.
 ///
 /// The listen address is the only edit. Endpoints are left alone: they
 /// interpolate from the environment. Every shipped file states `admin.listen`
 /// as a literal, and the ones naming a port all name the same `0.0.0.0:9090`,
 /// so concurrent runs would contend for one host port. A file asking for no
 /// server needs no rebinding and gets none.
-///
-/// The port comes from [`free_port`] rather than staying `0`, so a caller can
-/// scrape the example's `/metrics` at the returned address. Nothing holds the
-/// port until the example binds it, and a lost race fails as
-/// `BuildError::AdminBind` naming the address.
-fn render_config(name: &str) -> Rendered {
-    // Build the example now, before a port is taken and released: the build
-    // would otherwise sit between the release and the example's own bind.
-    example_bin(name);
+fn render_config(name: &str) -> PathBuf {
     let src = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("examples")
         .join(format!("{name}.yaml"));
     let shipped =
         std::fs::read_to_string(&src).unwrap_or_else(|e| panic!("read {}: {e}", src.display()));
-    let admin = shipped
-        .contains("0.0.0.0:9090")
-        .then(|| SocketAddr::from(([127, 0, 0, 1], free_port().expect("a port"))));
-    let rendered = match admin {
-        Some(addr) => shipped.replace("0.0.0.0:9090", &addr.to_string()),
-        None => shipped,
-    };
-    // Assert the section exists before asserting what it says: matching only a
-    // loopback literal would pass a file that declares no `admin:` at all and
-    // then takes the shared default from somewhere else in the document.
+    let rendered = shipped.replace("0.0.0.0:9090", "127.0.0.1:0");
+    // A file with neither line would take the shared default port.
     assert!(
-        rendered.contains("admin:"),
-        "{name}.yaml: declares no `admin:` section, so it would take the default port"
-    );
-    // Match the whole default address, not the port alone: an ephemeral port
-    // can itself contain `9090`.
-    assert!(
-        match admin {
-            Some(addr) => rendered.contains(&addr.to_string()),
-            None => rendered.contains("listen: none"),
-        } && !rendered.contains("0.0.0.0:9090"),
+        rendered.contains("listen: 127.0.0.1:0") || rendered.contains("listen: none"),
         "{name}.yaml: could not rebind the admin server off the shared default port"
     );
     let dst = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.yaml"));
     std::fs::write(&dst, rendered).expect("write rendered config");
-    Rendered { path: dst, admin }
+    dst
 }
 
 /// One example under test: the child process plus where its output went.
@@ -297,6 +264,23 @@ impl Example {
             },
             |value| done(value),
         )
+    }
+
+    /// The address the example's admin server bound, read off its log.
+    fn admin(&mut self) -> SocketAddr {
+        let path = self.log.clone();
+        self.wait_for(
+            "the admin server's address",
+            || {
+                let log = std::fs::read_to_string(&path).unwrap_or_default();
+                // The last line can still be half written.
+                let whole = log.rfind('\n').map_or("", |end| &log[..end]);
+                let lines: Vec<String> = whole.lines().map(str::to_owned).collect();
+                admin_addr(&lines)
+            },
+            Option::is_some,
+        )
+        .expect("the wait ends on an address")
     }
 
     /// Wait for an example that stops on its own, and require a clean exit.
@@ -493,7 +477,7 @@ fn kafka_to_clickhouse_examples_deliver_and_drain() {
     produce_raw(&h.brokers, "orders", &payloads);
 
     let config = render_config("kafka_avro_to_clickhouse");
-    let mut example = spawn("kafka_avro_to_clickhouse", Some(&config.path), &env);
+    let mut example = spawn("kafka_avro_to_clickhouse", Some(&config), &env);
     let want = u64::try_from(orders).expect("orders");
     example
         .wait_for(
@@ -593,7 +577,7 @@ fn kafka_to_clickhouse_examples_deliver_and_drain() {
 
     let rows = u64::try_from(placed * per_order).expect("line rows");
     let config = render_config("kafka_avro_flatmap_clickhouse");
-    let mut example = spawn("kafka_avro_flatmap_clickhouse", Some(&config.path), &env);
+    let mut example = spawn("kafka_avro_flatmap_clickhouse", Some(&config), &env);
     example
         .wait_for(
             "every exploded order line",
@@ -695,7 +679,7 @@ fn kafka_to_clickhouse_examples_deliver_and_drain() {
 
     let per_table = u64::try_from(settled).expect("settled rows");
     let config = render_config("multi_table_split");
-    let mut example = spawn("multi_table_split", Some(&config.path), &env);
+    let mut example = spawn("multi_table_split", Some(&config), &env);
     example
         .wait_for(
             "both split branches",
@@ -709,7 +693,7 @@ fn kafka_to_clickhouse_examples_deliver_and_drain() {
     // INV-7's second half: an unroutable record is dropped and counted. Scraped
     // before SIGTERM, while the admin server is still up. A floor rather than an
     // equality, because at-least-once means a replayed record is dropped again.
-    let admin = config.admin.expect("the example names an admin address");
+    let admin = example.admin();
     example.wait_for(
         "the unrouted drops to be counted",
         || {
@@ -814,7 +798,7 @@ fn kafka_to_kafka_split_example_fans_out_and_drains() {
 
     let config = render_config("kafka_to_kafka_split");
     let env = vec![("KAFKA_BROKERS", h.brokers.clone())];
-    let mut example = spawn("kafka_to_kafka_split", Some(&config.path), &env);
+    let mut example = spawn("kafka_to_kafka_split", Some(&config), &env);
     // Two sub-regions land on each destination topic.
     let per_topic = per_region * 2;
     example
@@ -835,7 +819,7 @@ fn kafka_to_kafka_split_example_fans_out_and_drains() {
     // INV-7's second half: an unroutable record is dropped and counted. Scraped
     // before SIGTERM, while the admin server is still up. A floor rather than an
     // equality, because at-least-once means a replayed record is dropped again.
-    let admin = config.admin.expect("the example names an admin address");
+    let admin = example.admin();
     example.wait_for(
         "the unrouted drops to be counted",
         || {
@@ -957,7 +941,7 @@ fn csv_to_kafka_example_writes_csv_and_drains() {
 
     let config = render_config("csv_to_kafka");
     let env = vec![("KAFKA_BROKERS", h.brokers.clone())];
-    let mut example = spawn("csv_to_kafka", Some(&config.path), &env);
+    let mut example = spawn("csv_to_kafka", Some(&config), &env);
     example
         .wait_for(
             "the csv topic",
@@ -1044,7 +1028,7 @@ fn clickhouse_aggregating_mv_example_builds_states() {
         ("CLICKHOUSE_URL", h.ch_url.clone()),
         ("CLICKHOUSE_PASSWORD", CH_PASSWORD.to_string()),
     ];
-    spawn("clickhouse_aggregating_mv", Some(&config.path), &env).wait_exit(HANG);
+    spawn("clickhouse_aggregating_mv", Some(&config), &env).wait_exit(HANG);
 
     // The view aggregated the five demo orders into their two regions, and
     // the states finalize to the values those orders carry.
@@ -1128,8 +1112,8 @@ fn clickhouse_load_completes_and_repeats_its_workload() {
     let config = render_config("clickhouse_load");
     // The second run fixes the shape the shipped file leaves open, so each
     // summary field has a configured value to echo.
-    let shaped = config.path.with_file_name("clickhouse_load.shaped.yaml");
-    let rendered = std::fs::read_to_string(&config.path).expect("read rendered config");
+    let shaped = config.with_file_name("clickhouse_load.shaped.yaml");
+    let rendered = std::fs::read_to_string(&config).expect("read rendered config");
     std::fs::write(
         &shaped,
         rendered
@@ -1148,7 +1132,7 @@ fn clickhouse_load_completes_and_repeats_its_workload() {
 
     let mut counts = Vec::new();
     for (run, path, threads, io_threads, compression) in [
-        (1, &config.path, serde_json::Value::Null, 2, "lz4"),
+        (1, &config, serde_json::Value::Null, 2, "lz4"),
         (2, &shaped, serde_json::json!(2), 3, "zstd:3"),
     ] {
         if run > 1 {

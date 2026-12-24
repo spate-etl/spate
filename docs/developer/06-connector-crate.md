@@ -653,6 +653,7 @@ The test doubles that no shipped path reaches are listed in `.cargo/mutants.toml
 
 Give a test clock to a built role through `with_clock`, which takes a `spate_core::clock::SharedClock`.
 Give a clock on the tokio runtime through `with_io_clock`, which takes a `spate_core::clock::tokio::SharedClock`.
+Name a setter that moves only one part of a role for that part, as `SqsFeed::with_close_clock` does for the feed's close.
 
 A constructor that reads the clock while it builds cannot take it from a setter.
 Name that seam for the constructor it extends plus `_on_clock`, or `_on_clocks` when it takes both clocks, as `KafkaSink::new_on_clocks` does.

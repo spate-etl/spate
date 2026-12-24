@@ -143,7 +143,8 @@ fn launch_with_source(
     )
 }
 
-/// [`launch_with_source`], with the stop timed on `clock`.
+/// [`launch_with_source`], with the stop timed on `clock` and the feed's
+/// close on a frozen clock of its own.
 fn launch_stopping(
     data: &Path,
     source_extra: &str,
@@ -170,7 +171,8 @@ fn pipeline_yaml(data: &Path, source_extra: &str, feed_section: &str, checkpoint
 
 /// [`launch_with_source`], with `customize` applied to the source, the
 /// `checkpoint:` section `checkpoint`, and the stop timed on `stop_clock`
-/// when one is given.
+/// when one is given. The feed's close is then on a frozen clock, so a slow
+/// runner does not end it.
 fn launch_customized(
     data: &Path,
     source_extra: &str,
@@ -180,8 +182,16 @@ fn launch_customized(
     checkpoint: &str,
     stop_clock: Option<Arc<TestClock>>,
 ) -> Worker {
+    let on_test_clock = stop_clock.is_some();
     spate_test_s3_feed::launch_customized(
-        connect_section,
+        |section, io| {
+            let feed = connect_section(section, io)?;
+            Ok(if on_test_clock {
+                feed.with_close_clock(IoTestClock::frozen())
+            } else {
+                feed
+            })
+        },
         &file_source(data, source_extra),
         feed_section,
         pre,
@@ -251,7 +261,7 @@ fn a_unit_read_in_ranges_is_deleted_after_its_last_range_is_acknowledged() {
     let worker = launch_with_source(
         &data,
         TWO_RANGES,
-        &feed_yaml(&mq, &url, VISIBILITY, ""),
+        &feed_yaml(&mq, &url, Duration::from_secs(300), ""),
         |sink| {
             for _ in 1..rows.len() {
                 sink.enqueue_global(WriteOutcome::ok());
@@ -404,7 +414,7 @@ fn a_stopping_worker_finishes_units_inside_the_drain_deadline() {
     let worker = launch_stopping(
         &data,
         TWO_RANGES,
-        &feed_yaml(&mq, &url, VISIBILITY, ""),
+        &feed_yaml(&mq, &url, Duration::from_secs(300), ""),
         &clock,
         |sink| sink.enqueue_global(WriteOutcome::ok().held()),
     );

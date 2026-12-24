@@ -249,6 +249,8 @@ fn not_found(check: &SchemaCheck, url: &str) -> Classed<SchemaError> {
 /// The refusal for a replica at `url` whose columns `cols` differ from
 /// `reference`, which the replica at `ref_url` lists. Each list starts at the
 /// first column that differs, so the cap on a list never hides the difference.
+/// When that column reads the same in both, because each part is cut to
+/// [`SHOWN_TYPE`] characters, the text says where the difference is.
 fn disagreement(
     check: &SchemaCheck,
     (ref_url, reference): (&str, &[ColumnRow]),
@@ -263,8 +265,14 @@ fn disagreement(
         [] => "no more columns".to_owned(),
         rest => table_column_list(rest),
     };
+    let first = |cols: &[ColumnRow]| table_column_list(cols[same..].first());
+    let hidden = if first(reference) == first(cols) {
+        format!(", which differs past the {SHOWN_TYPE} characters shown")
+    } else {
+        String::new()
+    };
     SchemaError::Mismatch(format!(
-        "sink.clickhouse: replicas disagree on the schema of {} from column {}:\n  \
+        "sink.clickhouse: replicas disagree on the schema of {} from column {}{hidden}:\n  \
          {ref_url}: {}\n  {url}: {}",
         check.display_table(),
         same + 1,
@@ -826,6 +834,22 @@ mod tests {
                 )
             );
         }
+    }
+
+    /// A first difference that the cut on a value hides is named in words,
+    /// since both replicas' lists read the same.
+    #[test]
+    fn a_disagreement_past_the_cut_says_so() {
+        let long = "T".repeat(SHOWN_TYPE);
+        let cols = |end: &str| vec![column("id", "UInt64"), column("v", &format!("{long}{end}"))];
+        let ([a, b], outcome, _) = validate_replicas(&["id"], [cols("a"), cols("b")]);
+        assert_eq!(
+            outcome.unwrap_err(),
+            format!(
+                "sink.clickhouse: replicas disagree on the schema of `t` from column 2, which \
+                 differs past the 256 characters shown:\n  {a}: v {long}…\n  {b}: v {long}…"
+            )
+        );
     }
 
     /// The columns the row does not declare share one warning, which lists

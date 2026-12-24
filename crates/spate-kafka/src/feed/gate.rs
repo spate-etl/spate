@@ -200,7 +200,8 @@ struct Unread {
     partitions: Vec<i32>,
     /// The partitions whose watermark read failed, under the error's text.
     errors: BTreeMap<String, BTreeSet<i32>>,
-    /// Why the pass did not read, or did not wait for, the others.
+    /// Why the others go back: the pass reached its bound before it read
+    /// them, or before the follower caught up on them.
     reasons: Vec<String>,
     /// The partitions whose watermark read failed, as opposed to the pass
     /// reaching its bound before it read them or the follower not catching

@@ -834,7 +834,8 @@ pub(crate) fn set_epoch(tpl: &mut TopicPartitionList, topic: &str, partition: i3
 /// the source pauses and resumes each one in turn as it accepts them.
 pub(crate) const MAX_ASSIGNED: usize = 10_000;
 
-/// The most partitions of one topic a message names.
+/// The most partitions one list in a message names. A message can hold
+/// several lists, such as one per topic.
 pub(crate) const MAX_SHOWN_PARTITIONS: usize = 64;
 
 /// `partitions` as a message lists them: at most [`MAX_SHOWN_PARTITIONS`],

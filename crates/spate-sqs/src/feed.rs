@@ -1817,12 +1817,12 @@ impl Settling {
 
 /// Send one batch of deletes, fails or hand-backs, retrying a transient
 /// failure until the oldest entry's deadline, or a close's bound if that
-/// comes first. `call` takes the close's bound. An entry SQS fails
-/// is dropped: the unit returns at its deadline, which the ack contract
-/// allows.
+/// comes first. `call` takes the close's bound, and gives each entry its index
+/// in `chunk` as its id. An entry SQS fails, or leaves out of its answer, is
+/// dropped: the unit returns at its deadline, which the ack contract allows.
 ///
-/// Returns how many entries SQS did not apply, or `Err` when the feed has
-/// stopped.
+/// Returns how many entries SQS did not report as applied, or `Err` when the
+/// feed has stopped.
 async fn settle_batch<F, Fut>(
     shared: &Shared,
     settling: Settling,
@@ -1840,14 +1840,23 @@ where
         let bound = shared.lock().close_bound(&*shared.clock);
         match call(bound).await {
             Ok(outcome) => {
-                for failure in &outcome.failed {
-                    tracing::debug!(
-                        code = %cut_to(&failure.code, REPLY_TEXT_MAX_CHARS),
-                        message = %cut_to(&failure.message, REPLY_TEXT_MAX_CHARS),
-                        "SQS refused {doing} a unit; it returns at its deadline"
-                    );
+                let mut unapplied = 0;
+                for i in 0..chunk.len() {
+                    match entry_result(&outcome, i) {
+                        Some(Ok(())) => continue,
+                        Some(Err(failure)) => tracing::debug!(
+                            code = %cut_to(&failure.code, REPLY_TEXT_MAX_CHARS),
+                            message = %cut_to(&failure.message, REPLY_TEXT_MAX_CHARS),
+                            "SQS refused {doing} a unit; it returns at its deadline"
+                        ),
+                        None => tracing::debug!(
+                            "SQS reported neither success nor failure for {doing} a unit; \
+                             it may return at its deadline"
+                        ),
+                    }
+                    unapplied += 1;
                 }
-                return Ok(outcome.failed.len());
+                return Ok(unapplied);
             }
             Err(e) if e.class != ErrorClass::Retryable => {
                 shared.set_fatal(&e);

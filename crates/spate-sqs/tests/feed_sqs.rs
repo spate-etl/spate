@@ -682,6 +682,48 @@ fn a_failed_unit_is_set_visible_at_once() {
     io.shutdown_timeout(Duration::from_secs(2));
 }
 
+/// Pins that the feed finds every entry of a full batch in SQS's reply: a
+/// close that hands back ten units in one call is confirmed, and all ten are
+/// visible again. An entry it did not find would reject the close.
+#[test]
+#[ignore = "requires Docker"]
+fn a_close_that_hands_back_a_full_batch_is_confirmed() {
+    let mq = ElasticMq::start().unwrap();
+    let url = queue_with_dead_letter(&mq, "batch");
+    let section = loaded_feed(&feed_yaml(&mq, &url, Duration::from_secs(300), ""));
+    let io = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let feed = connect_section(&section, io.handle()).unwrap();
+    let (waker, park) = wake_channel();
+    feed.set_waker(waker);
+    for i in 0..10 {
+        publish(&feed, Unit::new(format!("u{i}"), "a unit to hand back"));
+    }
+    let mut held = 0;
+    wait_until(HANG, "all ten units are held", || {
+        let got = feed.receive(10).unwrap().len();
+        if got == 0 {
+            park.park(Duration::from_millis(100));
+        }
+        held += got;
+        held == 10
+    });
+    let mut closed = feed.close(HANG).expect("the feed has units to hand back");
+    let outcome = wait_for_value(
+        HANG,
+        "the close settles",
+        || closed.try_outcome(),
+        Option::is_some,
+    );
+    assert!(matches!(outcome, Some(Ok(()))), "{outcome:?}");
+    assert_eq!(queue_counts(&mq, path_of(&url)), (10, 0));
+    drop(feed);
+    io.shutdown_timeout(Duration::from_secs(2));
+}
+
 /// Connect a feed to `queue_url` at the default visibility, on a runtime of
 /// its own, and stop it again.
 fn connect(mq: &ElasticMq, queue_url: &str) -> Result<(), ConnectError> {

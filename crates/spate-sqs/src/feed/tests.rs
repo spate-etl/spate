@@ -4,7 +4,7 @@
 )]
 
 use super::*;
-use crate::queue::BoxFuture;
+use crate::queue::{BatchOutcome, BoxFuture, EntryFailure};
 use crate::scripted::{Failure, Message, ScriptedQueue};
 use spate_core::backoff::DEFAULT_JITTER;
 use spate_core::clock::LONGEST_DEADLINE;
@@ -3535,9 +3535,10 @@ async fn a_close_that_drops_a_delete_settles_err() {
         .unwrap_err()
         .reason()
         .to_owned();
-    assert!(
-        e.starts_with("the close gave up 1 of its deletes, fails and hand-backs unapplied"),
-        "{e}"
+    assert_eq!(
+        e,
+        "the close gave up 1 of its deletes, fails and hand-backs unconfirmed; those units \
+         may return after their visibility period"
     );
 }
 
@@ -3611,9 +3612,10 @@ async fn a_close_reaching_its_bound_with_entries_unsent_settles_err() {
         .unwrap_err()
         .reason()
         .to_owned();
-    assert!(
-        e.starts_with("the close reached its bound with 1 deletes, fails or hand-backs unsent;"),
-        "{e}"
+    assert_eq!(
+        e,
+        "the close reached its bound with 1 deletes, fails or hand-backs unsent or unanswered; \
+         those units may return after their visibility period"
     );
 }
 
@@ -3656,7 +3658,7 @@ async fn a_close_reaches_its_bound_on_the_close_clock() {
         .reason()
         .to_owned();
     assert!(
-        e.starts_with("the close reached its bound with 1 deletes, fails or hand-backs unsent;"),
+        e.starts_with("the close reached its bound with 1 deletes, fails or hand-backs unsent"),
         "{e}"
     );
 }
@@ -6636,6 +6638,57 @@ fn refused_entries_are_logged_with_their_text_cut() {
         "{}",
         refused[0]
     );
+}
+
+/// Pins that a batch counts and logs the entries it sent, whatever SQS's
+/// answer lists: an entry the answer leaves out is not applied, and a failure
+/// of an entry the batch did not send is ignored.
+#[test]
+fn a_batch_counts_and_logs_only_the_entries_it_sent() {
+    let failed = |ids: std::ops::Range<usize>| -> Vec<EntryFailure> {
+        ids.map(|i| EntryFailure {
+            id: i.to_string(),
+            sender_fault: true,
+            code: "C".to_owned(),
+            message: "M".to_owned(),
+        })
+        .collect()
+    };
+    let refused = "SQS refused deleting a unit; it returns at its deadline";
+    let unanswered = "SQS reported neither success nor failure for deleting a unit; \
+                      it may return at its deadline";
+    // Entries sent, ids applied, ids failed, refused lines, unanswered lines.
+    for (sent, applied, failures, refusals, silences) in [
+        (2, vec!["0", "1"], 0..0, 0, 0),
+        (1, vec![], 0..1000, 1, 0),
+        (1, vec![], 0..0, 0, 1),
+        (3, vec!["0"], 1..2, 1, 1),
+    ] {
+        let outcome = BatchOutcome {
+            successful: applied.into_iter().map(str::to_owned).collect(),
+            failed: failed(failures),
+        };
+        let case = format!("{sent} sent, answered {} failures", outcome.failed.len());
+        let mut unapplied = None;
+        let lines = spate_test::capture_logs(tracing::Level::DEBUG, || {
+            on_paused_runtime(async {
+                let (feed, _queue) = start(MINUTE);
+                let chunk: Vec<Settle> = (0..sent)
+                    .map(|i| Settle {
+                        handle: format!("h{i}"),
+                        deadline: feed.shared.now() + MINUTE,
+                    })
+                    .collect();
+                let answer = |_| std::future::ready(Ok(outcome.clone()));
+                unapplied =
+                    Some(settle_batch(&feed.shared, Settling::Delete, &chunk, answer).await);
+            });
+        });
+        let count = |text: &str| lines.iter().filter(|l| l.contains(text)).count();
+        assert_eq!(unapplied, Some(Ok(refusals + silences)), "{case}");
+        assert_eq!(count(refused), refusals, "{case}: {lines:#?}");
+        assert_eq!(count(unanswered), silences, "{case}: {lines:#?}");
+    }
 }
 
 /// Pins that a depth reading of the dead letters, and the error of a failed

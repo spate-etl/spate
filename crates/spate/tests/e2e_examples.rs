@@ -988,6 +988,34 @@ fn csv_to_kafka_example_writes_csv_and_drains() {
     );
 }
 
+/// `s3_kafka_backfill`: units published to the `kafka` feed's work topic, read
+/// from local objects. The example stops itself once every row is written, and
+/// the drain commits every unit's offset.
+#[test]
+#[ignore = "requires Docker"]
+fn s3_kafka_example_commits_every_unit() {
+    // The shared harness boots ClickHouse too; this example does not use it.
+    let h = Harness::start();
+    let env = [("KAFKA_BROKERS", h.brokers.clone())];
+    // The example's own wait for its rows is `HANG`, and its message says more
+    // than this one's, so this one ends later.
+    let log = spawn("s3_kafka_backfill", None, &env).wait_exit(HANG + HANG);
+    assert!(
+        log.lines()
+            .any(|l| l.starts_with("pipeline exit: Completed; ")),
+        "the run did not complete\n--- log ---\n{log}"
+    );
+    let units = topic_count(&h.brokers, "s3-kafka-demo");
+    assert_eq!(units, 12, "one message per unit");
+    let committed = committed_total(&h.committed("s3-kafka-demo", "s3-kafka-demo", 3));
+    assert_eq!(committed, 12, "the drain committed every unit");
+    assert_eq!(
+        topic_count(&h.brokers, "s3-kafka-demo-dead"),
+        0,
+        "a unit reached the dead-letter topic\n--- log ---\n{log}"
+    );
+}
+
 // ── ClickHouse only ────────────────────────────────────────────────────────
 
 /// `clickhouse_aggregating_mv`: rows into a `Null` landing table, aggregate

@@ -668,8 +668,8 @@ pub(crate) fn create_partitions<C: ConsumerContext>(
 ) {
     let rk = consumer.client().native_ptr();
     for elem in tpl.elements() {
-        // A name librdkafka cannot take is skipped, and `pause` then skips
-        // that partition too.
+        // Always converts: librdkafka stores the list's names NUL-terminated,
+        // so none holds an inner NUL.
         let Ok(topic) = CString::new(elem.topic()) else {
             continue;
         };

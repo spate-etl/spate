@@ -86,7 +86,7 @@ use super::write::{
 use super::{Closing, Core, Gating, LatchOnPanic, State, Topics};
 use crate::client::{
     CLOSE_WAIT, PendingCommit, check_assignment, close_in_background, create_partitions, epoch_of,
-    last_header, message_epoch, named_by_topic, read_position, send_commit, set_epoch,
+    last_header, message_epoch, read_position, send_commit, set_epoch,
 };
 use crate::context::{Intent, SourceContext};
 #[cfg(test)]
@@ -607,15 +607,11 @@ impl Driver {
         let budget = self.budget(until);
         let refused = seek_starts(seek, budget, |list, budget| self.seek(list, budget));
         let now = self.core.clock().now();
-        let refused: Vec<Tp> = targets
-            .into_iter()
-            .filter(|(tp, _, _)| named_in(&refused, tp))
-            .map(|(tp, offset, epoch)| {
-                self.validating.refused(tp.clone(), offset, epoch, now);
-                tp
-            })
-            .collect();
-        self.hold_validating(refused);
+        for (tp, offset, epoch) in targets {
+            if named_in(&refused, &tp) {
+                self.validating.refused(tp, offset, epoch, now);
+            }
+        }
         let owned = {
             let mut st = self.core.lock();
             st.tracker.assign_from(started);
@@ -722,9 +718,13 @@ impl Driver {
     }
 
     /// Pause `tpl` ahead of its `assign`, recording the partitions in
-    /// [`paused`](Self::paused) when `held`. A partition `pause` skips is
-    /// left to [`backpressure`](Self::backpressure), which pauses it after
-    /// the `assign`.
+    /// [`paused`](Self::paused) when `held`.
+    ///
+    /// A partition whose seek is refused relies on this pause to read nothing
+    /// until a seek is accepted. The pause skips no partition:
+    /// [`create_partitions`] makes the client's object for each one, and
+    /// librdkafka keeps that object, and the pause set on it, through the
+    /// `assign`.
     fn pause_before_assign(&mut self, tpl: &TopicPartitionList, held: bool) {
         if tpl.count() == 0 {
             return;
@@ -732,13 +732,7 @@ impl Driver {
         create_partitions(&self.consumer, tpl);
         match self.consumer.pause(tpl) {
             Ok(()) if held => {
-                let paused: Vec<Tp> = self
-                    .tps(tpl)
-                    .into_iter()
-                    .zip(tpl.elements())
-                    .filter(|(_, e)| e.error().is_ok())
-                    .map(|(tp, _)| tp)
-                    .collect();
+                let paused = self.tps(tpl);
                 self.paused.extend(paused);
             }
             Ok(()) => {}
@@ -747,26 +741,6 @@ impl Driver {
                 "pausing partitions before accepting their assignment failed; a fetch that \
                  completes before their seek or pause is made again"
             ),
-        }
-    }
-
-    /// Pause `tps`, whose seek was refused, until a seek is accepted. A
-    /// partition the consumer would not pause reads from its commit
-    /// unchecked.
-    fn hold_validating(&mut self, tps: Vec<Tp>) {
-        if tps.is_empty() {
-            return;
-        }
-        if let Err(e) = self.consumer.pause(&tpl_of(&tps)) {
-            tracing::warn!(
-                error = %e,
-                partitions = %named_by_topic(tps.iter().map(|tp| (&*tp.topic, tp.partition))),
-                "pausing partitions until their committed offset is checked failed; they read \
-                 from it unchecked"
-            );
-            for tp in &tps {
-                self.validating.remove(tp);
-            }
         }
     }
 

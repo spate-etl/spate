@@ -5,7 +5,8 @@
 //! Each cell starts a fake cluster in a child process: one loopback listener
 //! per replica and one for the `distributed` block's endpoint, answering the
 //! sink's queries as a ClickHouse server does. The sink then runs each phase
-//! once, back to back, on a runtime shaped like the pipeline's IO runtime:
+//! once, back to back, on a runtime shaped like the pipeline's IO runtime,
+//! which here keeps its idle blocking-pool threads:
 //!
 //! - `connect`: `ClickHouseSinkBuilder::connect` with a `distributed` block,
 //!   which asks every replica for its schema, then the settings check, then
@@ -69,8 +70,7 @@ mod http_server;
 mod replicas;
 
 use http_server::{ClusterChild, ClusterSpec, SERVER_ENV, descriptors_for, serve_cluster};
-use replicas::{Phase, TABLE_HEAD, run_phases, sink_runtime, table_rows};
-use spate_core::sink::CHECK_TIMEOUT;
+use replicas::{Phase, TABLE_HEAD, Timing, run_phases, sink_runtime, table_rows};
 
 #[global_allocator]
 static ALLOC: spate_test_support::alloc::HighWater = spate_test_support::alloc::HighWater;
@@ -163,7 +163,7 @@ fn main() {
             spec,
             &sweep.phases,
             false,
-            CHECK_TIMEOUT,
+            Timing::pipeline(),
         );
         drop(runtime);
         out.write_all(table_rows(spec, &readings).as_bytes())

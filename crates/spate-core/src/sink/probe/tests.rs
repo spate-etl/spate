@@ -1,6 +1,7 @@
 //! `endpoint_probe` over a scripted writer.
 
 use super::*;
+use crate::clock::tokio::TestClock;
 use crate::error::ErrorClass;
 use crate::hash::FastSet;
 use crate::sink::{SealedBatch, default_replica_labels};
@@ -200,6 +201,46 @@ async fn a_silent_replica_fails_at_its_bound() {
         err.to_string(),
         "sink error (Retryable): shard 0 has no replica that answers; replica r-0-0: did not answer within 10s"
     );
+}
+
+/// A replica's bound runs on the round's clock: a silent replica still holds
+/// the round once tokio time has passed the bound, and fails when the round's
+/// clock reaches it.
+#[tokio::test(start_paused = true)]
+async fn a_replicas_bound_runs_on_the_rounds_clock() {
+    let writer = ProbeScript::default().silent([(0, 0)]);
+    fails_when_the_rounds_clock_reaches_the_bound(
+        probe_of(writer, places(1, 1)),
+        "sink error (Retryable): shard 0 has no replica that answers; replica r-0-0: did not answer within 10s",
+    )
+    .await;
+}
+
+/// A shared endpoint's bound runs on the round's clock, as a replica's does.
+#[tokio::test(start_paused = true)]
+async fn a_shared_endpoints_bound_runs_on_the_rounds_clock() {
+    let writer = ProbeScript::default().silent([(0, 0)]);
+    fails_when_the_rounds_clock_reaches_the_bound(
+        shared_endpoint_probe(writer, (0, 0), "b".into(), 1),
+        "sink error (Retryable): shard 0 has no replica that answers; replica b: did not answer within 10s",
+    )
+    .await;
+}
+
+/// Runs a round of `probe`, whose one endpoint is silent, on a frozen clock.
+/// The round is pending after twice the bound of paused time, and ends with
+/// `text` once its clock moves by the bound.
+async fn fails_when_the_rounds_clock_reaches_the_bound(probe: SinkProbeFn, text: &str) {
+    let clock = TestClock::frozen();
+    let mut round = probe(ProbeRound::unreported().with_io_clock(Arc::clone(&clock) as _));
+    let past = tokio::time::timeout(2 * REPLICA_PROBE_TIMEOUT, &mut round).await;
+    assert!(past.is_err(), "tokio time ended the round: {past:?}");
+    clock.advance(REPLICA_PROBE_TIMEOUT);
+    let err = tokio::time::timeout(HANG, round)
+        .await
+        .expect("the probe ends at the bound on the round's clock")
+        .unwrap_err();
+    assert_eq!(err.to_string(), text);
 }
 
 /// A shard with no replica can never be covered, so the round fails naming

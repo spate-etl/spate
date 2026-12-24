@@ -26,7 +26,11 @@ mod http_server;
 mod replicas;
 
 use http_server::{ClusterChild, ClusterSpec, Kind, SERVER_ENV, descriptors_for, serve_cluster};
-use replicas::{Phase, Sampler, measure, run_phases, sink_runtime};
+use replicas::{Phase, Sampler, Timing, measure, run_phases, sink_runtime};
+
+use spate_core::clock::{SyncClock, TestClock, tokio::TestClock as IoTestClock};
+use spate_core::sink::ProbeRound;
+use spate_test::HANG;
 
 #[global_allocator]
 static ALLOC: spate_test_support::alloc::HighWater = spate_test_support::alloc::HighWater;
@@ -373,10 +377,13 @@ fn phases_against(
     server.args([test, "--exact", "--nocapture"]);
     let mut child = ClusterChild::spawn(server, spec);
     let runtime = sink_runtime();
-    // The bench bounds each probe and re-read as the pipeline does; a test
-    // bounds them at `HANG`, so this bound only catches a hang. The sink's own
-    // per-replica probe and re-read bounds still run on the real clock (#2853).
-    let readings = run_phases(&runtime, &mut child, spec, phases, true, spate_test::HANG);
+    // The sink's own bounds never pass, so a slow runner fails no phase.
+    let timing = Timing {
+        sink: SyncClock::new(TestClock::frozen()),
+        round: ProbeRound::unreported().with_io_clock(IoTestClock::frozen()),
+        hang: Some(HANG),
+    };
+    let readings = run_phases(&runtime, &mut child, spec, phases, true, timing);
     drop(runtime);
     let status = child.close();
     assert!(status.success(), "the server exits cleanly: {status}");

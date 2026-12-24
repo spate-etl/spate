@@ -53,6 +53,8 @@ testing = []
 
 [dev-dependencies]
 spate-clickhouse = { path = ".", features = ["testing"] }
+# `testing`: both `TestClock`s, `ProbeRound::with_io_clock`, and
+# `SystemRoots::from_certs`, the trust stores the client tests build over.
 spate-core = { workspace = true, features = ["testing", "tls-roots"] }
 gungraun = { workspace = true }
 # The codec features serve the stock client the insert tests and benches

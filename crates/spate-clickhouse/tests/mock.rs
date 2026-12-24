@@ -25,11 +25,13 @@ use spate_clickhouse::testing::{
     ClusterReplicaRow, ColumnRow, cluster_row, store, system_clusters, system_columns,
 };
 use spate_clickhouse::{ClickHouseFormat, ClickHouseSink, ClickHouseSinkConfig};
-use spate_core::clock::{SyncClock, TestClock};
+use spate_core::clock::{SyncClock, TestClock, tokio::TestClock as IoTestClock};
 use spate_core::deser::Owned;
 use spate_core::error::{ConnectError, ConnectErrorKind, ErrorClass, SinkError, find_source};
-use spate_core::sink::{ProbeRound, SealedBatch, ShardWriter, SinkBundle, SinkCheckFn};
-use spate_test::record;
+use spate_core::sink::{
+    ProbeRound, SealedBatch, ShardWriter, SinkBundle, SinkCheckFn, SinkProbeFn,
+};
+use spate_test::{HANG, record};
 use std::sync::Arc;
 use std::time::Duration;
 use support::sealed;
@@ -55,6 +57,26 @@ fn matching_columns() -> Vec<ColumnRow> {
 fn answer_build(mock: &Mock, columns: Vec<ColumnRow>) {
     mock.add(handlers::provide(columns));
     mock.add(handlers::provide::<u8>([1u8]));
+}
+
+/// A clock that never moves, so a bound on it never passes.
+fn frozen() -> SyncClock {
+    SyncClock::new(TestClock::frozen())
+}
+
+/// Runs one round of `probe` with its bound on each replica on a frozen clock.
+async fn probed(probe: &SinkProbeFn) -> Result<(), SinkError> {
+    let round = ProbeRound::unreported().with_io_clock(IoTestClock::frozen());
+    tokio::time::timeout(HANG, probe(round))
+        .await
+        .expect("the probe ends")
+}
+
+/// Runs `check` once.
+async fn reread(check: &SinkCheckFn) -> Result<(), SinkError> {
+    tokio::time::timeout(HANG, check())
+        .await
+        .expect("the re-read ends")
 }
 
 async fn sink_for(url: &str) -> ClickHouseSink {
@@ -746,9 +768,7 @@ async fn probe_fn_covers_every_replica_with_its_own_clients() {
     let sink = sink_for(mock.url()).await;
     mock.add(handlers::provide::<u8>([1u8]));
     let probe = sink.probe_fn();
-    probe(ProbeRound::unreported())
-        .await
-        .expect("probe healthy replica");
+    probed(&probe).await.expect("probe healthy replica");
 
     // The bundle decomposition carries the probe, the clickhouse
     // component type, and URL replica labels.
@@ -762,16 +782,14 @@ async fn probe_fn_covers_every_replica_with_its_own_clients() {
     );
     let bundled_probe = parts.probe.expect("bundle carries a probe");
     mock.add(handlers::provide::<u8>([1u8]));
-    bundled_probe(ProbeRound::unreported())
-        .await
-        .expect("bundled probe works");
+    probed(&bundled_probe).await.expect("bundled probe works");
 
     // A server that stops answering after the sink is built: the probe fails.
     let dead = Mock::new();
     answer_build(&dead, matching_columns());
     let sink = sink_for(dead.url()).await;
     dead.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
-    assert!(sink.probe_fn()(ProbeRound::unreported()).await.is_err());
+    assert!(probed(&sink.probe_fn()).await.is_err());
 }
 
 /// A replica that fails its probe holds no readiness while another replica
@@ -789,7 +807,7 @@ async fn a_failed_replica_of_a_covered_shard_passes_the_probe() {
         .expect("both replicas agree");
     a.add(handlers::provide::<u8>([1u8]));
     b.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
-    sink.probe_fn()(ProbeRound::unreported())
+    probed(&sink.probe_fn())
         .await
         .expect("replica a answers for the shard");
 }
@@ -833,7 +851,7 @@ async fn a_failed_probe_names_its_replica() {
     answer_build(&dead, matching_columns());
     let sink = sink_for(dead.url()).await;
     dead.add(handlers::failure(hyper::StatusCode::SERVICE_UNAVAILABLE));
-    let err = sink.probe_fn()(ProbeRound::unreported())
+    let err = probed(&sink.probe_fn())
         .await
         .expect_err("the replica is down");
     assert_eq!(
@@ -1059,7 +1077,9 @@ fn distributed_builder_as(
         "table: orders\ncompression: none\nformat: {format}\ndistributed: {{ table: orders_dist }}\n"
     ))
     .expect("config yaml");
-    ClickHouseSinkBuilder::new(cfg, store(&rows)).expect("valid sink config")
+    ClickHouseSinkBuilder::new(cfg, store(&rows))
+        .expect("valid sink config")
+        .with_clock(frozen())
 }
 
 /// Queues the answers a placement by `expr` over `weights` needs after the
@@ -1075,7 +1095,9 @@ fn answer_placement(replicas: &(impl Store + ?Sized), expr: &str, weights: &[u32
 }
 
 async fn connect(builder: ClickHouseSinkBuilder) -> Result<ClickHouseSink, ConnectError> {
-    builder.connect::<Owned<TestRow>>().await
+    tokio::time::timeout(HANG, builder.connect::<Owned<TestRow>>())
+        .await
+        .expect("`connect` ends")
 }
 
 /// The `distributed` block's error under a startup error.
@@ -2576,7 +2598,7 @@ async fn connected_check(replicas: &Replicas, expr: &str, weights: &[u32]) -> Si
 
 /// The reason the check gives, asserting its class.
 async fn check_refusal(check: &SinkCheckFn, class: ErrorClass) -> String {
-    let err = check().await.expect_err("the re-read stops");
+    let err = reread(check).await.expect_err("the re-read stops");
     assert_eq!(err.class(), class, "{err}");
     spate_core::error::chain(&err)
 }
@@ -2864,7 +2886,7 @@ async fn check_beside(
     replicas: &Replicas,
     views: [Vec<ClusterReplicaRow>; 2],
 ) -> SinkCheckFn {
-    check_beside_on(front, replicas, views, SyncClock::system()).await
+    check_beside_on(front, replicas, views, frozen()).await
 }
 
 /// [`check_beside`] with the check's time on `clock`.
@@ -3043,7 +3065,7 @@ impl Held {
         self.clock.advance(after);
         endpoint_fails_at(&self.front, 0);
         queue(&self.replicas);
-        let err = (self.check)()
+        let err = reread(&self.check)
             .await
             .expect_err("the endpoint does not answer");
         (err.class(), spate_core::error::chain(&err))
@@ -3058,7 +3080,7 @@ impl Held {
     ) -> Result<(), SinkError> {
         self.clock.advance(after);
         queue(&self.front, &self.replicas);
-        (self.check)().await
+        reread(&self.check).await
     }
 }
 
@@ -3440,7 +3462,9 @@ async fn a_distributed_table_over_another_database_fails_the_check() {
          distributed: { table: orders_dist }\n",
     )
     .unwrap();
-    let builder = ClickHouseSinkBuilder::new(cfg, store(&[&[mock.url()]])).unwrap();
+    let builder = ClickHouseSinkBuilder::new(cfg, store(&[&[mock.url()]]))
+        .unwrap()
+        .with_clock(frozen());
     answer_placement(&mock, "xxHash64(id)", &[1]);
     let check = connect(builder)
         .await
@@ -3758,7 +3782,7 @@ fn rereads_logged_after(
             answer(&mock, i);
             let mut outcome = None;
             let lines = spate_test::capture_logs(tracing::Level::INFO, || {
-                outcome = Some(io.block_on(check()));
+                outcome = Some(io.block_on(reread(&check)));
             });
             (outcome.expect("ran"), lines)
         })

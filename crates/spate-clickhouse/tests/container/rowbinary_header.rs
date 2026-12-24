@@ -35,16 +35,11 @@ fn row(id: u8) -> DriftRow {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn a_same_width_alter_is_rejected_rather_than_silently_miswritten() {
-    let srv = Server::start_bare("drift-secret").await;
+    let srv = Server::start_bare().await;
     srv.admin.query(DDL).execute().await.expect("ddl");
 
-    let sink = sink_with::<Owned<DriftRow>>(
-        &srv.url,
-        "drifting",
-        "username: default\npassword: drift-secret\n",
-        "",
-    )
-    .await;
+    let sink =
+        sink_with::<Owned<DriftRow>>(&srv.url, "drifting", &credentials("default"), "").await;
     let mut encoder = sink.encoder::<Owned<DriftRow>>();
 
     let batch = encode_batch(&mut encoder, vec![row(1)], "drift-1").expect("encode");

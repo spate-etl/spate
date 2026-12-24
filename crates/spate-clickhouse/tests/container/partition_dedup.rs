@@ -54,7 +54,7 @@ async fn active_parts(admin: &clickhouse::Client) -> u64 {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn multi_partition_batch_stays_idempotent_per_partition() {
-    let srv = Server::start_bare("partition-secret").await;
+    let srv = Server::start_bare().await;
     srv.admin
         .query(
             "CREATE TABLE dated (id UInt64, dt Date) ENGINE = MergeTree \
@@ -65,13 +65,7 @@ async fn multi_partition_batch_stays_idempotent_per_partition() {
         .await
         .expect("create dated");
 
-    let sink = sink_with::<Owned<DatedRow>>(
-        &srv.url,
-        "dated",
-        "username: default\npassword: partition-secret\n",
-        "",
-    )
-    .await;
+    let sink = sink_with::<Owned<DatedRow>>(&srv.url, "dated", &credentials("default"), "").await;
 
     // 100 rows split across two adjacent dates (interleaved by id parity),
     // shipped as several frames to prove frame boundaries are irrelevant.
@@ -136,7 +130,7 @@ async fn multi_partition_batch_stays_idempotent_per_partition() {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn single_partition_batch_forms_one_dedup_unit() {
-    let srv = Server::start_bare("partition-secret").await;
+    let srv = Server::start_bare().await;
     srv.admin
         .query(
             "CREATE TABLE dated (id UInt64, dt Date) ENGINE = MergeTree \
@@ -157,7 +151,7 @@ async fn single_partition_batch_forms_one_dedup_unit() {
     let sink = sink_with::<Owned<DatedRow>>(
         &srv.url,
         "dated",
-        "username: default\npassword: partition-secret\n",
+        &credentials("default"),
         "settings: { max_insert_block_size: \"10\", min_insert_block_size_rows: \"0\", \
              min_insert_block_size_bytes: \"0\" }",
     )

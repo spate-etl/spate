@@ -207,7 +207,7 @@ fn encoded_row() -> WideRow {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn wide_type_table_round_trips() {
-    let srv = Server::start_bare("wide-secret").await;
+    let srv = Server::start_bare().await;
     let ddl_client = srv
         .admin
         .clone()
@@ -219,7 +219,7 @@ async fn wide_type_table_round_trips() {
     let sink = sink_with::<Owned<WideRow>>(
         &srv.url,
         "wide",
-        "username: default\npassword: wide-secret\n",
+        &credentials("default"),
         "settings: { input_format_binary_read_json_as_string: \"1\" }",
     )
     .await;

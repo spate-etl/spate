@@ -62,19 +62,15 @@ async fn same_token_dedupes_different_token_inserts() {
 async fn a_server_default_cannot_turn_deduplication_off() {
     let srv = Server::start().await;
     for ddl in [
-        "CREATE USER writer IDENTIFIED BY 'writer-secret' \
-         SETTINGS deduplicate_insert = 'disable'",
+        &format!(
+            "{} SETTINGS deduplicate_insert = 'disable'",
+            create_user("writer")
+        ),
         "GRANT INSERT ON default.orders TO writer",
     ] {
         srv.admin.query(ddl).execute().await.expect("ddl");
     }
-    let sink = sink_with::<Owned<Order>>(
-        &srv.url,
-        "orders",
-        "username: writer\npassword: writer-secret\n",
-        "",
-    )
-    .await;
+    let sink = sink_with::<Owned<Order>>(&srv.url, "orders", &credentials("writer"), "").await;
     let batch = sealed(&orders(0..100), "server-default", 2);
     for _ in 0..2 {
         sink.writer
@@ -92,20 +88,17 @@ async fn a_server_default_cannot_turn_deduplication_off() {
 async fn a_replica_that_pins_deduplication_off_fails_the_build() {
     let srv = Server::start().await;
     for ddl in [
-        "CREATE USER writer IDENTIFIED BY 'writer-secret' \
-         SETTINGS deduplicate_insert = 'disable' CONST",
+        &format!(
+            "{} SETTINGS deduplicate_insert = 'disable' CONST",
+            create_user("writer")
+        ),
         "GRANT INSERT ON default.orders TO writer",
     ] {
         srv.admin.query(ddl).execute().await.expect("ddl");
     }
-    let err = try_sink_with::<Owned<Order>>(
-        &srv.url,
-        "orders",
-        "username: writer\npassword: writer-secret\n",
-        "",
-    )
-    .await
-    .expect_err("a replica that refuses deduplicate_insert");
+    let err = try_sink_with::<Owned<Order>>(&srv.url, "orders", &credentials("writer"), "")
+        .await
+        .expect_err("a replica that refuses deduplicate_insert");
     assert_eq!(err.kind(), ConnectErrorKind::Refused, "{err}");
     assert!(
         matches!(
@@ -164,7 +157,7 @@ async fn a_refused_setting_fails_the_build() {
         let err = try_sink_with::<Owned<Order>>(
             &srv.url,
             "orders",
-            SERVER_CREDENTIALS,
+            &credentials("default"),
             &format!("settings: {{ {setting} }}\n"),
         )
         .await
@@ -191,7 +184,7 @@ async fn a_setting_that_empties_select_one_builds() {
     let sink = sink_with::<Owned<Order>>(
         &srv.url,
         "orders",
-        SERVER_CREDENTIALS,
+        &credentials("default"),
         "settings: { offset: \"5\" }\n",
     )
     .await;

@@ -48,7 +48,7 @@ fn edge_row() -> EdgeRow {
 #[tokio::test]
 #[ignore = "requires Docker"]
 async fn native_edge_case_columns_match_the_literal_row() {
-    let srv = Server::start_bare("edges-secret").await;
+    let srv = Server::start_bare().await;
     srv.admin
         .query(DDL)
         .execute()
@@ -58,7 +58,7 @@ async fn native_edge_case_columns_match_the_literal_row() {
     let sink = sink_with::<Owned<EdgeRow>>(
         &srv.url,
         "native_edges",
-        "username: default\npassword: edges-secret\n",
+        &credentials("default"),
         "format: native\n",
     )
     .await;

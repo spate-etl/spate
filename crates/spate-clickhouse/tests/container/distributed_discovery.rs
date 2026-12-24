@@ -19,8 +19,6 @@ use std::fmt::Debug;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
-const PW: &str = "discovery-secret";
-
 #[derive(Debug, Serialize, ClickHouseRow)]
 struct Row {
     s: String,
@@ -52,7 +50,8 @@ fn node_xml(keeper: &str, host: &str, shard: u32) -> String {
          <allow_experimental_cluster_discovery>1</allow_experimental_cluster_discovery>\
          <remote_servers><disc><discovery><path>/clickhouse/discovery/disc</path>\
          <shard>{shard}</shard><my_hostname>{host}</my_hostname><user>default</user>\
-         <password>{PW}</password></discovery></disc></remote_servers></clickhouse>"
+         <password>{pw}</password></discovery></disc></remote_servers></clickhouse>",
+        pw = password()
     )
 }
 
@@ -70,7 +69,7 @@ impl Node {
                 .with_name(image)
                 .with_tag(tag)
                 .with_env_var("CLICKHOUSE_USER", "default")
-                .with_env_var("CLICKHOUSE_PASSWORD", PW)
+                .with_env_var("CLICKHOUSE_PASSWORD", password())
                 .with_network(net)
                 .with_container_name(host)
                 .with_copy_to(
@@ -81,7 +80,7 @@ impl Node {
         .start()
         .await
         .unwrap_or_else(|e| panic!("start clickhouse node {host}: {e}"));
-        let (url, admin) = answering(&container, PW, host)
+        let (url, admin) = answering(&container, host)
             .await
             .unwrap_or_else(|e| panic!("{e}"));
         Node {
@@ -159,7 +158,7 @@ async fn stop_behind(node: &Node, relay: &Proxy) {
 /// Restarts `node` behind `relay`, returning once it answers HTTP.
 async fn restart_behind(node: &Node, host: &str, relay: &Proxy) -> clickhouse::Client {
     node.container.start().await.expect("start the node");
-    let (url, admin) = answering(&node.container, PW, host)
+    let (url, admin) = answering(&node.container, host)
         .await
         .unwrap_or_else(|e| panic!("{e}"));
     relay.repoint(&url);
@@ -225,10 +224,9 @@ async fn check_with(
         .iter()
         .map(|url| format!("  - replicas: [\"{url}\"]\n"))
         .collect();
-    let store: ClickHouseStoreConfig = serde_yaml::from_str(&format!(
-        "shards:\n{shards}username: default\npassword: {PW}\n"
-    ))
-    .expect("store yaml");
+    let store: ClickHouseStoreConfig =
+        serde_yaml::from_str(&format!("shards:\n{shards}{}", credentials("default")))
+            .expect("store yaml");
     let builder = ClickHouseSinkBuilder::new(cfg, store).expect("valid sink config");
     let builder = match clock {
         Some(clock) => builder.with_clock(clock.clone()),

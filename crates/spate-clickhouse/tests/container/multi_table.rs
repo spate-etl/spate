@@ -24,7 +24,7 @@ async fn make_table(admin: &clickhouse::Client, table: &str) {
 async fn sink_for_table(url: &str, table: &str) -> ClickHouseSink {
     let cfg: ClickHouseSinkConfig =
         serde_yaml::from_str(&format!("table: {table}\n")).expect("config yaml");
-    ClickHouseSinkBuilder::new(cfg, store(url, SERVER_CREDENTIALS))
+    ClickHouseSinkBuilder::new(cfg, store(url, &credentials("default")))
         .expect("valid sink config")
         .connect::<Owned<Order>>()
         .await

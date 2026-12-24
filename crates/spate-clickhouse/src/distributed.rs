@@ -59,7 +59,7 @@ use crate::schema::{
 };
 use crate::writer::ClickHouseEndpoint;
 use serde::{Deserialize, Serialize};
-use spate_core::error::{REPLY_TEXT_MAX_CHARS, SinkError, cut_to};
+use spate_core::error::{REPLY_TEXT_MAX_CHARS, SinkError, capped_list, cut_to};
 use spate_core::sink::{CHECK_TIMEOUT, REPLICAS_AT_ONCE, SinkCheckFn};
 use spate_core::task::try_at_once;
 use std::convert::Infallible;
@@ -1469,16 +1469,7 @@ fn wrong_shard_text(
 /// `nums` as a message quotes them: at most [`MAX_SHOWN_SHARDS`], then a
 /// count of the rest.
 pub(crate) fn shown_shard_nums(nums: &[u32]) -> String {
-    let shown: Vec<String> = nums
-        .iter()
-        .take(MAX_SHOWN_SHARDS)
-        .map(u32::to_string)
-        .collect();
-    let text = shown.join(", ");
-    match nums.len().checked_sub(MAX_SHOWN_SHARDS) {
-        Some(rest) if rest > 0 => format!("{text} and {rest} more"),
-        _ => text,
-    }
+    capped_list(nums, MAX_SHOWN_SHARDS)
 }
 
 /// Log the placement `connect` read and which store shards a replica

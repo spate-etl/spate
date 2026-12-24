@@ -645,6 +645,32 @@ pub fn cut_to(text: &str, max_chars: usize) -> String {
     cut
 }
 
+/// `items` joined with `, ` as a message lists them: at most `max`, then
+/// ` and N more` for the rest. A `max` of 0 lists none and prints `N more`.
+/// It is for a list whose length only a server's reply decides. It does not
+/// cut the items, so cut each one with [`cut_to`].
+#[doc(hidden)]
+#[must_use]
+pub fn capped_list<I>(items: I, max: usize) -> String
+where
+    I: IntoIterator<Item: std::fmt::Display, IntoIter: ExactSizeIterator>,
+{
+    let items = items.into_iter();
+    let rest = items.len().saturating_sub(max);
+    let mut text = items
+        .take(max)
+        .map(|item| item.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if rest > 0 {
+        if max > 0 {
+            text.push_str(" and ");
+        }
+        text.push_str(&format!("{rest} more"));
+    }
+    text
+}
+
 /// `err`'s [`chain`] cut to [`REPLY_TEXT_MAX_CHARS`] characters and `…`: the
 /// text [`ClientError`] prints. It is for a log line that renders a client's
 /// error itself, with no role error that holds it in a [`ClientError`].
@@ -1165,6 +1191,37 @@ mod tests {
     fn cut_to_cuts_at_the_bound_it_is_given() {
         assert_eq!(cut_to("abcdef", 3), "abc…");
         assert_eq!(cut_to("abcdef", 6), "abcdef");
+    }
+
+    /// A list of at most the cap is whole, and a longer one ends with a count
+    /// of the items left out.
+    #[test]
+    fn capped_list_counts_the_items_past_the_cap() {
+        for (len, max, text) in [
+            (0, 3, ""),
+            (1, 3, "1"),
+            (2, 3, "1, 2"),
+            (3, 3, "1, 2, 3"),
+            (4, 3, "1, 2, 3 and 1 more"),
+            (40, 3, "1, 2, 3 and 37 more"),
+            (0, 0, ""),
+            (3, 0, "3 more"),
+        ] {
+            let items: Vec<u32> = (1..=len).collect();
+            assert_eq!(capped_list(&items, max), text, "{len} items, cap {max}");
+        }
+    }
+
+    /// The items past the cap are counted and never made.
+    #[test]
+    fn capped_list_makes_only_the_items_it_lists() {
+        let made = std::cell::Cell::new(0);
+        let items = ["a", "b", "c", "d", "e"].iter().map(|item| {
+            made.set(made.get() + 1);
+            cut_to(item, 7)
+        });
+        assert_eq!(capped_list(items, 3), "a, b, c and 2 more");
+        assert_eq!(made.get(), 3);
     }
 
     /// The held error is reachable by its type through `inner`.

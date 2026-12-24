@@ -4003,6 +4003,8 @@ async fn a_close_waits_for_a_receive_on_the_close_clock() {
     assert!(feed.receive(2).unwrap().is_empty());
     until("the unit is buffered", || feed.buffered() == 1).await;
     until("the next poll is sent", || queue.receives().len() == 2).await;
+    // Moves the feed's clock ahead, so a hand-back timed on it shows.
+    step(RECEIVE_GRACE).await;
     let mut closed = feed.close(Duration::from_secs(10)).unwrap();
     settle_tasks().await;
     assert_eq!(handed_back(&queue.visibility()), ["h0"]);

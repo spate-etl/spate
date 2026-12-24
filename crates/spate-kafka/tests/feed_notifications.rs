@@ -18,7 +18,7 @@ use spate_core::pipeline::ExitState;
 use spate_test::{HANG, wait_for_value, wait_until};
 use spate_test_s3_feed::{recs, written};
 use spate_test_support::{
-    KAFKA_PORT, KafkaBroker, RGW_OPAQUE_DATA, S3Store, SingleBroker, Store, free_ports,
+    KAFKA_PORT, KafkaBroker, RGW_OPAQUE_DATA, S3Store, SingleBroker, Store, docker_name, free_ports,
 };
 use support::feed::{
     DEAD, ON_BROKER, RETRY, WORK, Worker, committed_once, create_topics, feed_yaml, high_watermark,
@@ -26,8 +26,6 @@ use support::feed::{
 };
 use testcontainers::ImageExt;
 use testcontainers::core::IntoContainerPort;
-
-const BUCKET: &str = "notified";
 
 /// Pins the read of a notified object end to end: the store publishes the
 /// notification for a key with a space, `#`, `[ ]`, `%` and a non-ASCII
@@ -197,7 +195,7 @@ fn every_notified_key_reads_its_own_object() {
     let store = n.s3.store();
     let messages = read_topic(&n.brokers, WORK, total);
     for key in keys {
-        let expect = announced(store, key, "Put");
+        let expect = announced(store, &n.bucket, key, "Put");
         let message = messages
             .iter()
             .find(|m| {
@@ -291,7 +289,12 @@ fn a_multipart_object_is_announced_at_its_stored_size_and_read() {
     .expect("the wait ends on a read");
     let messages = read_topic(&n.brokers, WORK, 1);
     let record = notification_record(&messages[0]);
-    let expect = announced(n.s3.store(), path.as_ref(), "CompleteMultipartUpload");
+    let expect = announced(
+        n.s3.store(),
+        &n.bucket,
+        path.as_ref(),
+        "CompleteMultipartUpload",
+    );
     assert_eq!(record["eventName"], expect.event_name);
     assert_eq!(
         record["s3"]["object"]["size"].as_u64(),
@@ -328,7 +331,7 @@ fn a_multipart_object_is_announced_at_its_stored_size_and_read() {
     assert_eq!(worker.stop(), ExitState::Completed);
 }
 
-/// What a store announces for an object written at `key` by an
+/// What a store announces for an object written in `bucket` at `key` by an
 /// `ObjectCreated:{event}` request.
 struct Announced {
     /// The record's `s3.object.key`.
@@ -339,12 +342,12 @@ struct Announced {
     event_name: String,
 }
 
-fn announced(store: Store, key: &str, event: &str) -> Announced {
+fn announced(store: Store, bucket: &str, key: &str, event: &str) -> Announced {
     match store {
         Store::Rustfs => {
             let encoded = rustfs_encoded(key);
             Announced {
-                kafka_key: Some(format!("{BUCKET}/{encoded}")),
+                kafka_key: Some(format!("{bucket}/{encoded}")),
                 key: encoded,
                 source: "rustfs:s3",
                 event_name: format!("s3:ObjectCreated:{event}"),
@@ -450,11 +453,12 @@ fn unquoted(etag: &str) -> &str {
     etag.trim_matches('"')
 }
 
-/// A broker, a notifying store in its network namespace with [`BUCKET`]
+/// A broker, a notifying store in its network namespace with a bucket
 /// configured, and a client for the bucket. The store is declared first, so
 /// it is dropped before the broker whose namespace it runs in.
 struct Notifying {
     s3: S3Store,
+    bucket: String,
     client: object_store::aws::AmazonS3,
     io: tokio::runtime::Runtime,
     brokers: String,
@@ -477,7 +481,7 @@ impl std::ops::Deref for Reading {
 
 impl Notifying {
     /// Starts the broker and the selected store in its network namespace, with
-    /// [`BUCKET`] sending its notifications to the work topic. The broker maps
+    /// a bucket sending its notifications to the work topic. The broker maps
     /// the store's port: the store reaches the broker on the listener it
     /// advertises to other containers.
     fn start() -> Notifying {
@@ -497,20 +501,22 @@ impl Notifying {
         create_topics(&brokers);
         let s3 = S3Store::start_notifying(kafka.container().id(), s3_port, WORK)
             .expect("start the S3 store");
-        s3.create_bucket(BUCKET).expect("create bucket");
+        let bucket = docker_name("notified");
+        s3.create_bucket(&bucket).expect("create bucket");
         // A store's refusal reaches the caller: a bucket that does not exist has
         // no notification configuration to set.
         let refused = s3.put_bucket_notification("absent");
         assert!(refused.is_err(), "{refused:?}");
-        s3.put_bucket_notification(BUCKET)
+        s3.put_bucket_notification(&bucket)
             .expect("configure notifications");
-        let client = s3.client_builder(BUCKET).build().expect("S3 client");
+        let client = s3.client_builder(&bucket).build().expect("S3 client");
         let io = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
         Notifying {
             s3,
+            bucket,
             client,
             io,
             brokers,
@@ -535,7 +541,7 @@ impl Notifying {
         let group = spate_test::unique_name(name);
         // The `s3` store the source names joins the feed's `kafka` store
         // under the one top-level `stores:` key.
-        let source = format!("  s3:\n    url: \"s3://{BUCKET}/\"\n  store: data\n");
+        let source = format!("  s3:\n    url: \"s3://{}/\"\n  store: data\n", self.bucket);
         let feed = feed_yaml(&self.brokers, &group, "", "").replacen(
             "stores:\n",
             &format!(

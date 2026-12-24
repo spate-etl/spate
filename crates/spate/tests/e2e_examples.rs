@@ -40,8 +40,8 @@ use rdkafka::producer::{BaseRecord, Producer};
 use spate_test::{HANG, metric_sum, wait_for_value};
 use spate_test_kafka_read::{Take, read_kept};
 use spate_test_support::{
-    ACCESS_KEY, ElasticMq, REGION, S3Store, SECRET_KEY, admin_addr, avro_datum, from_start,
-    producer, reported_executable, send, topic_partitions_once,
+    ACCESS_KEY, ElasticMq, REGION, S3Store, SECRET_KEY, admin_addr, avro_datum, docker_name,
+    from_start, producer, reported_executable, send, topic_partitions_once,
 };
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -49,7 +49,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
-use support::{CH_PASSWORD, Harness, committed_total, http_get};
+use support::{Harness, ch_password, committed_total, http_get};
 
 /// Registry id the flagship example's payloads are framed under. The harness
 /// stub already serves its own `Event` schema; `OrderPlaced` gets one of its
@@ -341,7 +341,7 @@ fn ch_env(h: &Harness) -> Vec<(&'static str, String)> {
         ("KAFKA_BROKERS", h.brokers.clone()),
         ("SCHEMA_REGISTRY_URL", h.registry_url.clone()),
         ("CLICKHOUSE_URL", h.ch_url.clone()),
-        ("CLICKHOUSE_PASSWORD", CH_PASSWORD.to_string()),
+        ("CLICKHOUSE_PASSWORD", ch_password().to_owned()),
     ]
 }
 
@@ -1054,7 +1054,7 @@ fn clickhouse_aggregating_mv_example_builds_states() {
     let config = render_config("clickhouse_aggregating_mv");
     let env = vec![
         ("CLICKHOUSE_URL", h.ch_url.clone()),
-        ("CLICKHOUSE_PASSWORD", CH_PASSWORD.to_string()),
+        ("CLICKHOUSE_PASSWORD", ch_password().to_owned()),
     ];
     spawn("clickhouse_aggregating_mv", Some(&config), &env).wait_exit(HANG);
 
@@ -1154,7 +1154,7 @@ fn clickhouse_load_completes_and_repeats_its_workload() {
     .expect("write shaped config");
     let env = vec![
         ("CLICKHOUSE_URL", h.ch_url.clone()),
-        ("CLICKHOUSE_PASSWORD", CH_PASSWORD.to_string()),
+        ("CLICKHOUSE_PASSWORD", ch_password().to_owned()),
         ("SPATE_LOAD_COUNT", "20000".to_string()),
     ];
 
@@ -1364,7 +1364,8 @@ fn s3_sqs_bounded_example_ends_on_its_own() {
 fn s3_sqs_notification_example_reads_every_object_until_sigterm() {
     let mq = ElasticMq::start().expect("start ElasticMQ");
     let store = S3Store::start(None).expect("start the S3 store");
-    store.create_bucket("events").expect("create the bucket");
+    let bucket = docker_name("events");
+    store.create_bucket(&bucket).expect("create the bucket");
     let dead = mq
         .create_queue_with_attributes("events-dlq", &[("MessageRetentionPeriod", "1209600")])
         .expect("create the dead-letter queue");
@@ -1378,7 +1379,7 @@ fn s3_sqs_notification_example_reads_every_object_until_sigterm() {
         "s3_sqs_notifications",
         None,
         &[
-            ("S3_BUCKET", "events".to_owned()),
+            ("S3_BUCKET", bucket),
             ("SQS_QUEUE_URL", format!("{}{queue}", mq.endpoint())),
             ("AWS_ENDPOINT_URL", store.endpoint()),
             ("AWS_ENDPOINT_URL_SQS", mq.endpoint()),

@@ -13,7 +13,7 @@ use testcontainers::core::IntoContainerPort;
 use testcontainers::runners::SyncRunner;
 use testcontainers::{Container, ContainerRequest, GenericImage, ImageExt};
 
-use crate::{container_image, free_port, http, started};
+use crate::{container_image, docker_name, free_port, http, started};
 
 /// The container port of the SQS query API.
 pub const QUERY_PORT: u16 = 9324;
@@ -33,6 +33,9 @@ pub struct Received {
 pub struct ElasticMq {
     container: Container<GenericImage>,
     api: SocketAddr,
+    /// Starts every queue's name. A receive left over from another run's
+    /// server can reach this one, which has no queue of that run's name.
+    tag: String,
 }
 
 impl fmt::Debug for ElasticMq {
@@ -75,7 +78,11 @@ impl ElasticMq {
             || call(api, "/", &[("Action", "ListQueues")]).map(|_| ()),
             &container,
         )?;
-        Ok(ElasticMq { container, api })
+        Ok(ElasticMq {
+            container,
+            api,
+            tag: docker_name("q"),
+        })
     }
 
     /// The endpoint URL a client on the host reaches the query API at.
@@ -84,9 +91,11 @@ impl ElasticMq {
         format!("http://{}", self.api)
     }
 
-    /// Creates the queue `name` and returns its path on this server, such as
-    /// `/000000000000/name`. The queue URL the server reports names its own
-    /// address, which the host does not reach.
+    /// Creates a queue named for `name` and returns its path on this server,
+    /// such as `/000000000000/<tag>-name`. The tag is a [`docker_name`] this
+    /// server gives each of its queues, so the path of `name` followed by
+    /// `-dlq` is the path of the queue `name-dlq`. The queue URL the server
+    /// reports names its own address, which the host does not reach.
     ///
     /// # Errors
     ///
@@ -95,8 +104,8 @@ impl ElasticMq {
         self.create_queue_with_attributes(name, &[])
     }
 
-    /// Creates the queue `name` with each `(name, value)` queue attribute,
-    /// such as `("RedrivePolicy", …)`, and returns its path as
+    /// Creates a queue named for `name` with each `(name, value)` queue
+    /// attribute, such as `("RedrivePolicy", …)`, and returns its path as
     /// [`ElasticMq::create_queue`] does.
     ///
     /// # Errors
@@ -108,6 +117,7 @@ impl ElasticMq {
         name: &str,
         attributes: &[(&str, &str)],
     ) -> Result<String, String> {
+        let queue = format!("{}-{name}", self.tag);
         let keys: Vec<(String, String)> = (1..=attributes.len())
             .map(|n| {
                 (
@@ -116,7 +126,7 @@ impl ElasticMq {
                 )
             })
             .collect();
-        let mut params = vec![("Action", "CreateQueue"), ("QueueName", name)];
+        let mut params = vec![("Action", "CreateQueue"), ("QueueName", queue.as_str())];
         for ((name_key, value_key), (attribute, value)) in keys.iter().zip(attributes) {
             params.push((name_key.as_str(), attribute));
             params.push((value_key.as_str(), value));

@@ -807,7 +807,7 @@ fn connecting_logs_what_the_startup_checks_read() {
         "max_receive_count",
         "dead_letter_queue",
         "dead_letter_retention_seconds",
-        ":logged-dlq",
+        "-logged-dlq",
         "dead_letter_visible=1",
     ] {
         assert!(line.contains(field), "{field}: {line}");

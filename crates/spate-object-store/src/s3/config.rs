@@ -97,13 +97,17 @@ impl S3StoreConfig {
     /// - a bucket key in `object_store`, under any spelling;
     /// - a key in `object_store` the S3 client does not know;
     /// - an endpoint, `metadata_endpoint` or `endpoint_url_sts` in
-    ///   `object_store` that is not a URL, or carries userinfo, a query or a
-    ///   fragment;
-    /// - a `container_credentials_full_uri` in `object_store` that is not a
-    ///   URL, or carries userinfo or a fragment;
+    ///   `object_store` that is not an `http` or `https` URL, or carries
+    ///   userinfo, a query or a fragment;
+    /// - a `container_credentials_full_uri` in `object_store` that is not an
+    ///   `http` or `https` URL, or carries userinfo or a fragment;
     /// - a region or any of those URLs that holds whitespace or a control
     ///   character;
     /// - `tls.root_ca` beside an endpoint that is not `https://`.
+    ///
+    /// An `http://` endpoint without `allow_http` passes, because
+    /// `AWS_ALLOW_HTTP` can allow it. Building the client refuses one that
+    /// neither allows.
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.check(&SectionPath::unplaced(STORE_KIND))
     }

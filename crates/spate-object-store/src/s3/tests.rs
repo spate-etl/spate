@@ -45,7 +45,12 @@ fn an_empty_trust_store_fails_only_an_https_store() {
 /// adds a root.
 #[test]
 fn a_store_needs_a_root_only_when_it_verifies_against_the_system() {
-    let needs = |pairs: &[(&str, &str)]| needs_root(&apply_options(bare(), &map(pairs)));
+    let needs_at = |url: &str, pairs: &[(&str, &str)]| {
+        let builder = apply_options(bare(), &map(pairs));
+        let endpoint = called_endpoint(&builder, &Url::parse(url).unwrap()).unwrap();
+        needs_root(&builder, endpoint.as_ref())
+    };
+    let needs = |pairs: &[(&str, &str)]| needs_at("s3://b/data/", pairs);
     assert!(needs(&[]));
     assert!(!needs(&[("endpoint", "http://127.0.0.1:9000")]));
     assert!(!needs(&[("allow_invalid_certificates", "true")]));
@@ -55,6 +60,10 @@ fn a_store_needs_a_root_only_when_it_verifies_against_the_system() {
     assert!(!needs(&[proxy, proxy_ca]));
     assert!(needs(&[proxy]));
     assert!(needs(&[proxy_ca]));
+    assert!(needs_at(
+        "https://acct.r2.cloudflarestorage.com/b/data/",
+        &[("endpoint", "http://127.0.0.1:9000")]
+    ));
 }
 
 /// A store that turns certificate checks off, or trusts a proxy CA, opens
@@ -100,23 +109,54 @@ fn the_endpoint_comes_from_the_endpoint_keys_alone() {
     assert_eq!(read(&[("region", "eu-west-2")]), None);
 }
 
-/// Pins which endpoint decides the scheme: `aws_endpoint_url_s3` over
-/// `endpoint`, and AWS's `https://` with neither.
+/// Pins which endpoint the client calls, for each URL form the source reads:
+/// `aws_endpoint_url_s3` over the URL's own host, and that host over
+/// `endpoint`. A bucket or a region named like a host form is no host.
 #[test]
-fn the_store_is_called_over_the_scheme_its_endpoint_names() {
-    let https = |pairs: &[(&str, &str)]| calls_https(&apply_options(bare(), &map(pairs)));
-    assert!(https(&[]));
-    assert!(https(&[("endpoint", "https://s3.example")]));
-    assert!(!https(&[("endpoint", "http://s3.example")]));
-    assert!(https(&[("endpoint", "HTTPS://s3.example")]));
-    assert!(!https(&[
-        ("aws_endpoint_url_s3", "http://s3.example"),
-        ("endpoint", "https://s3.example"),
-    ]));
-    assert!(https(&[
-        ("aws_endpoint_url_s3", "https://s3.example"),
-        ("endpoint", "http://s3.example"),
-    ]));
+fn the_client_calls_the_s3_endpoint_then_the_urls_own_then_the_generic_one() {
+    const GENERIC: &str = "http://generic.example";
+    const S3: &str = "http://s3.example";
+    let called = |url: &str, pairs: &[(&str, &str)]| {
+        called_endpoint(
+            &apply_options(bare(), &map(pairs)),
+            &Url::parse(url).unwrap(),
+        )
+        .unwrap()
+        .map(|(_, endpoint)| endpoint)
+    };
+    for (url, reads_generic) in [
+        ("s3://b/data/", true),
+        ("s3a://b/data/", true),
+        ("s3://acct.r2.cloudflarestorage.com/data/", true),
+        ("https://s3.eu-west-2.amazonaws.com/b/data/", true),
+        ("https://b.s3.amazonaws.com/data/", true),
+        ("https://b.s3.eu-west-2.amazonaws.com/data/", true),
+        ("https://dualstack.s3.eu-west-2.amazonaws.com/data/", true),
+        ("https://s3.dualstack.amazonaws.com/b/data/", true),
+        (
+            "https://s3.dualstack.eu-west-2.amazonaws.com/b/data/",
+            false,
+        ),
+        (
+            "https://b.s3.dualstack.eu-west-2.amazonaws.com/data/",
+            false,
+        ),
+        ("https://acct.r2.cloudflarestorage.com/b/data/", false),
+        ("https://acct.eu.r2.cloudflarestorage.com/b/data/", false),
+    ] {
+        assert_eq!(called(url, &[]), None, "{url}");
+        assert_eq!(
+            called(url, &[("endpoint", GENERIC)]).as_deref(),
+            reads_generic.then_some(GENERIC),
+            "{url}"
+        );
+        for pairs in [
+            &[("aws_endpoint_url_s3", S3)][..],
+            &[("endpoint", GENERIC), ("aws_endpoint_url_s3", S3)],
+        ] {
+            assert_eq!(called(url, pairs).as_deref(), Some(S3), "{url}");
+        }
+    }
 }
 
 /// The hint names the spec's key unless the options set an endpoint that
@@ -455,17 +495,22 @@ const STORE_HINT: &str = "the store does not read it; set credentials under the 
                           `object_store` or the environment";
 
 /// A value a builder holds, under its option.
-type Held = (AmazonS3ConfigKey, &'static str);
+type HeldText = (AmazonS3ConfigKey, &'static str);
 
 /// An option or a variable, with its value.
 type Pair = (&'static str, &'static str);
 
 /// The values a builder holds, the options, the variables, and the refusal.
-type Case = (&'static [Held], &'static [Pair], &'static [Pair], String);
+type Case = (
+    &'static [HeldText],
+    &'static [Pair],
+    &'static [Pair],
+    String,
+);
 
 /// The connect check over a builder holding `held`, with `options` and the
 /// environment `vars`.
-fn connect_check(held: &[Held], options: &[Pair], vars: &[Pair]) -> Result<(), String> {
+fn connect_check(held: &[HeldText], options: &[Pair], vars: &[Pair]) -> Result<(), String> {
     let builder = held
         .iter()
         .fold(bare(), |b, (key, value)| b.with_config(*key, *value));
@@ -477,11 +522,19 @@ fn connect_check(held: &[Held], options: &[Pair], vars: &[Pair]) -> Result<(), S
 /// the environment names the variables that set the value: an `AWS_` name
 /// for that option holding the value the builder took, and no other. With no
 /// such variable it names the option, and with an option setting that value, the
-/// option's spelling. No refusal quotes the value.
+/// option's spelling. No refusal quotes the value, except a refused scheme.
 #[test]
 fn the_connect_check_names_what_set_a_refused_url() {
     const QUERY: &str = "http://h/?t=urlsecret";
-    let cases: [Case; 11] = [
+    let cases: [Case; 12] = [
+        (
+            &[(AmazonS3ConfigKey::Endpoint, "ftp://h/urlsecret")],
+            &[],
+            &[("AWS_ENDPOINT_URL", "ftp://h/urlsecret")],
+            "at: the value AWS_ENDPOINT_URL sets must be a URL with scheme http or https; found \
+             ftp"
+            .to_owned(),
+        ),
         (
             &[(AmazonS3ConfigKey::Region, "us-east-1\n")],
             &[],
@@ -605,29 +658,22 @@ fn the_connect_check_passes_the_values_load_passes() {
     .expect("every value passes");
 }
 
-/// The variables that set a checked URL, removed from a child so only the
-/// one a test sets reaches its client.
-const URL_VARS: [&str; 7] = [
-    "AWS_ENDPOINT",
-    "AWS_ENDPOINT_URL",
-    "AWS_ENDPOINT_URL_S3",
-    "AWS_METADATA_ENDPOINT",
-    "AWS_ENDPOINT_URL_STS",
-    "AWS_CONTAINER_CREDENTIALS_FULL_URI",
-    "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
-];
+/// Set in a child [`in_child_with`] starts.
+const IN_CHILD: &str = "SPATE_TEST_AWS_ENV";
 
-/// Runs the test `name` in a child whose environment sets `var` to `value`
-/// and no other URL variable, and returns whether this is that child.
-fn in_child_with(name: &str, var: &str, value: &str) -> bool {
-    if std::env::var(var).as_deref() == Ok(value) {
+/// Runs the test `name` in a child whose environment holds `vars` and no
+/// other `AWS_` variable, and returns whether this is that child.
+fn in_child_with(name: &str, vars: &[(&str, &str)]) -> bool {
+    if std::env::var_os(IN_CHILD).is_some() {
         return true;
     }
     spate_test_support::run_in_child(name, |child| {
-        URL_VARS
-            .iter()
-            .fold(child, |c, v| c.env_remove(v))
-            .env(var, value)
+        std::env::vars_os()
+            .map(|(name, _)| name)
+            .filter(|name| name.to_string_lossy().starts_with("AWS_"))
+            .fold(child, |c, name| c.env_remove(name))
+            .envs(vars.iter().copied())
+            .env(IN_CHILD, "1")
     });
     false
 }
@@ -637,7 +683,10 @@ fn in_child_with(name: &str, var: &str, value: &str) -> bool {
 #[test]
 fn building_refuses_an_endpoint_the_environment_sets() {
     const NAME: &str = "s3::tests::building_refuses_an_endpoint_the_environment_sets";
-    if !in_child_with(NAME, "AWS_ENDPOINT_URL", "http://127.0.0.1:1/?t=urlsecret") {
+    if !in_child_with(
+        NAME,
+        &[("AWS_ENDPOINT_URL", "http://127.0.0.1:1/?t=urlsecret")],
+    ) {
         return;
     }
     let err = build_at(&Url::parse("s3://b/data/").unwrap(), &BTreeMap::new())
@@ -655,8 +704,7 @@ fn building_refuses_a_metadata_endpoint_the_environment_sets() {
     const NAME: &str = "s3::tests::building_refuses_a_metadata_endpoint_the_environment_sets";
     if !in_child_with(
         NAME,
-        "AWS_METADATA_ENDPOINT",
-        "http://u:urlsecret@127.0.0.1",
+        &[("AWS_METADATA_ENDPOINT", "http://u:urlsecret@127.0.0.1")],
     ) {
         return;
     }
@@ -682,5 +730,191 @@ fn building_refuses_a_url_option_no_load_checked() {
     assert_eq!(
         err,
         format!("at.object_store.\"metadata_endpoint\": carries userinfo; {STORE_HINT}")
+    );
+}
+
+/// The end of the refusal of an `http://` store endpoint.
+const NOT_ALLOWED: &str = "starts with http://, and neither `allow_http` under `object_store` nor \
+                           AWS_ALLOW_HTTP sets the client to allow it";
+
+/// The end of the refusal of an `http://` STS endpoint.
+const STS_REFUSED: &str = "starts with http://, and the client calls STS for a web identity role \
+                           over https:// alone";
+
+/// Building over `url` with `options`.
+fn built(url: &str, options: &[(&str, &str)]) -> Result<BuiltStore, String> {
+    build_at(&Url::parse(url).unwrap(), &map(options))
+}
+
+/// An `http://` endpoint the options set fails the build unless `allow_http`
+/// is true, naming the option as spelled. The refusal comes before a
+/// `root_ca` that cannot be read and before the client's own parse of
+/// `allow_http`. Runs in a child process, which holds no `AWS_` variable.
+#[test]
+fn an_http_endpoint_without_allow_http_fails_the_build() {
+    const NAME: &str = "s3::tests::an_http_endpoint_without_allow_http_fails_the_build";
+    if !in_child_with(NAME, &[]) {
+        return;
+    }
+    const HTTP: &str = "http://urlsecret.example:9000";
+    for (key, options) in [
+        ("endpoint", &[("endpoint", HTTP)][..]),
+        ("AWS_ENDPOINT_URL", &[("AWS_ENDPOINT_URL", HTTP)]),
+        ("aws_endpoint_url_s3", &[("aws_endpoint_url_s3", HTTP)]),
+        ("endpoint", &[("endpoint", "HTTP://urlsecret.example")]),
+        ("endpoint", &[("endpoint", HTTP), ("allow_http", "false")]),
+        ("endpoint", &[("endpoint", HTTP), ("allow_http", "maybe")]),
+    ] {
+        let err = built("s3://b/data/", options).expect_err("the client could send nothing");
+        assert_eq!(err, format!("at.object_store.\"{key}\": {NOT_ALLOWED}"));
+    }
+    let url = Url::parse("s3://b/data/").unwrap();
+    let options = map(&[("endpoint", HTTP)]);
+    let spec = StoreSpec {
+        root_ca: Some(std::path::Path::new("/nonexistent/ca.pem")),
+        ..spec(&url, &options)
+    };
+    let err = build(&spec, empty_system).expect_err("the client could send nothing");
+    assert_eq!(err, format!("at.object_store.\"endpoint\": {NOT_ALLOWED}"));
+}
+
+/// An `http://` endpoint the environment sets fails the build too, naming its
+/// variable, and builds beside a URL whose own host the client calls in its
+/// place.
+#[test]
+fn an_http_endpoint_from_the_environment_fails_only_a_store_that_calls_it() {
+    const NAME: &str =
+        "s3::tests::an_http_endpoint_from_the_environment_fails_only_a_store_that_calls_it";
+    if !in_child_with(NAME, &[("AWS_ENDPOINT_URL", "http://127.0.0.1:1")]) {
+        return;
+    }
+    let err = built("s3://b/data/", &[]).expect_err("the client could send nothing");
+    assert_eq!(
+        err,
+        format!("at: the value AWS_ENDPOINT_URL sets {NOT_ALLOWED}")
+    );
+    for url in [
+        "https://acct.r2.cloudflarestorage.com/b/data/",
+        "https://s3.dualstack.eu-west-2.amazonaws.com/b/data/",
+    ] {
+        assert!(built(url, &[]).is_ok(), "{url}");
+    }
+}
+
+/// Whether a listing through a store at a stub's `http://` endpoint, built
+/// with `extra` options, reaches the stub.
+async fn reaches_an_http_endpoint(extra: &[(&str, &str)]) -> bool {
+    let (endpoint, heads) = spate_test_support::recording_reply_server(
+        "403 Forbidden",
+        spate_test_support::ACCESS_DENIED,
+    );
+    let mut options = vec![
+        ("endpoint", endpoint.as_str()),
+        ("region", "us-east-1"),
+        ("access_key_id", "AKIDTEST"),
+        ("secret_access_key", "secret"),
+    ];
+    options.extend(extra);
+    let store = built("s3://b/data/", &options).expect("build the store");
+    let _ = store.store.list_with_delimiter(None).await;
+    !heads.header("user-agent").is_empty()
+}
+
+/// A store builds and calls its `http://` endpoint under each spelling of
+/// true the client reads.
+#[tokio::test]
+async fn every_true_allow_http_calls_an_http_endpoint() {
+    const NAME: &str = "s3::tests::every_true_allow_http_calls_an_http_endpoint";
+    if !in_child_with(NAME, &[]) {
+        return;
+    }
+    for allow in ["1", "true", "on", "yes", "y", "TRUE"] {
+        assert!(
+            reaches_an_http_endpoint(&[("allow_http", allow)]).await,
+            "{allow}"
+        );
+    }
+}
+
+/// `AWS_ALLOW_HTTP` alone lets the client call an `http://` endpoint the
+/// options set, so no load check can refuse one.
+#[tokio::test]
+async fn allow_http_from_the_environment_calls_an_http_endpoint() {
+    const NAME: &str = "s3::tests::allow_http_from_the_environment_calls_an_http_endpoint";
+    if !in_child_with(NAME, &[("AWS_ALLOW_HTTP", "true")]) {
+        return;
+    }
+    assert!(reaches_an_http_endpoint(&[]).await);
+}
+
+/// An `http://` STS endpoint fails the build of a store that signs with a web
+/// identity role's credentials, whatever `allow_http` says, and of no other.
+#[test]
+fn an_http_sts_endpoint_fails_only_a_web_identity_store() {
+    const NAME: &str = "s3::tests::an_http_sts_endpoint_fails_only_a_web_identity_store";
+    if !in_child_with(NAME, &[]) {
+        return;
+    }
+    const STS: Pair = ("endpoint_url_sts", "http://urlsecret.example");
+    const TOKEN: Pair = ("web_identity_token_file", "/token");
+    const ROLE: Pair = ("role_arn", "arn:aws:iam::123456789012:role/r");
+    for options in [
+        &[STS, TOKEN, ROLE][..],
+        &[STS, TOKEN, ROLE, ("allow_http", "true")],
+        &[STS, TOKEN, ROLE, ("skip_signature", "false")],
+    ] {
+        let err = built("s3://b/data/", options).expect_err("the client could get no credential");
+        assert_eq!(
+            err,
+            format!("at.object_store.\"endpoint_url_sts\": {STS_REFUSED}")
+        );
+    }
+    for options in [
+        &[STS][..],
+        &[STS, TOKEN],
+        &[STS, ROLE],
+        &[STS, TOKEN, ROLE, ("skip_signature", "true")],
+        &[
+            STS,
+            TOKEN,
+            ROLE,
+            ("access_key_id", "AKIDTEST"),
+            ("secret_access_key", "secret"),
+        ],
+        &[("endpoint_url_sts", "https://sts.example"), TOKEN, ROLE],
+        &[TOKEN, ROLE],
+    ] {
+        let built = built("s3://b/data/", options);
+        assert!(built.is_ok(), "{options:?}: {:?}", built.err());
+    }
+    // Half a key pair fails in the client, which then calls no STS.
+    for half in [
+        ("access_key_id", "AKIDTEST"),
+        ("secret_access_key", "secret"),
+    ] {
+        let err = built("s3://b/data/", &[STS, TOKEN, ROLE, half]).expect_err("half a key pair");
+        assert!(!err.contains(STS_REFUSED), "{err}");
+    }
+}
+
+/// An `http://` STS endpoint fails the build when the environment alone holds
+/// it and the web identity role.
+#[test]
+fn an_http_sts_endpoint_from_the_environment_fails_the_build() {
+    const NAME: &str = "s3::tests::an_http_sts_endpoint_from_the_environment_fails_the_build";
+    if !in_child_with(
+        NAME,
+        &[
+            ("AWS_ENDPOINT_URL_STS", "http://127.0.0.1:1"),
+            ("AWS_WEB_IDENTITY_TOKEN_FILE", "/token"),
+            ("AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/r"),
+        ],
+    ) {
+        return;
+    }
+    let err = built("s3://b/data/", &[]).expect_err("the client could get no credential");
+    assert_eq!(
+        err,
+        format!("at: the value AWS_ENDPOINT_URL_STS sets {STS_REFUSED}")
     );
 }

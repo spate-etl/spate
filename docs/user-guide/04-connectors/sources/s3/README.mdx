@@ -177,19 +177,19 @@ URI from it. So does one carrying userinfo, because the client never reads it
 and its errors quote each request URI. So does one carrying a query, because
 the client appends each object's path to the endpoint, which would put the
 path inside the query. A fragment fails for the same reason: the path would
-land in the fragment, which is never sent.
+land in the fragment, which is never sent. A scheme other than `http` or `https`
+fails too, because the client sends no request over it.
 
 The credential URLs meet a rule of their own. A `metadata_endpoint` or
-`endpoint_url_sts` fails at load when it is not a URL or carries userinfo, a
-query or a fragment: the client never reads userinfo, it appends the metadata
-path to the endpoint, and it replaces an STS endpoint's query with its own. A
-`container_credentials_full_uri` fails when it is not a URL or carries userinfo
-or a fragment.
-Its query loads, because the client sends that URI as written. The client's
-errors quote that URI whole, query included. A `proxy_url` is not checked,
-because its userinfo carries the proxy's credentials.
-`container_credentials_relative_uri` is not checked either: it is a path the
-client joins onto the ECS credential host.
+`endpoint_url_sts` fails at load when it is not an `http` or `https` URL or
+carries userinfo, a query or a fragment: the client never reads userinfo, it
+appends the metadata path to the endpoint, and it replaces an STS endpoint's
+query with its own. A `container_credentials_full_uri` fails when it is not an
+`http` or `https` URL or carries userinfo or a fragment. Its query loads,
+because the client sends that URI as written. The client's errors quote that URI
+whole, query included. A `proxy_url` is not checked, because its userinfo
+carries the proxy's credentials. `container_credentials_relative_uri` is not
+checked either: it is a path the client joins onto the ECS credential host.
 
 A `region`, a `default_region` or any of the URLs above that holds whitespace or
 a control character fails at load too, whether or not the run uses the value. A
@@ -198,10 +198,42 @@ builds.
 
 The same rules apply to these options when the `AWS_` environment sets them,
 such as `AWS_ENDPOINT_URL` or `AWS_METADATA_ENDPOINT`. That check runs when the
-source builds its client at connect, and covers every value set, including one
-that the run's credentials never read and an empty one. The refusal starts with
-the store and names the variable, such as `stores.exports.s3: the value
-AWS_ENDPOINT_URL sets carries a query`, and quotes no part of the value.
+source or a [lister run](#the-lister-run) builds its client, and covers every
+value set, including one that the run's credentials never read and an empty one.
+The refusal starts with the store and names the variable, such as
+`stores.exports.s3: the value AWS_ENDPOINT_URL sets carries a query`, and quotes
+no part of the value except a refused scheme.
+
+The client calls an `http://` endpoint only when `allow_http` is `"true"`:
+
+```yaml
+stores:
+  exports:
+    s3:
+      object_store:
+        endpoint: "http://127.0.0.1:9000"
+        allow_http: "true"
+```
+
+`AWS_ALLOW_HTTP=true` in the environment sets the same option. Without either,
+the source or the lister run fails when it builds its client, before it sends a
+request. Loading the pipeline file does not fail, because the environment can
+still allow the endpoint. The error names the option or the variable that set
+the endpoint:
+
+```text
+stores.exports.s3.object_store."endpoint": starts with http://, and neither `allow_http` under `object_store` nor AWS_ALLOW_HTTP sets the client to allow it
+```
+
+The client calls STS over `https://` alone, whatever `allow_http` says. A store
+that takes its credentials from a web identity role therefore fails in the same
+place when `endpoint_url_sts` or `AWS_ENDPOINT_URL_STS` is an `http://` URL. A
+store that never calls STS, such as one with static keys, accepts that URL.
+
+A source `url` on an R2 host or a regional `dualstack` host of AWS replaces
+`endpoint` and `AWS_ENDPOINT_URL`, so an `http://` value there has no effect on
+it. `aws_endpoint_url_s3` and `AWS_ENDPOINT_URL_S3` replace the host of every
+`url`.
 
 The source sets these client options of its own between the environment and
 `object_store`:
@@ -424,12 +456,13 @@ set.
 
 The store is called over `https://` unless `aws_endpoint_url_s3`, or else
 `endpoint`, names an `http://` endpoint, from `object_store` or the environment.
-On Linux, when the store is called over `https://` and neither the system trust
-store nor `tls.root_ca` holds a certificate the client can use, as on a
-container image without a CA package, opening the source fails at the store's
-`tls.root_ca` with an error that names the fixes. With an `http://`
-endpoint the source opens without one, and a credential call over TLS then
-fails the handshake.
+An `endpoint` does not count beside a `url` on an R2 or regional `dualstack`
+host, which replaces it. On Linux, when the store is called over `https://` and
+neither the system trust store nor `tls.root_ca` holds a certificate the client
+can use, as on a container image without a CA package, opening the source fails
+at the store's `tls.root_ca` with an error that names the fixes. With an
+`http://` endpoint that `allow_http` permits, the source opens without one, and
+a credential call over TLS then fails the handshake.
 
 A store that needs no system root opens without one too: one with
 `allow_invalid_certificates: "true"` in `object_store`, which verifies no

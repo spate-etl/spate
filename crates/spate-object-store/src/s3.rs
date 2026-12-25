@@ -127,11 +127,16 @@ pub use config::S3StoreConfig;
 
 use crate::build::{BuiltStore, StoreSpec, store_roots};
 use crate::connector::{StoreConnector, TrustHint, UnaddressableKeys};
+use futures_util::FutureExt as _;
 use object_store::ClientConfigKey;
 use object_store::aws::{AmazonS3, AmazonS3Builder, AmazonS3ConfigKey};
+use object_store::path::Path;
+use object_store::signer::{Method, Signer as _};
 use spate_core::config::{Secret, UrlRule};
 use spate_core::tls::{SystemRoots, is_https};
 use std::collections::BTreeMap;
+use std::time::Duration;
+use url::Url;
 
 /// The kind of the store an S3 client reads, the key its `stores:` entry
 /// sits under.
@@ -142,15 +147,21 @@ pub(crate) const STORE_KIND: &str = "s3";
 const CREDENTIALS: &str = "the store does not read it; set credentials under the `s3` store's \
                            `object_store` or the environment";
 
-/// The rule a store endpoint meets, and the base of [`PREFIX_URL`]. The
-/// client reads neither userinfo nor a query, a signed query is a credential,
-/// and `object_store` quotes each request URI whole in its errors.
-const STORE_URL: UrlRule<'static> = UrlRule::new(CREDENTIALS).refuse_query(CREDENTIALS);
+/// The schemes the client sends a request over.
+const HTTP: &[&str] = &["http", "https"];
 
-/// The rule a source URL and a job location meet: [`STORE_URL`], with a query
-/// refusal that also covers a `?` meant as part of the prefix.
+/// The rule a store endpoint meets. The client reads neither userinfo nor a
+/// query, a signed query is a credential, and `object_store` quotes each
+/// request URI whole in its errors.
+const STORE_URL: UrlRule<'static> = UrlRule::new(CREDENTIALS)
+    .refuse_query(CREDENTIALS)
+    .schemes(HTTP);
+
+/// The rule a source URL and a job location meet: [`STORE_URL`] with any
+/// scheme, and a query refusal that also covers a `?` meant as part of the
+/// prefix.
 #[cfg(feature = "source")]
-pub(crate) const PREFIX_URL: UrlRule<'static> = STORE_URL.refuse_query(
+pub(crate) const PREFIX_URL: UrlRule<'static> = UrlRule::new(CREDENTIALS).refuse_query(
     "write a `?` in the prefix as `%3F`; set credentials under the `s3` store's `object_store` \
      or the environment",
 );
@@ -170,7 +181,7 @@ pub(crate) const PREFIX_URL: UrlRule<'static> = STORE_URL.refuse_query(
 /// client. `from_env` guards on the `AWS_` prefix; we rely on that.
 pub(crate) fn build(
     spec: &StoreSpec<'_>,
-    prefix: object_store::path::Path,
+    prefix: Path,
     system: impl FnOnce() -> SystemRoots,
 ) -> Result<BuiltStore, String> {
     if let Some(key) = spec.options.keys().find(|k| option_key(k).is_none()) {
@@ -178,6 +189,14 @@ pub(crate) fn build(
     }
     let builder = layered(spec.options, spec.user_agent).with_url(spec.url.as_str());
     check_values(&builder, spec.options, spec.store_at, environment)?;
+    let endpoint = called_endpoint(&builder, spec.url)?;
+    check_transport(
+        &builder,
+        endpoint.as_ref(),
+        spec.options,
+        spec.store_at,
+        environment,
+    )?;
     let unaddressable = UnaddressableKeys::default();
     // `object_store` sends no `start-after` to an S3 directory bucket. It
     // lists the whole prefix and skips the keys at or before the offset,
@@ -187,8 +206,13 @@ pub(crate) fn build(
         &builder,
         AmazonS3ConfigKey::Client(ClientConfigKey::NoSystemCertificates),
     );
-    let roots = store_roots(system, spec.root_ca, needs_root(&builder), no_system)
-        .map_err(|e| format!("{}: {e}", spec.root_ca_at()))?;
+    let roots = store_roots(
+        system,
+        spec.root_ca,
+        needs_root(&builder, endpoint.as_ref()),
+        no_system,
+    )
+    .map_err(|e| format!("{}: {e}", spec.root_ca_at()))?;
     let hint = trust_hint(spec.options, spec.root_ca_hint, no_system);
     let store = builder
         .with_http_connector(
@@ -223,7 +247,7 @@ const CREDENTIAL_URLS: [(AmazonS3ConfigKey, UrlRule<'static>); 3] = [
     (AmazonS3ConfigKey::StsEndpoint, STORE_URL),
     (
         AmazonS3ConfigKey::ContainerCredentialsFullUri,
-        UrlRule::new(CREDENTIALS),
+        UrlRule::new(CREDENTIALS).schemes(HTTP),
     ),
 ];
 
@@ -281,9 +305,8 @@ fn environment() -> Vec<(String, String)> {
 
 /// Checks the region and each URL option `builder` holds by [`check_value`],
 /// whether or not the client reads it on this run, so a value from the
-/// environment meets the rule an option meets at load. A refusal names the
-/// option under `store_at` when `options` sets the value, and otherwise starts
-/// with `store_at` and names each variable in `vars` that set it.
+/// environment meets the rule an option meets at load. The refusal is
+/// [`refused`]'s.
 fn check_values(
     builder: &AmazonS3Builder,
     options: &BTreeMap<String, Secret>,
@@ -300,11 +323,72 @@ fn check_values(
     }) else {
         return Ok(());
     };
+    Err(refused(&(key, value), &refusal, options, store_at, vars))
+}
+
+/// Checks that the client may send its requests over the scheme `endpoint`
+/// and the STS endpoint name. It calls an `http://` store endpoint only with
+/// `allow_http`, and STS over `https://` alone, whatever `allow_http` says.
+/// It fails any other request before sending it, with an error that names
+/// neither the scheme nor the option. The refusal is [`refused`]'s.
+fn check_transport(
+    builder: &AmazonS3Builder,
+    endpoint: Option<&Held>,
+    options: &BTreeMap<String, Secret>,
+    store_at: &str,
+    vars: impl FnOnce() -> Vec<(String, String)>,
+) -> Result<(), String> {
+    let allow_http = AmazonS3ConfigKey::Client(ClientConfigKey::AllowHttp);
+    if let Some(held) = endpoint.filter(|(_, url)| !is_https(url))
+        && !flag_set(builder, allow_http)
+    {
+        let refusal = "starts with http://, and neither `allow_http` under `object_store` nor \
+                       AWS_ALLOW_HTTP sets the client to allow it";
+        return Err(refused(held, refusal, options, store_at, vars));
+    }
+    let sts = AmazonS3ConfigKey::StsEndpoint;
+    if let Some(url) = builder.get_config_value(&sts)
+        && !is_https(&url)
+        && calls_sts(builder)
+    {
+        let refusal = "starts with http://, and the client calls STS for a web identity role \
+                       over https:// alone";
+        return Err(refused(&(sts, url), refusal, options, store_at, vars));
+    }
+    Ok(())
+}
+
+/// Whether `builder`'s client gets its credentials from STS: it signs its
+/// requests, holds no static key, and holds the token file and the role of a
+/// web identity.
+fn calls_sts(builder: &AmazonS3Builder) -> bool {
+    let set = |key| builder.get_config_value(&key).is_some();
+    set(AmazonS3ConfigKey::WebIdentityTokenFile)
+        && set(AmazonS3ConfigKey::RoleArn)
+        && !set(AmazonS3ConfigKey::AccessKeyId)
+        && !set(AmazonS3ConfigKey::SecretAccessKey)
+        && !flag_set(builder, AmazonS3ConfigKey::SkipSignature)
+}
+
+/// An option a builder holds, with its value.
+type Held = (AmazonS3ConfigKey, String);
+
+/// The text that refuses the value a builder holds, `refusal` saying why. It
+/// names the option under `store_at` when `options` sets the value, and
+/// otherwise starts with `store_at` and names each variable in `vars` that set
+/// it.
+fn refused(
+    (key, value): &Held,
+    refusal: &str,
+    options: &BTreeMap<String, Secret>,
+    store_at: &str,
+    vars: impl FnOnce() -> Vec<(String, String)>,
+) -> String {
     // Of two settings for one option, only the one the builder took is named.
     let set_by =
-        |name: &str, held: &str| held == value && option_key(name).map(held_as) == Some(key);
+        |name: &str, held: &str| held == value && option_key(name).map(held_as) == Some(*key);
     if let Some((spelling, _)) = options.iter().find(|(k, v)| set_by(k, v.expose())) {
-        return Err(format!("{store_at}.object_store.\"{spelling}\": {refusal}"));
+        return format!("{store_at}.object_store.\"{spelling}\": {refusal}");
     }
     let named = {
         // `from_env` reads the `AWS_` names alone.
@@ -320,7 +404,7 @@ fn check_values(
             _ => format!("the value {} set", names.join(" and ")),
         }
     };
-    Err(format!("{store_at}: {named} {refusal}"))
+    format!("{store_at}: {named} {refusal}")
 }
 
 /// The S3 client option an options key names, under any spelling and case
@@ -343,13 +427,67 @@ pub(crate) fn endpoint(options: &BTreeMap<String, Secret>) -> Option<&str> {
         .map(|(_, value)| value.expose())
 }
 
-/// Whether `builder`'s store is called over `https://`: the S3-specific
-/// endpoint wins over the generic one, and with neither the client calls AWS.
-fn calls_https(builder: &AmazonS3Builder) -> bool {
-    ENDPOINT_KEYS
-        .iter()
-        .find_map(|key| builder.get_config_value(key))
-        .is_none_or(|endpoint| is_https(&endpoint))
+/// The endpoint option `builder`'s client calls when it reads `url`, or `None`
+/// when it calls an `https://` host of its own choosing: AWS's, or one `url`
+/// names. The S3-specific endpoint wins over `url`, and `url` over the generic
+/// one.
+///
+/// # Errors
+///
+/// [`reads_endpoint`]'s.
+fn called_endpoint(builder: &AmazonS3Builder, url: &Url) -> Result<Option<Held>, String> {
+    let Some(held) = ENDPOINT_KEYS
+        .into_iter()
+        .find_map(|key| Some((key, builder.get_config_value(&key)?)))
+    else {
+        return Ok(None);
+    };
+    let called = held.0 == AmazonS3ConfigKey::S3Endpoint || reads_endpoint(url)?;
+    Ok(called.then_some(held))
+}
+
+/// Whether a client that reads `url` calls the `endpoint` option. An
+/// `https://` URL on some hosts replaces it, and an `s3://` one names a bucket
+/// alone.
+///
+/// The client answers, so that `object_store` stays the only parser of the
+/// source URL: one built from `url` and a placeholder endpoint signs a request,
+/// which sends nothing, and the signed URL holds the host it would call.
+///
+/// # Errors
+///
+/// The text of `object_store`'s error, when `url` builds no client.
+fn reads_endpoint(url: &Url) -> Result<bool, String> {
+    const PLACEHOLDER: &str = "endpoint.invalid";
+    if url.scheme() != "https" {
+        return Ok(true);
+    }
+    let signed = offline(url)
+        .with_endpoint(format!("https://{PLACEHOLDER}"))
+        // With no keys the client would ask a credential service for them.
+        .with_access_key_id("")
+        .with_secret_access_key("")
+        .build()
+        .map_err(|e| e.to_string())?
+        .signed_url(Method::GET, &Path::default(), Duration::from_secs(1))
+        .now_or_never()
+        .ok_or("signing a URL with static keys did not finish at once")?
+        .map_err(|e| e.to_string())?;
+    Ok(signed.host_str() == Some(PLACEHOLDER))
+}
+
+/// The builder of a client for `url` alone, with nothing read from the
+/// environment. The client it builds is asked about `url` and sends no request,
+/// so it reads no trust store.
+pub(crate) fn offline(url: &Url) -> AmazonS3Builder {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "asks the client about a URL and sends no request"
+    )]
+    AmazonS3Builder::new().with_url(url.as_str()).with_config(
+        AmazonS3ConfigKey::Client(ClientConfigKey::NoSystemCertificates),
+        "true",
+    )
 }
 
 /// Where the client `options` build trusts a CA from. It reads the system
@@ -370,15 +508,16 @@ fn trust_hint(
 }
 
 /// Whether `builder`'s client verifies its store against the system roots
-/// alone: the store is called over `https://`, its options leave certificate
-/// checks on, and no proxy CA adds a root.
-fn needs_root(builder: &AmazonS3Builder) -> bool {
+/// alone: the store is called over `https://`, as it is unless `endpoint`, the
+/// [`called_endpoint`], says otherwise, its options leave certificate checks
+/// on, and no proxy CA adds a root.
+fn needs_root(builder: &AmazonS3Builder, endpoint: Option<&Held>) -> bool {
     let set = |key| {
         builder
             .get_config_value(&AmazonS3ConfigKey::Client(key))
             .is_some()
     };
-    calls_https(builder)
+    endpoint.is_none_or(|(_, url)| is_https(url))
         && !flag_set(
             builder,
             AmazonS3ConfigKey::Client(ClientConfigKey::AllowInvalidCertificates),

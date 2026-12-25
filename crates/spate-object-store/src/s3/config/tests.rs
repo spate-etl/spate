@@ -100,6 +100,27 @@ fn each_rule_names_the_key_it_refuses() {
             "object_store.\"container_credentials_full_uri\": carries a fragment; write a `#` in the path as `%23`",
         ),
         (
+            "object_store:\n  endpoint: \"ftp://127.0.0.1\"\n",
+            "object_store.\"endpoint\": must be a URL with scheme http or https; found ftp",
+        ),
+        (
+            "object_store:\n  aws_endpoint_url_s3: \"s3://bucket\"\n",
+            "object_store.\"aws_endpoint_url_s3\": must be a URL with scheme http or https; found s3",
+        ),
+        (
+            "object_store:\n  metadata_endpoint: \"ftp://169.254.169.254\"\n",
+            "object_store.\"metadata_endpoint\": must be a URL with scheme http or https; found ftp",
+        ),
+        (
+            "object_store:\n  endpoint_url_sts: \"ftp://sts.amazonaws.com\"\n",
+            "object_store.\"endpoint_url_sts\": must be a URL with scheme http or https; found ftp",
+        ),
+        (
+            "object_store:\n  container_credentials_full_uri: \"ftp://127.0.0.1/creds\"\n",
+            "object_store.\"container_credentials_full_uri\": must be a URL with scheme http or \
+             https; found ftp",
+        ),
+        (
             "object_store:\n  region: \"us-east-1\\n\"\n",
             "object_store.\"region\": holds whitespace or a control character",
         ),

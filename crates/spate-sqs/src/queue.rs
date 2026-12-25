@@ -366,15 +366,14 @@ mod tests {
     use crate::config::SqsFeedConfig;
     use crate::config::tests::{PARTITION_REGIONS, sdk_host};
     use crate::store::SqsStoreConfig;
-    use crate::test_stub::{ScriptedCredentials, queue_with, sqs_stub};
-    use aws_credential_types::provider::error::CredentialsError;
+    use crate::test_stub::{Issuer, ScriptedCredentials, queue_with, sqs_stub, test_wall};
+    use aws_credential_types::provider::{self, error::CredentialsError};
     use aws_sdk_sqs::config::http::HttpResponse;
     use aws_sdk_sqs::config::interceptors::BeforeTransmitInterceptorContextRef;
     use aws_sdk_sqs::config::retry::{ReconnectMode, RetryConfig};
     use aws_sdk_sqs::config::timeout::TimeoutConfig;
     use aws_sdk_sqs::config::{
-        BehaviorVersion, ConfigBag, Credentials, Intercept, Region, RuntimeComponents,
-        SharedCredentialsProvider,
+        ConfigBag, Credentials, Intercept, Region, RuntimeComponents, SharedCredentialsProvider,
     };
     use aws_sdk_sqs::error::{BoxError, SdkError};
     use aws_smithy_types::retry::RetrySpec;
@@ -566,7 +565,7 @@ mod tests {
         let http = crate::client::http_client(&roots).unwrap();
         let endpoint = format!("https://{addr}");
         let conf = aws_sdk_sqs::Config::builder()
-            .behavior_version(BehaviorVersion::latest())
+            .behavior_version(crate::client::behavior_version())
             .http_client(http)
             .endpoint_url(&endpoint)
             .region(Region::new("eu-west-2"))
@@ -981,6 +980,274 @@ mod tests {
         assert_eq!(e.class, ErrorClass::Fatal, "{}", e.message);
         let shown = spate_core::error::chain(&e);
         assert!(shown.contains("UnknownIssuer"), "{shown}");
+    }
+
+    const HOUR: Duration = Duration::from_secs(3600);
+    const STEP: Duration = Duration::from_secs(10);
+
+    /// An [`SdkQueue`] whose `n`th credentials load runs `load(n, issuer)`,
+    /// against an SQS that checks the key, with tokio time paused.
+    async fn issued_queue(
+        load: impl Fn(usize, Arc<Issuer>) -> BoxFuture<'static, provider::Result>
+        + Send
+        + Sync
+        + 'static,
+    ) -> (SdkQueue, Arc<Issuer>, Arc<ScriptedCredentials>) {
+        let issuer = Arc::new(Issuer::default());
+        let given = Arc::clone(&issuer);
+        let credentials = ScriptedCredentials::new(move |n| load(n, Arc::clone(&given)));
+        let (queue, _) = queue_with(issuer.sqs(), HOUR, credentials.provider()).await;
+        tokio::time::pause();
+        (queue, issuer, credentials)
+    }
+
+    /// Extends a unit every [`STEP`] until `until`, returning when each call
+    /// started, since the first, and what came of it.
+    async fn extend_until(
+        queue: &SdkQueue,
+        until: Duration,
+    ) -> Vec<(Duration, Result<BatchOutcome, CallError>)> {
+        let start = tokio::time::Instant::now();
+        let mut calls = Vec::new();
+        while start.elapsed() < until {
+            let at = start.elapsed();
+            calls.push((at, one_entry(queue, "visibility", Some(STEP)).await));
+            tokio::time::sleep(STEP).await;
+        }
+        calls
+    }
+
+    /// The calls that failed. The first one starts in the last 90 s of the
+    /// first hour, but for one step.
+    fn failed_from_the_last_stretch(
+        calls: Vec<(Duration, Result<BatchOutcome, CallError>)>,
+    ) -> Vec<(Duration, CallError)> {
+        let failed: Vec<_> = calls
+            .into_iter()
+            .filter_map(|(at, got)| got.err().map(|e| (at, e)))
+            .collect();
+        let first = failed.first().expect("a call failed").0;
+        let stretch = HOUR - Duration::from_secs(90);
+        assert!(
+            first + STEP >= stretch && first <= HOUR + STEP,
+            "first failed at {first:?}"
+        );
+        failed
+    }
+
+    /// Pins that an outage of the credentials' source from before they
+    /// expire until after costs no call until their last 90 s, that each
+    /// failure from then on is Retryable and names the outage, and that
+    /// calls succeed once it ends. No request is signed with expired keys.
+    #[tokio::test]
+    async fn an_outage_past_the_credentials_expiry_is_ridden_out() {
+        let end = HOUR + Duration::from_secs(600);
+        let back = test_wall() + end;
+        let (queue, issuer, _) = issued_queue(move |n, issuer| {
+            Box::pin(async move {
+                if n > 0 && test_wall() < back {
+                    return Err(CredentialsError::provider_error("sts down"));
+                }
+                Ok(issuer.issue(HOUR))
+            })
+        })
+        .await;
+        let failed = failed_from_the_last_stretch(
+            extend_until(&queue, end + Duration::from_secs(300)).await,
+        );
+        for (at, e) in &failed {
+            assert_eq!(e.class, ErrorClass::Retryable, "{at:?}: {}", e.message);
+            let shown = spate_core::error::chain(e);
+            assert!(shown.contains("sts down"), "{at:?}: {shown}");
+        }
+        let last = failed.last().unwrap().0;
+        assert!(
+            last >= HOUR && last <= end + STEP,
+            "last failed at {last:?}"
+        );
+        assert_eq!(issuer.signed_expired.load(Ordering::SeqCst), 0);
+    }
+
+    /// Pins that a refusal on a refresh costs no call until the credentials'
+    /// last 90 s, at whatever depth the SDK marks it, and then fails calls
+    /// with its own class and text: STS's 403 is Fatal, SSO's 401 Retryable.
+    #[tokio::test]
+    async fn a_refusal_on_a_refresh_waits_for_the_last_stretch() {
+        use aws_sdk_sso::operation::get_role_credentials::GetRoleCredentialsError;
+        use aws_sdk_sts::operation::assume_role::AssumeRoleError;
+        type Answer = fn() -> CredentialsError;
+        let denied: Answer = || {
+            CredentialsError::non_recoverable(credentials_answer(
+                403,
+                "AccessDenied",
+                AssumeRoleError::generic,
+            ))
+        };
+        let through_profile: Answer =
+            || {
+                CredentialsError::provider_error(CredentialsError::non_recoverable(
+                    credentials_answer(403, "AccessDenied", AssumeRoleError::generic),
+                ))
+            };
+        let revoked: Answer = || {
+            CredentialsError::provider_error(CredentialsError::non_recoverable(credentials_answer(
+                401,
+                "UnauthorizedException",
+                GetRoleCredentialsError::generic,
+            )))
+        };
+        for (name, answer, class) in [
+            ("refused", denied, ErrorClass::Fatal),
+            (
+                "refused through a profile",
+                through_profile,
+                ErrorClass::Fatal,
+            ),
+            ("a revoked login", revoked, ErrorClass::Retryable),
+        ] {
+            let (queue, issuer, _) = issued_queue(move |n, issuer| {
+                Box::pin(async move {
+                    if n > 0 {
+                        return Err(answer());
+                    }
+                    Ok(issuer.issue(HOUR))
+                })
+            })
+            .await;
+            let calls = extend_until(&queue, HOUR + Duration::from_secs(60)).await;
+            for (at, e) in failed_from_the_last_stretch(calls) {
+                assert_eq!(e.class, class, "{name}, {at:?}: {}", e.message);
+                let shown = spate_core::error::chain(&e);
+                assert!(
+                    shown.contains("from the credentials service"),
+                    "{name}: {shown}"
+                );
+            }
+            assert_eq!(issuer.signed_expired.load(Ordering::SeqCst), 0, "{name}");
+            tokio::time::resume();
+        }
+    }
+
+    /// Pins what becomes of a key SQS rejects before it expires: an
+    /// extension is signed again with a new one, and is Retryable when the
+    /// new one takes too long to load, which the next call then uses. It is
+    /// Fatal when SQS rejects the new one too, and on a publish, which makes
+    /// one attempt.
+    #[tokio::test]
+    async fn a_key_sqs_rejects_is_replaced() {
+        let slow = Duration::from_secs(2);
+        for (name, reload, publish, rejected, want) in [
+            ("replaced", Duration::ZERO, false, 1, None),
+            (
+                "slow to replace",
+                slow,
+                false,
+                1,
+                Some(ErrorClass::Retryable),
+            ),
+            (
+                "rejected again",
+                Duration::ZERO,
+                false,
+                9,
+                Some(ErrorClass::Fatal),
+            ),
+            ("publish", Duration::ZERO, true, 1, Some(ErrorClass::Fatal)),
+        ] {
+            let (queue, issuer, _) = issued_queue(move |n, issuer| {
+                Box::pin(async move {
+                    if n > 0 {
+                        tokio::time::sleep(reload).await;
+                    }
+                    Ok(issuer.issue(HOUR))
+                })
+            })
+            .await;
+            one_entry(&queue, "visibility", Some(STEP)).await.unwrap();
+            issuer.rejected.store(rejected, Ordering::SeqCst);
+            let got = if publish {
+                queue.send_batch(vec![publish_entry()]).await
+            } else {
+                one_entry(&queue, "visibility", Some(STEP)).await
+            };
+            assert_eq!(got.as_ref().err().map(|e| e.class), want, "{name}: {got:?}");
+            if want == Some(ErrorClass::Retryable) {
+                tokio::time::sleep(STEP).await;
+                one_entry(&queue, "visibility", Some(STEP)).await.unwrap();
+            }
+            tokio::time::resume();
+        }
+    }
+
+    fn publish_entry() -> SendEntry {
+        SendEntry {
+            id: "0".to_owned(),
+            body: "b".to_owned(),
+            unit_id: "u".to_owned(),
+        }
+    }
+
+    /// Pins that a load slower than an extension's bound costs no extension
+    /// while the credentials have time left, and that a later refresh uses
+    /// what it loaded.
+    #[tokio::test]
+    async fn a_slow_load_costs_no_extension_before_the_last_stretch() {
+        let (queue, issuer, credentials) = issued_queue(|n, issuer| {
+            Box::pin(async move {
+                if n > 0 {
+                    tokio::time::sleep(Duration::from_secs(20)).await;
+                }
+                Ok(issuer.issue(HOUR))
+            })
+        })
+        .await;
+        for (at, got) in extend_until(&queue, 2 * HOUR).await {
+            assert!(got.is_ok(), "{at:?}: {got:?}");
+        }
+        assert_eq!(credentials.started(), credentials.finished());
+        assert!(credentials.started() <= 4, "{}", credentials.started());
+        assert_eq!(issuer.signed_expired.load(Ordering::SeqCst), 0);
+    }
+
+    /// Pins that no request is signed with expired keys while each load
+    /// hangs, whatever bound the SDK derives from a call's own settings: a
+    /// publish makes one attempt, and a receive runs for a minute.
+    #[tokio::test]
+    async fn a_hanging_load_never_signs_with_expired_keys() {
+        for publish in [true, false] {
+            let (queue, issuer, credentials) = issued_queue(|n, issuer| {
+                Box::pin(async move {
+                    if n > 0 {
+                        std::future::pending::<()>().await;
+                    }
+                    Ok(issuer.issue(HOUR))
+                })
+            })
+            .await;
+            let start = tokio::time::Instant::now();
+            let mut last = Ok(());
+            while start.elapsed() < HOUR + Duration::from_secs(300) {
+                last = if publish {
+                    queue.send_batch(vec![publish_entry()]).await.map(drop)
+                } else {
+                    let request = ReceiveRequest {
+                        max: 1,
+                        visibility: 30,
+                        wait: 0,
+                    };
+                    queue.receive(request).await.map(drop)
+                };
+                tokio::time::sleep(STEP).await;
+            }
+            assert_eq!(last.unwrap_err().class, ErrorClass::Retryable);
+            assert!(credentials.started() > 1, "no refresh started");
+            assert_eq!(
+                issuer.signed_expired.load(Ordering::SeqCst),
+                0,
+                "publish {publish}"
+            );
+            tokio::time::resume();
+        }
     }
 
     /// Pins that a queue holding a finished credentials load nobody awaited

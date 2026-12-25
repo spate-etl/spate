@@ -50,7 +50,7 @@ updates:
       # and aws-lc-sys release on their own schedule, so the patterns name the
       # SDK crates alone.
       aws-sdk:
-        patterns: ["aws-config", "aws-sdk-*", "aws-smithy-*", "aws-credential-types"]
+        patterns: ["aws-config", "aws-sdk-*", "aws-smithy-*", "aws-credential-types", "aws-runtime", "aws-types"]
         update-types: ["minor", "patch"]
 
   # --------------------------------------------------- Rust (the nightly) ----

@@ -10,6 +10,7 @@
 //! them, as is everything else: 5xx, timeouts, an answer with no code and any
 //! other failure to load credentials.
 
+use crate::credentials::failed_load;
 use aws_config::imds::client::error::{ImdsError, TokenError};
 use aws_sdk_sqs::config::http::HttpResponse;
 use aws_sdk_sqs::error::{ProvideErrorMetadata, SdkError};
@@ -354,7 +355,9 @@ where
 {
     let fatal = |batch_shape| (ErrorClass::Fatal, batch_shape, None);
     let retryable = || (ErrorClass::Retryable, false, None);
-    if let Some(tls) = spate_core::tls_rejection!(rustls, e) {
+    // A failed load's error is not in `e`'s source chain.
+    let cause = failed_load(e).unwrap_or(e);
+    if let Some(tls) = spate_core::tls_rejection!(rustls, cause) {
         return (
             ErrorClass::Fatal,
             false,
@@ -371,7 +374,7 @@ where
         return retryable();
     }
     let status = e.raw_response().map(|r| r.status().as_u16());
-    let rejected = refused(code, status) || credentials_refused(e);
+    let rejected = refused(code, status) || credentials_refused(cause);
     let sender = status == Some(400) && !code.is_empty();
     if batch_shape
         || rejected

@@ -1821,10 +1821,10 @@ fn a_refused_role_fails_connect_as_refused() {
 }
 
 /// Pins that SSO refusing a profile's role with a 403 fails connect as
-/// Refused, and that an ended login stays Unavailable. Its expired token
-/// still holds a refresh token, so the token provider tries the refresh
-/// first. When the refresh fails it sends the expired token anyway, and SSO
-/// answers 401.
+/// Refused, and that a revoked login, which SSO answers with a 401, and an
+/// ended login fail it as Unavailable. The ended login's expired token still
+/// holds a refresh token, so the token provider tries the refresh first, and
+/// never sends the expired token.
 #[test]
 fn an_sso_403_fails_connect_as_refused_and_its_401_as_unavailable() {
     const NAME: &str =
@@ -1839,9 +1839,14 @@ fn an_sso_403_fails_connect_as_refused_and_its_401_as_unavailable() {
                 "ForbiddenException",
             ),
             (
-                "ended",
+                "revoked",
                 ConnectErrorKind::Unavailable,
                 "UnauthorizedException",
+            ),
+            (
+                "ended",
+                ConnectErrorKind::Unavailable,
+                "the SSO token has expired",
             ),
         ] {
             let config = SqsFeedConfig::new(format!("http://{addr}/000000000000/jobs"));
@@ -1869,18 +1874,24 @@ fn an_sso_403_fails_connect_as_refused_and_its_401_as_unavailable() {
             r#"{"accessToken":"live","expiresAt":"2099-01-01T00:00:00Z"}"#.to_owned(),
         ),
         (
+            // "revoked"
+            "8375cdf2758cf48c9c9ab140326bdaef30f59406",
+            format!(
+                r#"{{"accessToken":"{}","expiresAt":"2099-01-01T00:00:00Z"}}"#,
+                crate::test_stub::REVOKED_SSO_TOKEN
+            ),
+        ),
+        (
             // "ended"
             "ba92ed73c97b30bcc4639724ab6aa8ae87f92601",
-            format!(
-                r#"{{"accessToken":"{}","expiresAt":"2020-01-01T00:00:00Z","clientId":"c","clientSecret":"s","refreshToken":"r","registrationExpiresAt":"2099-01-01T00:00:00Z"}}"#,
-                crate::test_stub::EXPIRED_SSO_TOKEN
-            ),
+            r#"{"accessToken":"ENDEDTOKEN","expiresAt":"2020-01-01T00:00:00Z","clientId":"c","clientSecret":"s","refreshToken":"r","registrationExpiresAt":"2099-01-01T00:00:00Z"}"#
+                .to_owned(),
         ),
     ] {
         std::fs::write(cache.join(format!("{sha1}.json")), token).unwrap();
     }
     let mut profiles = String::new();
-    for name in ["unassigned", "ended"] {
+    for name in ["unassigned", "revoked", "ended"] {
         profiles.push_str(&format!(
             "[profile {name}]\nsso_session = {name}\nsso_account_id = 111122223333\n\
              sso_role_name = reader\n[sso-session {name}]\n\
@@ -1901,15 +1912,13 @@ fn an_sso_403_fails_connect_as_refused_and_its_401_as_unavailable() {
         seen.iter().all(|r| r.is_sso_role() || r.is_sso_token()),
         "{seen:?}"
     );
-    let refresh = seen
-        .iter()
-        .position(crate::test_stub::Received::is_sso_token)
-        .unwrap_or_else(|| panic!("no token refresh: {seen:?}"));
     assert!(
-        seen[refresh..]
-            .iter()
-            .any(|r| r.is_sso_role() && r.head.contains(crate::test_stub::EXPIRED_SSO_TOKEN)),
-        "the expired token was not sent after the refresh failed: {seen:?}"
+        seen.iter().any(crate::test_stub::Received::is_sso_token),
+        "no token refresh: {seen:?}"
+    );
+    assert!(
+        !seen.iter().any(|r| r.head.contains("ENDEDTOKEN")),
+        "the expired token was sent: {seen:?}"
     );
 }
 

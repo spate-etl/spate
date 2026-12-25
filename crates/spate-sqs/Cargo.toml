@@ -19,6 +19,7 @@ testing = []
 [dependencies]
 aws-config = { workspace = true }
 aws-credential-types = { workspace = true }
+aws-runtime = { workspace = true }
 aws-sdk-sqs = { workspace = true }
 # The SSO error type a refused role reaches the client with.
 aws-sdk-sso = { workspace = true }

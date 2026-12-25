@@ -105,6 +105,15 @@ impl<'a> Step<'a> {
     }
 }
 
+/// The value of a flags variable such as `RUSTFLAGS`: what the environment
+/// already sets, then the command's own flags.
+pub(crate) fn join_flags(inherited: &str, own: &str) -> String {
+    if inherited.is_empty() || own.is_empty() {
+        return format!("{inherited}{own}");
+    }
+    format!("{inherited} {own}")
+}
+
 /// Runs steps in order, stopping at the first failure.
 pub(crate) fn steps(root: &Path, explain: bool, steps: &[Step<'_>]) -> Outcome {
     for step in steps {
@@ -471,6 +480,14 @@ fn quote(arg: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn joined_flags_keep_both_sides_and_add_no_stray_space() {
+        assert_eq!(join_flags("", ""), "");
+        assert_eq!(join_flags("-a", ""), "-a");
+        assert_eq!(join_flags("", "-b"), "-b");
+        assert_eq!(join_flags("-a", "-b"), "-a -b");
+    }
 
     #[test]
     fn a_tally_with_nothing_attempted_fails_with_its_message() {

@@ -576,10 +576,6 @@ fn new_config() -> ClientConfig {
     ClientConfig::new()
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the one place a Kafka client is built"
-)]
 fn construct<T, C>(config: &ClientConfig, context: C) -> Result<T, KafkaError>
 where
     C: ClientContext,
@@ -591,6 +587,10 @@ where
     // exits with a client alive.
     #[cfg(feature = "tls")]
     openssl_sys::init();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the one place a Kafka client is built"
+    )]
     T::from_config_and_context(config, context)
 }
 

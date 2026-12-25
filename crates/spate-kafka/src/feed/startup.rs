@@ -25,7 +25,7 @@ use crate::sink::SinkContext;
 use rdkafka::admin::{AdminClient, AdminOptions, ResourceSpecifier};
 use rdkafka::error::{KafkaError, RDKafkaErrorCode};
 use rdkafka::producer::{Producer, ThreadedProducer};
-use spate_core::clock::SyncClock;
+use spate_core::clock::{Clock as _, SyncClock, SystemClock};
 use spate_core::error::{ConnectError, REPLY_TEXT_MAX_CHARS, cut_to};
 use spate_core::hash::FastMap;
 use spate_core::task::{BoundError, ThreadBound, ThreadHandle, spawn_thread};
@@ -141,7 +141,7 @@ impl Brokers {
             limit,
             // One slice past the limit, so the limit has passed on the system
             // clock by the time a read gives up as the bound would.
-            deadline: Instant::now() + limit + SLICE,
+            deadline: SystemClock.now() + limit + SLICE,
         }
     }
 }
@@ -198,13 +198,15 @@ impl TopicAdmin for Brokers {
         // `fetch_metadata` blocks and cannot be cancelled, so the read runs
         // on a thread of its own, and stops between calls once the future
         // below, and with it `rx`, has been dropped.
+        // The slices are measured on the system clock, as `fetch_metadata`
+        // waits on real time.
         let spawned = spawn_thread("spate-kafka-feed-check", move || {
-            let mut slice = SLICE.min(deadline.saturating_duration_since(Instant::now()));
+            let mut slice = SLICE.min(deadline.saturating_duration_since(SystemClock.now()));
             let read = loop {
                 match reader.client().fetch_metadata(Some(&name), slice) {
                     Err(e) => {
                         let code = e.rdkafka_error_code().unwrap_or(RDKafkaErrorCode::Fail);
-                        let left = deadline.saturating_duration_since(Instant::now());
+                        let left = deadline.saturating_duration_since(SystemClock.now());
                         match next_slice(code, left) {
                             Next::Call(next) if !tx.is_closed() => slice = next,
                             Next::Expired => {

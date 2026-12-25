@@ -55,7 +55,7 @@ use crate::client::named_partitions;
 use rdkafka::Offset;
 use rdkafka::consumer::Consumer as _;
 use rdkafka::error::{KafkaError, KafkaResult};
-use spate_core::clock::Stopwatch;
+use spate_core::clock::{Clock as _, Stopwatch, SystemClock};
 use spate_core::error::{ErrorClass, with_hint};
 use spate_core::feed::{FeedError, FeedErrorKind, Receipt};
 use spate_core::task::{ThreadHandle, spawn_thread};
@@ -84,12 +84,12 @@ impl PassThread {
     /// Whether the pass has returned, waiting up to `limit` for it.
     pub(crate) fn returned_within(&self, limit: Duration) -> bool {
         let thread = self.0.as_ref().expect("a pass not yet joined");
-        let deadline = Instant::now() + limit;
+        let deadline = SystemClock.now() + limit;
         loop {
             if thread.is_finished() {
                 return true;
             }
-            if Instant::now() >= deadline {
+            if SystemClock.now() >= deadline {
                 return false;
             }
             std::thread::sleep(Duration::from_millis(5));
@@ -115,7 +115,7 @@ impl Drop for PassThread {
         if let Some(thread) = self.0.take() {
             // `join_by` leaves a thread still running at its deadline with
             // no owner, where a `ThreadHandle`'s own drop would join it.
-            drop(thread.join_by(Instant::now(), &spate_core::clock::SystemClock));
+            drop(thread.join_by(SystemClock.now(), &SystemClock));
         }
     }
 }
@@ -530,7 +530,9 @@ impl Gate {
         if self.ended().is_err() {
             return;
         }
-        let begun = Instant::now();
+        // On the system clock: the metadata request and the condvar wait below
+        // both take real time.
+        let begun = Stopwatch::start(&SystemClock);
         if refresh {
             #[cfg(test)]
             self.core.gate_refreshes.fetch_add(1, Ordering::SeqCst);
@@ -540,7 +542,7 @@ impl Gate {
                 .lister
                 .fetch_metadata(Some(&self.core.topics.attempt), self.step);
         }
-        let left = self.step.saturating_sub(begun.elapsed());
+        let left = self.step.saturating_sub(begun.elapsed(&SystemClock));
         let st = self.core.lock();
         // Checked under the state lock, as in `take`.
         if st.signal.latched().is_none() && !self.core.stopped() {

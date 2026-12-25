@@ -115,5 +115,5 @@ Maps on no benched path moved for the rule, with no claimed gain.
   requests #1565 (`spate-core` aliases), #1566, #1567, #1569, #1571, #1572,
   #1573, #1574, #1575 and #1576.
 - [INV-6](../INVARIANTS.md) — why the states are newtypes.
-- [ADR-0088](0088-a-connector-builds-its-vendor-client-in-one-place.md) — the
-  other `clippy.toml` ban recorded as a decision.
+- [ADR-0088](0088-a-connector-builds-its-vendor-client-in-one-place.md) —
+  another `clippy.toml` ban recorded as a decision.

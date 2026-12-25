@@ -4,4 +4,4 @@
 # when the line leaves support is a maintainer edit. ../README.md has the
 # account.
 
-FROM clickhouse/clickhouse-server:26.3.75.5@sha256:b247547001eaff186effd9a5bc19b730e407ef8ff519a193c5e29200a8cf6e1f
+FROM clickhouse/clickhouse-server:26.3.78.119@sha256:cdca9a4d02996992b1ea312a737f6a95b806315c87d9ababcfe7ce02d441c0dd

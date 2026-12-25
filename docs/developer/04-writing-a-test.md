@@ -273,12 +273,12 @@ A filter that matches no test fails the run, so a renamed module shows up as a f
 
 A row can also name a target and flags for `RUSTFLAGS`:
 
-- Name a target when the `unsafe` code is for one architecture.
+- When the `unsafe` code is for one architecture, name a target.
   Miri interprets that target on any host, so CI and your machine check the same code.
-- Set `-C target-feature=+<feature>` when the code runs only on a CPU with that feature.
+- When the code runs only on a CPU with a given feature, set `-C target-feature=+<feature>`.
   Under Miri, `is_x86_feature_detected!` is true only for a feature enabled at compile time.
 
-`spate-csv` has a row for x86_64 with AVX2 enabled and a row for aarch64.
+The rows for `spate-csv` are x86_64 with AVX2 enabled, and aarch64.
 
 Miri cannot run a foreign call, so a block that only runs after one has no row.
 Each `unsafe` block in `spate-kafka` needs librdkafka, so that crate has none.

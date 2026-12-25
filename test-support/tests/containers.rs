@@ -131,10 +131,15 @@ fn kafka_broker_round_trips_a_record() {
     create_topics(brokers, &[topic], HANG).unwrap_or_else(|e| panic!("{e}"));
 
     let producer = producer(brokers).unwrap_or_else(|e| panic!("{e}"));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "`spate-test-support` does without `spate-core`, which holds `SystemClock`"
+    )]
+    let deadline = Instant::now() + HANG;
     send(
         &producer,
         BaseRecord::<(), _>::to("smoke").payload("one"),
-        Instant::now() + HANG,
+        deadline,
     )
     .unwrap_or_else(|e| panic!("{e}"));
     producer.flush(HANG).expect("flush");

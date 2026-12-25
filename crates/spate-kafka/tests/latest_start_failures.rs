@@ -480,6 +480,7 @@ mod silent_coordinator {
     use crate::support;
 
     use spate_core::checkpoint::Checkpointer;
+    use spate_core::clock::{Stopwatch, SystemClock};
     use spate_core::error::ErrorClass;
     use spate_core::pipeline::ExitState;
     use spate_core::source::{Source, SourceCtx, SourceEvent};
@@ -491,7 +492,7 @@ mod silent_coordinator {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicI16, Ordering};
     use std::sync::mpsc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     use support::latest;
 
     const OFFSET_COMMIT: i16 = 8;
@@ -641,7 +642,7 @@ mod silent_coordinator {
             drop(source);
             tx.send("dropped".to_string()).expect("send");
         });
-        let started = Instant::now();
+        let started = Stopwatch::start(&SystemClock);
         let mut seen = Vec::new();
         while seen.last().map(String::as_str) != Some("dropped") {
             match rx.recv_timeout(HANG) {
@@ -649,7 +650,7 @@ mod silent_coordinator {
                 Err(_) => break,
             }
         }
-        let waited = started.elapsed();
+        let waited = started.elapsed(&SystemClock);
         proxy.release_frames();
         driver.join().expect("driver");
         (seen, waited)
@@ -806,7 +807,7 @@ mod silent_coordinator {
         });
         kafka.container().stop_with_timeout(Some(0)).expect("kill");
         proxy.release_frames();
-        let started = Instant::now();
+        let started = Stopwatch::start(&SystemClock);
         let mut seen = Vec::new();
         while seen.last().map(String::as_str) != Some("dropped") {
             match rx.recv_timeout(HANG) {
@@ -814,7 +815,7 @@ mod silent_coordinator {
                 Err(_) => break,
             }
         }
-        let waited = started.elapsed();
+        let waited = started.elapsed(&SystemClock);
         let ended = seen.last().map(String::as_str) == Some("dropped");
         // The driver is left behind on failure: its drop has no end with the broker gone.
         assert!(ended, "after {waited:?}: {seen:?}");

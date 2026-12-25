@@ -27,11 +27,16 @@ fn three_in_one_batch() -> (BaseConsumer, BaseConsumer) {
         cluster.bootstrap_servers()
     };
     let writer = producer(&brokers).unwrap();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this crate does without `spate-core`, which holds `SystemClock`"
+    )]
+    let deadline = Instant::now() + HANG;
     for payload in ["one", "two", "three"] {
         send(
             &writer,
             BaseRecord::<(), _>::to(topic).partition(0).payload(payload),
-            Instant::now() + HANG,
+            deadline,
         )
         .unwrap();
     }

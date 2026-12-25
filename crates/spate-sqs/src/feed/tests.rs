@@ -9,7 +9,7 @@ use crate::scripted::{Failure, Message, ScriptedQueue};
 use spate_core::backoff::DEFAULT_JITTER;
 use spate_core::clock::LONGEST_DEADLINE;
 use spate_core::clock::TestClock;
-use spate_core::clock::tokio::TestClock as IoTestClock;
+use spate_core::clock::tokio::{SystemClock, TestClock as IoTestClock};
 use spate_core::error::{ConnectErrorKind, chain, find_source};
 use spate_core::feed::{FeedPark, wake_channel};
 use spate_core::metrics::{FeedOp, Meter, MetricRole};
@@ -104,7 +104,7 @@ fn failure(index: usize, code: &str) -> Failure {
 /// its first receive, at a 12 h visibility.
 #[tokio::test(start_paused = true)]
 async fn an_extension_is_clamped_to_the_time_left() {
-    let now = Instant::now();
+    let now = SystemClock.now();
     let secs = Duration::from_secs;
     for (left, ext) in [
         (secs(61), Some(secs(60))),
@@ -129,7 +129,7 @@ async fn an_extension_is_clamped_to_the_time_left() {
     queue.ready(Message::new("u").redelivered(2).same_message_as("m0"));
     let second = receive_n(&feed, &park, 1).await.remove(0);
     assert_eq!(second.deliveries, 2);
-    let received = Instant::now();
+    let received = SystemClock.now();
     assert_eq!(
         feed.deadline_of(second.receipt),
         Some(received + HOLD - secs(30)),
@@ -274,7 +274,7 @@ async fn a_renewal_entry_the_queue_refuses_makes_only_its_receipt_gone() {
         }
         queue.fail_next_visibility(vec![failure(index, code)]);
         tokio::time::advance(Duration::from_secs(20)).await;
-        let ticked = Instant::now();
+        let ticked = SystemClock.now();
         until("the tick extends the units", || {
             queue.visibility().len() == 1
         })
@@ -559,7 +559,7 @@ impl Gated {
     fn now(&self) -> Instant {
         self.clock
             .as_ref()
-            .map_or_else(Instant::now, |clock| clock.now())
+            .map_or_else(|| SystemClock.now(), |clock| clock.now())
     }
 
     /// Wait for `release`, failing Retryable as an SDK timeout does once
@@ -693,7 +693,7 @@ async fn a_publish_outage_does_not_hold_back_deletes_and_fails() {
         tokio::time::advance(Duration::from_secs(5)).await;
         settle_tasks().await;
     }
-    assert!(Instant::now() > deadline);
+    assert!(SystemClock.now() > deadline);
     let deletes = queue.deletes_at.lock().unwrap().clone();
     let fails = queue.visibility_at.lock().unwrap().clone();
     assert_eq!(deletes.len(), 1, "the delete was sent once");
@@ -830,7 +830,7 @@ async fn a_failed_extension_call_is_sent_again_at_the_next_tick() {
     })
     .await;
     tokio::time::advance(Duration::from_secs(20)).await;
-    let ticked = Instant::now();
+    let ticked = SystemClock.now();
     until("the extension is sent again", || {
         queue.visibility().len() == 2
     })
@@ -1032,7 +1032,7 @@ async fn a_unit_handed_out_before_a_tick_is_kept_by_its_first_renew() {
     let d = &got[0];
     let deadline = feed.deadline_of(d.receipt).unwrap();
     step(Duration::from_millis(600)).await; // the tick near 60 s runs first
-    let renewed_at = Instant::now();
+    let renewed_at = SystemClock.now();
     feed.renew(d.receipt).unwrap();
     step(Duration::from_secs(21)).await;
     let renew = feed.renew(d.receipt).map_err(|e| e.kind());
@@ -1048,14 +1048,14 @@ async fn a_unit_handed_out_before_a_tick_is_kept_by_its_first_renew() {
 /// Renew each of `receipts` every 100 ms for `d`, asserting every renew is
 /// accepted.
 async fn renew_through(feed: &SqsFeed, receipts: &[Receipt], d: Duration, what: &str) {
-    let start = Instant::now();
+    let start = SystemClock.now();
     for _ in 0..d.as_millis() / 100 {
         for &receipt in receipts {
             assert_eq!(
                 feed.renew(receipt).map_err(|e| e.kind()),
                 Ok(()),
                 "{what}: the unit lapsed {:?} in, renewed every 100 ms",
-                Instant::now() - start
+                SystemClock.now() - start
             );
         }
         step(Duration::from_millis(100)).await;
@@ -1130,7 +1130,7 @@ async fn a_running_extension_is_bounded_by_the_period_and_the_time_left() {
     }
 
     let (feed, queue) = start(MINUTE);
-    let started = Instant::now();
+    let started = SystemClock.now();
     let held = hand_out_one_period_from_its_deadline(&feed, &queue).await;
     let deadline = feed.deadline_of(held.receipt).unwrap();
     let calls = queue.visibility_within().len();
@@ -1291,7 +1291,7 @@ async fn an_extension_answered_just_before_its_bound_counts_from_when_it_was_sen
     let (waker, park) = wake_channel();
     feed.set_waker(waker);
     queue.ready(Message::new("u"));
-    let started = Instant::now();
+    let started = SystemClock.now();
     let held = receive_n(&feed, &park, 1).await.remove(0);
     queue.delay_next_visibility_call(Duration::from_millis(19_900));
     step(Duration::from_millis(39_900)).await;
@@ -1316,7 +1316,7 @@ async fn a_buffered_unit_under_one_period_from_its_deadline_is_dropped_unread() 
         assert!(feed.receive(1).unwrap().is_empty());
         until("the unit is buffered", || feed.buffered() == 1).await;
         let deadline = feed.lock().held.values().next().unwrap().deadline;
-        tokio::time::advance(deadline - left - Instant::now()).await;
+        tokio::time::advance(deadline - left - SystemClock.now()).await;
         let got = feed.receive(1).unwrap();
         assert_eq!(got.len() == 1, handed_out, "{left:?} from its deadline");
         assert_eq!(feed.buffered(), 0);
@@ -1334,7 +1334,7 @@ async fn the_first_deadline_counts_from_when_the_receive_was_sent() {
     queue.ready(Message::new("late"));
     // The poll ends on the first tick, which would extend the buffered unit.
     queue.fail_next_visibility_call(CallError::retryable("InternalError"));
-    let sent = Instant::now();
+    let sent = SystemClock.now();
     assert!(feed.receive(1).unwrap().is_empty());
     until("the poll is sent", || queue.receives().len() == 1).await;
     tokio::time::advance(Duration::from_secs(20)).await;
@@ -1474,7 +1474,7 @@ async fn a_fail_call_is_bounded_by_the_earliest_deadline_in_its_batch() {
     let b = feed.deadline_of(got[1].receipt).unwrap();
     assert!(b < a, "`b` holds until {b:?}, `a` until {a:?}");
     tokio::time::advance(Duration::from_secs(5)).await;
-    let failed_at = Instant::now();
+    let failed_at = SystemClock.now();
     feed.fail(got[0].receipt, "unreadable").unwrap();
     feed.fail(got[1].receipt, "unreadable").unwrap();
     until("the fails are sent", || queue.visibility().len() == 3).await;
@@ -1538,7 +1538,7 @@ async fn a_retried_fail_call_is_bounded_by_the_time_left_at_the_retry() {
     until("the first fail call", || queue.visibility().len() == 1).await;
     tokio::time::advance(Duration::from_millis(200)).await;
     until("the retry", || queue.visibility().len() == 2).await;
-    let retried_at = Instant::now();
+    let retried_at = SystemClock.now();
     assert_eq!(
         queue.visibility_within(),
         [
@@ -2612,9 +2612,9 @@ async fn a_handed_back_unit_is_set_visible_at_once() {
     queue.ready(Message::new("u"));
     let d = receive_n(&feed, &park, 1).await.remove(0);
     feed.hand_back(d.receipt).unwrap();
-    let at = Instant::now();
+    let at = SystemClock.now();
     settle_tasks().await;
-    assert_eq!(Instant::now(), at, "no time moved");
+    assert_eq!(SystemClock.now(), at, "no time moved");
     assert_eq!(handed_back(&queue.visibility()), ["h0"]);
     assert_eq!(queue.visibility().len(), 1, "one call");
     assert_eq!(queue.visibility_within(), [Some(MINUTE / 3)]);
@@ -2652,7 +2652,7 @@ async fn a_hand_back_at_its_deadline_is_gone_and_unsent() {
         .await;
         settle_tasks().await;
         let deadline = feed.deadline_of(d.receipt).unwrap();
-        tokio::time::advance(deadline - before - Instant::now()).await;
+        tokio::time::advance(deadline - before - SystemClock.now()).await;
         settle_tasks().await;
         let answer = feed.hand_back(d.receipt);
         settle_tasks().await;
@@ -2727,7 +2727,7 @@ async fn a_hand_back_whose_deadline_passes_while_queued_is_dropped_unsent() {
     assert!(b_deadline < c_deadline);
     feed.hand_back(b.receipt).unwrap();
     feed.hand_back(c).unwrap();
-    step(b_deadline - Instant::now() + Duration::from_secs(2)).await;
+    step(b_deadline - SystemClock.now() + Duration::from_secs(2)).await;
     assert_eq!(handed_back(&queue.inner.visibility()), ["h2"]);
 }
 
@@ -3177,7 +3177,7 @@ async fn close_sends_queued_deletes_within_its_bound() {
     assert_eq!(queue.deletes().len(), 1);
     assert_eq!(queue.deletes()[0][0].handle, "h0");
     assert_eq!(queue.deletes_within(), [Some(within)]);
-    assert!(within <= deadline - Instant::now());
+    assert!(within <= deadline - SystemClock.now());
     assert!(closed.try_outcome().unwrap().is_ok());
 }
 
@@ -3331,7 +3331,7 @@ async fn a_failing_delete_at_close_is_retried_only_until_within() {
     queue.delete_down.store(true, Ordering::SeqCst);
     feed.acknowledge(d.receipt).unwrap();
     let within = Duration::from_secs(2);
-    let bound = Instant::now() + within;
+    let bound = SystemClock.now() + within;
     let mut closed = feed.close(within).unwrap();
     step(within).await;
     assert!(closed.try_outcome().unwrap().is_err());
@@ -3479,13 +3479,13 @@ async fn a_fatal_during_close_rejects_it() {
     queue.fail_next_delete_call(CallError::fatal("AccessDenied"));
     feed.acknowledge(d.receipt).unwrap();
     let within = Duration::from_secs(10);
-    let bound = Instant::now() + within;
+    let bound = SystemClock.now() + within;
     let mut closed = feed.close(within).unwrap();
     settle_tasks().await;
     assert!(closed.try_outcome().is_none());
     tokio::time::advance(FIRST_STEP).await;
     settle_tasks().await;
-    assert!(Instant::now() < bound);
+    assert!(SystemClock.now() < bound);
     assert_eq!(
         closed.try_outcome().unwrap().unwrap_err().kind(),
         FeedErrorKind::Fatal
@@ -4250,7 +4250,7 @@ async fn a_held_unit_survives_a_slow_hand_back_at_the_stop() {
     until("the units are buffered", || feed.buffered() == 11).await;
     assert!(park.park(Duration::ZERO));
     let taken = feed.receive(1).unwrap().remove(0);
-    let start = Instant::now();
+    let start = SystemClock.now();
     queue.inner.slow_hand_backs(Some(MINUTE));
     step(Duration::from_secs(9)).await;
     feed.stop_receiving();
@@ -4260,9 +4260,9 @@ async fn a_held_unit_survives_a_slow_hand_back_at_the_stop() {
         step(Duration::from_millis(100)).await;
         let now = feed.deadline_of(taken.receipt).unwrap();
         assert!(
-            now > Instant::now(),
+            now > SystemClock.now(),
             "lapsed {:?} in",
-            Instant::now() - start
+            SystemClock.now() - start
         );
         moved += usize::from(now != deadline);
         deadline = now;
@@ -4365,7 +4365,7 @@ async fn a_hand_back_given_up_at_the_period_is_sent_again_at_once() {
     feed.set_waker(waker);
     queue.inner.ready(Message::new("u"));
     let d = receive_n(&feed, &park, 1).await.remove(0);
-    let start = Instant::now();
+    let start = SystemClock.now();
     queue.inner.delay_next_visibility_call(MINUTE);
     feed.hand_back(d.receipt).unwrap();
     settle_tasks().await;
@@ -4448,8 +4448,8 @@ async fn a_requeued_hand_back_is_not_sent_past_its_deadline() {
     // extension is held past the other unit's deadline.
     queue.hold_visibility();
     renew_through(&feed, &[kept], s(8), "the pass ends").await;
-    assert!(Instant::now() < other);
-    renew_through(&feed, &[kept], other - Instant::now() + s(2), "held").await;
+    assert!(SystemClock.now() < other);
+    renew_through(&feed, &[kept], other - SystemClock.now() + s(2), "held").await;
     queue.release_visibility();
     renew_through(&feed, &[kept], s(10), "after").await;
     assert_eq!(handed_back(&queue.inner.visibility()), ["h1"]);
@@ -4475,13 +4475,13 @@ async fn a_renewed_unit_survives_a_slow_hand_back_and_a_slow_extension() {
 async fn a_requeued_hand_back_is_not_sent_past_a_close_bound() {
     let s = Duration::from_secs;
     let (feed, queue) = start_gated(MINUTE);
-    let start = Instant::now();
+    let start = SystemClock.now();
     let [_kept, other] = kept_and_other(&feed, &queue.inner, MINUTE).await;
     queue.inner.slow_hand_backs(Some(MINUTE));
     queue.inner.delay_next_visibility_call(MINUTE);
     feed.hand_back(other).unwrap();
     step(s(22)).await;
-    let closed_at = Instant::now();
+    let closed_at = SystemClock.now();
     let _closed = feed.close(s(5)).unwrap();
     step(s(60)).await;
     let at = queue.visibility_at.lock().unwrap().clone();
@@ -4565,14 +4565,14 @@ async fn renew_with_counts(
     answered: &crate::test_stub::Answered,
     credentials: &crate::test_stub::ScriptedCredentials,
 ) {
-    let start = Instant::now();
+    let start = SystemClock.now();
     for _ in 0..d.as_millis() / 100 {
         assert_eq!(
             feed.renew(held.receipt).map_err(|e| e.kind()),
             Ok(()),
             "the unit lapsed {:?} in: extensions answered {}, credential loads started {}, \
              finished {}",
-            Instant::now() - start,
+            SystemClock.now() - start,
             answered.extended.load(Ordering::SeqCst),
             credentials.started(),
             credentials.finished(),
@@ -5389,7 +5389,7 @@ async fn extend_three(
     }
     queue.fail_next_visibility(failures);
     tokio::time::advance(Duration::from_secs(20)).await;
-    let ticked = Instant::now();
+    let ticked = SystemClock.now();
     until("the tick extends the units", || {
         queue.visibility().len() == 1
     })

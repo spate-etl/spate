@@ -17,8 +17,9 @@
 //! instead would compare as a real change of the whole quantity, which is the
 //! failure this rule prevents.
 
+use spate_core::clock::wall_now;
 use std::collections::BTreeMap;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
@@ -159,7 +160,7 @@ impl Record {
     /// Milliseconds since the epoch, or zero if the clock is before it.
     #[must_use]
     pub fn now_ms() -> u64 {
-        SystemTime::now()
+        wall_now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
     }

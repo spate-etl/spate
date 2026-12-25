@@ -406,6 +406,7 @@ mod tests {
     use super::*;
     use crate::client::testing::mark_errors;
     use rdkafka::types::RDKafkaRespErr;
+    use spate_core::clock::{Clock as _, SystemClock};
 
     fn cache_of(observed: &[(i64, i32)]) -> EpochCache {
         let mut cache = EpochCache::default();
@@ -642,7 +643,7 @@ mod tests {
     /// time.
     #[test]
     fn a_settled_seek_keeps_the_refused_partitions() {
-        let start = Instant::now();
+        let start = SystemClock.now();
         let at = |ms| start + Duration::from_millis(ms);
         let name = |p: &i32| ("work".to_owned(), *p);
         let mut v = Validating::new(Duration::from_secs(3));
@@ -745,7 +746,7 @@ mod tests {
     /// report time, and again only after it left and came back.
     #[test]
     fn a_refused_partition_is_reported_once_at_the_threshold() {
-        let start = Instant::now();
+        let start = SystemClock.now();
         let at = |ms| start + Duration::from_millis(ms);
         let mut v = Validating::new(Duration::from_secs(3));
         assert!(!v.refused(0, 15, 3, at(0)));

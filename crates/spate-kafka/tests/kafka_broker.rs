@@ -7,6 +7,7 @@
 
 mod support;
 
+use spate_core::clock::{Clock as _, SystemClock};
 use spate_core::metrics::MetricRole;
 use support::Raw as _;
 use support::meter::runtime_meter;
@@ -26,7 +27,7 @@ use spate_test_support::{
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use support::{
     Transaction, Watched, await_assignment, drain_lane, log_end, produce, produce_transaction,
     settled_end,
@@ -149,7 +150,7 @@ fn real_broker_revocation_commit_persists_revoked_offsets() {
     // partition being revoked, then poll so `unassign` runs.
     let mut stored = false;
     // The event below comes once, so its read takes what is left of the wait.
-    let deadline = Instant::now() + HANG;
+    let deadline = SystemClock.now() + HANG;
     spate_test::wait_until(HANG, "the revocation", || {
         if let SourceEvent::LanesRevoked {
             lanes: ids,
@@ -161,7 +162,7 @@ fn real_broker_revocation_commit_persists_revoked_offsets() {
             support::complete_revocation(&mut source, &ids, &barrier, &watermarks).expect("flush");
             // The next poll calls `unassign`, which commits what is stored, so
             // the flush's own commit is only visible here.
-            let left = deadline.saturating_duration_since(Instant::now());
+            let left = deadline.saturating_duration_since(SystemClock.now());
             assert_eq!(
                 support::committed_within(&probe, TOPIC, 1, left),
                 [rdkafka::Offset::Offset(50)]
@@ -371,7 +372,7 @@ fn abort_and_commit(producer: &BaseProducer, first: usize, rounds: usize, record
     /// holds one aborted record.
     const ABORTED: usize = 900_000;
     let aborted = vec![7u8; ABORTED];
-    let deadline = Instant::now() + HANG;
+    let deadline = SystemClock.now() + HANG;
     let send = |payload: &[u8]| {
         let record = BaseRecord::<(), _>::to(TOPIC).partition(0).payload(payload);
         spate_test_support::send(producer, record, deadline).expect("enqueue");
@@ -418,7 +419,7 @@ fn real_broker_a_partition_at_the_ceiling_stops_fetching() {
     let commit_one = |payload: &[u8]| {
         producer.begin_transaction().expect("begin");
         let record = BaseRecord::<(), _>::to(TOPIC).partition(0).payload(payload);
-        spate_test_support::send(&producer, record, Instant::now() + HANG).expect("enqueue");
+        spate_test_support::send(&producer, record, SystemClock.now() + HANG).expect("enqueue");
         producer.flush(support::TRANSACTION_TIMEOUT).expect("flush");
         producer
             .commit_transaction(support::TRANSACTION_TIMEOUT)
@@ -1124,6 +1125,7 @@ mod latest_start {
     use rdkafka::admin::{AdminClient, AdminOptions, NewPartitions};
     use rdkafka::client::DefaultClientContext;
     use rdkafka::producer::BaseRecord;
+    use spate_core::clock::SystemClock;
     use spate_test::HANG;
     use support::latest;
 
@@ -1309,7 +1311,7 @@ mod latest_start {
 
         let producer = support::transactional_producer(&brokers, TOPIC, "open-transaction");
         producer.begin_transaction().expect("begin");
-        let deadline = Instant::now() + HANG;
+        let deadline = SystemClock.now() + HANG;
         for i in 0..3 {
             let payload = format!("0:{}", 2 + i);
             let record = BaseRecord::<(), _>::to(TOPIC)
@@ -1370,7 +1372,7 @@ fn real_broker_headers_and_topic_reach_the_payload() {
         .partition(0)
         .payload(b"v")
         .headers(support::owned_headers(headers));
-    spate_test_support::send(&producer, record, Instant::now() + HANG).expect("enqueue");
+    spate_test_support::send(&producer, record, SystemClock.now() + HANG).expect("enqueue");
     producer.flush(Duration::from_secs(60)).expect("flush");
 
     let mut cfg = config("headers");

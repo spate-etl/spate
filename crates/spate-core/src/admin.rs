@@ -674,7 +674,11 @@ fn plain(status: StatusCode, body: impl Into<Bytes>) -> Response<Full<Bytes>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::clock::tokio::{Clock as _, TestClock as IoTestClock};
+    use crate::clock::tokio::{
+        Clock as _, Stopwatch as IoStopwatch, SystemClock as IoSystemClock,
+        TestClock as IoTestClock,
+    };
+    use crate::clock::{Clock as _, SystemClock};
     use spate_test::HANG;
     use tokio::sync::{mpsc, oneshot};
 
@@ -857,7 +861,7 @@ mod tests {
     #[test]
     fn liveness_detects_a_stuck_watermark_only_while_data_flows() {
         let health = HealthState::new(0, thresholds(60_000, 1_000));
-        let now = Instant::now();
+        let now = SystemClock.now();
         health.report_watermark(Duration::from_secs(5), false);
         assert!(health.healthy_at(now), "idle pipeline is not stuck");
         health.report_watermark(Duration::from_secs(5), true);
@@ -1112,7 +1116,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_unfinished_head_is_closed_at_the_deadline() {
         use tokio::io::AsyncWriteExt as _;
-        let start = tokio::time::Instant::now();
+        let start = IoStopwatch::start(&IoSystemClock);
         let (mut client, task) = serve_in_process(64 * 1024, None);
         client
             .write_all(b"GET /healthz HTTP/1.1\r\nHost: admin\r\n")
@@ -1124,7 +1128,7 @@ mod tests {
         // the instant the connection ends is the deadline it was given.
         task.await.expect("the connection ends");
         assert_eq!(
-            start.elapsed(),
+            start.elapsed(&IoSystemClock),
             CONNECTION_DEADLINE,
             "closed at the deadline"
         );
@@ -1137,7 +1141,7 @@ mod tests {
     async fn a_client_that_never_reads_is_closed_at_the_deadline() {
         use tokio::io::AsyncWriteExt as _;
         let render: RenderFn = Arc::new(|| "x".repeat(1024 * 1024));
-        let start = tokio::time::Instant::now();
+        let start = IoStopwatch::start(&IoSystemClock);
         let (mut client, task) = serve_in_process(1024, Some(render));
         client
             .write_all(b"GET /metrics HTTP/1.1\r\nHost: admin\r\n\r\n")
@@ -1147,7 +1151,7 @@ mod tests {
         assert!(!task.is_finished(), "closed before the deadline");
         task.await.expect("the connection ends");
         assert_eq!(
-            start.elapsed(),
+            start.elapsed(&IoSystemClock),
             CONNECTION_DEADLINE,
             "closed at the deadline"
         );

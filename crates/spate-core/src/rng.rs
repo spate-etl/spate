@@ -137,6 +137,10 @@ mod tests {
         const LOW_40: u64 = (1 << 40) - 1;
         // Read apart from `wall_nanos`, so a fault there cannot move both
         // sides of the comparison together.
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a read of its own, so a fault in `wall_nanos` shows"
+        )]
         let now = || {
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

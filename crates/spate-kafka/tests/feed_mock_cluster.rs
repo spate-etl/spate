@@ -14,8 +14,8 @@ use support::meter::runtime_meter;
 
 use rdkafka::mocking::MockCoordinator;
 use rdkafka::types::RDKafkaRespErr;
-use spate_core::clock::TestClock;
 use spate_core::clock::tokio::TestClock as IoTestClock;
+use spate_core::clock::{Stopwatch, SystemClock, TestClock};
 use spate_core::error::{ConnectError, ConnectErrorKind};
 use spate_core::feed::{DepthOf, Feed, FeedError, FeedErrorKind, FeedMetricsCtx, Receipt, Unit};
 use spate_core::pipeline::ExitState;
@@ -23,7 +23,7 @@ use spate_core::task::spawn_thread;
 use spate_test::{HANG, WriteOutcome, wait_for_value, wait_until};
 use spate_test_s3_feed::{data_dir, recs, sorted, stage, written};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use support::feed::{
     ATTEMPT, ATTEMPT_PARTITIONS, BoundedJob, DEAD, FeedClock, ON_MOCK, RETRY, RawHeader, WORK,
     assert_stalled, bounded_section, committed, committed_once, direct, direct_on, exists,
@@ -874,18 +874,18 @@ fn a_stalled_offset_fetch_does_not_exceed_the_max_poll_interval() {
     );
     // A second member forces a rebalance, so A looks up its offsets again.
     let b = direct(&feed_yaml(&brokers, &group, "", body));
-    let start = Instant::now();
+    let start = Stopwatch::start(&SystemClock);
     let mut errors = Vec::new();
     // Elapsed time is the property: the members must outlast several
     // poll intervals.
     wait_until(HANG, "20 s pass", || {
         for (who, feed) in [("a", &a.feed), ("b", &b.feed)] {
             if let Err(e) = feed.receive(1) {
-                errors.push(format!("{who} +{:?}: {e}", start.elapsed()));
+                errors.push(format!("{who} +{:?}: {e}", start.elapsed(&SystemClock)));
                 assert_ne!(e.kind(), FeedErrorKind::Fatal, "{errors:#?}");
             }
         }
-        start.elapsed() >= Duration::from_secs(20)
+        start.elapsed(&SystemClock) >= Duration::from_secs(20)
     });
     assert!(
         !errors

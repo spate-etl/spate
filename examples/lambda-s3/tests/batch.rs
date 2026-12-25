@@ -342,8 +342,17 @@ fn event(messages: &[(Option<&str>, &str)]) -> SqsEvent {
     event
 }
 
+/// The deadline of an invocation with `left` to run.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Lambda states the deadline in wall-clock time"
+)]
+fn deadline_in(left: Duration) -> SystemTime {
+    SystemTime::now() + left
+}
+
 fn far_deadline() -> SystemTime {
-    SystemTime::now() + Duration::from_secs(3_600)
+    deadline_in(Duration::from_secs(3_600))
 }
 
 /// Pins the invocation's answer: one batch item failure per message to
@@ -386,7 +395,7 @@ async fn an_invocation_stops_its_run_before_the_deadline() {
     let drain = hour - RUNTIME_SHUTDOWN - RESPONSE_MARGIN - Duration::from_millis(200);
     let response = bounded(handle_batch(
         event(&[(Some("a"), &body)]),
-        SystemTime::now() + hour,
+        deadline_in(hour),
         drain,
         assemble(pipeline, sink),
     ))
@@ -406,7 +415,7 @@ async fn an_invocation_stops_its_run_before_the_deadline() {
 async fn an_invocation_with_too_little_time_builds_nothing() {
     let error = handle_batch(
         event(&[(Some("t"), TEST_EVENT)]),
-        SystemTime::now(),
+        deadline_in(Duration::ZERO),
         DRAIN,
         || -> Result<(Pipeline, S3Source), BoxError> { panic!("the pipeline was built") },
     )

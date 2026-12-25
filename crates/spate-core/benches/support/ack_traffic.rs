@@ -23,11 +23,12 @@
 
 use spate_bench::Padded;
 use spate_core::checkpoint::{AckIssuer, AckRef, Checkpointer};
+use spate_core::clock::{Stopwatch, SystemClock};
 use spate_core::record::PartitionId;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Source poll batches one case issues and resolves in total.
 ///
@@ -342,7 +343,7 @@ impl Gate {
     /// Spin until `ready` says the other side has caught up, or give up.
     fn spin_until(&self, what: &str, mut ready: impl FnMut() -> bool) {
         let mut spins = 0u32;
-        let start = Instant::now();
+        let start = Stopwatch::start(&SystemClock);
         while !ready() {
             if spins < SPIN_LIMIT {
                 std::hint::spin_loop();
@@ -350,7 +351,7 @@ impl Gate {
             } else {
                 std::thread::yield_now();
                 assert!(
-                    start.elapsed() < GATE_DEADLINE,
+                    start.elapsed(&SystemClock) < GATE_DEADLINE,
                     "the ack rig's {what} did not complete within {GATE_DEADLINE:?}; \
                      a worker has died or the gate's accounting is wrong"
                 );

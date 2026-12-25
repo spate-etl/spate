@@ -44,6 +44,10 @@ pub type SharedClock = std::sync::Arc<dyn Clock + std::panic::RefUnwindSafe>;
 pub struct SystemClock;
 
 impl Clock for SystemClock {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the runtime clock, which every other tokio read goes through"
+    )]
     fn now(&self) -> Instant {
         Instant::now()
     }
@@ -138,7 +142,7 @@ impl TestClock {
     #[must_use]
     pub fn frozen() -> std::sync::Arc<TestClock> {
         std::sync::Arc::new(TestClock {
-            base: Instant::now(),
+            base: SystemClock.now(),
             offset_nanos: watch::Sender::new(0),
             slept_until: std::sync::Mutex::new(Vec::new()),
         })
@@ -232,6 +236,20 @@ mod tests {
         assert_eq!(watch.elapsed(&*clock), Duration::from_millis(250));
     }
 
+    /// Pins that the `tokio::time::Instant::elapsed` entry in `clippy.toml`
+    /// resolves: clippy reports a banned call only at a path it resolves, so
+    /// an entry naming no item leaves the `expect` here unfulfilled.
+    #[tokio::test(start_paused = true)]
+    async fn banned_tokio_clock_path_resolves() {
+        let start = SystemClock.now();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "proves the `Instant::elapsed` entry resolves"
+        )]
+        let elapsed = start.elapsed();
+        assert_eq!(elapsed, Duration::ZERO);
+    }
+
     /// Polls `fut` once with a waker that does nothing.
     fn poll_once<F: Future>(fut: Pin<&mut F>) -> std::task::Poll<F::Output> {
         fut.poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
@@ -272,7 +290,11 @@ mod tests {
                 }
             }
         };
-        assert!(before(&SystemClock, Instant::now(), busy).await.is_none());
+        assert!(
+            before(&SystemClock, SystemClock.now(), busy)
+                .await
+                .is_none()
+        );
     }
 
     /// Pins that `before` builds its sleep on the first poll: the future is
@@ -281,7 +303,7 @@ mod tests {
     fn before_builds_its_sleep_on_the_first_poll() {
         let race = before(
             &SystemClock,
-            Instant::now() + Duration::from_secs(60),
+            SystemClock.now() + Duration::from_secs(60),
             async { 3 },
         );
         let rt = tokio::runtime::Builder::new_current_thread()

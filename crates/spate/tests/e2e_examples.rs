@@ -37,6 +37,7 @@ mod support;
 use apache_avro::Schema;
 use apache_avro::types::Value;
 use rdkafka::producer::{BaseRecord, Producer};
+use spate::clock::{Clock as _, SystemClock};
 use spate_test::{HANG, metric_sum, wait_for_value};
 use spate_test_kafka_read::{Take, read_kept};
 use spate_test_support::{
@@ -48,7 +49,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use support::{Harness, ch_password, committed_total, http_get};
 
 /// Registry id the flagship example's payloads are framed under. The harness
@@ -350,7 +351,7 @@ fn ch_env(h: &Harness) -> Vec<(&'static str, String)> {
 /// real producer would give it.
 fn produce_raw(brokers: &str, topic: &str, payloads: &[(Vec<u8>, Vec<u8>)]) {
     let producer = producer(brokers).unwrap_or_else(|e| panic!("{e}"));
-    let deadline = Instant::now() + HANG;
+    let deadline = SystemClock.now() + HANG;
     for (key, payload) in payloads {
         let record = BaseRecord::to(topic).payload(payload).key(key);
         send(&producer, record, deadline).unwrap_or_else(|e| panic!("{e}"));

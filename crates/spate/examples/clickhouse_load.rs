@@ -68,12 +68,12 @@ use spate::avro::{AvroFormat, AvroFormatConfig, AvroSchemaSection};
 use spate::clickhouse::{
     self, ClickHouseCompression, ClickHouseRow, ClickHouseSinkConfig, DateTime64Millis,
 };
+use spate::clock::{Stopwatch, SystemClock};
 use spate::datagen::{DatagenSource, EVENT_SCHEMA_JSON};
 use spate::prelude::*;
 use spate::record::{Record, stable_key_hash};
 use spate::sink::RecordRouter;
 use std::path::Path;
-use std::time::Instant;
 
 /// One generated event. The writer schema is a top-level Avro union, whose
 /// branch index selects the variant **positionally**, so the variants stay in
@@ -158,7 +158,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let encoder = sink.encoder::<Owned<OrderLineRow>>();
 
-    let started = Instant::now();
+    let started = Stopwatch::start(&SystemClock);
     let report = pipeline
         .sink(sink)?
         .chains(move |ctx| {
@@ -183,7 +183,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .build()
         })
         .run(source)?;
-    let wall_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let wall_ms = u64::try_from(started.elapsed(&SystemClock).as_millis()).unwrap_or(u64::MAX);
 
     report.log();
     let state = match report.state {

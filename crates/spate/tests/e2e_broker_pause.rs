@@ -13,6 +13,7 @@
 #[path = "e2e_support/mod.rs"]
 mod support;
 
+use spate::clock::{Stopwatch, SystemClock};
 use spate_test::{HANG, metric_sum};
 use std::sync::mpsc;
 use support::*;
@@ -110,10 +111,10 @@ fn a_stop_during_a_silent_broker_ends_the_run() {
         ..
     } = pipeline;
     h.pause_broker();
-    let started = std::time::Instant::now();
+    let started = Stopwatch::start(&SystemClock);
     shutdown.trigger();
     let exited = run.wait_exit(HANG);
-    let waited = started.elapsed();
+    let waited = started.elapsed(&SystemClock);
     let finished = exited.is_some();
     h.unpause_broker();
     exited.unwrap_or_else(|| run.join()).expect("start");

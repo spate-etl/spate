@@ -15,6 +15,7 @@ use object_store::{
     PutResult,
 };
 use spate_bench::discard::{CountWriter, Written};
+use spate_core::clock::{Stopwatch, SystemClock};
 use spate_core::config::PipelineConfig;
 use spate_core::feed::memory::MemoryFeed;
 use spate_core::feed::{Confirmation, Delivery, Feed, FeedError, FeedWaker, Receipt, Unit};
@@ -29,7 +30,7 @@ use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Objects in the benchmark corpus: 576 waves of 8 units held.
 pub(crate) const OBJECTS: usize = 4_608;
@@ -263,13 +264,13 @@ impl Run {
             objects,
             deadline,
         } = self;
-        let started = Instant::now();
+        let started = Stopwatch::start(&SystemClock);
         let before = feed.acknowledged();
         let run = PipelineRun::spawn(move || runtime.run());
         feed.wait_for(before + objects, deadline);
         shutdown.trigger();
         feed.wake();
-        let left = deadline.saturating_sub(started.elapsed());
+        let left = deadline.saturating_sub(started.elapsed(&SystemClock));
         let report = run
             .wait_exit(left)
             .expect("the run exits within the deadline")

@@ -45,4 +45,22 @@ mod tests {
         send::<crate::source::ObjectLane>();
         send::<crate::source::S3Source>();
     }
+
+    /// Pins that the chrono clock entries in `clippy.toml` resolve: clippy
+    /// reports a banned call only at a path it resolves, so an entry naming no
+    /// item leaves its `expect` here unfulfilled.
+    #[test]
+    fn banned_chrono_clock_paths_resolve() {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "proves the `Utc::now` entry resolves"
+        )]
+        let utc = chrono::Utc::now();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "proves the `Local::now` entry resolves"
+        )]
+        let local = chrono::Local::now();
+        assert!(utc > chrono::DateTime::UNIX_EPOCH && local > chrono::DateTime::UNIX_EPOCH);
+    }
 }

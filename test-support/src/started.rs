@@ -14,6 +14,7 @@ use testcontainers::{Container, ContainerAsync, GenericImage, Image};
 
 #[cfg(feature = "container")]
 use crate::container_log::{container_output, container_tails, exit_clause};
+use crate::now;
 
 /// How often a failed probe asks Docker whether the container still runs.
 const LIVENESS_EVERY: Duration = Duration::from_secs(1);
@@ -113,13 +114,13 @@ pub(crate) fn wait(
     mut probe: impl FnMut() -> Result<(), String>,
     mut ended: impl FnMut() -> Option<String>,
 ) -> Result<(), String> {
-    let mut schedule = Schedule::new(what, deadline, Instant::now());
+    let mut schedule = Schedule::new(what, deadline, now());
     loop {
         let failure = match probe() {
             Ok(()) => return Ok(()),
             Err(failure) => failure,
         };
-        if schedule.after_failure(&failure, Instant::now())?
+        if schedule.after_failure(&failure, now())?
             && let Some(ended) = ended()
         {
             return Err(schedule.ended(&ended, &failure));
@@ -143,13 +144,13 @@ where
     E: FnMut() -> EF,
     EF: Future<Output = Option<String>>,
 {
-    let mut schedule = Schedule::new(what, deadline, Instant::now());
+    let mut schedule = Schedule::new(what, deadline, now());
     loop {
         let failure = match probe().await {
             Ok(()) => return Ok(()),
             Err(failure) => failure,
         };
-        if schedule.after_failure(&failure, Instant::now())?
+        if schedule.after_failure(&failure, now())?
             && let Some(ended) = ended().await
         {
             return Err(schedule.ended(&ended, &failure));
@@ -373,7 +374,7 @@ mod tests {
     /// A wait's first failed probe asks whether the container still runs.
     #[test]
     fn the_first_failure_asks_at_once() {
-        let start = Instant::now();
+        let start = now();
         let mut schedule = Schedule::new("ClickHouse", Duration::from_secs(60), start);
         assert_eq!(schedule.after_failure("refused", start), Ok(true));
     }
@@ -382,7 +383,7 @@ mod tests {
     /// not before.
     #[test]
     fn the_next_ask_waits_for_the_liveness_interval() {
-        let start = Instant::now();
+        let start = now();
         let mut schedule = Schedule::new("ClickHouse", Duration::from_secs(60), start);
         assert_eq!(schedule.after_failure("refused", start), Ok(true));
         let early = start + LIVENESS_EVERY - Duration::from_millis(1);
@@ -396,7 +397,7 @@ mod tests {
     /// an ask is due.
     #[test]
     fn the_deadline_wins_over_a_due_ask() {
-        let start = Instant::now();
+        let start = now();
         let mut schedule = Schedule::new("ClickHouse", LIVENESS_EVERY, start);
         assert_eq!(schedule.after_failure("refused", start), Ok(true));
         assert_eq!(
@@ -409,7 +410,7 @@ mod tests {
     /// error.
     #[test]
     fn an_ended_container_names_how_it_ended() {
-        let schedule = Schedule::new("ClickHouse", LIVENESS_EVERY, Instant::now());
+        let schedule = Schedule::new("ClickHouse", LIVENESS_EVERY, now());
         assert_eq!(
             schedule.ended("exited with code 232", "refused"),
             "ClickHouse exited with code 232 before it was ready: refused"

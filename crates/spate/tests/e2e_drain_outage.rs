@@ -32,8 +32,8 @@
 #[path = "e2e_support/mod.rs"]
 mod support;
 
+use spate::clock::{Stopwatch, SystemClock};
 use spate_test::{HANG, metric_series};
-use std::time::Instant;
 use support::*;
 
 /// Pins that a drain started while the sink answers nothing still exits once
@@ -96,10 +96,10 @@ fn shutdown_during_a_sink_outage_still_exits_at_its_deadline() {
         sampler,
         ..
     } = pipeline;
-    let started = Instant::now();
+    let started = Stopwatch::start(&SystemClock);
     shutdown.trigger();
     let exited = run.wait_exit(HANG);
-    let exited_in = started.elapsed();
+    let exited_in = started.elapsed(&SystemClock);
     let finished = exited.is_some();
 
     // Unpause before asserting: on failure this lets the wedged drain

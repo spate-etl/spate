@@ -215,7 +215,7 @@ impl DeadLetterSampler {
 #[cfg(all(test, not(loom)))]
 mod tests {
     use super::*;
-    use crate::clock::TestClock;
+    use crate::clock::{Clock as _, SystemClock, TestClock};
     use crate::feed::{Confirmer, Depth, DepthReporter, confirmation, depth_reading};
     use crate::metrics::{ComponentLabels, Meter};
     use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusRecorder};
@@ -696,7 +696,7 @@ mod tests {
     fn the_dead_letter_sampler_publishes_each_settled_reading() {
         let rig = counting("metered-dead-letters");
         let gauge = || rig.value("spate_feed_dead_letter_units", &[]);
-        let t0 = Instant::now();
+        let t0 = SystemClock.now();
         let mut sampler = DeadLetterSampler::new(Duration::from_secs(60), t0);
 
         sample(&rig, &mut sampler, t0, Duration::ZERO);
@@ -739,7 +739,7 @@ mod tests {
     #[test]
     fn the_interval_bounds_the_dead_letter_reads() {
         let rig = counting("metered-dead-letters-bounds");
-        let t0 = Instant::now();
+        let t0 = SystemClock.now();
         let mut once = DeadLetterSampler::new(Duration::MAX, t0);
         sample(&rig, &mut once, t0, Duration::ZERO);
         rig.fake.take_reporter().report(Ok(dead_letters(0)));
@@ -761,7 +761,7 @@ mod tests {
     #[test]
     fn a_feed_that_cannot_count_leaves_the_dead_letter_gauge_absent() {
         let rig = Rig::new("metered-no-depth");
-        let t0 = Instant::now();
+        let t0 = SystemClock.now();
         let mut sampler = DeadLetterSampler::new(Duration::from_secs(60), t0);
         for at in [0, 1, 60] {
             sample(&rig, &mut sampler, t0, Duration::from_secs(at));

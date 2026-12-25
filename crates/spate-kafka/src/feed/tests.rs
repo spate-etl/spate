@@ -2369,8 +2369,7 @@ mod cluster {
     use rdkafka::producer::{BaseProducer, BaseRecord, Producer as _};
     use rdkafka::types::{RDKafkaApiKey, RDKafkaRespErr};
     use rdkafka::{Offset, TopicPartitionList};
-    use spate_core::clock::SyncClock;
-    use spate_core::clock::{SystemClock, TestClock};
+    use spate_core::clock::{Clock as _, SyncClock, SystemClock, TestClock};
     use spate_core::config::FeedSection;
     use spate_core::feed::{Feed, FeedErrorKind, Unit};
     use spate_core::task::{ThreadHandle, spawn_thread};
@@ -2732,7 +2731,7 @@ mod cluster {
         /// running.
         fn join(&mut self) {
             super::super::stop(&self.core);
-            let deadline = std::time::Instant::now() + HANG;
+            let deadline = SystemClock.now() + HANG;
             let (mut running, mut ended) = (Vec::new(), Vec::new());
             // Every thread is waited on before any outcome panics, so a panic
             // leaves no handle behind for an unbounded join.
@@ -2756,7 +2755,7 @@ mod cluster {
                 // would hold the test to nextest's kill, so none is waited for.
                 super::super::stop(&self.core);
                 for (_, thread) in self.threads.drain(..) {
-                    drop(thread.join_by(std::time::Instant::now(), &SystemClock));
+                    drop(thread.join_by(SystemClock.now(), &SystemClock));
                 }
             } else if !self.threads.is_empty() {
                 self.join();
@@ -8813,7 +8812,7 @@ mod docker {
     use rdkafka::message::Message;
     use rdkafka::producer::{BaseRecord, Producer};
     use rdkafka::{Offset, TopicPartitionList};
-    use spate_core::clock::SyncClock;
+    use spate_core::clock::{Clock as _, SyncClock, SystemClock};
     use spate_core::feed::Unit;
     use spate_test::{HANG, wait_until};
     use spate_test_support::{
@@ -8821,7 +8820,7 @@ mod docker {
     };
     use std::num::NonZeroU32;
     use std::sync::{Arc, mpsc};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     /// Units on the work topic, fewer than the buffer holds.
     const UNITS: usize = 5;
@@ -8841,7 +8840,7 @@ mod docker {
             .unwrap();
         create_topics(&brokers, &feed_topics(), HANG).unwrap_or_else(|e| panic!("{e}"));
         let producer = producer(&brokers).unwrap();
-        let deadline = Instant::now() + HANG;
+        let deadline = SystemClock.now() + HANG;
         for i in 0..UNITS {
             let id = format!("u{i}");
             let record = BaseRecord::to(WORK).key(id.as_bytes()).payload(b"body");
@@ -8897,7 +8896,7 @@ mod docker {
     /// as a tombstone, and wait for the writes' reports.
     fn write(brokers: &str, topic: &str, records: &[(&str, Option<&[u8]>)]) {
         let producer = producer(brokers).unwrap();
-        let deadline = Instant::now() + HANG;
+        let deadline = SystemClock.now() + HANG;
         for (key, value) in records {
             let mut record = BaseRecord::<str, [u8]>::to(topic).partition(0).key(*key);
             if let Some(value) = value {
@@ -9006,7 +9005,7 @@ mod docker {
         let topic = NewTopic::new(ATTEMPT, 2, TopicReplication::Fixed(1));
         create_topics(&brokers, &[topic], HANG).unwrap_or_else(|e| panic!("{e}"));
         let producer = producer(&brokers).unwrap();
-        let deadline = Instant::now() + HANG;
+        let deadline = SystemClock.now() + HANG;
         for _ in 0..3 {
             let payload = attempt::encode(1);
             let record = BaseRecord::to(ATTEMPT)
@@ -9063,7 +9062,7 @@ mod docker {
         let topic = NewTopic::new(WORK, 2, TopicReplication::Fixed(1));
         create_topics(&brokers, &[topic], HANG).unwrap_or_else(|e| panic!("{e}"));
         let producer = producer(&brokers).unwrap();
-        let deadline = Instant::now() + HANG;
+        let deadline = SystemClock.now() + HANG;
         for partition in 0..2 {
             for i in 0..8 {
                 let key = format!("u{i}");
@@ -9161,7 +9160,7 @@ mod docker {
             .partition(0)
             .key("foreign/0/0")
             .payload(&payload);
-        send(&open, record, Instant::now() + HANG).unwrap();
+        send(&open, record, SystemClock.now() + HANG).unwrap();
         open.flush(Duration::from_secs(30)).unwrap();
         write(
             brokers,

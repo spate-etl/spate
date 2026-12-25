@@ -96,6 +96,17 @@ pub use started::{ready, ready_async};
 #[cfg(feature = "tls")]
 pub use tls::{TestCa, closing_https_server, native_certs, pem, serve_tls};
 
+/// The monotonic clock. This crate does without `spate-core`, which holds
+/// `SystemClock`, so its waits read the time here.
+#[cfg(any(feature = "container", feature = "kafka-client"))]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the one place this crate reads the monotonic clock"
+)]
+fn now() -> std::time::Instant {
+    std::time::Instant::now()
+}
+
 /// The image `cargo xtask container-image` prints for `args`, as `name` and
 /// `tag`.
 ///

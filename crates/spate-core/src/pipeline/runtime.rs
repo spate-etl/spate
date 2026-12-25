@@ -1647,13 +1647,14 @@ async fn wait_for_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::SystemClock;
     use crate::pipeline::builder::assemble;
     use crate::pipeline::fakes::{FakeSource, test_config};
 
     /// `run` waits for the pipeline threads until 500 ms past their deadline.
     #[test]
     fn the_driver_joins_end_500_ms_past_the_drivers_deadline() {
-        let deadline = Instant::now();
+        let deadline = SystemClock.now();
         assert_eq!(
             driver_join_deadline(deadline),
             deadline + Duration::from_millis(500)

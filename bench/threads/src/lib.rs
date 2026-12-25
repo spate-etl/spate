@@ -9,10 +9,11 @@
 //! below follows its derivation, so the rows a run must deliver are known
 //! before it starts.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use spate_clickhouse::{DateTime64Micros, DateTime64Millis};
+use spate_core::clock::{Clock as _, SystemClock};
 use spate_core::deser::RecFamily;
 use spate_core::ops::Emitter;
 use spate_test_support::sensor;
@@ -313,12 +314,12 @@ pub fn pipeline_yaml(name: &str, threads: usize) -> String {
 /// Waits until `ready` answers true or `deadline` passes, asking every
 /// `every`. Returns whether it got there.
 pub fn wait_until(ready: impl Fn() -> bool, deadline: Duration, every: Duration) -> bool {
-    let end = Instant::now() + deadline;
+    let end = SystemClock.now() + deadline;
     loop {
         if ready() {
             return true;
         }
-        if Instant::now() >= end {
+        if SystemClock.now() >= end {
             return false;
         }
         std::thread::sleep(every);

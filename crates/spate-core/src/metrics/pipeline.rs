@@ -281,6 +281,7 @@ fn busy_total(metrics: &tokio::runtime::RuntimeMetrics) -> Duration {
 #[cfg(all(test, not(loom)))]
 mod tests {
     use super::*;
+    use crate::clock::{Clock as _, Stopwatch, SystemClock};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -293,7 +294,7 @@ mod tests {
     }
 
     fn ratio(busy: Duration, elapsed: Duration, workers: usize) -> f64 {
-        let t0 = Instant::now();
+        let t0 = SystemClock.now();
         sampler(t0)
             .observe(t0 + elapsed, busy, workers)
             .expect("a full interval has passed")
@@ -315,7 +316,7 @@ mod tests {
     /// the trailing five minutes, so busy time older than that drops out.
     #[test]
     fn the_ratio_covers_the_trailing_window() {
-        let t0 = Instant::now();
+        let t0 = SystemClock.now();
         let mut s = sampler(t0);
         let busy = SECS(5);
         let mut at = |secs| s.observe(t0 + SECS(secs), busy, 1).expect("sample").ratio;
@@ -332,7 +333,7 @@ mod tests {
     /// No sample before a full interval has passed, including at zero elapsed.
     #[test]
     fn no_sample_before_the_interval_has_passed() {
-        let t0 = Instant::now();
+        let t0 = SystemClock.now();
         let mut s = sampler(t0);
         assert_eq!(s.observe(t0, Duration::ZERO, 1), None);
         assert_eq!(
@@ -386,7 +387,7 @@ mod tests {
     /// Runs one scenario of consecutive spans against a fresh sampler and
     /// returns the warnings each span asked for.
     fn scenario(spans: &[Span]) -> Vec<Vec<u64>> {
-        let t0 = Instant::now();
+        let t0 = SystemClock.now();
         let mut s = sampler(t0);
         let mut total = Duration::ZERO;
         spans
@@ -421,7 +422,7 @@ mod tests {
     /// run loop's polling, with `busy_at(t)` the cumulative busy seconds of one
     /// worker at `t` seconds.
     fn warnings_over(secs: f64, busy_at: impl Fn(f64) -> f64) -> u32 {
-        let t0 = Instant::now();
+        let t0 = SystemClock.now();
         let mut s = sampler(t0);
         let (mut t, mut warns) = (0.0f64, 0);
         while t < secs {
@@ -467,7 +468,7 @@ mod tests {
     /// every third sample, reads saturated once the window is full.
     #[test]
     fn busy_time_published_in_lumps_reads_saturated() {
-        let t0 = Instant::now();
+        let t0 = SystemClock.now();
         let mut s = sampler(t0);
         let mut total = Duration::ZERO;
         let lumps = |at| {
@@ -487,7 +488,7 @@ mod tests {
     /// A worker busy half the time reads half and never warns.
     #[test]
     fn a_half_busy_worker_does_not_warn() {
-        let t0 = Instant::now();
+        let t0 = SystemClock.now();
         let mut s = sampler(t0);
         let mut total = Duration::ZERO;
         let samples = feed(&mut s, t0, &mut total, (0, 900), |_| {
@@ -531,7 +532,7 @@ mod tests {
     /// A ratio at the threshold counts as saturated; just under it does not.
     #[test]
     fn the_threshold_is_inclusive() {
-        let t0 = Instant::now();
+        let t0 = SystemClock.now();
         let mut at = IoBusySampler::new(SECS(10), SECS(300), t0, Duration::ZERO);
         let mut under = IoBusySampler::new(SECS(10), SECS(300), t0, Duration::ZERO);
         let (mut warned_at, mut warned_under) = (false, false);
@@ -566,13 +567,13 @@ mod tests {
     fn sample_until(io: &tokio::runtime::Runtime, done: impl Fn(f64) -> bool) -> f64 {
         let metrics = io.handle().metrics();
         let interval = Duration::from_millis(20);
-        let mut s = IoBusySampler::new(interval, SECS(1), Instant::now(), busy_total(&metrics));
+        let mut s = IoBusySampler::new(interval, SECS(1), SystemClock.now(), busy_total(&metrics));
         spate_test::wait_for_value(
             spate_test::HANG,
             "a matching sample",
             || {
                 let (busy, workers) = busy_reading(&metrics);
-                s.observe(Instant::now(), busy, workers)
+                s.observe(SystemClock.now(), busy, workers)
                     .map(|sample| sample.ratio)
             },
             |ratio| ratio.is_some_and(&done),
@@ -604,8 +605,8 @@ mod tests {
             // `yield_now` loop would not do: the worker leaves its busy span
             // to poll the drivers on every yield.
             while !spin.load(Ordering::Relaxed) {
-                let polled = Instant::now();
-                while polled.elapsed() < Duration::from_millis(10) {
+                let polled = Stopwatch::start(&SystemClock);
+                while polled.elapsed(&SystemClock) < Duration::from_millis(10) {
                     std::hint::spin_loop();
                 }
                 tokio::task::yield_now().await;
@@ -646,8 +647,8 @@ mod tests {
             let started_here = Arc::clone(&started);
             tasks.push(io.spawn(async move {
                 started_here.fetch_add(1, Ordering::SeqCst);
-                let polled = Instant::now();
-                while polled.elapsed() < Duration::from_millis(500) {
+                let polled = Stopwatch::start(&SystemClock);
+                while polled.elapsed(&SystemClock) < Duration::from_millis(500) {
                     std::hint::spin_loop();
                 }
             }));

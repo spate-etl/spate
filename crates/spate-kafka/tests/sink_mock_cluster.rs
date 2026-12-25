@@ -23,7 +23,8 @@ use support::meter::runtime_meter;
 use rdkafka::types::RDKafkaRespErr;
 use spate_core::clock::SystemClock;
 use spate_core::clock::tokio::{
-    Clock as IoClock, SharedClock as IoSharedClock, Sleep, TestClock as IoTestClock,
+    Clock as IoClock, SharedClock as IoSharedClock, Sleep, SystemClock as IoSystemClock,
+    TestClock as IoTestClock,
 };
 use spate_core::config::PipelineConfig;
 use spate_core::deser::{BytesPassthrough, Owned};
@@ -736,7 +737,7 @@ impl ReadTimes {
 impl IoClock for ReadTimes {
     fn now(&self) -> tokio::time::Instant {
         let mut at = self.at.lock().expect("read times");
-        at.push(tokio::time::Instant::now());
+        at.push(IoSystemClock.now());
         if at.len() > self.limit {
             return self.inner.now() + Duration::from_secs(86_400);
         }

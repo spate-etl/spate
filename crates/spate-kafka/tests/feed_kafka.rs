@@ -21,8 +21,8 @@ use rdkafka::admin::{AdminClient, AdminOptions, NewTopic, TopicReplication};
 use rdkafka::client::DefaultClientContext;
 use rdkafka::consumer::{BaseConsumer, Consumer};
 use rdkafka::producer::Producer as _;
-use spate_core::clock::TestClock;
 use spate_core::clock::tokio::TestClock as IoTestClock;
+use spate_core::clock::{Clock as _, Stopwatch, SystemClock, TestClock};
 use spate_core::error::{ConnectError, ConnectErrorKind};
 use spate_core::feed::{DEFAULT_SETTLING_WINDOW, DepthOf, Feed, STOP_RESERVE, Unit};
 use spate_core::pipeline::ExitState;
@@ -33,7 +33,7 @@ use spate_test_s3_feed::{
 };
 use spate_test_support::{ChildTest, KafkaBroker, SingleBroker};
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use support::feed::{
     ATTEMPT, ATTEMPT_PARTITIONS, BoundedJob, DEAD, HeldUnit, ON_BROKER, RETRY, WORK, Worker,
     assert_stalled, bounded_section, committed, committed_once, create_topics, direct_with, exists,
@@ -140,7 +140,7 @@ fn a_unit_whose_worker_is_killed_mid_read_is_delivered_again() {
         marker.try_exists().expect("stat the marker")
     });
     let status = a.kill();
-    let killed = Instant::now();
+    let killed = Stopwatch::start(&SystemClock);
     #[cfg(unix)]
     {
         use std::os::unix::process::ExitStatusExt;
@@ -156,7 +156,7 @@ fn a_unit_whose_worker_is_killed_mid_read_is_delivered_again() {
     assert_eq!(b.recording.deliveries()[0], 2);
     // Elapsed time is the property: B is assigned the partition only once A's
     // session lapses on the broker.
-    let waited = killed.elapsed();
+    let waited = killed.elapsed(&SystemClock);
     assert!(
         waited >= SESSION - HEARTBEAT,
         "B read the unit {waited:?} after A was killed, inside A's session"
@@ -1404,7 +1404,7 @@ fn an_aborted_transaction_at_the_end_of_the_attempt_topic_ends_a_bounded_job() {
                 .partition(partition)
                 .payload(&br#"{"v":1,"attempts":1}"#[..])
                 .key(&b"gone"[..]);
-            spate_test_support::send(&producer, record, Instant::now() + HANG).expect("enqueue");
+            spate_test_support::send(&producer, record, SystemClock.now() + HANG).expect("enqueue");
             producer.flush(TRANSACTION_TIMEOUT).expect("flush");
             producer
                 .abort_transaction(TRANSACTION_TIMEOUT)
@@ -1520,7 +1520,7 @@ fn an_open_transaction_on_the_attempt_topic_keeps_the_attempt_cap() {
                     .partition(partition)
                     .key(FOREIGN)
                     .payload(&br#"{"v":1,"attempts":1}"#[..]);
-                spate_test_support::send(&producer, record, Instant::now() + HANG)
+                spate_test_support::send(&producer, record, SystemClock.now() + HANG)
                     .expect("enqueue");
                 producer.flush(TRANSACTION_TIMEOUT).expect("flush");
                 producer

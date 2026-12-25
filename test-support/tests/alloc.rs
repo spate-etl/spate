@@ -77,9 +77,18 @@ fn measure_counts_the_counted_pass_only() {
 /// Spin until `reached` holds. It allocates nothing, so it can run inside a
 /// counted pass.
 fn spin_until(reached: impl Fn() -> bool) {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "`spate-test-support` does without `spate-core`, which holds `SystemClock`"
+    )]
     let start = Instant::now();
     while !reached() {
-        assert!(start.elapsed() < HANG, "hung waiting on the other thread");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "`spate-test-support` does without `spate-core`, which holds `SystemClock`"
+        )]
+        let waited = start.elapsed();
+        assert!(waited < HANG, "hung waiting on the other thread");
         std::thread::yield_now();
     }
 }

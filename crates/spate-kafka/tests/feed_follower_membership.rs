@@ -11,11 +11,12 @@
 
 mod support;
 
+use spate_core::clock::{Stopwatch, SystemClock};
 use spate_core::feed::{Feed, Unit, wake_channel};
 use spate_kafka::KafkaFeed;
 use spate_test::{HANG, LogCapture, wait_for_value, wait_until};
 use spate_test_support::{KafkaBroker, SingleBroker};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use support::feed::{WORK, committed_once, create_topics, feed_yaml, publish, section};
 
 /// The member's session timeout, as the harness's section sets it.
@@ -52,7 +53,7 @@ fn the_attempt_follower_leaves_the_feed_members_assignment_alone() {
     let group = spate_test::unique_name("membership");
     let section = section(&feed_yaml(&brokers, &group, "", ""));
     let feed = KafkaFeed::from_section(&section, io.handle()).expect("connect");
-    let connected = Instant::now();
+    let connected = Stopwatch::start(&SystemClock);
     let (waker, park) = wake_channel();
     feed.set_waker(waker);
     wait_until(HANG, "the member accepted an assignment", || {
@@ -63,7 +64,7 @@ fn the_attempt_follower_leaves_the_feed_members_assignment_alone() {
     // Elapsed time is the property: the follower stays beside the member
     // for longer than three heartbeat intervals and the broker's initial
     // rebalance delay.
-    while connected.elapsed() < SESSION * 2 {
+    while connected.elapsed(&SystemClock) < SESSION * 2 {
         let n = seen.len();
         publish(&feed, Unit::new(format!("u{n}"), b"body".to_vec()));
         let mut delivery = None;

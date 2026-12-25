@@ -369,6 +369,7 @@ mod tests {
     use super::*;
     use crate::config::{CSV, CsvFormat, CsvFormatConfig, TSV, TsvFormat, TsvFormatConfig};
     use serde::Deserialize;
+    use spate_core::clock::SystemClock;
     use spate_core::config::ErrorPolicyWire;
     use spate_core::metrics::{Meter, MetricRole};
     use spate_test::{EmitCollector, LogCapture, ack_ref, raw_payload, render_metrics};
@@ -714,7 +715,7 @@ mod tests {
     fn the_skip_warning_is_rate_limited() {
         let limiter = RateLimit::hot_path();
         let meta = raw_payload(b"x").meta();
-        let at = Instant::now();
+        let at = SystemClock.now();
         let logs = LogCapture::new();
         logs.during(Level::WARN, || {
             for i in 0..1_000 {

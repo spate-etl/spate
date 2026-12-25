@@ -167,6 +167,10 @@ pub fn stop_at(
 /// An error from building the pipeline or answering an invocation.
 pub type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Lambda states the deadline in wall-clock time"
+)]
 // ANCHOR: handler
 /// Answer one invocation whose batch is `event` and whose deadline is
 /// `deadline`: read the batch through the pipeline `assemble` builds, stop the

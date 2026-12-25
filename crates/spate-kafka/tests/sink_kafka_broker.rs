@@ -10,6 +10,7 @@ mod support;
 
 use rdkafka::message::Message;
 use rdkafka::producer::{BaseRecord, Producer};
+use spate_core::clock::{Clock as _, SystemClock};
 use spate_core::config::PipelineConfig;
 use spate_core::deser::{BytesPassthrough, Owned};
 use spate_core::error::ErrorPolicy;
@@ -20,7 +21,7 @@ use spate_kafka::{KafkaSink, KafkaSinkConfig, KafkaSource, KafkaSourceConfig, Ka
 use spate_test::{HANG, PipelineRun};
 use spate_test_support::{KafkaBroker, SingleBroker};
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use support::consume;
 
 const IN_TOPIC: &str = "orders";
@@ -49,7 +50,7 @@ fn sink_config(topic: &str) -> KafkaSinkConfig {
 /// a not-yet-created topic.
 fn produce(brokers: &str, topic: &str, payloads: &[Vec<u8>]) {
     let producer = spate_test_support::producer(brokers).expect("producer");
-    let deadline = Instant::now() + HANG;
+    let deadline = SystemClock.now() + HANG;
     for payload in payloads {
         let record = BaseRecord::<[u8], [u8]>::to(topic)
             .payload(payload)

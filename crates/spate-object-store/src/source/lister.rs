@@ -567,6 +567,7 @@ mod tests {
     use crate::source::split::{PACK_MEMBERS, PACKED_BODY_MAX_BYTES, SplitDescriptor};
     use crate::source::testutil::HookStore;
     use crate::source::{S3Source, config, error, split, test_servers, testutil};
+    use spate_core::clock::tokio::{Stopwatch, SystemClock};
     use spate_core::error::ErrorClass;
     use spate_core::feed::memory::MemoryFeed;
     use spate_core::feed::{
@@ -2243,10 +2244,10 @@ mod tests {
         }
         let mut lister = job.lister(Arc::new(feed), CHECKPOINT_EVERY);
         lister.retry_base = LISTER_RETRY_BASE;
-        let started = tokio::time::Instant::now();
+        let started = Stopwatch::start(&SystemClock);
         lister.run().await.unwrap();
         assert_eq!(
-            started.elapsed(),
+            started.elapsed(&SystemClock),
             Duration::from_millis(200 + 400 + 800 + 1600)
         );
         let published = script.published();
@@ -2269,9 +2270,12 @@ mod tests {
         // The objects' size, so each is a unit of its own.
         lister.packing.target_bytes = 4;
         lister.retry_base = LISTER_RETRY_BASE;
-        let started = tokio::time::Instant::now();
+        let started = Stopwatch::start(&SystemClock);
         lister.run().await.unwrap();
-        assert_eq!(started.elapsed(), Duration::from_millis(200 + 200));
+        assert_eq!(
+            started.elapsed(&SystemClock),
+            Duration::from_millis(200 + 200)
+        );
         assert_eq!(script.published().len(), 4);
     }
 

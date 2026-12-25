@@ -344,6 +344,19 @@ mod tests {
         buf.to_vec()
     }
 
+    /// Pins that the `time::OffsetDateTime::now_utc` entry in `clippy.toml`
+    /// resolves: clippy reports a banned call only at a path it resolves, so an
+    /// entry naming no item leaves the `expect` here unfulfilled.
+    #[test]
+    fn banned_time_clock_path_resolves() {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "proves the `OffsetDateTime::now_utc` entry resolves"
+        )]
+        let now = OffsetDateTime::now_utc();
+        assert!(now > OffsetDateTime::UNIX_EPOCH);
+    }
+
     fn enc_err<T: Serialize>(v: &T) -> RowBinaryError {
         serialize_row(v, &mut BytesMut::new()).unwrap_err()
     }

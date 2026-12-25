@@ -2,6 +2,7 @@
 //! runtime (or a framework user's test) drives them.
 
 use spate_core::checkpoint::Checkpointer;
+use spate_core::clock::tokio::{Stopwatch, SystemClock};
 use spate_core::deser::Deserializer;
 use spate_core::error::{DeserErrorKind, ErrorClass};
 use spate_core::framing::FramingContract;
@@ -313,10 +314,10 @@ async fn delays_run_on_tokio_time() {
         replica: 0,
     };
 
-    let started = tokio::time::Instant::now();
+    let started = Stopwatch::start(&SystemClock);
     writer.write_batch(&ep, &sealed("slow", b"")).await.unwrap();
     assert_eq!(
-        started.elapsed(),
+        started.elapsed(&SystemClock),
         Duration::from_secs(30),
         "paused clock advanced by the delay"
     );

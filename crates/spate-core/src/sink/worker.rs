@@ -673,11 +673,7 @@ impl<W: ShardWriter> ShardWorker<W> {
         let backstop = quarantine_backstop(self.cfg.breaker.open_for);
         let name = Arc::clone(&self.name);
         let seed = batch_seed(self.seed_base, name.shard, this_seq);
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the worker joins each write task through its set, and dropping the set aborts the rest"
-        )]
-        let handle = tasks.spawn(async move {
+        let write = async move {
             let _permit = permit;
             let mut backoff = Backoff::new(retry.initial, retry.max)
                 .with_multiplier(retry.multiplier)
@@ -826,7 +822,12 @@ impl<W: ShardWriter> ShardWorker<W> {
                     }
                 }
             }
-        });
+        };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the worker joins each write task through its set, and dropping the set aborts the rest"
+        )]
+        let handle = tasks.spawn(write);
         ids.insert(handle.id(), this_seq);
     }
 

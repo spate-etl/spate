@@ -307,11 +307,7 @@ impl ShardWriter for KafkaWriter {
     async fn probe(&self, endpoint: &KafkaEndpoint) -> Result<(), SinkError> {
         let producer = endpoint.producer.clone();
         let topic = self.topic.clone();
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the metadata read ends within `PROBE_TIMEOUT`, and a blocking task cannot be aborted"
-        )]
-        let outcome = tokio::task::spawn_blocking(move || {
+        let read = move || {
             let metadata = producer
                 .client()
                 .fetch_metadata(Some(&topic), PROBE_TIMEOUT)
@@ -337,8 +333,12 @@ impl ShardWriter for KafkaWriter {
                 )));
             }
             Ok(())
-        })
-        .await;
+        };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the metadata read ends within `PROBE_TIMEOUT`, and a blocking task cannot be aborted"
+        )]
+        let outcome = tokio::task::spawn_blocking(read).await;
         let outcome = outcome.unwrap_or_else(|join_error| {
             Err(SinkError::retryable("probe task failed").with_source(join_error))
         });

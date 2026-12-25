@@ -378,31 +378,31 @@ where
         (!d.is::<tracing::subscriber::NoSubscriber>()).then(|| d.clone())
     });
     let (finished, done) = crossbeam_channel::bounded::<()>(0);
+    let builder = std::thread::Builder::new().name(name.clone().into_owned());
+    let body = move || {
+        // Dropped when this closure returns or unwinds, which wakes `join_by`.
+        let _finished = finished;
+        let run = move || match catch_unwind(AssertUnwindSafe(f)) {
+            Ok(output) => output,
+            Err(payload) => {
+                tracing::error!(
+                    thread = &*name,
+                    panic = panic_text(&*payload),
+                    "background thread panicked"
+                );
+                resume_unwind(payload)
+            }
+        };
+        match dispatch {
+            Some(dispatch) => tracing::dispatcher::with_default(&dispatch, run),
+            None => run(),
+        }
+    };
     #[expect(
         clippy::disallowed_methods,
         reason = "the returned `ThreadHandle` joins the thread when dropped"
     )]
-    let inner = std::thread::Builder::new()
-        .name(name.clone().into_owned())
-        .spawn(move || {
-            // Dropped when this closure returns or unwinds, which wakes `join_by`.
-            let _finished = finished;
-            let run = move || match catch_unwind(AssertUnwindSafe(f)) {
-                Ok(output) => output,
-                Err(payload) => {
-                    tracing::error!(
-                        thread = &*name,
-                        panic = panic_text(&*payload),
-                        "background thread panicked"
-                    );
-                    resume_unwind(payload)
-                }
-            };
-            match dispatch {
-                Some(dispatch) => tracing::dispatcher::with_default(&dispatch, run),
-                None => run(),
-            }
-        })?;
+    let inner = builder.spawn(body)?;
     Ok(ThreadHandle {
         inner: Some(inner),
         done,

@@ -564,11 +564,7 @@ pub(crate) fn spawn_fetcher(
                     let rejection = Arc::clone(&task_rejection);
                     let logs = Arc::clone(&logs);
                     let clock = clock.clone();
-                    #[expect(
-                        clippy::disallowed_methods,
-                        reason = "the set belongs to the fetcher loop, so the loop's end drops it and aborts each per-id fetch"
-                    )]
-                    tasks.spawn(async move {
+                    let fetch = async move {
                         let outcome = fetch_one(
                             id,
                             &http,
@@ -580,7 +576,12 @@ pub(crate) fn spawn_fetcher(
                         )
                         .await;
                         (id, outcome)
-                    });
+                    };
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "the set belongs to the fetcher loop, so the loop's end drops it and aborts each per-id fetch"
+                    )]
+                    tasks.spawn(fetch);
                 }
             }
         }

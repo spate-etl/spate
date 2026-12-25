@@ -215,10 +215,6 @@ impl SinkPool {
                 )
             })
             .collect();
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "`SinkPool::drain` awaits each worker, and the io runtime's shutdown ends any it did not"
-        )]
         let workers = receivers
             .into_iter()
             .zip(metrics.iter().map(Arc::clone))
@@ -241,6 +237,10 @@ impl SinkPool {
                     breakers: readiness[shard].breakers(),
                     holding: readiness[shard].holding(),
                 };
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "`SinkPool::drain` awaits each worker, and the io runtime's shutdown ends any it did not"
+                )]
                 io.spawn(worker.run())
             })
             .collect();

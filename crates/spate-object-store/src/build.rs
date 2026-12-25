@@ -101,6 +101,9 @@ impl std::fmt::Debug for BuiltStore {
 /// - A URL option or the region of an S3 store, from its options or the
 ///   `AWS_` environment, fails the rule that option meets at load. The refusal
 ///   names the option or the variables that set it, under `store_at`.
+/// - An S3 store would call an `http://` endpoint with `allow_http` not set to
+///   true, or an `http://` STS endpoint for a web identity role. The refusal
+///   names what set the endpoint in the same way.
 /// - The text of `object_store`'s error, or of a `store_roots` failure
 ///   anchored at `root_ca` under `store_at`.
 pub fn build(

@@ -75,13 +75,17 @@ their defaults.
   key fails at load, because the bucket comes from `url`, and so does a key
   that is not an `object_store` S3 option.
 - An endpoint, `metadata_endpoint` or `endpoint_url_sts` fails at load when it
-  is not a URL or carries userinfo, a query or a fragment, and a
-  `container_credentials_full_uri` when it is not a URL or carries userinfo or a
-  fragment. A region or any of those URLs that holds whitespace or a control
+  is not an `http` or `https` URL or carries userinfo, a query or a fragment, and
+  a `container_credentials_full_uri` when it is not an `http` or `https` URL or
+  carries userinfo or a fragment. A region or any of those URLs that holds whitespace or a control
   character fails too.
   The same values from the `AWS_` environment fail when the client is built at
   connect, naming the variable. `proxy_url` and
   `container_credentials_relative_uri` are not checked.
+- An `http://` endpoint needs `allow_http: "true"` in the store's
+  `object_store`, or `AWS_ALLOW_HTTP=true`. Without it the source fails when it
+  builds its client. An `http://` STS endpoint fails there too when the store
+  takes its credentials from a web identity role, whatever `allow_http` says.
 - The store's `tls.root_ca` names a PEM bundle the client trusts in addition to
   the system trust store. It fails at load when `object_store` sets an endpoint
   that is not `https://`.

@@ -14,7 +14,7 @@ use crate::source::config::ObjectCompression;
 use crate::source::error::store_error;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
-use object_store::aws::{AmazonS3, AmazonS3Builder};
+use object_store::aws::AmazonS3;
 use object_store::path::Path;
 use object_store::{ObjectStore, ObjectStoreExt, ObjectStoreScheme};
 use spate_core::clock::deadline_after;
@@ -161,11 +161,7 @@ impl Location {
 /// The S3 client `url` alone builds, with nothing read from the environment
 /// and nothing sent. Fails for a host form the client does not parse.
 pub(crate) fn offline_store(url: &Url) -> object_store::Result<AmazonS3> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "parses the bucket out of a URL and sends no request"
-    )]
-    AmazonS3Builder::new().with_url(url.as_str()).build()
+    crate::s3::offline(url).build()
 }
 
 /// The store a URL names, as far as telling two URLs' stores apart needs.

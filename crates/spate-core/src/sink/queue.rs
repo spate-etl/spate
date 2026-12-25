@@ -165,6 +165,20 @@ pub(crate) fn test_chunk() -> EncodedChunk {
     }
 }
 
+/// The rendered `spate_queue_depth` of one shard's queue; panics when none
+/// renders.
+#[cfg(all(test, not(loom)))]
+pub(crate) fn queue_depth(rendered: &str, shard: usize) -> u64 {
+    let queue = format!("chain->sink/shard-{shard}");
+    let value = spate_test::metric_value(rendered, "spate_queue_depth", &[("queue", &queue)])
+        .unwrap_or_else(|| panic!("no depth for `{queue}`:\n{rendered}"));
+    assert!(
+        value >= 0.0 && value.fract() == 0.0,
+        "a depth is a count, got {value}"
+    );
+    value as u64
+}
+
 #[cfg(all(test, not(loom)))]
 mod tests {
     use super::test_chunk as chunk;

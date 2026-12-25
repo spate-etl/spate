@@ -1914,20 +1914,6 @@ fn each_shard_worker_samples_its_own_queue_depth() {
     });
 }
 
-/// `spate_queue_depth` for one shard of a fixture's queues.
-fn queue_depth(rendered: &str, shard: usize) -> u64 {
-    let value = sample_value(
-        rendered,
-        "spate_queue_depth",
-        &[("queue", &format!("chain->sink/shard-{shard}"))],
-    );
-    assert!(
-        value >= 0.0 && value.fract() == 0.0,
-        "a depth is a count, got {value}"
-    );
-    value as u64
-}
-
 /// The value of the one rendered series of `name` carrying `labels`; panics
 /// when none renders.
 fn sample_value(rendered: &str, name: &str, labels: &[(&str, &str)]) -> f64 {

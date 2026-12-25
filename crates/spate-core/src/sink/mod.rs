@@ -49,9 +49,9 @@ pub(crate) use probe::RoundLog;
 #[doc(hidden)]
 pub use probe::RoundRecord;
 pub use probe::{ProbeRound, endpoint_probe, shared_endpoint_probe};
-#[cfg(all(test, not(loom)))]
-pub(crate) use queue::test_chunk;
 pub use queue::{ChunkSendError, ShardQueues, shard_queues};
+#[cfg(all(test, not(loom)))]
+pub(crate) use queue::{queue_depth, test_chunk};
 pub(crate) use readiness::{
     IDLE_AFTER, Readiness, ReadinessWake, ShardReadiness, ShardWatch, SinkReadiness,
 };

@@ -1455,8 +1455,8 @@ mod tests {
     use bytesize::ByteSize;
     use serde_yaml::Value::Null;
     use spate_test::{HANG, wait_until};
-    use std::sync::Mutex;
     use std::sync::atomic::Ordering;
+    use std::sync::{Mutex, mpsc};
     use std::time::Duration;
 
     /// Records each [`SinkMetricsCtx::meter`] the builder hands it.
@@ -3329,6 +3329,46 @@ mod tests {
             series(&text, SINK_REPLICA_PROBE_FAILING).is_empty(),
             "{text}"
         );
+    }
+
+    /// The builder hands each shard's worker its own queue's handles, so that
+    /// shard's `spate_queue_depth` reads 0 once its worker drains the queue.
+    #[test]
+    fn the_builder_gives_each_shard_worker_its_own_queue_handles() {
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        let depth = |shard| crate::sink::queue_depth(&handle.render(), shard);
+        let config = test_config(1);
+        assert_eq!(config.pipeline.io_threads, 1, "one thread to hold");
+        let p = metrics::with_local_recorder(&recorder, || {
+            Pipeline::from_config(config)
+                .expect("builder")
+                .sink(null_sink(2))
+                .expect("sink")
+        });
+        let (_, sink) = &p.sinks[0];
+
+        for shard in 0..2 {
+            // Sender and worker both write the gauge. Holding the one I/O
+            // thread keeps the worker's write after the sender's.
+            let (held, holding) = mpsc::channel();
+            let (release, released) = mpsc::channel::<()>();
+            p.io.spawn(async move {
+                held.send(()).expect("the test is waiting");
+                let _ = released.recv();
+            });
+            holding.recv_timeout(HANG).expect("the I/O thread is held");
+
+            sink.queues
+                .try_send(shard, crate::sink::test_chunk())
+                .expect("the queue has room");
+            assert_eq!(depth(shard), 1, "the sender samples the queue");
+
+            drop(release);
+            wait_until(HANG, "the worker to sample the queue it drained", || {
+                depth(shard) == 0
+            });
+        }
     }
 
     /// A pipeline that runs publishes a failing replica while it is idle, and

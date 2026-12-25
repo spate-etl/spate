@@ -95,6 +95,10 @@ async fn sdk_queue_with(
             .as_deref()
             .map(|profile| profile_credentials(profile, &conf))
     });
+    #[allow(
+        deprecated,
+        reason = "the version after it signs with expired credentials while a refresh fails"
+    )]
     let mut loader = aws_config::defaults(BehaviorVersion::v2026_11_17())
         .http_client(http)
         .region(region)

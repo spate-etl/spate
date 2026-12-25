@@ -152,7 +152,7 @@ over a `file://` URL may name one, which then builds the store of an `s3://`
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `object_store` | string map | `{}` | Raw `object_store` S3 options, applied on top of the environment. Bucket keys, keys `object_store` does not recognize, and a URL option that breaks its rule fail at load; see [The `object_store` options and the denylist](#the-object_store-options-and-the-denylist). |
+| `object_store` | string map | `{}` | Raw `object_store` S3 options, applied on top of the environment. Bucket keys, keys `object_store` does not recognize, and a URL option or region that breaks its rule fail at load; see [The `object_store` options and the denylist](#the-object_store-options-and-the-denylist). |
 | `tls.root_ca` | path | `none` | PEM bundle of root CAs trusted in addition to the system trust store; see [Trust roots](#trust-roots). Refused when `object_store` sets an endpoint that is not `https://`. |
 
 An empty store, `s3: {}`, takes its credentials and region from the
@@ -191,8 +191,10 @@ because its userinfo carries the proxy's credentials.
 `container_credentials_relative_uri` is not checked either: it is a path the
 client joins onto the ECS credential host.
 
-A `region`, or any of the URLs above, that holds whitespace or a control
-character fails at load too, because no host or request URI can hold either.
+A `region`, a `default_region` or any of the URLs above that holds whitespace or
+a control character fails at load too, whether or not the run uses the value. A
+request URI can hold neither, and the region is part of the AWS host the client
+builds.
 
 The same rules apply to these options when the `AWS_` environment sets them,
 such as `AWS_ENDPOINT_URL` or `AWS_METADATA_ENDPOINT`. That check runs when the

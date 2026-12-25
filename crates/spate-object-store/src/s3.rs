@@ -245,15 +245,25 @@ pub(crate) fn url_rule(key: &AmazonS3ConfigKey) -> Option<UrlRule<'static>> {
         .map(|(_, rule)| rule)
 }
 
+/// The option that holds what `key` sets: `default_region` fills the region
+/// when no `region` does, so both are the region.
+fn held_as(key: AmazonS3ConfigKey) -> AmazonS3ConfigKey {
+    match key {
+        AmazonS3ConfigKey::DefaultRegion => AmazonS3ConfigKey::Region,
+        key => key,
+    }
+}
+
 /// Checks the value of the option `key`. A URL option meets its
 /// [`url_rule`], and neither a URL option nor the region holds whitespace or
-/// a control character, because no host or request URI can hold either.
+/// a control character. A request URI can hold neither, and the region is
+/// part of the AWS host the client builds.
 pub(crate) fn check_value(key: &AmazonS3ConfigKey, value: &str) -> Result<(), String> {
     let rule = url_rule(key);
     if let Some(rule) = rule {
         rule.check(value).map_err(|e| e.to_string())?;
     }
-    if (rule.is_some() || *key == AmazonS3ConfigKey::Region)
+    if (rule.is_some() || held_as(*key) == AmazonS3ConfigKey::Region)
         && value.contains(|c: char| c.is_whitespace() || c.is_control())
     {
         return Err("holds whitespace or a control character".to_owned());
@@ -272,8 +282,8 @@ fn environment() -> Vec<(String, String)> {
 /// Checks the region and each URL option `builder` holds by [`check_value`],
 /// whether or not the client reads it on this run, so a value from the
 /// environment meets the rule an option meets at load. A refusal names the
-/// option under `store_at` when `options` sets it, and otherwise starts with
-/// `store_at` and names each variable in `vars` that set it.
+/// option under `store_at` when `options` sets the value, and otherwise starts
+/// with `store_at` and names each variable in `vars` that set it.
 fn check_values(
     builder: &AmazonS3Builder,
     options: &BTreeMap<String, Secret>,
@@ -290,17 +300,17 @@ fn check_values(
     }) else {
         return Ok(());
     };
-    let set_by = |name: &str| option_key(name) == Some(key);
-    if let Some(spelling) = options.keys().find(|k| set_by(k)) {
+    // Of two settings for one option, only the one the builder took is named.
+    let set_by =
+        |name: &str, held: &str| held == value && option_key(name).map(held_as) == Some(key);
+    if let Some((spelling, _)) = options.iter().find(|(k, v)| set_by(k, v.expose())) {
         return Err(format!("{store_at}.object_store.\"{spelling}\": {refusal}"));
     }
     let named = {
-        // `from_env`'s filter, with the value the builder holds, so of two
-        // variables that set one option only the one whose value it took is
-        // named.
+        // `from_env` reads the `AWS_` names alone.
         let mut names: Vec<String> = vars()
             .into_iter()
-            .filter(|(name, held)| name.starts_with("AWS_") && *held == value && set_by(name))
+            .filter(|(name, held)| name.starts_with("AWS_") && set_by(name, held))
             .map(|(name, _)| name)
             .collect();
         names.sort_unstable();

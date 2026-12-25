@@ -476,15 +476,38 @@ fn connect_check(held: &[Held], options: &[Pair], vars: &[Pair]) -> Result<(), S
 /// The region and each URL value the builder holds meet their option's rule. A refusal from
 /// the environment names the variables that set the value: an `AWS_` name
 /// for that option holding the value the builder took, and no other. With no
-/// such variable it names the option, and with an option setting it, the
+/// such variable it names the option, and with an option setting that value, the
 /// option's spelling. No refusal quotes the value.
 #[test]
 fn the_connect_check_names_what_set_a_refused_url() {
     const QUERY: &str = "http://h/?t=urlsecret";
-    let cases: [Case; 8] = [
+    let cases: [Case; 11] = [
         (
             &[(AmazonS3ConfigKey::Region, "us-east-1\n")],
             &[],
+            &[("AWS_REGION", "us-east-1\n")],
+            "at: the value AWS_REGION sets holds whitespace or a control character".to_owned(),
+        ),
+        (
+            &[(AmazonS3ConfigKey::DefaultRegion, "us-east-1\n")],
+            &[],
+            &[("AWS_DEFAULT_REGION", "us-east-1\n")],
+            "at: the value AWS_DEFAULT_REGION sets holds whitespace or a control character"
+                .to_owned(),
+        ),
+        (
+            &[(AmazonS3ConfigKey::DefaultRegion, "us-east-1\n")],
+            &[("default_region", "us-east-1\n")],
+            &[],
+            "at.object_store.\"default_region\": holds whitespace or a control character"
+                .to_owned(),
+        ),
+        (
+            &[
+                (AmazonS3ConfigKey::Region, "us-east-1\n"),
+                (AmazonS3ConfigKey::DefaultRegion, "eu-west-2"),
+            ],
+            &[("default_region", "eu-west-2")],
             &[("AWS_REGION", "us-east-1\n")],
             "at: the value AWS_REGION sets holds whitespace or a control character".to_owned(),
         ),

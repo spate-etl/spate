@@ -98,8 +98,8 @@ impl std::fmt::Debug for BuiltStore {
 /// - The URL's scheme is neither S3 nor `file://`.
 /// - `root_ca` is set for a `file://` store.
 /// - An S3 store's options name a key the S3 client does not know.
-/// - A URL option of an S3 store, from its options or the `AWS_`
-///   environment, fails the rule that option meets at load. The refusal
+/// - A URL option or the region of an S3 store, from its options or the
+///   `AWS_` environment, fails the rule that option meets at load. The refusal
 ///   names the option or the variables that set it, under `store_at`.
 /// - The text of `object_store`'s error, or of a `store_roots` failure
 ///   anchored at `root_ca` under `store_at`.

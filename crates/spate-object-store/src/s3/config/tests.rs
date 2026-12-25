@@ -104,6 +104,10 @@ fn each_rule_names_the_key_it_refuses() {
             "object_store.\"region\": holds whitespace or a control character",
         ),
         (
+            "object_store:\n  default_region: \"us-east-1\\n\"\n",
+            "object_store.\"default_region\": holds whitespace or a control character",
+        ),
+        (
             "object_store:\n  aws_region: \"us-east-1\\u0001\"\n",
             "object_store.\"aws_region\": holds whitespace or a control character",
         ),

@@ -677,17 +677,18 @@ mod tests {
     /// wait which could end in the last stretch is not cut short.
     #[tokio::test(start_paused = true)]
     async fn a_wait_near_the_last_stretch_runs_to_the_loads_end() {
-        let left = LAST_STRETCH + EARLY_WAIT - 100 * MS;
-        let inner = then_fails(
-            keys(Some(test_wall() + left)),
-            Duration::from_secs(2),
-            nested_mark,
-        );
-        let wrapper = SharedLoad::with_clock(inner.provider(), test_wall);
-        wrapper.provide_credentials().await.unwrap();
-        let e = wrapper.provide_credentials().await.unwrap_err();
-        assert_eq!(only_mark(&e), "fail");
-        assert_eq!(inner.finished(), 2, "the call waited for the load");
+        for left in [
+            LAST_STRETCH + EARLY_WAIT - 100 * MS,
+            LAST_STRETCH + EARLY_WAIT,
+        ] {
+            let first = keys(Some(test_wall() + left));
+            let inner = then_fails(first, Duration::from_secs(2), nested_mark);
+            let wrapper = SharedLoad::with_clock(inner.provider(), test_wall);
+            wrapper.provide_credentials().await.unwrap();
+            let e = wrapper.provide_credentials().await.unwrap_err();
+            assert_eq!(only_mark(&e), "fail", "{left:?} left");
+            assert_eq!(inner.finished(), 2, "{left:?} left: the call waited");
+        }
     }
 
     /// Pins that a call waits [`EARLY_WAIT`] for a load while the credentials
@@ -754,9 +755,10 @@ mod tests {
         });
         let wrapper = SharedLoad::new(inner.provider());
         let e = wrapper.provide_credentials().await.unwrap_err();
-        let shown = format!("{} {e:?}", chain(&e));
-        assert!(shown.contains("AccessDenied"), "{shown}");
-        assert!(!shown.contains("hunter2"), "{shown}");
+        for shown in [chain(&e), format!("{e:?}")] {
+            assert!(shown.contains("AccessDenied"), "{shown}");
+            assert!(!shown.contains("hunter2"), "{shown}");
+        }
     }
 
     /// Pins one warning per failed load, however many calls gave up on it.

@@ -260,13 +260,26 @@ credentials. Until then each failed refresh logs `loading AWS credentials
 failed`, and the SDK logs `Credential refresh failed` and tries again after 1 to
 10 minutes.
 
-A refresh that takes more than half a second logs the SDK's warning with `the
+While the credentials in use have more than 90 seconds left, a call waits at
+most half a second for a refresh. A slower one logs the SDK's warning with `the
 credentials are still loading after 500ms`. The load goes on, and a later
-refresh uses what it returns.
+refresh uses what it returns. In the last 90 seconds, and so for every refresh
+of a `credential_process`, a call waits for the load to end.
 
 When SQS answers `ExpiredToken` to credentials that have not reached their
-expiry, the SDK loads new ones and sends the call again. The answer is fatal
-when SQS gives it to every attempt, and on a publish, which makes one attempt.
+expiry, the SDK loads new ones and sends the call again. If that load takes more
+than half a second the call fails, and the feed retries it. The answer is fatal
+in these cases:
+
+- SQS gives it to every attempt.
+- The call is a publish, which makes one attempt.
+- A refresh failed, or took more than half a second, shortly before. The SDK
+  then waits before it loads again, and sends each attempt with the same
+  credentials.
+
+The SDK writes `the credentials provider cannot issue new credentials until the
+caller acts` ahead of the cause of a refresh that failed or is still loading.
+The cause after it says whether there is anything to do.
 
 Inside each call other than a publish, the AWS SDK makes up to three attempts
 before the feed sees an error. A publish makes one attempt, as
@@ -352,7 +365,8 @@ started it keeps running, for up to a minute, and the next call that needs
 credentials waits for it. Each extension given up while it runs still fails,
 so a load that outlasts the time left to a unit's deadline lets that unit
 lapse. While the credentials in use have more than 90 seconds left, an extension
-waits at most half a second for a load and is then sent with them.
+waits at most half a second for a load and is then sent with them, unless SQS
+has rejected them.
 
 The long-poll wait is `visibility / 3` seconds, rounded down and at most 20.
 A unit that arrives at the end of a poll therefore still has two renewal

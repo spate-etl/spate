@@ -1130,7 +1130,7 @@ mod tests {
 
     /// Pins what becomes of a key SQS rejects before it expires: an
     /// extension is signed again with a new one, and is Retryable when the
-    /// new one takes too long to load, which the next call then uses. It is
+    /// new one takes too long to load, which a later call then uses. It is
     /// Fatal when SQS rejects the new one too, and on a publish, which makes
     /// one attempt.
     #[tokio::test]
@@ -1177,6 +1177,32 @@ mod tests {
             }
             tokio::time::resume();
         }
+    }
+
+    /// Pins that a key SQS rejects shortly after a failed refresh is not
+    /// replaced: the SDK's identity cache is waiting before its next load.
+    #[tokio::test]
+    async fn a_key_rejected_after_a_failed_refresh_is_fatal() {
+        let (queue, issuer, credentials) = issued_queue(|n, issuer| {
+            Box::pin(async move {
+                if n == 1 {
+                    return Err(CredentialsError::provider_error("sts down"));
+                }
+                Ok(issuer.issue(HOUR))
+            })
+        })
+        .await;
+        one_entry(&queue, "visibility", Some(STEP)).await.unwrap();
+        // Inside the last 15 minutes, where the cache refreshes early.
+        tokio::time::sleep(HOUR - Duration::from_secs(890)).await;
+        one_entry(&queue, "visibility", Some(STEP)).await.unwrap();
+        assert_eq!(credentials.started(), 2, "the early refresh failed");
+        issuer.rejected.store(1, Ordering::SeqCst);
+        let e = one_entry(&queue, "visibility", Some(STEP))
+            .await
+            .unwrap_err();
+        assert_eq!(e.class, ErrorClass::Fatal, "{e:?}");
+        assert_eq!(credentials.started(), 2, "no load after the rejection");
     }
 
     fn publish_entry() -> SendEntry {

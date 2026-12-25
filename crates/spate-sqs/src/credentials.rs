@@ -196,7 +196,8 @@ impl ProvideCredentials for SharedLoad {
                         .await
                         .unwrap_or_else(|_| {
                             Err(failure(format!(
-                                "the credentials are still loading after {EARLY_WAIT:?}"
+                                "the credentials are still loading after {EARLY_WAIT:?}; a later \
+                                 call uses them"
                             )))
                         })
                 }
@@ -704,7 +705,8 @@ mod tests {
         assert_eq!(started.elapsed(), EARLY_WAIT);
         assert_eq!(only_mark(&e), "keep serving");
         assert!(
-            chain(&e).ends_with("the credentials are still loading after 500ms"),
+            chain(&e)
+                .ends_with("the credentials are still loading after 500ms; a later call uses them"),
             "{}",
             chain(&e)
         );

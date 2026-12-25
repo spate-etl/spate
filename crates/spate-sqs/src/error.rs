@@ -320,8 +320,8 @@ fn credentials_refused(e: &(dyn Error + 'static)) -> bool {
                 && refused(answer.code().unwrap_or_default(), status)
         })
     }
-    // SSO also answers 401 to a login whose refresh failed, which a later
-    // load can refresh.
+    // SSO's 401 is left out: it answers a revoked login, and a load after a
+    // new sign-in can succeed.
     by::<AssumeRoleError>(e, &[401, 403])
         || by::<AssumeRoleWithWebIdentityError>(e, &[401, 403])
         || by::<GetRoleCredentialsError>(e, &[403])

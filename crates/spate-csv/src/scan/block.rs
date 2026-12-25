@@ -324,10 +324,18 @@ pub(crate) mod tests {
         escape: b'\\',
     };
 
-    /// Every index from `from` at which a byte in `stops` sits.
-    fn naive(buf: &[u8], from: usize, stops: Stops) -> Option<usize> {
+    /// The first byte in `stops` at or after each index, to one past the end.
+    fn first_stops(buf: &[u8], stops: Stops) -> Vec<Option<usize>> {
         let bytes = [N.delimiter, super::super::LF, N.quote, N.escape];
-        (from..buf.len()).find(|&i| (0..4).any(|k| stops & (1 << k) != 0 && buf[i] == bytes[k]))
+        let mut firsts = vec![None; buf.len() + 2];
+        let mut next = None;
+        for (i, b) in buf.iter().enumerate().rev() {
+            if (0..4).any(|k| stops & (1 << k) != 0 && *b == bytes[k]) {
+                next = Some(i);
+            }
+            firsts[i] = next;
+        }
+        firsts
     }
 
     /// A buffer longer than two AVX2 blocks, with each structural byte at a
@@ -350,14 +358,19 @@ pub(crate) mod tests {
 
     #[test]
     fn a_search_finds_the_first_stop_from_any_index() {
+        // Miri is slow, and these two sets load every block.
+        let sets = (1..16)
+            .filter(|s: &Stops| s.count_ones() <= 3)
+            .filter(|s| !cfg!(miri) || [1, 0b1110].contains(s));
         for len in [0, 1, 15, 16, 17, 31, 32, 33, 70] {
             let buf = buffer(len);
-            for stops in (1..16).filter(|s: &Stops| s.count_ones() <= 3) {
-                for from in 0..=len + 1 {
-                    for (path, f) in &mut searches(&buf, N) {
+            let mut searches = searches(&buf, N);
+            for stops in sets.clone() {
+                for (from, want) in first_stops(&buf, stops).into_iter().enumerate() {
+                    for (path, f) in &mut searches {
                         assert_eq!(
                             f.find(from, stops),
-                            naive(&buf, from, stops),
+                            want,
                             "{path}: len {len}, from {from}, stops {stops:#06b}"
                         );
                     }
@@ -370,7 +383,7 @@ pub(crate) mod tests {
     fn a_search_may_go_back_to_an_earlier_block() {
         let buf = buffer(70);
         for (path, f) in &mut searches(&buf, N) {
-            assert_eq!(f.find(60, 1), naive(&buf, 60, 1), "{path}");
+            assert_eq!(f.find(60, 1), first_stops(&buf, 1)[60], "{path}");
             assert_eq!(f.find(3, 2), Some(7), "{path}");
             assert_eq!(f.find(68, 4), None, "{path}");
             assert_eq!(f.find(0, 1), Some(0), "{path}");

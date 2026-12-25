@@ -6,7 +6,7 @@ An `s3` store with an `http://` endpoint now needs `allow_http: "true"` in its `
 stores.exports.s3.object_store."endpoint": starts with http://, and neither `allow_http` under `object_store` nor AWS_ALLOW_HTTP sets the client to allow it
 ```
 
-In previous versions the store opened and every request failed before it was sent, with the text `builder error`. The source retried each object and then failed its unit back to the feed.
+In previous versions the store opened and every request failed before it was sent, with the text `builder error`. A worker retried each object and then failed its unit back to the feed. A lister run or a solo run on the `memory` feed failed when it listed the objects.
 
 An `http://` STS endpoint fails in the same place when the store takes its credentials from a web identity role. The client calls STS over `https://` alone, so `allow_http` does not help. Use an `https://` STS endpoint.
 

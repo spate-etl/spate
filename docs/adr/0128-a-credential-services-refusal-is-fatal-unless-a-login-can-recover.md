@@ -102,6 +102,9 @@ AWS SDK's profile provider. Nothing checks a new connector against the rule.
   because `object_store` takes a new session token on every fetch, and the
   container credentials endpoint, whose answer the source reads from the
   error text.
+- Since the pull request that closed #2924 (2026-12-25), the AWS SDK in the SQS
+  feed no longer sends an expired SSO token after a failed refresh. SSO's 401
+  there means a login revoked before its token expired, and it stays retried.
 - [ADR-0081](0081-a-rejected-credential-or-tls-handshake-is-fatal-unless-throttled.md)
   — the rule this extends to credential services.
 - [Securing connections](../user-guide/03-guides/securing-connections.mdx) —

@@ -229,15 +229,15 @@ gives it when the login holds no permission set for that role and account.
 
 Instance metadata answering 403 to a credentials load is fatal in the same
 way. Instance metadata gives it when it is turned off for the instance or does
-not allow the request. Once a load has succeeded, the SDK answers a failed load
-with the last credentials instance metadata gave, so this applies while no load
-has succeeded, as at connect.
+not allow the request.
 
 These credential failures are retried:
 
-- SSO answering 401. SSO gives it to an expired or revoked login, including
-  one whose refresh has just failed, which a later load can refresh.
+- SSO answering 401. SSO gives it to a login that was revoked before it
+  expired.
 - An SSO login that has expired and cannot be refreshed.
+- A provider that returns credentials past their expiry, as a host whose clock
+  runs ahead sees them.
 - A `credential_process` that fails or prints output the SDK cannot read.
 - Instance metadata answering 401. Instance metadata gives it to a session
   token that is no longer valid, and the SDK replaces its token before the
@@ -245,6 +245,28 @@ These credential failures are retried:
 - Instance metadata answering that the instance's role does not trust EC2
   (`AssumeRoleUnauthorizedAccess`).
 - A refusal from the container credentials endpoint.
+
+The feed loads new credentials before the ones in use expire. Credentials that
+an AWS service issued are refreshed from 15 minutes before their expiry. The
+refresh starts from 5 minutes before when they were loaded with 20 minutes or
+less left, and from an hour before when they were loaded with 90 minutes or
+more. Credentials from a `credential_process` are refreshed 10 seconds before.
+
+A refresh that fails leaves the feed on the credentials it has until 90 seconds
+before they expire. From then on the calls that need new credentials fail with
+the cause, and each cause is fatal or retried as listed above. A role refused
+while the feed runs therefore stops the pipeline in the last 90 seconds of its
+credentials. Until then each failed refresh logs `loading AWS credentials
+failed`, and the SDK logs `Credential refresh failed` and tries again after 1 to
+10 minutes.
+
+A refresh that takes more than half a second logs the SDK's warning with `the
+credentials are still loading after 500ms`. The load goes on, and a later
+refresh uses what it returns.
+
+When SQS answers `ExpiredToken` to credentials that have not reached their
+expiry, the SDK loads new ones and sends the call again. The answer is fatal
+when SQS gives it to every attempt, and on a publish, which makes one attempt.
 
 Inside each call other than a publish, the AWS SDK makes up to three attempts
 before the feed sees an error. A publish makes one attempt, as
@@ -329,7 +351,8 @@ call that SQS does not answer. A credentials load that outlasts the call that
 started it keeps running, for up to a minute, and the next call that needs
 credentials waits for it. Each extension given up while it runs still fails,
 so a load that outlasts the time left to a unit's deadline lets that unit
-lapse.
+lapse. While the credentials in use have more than 90 seconds left, an extension
+waits at most half a second for a load and is then sent with them.
 
 The long-poll wait is `visibility / 3` seconds, rounded down and at most 20.
 A unit that arrives at the end of a poll therefore still has two renewal

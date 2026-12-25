@@ -3,16 +3,18 @@
 //! script.
 
 use crate::config::SqsFeedConfig;
+use crate::credentials::SharedLoad;
 use crate::queue::{BoxFuture, SdkQueue};
-use aws_credential_types::Credentials;
 use aws_credential_types::provider::{self, ProvideCredentials, SharedCredentialsProvider};
+use aws_credential_types::{Credentials, StaticStabilityEligible};
 use aws_sdk_sqs::config::SharedHttpClient;
 use aws_smithy_runtime_api::client::http::{
     HttpConnector, HttpConnectorFuture, SharedHttpConnector, http_client_fn,
 };
 use aws_smithy_runtime_api::client::orchestrator::{HttpRequest, HttpResponse};
-use std::sync::Arc;
+use aws_types::sdk_config::TimeSource;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
 use tokio::sync::watch;
 
@@ -120,7 +122,6 @@ type Script = dyn Fn(usize) -> BoxFuture<'static, provider::Result> + Send + Syn
 /// loads it starts and finishes.
 pub(crate) struct ScriptedCredentials {
     script: Box<Script>,
-    fallback: Option<Credentials>,
     started: watch::Sender<usize>,
     finished: watch::Sender<usize>,
 }
@@ -129,16 +130,8 @@ impl ScriptedCredentials {
     pub(crate) fn new(
         script: impl Fn(usize) -> BoxFuture<'static, provider::Result> + Send + Sync + 'static,
     ) -> Arc<Self> {
-        Self::with_fallback(script, None)
-    }
-
-    pub(crate) fn with_fallback(
-        script: impl Fn(usize) -> BoxFuture<'static, provider::Result> + Send + Sync + 'static,
-        fallback: Option<Credentials>,
-    ) -> Arc<Self> {
         Arc::new(Self {
             script: Box::new(script),
-            fallback,
             started: watch::Sender::new(0),
             finished: watch::Sender::new(0),
         })
@@ -205,10 +198,6 @@ impl ProvideCredentials for ScriptedCredentials {
             result
         })
     }
-
-    fn fallback_on_interrupt(&self) -> Option<Credentials> {
-        self.fallback.clone()
-    }
 }
 
 /// Keys with `expiry`, whose secret and token tests look for in output.
@@ -222,13 +211,82 @@ pub(crate) fn keys(expiry: Option<SystemTime>) -> Credentials {
     )
 }
 
-/// Keys whose expiry is inside the SDK's refresh buffer at any clock.
+/// Keys that expire 5 s from now on [`test_wall`], inside the SDK's refresh
+/// buffer.
 pub(crate) fn stale_keys() -> Credentials {
-    keys(Some(SystemTime::UNIX_EPOCH + Duration::from_secs(60)))
+    keys(Some(test_wall() + Duration::from_secs(5)))
+}
+
+/// Issues credentials as AWS's own services do, numbered from 0 and marked
+/// for the SDK to refresh early, and answers SQS calls by the key that
+/// signed them.
+#[derive(Debug, Default)]
+pub(crate) struct Issuer {
+    expiries: Mutex<Vec<SystemTime>>,
+    /// SQS rejects the keys numbered below this.
+    pub(crate) rejected: AtomicUsize,
+    /// The requests signed with a key past its expiry.
+    pub(crate) signed_expired: AtomicUsize,
+}
+
+impl Issuer {
+    /// The next credentials, expiring in `life`.
+    pub(crate) fn issue(&self, life: Duration) -> Credentials {
+        let expiry = test_wall() + life;
+        let mut expiries = self.expiries.lock().unwrap();
+        let id = format!("AKID{}", expiries.len());
+        expiries.push(expiry);
+        let mut credentials = Credentials::new(id, "s", None, Some(expiry), "issued");
+        credentials.set_property(StaticStabilityEligible::default());
+        credentials
+    }
+
+    /// An SQS endpoint that answers `ExpiredToken` to a key that is expired
+    /// or rejected, and accepts every other call.
+    pub(crate) fn sqs(self: &Arc<Self>) -> SharedHttpClient {
+        let issuer = Arc::clone(self);
+        in_process(move |request| {
+            let auth = request.headers().get("authorization").unwrap_or_default();
+            let n: usize = auth
+                .split_once("Credential=AKID")
+                .and_then(|(_, rest)| rest.split('/').next())
+                .and_then(|n| n.parse().ok())
+                .expect("a request signed with an issued key");
+            let expired = issuer.expiries.lock().unwrap()[n] <= test_wall();
+            if expired {
+                issuer.signed_expired.fetch_add(1, Ordering::SeqCst);
+            }
+            if expired || n < issuer.rejected.load(Ordering::SeqCst) {
+                let body = r#"{"__type":"ExpiredToken","message":"expired"}"#;
+                return reply(403, &[], body.to_owned());
+            }
+            reply(200, &[], r#"{"Successful":[],"Failed":[]}"#.to_owned())
+        })
+    }
+}
+
+/// A wall clock that moves with tokio time, paused or not, as the clients of
+/// [`queue_with`] read it.
+pub(crate) fn test_wall() -> SystemTime {
+    static START: LazyLock<std::time::Instant> = LazyLock::new(std::time::Instant::now);
+    let start = tokio::time::Instant::from_std(*START);
+    SystemTime::UNIX_EPOCH
+        + Duration::from_secs(1_800_000_000)
+        + (tokio::time::Instant::now() - start)
+}
+
+/// [`test_wall`] as the SDK takes a clock.
+#[derive(Debug)]
+struct TestWall;
+
+impl TimeSource for TestWall {
+    fn now(&self) -> SystemTime {
+        test_wall()
+    }
 }
 
 /// An [`SdkQueue`] over `http` that loads through `credentials`, at
-/// `visibility`.
+/// `visibility`, on [`test_wall`].
 pub(crate) async fn queue_with(
     http: SharedHttpClient,
     visibility: Duration,
@@ -245,13 +303,21 @@ pub(crate) async fn queue_with(
         &config,
         &store,
         &spate_core::config::SectionPath::unplaced("sqs"),
-        Some(credentials),
+        Some(credentials.clone()),
         &step,
     )
     .await
     .unwrap();
+    let load = SharedLoad::with_clock(credentials, test_wall);
     queue.client = aws_sdk_sqs::Client::from_conf(
-        queue.client.config().to_builder().http_client(http).build(),
+        queue
+            .client
+            .config()
+            .to_builder()
+            .http_client(http)
+            .time_source(TestWall)
+            .credentials_provider(load)
+            .build(),
     );
     (queue, config)
 }
@@ -294,8 +360,8 @@ impl Received {
 pub(crate) const ROLE_KEY: &str = "ASIAROLEKEY";
 pub(crate) const ROLE_TOKEN: &str = "ROLESESSIONTOKEN";
 
-/// The SSO access token an [`aws_server`] answers as expired.
-pub(crate) const EXPIRED_SSO_TOKEN: &str = "EXPIREDSSOTOKEN";
+/// The SSO access token an [`aws_server`] answers as revoked.
+pub(crate) const REVOKED_SSO_TOKEN: &str = "REVOKEDSSOTOKEN";
 
 /// The requests a server received, in order.
 pub(crate) type Seen = Arc<std::sync::Mutex<Vec<Received>>>;
@@ -303,7 +369,7 @@ pub(crate) type Seen = Arc<std::sync::Mutex<Vec<Received>>>;
 /// A local HTTP server that answers STS `AssumeRole` with [`ROLE_KEY`] and
 /// [`ROLE_TOKEN`], or with 403 `AccessDenied` when `refuse` is set. It
 /// answers SSO `GetRoleCredentials` with 401 `UnauthorizedException` for
-/// [`EXPIRED_SSO_TOKEN`] and 403 `ForbiddenException` for any other token,
+/// [`REVOKED_SSO_TOKEN`] and 403 `ForbiddenException` for any other token,
 /// an SSO OIDC `CreateToken` with 500, and any other request with an empty
 /// SQS reply. It records every request.
 pub(crate) fn aws_server(refuse: bool) -> (std::net::SocketAddr, Seen) {
@@ -351,7 +417,7 @@ fn serve_aws(stream: impl std::io::Read + std::io::Write, refuse: bool, seen: &S
                 ("200 OK", "text/xml", ASSUMED)
             }
         } else if received.is_sso_role() {
-            if received.head.contains(EXPIRED_SSO_TOKEN) {
+            if received.head.contains(REVOKED_SSO_TOKEN) {
                 ("401 Unauthorized", "application/json", SSO_EXPIRED)
             } else {
                 ("403 Forbidden", "application/json", SSO_FORBIDDEN)

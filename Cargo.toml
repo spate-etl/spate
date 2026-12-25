@@ -145,26 +145,28 @@ rustls-webpki = { version = "0.103.16", default-features = false, features = ["s
 # leaves out its legacy hyper client on ring; `default-https-client` is the
 # current hyper client on rustls with aws-lc. smithy-rs releases these
 # together.
-aws-config = { version = "1.13.3", default-features = false, features = ["default-https-client", "rt-tokio", "sso", "credentials-process"] }
-aws-credential-types = "1.3.1"
-# 1.122 is the first release whose client reads `BehaviorVersion::v2026_11_17`.
-aws-sdk-sqs = { version = "1.122", default-features = false, features = ["default-https-client", "rt-tokio"] }
+aws-config = { version = "1.15.0", default-features = false, features = ["default-https-client", "rt-tokio", "sso", "credentials-process"] }
+aws-credential-types = "1.4.0"
+# The SQS client's identity cache, which spate-sqs gives a load timeout of its own.
+aws-runtime = "1.12.0"
+# 1.126 is the first release whose client reads `BehaviorVersion::v2026_12_14`.
+aws-sdk-sqs = { version = "1.126", default-features = false, features = ["default-https-client", "rt-tokio"] }
 # The SSO error types a credentials load fails with, which spate-sqs classes.
-# aws-config builds the SSO client; 1.122 is the release the aws-config floor
+# aws-config builds the SSO client; 1.126 is the release the aws-config floor
 # above depends on.
-aws-sdk-sso = { version = "1.122", default-features = false }
+aws-sdk-sso = { version = "1.126", default-features = false }
 # The STS error types a credentials load fails with, which spate-sqs classes.
-# aws-config builds the STS client; 1.127 is the release the aws-config floor
+# aws-config builds the STS client; 1.134 is the release the aws-config floor
 # above depends on.
-aws-sdk-sts = { version = "1.127", default-features = false }
+aws-sdk-sts = { version = "1.134", default-features = false }
 # Builds that client over a trust store spate-sqs assembles.
-aws-smithy-http-client = { version = "1.5.3", default-features = false, features = ["rustls-aws-lc"] }
+aws-smithy-http-client = { version = "1.6.1", default-features = false, features = ["rustls-aws-lc"] }
 # The key spate-sqs reads the endpoint the SDK configuration names with.
-aws-types = { version = "1.7", default-features = false }
+aws-types = { version = "1.8", default-features = false }
 # spate-sqs's tests answer that client in process through its connector seam.
-aws-smithy-runtime-api = { version = "1.22.0", features = ["client"] }
+aws-smithy-runtime-api = { version = "1.23.0", features = ["client"] }
 # spate-sqs's tests read the retry settings that client resolves.
-aws-smithy-types = "1.9.4"
+aws-smithy-types = "1.10.0"
 # spate-clickhouse's HTTPS connector, handed to `clickhouse` in place of its
 # default client, and the roots spate-avro's registry client verifies against.
 hyper-rustls = { version = "0.27.9", default-features = false, features = ["http1", "tls12"] }

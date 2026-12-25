@@ -10,11 +10,11 @@ use aws_config::sts::AssumeRoleProvider;
 use aws_credential_types::Credentials;
 use aws_credential_types::provider::error::CredentialsError;
 use aws_credential_types::provider::{ProvideCredentials, SharedCredentialsProvider, future};
-use spate_core::error::cut_chain;
+use spate_core::error::{cut_chain, find_source};
 use spate_core::task::{self, TaskHandle};
 use std::error::Error;
 use std::fmt;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 use tokio::sync::watch;
 use tracing::Instrument as _;
@@ -23,9 +23,22 @@ use tracing::Instrument as _;
 /// of any call the client makes.
 pub(crate) const LOAD_BOUND: Duration = crate::client::RECEIVE_OPERATION_TIMEOUT;
 
-/// The SDK identity cache's refresh buffer. A finished load nobody awaited
-/// is handed out only while the cache would keep its credentials.
-const REFRESH_BUFFER: Duration = Duration::from_secs(10);
+/// How long before expiry the SDK's identity cache refreshes on every call.
+/// A finished load nobody awaited is handed out only while the cache would
+/// keep its credentials.
+const REFRESH_BUFFER: Duration = Duration::from_secs(60);
+
+/// How long before expiry a failed load starts to fail the calls. After a
+/// failure it takes as temporary, the SDK's identity cache serves the
+/// credentials it holds for up to 90 s, or half their time left if that is
+/// longer, without checking their expiry. With this much time left or less,
+/// that pause could outlast them.
+const LAST_STRETCH: Duration = Duration::from_secs(90);
+
+/// How long a call waits for a load while the credentials in use are not in
+/// their [`LAST_STRETCH`]. Half the shortest renewal period, so an extension
+/// sent while a load is slow still reaches SQS.
+const EARLY_WAIT: Duration = Duration::from_millis(500);
 
 type Outcome = Result<Credentials, Arc<CredentialsError>>;
 
@@ -43,8 +56,17 @@ enum Joined {
     Ready(Credentials),
 }
 
+/// What a [`SharedLoad`] keeps between calls.
+#[derive(Default)]
+struct Slot {
+    load: Option<Load>,
+    /// The credentials handed out last, which the identity cache holds.
+    last: Option<Credentials>,
+}
+
 /// Wraps the client's credentials provider so that each load runs on a task
-/// of its own.
+/// of its own, and no failed load leaves the SDK signing with expired
+/// credentials.
 ///
 /// The SDK runs a load inside the call that needs credentials, and a call
 /// given up at its timeout drops it. Here a dropped call leaves the load
@@ -53,10 +75,16 @@ enum Joined {
 /// finishes, after [`LOAD_BOUND`], or when this provider drops. A finished
 /// load is handed out once: to every call awaiting it, or else to the next
 /// call, and the call after that starts a new load.
+///
+/// The SDK's identity cache starts to refresh credentials minutes before
+/// they expire. Until their [`LAST_STRETCH`], a call waits [`EARLY_WAIT`]
+/// for the load, and a failure is marked so that the cache keeps the
+/// credentials it has. From then on a call waits for the load to end, and
+/// its failure fails the call.
 pub(crate) struct SharedLoad {
     inner: SharedCredentialsProvider,
     now: fn() -> SystemTime,
-    slot: Mutex<Option<Load>>,
+    slot: Mutex<Slot>,
 }
 
 impl SharedLoad {
@@ -66,26 +94,33 @@ impl SharedLoad {
         Self::with_clock(inner, spate_core::clock::wall_now)
     }
 
-    fn with_clock(inner: SharedCredentialsProvider, now: fn() -> SystemTime) -> Self {
+    pub(crate) fn with_clock(inner: SharedCredentialsProvider, now: fn() -> SystemTime) -> Self {
         Self {
             inner,
             now,
-            slot: Mutex::new(None),
+            slot: Mutex::default(),
         }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Slot> {
+        self.slot.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Joins the load under way, takes the one left behind, or starts one.
     fn join_or_start(&self) -> Joined {
-        let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(load) = slot.take() {
+        let mut slot = self.lock();
+        if let Some(load) = slot.load.take() {
             // A closed channel with no outcome is a load its runtime dropped.
             let running = load.outcome.borrow().is_none() && load.outcome.has_changed().is_ok();
             if running {
                 let outcome = load.outcome.clone();
-                *slot = Some(load);
+                slot.load = Some(load);
                 return Joined::Await(outcome);
             }
+            // The ones handed out last are not handed out again: the service
+            // may have rejected them since.
             if let Some(Ok(credentials)) = &*load.outcome.borrow()
+                && slot.last.as_ref() != Some(credentials)
                 && credentials
                     .expiry()
                     .is_none_or(|expiry| expiry > (self.now)() + REFRESH_BUFFER)
@@ -96,23 +131,48 @@ impl SharedLoad {
         let (send, outcome) = watch::channel(None);
         let task = task::spawn(
             "sqs-credentials-load",
-            load(self.inner.clone(), send).instrument(tracing::Span::current()),
+            load(self.inner.clone(), self.now, send).instrument(tracing::Span::current()),
         );
-        *slot = Some(Load {
+        slot.load = Some(Load {
             outcome: outcome.clone(),
             _task: task,
         });
         Joined::Await(outcome)
     }
 
-    /// Clears the slot if it still holds the load `outcome` came from.
-    fn taken(&self, outcome: &watch::Receiver<Option<Outcome>>) {
-        let mut slot = self.slot.lock().unwrap_or_else(PoisonError::into_inner);
+    /// Waits for the load `outcome` comes from, and clears the slot if it
+    /// still holds that load.
+    async fn finish(&self, mut outcome: watch::Receiver<Option<Outcome>>) -> Outcome {
+        let got = outcome
+            .wait_for(Option::is_some)
+            .await
+            .ok()
+            .and_then(|got| got.clone());
+        let mut slot = self.lock();
         if slot
+            .load
             .as_ref()
-            .is_some_and(|load| load.outcome.same_channel(outcome))
+            .is_some_and(|load| load.outcome.same_channel(&outcome))
         {
-            *slot = None;
+            slot.load = None;
+        }
+        got.unwrap_or_else(|| Err(failure("the credentials load was cancelled")))
+    }
+
+    /// The time left on the credentials handed out last. `None` before the
+    /// first, and for credentials with no expiry.
+    fn time_left(&self) -> Option<Duration> {
+        let expiry = self.lock().last.as_ref()?.expiry()?;
+        Some(expiry.duration_since((self.now)()).unwrap_or_default())
+    }
+
+    /// `e` marked for the identity cache by the time left once the load has
+    /// failed: keep serving the credentials it has, or fail the call.
+    fn mark(&self, e: Arc<CredentialsError>) -> CredentialsError {
+        match self.time_left() {
+            None => CredentialsError::provider_error(Shared(e)),
+            Some(left) if left > LAST_STRETCH => CredentialsError::source_expired(Shared(e)),
+            Some(_) => CredentialsError::non_recoverable(Shared(e)),
         }
     }
 }
@@ -123,29 +183,40 @@ impl ProvideCredentials for SharedLoad {
         Self: 'a,
     {
         future::ProvideCredentials::new(async move {
-            let mut outcome = match self.join_or_start() {
-                Joined::Await(outcome) => outcome,
-                Joined::Ready(credentials) => return Ok(credentials),
+            // `EARLY_WAIT` more, so that a wait cut short never ends in the
+            // last stretch.
+            let early = self
+                .time_left()
+                .is_some_and(|left| left > LAST_STRETCH + EARLY_WAIT);
+            let got = match self.join_or_start() {
+                Joined::Ready(credentials) => Ok(credentials),
+                Joined::Await(outcome) if early => {
+                    // Real time, as in `load`.
+                    tokio::time::timeout(EARLY_WAIT, self.finish(outcome))
+                        .await
+                        .unwrap_or_else(|_| {
+                            Err(failure(format!(
+                                "the credentials are still loading after {EARLY_WAIT:?}; a later \
+                                 call uses them"
+                            )))
+                        })
+                }
+                Joined::Await(outcome) => self.finish(outcome).await,
             };
-            let got = outcome
-                .wait_for(Option::is_some)
-                .await
-                .ok()
-                .and_then(|got| got.clone());
-            self.taken(&outcome);
             match got {
-                Some(Ok(credentials)) => Ok(credentials),
-                Some(Err(e)) => Err(CredentialsError::provider_error(Shared(e))),
-                None => Err(CredentialsError::provider_error(
-                    "the credentials load was cancelled",
-                )),
+                Ok(credentials) => {
+                    self.lock().last = Some(credentials.clone());
+                    Ok(credentials)
+                }
+                Err(e) => Err(self.mark(e)),
             }
         })
     }
+}
 
-    fn fallback_on_interrupt(&self) -> Option<Credentials> {
-        fallback(&self.inner)
-    }
+/// A failed load that `why` describes.
+fn failure(why: impl Into<Box<dyn Error + Send + Sync>>) -> Arc<CredentialsError> {
+    Arc::new(CredentialsError::provider_error(why))
 }
 
 impl fmt::Debug for SharedLoad {
@@ -158,40 +229,31 @@ impl fmt::Debug for SharedLoad {
 
 /// Runs one load of `inner` and sends its outcome. The provider runs on a
 /// task of its own so that a panic in it reaches the callers as an error.
-async fn load(inner: SharedCredentialsProvider, send: watch::Sender<Option<Outcome>>) {
-    let provider = inner.clone();
+/// Credentials that have expired by `now` are a failed load.
+async fn load(
+    inner: SharedCredentialsProvider,
+    now: fn() -> SystemTime,
+    send: watch::Sender<Option<Outcome>>,
+) {
     // Aborting the load drops this handle, which ends the provider's own
     // future too.
     let mut call = task::spawn("sqs-credentials-provider", async move {
-        provider.provide_credentials().await
+        inner.provide_credentials().await
     });
     // Real time: the client's provider serves every call and holds no feed
     // clock, and the SDK times those calls on tokio time.
     let outcome = match tokio::time::timeout(LOAD_BOUND, &mut call).await {
+        Ok(Ok(Ok(credentials))) if credentials.expiry().is_some_and(|e| e <= now()) => Err(
+            CredentialsError::provider_error("the provider returned expired credentials"),
+        ),
         Ok(Ok(result)) => result,
         Ok(Err(join)) => Err(CredentialsError::provider_error(ended(join))),
-        Err(_) => match fallback(&inner) {
-            Some(credentials) => {
-                tracing::warn!(
-                    "loading AWS credentials took longer than {LOAD_BOUND:?}; using the \
-                     provider's fallback credentials"
-                );
-                Ok(credentials)
-            }
-            None => Err(CredentialsError::provider_timed_out(LOAD_BOUND)),
-        },
+        Err(_) => Err(CredentialsError::provider_timed_out(LOAD_BOUND)),
     };
     if let Err(e) = &outcome {
         tracing::warn!(error = %cut_chain(e), "loading AWS credentials failed");
     }
     send.send_replace(Some(outcome.map_err(Arc::new)));
-}
-
-/// The fallback credentials of the provider `shared` wraps.
-fn fallback(shared: &SharedCredentialsProvider) -> Option<Credentials> {
-    // Through the wrapped provider: `SharedCredentialsProvider`'s own
-    // `fallback_on_interrupt` is the trait default, `None`.
-    shared.as_ref().fallback_on_interrupt()
 }
 
 /// What a provider task that did not return says of how it ended.
@@ -288,28 +350,45 @@ impl ProvideCredentials for NamedProfile {
     }
 }
 
-/// One load's error, handed to each caller that awaited the load. Its text
-/// and sources are the load's own, so the caller's error classifies as the
-/// load's would.
-#[derive(Debug)]
+/// One load's error, handed to each caller that awaited the load. It prints
+/// the load's error chain, cut to the bound of a client's error text.
+///
+/// It has no source. The identity cache searches the source chain for the
+/// SDK's own marks, which its providers nest at any depth, and only the one
+/// [`SharedLoad::mark`] sets may reach it. [`failed_load`] finds the load's
+/// error.
 struct Shared(Arc<CredentialsError>);
 
 impl fmt::Display for Shared {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
+        // The error this one is wrapped in says that a load failed.
+        let e: &(dyn Error + 'static) = match (&*self.0, self.0.source()) {
+            (CredentialsError::ProviderError(_), Some(cause)) => cause,
+            _ => &*self.0,
+        };
+        f.write_str(&cut_chain(e))
     }
 }
 
-impl Error for Shared {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        self.0.source()
+/// The text `Display` prints: the SDK logs an error's `Debug`, and the
+/// load's own holds the raw HTTP response.
+impl fmt::Debug for Shared {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
     }
+}
+
+impl Error for Shared {}
+
+/// The error of the credentials load that failed the call `e` came from.
+pub(crate) fn failed_load<'a>(e: &'a (dyn Error + 'static)) -> Option<&'a (dyn Error + 'static)> {
+    find_source::<Shared>(e).map(|shared| &*shared.0 as _)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_stub::{ScriptedCredentials, keys};
+    use crate::test_stub::{ScriptedCredentials, keys, test_wall};
     use spate_core::error::{REPLY_TEXT_MAX_CHARS, chain};
     use std::time::UNIX_EPOCH;
     use tokio::time::timeout;
@@ -320,7 +399,7 @@ mod tests {
     /// which the SDK's own `Debug` prints.
     #[tokio::test]
     async fn an_assumed_role_prints_no_external_id() {
-        let sdk = aws_config::defaults(aws_config::BehaviorVersion::latest())
+        let sdk = aws_config::defaults(crate::client::behavior_version())
             .region(aws_config::Region::new("eu-west-2"))
             .credentials_provider(SharedCredentialsProvider::new(keys(None)))
             .load()
@@ -440,25 +519,22 @@ mod tests {
     }
 
     /// The first load never answers; later loads answer at once.
-    fn first_load_hangs(fallback: Option<Credentials>) -> Arc<ScriptedCredentials> {
-        ScriptedCredentials::with_fallback(
-            |n| {
-                Box::pin(async move {
-                    if n == 0 {
-                        std::future::pending::<()>().await;
-                    }
-                    Ok(keys(None))
-                })
-            },
-            fallback,
-        )
+    fn first_load_hangs() -> Arc<ScriptedCredentials> {
+        ScriptedCredentials::new(|n| {
+            Box::pin(async move {
+                if n == 0 {
+                    std::future::pending::<()>().await;
+                }
+                Ok(keys(None))
+            })
+        })
     }
 
     /// Pins that a call joins a load that has not answered within its
     /// bound, and that past [`LOAD_BOUND`] the next call starts a new one.
     #[tokio::test(start_paused = true)]
     async fn a_stuck_load_is_started_over_after_its_bound() {
-        let inner = first_load_hangs(None);
+        let inner = first_load_hangs();
         let wrapper = SharedLoad::new(inner.provider());
         let second = Duration::from_secs(1);
         assert!(
@@ -512,7 +588,7 @@ mod tests {
     /// have more than the refresh buffer left.
     #[tokio::test(start_paused = true)]
     async fn a_kept_result_inside_the_refresh_buffer_is_not_handed_out() {
-        for (left, handed_out) in [(9, false), (10, false), (11, true)] {
+        for (left, handed_out) in [(59, false), (60, false), (61, true)] {
             let expiry = fixed_now() + Duration::from_secs(left);
             let inner = ScriptedCredentials::new(move |_| {
                 Box::pin(async move {
@@ -533,20 +609,158 @@ mod tests {
         }
     }
 
-    /// Pins that the provider's fallback is forwarded, and that a load
-    /// stuck past [`LOAD_BOUND`] hands it to the call awaiting the load.
+    /// Hands `first` out, then fails each load after `d` with `e`.
+    fn then_fails(
+        first: Credentials,
+        d: Duration,
+        e: fn() -> CredentialsError,
+    ) -> Arc<ScriptedCredentials> {
+        ScriptedCredentials::new(move |n| {
+            let first = first.clone();
+            Box::pin(async move {
+                if n == 0 {
+                    return Ok(first);
+                }
+                tokio::time::sleep(d).await;
+                Err(e())
+            })
+        })
+    }
+
+    /// The mark on `e`, after checking that the identity cache can find no
+    /// other in its source chain.
+    fn only_mark(e: &CredentialsError) -> &'static str {
+        let mut next = e.source();
+        while let Some(source) = next {
+            assert!(
+                source.downcast_ref::<CredentialsError>().is_none(),
+                "{source}"
+            );
+            next = source.source();
+        }
+        match e {
+            CredentialsError::ProviderError(_) => "none",
+            CredentialsError::SourceExpired(_) => "keep serving",
+            CredentialsError::NonRecoverable(_) => "fail",
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn nested_mark() -> CredentialsError {
+        CredentialsError::provider_error(CredentialsError::non_recoverable("refused"))
+    }
+
+    /// Pins the mark a failed load carries by the time left on the
+    /// credentials handed out before it, and that the SDK's own mark, nested
+    /// in the load's error, is not in reach of the cache.
     #[tokio::test(start_paused = true)]
-    async fn the_fallback_on_interrupt_is_forwarded() {
-        let fallback = Credentials::new("AKIDFALLBACK", "x", None, None, "fallback");
-        let inner = first_load_hangs(Some(fallback));
-        let wrapper = SharedLoad::new(inner.provider());
-        assert_eq!(
-            wrapper.fallback_on_interrupt().unwrap().access_key_id(),
-            "AKIDFALLBACK"
+    async fn a_failed_load_is_marked_by_the_time_left() {
+        for (left, mark) in [
+            (Some(89), "fail"),
+            (Some(90), "fail"),
+            (Some(91), "keep serving"),
+            (None, "none"),
+        ] {
+            let expiry = left.map(|s| fixed_now() + Duration::from_secs(s));
+            let inner = then_fails(keys(expiry), Duration::ZERO, nested_mark);
+            let wrapper = SharedLoad::with_clock(inner.provider(), fixed_now);
+            wrapper.provide_credentials().await.unwrap();
+            let e = wrapper.provide_credentials().await.unwrap_err();
+            assert_eq!(only_mark(&e), mark, "{left:?} left");
+        }
+        let inner = ScriptedCredentials::new(|_| Box::pin(async { Err(nested_mark()) }));
+        let first = SharedLoad::new(inner.provider());
+        let e = first.provide_credentials().await.unwrap_err();
+        assert_eq!(only_mark(&e), "none", "nothing handed out");
+    }
+
+    /// Pins that the time left is read once the load has failed, and that a
+    /// wait which could end in the last stretch is not cut short.
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_near_the_last_stretch_runs_to_the_loads_end() {
+        for left in [
+            LAST_STRETCH + EARLY_WAIT - 100 * MS,
+            LAST_STRETCH + EARLY_WAIT,
+        ] {
+            let first = keys(Some(test_wall() + left));
+            let inner = then_fails(first, Duration::from_secs(2), nested_mark);
+            let wrapper = SharedLoad::with_clock(inner.provider(), test_wall);
+            wrapper.provide_credentials().await.unwrap();
+            let e = wrapper.provide_credentials().await.unwrap_err();
+            assert_eq!(only_mark(&e), "fail", "{left:?} left");
+            assert_eq!(inner.finished(), 2, "{left:?} left: the call waited");
+        }
+    }
+
+    /// Pins that a call waits [`EARLY_WAIT`] for a load while the credentials
+    /// handed out last have time left, and that the load goes on.
+    #[tokio::test(start_paused = true)]
+    async fn an_early_wait_is_cut_short() {
+        let first = keys(Some(test_wall() + Duration::from_secs(600)));
+        let inner = then_fails(first, Duration::from_secs(2), nested_mark);
+        let wrapper = SharedLoad::with_clock(inner.provider(), test_wall);
+        wrapper.provide_credentials().await.unwrap();
+        let started = tokio::time::Instant::now();
+        let e = wrapper.provide_credentials().await.unwrap_err();
+        assert_eq!(started.elapsed(), EARLY_WAIT);
+        assert_eq!(only_mark(&e), "keep serving");
+        assert!(
+            chain(&e)
+                .ends_with("the credentials are still loading after 500ms; a later call uses them"),
+            "{}",
+            chain(&e)
         );
-        let got = wrapper.provide_credentials().await.unwrap();
-        assert_eq!(got.access_key_id(), "AKIDFALLBACK");
-        assert_eq!(inner.started(), 1);
+        inner.until_finished(2).await;
+    }
+
+    /// Pins that credentials already expired when a load answers with them
+    /// are a failed load.
+    #[tokio::test(start_paused = true)]
+    async fn expired_credentials_are_a_failed_load() {
+        for (left, expired) in [(0, true), (1, false)] {
+            let expiry = fixed_now() + Duration::from_secs(left);
+            let inner =
+                ScriptedCredentials::new(move |_| Box::pin(async move { Ok(keys(Some(expiry))) }));
+            let wrapper = SharedLoad::with_clock(inner.provider(), fixed_now);
+            let got = wrapper.provide_credentials().await;
+            assert_eq!(got.is_err(), expired, "{left} s left: {got:?}");
+        }
+    }
+
+    /// Pins that a finished load nobody awaited is not handed out when it
+    /// holds the credentials handed out last, which SQS may have rejected.
+    #[tokio::test(start_paused = true)]
+    async fn a_kept_result_equal_to_the_last_is_not_handed_out() {
+        let inner = every_load_takes(Duration::from_secs(1));
+        let wrapper = SharedLoad::new(inner.provider());
+        wrapper.provide_credentials().await.unwrap();
+        assert!(
+            timeout(500 * MS, wrapper.provide_credentials())
+                .await
+                .is_err()
+        );
+        inner.until_finished(2).await;
+        wrapper.provide_credentials().await.unwrap();
+        assert_eq!(inner.started(), 3);
+    }
+
+    /// Pins that a failed load prints none of the HTTP response its error
+    /// holds, in `Display` or `Debug`.
+    #[tokio::test]
+    async fn a_failed_load_prints_no_raw_response() {
+        let inner = ScriptedCredentials::new(|_| {
+            Box::pin(async {
+                Err(CredentialsError::provider_error(crate::error::denied_with(
+                    "hunter2",
+                )))
+            })
+        });
+        let wrapper = SharedLoad::new(inner.provider());
+        let e = wrapper.provide_credentials().await.unwrap_err();
+        for shown in [chain(&e), format!("{e:?}")] {
+            assert!(shown.contains("AccessDenied"), "{shown}");
+            assert!(!shown.contains("hunter2"), "{shown}");
+        }
     }
 
     /// Pins one warning per failed load, however many calls gave up on it.
@@ -638,38 +852,11 @@ mod tests {
         assert_eq!(inner.started(), 2, "a call during the second load joins it");
     }
 
-    /// Pins the one warning a load stuck past [`LOAD_BOUND`] logs when it
-    /// answers from the provider's fallback.
-    #[test]
-    fn a_load_answered_from_the_fallback_warns_once() {
-        let lines = spate_test::capture_logs(tracing::Level::WARN, || {
-            tokio::runtime::Builder::new_current_thread()
-                .enable_time()
-                .start_paused(true)
-                .build()
-                .unwrap()
-                .block_on(async {
-                    let fallback = Credentials::new("AKIDFALLBACK", "x", None, None, "fallback");
-                    let inner = first_load_hangs(Some(fallback));
-                    let wrapper = SharedLoad::new(inner.provider());
-                    let got = wrapper.provide_credentials().await.unwrap();
-                    assert_eq!(got.access_key_id(), "AKIDFALLBACK");
-                });
-        });
-        assert_eq!(
-            lines,
-            [
-                " WARN spate_sqs::credentials: loading AWS credentials took longer than 60s; using \
-              the provider's fallback credentials"
-            ]
-        );
-    }
-
-    /// Pins that a load stuck past [`LOAD_BOUND`] with no fallback fails the
+    /// Pins that a load stuck past [`LOAD_BOUND`] fails the
     /// call awaiting it as timed out.
     #[tokio::test(start_paused = true)]
     async fn a_load_stuck_past_its_bound_fails_as_timed_out() {
-        let inner = first_load_hangs(None);
+        let inner = first_load_hangs();
         let wrapper = SharedLoad::new(inner.provider());
         let e = wrapper.provide_credentials().await.unwrap_err();
         assert_eq!(

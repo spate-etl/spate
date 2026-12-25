@@ -3,7 +3,7 @@
 
 use crate::config::SqsFeedConfig;
 use crate::config::{COMPONENT, ENDPOINT};
-use crate::credentials::{SharedLoad, assume_role, profile_credentials};
+use crate::credentials::{LOAD_BOUND, SharedLoad, assume_role, profile_credentials};
 use crate::queue::SdkQueue;
 use crate::store::SqsStoreConfig;
 use aws_config::environment::region::EnvironmentVariableRegionProvider;
@@ -11,6 +11,7 @@ use aws_config::imds::region::ImdsRegionProvider;
 use aws_config::meta::region::{ProvideRegion, RegionProviderChain};
 use aws_config::profile::region::ProfileFileRegionProvider;
 use aws_config::provider_config::ProviderConfig;
+use aws_runtime::static_stability::StaticStabilityCache;
 use aws_sdk_sqs::Client;
 use aws_sdk_sqs::config::retry::{ReconnectMode, RetryConfig};
 use aws_sdk_sqs::config::timeout::TimeoutConfig;
@@ -37,6 +38,17 @@ const RECEIVE_READ_TIMEOUT: Duration = Duration::from_secs(25);
 pub(crate) const RECEIVE_OPERATION_TIMEOUT: Duration = Duration::from_secs(60);
 
 const MAX_ATTEMPTS: u32 = 3;
+
+/// How long the SDK's identity cache waits for one credentials load. Past
+/// it the cache can sign with expired credentials, so [`SharedLoad`]'s own
+/// bound has to end the load first.
+const CACHE_LOAD_TIMEOUT: Duration = LOAD_BOUND.saturating_add(Duration::from_secs(5));
+
+/// The SDK behavior version of the client and of each credentials provider
+/// it loads through.
+pub(crate) fn behavior_version() -> BehaviorVersion {
+    BehaviorVersion::v2026_12_14()
+}
 
 /// The client over `config`'s queue through `store`, whose errors name its
 /// keys under `at`. `credentials` replaces the store's profile or the AWS
@@ -89,17 +101,19 @@ async fn sdk_queue_with(
             .with_http_client(http.clone())
             .with_region(Some(region.clone()))
             .with_timeout_config(timeout.clone())
-            .with_retry_config(retry.clone());
+            .with_retry_config(retry.clone())
+            .with_behavior_version(Some(behavior_version()));
         store
             .profile
             .as_deref()
             .map(|profile| profile_credentials(profile, &conf))
     });
-    #[allow(
-        deprecated,
-        reason = "the version after it signs with expired credentials while a refresh fails"
-    )]
-    let mut loader = aws_config::defaults(BehaviorVersion::v2026_11_17())
+    let mut loader = aws_config::defaults(behavior_version())
+        .identity_cache(
+            StaticStabilityCache::builder()
+                .load_timeout(CACHE_LOAD_TIMEOUT)
+                .build(),
+        )
         .http_client(http)
         .region(region)
         .timeout_config(timeout)

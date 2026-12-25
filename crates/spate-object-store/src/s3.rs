@@ -177,7 +177,7 @@ pub(crate) fn build(
         return Err(format!("`{key}` is not an object_store S3 option"));
     }
     let builder = layered(spec.options, spec.user_agent).with_url(spec.url.as_str());
-    check_urls(&builder, spec.options, spec.store_at, environment)?;
+    check_values(&builder, spec.options, spec.store_at, environment)?;
     let unaddressable = UnaddressableKeys::default();
     // `object_store` sends no `start-after` to an S3 directory bucket. It
     // lists the whole prefix and skips the keys at or before the offset,
@@ -245,6 +245,22 @@ pub(crate) fn url_rule(key: &AmazonS3ConfigKey) -> Option<UrlRule<'static>> {
         .map(|(_, rule)| rule)
 }
 
+/// Checks the value of the option `key`. A URL option meets its
+/// [`url_rule`], and neither a URL option nor the region holds whitespace or
+/// a control character, because no host or request URI can hold either.
+pub(crate) fn check_value(key: &AmazonS3ConfigKey, value: &str) -> Result<(), String> {
+    let rule = url_rule(key);
+    if let Some(rule) = rule {
+        rule.check(value).map_err(|e| e.to_string())?;
+    }
+    if (rule.is_some() || *key == AmazonS3ConfigKey::Region)
+        && value.contains(|c: char| c.is_whitespace() || c.is_control())
+    {
+        return Err("holds whitespace or a control character".to_owned());
+    }
+    Ok(())
+}
+
 /// The process environment's variables whose names and values are text, as
 /// [`AmazonS3Builder::from_env`] reads them.
 fn environment() -> Vec<(String, String)> {
@@ -253,20 +269,23 @@ fn environment() -> Vec<(String, String)> {
         .collect()
 }
 
-/// Checks each URL option `builder` holds against its rule, whether or not
-/// the client reads it on this run, so a value from the environment meets
-/// the rule an option meets at load. A refusal names the option under
-/// `store_at` when `options` sets it, and otherwise starts with `store_at` and
-/// names each variable in `vars` that set it.
-fn check_urls(
+/// Checks the region and each URL option `builder` holds by [`check_value`],
+/// whether or not the client reads it on this run, so a value from the
+/// environment meets the rule an option meets at load. A refusal names the
+/// option under `store_at` when `options` sets it, and otherwise starts with
+/// `store_at` and names each variable in `vars` that set it.
+fn check_values(
     builder: &AmazonS3Builder,
     options: &BTreeMap<String, Secret>,
     store_at: &str,
     vars: impl FnOnce() -> Vec<(String, String)>,
 ) -> Result<(), String> {
-    let Some((key, value, refusal)) = url_rules().find_map(|(key, rule)| {
+    let mut checked = url_rules()
+        .map(|(key, _)| key)
+        .chain([AmazonS3ConfigKey::Region]);
+    let Some((key, value, refusal)) = checked.find_map(|key| {
         let value = builder.get_config_value(&key)?;
-        let refusal = rule.check(&value).err()?;
+        let refusal = check_value(&key, &value).err()?;
         Some((key, value, refusal))
     }) else {
         return Ok(());

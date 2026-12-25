@@ -1,3 +1,4 @@
+use super::super::url_rule;
 use super::*;
 use crate::testutil::source_naming;
 use spate_core::config::PipelineConfig;
@@ -97,6 +98,22 @@ fn each_rule_names_the_key_it_refuses() {
         (
             "object_store:\n  container_credentials_full_uri: \"http://127.0.0.1/creds#x\"\n",
             "object_store.\"container_credentials_full_uri\": carries a fragment; write a `#` in the path as `%23`",
+        ),
+        (
+            "object_store:\n  region: \"us-east-1\\n\"\n",
+            "object_store.\"region\": holds whitespace or a control character",
+        ),
+        (
+            "object_store:\n  aws_region: \"us-east-1\\u0001\"\n",
+            "object_store.\"aws_region\": holds whitespace or a control character",
+        ),
+        (
+            "object_store:\n  endpoint: \"http://127.0.0.1:9000\\n\"\n",
+            "object_store.\"endpoint\": holds whitespace or a control character",
+        ),
+        (
+            "object_store:\n  endpoint: \"http://127.0.0.1:9000/a b\"\n",
+            "object_store.\"endpoint\": holds whitespace or a control character",
         ),
         (
             "object_store:\n  endpont: http://127.0.0.1:9000\n",

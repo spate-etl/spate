@@ -191,6 +191,9 @@ because its userinfo carries the proxy's credentials.
 `container_credentials_relative_uri` is not checked either: it is a path the
 client joins onto the ECS credential host.
 
+A `region`, or any of the URLs above, that holds whitespace or a control
+character fails at load too, because no host or request URI can hold either.
+
 The same rules apply to these options when the `AWS_` environment sets them,
 such as `AWS_ENDPOINT_URL` or `AWS_METADATA_ENDPOINT`. That check runs when the
 source builds its client at connect, and covers every value set, including one
@@ -219,7 +222,7 @@ It adds `.dualstack` to the host the client builds:
 | Bucket addressing | Host |
 |---|---|
 | Path style, the default | `s3.dualstack.<region>.amazonaws.com` |
-| `virtual_hosted_style_request` | `<bucket>.s3.dualstack.<region>.amazonaws.com` |
+| `virtual_hosted_style_request`, or an `https://<bucket>.s3…` `url` | `<bucket>.s3.dualstack.<region>.amazonaws.com` |
 | `s3_express` | `<bucket>.s3express-<zone>.dualstack.<region>.amazonaws.com` |
 
 An egress allowlist needs the host in use. The option has no effect on requests
@@ -323,7 +326,8 @@ names the status.
 
 A credential holding a byte that no HTTP header can carry, such as a newline in
 a session token, fails the pipeline at the first request too. The error reads
-`failed to parse header value` and does not show the credential.
+`failed to parse header value`, or `Invalid Header Value` for a container
+authorization token, and does not show the credential.
 
 Instance metadata's `401` is a refusal here, because `object_store` asks
 instance metadata for a new session token on every fetch, so a `401` that comes

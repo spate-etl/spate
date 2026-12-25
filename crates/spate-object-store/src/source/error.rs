@@ -415,14 +415,14 @@ mod tests {
         }
     }
 
-    /// A listing the store answers 401, 403, 404 or 412 arrives typed and is
-    /// `Fatal`, and only the first two are pipeline-fatal. A listing answered
-    /// 500 stays `Retryable`.
+    /// A listing the store answers 304, 401, 403, 404, 409 or 412 arrives
+    /// typed and is `Fatal`, and only 401 and 403 are pipeline-fatal. A
+    /// listing answered 500 stays `Retryable`.
     #[tokio::test]
     async fn a_rejected_listing_is_fatal() {
         use object_store::Error as E;
         type Typed = fn(&E) -> bool;
-        let cases: [(&str, Typed, ErrorClass, bool); 5] = [
+        let cases: [(&str, Typed, ErrorClass, bool); 7] = [
             (
                 "403 Forbidden",
                 |e| matches!(e, E::PermissionDenied { .. }),
@@ -444,6 +444,18 @@ mod tests {
             (
                 "412 Precondition Failed",
                 |e| matches!(e, E::Precondition { .. }),
+                ErrorClass::Fatal,
+                false,
+            ),
+            (
+                "409 Conflict",
+                |e| matches!(e, E::AlreadyExists { .. }),
+                ErrorClass::Fatal,
+                false,
+            ),
+            (
+                "304 Not Modified",
+                |e| matches!(e, E::NotModified { .. }),
                 ErrorClass::Fatal,
                 false,
             ),
@@ -547,26 +559,46 @@ mod tests {
         }
     }
 
-    /// A session token or access key id no header can carry fails a read and
-    /// a listing as `Fatal` and pipeline-fatal, and the error shows neither.
+    /// A session token, access key id or container authorization token no
+    /// header can carry fails a read and a listing as `Fatal` and
+    /// pipeline-fatal. The error reads as the S3 page quotes it and does not
+    /// show the credential.
     #[tokio::test]
     async fn a_credential_the_client_cannot_send_is_fatal() {
+        use object_store::aws::AmazonS3ConfigKey as K;
         let url = test_servers::reply_server("200 OK", "");
+        let dir = tempfile::tempdir().unwrap();
+        let token_file = dir.path().join("token");
+        std::fs::write(&token_file, "hunter2\n").unwrap();
         let connected = || {
             crate::testutil::stub_store_through(
                 &url,
                 crate::connector::StoreConnector::new(crate::UnaddressableKeys::default()),
             )
         };
-        for (credential, store) in [
+        for (credential, text, store) in [
             (
                 "token",
+                "failed to parse header value",
                 connected().with_token("hunter2\nx").build().unwrap(),
             ),
             (
                 "access key id",
+                "failed to parse header value",
                 connected()
                     .with_access_key_id("hunter2\nx")
+                    .build()
+                    .unwrap(),
+            ),
+            (
+                "container authorization token",
+                "Invalid Header Value",
+                test_servers::stub_store_builder(&url)
+                    .with_config(K::ContainerCredentialsFullUri, &url)
+                    .with_config(
+                        K::ContainerAuthorizationTokenFile,
+                        token_file.to_str().unwrap(),
+                    )
                     .build()
                     .unwrap(),
             ),
@@ -580,6 +612,7 @@ mod tests {
                 assert!(is_pipeline_fatal(&e), "{credential}: {e}");
                 let shown = store_error("reading", &e);
                 let shown = format!("{} {shown:?}", spate_core::error::chain(&shown));
+                assert!(shown.contains(text), "{credential}: {shown}");
                 assert!(!shown.contains("hunter2"), "{credential}: {shown}");
             }
         }

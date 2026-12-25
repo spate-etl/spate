@@ -470,10 +470,10 @@ fn connect_check(held: &[Held], options: &[Pair], vars: &[Pair]) -> Result<(), S
         .iter()
         .fold(bare(), |b, (key, value)| b.with_config(*key, *value));
     let vars: Vec<(String, String)> = map(vars).into_iter().collect();
-    check_urls(&builder, &map(options), "at", || vars)
+    check_values(&builder, &map(options), "at", || vars)
 }
 
-/// Each URL value the builder holds meets its option's rule. A refusal from
+/// The region and each URL value the builder holds meet their option's rule. A refusal from
 /// the environment names the variables that set the value: an `AWS_` name
 /// for that option holding the value the builder took, and no other. With no
 /// such variable it names the option, and with an option setting it, the
@@ -481,7 +481,13 @@ fn connect_check(held: &[Held], options: &[Pair], vars: &[Pair]) -> Result<(), S
 #[test]
 fn the_connect_check_names_what_set_a_refused_url() {
     const QUERY: &str = "http://h/?t=urlsecret";
-    let cases: [Case; 7] = [
+    let cases: [Case; 8] = [
+        (
+            &[(AmazonS3ConfigKey::Region, "us-east-1\n")],
+            &[],
+            &[("AWS_REGION", "us-east-1\n")],
+            "at: the value AWS_REGION sets holds whitespace or a control character".to_owned(),
+        ),
         (
             &[(AmazonS3ConfigKey::Endpoint, QUERY)],
             &[],

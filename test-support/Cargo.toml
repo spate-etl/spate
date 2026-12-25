@@ -62,7 +62,7 @@ descriptors = ["dep:libc"]
 [dependencies]
 apache-avro = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }
-# `object_store` keeps the signer's `Method` private at its declared floor.
+# The admin requests `s3.rs` builds, signs and sends.
 http = { workspace = true, optional = true }
 object_store = { workspace = true, optional = true, features = ["aws"] }
 openssl-sys = { workspace = true, optional = true }

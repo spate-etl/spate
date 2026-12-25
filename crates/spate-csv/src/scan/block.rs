@@ -310,7 +310,14 @@ pub(crate) mod tests {
         {
             // SAFETY: SSE2 is in the x86_64 baseline.
             out.push(("sse2", Box::new(unsafe { Cursor::<Sse2>::new(buf, n) })));
-            if std::arch::is_x86_feature_detected!("avx2") {
+            let avx2 = std::arch::is_x86_feature_detected!("avx2");
+            // Without this, Miri would skip the AVX2 search and still pass.
+            assert!(
+                avx2 || !cfg!(miri),
+                "AVX2 is off: Miri needs `-C target-feature=+avx2` in RUSTFLAGS, \
+                 and CARGO_ENCODED_RUSTFLAGS overrides that variable"
+            );
+            if avx2 {
                 // SAFETY: the CPU has AVX2.
                 out.push(("avx2", Box::new(unsafe { Cursor::<Avx2>::new(buf, n) })));
             }

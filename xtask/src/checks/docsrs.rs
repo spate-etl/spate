@@ -114,7 +114,7 @@ fn doc_step(toolchain: &str, plan: &Plan, inherited_rustflags: &str) -> Step<'st
         .env("RUSTDOCFLAGS", rustdocflags)
         .env(
             "RUSTFLAGS",
-            format!("{inherited_rustflags} {}", plan.rustc_args.join(" ")),
+            run::join_flags(inherited_rustflags, &plan.rustc_args.join(" ")),
         )
 }
 
@@ -275,7 +275,7 @@ mod tests {
             step.display(),
             concat!(
                 r#"RUSTDOCFLAGS="--cfg docsrs -D rustdoc::broken_intra_doc_links" "#,
-                r#"RUSTFLAGS=" " "#,
+                r#"RUSTFLAGS="" "#,
                 "cargo +nightly doc -p a --no-deps --locked --all-features"
             )
         );

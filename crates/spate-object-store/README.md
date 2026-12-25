@@ -77,7 +77,8 @@ their defaults.
 - An endpoint, `metadata_endpoint` or `endpoint_url_sts` fails at load when it
   is not a URL or carries userinfo, a query or a fragment, and a
   `container_credentials_full_uri` when it is not a URL or carries userinfo or a
-  fragment.
+  fragment. A region or any of those URLs that holds whitespace or a control
+  character fails too.
   The same values from the `AWS_` environment fail when the client is built at
   connect, naming the variable. `proxy_url` and
   `container_credentials_relative_uri` are not checked.

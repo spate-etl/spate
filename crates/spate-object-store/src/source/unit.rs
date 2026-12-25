@@ -802,8 +802,8 @@ pub(crate) fn quoted(etag: String) -> String {
 }
 
 /// Whether `etag` can be an `If-Match` header value: `http` refuses a
-/// control byte other than a tab, and `object_store` panics building a
-/// request with a refused header.
+/// control byte other than a tab, and `object_store` fails a request with a
+/// refused header.
 fn sendable(etag: &str) -> bool {
     etag.bytes().all(|b| b == b'\t' || (b >= 0x20 && b != 0x7f))
 }

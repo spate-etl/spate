@@ -132,10 +132,10 @@ lz4_flex = { version = "0.14.0", default-features = false, features = ["std"] }
 # The checksum of ClickHouse's compressed block framing.
 cityhash-rs = "1.0.1"
 apache-avro = "0.23"
-object_store = "0.14.1"
+object_store = "0.14.3"
 # spate-object-store decodes listing pages with the decoder object_store uses,
 # so its version and features follow object_store's.
-quick-xml = { version = "0.41.0", features = ["serialize", "overlapped-lists"] }
+quick-xml = { version = "0.42.0", features = ["serialize", "overlapped-lists"] }
 rustls-native-certs = "0.8.4"
 # spate-core's `tls-roots`: the certificate type its trust roots are handed
 # out as, and the trust-anchor check rustls itself runs on a root.
@@ -230,7 +230,7 @@ clap = { version = "4.5", default-features = false, features = [
 # `getrusage`, for the harness's peak resident set and CPU time in one call, and
 # `proc_pidinfo` on macOS, for its thread count and current resident set.
 # Raise the patch floor only when the `-Z direct-minimal-versions` job says to.
-libc = "0.2.183"
+libc = "0.2.191"
 gungraun = "0.20.0"
 # xtask's changelog gate parses fragments as CommonMark; the HTML renderer
 # and its CLI stay off.

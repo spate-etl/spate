@@ -566,14 +566,74 @@ mod tests {
             );
         }
         assert_eq!(next_token(page("").as_bytes()), None);
-        // `object_store` accepts a byte that is not UTF-8 in an element it
-        // skips, and follows the page's token.
-        let mut skipped = page("<NextContinuationToken>t</NextContinuationToken>").into_bytes();
-        let name = skipped
+        // `object_store` refuses the page, so there is no token to follow.
+        assert_eq!(next_token(NOT_UTF8), None);
+    }
+
+    /// A listing page holding a byte that is not UTF-8 in an element nothing
+    /// reads.
+    const NOT_UTF8: &[u8] = b"<ListBucketResult><Name>\xff</Name>\
+        <Contents><Key>data/a</Key><LastModified>2026-10-11T13:38:17.000Z</LastModified>\
+        <Size>7</Size></Contents><IsTruncated>false</IsTruncated>\
+        <NextContinuationToken>t</NextContinuationToken></ListBucketResult>";
+
+    /// `object_store` fails a listing on a page holding a byte that is not
+    /// UTF-8 before it returns a key. The same page with the byte replaced
+    /// lists its key.
+    #[tokio::test]
+    async fn object_store_refuses_a_page_that_is_not_utf8() {
+        use futures_util::StreamExt as _;
+        use object_store::ObjectStore as _;
+        let list = |body: Vec<u8>| async move {
+            let url = spate_test_support::reply_server("200 OK", body);
+            crate::testutil::stub_store_through(
+                &url,
+                StoreConnector::new(UnaddressableKeys::default()),
+            )
+            .build()
+            .unwrap()
+            .list(None)
+            .next()
+            .await
+            .unwrap()
+        };
+        let e = list(NOT_UTF8.to_vec()).await.unwrap_err();
+        assert!(e.to_string().contains("invalid list response"), "{e}");
+        let valid = NOT_UTF8
             .iter()
-            .position(|b| *b == b'b')
-            .expect("the bucket name");
-        skipped[name] = 0xff;
-        assert_eq!(next_token(&skipped).as_deref(), Some("t"));
+            .map(|b| if *b == 0xff { b'b' } else { *b })
+            .collect();
+        assert_eq!(list(valid).await.unwrap().location.as_ref(), "data/a");
+    }
+
+    /// The decoder expands no entity a page defines, and returns from a page
+    /// nested 100,000 elements deep.
+    #[test]
+    fn a_hostile_page_yields_no_token() {
+        let page = |dtd: &str, token: &str| {
+            format!(
+                "{dtd}<ListBucketResult><NextContinuationToken>{token}</NextContinuationToken>\
+                 </ListBucketResult>"
+            )
+        };
+        let nested = "<!DOCTYPE r [<!ENTITY b \"xx\"><!ENTITY a \"&b;&b;\">]>";
+        for (dtd, token, want) in [
+            ("<!DOCTYPE r [<!ENTITY a \"x\">]>", "&a;", None),
+            (
+                "<!DOCTYPE r [<!ENTITY a SYSTEM \"file:///etc/hosts\">]>",
+                "&a;",
+                None,
+            ),
+            (nested, "&a;", None),
+            (nested, "t", Some("t")),
+        ] {
+            assert_eq!(
+                next_token(page(dtd, token).as_bytes()).as_deref(),
+                want,
+                "{dtd} {token}"
+            );
+        }
+        let deep = page("", &"<d>".repeat(100_000));
+        assert_eq!(next_token(deep.as_bytes()), None);
     }
 }

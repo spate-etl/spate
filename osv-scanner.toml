@@ -14,9 +14,9 @@ reason = "astral-tokio-tar 0.6.3 is unmaintained, and no version is patched. It 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0543"
 effectiveUntil = 2027-05-17
-reason = "chrono is unmaintained, no version is patched, and no vulnerability is reported against it. object_store depends on it at its newest release, 0.14.2, so no change in this workspace removes it. Remove this entry once object_store and the workspace crates no longer depend on chrono."
+reason = "chrono is unmaintained, no version is patched, and no vulnerability is reported against it. object_store depends on it at its newest release, 0.14.3, so no change in this workspace removes it. Remove this entry once object_store and the workspace crates no longer depend on chrono."
 
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0542"
 effectiveUntil = 2027-05-17
-reason = "humantime is unmaintained, no version is patched, and no vulnerability is reported against it. object_store depends on it at its newest release, 0.14.2, and humantime-serde wraps it for the config durations. Remove this entry once object_store and the workspace crates no longer depend on humantime."
+reason = "humantime is unmaintained, no version is patched, and no vulnerability is reported against it. humantime-serde wraps it for the config durations. Remove this entry once the workspace crates no longer depend on humantime-serde."

@@ -152,7 +152,7 @@ over a `file://` URL may name one, which then builds the store of an `s3://`
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `object_store` | string map | `{}` | Raw `object_store` S3 options, applied on top of the environment. Bucket keys, keys `object_store` does not recognize, and a URL option that breaks its rule fail at load; see [The `object_store` options and the denylist](#the-object_store-options-and-the-denylist). |
+| `object_store` | string map | `{}` | Raw `object_store` S3 options, applied on top of the environment. Bucket keys, keys `object_store` does not recognize, and a URL option or region that breaks its rule fail at load; see [The `object_store` options and the denylist](#the-object_store-options-and-the-denylist). |
 | `tls.root_ca` | path | `none` | PEM bundle of root CAs trusted in addition to the system trust store; see [Trust roots](#trust-roots). Refused when `object_store` sets an endpoint that is not `https://`. |
 
 An empty store, `s3: {}`, takes its credentials and region from the
@@ -191,6 +191,11 @@ because its userinfo carries the proxy's credentials.
 `container_credentials_relative_uri` is not checked either: it is a path the
 client joins onto the ECS credential host.
 
+A `region`, a `default_region` or any of the URLs above that holds whitespace or
+a control character fails at load too, whether or not the run uses the value. A
+request URI can hold neither, and the region is part of the AWS host the client
+builds.
+
 The same rules apply to these options when the `AWS_` environment sets them,
 such as `AWS_ENDPOINT_URL` or `AWS_METADATA_ENDPOINT`. That check runs when the
 source builds its client at connect, and covers every value set, including one
@@ -211,6 +216,20 @@ The source sets these client options of its own between the environment and
 Each of these replaces the same option read from the environment, so
 `AWS_CONNECT_TIMEOUT`, `AWS_READ_TIMEOUT`, `AWS_POOL_IDLE_TIMEOUT` and
 `AWS_USER_AGENT` have no effect. Set the option in `object_store` to change it.
+
+`use_dualstack_endpoint: "true"` sends requests to AWS's dual-stack hosts, which
+answer over IPv4 and IPv6. `AWS_USE_DUALSTACK_ENDPOINT` sets the same option.
+It adds `.dualstack` to the host the client builds:
+
+| Bucket addressing | Host |
+|---|---|
+| Path style, the default | `s3.dualstack.<region>.amazonaws.com` |
+| `virtual_hosted_style_request`, or an `https://<bucket>.s3…` `url` | `<bucket>.s3.dualstack.<region>.amazonaws.com` |
+| `s3_express` | `<bucket>.s3express-<zone>.dualstack.<region>.amazonaws.com` |
+
+An egress allowlist needs the host in use. The option has no effect on requests
+sent to an `endpoint`, `aws_endpoint_url_s3` or their environment variables.
+Set `use_dualstack_endpoint: "false"` to ignore the environment variable.
 
 The source does not set the overall request `timeout`. It is `object_store`'s
 default of 30 seconds unless `object_store` or `AWS_TIMEOUT` sets it.
@@ -306,6 +325,11 @@ pipeline at once, at the first request that needs a credential. The services
 are instance metadata, STS for a web identity role, and the container
 credentials endpoint that ECS task roles and EKS Pod Identity use. The error
 names the status.
+
+A credential holding a byte that no HTTP header can carry, such as a newline in
+a session token, fails the pipeline at the first request too. The error reads
+`failed to parse header value`, or `Invalid Header Value` for a container
+authorization token, and does not show the credential.
 
 Instance metadata's `401` is a refusal here, because `object_store` asks
 instance metadata for a new session token on every fetch, so a `401` that comes

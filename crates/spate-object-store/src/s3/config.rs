@@ -7,7 +7,7 @@ use spate_core::tls::{TlsSection, is_https};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use super::{STORE_KIND, endpoint, option_key, url_rule};
+use super::{STORE_KIND, check_value, endpoint, option_key};
 
 /// `object_store` option keys the framework owns, refused in the
 /// `object_store` map at load. A client is built from the URL of the component
@@ -101,6 +101,8 @@ impl S3StoreConfig {
     ///   fragment;
     /// - a `container_credentials_full_uri` in `object_store` that is not a
     ///   URL, or carries userinfo or a fragment;
+    /// - a region or any of those URLs that holds whitespace or a control
+    ///   character;
     /// - `tls.root_ca` beside an endpoint that is not `https://`.
     pub fn validate(&self) -> Result<(), ConfigError> {
         self.check(&SectionPath::unplaced(STORE_KIND))
@@ -118,9 +120,9 @@ impl S3StoreConfig {
             ));
         }
         for (key, value) in &self.object_store {
-            if let Some(rule) = option_key(key).as_ref().and_then(url_rule) {
-                rule.check(value.expose())
-                    .map_err(|e| at.invalid(&format!("object_store.\"{key}\""), e.to_string()))?;
+            if let Some(option) = option_key(key) {
+                check_value(&option, value.expose())
+                    .map_err(|e| at.invalid(&format!("object_store.\"{key}\""), e))?;
             }
         }
         if self.tls.root_ca.is_some() && endpoint(&self.object_store).is_some_and(|e| !is_https(e))

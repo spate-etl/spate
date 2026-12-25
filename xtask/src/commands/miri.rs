@@ -202,6 +202,24 @@ mod tests {
         assert_eq!(TARGETED.label(), "a (t)");
     }
 
+    /// A row that lost its target would run on the host alone, and pass there
+    /// without entering the block it is for.
+    #[test]
+    fn a_package_with_several_rows_names_a_different_target_in_each() {
+        for (i, a) in TARGETS.iter().enumerate() {
+            for b in &TARGETS[i + 1..] {
+                if a.package == b.package {
+                    assert!(
+                        a.target.is_some() && b.target.is_some() && a.target != b.target,
+                        "{} and {}",
+                        a.label(),
+                        b.label()
+                    );
+                }
+            }
+        }
+    }
+
     /// Every row runs whatever an earlier one did, and each failure counts.
     #[test]
     fn each_failing_row_counts_and_later_rows_still_run() {

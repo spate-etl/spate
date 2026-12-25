@@ -147,7 +147,7 @@ rustls-webpki = { version = "0.103.16", default-features = false, features = ["s
 # together.
 aws-config = { version = "1.15.0", default-features = false, features = ["default-https-client", "rt-tokio", "sso", "credentials-process"] }
 aws-credential-types = "1.4.0"
-# The identity cache spate-sqs gives that client a load timeout of its own on.
+# The SQS client's identity cache, which spate-sqs gives a load timeout of its own.
 aws-runtime = "1.12.0"
 # 1.126 is the first release whose client reads `BehaviorVersion::v2026_12_14`.
 aws-sdk-sqs = { version = "1.126", default-features = false, features = ["default-https-client", "rt-tokio"] }

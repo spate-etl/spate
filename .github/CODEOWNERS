@@ -19,11 +19,15 @@
 # `/ci/` holds the pinned server images the container suites run against. Which
 # server a suite proves its claims on is the same kind of decision as which job
 # runs at all, and Dependabot is what edits those files.
+#
+# `/toolchains/` holds the Rust releases some CI jobs install. Dependabot edits
+# those files too.
 /.github/               @MarcusKainth
 /scripts/               @MarcusKainth
 /xtask/                 @MarcusKainth
 /.cargo/                @MarcusKainth
 /ci/                    @MarcusKainth
+/toolchains/            @MarcusKainth
 
 # Supply-chain surface: the license/advisory/bans policy, the resolved graph
 # every gate is evaluated against, and the generated attribution inventory.

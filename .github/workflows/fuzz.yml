@@ -30,7 +30,7 @@ jobs:
         uses: ./.github/actions/setup-rust
         with:
           # libFuzzer's `-Z sanitizer` codegen is nightly-only.
-          toolchain-file: .github/toolchains/nightly/rust-toolchain.toml
+          toolchain-file: toolchains/nightly/rust-toolchain.toml
           # Its own entry: every artefact here is an instrumented release build
           # and shares nothing with the dev-profile trees the other jobs cache.
           shared-key: fuzz

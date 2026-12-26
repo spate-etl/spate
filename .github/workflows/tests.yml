@@ -225,7 +225,7 @@ jobs:
       - id: rust
         uses: ./.github/actions/setup-rust
         with:
-          toolchain-file: .github/toolchains/nightly/rust-toolchain.toml
+          toolchain-file: toolchains/nightly/rust-toolchain.toml
           components: miri, rust-src
           tools: nextest
           # Its own entry: Miri builds every dependency for its interpreter,
@@ -293,7 +293,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-rust
         with:
-          toolchain-file: .github/toolchains/stable/rust-toolchain.toml
+          toolchain-file: toolchains/stable/rust-toolchain.toml
           shared-key: alloc-snapshot
       - run: cargo xtask bench alloc
       # The files this run would commit, for a change that moves a count.

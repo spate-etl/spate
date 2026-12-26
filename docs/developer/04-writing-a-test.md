@@ -290,7 +290,7 @@ rustup component add --toolchain <channel> miri rust-src
 cargo xtask miri --nightly <channel>
 ```
 
-`<channel>` is the dated nightly that `.github/toolchains/nightly/` pins.
+`<channel>` is the dated nightly that `toolchains/nightly/` pins.
 The `Miri over unsafe code` job runs the same command whenever CI runs the test suite.
 
 ## Read a failing test's output

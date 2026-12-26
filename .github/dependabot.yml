@@ -58,11 +58,15 @@ updates:
   # which takes the latest. Nothing else moves it: no workflow here pushes to
   # git.
   #
+  # Keep both toolchain files outside `.github/`. GitHub refused Dependabot's
+  # pull requests for them there with a 400, "The request contains invalid or
+  # unauthorized changes".
+  #
   # No cooldown. This ecosystem's releases carry no date, so the check has
   # nothing to compare and never holds a bump back. The weekly schedule is the
   # whole pacing.
   - package-ecosystem: rust-toolchain
-    directory: "/.github/toolchains/nightly"
+    directory: "/toolchains/nightly"
     schedule:
       interval: weekly
       day: monday
@@ -76,7 +80,7 @@ updates:
   # count then fails only on its own pull request, where the rewritten files
   # are committed.
   - package-ecosystem: rust-toolchain
-    directory: "/.github/toolchains/stable"
+    directory: "/toolchains/stable"
     schedule:
       interval: weekly
       day: monday

@@ -133,7 +133,7 @@ A test under `cargo xtask tidy self-test` checks that every arm names a feature 
 ## Run the allocation snapshots
 
 The command `cargo xtask bench alloc` runs each `benches/<name>_alloc.rs` target in the release profile, once per feature arm.
-It builds them on the stable release pinned in [`.github/toolchains/stable/`](repo:.github/toolchains/stable/).
+It builds them on the stable release pinned in [`toolchains/stable/`](repo:toolchains/stable/).
 It compares each target's output with `benches/alloc/<name>_alloc.<arm>.<arch>.tsv`, and any difference fails CI.
 The `--bless` flag rewrites the files for the host's architecture.
 The command runs on Linux x86_64 and aarch64 only, and refuses any other host.

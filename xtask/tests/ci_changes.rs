@@ -982,7 +982,6 @@ fn the_thread_check_runs_on_the_flag_and_weekly() {
     let parsed = yaml(&threads);
     assert_eq!(parsed["permissions"]["contents"].as_str(), Some("read"));
     assert_eq!(parsed["permissions"].as_mapping().map(|m| m.len()), Some(1));
-    assert!(!threads.contains("file-issue") && !threads.contains("gh issue"));
     assert!(!threads.contains("secrets."), "threads.yml reads a secret");
 }
 
@@ -995,9 +994,19 @@ fn every_scheduled_job_reports_its_failure_once() {
     for file in SCHEDULED {
         let parsed = yaml(&read_workflow(file));
         let all = jobs(&parsed);
-        // A job that calls a workflow has no steps of its own; the called
-        // workflow files nothing, which `the_thread_check_runs_on_the_flag_and_weekly`
-        // pins for the one such job.
+        // A job that calls a workflow has no steps of its own, so the called
+        // workflow must file nothing.
+        for (name, job) in &all {
+            if let Some(called) = called_workflow(job) {
+                let text = read_workflow(called);
+                for filing in ["file-issue", "gh issue", "issues: write"] {
+                    assert!(
+                        !text.contains(filing),
+                        "{file}: {name} calls {called}: {filing}"
+                    );
+                }
+            }
+        }
         let files_own = |job: &serde_yaml::Value| {
             job["steps"].as_sequence().is_some_and(|steps| {
                 steps.iter().any(|s| {
@@ -1568,7 +1577,15 @@ fn a_base_toolchain_is_the_baseline_the_head_leg_reads() {
     let done = run.find("measured=true").expect("reports the measurement");
     assert!(clear < bench && bench < done, "{run}");
 
-    let read = perf_step("perf-counters", "Instruction counts")["env"]["GUNGRAUN_BASELINE"]
+    let head = perf_step("perf-counters", "Instruction counts");
+    let limits: u64 = [&base, &head]
+        .iter()
+        .map(|step| step["timeout-minutes"].as_u64().unwrap())
+        .sum();
+    let job = perf["jobs"]["perf-counters"]["timeout-minutes"].as_u64();
+    assert_step_inside_job(limits, job.unwrap());
+
+    let read = head["env"]["GUNGRAUN_BASELINE"]
         .as_str()
         .unwrap()
         .to_owned();

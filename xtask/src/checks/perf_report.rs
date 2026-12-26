@@ -597,24 +597,23 @@ struct Columns {
     old: String,
 }
 
-/// Names both columns. One header can only name one leg, so shards that
-/// disagree take a generic header.
+/// Names both columns. A pull request's shards that disagree about the baseline
+/// take a generic header, and the legend names each. Two toolchains name every
+/// compiler in the header, since a floating channel can move between shards.
 fn columns(rows: &[Row<'_>], subject: Subject) -> Columns {
     let bases = unique(rows.iter().map(|r| r.baseline.clone()));
     let old = match bases.as_slice() {
-        [only] if only.is_empty() => "no baseline",
-        [only] => only.as_str(),
-        _ => "baseline",
+        [only] if only.is_empty() => "no baseline".to_owned(),
+        [only] => only.clone(),
+        many if subject == Subject::Toolchains => many.join(", "),
+        _ => "baseline".to_owned(),
     };
     let new = match (subject, compilers(rows).as_slice()) {
         (Subject::PullRequest, _) => "PR".to_owned(),
-        (Subject::Toolchains, [only]) => only.clone(),
-        (Subject::Toolchains, _) => "new toolchain".to_owned(),
+        (Subject::Toolchains, []) => "new toolchain".to_owned(),
+        (Subject::Toolchains, named) => named.join(", "),
     };
-    Columns {
-        new,
-        old: old.to_owned(),
-    }
+    Columns { new, old }
 }
 
 /// Renders every summary as one Markdown report.

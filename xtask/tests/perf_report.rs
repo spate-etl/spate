@@ -605,19 +605,35 @@ fn a_toolchain_report_names_both_compilers() {
     }
 }
 
-/// Shards built by different compilers share no column header, so the new
-/// column takes a generic one.
+/// Shards built by different compilers name each of them in the header, in the
+/// report and in the flagged table. Summaries with no stamp name none.
 #[test]
-fn shards_on_different_compilers_take_a_generic_header() {
+fn a_header_names_every_compiler_the_shards_used() {
     let scratch = Scratch::new("split-toolchains");
-    let body = two_toolchains().replacen("rustc 1.1", "rustc 1.2", 1);
-    let out = report(&["--toolchains", &path(&scratch.summaries(&body))]);
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert!(
-        stdout(&out).contains("| Shard | Arch | Bench | new toolchain | rustc 1.0 | Δ |"),
-        "{}",
-        stdout(&out)
-    );
+    let flagged = scratch.0.join("flagged.md");
+    let split = two_toolchains()
+        .replacen("rustc 1.1", "rustc 1.2", 1)
+        .replacen("rustc 1.0", "rustc 0.9", 1);
+    for (body, columns) in [
+        (
+            split.as_str(),
+            "rustc 1.1, rustc 1.2 | rustc 0.9, rustc 1.0",
+        ),
+        (HOT, "new toolchain | baseline"),
+    ] {
+        let out = report(&[
+            "--toolchains",
+            "--flagged-out",
+            &path(&flagged),
+            &path(&scratch.summaries(body)),
+        ]);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        let header = format!("| Shard | Arch | Bench | {columns} | Δ |");
+        assert!(stdout(&out).contains(&header), "{}", stdout(&out));
+        let table = std::fs::read_to_string(&flagged).unwrap();
+        let header = format!("| Shard | Arch | Bench | Metric | {columns} | Δ |\n");
+        assert!(table.starts_with(&header), "{table}");
+    }
 }
 
 /// A flagged file with no name is rejected before anything is read.

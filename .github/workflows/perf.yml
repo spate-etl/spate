@@ -258,6 +258,9 @@ jobs:
       - name: Measure the base toolchain
         id: base-toolchain
         if: inputs.base-toolchain != ''
+        # Both legs stop inside the job's limit. A timed-out step ends `failure`,
+        # which the weekly run reports, and a timed-out job ends `cancelled`.
+        timeout-minutes: 18
         env:
           GUNGRAUN_SAVE_BASELINE: base
           RUSTUP_TOOLCHAIN: ${{ steps.base-rust.outputs.toolchain }}
@@ -272,6 +275,7 @@ jobs:
 
       # Writes one summary per bench for the stamping step below to collect.
       - name: Instruction counts
+        timeout-minutes: 18
         env:
           GUNGRAUN_SAVE_SUMMARY: json
           GUNGRAUN_BASELINE: ${{ (steps.base.outputs.measured == 'true' || steps.base-toolchain.outputs.measured == 'true') && 'base' || '' }}

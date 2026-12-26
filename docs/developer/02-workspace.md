@@ -69,6 +69,7 @@ A change that would add a second copy moves the first one to `spate-core`, the h
 | `crates/spate/examples/` | The runnable examples, indexed in their `README.md` |
 | `examples/docker/` | The container image a deployment builds from |
 | `ci/` | The pinned service images the container suites run against, one directory per service |
+| `toolchains/` | The dated nightly and the exact stable release that some CI jobs install, one `rust-toolchain.toml` each |
 | `changelog.d/` | One changelog fragment per pull request, assembled into `CHANGELOG.md` at release |
 | `docs/` | The user guide, this guide, the decision records, the invariants, the metrics and `STYLE.md` |
 | `website/` | The Docusaurus site that renders `docs/` |

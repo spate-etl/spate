@@ -99,16 +99,8 @@ fn kind_of(path: &str) -> Kind {
     if any_glob(path, &["scripts/*", "bench/*", "xtask/*"]) {
         return Kind::Code;
     }
-    // CI definitions decide what every other job does. The toolchain pin
-    // reaches every job, and only some of them name a pin.
-    if any_glob(
-        path,
-        &[
-            ".github/workflows/*",
-            ".github/actions/*",
-            ".github/toolchains/*",
-        ],
-    ) {
+    // CI definitions decide what every other job does.
+    if any_glob(path, &[".github/workflows/*", ".github/actions/*"]) {
         return Kind::Code;
     }
     if glob(path, ".github/*") {
@@ -149,7 +141,7 @@ pub(crate) fn is_manifest(path: &str) -> bool {
                 "xtask/*",
                 ".github/workflows/ci.yml",
                 ".github/workflows/release-checks.yml",
-                ".github/toolchains/*",
+                "toolchains/*",
             ],
         )
 }
@@ -467,7 +459,7 @@ pub(crate) fn classify(
                     ".github/workflows/ci.yml",
                     ".github/workflows/fuzz.yml",
                     ".github/actions/*",
-                    ".github/toolchains/*",
+                    "toolchains/*",
                 ],
             ) {
                 out.fuzz = true;
@@ -927,11 +919,13 @@ mod tests {
         assert!(run(&[".github/workflows/site.yml"]).semver_pkgs.is_empty());
     }
 
-    /// The fuzz job's workflows build the harness; another unit does not.
+    /// The fuzz job's workflows and its toolchain pin build the harness;
+    /// another unit does not.
     #[test]
     fn the_fuzz_unit_builds_the_harness() {
         assert!(run(&[".github/workflows/ci.yml"]).fuzz);
         assert!(run(&[".github/workflows/fuzz.yml"]).fuzz);
+        assert!(run(&["toolchains/nightly/rust-toolchain.toml"]).fuzz);
         assert!(!run(&[".github/workflows/site.yml"]).fuzz);
     }
 
@@ -1525,7 +1519,7 @@ mod tests {
     fn a_snapshot_file_selects_rust() {
         for path in [
             "crates/spate-json/benches/alloc/decode_alloc.default.x86_64.tsv",
-            ".github/toolchains/stable/rust-toolchain.toml",
+            "toolchains/stable/rust-toolchain.toml",
         ] {
             assert!(run(&[path]).rust, "{path}");
         }
@@ -1548,7 +1542,7 @@ mod tests {
             "xtask/src/release/mod.rs",
             ".github/workflows/ci.yml",
             ".github/workflows/release-checks.yml",
-            ".github/toolchains/nightly/rust-toolchain.toml",
+            "toolchains/nightly/rust-toolchain.toml",
         ] {
             assert!(run(&[path]).manifests, "{path}");
         }
@@ -1592,7 +1586,7 @@ mod tests {
             "crates/spate-object-store/src/lib.rs",
             ".github/workflows/site.yml",
             ".github/workflows/release-checks.yml",
-            ".github/toolchains/nightly/rust-toolchain.toml",
+            "toolchains/nightly/rust-toolchain.toml",
             "docs/a.md",
         ] {
             assert!(!run(&[path]).advisories, "{path}");

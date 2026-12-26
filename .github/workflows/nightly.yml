@@ -260,7 +260,7 @@ jobs:
       - id: rust
         uses: ./.github/actions/setup-rust
         with:
-          toolchain-file: .github/toolchains/nightly/rust-toolchain.toml
+          toolchain-file: toolchains/nightly/rust-toolchain.toml
           shared-key: fuzz
 
       - run: cargo xtask fuzz install
@@ -406,7 +406,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-rust
         with:
-          toolchain-file: .github/toolchains/nightly/rust-toolchain.toml
+          toolchain-file: toolchains/nightly/rust-toolchain.toml
           shared-key: minimal-versions
       - name: Resolve every direct dependency to its declared floor
         id: resolve

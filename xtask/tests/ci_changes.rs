@@ -791,6 +791,28 @@ fn the_docsrs_job_builds_on_the_latest_nightly() {
     );
 }
 
+/// Each toolchain pin a workflow step names is a file in the repository.
+/// `nightly.yml` runs on no pull request, so a wrong path there would first
+/// fail after the merge.
+#[test]
+fn every_toolchain_file_a_step_names_exists() {
+    let root = workflows().join("../..");
+    let mut named = 0;
+    for entry in std::fs::read_dir(workflows()).unwrap() {
+        let file = entry.unwrap().file_name().into_string().unwrap();
+        for (job, body) in jobs(&yaml(&read_workflow(&file))) {
+            for step in body["steps"].as_sequence().into_iter().flatten() {
+                let Some(pin) = step["with"]["toolchain-file"].as_str() else {
+                    continue;
+                };
+                assert!(root.join(pin).is_file(), "{file} {job}: {pin}");
+                named += 1;
+            }
+        }
+    }
+    assert!(named > 0, "no step names a toolchain file");
+}
+
 /// Neither `job` nor a step of it carries `continue-on-error`, which turns a
 /// failure into a success `CI gate` cannot see. The step whose `id` is
 /// `exempt` alone may.

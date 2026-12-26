@@ -79,6 +79,7 @@
           - .github/**
           - scripts/**
           - xtask/**
+          - toolchains/**
           - .cargo/config.toml
           - .cargo/mutants.toml
           - codecov.yml

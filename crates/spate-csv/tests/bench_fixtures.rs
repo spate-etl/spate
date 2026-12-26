@@ -85,6 +85,21 @@ fn each_corpus_is_what_its_name_claims() {
                 .is_some_and(|b| b.len() == 1 && b[0].is_ascii_digit())
         })));
 
+    let sparse = corpus::sparse();
+    assert!(rows(&sparse).iter().all(|r| r.len() == 2));
+    let lens = || {
+        sparse
+            .bytes
+            .split_inclusive(|&b| b == b'\n')
+            .map(<[u8]>::len)
+    };
+    assert!(
+        lens().all(|n| (16..64).contains(&n)),
+        "{:?} to {:?} bytes a record",
+        lens().min(),
+        lens().max()
+    );
+
     for c in [corpus::mixed(), corpus::quoted()] {
         assert!(rows(&c).iter().all(|r| r.len() == 10), "{}", c.name);
     }

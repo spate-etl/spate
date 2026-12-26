@@ -76,7 +76,7 @@ fn parse_err(text: &str) -> String {
 }
 
 fn rendered(text: &str, base: &str) -> String {
-    render(&parse(text).unwrap(), base).unwrap()
+    render(&parse(text).unwrap(), base, Subject::PullRequest).unwrap()
 }
 
 /// The rows of the first all-metrics fold table.
@@ -1022,7 +1022,11 @@ fn an_unreadable_percentage_is_an_error() {
     for pct in ["abc", "nan", "-nan", "NAN", "0x10"] {
         let want = Some(format!("cannot read `{pct}` as a percentage"));
         let flagged = parse(&ir(&both("105000", "100000", pct), None)).unwrap();
-        assert_eq!(render(&flagged, "baseline").err(), want, "{pct}");
+        assert_eq!(
+            render(&flagged, "baseline", Subject::PullRequest).err(),
+            want,
+            "{pct}"
+        );
         assert_eq!(regressions(&flagged).err(), want, "{pct}");
 
         // `Dr` reaches no threshold, so only the fold renders its delta.
@@ -1032,7 +1036,11 @@ fn an_unreadable_percentage_is_an_error() {
             both("5", "4", pct),
         ))])))
         .unwrap();
-        assert_eq!(render(&folded, "baseline").err(), want, "{pct}");
+        assert_eq!(
+            render(&folded, "baseline", Subject::PullRequest).err(),
+            want,
+            "{pct}"
+        );
         assert!(!regressions(&folded).unwrap(), "{pct}");
     }
 }
@@ -1109,7 +1117,7 @@ fn an_arm64_row_over_threshold_flags_the_run() {
     let rows = parse(&format!("{quiet}\n{hot}\n")).unwrap();
     assert!(regressions(&rows).unwrap());
     assert_eq!(
-        ir_rows(&render(&rows, "baseline").unwrap()),
+        ir_rows(&render(&rows, "baseline", Subject::PullRequest).unwrap()),
         [
             "| p | aarch64 | g::case one | 107000 | 100000 | **+7%** (over threshold) |",
             "| p | x86_64 | g::case one | 100000 | 99000 | +1% |",
@@ -1157,7 +1165,7 @@ fn the_flag_agrees_with_the_markers() {
             let rows = parse(&text).unwrap();
             assert_eq!(
                 regressions(&rows).unwrap(),
-                render(&rows, "baseline")
+                render(&rows, "baseline", Subject::PullRequest)
                     .unwrap()
                     .contains("(over threshold)"),
                 "{stamp:?} {pct}"
@@ -1173,7 +1181,7 @@ fn an_old_block_count_with_no_new_side_is_an_error() {
     let text = dhat_summary(r#""TotalBlocks":{"values":{"old":40}}"#);
     let parsed = parse(&text).unwrap();
     let want = Some("a metric with an old side of `40` carries no new side to compare".to_owned());
-    assert_eq!(render(&parsed, "base").err(), want);
+    assert_eq!(render(&parsed, "base", Subject::PullRequest).err(), want);
     assert_eq!(regressions(&parsed).err(), want);
 }
 

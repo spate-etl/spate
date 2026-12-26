@@ -110,8 +110,8 @@ pub(crate) enum Bench {
 
     /// Render the counted-tier summary as a report
     Report {
-        #[arg(long, value_name = "FILE")]
-        regressions_out: Option<String>,
+        #[command(flatten)]
+        options: perf_report::Options,
         #[arg(value_name = "ARG", trailing_var_arg = true)]
         args: Vec<String>,
     },
@@ -216,10 +216,7 @@ pub(crate) fn dispatch(root: &Path, explain: bool, cmd: Bench) -> Outcome {
         Bench::Region { shard, dir } => {
             collected_region::check(root, explain, shard.as_deref(), dir.as_deref())
         }
-        Bench::Report {
-            regressions_out,
-            args,
-        } => perf_report::report(explain, regressions_out.as_deref(), &args),
+        Bench::Report { options, args } => perf_report::report(explain, &options, &args),
         Bench::List { select } => {
             let s = driver(["list", "--cases"]).args(select.flags());
             run::run(root, explain, &s)

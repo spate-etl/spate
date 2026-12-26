@@ -8,9 +8,10 @@
 //! The output is one table of callgrind instruction counts and, when any
 //! summary carries a DHAT profile, one of heap counts, with every other metric
 //! behind a `<details>` fold. A named flag file receives the bare string `true`
-//! or `false`, the two values `perf-label.yml` and `perf.yml`'s
-//! `perf-threads` job act on. A metric moving is still a success: the label and
-//! an advisory thread check are its only consequences.
+//! or `false`. On a pull request `perf-label.yml` and `perf.yml`'s `perf-threads`
+//! job act on it. In the weekly comparison of two toolchains it files an issue,
+//! and a second named file receives the rows over a threshold for that issue's
+//! body. A metric moving is still a success.
 //!
 //! # Shard identity
 //!
@@ -31,8 +32,10 @@
 //! the empty string or an absent key renders the bare package name. `baseline`
 //! names what that job's old column holds; the empty string means the job
 //! measured none and its rows read *no baseline*, and an absent key falls back
-//! to the label the caller passes. `rustc` names the compiler both legs of that
-//! job ran under, since codegen moves a count; every distinct value is named.
+//! to the label the caller passes. `rustc` names the compiler the new column was
+//! built by, since codegen moves a count; every distinct value is named. On a
+//! pull request the old column was built by it too. A comparison of two
+//! toolchains names the old column's compiler in `baseline`.
 //! `arch` names the CI runner's architecture and renders as the `Arch` column;
 //! the empty string or an absent key leaves the cell blank.
 //!
@@ -76,29 +79,61 @@ const NEW: &str = "*new*";
 const DASH: &str = "—";
 
 /// What an invocation this module cannot act on reports.
-const USAGE: &str = "usage: cargo xtask bench report [--regressions-out FILE] <summaries> \
-                     [<baseline-label>]. Needs a non-empty, readable summaries file";
+const USAGE: &str = "usage: cargo xtask bench report [--regressions-out FILE] [--flagged-out FILE] \
+                     [--toolchains] <summaries> [<baseline-label>]. Needs a non-empty, readable \
+                     summaries file";
 
 /// The DHAT metrics the heap table carries, in the order it renders them.
 const HEAP_METRICS: [&str; 2] = ["TotalBlocks", "AtTGmaxBytes"];
 
-/// Renders one summaries file, writing the flag file when one is named.
+/// What the new and old columns of a report compare.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Subject {
+    /// A pull request's head and its merge base, under one toolchain.
+    PullRequest,
+    /// One commit under two toolchains.
+    Toolchains,
+}
+
+/// The flags of `cargo xtask bench report`.
+#[derive(clap::Args)]
+pub(crate) struct Options {
+    /// Write `true` when a metric crossed its threshold, else `false`
+    #[arg(long, value_name = "FILE")]
+    regressions_out: Option<String>,
+    /// Write the rows over a threshold as one table
+    #[arg(long, value_name = "FILE")]
+    flagged_out: Option<String>,
+    /// The two columns are one commit under two toolchains
+    #[arg(long)]
+    toolchains: bool,
+}
+
+/// Renders one summaries file, writing each output file that is named.
 ///
 /// `args` is the summaries path followed by the baseline label any row that
 /// names no baseline of its own takes. An absent or empty label is `baseline`,
-/// and anything past those two arguments is ignored. A relative summaries or
-/// flag path resolves against the current directory.
-pub(crate) fn report(explain: bool, regressions_out: Option<&str>, args: &[String]) -> Outcome {
+/// and anything past those two arguments is ignored. A relative path resolves
+/// against the current directory.
+pub(crate) fn report(explain: bool, options: &Options, args: &[String]) -> Outcome {
     let summaries = args.first().map_or("", String::as_str);
+    let outputs = [
+        ("--regressions-out", options.regressions_out.as_deref()),
+        ("--flagged-out", options.flagged_out.as_deref()),
+    ];
     if explain {
-        match regressions_out {
-            Some(flag) => println!("(reads {summaries}, writes {flag})"),
-            None => println!("(reads {summaries})"),
+        let writes: Vec<&str> = outputs.iter().filter_map(|(_, path)| *path).collect();
+        if writes.is_empty() {
+            println!("(reads {summaries})");
+        } else {
+            println!("(reads {summaries}, writes {})", writes.join(", "));
         }
         return Ok(());
     }
-    if regressions_out.is_some_and(str::is_empty) {
-        return Err(Error::msg("--regressions-out needs a file argument"));
+    for (name, path) in outputs {
+        if path.is_some_and(str::is_empty) {
+            return Err(Error::msg(format!("{name} needs a file argument")));
+        }
     }
     // An empty label names no baseline. A row carrying none of its own would
     // then read *no baseline* off an argument.
@@ -107,27 +142,48 @@ pub(crate) fn report(explain: bool, regressions_out: Option<&str>, args: &[Strin
         .map(String::as_str)
         .filter(|label| !label.is_empty())
         .unwrap_or("baseline");
-    let markdown = produce(Path::new(summaries), base, regressions_out.map(Path::new))?;
+    let subject = if options.toolchains {
+        Subject::Toolchains
+    } else {
+        Subject::PullRequest
+    };
+    let markdown = produce(
+        Path::new(summaries),
+        base,
+        subject,
+        options.regressions_out.as_deref().map(Path::new),
+        options.flagged_out.as_deref().map(Path::new),
+    )?;
     println!("{markdown}");
     Ok(())
 }
 
-/// Renders one summaries file and writes the flag file when one is named.
+/// Renders one summaries file and writes the flag file and the flagged rows
+/// where each is named.
 ///
-/// The report is built whole before the flag file is touched, so a summary this
-/// module cannot walk leaves no flag behind for the label to read.
-fn produce(summaries: &Path, base: &str, flag: Option<&Path>) -> Result<String, Error> {
+/// Everything is built whole before a file is touched, so a summary this module
+/// cannot walk leaves no flag behind to act on.
+fn produce(
+    summaries: &Path,
+    base: &str,
+    subject: Subject,
+    flag: Option<&Path>,
+    flagged: Option<&Path>,
+) -> Result<String, Error> {
     if !readable(summaries) {
         return Err(Error::msg(USAGE));
     }
     let text = std::fs::read_to_string(summaries)
         .map_err(|e| Error::msg(format!("{}: {e}", summaries.display())))?;
-    let rows = parse(&text).map_err(Error::msg)?;
-    let markdown = render(&rows, base).map_err(Error::msg)?;
-    if let Some(flag) = flag {
-        let flagged = regressions(&rows).map_err(Error::msg)?;
-        std::fs::write(flag, flag_text(flagged))
-            .map_err(|e| Error::msg(format!("{}: {e}", flag.display())))?;
+    let parsed = parse(&text).map_err(Error::msg)?;
+    let markdown = render(&parsed, base, subject).map_err(Error::msg)?;
+    let any = regressions(&parsed).map_err(Error::msg)?;
+    let table = render_flagged(&parsed, base, subject).map_err(Error::msg)?;
+    for (path, body) in [(flag, flag_text(any)), (flagged, table.as_str())] {
+        if let Some(path) = path {
+            std::fs::write(path, body)
+                .map_err(|e| Error::msg(format!("{}: {e}", path.display())))?;
+        }
     }
     Ok(markdown)
 }
@@ -376,6 +432,17 @@ fn flag_abs_delta(metric: &MetricDiff, threshold: f64) -> Result<bool, String> {
     Ok((as_number(&new)? - as_number(&old)?).abs() > threshold)
 }
 
+/// Whether `key` crossed the threshold it is flagged on. A metric with no
+/// threshold never does.
+fn crossed(tool: Tool, key: &str, metric: &MetricDiff) -> Result<bool, String> {
+    match (tool, key) {
+        (Tool::Callgrind, "Ir") => flag_pct_increase(metric, IR_THRESHOLD_PCT),
+        (Tool::Dhat, "TotalBlocks") => flag_abs_delta(metric, BLOCKS_THRESHOLD_ABS),
+        (Tool::Dhat, "AtTGmaxBytes") => flag_pct_increase(metric, PEAK_THRESHOLD_PCT),
+        _ => Ok(false),
+    }
+}
+
 /// A delta, emboldened and annotated when it crossed its threshold.
 fn marked(rendered: String, flagged: bool) -> String {
     if flagged {
@@ -506,41 +573,85 @@ fn bench_name(summary: &Summary) -> String {
 
 // ── Rendering ──────────────────────────────────────────────────────────
 
-/// Renders every summary as one Markdown report.
-///
-/// Rows are sorted by shard, bench and architecture up front: jobs merge by
+/// Every summary's row, sorted by shard, bench and architecture. Jobs merge by
 /// concatenation and artifacts download in no particular order, so input order
 /// is not an order.
-fn render(summaries: &[Summary], base: &str) -> Result<String, String> {
-    let mut rows: Vec<Row<'_>> = summaries.iter().map(|s| row(s, base)).collect();
+fn sorted_rows<'a>(summaries: &'a [Summary], base: &str) -> Vec<Row<'a>> {
+    let mut rows: Vec<Row<'a>> = summaries.iter().map(|s| row(s, base)).collect();
     rows.sort_by(|a, b| (&a.shard, &a.bench, &a.arch).cmp(&(&b.shard, &b.bench, &b.arch)));
+    rows
+}
 
-    let bases = unique(rows.iter().map(|r| r.baseline.clone()));
-    // One column header can only name one baseline. Jobs that disagree take a
-    // generic header and a legend below carrying the per-job labels.
-    let header = match bases.as_slice() {
-        [only] if only.is_empty() => "no baseline",
-        [only] => only.as_str(),
-        _ => "baseline",
-    };
-    let rustcs = unique(
+/// Every distinct compiler the rows were stamped with, sorted.
+fn compilers(rows: &[Row<'_>]) -> Vec<String> {
+    unique(
         rows.iter()
             .map(|r| r.rustc.clone())
             .filter(|r| !r.is_empty()),
-    );
+    )
+}
+
+/// The headers of a table's two value columns.
+struct Columns {
+    new: String,
+    old: String,
+}
+
+/// Names both columns. A pull request's shards that disagree about the baseline
+/// take a generic header, and the legend names each. Two toolchains name every
+/// compiler in the header, since a floating channel can move between shards.
+fn columns(rows: &[Row<'_>], subject: Subject) -> Columns {
+    let bases = unique(rows.iter().map(|r| r.baseline.clone()));
+    let old = match bases.as_slice() {
+        [only] if only.is_empty() => "no baseline".to_owned(),
+        [only] => only.clone(),
+        many if subject == Subject::Toolchains => many.join(", "),
+        _ => "baseline".to_owned(),
+    };
+    let new = match (subject, compilers(rows).as_slice()) {
+        (Subject::PullRequest, _) => "PR".to_owned(),
+        (Subject::Toolchains, []) => "new toolchain".to_owned(),
+        (Subject::Toolchains, named) => named.join(", "),
+    };
+    Columns { new, old }
+}
+
+/// Renders every summary as one Markdown report.
+fn render(summaries: &[Summary], base: &str, subject: Subject) -> Result<String, String> {
+    let rows = sorted_rows(summaries, base);
+    let bases = unique(rows.iter().map(|r| r.baseline.clone()));
+    let rustcs = compilers(&rows);
+    let Columns { new, old: header } = columns(&rows, subject);
+    let compared = match subject {
+        Subject::PullRequest => "pull request",
+        Subject::Toolchains => new.as_str(),
+    };
     let dupes = duplicates(rows.iter().map(Row::key));
 
     let mut out: Vec<String> = vec!["## Instruction counts".to_owned(), String::new()];
-    if !rustcs.is_empty() {
+    if subject == Subject::PullRequest && !rustcs.is_empty() {
         out.push(format!("Built by {}.", rustcs.join(", ")));
         out.push(String::new());
     }
     out.push(format!(
-        "Callgrind instructions (`Ir`) per bench: pull request vs {header}."
+        "Callgrind instructions (`Ir`) per bench: {compared} vs {header}."
     ));
-    out.push("Advisory: numbers never block a merge; a bench that stops running does.".to_owned());
-    out.push("A **bold** delta crossed a provisional threshold, which syncs the".to_owned());
-    out.push("`affects-performance` label and starts the thread check.".to_owned());
+    match subject {
+        Subject::PullRequest => {
+            out.push(
+                "Advisory: numbers never block a merge; a bench that stops running does."
+                    .to_owned(),
+            );
+            out.push(
+                "A **bold** delta crossed a provisional threshold, which syncs the".to_owned(),
+            );
+            out.push("`affects-performance` label and starts the thread check.".to_owned());
+        }
+        Subject::Toolchains => {
+            out.push("Both columns are the same commit.".to_owned());
+            out.push("A **bold** delta crossed a provisional threshold.".to_owned());
+        }
+    }
     if !dupes.is_empty() {
         let named = dupes
             .iter()
@@ -572,7 +683,7 @@ fn render(summaries: &[Summary], base: &str) -> Result<String, String> {
         }
     }
     out.push(String::new());
-    out.push(format!("| Shard | Arch | Bench | PR | {header} | Δ |"));
+    out.push(format!("| Shard | Arch | Bench | {new} | {header} | Δ |"));
     out.push("| --- | --- | --- | ---: | ---: | ---: |".to_owned());
     for r in &rows {
         out.push(match r.tool(Tool::Callgrind).and_then(|m| m.get("Ir")) {
@@ -587,10 +698,7 @@ fn render(summaries: &[Summary], base: &str) -> Result<String, String> {
                 r.bench,
                 cell(new_side(ir)),
                 old_side(ir).unwrap_or_else(|| DASH.to_owned()),
-                marked(
-                    delta(ir, r.absent())?,
-                    flag_pct_increase(ir, IR_THRESHOLD_PCT)?
-                ),
+                marked(delta(ir, r.absent())?, crossed(Tool::Callgrind, "Ir", ir)?),
             ),
         });
     }
@@ -600,11 +708,11 @@ fn render(summaries: &[Summary], base: &str) -> Result<String, String> {
         out.push("## Heap (DHAT)".to_owned());
         out.push(String::new());
         out.push(format!(
-            "DHAT heap blocks and peak bytes per bench: pull request vs {header}."
+            "DHAT heap blocks and peak bytes per bench: {compared} vs {header}."
         ));
         out.push(String::new());
         out.push(format!(
-            "| Shard | Arch | Bench | Metric | PR | {header} | Δ |"
+            "| Shard | Arch | Bench | Metric | {new} | {header} | Δ |"
         ));
         out.push("| --- | --- | --- | --- | ---: | ---: | ---: |".to_owned());
         for r in &rows {
@@ -615,11 +723,7 @@ fn render(summaries: &[Summary], base: &str) -> Result<String, String> {
                 let Some(metric) = dhat.get(key) else {
                     continue;
                 };
-                let flagged = if key == "TotalBlocks" {
-                    flag_abs_delta(metric, BLOCKS_THRESHOLD_ABS)?
-                } else {
-                    flag_pct_increase(metric, PEAK_THRESHOLD_PCT)?
-                };
+                let flagged = crossed(Tool::Dhat, key, metric)?;
                 out.push(format!(
                     "| {} | {} | {} | {key} | {} | {} | {} |",
                     r.shard,
@@ -643,7 +747,7 @@ fn render(summaries: &[Summary], base: &str) -> Result<String, String> {
             };
             out.push(format!("**{}** — {}", r.key(), tool.label()));
             out.push(String::new());
-            out.push(format!("| Metric | PR | {header} | Δ |"));
+            out.push(format!("| Metric | {new} | {header} | Δ |"));
             out.push("| --- | ---: | ---: | ---: |".to_owned());
             for (key, metric) in &metrics.0 {
                 out.push(format!(
@@ -697,26 +801,53 @@ fn legend(rows: &[Row<'_>]) -> Vec<(String, String, String)> {
     out
 }
 
-/// Whether any metric this report flags crossed its threshold.
-///
-/// A second pass over the same summaries with the same definitions, so the flag
-/// a row shows and the flag the label workflow reads cannot disagree.
-fn regressions(summaries: &[Summary]) -> Result<bool, String> {
-    let mut any = false;
-    for summary in summaries {
-        if let Some(ir) = tool_metrics(summary, Tool::Callgrind).and_then(|m| m.get("Ir")) {
-            any |= flag_pct_increase(ir, IR_THRESHOLD_PCT)?;
-        }
-        if let Some(dhat) = tool_metrics(summary, Tool::Dhat) {
-            if let Some(blocks) = dhat.get("TotalBlocks") {
-                any |= flag_abs_delta(blocks, BLOCKS_THRESHOLD_ABS)?;
-            }
-            if let Some(peak) = dhat.get("AtTGmaxBytes") {
-                any |= flag_pct_increase(peak, PEAK_THRESHOLD_PCT)?;
+/// Every metric of `row` that crossed its threshold, in the summary's order.
+fn crossings<'a>(row: &Row<'a>) -> Result<Vec<(&'a str, &'a MetricDiff)>, String> {
+    let mut out = Vec::new();
+    for tool in [Tool::Callgrind, Tool::Dhat] {
+        let Some(metrics) = tool_metrics(row.summary, tool) else {
+            continue;
+        };
+        for (key, metric) in &metrics.0 {
+            if crossed(tool, key, metric)? {
+                out.push((key.as_str(), metric));
             }
         }
     }
+    Ok(out)
+}
+
+/// Whether any metric crossed its threshold.
+fn regressions(summaries: &[Summary]) -> Result<bool, String> {
+    let mut any = false;
+    for row in sorted_rows(summaries, "") {
+        any |= !crossings(&row)?.is_empty();
+    }
     Ok(any)
+}
+
+/// The metrics over a threshold as one table, and nothing else.
+fn render_flagged(summaries: &[Summary], base: &str, subject: Subject) -> Result<String, String> {
+    let rows = sorted_rows(summaries, base);
+    let Columns { new, old } = columns(&rows, subject);
+    let mut out = format!(
+        "| Shard | Arch | Bench | Metric | {new} | {old} | Δ |\n\
+         | --- | --- | --- | --- | ---: | ---: | ---: |\n"
+    );
+    for r in &rows {
+        for (key, metric) in crossings(r)? {
+            out.push_str(&format!(
+                "| {} | {} | {} | {key} | {} | {} | {} |\n",
+                r.shard,
+                r.arch,
+                r.bench,
+                cell(new_side(metric)),
+                cell(old_side(metric)),
+                delta(metric, r.absent())?,
+            ));
+        }
+    }
+    Ok(out)
 }
 
 // ── The self-test ──────────────────────────────────────────────────────
@@ -822,7 +953,13 @@ fn run_self_test(dir: &Path) -> Outcome {
         let flag = dir.join("flag");
         std::fs::write(&summaries, body)
             .map_err(|e| Error::msg(format!("{}: {e}", summaries.display())))?;
-        let report = produce(&summaries, "self-test", Some(&flag))?;
+        let report = produce(
+            &summaries,
+            "self-test",
+            Subject::PullRequest,
+            Some(&flag),
+            None,
+        )?;
         let held = std::fs::read_to_string(&flag)
             .map_err(|e| Error::msg(format!("{}: {e}", flag.display())))?;
         Ok((report, held))

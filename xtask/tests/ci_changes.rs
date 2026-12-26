@@ -418,6 +418,11 @@ fn inputs_read(text: &str) -> Vec<&str> {
         .collect()
 }
 
+/// The inputs a unit declares for a caller other than `ci.yml`, each with a
+/// default `ci.yml` leaves in place.
+const DEFAULTED_INPUTS: [(&str, &str); 2] =
+    [("perf.yml", "toolchain"), ("perf.yml", "base-toolchain")];
+
 /// Every input a unit reads is a string input it declares as required, named
 /// for a classifier key, and passed by its caller from that key. A boolean
 /// input compared with `'true'` is always false, and a dropped `with:` line
@@ -442,6 +447,13 @@ fn every_unit_input_is_declared_passed_and_read() {
         }
         for (key, spec) in &declared {
             let key = key.as_str().unwrap();
+            if DEFAULTED_INPUTS.contains(&(file.as_str(), key)) {
+                assert_eq!(spec["type"].as_str(), Some("string"), "{file}: {key}");
+                assert!(spec["default"].is_string(), "{file}: {key}");
+                assert!(read.contains(&key), "{file}: {key}");
+                assert!(unit.caller_job["with"].get(key).is_none(), "{key}");
+                continue;
+            }
             assert!(
                 KEYS.contains(&key),
                 "{file} declares {key}, not a classifier key"
@@ -940,6 +952,9 @@ fn each_scheduled_job_runs_in_one_file() {
         [
             "bench",
             "beta",
+            "beta-counts",
+            "beta-counts-plan",
+            "beta-counts-report",
             "coverage-containers",
             "features-powerset",
             "powerset-plan",
@@ -967,6 +982,7 @@ fn the_thread_check_runs_on_the_flag_and_weekly() {
         "!cancelled()",
         "github.event_name == 'pull_request'",
         "needs.perf-report.outputs.has_regressions == 'true'",
+        "inputs.base-toolchain == ''",
     ] {
         assert!(
             cond.contains(part),
@@ -988,7 +1004,6 @@ fn the_thread_check_runs_on_the_flag_and_weekly() {
     let parsed = yaml(&threads);
     assert_eq!(parsed["permissions"]["contents"].as_str(), Some("read"));
     assert_eq!(parsed["permissions"].as_mapping().map(|m| m.len()), Some(1));
-    assert!(!threads.contains("file-issue") && !threads.contains("gh issue"));
     assert!(!threads.contains("secrets."), "threads.yml reads a secret");
 }
 
@@ -1001,9 +1016,19 @@ fn every_scheduled_job_reports_its_failure_once() {
     for file in SCHEDULED {
         let parsed = yaml(&read_workflow(file));
         let all = jobs(&parsed);
-        // A job that calls a workflow has no steps of its own; the called
-        // workflow files nothing, which `the_thread_check_runs_on_the_flag_and_weekly`
-        // pins for the one such job.
+        // A job that calls a workflow has no steps of its own, so the called
+        // workflow must file nothing.
+        for (name, job) in &all {
+            if let Some(called) = called_workflow(job) {
+                let text = read_workflow(called);
+                for filing in ["file-issue", "gh issue", "issues: write"] {
+                    assert!(
+                        !text.contains(filing),
+                        "{file}: {name} calls {called}: {filing}"
+                    );
+                }
+            }
+        }
         let files_own = |job: &serde_yaml::Value| {
             job["steps"].as_sequence().is_some_and(|steps| {
                 steps.iter().any(|s| {
@@ -1062,12 +1087,14 @@ fn every_scheduled_job_reports_its_failure_once() {
 fn each_scheduled_reporter_runs_when_a_need_failed() {
     for file in SCHEDULED {
         for (name, job) in jobs(&yaml(&read_workflow(file))) {
+            // A job that calls a workflow has no steps, and files nothing itself.
+            let Some(steps) = job["steps"].as_sequence() else {
+                continue;
+            };
             if needs(&job).is_empty() {
                 continue;
             }
-            let files_issue = job["steps"]
-                .as_sequence()
-                .unwrap()
+            let files_issue = steps
                 .iter()
                 .any(|s| s["uses"].as_str() == Some("./.github/actions/file-issue"));
             if !files_issue {
@@ -1515,6 +1542,172 @@ fn every_counted_tier_failure_reaches_the_gate() {
         upload["if"].as_str(),
         Some("github.event_name == 'pull_request'")
     );
+}
+
+/// The step of `perf.yml`'s `job` that carries `id` or `name`.
+fn perf_step(job: &str, wanted: &str) -> serde_yaml::Value {
+    yaml(&read_workflow("perf.yml"))["jobs"][job]["steps"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .find(|s| {
+            [&s["id"], &s["name"]]
+                .iter()
+                .any(|k| k.as_str() == Some(wanted))
+        })
+        .unwrap_or_else(|| panic!("{job} has no step {wanted}"))
+        .clone()
+}
+
+/// Given a base toolchain, the base leg measures this commit under it and saves
+/// what the head leg compares with. The head's toolchain is installed last,
+/// which makes it the default.
+#[test]
+fn a_base_toolchain_is_the_baseline_the_head_leg_reads() {
+    let perf = yaml(&read_workflow("perf.yml"));
+    let ids: Vec<String> = perf["jobs"]["perf-counters"]["steps"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            let key = if s["id"].is_string() { "id" } else { "name" };
+            s[key].as_str().unwrap_or_default().to_owned()
+        })
+        .collect();
+    let at = |id: &str| ids.iter().position(|i| i == id).unwrap();
+    assert!(at("base-rust") < at("rust"), "{ids:?}");
+    assert!(at("rust") < at("base-toolchain"), "{ids:?}");
+    assert!(at("base-toolchain") < at("Instruction counts"), "{ids:?}");
+
+    let installs = |id: &str| perf_step("perf-counters", id)["with"]["toolchain"].clone();
+    assert_eq!(
+        installs("base-rust").as_str(),
+        Some("${{ inputs.base-toolchain }}")
+    );
+    assert_eq!(installs("rust").as_str(), Some("${{ inputs.toolchain }}"));
+
+    let base = perf_step("perf-counters", "base-toolchain");
+    assert!(base.get("continue-on-error").is_none(), "{base:?}");
+    assert_eq!(
+        base["env"]["RUSTUP_TOOLCHAIN"].as_str(),
+        Some("${{ steps.base-rust.outputs.toolchain }}")
+    );
+    let saved = base["env"]["GUNGRAUN_SAVE_BASELINE"].as_str().unwrap();
+    let run = base["run"].as_str().unwrap();
+    let clear = run.find("rm -rf target/gungraun").expect("clears the tree");
+    let bench = run.find("cargo xtask bench gungraun").expect("measures");
+    let done = run.find("measured=true").expect("reports the measurement");
+    assert!(clear < bench && bench < done, "{run}");
+
+    let head = perf_step("perf-counters", "Instruction counts");
+    let limits: u64 = [&base, &head]
+        .iter()
+        .map(|step| step["timeout-minutes"].as_u64().unwrap())
+        .sum();
+    let job = perf["jobs"]["perf-counters"]["timeout-minutes"].as_u64();
+    assert_step_inside_job(limits, job.unwrap());
+
+    let read = head["env"]["GUNGRAUN_BASELINE"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        read,
+        format!(
+            "${{{{ (steps.base.outputs.measured == 'true' || \
+             steps.base-toolchain.outputs.measured == 'true') && '{saved}' || '' }}}}"
+        )
+    );
+}
+
+/// A run compares with the merge base or with a base toolchain, never both,
+/// and only a base toolchain uploads the rows an issue quotes.
+#[test]
+fn the_two_baselines_exclude_each_other() {
+    let cond = |job: &str, step: &str| perf_step(job, step)["if"].as_str().unwrap().to_owned();
+    assert_eq!(
+        cond("perf-counters", "base"),
+        "github.event_name == 'pull_request' && inputs.base-toolchain == ''"
+    );
+    for (job, step) in [
+        ("perf-counters", "base-rust"),
+        ("perf-counters", "base-toolchain"),
+        ("perf-report", "Upload the flagged rows"),
+    ] {
+        assert_eq!(cond(job, step), "inputs.base-toolchain != ''", "{step}");
+    }
+    let perf = yaml(&read_workflow("perf.yml"));
+    let inputs = &perf["on"]["workflow_call"]["inputs"];
+    assert_eq!(inputs["toolchain"]["default"].as_str(), Some("stable"));
+    assert_eq!(inputs["base-toolchain"]["default"].as_str(), Some(""));
+    // The caller reads a missing output as empty, which files no issue.
+    assert_eq!(
+        perf["on"]["workflow_call"]["outputs"]["has_regressions"]["value"].as_str(),
+        Some("${{ jobs.perf-report.outputs.has_regressions }}")
+    );
+    let report = perf_step("perf-report", "report");
+    assert_eq!(
+        report["env"]["BASE_TOOLCHAIN"].as_str(),
+        Some("${{ inputs.base-toolchain }}")
+    );
+    let rows = perf_step("perf-report", "Upload the flagged rows")["with"]["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let run = report["run"].as_str().unwrap();
+    let mode = format!(
+        "if [[ -n \"$BASE_TOOLCHAIN\" ]]; then\n  mode=(--toolchains --flagged-out {rows})\nfi"
+    );
+    assert!(run.contains(&mode), "{run}");
+}
+
+/// The weekly comparison builds beta against stable over the classifier's own
+/// shards, and its reporter files a flagged count and a failed leg under two
+/// titles. The reporter alone may write issues.
+#[test]
+fn the_weekly_counts_compare_beta_with_stable_and_report() {
+    let weekly = yaml(&read_workflow("weekly.yml"));
+    let counts = &weekly["jobs"]["beta-counts"];
+    assert_eq!(called_workflow(counts), Some("perf.yml"));
+    assert_eq!(needs(counts), ["beta-counts-plan"]);
+    assert_eq!(counts["with"]["toolchain"].as_str(), Some("beta"));
+    assert_eq!(counts["with"]["base-toolchain"].as_str(), Some("stable"));
+    let plan = &weekly["jobs"]["beta-counts-plan"];
+    for key in ["bench", "bench-shards"] {
+        assert_eq!(
+            counts["with"][key].as_str(),
+            Some(format!("${{{{ needs.beta-counts-plan.outputs.{key} }}}}").as_str())
+        );
+        assert_eq!(
+            plan["outputs"][key].as_str(),
+            Some(format!("${{{{ steps.plan.outputs.{key} }}}}").as_str())
+        );
+    }
+
+    let report = &weekly["jobs"]["beta-counts-report"];
+    assert_eq!(needs(report), ["beta-counts-plan", "beta-counts"]);
+    let cond = report["if"].as_str().unwrap();
+    let failed = "contains(needs.*.result, 'failure')";
+    let flagged = "needs.beta-counts.outputs.has_regressions == 'true'";
+    assert!(cond.contains(failed) && cond.contains(flagged), "{cond}");
+    assert_eq!(report["permissions"]["issues"].as_str(), Some("write"));
+    assert_eq!(plan["permissions"].as_mapping().map(|m| m.len()), Some(1));
+    assert!(counts.get("permissions").is_none());
+    let filings: Vec<(&str, &str)> = report["steps"]
+        .as_sequence()
+        .unwrap()
+        .iter()
+        .filter(|s| s["uses"].as_str() == Some("./.github/actions/file-issue"))
+        .map(|s| {
+            (
+                s["if"].as_str().unwrap(),
+                s["with"]["title"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(filings.len(), 2, "{filings:?}");
+    assert!(filings[0].0.contains(flagged) && filings[1].0.contains(failed));
+    assert_ne!(filings[0].1, filings[1].1);
 }
 
 /// The macOS lane runs the arm64 lane's workspace suite on its own runner,

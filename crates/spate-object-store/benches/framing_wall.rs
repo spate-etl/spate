@@ -47,6 +47,8 @@
 
 use spate_bench::{Corpus, Suite, bench_main};
 
+#[path = "support/absorb.rs"]
+mod absorb;
 #[path = "support/framing_rig.rs"]
 mod framing_rig;
 #[path = "support/ndjson.rs"]
@@ -59,12 +61,7 @@ use framing_rig::{Decoder, RangeRig, Rig};
 fn absorb_rig(corpus: &mut Corpus, rig: &Rig) {
     corpus.absorb("compression", format!("{:?}", rig.compression).as_bytes());
     corpus.absorb("max_record_bytes", &ndjson::MAX_RECORD_BYTES.to_le_bytes());
-    for (key, chunks) in &rig.objects {
-        corpus.absorb("key", key.as_bytes());
-        for chunk in chunks {
-            corpus.absorb("chunk", chunk);
-        }
-    }
+    absorb::absorb_objects(corpus, &rig.objects);
 }
 
 /// The stored bytes a rig hands the decoder or framer.

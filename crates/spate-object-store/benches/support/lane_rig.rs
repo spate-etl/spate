@@ -1,6 +1,7 @@
-//! The lane rig `lane_gungraun.rs` counts and `tests/bench_fixtures.rs`
-//! checks: an `ObjectLane` from `bench_seams::fed_lane`, whose channel already
-//! holds every object of its case, and the drain both run.
+//! The lane rig `lane_gungraun.rs` counts, `lane_wall.rs` times and
+//! `tests/bench_fixtures.rs` checks: an `ObjectLane` from
+//! `bench_seams::fed_lane`, whose channel already holds every object of its
+//! case, and the drain they all run.
 //!
 //! Included with `#[path]`. Each includer also declares `mod framing_rig` and
 //! `mod ndjson`.
@@ -21,7 +22,10 @@ pub(crate) const RECORDS: usize = 2_048;
 /// Records per poll, the `RuntimeOptions` default.
 pub(crate) const MAX_RECORDS: usize = 512;
 
-/// One counted case: [`RECORDS`] split evenly over `objects`.
+/// How every case's objects are stored.
+pub(crate) const COMPRESSION: ObjectCompression = ObjectCompression::None;
+
+/// One case: [`RECORDS`] split evenly over `objects`.
 pub(crate) struct Case {
     pub(crate) id: &'static str,
     pub(crate) objects: usize,
@@ -45,7 +49,7 @@ impl Case {
     }
 }
 
-/// Every counted case. `one_object` carries the per-record cost; in
+/// Every case. `one_object` carries the per-record cost; in
 /// `small_objects` each poll also spans 64 objects, so the per-object cost
 /// shows.
 pub(crate) const CASES: [Case; 2] = [
@@ -102,11 +106,7 @@ pub(crate) struct Rig {
 impl Rig {
     /// A lane whose channel holds every object of `case`, uncompressed.
     pub(crate) fn new(case: &Case) -> Rig {
-        let (lane, kept) = fed_lane(
-            ObjectCompression::None,
-            framing_rig::make_framer(),
-            &case.objects(),
-        );
+        let (lane, kept) = fed_lane(COMPRESSION, framing_rig::make_framer(), &case.objects());
         Rig { lane, _kept: kept }
     }
 
@@ -137,7 +137,7 @@ impl Rig {
                 });
             while let Some(payload) = batch.next_payload() {
                 // A batch that never ends trips this before it fills memory,
-                // at no cost to the release build the bench counts.
+                // at no cost to the release build the benches measure.
                 debug_assert!(
                     drained.payloads < RECORDS,
                     "the lane yields more records than it was fed"
@@ -149,7 +149,7 @@ impl Rig {
         if let Some(mut batch) = self.lane.poll(max_records, Duration::ZERO).expect("poll") {
             while let Some(payload) = batch.next_payload() {
                 // A batch that never ends trips this before it fills memory,
-                // at no cost to the release build the bench counts.
+                // at no cost to the release build the benches measure.
                 debug_assert!(
                     drained.payloads < RECORDS,
                     "the lane yields more records than it was fed"

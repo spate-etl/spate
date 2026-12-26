@@ -232,10 +232,9 @@ fn every_floor_decodes_the_whole_body() {
 /// bench's own `Rig::drain` reads every record in four full polls, then polls
 /// a fifth time for the last object's end and reads no record there.
 ///
-/// A sixth poll would mean the channel ran dry, which the counted case
-/// assumes it never does. What the closing poll takes shows only in the
-/// counted instructions. Every record reports its object's key, which the
-/// drain reads.
+/// A sixth poll would mean the channel ran dry, which the benches assume it
+/// never does. What the closing poll takes shows only in what the benches
+/// measure. Every record reports its object's key, which the drain reads.
 #[test]
 fn each_lane_bench_case_drains_every_object() {
     for case in &lane_rig::CASES {

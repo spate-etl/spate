@@ -1,13 +1,15 @@
 //! Instruction counts for decoding (gungraun).
 //!
-//! - `rows`, each corpus by name: one corpus as one `Document` payload into
-//!   `CsvRow`, the shape of a batched Kafka message or a whole file.
+//! - `rows`, a corpus by its own name: one corpus as one `Document` payload
+//!   into `CsvRow`, the shape of a batched Kafka message or a whole file.
 //! - `typed_numeric::document` and `typed_mixed`: the same into a serde
 //!   type, so the delta against `rows` is the serde layer.
 //! - `rows::single_mixed` and `typed_numeric::single`: the corpus framed
 //!   first, each record then decoded as its own `Single` payload, as a
 //!   source with a framer hands them over. The delta against the document
 //!   case is the per-payload cost.
+//! - `rows::single_sparse`: the same over records of about 50 bytes that hold
+//!   two fields, so each search crosses many bytes.
 //! - `rows_fail::mixed`, `rows_fail_bad_last::mixed` and
 //!   `typed_numeric::single_fail`: under `on_error: fail`, which holds a
 //!   payload's records in a buffer until the last one decodes. Against
@@ -109,6 +111,7 @@ fn run<T: Send + 'static>(mut case: Case<T>) -> Case<T> {
 #[bench::wide_tsv(document(corpus::wide_tsv()))]
 #[bench::worst(document(corpus::worst()))]
 #[bench::single_mixed(single_rows(corpus::mixed()))]
+#[bench::single_sparse(single_rows(corpus::sparse()))]
 fn rows(case: Case<CsvRow>) -> Case<CsvRow> {
     run(case)
 }

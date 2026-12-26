@@ -1,4 +1,4 @@
-//! Six fixed-seed corpora, each a shape that moves the cost of finding
+//! Seven fixed-seed corpora, each a shape that moves the cost of finding
 //! record and field boundaries a different way.
 //!
 //! Included with `#[path]` by every bench target and by
@@ -89,6 +89,16 @@ pub(crate) fn numeric() -> Corpus {
             }
             o.push(r.digit());
         }
+    })
+}
+
+/// An id and one long word, about 50 bytes a row: a short record with few
+/// fields.
+pub(crate) fn sparse() -> Corpus {
+    build("sparse", false, 7, |r, o| {
+        int(r, o, 10_000_000);
+        o.push(b',');
+        word(r, o, 38, 46);
     })
 }
 
@@ -187,5 +197,13 @@ pub(crate) fn worst() -> Corpus {
 
 /// Every corpus.
 pub(crate) fn all() -> Vec<Corpus> {
-    vec![numeric(), mixed(), text(), quoted(), wide_tsv(), worst()]
+    vec![
+        numeric(),
+        sparse(),
+        mixed(),
+        text(),
+        quoted(),
+        wide_tsv(),
+        worst(),
+    ]
 }

@@ -123,6 +123,12 @@ fn suite() -> Suite {
         CsvFraming::Single,
         "rows_single_mixed",
     );
+    let suite = rows(
+        suite,
+        corpus::sparse,
+        CsvFraming::Single,
+        "rows_single_sparse",
+    );
     let suite = case(suite, "typed_numeric_document", || {
         state(
             &corpus::numeric(),

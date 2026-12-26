@@ -325,8 +325,13 @@ pub(crate) fn split_with<F: Find + ?Sized>(
 }
 
 /// Below this many bytes [`fields`] searches with `memchr`: on a record
-/// this short, loading the blocks costs more than walking them saves.
-const SHORT_RECORD: usize = 64;
+/// this short, loading the blocks costs more than walking them saves. A
+/// target that loads the last block in place has a lower limit, because it
+/// saves the copy.
+const SHORT_RECORD: usize = match block::IN_PLACE_FROM {
+    Some(n) => n,
+    None => 64,
+};
 
 /// Cut `buf`, which holds one record, into its fields. One line ending at
 /// the very end is the record's own. A line ending anywhere else that would
@@ -345,6 +350,7 @@ pub(crate) fn fields(
     }
     impl block::Job for Fields<'_> {
         type Out = ();
+        const ONE_RECORD: bool = block::IN_PLACE_FROM.is_some();
         #[inline(always)]
         fn run<F: Find>(self, mut f: F) {
             fields_with(self.buf, self.syntax, &mut f, self.spans, self.records);
@@ -1351,6 +1357,27 @@ pub(crate) mod tests {
                 .flat_map(|r| fields_cuts(r, syntax))
                 .collect();
             prop_assert_eq!(per_record, split_cuts(&stream, syntax));
+        }
+    }
+
+    /// One record is cut into the fields `memchr` finds at every length around
+    /// [`SHORT_RECORD`] and the block edges.
+    #[test]
+    fn one_record_is_cut_the_same_at_every_length() {
+        let quoted: &[u8] = b"ab,\"c\"\"d\",e,";
+        let escaped: &[u8] = b"ab\tc\\td\te\t";
+        for (syntax, pattern) in [(Syntax::Csv(csv()), quoted), (Syntax::Tsv(tsv()), escaped)] {
+            for len in 1..=70 {
+                let buf: Vec<u8> = pattern.iter().copied().cycle().take(len).collect();
+                let (mut spans, mut records) = (Vec::new(), Vec::new());
+                let f = &mut Memchr::new(&buf, Needles::of(syntax));
+                fields_with(&buf, syntax, f, &mut spans, &mut records);
+                assert_eq!(
+                    fields_cuts(&buf, syntax),
+                    cuts(&buf, &spans, &records),
+                    "{syntax:?}, {len} bytes"
+                );
+            }
         }
     }
 

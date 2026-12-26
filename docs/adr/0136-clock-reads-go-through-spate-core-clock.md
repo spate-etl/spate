@@ -5,7 +5,7 @@ description: "Code reads the time through spate_core::clock, and clippy.toml ban
 # ADR-0136 — Every clock read goes through `spate_core::clock`, and direct reads are banned
 
 - **Status:** accepted
-- **Date:** 2026-12-25
+- **Date:** 2026-12-26
 - **Supersedes:** —
 - **Superseded by:** —
 

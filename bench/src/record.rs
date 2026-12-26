@@ -185,6 +185,17 @@ mod tests {
     use super::{CaseId, Metric, Record, SCHEMA_VERSION};
     use crate::fingerprint::{BuildFingerprint, Host};
 
+    /// Pins that a record's timestamp is milliseconds since the epoch: 2026
+    /// began at 1,767,225,600,000.
+    #[test]
+    fn a_record_is_stamped_in_epoch_milliseconds() {
+        let ms = Record::now_ms();
+        assert!(
+            (1_767_225_600_000..100_000_000_000_000).contains(&ms),
+            "{ms}"
+        );
+    }
+
     fn fixture() -> Record {
         Record {
             schema: SCHEMA_VERSION,

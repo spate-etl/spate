@@ -21,7 +21,8 @@
 //! - The region holds the lane's polls: framing each object, holding each
 //!   record for its batch, `next_payload` for each record, each batch's ack,
 //!   and the closing poll that takes the last object's end. It also holds
-//!   freeing each object's bytes once the lane is done with them.
+//!   freeing the bytes of every object but the last, which drop with the lane
+//!   outside the region. `lane_one_object` therefore times no such free.
 //! - `cpu_ns_per_iter` and the allocation figures read the whole process, so
 //!   they carry the runtime worker each lane keeps. The workers are idle, and
 //!   one still starting when the region opens adds a fraction of an allocation

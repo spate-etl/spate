@@ -21,8 +21,10 @@ use crate::metrics::{
 use crate::record::PartitionId;
 use crate::sink::SinkFailures;
 use crate::source::{DrainBarrier, LaneId, Source, SourceCtx, SourceEvent, SourceLane};
+use crate::task::{TICK, Waited, wait_for};
 use crate::telemetry::RateLimit;
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -514,12 +516,7 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
             deadline: lanes_by,
         });
     }
-    if !barrier.wait(lanes_by.saturating_duration_since(stop_clock.now())) {
-        tracing::error!(
-            remaining = barrier.remaining(),
-            "drivers did not finish draining before the deadline"
-        );
-    }
+    wait_drivers(&barrier, lanes_by, &*stop_clock);
 
     // A driver's last flush can report a fatal, and the loop that reads
     // `events_rx` has already been left to send `Shutdown`. Take what the
@@ -542,8 +539,14 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
     let _ = to_main.send(ControllerSignal::LanesDrained {
         sink_deadline: lanes_by,
     });
-    let sink_budget = lanes_by.saturating_duration_since(stop_clock.now()) + Duration::from_secs(2);
-    if sink_drained_rx.recv_timeout(sink_budget).is_err() {
+    let drained_by = lanes_by.max(stop_clock.now()) + Duration::from_secs(2);
+    if let Waited::Elapsed = wait_for(
+        &sink_drained_rx,
+        Some(drained_by),
+        &*stop_clock,
+        TICK,
+        || None::<Infallible>,
+    ) {
         tracing::error!("sink drain did not report before the deadline");
     }
 
@@ -638,7 +641,8 @@ pub(crate) fn run_controller<S: Source>(ctx: ControllerContext<S>) {
     let _ = to_main.send(ControllerSignal::Finished(report));
 }
 
-/// How often a revocation's wait looks for a stop.
+/// How often a wait on a drain barrier reads the stop clock. A revocation's
+/// wait looks for a stop as often.
 const STOP_POLL: Duration = Duration::from_millis(10);
 
 /// What a revocation needs to end its wait for a stop.
@@ -672,22 +676,46 @@ fn wait_revocation<S: Source>(
     source: &mut S,
     watch: StopWatch<'_>,
 ) -> bool {
-    loop {
-        let left = deadline.saturating_duration_since(watch.clock.now());
-        if barrier.wait(left.min(STOP_POLL)) {
-            return true;
-        }
-        // Re-read after the slice: the deadline is on the stop clock, which
-        // the real-time wait above does not move.
-        if watch.clock.now() >= deadline {
-            return false;
-        }
+    wait_barrier(barrier, deadline, watch.clock, || {
         // The source gets no `poll_events` while the drain runs, so a lease
         // it holds would lapse unless it renews here.
         source.renew_held();
         if !watch.shutdown.load(Ordering::Relaxed) && watch.ends_the_wait(source) {
             watch.shutdown.store(true, Ordering::Relaxed);
         }
+    })
+}
+
+/// Wait for the pipeline threads to arrive at the shutdown's `barrier` until
+/// `clock` reads `deadline`, and log an error when some have not.
+pub(super) fn wait_drivers(barrier: &DrainBarrier, deadline: Instant, clock: &dyn Clock) {
+    if !wait_barrier(barrier, deadline, clock, || {}) {
+        tracing::error!(
+            remaining = barrier.remaining(),
+            "drivers did not finish draining before the deadline"
+        );
+    }
+}
+
+/// Wait for `barrier` until `clock` reads `deadline`, running `between` after
+/// each slice of [`STOP_POLL`]. Returns whether every party arrived.
+pub(super) fn wait_barrier(
+    barrier: &DrainBarrier,
+    deadline: Instant,
+    clock: &dyn Clock,
+    mut between: impl FnMut(),
+) -> bool {
+    loop {
+        let left = deadline.saturating_duration_since(clock.now());
+        if barrier.wait(left.min(STOP_POLL)) {
+            return true;
+        }
+        // Re-read after the slice, which waits in real time and does not move
+        // `clock`.
+        if clock.now() >= deadline {
+            return false;
+        }
+        between();
     }
 }
 

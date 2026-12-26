@@ -19,6 +19,7 @@ use crate::framing::FramingContract;
 use crate::metrics::names;
 use crate::ops::tests::VecEncoder;
 use crate::ops::{PushOutcome, RunnableChain, sealed::Sealed};
+use crate::pipeline::controller::{wait_barrier, wait_drivers};
 use crate::pipeline::runtime::{PipelineRuntime, default_thread_count, metrics_settings};
 use crate::record::PartitionId;
 use crate::sink::shard_queues;
@@ -31,13 +32,18 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 #[cfg(unix)]
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::oneshot;
 
 fn test_sink() -> (SinkRuntime, Arc<AtomicBool>) {
-    test_sink_recording(Arc::default())
+    test_sink_recording(Arc::default(), None)
 }
 
-/// [`test_sink`], recording the budget each drain is given into `budgets`.
-fn test_sink_recording(budgets: Arc<Mutex<Vec<Duration>>>) -> (SinkRuntime, Arc<AtomicBool>) {
+/// [`test_sink`], recording the budget each drain is given into `budgets`, and
+/// holding the drain as [`SourceLog::held_drain`] says when `held` is set.
+fn test_sink_recording(
+    budgets: Arc<Mutex<Vec<Duration>>>,
+    held: Option<(mpsc::Sender<()>, oneshot::Receiver<()>)>,
+) -> (SinkRuntime, Arc<AtomicBool>) {
     let (queues, receivers) = shard_queues(1, 8);
     let drained = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&drained);
@@ -45,6 +51,10 @@ fn test_sink_recording(budgets: Arc<Mutex<Vec<Duration>>>) -> (SinkRuntime, Arc<
         budgets.lock().unwrap().push(budget);
         Box::pin(async move {
             let _receivers = receivers;
+            if let Some((started, go)) = held {
+                let _ = started.send(());
+                let _ = go.await;
+            }
             flag.store(true, Ordering::Relaxed);
             DrainReport::default()
         })
@@ -152,7 +162,10 @@ fn start_chains(
     prepare(&mut shared.lock().unwrap());
     let chain_shared = Arc::new(ChainShared::default());
     let sink_budgets = Arc::new(Mutex::new(Vec::new()));
-    let (sink, drained) = test_sink_recording(Arc::clone(&sink_budgets));
+    let (sink, drained) = test_sink_recording(
+        Arc::clone(&sink_budgets),
+        shared.lock().unwrap().held_drain.take(),
+    );
     let sink_failures = sink.failures.clone();
     let budget = Arc::new(crate::backpressure::InflightBudget::new());
     let budget_for_test = Arc::clone(&budget);
@@ -5072,16 +5085,17 @@ struct StuckRun {
     flushes_before: usize,
 }
 
-/// Start a run of `threads` pipeline threads on a frozen clock with a 100 ms
-/// drain timeout, where a lane on each of the first `held` threads blocks in
+/// Start a run of `threads` pipeline threads on a frozen clock with
+/// `drain_timeout`, where a lane on each of the first `held` threads blocks in
 /// its first poll as a lane that ignores its timeout does, and wait until each
 /// is held. The threads past `held` have no lane.
 fn start_stuck(
     threads: usize,
     held: u32,
+    drain_timeout: Duration,
     mode_factory: fn(Arc<ChainShared>, Arc<Mutex<SourceLog>>) -> FakeChain,
 ) -> StuckRun {
-    let mut cfg = stop_config(Duration::from_millis(100));
+    let mut cfg = stop_config(drain_timeout);
     cfg.pipeline.threads = Some(threads);
     let clock = Arc::new(RunClock {
         clock: crate::clock::TestClock::frozen(),
@@ -5182,7 +5196,7 @@ impl StuckRun {
 /// no budget left, and fails the run on the first. Regression for #2399.
 #[test]
 fn a_thread_that_never_stops_does_not_hold_run() {
-    let run = start_stuck(3, 2, ok_chain);
+    let run = start_stuck(3, 2, Duration::from_millis(100), ok_chain);
     run.h.shutdown.trigger();
     run.wait_for_shutdown();
     run.clock.advance(Duration::from_millis(600));
@@ -5218,7 +5232,7 @@ fn a_thread_that_never_stops_does_not_hold_run() {
 /// joined, and the run completes.
 #[test]
 fn a_thread_that_stops_within_the_grace_is_joined() {
-    let run = start_stuck(2, 1, ok_chain);
+    let run = start_stuck(2, 1, Duration::from_millis(100), ok_chain);
     run.h.shutdown.trigger();
     run.wait_for_shutdown();
     run.clock.advance(Duration::from_millis(599));
@@ -5241,7 +5255,7 @@ fn a_thread_that_stops_within_the_grace_is_joined() {
 /// and the run fails on the controller.
 #[test]
 fn a_controller_panic_does_not_wait_on_a_thread_that_never_stops() {
-    let run = start_stuck(2, 1, ok_chain);
+    let run = start_stuck(2, 1, Duration::from_millis(100), ok_chain);
     run.h.script.lock().unwrap().push_back(Script::PanicPoll);
     run.wait_for_shutdown();
     run.clock.advance(Duration::from_millis(600));
@@ -5264,7 +5278,7 @@ fn a_controller_panic_does_not_wait_on_a_thread_that_never_stops() {
 /// abandoned.
 #[test]
 fn a_controller_panic_joins_a_thread_that_stops_within_the_grace() {
-    let run = start_stuck(2, 1, ok_chain);
+    let run = start_stuck(2, 1, Duration::from_millis(100), ok_chain);
     run.h.script.lock().unwrap().push_back(Script::PanicPoll);
     run.wait_for_shutdown();
     run.clock.advance(Duration::from_millis(599));
@@ -5717,6 +5731,125 @@ fn the_wait_for_the_close_ends_on_the_stop_clock() {
             .iter()
             .any(|line| line.contains("did not close before the drain deadline"));
         assert_eq!(gave_up, !settles, "settled a millisecond short: {settles}");
+    }
+}
+
+/// Pins that the wait for the pipeline threads to drain runs on the stop
+/// clock: a thread held in its poll does not hold `run` once that clock passes
+/// an hour's drain timeout.
+#[test]
+fn the_wait_for_the_pipeline_threads_ends_on_the_stop_clock() {
+    let hour = Duration::from_secs(3600);
+    let run = start_stuck(2, 1, hour, ok_chain);
+    run.h.shutdown.trigger();
+    run.wait_for_shutdown();
+    run.clock.advance(hour + Duration::from_millis(500));
+    wait_until(HANG, "run to return", || run.h.join.is_finished());
+    let abandoned = run.abandon_lines();
+    run.release_polls_and_join().expect("the run starts");
+    assert_eq!(abandoned.len(), 1, "{abandoned:?}");
+}
+
+/// A wait on a drain barrier runs its step between slices and ends when its
+/// clock reads the deadline. The shutdown's wait logs an error only when a
+/// pipeline thread has not arrived by then.
+#[test]
+fn a_wait_on_a_drain_barrier_ends_at_its_deadline() {
+    let clock = crate::clock::TestClock::frozen();
+    let deadline = clock.now() + Duration::from_secs(3600);
+    let barrier = DrainBarrier::new(1);
+    let mut steps = 0;
+    let arrived = wait_barrier(&barrier, deadline, &*clock, || {
+        steps += 1;
+        clock.advance(Duration::from_secs(1800));
+    });
+    assert_eq!((arrived, steps), (false, 2));
+
+    let logged = || {
+        let logs = LogCapture::new();
+        logs.during(tracing::Level::ERROR, || {
+            wait_drivers(&barrier, deadline, &*clock);
+        });
+        logs.lines()
+            .iter()
+            .filter(|line| line.contains("drivers did not finish draining"))
+            .count()
+    };
+    assert_eq!(logged(), 1, "a thread is missing");
+    barrier.arrive();
+    assert_eq!(logged(), 0, "every thread arrived");
+}
+
+/// Pins that the wait for the sink's drain runs on the stop clock, and ends
+/// 2 s after the later of the pipeline threads' deadline and the wait's start.
+/// `late` starts the wait 10 s past that deadline, behind a thread held in its
+/// poll.
+#[test]
+fn the_wait_for_the_sink_drain_ends_on_the_stop_clock() {
+    let hour = Duration::from_secs(3600);
+    let short = Duration::from_millis(1);
+    for late in [false, true] {
+        // No `reader`: the controller's thread makes the reads.
+        let clock = Arc::new(RunClock {
+            clock: crate::clock::TestClock::frozen(),
+            reader: Mutex::new(None),
+            reads: AtomicUsize::new(0),
+        });
+        let (started_tx, started) = mpsc::channel();
+        let (drain_go, drain_held) = oneshot::channel();
+        let (reached_tx, reached) = mpsc::channel();
+        let (poll_go, poll_held) = mpsc::channel();
+        let mut cfg = stop_config(hour);
+        cfg.pipeline.threads = Some(2);
+        let stop_clock = Arc::clone(&clock);
+        let h = start_prepared(
+            cfg,
+            no_idle_flush(),
+            |log| {
+                log.held_drain = Some((started_tx, drain_held));
+                if late {
+                    log.held_polls.insert(LaneId(0), (reached_tx, poll_held));
+                }
+            },
+            move |runtime, _| runtime.with_stop_clock(stop_clock),
+            ok_chain,
+        );
+        if late {
+            assign_one_lane(&h, &[]);
+            reached.recv_timeout(HANG).expect("the lane's poll is held");
+        }
+        let flushes = flush_calls(&h);
+        h.shutdown.trigger();
+        let mut left = hour + Duration::from_secs(2);
+        if late {
+            // The other thread flushes on its `Shutdown`, so the deadline was
+            // read before the clock moves past it.
+            wait_until(HANG, "a flush on the Shutdown", || {
+                flush_calls(&h) > flushes
+            });
+            clock.advance(hour + Duration::from_secs(10));
+            left = Duration::from_secs(2);
+        }
+        started.recv_timeout(HANG).expect("the sink drains");
+        // The final commit's flush is what the controller runs once it stops
+        // waiting.
+        let gave_up = || h.shared.lock().unwrap().flush_commits_calls > 0;
+        // The controller reads the clock no more once it gives up.
+        let still_waits = || {
+            let seen = clock.reads.load(Ordering::SeqCst);
+            wait_until(HANG, "the controller to read the stop clock", || {
+                gave_up() || clock.reads.load(Ordering::SeqCst) > seen + 1
+            });
+            !gave_up()
+        };
+        assert!(still_waits(), "gave up at once, late: {late}");
+        clock.advance(left - short);
+        assert!(still_waits(), "gave up a millisecond short, late: {late}");
+        clock.advance(short);
+        wait_until(HANG, "the wait for the drain to end", gave_up);
+        drop((drain_go, poll_go));
+        joined(&h);
+        h.join.join().unwrap().expect("the run starts");
     }
 }
 

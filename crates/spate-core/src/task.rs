@@ -217,12 +217,12 @@ pub fn panic_text(payload: &(dyn Any + Send)) -> &str {
     }
 }
 
-/// How often a wait on a thread's end reads its clock.
-const TICK: Duration = Duration::from_millis(50);
+/// How often a wait on work's end reads its clock.
+pub(crate) const TICK: Duration = Duration::from_millis(50);
 
 /// How [`wait_for`] ended.
-enum Waited<R> {
-    /// The thread signalled its end.
+pub(crate) enum Waited<R> {
+    /// The work signalled its end.
     Done,
     /// The check returned a value.
     Checked(R),
@@ -230,12 +230,13 @@ enum Waited<R> {
     Elapsed,
 }
 
-/// Wait until `done` disconnects, `check` returns a value, or `clock` reads
-/// `deadline`, reading the clock at least once a `tick` of real time.
+/// Wait until `done` receives or disconnects, `check` returns a value, or
+/// `clock` reads `deadline`, reading the clock at least once a `tick` of real
+/// time.
 ///
 /// The end is looked for before `check` runs and before the deadline is
-/// read, so a thread that has ended by the deadline counts as done.
-fn wait_for<R>(
+/// read, so work that has ended by the deadline counts as done.
+pub(crate) fn wait_for<R>(
     done: &crossbeam_channel::Receiver<()>,
     deadline: Option<Instant>,
     clock: &dyn Clock,

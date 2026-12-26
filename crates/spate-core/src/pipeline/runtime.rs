@@ -326,9 +326,10 @@ impl<S: Source + 'static> PipelineRuntime<S> {
         ShutdownHandle(Arc::clone(&self.stop))
     }
 
-    /// Read a graceful stop's reserve and deadlines, the wait for the feed's
-    /// close, the revocation drain deadline, the startup-error grace and the
-    /// sink's drain budget on `clock`, so a test moves them by hand.
+    /// Read a graceful stop's reserve and deadlines, the waits for the
+    /// pipeline threads, the sink's drain and the feed's close, the revocation
+    /// drain deadline, the startup-error grace and the sink's drain budget on
+    /// `clock`, so a test moves them by hand.
     #[cfg(any(test, feature = "testing"))]
     #[doc(hidden)]
     #[must_use]

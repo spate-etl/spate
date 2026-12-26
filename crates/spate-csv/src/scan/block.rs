@@ -160,6 +160,13 @@ impl Block for Avx2 {
     }
 }
 
+/// The length from which one record's last block is loaded in place. `None`
+/// on a target where doing so is no faster than `memchr` on a short record.
+#[cfg(target_arch = "aarch64")]
+pub(crate) const IN_PLACE_FROM: Option<usize> = Some(Neon::N);
+#[cfg(not(target_arch = "aarch64"))]
+pub(crate) const IN_PLACE_FROM: Option<usize> = None;
+
 /// A search over one buffer that keeps the masks of the block it is in, so
 /// the next search in that block compares nothing.
 pub(crate) struct Cursor<'a, B: Block> {
@@ -168,6 +175,8 @@ pub(crate) struct Cursor<'a, B: Block> {
     /// Where the block the masks describe starts: a multiple of `N`.
     base: usize,
     masks: Masks,
+    /// The job's [`Job::ONE_RECORD`].
+    one_record: bool,
 }
 
 impl<'a, B: Block> Cursor<'a, B> {
@@ -175,21 +184,25 @@ impl<'a, B: Block> Cursor<'a, B> {
     /// The CPU has the instructions `B` uses. Each search runs them, so the
     /// cursor stands as the proof.
     #[inline(always)]
-    pub(crate) unsafe fn new(buf: &'a [u8], n: Needles) -> Self {
+    pub(crate) unsafe fn new(buf: &'a [u8], n: Needles, one_record: bool) -> Self {
         let mut c = Cursor {
             buf,
             // SAFETY: the caller guarantees the instructions.
             splats: unsafe { B::splats(n) },
             base: 0,
             masks: [0; 4],
+            one_record,
         };
         c.load();
         c
     }
 
-    /// Compare the block at `base`, which is at most the buffer's length. A
-    /// block that runs past the buffer is copied into a zeroed array first,
-    /// and its bits past the end cleared.
+    /// Compare the block at `base`, which is at most the buffer's length.
+    ///
+    /// A block that runs past the buffer is copied into a zeroed array first,
+    /// and its bits past the end are cleared. For one record of at least a
+    /// block, the buffer's last `N` bytes are compared instead, and the bits
+    /// before `base` are shifted out.
     #[inline(always)]
     fn load(&mut self) {
         let n = self.buf.len() - self.base;
@@ -197,6 +210,15 @@ impl<'a, B: Block> Cursor<'a, B> {
             // SAFETY: `N` bytes from `base` are in the buffer, and the cursor
             // exists only where the CPU has the instructions.
             self.masks = unsafe { B::masks(self.buf.as_ptr().add(self.base), &self.splats) };
+        } else if self.one_record && self.buf.len() >= B::N {
+            // SAFETY: the buffer holds `N` bytes before its end, and the
+            // cursor exists only where the CPU has the instructions.
+            let mut masks =
+                unsafe { B::masks(self.buf.as_ptr().add(self.buf.len() - B::N), &self.splats) };
+            for m in &mut masks {
+                *m >>= (B::N - n) << B::SHIFT;
+            }
+            self.masks = masks;
         } else {
             let mut tail = [0u8; 32];
             tail[..n].copy_from_slice(&self.buf[self.base..]);
@@ -254,6 +276,10 @@ impl<B: Block> Find for Cursor<'_, B> {
 /// A scan to run with the search the CPU supports.
 pub(crate) trait Job {
     type Out;
+    /// Whether the buffer is one record with its last block loaded in place.
+    /// The copy costs a short record more than the search saves. A longer
+    /// buffer pays for the copy once.
+    const ONE_RECORD: bool = false;
     fn run<F: Find>(self, f: F) -> Self::Out;
 }
 
@@ -263,7 +289,7 @@ pub(crate) fn run<J: Job>(buf: &[u8], n: Needles, job: J) -> J::Out {
     #[cfg(target_arch = "aarch64")]
     {
         // SAFETY: NEON is in the aarch64 baseline.
-        job.run(unsafe { Cursor::<Neon>::new(buf, n) })
+        job.run(unsafe { Cursor::<Neon>::new(buf, n, J::ONE_RECORD) })
     }
     #[cfg(target_arch = "x86_64")]
     {
@@ -272,7 +298,7 @@ pub(crate) fn run<J: Job>(buf: &[u8], n: Needles, job: J) -> J::Out {
             unsafe { run_avx2(buf, n, job) }
         } else {
             // SAFETY: SSE2 is in the x86_64 baseline.
-            job.run(unsafe { Cursor::<Sse2>::new(buf, n) })
+            job.run(unsafe { Cursor::<Sse2>::new(buf, n, J::ONE_RECORD) })
         }
     }
     #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
@@ -289,7 +315,7 @@ pub(crate) fn run<J: Job>(buf: &[u8], n: Needles, job: J) -> J::Out {
 #[target_feature(enable = "avx2")]
 unsafe fn run_avx2<J: Job>(buf: &[u8], n: Needles, job: J) -> J::Out {
     // SAFETY: the caller guarantees AVX2.
-    job.run(unsafe { Cursor::<Avx2>::new(buf, n) })
+    job.run(unsafe { Cursor::<Avx2>::new(buf, n, J::ONE_RECORD) })
 }
 
 #[cfg(test)]
@@ -304,12 +330,18 @@ pub(crate) mod tests {
         let mut out: Vec<(&'static str, Box<dyn Find + 'a>)> =
             vec![("memchr", Box::new(super::super::Memchr::new(buf, n)))];
         #[cfg(target_arch = "aarch64")]
-        // SAFETY: NEON is in the aarch64 baseline.
-        out.push(("neon", Box::new(unsafe { Cursor::<Neon>::new(buf, n) })));
+        for (path, one_record) in [("neon", false), ("neon, one record", true)] {
+            // SAFETY: NEON is in the aarch64 baseline.
+            let cursor = unsafe { Cursor::<Neon>::new(buf, n, one_record) };
+            out.push((path, Box::new(cursor)));
+        }
         #[cfg(target_arch = "x86_64")]
         {
-            // SAFETY: SSE2 is in the x86_64 baseline.
-            out.push(("sse2", Box::new(unsafe { Cursor::<Sse2>::new(buf, n) })));
+            for (path, one_record) in [("sse2", false), ("sse2, one record", true)] {
+                // SAFETY: SSE2 is in the x86_64 baseline.
+                let cursor = unsafe { Cursor::<Sse2>::new(buf, n, one_record) };
+                out.push((path, Box::new(cursor)));
+            }
             let avx2 = std::arch::is_x86_feature_detected!("avx2");
             // Without this, Miri would skip the AVX2 search and still pass.
             assert!(
@@ -318,8 +350,11 @@ pub(crate) mod tests {
                  and CARGO_ENCODED_RUSTFLAGS overrides that variable"
             );
             if avx2 {
-                // SAFETY: the CPU has AVX2.
-                out.push(("avx2", Box::new(unsafe { Cursor::<Avx2>::new(buf, n) })));
+                for (path, one_record) in [("avx2", false), ("avx2, one record", true)] {
+                    // SAFETY: the CPU has AVX2.
+                    let cursor = unsafe { Cursor::<Avx2>::new(buf, n, one_record) };
+                    out.push((path, Box::new(cursor)));
+                }
             }
         }
         out
@@ -347,7 +382,8 @@ pub(crate) mod tests {
 
     /// A buffer longer than two AVX2 blocks, with each structural byte at a
     /// block edge and inside a block, so every load path runs: a whole
-    /// block, a tail copied into the array, and none past the end.
+    /// block, a tail copied into the array, a tail loaded in place, and none
+    /// past the end.
     fn buffer(len: usize) -> Vec<u8> {
         (0..len)
             .map(|i| match i % 23 {

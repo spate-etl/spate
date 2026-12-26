@@ -266,38 +266,21 @@ fn fixture_with_basis(
         .collect();
     let runtime = tokio::runtime::Handle::current();
     let failures = SinkFailures::new();
-    let pool = match clock {
-        Some(clock) => SinkPool::spawn_on_clock(
-            Arc::clone(&writer),
-            endpoints,
-            receivers,
-            cfg,
-            Arc::clone(&budget),
-            metrics,
-            "pipe",
-            "test",
-            replica_labels,
-            failures.clone(),
-            ShardWatch::default(),
-            &runtime,
-            clock,
-        ),
-        // `spawn`, which runs on tokio's `SystemClock`.
-        None => SinkPool::spawn(
-            Arc::clone(&writer),
-            endpoints,
-            receivers,
-            cfg,
-            Arc::clone(&budget),
-            metrics,
-            "pipe",
-            "test",
-            replica_labels,
-            failures.clone(),
-            ShardWatch::default(),
-            &runtime,
-        ),
-    };
+    let pool = SinkPool::spawn(
+        Arc::clone(&writer),
+        endpoints,
+        receivers,
+        cfg,
+        Arc::clone(&budget),
+        metrics,
+        "pipe",
+        "test",
+        replica_labels,
+        failures.clone(),
+        ShardWatch::default(),
+        &runtime,
+        clock.map_or_else(|| Arc::new(IoSystemClock) as _, |clock| clock as _),
+    );
     Fixture {
         writer,
         queues,
@@ -3826,6 +3809,7 @@ async fn labels_of_another_shape_are_refused() {
         SinkFailures::new(),
         ShardWatch::default(),
         &tokio::runtime::Handle::current(),
+        Arc::new(IoSystemClock),
     );
 }
 
@@ -3885,6 +3869,7 @@ mod linger_alloc {
                 SinkFailures::new(),
                 ShardWatch::default(),
                 &tokio::runtime::Handle::current(),
+                Arc::new(IoSystemClock),
             );
             let mut chunks: Vec<EncodedChunk> = (0..N + 1).map(|_| linger_chunk()).collect();
             // Warm up: the first chunk opens the batch, so linger is armed after.
@@ -3993,7 +3978,7 @@ mod endpoint_drop {
             &["r0".into()],
             E2eBasis::Ingest,
         )];
-        let pool = SinkPool::spawn_on_clock(
+        let pool = SinkPool::spawn(
             Arc::clone(&writer),
             vec![vec![endpoint]],
             receivers,

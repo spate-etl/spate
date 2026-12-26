@@ -19,9 +19,9 @@ use spate_object_store::SplitDescriptor;
 use spate_object_store::s3::S3Source;
 use spate_test::{FeedScript, HANG, ScriptedFeed, WriteOutcome, scripted_feed, wait_until};
 use spate_test_s3_feed::{
-    CHECKPOINT, PipelineConfigFeed, RecordingFeed, STEP, TWO_RANGES, Worker, assert_stalled,
-    data_dir, file_source, launch_customized, launch_framed, pipeline_yaml, publish, recs, sorted,
-    stage, stage_with_etag, two_range_unit, written,
+    CHECKPOINT, CLOSE_ON_TEST_CLOCK, DRAIN_TIMEOUT, PipelineConfigFeed, RecordingFeed, STEP,
+    TWO_RANGES, Worker, assert_stalled, data_dir, file_source, launch_customized, launch_framed,
+    pipeline_yaml, publish, recs, sorted, stage, stage_with_etag, two_range_unit, written,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -91,6 +91,12 @@ fn the_recording_passes_each_call_on_and_records_it() {
     recording.close(Duration::from_secs(3));
     assert_eq!(recording.closes(), [Duration::from_secs(3)]);
     assert_eq!(script.closes(), [Duration::from_secs(3)]);
+
+    // The feed gets the set time, and the record keeps the runtime's.
+    let recording = recording.with_close_within(Duration::from_secs(9));
+    recording.close(Duration::from_secs(4));
+    assert_eq!(recording.closes(), [3, 4].map(Duration::from_secs));
+    assert_eq!(script.closes(), [3, 9].map(Duration::from_secs));
 }
 
 /// The waker reaches the feed, which signals it for a unit already queued.
@@ -210,6 +216,60 @@ fn stop_ends_the_run_and_the_feed_sees_it() {
     assert_eq!(worker.stop(), ExitState::Completed);
     assert_eq!(worker.recording.stop_receiving_calls(), 1);
     assert_eq!(worker.recording.closes().len(), 1);
+}
+
+/// A stop on a test clock gives the feed's close [`CLOSE_ON_TEST_CLOCK`], and
+/// the record keeps what the runtime gave.
+#[test]
+fn a_stop_on_a_test_clock_gives_the_close_longer() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = data_dir(&dir);
+    let (feed, script) = scripted_feed();
+    script.hand_back_on_stop();
+    let worker = launch_customized(
+        move |_, _| Ok(feed),
+        &file_source(&data, ""),
+        SCRIPTED,
+        |_| {},
+        |source| source,
+        CHECKPOINT,
+        Some(spate_core::clock::TestClock::frozen()),
+    );
+    assert_eq!(worker.stop(), ExitState::Completed);
+    assert_eq!(script.closes(), [CLOSE_ON_TEST_CLOCK]);
+    assert_eq!(worker.recording.closes(), [DRAIN_TIMEOUT]);
+}
+
+/// A stop on a test clock runs the sink's drain on the worker's `sink_clock`,
+/// which nothing moves.
+#[test]
+fn a_stop_on_a_test_clock_drains_the_sink_on_a_frozen_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = data_dir(&dir);
+    let (feed, script) = scripted_feed();
+    script.deliver(stage(&data, "a.ndjson", &recs("a", 1)));
+    let worker = launch_customized(
+        move |_, _| Ok(feed),
+        &file_source(&data, ""),
+        SCRIPTED,
+        |sink| sink.enqueue_global(WriteOutcome::ok().held()),
+        |source| source,
+        CHECKPOINT,
+        Some(spate_core::clock::TestClock::frozen()),
+    );
+    wait_until(HANG, "the write is held", || {
+        worker.script.held_writes() == 1
+    });
+    let clock = Arc::clone(worker.sink_clock.as_ref().unwrap());
+    let ends = clock.now() + DRAIN_TIMEOUT;
+    worker.shutdown.trigger();
+    wait_until(
+        HANG,
+        "the drain arms its deadline on the sink clock",
+        || clock.has_slept_until(ends),
+    );
+    worker.script.release_writes();
+    assert_eq!(worker.stop(), ExitState::Completed);
 }
 
 /// `pre` scripts the sink before data flows, and `customize` is applied to

@@ -46,6 +46,7 @@ use super::runtime::{
 use super::{SinkCheck, SinkRuntime};
 use crate::admin::{HealthState, ReadinessInput};
 use crate::backpressure::InflightBudget;
+use crate::clock::tokio::{SharedClock as IoSharedClock, SystemClock as IoSystemClock};
 use crate::config::{
     CUSTOM, ComponentConfig, ConfigError, LOOKUPS, PipelineConfig, STORES, SectionPath,
     SinkSection, section_entry,
@@ -570,6 +571,8 @@ pub struct Pipeline {
     options: RuntimeOptions,
     feed: Option<(Arc<dyn Feed>, FeedOrigin)>,
     claims: Claims,
+    /// The clock each sink's pool runs its deadlines on.
+    sink_clock: IoSharedClock,
 }
 
 impl std::fmt::Debug for Pipeline {
@@ -662,7 +665,18 @@ impl Pipeline {
             options: RuntimeOptions::default(),
             feed: None,
             claims,
+            sink_clock: Arc::new(IoSystemClock),
         })
+    }
+
+    /// Run every deadline in the pool of each sink installed after this call
+    /// on `clock`, so a test keeps a drain out of real time.
+    #[cfg(any(test, feature = "testing"))]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_sink_clock(mut self, clock: IoSharedClock) -> Self {
+        self.sink_clock = clock;
+        self
     }
 
     /// The loaded configuration. Connector sections (`config().source`,
@@ -1087,6 +1101,7 @@ impl Pipeline {
                 wake: self.readiness_wake.clone(),
             },
             self.io.handle(),
+            Arc::clone(&self.sink_clock),
         );
         let shards = pool.readiness();
         self.sinks.push((
@@ -1441,6 +1456,7 @@ fn combine_drains(drains: Vec<(String, SinkDrainFn)>) -> SinkDrainFn {
 #[cfg(all(test, not(loom)))]
 mod tests {
     use super::*;
+    use crate::clock::tokio::TestClock as IoTestClock;
     use crate::config::{ComponentConfig, FeedSection};
     use crate::error::SinkError;
     use crate::feed::memory::MemoryFeed;
@@ -1450,7 +1466,7 @@ mod tests {
         refusable_config, refused_at_load, test_config, test_options,
     };
     use crate::record::PartitionId;
-    use crate::sink::{NullWriter, SealedBatch, SinkParts, SinkPoolConfig};
+    use crate::sink::{NullWriter, SealedBatch, SinkParts, SinkPoolConfig, test_chunk};
     use crate::source::LaneId;
     use bytesize::ByteSize;
     use serde_yaml::Value::Null;
@@ -3006,6 +3022,48 @@ mod tests {
         assert!(
             err.starts_with("invalid configuration: sink: retry.initial"),
             "{err}"
+        );
+    }
+
+    /// `with_sink_clock` gives an installed sink's pool its clock: a drain of a
+    /// day abandons a held write once that clock passes the day.
+    #[test]
+    fn a_sink_drains_on_the_clock_the_builder_is_given() {
+        struct HeldWriter;
+        impl crate::sink::ShardWriter for HeldWriter {
+            type Endpoint = ();
+            async fn write_batch(&self, (): &(), _batch: &SealedBatch) -> Result<(), SinkError> {
+                std::future::pending().await
+            }
+        }
+        let day = Duration::from_secs(24 * 60 * 60);
+        let clock = IoTestClock::frozen();
+        let mut pipeline = Pipeline::from_config(test_config(1))
+            .expect("builder")
+            .with_sink_clock(Arc::clone(&clock) as _)
+            .sink(SinkParts::new(
+                "held",
+                HeldWriter,
+                vec![vec![()]],
+                SinkPoolConfig::default(),
+            ))
+            .expect("sink");
+        let (_, SinkAssembly { queues, drain, .. }) = pipeline.sinks.remove(0);
+        queues.try_send(0, test_chunk()).expect("room for a chunk");
+        drop(queues);
+        let drained = pipeline.io.spawn(drain(day));
+        // Stepped until the drain ends, since it reads its start on `clock`.
+        wait_until(HANG, "the drain to end on the test clock", || {
+            clock.advance(day);
+            drained.is_finished()
+        });
+        let report = pipeline.block_on(drained).expect("the drain ends");
+        assert_eq!(
+            report,
+            DrainReport {
+                flushed: 0,
+                abandoned: 1
+            }
         );
     }
 

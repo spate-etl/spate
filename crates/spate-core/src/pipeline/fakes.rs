@@ -22,6 +22,7 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
+use tokio::sync::oneshot;
 
 /// The client error a scripted failure carries as its source.
 #[derive(Debug, thiserror::Error)]
@@ -77,6 +78,9 @@ pub(crate) struct SourceLog {
     /// Lanes whose next poll signals the sender and blocks until the receiver
     /// fires or disconnects, as a lane that ignores its timeout does.
     pub(crate) held_polls: BTreeMap<LaneId, (mpsc::Sender<()>, mpsc::Receiver<()>)>,
+    /// Makes the sink's drain signal the sender when it starts, and end once
+    /// the receiver fires or disconnects.
+    pub(crate) held_drain: Option<(mpsc::Sender<()>, oneshot::Receiver<()>)>,
     /// The previous `finished()` read: the lane and its answer.
     pub(crate) last_finished_read: Option<(LaneId, bool)>,
     /// When set, `commit` and `flush_commits` fail retryably, modeling a

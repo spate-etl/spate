@@ -110,7 +110,7 @@ pub use fixtures::{
     ack_ref, component_config, confluent_frame, raw_payload, raw_payload_at, record, unique_name,
 };
 pub use logs::{LogCapture, capture_logs, show_logs};
-pub use pipeline::passthrough_runtime;
+pub use pipeline::{chain_runtime, passthrough_runtime};
 pub use run::{
     HANG, PipelineRun, wait_for_value, wait_for_value_async, wait_until, wait_until_async,
     yield_for_value, yield_until,

@@ -13,7 +13,9 @@ use spate_core::record::PartitionId;
 use spate_core::sink::KeyHashRouter;
 use spate_core::source::LaneId;
 use spate_json::{JsonFormat, JsonFormatConfig};
-use spate_test::{HANG, LogCapture, PipelineRun, TestEncoder, capture_sink, scripted_source};
+use spate_test::{
+    HANG, LogCapture, PipelineRun, TestEncoder, capture_sink, chain_runtime, scripted_source,
+};
 use tracing::Level;
 
 const SKIPPED: &str = "json record skipped by on_error policy";
@@ -67,23 +69,20 @@ where
 {
     let (source, handle) = scripted_source();
     let (sink, _script) = capture_sink(1, 1);
-    let runtime = Pipeline::from_config(PipelineConfig::from_str(&config(name)).expect("config"))
-        .expect("json format")
-        .sink(sink)
-        .expect("sink")
-        .chains(move |ctx| {
+    let runtime = chain_runtime(
+        Pipeline::from_config(PipelineConfig::from_str(&config(name)).expect("config"))
+            .expect("json format"),
+        source,
+        sink,
+        RuntimeOptions::default(),
+        move |ctx| {
             let chunk = ctx.chunk();
             chain_owned::<T, _>(deser.clone(), &ctx.pipeline, "main")
                 .map(|_: T| b"row".to_vec())
                 .sink(TestEncoder, KeyHashRouter, chunk, ctx.queues, ctx.budget)
                 .build()
-        })
-        .with_options(RuntimeOptions {
-            handle_signals: false,
-            ..RuntimeOptions::default()
-        })
-        .into_runtime(source)
-        .expect("into_runtime");
+        },
+    );
     let shutdown = runtime.shutdown_handle();
     let run = PipelineRun::spawn(move || runtime.run());
     let p = PartitionId(3);

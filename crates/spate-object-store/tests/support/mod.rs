@@ -21,8 +21,8 @@ use spate_json::JsonFormat;
 use spate_object_store::s3::S3Source;
 use spate_object_store::{DescriptorObject, SplitDescriptor, SplitRange};
 use spate_test::{
-    CaptureSink, PipelineRun, SinkScript, TestEncoder, capture_sink, passthrough_runtime,
-    wait_until,
+    CaptureSink, PipelineRun, SinkScript, TestEncoder, capture_sink, chain_runtime,
+    passthrough_runtime, wait_until,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -351,22 +351,13 @@ fn keyed_runtime(
     sink: CaptureSink,
     options: RuntimeOptions,
 ) -> PipelineRuntime<S3Source> {
-    pipeline
-        .sink(sink)
-        .expect("install the sink")
-        .chains(|ctx| {
-            let chunk = ctx.chunk();
-            chain(WithAttributes(BytesPassthrough), &ctx.pipeline, "main")
-                .map_rec::<Owned<Vec<u8>>, _>(key_then_bytes)
-                .sink(TestEncoder, KeyHashRouter, chunk, ctx.queues, ctx.budget)
-                .build()
-        })
-        .with_options(RuntimeOptions {
-            handle_signals: false,
-            ..options
-        })
-        .into_runtime(source)
-        .expect("build the runtime")
+    chain_runtime(pipeline, source, sink, options, |ctx| {
+        let chunk = ctx.chunk();
+        chain(WithAttributes(BytesPassthrough), &ctx.pipeline, "main")
+            .map_rec::<Owned<Vec<u8>>, _>(key_then_bytes)
+            .sink(TestEncoder, KeyHashRouter, chunk, ctx.queues, ctx.budget)
+            .build()
+    })
 }
 
 /// What a keyed row holds in place of a bucket when the record reports none.

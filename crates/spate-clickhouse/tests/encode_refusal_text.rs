@@ -12,7 +12,9 @@ use spate_core::pipeline::{ExitState, Pipeline, RuntimeOptions};
 use spate_core::record::PartitionId;
 use spate_core::sink::KeyHashRouter;
 use spate_core::source::LaneId;
-use spate_test::{HANG, PipelineRun, TestDeserializer, capture_sink, scripted_source};
+use spate_test::{
+    HANG, PipelineRun, TestDeserializer, capture_sink, chain_runtime, scripted_source,
+};
 
 const CONFIG: &str = r#"
 pipeline: { name: encode-refusal-text, threads: 1, io_threads: 1 }
@@ -47,11 +49,12 @@ fn row(payload: Vec<u8>) -> Row {
 fn the_failure_reason_omits_the_refused_value() {
     let (source, handle) = scripted_source();
     let (sink, _script) = capture_sink(1, 1);
-    let runtime = Pipeline::from_config(PipelineConfig::from_str(CONFIG).expect("config"))
-        .expect("builder")
-        .sink(sink)
-        .expect("sink")
-        .chains(move |ctx| {
+    let runtime = chain_runtime(
+        Pipeline::from_config(PipelineConfig::from_str(CONFIG).expect("config")).expect("builder"),
+        source,
+        sink,
+        RuntimeOptions::default(),
+        move |ctx| {
             let mut chunk = ctx.chunk();
             chunk.encode_policy = ErrorPolicy::Fail;
             chain_owned::<Vec<u8>, _>(TestDeserializer::passthrough(), &ctx.pipeline, "main")
@@ -64,13 +67,8 @@ fn the_failure_reason_omits_the_refused_value() {
                     ctx.budget,
                 )
                 .build()
-        })
-        .with_options(RuntimeOptions {
-            handle_signals: false,
-            ..RuntimeOptions::default()
-        })
-        .into_runtime(source)
-        .expect("into_runtime");
+        },
+    );
     let run = PipelineRun::spawn(move || runtime.run());
     let p = PartitionId(0);
     handle.assign_lanes(&[(LaneId(0), p)]);

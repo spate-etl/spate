@@ -15,7 +15,8 @@ use spate_core::sink::{KeyHashRouter, shard_queues};
 use spate_core::source::{LaneId, Source, SourceCtx, SourceEvent, SourceLane};
 use spate_csv::{CsvFormat, CsvFormatConfig, CsvFraming, TsvFormat, TsvFormatConfig};
 use spate_test::{
-    HANG, PipelineRun, TestEncoder, capture_sink, metric_value, render_metrics, scripted_source,
+    HANG, PipelineRun, TestEncoder, capture_sink, chain_runtime, metric_value, render_metrics,
+    scripted_source,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -240,10 +241,12 @@ fn fail_under_the_chain_fail_policy_stops_without_quoting_the_record() {
     .expect("csv format")
     .with_framing(CsvFraming::Document)
     .serde_deserializer::<Event>();
-    let runtime = pipeline
-        .sink(sink)
-        .expect("sink")
-        .chains(move |ctx| {
+    let runtime = chain_runtime(
+        pipeline,
+        source,
+        sink,
+        RuntimeOptions::default(),
+        move |ctx| {
             let chunk = ctx.chunk();
             chain_owned::<Event, _>(deser.clone(), &ctx.pipeline, "main")
                 .with_deser_error_policy(ErrorPolicy::Fail)
@@ -256,13 +259,8 @@ fn fail_under_the_chain_fail_policy_stops_without_quoting_the_record() {
                 })
                 .sink(TestEncoder, KeyHashRouter, chunk, ctx.queues, ctx.budget)
                 .build()
-        })
-        .with_options(RuntimeOptions {
-            handle_signals: false,
-            ..RuntimeOptions::default()
-        })
-        .into_runtime(source)
-        .expect("into_runtime");
+        },
+    );
     let run = PipelineRun::spawn(move || runtime.run());
     let p = PartitionId(0);
     handle.assign_lanes(&[(LaneId(0), p)]);

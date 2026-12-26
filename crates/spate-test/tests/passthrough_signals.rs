@@ -1,13 +1,20 @@
-//! A SIGTERM leaves a `passthrough_runtime` run going, so a signal stays the
-//! test process's. Its own test binary, since the signal goes to the process.
+//! A SIGTERM leaves a `passthrough_runtime` or `chain_runtime` run going, so a
+//! signal stays the test process's. Its own test binary, with one test, since
+//! the signal goes to the process.
 #![cfg(unix)]
 
 use spate_core::config::PipelineConfig;
-use spate_core::pipeline::{Pipeline, RuntimeOptions};
+use spate_core::ops::chain_owned;
+use spate_core::pipeline::{Pipeline, PipelineRuntime, RuntimeOptions};
 use spate_core::record::PartitionId;
+use spate_core::sink::KeyHashRouter;
 use spate_core::source::LaneId;
-use spate_test::{PipelineRun, TestEncoder, capture_sink, passthrough_runtime, scripted_source};
-use tokio::signal::unix::{SignalKind, signal};
+use spate_test::{
+    BytesPassthrough, CaptureSink, PipelineRun, ScriptedSource, TestEncoder, capture_sink,
+    chain_runtime, passthrough_runtime, scripted_source,
+};
+use tokio::runtime::Runtime;
+use tokio::signal::unix::{Signal, SignalKind, signal};
 
 const CONFIG: &str = r#"
 pipeline: { name: signal-off, threads: 1, io_threads: 1 }
@@ -18,8 +25,9 @@ source: { scripted: {} }
 sink: { capture: {} }
 "#;
 
-/// `handle_signals: true` in the options does not reach the run: records keep
-/// committing after each SIGTERM, and the shutdown handle ends the run.
+/// `handle_signals: true` in the options reaches neither function's run:
+/// records keep committing after each SIGTERM, and the shutdown handle ends the
+/// run.
 #[test]
 fn a_sigterm_leaves_the_run_going() {
     // A listener of the test's own replaces the default action, so the signal
@@ -30,15 +38,47 @@ fn a_sigterm_leaves_the_run_going() {
         .unwrap();
     let mut listener = signals.block_on(async { signal(SignalKind::terminate()).unwrap() });
 
+    outlives_sigterms(
+        &signals,
+        &mut listener,
+        |pipeline, source, sink, options| {
+            passthrough_runtime(pipeline, source, sink, TestEncoder, options)
+        },
+    );
+    outlives_sigterms(
+        &signals,
+        &mut listener,
+        |pipeline, source, sink, options| {
+            chain_runtime(pipeline, source, sink, options, |ctx| {
+                let chunk = ctx.chunk();
+                chain_owned::<Vec<u8>, _>(BytesPassthrough, &ctx.pipeline, "main")
+                    .sink(TestEncoder, KeyHashRouter, chunk, ctx.queues, ctx.budget)
+                    .build()
+            })
+        },
+    );
+}
+
+/// Sends SIGTERMs to the run `assemble` builds and asserts it goes on.
+#[track_caller]
+fn outlives_sigterms(
+    signals: &Runtime,
+    listener: &mut Signal,
+    assemble: impl FnOnce(
+        Pipeline,
+        ScriptedSource,
+        CaptureSink,
+        RuntimeOptions,
+    ) -> PipelineRuntime<ScriptedSource>,
+) {
     let (source, handle) = scripted_source();
     let (sink, _script) = capture_sink(1, 1);
     let pipeline =
         Pipeline::from_config(PipelineConfig::from_str(CONFIG).expect("config")).expect("builder");
-    let runtime = passthrough_runtime(
+    let runtime = assemble(
         pipeline,
         source,
         sink,
-        TestEncoder,
         RuntimeOptions {
             handle_signals: true,
             ..RuntimeOptions::default()

@@ -59,7 +59,7 @@ use spate_core::pipeline::{Pipeline, RuntimeOptions};
 use spate_core::record::{PartitionId, RawPayload, Record};
 use spate_core::sink::DrainReport;
 use spate_core::source::LaneId;
-use spate_test::{HANG, PipelineRun, scripted_source};
+use spate_test::{HANG, PipelineRun, chain_runtime, scripted_source};
 use spate_test_support::docker_name;
 use testcontainers_modules::testcontainers::{ContainerAsync, ImageExt};
 
@@ -500,10 +500,12 @@ fn build_and_run(config: &str, payloads: &[String]) -> DrainReport {
         .expect("sku is a row column");
     let encoder = sink.encoder::<Owned<LineRow>>();
     let (source, handle) = scripted_source();
-    let runtime = pipeline
-        .sink(sink)
-        .expect("sink")
-        .chains(move |ctx| {
+    let runtime = chain_runtime(
+        pipeline,
+        source,
+        sink,
+        RuntimeOptions::default(),
+        move |ctx| {
             let chunk = ctx.chunk();
             chain(BatchDeser, &ctx.pipeline, "main")
                 .flat_map::<Owned<LineRow>, _>(explode)
@@ -515,13 +517,8 @@ fn build_and_run(config: &str, payloads: &[String]) -> DrainReport {
                     ctx.budget,
                 )
                 .build()
-        })
-        .with_options(RuntimeOptions {
-            handle_signals: false,
-            ..RuntimeOptions::default()
-        })
-        .into_runtime(source)
-        .expect("into_runtime");
+        },
+    );
     let shutdown = runtime.shutdown_handle();
     let run = PipelineRun::spawn(move || runtime.run());
 

@@ -9,8 +9,8 @@ use spate_core::record::PartitionId;
 use spate_core::sink::KeyHashRouter;
 use spate_core::source::LaneId;
 use spate_test::{
-    HANG, PipelineRun, TestDeserializer, TestEncoder, capture_sink, decode_rows, metric_value,
-    scripted_source, unique_name,
+    HANG, PipelineRun, TestDeserializer, TestEncoder, capture_sink, chain_runtime, decode_rows,
+    metric_value, scripted_source, unique_name,
 };
 
 const P: PartitionId = PartitionId(0);
@@ -43,21 +43,18 @@ fn a_not_ready_payload_is_replayed_and_delivered() {
     let deser = TestDeserializer::not_ready_on_prefix(&b"wait:"[..], 3);
     let builder = pipeline(&name, "{}");
     let exposition = builder.metrics().clone();
-    let runtime = builder
-        .sink(sink)
-        .expect("sink")
-        .chains(move |ctx| {
+    let runtime = chain_runtime(
+        builder,
+        source,
+        sink,
+        RuntimeOptions::default(),
+        move |ctx| {
             let chunk = ctx.chunk();
             chain_owned::<Vec<u8>, _>(deser.clone(), &ctx.pipeline, "main")
                 .sink(TestEncoder, KeyHashRouter, chunk, ctx.queues, ctx.budget)
                 .build()
-        })
-        .with_options(RuntimeOptions {
-            handle_signals: false,
-            ..RuntimeOptions::default()
-        })
-        .into_runtime(source)
-        .expect("into_runtime");
+        },
+    );
     let shutdown = runtime.shutdown_handle();
     let run = PipelineRun::spawn(move || runtime.run());
 
@@ -101,10 +98,12 @@ fn a_not_ready_payload_is_replayed_and_delivered() {
 fn a_fatal_payload_ends_the_run() {
     let (source, handle) = scripted_source();
     let (sink, _script) = capture_sink(1, 1);
-    let runtime = pipeline(&unique_name("deser-fatal"), "{ exporter: none }")
-        .sink(sink)
-        .expect("sink")
-        .chains(move |ctx| {
+    let runtime = chain_runtime(
+        pipeline(&unique_name("deser-fatal"), "{ exporter: none }"),
+        source,
+        sink,
+        RuntimeOptions::default(),
+        move |ctx| {
             let chunk = ctx.chunk();
             chain_owned::<Vec<u8>, _>(
                 TestDeserializer::fatal_on_prefix(&b"fatal:"[..]),
@@ -113,13 +112,8 @@ fn a_fatal_payload_ends_the_run() {
             )
             .sink(TestEncoder, KeyHashRouter, chunk, ctx.queues, ctx.budget)
             .build()
-        })
-        .with_options(RuntimeOptions {
-            handle_signals: false,
-            ..RuntimeOptions::default()
-        })
-        .into_runtime(source)
-        .expect("into_runtime");
+        },
+    );
     let run = PipelineRun::spawn(move || runtime.run());
 
     handle.assign_lanes(&[(LaneId(0), P)]);

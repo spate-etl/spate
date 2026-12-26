@@ -1,7 +1,8 @@
 name: Perf
 
 # The instruction-count tier: cache warming, one job per shard and the report.
-# Called from ci.yml, whose `changes` job computes every input.
+# ci.yml calls it to compare a pull request with its merge base, and weekly.yml
+# calls it with `base-toolchain` to compare one commit under two toolchains.
 on:
   workflow_call:
     inputs:
@@ -11,6 +12,20 @@ on:
       bench-shards:
         type: string
         required: true
+      toolchain:
+        description: The toolchain the head leg, or the only leg, builds with.
+        type: string
+        default: stable
+      base-toolchain:
+        description: >
+          Measure this commit under this toolchain first and compare against it,
+          in place of the merge base. Empty compares with the merge base.
+        type: string
+        default: ""
+    outputs:
+      has_regressions:
+        description: Whether a metric crossed its threshold, `true` or `false`.
+        value: ${{ jobs.perf-report.outputs.has_regressions }}
 
 permissions:
   contents: read
@@ -96,9 +111,16 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      # Ahead of the head's toolchain: the last one installed is the default.
+      - id: base-rust
+        if: inputs.base-toolchain != ''
+        uses: ./.github/actions/setup-rust
+        with:
+          toolchain: ${{ inputs.base-toolchain }}
       - id: rust
         uses: ./.github/actions/setup-rust
         with:
+          toolchain: ${{ inputs.toolchain }}
           shared-key: bench
           # A pure consumer of the entry `perf-warm` owns.
           cache-save: never
@@ -172,7 +194,7 @@ jobs:
       # axis measures the default arm and the delta is arm mismatch.
       - name: Measure the merge base
         id: base
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && inputs.base-toolchain == ''
         continue-on-error: true
         env:
           PACKAGE: ${{ matrix.package }}
@@ -231,11 +253,28 @@ jobs:
             echo "merge-base=$merge_base"
           } >>"$GITHUB_OUTPUT"
 
+      # Without `continue-on-error`: rows with no baseline never flag, so a base
+      # leg that failed and passed would read as a week with no rise.
+      - name: Measure the base toolchain
+        id: base-toolchain
+        if: inputs.base-toolchain != ''
+        env:
+          GUNGRAUN_SAVE_BASELINE: base
+          RUSTUP_TOOLCHAIN: ${{ steps.base-rust.outputs.toolchain }}
+          PACKAGE: ${{ matrix.package }}
+          CARGO_FEATURES: ${{ matrix.cargo_features }}
+        run: |
+          set -euo pipefail
+          # A restored cargo cache's counter output would become the comparison.
+          rm -rf target/gungraun
+          cargo xtask bench gungraun --features "$CARGO_FEATURES" --run "$PACKAGE"
+          echo "measured=true" >>"$GITHUB_OUTPUT"
+
       # Writes one summary per bench for the stamping step below to collect.
       - name: Instruction counts
         env:
           GUNGRAUN_SAVE_SUMMARY: json
-          GUNGRAUN_BASELINE: ${{ steps.base.outputs.measured == 'true' && 'base' || '' }}
+          GUNGRAUN_BASELINE: ${{ (steps.base.outputs.measured == 'true' || steps.base-toolchain.outputs.measured == 'true') && 'base' || '' }}
           PACKAGE: ${{ matrix.package }}
           CARGO_FEATURES: ${{ matrix.cargo_features }}
         run: |
@@ -260,8 +299,9 @@ jobs:
       # stamped here for `cargo xtask bench report`. Empty `baseline` renders as
       # *no baseline*.
       #
-      # The compiler is stamped alongside it. Codegen moves a count, and both
-      # legs of this job run under one toolchain.
+      # The head's compiler is stamped alongside it, since codegen moves a count.
+      # The base leg ran under the same one unless `base-toolchain` names
+      # another, and `baseline` then holds that compiler.
       - name: Stamp this shard's summaries
         env:
           PACKAGE: ${{ matrix.package }}
@@ -269,6 +309,7 @@ jobs:
           ARCH: ${{ matrix.arch }}
           BASE_MEASURED: ${{ steps.base.outputs.measured }}
           MERGE_BASE: ${{ steps.base.outputs.merge-base }}
+          BASE_RUSTC: ${{ steps.base-rust.outputs.rustc }}
           RUSTC: ${{ steps.rust.outputs.rustc }}
         run: |
           set -euo pipefail
@@ -281,7 +322,9 @@ jobs:
             echo "::error::$PACKAGE ($ARM, $ARCH) wrote no summary.json; GUNGRAUN_SAVE_SUMMARY may no longer be honoured"
             exit 1
           fi
-          if [[ "$BASE_MEASURED" == "true" ]]; then
+          if [[ -n "$BASE_RUSTC" ]]; then
+            baseline="$BASE_RUSTC"
+          elif [[ "$BASE_MEASURED" == "true" ]]; then
             baseline="main @ ${MERGE_BASE:0:12}"
           else
             baseline=""
@@ -327,13 +370,20 @@ jobs:
       # a report that cannot read the summaries fails the job.
       - name: Report instruction counts
         id: report
+        env:
+          BASE_TOOLCHAIN: ${{ inputs.base-toolchain }}
         run: |
           set -euo pipefail
           mkdir -p shards
           find shards -name '*.jsonl' -exec cat {} + >gungraun-summaries.jsonl
-          mkdir -p perf-regressions
+          mkdir -p perf-regressions perf-flagged
+          mode=()
+          if [[ -n "$BASE_TOOLCHAIN" ]]; then
+            mode=(--toolchains --flagged-out perf-flagged/flagged.md)
+          fi
           cargo xtask bench report \
             --regressions-out perf-regressions/has_regressions \
+            ${mode[@]+"${mode[@]}"} \
             gungraun-summaries.jsonl "baseline" >>"$GITHUB_STEP_SUMMARY"
 
       # The flag as a job output, for `perf-threads`. The file holds `true` or
@@ -358,6 +408,16 @@ jobs:
           name: perf-regressions
           path: perf-regressions/has_regressions
 
+      # For the caller's issue. A pull request's own comparison uploads none, so
+      # no fork-authored text reaches a job that can write.
+      - name: Upload the flagged rows
+        if: inputs.base-toolchain != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: perf-flagged
+          path: perf-flagged/flagged.md
+          if-no-files-found: error
+
   # A flagged change also runs the many-thread check, which reads what the
   # counted tier cannot: allocator contention between pipeline threads.
   # Advisory, under the rule above: a failed gate is reported and passes, and
@@ -367,6 +427,7 @@ jobs:
     needs: perf-report
     if: >-
       ${{ !cancelled() && github.event_name == 'pull_request'
+      && inputs.base-toolchain == ''
       && needs.perf-report.outputs.has_regressions == 'true' }}
     uses: ./.github/workflows/threads.yml
     with:

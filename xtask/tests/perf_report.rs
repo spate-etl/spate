@@ -44,8 +44,9 @@ A **bold** delta crossed a provisional threshold, which syncs the
 ";
 
 /// The usage line every invocation naming no readable summaries file reports.
-const USAGE: &str = "xtask: usage: cargo xtask bench report [--regressions-out FILE] <summaries> \
-                     [<baseline-label>]. Needs a non-empty, readable summaries file\n";
+const USAGE: &str = "xtask: usage: cargo xtask bench report [--regressions-out FILE] \
+                     [--flagged-out FILE] [--toolchains] <summaries> [<baseline-label>]. Needs a \
+                     non-empty, readable summaries file\n";
 
 /// A directory holding this case's fixtures and whatever flag file it writes.
 struct Scratch(support::Scratch);
@@ -459,6 +460,28 @@ fn the_stamp_perf_yml_writes_names_every_key_the_report_reads() {
 /// into `spate_shard`.
 #[test]
 fn the_stamp_step_writes_the_legs_architecture() {
+    let shard = stamp("arch", "");
+    assert_eq!(shard["package"], "spate-json");
+    assert_eq!(shard["features"], "simd");
+    assert_eq!(shard["arch"], "aarch64");
+}
+
+/// The old column is named after the merge base, or after the base toolchain's
+/// compiler where one built it. The new column's compiler is the head's.
+#[test]
+fn the_stamp_step_names_what_the_baseline_was_built_from() {
+    let merge_base = stamp("merge-base", "");
+    assert_eq!(merge_base["baseline"], "main @ 0123456789ab");
+    let toolchain = stamp("toolchain", "rustc 0.9");
+    assert_eq!(toolchain["baseline"], "rustc 0.9");
+    for shard in [merge_base, toolchain] {
+        assert_eq!(shard["rustc"], "rustc 1.0");
+    }
+}
+
+/// The `spate_shard` object the stamp step writes, run as `perf.yml` holds it.
+/// `base_rustc` is empty where no base toolchain was installed.
+fn stamp(case: &str, base_rustc: &str) -> serde_json::Value {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let text = std::fs::read_to_string(root.join(".github/workflows/perf.yml")).unwrap();
     let wf: serde_yaml::Value = serde_yaml::from_str(&text).unwrap();
@@ -475,6 +498,7 @@ fn the_stamp_step_writes_the_legs_architecture() {
         ("steps.base.outputs.measured", "true"),
         ("steps.base.outputs.merge-base", "0123456789abcdef"),
         ("steps.rust.outputs.rustc", "rustc 1.0"),
+        ("steps.base-rust.outputs.rustc", base_rustc),
     ];
     let expand = |v: &str| -> String {
         let mut out = v.to_owned();
@@ -490,7 +514,7 @@ fn the_stamp_step_writes_the_legs_architecture() {
         }
         out
     };
-    let scratch = support::Scratch::new("spate-xtask-perf-report-stamp").unwrap();
+    let scratch = support::Scratch::new(&format!("spate-xtask-perf-report-stamp-{case}")).unwrap();
     let dir = scratch.dir();
     std::fs::create_dir_all(dir.join("target/gungraun/b")).unwrap();
     std::fs::write(
@@ -514,8 +538,94 @@ fn the_stamp_step_writes_the_legs_architecture() {
     );
     let line = std::fs::read_to_string(dir.join("shard/spate-json.simd.jsonl")).unwrap();
     let got: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
-    let shard = &got["spate_shard"];
-    assert_eq!(shard["package"], "spate-json", "{line}");
-    assert_eq!(shard["features"], "simd", "{line}");
-    assert_eq!(shard["arch"], "aarch64", "{line}");
+    got["spate_shard"].clone()
+}
+
+/// Two toolchains over one commit: a heap row and an instruction row over their
+/// thresholds, a peak that fell, and a second bench that moved nothing.
+fn two_toolchains() -> String {
+    let stamp = r#""spate_shard":{"package":"spate-json","features":"default","baseline":"rustc 1.0","rustc":"rustc 1.1","arch":"aarch64"},"package_dir""#;
+    let hot = r#"{"version":"7","package_dir":"/w/crates/spate-json","module_path":"d::g::hot","id":"one","profiles":[{"tool":"Callgrind","data":{"total":{"metrics":{"Dr":{"values":{"new":9,"old":1},"change":{"diff_pct":"800.0"}},"Ir":{"values":{"new":107000,"old":100000},"change":{"diff_pct":"7.0"}}}}}},{"tool":"DHAT","data":{"total":{"metrics":{"TotalBlocks":{"values":{"new":38,"old":40},"change":{"diff_pct":"-5.0"}},"AtTGmaxBytes":{"values":{"new":4342,"old":4096},"change":{"diff_pct":"6.0"}}}}}}]}"#;
+    let quiet = r#"{"version":"7","package_dir":"/w/crates/spate-json","module_path":"d::g::quiet","id":"one","profiles":[{"tool":"Callgrind","data":{"total":{"metrics":{"Ir":{"values":{"new":100000,"old":99000},"change":{"diff_pct":"1.0"}}}}}}]}"#;
+    [quiet, hot]
+        .map(|s| s.replace(r#""package_dir""#, stamp))
+        .join("\n")
+}
+
+/// The flagged table holds each metric over its threshold once and nothing
+/// else, with both compilers as its headers.
+#[test]
+fn the_flagged_file_holds_only_the_rows_over_a_threshold() {
+    let scratch = Scratch::new("flagged");
+    let summaries = scratch.summaries(&two_toolchains());
+    let flagged = scratch.0.join("flagged.md");
+    let out = report(&[
+        "--toolchains",
+        "--regressions-out",
+        &path(&scratch.flag()),
+        "--flagged-out",
+        &path(&flagged),
+        &path(&summaries),
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(scratch.flag_body().as_deref(), Some("true\n"));
+    assert_eq!(
+        std::fs::read_to_string(&flagged).unwrap(),
+        "\
+| Shard | Arch | Bench | Metric | rustc 1.1 | rustc 1.0 | Δ |
+| --- | --- | --- | --- | ---: | ---: | ---: |
+| spate-json (default) | aarch64 | g::hot one | Ir | 107000 | 100000 | +7% |
+| spate-json (default) | aarch64 | g::hot one | TotalBlocks | 38 | 40 | -5% |
+| spate-json (default) | aarch64 | g::hot one | AtTGmaxBytes | 4342 | 4096 | +6% |
+"
+    );
+}
+
+/// A report over two toolchains names each column's compiler, and says nothing
+/// of a pull request, its label or its thread check.
+#[test]
+fn a_toolchain_report_names_both_compilers() {
+    let scratch = Scratch::new("toolchains");
+    let summaries = scratch.summaries(&two_toolchains());
+    let out = report(&["--toolchains", &path(&summaries)]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(
+        text.starts_with(
+            "## Instruction counts\n\n\
+             Callgrind instructions (`Ir`) per bench: rustc 1.1 vs rustc 1.0.\n\
+             Both columns are the same commit.\n\
+             A **bold** delta crossed a provisional threshold.\n\n\
+             | Shard | Arch | Bench | rustc 1.1 | rustc 1.0 | Δ |\n"
+        ),
+        "{text}"
+    );
+    for absent in ["pull request", "| PR |", "affects-performance", "Built by"] {
+        assert!(!text.contains(absent), "{absent}: {text}");
+    }
+}
+
+/// Shards built by different compilers share no column header, so the new
+/// column takes a generic one.
+#[test]
+fn shards_on_different_compilers_take_a_generic_header() {
+    let scratch = Scratch::new("split-toolchains");
+    let body = two_toolchains().replacen("rustc 1.1", "rustc 1.2", 1);
+    let out = report(&["--toolchains", &path(&scratch.summaries(&body))]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(
+        stdout(&out).contains("| Shard | Arch | Bench | new toolchain | rustc 1.0 | Δ |"),
+        "{}",
+        stdout(&out)
+    );
+}
+
+/// A flagged file with no name is rejected before anything is read.
+#[test]
+fn an_empty_flagged_file_name_is_rejected() {
+    let scratch = Scratch::new("empty-flagged-name");
+    let summaries = scratch.summaries(HOT);
+    let out = report(&["--flagged-out", "", &path(&summaries)]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert_eq!(stderr(&out), "xtask: --flagged-out needs a file argument\n");
 }

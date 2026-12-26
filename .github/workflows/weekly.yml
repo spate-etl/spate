@@ -355,9 +355,126 @@ jobs:
     with:
       advisory: false
 
+  # The counted benches on this commit under beta, against stable. A pull
+  # request measures both of its legs under one toolchain, so a compiler that
+  # costs more instructions moves both and shows in neither.
+  beta-counts-plan:
+    name: Plan the beta instruction counts
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    outputs:
+      bench: ${{ steps.plan.outputs.bench }}
+      bench-shards: ${{ steps.plan.outputs.bench-shards }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: xtask
+          cache-save: never
+      # A scheduled or dispatched event selects every shard.
+      - id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: cargo xtask ci-changes
+
+  beta-counts:
+    name: Instruction counts on beta
+    needs: beta-counts-plan
+    uses: ./.github/workflows/perf.yml
+    with:
+      bench: ${{ needs.beta-counts-plan.outputs.bench }}
+      bench-shards: ${{ needs.beta-counts-plan.outputs.bench-shards }}
+      toolchain: beta
+      base-toolchain: stable
+
+  beta-counts-report:
+    name: Report the beta instruction counts
+    runs-on: ubuntu-latest
+    needs: [beta-counts-plan, beta-counts]
+    if: >-
+      always() && (contains(needs.*.result, 'failure')
+      || needs.beta-counts.outputs.has_regressions == 'true')
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    env:
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The toolchain is for xtask, which writes the body.
+      - uses: ./.github/actions/setup-rust
+        with:
+          shared-key: xtask
+          cache-save: never
+
+      - name: Download the flagged rows
+        if: needs.beta-counts.outputs.has_regressions == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: perf-flagged
+          path: ${{ runner.temp }}/flagged
+      - name: Write the issue body for the counts
+        if: needs.beta-counts.outputs.has_regressions == 'true'
+        run: |
+          set -euo pipefail
+          where=$'Build, CI, or the examples\n\nThe `Instruction counts on beta` job of the weekly scheduled run.'
+          version="\`main\` at $SHA"
+          what="The same commit crosses a counted-tier threshold when beta builds it in place of stable, on the [weekly run]($RUN_URL). Beta becomes stable within six weeks."
+          expected="Every count stays under its threshold. To tell a codegen change from a change in how rustc splits the crate, run the bench under both toolchains with \`CARGO_PROFILE_BENCH_CODEGEN_UNITS=1\`, as the performance page of the developer guide shows. A rise that remains can be reported to rust-lang/rust before the release."
+          again="Still over a threshold at $SHA, on the [weekly run]($RUN_URL)."
+          cargo xtask bug-report --out "$RUNNER_TEMP/counts.md" \
+            --answer components="$where" \
+            --answer version="$version" \
+            --answer what="$what" \
+            --answer-file what="$RUNNER_TEMP/flagged/flagged.md" \
+            --answer expected="$expected"
+          cargo xtask bug-report --out "$RUNNER_TEMP/counts-again.md" \
+            --answer what="$again" \
+            --answer-file what="$RUNNER_TEMP/flagged/flagged.md"
+      - name: Report the counts as an issue
+        if: ${{ !cancelled() && needs.beta-counts.outputs.has_regressions == 'true' }}
+        uses: ./.github/actions/file-issue
+        with:
+          title: "[bug] Counted benches cross a threshold on the beta toolchain"
+          body-file: ${{ runner.temp }}/counts.md
+          comment-file: ${{ runner.temp }}/counts-again.md
+
+      - name: Write the issue body for a failure
+        if: ${{ !cancelled() && contains(needs.*.result, 'failure') }}
+        run: |
+          set -euo pipefail
+          where=$'Build, CI, or the examples\n\nThe `Instruction counts on beta` job of the weekly scheduled run.'
+          version="\`main\` at $SHA"
+          what="The comparison of beta with stable did not finish on the [weekly run]($RUN_URL). The failed job's log has the cause."
+          expected='Every shard measures both toolchains and the report renders.'
+          again="Still failing at $SHA, on the [weekly run]($RUN_URL)."
+          cargo xtask bug-report --out "$RUNNER_TEMP/failure.md" \
+            --answer components="$where" \
+            --answer version="$version" \
+            --answer what="$what" \
+            --answer expected="$expected"
+          cargo xtask bug-report --out "$RUNNER_TEMP/failure-again.md" \
+            --answer what="$again"
+      - name: Report the failure as an issue
+        if: ${{ !cancelled() && contains(needs.*.result, 'failure') }}
+        uses: ./.github/actions/file-issue
+        with:
+          title: "[bug] Counted benches fail on the beta toolchain"
+          body-file: ${{ runner.temp }}/failure.md
+          comment-file: ${{ runner.temp }}/failure-again.md
+
   # ===========================================================================
-  # Catch-all failure reporting. `beta` files its own issues and is absent from
-  # `needs` below so it is not reported twice.
+  # Catch-all failure reporting. `beta` and `beta-counts-report` file their own
+  # issues, and what they cover is absent from `needs` below so it is not
+  # reported twice.
   # ===========================================================================
   report:
     name: Report weekly failures

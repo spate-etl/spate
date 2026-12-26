@@ -46,7 +46,7 @@ Each tier answers a different question:
 
 | Tier | Command | What it answers | Runs on | Gates a pull request |
 | --- | --- | --- | --- | --- |
-| Counted | `cargo xtask bench counted` | How many instructions a case executes | Linux with valgrind | The region guard gates; the counts are advisory, and a flagged count starts the thread check |
+| Counted | `cargo xtask bench counted` | How many instructions a case executes | Linux with valgrind | The region guard gates; the counts are advisory, and a flagged count starts the thread check. The weekly run compares beta with stable and files an issue on a flagged count |
 | Allocation snapshots | `cargo xtask bench alloc` | How many allocations and bytes a case requests | Linux x86_64 and aarch64 | Yes: any difference fails |
 | Wall clock | `cargo xtask bench ab`, `cargo xtask bench arms` | Whether a change moved the time on a machine you control | Unix | No |
 | Thread check | `cargo xtask bench threads` | Whether many pipeline threads contend on glibc's allocator | Linux with glibc, and Docker | Advisory on a pull request; the weekly run fails on it |
@@ -129,6 +129,30 @@ The change can come from the library or from the bench rig: spate-json's `simd` 
 **Why:** each arm adds a pair of builds and valgrind runs on each architecture.
 
 A test under `cargo xtask tidy self-test` checks that every arm names a feature its package declares.
+
+### Compare two toolchains
+
+A pull request's two legs run under one toolchain, so a compiler that generates more instructions moves both legs and the delta reads zero.
+The weekly workflow measures that case: it counts one commit of `main` under stable and then under beta, on x86_64 and aarch64.
+When a count crosses a threshold, the run files an issue with the rows that crossed it.
+It gates nothing.
+A leg that fails to build or run files an issue of its own.
+
+**Why beta:** it becomes stable within six weeks, which leaves time to report a rise to rust-lang/rust before the release.
+
+Run the same comparison by hand on one crate, with both toolchains installed:
+
+```sh
+GUNGRAUN_SAVE_BASELINE=base cargo +stable xtask bench gungraun --run spate-core
+GUNGRAUN_BASELINE=base cargo +beta xtask bench gungraun --run spate-core
+```
+
+Then run the case that moved [at one codegen unit](#rerun-a-moved-case-at-one-codegen-unit) under both toolchains.
+A rise that goes away there came from how rustc divided the crate.
+A rise that stays is a change in the code the compiler generates.
+
+The comparison sees one step, from stable to beta.
+It does not show a rise that builds up below the threshold over several releases, one that first appears in a point release, or one that both toolchains already have.
 
 ## Run the allocation snapshots
 

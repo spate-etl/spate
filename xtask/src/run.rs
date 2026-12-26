@@ -1,9 +1,8 @@
 //! Child-process execution, and the error every command reports through.
 
 use std::ffi::OsStr;
-use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Child, ChildStderr, Command};
+use std::process::{Child, Command};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
@@ -228,9 +227,6 @@ pub(crate) enum Streams {
     Collect,
     /// Both collected.
     Capture,
-    /// stdout inherited, stderr copied to ours line by line and collected, so
-    /// a child killed at a timeout has still shown what it wrote.
-    Relay,
 }
 
 /// A child that ran to completion, whatever status it reported.
@@ -240,14 +236,14 @@ pub(crate) struct Completed {
     pub(crate) code: i32,
     /// Empty unless [`Streams::Collect`] or [`Streams::Capture`] gathered it.
     pub(crate) stdout: String,
-    /// Empty unless [`Streams::Capture`] or [`Streams::Relay`] gathered it.
+    /// Empty unless [`Streams::Capture`] gathered it.
     pub(crate) stderr: String,
 }
 
 /// Runs one step and answers how it finished, leaving a non-zero status for the
 /// caller to classify.
 pub(crate) fn complete(root: &Path, step: &Step<'_>, streams: Streams) -> Result<Completed, Error> {
-    collect(spawn(root, step, streams)?, streams, step.program)
+    collect(spawn(root, step, streams)?, step.program)
 }
 
 /// How a step run under a budget ended.
@@ -285,14 +281,13 @@ fn stop_within(
     first: &str,
     grace: Duration,
 ) -> Result<Bounded, Error> {
-    // Collected or relayed streams would make the waiter read to EOF, which a
-    // grandchild holding the pipes delays past the SIGKILL.
-    let streams = Streams::Inherit;
-    let child = spawn(root, step, streams)?;
+    // Collected streams would make the waiter read to EOF, which a grandchild
+    // holding the pipes delays past the SIGKILL.
+    let child = spawn(root, step, Streams::Inherit)?;
     let pid = child.id().to_string();
     let program = step.program.to_owned();
     let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || drop(tx.send(collect(child, streams, &program))));
+    std::thread::spawn(move || drop(tx.send(collect(child, &program))));
     let signal = |name: &str| {
         // A child that exited since the deadline makes `kill` fail, which
         // changes nothing: the waiter has already sent its result.
@@ -356,41 +351,22 @@ fn spawn(root: &Path, step: &Step<'_>, streams: Streams) -> Result<Child, Error>
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped());
         }
-        Streams::Relay => {
-            command.stderr(std::process::Stdio::piped());
-        }
     }
     command
         .spawn()
         .map_err(|e| Error::msg(format!("{}: {e}", step.program)))
 }
 
-/// Waits for a child started by [`spawn`] and gathers what `streams` asked
-/// for.
-fn collect(mut child: Child, streams: Streams, program: &str) -> Result<Completed, Error> {
-    let relayed = child
-        .stderr
-        .take_if(|_| streams == Streams::Relay)
-        .map(relay);
+/// Waits for a child started by [`spawn`] and gathers the streams it piped.
+fn collect(child: Child, program: &str) -> Result<Completed, Error> {
     let out = child
         .wait_with_output()
         .map_err(|e| Error::msg(format!("{program}: {e}")))?;
     Ok(Completed {
         code: shell_code(&out.status),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-        stderr: relayed.unwrap_or_else(|| String::from_utf8_lossy(&out.stderr).into_owned()),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
     })
-}
-
-/// Copies a child's stderr to ours as it arrives, and answers what it read.
-fn relay(stream: ChildStderr) -> String {
-    let mut reader = BufReader::new(stream);
-    let (mut seen, mut line) = (Vec::new(), Vec::new());
-    while reader.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
-        drop(std::io::stderr().write_all(&line));
-        seen.append(&mut line);
-    }
-    String::from_utf8_lossy(&seen).into_owned()
 }
 
 /// The status `$?` carries for a finished child.
@@ -565,7 +541,7 @@ mod tests {
         assert_eq!(done.stdout, "");
     }
 
-    /// `Capture` carries both streams, and `Relay` carries stderr alone.
+    /// `Capture` carries both streams, and `Collect` carries stdout alone.
     #[cfg(unix)]
     #[test]
     fn capture_carries_both_streams() {

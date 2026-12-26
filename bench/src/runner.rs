@@ -212,9 +212,9 @@ impl Runner {
         let _watchdog = Watchdog::start(self.period, self.label(args), note);
 
         let output = Command::new(&self.binary)
-            // The legs' binaries sit at paths of different lengths, and the
-            // length of `argv[0]` alone has moved a case by 6% on identical
-            // code.
+            // The two binaries of an `ab` sit at paths of different lengths,
+            // and the length of `argv[0]` alone has moved a case by 6% on
+            // identical code.
             .arg0(&self.target.target)
             .args(args)
             // In its own leg's tree. No case reads a file today, but the day

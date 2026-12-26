@@ -1,5 +1,6 @@
-//! The encode rig both the counted tier and the allocation snapshot drive:
-//! one encoder, the records it encodes, and the buffer it writes them into.
+//! The encode rig the counted tier, the allocation snapshot and the wall-clock
+//! tier drive: one encoder, the records it encodes, and the buffer it writes
+//! them into.
 //!
 //! Included with `#[path]`: a bench target is its own crate, so two targets
 //! measure one region only by compiling the same source.

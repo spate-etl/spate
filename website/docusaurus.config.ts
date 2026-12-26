@@ -34,7 +34,8 @@ import {
 //     regrouped by role; every page below moved).
 //   - guides/schema-validation -> connectors/sinks/clickhouse/schema-validation
 //     (the page was entirely ClickHouse-specific, so it moved to the connector
-//     it documents; see docs/STYLE.md § the framework/connector boundary).
+//     it documents; see "Keep framework pages vendor-neutral" in
+//     docs/developer/09-documentation.md).
 //   - DESIGN -> user-guide/concepts (the design document was dissolved: its
 //     rationale became docs/adr/, its invariants docs/INVARIANTS.md, and its
 //     architecture prose the Concepts section).
@@ -224,17 +225,17 @@ const config: Config = {
           editUrl: `${githubUrl}/edit/${SOURCE_REF}/docs/`,
           showLastUpdateTime: true,
           // Keep the Docusaurus defaults (they exclude `_*` MDX partials such as
-          // 04-connectors/_securing-kafka.mdx from becoming pages) and add the
-          // doc-standards file, a contributor reference rather than a site page.
+          // 04-connectors/_securing-kafka.mdx from becoming pages). Setting
+          // `exclude` replaces them, so they are repeated here.
           exclude: [
             '**/_*.{js,jsx,ts,tsx,md,mdx}',
             '**/_*/**',
             '**/*.test.{js,jsx,ts,tsx}',
             '**/__tests__/**',
-            'STYLE.md',
           ],
           // Renders `file=`/`region=` fences from the sources under `crates/`
-          // and `examples/` (docs/STYLE.md § 10). Registered BEFORE the
+          // and `examples/` ("Add a code example" in
+          // docs/developer/09-documentation.md). Registered BEFORE the
           // defaults, where `remarkPlugins` would run after them: the default
           // list ends with plugins that mutate the tree and can throw first
           // under this site's `onBrokenMarkdownLinks: 'throw'`, and a stale
@@ -301,7 +302,8 @@ const config: Config = {
         },
         pages: {
           // The homepage renders a region of a compiled example through the
-          // same plugin the docs use (docs/STYLE.md § 10).
+          // same plugin the docs use ("Add a code example" in
+          // docs/developer/09-documentation.md).
           beforeDefaultRemarkPlugins: [transclude],
         },
         theme: {

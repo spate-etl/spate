@@ -8,8 +8,10 @@ description: "REPLACE-ME: the connector in one or two sentences of 50 to 160 cha
 
   Underscore-prefixed, so Docusaurus does not render it as a page.
 
-  The rules behind this shape are in docs/STYLE.md §3. What to get right
-  before anything else:
+  This file is normative for a connector page's contents. Each rule sits beside
+  the section it governs. The rules for every page, and how a Default cell is
+  written, are in docs/developer/09-documentation.md. What to get right before
+  anything else:
 
     - This page names one vendor: its own. Link to other connectors, never
       explain them.
@@ -19,6 +21,16 @@ description: "REPLACE-ME: the connector in one or two sentences of 50 to 160 cha
   Delete every section that does not apply, but do not reorder the ones that
   remain, and do not rename them. `sources/kafka/README.mdx` is the worked
   reference if you want to see it filled in.
+
+  This wording is canonical, and opens its sentence verbatim: the summary
+  ("The `NAME` ROLE (`spate-NAME`, feature `NAME` on the `spate`
+  facade)"), "Construct it from the pipeline's opaque section", and "deserializes
+  into `NameConfig` (path); unknown fields are rejected with the offending key".
+  A paraphrase is a defect. A continuation is fine, as in "Construct it from the
+  pipeline's opaque section, with the runtime handle and a framer:", because a
+  reader scanning the connector pages still meets the same opening clause on
+  each. Do not improve the canonical part, and do not lose information to
+  preserve it.
 */}
 
 # `NAME` (source | sink | format | feed)
@@ -32,9 +44,10 @@ Construct it from the pipeline's opaque section:
 
 {/*
   This fence is a placeholder: `SECTION` and `NameThing` name nothing, so it
-  cannot compile, and it claims docs/STYLE.md §10's third exemption for exactly
-  as long as it stays a scaffold. A real page's Rust is rendered from a
-  compiled source instead. Leave the fence empty and put
+  cannot compile. It claims the exemption for a snippet that deliberately does
+  not compile (docs/developer/09-documentation.md, "Write a snippet by hand only
+  where it is exempt") for exactly as long as it stays a scaffold. A real page's
+  Rust is rendered from a compiled source instead. Leave the fence empty and put
   `file=crates/spate/examples/<example>.rs region=<name>` on the info string,
   with `// ANCHOR: <name>` and `// ANCHOR_END: <name>` around those lines in the
   example. Say once in prose which example it is and how to run it; the fence

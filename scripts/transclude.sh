@@ -454,7 +454,7 @@ self_test() {
     [ "$failures" -gt 0 ] && rc=1 || rc=0
     st "parent-directory escape rejected" "1" "$rc"
 
-    printf '# T\n\n```rust file=docs/STYLE.md\n```\n' >"$tmp/outside.md"
+    printf '# T\n\n```rust file=docs/INVARIANTS.md\n```\n' >"$tmp/outside.md"
     failures=0
     check_page "$tmp/outside.md" >/dev/null 2>&1
     [ "$failures" -gt 0 ] && rc=1 || rc=0
@@ -464,13 +464,13 @@ self_test() {
     # `examples/` from a sibling whose name starts with it.
     st "crates/ accepted" "0" "$(prefix_allowed crates/spate/src/lib.rs && echo 0 || echo 1)"
     st "examples/ accepted" "0" "$(prefix_allowed examples/docker/Dockerfile && echo 0 || echo 1)"
-    st "unlisted tree rejected" "1" "$(prefix_allowed docs/STYLE.md && echo 0 || echo 1)"
+    st "unlisted tree rejected" "1" "$(prefix_allowed docs/INVARIANTS.md && echo 0 || echo 1)"
     st "prefix is not a bare substring" "1" "$(prefix_allowed examplesX/y && echo 0 || echo 1)"
 
     # check_repo_links: a link is checked against the tree, not against the
     # `crates/` prefix: a page may point at any file in the repository.
     failures=0
-    check_repo_links "$tmp/x.md" 1 'see [STYLE](repo:docs/STYLE.md) and [c](repo:crates).'
+    check_repo_links "$tmp/x.md" 1 'see [INVARIANTS](repo:docs/INVARIANTS.md) and [c](repo:crates).'
     st "existing file and directory targets accepted" "0" "$failures"
 
     failures=0
@@ -482,7 +482,7 @@ self_test() {
     st "escapes rejected, both forms" "2" "$failures"
 
     failures=0
-    check_repo_links "$tmp/x.md" 1 '[l](repo:docs/STYLE.md#L10)' 2>/dev/null
+    check_repo_links "$tmp/x.md" 1 '[l](repo:docs/INVARIANTS.md#L10)' 2>/dev/null
     st "line fragment rejected" "1" "$failures"
 
     failures=0

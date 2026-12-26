@@ -71,7 +71,7 @@ A change that would add a second copy moves the first one to `spate-core`, the h
 | `ci/` | The pinned service images the container suites run against, one directory per service |
 | `toolchains/` | The dated nightly and the exact stable release that some CI jobs install, one `rust-toolchain.toml` each |
 | `changelog.d/` | One changelog fragment per pull request, assembled into `CHANGELOG.md` at release |
-| `docs/` | The user guide, this guide, the decision records, the invariants, the metrics and `STYLE.md` |
+| `docs/` | The user guide, this guide, the decision records, the invariants and the metrics |
 | `website/` | The Docusaurus site that renders `docs/` |
 | `handbook/` | The rules for writing outside the code, such as a blog post |
 | `.github/` | The workflows, the shared actions, the issue forms and the pull request template |

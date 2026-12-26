@@ -74,7 +74,7 @@ That includes the pages under `docs/`, a crate's `README.md`, rustdoc, and the c
 A page or a comment the diff made false is a finding, whether or not the diff touches it.
 For each identifier, config key, default, metric name and error message you change, search the tree for the places that describe it.
 
-The pages under `docs/` follow [`docs/STYLE.md`](repo:docs/STYLE.md), and `cargo xtask docs` builds them.
+The pages under `docs/` follow [Documentation](09-documentation.md), and `cargo xtask docs` builds them.
 
 Edit a root document only when the change is about what that document is for.
 When a change elsewhere makes a sentence there wrong, correct that sentence and add nothing.

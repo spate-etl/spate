@@ -17,7 +17,8 @@
  *
  * Nothing compiles a fenced block in an `.mdx` file, so a hand-written snippet
  * survives every gate this repository has. The source a fence points at carries
- * a check of its own. See `docs/STYLE.md` § 10.
+ * a check of its own. See "Add a code example" in
+ * `docs/developer/09-documentation.md`.
  *
  * Every failure below throws, and there is no way to switch that off.
  *
@@ -37,8 +38,9 @@ const REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
 // `crates/spate/examples/` because a trait definition worth quoting lives in a
 // connector's `src/`, and `clippy --workspace --all-targets` compiles all of it
 // alike. `examples/` holds the files a reader deploys, which dependency
-// automation edits and no documentation page can follow. `docs/STYLE.md` § 10
-// states the grounds for both and the editorial preference for an example.
+// automation edits and no documentation page can follow. "Add a code example" in
+// `docs/developer/09-documentation.md` states the grounds for both and the
+// editorial preference for an example.
 const ALLOWED_PREFIXES = ['crates/', 'examples/'];
 
 // `ANCHOR_END` contains `ANCHOR`, so the end pattern is always tested FIRST.
@@ -235,7 +237,8 @@ function resolveSource(rel: string): string {
   if (!ALLOWED_PREFIXES.some((p) => rel.startsWith(p))) {
     throw new Error(
       `file="${rel}" is outside the trees a page may quote from ` +
-        `(${ALLOWED_PREFIXES.join(', ')}). See docs/STYLE.md § 10.`,
+        `(${ALLOWED_PREFIXES.join(', ')}). ` +
+        'See "Add a code example" in docs/developer/09-documentation.md.',
     );
   }
   const abs = path.join(REPO_ROOT, rel);

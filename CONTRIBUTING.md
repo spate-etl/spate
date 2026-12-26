@@ -127,7 +127,7 @@ which, and `cargo xtask changelog new fixed …` scaffolds a fragment.
 
 [`.github/pull_request_template.md`](.github/pull_request_template.md) is the
 body structure. Tick its boxes by exit code, not by memory.
-[Before you open a pull request](docs/developer/09-before-review.md) says what
+[Before you open a pull request](docs/developer/10-before-review.md) says what
 a review checks, so you can run the same checks first.
 
 ## The invariants
@@ -140,10 +140,11 @@ number: "this touches INV-5" is the reviewable form.
 ## Documentation
 
 `docs/` is the published site, rendered in place.
-[`docs/STYLE.md`](docs/STYLE.md) is normative for it, including the rule that
-framework pages are vendor-neutral prose, and `cargo xtask docs` is the gate. A
-pull request that adds a connector adds its page, built from the template in
-`docs/STYLE.md` § 3.
+[Documentation](docs/developer/09-documentation.md) is normative for it,
+including the rule that framework pages are vendor-neutral prose, and
+`cargo xtask docs` is the gate. A pull request that adds a connector adds its
+page, built from
+[`_template.mdx`](docs/user-guide/04-connectors/_template.mdx).
 
 ## Security and legal
 

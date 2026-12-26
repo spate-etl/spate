@@ -24,7 +24,8 @@ This guide says how the work is done.
 6. [Adding a connector crate](06-connector-crate.md) — the conventions a shipped connector's public surface follows, and what its crate carries beyond its source.
 7. [Performance](07-performance.md) — the allocation-free per-record path, and the benchmark tiers that measure a change.
 8. [Code and comments](08-code-and-comments.md) — what rustdoc and a comment state, and the reuse rule.
-9. [Before you open a pull request](09-before-review.md) — the checks a review runs, so you can run them first.
+9. [Documentation](09-documentation.md) — where a page under `docs/` belongs, how it is written, and how its code examples are rendered.
+10. [Before you open a pull request](10-before-review.md) — the checks a review runs, so you can run them first.
 
 ## Where the rest lives
 
@@ -39,5 +40,4 @@ A page here links the document that owns a fact, and does not restate it.
 | [`SECURITY.md`](repo:SECURITY.md) | The threat model and the disclosure route |
 | [`ci/README.md`](repo:ci/README.md) | The pinned service images and their lanes |
 | [`changelog.d/README.md`](repo:changelog.d/README.md) | When a change needs a changelog fragment, and how to write one |
-| [Documentation standards](repo:docs/STYLE.md) | The rules for every page under `docs/`, this guide included |
 | [Spate invariants](../INVARIANTS.md) | The numbered properties the engine holds to |

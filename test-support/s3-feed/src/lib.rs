@@ -43,6 +43,10 @@ pub const CHECKPOINT: &str = "{ interval: 100ms }";
 /// [`CHECKPOINT`] leaves alone.
 pub const DRAIN_TIMEOUT: Duration = Duration::from_secs(25);
 
+/// The time a feed's close gets when the stop runs on a test clock. A feed can
+/// count its close in real time, so this is out of a slow runner's reach.
+pub const CLOSE_ON_TEST_CLOCK: Duration = Duration::from_secs(3600);
+
 /// The step a bounded job's end check reads the feed at.
 pub const STEP: Duration = Duration::from_secs(15);
 
@@ -59,6 +63,7 @@ pub struct RecordingFeed<F> {
     stops: Arc<AtomicUsize>,
     handed_back: Arc<Mutex<Vec<Receipt>>>,
     closes: Arc<Mutex<Vec<Duration>>>,
+    close_within: Option<Duration>,
 }
 
 impl<F> Clone for RecordingFeed<F> {
@@ -70,6 +75,7 @@ impl<F> Clone for RecordingFeed<F> {
             stops: Arc::clone(&self.stops),
             handed_back: Arc::clone(&self.handed_back),
             closes: Arc::clone(&self.closes),
+            close_within: self.close_within,
         }
     }
 }
@@ -94,7 +100,16 @@ impl<F> RecordingFeed<F> {
             stops: Arc::default(),
             handed_back: Arc::default(),
             closes: Arc::default(),
+            close_within: None,
         }
+    }
+
+    /// Give the feed's close `within` in place of the runtime's time, which is
+    /// still what [`closes`](Self::closes) records.
+    #[must_use]
+    pub fn with_close_within(mut self, within: Duration) -> RecordingFeed<F> {
+        self.close_within = Some(within);
+        self
     }
 
     /// The feed it records.
@@ -219,7 +234,7 @@ impl<F: Feed> Feed for RecordingFeed<F> {
 
     fn close(&self, within: Duration) -> Option<Confirmation> {
         self.closes.lock().unwrap().push(within);
-        self.inner.close(within)
+        self.inner.close(self.close_within.unwrap_or(within))
     }
 }
 
@@ -301,7 +316,8 @@ impl<F> Worker<F> {
 ///
 /// `pre` scripts the sink before data flows, `customize` is applied to the
 /// source, `checkpoint` is the `checkpoint:` section, and the stop is timed on
-/// `stop_clock` when one is given.
+/// `stop_clock` when one is given. The feed's close then gets
+/// [`CLOSE_ON_TEST_CLOCK`], and the sink's pool runs on a frozen clock.
 ///
 /// # Panics
 ///
@@ -351,11 +367,17 @@ pub fn launch_framed<F: Feed + 'static>(
     let yaml = pipeline_yaml(source_yaml, feed_section, checkpoint);
     let mut config = PipelineConfig::from_str(&yaml).unwrap();
     config.pipeline.name = spate_test::unique_name(&config.pipeline.name);
-    let pipeline = Pipeline::from_config(config).unwrap();
+    let mut pipeline = Pipeline::from_config(config).unwrap();
     let section = pipeline.config().feed.clone().unwrap();
     let io = pipeline.io_handle();
     let feed = Arc::new(connect(&section, &io).unwrap());
-    let recording = RecordingFeed::new(Arc::clone(&feed));
+    let mut recording = RecordingFeed::new(Arc::clone(&feed));
+    if stop_clock.is_some() {
+        recording = recording.with_close_within(CLOSE_ON_TEST_CLOCK);
+        // Nothing moves it, so the drain waits for a held write however long
+        // the test takes to release it.
+        pipeline = pipeline.with_sink_clock(IoTestClock::frozen());
+    }
     let source =
         customize(S3Source::from_component_config(&pipeline.config().source, &io, framer).unwrap());
     let mut pool = SinkPoolConfig::default();

@@ -1601,6 +1601,25 @@ fn the_two_baselines_exclude_each_other() {
     let inputs = &perf["on"]["workflow_call"]["inputs"];
     assert_eq!(inputs["toolchain"]["default"].as_str(), Some("stable"));
     assert_eq!(inputs["base-toolchain"]["default"].as_str(), Some(""));
+    // The caller reads a missing output as empty, which files no issue.
+    assert_eq!(
+        perf["on"]["workflow_call"]["outputs"]["has_regressions"]["value"].as_str(),
+        Some("${{ jobs.perf-report.outputs.has_regressions }}")
+    );
+    let report = perf_step("perf-report", "report");
+    assert_eq!(
+        report["env"]["BASE_TOOLCHAIN"].as_str(),
+        Some("${{ inputs.base-toolchain }}")
+    );
+    let rows = perf_step("perf-report", "Upload the flagged rows")["with"]["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let run = report["run"].as_str().unwrap();
+    let mode = format!(
+        "if [[ -n \"$BASE_TOOLCHAIN\" ]]; then\n  mode=(--toolchains --flagged-out {rows})\nfi"
+    );
+    assert!(run.contains(&mode), "{run}");
 }
 
 /// The weekly comparison builds beta against stable over the classifier's own

@@ -240,6 +240,38 @@ fn a_stop_on_a_test_clock_gives_the_close_longer() {
     assert_eq!(worker.recording.closes(), [DRAIN_TIMEOUT]);
 }
 
+/// A stop on a test clock runs the sink's drain on the worker's `sink_clock`,
+/// which nothing moves.
+#[test]
+fn a_stop_on_a_test_clock_drains_the_sink_on_a_frozen_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = data_dir(&dir);
+    let (feed, script) = scripted_feed();
+    script.deliver(stage(&data, "a.ndjson", &recs("a", 1)));
+    let worker = launch_customized(
+        move |_, _| Ok(feed),
+        &file_source(&data, ""),
+        SCRIPTED,
+        |sink| sink.enqueue_global(WriteOutcome::ok().held()),
+        |source| source,
+        CHECKPOINT,
+        Some(spate_core::clock::TestClock::frozen()),
+    );
+    wait_until(HANG, "the write is held", || {
+        worker.script.held_writes() == 1
+    });
+    let clock = Arc::clone(worker.sink_clock.as_ref().unwrap());
+    let ends = clock.now() + DRAIN_TIMEOUT;
+    worker.shutdown.trigger();
+    wait_until(
+        HANG,
+        "the drain arms its deadline on the sink clock",
+        || clock.has_slept_until(ends),
+    );
+    worker.script.release_writes();
+    assert_eq!(worker.stop(), ExitState::Completed);
+}
+
 /// `pre` scripts the sink before data flows, and `customize` is applied to
 /// the source.
 #[test]

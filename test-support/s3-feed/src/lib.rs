@@ -250,6 +250,9 @@ pub struct Worker<F> {
     pub script: SinkScript,
     /// Stops the run.
     pub shutdown: ShutdownHandle,
+    /// The frozen clock the sink's pool runs on, when the stop runs on a test
+    /// clock.
+    pub sink_clock: Option<Arc<IoTestClock>>,
 }
 
 impl<F> std::fmt::Debug for Worker<F> {
@@ -372,11 +375,12 @@ pub fn launch_framed<F: Feed + 'static>(
     let io = pipeline.io_handle();
     let feed = Arc::new(connect(&section, &io).unwrap());
     let mut recording = RecordingFeed::new(Arc::clone(&feed));
-    if stop_clock.is_some() {
+    let sink_clock = stop_clock.is_some().then(IoTestClock::frozen);
+    if let Some(clock) = &sink_clock {
         recording = recording.with_close_within(CLOSE_ON_TEST_CLOCK);
         // Nothing moves it, so the drain waits for a held write however long
         // the test takes to release it.
-        pipeline = pipeline.with_sink_clock(IoTestClock::frozen());
+        pipeline = pipeline.with_sink_clock(Arc::clone(clock) as _);
     }
     let source =
         customize(S3Source::from_component_config(&pipeline.config().source, &io, framer).unwrap());
@@ -407,6 +411,7 @@ pub fn launch_framed<F: Feed + 'static>(
         run,
         script,
         shutdown,
+        sink_clock,
     }
 }
 

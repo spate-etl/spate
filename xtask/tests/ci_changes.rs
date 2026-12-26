@@ -1710,6 +1710,64 @@ fn the_weekly_counts_compare_beta_with_stable_and_report() {
     assert_ne!(filings[0].1, filings[1].1);
 }
 
+/// The nightly release check files a failed build of the tag's xtask and a
+/// failed `verify` under two titles, each gated on its own step. A gate on an
+/// `id` no step carries reads empty, so the issue would never be filed.
+#[test]
+fn the_release_check_files_a_failed_build_and_a_failed_verify_apart() {
+    let nightly = yaml(&read_workflow("nightly.yml"));
+    let steps = nightly["jobs"]["release-verify"]["steps"]
+        .as_sequence()
+        .unwrap();
+    let filings: Vec<(&str, &str)> = steps
+        .iter()
+        .filter(|s| s["uses"].as_str() == Some("./.github/actions/file-issue"))
+        .map(|s| {
+            (
+                s["if"].as_str().unwrap(),
+                s["with"]["title"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        filings,
+        [
+            (
+                "failure() && steps.build.conclusion == 'failure'",
+                "[bug] The latest release's xtask no longer builds"
+            ),
+            (
+                "failure() && steps.verify.conclusion == 'failure'",
+                "[bug] The latest release no longer verifies"
+            ),
+        ]
+    );
+
+    let step = |id: &str| {
+        steps
+            .iter()
+            .find(|s| s["id"].as_str() == Some(id))
+            .unwrap_or_else(|| panic!("release-verify has no `{id}` step"))
+    };
+    assert_eq!(
+        step("rust")["uses"].as_str(),
+        Some("./.github/actions/setup-rust")
+    );
+    for (id, command) in [
+        ("build", "cargo build -p spate-xtask --locked"),
+        ("verify", "cargo xtask release verify"),
+    ] {
+        let step = step(id);
+        assert_eq!(step["working-directory"].as_str(), Some("release"), "{id}");
+        let run = step["run"].as_str().unwrap();
+        assert!(run.contains(command), "{id}: {run}");
+        // The command pipes into `tee`, and the runner's default shell sets no
+        // `pipefail`, so without these the step reports `tee`'s status.
+        assert!(run.starts_with("set -o pipefail\n"), "{id}: {run}");
+        assert!(run.trim_end().ends_with("exit \"$rc\""), "{id}: {run}");
+    }
+}
+
 /// The macOS lane runs the arm64 lane's workspace suite on its own runner,
 /// gated by the classifier's `macos` key alone, and lets no failure through
 /// to `CI gate`.

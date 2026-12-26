@@ -770,12 +770,55 @@ jobs:
           persist-credentials: false
       # No shared key: the build lands in `release/target`, which no cache
       # entry covers.
-      - uses: ./.github/actions/setup-rust
+      - id: rust
+        uses: ./.github/actions/setup-rust
 
-      # Apart from `verify`, so a build failure files no issue.
+      # Apart from `verify`, so a tag that no longer builds files an issue of its
+      # own. Nothing else in CI builds a released tag on the current stable.
       - name: Build the tag's xtask
+        id: build
         working-directory: release
-        run: cargo build -p spate-xtask --locked
+        run: |
+          set -o pipefail
+          rc=0
+          cargo build -p spate-xtask --locked 2>&1 | tee "$RUNNER_TEMP/build.log" || rc=$?
+          exit "$rc"
+
+      # The xtask that writes the body is `main`'s. A toolchain that breaks both
+      # leaves no body, and the issue then carries a link to the run.
+      - name: Write the issue body for the build
+        if: failure() && steps.build.conclusion == 'failure'
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SHA: ${{ github.sha }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          # Cargo reads `RUSTC` as the compiler to run, so not that name.
+          COMPILER: ${{ steps.rust.outputs.rustc }}
+        run: |
+          set -euo pipefail
+          where=$'Build, CI, or the examples\n\nThe `Verify the latest release` job of the nightly scheduled run.'
+          version="\`$TAG\`, from the nightly run at \`main\` $SHA"
+          toolchain="\`$COMPILER\`, on the \`ubuntu-latest\` runner"
+          what="\`cargo build -p spate-xtask --locked\` failed in a checkout of \`$TAG\` on the [nightly run]($RUN_URL), so \`cargo xtask release verify\` did not run against the release."
+          expected="The newest release's xtask builds on the current stable toolchain. The tag and its \`Cargo.lock\` cannot change, so a failure points at a new stable toolchain, the runner image or the network. Until it builds, the nightly run does not verify the release. A later release that builds replaces this tag in the job. Reproduce it from a clean checkout of \`$TAG\` with \`cargo build -p spate-xtask --locked\`. If the output shows a network error, rerun the job first."
+          cargo xtask bug-report --out "$RUNNER_TEMP/body.md" \
+            --answer components="$where" \
+            --answer version="$version" \
+            --answer toolchain="$toolchain" \
+            --answer what="$what" \
+            --answer expected="$expected" \
+            --answer-file logs="$RUNNER_TEMP/build.log"
+          again="\`$TAG\` still does not build at $SHA with \`$COMPILER\`, in the [nightly run]($RUN_URL)."
+          cargo xtask bug-report --out "$RUNNER_TEMP/comment.md" \
+            --answer what="$again" \
+            --answer-file logs="$RUNNER_TEMP/build.log"
+      - name: Report the build failure as an issue
+        if: failure() && steps.build.conclusion == 'failure'
+        uses: ./.github/actions/file-issue
+        with:
+          title: "[bug] The latest release's xtask no longer builds"
+          body-file: ${{ runner.temp }}/body.md
+          comment-file: ${{ runner.temp }}/comment.md
 
       - id: verify
         working-directory: release

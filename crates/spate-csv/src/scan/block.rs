@@ -337,11 +337,11 @@ pub(crate) mod tests {
         }
         #[cfg(target_arch = "x86_64")]
         {
-            // SAFETY: SSE2 is in the x86_64 baseline.
-            out.push((
-                "sse2",
-                Box::new(unsafe { Cursor::<Sse2>::new(buf, n, false) }),
-            ));
+            for (path, one_record) in [("sse2", false), ("sse2, one record", true)] {
+                // SAFETY: SSE2 is in the x86_64 baseline.
+                let cursor = unsafe { Cursor::<Sse2>::new(buf, n, one_record) };
+                out.push((path, Box::new(cursor)));
+            }
             let avx2 = std::arch::is_x86_feature_detected!("avx2");
             // Without this, Miri would skip the AVX2 search and still pass.
             assert!(
@@ -350,11 +350,11 @@ pub(crate) mod tests {
                  and CARGO_ENCODED_RUSTFLAGS overrides that variable"
             );
             if avx2 {
-                // SAFETY: the CPU has AVX2.
-                out.push((
-                    "avx2",
-                    Box::new(unsafe { Cursor::<Avx2>::new(buf, n, false) }),
-                ));
+                for (path, one_record) in [("avx2", false), ("avx2, one record", true)] {
+                    // SAFETY: the CPU has AVX2.
+                    let cursor = unsafe { Cursor::<Avx2>::new(buf, n, one_record) };
+                    out.push((path, Box::new(cursor)));
+                }
             }
         }
         out

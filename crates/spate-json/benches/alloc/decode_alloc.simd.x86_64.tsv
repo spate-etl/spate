@@ -1,4 +1,4 @@
-# rustc: rustc 1.99.1 (58cf8f9c3 2026-10-13)
+# rustc: rustc 1.101.0 (4fe83d837 2026-12-22)
 # features: simd-json
 # arch: x86_64
 # counts: Rust global allocator only; allocations C code makes through malloc (libzstd) are not counted; steady state after one warm pass

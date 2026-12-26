@@ -1,11 +1,11 @@
-//! OpenSSL's exit handler in a test process that builds Kafka clients.
+//! OpenSSL 3's exit handler in a test process that builds Kafka clients.
 
-/// Leaves OpenSSL's exit handler unregistered, as spate-kafka's client
+/// Leaves OpenSSL 3's exit handler unregistered, as spate-kafka's client
 /// constructor does. librdkafka seeds its random numbers through OpenSSL in the
 /// first client a process builds, and that call registers the handler unless
 /// OpenSSL was initialised without it first. The handler then frees state
 /// librdkafka's threads still use, which kills a process that exits with a
-/// client alive.
+/// client alive. OpenSSL 4 has no exit handler.
 ///
 /// A test calls it before it builds a Kafka client of its own. It does nothing
 /// without `kafka-config-tls`.
@@ -57,9 +57,10 @@ mod tests {
 
     use super::{CHILD, assert_openssl_runs_through_exit};
 
-    /// Pins that the check fails a client built without initialising OpenSSL
+    /// Pins that the check fails a client built without initialising OpenSSL 3
     /// first. That client registers OpenSSL's exit handler, which then runs
-    /// before the child's own.
+    /// before the child's own. On OpenSSL 4 the check passes, because no exit
+    /// handler exists.
     #[test]
     #[expect(
         clippy::disallowed_methods,
@@ -79,9 +80,12 @@ mod tests {
             );
         });
         if std::env::var_os(CHILD).is_none() {
-            assert!(
+            // SAFETY: the call takes no argument and reads a constant.
+            let version = unsafe { openssl_sys::OpenSSL_version_num() };
+            assert_eq!(
                 checked.is_err(),
-                "the check passed a client that registers OpenSSL's exit handler"
+                version < 0x4000_0000,
+                "whether the check fails the client, on OpenSSL {version:#x}"
             );
         }
     }

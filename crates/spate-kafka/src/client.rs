@@ -582,9 +582,10 @@ where
     T: FromClientConfigAndContext<C>,
 {
     // Ahead of the first OpenSSL call, which librdkafka makes in the first client
-    // whatever its protocol, this leaves OpenSSL's exit handler unregistered: it
-    // frees state librdkafka's threads still use, which kills a process that
-    // exits with a client alive.
+    // whatever its protocol, this leaves OpenSSL 3's exit handler unregistered:
+    // it frees state librdkafka's threads still use, which kills a process that
+    // exits with a client alive. OpenSSL 4 has none, and a build against the
+    // system OpenSSL can still link 3.
     #[cfg(feature = "tls")]
     openssl_sys::init();
     #[expect(

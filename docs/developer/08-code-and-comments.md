@@ -1,5 +1,5 @@
 ---
-description: "What rustdoc and an inline comment state, what never goes in a comment, keeping a change to one purpose, and the reuse rule a change meets before it adds code."
+description: "What rustdoc and an inline comment state, how code reads time, keeping a change to one purpose, and the reuse rule a change meets before it adds code."
 ---
 
 # Code and comments
@@ -48,6 +48,34 @@ The rejected alternative and how the change came about go in the pull request bo
 
 A test's doc comment says what the test pins.
 [Write the test's doc comment](04-writing-a-test.md#write-the-tests-doc-comment) gives the one line it may add.
+
+## Read time through the clock module
+
+Read the time through [`spate_core::clock`](repo:crates/spate-core/src/clock.rs), or `spate_core::clock::tokio` in code on the tokio runtime:
+
+- Code with behaviour that depends on time takes an injected clock, so a test can move it.
+- A read that must stay on real time, such as one that bounds a blocking vendor call, names `SystemClock`.
+  In production code, a comment beside it says which wait it bounds.
+- A duration that is only measured goes through `Stopwatch`.
+- A wall-clock timestamp or an identifier comes from `wall_now`, and never feeds a deadline.
+
+`clippy.toml` bans the direct reads, such as `Instant::now` and `SystemTime::now`, so `cargo xtask clippy` fails on one.
+Test code follows the same rule and names `SystemClock`, with no comment needed.
+[Tests that do not flake](05-flaky-tests.md#let-no-real-elapsed-time-decide-a-result-except-a-broker-timer) says when a test may depend on real time.
+
+A site that cannot use the clock module, such as one in a crate that does without `spate-core`, keeps the direct read under an `#[expect(clippy::disallowed_methods, reason = "…")]` that says why.
+
+Every banned method is one lint, so an `expect` for one ban hides every other banned call in its scope.
+Put it on the smallest statement that holds the call.
+When the call takes a closure or a future, bind that first:
+
+```rust
+let write = async move { /* … */ };
+#[expect(clippy::disallowed_methods, reason = "the set aborts the task when it drops")]
+let handle = tasks.spawn(write);
+```
+
+[ADR-0136](../adr/0136-clock-reads-go-through-spate-core-clock.md) has the reasons and what the ban does not reach.
 
 ## Keep a change to one purpose
 

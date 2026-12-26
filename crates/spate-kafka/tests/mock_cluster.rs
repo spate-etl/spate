@@ -3011,6 +3011,7 @@ fn markers_behind_a_stalled_head_leave_the_lane_polling() {
 /// that fails without the start commit ends its doc `Regression for #1704.`
 mod latest_start {
     use super::*;
+    use spate_core::clock::{Clock as _, SystemClock};
     use support::latest;
 
     fn on_a_cluster(partitions: i32, body: impl FnOnce(&str, &str)) {
@@ -3221,10 +3222,10 @@ mod latest_start {
                 let mut scripted = false;
                 let mut lanes = None;
                 // The branch below runs once, so its read takes what is left of the wait.
-                let deadline = std::time::Instant::now() + HANG;
+                let deadline = SystemClock.now() + HANG;
                 wait_until(HANG, "lanes after the discard", || {
                     if !scripted && discards() == 1 {
-                        let left = deadline.saturating_duration_since(std::time::Instant::now());
+                        let left = deadline.saturating_duration_since(SystemClock.now());
                         let probe = support::probe(&brokers, group);
                         assert_eq!(
                             support::committed_within(&probe, TOPIC, 1, left),

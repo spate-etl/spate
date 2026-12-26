@@ -29,6 +29,7 @@ use rdkafka::producer::{BaseRecord, Producer};
 use serde::{Deserialize, Serialize};
 use spate::avro::AvroFormat;
 use spate::clickhouse::ClickHouseSinkBuilder;
+use spate::clock::{Clock as _, SystemClock};
 use spate::config::PipelineConfig;
 use spate::error::ErrorPolicy;
 use spate::kafka::KafkaSource;
@@ -49,7 +50,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, LazyLock};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use testcontainers::core::IntoContainerPort as _;
 use testcontainers::runners::SyncRunner;
 use testcontainers::{Container, GenericImage, ImageExt};
@@ -366,7 +367,7 @@ impl Harness {
         let producer =
             transactional_producer(&self.brokers, &id, TIMEOUT).unwrap_or_else(|e| panic!("{e}"));
         producer.begin_transaction().expect("begin");
-        let deadline = Instant::now() + HANG;
+        let deadline = SystemClock.now() + HANG;
         for (partition, event) in events {
             let payload = self.confluent_frame(event);
             let key = event.id.to_string();
@@ -446,7 +447,7 @@ impl Harness {
     /// drives shard routing). `events` are (partition, Event) pairs.
     pub fn produce(&self, topic: &str, events: &[(i32, Event)]) {
         let producer = producer(&self.brokers).unwrap_or_else(|e| panic!("{e}"));
-        let deadline = Instant::now() + HANG;
+        let deadline = SystemClock.now() + HANG;
         for (partition, event) in events {
             let payload = self.confluent_frame(event);
             let key = event.id.to_string();
@@ -465,7 +466,7 @@ impl Harness {
         let producer = producer(&self.brokers).unwrap_or_else(|e| panic!("{e}"));
         // Torn varint string: length 5, no bytes.
         let frame = spate_test::confluent_frame(SCHEMA_ID, &[0x0B]);
-        let deadline = Instant::now() + HANG;
+        let deadline = SystemClock.now() + HANG;
         for _ in 0..n {
             let record = BaseRecord::to(topic)
                 .partition(partition)

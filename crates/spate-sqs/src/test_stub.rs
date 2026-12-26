@@ -13,6 +13,8 @@ use aws_smithy_runtime_api::client::http::{
 };
 use aws_smithy_runtime_api::client::orchestrator::{HttpRequest, HttpResponse};
 use aws_types::sdk_config::TimeSource;
+use spate_core::clock::tokio::{Clock as _, SystemClock as IoSystemClock};
+use spate_core::clock::{Clock as _, SystemClock};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
@@ -268,11 +270,9 @@ impl Issuer {
 /// A wall clock that moves with tokio time, paused or not, as the clients of
 /// [`queue_with`] read it.
 pub(crate) fn test_wall() -> SystemTime {
-    static START: LazyLock<std::time::Instant> = LazyLock::new(std::time::Instant::now);
+    static START: LazyLock<std::time::Instant> = LazyLock::new(|| SystemClock.now());
     let start = tokio::time::Instant::from_std(*START);
-    SystemTime::UNIX_EPOCH
-        + Duration::from_secs(1_800_000_000)
-        + (tokio::time::Instant::now() - start)
+    SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000) + (IoSystemClock.now() - start)
 }
 
 /// [`test_wall`] as the SDK takes a clock.

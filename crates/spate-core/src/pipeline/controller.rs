@@ -1398,6 +1398,7 @@ fn revoke_lanes<S: Source>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::SystemClock;
     use crate::error::SourceError;
     use crate::metrics::{ComponentLabels, names, render_local};
     use crate::pipeline::fakes::{FakeSource, SharedLog};
@@ -1637,7 +1638,7 @@ mod tests {
     /// clock reached the deadline before the wait ended.
     #[test]
     fn a_drain_that_reaches_its_deadline_timed_out() {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = SystemClock.now() + Duration::from_secs(10);
         let ms = Duration::from_millis(1);
         assert!(!drain_timed_out(true, deadline - ms, deadline));
         assert!(drain_timed_out(true, deadline, deadline));
@@ -1649,7 +1650,7 @@ mod tests {
     /// the trigger when the drain timeout is shorter than the reserve.
     #[test]
     fn a_stop_reads_to_the_reserve_before_its_deadline() {
-        let trigger = Instant::now();
+        let trigger = SystemClock.now();
         let times = StopTimes::new(trigger, Duration::from_secs(25));
         assert_eq!(times.deadline, trigger + Duration::from_secs(25));
         assert_eq!(times.reserve_at, trigger + Duration::from_secs(20));
@@ -1662,7 +1663,7 @@ mod tests {
     /// zero past it.
     #[test]
     fn a_stop_budget_ends_by_the_deadline() {
-        let now = Instant::now();
+        let now = SystemClock.now();
         let deadline = now + Duration::from_secs(4);
         let fresh = Duration::from_secs(10);
         assert_eq!(stop_budget(now, deadline, fresh), Duration::from_secs(4));
@@ -1677,7 +1678,7 @@ mod tests {
     /// never before now.
     #[test]
     fn the_lanes_leave_the_close_its_share() {
-        let now = Instant::now();
+        let now = SystemClock.now();
         let deadline = now + Duration::from_secs(10);
         assert_eq!(
             lanes_deadline(now, deadline, CLOSE_SHARE),

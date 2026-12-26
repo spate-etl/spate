@@ -10,6 +10,8 @@
 
 use super::fakes::*;
 use super::*;
+use crate::clock::tokio::{Stopwatch as IoStopwatch, SystemClock as IoSystemClock};
+use crate::clock::{Clock as _, Stopwatch, SystemClock};
 use crate::config::{ConfigError, PipelineConfig, SectionPath};
 use crate::error::{ErrorClass, SinkError, SourceError};
 use crate::feed::memory::MemoryFeed;
@@ -4556,8 +4558,8 @@ fn a_busy_io_runtime_reaches_the_exposition() {
     io.spawn(async move {
         // CPU work inside a poll is what tokio counts as busy.
         while !spin.load(Ordering::Relaxed) {
-            let polled = Instant::now();
-            while polled.elapsed() < Duration::from_millis(10) {
+            let polled = Stopwatch::start(&SystemClock);
+            while polled.elapsed(&SystemClock) < Duration::from_millis(10) {
                 std::hint::spin_loop();
             }
             tokio::task::yield_now().await;
@@ -4603,8 +4605,8 @@ fn a_saturated_two_worker_io_runtime_warns_with_both_workers() {
         io.spawn(async move {
             // CPU work inside a poll is what tokio counts as busy.
             while !spin.load(Ordering::Relaxed) {
-                let polled = Instant::now();
-                while polled.elapsed() < Duration::from_millis(10) {
+                let polled = Stopwatch::start(&SystemClock);
+                while polled.elapsed(&SystemClock) < Duration::from_millis(10) {
                     std::hint::spin_loop();
                 }
                 tokio::task::yield_now().await;
@@ -4660,7 +4662,7 @@ fn io_busy_warnings(pipeline: &'static str, share: f64) -> Vec<String> {
     const WORKERS: usize = 3;
     let labels = ComponentLabels::new(pipeline, "runtime", "pipeline");
     let gauge = IoRuntimeMetrics::try_new(&labels).expect("free series");
-    let t0 = Instant::now();
+    let t0 = SystemClock.now();
     let mut sampler = IoBusySampler::new(
         Duration::from_secs(5),
         IoBusySampler::WINDOW,
@@ -10154,16 +10156,16 @@ fn a_sink_whose_writes_hang_shuts_down_by_its_deadline_with_readiness_running() 
         tokio::time::sleep(Duration::from_secs(45)).await;
         let pool = rig.pool.take().expect("the pool");
         drop(rig.queues);
-        let started = tokio::time::Instant::now();
+        let started = IoStopwatch::start(&IoSystemClock);
         let report = tokio::time::timeout(HANG, pool.drain(Duration::from_secs(5)))
             .await
             .expect("the drain ends");
         assert_eq!(report.abandoned, 2);
         // The deadline, and under the pool's 1 s backstop past it.
         assert!(
-            started.elapsed() < Duration::from_secs(6),
+            started.elapsed(&IoSystemClock) < Duration::from_secs(6),
             "{:?}",
-            started.elapsed()
+            started.elapsed(&IoSystemClock)
         );
         assert!(!rig.watched.probe.is_finished());
         drop(rig.watched);

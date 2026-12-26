@@ -1,5 +1,5 @@
-//! The `absolute_paths` and `missing_errors_doc` lints, the thread spawn bans
-//! and the std and `hashbrown` map bans as the workspace configures them, and
+//! The `absolute_paths` and `missing_errors_doc` lints, the thread spawn and
+//! clock bans and the std and `hashbrown` map bans as the workspace configures them, and
 //! the `-D warnings` the clippy gate appends, which a warn-level entry relies
 //! on.
 
@@ -36,6 +36,20 @@ fn line_of(source: &str, needle: &str) -> usize {
         .position(|line| line.contains(needle))
         .unwrap_or_else(|| panic!("no line holds {needle}"))
         + 1
+}
+
+/// Asserts that `stderr` reports the banned method `path` at the line of
+/// `source` holding `needle`.
+fn assert_disallowed_method(source: &str, stderr: &str, needle: &str, path: &str) {
+    let line = line_of(source, needle);
+    let reported = format!("src/lib.rs:{line}:");
+    let message = format!("use of a disallowed method `{path}`");
+    assert!(
+        stderr
+            .lines()
+            .any(|l| l.starts_with(&reported) && l.contains(&message)),
+        "no `{path}` finding at line {line}\n{stderr}"
+    );
 }
 
 /// Runs `cargo clippy -D warnings` over a crate holding `source` as its
@@ -221,15 +235,50 @@ pub fn unchecked() {
         (".spawn(|| ())", "std::thread::Builder::spawn"),
         (".spawn_unchecked(", "std::thread::Builder::spawn_unchecked"),
     ] {
-        let line = line_of(source, needle);
-        let reported = format!("src/lib.rs:{line}:");
-        let message = format!("use of a disallowed method `{path}`");
-        assert!(
-            stderr
-                .lines()
-                .any(|l| l.starts_with(&reported) && l.contains(&message)),
-            "no `{path}` finding at line {line}\n{stderr}"
-        );
+        assert_disallowed_method(source, &stderr, needle, path);
+    }
+}
+
+/// A crate under the repository's `clippy.toml` that reads std's clocks, by
+/// call or by passing the method as a function, fails `clippy -D warnings`
+/// with `disallowed_methods` at each read, which pins the four std entries.
+#[test]
+fn disallowed_clock_reads_fail_the_gate() {
+    let source = "\
+use std::sync::OnceLock;
+use std::time::{Duration, Instant, SystemTime};
+
+pub fn instant() -> Instant {
+    Instant::now()
+}
+
+pub fn since(start: Instant) -> Duration {
+    start.elapsed()
+}
+
+pub fn wall() -> SystemTime {
+    SystemTime::now()
+}
+
+pub fn wall_since(start: &SystemTime) -> bool {
+    SystemTime::elapsed(start).is_ok()
+}
+
+pub fn passed(cell: &OnceLock<Instant>) -> Instant {
+    *cell.get_or_init(Instant::now)
+}
+";
+    let (passed, stderr) = clippy_probe("clock-probe", source);
+
+    assert!(!passed, "{stderr}");
+    for (needle, path) in [
+        ("    Instant::now()", "std::time::Instant::now"),
+        ("start.elapsed()", "std::time::Instant::elapsed"),
+        ("    SystemTime::now()", "std::time::SystemTime::now"),
+        ("SystemTime::elapsed(", "std::time::SystemTime::elapsed"),
+        ("get_or_init(Instant::now)", "std::time::Instant::now"),
+    ] {
+        assert_disallowed_method(source, &stderr, needle, path);
     }
 }
 

@@ -282,7 +282,7 @@ mod tests {
     use crate::events::StorefrontEvent;
     use crate::metrics::tests::meter;
     use spate_core::checkpoint::Checkpointer;
-    use spate_core::clock::{SharedClock, TestClock};
+    use spate_core::clock::{SharedClock, Stopwatch, SystemClock, TestClock};
     use spate_core::error::ErrorClass;
     use spate_core::metrics::Meter;
     use spate_core::source::{PayloadBatch, SourceLane};
@@ -699,9 +699,9 @@ mod tests {
         let timeout = Duration::from_millis(20);
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
-            let start = std::time::Instant::now();
+            let start = Stopwatch::start(&SystemClock);
             let held = lane.poll(64, timeout).unwrap().is_none();
-            tx.send((held, start.elapsed())).unwrap();
+            tx.send((held, start.elapsed(&SystemClock))).unwrap();
         });
         let (held, parked) = rx
             .recv_timeout(Duration::from_secs(10))
@@ -720,12 +720,12 @@ mod tests {
         let clock = TestClock::frozen();
         let (_source, _cp, mut lanes) = throttled(&clock, Duration::MAX, 3, None);
         let timeout = Duration::from_millis(20);
-        let start = std::time::Instant::now();
+        let start = Stopwatch::start(&SystemClock);
         assert!(
             lanes[0].poll(64, timeout).unwrap().is_none(),
             "no deadline, so no tick"
         );
-        let parked = start.elapsed();
+        let parked = start.elapsed(&SystemClock);
         assert!(
             parked >= timeout,
             "the poll parks for its timeout, parked {parked:?}"

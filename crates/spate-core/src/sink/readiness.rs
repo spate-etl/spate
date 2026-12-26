@@ -221,6 +221,7 @@ pub(crate) struct Readiness {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::tokio::{Clock as _, SystemClock};
 
     const T0: Duration = Duration::from_secs(100);
 
@@ -229,7 +230,7 @@ mod tests {
     }
 
     fn probed() -> (ShardEvidence, Instant) {
-        let base = Instant::now();
+        let base = SystemClock.now();
         (
             ShardEvidence::new(true, base, ReadinessWake::default()),
             base,
@@ -245,7 +246,7 @@ mod tests {
 
     #[test]
     fn an_unprobed_shard_with_no_evidence_is_ready() {
-        let shard = ShardEvidence::new(false, Instant::now(), ReadinessWake::default());
+        let shard = ShardEvidence::new(false, SystemClock.now(), ReadinessWake::default());
         assert!(shard.ready());
         assert!(shard.reads_ready(true));
     }
@@ -365,7 +366,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn only_a_readiness_change_wakes() {
         let wake = ReadinessWake::default();
-        let base = Instant::now();
+        let base = SystemClock.now();
         let mut shard = ShardEvidence::new(true, base, wake.clone());
         shard.outcome(at(base, 0.0), false, true);
         assert!(!woken(&wake).await, "still not ready");

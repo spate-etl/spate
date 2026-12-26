@@ -13,8 +13,8 @@
 //! so a unit that arrives at the end of a poll still has 2 s above the
 //! threshold under which the feed drops it unseen.
 
-use spate_core::clock::TestClock;
 use spate_core::clock::tokio::TestClock as IoTestClock;
+use spate_core::clock::{Clock as _, SystemClock, TestClock};
 use spate_core::config::{FeedSection, PipelineConfig};
 use spate_core::error::{ConnectError, ConnectErrorKind};
 use spate_core::feed::{Feed, STOP_RESERVE, Unit, wake_channel};
@@ -30,7 +30,7 @@ use spate_test_s3_feed::{
 use spate_test_support::ElasticMq;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The visibility period of the pipeline tests. The feed renews a held unit
 /// every third of it on the real clock, so a runner that stalls the I/O
@@ -316,14 +316,14 @@ fn a_unit_whose_worker_is_killed_mid_read_is_delivered_again() {
     );
     // A's receive comes after the publish, so SQS hides the unit until at
     // least one visibility period after this instant.
-    let published = Instant::now();
+    let published = SystemClock.now();
     publish(&*a.feed, unit);
     wait_until(HANG, "A holds the unit's write", || {
         a.script.held_writes() == 1
     });
     let b = launch(&data, &feed_yaml(&mq, &url, VISIBILITY, ""), |_| {});
     a.feed.abandon();
-    let abandoned = Instant::now();
+    let abandoned = SystemClock.now();
 
     wait_until(HANG, "B receives the unit", || {
         b.recording.first_seen().is_some()

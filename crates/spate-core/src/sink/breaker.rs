@@ -438,12 +438,13 @@ impl ShardHealthTransition {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::tokio::{Clock as _, SystemClock};
     use crate::metrics::ComponentLabels;
     use crate::sink::readiness::ReadinessWake;
     use std::time::Duration;
 
     fn evidence() -> ShardEvidence {
-        ShardEvidence::new(true, Instant::now(), ReadinessWake::default())
+        ShardEvidence::new(true, SystemClock.now(), ReadinessWake::default())
     }
 
     /// A write that picks with no closed breaker, a half-open trial or a
@@ -451,7 +452,7 @@ mod tests {
     #[test]
     fn a_pick_with_no_closed_breaker_outranks_a_covered_verdict() {
         let mut b = set(1, 1);
-        let start = Instant::now();
+        let start = SystemClock.now();
         b.on_failure(0, start);
         b.record_verdict(start + Duration::from_secs(40), true);
         assert!(b.ready(), "an idle shard reads its verdict");
@@ -463,7 +464,7 @@ mod tests {
     #[test]
     fn a_pick_on_a_closed_breaker_is_no_outcome() {
         let mut b = set(1, 3);
-        let start = Instant::now();
+        let start = SystemClock.now();
         b.on_success(0, start);
         b.picked(start + Duration::from_secs(20));
         assert!(b.asked(start + Duration::from_secs(30), false));
@@ -503,7 +504,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn rotates_round_robin_over_healthy_replicas() {
         let mut b = set(3, 3);
-        let now = Instant::now();
+        let now = SystemClock.now();
         assert_eq!(pick(&mut b, now), Some(0));
         assert_eq!(pick(&mut b, now), Some(1));
         assert_eq!(pick(&mut b, now), Some(2));
@@ -513,7 +514,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn opens_after_threshold_and_skips_while_open() {
         let mut b = set(2, 2);
-        let now = Instant::now();
+        let now = SystemClock.now();
         b.on_failure(0, now);
         assert!(
             !matches!(b.states[0], State::Open { .. }),
@@ -529,10 +530,10 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn success_resets_the_failure_streak() {
         let mut b = set(1, 3);
-        let now = Instant::now();
+        let now = SystemClock.now();
         b.on_failure(0, now);
         b.on_failure(0, now);
-        b.on_success(0, Instant::now());
+        b.on_success(0, SystemClock.now());
         b.on_failure(0, now);
         b.on_failure(0, now);
         assert!(
@@ -544,7 +545,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn half_open_probe_recovers_or_reopens() {
         let mut b = set(1, 1);
-        let t0 = Instant::now();
+        let t0 = SystemClock.now();
         b.on_failure(0, t0);
         assert!(matches!(b.states[0], State::Open { .. }));
         assert_eq!(pick(&mut b, t0), None, "open: no replica");
@@ -560,7 +561,7 @@ mod tests {
         assert!(matches!(b.states[0], State::Open { .. }));
         let t2 = t1 + Duration::from_secs(6);
         assert_eq!(pick(&mut b, t2), Some(0));
-        b.on_success(0, Instant::now());
+        b.on_success(0, SystemClock.now());
         assert_eq!(pick(&mut b, t2), Some(0), "closed again");
     }
 
@@ -571,7 +572,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_fully_probing_set_offers_neither_a_replica_nor_a_deadline() {
         let mut b = set(2, 1);
-        let t0 = Instant::now();
+        let t0 = SystemClock.now();
         b.on_failure(0, t0);
         b.on_failure(1, t0);
 
@@ -595,7 +596,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn only_a_half_open_pick_reports_itself_as_a_probe() {
         let mut b = set(1, 1);
-        let t0 = Instant::now();
+        let t0 = SystemClock.now();
         assert_eq!(
             b.next_replica(t0),
             Some(Pick {
@@ -621,7 +622,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_released_probe_slot_becomes_pickable_again() {
         let mut b = set(1, 1);
-        let t0 = Instant::now();
+        let t0 = SystemClock.now();
         b.on_failure(0, t0);
         let t1 = t0 + Duration::from_secs(6);
         let episode = b.next_replica(t1).expect("probe").probe.expect("budgeted");
@@ -646,7 +647,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_slot_released_from_an_ended_run_does_not_credit_the_current_one() {
         let mut b = set(1, 1);
-        let t0 = Instant::now();
+        let t0 = SystemClock.now();
         b.on_failure(0, t0);
 
         // Run one: X takes the only probe, then a straggler failure re-opens
@@ -680,13 +681,13 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn releasing_a_replica_that_moved_on_does_not_grant_extra_probes() {
         let mut b = set(1, 1);
-        let t0 = Instant::now();
+        let t0 = SystemClock.now();
         b.on_failure(0, t0);
         let t1 = t0 + Duration::from_secs(6);
         let episode = b.next_replica(t1).expect("probe").probe.expect("budgeted");
 
         // The probe succeeded, so the replica is closed.
-        b.on_success(0, Instant::now());
+        b.on_success(0, SystemClock.now());
         b.release_probe(0, episode);
         assert!(
             matches!(b.states[0], State::Closed { .. }),
@@ -725,7 +726,7 @@ mod tests {
             )),
             evidence(),
         );
-        let t0 = Instant::now();
+        let t0 = SystemClock.now();
         b.on_failure(0, t0);
         assert!(matches!(b.states[0], State::Open { .. }));
         assert_eq!(
@@ -750,7 +751,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn shard_healthy_until_the_last_replica_opens() {
         let mut b = set(2, 1);
-        let now = Instant::now();
+        let now = SystemClock.now();
         assert!(b.shard_healthy, "all replicas start closed");
         // One replica quarantined: the shard still has a healthy replica.
         assert_eq!(b.on_failure(0, now), None, "no shard-level transition");
@@ -768,7 +769,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn shard_health_recovers_only_on_probe_success() {
         let mut b = set(1, 1);
-        let t0 = Instant::now();
+        let t0 = SystemClock.now();
         assert_eq!(
             b.on_failure(0, t0),
             Some(ShardHealthTransition::AllQuarantined)
@@ -782,7 +783,7 @@ mod tests {
         assert!(!b.shard_healthy, "probing, not yet confirmed healthy");
         // Only a successful probe (→ Closed) flips it back.
         assert_eq!(
-            b.on_success(0, Instant::now()),
+            b.on_success(0, SystemClock.now()),
             Some(ShardHealthTransition::Recovered)
         );
         assert!(b.shard_healthy, "probe closed the breaker");
@@ -791,7 +792,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn shard_health_does_not_flap_across_probe_failures() {
         let mut b = set(1, 1);
-        let t0 = Instant::now();
+        let t0 = SystemClock.now();
         assert_eq!(
             b.on_failure(0, t0),
             Some(ShardHealthTransition::AllQuarantined)
@@ -859,8 +860,8 @@ mod tests {
             );
 
             // Quarantine both replicas: the shard is down and stays down.
-            b.on_failure(0, Instant::now());
-            b.on_failure(1, Instant::now());
+            b.on_failure(0, SystemClock.now());
+            b.on_failure(1, SystemClock.now());
             assert!(!b.shard_healthy);
             assert_eq!(gauge(names::SINK_SHARD_HEALTHY, &[]), Some(0.0));
             assert_eq!(
@@ -881,7 +882,7 @@ mod tests {
             // One more failed outcome (not a transition, the shard was already
             // down) must put the truth back.
             assert_eq!(
-                b.on_failure(0, Instant::now()),
+                b.on_failure(0, SystemClock.now()),
                 None,
                 "already quarantined: no edge"
             );

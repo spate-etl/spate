@@ -81,7 +81,7 @@ mod rig {
     use std::process::{Command, Stdio};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use rdkafka::Offset;
     use rdkafka::admin::{NewTopic, TopicReplication};
@@ -91,6 +91,7 @@ mod rig {
     use spate_bench::rusage;
     use spate_bench::threads::{EXIT_DELIVERY, EXIT_PROBE, Reading, THREADS_FLAG, delivered};
     use spate_clickhouse::testing::{ClickHouseNativeEncoder, NativeSchema, native_format_encoder};
+    use spate_core::clock::{Clock as _, Stopwatch, SystemClock};
     use spate_core::config::PipelineConfig;
     use spate_core::ops::chain;
     use spate_core::pipeline::{ExitState, Pipeline, RuntimeOptions};
@@ -188,11 +189,11 @@ mod rig {
             &[NewTopic::new(TOPIC, PARTITIONS, TopicReplication::Fixed(1))],
             BROKER_BOUND,
         )?;
-        let started = Instant::now();
+        let started = Stopwatch::start(&SystemClock);
         produce(bootstrap, messages)?;
         super::say(&format!(
             "produced {messages} messages in {:.1} s",
-            started.elapsed().as_secs_f64()
+            started.elapsed(&SystemClock).as_secs_f64()
         ));
         let expected = expected_rows(messages);
         let exe = std::env::current_exe().map_err(|e| format!("this executable: {e}"))?;
@@ -221,7 +222,7 @@ mod rig {
 
     fn produce(bootstrap: &str, messages: u64) -> Result<(), String> {
         let producer = producer(bootstrap)?;
-        let deadline = Instant::now() + BROKER_BOUND;
+        let deadline = SystemClock.now() + BROKER_BOUND;
         for batch_id in 0..messages {
             let payload = message(batch_id);
             let key = sensor_of(batch_id);
@@ -235,7 +236,7 @@ mod rig {
             )?;
         }
         producer
-            .flush(deadline.saturating_duration_since(Instant::now()))
+            .flush(deadline.saturating_duration_since(SystemClock.now()))
             .map_err(|e| format!("flush the corpus: {e}"))
     }
 

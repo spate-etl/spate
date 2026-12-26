@@ -2,6 +2,7 @@
 //! blocking and async tests. Tests use these in place of hand-rolled
 //! deadline loops.
 
+use spate_core::clock::{Clock as _, SystemClock};
 use spate_core::pipeline::{ExitReport, StartError};
 use std::fmt::Debug;
 use std::thread::JoinHandle;
@@ -398,7 +399,8 @@ async fn yield_until_some<T>(timeout: Duration, mut check: impl FnMut() -> Optio
 /// The instant `timeout` from now, or `None` for no deadline when it lies past
 /// what [`Instant`] can represent.
 pub(crate) fn deadline(timeout: Duration) -> Option<Instant> {
-    Instant::now().checked_add(timeout)
+    // On the system clock: the bound ends a test that hangs in real time.
+    SystemClock.now().checked_add(timeout)
 }
 
 /// What is left of `deadline`: `None` once it has passed, and
@@ -406,8 +408,9 @@ pub(crate) fn deadline(timeout: Duration) -> Option<Instant> {
 pub(crate) fn left(deadline: Option<Instant>) -> Option<Duration> {
     match deadline {
         None => Some(Duration::MAX),
+        // On the system clock, as `deadline` is.
         Some(at) => at
-            .checked_duration_since(Instant::now())
+            .checked_duration_since(SystemClock.now())
             .filter(|left| !left.is_zero()),
     }
 }
@@ -415,6 +418,9 @@ pub(crate) fn left(deadline: Option<Instant>) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spate_core::clock::tokio::{
+        Clock as _, Stopwatch as IoStopwatch, SystemClock as IoSystemClock,
+    };
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -524,7 +530,7 @@ mod tests {
     /// moves by a poll interval for each check that does not hold.
     #[tokio::test(start_paused = true)]
     async fn an_async_wait_sleeps_on_tokio_time_between_checks() {
-        let start = tokio::time::Instant::now();
+        let start = IoStopwatch::start(&IoSystemClock);
         let mut checks = 0;
         wait_until_async(HANG, "the third check", async || {
             checks += 1;
@@ -532,9 +538,9 @@ mod tests {
         })
         .await;
         assert!(
-            start.elapsed() >= 2 * POLL_INTERVAL,
+            start.elapsed(&IoSystemClock) >= 2 * POLL_INTERVAL,
             "{:?}",
-            start.elapsed()
+            start.elapsed(&IoSystemClock)
         );
     }
 
@@ -632,9 +638,9 @@ mod tests {
             }
             setter.store(true, Ordering::SeqCst);
         });
-        let start = tokio::time::Instant::now();
+        let start = IoSystemClock.now();
         yield_until(HANG, "the flag", || set.load(Ordering::SeqCst)).await;
-        assert_eq!(tokio::time::Instant::now(), start);
+        assert_eq!(IoSystemClock.now(), start);
     }
 
     /// A condition that already holds passes a yield wait on a zero bound.

@@ -20,11 +20,12 @@ use crate::client::list_offsets;
 use rdkafka::consumer::{BaseConsumer, Consumer};
 use rdkafka::error::{KafkaError, RDKafkaErrorCode};
 use rdkafka::{Offset, TopicPartitionList};
+use spate_core::clock::{Clock as _, SystemClock};
 use spate_core::error::ErrorClass;
 use spate_core::feed::{Depth, DepthOf, DepthReporter, FeedError, FeedErrorKind};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The bound on each metadata and offset request.
 const REQUEST_BOUND: Duration = Duration::from_secs(5);
@@ -464,9 +465,10 @@ fn first_fatal(
     wait: Duration,
     mut poll: impl FnMut(Duration) -> Option<(ErrorClass, FeedError)>,
 ) -> Option<FeedError> {
-    let until = Instant::now() + wait;
+    // On the system clock: `poll` waits inside librdkafka, on real time.
+    let until = SystemClock.now() + wait;
     loop {
-        let (class, error) = poll(until.saturating_duration_since(Instant::now()))?;
+        let (class, error) = poll(until.saturating_duration_since(SystemClock.now()))?;
         if class == ErrorClass::Fatal {
             return Some(error);
         }
@@ -570,6 +572,7 @@ mod tests {
     use crate::feed::KafkaFeed;
     use crate::feed::tests::core;
     use crate::testutil::mock::MockKafka;
+    use spate_core::clock::{Stopwatch, SystemClock};
     use spate_core::hash::FastMap;
     use spate_test::HANG;
     use std::sync::Mutex;
@@ -1213,9 +1216,13 @@ mod tests {
             SourceHooks::default(),
         );
         let reads = Brokers { consumer };
-        let started = Instant::now();
+        let started = Stopwatch::start(&SystemClock);
         assert!(reads.serve(SERVE_WAIT).is_none());
-        assert!(started.elapsed() >= SERVE_WAIT, "{:?}", started.elapsed());
+        assert!(
+            started.elapsed(&SystemClock) >= SERVE_WAIT,
+            "{:?}",
+            started.elapsed(&SystemClock)
+        );
     }
 
     /// Pins the topics a whole-request failure names: each once, in the

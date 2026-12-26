@@ -60,6 +60,10 @@ fn name_at(prefix: &str, nanos: u128) -> String {
     format!("{prefix}.{}.{nanos}.{n}", std::process::id())
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "`xtask` does without `spate-core`, which holds `wall_now`"
+)]
 fn now_nanos() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

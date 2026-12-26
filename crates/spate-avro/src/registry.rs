@@ -778,6 +778,7 @@ mod tests {
     use http_body_util::Full;
     use hyper::body::Bytes;
     use hyper::server::conn::http1;
+    use spate_core::clock::tokio::{Stopwatch, SystemClock};
     use spate_core::clock::{Clock, TestClock};
     use spate_test_support::{TestCa, pem};
 
@@ -952,7 +953,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_registry_that_never_answers_times_out() {
         let addr = spate_test_support::silent_server();
-        let start = tokio::time::Instant::now();
+        let start = Stopwatch::start(&SystemClock);
         let fetched = tokio::time::timeout(
             REQUEST_TIMEOUT * 2,
             fetch(&format!("http://{addr}"), None, vec![]),
@@ -963,7 +964,7 @@ mod tests {
             matches!(&fetched, Err(Failure::Transient(reason)) if reason.contains("timed out")),
             "{fetched:?}"
         );
-        assert_eq!(start.elapsed(), REQUEST_TIMEOUT);
+        assert_eq!(start.elapsed(&SystemClock), REQUEST_TIMEOUT);
     }
 
     /// What [`serve_raw`] does once it has written its bytes.
@@ -1067,7 +1068,7 @@ mod tests {
         )
         .await;
         tick_paused_clock();
-        let start = tokio::time::Instant::now();
+        let start = Stopwatch::start(&SystemClock);
         let fetched = tokio::time::timeout(REQUEST_TIMEOUT * 2, fetch(&url, None, vec![]))
             .await
             .expect("the request timeout ends the fetch");
@@ -1075,7 +1076,7 @@ mod tests {
             matches!(&fetched, Err(Failure::Transient(reason)) if reason.contains("timed out")),
             "{fetched:?}"
         );
-        let elapsed = start.elapsed();
+        let elapsed = start.elapsed(&SystemClock);
         assert!(
             elapsed >= REQUEST_TIMEOUT && elapsed < REQUEST_TIMEOUT + Duration::from_secs(1),
             "{elapsed:?}"
@@ -1090,9 +1091,13 @@ mod tests {
         let mut chunks = chunk(&[b'a'; 10]);
         chunks.extend(chunk(&[b'b'; ERROR_BODY_MAX_BYTES]));
         tick_paused_clock();
-        let start = tokio::time::Instant::now();
+        let start = Stopwatch::start(&SystemClock);
         let body = error_body(chunks, Then::Hold).await;
-        assert!(start.elapsed() < REQUEST_TIMEOUT, "{:?}", start.elapsed());
+        assert!(
+            start.elapsed(&SystemClock) < REQUEST_TIMEOUT,
+            "{:?}",
+            start.elapsed(&SystemClock)
+        );
         let want = format!(
             "{}{}…",
             "a".repeat(10),

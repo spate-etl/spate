@@ -167,6 +167,7 @@ impl Parked {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spate_core::clock::{Clock as _, SystemClock};
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -183,7 +184,7 @@ mod tests {
             parked.park(tp(0), offset, Receipt(offset as u64), (offset % 2) as i32);
         }
         parked.park(tp(1), 0, Receipt(10), 1);
-        let now = Instant::now();
+        let now = SystemClock.now();
         assert_eq!(parked.job(now, 8), None, "nothing is due");
         assert_eq!(parked.mark_due(&BTreeSet::from([1])), 3);
         assert_eq!(parked.waiting(), BTreeSet::from([0]));
@@ -211,7 +212,7 @@ mod tests {
             !parked.take(&tp(0), 7, Receipt(2)),
             "taken under another receipt"
         );
-        parked.pause(&tp(0), Instant::now() + Duration::from_secs(60));
+        parked.pause(&tp(0), SystemClock.now() + Duration::from_secs(60));
         assert!(parked.take(&tp(0), 7, Receipt(1)));
         assert!(parked.is_empty());
         assert!(parked.not_before.is_empty());

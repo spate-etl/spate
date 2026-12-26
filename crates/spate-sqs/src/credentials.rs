@@ -389,6 +389,7 @@ pub(crate) fn failed_load<'a>(e: &'a (dyn Error + 'static)) -> Option<&'a (dyn E
 mod tests {
     use super::*;
     use crate::test_stub::{ScriptedCredentials, keys, test_wall};
+    use spate_core::clock::tokio::{Stopwatch, SystemClock};
     use spate_core::error::{REPLY_TEXT_MAX_CHARS, chain};
     use std::time::UNIX_EPOCH;
     use tokio::time::timeout;
@@ -700,9 +701,9 @@ mod tests {
         let inner = then_fails(first, Duration::from_secs(2), nested_mark);
         let wrapper = SharedLoad::with_clock(inner.provider(), test_wall);
         wrapper.provide_credentials().await.unwrap();
-        let started = tokio::time::Instant::now();
+        let started = Stopwatch::start(&SystemClock);
         let e = wrapper.provide_credentials().await.unwrap_err();
-        assert_eq!(started.elapsed(), EARLY_WAIT);
+        assert_eq!(started.elapsed(&SystemClock), EARLY_WAIT);
         assert_eq!(only_mark(&e), "keep serving");
         assert!(
             chain(&e)

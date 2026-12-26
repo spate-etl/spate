@@ -12,8 +12,8 @@
 //! depend on them.
 
 use object_store::ObjectStoreExt as _;
-use spate_core::clock::TestClock;
 use spate_core::clock::tokio::TestClock as IoTestClock;
+use spate_core::clock::{Clock as _, SystemClock, TestClock};
 use spate_core::config::{ConfigError, FeedSection, PipelineConfig};
 use spate_core::error::ConnectError;
 use spate_core::feed::{
@@ -172,7 +172,7 @@ impl<F: Feed> Feed for RecordingFeed<F> {
 
     fn receive(&self, max: usize) -> Result<Vec<Delivery>, FeedError> {
         let got = self.inner.receive(max)?;
-        let now = Instant::now();
+        let now = SystemClock.now();
         self.seen
             .lock()
             .unwrap()

@@ -24,6 +24,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub fn docker_name(tag: &str) -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this crate does without `spate-core`, which holds `wall_now`"
+    )]
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system clock")

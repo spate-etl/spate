@@ -5,6 +5,7 @@
 //! when a number is stored, so two reports of the same run cannot disagree
 //! about a value because one of them rounded it to milliseconds first.
 
+use spate_core::clock::{Clock as _, SystemClock};
 use std::time::Instant;
 
 /// A monotonic stopwatch over the measured region.
@@ -18,7 +19,7 @@ impl Stopwatch {
     #[must_use]
     pub fn start() -> Self {
         Self {
-            started: Instant::now(),
+            started: SystemClock.now(),
         }
     }
 
@@ -29,7 +30,8 @@ impl Stopwatch {
     /// conversion out of `u128` needs no `expect` on the per-record path.
     #[must_use]
     pub fn elapsed_ns(&self) -> u64 {
-        u64::try_from(self.started.elapsed().as_nanos()).unwrap_or(u64::MAX)
+        let elapsed = SystemClock.now().saturating_duration_since(self.started);
+        u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX)
     }
 }
 

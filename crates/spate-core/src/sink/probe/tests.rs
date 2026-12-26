@@ -1,7 +1,7 @@
 //! `endpoint_probe` over a scripted writer.
 
 use super::*;
-use crate::clock::tokio::TestClock;
+use crate::clock::tokio::{Stopwatch, SystemClock, TestClock};
 use crate::error::ErrorClass;
 use crate::hash::FastSet;
 use crate::sink::{SealedBatch, default_replica_labels};
@@ -175,14 +175,14 @@ async fn a_lost_shard_is_told_before_the_round_ends() {
 async fn a_silent_replica_holds_no_readiness() {
     let writer = ProbeScript::default().silent([(0, 0)]);
     let probe = Arc::new(probe_of(writer, places(2, 2)));
-    let started = tokio::time::Instant::now();
+    let started = Stopwatch::start(&SystemClock);
     let (log, task) = round_after(&probe, 2, Duration::from_millis(2)).await;
     assert_eq!(log.decided(), Some(true), "covered at 1 ms");
     task.await
         .unwrap()
         .expect("the round ends")
         .expect("every shard has a replica that answers");
-    assert_eq!(started.elapsed(), REPLICA_PROBE_TIMEOUT);
+    assert_eq!(started.elapsed(&SystemClock), REPLICA_PROBE_TIMEOUT);
 }
 
 /// A replica with no answer within its bound counts as failed, and a shard
@@ -191,12 +191,12 @@ async fn a_silent_replica_holds_no_readiness() {
 async fn a_silent_replica_fails_at_its_bound() {
     let writer = ProbeScript::default().silent([(0, 0)]);
     let (round, _log) = recorded(1);
-    let started = tokio::time::Instant::now();
+    let started = Stopwatch::start(&SystemClock);
     let err = tokio::time::timeout(HANG, probe_of(writer, places(1, 1))(round))
         .await
         .expect("the probe ends at the replica's bound")
         .unwrap_err();
-    assert_eq!(started.elapsed(), REPLICA_PROBE_TIMEOUT);
+    assert_eq!(started.elapsed(&SystemClock), REPLICA_PROBE_TIMEOUT);
     assert_eq!(
         err.to_string(),
         "sink error (Retryable): shard 0 has no replica that answers; replica r-0-0: did not answer within 10s"
@@ -676,12 +676,12 @@ async fn a_shared_probe_fails_a_silent_endpoint_at_its_bound() {
     let writer = ProbeScript::default().silent([(0, 0)]);
     let probe = shared_endpoint_probe(writer, (0, 0), "b".into(), 2);
     let (round, log) = recorded(2);
-    let started = tokio::time::Instant::now();
+    let started = Stopwatch::start(&SystemClock);
     let err = tokio::time::timeout(HANG, probe(round))
         .await
         .expect("the probe ends at the endpoint's bound")
         .unwrap_err();
-    assert_eq!(started.elapsed(), REPLICA_PROBE_TIMEOUT);
+    assert_eq!(started.elapsed(&SystemClock), REPLICA_PROBE_TIMEOUT);
     assert_eq!(log.decided(), Some(false));
     assert_eq!(
         err.to_string(),

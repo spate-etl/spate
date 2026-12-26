@@ -576,7 +576,7 @@ mod tests {
             .boxed();
             let meta = object_store::ObjectMeta {
                 location: path.clone(),
-                last_modified: chrono::Utc::now(),
+                last_modified: chrono::DateTime::UNIX_EPOCH,
                 size: 10,
                 e_tag: None,
                 version: None,

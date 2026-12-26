@@ -17,6 +17,7 @@ use rdkafka::producer::{BaseProducer, BaseRecord, Producer};
 use rdkafka::types::RDKafkaRespErr;
 use rdkafka::{Offset, TopicPartitionList};
 use spate_core::checkpoint::Checkpointer;
+use spate_core::clock::{Clock as _, SystemClock};
 use spate_core::error::SourceError;
 use spate_core::metrics::{MetricRole, names};
 use spate_core::record::PartitionId;
@@ -242,7 +243,7 @@ fn send_records(
     tag: &str,
     headers: &[(&str, &[u8])],
 ) {
-    let deadline = Instant::now() + HANG;
+    let deadline = SystemClock.now() + HANG;
     for i in 0..count {
         let payload = format!("{tag}-p{p}-{i}");
         let key = format!("k{p}-{i}");
@@ -406,7 +407,7 @@ pub(crate) fn produce_to(
     offsets: std::ops::Range<i64>,
 ) {
     let producer = spate_test_support::producer(brokers).expect("producer");
-    let deadline = Instant::now() + HANG;
+    let deadline = SystemClock.now() + HANG;
     for offset in offsets {
         send_at(&producer, topic, partition, offset, deadline).expect("enqueue");
     }
@@ -422,10 +423,10 @@ pub(crate) fn produce_once(
     offset: i64,
 ) -> Result<(), String> {
     let producer = spate_test_support::producer(brokers)?;
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = SystemClock.now() + Duration::from_secs(10);
     send_at(&producer, topic, partition, offset, deadline)?;
     producer
-        .flush(deadline.saturating_duration_since(Instant::now()))
+        .flush(deadline.saturating_duration_since(SystemClock.now()))
         .map_err(|e| format!("a flush to {topic}/{partition}: {e}"))
 }
 
@@ -451,7 +452,7 @@ pub(crate) fn produce_payload(brokers: &str, topic: &str, partition: i32, payloa
     let record = BaseRecord::<[u8], _>::to(topic)
         .partition(partition)
         .payload(payload);
-    spate_test_support::send(&producer, record, Instant::now() + HANG).expect("enqueue");
+    spate_test_support::send(&producer, record, SystemClock.now() + HANG).expect("enqueue");
     producer.flush(Duration::from_secs(60)).expect("flush");
 }
 

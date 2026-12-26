@@ -8,6 +8,9 @@
 //! measured goes through the `Stopwatch` of the clock module the code reads,
 //! [`Stopwatch`] or [`tokio::Stopwatch`], and a wall-clock timestamp through
 //! [`wall_now`].
+//!
+//! The workspace's `clippy.toml` bans the direct reads these replace, such as
+//! [`Instant::now`].
 
 pub mod tokio;
 
@@ -82,6 +85,10 @@ pub struct SystemClock;
 
 impl Clock for SystemClock {
     #[inline]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the system clock, which every other real read goes through"
+    )]
     fn now(&self) -> Instant {
         Instant::now()
     }
@@ -120,6 +127,10 @@ impl Stopwatch {
 /// For timestamps and identifiers only: wall-clock time can step backwards,
 /// so it never feeds a deadline.
 #[must_use]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the wall clock, which every other timestamp goes through"
+)]
 pub fn wall_now() -> SystemTime {
     SystemTime::now()
 }
@@ -168,7 +179,7 @@ impl TestClock {
     #[must_use]
     pub fn frozen() -> Arc<TestClock> {
         Arc::new(TestClock {
-            base: Instant::now(),
+            base: SystemClock.now(),
             offset_nanos: AtomicU64::new(0),
         })
     }
@@ -236,7 +247,7 @@ mod tests {
     /// range does not panic.
     #[test]
     fn deadline_after_caps_the_span_at_a_year() {
-        let at = Instant::now();
+        let at = SystemClock.now();
         let under = LONGEST_DEADLINE - Duration::from_nanos(1);
         assert_eq!(deadline_after(at, under), at + under);
         assert_eq!(deadline_after(at, LONGEST_DEADLINE), at + LONGEST_DEADLINE);

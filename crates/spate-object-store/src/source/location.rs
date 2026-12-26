@@ -702,7 +702,7 @@ mod tests {
             get: Some(|path| {
                 let meta = object_store::ObjectMeta {
                     location: path.clone(),
-                    last_modified: chrono::Utc::now(),
+                    last_modified: chrono::DateTime::UNIX_EPOCH,
                     size: LOCATION_OBJECT_MAX_BYTES + 1,
                     e_tag: None,
                     version: None,
@@ -761,7 +761,7 @@ mod tests {
             get: Some(|path| {
                 let meta = object_store::ObjectMeta {
                     location: path.clone(),
-                    last_modified: chrono::Utc::now(),
+                    last_modified: chrono::DateTime::UNIX_EPOCH,
                     size: 10,
                     e_tag: None,
                     version: None,
@@ -801,7 +801,7 @@ mod tests {
                 let half = LOCATION_OBJECT_MAX_BYTES / 2;
                 let meta = object_store::ObjectMeta {
                     location: path.clone(),
-                    last_modified: chrono::Utc::now(),
+                    last_modified: chrono::DateTime::UNIX_EPOCH,
                     size: LOCATION_OBJECT_MAX_BYTES,
                     e_tag: None,
                     version: None,
@@ -835,7 +835,7 @@ mod tests {
             get: Some(|path| {
                 let meta = object_store::ObjectMeta {
                     location: path.clone(),
-                    last_modified: chrono::Utc::now(),
+                    last_modified: chrono::DateTime::UNIX_EPOCH,
                     size: 64,
                     e_tag: None,
                     version: None,

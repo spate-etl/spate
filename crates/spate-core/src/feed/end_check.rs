@@ -438,6 +438,7 @@ impl EndCheck {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::{Clock as _, SystemClock};
     use crate::feed::FeedErrorKind;
 
     const WINDOW: Duration = Duration::from_secs(60);
@@ -504,7 +505,7 @@ mod tests {
     /// read.
     #[test]
     fn a_window_ends_one_window_after_its_opening_marker_read() {
-        let start = Instant::now();
+        let start = SystemClock.now();
         let mut check = opened(start, "a");
         assert_eq!(empty_reads(&mut check, start, 0, 45), 4);
         assert_eq!(
@@ -524,7 +525,7 @@ mod tests {
     /// can give between zeros, restarts it from a new marker read.
     #[test]
     fn a_nonzero_read_restarts_the_window() {
-        let start = Instant::now();
+        let start = SystemClock.now();
         let mut check = opened(start, "a");
         empty_reads(&mut check, start, 0, 15);
         assert_eq!(
@@ -552,7 +553,7 @@ mod tests {
     /// nothing.
     #[test]
     fn a_failed_read_restarts_the_window() {
-        let start = Instant::now();
+        let start = SystemClock.now();
         let mut check = opened(start, "a");
         empty_reads(&mut check, start, 0, 30);
         assert_eq!(
@@ -573,7 +574,7 @@ mod tests {
     /// was requested restarts the window, and one answered at 20 s does not.
     #[test]
     fn a_read_answered_late_restarts_the_window() {
-        let start = Instant::now();
+        let start = SystemClock.now();
         let mut check = opened(start, "a");
         empty_reads(&mut check, start, 0, 15);
         assert_eq!(
@@ -612,7 +613,7 @@ mod tests {
     /// window from a marker read, and one taken at 20 s does not.
     #[test]
     fn a_read_taken_after_a_gap_restarts_the_window() {
-        let start = Instant::now();
+        let start = SystemClock.now();
         let mut check = opened(start, "a");
         empty_reads(&mut check, start, 0, 15);
         assert_eq!(check.next(at(start, 36)), EndAction::ReadMarker);
@@ -636,7 +637,7 @@ mod tests {
     /// that run instead of ending.
     #[test]
     fn a_closing_marker_of_another_run_opens_a_new_window() {
-        let start = Instant::now();
+        let start = SystemClock.now();
         let mut check = opened(start, "a");
         empty_reads(&mut check, start, 0, 60);
         assert_eq!(check.next(at(start, 60)), EndAction::ReadMarker);
@@ -651,7 +652,7 @@ mod tests {
     /// check reads it again 15 s later.
     #[test]
     fn an_absent_closing_marker_does_not_end() {
-        let start = Instant::now();
+        let start = SystemClock.now();
         let mut check = opened(start, "a");
         empty_reads(&mut check, start, 0, 60);
         assert_eq!(check.next(at(start, 60)), EndAction::ReadMarker);
@@ -683,7 +684,7 @@ mod tests {
     /// counts from its first read of the feed.
     #[test]
     fn a_marker_answer_noticed_late_keeps_the_schedule() {
-        let start = Instant::now();
+        let start = SystemClock.now();
         let mut check = EndCheck::windowed(WINDOW, start);
         assert_eq!(check.next(start), EndAction::ReadMarker);
         check.marker_read(at(start, 10), MarkerRead::Absent);
@@ -710,7 +711,7 @@ mod tests {
     /// starts it, and the read 20 s or more later closes it.
     #[test]
     fn a_window_spans_its_reads_from_the_first() {
-        let start = Instant::now();
+        let start = SystemClock.now();
         let mut check = EndCheck::windowed(END_CHECK_INTERVAL, start);
         assert_eq!(check.next(start), EndAction::ReadMarker);
         check.marker_read(at(start, 20), present("a"));
@@ -728,7 +729,7 @@ mod tests {
     /// leaves the outstanding read outstanding.
     #[test]
     fn an_answer_nothing_asked_for_is_ignored() {
-        let start = Instant::now();
+        let start = SystemClock.now();
         let mut check = opened(start, "a");
         assert_eq!(check.next(start), EndAction::ReadDepth(DepthOf::Feed));
         check.marker_read(start, present("b"));
@@ -761,7 +762,7 @@ mod tests {
     /// window opens, as every poll of a busy reader makes, logs nothing.
     #[test]
     fn the_check_logs_a_window_opening_and_its_restart() {
-        let start = Instant::now();
+        let start = SystemClock.now();
         let mut check = EndCheck::windowed(WINDOW, start);
         let quiet = logs(|| check.restart(start));
         assert!(quiet.is_empty(), "{quiet}");
@@ -807,7 +808,7 @@ mod tests {
     /// the in-process feed does not have.
     #[test]
     fn an_exact_check_logs_no_settling_window() {
-        let start = Instant::now();
+        let start = SystemClock.now();
         let mut check = EndCheck::exact(start);
         assert_eq!(check.next(start), EndAction::ReadDepth(DepthOf::Feed));
         let failed = logs(|| check.depth_read(start, failed()));
@@ -820,7 +821,7 @@ mod tests {
     /// read until a marker is.
     #[test]
     fn no_window_opens_before_a_marker_is_found() {
-        let start = Instant::now();
+        let start = SystemClock.now();
         let mut check = EndCheck::windowed(WINDOW, start);
         for secs in [0, 15, 30] {
             assert_eq!(check.next(at(start, secs)), EndAction::ReadMarker);
@@ -838,7 +839,7 @@ mod tests {
     /// that closes the window, never at the window's end alone.
     #[test]
     fn the_closing_marker_is_read_after_the_last_depth_read() {
-        let start = Instant::now();
+        let start = SystemClock.now();
         let mut check = opened(start, "a");
         empty_reads(&mut check, start, 0, 45);
         assert_eq!(
@@ -854,7 +855,7 @@ mod tests {
     /// the check, and that a restart waits 15 s from the last read.
     #[test]
     fn a_receive_that_takes_a_unit_restarts_the_window() {
-        let start = Instant::now();
+        let start = SystemClock.now();
         let mut check = opened(start, "a");
         empty_reads(&mut check, start, 0, 60);
         assert_eq!(check.next(at(start, 60)), EndAction::ReadMarker);
@@ -872,7 +873,7 @@ mod tests {
     /// Pins that a restart drops the outstanding read: its answer is ignored.
     #[test]
     fn a_restart_ignores_the_outstanding_read() {
-        let start = Instant::now();
+        let start = SystemClock.now();
         let mut check = opened(start, "a");
         assert_eq!(check.next(start), EndAction::ReadDepth(DepthOf::Feed));
         check.restart(at(start, 5));
@@ -888,7 +889,7 @@ mod tests {
     /// the job neither way.
     #[test]
     fn a_failed_dead_letter_read_neither_drains_nor_stalls() {
-        let start = Instant::now();
+        let start = SystemClock.now();
         let mut check = opened(start, "a");
         empty_reads(&mut check, start, 0, 60);
         assert_eq!(check.next(at(start, 60)), EndAction::ReadMarker);
@@ -910,7 +911,7 @@ mod tests {
     /// with the depth read, none completes it.
     #[test]
     fn one_dead_letter_stalls_and_none_completes() {
-        let start = Instant::now();
+        let start = SystemClock.now();
         for (field, set) in [
             ("visible", (|d: &mut Depth| d.visible = 1) as fn(&mut Depth)),
             ("delayed", |d: &mut Depth| d.delayed = 1),
@@ -940,7 +941,7 @@ mod tests {
     /// no marker and no clock advance, and that a non-empty read holds it.
     #[test]
     fn an_exact_feed_ends_on_its_first_empty_read() {
-        let start = Instant::now();
+        let start = SystemClock.now();
         let mut check = EndCheck::exact(start);
         assert_eq!(check.next(start), EndAction::ReadDepth(DepthOf::Feed));
         check.depth_read(start, visible(1));
@@ -959,7 +960,7 @@ mod tests {
     /// that a retryable failure does not.
     #[test]
     fn a_fatal_depth_read_ends_the_check_failed() {
-        let start = Instant::now();
+        let start = SystemClock.now();
         let fatal = FeedError::new(FeedErrorKind::Fatal, "access denied");
         let mut check = opened(start, "a");
         assert_eq!(check.next(start), EndAction::ReadDepth(DepthOf::Feed));
@@ -992,7 +993,7 @@ mod tests {
     /// on to the receive.
     #[test]
     fn a_marker_read_answered_late_restarts_the_check() {
-        let start = Instant::now();
+        let start = SystemClock.now();
         let mut check = opened(start, "a");
         empty_reads(&mut check, start, 0, 60);
         assert_eq!(check.next(at(start, 60)), EndAction::ReadMarker);
@@ -1011,7 +1012,7 @@ mod tests {
     /// counts are exact and it has no window to keep.
     #[test]
     fn an_exact_check_takes_a_read_answered_late() {
-        let start = Instant::now();
+        let start = SystemClock.now();
         let mut check = EndCheck::exact(start);
         assert_eq!(check.next(start), EndAction::ReadDepth(DepthOf::Feed));
         check.depth_read(at(start, 100), empty());
@@ -1021,7 +1022,7 @@ mod tests {
     /// Pins that a restart after the check has ended keeps its outcome.
     #[test]
     fn a_restart_after_the_end_keeps_the_outcome() {
-        let start = Instant::now();
+        let start = SystemClock.now();
         let mut check = EndCheck::exact(start);
         assert_eq!(check.next(start), EndAction::ReadDepth(DepthOf::Feed));
         check.depth_read(start, empty());
@@ -1040,7 +1041,7 @@ mod tests {
     /// does not panic.
     #[test]
     fn a_window_too_long_for_an_instant_never_closes() {
-        let start = Instant::now();
+        let start = SystemClock.now();
         let mut check = EndCheck::windowed(Duration::MAX, start);
         assert_eq!(check.next(start), EndAction::ReadMarker);
         check.marker_read(start, present("a"));
@@ -1055,7 +1056,7 @@ mod tests {
     /// holds the window open.
     #[test]
     fn each_count_holds_the_window_open() {
-        let start = Instant::now();
+        let start = SystemClock.now();
         let setters: [fn(&mut Depth); 4] = [
             |d| d.visible = 1,
             |d| d.delayed = 1,

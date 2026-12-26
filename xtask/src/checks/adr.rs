@@ -325,6 +325,10 @@ fn read(root: &Path, path: &str) -> Result<String, Error> {
 }
 
 /// Today's date in UTC, as `YYYY-MM-DD`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "`xtask` does without `spate-core`, which holds `wall_now`"
+)]
 fn today() -> String {
     date_of(std::time::SystemTime::now())
 }

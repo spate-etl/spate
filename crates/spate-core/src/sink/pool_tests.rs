@@ -9,7 +9,8 @@
 use super::*;
 use crate::backpressure::InflightBudget;
 use crate::checkpoint::{AckMsg, AckRef, AckStatus};
-use crate::clock::tokio::{Clock as _, SystemClock, TestClock};
+use crate::clock::tokio::{Clock as _, SystemClock as IoSystemClock, TestClock};
+use crate::clock::{Clock as _, SystemClock};
 use crate::error::ErrorClass;
 use crate::hash::FastMap;
 use crate::metrics::{ComponentLabels, E2eBasis, SinkShardMetrics, names};
@@ -148,7 +149,7 @@ impl ShardWriter for FakeWriter {
             frames: batch.frames.clone(),
             at: self
                 .clock()
-                .map_or_else(tokio::time::Instant::now, |c| c.now()),
+                .map_or_else(|| IoSystemClock.now(), |c| c.now()),
         });
         let now = self.concurrent.fetch_add(1, Ordering::SeqCst) + 1;
         self.max_concurrent.fetch_max(now, Ordering::SeqCst);
@@ -281,7 +282,7 @@ fn fixture_with_basis(
             &runtime,
             clock,
         ),
-        // `spawn`, which runs on `SystemClock`.
+        // `spawn`, which runs on tokio's `SystemClock`.
         None => SinkPool::spawn(
             Arc::clone(&writer),
             endpoints,
@@ -319,7 +320,7 @@ fn chunk(rows: u32, bytes_per_row: usize, ack: &AckRef) -> EncodedChunk {
 /// a `frame_len`-byte frame, carrying `ack`.
 fn coded_chunk(raw_len: usize, frame_len: usize, ack: &AckRef) -> EncodedChunk {
     EncodedChunk {
-        oldest_ingest: std::time::Instant::now(),
+        oldest_ingest: SystemClock.now(),
         oldest_event_ms: 0,
         frame: Bytes::from(vec![0u8; frame_len]),
         raw_len,
@@ -1739,10 +1740,10 @@ fn runtime_teardown_without_drain_fails_unwritten_acks() {
     rt.shutdown_background();
     drop(fx);
 
-    let deadline = std::time::Instant::now() + HANG;
+    let deadline = SystemClock.now() + HANG;
     let mut statuses = Vec::new();
     for rx in [in_flight_rx, waiting_rx, queued_rx] {
-        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        let remaining = deadline.saturating_duration_since(SystemClock.now());
         let msg: AckMsg = rx
             .recv_timeout(remaining)
             .expect("ack resolves at teardown");
@@ -3336,7 +3337,8 @@ fn event_basis_latency_sum(events: &[i64], ingest_age: Duration) -> f64 {
         rt.block_on(async {
             let clock = TestClock::frozen();
             let f = fixture_with_basis(Some(Arc::clone(&clock)), 1, 1, config, 16, E2eBasis::Event);
-            let oldest_ingest = std::time::Instant::now()
+            let oldest_ingest = SystemClock
+                .now()
                 .checked_sub(ingest_age)
                 .expect("the monotonic clock is past the ingest age");
             let mut acks = Vec::new();
@@ -3635,7 +3637,7 @@ async fn finished_shards_behind_an_overrun_still_report() {
             }
         }));
     }
-    let pool = SinkPool::from_workers(workers, drain_tx, metrics, Arc::new(SystemClock) as _);
+    let pool = SinkPool::from_workers(workers, drain_tx, metrics, Arc::new(IoSystemClock) as _);
     let report = pool.drain(Duration::from_millis(200)).await;
     assert_eq!(
         report.flushed,
@@ -3766,7 +3768,7 @@ fn the_drains_lines_name_the_sink() {
             workers.push(tokio::spawn(std::future::pending()));
         }
         let (drain_tx, _drain_rx) = watch::channel(None);
-        let pool = SinkPool::from_workers(workers, drain_tx, metrics, Arc::new(SystemClock) as _);
+        let pool = SinkPool::from_workers(workers, drain_tx, metrics, Arc::new(IoSystemClock) as _);
         assert_eq!(
             pool.drain(Duration::from_millis(200)).await,
             DrainReport::default()
@@ -3839,7 +3841,7 @@ mod linger_alloc {
 
     fn linger_chunk() -> EncodedChunk {
         EncodedChunk {
-            oldest_ingest: std::time::Instant::now(),
+            oldest_ingest: SystemClock.now(),
             oldest_event_ms: 0,
             frame: Bytes::from_static(b"x"),
             raw_len: 1,

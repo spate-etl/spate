@@ -326,6 +326,7 @@ macro_rules! rate_limited_warn {
 #[cfg(all(test, not(loom)))]
 mod tests {
     use super::*;
+    use crate::clock::SystemClock;
 
     fn pretty_lines(f: impl FnOnce()) -> Vec<String> {
         let capture = spate_test::LogCapture::new();
@@ -375,7 +376,7 @@ mod tests {
     #[test]
     fn a_window_past_the_clock_suppresses_on_the_fast_path() {
         let limit = RateLimit::new(1, Duration::MAX);
-        let t0 = Instant::now();
+        let t0 = SystemClock.now();
         assert_eq!(
             limit.check_at(t0),
             Decision::Allow {
@@ -390,7 +391,7 @@ mod tests {
     #[test]
     fn allows_up_to_capacity_then_suppresses() {
         let limit = RateLimit::new(2, Duration::from_secs(10));
-        let t0 = Instant::now();
+        let t0 = SystemClock.now();
         assert_eq!(
             limit.check_at(t0),
             Decision::Allow {
@@ -434,7 +435,7 @@ mod tests {
         // After saturation, most suppressions take the lock-free fast path;
         // their count must still be folded into the next window's first event.
         let limit = RateLimit::new(1, Duration::from_secs(10));
-        let t0 = Instant::now();
+        let t0 = SystemClock.now();
         assert_eq!(
             limit.check_at(t0),
             Decision::Allow {
@@ -458,7 +459,7 @@ mod tests {
     #[test]
     fn hot_path_allows_five_per_ten_seconds() {
         let limit = RateLimit::hot_path();
-        let t0 = Instant::now();
+        let t0 = SystemClock.now();
         for _ in 0..5 {
             assert_eq!(
                 limit.check_at(t0),
@@ -483,7 +484,7 @@ mod tests {
     #[test]
     fn zero_capacity_suppresses_everything() {
         let limit = RateLimit::new(0, Duration::from_secs(1));
-        let t0 = Instant::now();
+        let t0 = SystemClock.now();
         assert_eq!(limit.check_at(t0), Decision::Suppress);
         assert_eq!(
             limit.check_at(t0 + Duration::from_secs(2)),
@@ -523,7 +524,7 @@ mod tests {
     #[test]
     fn the_at_form_rolls_the_window_on_the_given_instant() {
         let limit = RateLimit::new(1, Duration::from_secs(10));
-        let t0 = Instant::now();
+        let t0 = SystemClock.now();
         let lines = pretty_lines(|| {
             rate_limited_warn!(limit, at: t0, code = 1, "first");
             rate_limited_warn!(limit, at: t0, code = 2, "second");

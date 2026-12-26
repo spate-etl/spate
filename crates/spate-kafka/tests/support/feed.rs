@@ -10,8 +10,8 @@ use rdkafka::consumer::BaseConsumer;
 use rdkafka::error::IsError as _;
 use rdkafka::message::{Message, OwnedHeaders};
 use rdkafka::producer::{BaseProducer, BaseRecord, Producer};
-use spate_core::clock::TestClock;
 use spate_core::clock::tokio::TestClock as IoTestClock;
+use spate_core::clock::{Clock as _, SystemClock, TestClock};
 use spate_core::config::{ConfigError, FeedSection, PipelineConfig};
 use spate_core::error::ConnectError;
 use spate_core::feed::{
@@ -25,7 +25,7 @@ use spate_test::{HANG, SinkScript, WriteOutcome, wait_until};
 use spate_test_kafka_read::{Take, read_kept};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::runtime::Handle;
 
 use spate_test_s3_feed::{CHECKPOINT, STEP, data_dir, recs, stage};
@@ -339,10 +339,10 @@ pub(crate) fn high_watermark(brokers: &str, topic: &str) -> i64 {
 /// between them. One `HANG` bounds every read.
 pub(crate) fn high_watermarks(brokers: &str, topic: &str, partitions: i32) -> i64 {
     let reader = reader(brokers);
-    let deadline = Instant::now() + HANG;
+    let deadline = SystemClock.now() + HANG;
     (0..partitions)
         .map(|partition| {
-            let left = deadline.saturating_duration_since(Instant::now());
+            let left = deadline.saturating_duration_since(SystemClock.now());
             spate_test_support::high_watermark(&reader, topic, partition, left)
                 .unwrap_or_else(|e| panic!("{e}"))
         })
@@ -406,7 +406,7 @@ pub(crate) type RawMessage<'a> = (Option<&'a [u8]>, Option<&'a [u8]>, Vec<RawHea
 /// header is added through librdkafka, as any other client would add it.
 pub(crate) fn produce_with_headers(brokers: &str, topic: &str, messages: &[RawMessage<'_>]) {
     let producer = spate_test_support::producer(brokers).expect("producer");
-    let deadline = Instant::now() + HANG;
+    let deadline = SystemClock.now() + HANG;
     for (key, payload, headers) in messages {
         let list = OwnedHeaders::new_with_capacity(headers.len());
         // `BorrowedHeaders` is rdkafka's zero-sized view of the native list,
@@ -454,7 +454,7 @@ pub(crate) fn open_transaction_with(
 ) -> BaseProducer {
     let producer = super::transactional_producer(brokers, topic, tag);
     producer.begin_transaction().expect("begin");
-    let deadline = Instant::now() + HANG;
+    let deadline = SystemClock.now() + HANG;
     for unit in units {
         let record = BaseRecord::<[u8], [u8]>::to(topic)
             .partition(0)

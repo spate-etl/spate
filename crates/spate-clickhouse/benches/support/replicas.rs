@@ -15,7 +15,7 @@ use serde::Serialize;
 use spate_bench::rusage::{self, CountedThread};
 use spate_clickhouse::testing::store;
 use spate_clickhouse::{ClickHouseRow, ClickHouseSinkBuilder, ClickHouseSinkConfig};
-use spate_core::clock::SyncClock;
+use spate_core::clock::{Stopwatch, SyncClock, SystemClock};
 use spate_core::deser::Owned;
 use spate_core::error::SinkError;
 use spate_core::sink::{CHECK_TIMEOUT, ProbeRound, REPLICAS_AT_ONCE, SinkBundle};
@@ -24,7 +24,7 @@ use spate_test_support::alloc::HighWater;
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::runtime::Runtime;
 
 /// The row the sink writes: the one column the fake cluster's table has.
@@ -229,9 +229,9 @@ pub(crate) fn measure<R>(f: impl FnOnce(&Sampler) -> R) -> (R, Figures) {
     let sampler = Sampler::start();
     let heap_start = HighWater::reset();
     let cpu_start = rusage::cpu_ns();
-    let started = Instant::now();
+    let started = Stopwatch::start(&SystemClock);
     let out = f(&sampler);
-    let wall = started.elapsed();
+    let wall = started.elapsed(&SystemClock);
     let cpu_ns = rusage::cpu_ns()
         .zip(cpu_start)
         .map(|(end, start)| end.saturating_sub(start));

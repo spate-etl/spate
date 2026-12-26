@@ -22,7 +22,7 @@
 
 use spate_core::backpressure::{BackpressureParams, InflightBudget, WatermarkController};
 use spate_core::bench_seams::{gate_shard, ungate_shard};
-use spate_core::clock::Clock;
+use spate_core::clock::{Clock, SystemClock};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -121,7 +121,7 @@ struct BenchClock {
 impl BenchClock {
     fn new() -> Self {
         BenchClock {
-            base: Instant::now(),
+            base: SystemClock.now(),
             offset: Rc::new(Cell::new(Duration::ZERO)),
         }
     }

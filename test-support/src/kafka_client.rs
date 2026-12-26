@@ -16,6 +16,7 @@ use rdkafka::producer::{BaseProducer, BaseRecord, Producer as _, ProducerContext
 use rdkafka::{Offset, TopicPartitionList};
 
 use crate::kafka_config::{Raw as _, raw_config};
+use crate::now;
 
 /// How long one metadata request waits on a cluster that may be electing.
 pub(crate) const METADATA_TIMEOUT: Duration = Duration::from_secs(5);
@@ -256,12 +257,12 @@ where
     C: ConsumerContext,
     K: Consumer<C>,
 {
-    let deadline = Instant::now() + timeout;
+    let deadline = now() + timeout;
     // librdkafka answers a partition its cache holds with no leader from that
     // cache, without asking the broker again.
     let _ = consumer.fetch_metadata(Some(topic), timeout);
     consumer
-        .fetch_watermarks(topic, partition, request_bound(deadline, Instant::now()))
+        .fetch_watermarks(topic, partition, request_bound(deadline, now()))
         .map(|(_, high)| high)
 }
 
@@ -296,14 +297,13 @@ fn read_again<T>(
     bound: Duration,
     mut read: impl FnMut(Duration) -> KafkaResult<T>,
 ) -> Result<T, String> {
-    let deadline = Instant::now() + bound;
+    let deadline = now() + bound;
     let mut answer = None;
     crate::started::wait(
         what,
         bound,
         || {
-            answer =
-                Some(read(request_bound(deadline, Instant::now())).map_err(|e| e.to_string())?);
+            answer = Some(read(request_bound(deadline, now())).map_err(|e| e.to_string())?);
             Ok(())
         },
         || None,
@@ -340,7 +340,7 @@ pub fn create_topics(
     topics: &[NewTopic<'_>],
     bound: Duration,
 ) -> Result<(), String> {
-    let deadline = Instant::now() + bound;
+    let deadline = now() + bound;
     create(bootstrap, topics, bound)?;
     wait_listed(bootstrap, topics, deadline)
 }
@@ -413,7 +413,7 @@ fn wait_listed(bootstrap: &str, topics: &[NewTopic<'_>], deadline: Instant) -> R
     let names = wanted.iter().map(|(name, _)| *name).collect::<Vec<_>>();
     crate::started::wait(
         &format!("topics {}", names.join(", ")),
-        deadline.saturating_duration_since(Instant::now()),
+        deadline.saturating_duration_since(now()),
         || listed(read(&probe), &wanted),
         || None,
     )
@@ -539,7 +539,7 @@ where
     K: ToBytes + ?Sized,
     P: ToBytes + ?Sized,
 {
-    send_until(producer, record, || Instant::now() >= deadline)
+    send_until(producer, record, || now() >= deadline)
 }
 
 /// [`send`], asking `expired` after each full-queue refusal whether to stop.
@@ -644,15 +644,11 @@ mod tests {
         send(
             &producer,
             BaseRecord::<(), _>::to("t").payload("a"),
-            Instant::now() + HANG,
+            now() + HANG,
         )
         .unwrap();
-        let refused = send(
-            &producer,
-            BaseRecord::<(), _>::to("t").payload("b"),
-            Instant::now(),
-        )
-        .unwrap_err();
+        let refused =
+            send(&producer, BaseRecord::<(), _>::to("t").payload("b"), now()).unwrap_err();
         assert!(refused.contains("QueueFull"), "{refused}");
     }
 
@@ -664,22 +660,18 @@ mod tests {
         send(
             &producer,
             BaseRecord::<(), _>::to("t").payload("a"),
-            Instant::now() + HANG,
+            now() + HANG,
         )
         .unwrap();
-        let hang = Instant::now() + HANG;
+        let hang = now() + HANG;
         send_until(&producer, BaseRecord::<(), _>::to("t").payload("b"), || {
-            Instant::now() >= hang
+            now() >= hang
         })
         .unwrap();
         let reports = producer.context().0.lock().unwrap().clone();
         assert_eq!(reports, [b"a"], "the first record's report freed the slot");
-        let refused = send(
-            &producer,
-            BaseRecord::<(), _>::to("t").payload("c"),
-            Instant::now(),
-        )
-        .unwrap_err();
+        let refused =
+            send(&producer, BaseRecord::<(), _>::to("t").payload("c"), now()).unwrap_err();
         assert!(
             refused.contains("QueueFull"),
             "the second record holds the slot: {refused}"
@@ -728,7 +720,7 @@ mod tests {
             1,
             rdkafka::admin::TopicReplication::Fixed(1),
         )];
-        let failed = wait_listed(NOWHERE, &topics, Instant::now()).unwrap_err();
+        let failed = wait_listed(NOWHERE, &topics, now()).unwrap_err();
         assert!(
             failed.starts_with("topics a was not ready within"),
             "{failed}"
@@ -793,7 +785,7 @@ mod tests {
 
     #[test]
     fn each_request_waits_at_most_ten_seconds_or_the_time_left() {
-        let now = Instant::now();
+        let now = now();
         assert_eq!(request_bound(now + HANG, now), READ_EVERY);
         assert_eq!(
             request_bound(now + Duration::from_secs(3), now),
@@ -982,7 +974,7 @@ mod tests {
                 BaseRecord::<(), _>::to("units")
                     .partition(0)
                     .payload(payload),
-                Instant::now() + HANG,
+                now() + HANG,
             )
             .unwrap();
         }
@@ -1022,7 +1014,7 @@ mod tests {
         send(
             &producer,
             BaseRecord::<(), _>::to("units").partition(0).payload("one"),
-            Instant::now() + HANG,
+            now() + HANG,
         )
         .unwrap();
         producer.flush(HANG).unwrap();

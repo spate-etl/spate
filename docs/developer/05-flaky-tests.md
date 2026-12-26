@@ -144,8 +144,8 @@ Never sleep a fixed interval and then assume the code got there.
 This sketch passes on an idle machine and fails on a loaded one:
 
 ```rust
-let deadline = Instant::now() + Duration::from_secs(10);
-while !fetched() && Instant::now() < deadline {
+let deadline = SystemClock.now() + Duration::from_secs(10);
+while !fetched() && SystemClock.now() < deadline {
     thread::sleep(Duration::from_millis(5));
 }
 assert!(fetched());
@@ -182,7 +182,7 @@ The Kafka feed test [`a_unit_whose_worker_is_killed_mid_read_is_delivered_again`
 ```rust
 // Elapsed time is the property: B is assigned the partition only once A's
 // session lapses on the broker.
-let waited = killed.elapsed();
+let waited = killed.elapsed(&SystemClock);
 assert!(waited >= SESSION - HEARTBEAT, "B read the unit inside A's session");
 ```
 

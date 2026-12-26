@@ -1025,6 +1025,7 @@ mod tests {
     use crate::source::{config, error, framer, lane_ctx, split, test_servers, testutil, unit};
     use object_store::memory::InMemory;
     use object_store::{GetResult, GetResultPayload, PutPayload};
+    use spate_core::clock::tokio::{Clock as _, Stopwatch, SystemClock};
     use std::fmt;
     use std::sync::atomic::AtomicU32;
     use std::sync::atomic::AtomicU64;
@@ -1323,10 +1324,7 @@ mod tests {
         ) -> object_store::Result<GetResult> {
             let nth = self.get_calls.fetch_add(1, Ordering::Relaxed) + 1;
             self.ranges.lock().unwrap().push(range_kind(&options.range));
-            self.get_instants
-                .lock()
-                .unwrap()
-                .push(tokio::time::Instant::now());
+            self.get_instants.lock().unwrap().push(SystemClock.now());
             self.requests
                 .lock()
                 .unwrap()
@@ -2422,7 +2420,7 @@ mod tests {
             let store: Arc<dyn ObjectStore> = flaky.clone();
             let slice = listed(&store).await;
             let (tx, mut rx) = mpsc::channel(DEPTH);
-            let started = tokio::time::Instant::now();
+            let started = Stopwatch::start(&SystemClock);
             let task = tokio::spawn(run_fetcher(FetcherParams {
                 retry_base: RETRY_BASE,
                 ..fetcher(store, slice, 64, 64, tx)
@@ -2432,7 +2430,7 @@ mod tests {
             let gaps = flaky.get_gaps();
             assert_steps(&gaps, &[200, 400, 800, 1600, 3200, 5000, 5000]);
             assert_eq!(
-                started.elapsed(),
+                started.elapsed(&SystemClock),
                 gaps.iter().sum::<Duration>(),
                 "{failures} failures"
             );
@@ -3629,10 +3627,7 @@ mod tests {
                 options.head,
             ));
             if options.head {
-                self.head_instants
-                    .lock()
-                    .unwrap()
-                    .push(tokio::time::Instant::now());
+                self.head_instants.lock().unwrap().push(SystemClock.now());
                 let scripted = self.heads.lock().unwrap().pop_front();
                 if let Some(answer) = scripted {
                     let meta = answer?;

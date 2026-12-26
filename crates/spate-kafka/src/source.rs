@@ -6193,6 +6193,7 @@ mod tests {
         use crate::testutil::raw::{Raw as _, raw_config};
         use crate::testutil::{ASSIGN_STOP, returns_within, stop_at};
         use rdkafka::types::{RDKafkaApiKey, RDKafkaRespErr};
+        use spate_core::clock::{Clock as _, SystemClock};
         use spate_test::{HANG, capture_logs, wait_until};
         use std::sync::mpsc;
         use tracing::Level;
@@ -6403,7 +6404,7 @@ mod tests {
                     .insert("auto.offset.reset".to_string(), policy.to_string());
                 open(&cluster, cfg).0
             };
-            let until = || Instant::now() + crate::client::COMMITTED_LOOKUP_MAX;
+            let until = || SystemClock.now() + crate::client::COMMITTED_LOOKUP_MAX;
             let mut latest = open_on("latest");
             assert!(matches!(
                 latest.read_latest_starts(&[(0, tpl_of(&[99]))], until()),

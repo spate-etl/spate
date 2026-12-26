@@ -377,6 +377,7 @@ mod tests {
     };
     use aws_sdk_sqs::error::{BoxError, SdkError};
     use aws_smithy_types::retry::RetrySpec;
+    use spate_core::clock::tokio::{Stopwatch, SystemClock};
     use spate_core::config::SectionPath;
     use spate_core::tls::{SystemRoots, TrustRoots};
     use spate_test_support::{TestCa, serve_tls, silent_server};
@@ -641,7 +642,7 @@ mod tests {
     async fn a_visibility_call_ends_within_its_bound() {
         let queue = silent_queue().await;
         let within = Duration::from_secs(1);
-        let started = tokio::time::Instant::now();
+        let started = Stopwatch::start(&SystemClock);
         let entry = VisibilityEntry {
             id: "0".to_owned(),
             handle: "h".to_owned(),
@@ -651,7 +652,7 @@ mod tests {
             .change_visibility_batch(vec![entry], Some(within))
             .await
             .unwrap_err();
-        let elapsed = started.elapsed();
+        let elapsed = started.elapsed(&SystemClock);
         assert_eq!(e.class, ErrorClass::Retryable, "{}", e.message);
         assert!(
             elapsed >= within && elapsed < within * 2,
@@ -666,7 +667,7 @@ mod tests {
     async fn a_delete_call_ends_within_its_bound() {
         let queue = silent_queue().await;
         let within = Duration::from_secs(1);
-        let started = tokio::time::Instant::now();
+        let started = Stopwatch::start(&SystemClock);
         let entry = DeleteEntry {
             id: "0".to_owned(),
             handle: "h".to_owned(),
@@ -675,7 +676,7 @@ mod tests {
             .delete_batch(vec![entry], Some(within))
             .await
             .unwrap_err();
-        let elapsed = started.elapsed();
+        let elapsed = started.elapsed(&SystemClock);
         assert_eq!(e.class, ErrorClass::Retryable, "{}", e.message);
         assert!(
             elapsed >= within && elapsed < within * 2,
@@ -718,9 +719,9 @@ mod tests {
                 queue_with(http, Duration::from_secs(60), credentials.provider()).await;
             tokio::time::pause();
             one_entry(&queue, op, None).await.unwrap();
-            let started = tokio::time::Instant::now();
+            let started = Stopwatch::start(&SystemClock);
             let e = one_entry(&queue, op, within).await.unwrap_err();
-            let elapsed = started.elapsed();
+            let elapsed = started.elapsed(&SystemClock);
             assert_eq!(e.class, ErrorClass::Retryable, "{op}: {}", e.message);
             assert!(
                 elapsed >= Duration::from_secs(1) && elapsed < Duration::from_secs(2),
@@ -1007,10 +1008,10 @@ mod tests {
         queue: &SdkQueue,
         until: Duration,
     ) -> Vec<(Duration, Result<BatchOutcome, CallError>)> {
-        let start = tokio::time::Instant::now();
+        let start = Stopwatch::start(&SystemClock);
         let mut calls = Vec::new();
-        while start.elapsed() < until {
-            let at = start.elapsed();
+        while start.elapsed(&SystemClock) < until {
+            let at = start.elapsed(&SystemClock);
             calls.push((at, one_entry(queue, "visibility", Some(STEP)).await));
             tokio::time::sleep(STEP).await;
         }
@@ -1250,9 +1251,9 @@ mod tests {
                 })
             })
             .await;
-            let start = tokio::time::Instant::now();
+            let start = Stopwatch::start(&SystemClock);
             let mut last = Ok(());
-            while start.elapsed() < HOUR + Duration::from_secs(300) {
+            while start.elapsed(&SystemClock) < HOUR + Duration::from_secs(300) {
                 last = if publish {
                     queue.send_batch(vec![publish_entry()]).await.map(drop)
                 } else {

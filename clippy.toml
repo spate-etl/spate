@@ -33,6 +33,19 @@ disallowed-methods = [
     { path = "std::thread::spawn", reason = "spawn through `spate_core::task::spawn_thread`, whose handle joins the thread on drop and logs its panic; a site that keeps a raw spawn takes an `expect` saying what ends the thread" },
     { path = "std::thread::Builder::spawn", reason = "spawn through `spate_core::task::spawn_thread`, whose handle joins the thread on drop and logs its panic; a site that keeps a raw spawn takes an `expect` saying what ends the thread" },
     { path = "std::thread::Builder::spawn_unchecked", reason = "spawn through `spate_core::task::spawn_thread`, whose handle joins the thread on drop and logs its panic; a site that keeps a raw spawn takes an `expect` saying what ends the thread" },
+    { path = "std::time::Instant::now", reason = "read an injected `spate_core::clock::Clock`, or `SystemClock` where the read stays on the real clock; a site that keeps a raw read takes an `expect` naming why" },
+    { path = "std::time::Instant::elapsed", reason = "measure with `spate_core::clock::Stopwatch`; a site that keeps a raw read takes an `expect` naming why" },
+    { path = "std::time::SystemTime::now", reason = "take a wall-clock timestamp from `spate_core::clock::wall_now`; a site that keeps a raw read takes an `expect` naming why" },
+    { path = "std::time::SystemTime::elapsed", reason = "take a wall-clock timestamp from `spate_core::clock::wall_now`; a site that keeps a raw read takes an `expect` naming why" },
+    { path = "tokio::time::Instant::now", reason = "read an injected `spate_core::clock::tokio::Clock`, or its `SystemClock` where the read stays on the real clock; a site that keeps a raw read takes an `expect` naming why" },
+    { path = "tokio::time::Instant::elapsed", reason = "measure with `spate_core::clock::tokio::Stopwatch`; a site that keeps a raw read takes an `expect` naming why" },
+    # A crate can link chrono without its `clock` feature, where these two name
+    # nothing. Tests in `spate-object-store` pin that both resolve.
+    { path = "chrono::Utc::now", reason = "take a wall-clock timestamp from `spate_core::clock::wall_now`; a site that keeps a raw read takes an `expect` naming why", allow-invalid = true },
+    { path = "chrono::Local::now", reason = "take a wall-clock timestamp from `spate_core::clock::wall_now`; a site that keeps a raw read takes an `expect` naming why", allow-invalid = true },
+    { path = "time::OffsetDateTime::now_utc", reason = "take a wall-clock timestamp from `spate_core::clock::wall_now`; a site that keeps a raw read takes an `expect` naming why" },
+    { path = "time::UtcDateTime::now", reason = "take a wall-clock timestamp from `spate_core::clock::wall_now`; a site that keeps a raw read takes an `expect` naming why" },
+    { path = "time::Timestamp::now", reason = "take a wall-clock timestamp from `spate_core::clock::wall_now`; a site that keeps a raw read takes an `expect` naming why" },
 ]
 
 disallowed-types = [

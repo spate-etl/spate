@@ -750,7 +750,7 @@ mod tests {
     use super::*;
     use crate::source::{fetch, framer, testutil};
     use spate_core::clock::LONGEST_DEADLINE;
-    use spate_core::clock::tokio::{Clock, TestClock};
+    use spate_core::clock::tokio::{Clock, SystemClock, TestClock};
     use spate_core::error::ErrorClass;
     use spate_core::feed::wake_channel;
 
@@ -1479,7 +1479,7 @@ mod tests {
         send(&r, ChunkMsg::Chunk(bytes::Bytes::from_static(b"c\n")));
         let deadline = clock.now() + timeout;
         spate_test::wait_until(HANG, "real time passes the deadline", || {
-            tokio::time::Instant::now() > deadline
+            SystemClock.now() > deadline
         });
         let batch = r.lane.poll(512, timeout).unwrap();
         let mut batch = batch.expect("the joined record");
@@ -1497,7 +1497,7 @@ mod tests {
         let timeout = Duration::from_millis(1);
         let deadline = clock.now() + timeout;
         spate_test::wait_until(HANG, "real time passes the deadline", || {
-            tokio::time::Instant::now() > deadline
+            SystemClock.now() > deadline
         });
         let lane = &mut r.lane;
         std::thread::scope(|scope| {

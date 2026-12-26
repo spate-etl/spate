@@ -23,7 +23,7 @@ This guide says how the work is done.
 5. [Tests that do not flake](05-flaky-tests.md) — the rules that keep a test passing on every CI runner, and what to do when one fails there.
 6. [Adding a connector crate](06-connector-crate.md) — the conventions a shipped connector's public surface follows, and what its crate carries beyond its source.
 7. [Performance](07-performance.md) — the allocation-free per-record path, and the benchmark tiers that measure a change.
-8. [Code and comments](08-code-and-comments.md) — what rustdoc and a comment state, and the reuse rule.
+8. [Code and comments](08-code-and-comments.md) — what rustdoc and a comment state, the sentence rules for docs, rustdoc and comments, and the reuse rule.
 9. [Documentation](09-documentation.md) — where a page under `docs/` belongs, how it is written, and how its code examples are rendered.
 10. [Before you open a pull request](10-before-review.md) — the checks a review runs, so you can run them first.
 
@@ -34,7 +34,7 @@ A page here links the document that owns a fact, and does not restate it.
 
 | Document | What it owns |
 | --- | --- |
-| [`CONTRIBUTING.md`](repo:CONTRIBUTING.md) | Issue assignment, the pull request title rule, the body template, the prose rule for comments, commits and bodies, and the invariants cited by number |
+| [`CONTRIBUTING.md`](repo:CONTRIBUTING.md) | Issue assignment, the pull request title rule, the body template, the prose rule for commits and bodies, and the invariants cited by number |
 | [`AI_POLICY.md`](repo:AI_POLICY.md) | What a contribution has to withstand, however it was produced, and the rules for agentic contributions |
 | [`RELEASING.md`](repo:RELEASING.md) | Milestones, priorities and the release process |
 | [`SECURITY.md`](repo:SECURITY.md) | The threat model and the disclosure route |

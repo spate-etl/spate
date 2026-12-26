@@ -229,34 +229,13 @@ Each exemption is a decision, and nothing else is exempt:
 No rendered page uses the first-person plural: no "we recommend" and no "our design".
 The framework has no voice of its own, so state the thing.
 
-### Write plain sentences
+### Follow the sentence rules
 
-A reader follows each sentence on the first pass.
-Check every sentence a change adds:
+Every sentence on a page follows [Write plain sentences](08-code-and-comments.md#write-plain-sentences), which also covers rustdoc and comments.
 
-- It carries one idea, or one cause and its effect.
-  Where one fact follows from another, the sentence joins them with "because", "so" or "this means that".
-  A reader left to connect two bare statements can connect them wrongly.
-  A sentence that adds a second cause splits in two.
-- The phrasing is full.
-  "Then checks the result once" names what is checked, where "then looks once" leaves the reader to fill it in.
-- The concrete case comes first.
-  "To check that something did not happen, wait for an event that shows the code has gone past that point" opens on the case, and the principle follows.
-- "It" and "this" point at one noun.
-  Where two nouns could match, name the one meant.
-- Words are literal.
-  A figure of speech such as "stands in for" or "gets no pass" makes the reader translate it first.
-- The sentence before an example describes that example.
-  An example placed after a sentence about what is not allowed reads as the thing not allowed.
-- An exception is flagged where the rule is stated, so a reader who stops at the rule does not take it as absolute.
-- A sentence opens with a capital letter.
-  One that would open on a lowercase identifier such as `librdkafka` is reworded.
+### Describe what is, and leave out what changed
 
-### Use the present tense
-
-Write present-tense declaratives: "Unknown fields are rejected", and never "will be rejected".
-
-The page reads as the present, and never as a changelog.
+A page never reads as a changelog.
 Leave out "now", "recently", "as of" and "has been changed to".
 If something moved, the page describes what is, and the pull request says what moved.
 A decision record is exempt.
@@ -294,25 +273,7 @@ A number stays when it is itself the rule or a claim:
 
 A decision record is exempt, because nothing is added to it after its release.
 
-### Put the condition before the instruction
-
-Write "If the sink is remote, raise the timeout", and never "raise the timeout if the sink is remote".
-
-**Why:** a reader who acts on the first half of the second sentence has already acted wrongly.
-
-### Write American English
-
-Write `serialize`, `behavior` and `normalize`.
-
-**Why:** serde owns `Serializer` and `serialize`, so the API is permanently American, and British prose mismatches the identifier in the code block beside it.
-The site's search index also matches tokens literally, so a page that says "behaviour" is invisible to a reader who searches the spelling every other Rust crate taught them.
-
-`cancelled` is the one deliberate exception.
-The code and the docs already spell it that way.
-
-### Name a term and an identifier consistently
-
-Define a term once, in the glossary, and use it consistently after.
+### Spell an identifier as the compiler does
 
 An identifier keeps the spelling the compiler uses, in backticks: a type as `` `SinkBundle` ``, a method as `` `Sink::write` ``, a crate as `` `spate-kafka` ``, a facade feature as `` feature `kafka` ``.
 The concept has no backticks and is lowercase, so "the sink bundle" is the idea and `SinkBundle` is the type.
@@ -339,9 +300,8 @@ Admonitions are `:::note`, `:::warning` and `:::danger`, and nothing else:
 A title follows the marker after a space (`:::note Connector specifics`), and never in brackets.
 Never stack two, and never open a section with one.
 
-**Why:** `:::info`, `:::tip` and `:::caution` are unused.
-A writer reaches for `:::info` by default, and it gives a delivery caveat and a skippable aside the same weight, which leaves nothing louder for the case that costs data.
-A tip is either worth a sentence of prose or not worth the reader's eye.
+**Why:** a writer reaches for `:::info` by default, and it gives a delivery caveat and a skippable aside the same weight.
+Nothing louder is then left for the case that costs data.
 
 ### Say how a figure was established
 
@@ -398,8 +358,7 @@ An example that goes stale fails to compile in someone else's editor.
 
 A non-trivial Rust snippet on a site page is rendered from a compiled source under `crates/`, and is never written by hand into the Markdown.
 
-**Why:** nothing compiles a fenced block in an `.mdx` file.
-The site build does not type-check it and `cargo test` never sees it, so a wrong one survives every gate this repository has.
+**Why:** nothing compiles a fenced block in an `.mdx` file, so a wrong one survives every gate this repository has.
 `cargo clippy --workspace --all-targets` compiles everything under `crates/`, so a region breaks the build when the API moves.
 
 Leave the fence empty, and name the source and the region on the info string:
@@ -560,7 +519,7 @@ It is the correctness gate for any move or rename: a stale link or a stale `#anc
 ### Follow the template in a decision record
 
 [`docs/adr/_template.md`](repo:docs/adr/_template.md) is normative for a decision record.
-It also names the rules on this page that a record skips.
+It also names the rules that a record skips, on this page and in [Write plain sentences](08-code-and-comments.md#write-plain-sentences).
 
 A record says why something was chosen, and a page in the user guide says how the system behaves.
 Guidance on how to use a connector belongs on the connector's page.
@@ -571,11 +530,12 @@ The homepage, the benchmarks landing page, the brand page and the blog live unde
 They belong to no Diátaxis quadrant.
 Neither the vendor-neutral rule nor the impersonal voice governs them, because the homepage names the connectors it ships and the pipeline the benchmark measured, and a blog post is one person writing.
 
-[Write the page](#write-the-page), [Add a code example](#add-a-code-example) and [Name the destination in the link text](#name-the-destination-in-the-link-text) hold for them otherwise.
+[Write plain sentences](08-code-and-comments.md#write-plain-sentences), [Write the page](#write-the-page), [Add a code example](#add-a-code-example) and [Name the destination in the link text](#name-the-destination-in-the-link-text) hold for them otherwise.
 Among those rules are the present tense, American English, sentence-case headings, and a figure that carries how it was established.
 A Rust snippet on a site page is rendered from a compiled source through the same fences a docs page uses.
 
-A blog post is dated, so it may say "now" and "recently", as a decision record may.
+A blog post skips the sentence rules that [Write plain sentences](08-code-and-comments.md#write-plain-sentences) lifts for it.
+It is dated, so it may say "now" and "recently", as a decision record may.
 Its snippets are written by hand, as [`website/blog/README.md`](repo:website/blog/README.md) says.
 [`handbook/blog-posts.md`](repo:handbook/blog-posts.md) says how a post is written, from its title to where it is shared.
 
@@ -583,6 +543,6 @@ The benchmark's own pages, rendered from the submodule under `/benchmarks`, keep
 
 ## Related
 
-- [Code and comments](08-code-and-comments.md) — what rustdoc and an inline comment state.
+- [Code and comments](08-code-and-comments.md) — the sentence rules, and what rustdoc and an inline comment state.
 - [Adding a connector crate](06-connector-crate.md) — what a new connector carries besides its docs page.
 - [Before you open a pull request](10-before-review.md) — when a change has to update the docs.

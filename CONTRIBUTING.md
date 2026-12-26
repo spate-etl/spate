@@ -116,9 +116,9 @@ for a change goes in the pull request body, and a reason the next editor of the
 code needs goes in a comment beside it. Write both for somebody who was not in
 the conversation.
 
-In comments, commit messages and pull request bodies, avoid the dramatic
-em-dash, the colon reveal, antithesis framing, evaluative tails and empty
-intensifiers. Replacing one of these with another is no fix.
+Commit messages and pull request bodies follow the rule "Leave out dramatic
+phrasing" in [Code and comments](docs/developer/08-code-and-comments.md), which
+shows each kind of phrasing to avoid.
 
 A change to what a crate ships needs a **changelog fragment**, and one nobody
 upgrading would notice carries a line reading `Changelog: none` in the pull
@@ -141,7 +141,9 @@ number: "this touches INV-5" is the reviewable form.
 
 `docs/` is the published site, rendered in place.
 [Documentation](docs/developer/09-documentation.md) is normative for it,
-including the rule that framework pages are vendor-neutral prose, and
+including the rule that framework pages are vendor-neutral prose. Its sentences
+follow "Write plain sentences" in
+[Code and comments](docs/developer/08-code-and-comments.md), and
 `cargo xtask docs` is the gate. A pull request that adds a connector adds its
 page, built from
 [`_template.mdx`](docs/user-guide/04-connectors/_template.mdx).

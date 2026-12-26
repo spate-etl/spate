@@ -95,11 +95,16 @@ description: "REPLACE-ME"
 
   - Vendor neutrality. A decision about a connector cannot be restated in
     neutral vocabulary without becoming a different decision.
-  - The present tense, and never reading as a changelog. A record describes the
-    decision as it stood, and dates it.
+  - Never reading as a changelog. A record describes the decision as it stood,
+    and dates it.
   - Prose that a growing list cannot make stale. A count that was right when the
     decision was made stays right, because nothing is added to a released record
     later.
+
+  A record's sentences follow "Write plain sentences" in
+  `docs/developer/08-code-and-comments.md`. That section names the rules a
+  record skips, the length targets and the present tense among them. An argument
+  may need a longer sentence.
 
   The frontmatter rule applies, because records are published pages.
 -->

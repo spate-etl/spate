@@ -2,7 +2,9 @@
 
 use crate::source::unit::Origin;
 use crate::{Hinted, TrustHint};
-use spate_core::error::{ErrorClass, REPLY_TEXT_MAX_CHARS, SourceError, cut_text, find_source};
+use spate_core::error::{
+    ErrorClass, REPLY_TEXT_MAX_CHARS, SourceError, cut_middle, cut_text, find_source,
+};
 use std::fmt;
 
 /// Classify an `object_store` error for a **data** operation (list / GET).
@@ -159,16 +161,21 @@ impl StoreError {
     ///
     /// The request and the status ahead of the body are kept whole: the
     /// request URI holds the key, which can encode past the bound and would
-    /// otherwise leave no status to read. A message that quotes no response
-    /// body is cut whole at the same bound.
+    /// otherwise leave no status to read. An error the store did not answer
+    /// keeps its start and its end within the same bound, since its cause
+    /// follows the request.
     pub(crate) fn new(e: &object_store::Error) -> Self {
         let mut text = e.to_string();
-        let body = status_at(&text).map_or(0, |status| {
-            text[status..]
-                .find(": ")
-                .map_or(text.len(), |end| status + end + 2)
-        });
-        cut_text(&mut text, body, REPLY_TEXT_MAX_CHARS);
+        let answered =
+            find_source::<object_store::RetryError>(e).filter(|answer| answer.status().is_some());
+        if let Some(answer) = answered {
+            // The body ends the text, after the request and the status.
+            let body = answer.body().unwrap_or_default();
+            let from = text.strip_suffix(body).map_or(0, str::len);
+            cut_text(&mut text, from, REPLY_TEXT_MAX_CHARS);
+        } else {
+            text = cut_middle(&text, REPLY_TEXT_MAX_CHARS);
+        }
         if let Some(tls) = spate_core::tls_rejection!(rustls, e) {
             text = format!("{text}: {tls}");
         }
@@ -183,10 +190,6 @@ impl fmt::Display for StoreError {
 }
 
 impl std::error::Error for StoreError {}
-
-/// The text `object_store` writes between the request it sent and the status
-/// and response body the store answered.
-const STATUS_MARKER: &str = "Server returned non-2xx status code: ";
 
 /// `e`'s [`StoreError`] text, with a hint to trust an unknown issuer after
 /// it, for a reason or log line that carries the store's text itself.
@@ -244,14 +247,6 @@ fn range_not_satisfiable(e: &object_store::Error) -> bool {
     status(e) == Some(416)
 }
 
-/// The byte offset of the status after the first [`STATUS_MARKER`] in
-/// `text`. Only in a chain with no typed variant does the key sit ahead of it
-/// percent-encoded, with the store's response body after it; a typed variant
-/// shows the raw key, so the first marker may be the key's own text.
-fn status_at(text: &str) -> Option<usize> {
-    text.find(STATUS_MARKER).map(|at| at + STATUS_MARKER.len())
-}
-
 /// Classify an object-level (non-pipeline-fatal, non-retryable) failure
 /// into the bounded poison taxonomy.
 pub(crate) fn classify_poison(e: &object_store::Error) -> super::lane_ctx::PoisonKind {
@@ -271,6 +266,10 @@ pub(crate) fn classify_poison(e: &object_store::Error) -> super::lane_ctx::Poiso
 mod tests {
     use super::*;
     use crate::source::{lane_ctx, test_servers};
+
+    /// The text `object_store` writes between the request it sent and the
+    /// failure status and response body the store answered.
+    const STATUS_MARKER: &str = "Server returned non-2xx status code: ";
 
     /// The hint for an unknown issuer names where the client takes a CA
     /// from: the system trust store unless it reads none, and the key.
@@ -1056,6 +1055,52 @@ mod tests {
         }
     }
 
+    /// A request that got no answer names what stopped it, even when the key
+    /// encodes past the bound: object_store writes the cause after the request.
+    #[tokio::test]
+    async fn a_refused_connection_on_a_long_key_keeps_the_cause() {
+        use object_store::ObjectStore as _;
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.local_addr())
+            .unwrap();
+        let store = test_servers::store_at(&format!("http://{closed}"));
+        let key = format!("p/{}", "数".repeat(60));
+        let e = store
+            .get_opts(&key.as_str().into(), object_store::GetOptions::default())
+            .await
+            .unwrap_err();
+        let whole = e.to_string();
+        assert!(whole.chars().count() > REPLY_TEXT_MAX_CHARS, "{whole}");
+        let shown = bounded_reason(&e);
+        assert_eq!(shown.chars().count(), REPLY_TEXT_MAX_CHARS + 1, "{shown}");
+        assert!(
+            shown.starts_with("Generic S3 error: Error performing GET "),
+            "{shown}"
+        );
+        let (_, cause) = whole.rsplit_once(" - ").expect("the cause ends the text");
+        assert!(shown.ends_with(&format!(" - {cause}")), "{shown}");
+    }
+
+    /// A `200` that names an error keeps the start of the store's reply, as a
+    /// failure status does. object_store writes no status ahead of that reply.
+    #[tokio::test]
+    async fn a_200_that_names_an_error_keeps_the_start_of_the_reply() {
+        use object_store::ObjectStoreExt as _;
+        let reply = format!(
+            "<Error><Code>InternalError</Code><Message>{}</Message></Error>",
+            "x".repeat(64 * 1024)
+        );
+        let url = test_servers::reply_server("200 OK", reply.clone());
+        let e = test_servers::store_at(&url)
+            .delete(&"p/a".into())
+            .await
+            .unwrap_err();
+        let whole = e.to_string();
+        let request = whole.strip_suffix(&reply).expect("the reply ends the text");
+        let kept: String = reply.chars().take(REPLY_TEXT_MAX_CHARS).collect();
+        assert_eq!(bounded_reason(&e), format!("{request}{kept}…"));
+    }
+
     /// The TLS rejection behind a long error is named after the cut.
     #[test]
     fn a_long_error_keeps_its_tls_rejection() {
@@ -1066,8 +1111,12 @@ mod tests {
             ))),
         };
         let shown = bounded_reason(&e);
-        assert!(shown.contains("HandshakeFailure"), "{shown}");
-        assert!(shown.contains('…'), "{shown}");
+        let (_, after) = shown.split_once('…').expect("the text is cut");
+        let rejection = after
+            .strip_prefix(&"x".repeat(REPLY_TEXT_MAX_CHARS / 2))
+            .expect("the end of the text is kept");
+        assert!(rejection.starts_with(": "), "{shown}");
+        assert!(rejection.contains("HandshakeFailure"), "{shown}");
         assert!(shown.len() < 1024, "{} bytes", shown.len());
     }
 

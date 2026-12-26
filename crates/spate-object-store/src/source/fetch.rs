@@ -1084,6 +1084,22 @@ mod tests {
         );
     }
 
+    /// A store's error that each failed GET of a [`FlakyStore`] shares.
+    #[derive(Debug)]
+    struct Refused(Arc<object_store::Error>);
+
+    impl std::fmt::Display for Refused {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            self.0.fmt(f)
+        }
+    }
+
+    impl std::error::Error for Refused {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&*self.0)
+        }
+    }
+
     /// Wraps a store, failing the first `fail_gets` `get_opts` calls with a
     /// retryable error, failing the first `fail_past_gets` bounded GETs that
     /// end past byte `fail_past` the same way, and cutting the first
@@ -1101,6 +1117,8 @@ mod tests {
         cut_after: usize,
         cut_fatal: bool,
         error_text: Option<String>,
+        /// The error a failed GET wraps, in place of `error_text`.
+        refusal: Option<Arc<object_store::Error>>,
         get_calls: AtomicU32,
         ranges: std::sync::Mutex<Vec<RangeKind>>,
         /// The tokio instant of each GET, in request order.
@@ -1175,6 +1193,7 @@ mod tests {
                 cut_after: 0,
                 cut_fatal: false,
                 error_text: None,
+                refusal: None,
                 get_calls: AtomicU32::new(0),
                 ranges: std::sync::Mutex::new(Vec::new()),
                 get_instants: std::sync::Mutex::new(Vec::new()),
@@ -1339,6 +1358,12 @@ mod tests {
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
                 .is_ok()
             {
+                if let Some(refusal) = &self.refusal {
+                    return Err(object_store::Error::Generic {
+                        store: "flaky",
+                        source: Box::new(Refused(Arc::clone(refusal))),
+                    });
+                }
                 return Err(Self::generic(
                     self.error_text.as_deref().unwrap_or("injected get failure"),
                 ));
@@ -3088,7 +3113,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_read_failing_past_the_budget_with_a_large_error_is_cut() {
         let flaky = FlakyStore {
-            error_text: Some("x".repeat(64 * 1024)),
+            error_text: Some(format!("{} the cause", "x".repeat(64 * 1024))),
             ..FlakyStore::new(seeded(&[("p/a", b"0123456789")]).await)
         };
         flaky.fail_gets.store(MAX_ATTEMPTS, Ordering::Relaxed);
@@ -3102,22 +3127,25 @@ mod tests {
         };
         assert!(reason.contains("attempts"), "{reason}");
         assert!(reason.contains("xxxx"), "{reason}");
-        assert!(reason.ends_with('…'), "{reason}");
+        assert!(reason.ends_with("x the cause"), "{reason}");
         assert_cut(&reason);
     }
 
     /// A read of a key that encodes past the bound, failing 503 past its
     /// attempt budget, names the status and the store's code.
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn a_read_of_a_long_key_past_the_budget_keeps_the_status() {
-        let text = format!(
-            "Error performing GET http://127.0.0.1/b/p/{} in 1ms - Server returned non-2xx \
-             status code: 503 Service Unavailable: <Error><Code>SlowDown</Code><Message>{}",
-            "%E6%95%B0".repeat(60),
-            "x".repeat(64 * 1024)
-        );
+        let url = test_servers::reply_server("503 Service Unavailable", large_body("SlowDown"));
+        let key = format!("p/{}", "数".repeat(60));
+        let refusal = test_servers::store_at(&url)
+            .get_opts(&key.as_str().into(), GetOptions::default())
+            .await
+            .unwrap_err();
+        // The request above runs on a socket, where paused time would jump to
+        // the client's timeout.
+        tokio::time::pause();
         let flaky = FlakyStore {
-            error_text: Some(text),
+            refusal: Some(Arc::new(refusal)),
             ..FlakyStore::new(seeded(&[("p/a", b"0123456789")]).await)
         };
         flaky.fail_gets.store(MAX_ATTEMPTS, Ordering::Relaxed);
@@ -3139,7 +3167,7 @@ mod tests {
     /// store's text cut to the bound.
     #[tokio::test]
     async fn a_mid_object_failure_with_a_large_error_is_cut() {
-        let text = Some("x".repeat(64 * 1024));
+        let text = Some(format!("{} the cause", "x".repeat(64 * 1024)));
         let SplitFailure::Fatal(e) = no_etag_mid_stream_failure_with(true, text.clone()).await
         else {
             panic!("PermissionDenied mid-stream must be pipeline-fatal");
@@ -3149,7 +3177,7 @@ mod tests {
             reason.contains("p/a") && reason.contains("mid-object"),
             "{reason}"
         );
-        assert!(reason.ends_with('…'), "{reason}");
+        assert!(reason.ends_with("x the cause"), "{reason}");
         assert_cut(&reason);
         let SplitFailure::Poison(PoisonKind::Undecodable, reason) =
             no_etag_mid_stream_failure_with(false, text).await
@@ -3160,7 +3188,7 @@ mod tests {
             reason.contains("p/a") && reason.contains("mid-object"),
             "{reason}"
         );
-        assert!(reason.ends_with('…'), "{reason}");
+        assert!(reason.ends_with("x the cause"), "{reason}");
         assert_cut(&reason);
     }
 

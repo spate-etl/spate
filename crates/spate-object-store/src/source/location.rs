@@ -906,12 +906,13 @@ mod tests {
         let location = accepted("s3://ops/jobs/a/");
         let huge = object_store::Error::Generic {
             store: "S3",
-            source: "x".repeat(1 << 20).into(),
+            source: format!("{} the cause", "x".repeat(1 << 20)).into(),
         };
         let shown =
             spate_core::error::chain(&read_error(&location, &location.fingerprint(), &huge));
         assert!(shown.len() < 1024, "{} bytes", shown.len());
-        assert!(shown.ends_with('…'), "{shown}");
+        assert!(shown.contains("x…x"), "{shown}");
+        assert!(shown.ends_with("x the cause"), "{shown}");
     }
 
     /// Pins the cut at exactly 512 characters of multibyte text, which a cut
@@ -934,7 +935,7 @@ mod tests {
             spate_core::error::REPLY_TEXT_MAX_CHARS + 1,
             "{text}"
         );
-        assert!(text.ends_with("é…"), "{text}");
+        assert!(text.contains("é…é"), "{text}");
     }
 
     /// Pins that a missing bucket fails the read, apart from a missing
@@ -1179,8 +1180,12 @@ mod tests {
             spate_core::error::chain(&read_error(&location, &location.fingerprint(), &e)),
             spate_core::error::chain(&io_error(&location, &location.fingerprint(), &e)),
         ] {
-            assert!(shown.contains("…: "), "{shown}");
-            assert!(shown.contains("HandshakeFailure"), "{shown}");
+            let (_, after) = shown.split_once('…').expect("the text is cut");
+            let rejection = after
+                .strip_prefix(&"x".repeat(spate_core::error::REPLY_TEXT_MAX_CHARS / 2))
+                .expect("the end of the text is kept");
+            assert!(rejection.starts_with(": "), "{shown}");
+            assert!(rejection.contains("HandshakeFailure"), "{shown}");
             assert!(shown.len() < 1024, "{} bytes", shown.len());
         }
     }

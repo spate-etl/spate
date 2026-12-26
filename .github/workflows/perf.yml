@@ -253,8 +253,8 @@ jobs:
             echo "merge-base=$merge_base"
           } >>"$GITHUB_OUTPUT"
 
-      # Without `continue-on-error`: rows with no baseline never flag, so a base
-      # leg that failed and passed would read as a week with no rise.
+      # A failure here fails the shard. Rows with no baseline never flag, so with
+      # `continue-on-error` a broken base leg would report no regression.
       - name: Measure the base toolchain
         id: base-toolchain
         if: inputs.base-toolchain != ''

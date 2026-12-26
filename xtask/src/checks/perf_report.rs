@@ -177,16 +177,13 @@ fn produce(
         .map_err(|e| Error::msg(format!("{}: {e}", summaries.display())))?;
     let parsed = parse(&text).map_err(Error::msg)?;
     let markdown = render(&parsed, base, subject).map_err(Error::msg)?;
-    let write = |path: &Path, body: &str| {
-        std::fs::write(path, body).map_err(|e| Error::msg(format!("{}: {e}", path.display())))
-    };
-    if let Some(path) = flag {
-        let any = regressions(&parsed).map_err(Error::msg)?;
-        write(path, flag_text(any))?;
-    }
-    if let Some(path) = flagged {
-        let table = render_flagged(&parsed, base, subject).map_err(Error::msg)?;
-        write(path, &table)?;
+    let any = regressions(&parsed).map_err(Error::msg)?;
+    let table = render_flagged(&parsed, base, subject).map_err(Error::msg)?;
+    for (path, body) in [(flag, flag_text(any)), (flagged, table.as_str())] {
+        if let Some(path) = path {
+            std::fs::write(path, body)
+                .map_err(|e| Error::msg(format!("{}: {e}", path.display())))?;
+        }
     }
     Ok(markdown)
 }

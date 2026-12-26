@@ -33,6 +33,19 @@ updates:
         update-types:
           - "version-update:semver-minor"
           - "version-update:semver-major"
+      # metrics keeps its global recorder in a static per version, so the
+      # exporters and every crate here must resolve to one copy.
+      # metrics-process and metrics_cloudwatch_embedded have no release on
+      # metrics 0.25 yet. Delete both entries when they do, and move all four
+      # in one pull request (#2969).
+      - dependency-name: "metrics"
+        update-types:
+          - "version-update:semver-minor"
+          - "version-update:semver-major"
+      - dependency-name: "metrics-exporter-prometheus"
+        update-types:
+          - "version-update:semver-minor"
+          - "version-update:semver-major"
 
     # Under Cargo's default `increase-if-necessary`, a manifest edit in a bump
     # signals a dependency moved outside its declared requirement.
@@ -294,6 +307,12 @@ updates:
       prefix: "ci"
     cooldown:
       default-days: 7
+    # RustFS 1.1.0 refuses a signed query that spells a space as `+`, as
+    # object_store does. Delete this when the lane runs a later release
+    # (#2968).
+    ignore:
+      - dependency-name: "rustfs/rustfs"
+        versions: ["1.1.0"]
   - package-ecosystem: docker
     directory: "/ci/s3/rgw"
     schedule:

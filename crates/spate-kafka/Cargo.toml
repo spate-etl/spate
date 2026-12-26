@@ -78,11 +78,19 @@ name = "encode_alloc"
 harness = false
 
 [[bench]]
+name = "encode_wall"
+harness = false
+
+[[bench]]
 name = "prepare_gungraun"
 harness = false
 
 [[bench]]
 name = "prepare_alloc"
+harness = false
+
+[[bench]]
+name = "prepare_wall"
 harness = false
 
 [[bench]]

@@ -10,9 +10,10 @@
 //!
 //! One iteration writes the batch and waits for every delivery report. That
 //! is the writer's whole `write_batch`: parsing the frame and building each
-//! header list, which `prepare_gungraun.rs` also counts, then building each
-//! record, handing it to librdkafka, and the countdown the delivery reports
-//! complete. The writer runs on a current-thread runtime.
+//! header list, which `prepare_gungraun.rs` counts and `prepare_wall.rs` times
+//! alone, then building each record, handing it to librdkafka, and the
+//! countdown the delivery reports complete. The writer runs on a
+//! current-thread runtime.
 //!
 //! # Reading these numbers
 //!

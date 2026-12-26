@@ -225,7 +225,7 @@ When a client's text has no bound, such as a server's reply body, attach the cli
 The holder prints the error's chain cut to 512 characters, the same in `Display` and `Debug`.
 The cut keeps the start and the end of the chain, because a chain ends with its deepest cause.
 When part of the text has to stay whole, such as the request and status the S3 source prints ahead of a reply, the crate keeps its own type and cuts the rest with `cut_text` to `REPLY_TEXT_MAX_CHARS`.
-When that type holds an error the server did not answer, and the client writes the cause at the end, cut the text with `cut_middle`, which keeps both ends.
+When that type holds an error that does not end with the server's reply, and the client writes the cause at the end, cut the text with `cut_middle`, which keeps both ends.
 `cut_text` and `cut_to` keep the start.
 When a message quotes one value the server reports, such as a setting or a type, cut it with `cut_to` to a bound the crate chooses.
 When one message or log line lists items and a server's reply or the partition assignment decides how many, list them with `capped_list`, up to a cap the crate chooses, and cut each item that has no bound with `cut_to`.

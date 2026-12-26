@@ -161,9 +161,10 @@ impl StoreError {
     ///
     /// The request and the status ahead of the body are kept whole: the
     /// request URI holds the key, which can encode past the bound and would
-    /// otherwise leave no status to read. An error the store did not answer
-    /// keeps its start and its end within the same bound, since its cause
-    /// follows the request.
+    /// otherwise leave no status to read. An error that does not end with a
+    /// response body keeps its start and its end within the same bound, since
+    /// the cause comes last: after the request when no answer came, and as the
+    /// store's code when it refused a `DeleteObjects` entry.
     pub(crate) fn new(e: &object_store::Error) -> Self {
         let mut text = e.to_string();
         let answered =

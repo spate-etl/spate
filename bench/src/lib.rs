@@ -195,16 +195,20 @@
 //! **No absolute claims.** Every number is one machine on one afternoon. A
 //! figure only reaches the documentation carrying how it was established.
 //!
-//! **No path normalization between the legs.** An `ab` builds its base leg in a
-//! worktree under the cache root and its head in the repository itself; an
+//! **No path normalization between the builds.** An `ab` builds its base leg in
+//! a worktree under the cache root and its head in the repository itself; an
 //! `arms` builds both arms under the cache root, in directories named for their
 //! flags. Either way the two binaries carry different absolute paths, a
 //! difference the compiler can act on. Comparing the self-test suite against
-//! itself on one otherwise-idle
-//! machine, the largest difference any metric showed was 0.34%, against the 5%
-//! floor that applies to the timing metrics; the allocation metrics, judged at
-//! 1%, showed none. A case whose difference tracks its paths rather than its
-//! code is the thing that would make this worth revisiting.
+//! itself on one otherwise-idle machine, the largest difference any metric
+//! showed was 0.34%, against the 5% floor that applies to the timing metrics;
+//! the allocation metrics, judged at 1%, showed none.
+//!
+//! The driver does keep those paths out of `argv[0]`: it starts both legs under
+//! the target's name. On x86_64 Linux, spate-csv's `frame_quoted` ran about 6%
+//! slower under some lengths of `argv[0]` than under others, with the same
+//! machine code. The working directory still differs between the legs of an
+//! `ab`.
 
 pub mod alloc;
 pub mod case;

@@ -1,5 +1,5 @@
 ---
-description: "What rustdoc and an inline comment state, how code reads time, keeping a change to one purpose, and the reuse rule a change meets before it adds code."
+description: "What rustdoc and a comment state, the sentence rules for docs, rustdoc and comments, how code reads time, and the reuse rule for new code."
 ---
 
 # Code and comments
@@ -49,11 +49,113 @@ The rejected alternative and how the change came about go in the pull request bo
 A test's doc comment says what the test pins.
 [Write the test's doc comment](04-writing-a-test.md#write-the-tests-doc-comment) gives the one line it may add.
 
+## Write plain sentences
+
+These rules cover documentation, rustdoc and comments.
+Apply them to the text you add or edit, and leave the rest of the file as it is.
+
+Decision records and blog posts skip some of them:
+
+- [Keep it short](#keep-it-short).
+- [Name what acts](#name-what-acts).
+- The limit on the past and the future, in [Use the present tense](#use-the-present-tense).
+- The limit on nouns in a row, in [Use one word for one meaning](#use-one-word-for-one-meaning).
+
+This comment breaks several of the rules:
+
+```rust
+// In this fallback `delivered` is always 0: a mid-object stream error
+// is fatal below (no ETag to pin a resumed read), so a retry never
+// resumes partway, and every GET re-reads the whole object un-ranged.
+```
+
+This one gives the same reason and follows them:
+
+```rust
+// The store reports no ETag, so a resumed read could splice two versions of
+// the object. A stream error after the first byte is therefore never retried,
+// and every retry reads the whole object.
+```
+
+### Carry one idea
+
+A reader follows each sentence on the first pass.
+Check every sentence you add:
+
+- It carries one idea, or one cause and its effect.
+  Where one fact follows from another, join them with "because", "so" or "this means that".
+  A reader left to connect two bare statements can connect them wrongly.
+  Split a sentence that adds a second cause.
+- The phrasing is full.
+  "Then checks the result once" names what is checked, where "then looks once" leaves the reader to fill it in.
+- The concrete case comes first.
+  "To check that something did not happen, wait for an event that shows the code has gone past that point" opens on the case, and the principle follows.
+- "It" and "this" point at one noun.
+  Where two nouns could match, name the one you mean.
+- Words are literal.
+  A figure of speech such as "stands in for" or "gets no pass" makes the reader translate it first.
+- The sentence before an example describes that example.
+  An example placed after a sentence about what is not allowed reads as the thing not allowed.
+- An exception is flagged where the rule is stated, so a reader who stops at the rule does not take it as absolute.
+- A sentence opens with a capital letter.
+  Reword one that would open on a lowercase identifier such as `librdkafka`.
+
+### Keep it short
+
+Aim for at most 20 words in an instruction and 25 in any other sentence.
+Past that, look for a place to split.
+Keep a longer sentence when a split would part a cause from its effect.
+
+### Name what acts
+
+Write in the active voice: "the sink retries the batch".
+Use the passive only where the actor is unknown or does not matter, as in "Unknown fields are rejected".
+
+### Use the present tense
+
+Say what the code does in the simple present: "Unknown fields are rejected", and never "will be rejected".
+A decision record is exempt, because it describes the decision as it stood.
+
+Use the simple past or future only for an event at another time.
+Write "the lease expired" where you would write "the lease has expired".
+
+### Use one word for one meaning
+
+Define a term once, in [the glossary](../user-guide/07-reference/glossary.mdx), and use it consistently after.
+
+Put at most three nouns in a row, unless they are an identifier or a glossary term.
+"The timeout for a partition lease renewal" is easier to read than "the partition lease renewal timeout".
+
+### Put the condition before the instruction
+
+Write "If the sink is remote, raise the timeout", and never "raise the timeout if the sink is remote".
+
+**Why:** a reader who acts on the first half of the second sentence has already acted wrongly.
+
+### Write American English
+
+Write `serialize`, `behavior` and `normalize`.
+The one deliberate exception is `cancelled`, because the code and the docs already spell it that way.
+
+**Why:** serde owns `Serializer` and `serialize`, so the API is permanently American, and British prose mismatches the identifier beside it.
+Site search also matches tokens literally, so a reader who searches "behavior" does not find a page that says "behaviour".
+
+### Leave out dramatic phrasing
+
+Replacing one of these with another is no fix:
+
+- A dramatic em-dash: "The lease expires — and the split is gone."
+  The dash before the gloss of a `## Related` entry is fine.
+- A colon reveal: "The cause is simple: the lease expired."
+- Antithesis: "This is a guard, not a cache."
+- An evaluative tail: "The lane owns its buffer, which keeps the design clean."
+- An empty intensifier: "truly", "simply" or "very".
+
 ## Read time through the clock module
 
 Read the time through [`spate_core::clock`](repo:crates/spate-core/src/clock.rs), or `spate_core::clock::tokio` in code on the tokio runtime:
 
-- Code with behaviour that depends on time takes an injected clock, so a test can move it.
+- Code with behavior that depends on time takes an injected clock, so a test can move it.
 - A read that must stay on real time, such as one that bounds a blocking vendor call, names `SystemClock`.
   In production code, a comment beside it says which wait it bounds.
 - A duration that is only measured goes through `Stopwatch`.
@@ -95,6 +197,7 @@ When new code would repeat existing logic or a similar type, share the original:
 
 ## Related
 
+- [Documentation](09-documentation.md) — where a page belongs, and the rules for pages alone.
 - [Writing a test](04-writing-a-test.md) — where a test lives, and what its doc comment says.
 - [The workspace](02-workspace.md) — what belongs in `spate-core`.
-- [`CONTRIBUTING.md`](repo:CONTRIBUTING.md) — commit subjects, pull request titles and bodies, and the prose rules for comments, commit messages and pull request bodies.
+- [`CONTRIBUTING.md`](repo:CONTRIBUTING.md) — commit messages, and pull request titles and bodies.

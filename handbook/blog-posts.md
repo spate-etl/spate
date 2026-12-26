@@ -162,9 +162,12 @@ hold.
   such as "absolute performance" or "built from the ground up", come out.
 - No "X, not Y" contrasts, no hedging, nothing that tells the reader how to
   feel, no emoji.
-- American English, sentence-case headings, and link text that names its
-  destination, as "Write the page" and "Name the destination in the link text"
-  in [Documentation](../docs/developer/09-documentation.md) set out.
+- American English and the other sentence rules, as "Write plain sentences" in
+  [Code and comments](../docs/developer/08-code-and-comments.md) sets out. That
+  section names the rules a post skips, sentence length among them.
+- Sentence-case headings, and link text that names its destination, as "Write
+  the page" and "Name the destination in the link text" in
+  [Documentation](../docs/developer/09-documentation.md) set out.
 
 ## Links and the close
 

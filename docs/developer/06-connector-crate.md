@@ -156,7 +156,7 @@ A format that frames a byte stream hands out its framer only from `framer_factor
 A streaming source takes that factory as it stands.
 
 **Why:** a pipeline declares a format's options once, and every part it uses reads them, so a framer and a deserializer cannot disagree on a delimiter.
-An encoder that accepted a reading key would take a setting it cannot honour without telling the user.
+An encoder that accepted a reading key would take a setting it cannot honor without telling the user.
 A format section can sit under `deserializer:` or under a sink's `encoder:`, so the section's own path tells the user which one is wrong.
 A config built in code sits in no section, so its errors name the format alone.
 One config type holds every key of a format, so a key only reading uses deserializes under `encoder:` too, and `encoder()` is where it is refused.

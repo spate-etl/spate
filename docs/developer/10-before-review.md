@@ -75,6 +75,7 @@ A page or a comment the diff made false is a finding, whether or not the diff to
 For each identifier, config key, default, metric name and error message you change, search the tree for the places that describe it.
 
 The pages under `docs/` follow [Documentation](09-documentation.md), and `cargo xtask docs` builds them.
+Pages, rustdoc and comments all follow [Write plain sentences](08-code-and-comments.md#write-plain-sentences).
 
 Edit a root document only when the change is about what that document is for.
 When a change elsewhere makes a sentence there wrong, correct that sentence and add nothing.
@@ -104,5 +105,5 @@ No commit or body carries an AI attribution trailer, and no commit message refer
 ## Related
 
 - [`CONTRIBUTING.md`](repo:CONTRIBUTING.md) — how a change is proposed, titled and opened.
-- [Code and comments](08-code-and-comments.md) — the contract a comment states, and the reuse rule.
+- [Code and comments](08-code-and-comments.md) — the contract a comment states, the sentence rules, and the reuse rule.
 - [Commands and CI](03-commands.md) — the commands each check runs.

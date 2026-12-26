@@ -76,14 +76,16 @@ keep a test passing on every CI runner.
 
 ## Comments
 
-How a comment and its rustdoc are written, and the reuse rule a change meets
-before it adds code, is [Code and comments](docs/developer/08-code-and-comments.md).
+How a comment and its rustdoc are written, down to the sentence, and the reuse
+rule a change meets before it adds code, is
+[Code and comments](docs/developer/08-code-and-comments.md).
 
 ## Documentation
 
 [Documentation](docs/developer/09-documentation.md) is normative. Read it for any
 edit under `docs/`, and check the claims a page makes against the source before
-its prose.
+its prose. Its sentences follow "Write plain sentences" in
+[Code and comments](docs/developer/08-code-and-comments.md#write-plain-sentences).
 
 Agents alone read this file. No other file should name or link it, and a rule
 a person needs lives in a document they read, which this file links to.

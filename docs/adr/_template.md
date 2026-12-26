@@ -101,6 +101,11 @@ description: "REPLACE-ME"
     decision was made stays right, because nothing is added to a released record
     later.
 
+  A record's sentences follow "Write plain sentences" in
+  `docs/developer/08-code-and-comments.md`. That section lifts four of its rules
+  here: the length targets, the active voice, the limits on other tenses, and
+  the limit on nouns in a row. An argument may need a longer sentence.
+
   The frontmatter rule applies, because records are published pages.
 -->
 

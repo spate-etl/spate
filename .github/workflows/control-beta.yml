@@ -1,0 +1,12 @@
+name: Control beta
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  counts:
+    uses: ./.github/workflows/perf.yml
+    with:
+      bench: ${{ 'true' }}
+      bench-shards: '[{"package":"spate-avro","arm":"default","cargo_features":"","arch":"x86_64","runner":"ubuntu-latest"},{"package":"spate-avro","arm":"default","cargo_features":"","arch":"aarch64","runner":"ubuntu-26.04-arm"},{"package":"spate-clickhouse","arm":"default","cargo_features":"","arch":"x86_64","runner":"ubuntu-latest"},{"package":"spate-clickhouse","arm":"default","cargo_features":"","arch":"aarch64","runner":"ubuntu-26.04-arm"},{"package":"spate-core","arm":"default","cargo_features":"","arch":"x86_64","runner":"ubuntu-latest"},{"package":"spate-core","arm":"default","cargo_features":"","arch":"aarch64","runner":"ubuntu-26.04-arm"},{"package":"spate-csv","arm":"default","cargo_features":"","arch":"x86_64","runner":"ubuntu-latest"},{"package":"spate-csv","arm":"default","cargo_features":"","arch":"aarch64","runner":"ubuntu-26.04-arm"},{"package":"spate-json","arm":"default","cargo_features":"","arch":"x86_64","runner":"ubuntu-latest"},{"package":"spate-json","arm":"default","cargo_features":"","arch":"aarch64","runner":"ubuntu-26.04-arm"},{"package":"spate-json","arm":"simd","cargo_features":"simd-json","arch":"x86_64","runner":"ubuntu-latest"},{"package":"spate-json","arm":"simd","cargo_features":"simd-json","arch":"aarch64","runner":"ubuntu-26.04-arm"},{"package":"spate-kafka","arm":"default","cargo_features":"","arch":"x86_64","runner":"ubuntu-latest"},{"package":"spate-kafka","arm":"default","cargo_features":"","arch":"aarch64","runner":"ubuntu-26.04-arm"},{"package":"spate-object-store","arm":"default","cargo_features":"","arch":"x86_64","runner":"ubuntu-latest"},{"package":"spate-object-store","arm":"default","cargo_features":"","arch":"aarch64","runner":"ubuntu-26.04-arm"}]'
+      toolchain: "beta"
+      base-toolchain: "stable"

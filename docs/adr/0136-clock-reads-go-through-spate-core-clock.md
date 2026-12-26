@@ -80,8 +80,9 @@ closure first and put the `expect` on the spawn.
   support with an `expect` over a whole function or closure. `git grep
   disallowed_methods` finds them.
 - Bad, because nothing stops a later edit from widening an `expect`.
-- Bad, because clippy skips doctests and never compiles code under
-  `#[cfg(loom)]`. The text scan read the loom code in `spate-core`.
+- Bad, because clippy skips doctests and any code the lint build does not
+  compile, such as code under `#[cfg(loom)]` or `#[cfg(not(unix))]`. The text
+  scan read both of those in `spate-core`.
 - Bad, because `SystemClock` compiles in any test. A reviewer still has to judge
   whether real time decides that test's result.
 - Bad, because `time::UtcDateTime` and `time::Timestamp` are newer than the

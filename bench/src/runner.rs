@@ -15,12 +15,16 @@
 //! which leg and which case is still running, and stopping it stays the
 //! operator's decision.
 //!
+//! A child is started under its target's name, so `argv[0]` is the same on both
+//! legs. An error still names the binary by its path.
+//!
 //! The build fingerprint travels *down* to the child through the environment so
 //! a record is self-describing wherever it is written, and is stamped back onto
 //! every record the driver collects with the SIMD features the driver detected;
 //! the private `Runner::stamp` says why the round trip cannot be trusted across
 //! two checkouts.
 
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
@@ -208,6 +212,10 @@ impl Runner {
         let _watchdog = Watchdog::start(self.period, self.label(args), note);
 
         let output = Command::new(&self.binary)
+            // The legs' binaries sit at paths of different lengths, and the
+            // length of `argv[0]` alone has moved a case by 6% on identical
+            // code.
+            .arg0(&self.target.target)
             .args(args)
             // In its own leg's tree. No case reads a file today, but the day
             // one does, both legs inheriting the driver's directory would read
@@ -604,6 +612,18 @@ mod tests {
             .expect("the stub answers the protocol");
 
         assert_eq!(answer.protocol, PROTOCOL_VERSION);
+    }
+
+    #[test]
+    fn a_child_is_started_under_its_target_name() {
+        for leg in ["base", "head"] {
+            let mut runner = stub(SLOW_PERIOD);
+            runner.fingerprint.leg = leg.to_owned();
+            let name: String = runner
+                .ask(&["-c".to_owned(), r#"printf '"%s"' "$0""#.to_owned()])
+                .expect("the stub prints a JSON string");
+            assert_eq!(name, "decode_wall", "on the {leg} leg");
+        }
     }
 
     /// A protocol line followed by a failing exit is still a failure.

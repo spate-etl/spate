@@ -18,8 +18,8 @@ use spate_core::source::{PayloadBatch, Source, SourceCtx, SourceLane};
 use spate_kafka::{KafkaSource, KafkaSourceConfig, KafkaStoreConfig};
 use spate_test::{
     BytesPassthrough, CaptureSink, HANG, PipelineRun, ScriptedResult, SinkScript, TestEncoder,
-    WriteOutcome, capture_sink, decode_rows, passthrough_runtime, unique_name, wait_for_value,
-    wait_until,
+    WriteOutcome, capture_sink, chain_runtime, decode_rows, passthrough_runtime, unique_name,
+    wait_for_value, wait_until,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -116,10 +116,12 @@ impl Run {
     /// with `poison`.
     pub(crate) fn start_stopping_on_poison(cfg: KafkaSourceConfig, brokers: &str) -> Run {
         let (pipeline, sink, script) = pipeline();
-        let runtime = pipeline
-            .sink(sink)
-            .expect("sink")
-            .chains(|ctx| {
+        let runtime = chain_runtime(
+            pipeline,
+            KafkaSource::new(cfg, KafkaStoreConfig::new(brokers)).expect("the config validates"),
+            sink,
+            options(),
+            |ctx| {
                 let chunk = ctx.chunk();
                 chain_owned::<Vec<u8>, _>(BytesPassthrough, &ctx.pipeline, "main")
                     .try_map(
@@ -134,16 +136,8 @@ impl Run {
                     )
                     .sink(TestEncoder, KeyHashRouter, chunk, ctx.queues, ctx.budget)
                     .build()
-            })
-            .with_options(RuntimeOptions {
-                handle_signals: false,
-                ..options()
-            })
-            .into_runtime(
-                KafkaSource::new(cfg, KafkaStoreConfig::new(brokers))
-                    .expect("the config validates"),
-            )
-            .expect("runtime");
+            },
+        );
         Run::spawn(runtime, script)
     }
 

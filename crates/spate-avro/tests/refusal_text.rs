@@ -11,7 +11,7 @@ use spate_core::pipeline::{ExitState, Pipeline, RuntimeOptions};
 use spate_core::record::PartitionId;
 use spate_core::sink::KeyHashRouter;
 use spate_core::source::LaneId;
-use spate_test::{HANG, PipelineRun, TestEncoder, capture_sink, scripted_source};
+use spate_test::{HANG, PipelineRun, TestEncoder, capture_sink, chain_runtime, scripted_source};
 
 const SCHEMA: &str =
     r#"{"type":"record","name":"Login","fields":[{"name":"status","type":"string"}]}"#;
@@ -82,23 +82,20 @@ where
     )
     .expect("avro builder");
     let deser = build(&builder);
-    let runtime = pipeline
-        .sink(sink)
-        .expect("sink")
-        .chains(move |ctx| {
+    let runtime = chain_runtime(
+        pipeline,
+        source,
+        sink,
+        RuntimeOptions::default(),
+        move |ctx| {
             let chunk = ctx.chunk();
             chain_owned::<T, _>(deser.clone(), &ctx.pipeline, "main")
                 .with_deser_error_policy(ErrorPolicy::Fail)
                 .map(|_: T| b"login".to_vec())
                 .sink(TestEncoder, KeyHashRouter, chunk, ctx.queues, ctx.budget)
                 .build()
-        })
-        .with_options(RuntimeOptions {
-            handle_signals: false,
-            ..RuntimeOptions::default()
-        })
-        .into_runtime(source)
-        .expect("into_runtime");
+        },
+    );
     let run = PipelineRun::spawn(move || runtime.run());
     let p = PartitionId(0);
     handle.assign_lanes(&[(LaneId(0), p)]);

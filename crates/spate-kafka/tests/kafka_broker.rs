@@ -450,36 +450,15 @@ fn real_broker_a_partition_at_the_ceiling_stops_fetching() {
     // answers.
     let mut pool = spate_core::sink::SinkPoolConfig::default();
     pool.batch.linger = Duration::from_millis(10);
-    let runtime = spate_core::pipeline::Pipeline::from_config(pipeline_config)
-        .expect("pipeline")
-        .sink(sink.with_pool_config(pool))
-        .expect("sink")
-        .chains(|ctx| {
-            let chunk = ctx.chunk();
-            spate_core::ops::chain_owned::<Vec<u8>, _>(
-                spate_test::BytesPassthrough,
-                &ctx.pipeline,
-                "main",
-            )
-            .sink(
-                spate_test::TestEncoder,
-                spate_core::sink::KeyHashRouter,
-                chunk,
-                ctx.queues,
-                ctx.budget,
-            )
-            .build()
-        })
-        .with_options(spate_core::pipeline::RuntimeOptions {
-            handle_signals: false,
-            ..spate_core::pipeline::RuntimeOptions::default()
-        })
-        .into_runtime(
-            KafkaSource::new(config(&group), KafkaStoreConfig::new(&brokers))
-                .expect("the config validates")
-                .with_clock(Arc::clone(&clock) as _),
-        )
-        .expect("runtime");
+    let runtime = spate_test::passthrough_runtime(
+        spate_core::pipeline::Pipeline::from_config(pipeline_config).expect("pipeline"),
+        KafkaSource::new(config(&group), KafkaStoreConfig::new(&brokers))
+            .expect("the config validates")
+            .with_clock(Arc::clone(&clock) as _),
+        sink.with_pool_config(pool),
+        spate_test::TestEncoder,
+        spate_core::pipeline::RuntimeOptions::default(),
+    );
     let shutdown = runtime.shutdown_handle();
     let run = spate_test::PipelineRun::spawn(move || runtime.run());
     let metric = |metric: &str| {

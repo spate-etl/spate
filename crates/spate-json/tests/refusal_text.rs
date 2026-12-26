@@ -10,7 +10,7 @@ use spate_core::record::PartitionId;
 use spate_core::sink::KeyHashRouter;
 use spate_core::source::LaneId;
 use spate_json::JsonFormat;
-use spate_test::{HANG, PipelineRun, TestEncoder, capture_sink, scripted_source};
+use spate_test::{HANG, PipelineRun, TestEncoder, capture_sink, chain_runtime, scripted_source};
 
 const CONFIG: &str = r#"
 pipeline: { name: json-refusal-text, threads: 1, io_threads: 1 }
@@ -73,23 +73,20 @@ fn refusal(choose: impl FnOnce(JsonFormat) -> JsonFormat) -> String {
         .expect("json format"),
     )
     .serde_deserializer::<Login>();
-    let runtime = pipeline
-        .sink(sink)
-        .expect("sink")
-        .chains(move |ctx| {
+    let runtime = chain_runtime(
+        pipeline,
+        source,
+        sink,
+        RuntimeOptions::default(),
+        move |ctx| {
             let chunk = ctx.chunk();
             chain_owned::<Login, _>(deser.clone(), &ctx.pipeline, "main")
                 .with_deser_error_policy(ErrorPolicy::Fail)
                 .map(|_: Login| b"login".to_vec())
                 .sink(TestEncoder, KeyHashRouter, chunk, ctx.queues, ctx.budget)
                 .build()
-        })
-        .with_options(RuntimeOptions {
-            handle_signals: false,
-            ..RuntimeOptions::default()
-        })
-        .into_runtime(source)
-        .expect("into_runtime");
+        },
+    );
     let run = PipelineRun::spawn(move || runtime.run());
     let p = PartitionId(0);
     handle.assign_lanes(&[(LaneId(0), p)]);

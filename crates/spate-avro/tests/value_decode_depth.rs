@@ -14,8 +14,8 @@ use spate_core::record::PartitionId;
 use spate_core::sink::KeyHashRouter;
 use spate_core::source::LaneId;
 use spate_test::{
-    HANG, PipelineRun, TestEncoder, capture_sink, decode_rows, metric_sum, scripted_source,
-    unique_name,
+    HANG, PipelineRun, TestEncoder, capture_sink, chain_runtime, decode_rows, metric_sum,
+    scripted_source, unique_name,
 };
 
 /// A linked list: an ordinary recursive schema.
@@ -77,22 +77,19 @@ where
     let deser = build(&AvroFormat::from_component_config(&section, &pipeline.io_handle()).unwrap());
     let (source, handle) = scripted_source();
     let (sink, script) = capture_sink(1, 1);
-    let runtime = pipeline
-        .sink(sink)
-        .unwrap()
-        .chains(move |ctx| {
+    let runtime = chain_runtime(
+        pipeline,
+        source,
+        sink,
+        RuntimeOptions::default(),
+        move |ctx| {
             let chunk = ctx.chunk();
             chain_owned::<T, _>(deser.clone(), &ctx.pipeline, "main")
                 .map(move |rec: T| head(&rec).to_le_bytes().to_vec())
                 .sink(TestEncoder, KeyHashRouter, chunk, ctx.queues, ctx.budget)
                 .build()
-        })
-        .with_options(RuntimeOptions {
-            handle_signals: false,
-            ..RuntimeOptions::default()
-        })
-        .into_runtime(source)
-        .unwrap();
+        },
+    );
     let shutdown = runtime.shutdown_handle();
     let running = PipelineRun::spawn(move || runtime.run());
 

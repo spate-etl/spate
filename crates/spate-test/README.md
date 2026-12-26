@@ -34,6 +34,8 @@ attempt with its rows, bytes, dedup token, payload and result.
 - `passthrough_runtime` assembles the usual test pipeline: one chain that
   passes the source's payloads through an encoder to the sink. Signal handling
   is off, so the test stops the run through the shutdown handle.
+- `chain_runtime` does the same around a chain the test builds, for a test that
+  needs its own deserializer, operators, error policy or router.
 - `PipelineRun` runs a pipeline on a thread of its own. The test waits for it
   to exit within a bound, or joins it for the exit report.
 - `wait_until` polls a condition and panics naming it when the bound passes.

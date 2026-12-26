@@ -5,13 +5,12 @@
 //! workers log from the pipeline's I/O threads.
 
 use spate_core::config::PipelineConfig;
-use spate_core::ops::chain_owned;
 use spate_core::pipeline::{Pipeline, RuntimeOptions};
 use spate_core::record::PartitionId;
-use spate_core::sink::{KeyHashRouter, SinkBundle};
+use spate_core::sink::SinkBundle;
 use spate_core::source::LaneId;
 use spate_test::{
-    BytesPassthrough, HANG, LogCapture, PipelineRun, TestEncoder, WriteOutcome, capture_sink,
+    HANG, LogCapture, PipelineRun, TestEncoder, WriteOutcome, capture_sink, passthrough_runtime,
     scripted_source,
 };
 
@@ -33,22 +32,13 @@ fn a_failed_write_is_logged_with_its_sink_shard_and_replica_label() {
     let sink = sink
         .into_parts()
         .with_replica_labels(vec![vec!["primary".to_owned()]]);
-    let runtime = Pipeline::from_config(PipelineConfig::from_str(CONFIG).expect("config"))
-        .expect("builder")
-        .sink(sink)
-        .expect("sink")
-        .chains(|ctx| {
-            let chunk = ctx.chunk();
-            chain_owned::<Vec<u8>, _>(BytesPassthrough, &ctx.pipeline, "main")
-                .sink(TestEncoder, KeyHashRouter, chunk, ctx.queues, ctx.budget)
-                .build()
-        })
-        .with_options(RuntimeOptions {
-            handle_signals: false,
-            ..RuntimeOptions::default()
-        })
-        .into_runtime(source)
-        .expect("into_runtime");
+    let runtime = passthrough_runtime(
+        Pipeline::from_config(PipelineConfig::from_str(CONFIG).expect("config")).expect("builder"),
+        source,
+        sink,
+        TestEncoder,
+        RuntimeOptions::default(),
+    );
     let shutdown = runtime.shutdown_handle();
     let run = PipelineRun::spawn(move || runtime.run());
 

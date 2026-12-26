@@ -1,7 +1,8 @@
 //! Instruction counts for the S3 source's lane poll (gungraun).
 //!
-//! Two cases over `support/lane_rig.rs`, each 2,048 NDJSON records drained up
-//! to 512 per poll, the `RuntimeOptions` default:
+//! Two cases over `support/lane_rig.rs`, the rig `lane_wall.rs` times, each
+//! 2,048 NDJSON records drained up to 512 per poll, the `RuntimeOptions`
+//! default:
 //!
 //! - `one_object`: one object, so the count is the per-record cost.
 //! - `small_objects`: 256 objects of 8 records, so each poll spans 64 objects

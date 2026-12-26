@@ -157,5 +157,10 @@ name = "framing_wall"
 harness = false
 required-features = ["s3", "source", "testing"]
 
+[[bench]]
+name = "lane_wall"
+harness = false
+required-features = ["s3", "source", "testing"]
+
 [lints]
 workspace = true

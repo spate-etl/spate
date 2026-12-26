@@ -73,6 +73,35 @@ description: "REPLACE-ME"
 
   Every `REPLACE-ME` below must be gone before the record lands.
   `cargo xtask tidy` fails while one remains.
+
+  `cargo xtask tidy adr` holds the mechanical half. It checks that no two
+  records share a number, that each status comes from the permitted set, that no
+  placeholder is left unfilled, and that every record is present in
+  `docs/adr/README.mdx`. Whether a decision warranted a record at all is
+  review's job.
+
+  ---------------------------------------------------------------------------
+  WHICH DOCUMENTATION RULES APPLY
+
+  A record is not documentation, and belongs to no Diátaxis quadrant. A page in
+  `user-guide/` says how the system behaves; a record says why that was chosen
+  and what else was considered. Send a reader who needs the first to the guide.
+  A record that starts explaining how to configure something has become the
+  wrong kind of document.
+
+  A record follows `docs/developer/09-documentation.md`: sentence case, relative
+  extension-qualified links, and an em-dash gloss on every `## Related` entry.
+  These rules from it are suspended here, each deliberately:
+
+  - Vendor neutrality. A decision about a connector cannot be restated in
+    neutral vocabulary without becoming a different decision.
+  - The present tense, and never reading as a changelog. A record describes the
+    decision as it stood, and dates it.
+  - Prose that a growing list cannot make stale. A count that was right when the
+    decision was made stays right, because nothing is added to a released record
+    later.
+
+  The frontmatter rule applies, because records are published pages.
 -->
 
 # ADR-NNNN — REPLACE-ME short title naming both the problem and the solution
@@ -92,11 +121,11 @@ description: "REPLACE-ME"
   replacing it, such as a knob that was removed rather than changed.
 
   Status is a body line rather than a front-matter key, which is where
-  upstream MADR 4 puts it. `docs/STYLE.md` §8 allows one front-matter key on a
-  published page, `description`, and no `title:`, which alongside an H1 renders
-  the title twice. MADR's own ADR-0008 evaluated the plain-text-line
-  alternative and scored it well on every axis but one, so this is a trade we
-  are making knowingly.
+  upstream MADR 4 puts it. `docs/developer/09-documentation.md` allows one
+  front-matter key on a published page, `description`, and no `title:`, which
+  alongside an H1 renders the title twice. MADR's own ADR-0008 evaluated the
+  plain-text-line alternative and scored it well on every axis but one, so this
+  is a trade we are making knowingly.
 
   Date is the date the decision LANDED IN THE TREE, citable to the commit named
   under `More information`. Not the day it was first discussed, which is not

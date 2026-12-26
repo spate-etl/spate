@@ -163,7 +163,8 @@ hold.
 - No "X, not Y" contrasts, no hedging, nothing that tells the reader how to
   feel, no emoji.
 - American English, sentence-case headings, and link text that names its
-  destination, as [`docs/STYLE.md`](../docs/STYLE.md) § 7 sets out.
+  destination, as "Write the page" in
+  [Documentation](../docs/developer/09-documentation.md) sets out.
 
 ## Links and the close
 
@@ -176,8 +177,8 @@ hold.
 
 ## Proof and review
 
-Snippets follow [`docs/STYLE.md`](../docs/STYLE.md) § 11, and the output
-shown is the output a snippet printed. Every post merges through a pull
+Snippets follow [`website/blog/README.md`](../website/blog/README.md), and the
+output shown is the output a snippet printed. Every post merges through a pull
 request and review, with `draft: true` until it is due to go live.
 
 ## Where a post is shared

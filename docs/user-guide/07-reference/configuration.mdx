@@ -44,11 +44,12 @@ sink:
 ```
 
 **Conventions used in this appendix.** Keys are shown in `backticks`. A Default
-cell is one of exactly three forms (`docs/STYLE.md` § 3): `required`, a
-backticked literal, or `none` for optional-and-unset. Durations use humantime
-syntax (`5s`, `100ms`, `2m`); byte sizes accept binary suffixes (`256MiB`,
-`1GiB`) or a plain integer for bytes. Framework-section defaults are the exact
-values from
+cell is one of
+[exactly three forms](../../developer/09-documentation.md#write-a-default-in-one-of-three-forms):
+`required`, a backticked literal, or `none` for optional-and-unset. Durations
+use humantime syntax (`5s`, `100ms`, `2m`); byte sizes accept binary suffixes
+(`256MiB`, `1GiB`) or a plain integer for bytes. Framework-section defaults are
+the exact values from
 [`spate-core/src/config/mod.rs`](repo:crates/spate-core/src/config/mod.rs); the
 sink-key defaults come from
 [`spate-core/src/sink/config.rs`](repo:crates/spate-core/src/sink/config.rs) and

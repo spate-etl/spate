@@ -20,7 +20,8 @@
 //! so the two files read side by side show both forms.
 
 // The `ANCHOR` comments below mark the region the configuration guide renders.
-// They are stripped from what that page shows; see docs/STYLE.md § 10.
+// They are stripped from what that page shows; see "Add a code example" in
+// docs/developer/09-documentation.md.
 
 // The examples index renders these fields; see crates/spate/tests/examples_index.rs.
 // INDEX-RANK:  25

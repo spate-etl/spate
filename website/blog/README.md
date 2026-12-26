@@ -67,8 +67,10 @@ on a tag that is not, so a new tag goes into `tags.yml` first.
 ## Snippets and charts
 
 Snippets are written by hand, because a dated post shows the code as it was on
-its date ([`docs/STYLE.md`](../../docs/STYLE.md) § 11). A dependency line
-carries the release's version, as in
+its date. A rendered source would change the post, or break the build, as the
+code moves. Each Rust snippet is built or run against the crates the post
+describes before the post merges. A dependency line carries the release's
+version, as in
 `spate = { version = "X.Y", features = ["s3"] }`; the release version check
 leaves the blog out.
 

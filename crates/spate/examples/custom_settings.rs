@@ -18,7 +18,7 @@
 
 // The `ANCHOR` comments below mark the regions the configuration guide and the
 // custom operators page render. They are stripped from what those pages show;
-// see docs/STYLE.md § 10.
+// see "Add a code example" in docs/developer/09-documentation.md.
 
 // The examples index renders these fields; see crates/spate/tests/examples_index.rs.
 // INDEX-TIER:  extending

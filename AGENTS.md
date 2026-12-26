@@ -81,8 +81,9 @@ before it adds code, is [Code and comments](docs/developer/08-code-and-comments.
 
 ## Documentation
 
-`docs/STYLE.md` is normative. Read it for any edit under `docs/`, and check the
-claims a page makes against the source before its prose.
+[Documentation](docs/developer/09-documentation.md) is normative. Read it for any
+edit under `docs/`, and check the claims a page makes against the source before
+its prose.
 
 Agents alone read this file. No other file should name or link it, and a rule
 a person needs lives in a document they read, which this file links to.
@@ -119,7 +120,7 @@ closed unfixed). Check the issue afterwards.
 
 ## Done means
 
-- [Before you open a pull request](docs/developer/09-before-review.md) is the list a
+- [Before you open a pull request](docs/developer/10-before-review.md) is the list a
   change is read against. Run it before handing over.
 - No unrun or failing tests handed over. If something is blocked, say which part
   and why, rather than narrowing the task to what passed.

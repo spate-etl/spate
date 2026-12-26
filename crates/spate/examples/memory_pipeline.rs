@@ -17,7 +17,8 @@
 
 // The `ANCHOR` comments below mark the regions the quickstart and the how-to
 // guides render, and nest where a page shows part of a step. They are stripped
-// from what those pages show; see docs/STYLE.md § 10.
+// from what those pages show; see "Add a code example" in
+// docs/developer/09-documentation.md.
 
 // The examples index renders these fields; see crates/spate/tests/examples_index.rs.
 // INDEX-RANK:  10

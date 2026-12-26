@@ -12,7 +12,7 @@
  *
  * A page authors the path alone, and this file verifies it off disk. The host,
  * the organization, the repository and the ref come from `../repoUrl`. See
- * `docs/STYLE.md` § 7.
+ * "Link a repository file with `repo:`" in `docs/developer/09-documentation.md`.
  *
  * Every failure below throws, and there is no way to switch that off.
  *
@@ -89,7 +89,8 @@ function resolveTarget(rel: string): 'blob' | 'tree' {
   if (rel.includes('#')) {
     throw new Error(
       `${SCHEME}${rel} carries a fragment. A link addresses a file, not lines ` +
-        'within it. Render the lines as a fence instead (docs/STYLE.md § 10).',
+        'within it. Render the lines as a fence instead (' +
+        'docs/developer/09-documentation.md, "Add a code example").',
     );
   }
   const abs = path.join(REPO_ROOT, rel);

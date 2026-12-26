@@ -6,4 +6,4 @@
 # Keep it off the repository root, for the reason the nightly pin gives.
 
 [toolchain]
-channel = "1.99.1"
+channel = "1.101.0"

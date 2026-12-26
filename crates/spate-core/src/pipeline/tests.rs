@@ -9848,6 +9848,7 @@ fn rig(
             wake: wake.clone(),
         },
         &tokio::runtime::Handle::current(),
+        Arc::new(IoSystemClock),
     );
     let shard_readiness = pool.readiness();
     let readiness = crate::sink::Readiness {

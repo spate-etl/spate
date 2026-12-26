@@ -7,7 +7,7 @@ use super::worker::{ShardName, ShardWorker, WorkerReport};
 use super::{EncodedChunk, ShardWriter, SinkFailures, label_shape_mismatch};
 use crate::backpressure::InflightBudget;
 use crate::clock::deadline_after;
-use crate::clock::tokio::{SharedClock, SystemClock, before};
+use crate::clock::tokio::{SharedClock, before};
 use crate::metrics::SinkShardMetrics;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -81,7 +81,8 @@ impl SinkPool {
     /// names each replica in the log. A worker that abandons a batch records
     /// the reason in `failures` under `sink_name`. `config` has passed
     /// [`SinkPoolConfig::validate`]. Each shard reports its readiness as
-    /// `watch` says, through [`readiness`](Self::readiness).
+    /// `watch` says, through [`readiness`](Self::readiness). Every deadline in
+    /// the pool runs on `clock`.
     ///
     /// # Panics
     ///
@@ -93,42 +94,6 @@ impl SinkPool {
         reason = "construction-time wiring call, used once by the pipeline runtime"
     )]
     pub(crate) fn spawn<W: ShardWriter>(
-        writer: Arc<W>,
-        shard_endpoints: Vec<Vec<W::Endpoint>>,
-        receivers: Vec<mpsc::Receiver<EncodedChunk>>,
-        config: SinkPoolConfig,
-        budget: Arc<InflightBudget>,
-        metrics: Vec<SinkShardMetrics>,
-        pipeline_name: &str,
-        sink_name: &str,
-        replica_labels: Vec<Vec<String>>,
-        failures: SinkFailures,
-        watch: ShardWatch,
-        io: &tokio::runtime::Handle,
-    ) -> Self {
-        Self::spawn_on_clock(
-            writer,
-            shard_endpoints,
-            receivers,
-            config,
-            budget,
-            metrics,
-            pipeline_name,
-            sink_name,
-            replica_labels,
-            failures,
-            watch,
-            io,
-            Arc::new(SystemClock),
-        )
-    }
-
-    /// [`spawn`](Self::spawn), with every deadline in the pool on `clock`.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "construction-time wiring call: `spawn`'s parameters plus the clock"
-    )]
-    pub(crate) fn spawn_on_clock<W: ShardWriter>(
         writer: Arc<W>,
         shard_endpoints: Vec<Vec<W::Endpoint>>,
         receivers: Vec<mpsc::Receiver<EncodedChunk>>,

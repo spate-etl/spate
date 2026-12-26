@@ -61,6 +61,8 @@ Decision records and blog posts skip some of them:
 - The limit on the past and the future, in [Use the present tense](#use-the-present-tense).
 - The limit on nouns in a row, in [Use one word for one meaning](#use-one-word-for-one-meaning).
 
+A decision record also skips the rest of [Use the present tense](#use-the-present-tense).
+
 This comment breaks several of the rules:
 
 ```rust
@@ -104,7 +106,7 @@ Check every sentence you add:
 
 Aim for at most 20 words in an instruction and 25 in any other sentence.
 Past that, look for a place to split.
-Keep a longer sentence when a split would part a cause from its effect.
+Where a split would part a cause from its effect, keep the longer sentence.
 
 ### Name what acts
 
@@ -138,7 +140,6 @@ Write `serialize`, `behavior` and `normalize`.
 The one deliberate exception is `cancelled`, because the code and the docs already spell it that way.
 
 **Why:** serde owns `Serializer` and `serialize`, so the API is permanently American, and British prose mismatches the identifier beside it.
-Site search also matches tokens literally, so a reader who searches "behavior" does not find a page that says "behaviour".
 
 ### Leave out dramatic phrasing
 

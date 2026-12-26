@@ -163,8 +163,8 @@ hold.
 - No "X, not Y" contrasts, no hedging, nothing that tells the reader how to
   feel, no emoji.
 - American English, sentence-case headings, and link text that names its
-  destination, as "Write the page" in
-  [Documentation](../docs/developer/09-documentation.md) sets out.
+  destination, as "Write the page" and "Name the destination in the link text"
+  in [Documentation](../docs/developer/09-documentation.md) set out.
 
 ## Links and the close
 

@@ -9,13 +9,13 @@ Review and the site build enforce them.
 
 The rules follow established conventions for developer documentation: Diátaxis for the kinds of page, a connector section split by role, and one reference appendix for configuration keys.
 
-Two kinds of page follow only part of this one:
+Some pages follow only part of this one:
 
 - The developer guide is contributor documentation, and its subject is this repository and its crates by name.
   It is written as a how-to, and its reader has the checkout, so a repository path may stand in prose and label a link.
   [Keep framework pages vendor-neutral](#keep-framework-pages-vendor-neutral) and [Keep each page to one purpose](#keep-each-page-to-one-purpose) do not reach it.
   Its category is curated in `website/sidebars.ts`, so the category-folder rule does not reach it either.
-- Decision records and the site's own pages skip the rules that [the last section](#know-which-rules-a-decision-record-or-a-site-page-skips) names.
+- Decision records and the site's own pages skip the rules that [Know which rules a decision record or a site page skips](#know-which-rules-a-decision-record-or-a-site-page-skips) names.
 
 One rule reaches past `docs/`.
 In the contributor Markdown at the repository root, prose must not count or enumerate a set that a later change grows.
@@ -28,7 +28,7 @@ Write the user guide for a Rust developer who is new to Spate and knows streamin
 Assume async Rust, and the concepts the field shares: at-least-once delivery, consumer groups, backpressure and partitioning.
 Assume no knowledge of anything specific to Spate.
 
-Two consequences follow, and well-meaning edits break both:
+Well-meaning edits break the rules that follow from this:
 
 - Do not re-explain a concept the reader already has.
   A paragraph that defines backpressure in general costs the paragraph that describes what a Spate source does when a queue rejects.
@@ -215,8 +215,7 @@ Each exemption is a decision, and nothing else is exempt:
 | `03-guides/securing-connections.mdx` | It is the security hub, and a hub's content *is* the per-connector matrix. | Matrix rows and the framework-wide model. The mechanism lives on each connector page. |
 | `07-reference/glossary.mdx` | Definitions need anchors. | The mapping line above, nothing looser. |
 
-`docs/adr/` sits outside `user-guide/` and outside this rule.
-[The last section](#know-which-rules-a-decision-record-or-a-site-page-skips) says why.
+`docs/adr/` sits outside `user-guide/` and outside this rule, because a decision about a connector cannot be stated in neutral vocabulary without becoming a different decision.
 
 ## Write the page
 
@@ -288,7 +287,7 @@ The usual breach is a count.
 "The framework owns four typed sections — `a`, `b`, `c`, `d`" makes the same assertion twice, and the next contributor updates only the list.
 Write "the framework owns the typed sections".
 
-Two kinds of number stay:
+A number stays when it is itself the rule or a claim:
 
 - A number that constrains the set, such as "exactly three forms, no others", is the rule, and deleting the number deletes it.
 - A number the source closes is a claim, so check it against that source.
@@ -572,8 +571,8 @@ The homepage, the benchmarks landing page, the brand page and the blog live unde
 They belong to no Diátaxis quadrant.
 Neither the vendor-neutral rule nor the impersonal voice governs them, because the homepage names the connectors it ships and the pipeline the benchmark measured, and a blog post is one person writing.
 
-[Write the page](#write-the-page) and [Add a code example](#add-a-code-example) hold for them otherwise.
-Among those rules are the present tense, American English, sentence-case headings, link text that names its destination, and a figure that carries how it was established.
+[Write the page](#write-the-page), [Add a code example](#add-a-code-example) and [Name the destination in the link text](#name-the-destination-in-the-link-text) hold for them otherwise.
+Among those rules are the present tense, American English, sentence-case headings, and a figure that carries how it was established.
 A Rust snippet on a site page is rendered from a compiled source through the same fences a docs page uses.
 
 A blog post is dated, so it may say "now" and "recently", as a decision record may.

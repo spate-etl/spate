@@ -50,9 +50,10 @@ const PERIOD_MULTIPLE: u64 = 20;
 /// between reports after that.
 ///
 /// Twenty times `target_ms` + `warmup_ms`, what a child was asked to spend
-/// inside its region and warming up for it, and never less than thirty
+/// inside its timed region and warming up for it, and never less than thirty
 /// seconds. The multiple is the headroom for everything the child does outside
-/// that: process start, and building the corpus, which nothing bounds.
+/// that: process start, the pass that counts allocations, and building the
+/// corpus, which nothing bounds.
 #[must_use]
 pub fn slow_period(target_ms: u64, warmup_ms: u64) -> Duration {
     Duration::from_millis(

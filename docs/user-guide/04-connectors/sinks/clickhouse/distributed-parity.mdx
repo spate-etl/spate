@@ -355,8 +355,8 @@ or in double quotes. It must also be a name that a `ClickHouseRow` can use:
 letters, digits and underscores, not starting with a digit, or several such
 names joined by dots. `router()` returns an error for a table sharded by any
 other column, such as `a-b`. Any other expression is refused at `connect`,
-naming the expression and the forms above. Function names are case-sensitive, as they
-are in ClickHouse.
+naming the expression and the forms above. Function names are case-sensitive,
+as they are in ClickHouse.
 
 Each column the expression names must have a type the form takes:
 

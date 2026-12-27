@@ -141,7 +141,7 @@ impl ColumnWriter {
             ChType::Tuple(elems) => ColumnWriter::Tuple(
                 elems
                     .iter()
-                    .map(Self::build)
+                    .map(|e| Self::build(&e.ty))
                     .collect::<Result<Vec<_>, _>>()?,
             ),
             ChType::FixedString(n) => ColumnWriter::Fixed {

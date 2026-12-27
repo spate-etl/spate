@@ -310,8 +310,9 @@ from the row struct's fields, so the struct and the table can declare them in
 different orders. The header that opens each request body names the columns and
 their types, so the server rejects a body that no longer describes the table.
 The sink also checks the struct against the same schema on the first record.
-[Schema validation](./schema-validation.mdx) covers these checks, and the order
-that a hand-written column list and a nested struct must follow.
+[Schema validation](./schema-validation.mdx) covers these checks, the order that
+a hand-written column list must follow, and the names that a nested struct must
+have.
 
 Which column types each format writes is in
 [ClickHouse column types](./column-types.mdx). The Rust field each one takes is

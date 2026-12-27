@@ -11,8 +11,10 @@ use std::fmt;
 
 use crate::native::leaf::{put_leb128, put_string};
 
-/// A row failed to serialize. Record-level: subject to the sink stage's
-/// error policy, never fatal to the pipeline by itself.
+/// A row failed to serialize. The encoder reports
+/// [`SkippedField`](Self::SkippedField) as fatal, because the row type causes
+/// it. Every other variant is record-level and follows the sink stage's error
+/// policy.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum RowBinaryError {
@@ -40,10 +42,9 @@ pub enum RowBinaryError {
     /// A `Serialize` impl declared one struct field count to
     /// `serialize_struct` but serialized a different number of fields.
     /// RowBinary is positional, so a variable-width row misaligns every
-    /// following column. `#[serde(skip)]` and `#[serde(skip_serializing_if)]`
-    /// never raise this error, because serde declares the count that is left
-    /// after the skip. The encoder's first-record check compares that count
-    /// with the column list.
+    /// following column. `#[serde(skip)]` never raises this error, because
+    /// serde declares the count that is left after the skip. The encoder's
+    /// first-record check compares that count with the column list.
     #[error(
         "struct declared {expected} field(s) but serialized {got}: RowBinary rows are positional and must be fixed-width"
     )]
@@ -56,6 +57,13 @@ pub enum RowBinaryError {
     /// `Variant` discriminants are single bytes.
     #[error("variant discriminant {0} exceeds 255")]
     VariantOutOfRange(u32),
+    /// `#[serde(skip_serializing_if)]` left a field out, so the row is one
+    /// value short.
+    #[error(
+        "#[serde(skip_serializing_if)] left out field `{0}`: a row must write \
+         every field; use an Option<T> field against a Nullable column instead"
+    )]
+    SkippedField(&'static str),
     /// An error raised by a `Serialize` implementation.
     #[error("serialize error: {0}")]
     Custom(String),
@@ -88,6 +96,8 @@ impl ser::Error for RowBinaryError {
 ///   `#[serde(flatten)]` field.
 /// - [`FieldCountMismatch`](RowBinaryError::FieldCountMismatch) for a row
 ///   whose field count differs from the count it declared.
+/// - [`SkippedField`](RowBinaryError::SkippedField) for a named field that
+///   `#[serde(skip_serializing_if)]` left out.
 /// - [`Custom`](RowBinaryError::Custom) for an error a `Serialize` impl
 ///   raised, such as a [`serde`](crate::serde) helper's range check.
 pub fn serialize_row<T: Serialize + ?Sized>(
@@ -471,6 +481,10 @@ impl<'a, 'b> ser::SerializeStruct for &'a mut RowBinarySer<'b> {
         value.serialize(&mut **self)
     }
 
+    fn skip_field(&mut self, key: &'static str) -> Result<(), RowBinaryError> {
+        Err(RowBinaryError::SkippedField(key))
+    }
+
     #[inline]
     fn end(self) -> Result<(), RowBinaryError> {
         self.struct_depth -= 1;
@@ -760,10 +774,9 @@ mod tests {
     }
 
     #[test]
-    fn skip_serializing_if_yields_a_short_row_the_serializer_cannot_detect() {
+    fn a_field_skipped_by_value_is_refused_by_name() {
         // serde declares the field count that is left after the skip, so the
-        // short row looks complete to serialize_struct. The derive refuses the
-        // attribute for this reason.
+        // count check cannot see the short row.
         #[derive(Serialize)]
         struct Row {
             id: u8,
@@ -780,15 +793,18 @@ mod tests {
             }),
             [1, 0, 9, 2, b'a', b'b']
         );
-        // score absent -> only 2 fields and no error, which misaligns the row
-        // against a 3-column table.
-        assert_eq!(
-            enc(&Row {
+        let err = serialize_row(
+            &Row {
                 id: 1,
                 score: None,
-                name: "ab".into()
-            }),
-            [1, 2, b'a', b'b']
+                name: "ab".into(),
+            },
+            &mut BytesMut::new(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, RowBinaryError::SkippedField("score")),
+            "{err}"
         );
     }
 }

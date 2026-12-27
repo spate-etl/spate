@@ -24,8 +24,8 @@ pub(crate) enum ChType {
     Array(Box<ChType>),
     /// `Map(K, V)`.
     Map(Box<ChType>, Box<ChType>),
-    /// `Tuple(T1, T2, ...)`; element names of named tuples are dropped.
-    Tuple(Vec<ChType>),
+    /// `Tuple(T1, T2, ...)` or `Tuple(a T1, b T2, ...)`.
+    Tuple(Vec<TupleElement>),
     /// `FixedString(N)`.
     FixedString(u32),
     /// `DateTime` / `DateTime('tz')`.
@@ -59,6 +59,16 @@ pub(crate) enum ChType {
     Enum16,
     /// Anything unrecognized, always compatible.
     Other(String),
+}
+
+/// One element of a `Tuple`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TupleElement {
+    /// The element's name, unquoted. The server names every element of a
+    /// tuple or none.
+    pub(crate) name: Option<String>,
+    /// The element's type.
+    pub(crate) ty: ChType,
 }
 
 /// The deepest parenthesis nesting [`parse`] is given. [`parse`] and the
@@ -101,7 +111,10 @@ fn widest_fixed_string(t: &ChType) -> Option<u32> {
             widest_fixed_string(t)
         }
         ChType::Map(k, v) => widest_fixed_string(k).max(widest_fixed_string(v)),
-        ChType::Tuple(elems) => elems.iter().filter_map(widest_fixed_string).max(),
+        ChType::Tuple(elems) => elems
+            .iter()
+            .filter_map(|e| widest_fixed_string(&e.ty))
+            .max(),
         _ => None,
     }
 }
@@ -143,7 +156,7 @@ fn try_parse(s: &str) -> Option<ChType> {
         ("FixedString", [n]) => ChType::FixedString(n.parse().ok()?),
         ("DateTime", []) => ChType::DateTime { tz: None },
         ("DateTime", [tz]) => ChType::DateTime {
-            tz: Some(unquote(tz)?),
+            tz: Some(unquote(tz, '\'')?),
         },
         ("DateTime64", [p]) => ChType::DateTime64 {
             precision: p.parse().ok()?,
@@ -151,7 +164,7 @@ fn try_parse(s: &str) -> Option<ChType> {
         },
         ("DateTime64", [p, tz]) => ChType::DateTime64 {
             precision: p.parse().ok()?,
-            tz: Some(unquote(tz)?),
+            tz: Some(unquote(tz, '\'')?),
         },
         ("Time64", [p]) => ChType::Time64 {
             precision: p.parse().ok()?,
@@ -188,11 +201,22 @@ fn try_parse(s: &str) -> Option<ChType> {
 /// A named-tuple element is `name Type`; an unnamed one is just `Type`.
 /// A top-level space only ever separates a name from its type (spaces
 /// inside parameters sit at depth ≥ 1 or inside quotes).
-fn parse_tuple_element(e: &str) -> ChType {
+///
+/// The server quotes a name that is not a plain identifier in backticks.
+fn parse_tuple_element(e: &str) -> TupleElement {
     let e = e.trim();
     match top_level_space(e) {
-        Some(i) => parse(&e[i + 1..]),
-        None => parse(e),
+        Some(i) => {
+            let name = &e[..i];
+            TupleElement {
+                name: Some(unquote(name, '`').unwrap_or_else(|| name.to_string())),
+                ty: parse(&e[i + 1..]),
+            }
+        }
+        None => TupleElement {
+            name: None,
+            ty: parse(e),
+        },
     }
 }
 
@@ -209,7 +233,7 @@ fn top_level_space(s: &str) -> Option<usize> {
 }
 
 /// Split a parameter list at top-level commas, respecting nesting and
-/// single-quoted literals (with backslash escapes).
+/// quoted text (with backslash escapes).
 fn split_top_level(s: &str) -> Option<Vec<&str>> {
     let mut parts = Vec::new();
     let mut start = 0;
@@ -226,12 +250,12 @@ fn split_top_level(s: &str) -> Option<Vec<&str>> {
     Some(parts)
 }
 
-/// Call `each` with every character of `s` outside a quoted literal, its byte
-/// offset and the parenthesis depth around it. `None` when a parenthesis or a
+/// Call `each` with every character of `s` outside a `'literal'` or a
+/// `` `name` ``, its byte offset and the parenthesis depth around it. `None` when a parenthesis or a
 /// quote is unbalanced; a stray `)` stops the walk there.
 fn walk(s: &str, mut each: impl FnMut(usize, char, u32)) -> Option<()> {
     let mut depth = 0u32;
-    let mut in_quote = false;
+    let mut quote = None;
     let mut escape = false;
     for (i, c) in s.char_indices() {
         if escape {
@@ -239,9 +263,10 @@ fn walk(s: &str, mut each: impl FnMut(usize, char, u32)) -> Option<()> {
             continue;
         }
         match c {
-            '\\' if in_quote => escape = true,
-            '\'' => in_quote = !in_quote,
-            _ if in_quote => {}
+            '\\' if quote.is_some() => escape = true,
+            _ if quote == Some(c) => quote = None,
+            _ if quote.is_some() => {}
+            '\'' | '`' => quote = Some(c),
             '(' => {
                 each(i, c, depth);
                 depth += 1;
@@ -253,13 +278,35 @@ fn walk(s: &str, mut each: impl FnMut(usize, char, u32)) -> Option<()> {
             _ => each(i, c, depth),
         }
     }
-    (depth == 0 && !in_quote).then_some(())
+    (depth == 0 && quote.is_none()).then_some(())
 }
 
-fn unquote(s: &str) -> Option<String> {
-    let s = s.trim();
-    let inner = s.strip_prefix('\'')?.strip_suffix('\'')?;
-    Some(inner.replace("\\'", "'").replace("\\\\", "\\"))
+/// The text between a pair of `quote` characters, with the server's backslash
+/// escapes decoded. An escape it does not know keeps its backslash.
+fn unquote(s: &str, quote: char) -> Option<String> {
+    let inner = s.trim().strip_prefix(quote)?.strip_suffix(quote)?;
+    let mut text = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            text.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('b') => text.push('\u{8}'),
+            Some('f') => text.push('\u{c}'),
+            Some('n') => text.push('\n'),
+            Some('r') => text.push('\r'),
+            Some('t') => text.push('\t'),
+            Some('0') => text.push('\0'),
+            Some(c @ ('\\' | '\'' | '`')) => text.push(c),
+            other => {
+                text.push('\\');
+                text.extend(other);
+            }
+        }
+    }
+    Some(text)
 }
 
 #[cfg(test)]
@@ -268,6 +315,18 @@ mod tests {
 
     fn named(s: &str) -> ChType {
         ChType::Named(s.to_string())
+    }
+
+    fn tuple(elems: &[(Option<&str>, ChType)]) -> ChType {
+        ChType::Tuple(
+            elems
+                .iter()
+                .map(|(name, ty)| TupleElement {
+                    name: name.map(str::to_string),
+                    ty: ty.clone(),
+                })
+                .collect(),
+        )
     }
 
     /// Pins `split_top_level` on its edges: one part with no comma is kept,
@@ -296,6 +355,13 @@ mod tests {
         );
         let quoted = format!("Enum8('{}' = 1)", "(".repeat(depth + 1));
         assert_eq!(out_of_bounds(&quoted), None);
+        // A parenthesis inside a quoted element name does not count, and the
+        // levels after it do.
+        for name in ["`(`", "`)`"] {
+            let tuple = |n| format!("Tuple({name} {})", nested(n));
+            assert_eq!(out_of_bounds(&tuple(depth - 1)), None, "{name}");
+            assert!(out_of_bounds(&tuple(depth)).is_some(), "{name}");
+        }
         let wide = "has a FixedString wider than 16777215 bytes";
         for (ty, want) in [
             ("FixedString(16777215)", None),
@@ -323,9 +389,9 @@ mod tests {
         );
         assert_eq!(
             parse("Array(Tuple(UInt32, String))"),
-            ChType::Array(Box::new(ChType::Tuple(vec![
-                named("UInt32"),
-                named("String")
+            ChType::Array(Box::new(tuple(&[
+                (None, named("UInt32")),
+                (None, named("String"))
             ])))
         );
         assert_eq!(
@@ -340,25 +406,82 @@ mod tests {
     }
 
     #[test]
-    fn parses_named_tuples_dropping_element_names() {
+    fn parses_named_tuples_with_their_element_names() {
         assert_eq!(
             parse("Tuple(id UInt64, name String)"),
-            ChType::Tuple(vec![named("UInt64"), named("String")])
+            tuple(&[
+                (Some("id"), named("UInt64")),
+                (Some("name"), named("String"))
+            ])
         );
         // Parameters containing spaces are not mistaken for names.
         assert_eq!(
             parse("Tuple(Decimal(18, 4), price Decimal(9, 2))"),
-            ChType::Tuple(vec![
-                ChType::Decimal {
-                    precision: 18,
-                    scale: 4
-                },
-                ChType::Decimal {
-                    precision: 9,
-                    scale: 2
-                },
+            tuple(&[
+                (
+                    None,
+                    ChType::Decimal {
+                        precision: 18,
+                        scale: 4
+                    }
+                ),
+                (
+                    Some("price"),
+                    ChType::Decimal {
+                        precision: 9,
+                        scale: 2
+                    }
+                ),
             ])
         );
+    }
+
+    /// Pins the names read from the type strings ClickHouse 26.3, 26.8 and
+    /// 26.11 print for quoted tuple elements.
+    #[test]
+    fn quoted_element_names_are_unquoted_and_unescaped() {
+        let names = |ty: &str| -> Vec<String> {
+            let ChType::Tuple(elems) = parse(ty) else {
+                panic!("{ty} is not a tuple");
+            };
+            elems
+                .into_iter()
+                .map(|e| {
+                    assert!(matches!(e.ty, ChType::Named(_)), "{:?}", e.ty);
+                    e.name.expect("a named element")
+                })
+                .collect()
+        };
+        assert_eq!(
+            names(
+                r"Tuple(x UInt32, `a b` UInt32, `c,d` UInt32, `e)f` UInt32, `g'h` UInt32, `i\`j` UInt32, `k\\l` UInt32, `outer.inner` UInt32, `é` UInt8, `1a` UInt8, Array UInt8, `select` UInt8, type UInt8, `tab\tx` UInt8)"
+            ),
+            [
+                "x",
+                "a b",
+                "c,d",
+                "e)f",
+                "g'h",
+                "i`j",
+                "k\\l",
+                "outer.inner",
+                "é",
+                "1a",
+                "Array",
+                "select",
+                "type",
+                "tab\tx"
+            ]
+        );
+        assert_eq!(
+            names(
+                "Tuple(`n\\nx` UInt8, `r\\rx` UInt8, `b\\bx` UInt8, `f\\fx` UInt8, \
+                 `z\\0x` UInt8, `e\x1bx` UInt8)"
+            ),
+            ["n\nx", "r\rx", "b\u{8}x", "f\u{c}x", "z\0x", "e\x1bx"]
+        );
+        // An unknown escape keeps its text.
+        assert_eq!(names(r"Tuple(`a\qb` UInt8)"), [r"a\qb"]);
     }
 
     #[test]
@@ -407,6 +530,8 @@ mod tests {
         assert_eq!(parse("Enum8('a' = 1, 'b' = 2)"), ChType::Enum8);
         // A quoted value containing commas, parens, and an escaped quote.
         assert_eq!(parse("Enum8('a,b)' = 1, 'c\\'d' = 2)"), ChType::Enum8);
+        // A backtick inside a literal opens no name.
+        assert_eq!(parse("Enum8('a`b' = 1)"), ChType::Enum8);
         assert_eq!(parse("Enum16('x' = 300)"), ChType::Enum16);
     }
 

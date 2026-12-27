@@ -2,7 +2,7 @@
 
 use crate::ClickHouseFormat;
 use crate::native::{ClickHouseNativeEncoder, NativeSchema};
-use crate::rowbinary;
+use crate::rowbinary::{self, RowBinaryError};
 use crate::schema::{self, RowSchema};
 use bytes::BytesMut;
 use serde::Serialize;
@@ -197,8 +197,15 @@ where
             schema::check_first_record(&self.expected, &fields)?;
             self.checked = true;
         }
-        rowbinary::serialize_row(&rec.payload, buf)
-            .map_err(|e| SinkError::record_level(format!("rowbinary encoding failed: {e}")))
+        rowbinary::serialize_row(&rec.payload, buf).map_err(|e| {
+            let reason = format!("rowbinary encoding failed: {e}");
+            match e {
+                // The row type causes the skip, so it recurs. A Skip policy
+                // would drop every record that skips a field.
+                RowBinaryError::SkippedField(_) => SinkError::fatal(reason),
+                _ => SinkError::record_level(reason),
+            }
+        })
     }
 }
 
@@ -434,5 +441,210 @@ mod tests {
         assert_eq!(enc.buffered_bytes(), 0);
         enc.finish_chunk(&mut buf).unwrap();
         assert_eq!(buf.as_ref(), &[7, 0, 0, 0, 0, 0, 0, 0, 1, b'x']);
+    }
+
+    /// One encoder per wire format over the same columns.
+    fn both<T>(cols: &[(&str, &str)]) -> [ClickHouseFormatEncoder<Owned<T>>; 2] {
+        let native = RowSchema {
+            wire: crate::schema::Wire::Native,
+            ..Arc::try_unwrap(schema(cols)).expect("one owner")
+        };
+        [
+            ClickHouseFormatEncoder::row_binary(schema(cols)),
+            ClickHouseFormatEncoder::native(
+                NativeSchema::from_row_schema(&native).expect("schema builds"),
+            ),
+        ]
+    }
+
+    #[derive(Clone, Copy, Serialize, PartialEq, Eq, Hash)]
+    struct Swapped {
+        y: u32,
+        x: u32,
+    }
+    const SWAPPED: Swapped = Swapped { y: 20, x: 10 };
+    const XY: &str = "Tuple(x UInt32, y UInt32)";
+
+    #[derive(Serialize)]
+    struct Cell<T> {
+        c: T,
+    }
+
+    /// What both formats answer for the first record of a one-column table
+    /// `c` of type `ty`: nothing, or the reason of a fatal error.
+    fn first_record<T: Serialize + Clone + Send + 'static>(ty: &str, c: T) -> Option<String> {
+        let [rowbinary, native] = both::<Cell<T>>(&[("c", ty)]).map(|mut enc| {
+            let rec = record(Cell { c: c.clone() });
+            let err = enc.encode(&rec, &mut BytesMut::new()).err()?;
+            assert_eq!(err.class(), ErrorClass::Fatal, "{err}");
+            Some(err.reason().to_owned())
+        });
+        assert_eq!(rowbinary, native, "{ty}");
+        native
+    }
+
+    /// Two nested fields of one type in the wrong order are refused by name
+    /// under both formats, wherever the struct sits in the column.
+    #[test]
+    fn swapped_nested_fields_are_fatal_and_named() {
+        #[derive(Clone, Serialize)]
+        struct Wrapper(Swapped);
+        #[derive(Clone, Serialize)]
+        struct Outer {
+            n: Swapped,
+        }
+        let swapped = |reason: Option<String>| {
+            let reason = reason.expect("the swap is refused");
+            assert!(
+                reason.contains(
+                    "position 0: nested struct field `y` vs Tuple element `x` in column `c`\n"
+                ),
+                "{reason}"
+            );
+        };
+        swapped(first_record(XY, SWAPPED));
+        swapped(first_record(&format!("Array({XY})"), vec![SWAPPED]));
+        swapped(first_record(&format!("Nullable({XY})"), Some(SWAPPED)));
+        swapped(first_record(XY, Wrapper(SWAPPED)));
+        swapped(first_record(
+            &format!("Tuple(String, {XY})"),
+            (String::new(), SWAPPED),
+        ));
+        swapped(first_record(
+            &format!("Tuple(n {XY})"),
+            Outer { n: SWAPPED },
+        ));
+        swapped(first_record(
+            &format!("SimpleAggregateFunction(any, {XY})"),
+            SWAPPED,
+        ));
+        swapped(first_record(
+            &format!("Map(String, {XY})"),
+            std::collections::HashMap::from([(String::new(), SWAPPED)]),
+        ));
+        swapped(first_record(
+            &format!("Map({XY}, String)"),
+            std::collections::HashMap::from([(SWAPPED, String::new())]),
+        ));
+    }
+
+    #[test]
+    fn a_swap_of_two_types_reports_the_name() {
+        #[derive(Clone, Serialize)]
+        struct Mixed {
+            b: String,
+            a: u32,
+        }
+        let row = Mixed {
+            b: "x".into(),
+            a: 1,
+        };
+        let reason = first_record("Tuple(a UInt32, b String)", row).expect("refused");
+        assert!(
+            reason.contains("nested struct field `b` vs Tuple element `a`"),
+            "{reason}"
+        );
+    }
+
+    /// A named tuple takes a struct with its names, and any row value that has
+    /// none. An unnamed one takes any names.
+    #[test]
+    fn nested_names_are_compared_only_where_both_sides_have_them() {
+        #[derive(Clone, Serialize)]
+        struct Renamed {
+            #[serde(rename = "x")]
+            lon: u32,
+            #[serde(rename = "a b")]
+            lat: u32,
+        }
+        #[derive(Clone, Serialize)]
+        struct Pair(u32, u32);
+        #[derive(Clone, Serialize)]
+        struct Place {
+            lon: f64,
+            lat: f64,
+        }
+        let quoted = "Tuple(x UInt32, `a b` UInt32)";
+        let place = Place { lon: 1.0, lat: 2.0 };
+        assert_eq!(first_record(quoted, Renamed { lon: 1, lat: 2 }), None);
+        assert_eq!(first_record(XY, (1u32, 2u32)), None);
+        assert_eq!(first_record(XY, Pair(1, 2)), None);
+        assert_eq!(first_record("Tuple(UInt32, UInt32)", SWAPPED), None);
+        assert_eq!(first_record("Point", place.clone()), None);
+
+        let reason = first_record("Tuple(x Float64, y Float64)", place).expect("refused");
+        assert!(
+            reason.contains("nested struct field `lon` vs Tuple element `x`"),
+            "{reason}"
+        );
+    }
+
+    /// The server sent the element's name, so a refusal cuts it and escapes
+    /// its control characters.
+    #[test]
+    fn a_refusal_shows_an_element_name_cut_and_escaped() {
+        let shown = crate::schema::SHOWN_TYPE;
+        let long = "n".repeat(shown + 1);
+        let reason =
+            first_record(&format!("Tuple({long} UInt32, x UInt32)"), SWAPPED).expect("refused");
+        let cut = spate_core::error::cut_to(&long, shown);
+        assert!(
+            reason.contains(&format!("Tuple element `{cut}` in")),
+            "{reason}"
+        );
+
+        let ty = "Tuple(`é\\n\x1b` UInt32, x UInt32)";
+        let reason = first_record(ty, SWAPPED).expect("refused");
+        assert!(reason.contains(r"Tuple element `é\n\u{1b}` in"), "{reason}");
+    }
+
+    /// A field `skip_serializing_if` leaves out of a later record is fatal by
+    /// name, in a nested struct and in the row itself.
+    #[test]
+    fn a_field_skipped_after_the_first_record_is_fatal() {
+        #[derive(Clone, Serialize)]
+        struct Maybe {
+            x: u32,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            y: Option<u32>,
+        }
+        fn later<T: Serialize + Send + 'static>(cols: &[(&str, &str)], row: fn(Option<u32>) -> T) {
+            for mut enc in both::<T>(cols) {
+                let mut buf = BytesMut::new();
+                enc.encode(&record(row(Some(2))), &mut buf).unwrap();
+                let err = enc.encode(&record(row(None)), &mut buf).unwrap_err();
+                assert_eq!(err.class(), ErrorClass::Fatal, "{err}");
+                assert!(err.reason().contains("left out field `y`"), "{err}");
+            }
+        }
+        later(&[("c", "Tuple(x UInt32, y Nullable(UInt32))")], |y| Cell {
+            c: Maybe { x: 1, y },
+        });
+        later(&[("x", "UInt32"), ("y", "Nullable(UInt32)")], |y| Maybe {
+            x: 1,
+            y,
+        });
+    }
+
+    /// The first-record check refuses a skipped field even when the fields
+    /// that are left match the columns.
+    #[test]
+    fn a_field_skipped_on_the_first_record_fails_the_check() {
+        #[derive(Serialize)]
+        struct Extra {
+            id: u64,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            note: Option<u32>,
+        }
+        let err = ClickHouseRowBinaryEncoder::<Owned<Extra>>::new(schema(&[("id", "UInt64")]))
+            .encode(&record(Extra { id: 1, note: None }), &mut BytesMut::new())
+            .unwrap_err();
+        assert_eq!(err.class(), ErrorClass::Fatal, "{err}");
+        assert!(
+            err.reason()
+                .starts_with("schema validation could not probe")
+                && err.reason().contains("left out field `note`"),
+            "{err}"
+        );
     }
 }

@@ -13,7 +13,7 @@
 //!   `INSERT` column list maps by name.
 //! - **First record** (`check_first_record`, driven by both encoders): the
 //!   row struct's probed field names, order and type classes against the
-//!   declared columns, including wire-wrapper scale against the column's
+//!   declared columns, a nested struct's names against its named `Tuple`, including wire-wrapper scale against the column's
 //!   declared parameters (`DateTime64Millis` into `DateTime64(6)`, or
 //!   `Decimal64<4>` into `Decimal(18, 2)`, fail here). This still needs a
 //!   real record: `COLUMNS` is names and order alone, and a shape needs a
@@ -34,7 +34,7 @@ use crate::native::leaf::{put_leb128, put_string};
 use crate::writer::ClickHouseEndpoint;
 use bytes::{Bytes, BytesMut};
 pub(crate) use probe::Wire;
-use probe::{FieldShape, Shape, compatible};
+use probe::{FieldShape, Misfit, Shape, compatible};
 use serde::{Deserialize, Serialize};
 use spate_core::error::{SinkError, capped_list, cut_to};
 use spate_core::sink::REPLICAS_AT_ONCE;
@@ -480,16 +480,17 @@ pub(crate) async fn validate(
 }
 
 /// The first-record struct check: field names and order against the declared
-/// columns, plus class-based type compatibility per position. A mismatch
-/// fails `Fatal`, with the pre-formatted diff as its reason.
+/// columns, plus class-based type compatibility per position. A nested
+/// struct's field names are held to its named `Tuple` column the same way. A
+/// mismatch fails `Fatal`, with the pre-formatted diff as its reason.
 ///
 /// This is not made redundant by `ClickHouseRow::COLUMNS` being a compile-time
 /// const: it compares that declared list against what the struct's `Serialize`
 /// impl *actually* emits, which is a real, independent check for a
 /// hand-written `Serialize` whose field order disagrees with declaration
 /// order, a hand-written `ClickHouseRowFamily` impl (see
-/// [`crate::ClickHouseRowFamily`]), or a `#[serde(skip_serializing_if)]`
-/// field that fires.
+/// [`crate::ClickHouseRowFamily`]), or a nested struct, which no column list
+/// describes.
 pub(crate) fn check_first_record(
     schema: &RowSchema,
     fields: &[FieldShape],
@@ -508,13 +509,24 @@ pub(crate) fn check_first_record(
                 "position {i}: struct field `{}` vs declared column `{col}`",
                 field.name
             ));
-        } else if !compatible(&field.shape, ty, schema.wire) {
-            findings.push(format!(
+            continue;
+        }
+        match compatible(&field.shape, ty, schema.wire) {
+            Ok(()) => {}
+            Err(Misfit::Type) => findings.push(format!(
                 "position {i}: struct field `{}` ({}) is not compatible with `{col}` {}",
                 field.name,
                 shape_desc(&field.shape),
                 cut_to(ty_str, SHOWN_TYPE),
-            ));
+            )),
+            Err(Misfit::Name {
+                field: nested,
+                element,
+            }) => findings.push(format!(
+                "position {i}: nested struct field `{nested}` vs Tuple element `{}` in \
+                 column `{col}`",
+                shown_name(&element),
+            )),
         }
     }
     if findings.is_empty() {
@@ -543,6 +555,20 @@ pub(crate) fn check_first_record(
             .join(", ")
     );
     Err(SinkError::fatal(msg))
+}
+
+/// A `Tuple` element's name for a message: control characters escaped, then
+/// cut to [`SHOWN_TYPE`] characters.
+fn shown_name(name: &str) -> String {
+    let mut shown = String::with_capacity(name.len());
+    for c in name.chars() {
+        if c.is_control() {
+            shown.extend(c.escape_default());
+        } else {
+            shown.push(c);
+        }
+    }
+    cut_to(&shown, SHOWN_TYPE)
 }
 
 fn shape_desc(shape: &Shape) -> String {

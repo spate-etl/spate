@@ -1,4 +1,4 @@
-**Breaking:** **The ClickHouse sink compares a nested struct's field names with its `Tuple` column** (`spate-clickhouse`)
+**The ClickHouse sink compares a nested struct's field names with its `Tuple` column** (`spate-clickhouse`)
 
 A nested struct that fills a `Tuple` with named elements must now have the same field names in the same order. A difference is a fatal error on the first record, and the error names the field and the element. In previous versions the names were not compared, so two fields of the same type in the wrong order stored each other's values with no error. An array, map or `Option` that is empty on the first record is still not checked, and only the first element of an array and the first entry of a map are compared. A `Tuple` with unnamed elements still takes any names.
 

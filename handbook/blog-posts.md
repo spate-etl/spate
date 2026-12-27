@@ -47,7 +47,9 @@ limit.
 
 **Release**, tagged `release`, announces a minor release. Its opener says what
 a user can do that they could not before. Breaking changes come first, each
-with the old form and the new. Then one `##` per highlight, five to ten of
+with the old form and the new. After them comes each other entry that asks the
+reader to change something, because a fix can need action without being a
+breaking change. Then one `##` per highlight, five to ten of
 them, each a capability with a line or two of why, a YAML or Rust snippet that
 was run, the output it printed where output helps, and one line on what that
 output shows. A fix worth telling is a short arc of symptom,

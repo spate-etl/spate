@@ -1,4 +1,4 @@
-**Breaking:** **An `s3` store honours `AWS_USE_DUALSTACK_ENDPOINT`** (`spate-object-store`)
+**An `s3` store honours `AWS_USE_DUALSTACK_ENDPOINT`** (`spate-object-store`)
 
 With `AWS_USE_DUALSTACK_ENDPOINT=true` in the environment and no endpoint set, requests now go to AWS's dual-stack hosts. In previous versions the variable had no effect. The hosts are:
 

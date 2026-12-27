@@ -72,7 +72,7 @@ body:
       label: Semver impact, as best you can tell
       options:
         - Additive — nothing existing changes
-        - Breaking — an existing signature or behavior changes
+        - Breaking — an existing signature or documented behavior changes
         - Not sure
     validations:
       required: true

@@ -184,19 +184,19 @@ jobs:
       - name: Prove every crate packages
         run: cargo xtask release package
 
-  # Runs the nightly release rehearsal on a pull request that changes the
-  # release's tooling: the release workflows, the `setup-rust` action that
-  # installs `cargo-about` and `cargo-cyclonedx` through the
-  # `taiki-e/install-action` pin, the release sequence in xtask, the selector
-  # that decides this job runs, or this file. A Dependabot bump of that pin is
-  # the change this exists for.
+  # Runs the nightly release rehearsal on a pull request that changes what the
+  # release runs: the release workflows, the `setup-rust` action that installs
+  # `cargo-about` and `cargo-cyclonedx` through the `taiki-e/install-action`
+  # pin, xtask's source, `about.toml` or `about/md.hbs`. A change to `ci.yml` or
+  # this file runs it too, since they decide whether this job runs.
+  # `is_release_tooling` in `xtask/src/ci/classify.rs` holds the list.
   #
   # A `pull_request` run executes the pull request's own copy of this job,
   # including every build script and proc macro the rehearsal compiles. The
   # token can only read, and the job holds no secret and no environment, the
   # same posture as `workflows` in `checks.yml`. Pull requests only, like
-  # `semver`, so the merge queue does not repeat a run of up to an hour; the
-  # nightly run in `nightly.yml` rehearses `main`.
+  # `semver`, so the merge queue does not repeat a run of about five minutes;
+  # the nightly run in `nightly.yml` rehearses `main`.
   release-dry-run:
     name: Release dry run
     runs-on: ubuntu-latest

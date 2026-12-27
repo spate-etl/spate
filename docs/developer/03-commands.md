@@ -100,7 +100,7 @@ Its other jobs run commands of their own, so a green `cargo xtask ci` on your ma
 | `Semver` | `cargo semver-checks` on the crates whose public API the change can move |
 | `Declared version floors build` | The type check with each direct dependency at its lowest declared version, when a manifest changes |
 | `Fuzz targets build`, `Build site` | The fuzz harness and the website |
-| `Release dry run` | A rehearsal of the release, of up to an hour, when a pull request changes release tooling |
+| `Release dry run` | A rehearsal of the release, of about five minutes, when a pull request changes something the release runs, such as xtask's source, a release workflow or `about.toml` |
 | `Example image` | `cargo xtask example-image`, when a pull request changes the example image's inputs or its dependencies |
 | `Analyze (<language>)` | CodeQL's analysis, on every pull request |
 
@@ -126,7 +126,7 @@ These sit outside `ci`, by cost or by what they need:
 | `cargo xtask bench gungraun --check` | Proves only that the benches build, not what they count |
 | `cargo xtask bench ab`, `cargo xtask bench arms`, `cargo xtask bench list`, `cargo xtask bench compare` | Wall clock; never a gate |
 | `cargo xtask bench threads` | Runs each thread-check target four times at 8 threads and four at 16 by default; Linux glibc only |
-| `cargo xtask attribution` | `THIRD-PARTY.md` is regenerated at release; the nightly tier checks that it still generates |
+| `cargo xtask attribution` | `THIRD-PARTY.md` is regenerated at release; the nightly tier and `Release dry run` check that it still generates |
 | `cargo xtask fuzz build`, `cargo xtask fuzz run` | Needs a nightly toolchain; the nightly tier fuzzes |
 | `cargo xtask example-image` | Needs Docker and builds the image, several minutes cold; CI runs it on pull requests that change the image's inputs |
 | `cargo xtask miri` | Needs a nightly toolchain with the `miri` and `rust-src` components; CI runs it whenever it runs the test suite |

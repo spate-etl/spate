@@ -45,7 +45,7 @@ fn integration_test_on_redpanda_leaves_out_the_primary_broker_suites() {
     assert_eq!(
         nextest_line("rgw", "redpanda"),
         format!(
-            "{ALL} -E 'not ((package(spate-kafka) & (binary(feed_notifications) \
+            "{ALL} -E 'not ((package(spate-kafka) & (binary(feed_leader_move) | binary(feed_notifications) \
              | binary(tls_system_ca) | binary(tls_root_ca))) | (package(spate) & binary(e2e_leader_move)))'"
         )
     );

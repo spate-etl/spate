@@ -5,6 +5,7 @@
 
 use super::{Read, from_start};
 use rdkafka::Offset;
+use rdkafka::admin::TopicReplication;
 use rdkafka::bindings::{rd_kafka_header_add, rd_kafka_headers_t};
 use rdkafka::consumer::BaseConsumer;
 use rdkafka::error::IsError as _;
@@ -23,6 +24,7 @@ use spate_kafka::{KafkaFeed, KafkaFeedConfig, KafkaFeedPublisher, KafkaStoreConf
 use spate_object_store::s3::S3Source;
 use spate_test::{HANG, SinkScript, WriteOutcome, wait_until};
 use spate_test_kafka_read::{Take, read_kept};
+use spate_test_support::CLUSTER_NODES;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -147,6 +149,16 @@ pub(crate) type Worker = spate_test_s3_feed::Worker<KafkaFeed>;
 /// broker lists them.
 pub(crate) fn create_topics(brokers: &str) {
     super::create_visible(brokers, &super::topics::feed_topics());
+}
+
+/// [`create_topics`] on a [`KafkaCluster`](spate_test_support::KafkaCluster),
+/// with a replica of each partition on every node.
+pub(crate) fn create_replicated_topics(brokers: &str) {
+    let mut topics = super::topics::feed_topics();
+    for topic in &mut topics {
+        topic.replication = TopicReplication::Fixed(CLUSTER_NODES);
+    }
+    super::create_visible(brokers, &topics);
 }
 
 /// How a test connects the feed.

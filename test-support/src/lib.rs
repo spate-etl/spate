@@ -17,6 +17,8 @@ mod cargo;
 mod child;
 #[cfg(any(feature = "kafka", feature = "container"))]
 mod container_log;
+#[cfg(any(feature = "kafka", feature = "container"))]
+mod container_pause;
 mod corpus;
 #[cfg(all(unix, feature = "descriptors"))]
 pub mod descriptors;
@@ -56,6 +58,8 @@ pub use avro::avro_datum;
 #[cfg(feature = "cargo")]
 pub use cargo::reported_executable;
 pub use child::{ChildTest, run_in_child};
+#[cfg(any(feature = "kafka", feature = "container"))]
+pub use container_pause::{pause_container, unpause_container};
 pub use corpus::{fnv1a, pin};
 #[cfg(feature = "container")]
 pub use docker_name::docker_name;

@@ -1054,17 +1054,17 @@ fn a_member_reads_a_partition_whose_epoch_carrying_commit_is_above_its_end() {
     assert_eq!(run_to_exit(&worker, &clock).state, ExitState::Completed);
 }
 
-/// Wait until `job` has read `rows` and committed to the end of `topic`'s log,
-/// then until no open transaction holds that end back.
-fn wait_for_end(job: &BoundedJob, worker: &Worker, rows: &[String], topic: &str) {
+/// Wait until `worker` has written `rows` and `group` has committed to the end
+/// of `topic`'s log, then until no open transaction holds that end back.
+fn wait_for_end(brokers: &str, group: &str, worker: &Worker, rows: &[String], topic: &str) {
     wait_for_value(
         HANG,
         "the rows and the commit at the log's end",
         || {
             Ok::<_, String>((
                 written(&worker.script),
-                job.committed_once(topic)?,
-                log_end_once(&job.brokers, topic, 0)?,
+                committed_once(brokers, group, topic)?,
+                log_end_once(brokers, topic, 0)?,
             ))
         },
         |read| {
@@ -1079,8 +1079,8 @@ fn wait_for_end(job: &BoundedJob, worker: &Worker, rows: &[String], topic: &str)
         "the stable offset reaches the log's end",
         || {
             Ok::<_, String>((
-                high_watermark_once(&job.brokers, topic, 0)?,
-                log_end_once(&job.brokers, topic, 0)?,
+                high_watermark_once(brokers, topic, 0)?,
+                log_end_once(brokers, topic, 0)?,
             ))
         },
         |read| read.as_ref().is_ok_and(|(stable, end)| stable == end),
@@ -1151,7 +1151,7 @@ fn a_unit_behind_an_open_transaction_on(brokers: &str) {
 
     open.commit_transaction(TRANSACTION_TIMEOUT)
         .expect("commit");
-    wait_for_end(&job, &worker, &rows, WORK);
+    wait_for_end(&job.brokers, &job.group, &worker, &rows, WORK);
     let report = run_to_exit(&worker, &clock);
     assert_eq!(report.state, ExitState::Completed);
     assert_eq!(report.exit_code(), 0);
@@ -1175,7 +1175,7 @@ fn a_retry_write_behind_an_open_transaction_on(brokers: &str) {
     assert_eq!(job.committed(RETRY), None);
 
     open.abort_transaction(TRANSACTION_TIMEOUT).expect("abort");
-    wait_for_end(&job, &worker, &rows, RETRY);
+    wait_for_end(&job.brokers, &job.group, &worker, &rows, RETRY);
     assert_eq!(run_to_exit(&worker, &clock).state, ExitState::Completed);
 }
 
@@ -1245,7 +1245,7 @@ fn an_aborted_transaction_at_the_end_on(brokers: &str) {
 
     let clock = IoTestClock::frozen();
     let worker = launch_bounded(ON_BROKER, &job.data, &job.section, &clock);
-    wait_for_end(&job, &worker, &rows, WORK);
+    wait_for_end(&job.brokers, &job.group, &worker, &rows, WORK);
     assert_eq!(run_to_exit(&worker, &clock).state, ExitState::Completed);
 
     // A later unit holds the job open until the group forms, and shows where
@@ -1254,7 +1254,7 @@ fn an_aborted_transaction_at_the_end_on(brokers: &str) {
     job.publish("later.ndjson", &later_rows);
     let clock = IoTestClock::frozen();
     let later = launch_bounded(ON_BROKER, &job.data, &job.section, &clock);
-    wait_for_end(&job, &later, &later_rows, WORK);
+    wait_for_end(&job.brokers, &job.group, &later, &later_rows, WORK);
     assert_eq!(run_to_exit(&later, &clock).state, ExitState::Completed);
     assert_eq!(written(&later.script), sorted(later_rows));
 }
@@ -1271,9 +1271,66 @@ fn an_aborted_transaction_on_the_work_topic_ends_a_bounded_job() {
 
         let clock = IoTestClock::frozen();
         let worker = launch_bounded(ON_BROKER, &job.data, &job.section, &clock);
-        wait_for_end(&job, &worker, &rows, WORK);
+        wait_for_end(&job.brokers, &job.group, &worker, &rows, WORK);
         assert_eq!(run_to_exit(&worker, &clock).state, ExitState::Completed);
     });
+}
+
+/// Pins that a running continuous job writes each plain and committed unit once
+/// and no aborted unit, and commits past an aborted transaction at the end of
+/// the work topic.
+#[test]
+#[ignore = "requires Docker"]
+fn a_continuous_job_reads_past_transactions_on_the_work_topic() {
+    on_transactional_broker(a_continuous_job_reads_past_transactions_on);
+}
+
+fn a_continuous_job_reads_past_transactions_on(brokers: &str) {
+    let group = spate_test::unique_name("continuous-tx");
+    let dir = tempfile::tempdir().unwrap();
+    let data = data_dir(&dir);
+    let worker = launch_with(ON_BROKER, &data, &section(brokers, &group), |_| {});
+    let unit = |tag: &str| {
+        let rows = recs(tag, 2);
+        (stage(&data, &format!("{tag}.ndjson"), &rows), rows)
+    };
+    let plain = |tag: &str| {
+        let (unit, rows) = unit(tag);
+        produce_raw(brokers, WORK, &[(Some(unit.id.as_bytes()), &unit.body)]);
+        rows
+    };
+    let abort = |tag: &str| {
+        // The object exists, so a worker that read the unit would write its rows.
+        let (unit, _) = unit(tag);
+        open_transaction_with(brokers, WORK, tag, &[unit])
+            .abort_transaction(TRANSACTION_TIMEOUT)
+            .expect("abort");
+    };
+
+    let mut rows = plain("first");
+    wait_for_end(brokers, &group, &worker, &rows, WORK);
+
+    let (held, held_rows) = unit("committed");
+    open_transaction_with(brokers, WORK, "committed", &[held])
+        .commit_transaction(TRANSACTION_TIMEOUT)
+        .expect("commit");
+    rows.extend(held_rows);
+    wait_for_end(brokers, &group, &worker, &rows, WORK);
+
+    abort("aborted-between");
+    rows.extend(plain("second"));
+    wait_for_end(brokers, &group, &worker, &rows, WORK);
+
+    abort("aborted-last");
+    wait_for_end(brokers, &group, &worker, &rows, WORK);
+    assert_eq!(worker.stop(), ExitState::Completed);
+    assert_eq!(written(&worker.script), sorted(rows));
+    assert_eq!(high_watermark(brokers, RETRY), 0, "no unit was retried");
+    assert_eq!(
+        high_watermark(brokers, DEAD),
+        0,
+        "no unit was dead-lettered"
+    );
 }
 
 /// Pins that a transaction committed inside the settling window is read, each
@@ -1296,7 +1353,7 @@ fn a_transaction_committed_during_the_window_on(brokers: &str) {
     assert!(depth.visible > 0, "the depth counts the open transaction");
     open.commit_transaction(TRANSACTION_TIMEOUT)
         .expect("commit");
-    wait_for_end(&job, &worker, &rows, WORK);
+    wait_for_end(&job.brokers, &job.group, &worker, &rows, WORK);
     assert_eq!(run_to_exit(&worker, &clock).state, ExitState::Completed);
 }
 
@@ -1319,7 +1376,7 @@ fn a_transaction_aborted_during_the_window_on(brokers: &str) {
     let depth = read_depth(&*worker.feed, DepthOf::Feed).unwrap();
     assert!(depth.visible > 0, "the depth counts the open transaction");
     open.abort_transaction(TRANSACTION_TIMEOUT).expect("abort");
-    wait_for_end(&job, &worker, &[], RETRY);
+    wait_for_end(&job.brokers, &job.group, &worker, &[], RETRY);
     assert_eq!(run_to_exit(&worker, &clock).state, ExitState::Completed);
 }
 
@@ -1339,7 +1396,7 @@ fn a_transaction_opened_during_a_window_on(brokers: &str) {
 
     let clock = IoTestClock::frozen();
     let worker = launch_bounded(ON_BROKER, &job.data, &job.section, &clock);
-    wait_for_end(&job, &worker, &rows, WORK);
+    wait_for_end(&job.brokers, &job.group, &worker, &rows, WORK);
     hold_for(&worker, &clock, HALF_WINDOW);
     let (read, end) = (rows.clone(), job.committed(WORK));
     let (held, more) = staged(&job, "held");
@@ -1354,7 +1411,7 @@ fn a_transaction_opened_during_a_window_on(brokers: &str) {
     assert_eq!(job.committed(WORK), end, "committed past the transaction");
     open.commit_transaction(TRANSACTION_TIMEOUT)
         .expect("commit");
-    wait_for_end(&job, &worker, &rows, WORK);
+    wait_for_end(&job.brokers, &job.group, &worker, &rows, WORK);
     assert_eq!(run_to_exit(&worker, &clock).state, ExitState::Completed);
 }
 
@@ -1382,7 +1439,7 @@ fn a_stop_during_a_hold_on(brokers: &str) {
         .expect("commit");
     let clock = IoTestClock::frozen();
     let next = launch_bounded(ON_BROKER, &job.data, &job.section, &clock);
-    wait_for_end(&job, &next, &rows, WORK);
+    wait_for_end(&job.brokers, &job.group, &next, &rows, WORK);
     assert_eq!(run_to_exit(&next, &clock).state, ExitState::Completed);
 }
 

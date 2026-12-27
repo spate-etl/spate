@@ -258,7 +258,7 @@ The harness manifest, `fuzz/Cargo.toml`, enables the feature on each crate whose
 A pull request that touches `fuzz/`, `xtask/`, the root `Cargo.toml` or `Cargo.lock`, `ci.yml`, `fuzz.yml`, `.github/actions/`, the toolchain pins, or a workspace crate the harness depends on directly builds every target and runs none.
 The nightly workflow fuzzes each target for five minutes and keeps `fuzz/corpus` between nights.
 Each new target makes that run five minutes longer, and a test in `xtask/tests/ci_changes.rs` fails when the targets no longer fit the time limit of the fuzz step.
-A night that cannot build the targets, or that stops before the last one, opens an issue.
+A night that cannot build the targets, or that stops before the last one ends, opens an issue.
 A crash uploads its input as the `fuzz-artifacts` artifact and opens an issue titled `[bug] A fuzz target found a crashing input`.
 Keep that input under `fuzz/corpus/<target>/` with the fix, so the case stays covered.
 
